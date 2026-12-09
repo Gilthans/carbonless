@@ -751,3 +751,50 @@ export function overCap(
 	}
 	return false;
 }
+
+/**
+ * A line's spans (a thread's exact characters, line indexes `[from, to)`)
+ * as a cell's (CAR-510): the cell's characters each covers, through its
+ * span's map (quotes, an escaped `""`, a BOM before the line and the
+ * delimiters between cells are no cell's characters). A span over a
+ * delimiter marks its part in each cell; one over none of the cell's
+ * characters isn't the cell's.
+ */
+export function cellMarks(
+	span: CellSpan,
+	length: number,
+	marks: readonly (readonly [number, number])[] | undefined,
+): [number, number][] {
+	if (!marks || marks.length === 0) return [];
+	return cellFinds(
+		span,
+		length,
+		marks.map(([from, to]) => ({ from, to })),
+	).map(({ from, to }) => [from, to]);
+}
+
+/**
+ * A cell's characters `[from, to)` (of `text`, the cell as shown) as its
+ * line's (CAR-510): from the first one's line index to just after the
+ * last one's, so a selection inside a quoted cell maps back to the raw
+ * line, an escaped `""` it ends on whole (in a quoted field, a quote is
+ * always one). Null when it holds none of them.
+ */
+export function lineRangeOf(
+	span: CellSpan,
+	text: string,
+	from: number,
+	to: number,
+): [number, number] | null {
+	let lo = Number.POSITIVE_INFINITY;
+	let hi = -1;
+	for (let v = Math.max(0, from); v < Math.min(to, text.length); v++) {
+		const r = rawAt(span, v);
+		if (r < 0) continue;
+		lo = Math.min(lo, r);
+		hi = Math.max(hi, r);
+	}
+	if (hi < 0) return null;
+	const escaped = span.quoted === true && text[to - 1] === '"';
+	return [lo, hi + (escaped ? 2 : 1)];
+}

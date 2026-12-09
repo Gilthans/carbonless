@@ -3,9 +3,11 @@ import {
 	buildTable,
 	cellChanged,
 	cellFinds,
+	cellMarks,
 	cellsOf,
 	isHeaderLine,
 	lineEdges,
+	lineRangeOf,
 	matchColumns,
 	overCap,
 	pairShowsChange,
@@ -552,5 +554,89 @@ describe("rows, not lines (the Table gutter)", () => {
 		expect(rowName(t, "new", 2)?.label).toBe("header row");
 		expect(rowName(t, "new", 4)).toEqual({ display: "2", label: "row 2" });
 		expect(rowName(t, "old", 3)).toEqual({ display: "1", label: "old row 1" });
+	});
+});
+
+describe("a line's spans in its cells, and a cell's characters in its line (CAR-510)", () => {
+	const lineOf = (lines: string[], n = 1) => {
+		const side = parseSide(lines, ",");
+		const l = side?.get(n);
+		if (!l) throw new Error("no line");
+		return l;
+	};
+	/** Each cell's text under a span of the line `[from, to)`. */
+	const marked = (lines: string[], span: [number, number], n = 1) => {
+		const l = lineOf(lines, n);
+		return l.cells.map((text, i) =>
+			cellMarks(l.spans[i] ?? { at: 0 }, text.length, [span])
+				.map(([f, t]) => text.slice(f, t))
+				.join("|"),
+		);
+	};
+
+	it("a plain cell: the characters it covers", () => {
+		// "bb" of "a,bbb,c".
+		expect(marked(["a,bbb,c"], [2, 4])).toEqual(["", "bb", ""]);
+	});
+
+	it("over a delimiter: its part in each cell, the delimiter itself in none", () => {
+		expect(marked(["ab,cd,ef"], [1, 4])).toEqual(["b", "c", ""]);
+		expect(marked(["ab,cd,ef"], [2, 3])).toEqual(["", "", ""]);
+	});
+
+	it("a quoted cell: its quotes aren't the cell's, an escaped quote is one character", () => {
+		// 'x,"say ""hi""",y': the cell is 'say "hi"'.
+		const text = 'x,"say ""hi""",y';
+		expect(marked([text], [3, text.indexOf("hi") + 2])).toEqual([
+			"",
+			'say "hi',
+			"",
+		]);
+		// Over the opening quote alone: nothing.
+		expect(marked([text], [2, 3])).toEqual(["", "", ""]);
+		// The escaped quote's two characters are the cell's one.
+		const q = text.indexOf('""');
+		expect(marked([text], [q, q + 2])).toEqual(["", '"', ""]);
+	});
+
+	it("a BOM before the line and a CR at its end are no cell's", () => {
+		const text = "\uFEFFid,name\r";
+		expect(marked([text], [0, 3])).toEqual(["id", ""]);
+		expect(marked([text], [4, text.length])).toEqual(["", "name"]);
+	});
+
+	it("a multi-line cell: each line's piece from its own characters", () => {
+		const lines = ['1,"two', 'lines",3'];
+		expect(marked(lines, [3, 6], 1)).toEqual(["", "two"]);
+		// The continuation line: "lines" is the first cell, its quote no one's.
+		expect(marked(lines, [0, 8], 2)).toEqual(["lines", "3"]);
+	});
+
+	it("a cell's characters back to its line: quotes and escapes between them kept", () => {
+		const text = 'x,"say ""hi""",y';
+		const l = lineOf([text]);
+		const span = l.spans[1] ?? { at: 0 };
+		const cell = l.cells[1] ?? "";
+		expect(cell).toBe('say "hi"');
+		// "say" alone.
+		expect(lineRangeOf(span, cell, 0, 3)).toEqual([3, 6]);
+		// The whole cell: from after the opening quote to before the closing one.
+		const whole = lineRangeOf(span, cell, 0, cell.length);
+		expect(whole && text.slice(...whole)).toBe('say ""hi""');
+		// Ending on an escaped quote takes both of its characters.
+		const upTo = lineRangeOf(span, cell, 0, 5);
+		expect(upTo && text.slice(...upTo)).toBe('say ""');
+		// Nothing selected: none.
+		expect(lineRangeOf(span, cell, 2, 2)).toBeNull();
+	});
+
+	it("a cell after a BOM, or on a continuation line, maps to its own line indexes", () => {
+		const bom = lineOf(["\uFEFFid,name"]);
+		expect(lineRangeOf(bom.spans[0] ?? { at: 0 }, "id", 0, 2)).toEqual([1, 3]);
+		const cont = lineOf(['1,"two', 'lines",3'], 2);
+		expect(lineRangeOf(cont.spans[0] ?? { at: 0 }, "lines", 1, 3)).toEqual([
+			1, 3,
+		]);
+		expect(lineRangeOf(cont.spans[1] ?? { at: 0 }, "3", 0, 1)).toEqual([7, 8]);
 	});
 });

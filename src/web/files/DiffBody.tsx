@@ -167,12 +167,14 @@ import {
 	rowName,
 } from "./renderers/table/csv";
 import {
+	type LineAt,
 	LineCellsView,
 	PairCellsView,
 	PendingCells,
 	SubLine,
 	TableContext,
 	type TableState,
+	TextValue,
 } from "./renderers/table/TableCells";
 import { type ResolveCollapse, useResolveCollapse } from "./resolveCollapse";
 import { stickyBottom } from "./scrollAnchor";
@@ -1349,6 +1351,14 @@ function CodeCell(props: {
 					partner={partner?.cells}
 					contextOld={before?.text === line.text ? before : undefined}
 					finds={props.finds}
+					spans={props.marks}
+					at={{
+						side: props.side,
+						context: cell !== undefined && line.kind === "context",
+						hunk: props.hunk,
+						order: props.order,
+						len: line.text.length,
+					}}
 					reviewed={props.words?.tone.endsWith("done")}
 				/>
 			) : (
@@ -2158,6 +2168,7 @@ function PairRow(
 						]}
 						leadCount={lead?.count}
 						picker={picker}
+						hunk={props.hunk}
 					/>
 				) : (
 					<>
@@ -2236,6 +2247,8 @@ function MergedCells(props: {
 	bubbles: [Bubbles, Bubbles];
 	leadCount?: number;
 	picker?: Picker;
+	/** The hunk (`h<i>`) or gap (`g<i>`) the row is in (codeSpan.ts). */
+	hunk: string;
 }) {
 	const { row, left, right, reviewed, picker } = props;
 	const one = row.kind === "context" ? row.line : undefined;
@@ -2282,18 +2295,35 @@ function MergedCells(props: {
 	const table = props.state?.status === "ready" ? props.state.table : null;
 	const found = (line?: RowLine) =>
 		table && line ? cellsOf(table, line) : undefined;
-	// A line as Text draws it (its word marks, its find hits).
-	const line = (cell: Cell) => (
-		<CodeLine
+	// The line a side's characters are of: what a selection in them maps
+	// back to (codeSpan.ts). An unchanged line's is RIGHT.
+	const atOf = (cell: Cell | undefined, side: DiffSide): LineAt | undefined =>
+		cell && {
+			side: one ? "RIGHT" : side,
+			hunk: props.hunk,
+			order: cell.order,
+			len: cell.line.text.length,
+		};
+	const leftAt = atOf(left, "LEFT");
+	const rightAt = atOf(right, "RIGHT");
+	// A line as Text draws it (its word marks, its threads' spans, its find
+	// hits, its glossary terms), the line's own characters.
+	const line = (cell: Cell, side: DiffSide) => (
+		<TextValue
 			text={cell.line.text}
-			lang={null}
 			newline={!cell.line.noNewline}
+			marks={cell.marks}
 			finds={cell.finds}
 			words={cell.words}
+			at={side === "LEFT" ? leftAt : rightAt}
 		/>
 	);
 	const raw = (cell: Cell | undefined, side: "old" | "new") =>
-		cell ? <span data-sub={side}>{line(cell)}</span> : null;
+		cell ? (
+			<span data-sub={side}>
+				{line(cell, side === "old" ? "LEFT" : "RIGHT")}
+			</span>
+		) : null;
 	let content: ReactNode;
 	let asText = false;
 	if (props.state?.status === "pending") content = <PendingCells />;
@@ -2312,6 +2342,8 @@ function MergedCells(props: {
 						c.side === "new" && before?.text === one.text ? before : undefined
 					}
 					finds={right?.finds}
+					spans={right?.marks}
+					at={rightAt}
 					reviewed={reviewed}
 				/>
 			);
@@ -2337,6 +2369,10 @@ function MergedCells(props: {
 					}
 					oldFinds={left.finds}
 					newFinds={right.finds}
+					oldSpans={left.marks}
+					newSpans={right.marks}
+					oldAt={leftAt}
+					newAt={rightAt}
 					reviewed={reviewed}
 				/>
 			);
@@ -2346,10 +2382,10 @@ function MergedCells(props: {
 			content = (
 				<span className="inline-block align-top">
 					<SubLine side="old" reviewed={reviewed}>
-						{line(left)}
+						{line(left, "LEFT")}
 					</SubLine>
 					<SubLine side="new" reviewed={reviewed}>
-						{line(right)}
+						{line(right, "RIGHT")}
 					</SubLine>
 				</span>
 			);
@@ -2364,6 +2400,8 @@ function MergedCells(props: {
 					side={c.side}
 					cells={c.cells}
 					finds={cell.finds}
+					spans={cell.marks}
+					at={left ? leftAt : rightAt}
 					reviewed={reviewed}
 				/>
 			);

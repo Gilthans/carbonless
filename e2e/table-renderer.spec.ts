@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import type { Locator, Page, Route } from "@playwright/test";
-import { reviewThread, threadComment } from "../test/fake-gh/scenario";
+import {
+	reviewThread,
+	type Scenario,
+	threadComment,
+} from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
 	fileSection,
@@ -762,5 +767,290 @@ test("the since view: the same table over the changes since the earlier patch se
 	await viewButton(since, "Text").click();
 	await shownAs(since, "text");
 	await expect(box(since, "1,item1,1.50")).toBeChecked();
+	await expectNoPageOverflow(page);
+});
+
+/*
+ * Thread spans, glossary terms and selections inside cells (CAR-510): a
+ * line's characters mapped onto its cells and back, as Text has them.
+ */
+
+/** `/api/r/<id>/<path>` of the review at `url`, with its key. */
+function api(url: string, path: string): string {
+	const u = new URL(url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
+	if (!id) throw new Error(`Not a review link: ${url}`);
+	const key = u.searchParams.get("key");
+	return `${u.origin}/api/r/${id}/${path}${key ? `?${new URLSearchParams({ key })}` : ""}`;
+}
+
+/** Defines a glossary term through its route, as the panel's Add does. */
+async function defineTerm(url: string, term: string) {
+	const res = await fetch(api(url, "glossary"), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			term,
+			synonyms: [],
+			definition: `What ${term} means.`,
+			clientId: `e2e-${Math.random().toString(36).slice(2)}`,
+		}),
+	});
+	if (!res.ok) throw new Error(`define answered ${res.status}`);
+}
+
+/** The text a locator's thread spans paint, joined. */
+const spanText = (where: Locator) =>
+	where
+		.locator("[data-span-mark]")
+		.evaluateAll((els) => els.map((e) => e.textContent).join(""));
+
+/**
+ * Selects from character `from` of the value `start` to character `to` of
+ * the value `end` (a cell's `[data-csv-value]`), the way a drag would.
+ */
+async function selectCells(
+	page: Page,
+	start: Locator,
+	from: number,
+	end: Locator,
+	to: number,
+) {
+	const a = await start.elementHandle();
+	const b = await end.elementHandle();
+	await page.evaluate(
+		({ a, b, from, to }) => {
+			const at = (value: Element, col: number): [Node, number] => {
+				const code = value.querySelector("[data-code]");
+				if (!code) throw new Error("no value");
+				const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+				let left = col;
+				for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+					const len = (t as Text).data.length;
+					if (left <= len) return [t, left];
+					left -= len;
+				}
+				throw new Error("past the value");
+			};
+			(document.activeElement as HTMLElement | null)?.blur();
+			const pointerType = navigator.maxTouchPoints > 0 ? "touch" : "mouse";
+			document.dispatchEvent(
+				new PointerEvent("pointerdown", { bubbles: true, pointerType }),
+			);
+			const range = document.createRange();
+			range.setStart(...at(a as Element, from));
+			range.setEnd(...at(b as Element, to));
+			const selection = document.getSelection();
+			selection?.removeAllRanges();
+			selection?.addRange(range);
+			document.dispatchEvent(
+				new PointerEvent("pointerup", { bubbles: true, pointerType }),
+			);
+		},
+		{ a, b, from, to },
+	);
+}
+
+/** The threads the fake gh holds for the PR: path, line and opener's body. */
+function postedThreads(p: { scenarioPath: string; number: number }) {
+	const sc = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	return (
+		(sc.prs[p.number]?.graphql?.reviewThreads ?? []) as {
+			path: string;
+			line: number;
+			comments: { nodes: { body: string }[] };
+		}[]
+	).map((t) => ({
+		path: t.path,
+		line: t.line,
+		body: t.comments.nodes[0]?.body ?? "",
+	}));
+}
+
+const selectionBar = (page: Page) => page.getByTestId("selection-bar");
+
+test("a thread's span and a glossary term show inside cells: unified and side by side", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	// New line 2 is "1,item1,1.25,plain": the span "item1,1.25" runs over
+	// a delimiter, into the price cell's `+` line.
+	const head = p.head();
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: CSV, line: 2, diffSide: "RIGHT" }, [
+				threadComment({
+					login: "rev1",
+					text: "Why this price?",
+					body: "Why this price?\n\n<!-- crb:v1 id=seed.span1 span=2:2-2:12 -->",
+					commit: head,
+				}),
+			]),
+		];
+	});
+	const s = await startCrb();
+	await defineTerm(s.url, "plain");
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const row1 = atNew(section, 2);
+	await expect
+		.poll(() => spanText(row1.locator('[data-csv-col="1"]')))
+		.toBe("item1");
+	const price = row1.locator('[data-csv-col="2"]');
+	await expect
+		.poll(() => spanText(price.locator('[data-sub="new"]')))
+		.toBe("1.25");
+	// The removed line has no thread: its `-` value unmarked.
+	expect(await spanText(price.locator('[data-sub="old"]'))).toBe("");
+	// The term, underlined in an unchanged row's note cell.
+	const term = atNew(section, 3).locator('[data-csv-col="3"] [data-glossary]');
+	await expect(term).toHaveText("plain");
+	await expect(term).toHaveClass(/glossary-term/);
+	// Side by side: the new side's cells carry them.
+	await sideBySide(page, true);
+	const right = atNew(section, 2).locator('[data-csv-side="new"]');
+	await expect
+		.poll(() => spanText(right.locator('[data-csv-col="1"]')))
+		.toBe("item1");
+	await expect
+		.poll(() => spanText(right.locator('[data-csv-col="2"]')))
+		.toBe("1.25");
+	await expect(
+		atNew(section, 3)
+			.locator('[data-csv-side="new"] [data-csv-col="3"] [data-glossary]')
+			.first(),
+	).toHaveText("plain");
+	await expectNoPageOverflow(page);
+});
+
+test("select inside a cell and comment: the line and its characters post, the span is painted in the cell", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	// Row 5's note, a changed cell: "and" on its `+` line (new line 6,
+	// "5,item5,1.00,plain and simple").
+	const note = atNew(section, 6).locator(
+		'[data-csv-col="3"] [data-sub="new"] [data-csv-value]',
+	);
+	await selectCells(page, note, 6, note, 9);
+	await expect(selectionBar(page)).toBeVisible();
+	await expect(
+		selectionBar(page).getByRole("button", { name: "Glossary" }),
+	).toBeVisible();
+	await selectionBar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = section.getByTestId("new-thread");
+	await expect(composer.getByTestId("new-thread-quote")).toHaveText("and");
+	const box = composer.getByRole("textbox", { name: "Comment" });
+	await box.fill("Why and?");
+	await box.press("Control+Enter");
+	await expect(
+		section.getByTestId("files-thread").filter({ hasText: "Why and?" }),
+	).toBeVisible();
+	const line = "5,item5,1.00,plain and simple";
+	const col = line.indexOf("and");
+	await expect
+		.poll(() => postedThreads(p).map((t) => [t.path, t.line, t.body]))
+		.toEqual([
+			[
+				CSV,
+				6,
+				expect.stringMatching(new RegExp(`span=6:${col}-6:${col + 3} -->$`)),
+			],
+		]);
+	await expect
+		.poll(() =>
+			spanText(
+				atNew(section, 6).locator('[data-csv-col="3"] [data-sub="new"]'),
+			),
+		)
+		.toBe("and");
+	// Across cells (name to price on row 2, new line 3 "2,item2,1.00,plain"):
+	// the raw line's range, the delimiter between them in it.
+	const row2 = atNew(section, 3);
+	await selectCells(
+		page,
+		row2.locator('[data-csv-col="1"] [data-csv-value]'),
+		4,
+		row2.locator('[data-csv-col="2"] [data-csv-value]'),
+		2,
+	);
+	await selectionBar(page).getByRole("button", { name: "Comment" }).click();
+	await expect(
+		section.getByTestId("new-thread").getByTestId("new-thread-quote"),
+	).toHaveText("2,1.");
+});
+
+test("the since view: a selection in a cell comments on its line, spans and terms show in its cells", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await defineTerm(s.url, "item24");
+	await openFiles(page, s.url);
+	await openTable(page);
+	p.moveHead({
+		message: "reprice",
+		files: {
+			[CSV]: PS1.replace("1,item1,1.25,plain", "1,item1,1.50,plain").replace(
+				"24,item24,1.00,plain",
+				"24,item24,2.00,plain",
+			),
+		},
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await fileSection(page, CSV)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	const since = await openTable(page);
+	// Row 24 (new line 25 on the head, "24,item24,2.00,plain").
+	const row = since.locator('[data-testid="diff-line"][data-new-no="25"]');
+	await expect(row.locator('[data-csv-col="1"] [data-glossary]')).toHaveText(
+		"item24",
+		GIT_WAIT,
+	);
+	const price = row.locator(
+		'[data-csv-col="2"] [data-sub="new"] [data-csv-value]',
+	);
+	await selectCells(page, price, 0, price, 4);
+	await selectionBar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = since.getByTestId("new-thread");
+	await expect(composer.getByTestId("new-thread-quote")).toHaveText("2.00");
+	const box = composer.getByRole("textbox", { name: "Comment" });
+	await box.fill("Doubled?");
+	await box.press("Control+Enter");
+	await expect(
+		since.getByTestId("files-thread").filter({ hasText: "Doubled?" }),
+	).toBeVisible();
+	await expect
+		.poll(() => postedThreads(p).map((t) => [t.line, t.body]))
+		.toEqual([[25, expect.stringMatching(/span=25:10-25:14 -->$/)]]);
+	await expect
+		.poll(() => spanText(row.locator('[data-csv-col="2"] [data-sub="new"]')))
+		.toBe("2.00");
 	await expectNoPageOverflow(page);
 });

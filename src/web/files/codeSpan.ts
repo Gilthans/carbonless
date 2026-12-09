@@ -1,4 +1,5 @@
 import type { DiffSide } from "../../shared/types";
+import { type CellSpan, lineRangeOf } from "./renderers/table/csv";
 import type { CodeSpan } from "./selectionActions";
 
 /**
@@ -27,9 +28,21 @@ import type { CodeSpan } from "./selectionActions";
  *   lines is in GitHub's diff on the head (CAR-256).
  * The side comes from the cell, never the row: a side-by-side view puts
  * two cells in one row.
+ *
+ * The Table view (CAR-437) shows a line as cells, a pair's two lines
+ * interleaved in one code cell (CAR-510): there, each value is a piece of
+ * its line (`data-csv-value`), carrying the code cell's attributes for its
+ * own line (`data-side`, `data-kind`, `data-hunk`, `data-order`,
+ * `data-len`) and where its characters are in that line: `data-csv-at`,
+ * `data-csv-map` (each character's line index, comma separated, when they
+ * don't run on) and `data-csv-quoted` (csv.ts CellSpan). Its `[data-code]`
+ * holds the value as shown.
  */
 
 export const CODE_CELL = "data-code-cell";
+
+/** A Table view's value: a piece of its line (CAR-510). */
+export const CSV_VALUE = "data-csv-value";
 
 /** A code cell's line, as its attributes say. */
 export interface CellLine {
@@ -323,6 +336,136 @@ function selectedCells(range: Range): CellLine[] {
 	return cells;
 }
 
+/** A value's characters in its line (its `data-csv-*` attributes). */
+function valueSpan(el: Element): CellSpan {
+	const map = el.getAttribute("data-csv-map");
+	return {
+		at: Number(el.getAttribute("data-csv-at")) || 0,
+		...(map ? { map: map.split(",").map(Number) } : {}),
+		...(el.hasAttribute("data-csv-quoted") ? { quoted: true as const } : {}),
+	};
+}
+
+/** One line's part of a selection in the Table view, as its line's characters. */
+interface TableLine {
+	c: CellLine;
+	from: number;
+	to: number;
+	/** Its first and last piece selected, as shown. */
+	first: Element;
+	last: Element;
+	/** Its row's place top down, then LEFT before RIGHT (a pair's two lines). */
+	row: number;
+}
+
+/**
+ * The span of a selection that holds Table view values (CAR-510), or
+ * undefined when it holds none (spanOfRange reads the code cells). Each
+ * piece selected (a value, or a code cell of a line shown as text) gives
+ * its characters in its line; a line's span runs from the first of them
+ * to just after the last, so a selection across cells maps to the raw
+ * line's range, delimiters and quotes between them included. Lines go
+ * top down, a pair row's removed line before its added one; the span
+ * runs from the first line's first character to the last line's last.
+ */
+function tableSpanOfRange(
+	range: Range,
+	commit: string,
+	earlier?: string,
+): ReturnType<typeof spanOfRange> | undefined {
+	const root =
+		range.commonAncestorContainer instanceof Element
+			? range.commonAncestorContainer
+			: range.commonAncestorContainer.parentElement;
+	if (!root) return undefined;
+	const selector = `[${CODE_CELL}], [${CSV_VALUE}]`;
+	const inside = root.closest(selector);
+	const pieces = inside ? [inside] : [...root.querySelectorAll(selector)];
+	if (!pieces.some((el) => el.hasAttribute(CSV_VALUE))) return undefined;
+	const lines = new Map<string, TableLine>();
+	const rows = new Map<Element, number>();
+	let path: string | undefined;
+	let any = false;
+	for (const el of pieces) {
+		if (!range.intersectsNode(el)) {
+			if (any) break;
+			continue;
+		}
+		if (unselectable(el)) continue;
+		const c = cellLine(el);
+		if (!c) continue;
+		if (path !== undefined && c.path !== path) break;
+		path = c.path;
+		any = true;
+		const code = el.querySelector("[data-code]");
+		const shown = code?.textContent ?? "";
+		const a = pointIn(
+			el,
+			shown.length,
+			range.startContainer,
+			range.startOffset,
+		);
+		const b = pointIn(el, shown.length, range.endContainer, range.endOffset);
+		const from =
+			a.where === "in" ? a.col : a.where === "before" ? 0 : shown.length;
+		const to =
+			b.where === "in" ? b.col : b.where === "before" ? 0 : shown.length;
+		if (from >= to) continue;
+		const at = el.hasAttribute(CSV_VALUE)
+			? lineRangeOf(valueSpan(el), shown, from, to)
+			: ([from, Math.min(to, c.len)] as [number, number]);
+		if (!at) continue;
+		const tr = el.closest("tr");
+		if (tr && !rows.has(tr)) rows.set(tr, rows.size);
+		const key = `${c.side}:${c.line}`;
+		const had = lines.get(key);
+		if (had) {
+			had.from = Math.min(had.from, at[0]);
+			had.to = Math.max(had.to, at[1]);
+			had.last = el;
+		} else {
+			lines.set(key, {
+				c,
+				from: at[0],
+				to: at[1],
+				first: el,
+				last: el,
+				row: (tr ? (rows.get(tr) ?? 0) : 0) * 2 + (c.side === "LEFT" ? 0 : 1),
+			});
+		}
+	}
+	const order = [...lines.values()].sort((x, y) => x.row - y.row);
+	const head = order[0];
+	const last = order.at(-1);
+	if (!head || !last) return null;
+	const swapped =
+		head.c.hunk === last.c.hunk &&
+		head.c.order !== undefined &&
+		last.c.order !== undefined &&
+		head.c.order > last.c.order;
+	const cells = order.map((l) => l.c);
+	return {
+		span: swapped
+			? spanOfCells(last.c, head.c, commit, undefined, earlier)
+			: spanOfCells(
+					head.c,
+					last.c,
+					commit,
+					{ startCol: head.from, endCol: last.to },
+					earlier,
+				),
+		inDiff: onGithub(head.c) && onGithub(last.c),
+		sameAsBase: !!(head.c.offGithub || last.c.offGithub),
+		noLine: noLineIn(cells, earlier),
+		cells: { head: head.first, last: last.last },
+		lines: cells.map((c) => ({
+			side: c.side,
+			line: c.line,
+			...(c.base === undefined ? {} : { base: c.base }),
+		})),
+	};
+}
+
 /**
  * The code span a selection makes, or null when it holds no code: clamped
  * to the code cells of one file (the first it touches); a row it only
@@ -356,6 +499,8 @@ export function spanOfRange(
 	lines: Pick<CellLine, "side" | "line" | "base">[];
 } | null {
 	if (range.collapsed) return null;
+	const table = tableSpanOfRange(range, commit, earlier);
+	if (table !== undefined) return table;
 	let cells = selectedCells(range);
 	if (cells.length === 0) return null;
 	const first = cells[0] as CellLine;
