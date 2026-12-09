@@ -8,11 +8,12 @@
  * Fences with the same text on both sides are unchanged and anchor the
  * pairing (a longest common subsequence, in order). Between two anchors,
  * an old fence pairs with a new one by position only when the gap holds
- * as many of each; otherwise none there pairs (a fence added or removed
- * next to a changed one can't be told from it), and each draws alone:
- * an old one as deleted, a new one as added. A wrong guess is never
- * worse than "unpaired": nothing here hides a fence or calls a changed
- * one unchanged, since only identical text is ever `same`.
+ * as many of each, and then only when the two are plausibly one diagram
+ * edited (`sameDiagram`): a merged picture of two unrelated diagrams would
+ * show one morphing into the other, its chance common nodes as unchanged.
+ * Everything else draws alone: an old fence as deleted, a new one as
+ * added. Unpaired is always the safe answer: nothing here hides a fence
+ * or calls a changed one unchanged, since only identical text is `same`.
  */
 export type FenceItem =
 	| { kind: "same"; source: string }
@@ -45,7 +46,10 @@ export function fencePairs(
 	}
 	const out: FenceItem[] = [];
 	const gap = (olds: readonly string[], news: readonly string[]) => {
-		if (olds.length === news.length) {
+		const paired =
+			olds.length === news.length &&
+			olds.every((before, k) => sameDiagram(before, news[k] as string));
+		if (paired) {
 			olds.forEach((before, k) => {
 				out.push({ kind: "pair", before, after: news[k] as string });
 			});
@@ -77,6 +81,59 @@ export function fencePairs(
 	}
 	gap(old.slice(gi), nu.slice(gj));
 	return out;
+}
+
+/** A diagram's type and the words of its body (node ids, labels, keywords). */
+function shapeOf(source: string): { type: string; words: Set<string> } {
+	const lines = source.split("\n");
+	let i = 0;
+	const skip = () => {
+		while (i < lines.length) {
+			const t = (lines[i] as string).trim();
+			if (t === "" || t.startsWith("%%")) i++;
+			else break;
+		}
+	};
+	skip();
+	// A front-matter block (`---` … `---`) before the type line.
+	if ((lines[i] ?? "").trim() === "---") {
+		i++;
+		while (i < lines.length && (lines[i] as string).trim() !== "---") i++;
+		i++;
+		skip();
+	}
+	const first = (lines[i] ?? "").trim();
+	const head = (first.split(/\s+/)[0] ?? "").toLowerCase();
+	const type =
+		head === "graph"
+			? "flowchart"
+			: head === "statediagram-v2"
+				? "statediagram"
+				: head;
+	const words = new Set<string>();
+	for (const line of lines.slice(i + 1)) {
+		if (line.trim().startsWith("%%")) continue;
+		for (const w of line.match(/[\p{L}\p{N}_]+/gu) ?? []) words.add(w);
+	}
+	return { type, words };
+}
+
+/**
+ * Whether two fences are plausibly one diagram edited: the same type, and
+ * at least half the words of the smaller body (and at least one) shared.
+ * Words, not lines: renaming a node rewrites every line naming it (a
+ * three-line flowchart with one step renamed keeps one line in three, but
+ * most of its words), while two unrelated diagrams share few words beyond
+ * a chance `Start` or `End`, under half of either. Half is the line where
+ * more of the diagram stayed than changed.
+ */
+export function sameDiagram(before: string, after: string): boolean {
+	const a = shapeOf(before);
+	const b = shapeOf(after);
+	if (a.type === "" || a.type !== b.type) return false;
+	let shared = 0;
+	for (const w of a.words) if (b.words.has(w)) shared++;
+	return shared >= 1 && shared * 2 >= Math.min(a.words.size, b.words.size);
 }
 
 /** Whether any fence changed and has its old version to draw against. */

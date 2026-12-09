@@ -2738,6 +2738,31 @@ describe("MarkdownView: a changed ```mermaid fence (CAR-511)", () => {
 		await waitFor(() => expect(fencesOf(row)).toHaveLength(2));
 	});
 
+	it("a changed row with no pair (one fence edited, one added beside it): every fence still draws on its own, none merged", async () => {
+		const POLD = ["# Flow", "", ...fence("graph TD", "  Login --> Auth")];
+		const PNEW = [
+			"# Flow",
+			"",
+			...fence("graph TD", "  Login --> Verify"),
+			"",
+			...fence("graph TD", "  Pack --> Ship"),
+		];
+		const fx = docFixture(POLD, PNEW, [
+			{ key: "p1", old: [5, 7], new: [5, 12] },
+		]);
+		show(fx);
+		const root = await doc();
+		const row = rowOf(root, "p1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(3));
+		const drawn = fencesOf(row);
+		expect(drawn.some((d) => d.includes("Login --> Auth"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Login --> Verify"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Pack --> Ship"))).toBe(true);
+		expect(inlineOf(row)).toBeNull();
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalled();
+		expectCoverage(root, ["p1"]);
+	});
+
 	it("since view: before is the compared patch set's fence", async () => {
 		const fx = docFixture(MOLD, MNEW, MEDITS, { since: true });
 		show(fx, { from: 1 });
