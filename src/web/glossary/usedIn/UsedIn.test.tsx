@@ -37,6 +37,7 @@ const ENTITY: GlossaryEntry = {
 	synonyms: [],
 	definition: "One record.",
 	by: "human",
+	books: [],
 };
 
 const file = (index: number, path: string): FileView => ({
@@ -592,6 +593,7 @@ describe("UsedInSection", () => {
 						synonyms: [],
 						definition: "",
 						by: "human",
+						books: [],
 					},
 				],
 				revision: "g3",

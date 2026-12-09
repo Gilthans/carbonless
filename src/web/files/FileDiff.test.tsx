@@ -36,11 +36,12 @@ import {
 	resetShowInvisibles,
 	setShowInvisibles,
 } from "../code/Invisibles";
+import { UNDO_ARM_MS } from "../confirmArm";
 import { openComposer, resetComposers } from "../threads/newThreads";
 import { advanced, ignoreWhitespace, sideBySide } from "../viewSettings";
 import { contextRanges } from "./contextRanges";
 import type { DiffFind, DiffThreads } from "./DiffBody";
-import { FileDiff, marksRefused, UNDO_ARM_MS } from "./FileDiff";
+import { FileDiff, marksRefused } from "./FileDiff";
 import { LayoutToast } from "./LayoutToast";
 import type { Landing } from "./landing";
 import { rendererPicks } from "./renderers";

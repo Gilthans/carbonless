@@ -72,7 +72,7 @@ function api(url: string, path: string): string {
 
 async function define(
 	url: string,
-	seed: Omit<GlossaryEntry, "id" | "by">,
+	seed: Omit<GlossaryEntry, "id" | "by" | "books">,
 ): Promise<GlossaryEntry> {
 	const res = await fetch(api(url, "glossary"), {
 		method: "POST",

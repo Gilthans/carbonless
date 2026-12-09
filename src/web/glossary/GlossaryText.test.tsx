@@ -25,6 +25,7 @@ const entry = (id: string, term: string, synonyms: string[] = []) =>
 		synonyms,
 		definition: "",
 		by: "human",
+		books: [],
 	}) satisfies GlossaryEntry;
 
 const index = buildGlossaryIndex([

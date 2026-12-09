@@ -145,7 +145,18 @@ const E2E_MAP = [
 	// routes; the underlines, card and panel are its own spec's.
 	[
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
-		["glossary"],
+		["glossary", "glossary-books"],
+	],
+	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
+	[
+		/^src\/web\/glossary\/(?!.*\.test\.tsx?$)|^e2e\/glossary-books\.spec\.ts$/,
+		["glossary", "glossary-books"],
+	],
+	// Confirm on second click (Files changed's resets, the book menu's
+	// Remove and Delete): the specs that press an armed item.
+	[
+		/^src\/web\/confirmArm\.ts$/,
+		["files", "rereview", "bloom", "mobile", "glossary-books"],
 	],
 	// Used in (CAR-382): an entry's places, its section and the card's count.
 	[

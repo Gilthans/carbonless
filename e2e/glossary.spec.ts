@@ -45,7 +45,7 @@ const fixture: PrOptions = {
 /** New line numbers of ADDED's lines. */
 const LINE = (i: number) => BASE.length + 1 + i;
 
-type Seed = Omit<GlossaryEntry, "id" | "by"> & { id?: string };
+type Seed = Omit<GlossaryEntry, "id" | "by" | "books"> & { id?: string };
 const SEED: Seed[] = [
 	{
 		term: "EnrichmentWorker",

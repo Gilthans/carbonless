@@ -1261,6 +1261,48 @@ describe("glossary events", () => {
 	});
 });
 
+describe("book events (CAR-377)", () => {
+	const book = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+	const agent = { name: "fake-acp", version: "1.0.0", via: "mcp" as const };
+	const named = newEvent("book-named", "dan", { name: "Kafka" });
+	const aiNamed = newEvent("book-named", "dan", { name: "Infra", agent }, "ai");
+	const deleted = newEvent("book-deleted", "dan", {});
+	const restored = newEvent("book-restored", "dan", {});
+	const added = newEvent("glossary-book-added", "dan", { book });
+	const removed = newEvent(
+		"glossary-book-removed",
+		"dan",
+		{ book, agent },
+		"ai",
+	);
+
+	it("round-trip and pass the write rules", () => {
+		const all = [named, aiNamed, deleted, restored, added, removed];
+		expect(parseEventLines(msg(all))).toEqual(all);
+		for (const e of all) expect(() => validateForWrite(e)).not.toThrow();
+	});
+
+	it("drops and refuses what breaks the rules", () => {
+		const bad = [
+			{ ...named, name: "n".repeat(61) },
+			{ ...named, name: "  " },
+			{ ...named, name: 3 },
+			{ ...aiNamed, agent: undefined },
+			{ ...removed, agent: undefined },
+			{ ...added, book: "../meta" },
+			{ ...named, by: "auto" },
+			{ ...added, by: "auto" },
+		];
+		for (const e of bad) {
+			expect(
+				parseEventLines(msg([e])),
+				JSON.stringify(e).slice(0, 120),
+			).toEqual([]);
+			expect(() => validateForWrite(e as unknown as CrbEvent)).toThrow();
+		}
+	});
+});
+
 describe("cluster-layout and layout-carried", () => {
 	const agent = { name: "claude", version: "1" };
 	const cuts = [{ o: null, n: 4, by: "octo" }];

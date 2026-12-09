@@ -1,4 +1,5 @@
 import {
+	BookIcon,
 	ChevronLeftIcon,
 	PencilIcon,
 	ScreenFullIcon,
@@ -16,8 +17,9 @@ import {
 import { createPortal } from "react-dom";
 import { placeNear, Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { useGlossary } from "./api";
-import { openGlossary } from "./drawerStore";
+import { AlsoIn } from "./AlsoIn";
+import { otherBooks, useGlossary } from "./api";
+import { openBookView, openGlossary } from "./drawerStore";
 import { GlossaryText } from "./GlossaryText";
 import { UsedInCount } from "./usedIn/UsedIn";
 import { useGlossaryIndex } from "./useGlossaryIndex";
@@ -184,7 +186,7 @@ const ICON_BUTTON =
 
 function Card(props: { entry: string; anchor: HTMLElement }) {
 	const phone = !useMedia(NOT_PHONE);
-	const { entries } = useGlossary();
+	const { entries, hidden } = useGlossary();
 	const index = useGlossaryIndex();
 	// Links move the card to another entry; back returns.
 	const [stack, setStack] = useState([props.entry]);
@@ -340,6 +342,56 @@ function Card(props: { entry: string; anchor: HTMLElement }) {
 						/>
 					</div>
 				)}
+				{otherBooks(entry).length > 0 && (
+					// An edit here reaches every review that uses these books. Each
+					// name opens its book's view (the list filtered to it), as an
+					// entry's book chip does; many books shrink, each with its own
+					// ellipsis.
+					<p
+						data-testid="glossary-card-books"
+						// A phone's sheet: 40px taps, the line's margins tucked into
+						// the card's gaps (no further, or a neighbour takes the tap).
+						className={`flex min-w-0 items-center gap-1 text-xs text-muted ${phone ? "-my-1" : ""}`}
+					>
+						<BookIcon size={12} aria-hidden className="shrink-0" />
+						<span className="flex min-w-0 items-center overflow-hidden">
+							{otherBooks(entry).map((b, i) => (
+								<span key={b.id} className="flex min-w-0 items-center">
+									{i > 0 && (
+										<span aria-hidden className="shrink-0 px-1">
+											{" · "}
+										</span>
+									)}
+									<Tooltip content={`Open ${b.name}`} describe={false}>
+										{(trigger) => (
+											<button
+												type="button"
+												{...trigger}
+												data-testid="glossary-card-book"
+												data-book={b.id}
+												aria-label={`Open book ${b.name}`}
+												onClick={() => {
+													closeGlossaryCard();
+													openBookView(b.id);
+												}}
+												className={`min-w-0 truncate rounded-sm text-left hover:text-ink hover:underline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${phone ? "h-10" : ""}`}
+											>
+												{b.name}
+											</button>
+										)}
+									</Tooltip>
+								</span>
+							))}
+						</span>
+					</p>
+				)}
+				<AlsoIn
+					entry={entry.id}
+					hidden={hidden}
+					index={index}
+					onLink={(next) => setStack((s) => [...s, next])}
+					onFile={closeGlossaryCard}
+				/>
 				{stack.length > 1 && (
 					<button
 						type="button"
