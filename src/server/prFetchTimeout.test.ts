@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +29,10 @@ import { gitChildren } from "./git";
  * PR_FETCH_TIMEOUT_MS from git's start, killing git's tree and letting the
  * repo lock go, with an error of its own; the next open fetches again. The
  * remote is a real one that never answers (test/stall-remote.mjs as git's
- * ssh), and the timeout's minutes pass on a fake clock.
+ * ssh), and the timeout's minutes pass on a fake clock. Whether its
+ * process is gone is told by its connection to the test, never by its
+ * pid: Windows hands a dead process's pid to another one soon, so a pid
+ * that answers may be a stranger's (CAR-507).
  */
 
 // Real git and node processes: see GIT_TEST_TIMEOUTS.
@@ -40,15 +44,6 @@ const git = (cwd: string, ...args: string[]) =>
 		encoding: "utf8",
 		env: testGitEnv(),
 	}).trim();
-
-const alive = (pid: number): boolean => {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "EPERM";
-	}
-};
 
 /** Forward slashes: git's ssh command runs in sh, on Windows too. */
 const posix = (path: string) => path.replaceAll("\\", "/");
@@ -74,6 +69,11 @@ describe("a PR fetch GitHub never answers", () => {
 	let dir: string;
 	let pidFile: string;
 	let head: string;
+	let server: Server;
+	let port: number;
+	/** The stalled remote's processes whose connection closed: gone. */
+	let gone: Set<number>;
+	let sockets: Set<Socket>;
 	const saved: Record<string, string | undefined> = {};
 
 	/** The stalled remote's processes so far (one per connection). */
@@ -89,7 +89,26 @@ describe("a PR fetch GitHub never answers", () => {
 		// the timeout.
 		vi.waitFor(() => expect(stalls()).toHaveLength(n), { timeout: 10_000 });
 
-	beforeEach(() => {
+	beforeEach(async () => {
+		gone = new Set();
+		sockets = new Set();
+		server = createServer((socket) => {
+			sockets.add(socket);
+			let pid = 0;
+			let line = "";
+			socket.on("data", (chunk) => {
+				line += chunk.toString();
+				if (pid === 0 && line.includes("\n")) {
+					pid = Number(line.split("\n")[0]);
+				}
+			});
+			socket.on("error", () => {});
+			socket.on("close", () => {
+				gone.add(pid);
+			});
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		port = (server.address() as { port: number }).port;
 		resetFetchAuth();
 		forgetFetchHistory();
 		// The test's ssh command must be the one git runs.
@@ -120,20 +139,17 @@ describe("a PR fetch GitHub never answers", () => {
 			clone,
 			"config",
 			"core.sshCommand",
-			`"${posix(process.execPath)}" "${STALL}" "${posix(pidFile)}"`,
+			`"${posix(process.execPath)}" "${STALL}" "${posix(pidFile)}" ${port}`,
 		);
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	});
 
 	afterEach(async () => {
 		vi.useRealTimers();
-		for (const pid of stalls()) {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {
-				// Gone, as it should be.
-			}
-		}
+		// Never a kill by pid (a dead stall's pid may be a stranger's by
+		// now): a stall still running exits once its connection ends.
+		for (const socket of sockets) socket.destroy();
+		await new Promise<void>((r) => server.close(() => r()));
 		for (const [key, value] of Object.entries(saved)) {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
@@ -192,8 +208,13 @@ describe("a PR fetch GitHub never answers", () => {
 		await expect(
 			withRepoLock(clone, async () => "free", { timeoutMs: 0 }),
 		).resolves.toBe("free");
-		// What git started (the remote's command) went with it.
-		await vi.waitFor(() => expect(alive(stall)).toBe(false));
+		// What git started (the remote's command) went with it: its
+		// connection closed. Its end on a loaded runner: past waitFor's
+		// default 1 s (fake time moves 50 ms per check, after the timeout).
+		expect(stall).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(gone.has(stall)).toBe(true), {
+			timeout: 10_000,
+		});
 
 		// GitHub answers again: the next open fetches, and gets the PR.
 		vi.useRealTimers();
