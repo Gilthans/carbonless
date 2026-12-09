@@ -30,6 +30,32 @@ describe("a Markdown file over the size cap (CAR-365)", () => {
 	});
 });
 
+describe("a CSV (CAR-437)", () => {
+	it("shows as Table by default, Text when picked", () => {
+		expect(resolveRenderer(f("a.csv"), undefined)).toBe("table");
+		expect(resolveRenderer(f("a.csv"), "text")).toBe("text");
+	});
+	it("over the size cap on either side, Text whatever was picked", () => {
+		const big = f("a.csv", { oldSize: 600 * 1024 });
+		expect(resolveRenderer(big, undefined)).toBe("text");
+		expect(resolveRenderer(big, "table")).toBe("text");
+	});
+	it("a stored Table pick reads back (the picks' known ids)", () => {
+		rendererPicks.set("a.csv", "table");
+		try {
+			expect(rendererPicks.get("a.csv")).toBe("table");
+		} finally {
+			rendererPicks.reset();
+		}
+	});
+	it("is a lines renderer: boxes per cluster, comments on lines", () => {
+		expect(RENDERERS.find((r) => r.id === "table")).toMatchObject({
+			units: "lines",
+			anchors: ["file", "lines"],
+		});
+	});
+});
+
 describe("rendererChoices", () => {
 	it.each<[string, RendererFile, RendererId[]]>([
 		[
@@ -60,6 +86,25 @@ describe("rendererChoices", () => {
 			"a gone file's Markdown (lines only, CAR-269)",
 			f("a.md", { linesOnly: true, markdownBlocks: true }),
 			["markdown", "text"],
+		],
+		["a CSV (CAR-437)", f("data/a.csv"), ["table", "text"]],
+		["a TSV", f("a.TSV"), ["table", "text"]],
+		[
+			"a CSV under the cap",
+			f("a.csv", { oldSize: 512 * 1024, newSize: 10 }),
+			["table", "text"],
+		],
+		["a CSV over the cap", f("a.csv", { newSize: 512 * 1024 + 1 }), ["text"]],
+		[
+			"a binary CSV (no Table)",
+			f("a.csv", { binary: true }),
+			["binary", "image"],
+		],
+		["an LFS CSV", f("a.csv", { lfs: true }), ["text"]],
+		[
+			"a gone file's CSV (lines only)",
+			f("a.csv", { linesOnly: true }),
+			["table", "text"],
 		],
 		[
 			"a submodule at an image path",

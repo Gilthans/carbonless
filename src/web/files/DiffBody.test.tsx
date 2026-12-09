@@ -46,6 +46,8 @@ import {
 import { hiddenLines } from "./hiddenLines";
 import type { Landing } from "./landing";
 import { setPicks, setSplitPreview } from "./linePicks";
+import { buildTable } from "./renderers/table/csv";
+import { TableContext, type TableState } from "./renderers/table/TableCells";
 import type { CodeSpan } from "./selectionActions";
 import { ThreadBubble } from "./ThreadBubble";
 import type { Placements } from "./threadPlacement";
@@ -240,6 +242,8 @@ function setup(
 		agentPlacements?: Placements;
 		/** In a router (pieces that link: a changed thread's pane). */
 		router?: boolean;
+		/** The Table view's state (CAR-437): its rows drawn as cells. */
+		table?: TableState;
 	} = {},
 ) {
 	const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -327,8 +331,10 @@ function setup(
 			<AgentPlacingProvider
 				value={{ placements: opts.agentPlacements ?? null, until: null }}
 			>
-				{bodyOf(cs, find)}
-				{opts.twice && bodyOf(cs, find)}
+				<TableContext.Provider value={opts.table ?? null}>
+					{bodyOf(cs, find)}
+					{opts.twice && bodyOf(cs, find)}
+				</TableContext.Provider>
 			</AgentPlacingProvider>
 		</QueryClientProvider>
 	);
@@ -4289,5 +4295,109 @@ describe("DiffBody: a custom cluster layout (CAR-240)", () => {
 				);
 			}
 		}
+	});
+});
+
+describe("DiffBody in the Table view (CAR-437)", () => {
+	// Unified unless a test says otherwise, whatever an earlier one left.
+	beforeEach(() => {
+		localStorage.clear();
+		sideBySide.reset();
+		showInvisibles.reset();
+		ignoreWhitespace.reset();
+	});
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+		sideBySide.reset();
+	});
+
+	/** A join (CAR-130): three lines joined into one, around unchanged lines. */
+	const OLD = [
+		"a,b",
+		"const total = items",
+		"  .map(price)",
+		"  .reduce(sum, 0);",
+		"x,y",
+	];
+	const NEW = ["a,b", "const total = items.map(price).reduce(sum, 1);", "x,y"];
+	const joinHunks: FileHunks = {
+		newLineCount: NEW.length,
+		hunks: [
+			{
+				oldStart: 1,
+				oldCount: OLD.length,
+				newStart: 1,
+				newCount: NEW.length,
+				lines: [
+					{ kind: "context", oldNo: 1, newNo: 1, text: "a,b" },
+					...OLD.slice(1, 4).map(
+						(text, i): DiffLine => ({
+							kind: "del",
+							oldNo: i + 2,
+							text,
+							clusterKey: "j",
+						}),
+					),
+					{ kind: "add", newNo: 2, text: NEW[1] as string, clusterKey: "j" },
+					{ kind: "context", oldNo: 5, newNo: 3, text: "x,y" },
+				],
+			},
+		],
+	};
+	const joinClusters = [
+		cluster("j", {
+			oldStart: 2,
+			oldCount: 3,
+			newStart: 2,
+			newCount: 1,
+			lines: 4,
+		}),
+	];
+	const ready = (): TableState => {
+		const table = buildTable({ old: OLD, new: NEW }, ",");
+		if (!table) throw new Error("no table");
+		return { status: "ready", table };
+	};
+
+	it("draws no split/join bracket, side by side too: its rows are laid out by record", async () => {
+		// Side by side, where Text's rows draw the bracket in their cells.
+		sideBySide.set(true);
+		const text = setup({ hunks: joinHunks, clusters: joinClusters });
+		await waitFor(() => expect(text.rows().length).toBeGreaterThan(0));
+		// Text draws the join's bracket (the control case).
+		await waitFor(() =>
+			expect(
+				document.querySelectorAll('[data-testid="group-bracket"]').length,
+			).toBeGreaterThan(0),
+		);
+		cleanup();
+		const table = setup({
+			hunks: joinHunks,
+			clusters: joinClusters,
+			table: ready(),
+		});
+		await waitFor(() => expect(table.rows().length).toBeGreaterThan(0));
+		expect(document.querySelector("[data-csv-cells]")).not.toBeNull();
+		expect(
+			document.querySelectorAll('[data-testid="group-bracket"]'),
+		).toHaveLength(0);
+	});
+
+	it("an unchanged row's thread shows one bubble, not one per side", async () => {
+		const t = setup({
+			hunks: joinHunks,
+			clusters: joinClusters,
+			table: ready(),
+			threads: [thread("RIGHT", 3)],
+		});
+		await waitFor(() => expect(t.rows().length).toBeGreaterThan(0));
+		const row = document.querySelector<HTMLElement>(
+			'[data-testid="diff-line"][data-kind="context"][data-new-no="3"]',
+		);
+		if (!row) throw new Error("no row");
+		await waitFor(() =>
+			expect(within(row).getAllByTestId("thread-bubble")).toHaveLength(1),
+		);
 	});
 });

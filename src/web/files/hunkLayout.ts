@@ -9,8 +9,12 @@ import {
 	type LayoutSegment,
 	layoutSegments,
 } from "./layoutRuns";
+import type { CsvTable } from "./renderers/table/csv";
+import { keyedRows } from "./renderers/table/rows";
 import { layoutRows, type SideRow } from "./sideBySide";
 import { type DiffRow, hunkView, type ViewRun } from "./whitespace";
+
+const NO_GROUPS: ReadonlyMap<DiffLine, GroupSpan> = new Map();
 
 /**
  * What a hunk's rows are made of, as the page draws them (DiffBody's
@@ -60,6 +64,9 @@ export interface HunkLayout {
  * run is laid out by the hunk's partners. A custom layout (`layout`, the
  * full diff only) cuts the runs at its boundaries (layoutRuns.ts);
  * `before` holds the layout clusters already drawn above this hunk.
+ * The Table view (`table`, CAR-437) lays a pair on one row in unified
+ * too, and once parsed pairs a record's removed and added line by its key
+ * (keyedRows); it draws no split/join group brackets.
  */
 export function hunkLayout(
 	lines: DiffLine[],
@@ -67,6 +74,7 @@ export function hunkLayout(
 	view: "unified" | "side-by-side",
 	pieces?: ReadonlyMap<DiffLine, SincePiece> | null,
 	layout?: { of: LayoutOf; before?: Iterable<string> },
+	table?: { parsed: CsvTable | null },
 ): HunkLayout {
 	const starts = pieces
 		? new Set(lines.filter((l) => pieces.has(l)))
@@ -85,12 +93,16 @@ export function hunkLayout(
 				layout: seg?.layout,
 				first: seg?.first === true,
 				side:
-					view === "side-by-side" ? layoutRows(run.rows, shown.partners) : null,
+					view === "side-by-side" || table
+						? ((table?.parsed &&
+								keyedRows(run.rows, table.parsed, shown.partners)) ??
+							layoutRows(run.rows, shown.partners))
+						: null,
 			};
 		}),
 		items: shown.items,
 		// Each split or joined line's place in its group as shown (its
-		// bracket piece) and the group's label (CAR-130).
-		groups: groupSpans(shown.items, view),
+		// bracket piece) and the group's label (CAR-130); none in Table.
+		groups: table ? NO_GROUPS : groupSpans(shown.items, view),
 	};
 }

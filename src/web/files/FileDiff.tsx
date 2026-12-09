@@ -112,6 +112,8 @@ import {
 	MarkdownView,
 } from "./renderers/markdown/MarkdownView";
 import { MermaidParts } from "./renderers/mermaid/MermaidView";
+import { TableContext, TableHeader } from "./renderers/table/TableCells";
+import { useTableState } from "./renderers/table/useTable";
 import {
 	imageModesOf,
 	pressedView,
@@ -766,6 +768,15 @@ export function FileDiff(props: {
 		landing: props.landing,
 	});
 	const { viewed, renderer, asText, viewSwitch } = view;
+	// The Table view's document (CAR-437), parsed; Text when it can't be.
+	const table = useTableState({
+		enabled: expanded && renderer === "table",
+		revision,
+		index: file.index,
+		path: file.path,
+		from: props.since,
+	});
+	useTableFallback(table.failed, view.onTableFailed);
 	// The image view's state, for its box (ViewBox).
 	const [imageState, setImageState] = useState<ImageState>();
 	// The image renderer reads no lines: its review rows and threads are
@@ -808,7 +819,8 @@ export function FileDiff(props: {
 	const hunksPending =
 		renderer !== "image" &&
 		(hunks.isPending ||
-			(markdown && documentLength > 0 && documentLines.isPending));
+			(markdown && documentLength > 0 && documentLines.isPending) ||
+			table.state?.status === "pending");
 	const hunkData = linesHidden ? null : (hunks.data ?? null);
 	// Opened by a move-on, its lines (or what shows instead) arrive under the
 	// pointer once read: just as unseen, so they restart the wait for marks.
@@ -1528,31 +1540,37 @@ export function FileDiff(props: {
 
 	// Today's body (text, binary), or with its lines hidden (an image, a
 	// rendered Markdown file).
+	// In the Table view its rows show cells (TableContext, CAR-437). The
+	// provider is always there, so a switch keeps the rows (CAR-345).
 	const body = (linesHidden?: true) => (
-		<DiffBody
-			lead={lead}
-			file={file}
-			revision={revision}
-			// Hidden while the answer is on its way, too (CAR-503).
-			fileLevelHidden={!wholeMarks && props.sinceInfo?.fileLevelSince !== true}
-			onToggle={toggle}
-			onCrossOff={crossOff}
-			onMark={mark}
-			landing={props.landing}
-			threads={props.threads}
-			headSure={props.headSure}
-			find={props.find}
-			from={props.since}
-			kinds={props.sinceInfo?.kinds}
-			onSinceMark={sinceMark}
-			sinceMarks={props.sinceMarks}
-			readOnly={readOnly}
-			linesHidden={linesHidden}
-			linesElsewhere={linesHidden && markdown}
-			sincePieces={props.sincePieces}
-			sinceAnswer={sinceAnswer}
-			marksWaiting={carriesWait}
-		/>
+		<TableContext.Provider value={table.state}>
+			<DiffBody
+				lead={lead}
+				file={file}
+				revision={revision}
+				// Hidden while the answer is on its way, too (CAR-503).
+				fileLevelHidden={
+					!wholeMarks && props.sinceInfo?.fileLevelSince !== true
+				}
+				onToggle={toggle}
+				onCrossOff={crossOff}
+				onMark={mark}
+				landing={props.landing}
+				threads={props.threads}
+				headSure={props.headSure}
+				find={props.find}
+				from={props.since}
+				kinds={props.sinceInfo?.kinds}
+				onSinceMark={sinceMark}
+				sinceMarks={props.sinceMarks}
+				readOnly={readOnly}
+				linesHidden={linesHidden}
+				linesElsewhere={linesHidden && markdown}
+				sincePieces={props.sincePieces}
+				sinceAnswer={sinceAnswer}
+				marksWaiting={carriesWait}
+			/>
+		</TableContext.Provider>
 	);
 
 	return (
@@ -1824,7 +1842,20 @@ export function FileDiff(props: {
 						below={body(true)}
 					/>
 				) : (
-					linesView(switchRow && viewSwitch(imageModes), body())
+					linesView(
+						switchRow && (
+							<>
+								{viewSwitch(imageModes)}
+								{table.state?.status === "ready" && (
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
+								)}
+							</>
+						),
+						body(),
+					)
 				))}
 		</section>
 	);
@@ -1921,6 +1952,8 @@ function useFileView(props: {
 	// hit its rendered text doesn't show (a link's URL); a thread link
 	// still lands on its exact line in Text, as does a document Rendered
 	// can't show whole.
+	// The Table view (CAR-437) shows every line as Text's rows do, a find's
+	// hits drawn in its cells: a find's step and a thread link land there.
 	const asText = useLineTargetText(
 		(resolved === "image" ||
 			resolved === "markdown" ||
@@ -1929,7 +1962,13 @@ function useFileView(props: {
 		resolved === "markdown" ? undefined : props.find,
 		props.landing,
 	);
-	const renderer = asText.on ? "text" : resolved;
+	// Table gave way to Text by itself (the file can't be read or parsed
+	// whole): Text, and the Table button says why, for this file's mount.
+	const [tableFailed, setTableFailed] = useState<string>();
+	const renderer =
+		asText.on || (resolved === "table" && tableFailed !== undefined)
+			? "text"
+			: resolved;
 	// The Rendered view's find steps: the one this file was mounted with
 	// (a new snapshot's remount) and the one it sent to Text are spent, so
 	// Rendered picked again after that switch never bounces back; a fresh
@@ -1968,7 +2007,11 @@ function useFileView(props: {
 	// renderer. A pick only changes the view: never a review state.
 	const viewSwitch = (modes: boolean) => (
 		<ViewSwitch
-			options={viewOptions(file, modes)}
+			options={viewOptions(file, modes).map((o) =>
+				o.renderer === "table" && tableFailed !== undefined
+					? { ...o, disabled: tableFailed }
+					: o,
+			)}
 			pressed={pressedView(renderer, mode, modes)}
 			onPick={pickView}
 			warn={Object.keys(warn).length > 0 ? warn : undefined}
@@ -1980,6 +2023,8 @@ function useFileView(props: {
 		renderer,
 		asText,
 		viewSwitch,
+		/** The Table view couldn't show the file: Text, saying why. */
+		onTableFailed: setTableFailed,
 		/**
 		 * MermaidParts' mode (Inline, or Side by side), and its reports: a
 		 * diagram that couldn't be drawn, Inline that fell back (the reason).
@@ -2000,6 +2045,16 @@ function useFileView(props: {
 			},
 		},
 	};
+}
+
+/** The Table view's document can't be shown whole: Text, saying why (once). */
+function useTableFallback(
+	failed: string | undefined,
+	onFailed: (why: string) => void,
+) {
+	useEffect(() => {
+		if (failed !== undefined) onFailed(failed);
+	}, [failed, onFailed]);
 }
 
 /**
@@ -2290,6 +2345,14 @@ export function GoneFile(props: {
 	});
 	const { renderer, viewSwitch } = view;
 	const markdown = renderer === "markdown";
+	const table = useTableState({
+		enabled: expanded && renderer === "table",
+		revision: props.revision,
+		index: props.index,
+		path: props.path,
+		from: props.since,
+	});
+	useTableFallback(table.failed, view.onTableFailed);
 	const sideBySideOn = sideBySide.use();
 	// The same read DiffBody makes (one query): its lines arriving restart
 	// a move-on's wait for marks.
@@ -2435,27 +2498,31 @@ export function GoneFile(props: {
 		);
 	// The interdiff's lines (Text), or with its lines hidden under the
 	// Rendered view, which shows them on its blocks.
+	// In the Table view its rows show cells (TableContext, CAR-437). The
+	// provider is always there, so a switch keeps the rows (CAR-345).
 	const body = (
 		linesHidden?: true,
 		elsewhere: boolean | undefined = linesHidden,
 	) => (
-		<DiffBody
-			file={file}
-			revision={props.revision}
-			onToggle={() => {}}
-			onCrossOff={() => {}}
-			from={props.since}
-			kinds={props.info?.kinds}
-			onSinceMark={sinceMark}
-			sinceMarks={props.sinceMarks}
-			readOnly={props.readOnly}
-			find={props.find}
-			threads={props.threads}
-			headSure={props.headSure}
-			gone
-			linesHidden={linesHidden}
-			linesElsewhere={elsewhere}
-		/>
+		<TableContext.Provider value={table.state}>
+			<DiffBody
+				file={file}
+				revision={props.revision}
+				onToggle={() => {}}
+				onCrossOff={() => {}}
+				from={props.since}
+				kinds={props.info?.kinds}
+				onSinceMark={sinceMark}
+				sinceMarks={props.sinceMarks}
+				readOnly={props.readOnly}
+				find={props.find}
+				threads={props.threads}
+				headSure={props.headSure}
+				gone
+				linesHidden={linesHidden}
+				linesElsewhere={elsewhere}
+			/>
+		</TableContext.Provider>
 	);
 	return (
 		<section
@@ -2580,7 +2647,17 @@ export function GoneFile(props: {
 					/>
 				) : (
 					linesView(
-						viewOptions(view.viewed, false).length > 0 && viewSwitch(false),
+						viewOptions(view.viewed, false).length > 0 && (
+							<>
+								{viewSwitch(false)}
+								{table.state?.status === "ready" && (
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
+								)}
+							</>
+						),
 						body(),
 					)
 				))}
