@@ -998,7 +998,12 @@ test("the since view: a selection in a cell comments on its line, spans and term
 	const s = await startCrb();
 	await defineTerm(s.url, "item24");
 	await openFiles(page, s.url);
-	await openTable(page);
+	// PS1 reviewed: the head's view offers the since view.
+	const first = await openTable(page);
+	await marksReady(page, first);
+	await first.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	p.moveHead({
 		message: "reprice",
 		files: {
