@@ -343,7 +343,7 @@ describe("a selection in cells maps to its line's characters", () => {
 	});
 
 	it("a BOM line: its cells' columns past the BOM", () => {
-		const text = "﻿id,name";
+		const text = "\uFEFFid,name";
 		const t = tableOf([], [text, "1,x"]);
 		const { container } = render(
 			<LineCellsView
