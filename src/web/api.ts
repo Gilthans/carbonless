@@ -358,6 +358,15 @@ export const postReply = (threadId: string, req: ReplyRequest) =>
 export const postThread = (req: NewThreadRequest) =>
 	post<NewThreadAnswer>("/api/threads", req);
 
+/**
+ * The thread a post under `clientId` started, found on GitHub, never
+ * posted (CAR-502); null when GitHub has none.
+ */
+export const findThread = (clientId: string) =>
+	request<{ answer: NewThreadAnswer | null }>(
+		`/api/threads/started/${encodeURIComponent(clientId)}`,
+	);
+
 /** Resolves or unresolves the thread on GitHub. */
 export const postResolved = (threadId: string, req: ResolveRequest) =>
 	post<ThreadUpdate>(
