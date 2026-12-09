@@ -11,6 +11,12 @@ export interface FilesSearch {
 	path?: string;
 	line?: number;
 	side?: "LEFT" | "RIGHT";
+	/**
+	 * A range's last line (GitHub's `#L10-L20`), on `endSide` when that is
+	 * another side than `side`. Only with `line`.
+	 */
+	end?: number;
+	endSide?: "LEFT" | "RIGHT";
 	moved?: boolean;
 	/**
 	 * A moved line's commit, the one its number counts on: the since view
@@ -48,6 +54,13 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	const line = positive(raw.line);
 	if (line !== undefined) out.line = line;
 	if (raw.side === "LEFT" || raw.side === "RIGHT") out.side = raw.side;
+	const end = positive(raw.end);
+	if (line !== undefined && end !== undefined) {
+		out.end = end;
+		if (raw.endSide === "LEFT" || raw.endSide === "RIGHT") {
+			out.endSide = raw.endSide;
+		}
+	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {
 		out.moved = true;
 	}
@@ -163,4 +176,28 @@ export function earlierRow(
 	if (landing.side === "LEFT" || landing.commit !== early.head) return null;
 	const row = early.row(landing.line);
 	return row === null ? null : { old: true, line: row };
+}
+
+/**
+ * Where a landing goes: a file of the diff (landingFile); else, for a
+ * link with no line (Used in's row, CAR-382), a since view's gone file,
+ * opened at its top; else nowhere (the "not in this diff" hint). A thread
+ * or agent link with a line to a gone file keeps the hint: its rows
+ * aren't numbered for a landing. `wait`: the since view's answer, which
+ * says which files are gone, is on its way and could change that.
+ */
+export function landingTarget(
+	files: FileView[],
+	gone: readonly { index: number; path: string }[],
+	search: FilesSearch,
+	sinceWaiting: boolean,
+):
+	| { wait: true }
+	| { wait?: false; file?: FileView; gone?: { index: number } } {
+	const file = landingFile(files, search);
+	if (file) return { file };
+	if (search.line !== undefined) return {};
+	const goneFile = gone.find((g) => g.path === search.path);
+	if (goneFile) return { gone: goneFile };
+	return sinceWaiting ? { wait: true } : {};
 }

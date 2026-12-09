@@ -14,6 +14,8 @@ export interface OpenRequest {
 	head?: HeadSpec;
 	asOf?: string;
 	viewer?: string;
+	/** An earlier review of the PR, read-only (CAR-334: before a Reset to preset). */
+	review?: string;
 }
 
 /** No clone in the cache has a review by this id (HTTP 404). */
@@ -97,7 +99,7 @@ export class SessionRegistry {
 		} = {},
 	) {
 		this.#idleMs = options.idleMs ?? IDLE_MS;
-		this.#now = options.now ?? Date.now;
+		this.#now = options.now ?? (() => Date.now());
 		this.viewers = options.viewers ?? new ViewerCache();
 		this.#timer = setInterval(
 			() => void this.sweep(),
@@ -126,6 +128,7 @@ export class SessionRegistry {
 			req.head ?? null,
 			req.asOf ?? null,
 			req.viewer ?? null,
+			req.review ?? null,
 		]);
 		const known = this.#idOf.get(key);
 		const entry = known === undefined ? undefined : this.#open.get(known);
@@ -149,6 +152,7 @@ export class SessionRegistry {
 					viewer: req.viewer,
 					viewers: this.viewers,
 					reuseOpenHead: true,
+					...(req.review ? { review: req.review } : {}),
 				},
 			).catch((error: unknown) => {
 				throw asRefusal(error);
@@ -175,6 +179,34 @@ export class SessionRegistry {
 		};
 		run.then(forget, forget);
 		return join(run);
+	}
+
+	/** Whether review `current` replaced `old` by Reset to preset, through any number of resets. */
+	async #resetFrom(current: string, old: string): Promise<boolean> {
+		let at: string | undefined = current;
+		for (let i = 0; at && i < 64; i++) {
+			const found = await findReviewById(cacheDir(), at);
+			at = found?.review.resetFrom;
+			if (at === old) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Reset to preset of review `id` (CAR-334): the new review's id. The old
+	 * session is closed and forgotten, so the PR's next open is the new one.
+	 */
+	async resetToPreset(id: string): Promise<{ id: string }> {
+		const session = await this.get(id);
+		const result = await session.resetToPreset();
+		if (result.id !== id) {
+			this.#open.delete(id);
+			for (const [key, known] of this.#idOf) {
+				if (known === id) this.#idOf.delete(key);
+			}
+			void this.#closeLater(session);
+		}
+		return result;
 	}
 
 	/** Closes `session`, out of #open already, tracked until it has closed. */
@@ -244,6 +276,15 @@ export class SessionRegistry {
 				...(asOf ? { asOf } : {}),
 			});
 			if (session.id !== id) {
+				// A review a Reset to preset replaced (CAR-334): read-only.
+				if (await this.#resetFrom(session.id, id)) {
+					return (
+						await this.open({
+							pr: `${pr.owner}/${pr.repo}#${pr.number}`,
+							review: id,
+						})
+					).session;
+				}
 				throw new UnknownReviewError(
 					`Review ${id} is no longer the one of ${pr.owner}/${pr.repo}#${pr.number}`,
 				);

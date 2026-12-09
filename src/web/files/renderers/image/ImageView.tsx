@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { imageTypeOf, isImagePath } from "../../../../shared/imageTypes";
 import type { FileView } from "../../../../shared/types";
-import { blobUrl } from "../../../api";
+import { blobUrl, rereadReview } from "../../../api";
 import { imageMode } from "../../../viewSettings";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
 import { ImageCompare } from "./ImageCompare";
@@ -122,19 +122,23 @@ export function ImageParts(
 	const once = from === undefined && file.sameBlob === true;
 	// The full diff's old size isn't the interdiff's old side's.
 	const oldBytes = from === undefined ? file.oldSize : undefined;
+	const queryClient = useQueryClient();
+	// A first 409 reads the review again and asks once more (CAR-489).
+	const reread = () => rereadReview(queryClient);
 	const before = useImageSide(once ? null : oldUrl, oldBytes, true, {
 		svg,
 		mayBeAbsent,
+		reread,
 	});
 	const after = useImageSide(newUrl, file.newSize, true, {
 		svg,
 		mayBeAbsent,
+		reread,
 	});
 	const mode = imageMode.use();
 	const [actual, setActual] = useState(false);
 
 	const stale = before.state === "stale" || after.state === "stale";
-	const queryClient = useQueryClient();
 	useEffect(() => {
 		if (stale) reloadStale(queryClient);
 	}, [stale, queryClient]);

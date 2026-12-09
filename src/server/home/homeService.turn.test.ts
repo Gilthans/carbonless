@@ -236,13 +236,20 @@ describe("HomeService.turnCounts", () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: turnPrs() } },
 			// acme/web isn't in the scenario: its list read fails.
+			// acme/api's read held: its answer comes after the failure, as the
+			// reads race otherwise (CAR-494).
+			hold: ["home:acme/api"],
 		});
 		const { home } = service(["acme/api", "acme/web"]);
 		await home.turnCounts();
 		await expect
 			.poll(async () => (await home.turnCounts()).failed, POLL)
 			.toBe(1);
-		expect(await home.turnCounts()).toMatchObject({
+		// Pending still, for acme/api alone.
+		expect((await home.turnCounts()).pending).toBe(true);
+		release(fx.path, "home:acme/api");
+		// Once it answers, the failed repo keeps nothing pending.
+		expect(await settled(home)).toMatchObject({
 			pending: false,
 			failed: 1,
 			mine: 1,

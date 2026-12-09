@@ -5,6 +5,7 @@ import {
 	QueryObserver,
 } from "@tanstack/react-query";
 import {
+	type AnyRouter,
 	createMemoryHistory,
 	createRootRoute,
 	createRoute,
@@ -35,6 +36,8 @@ import { LANDED_MS } from "./DiffBody";
 import { FilesPage, MISSING_HINT_MS } from "./FilesPage";
 import { findState } from "./find/findState";
 import { parseFilesSearch } from "./landing";
+import { setPicks } from "./linePicks";
+import { threadFocus } from "./threadFocus";
 
 /** FileDiff's renders: the floating Files button's flips must not add any. */
 const fileDiffRenders = vi.hoisted(() => ({ count: 0 }));
@@ -109,6 +112,8 @@ const noHunks = { newLineCount: 0, hunks: [] };
 
 /** The query client of the page last rendered. */
 let lastClient: QueryClient;
+/** The router of the page last rendered. */
+let lastRouter: AnyRouter;
 
 function renderPage(
 	responses: Record<
@@ -160,6 +165,7 @@ function renderPage(
 		parseSearch,
 		stringifySearch,
 	});
+	lastRouter = router as unknown as AnyRouter;
 	const page = (
 		<AppHeaderHeight.Provider value={appHeader}>
 			<RouterProvider router={router} />
@@ -181,6 +187,7 @@ describe("FilesPage", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		setPicks(null);
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
@@ -990,6 +997,174 @@ describe("FilesPage", () => {
 				"Old line 2 is from another commit",
 			);
 			expect(document.querySelector("tr[data-landed]")).toBeNull();
+		});
+
+		it("a line-less link to a path not in the since view waits for its answer quietly: a thread's card isn't asked yet (CAR-382)", async () => {
+			const asked = vi.spyOn(threadFocus, "request");
+			const ps = (number: number, head: string, revision: string) => ({
+				number,
+				head: head.repeat(40),
+				mergeBase: "c".repeat(40),
+				revision,
+			});
+			renderPage(
+				{
+					"/api/session": () => ({
+						status: 200,
+						body: {
+							...session,
+							patchsets: [ps(1, "a", "p1"), ps(2, "b", "r1")],
+						},
+					}),
+					"/api/review": () => ({
+						status: 200,
+						body: { ...emptyReview, files: [oneFile] },
+					}),
+					"/api/files/0/hunks": () => ({ status: 200, body: hunks }),
+					// The since answer (which files are gone) is held.
+					"/api/rereview": () => new Promise<Response>(() => {}),
+				},
+				0,
+				"/files?path=elsewhere.txt&thread=PRRT_one",
+			);
+			await screen.findByRole("region", { name: "a.txt" });
+			await act(() => quietFor(30, "a landing that should wait"));
+			expect(asked).not.toHaveBeenCalled();
+			expect(screen.queryByTestId("landing-hint")).toBeNull();
+		});
+
+		it("the page's own address writes re-render no file's diff (CAR-449)", async () => {
+			land("path=b.txt&line=2&side=RIGHT");
+			await row("b.txt", "data-landed");
+			const id = "01testreview0000000000000a";
+			// Let the landing's own write and its resolution settle.
+			await vi.waitFor(() =>
+				expect(lastRouter.state.resolvedLocation?.href).toBe(
+					lastRouter.latestLocation.href,
+				),
+			);
+			// Settled: no render pending.
+			await act(async () => {});
+			const before = fileDiffRenders.count;
+			for (const path of ["a.txt", "b.txt", "a.txt"]) {
+				await act(() =>
+					lastRouter.navigate({
+						to: "/r/$id/files",
+						params: { id },
+						search: { path },
+						replace: true,
+						state: { crbOwn: true } as never,
+					}),
+				);
+			}
+			await quietFor(50, "a diff re-rendered by the writes");
+			expect(fileDiffRenders.count).toBe(before);
+		});
+
+		it("a link followed while the reader picks a line elsewhere lands; the pick's write never overwrites it before it resolves (CAR-449)", async () => {
+			land("");
+			await section("a.txt");
+			const id = "01testreview0000000000000a";
+			const link = { path: "b.txt", line: 2, side: "RIGHT" as const };
+			// The link, not yet resolved, and a pick in a.txt at once.
+			const going = lastRouter.navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search: link,
+			});
+			act(() =>
+				setPicks({
+					path: "a.txt",
+					anchor: { side: "RIGHT", line: 2, len: 1, hunk: "h0", path: "a.txt" },
+					focus: { side: "RIGHT", line: 2, len: 1, hunk: "h0", path: "a.txt" },
+					lines: [
+						{ side: "RIGHT", line: 2, len: 1, hunk: "h0", path: "a.txt" },
+					],
+				}),
+			);
+			await act(() => going);
+			const landed = await row("b.txt", "data-landed");
+			expect(landed.dataset.newNo).toBe("2");
+			await vi.waitFor(() =>
+				expect(
+					parseFilesSearch(
+						lastRouter.state.location.search as Record<string, unknown>,
+					),
+				).toMatchObject(link),
+			);
+		});
+
+		it("a link that comes while another comparison's files load lands once they're in, whatever the page writes meanwhile (CAR-449)", async () => {
+			vi.stubGlobal("scrollTo", vi.fn());
+			const ps = (number: number) => ({
+				number,
+				head: String(number).repeat(40),
+				mergeBase: "0".repeat(40),
+				revision: `r${number}`,
+				baseBranch: "main",
+				startedAt: 1,
+				since: number === 1 ? null : number - 1,
+				shape: null,
+				commits: 1,
+			});
+			const earlier = heldJson();
+			let reads = 0;
+			renderPage({
+				"/api/session": () => ({
+					status: 200,
+					body: {
+						...session,
+						snapshotHead: "2".repeat(40),
+						currentHead: "2".repeat(40),
+						patchset: 2,
+						patchsets: [ps(1), ps(2)],
+					},
+				}),
+				"/api/review": () =>
+					reads++ === 0
+						? {
+								status: 200,
+								body: {
+									...emptyReview,
+									revision: "r2",
+									patchset: 2,
+									files: [oneFile, otherFile],
+								},
+							}
+						: earlier.response,
+				"/api/files/0/hunks": () => ({ status: 200, body: hunks }),
+				"/api/files/1/hunks": () => ({ status: 200, body: hunks }),
+			});
+			await section("a.txt");
+			// The link: patch set 1, whose files are held.
+			const id = "01testreview0000000000000a";
+			const link = { ps: 1, path: "b.txt", line: 2, side: "RIGHT" as const };
+			await act(() =>
+				lastRouter.navigate({
+					to: "/r/$id/files",
+					params: { id },
+					search: link,
+				}),
+			);
+			await waitFor(() => expect(reads).toBe(2));
+			// The page's own write meanwhile (a comparison's rewrite, say).
+			await act(() =>
+				lastRouter.navigate({
+					to: "/r/$id/files",
+					params: { id },
+					search: link,
+					replace: true,
+					state: { crbOwn: true } as never,
+				}),
+			);
+			earlier.release({
+				...emptyReview,
+				revision: "r1",
+				patchset: 1,
+				files: [oneFile, otherFile],
+			});
+			const landed = await row("b.txt", "data-landed");
+			expect(landed.dataset.newNo).toBe("2");
 		});
 
 		it("says when the file isn't in the diff, for a while", async () => {

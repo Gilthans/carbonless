@@ -1,5 +1,7 @@
+import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
+import type { DroppedMark } from "./preset/file.js";
 import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 
@@ -153,6 +155,8 @@ export interface Snapshot {
 	files: FileSummary[];
 }
 
+export type { StoredLayout } from "./layout.js";
+
 export interface DiffLine {
 	kind: "context" | "add" | "del";
 	oldNo?: number;
@@ -176,6 +180,13 @@ export interface DiffLine {
 	 * cluster side by side stay runs of their own (lineRuns).
 	 */
 	blockPiece?: number;
+	/**
+	 * The since view's layout cut only (CAR-240, pieces.ts cutRunsAtLayout):
+	 * the line's stretch among those its run of one cluster's lines was cut
+	 * into at the viewed snapshot's cluster layout, so each stretch is a run,
+	 * and a piece, of its own (lineRuns).
+	 */
+	layoutPiece?: number;
 	/**
 	 * The since view's removed lines with `baseNo` null only: the line's
 	 * number on the compared (earlier) patch set's head, an added line of
@@ -248,6 +259,14 @@ export interface FileHunks {
 	 * lines, so all `newLineCount` of them are one gap (gaps.ts).
 	 */
 	wholeGap?: true;
+	/**
+	 * The since view's only: the snapshot's file-level cluster of the file
+	 * (a mode, a binary, a submodule pointer, a rename) is this view's to
+	 * show: its change is new since the compared patch set, or there is no
+	 * interdiff (every change is). Without, it is the full diff's alone
+	 * (CAR-444). With the hunks, so its row comes with them (CAR-503).
+	 */
+	fileLevelShown?: true;
 }
 
 /**
@@ -304,6 +323,11 @@ export interface FileView extends Omit<FileSummary, "clusters"> {
 	reviewed: boolean;
 	/** Every cluster is crossed off: the file counts as crossed off. */
 	crossedOff: boolean;
+	/**
+	 * The stored layout of this file in this patch set (raw; layout.ts
+	 * applies it).
+	 */
+	layout?: StoredLayout;
 }
 
 export interface Counts {
@@ -489,7 +513,7 @@ export interface PrOverview {
 	 * "on", or why this session can't write to GitHub: an as-of view, or
 	 * `--viewer` someone other than the gh login.
 	 */
-	writes: "on" | "as-of" | "viewer";
+	writes: "on" | "as-of" | "viewer" | "old-review";
 	/**
 	 * Whether a new comment may go on LEFT lines: false when GitHub's merge
 	 * base for the snapshot's head (compare of the PR's base commit and it)
@@ -781,7 +805,9 @@ export interface WriteError {
 		| "gone"
 		| "invalid"
 		| "changed"
-		| "stale";
+		| "stale"
+		| "preset"
+		| "read-only";
 	url?: string;
 	/** "changed" (an edit, 409): the comment as GitHub has it now. */
 	current?: ThreadComment;
@@ -1238,6 +1264,11 @@ export interface RereviewAnswer {
 		index: number;
 		path: string;
 		conflict: boolean;
+		/**
+		 * The since patch set's cluster layout of this file as the start would
+		 * carry it (CAR-240): previewed on a head that is no patch set yet.
+		 */
+		layout?: StoredLayout;
 		clusters: {
 			key: string;
 			kind: ClusterKind;
@@ -1330,7 +1361,47 @@ export interface PlacementsAnswer {
 	complete?: boolean;
 }
 
+/**
+ * A PR preset's state for the reviewer (CAR-334): the Overview banner's
+ * facts. `applied`: the review holds the preset's tagged writes;
+ * `available`: it was started without them; `error`: it couldn't load.
+ */
+export interface PresetInfo {
+	/** The case: the preset branch's name without `crb-preset/`. */
+	name: string;
+	state: "applied" | "available" | "error";
+	/** The applied preset commit's short OID. */
+	commit: string | null;
+	/** When the preset was applied (ms). */
+	appliedAt: number | null;
+	patchsets: { applied: number; of: number } | null;
+	/** The reviewer changed something since the preset applied. */
+	changed: boolean;
+	/** The preset branch moved on; null while that is checked. */
+	updated: boolean | null;
+	dropped: DroppedMark[];
+	/** Why it couldn't load (`error`). */
+	error: string | null;
+	/** Another reviewer of this crb has progress on the review. */
+	otherReviewers: boolean;
+	/**
+	 * Whether this review can act on the preset (Reset, Try again): the
+	 * marker counts and writes are on. Without, the banner only telegraphs
+	 * (a closed PR, a removed marker, an earlier review).
+	 */
+	actions: boolean;
+	/** An earlier review: the current review of the PR, which replaced it. */
+	replacedBy: string | null;
+}
+
 export interface SessionInfo {
+	/** The PR's preset (CAR-334); null: none, or not on an allowed repo. */
+	preset?: PresetInfo | null;
+	/**
+	 * An earlier review of the PR (`--review`, or one a Reset to preset
+	 * replaced), read-only; `current`: the PR's review now, if another.
+	 */
+	earlierReview?: { current: string | null };
 	pr: {
 		owner: string;
 		repo: string;

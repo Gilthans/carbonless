@@ -1,4 +1,5 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	clicksReady,
 	expectNoPageOverflow,
@@ -8,6 +9,7 @@ import {
 	marksReady,
 	marksStored,
 	openFiles,
+	pickInTree,
 	progress,
 	resetFile,
 } from "./files-ui";
@@ -365,6 +367,161 @@ test("finishing a file scrolls smoothly on to the next, landing where the jump d
 	expect(
 		(await topOf(page, "src/b.ts")) - (await filesTop(page)),
 	).toBeGreaterThan(20);
+});
+
+test("opening a file during the move stops it: that file's header stays where it was opened (CAR-465)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(movingFixture);
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const first = await readFirstFile(page);
+	await holdClock(page);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(first.getByTestId("diff-line")).toHaveCount(0);
+	// The move under way (MOVE_SCROLL_MS 320), then a.ts opened again.
+	await page.clock.runFor(50);
+	await first.getByRole("button", { name: "Expand file" }).click();
+	await settle(page);
+	await expect(first.getByTestId("diff-line").first()).toBeAttached();
+	const opened = await topOf(page, "src/a.ts");
+	// Past the move's end: it took a.ts's header nowhere.
+	await page.clock.runFor(400);
+	expect(Math.abs((await topOf(page, "src/a.ts")) - opened)).toBeLessThan(1);
+	expect(opened).toBeGreaterThanOrEqual((await filesTop(page)) - 1);
+	// Its first row takes a press: nothing sticky covers it (the symptom).
+	expect(await uncovered(first.getByTestId("diff-line").first())).toBe(true);
+});
+
+/** A press at `el`'s center reaches it: in view and under nothing. */
+const uncovered = (el: Locator) =>
+	el.evaluate((node) => {
+		const r = node.getBoundingClientRect();
+		const x = r.left + Math.min(r.width / 2, 40);
+		const y = r.top + r.height / 2;
+		if (y < 0 || y > innerHeight) return false;
+		const hit = document.elementFromPoint(x, y);
+		return hit !== null && node.contains(hit);
+	});
+
+test("picking a file in the tree during the move stops it: the picked file's header lands at the top (CAR-465)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "the tree's column: desktop (a phone's sheet animates)");
+	await pr(movingFixture);
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const first = await readFirstFile(page);
+	await holdClock(page);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(first.getByTestId("diff-line")).toHaveCount(0);
+	// The move under way, then a.ts picked in the tree.
+	await page.clock.runFor(50);
+	await pickInTree(page, /a\.ts/);
+	await settle(page);
+	await expect(first.getByTestId("diff-line").first()).toBeAttached();
+	// Past the move's end: a.ts's header is where the pick put it.
+	await page.clock.runFor(400);
+	expect(
+		Math.abs((await topOf(page, "src/a.ts")) - (await filesTop(page))),
+	).toBeLessThanOrEqual(1);
+	expect(await uncovered(first.getByTestId("diff-line").first())).toBe(true);
+});
+
+test("a jump to a thread (j) during the move stops it: the card stays in view, under the pointer (CAR-465)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "keyboard shortcuts: desktop");
+	const p = await pr(movingFixture);
+	const on = { commit: p.head(), diffHunk: "" };
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: "src/a.ts", line: 45, subjectType: "LINE" }, [
+				threadComment({ login: "rev1", text: "Why 45?", ...on }),
+			]),
+		];
+	});
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const threadsTab = page
+		.getByRole("tablist", { name: "Sidebar" })
+		.getByRole("tab", { name: /^Threads/ });
+	await threadsTab.click();
+	await expect(page.getByTestId("threads-row")).toHaveCount(1);
+	const first = await readFirstFile(page);
+	await holdClock(page);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(first.getByTestId("diff-line")).toHaveCount(0);
+	// The move under way, then j: the thread on a.ts, its card opened.
+	await page.clock.runFor(50);
+	await page.keyboard.press("j");
+	await settle(page);
+	const card = page.getByTestId("files-thread").filter({ hasText: "Why 45?" });
+	await expect(card).toBeAttached();
+	// Past the move's end (and the card's own scroll in): the card is in
+	// view and takes a press; the move on took the page nowhere else.
+	await page.clock.runFor(400);
+	await settle(page);
+	expect(await uncovered(card)).toBe(true);
+	const at = await card.evaluate((el) => el.getBoundingClientRect().top);
+	await page.clock.runFor(400);
+	expect(
+		Math.abs(
+			(await card.evaluate((el) => el.getBoundingClientRect().top)) - at,
+		),
+	).toBeLessThan(1);
+});
+
+test("leaving the Files page during the move stops it: the Overview keeps its place (CAR-465)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A description long enough to scroll: the Overview left part way down.
+	await pr({
+		...movingFixture,
+		bodyHTML: Array.from(
+			{ length: 80 },
+			(_, i) => `<p dir="auto">Paragraph ${i + 1} of the description.</p>`,
+		).join("\n"),
+	});
+	const s = await startCrb();
+	await installClock(page);
+	await openFiles(page, s.url);
+	const overview = page.getByRole("link", { name: "Overview" }).first();
+	await overview.click();
+	await expect(
+		page.getByText("Paragraph 80 of the description."),
+	).toBeVisible();
+	await page.evaluate(() => scrollTo({ top: 600, behavior: "instant" }));
+	await page.getByRole("link", { name: "Files changed" }).first().click();
+	const first = await readFirstFile(page);
+	await holdClock(page);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(first.getByTestId("diff-line")).toHaveCount(0);
+	// The move under way, then the Overview, back where it was left.
+	await page.clock.runFor(50);
+	await overview.click();
+	await settle(page);
+	await expect(page.locator("section[data-path]").first()).toBeHidden();
+	// Where the Overview keeps it (part way down, as left).
+	const left = await page.evaluate(() => scrollY);
+	expect(left).toBeGreaterThan(300);
+	await page.clock.runFor(400);
+	expect(await page.evaluate(() => scrollY)).toBe(left);
 });
 
 test("with reduced motion the move on is at once", async ({

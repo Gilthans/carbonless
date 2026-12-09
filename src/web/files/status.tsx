@@ -1,5 +1,6 @@
 import { StackIcon } from "@primer/octicons-react";
 import type { ReactNode } from "react";
+import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView } from "../../shared/types";
 
 export type FileProgress =
@@ -87,12 +88,19 @@ export function StatusIcon({
 	);
 }
 
-/** What a change count reads: a file's, or a folder's sums. */
-export type Changes = Pick<FileView, "additions" | "deletions" | "clusters">;
+/**
+ * What a change count reads: a file's (its layout, if any, says what its
+ * clusters are), or a folder's sums.
+ */
+export type Changes = Pick<FileView, "additions" | "deletions" | "clusters"> &
+	Partial<Pick<FileView, "layout">>;
+
+/** How many clusters: a file's layout clusters (CAR-240), else its clusters. */
+const clustersIn = (file: Changes): number => unitClusters(file).length;
 
 /** "2 clusters". */
 export function clusterCount(file: Changes): string {
-	const n = file.clusters.length;
+	const n = clustersIn(file);
 	return `${n} ${n === 1 ? "cluster" : "clusters"}`;
 }
 
@@ -127,7 +135,7 @@ export function ChangeCount({
 				hover={hover}
 				className="inline-flex shrink-0 items-center gap-0.5 text-muted"
 			>
-				{file.clusters.length}
+				{clustersIn(file)}
 				<StackIcon size={12} className="text-faint" />
 			</NamedGlyph>
 		</span>

@@ -417,6 +417,16 @@ table[data-selecting="new"] td[data-side="LEFT"] {
 }
 
 /*
+ * Side by side, a line Split cluster would also put in the new cluster
+ * (CAR-240): a dashed accent outline, apart from the pick's wash, so the
+ * cluster shows before the scissors without reading as picked.
+ */
+@utility line-split-cell {
+	outline: 1px dashed var(--color-accent);
+	outline-offset: -1px;
+}
+
+/*
  * The washes above are inset shadows on the cells, painted under the
  * cell's content, so a word mark's background would hide them: each names
  * its color --wash on the cells it washes, and a word mark (CodeLine's

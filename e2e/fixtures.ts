@@ -99,6 +99,30 @@ export interface Crb {
  * A page of the review at `url` (`crb <pr>`'s): "files", or "" for the
  * overview, with `search` ("?path=...") and the URL's own key kept.
  */
+/**
+ * Reloads the page as a fresh open of its comparison: without the
+ * address's file and line (CAR-449), which a reload would land on (that
+ * file opened, scrolled to), so every file starts closed as before.
+ * History is as a reload leaves it (the entry replaced in place). Only
+ * for a test that means a fresh open; one about what a reload keeps (the
+ * tree's folds, say) reloads plainly.
+ */
+export async function reloadClosed(page: Page): Promise<void> {
+	// Stripped and reloaded in one task: no address write of the page's
+	// can come in between and put the file back.
+	await Promise.all([
+		page.waitForEvent("load"),
+		page.evaluate(() => {
+			const url = new URL(location.href);
+			for (const k of ["path", "line", "side", "end", "endSide"]) {
+				url.searchParams.delete(k);
+			}
+			history.replaceState(history.state, "", url);
+			location.reload();
+		}),
+	]);
+}
+
 export function reviewPage(url: string, page: string, search = ""): string {
 	const u = new URL(url);
 	u.pathname = `${u.pathname.replace(/\/$/, "")}/${page}`;
@@ -738,7 +762,7 @@ export async function expectEveryUnitMarkable(
 	}
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	const left = await states();
-	await page.reload();
+	await reloadClosed(page);
 	await opts.reopen();
 	await expect.poll(states).toEqual(left);
 }

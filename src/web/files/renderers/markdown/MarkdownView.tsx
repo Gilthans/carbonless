@@ -6,7 +6,7 @@ import {
 	CommentIcon,
 	EyeClosedIcon,
 } from "@primer/octicons-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	type MouseEvent,
 	type ReactElement,
@@ -20,7 +20,16 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../../../shared/agent";
-import { type LineRanges, size } from "../../../../shared/lineRanges";
+import {
+	type LayoutView,
+	layoutChanges,
+	layoutViews,
+} from "../../../../shared/layoutMarks";
+import {
+	type LineRanges,
+	normalize,
+	size,
+} from "../../../../shared/lineRanges";
 import type { SincePiece } from "../../../../shared/pieces";
 import type {
 	ClusterView,
@@ -29,6 +38,7 @@ import type {
 	FileView,
 	ReviewThread,
 	SinceMark,
+	StateChange,
 } from "../../../../shared/types";
 import { AgentBubble } from "../../../agent/AgentBubble";
 import { AgentComposer } from "../../../agent/AgentComposer";
@@ -37,10 +47,12 @@ import { useAgentComposers } from "../../../agent/askAgentAction";
 import { shownOutsideCard, useHeldByCard } from "../../../agent/pendingThread";
 import type { AgentPlaceable } from "../../../agent/placeable";
 import {
+	againUrl,
 	contextQuery,
 	hunksQuery,
 	overviewQuery,
 	sessionQuery,
+	staleThenReread,
 } from "../../../api";
 import { CodeLine, type Mark } from "../../../code/Invisibles";
 import { SkeletonBar, Spinner } from "../../../Spinner";
@@ -101,6 +113,7 @@ import {
 	type ImageFile,
 	imageChange,
 	imageResolver,
+	ownByteRoute,
 	remoteImageUrl,
 } from "./images";
 import { coalesced, MdContent } from "./MdContent";
@@ -115,6 +128,7 @@ import {
 	hiddenChange,
 	type LineAnchor,
 	lineAnchor,
+	partLines,
 	rebuildSides,
 	type Tone,
 } from "./markdownDoc";
@@ -148,9 +162,17 @@ export function MarkdownView(props: {
 	revision: string;
 	sideBySide: boolean;
 	readOnly?: boolean;
+	/** The engine's answer on its way, or failed: the boxes wait (ClusterControls' `waiting`). */
+	marksWaiting?: "pending" | "failed";
 	/** A cluster's box; in the since view, one piece of it. */
 	onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
 	onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
+	/**
+	 * Line marks to save at once: a layout cluster's box (CAR-240), as
+	 * DiffBody's. With it, the full diff boxes a custom layout's clusters,
+	 * one each; without it, each git cluster keeps its own box.
+	 */
+	onMark?: (changes: StateChange[]) => void;
 	/**
 	 * The review's threads, and where FileDiff placed this file's on its
 	 * lines (the hunks and the whole document): each shows under the block
@@ -236,12 +258,19 @@ export function MarkdownView(props: {
 		onToggle: props.onToggle,
 		onCrossOff: props.onCrossOff,
 		onSinceMark: props.onSinceMark,
+		onMark: props.onMark,
 	});
 	marks.current = {
 		onToggle: props.onToggle,
 		onCrossOff: props.onCrossOff,
 		onSinceMark: props.onSinceMark,
+		onMark: props.onMark,
 	};
+	// The full diff under a custom cluster layout (CAR-240): a box per
+	// layout cluster, as the line view draws it. Null under the default
+	// layout, or one that doesn't hold every line exactly once (fail-safe:
+	// the git clusters' boxes).
+	const layout = from === undefined && props.onMark ? tiledLayout(file) : null;
 	// The file's two sides, their blocks and HTML: from what was read alone,
 	// never again for a mark.
 	const base = useMemo(() => {
@@ -315,7 +344,30 @@ export function MarkdownView(props: {
 		try {
 			const clusters = new Map(file.clusters.map((c) => [c.key, c]));
 			const units: (DocUnit & { control: UnitControl })[] = [];
-			if (from === undefined) {
+			if (from === undefined && layout) {
+				for (const lv of layout) {
+					const c = lv.view;
+					if (ignoreWs && c.whitespaceOnly) continue;
+					const control: UnitControl = {
+						cluster: c,
+						toggle: () => marks.current.onMark?.(layoutChanges(lv, "toggle")),
+						crossOff: () =>
+							marks.current.onMark?.(layoutChanges(lv, "crossOff")),
+						ws: c.whitespaceOnly === true,
+						carried: c.carried,
+					};
+					// Each part (a run of one git cluster's lines) on its own
+					// row, so the unchanged blocks between a join's runs draw
+					// as unchanged; the first holds the cluster's one box.
+					lv.parts.forEach((part, i) => {
+						units.push({
+							key: i === 0 ? c.key : `${c.key}~${i}`,
+							...partLines([part]),
+							control: i === 0 ? control : { ...control, boxElsewhere: true },
+						});
+					});
+				}
+			} else if (from === undefined) {
 				for (const c of file.clusters) {
 					if (c.kind !== "lines") continue;
 					if (ignoreWs && c.whitespaceOnly) continue;
@@ -398,6 +450,7 @@ export function MarkdownView(props: {
 		base,
 		hunks.data,
 		file.clusters,
+		layout,
 		file.path,
 		from,
 		ignoreWs,
@@ -413,6 +466,7 @@ export function MarkdownView(props: {
 
 	const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
 	const root = useRef<HTMLDivElement>(null);
+	const queryClient = useQueryClient();
 	// A changed block's body is never hidden: content's own <details> stay open.
 	// A table's rows, one table each, line their columns up (tableAlign.ts).
 	useLayoutEffect(() => {
@@ -486,10 +540,24 @@ export function MarkdownView(props: {
 		if (!ready || !el) return;
 		const onError = (e: Event) => {
 			const img = e.target;
-			if (img instanceof HTMLImageElement) {
+			if (!(img instanceof HTMLImageElement)) return;
+			const src = img.getAttribute("src") ?? "";
+			const still = () => {
 				imageSettled(img);
-				stillImage(img, failedImageWhy(img.getAttribute("src") ?? "", from));
+				stillImage(img, failedImageWhy(src, from));
+			};
+			// One of the review's own images, its first failure: a 409 reads
+			// the review again and asks once more, its skeleton kept (CAR-489).
+			if (img.dataset.again === undefined && ownByteRoute(src) !== null) {
+				img.dataset.again = "";
+				void staleThenReread(queryClient, src).then((again) => {
+					if (!img.isConnected) return;
+					if (again) img.setAttribute("src", againUrl(src));
+					else still();
+				});
+				return;
 			}
+			still();
 		};
 		// A loaded image's skeleton goes (principle 8: a loading image is a
 		// skeleton in its place, never a blank); one already in, at once.
@@ -503,7 +571,7 @@ export function MarkdownView(props: {
 			el.removeEventListener("error", onError, true);
 			el.removeEventListener("load", onLoad, true);
 		};
-	}, [ready, from]);
+	}, [ready, from, queryClient]);
 	const idBase = useId();
 	// The changed image whose change shows (its file's index), CAR-268.
 	const [changeOf, setChangeOf] = useState<number | null>(null);
@@ -1171,6 +1239,51 @@ export function MarkdownView(props: {
 	}
 
 	const { doc, units, oldHtml, newHtml, pair, sides } = model;
+	// A layout cluster joined across unchanged blocks (CAR-240; owner,
+	// 2026-12-06, "(c) definitely"): one block, as the Text view draws it.
+	// Its box on its first part; one bar, in the cluster's review state
+	// (the Text view's rail), from its first part to its last, through the
+	// unchanged rows between (a fold stays folded), which are never tinted
+	// as changed (they are unchanged). `barOf`: a row's bar, by index;
+	// `insideOf`: the unchanged rows among them.
+	const barOf = new Map<number, ClusterView["state"]>();
+	const insideOf = new Map<number, ClusterView["state"]>();
+	{
+		const joined = new Set<string>();
+		for (const [k, u] of units) {
+			if (u.boxElsewhere) joined.add(k.slice(0, k.lastIndexOf("~")));
+		}
+		const baseOf = (k: string) => {
+			const cut = k.lastIndexOf("~");
+			return joined.has(k) ? k : cut > 0 ? k.slice(0, cut) : k;
+		};
+		const spans = new Map<string, { first: number; last: number }>();
+		doc.rows.forEach((row, i) => {
+			if (row.kind !== "change") return;
+			for (const k of row.units) {
+				const base = baseOf(k);
+				if (!joined.has(base)) continue;
+				const span = spans.get(base);
+				if (span) span.last = i;
+				else spans.set(base, { first: i, last: i });
+			}
+		});
+		for (const [base, { first, last }] of spans) {
+			const state = units.get(base)?.cluster.state;
+			if (!state) continue;
+			for (let i = first; i <= last; i++) {
+				const row = doc.rows[i];
+				if (!row || barOf.has(i)) continue;
+				if (row.kind !== "change") {
+					barOf.set(i, state);
+					insideOf.set(i, state);
+				} else if (row.units.every((k) => baseOf(k) === base)) {
+					// A part's own row (a row shared with another cluster keeps its tone).
+					barOf.set(i, state);
+				}
+			}
+		}
+	}
 	const htmlOf = (list: readonly { html: string }[], ids: number[]) =>
 		ids.map((i) => list[i]?.html ?? "").join("");
 	const noteId = (key: string) => `${idBase}-note-${key}`;
@@ -1199,9 +1312,11 @@ export function MarkdownView(props: {
 		left?: ReactNode;
 		right?: ReactNode;
 		onOld?: boolean;
+		/** A joined layout cluster's row (barOf): its bar, in its state. */
+		bar?: ClusterView["state"];
 	}) => {
 		const tone = (shown: boolean) =>
-			o.tone && shown ? `md-body md-${o.tone}` : "md-body";
+			`md-body ${o.tone && shown ? `md-${o.tone}` : ""} ${o.bar ? `md-bar-${o.bar}` : ""}`;
 		if (!split) {
 			return (
 				<>
@@ -1304,7 +1419,8 @@ export function MarkdownView(props: {
 		"data-find-current": findKey === key || undefined,
 	});
 
-	const sameRow = (block: number) => {
+	/** `inside`: within a joined layout cluster's bar (insideOf), its state. */
+	const sameRow = (block: number, inside?: ClusterView["state"]) => {
 		const html = newHtml[block]?.html ?? "";
 		const key = `s${block}`;
 		return (
@@ -1313,6 +1429,7 @@ export function MarkdownView(props: {
 				data-testid="md-block"
 				data-tone="same"
 				data-block={block}
+				data-inside={inside}
 				className={rowClass}
 				{...rowMarks(key)}
 			>
@@ -1321,6 +1438,7 @@ export function MarkdownView(props: {
 					unified: content(html),
 					left: content(html),
 					right: content(html),
+					...(inside ? { bar: inside } : {}),
 				})}
 				{threadsOf(key)}
 			</div>
@@ -1386,6 +1504,8 @@ export function MarkdownView(props: {
 			const u = units.get(k);
 			return u ? [{ key: k, u }] : [];
 		});
+		// One box per unit: a layout cluster's later runs show none of their own.
+		const boxes = controls.filter(({ u }) => !u.boxElsewhere);
 		// A gone cluster's lines (the compared patch set's) are red until marked.
 		const gone = controls.some(
 			({ u }) => u.entry?.kind === "gone" && u.cluster.state === "unreviewed",
@@ -1458,11 +1578,11 @@ export function MarkdownView(props: {
 			if (dels.length > 0) left = under(left, rows(true, false));
 			if (adds.length > 0) right = under(right, rows(false, true));
 		}
-		const chips = controls.flatMap(({ key, u }) => {
+		const chips = boxes.flatMap(({ key, u }) => {
 			const chip = unitChips(u, from);
 			return chip ? [<span key={key}>{chip}</span>] : [];
 		});
-		const notes = controls.filter(({ u }) => u.cluster.state === "crossed-off");
+		const notes = boxes.filter(({ u }) => u.cluster.state === "crossed-off");
 		return (
 			<div
 				key={`c${row.units.join(",")}`}
@@ -1476,10 +1596,11 @@ export function MarkdownView(props: {
 			>
 				{cells({
 					tone,
+					...(barOf.has(index) ? { bar: barOf.get(index) } : {}),
 					onOld: row.tone === "removed",
 					gutter: (
 						<>
-							{controls.map(({ key, u }) => (
+							{boxes.map(({ key, u }) => (
 								<div
 									key={key}
 									data-testid="md-box"
@@ -1493,6 +1614,7 @@ export function MarkdownView(props: {
 										onToggle={u.toggle}
 										onCrossOff={u.crossOff}
 										readOnly={props.readOnly}
+										waiting={props.marksWaiting}
 									/>
 									{u.ws && (
 										<Tooltip content="Whitespace only" describe={false} lazy>
@@ -1542,10 +1664,13 @@ export function MarkdownView(props: {
 		);
 	};
 
-	const foldRow = (row: Extract<DocRow, { kind: "fold" }>) => {
+	const foldRow = (
+		row: Extract<DocRow, { kind: "fold" }>,
+		inside?: ClusterView["state"],
+	) => {
 		const first = row.blocks[0] as number;
 		const shown = open.has(first);
-		if (shown) return row.blocks.map(sameRow);
+		if (shown) return row.blocks.map((b) => sameRow(b, inside));
 		const names = row.headings.slice(0, 3);
 		const key = `f${first}`;
 		const button = (
@@ -1573,21 +1698,33 @@ export function MarkdownView(props: {
 		if (narrow) {
 			// No gutter: the bubble in a controls row, the fold across the row.
 			return (
-				<div key={key} className="md-row md-split md-narrow" {...rowMarks(key)}>
+				<div
+					key={key}
+					className="md-row md-split md-narrow"
+					data-inside={inside}
+					{...rowMarks(key)}
+				>
 					{bubble && (
 						<div className="md-controls" data-col="controls" data-side="new">
 							{bubble}
 						</div>
 					)}
-					<div className="md-fold-row md-narrow">{button}</div>
+					<div
+						className={`md-fold-row md-narrow ${inside ? `md-bar-${inside}` : ""}`}
+					>
+						{button}
+					</div>
 					{threadsOf(key)}
 				</div>
 			);
 		}
-		return bubble || hasExtra(key) ? (
-			<div key={key} className="md-row" {...rowMarks(key)}>
+		// Inside a layout cluster's bar (insideOf): on the bar, as a block.
+		return bubble || hasExtra(key) || inside ? (
+			<div key={key} className="md-row" data-inside={inside} {...rowMarks(key)}>
 				<div className="md-gutter">{bubble}</div>
-				<div className="md-body">{button}</div>
+				<div className={inside ? `md-body md-bar-${inside}` : "md-body"}>
+					{button}
+				</div>
 				{threadsOf(key)}
 			</div>
 		) : (
@@ -1624,9 +1761,9 @@ export function MarkdownView(props: {
 				)}
 				{doc.rows.map((row, i) =>
 					row.kind === "same"
-						? sameRow(row.block)
+						? sameRow(row.block, insideOf.get(i))
 						: row.kind === "fold"
-							? foldRow(row)
+							? foldRow(row, insideOf.get(i))
 							: changeRow(row, i),
 				)}
 			</div>
@@ -1787,6 +1924,33 @@ function onDocClick(event: MouseEvent<HTMLDivElement>) {
 	loadRemoteImage(button, url);
 }
 
+/**
+ * The file's custom layout clusters, when they hold each of its line
+ * clusters' lines exactly once; else null (the git clusters' boxes).
+ */
+function tiledLayout(file: FileView): LayoutView[] | null {
+	const views = layoutViews(file);
+	if (!views) return null;
+	const seen = new Map<string, LineRanges[]>();
+	for (const lv of views) {
+		for (const p of lv.parts) {
+			const list = seen.get(p.whole.key) ?? [];
+			list.push(p.lines);
+			seen.set(p.whole.key, list);
+		}
+	}
+	for (const c of file.clusters) {
+		if (c.kind !== "lines") continue;
+		const list = seen.get(c.key) ?? [];
+		const total = list.reduce((n, r) => n + size(r), 0);
+		const all = normalize(list.flat());
+		const whole =
+			all.length === 1 && all[0]?.[0] === 0 && all[0][1] === c.lines;
+		if (total !== c.lines || !(whole || c.lines === 0)) return null;
+	}
+	return views;
+}
+
 /** A unit's box and what it says of itself. */
 interface UnitControl {
 	cluster: ClusterView;
@@ -1797,6 +1961,11 @@ interface UnitControl {
 	carried?: ClusterView["carried"];
 	linesCarried?: ClusterView["linesCarried"];
 	sinceOnly?: "reverted" | "removed";
+	/**
+	 * A later run of a layout cluster (CAR-240): its box, chips and note are
+	 * on its first run's row.
+	 */
+	boxElsewhere?: true;
 }
 
 /** A unit's chips, as the line view's kind row shows them. */

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileFlags } from "../../shared/progress";
 import type { ClusterState, ClusterView, FileView } from "../../shared/types";
+import { clusterCount } from "./status";
 import {
 	countedFile,
 	countedFolder,
@@ -489,5 +490,47 @@ describe("counted with Ignore whitespace on (CAR-156)", () => {
 			folderUnitProgress(countedFolder([mixed, allWs], false), "files"),
 		).toMatchObject({ done: false, filesLeft: 2 });
 		expect(countedFolder([allWs], true)).toEqual([allWs]);
+	});
+});
+
+describe("a custom cluster layout (CAR-240)", () => {
+	// Four added lines (new 1–4), cut before new 3 into two layout clusters;
+	// the first two lines reviewed.
+	const four: ClusterView = {
+		key: "k",
+		kind: "lines",
+		oldStart: 1,
+		oldCount: 0,
+		newStart: 1,
+		newCount: 4,
+		removed: [],
+		added: ["a", "b", "c", "d"],
+		lines: 4,
+		state: "unreviewed",
+		reviewedLines: [[0, 2]],
+	};
+	const split: FileView = {
+		...file([four]),
+		additions: 4,
+		layout: { cuts: [{ o: null, n: 3, by: "me" }], joins: [] },
+	};
+
+	it("file row and header count layout clusters", () => {
+		const p = fileUnitProgress(split, "clusters");
+		expect(p.counts).toEqual({ total: 2, reviewed: 1, crossedOff: 0 });
+		expect(p.clustersLeft).toBe(1);
+		expect(formatFileProgress(p, "clusters", { withUnit: true })).toBe(
+			"1 / 2 clusters",
+		);
+		// Lines don't change with the layout.
+		expect(fileUnitProgress(split, "lines").counts.total).toBe(4);
+		// The change count beside the name.
+		expect(clusterCount(split)).toBe("2 clusters");
+		expect(clusterCount(file([four]))).toBe("1 cluster");
+		// A folder sums its files' layout clusters.
+		const folder = folderUnitProgress([split], "clusters");
+		expect(folder.counts.total).toBe(2);
+		expect(folder.clustersLeft).toBe(1);
+		expect(clusterCount(folder)).toBe("2 clusters");
 	});
 });

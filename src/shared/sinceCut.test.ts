@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { hunkView } from "../web/files/whitespace";
 import { contains, fromIndexes, type LineRanges, size } from "./lineRanges";
 import {
+	cutSinceAtLayout,
 	cutSinceHunks,
 	lineRuns,
 	restLeft,
@@ -619,5 +620,151 @@ describe("a piece with a rest under the header's whole-file marks (CAR-429 fix r
 		expect(sincePieceState(state.v, piece, state.m, 1, "a.ts")).toBe(
 			"unreviewed",
 		);
+	});
+});
+
+/*
+ * The since view's cut, then the viewed snapshot's layout cut over its
+ * pieces (cutSinceAtLayout, CAR-240 over CAR-429): the engine's order.
+ * Principle 2 throughout, and the whitespace lines and marks carried to
+ * the layout cut's copies.
+ */
+describe("the since cut, then the layout cut (cutSinceAtLayout)", () => {
+	/** A layout by line: one of three clusters, or none (a line it has no row for). */
+	const layoutFor = (seed: number) => (l: DiffLine) => {
+		if (l.kind === "context") return undefined;
+		let h = seed;
+		for (const c of id(l)) h = (h * 31 + c.charCodeAt(0)) & 0xffff;
+		return [undefined, "L0", "L1", "L2"][h % 4];
+	};
+
+	it("principle 2: every changed line in one piece, each side in order, no piece across a layout cut, ws and marks follow the copies", () => {
+		fc.assert(
+			fc.property(
+				fc.array(regionArb, { minLength: 1, maxLength: 4 }),
+				fc.boolean(),
+				fc.integer({ min: 0, max: 0xffff }),
+				(regions, withWs, seed) => {
+					const { lines } = build(regions);
+					let s = seed;
+					const rand = (k: number) => {
+						s = (s * 1103515245 + 12345) & 0x7fffffff;
+						return (s >>> 16) % k;
+					};
+					const all = whitespaceLines(lines);
+					const wsLines = new Set([...all].filter(() => rand(5) > 0));
+					const marked = new Set([...wsLines].filter(() => rand(3) > 0));
+					const ws: SinceWhitespace | undefined = withWs
+						? { lines: wsLines, marked: (l) => marked.has(l) }
+						: undefined;
+					const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS, ws);
+					const layoutOf = layoutFor(seed);
+					const laid = cutSinceAtLayout(cut.hunks, layoutOf, cut.ws);
+					const out = laid.hunks[0]?.lines ?? [];
+					// The same lines, each side in its order, context in place.
+					expect(out.map(id).sort()).toEqual(lines.map(id).sort());
+					expect(out.filter((l) => l.kind !== "add").map(id)).toEqual(
+						lines.filter((l) => l.kind !== "add").map(id),
+					);
+					expect(out.filter((l) => l.kind !== "del").map(id)).toEqual(
+						lines.filter((l) => l.kind !== "del").map(id),
+					);
+					out.forEach((l, i) => {
+						if (l.kind === "context") expect(lines[i]).toBe(l);
+					});
+					// The copies read as the lines they were cut from.
+					const before = new Map(
+						(cut.hunks[0]?.lines ?? []).map((l) => [id(l), l]),
+					);
+					expect(Boolean(laid.ws)).toBe(Boolean(cut.ws));
+					for (const l of out) {
+						const o = before.get(id(l)) as DiffLine;
+						expect(laid.ws?.lines.has(l)).toBe(cut.ws?.lines.has(o));
+						expect(laid.ws?.marked(l)).toBe(cut.ws?.marked(o));
+					}
+					const pieces = sincePieces(
+						laid.hunks,
+						CLUSTERS,
+						() => ({}),
+						laid.ws,
+						layoutOf,
+					);
+					const seen = new Set<DiffLine>();
+					for (const p of pieces) {
+						const run = out.slice(p.line, p.line + size(p.old) + size(p.new));
+						for (const l of run) {
+							expect(seen.has(l)).toBe(false);
+							seen.add(l);
+						}
+						// Never across a layout cut: its named lines, one cluster.
+						const ids = new Set(run.map(layoutOf).filter((x) => x));
+						expect(ids.size).toBeLessThanOrEqual(1);
+						if (p.whitespaceOnly) {
+							for (const l of run) {
+								expect(laid.ws?.lines.has(l)).toBe(true);
+								expect(laid.ws?.marked(l)).toBe(true);
+							}
+						}
+					}
+					for (const l of out) {
+						if (l.kind !== "context") expect(seen.has(l)).toBe(true);
+					}
+				},
+			),
+			{ numRuns: 400 },
+		);
+	});
+
+	it("a pair CAR-429 keeps together is split where the layout cuts between them", () => {
+		const { lines } = build([
+			{ dels: ["x = 1;"], adds: ["x = 2;"], keys: ["a"] },
+		]);
+		const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS);
+		expect(sincePieces(cut.hunks, CLUSTERS, () => ({})).length).toBe(1);
+		const layoutOf = (l: DiffLine) =>
+			l.kind === "del" ? "L0" : l.kind === "add" ? "L1" : undefined;
+		const laid = cutSinceAtLayout(cut.hunks, layoutOf);
+		const pieces = sincePieces(
+			laid.hunks,
+			CLUSTERS,
+			() => ({}),
+			undefined,
+			layoutOf,
+		);
+		expect(pieces.map((p) => [p.layout, size(p.old), size(p.new)])).toEqual([
+			["L0", 1, 0],
+			["L1", 0, 1],
+		]);
+	});
+
+	it("a hunk matched per run (over the cap) is left to the layout cut alone, its ws kept", () => {
+		const n = 520;
+		const { lines } = build([
+			{
+				dels: Array.from({ length: n }, (_, i) => `old ${i}`),
+				adds: Array.from({ length: n }, (_, i) => ` new ${i}`),
+				keys: ["a"],
+			},
+		]);
+		const ws: SinceWhitespace = {
+			lines: new Set([lines[1] as DiffLine]),
+			marked: () => true,
+		};
+		const cut = cutSinceHunks([{ newStart: 1, lines }], CLUSTERS, ws);
+		expect(cut.hunks[0]?.lines).toBe(lines);
+		const layoutOf = (l: DiffLine) =>
+			l.kind === "context"
+				? undefined
+				: (l.oldNo ?? l.newNo ?? 0) % 2
+					? "L0"
+					: "L1";
+		const laid = cutSinceAtLayout(cut.hunks, layoutOf, cut.ws);
+		const out = laid.hunks[0]?.lines ?? [];
+		expect(out.map(id).sort()).toEqual(lines.map(id).sort());
+		const copy = out.find(
+			(l) => id(l) === id(lines[1] as DiffLine),
+		) as DiffLine;
+		expect(laid.ws?.lines.has(copy)).toBe(true);
+		expect(laid.ws?.marked(copy)).toBe(true);
 	});
 });

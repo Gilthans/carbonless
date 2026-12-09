@@ -25,7 +25,18 @@ import {
 } from "../shared/agent.js";
 import type { CloneState } from "../shared/firstClone.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
+import {
+	type LayoutEdit,
+	type LayoutRow,
+	MAX_LAYOUT_ENTRIES,
+} from "../shared/layout.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
+import {
+	type MergePrefs,
+	type MergeRequest,
+	mergePrefsProblem,
+	mergeRequestProblem,
+} from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import {
 	type ClusterState,
@@ -126,6 +137,7 @@ import {
 import { isLowerUlid } from "./review/events.js";
 import {
 	InvalidChangeError,
+	LayoutRefusedError,
 	RefusedChangeError,
 	refusedMessage,
 	StaleSnapshotError,
@@ -585,6 +597,13 @@ export async function buildApp(
 		}
 		if (error instanceof RefusedReviewError) {
 			return reply.status(409).send({ error: error.message, code: "refused" });
+		}
+		if (error instanceof LayoutRefusedError) {
+			return reply.status(400).send({
+				error: error.message,
+				reason: error.reason,
+				...(error.ids ? { ids: error.ids } : {}),
+			});
 		}
 		if (error instanceof RefusedChangeError) {
 			return reply.status(400).send({ error: error.message, keys: error.keys });
@@ -1220,6 +1239,13 @@ export async function buildApp(
 				const { revision, changes } = parseStatesBody(request.body);
 				return sessionOf(request).setStates(revision, changes);
 			});
+			// A file's cluster layout: split, merge, reset (CAR-240).
+			review.post("/review/layout", (request) => {
+				const { revision, path, edit } = parseLayoutBody(request.body);
+				return sessionOf(request).editLayout(revision, path, edit, {
+					by: "human",
+				});
+			});
 			// Thread writes, posted to GitHub at once (threadWrites.ts, newThreads.ts).
 			review.post("/threads", async (request) => {
 				const problem = newThreadProblem(request.body);
@@ -1285,6 +1311,14 @@ export async function buildApp(
 					};
 				}
 			});
+			// The thread a post under a client id started, found, never posted
+			// (CAR-502): a box that can't post, for a press cut short.
+			review.get<{ Params: { clientId: string } }>(
+				"/threads/started/:clientId",
+				async (request) => ({
+					answer: await sessionOf(request).findThread(request.params.clientId),
+				}),
+			);
 			review.post<{ Params: { threadId: string } }>(
 				"/threads/:threadId/replies",
 				(request) => {
@@ -1376,6 +1410,27 @@ export async function buildApp(
 					},
 					options.home,
 				);
+			});
+			// The merge banner (CAR-454): what GitHub would let the viewer do
+			// now, one write on their click, and their choices on this repo.
+			// `fresh=1`: a new read (the first click's check), never a shared one.
+			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
+				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			);
+			review.post("/merge", (request) => {
+				const problem = mergeRequestProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				return sessionOf(request).merge(request.body as MergeRequest);
+			});
+			review.post("/merge/prefs", async (request, reply) => {
+				const problem = mergePrefsProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				const { method, edit } = request.body as MergePrefs;
+				await sessionOf(request).setMergePrefs({
+					...(method ? { method } : {}),
+					...(edit === undefined ? {} : { edit }),
+				});
+				return reply.status(204).send();
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1572,6 +1627,14 @@ export async function buildApp(
 				},
 			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
+			// The preset banner's Try again (CAR-334).
+			review.post("/preset/retry", (request) =>
+				sessionOf(request).retryPreset(),
+			);
+			// Reset to preset (CAR-334): a new review; the page goes to its id.
+			review.post("/preset/reset", (request) =>
+				registry.resetToPreset(sessionOf(request).id),
+			);
 			review.get("/head", (request) =>
 				sessionOf(request).checkHead({ reuseOpen: true }),
 			);
@@ -1799,7 +1862,7 @@ function parseOpenBody(body: unknown): OpenRequest {
 	if (typeof body !== "object" || body === null) {
 		throw fail("Expected a JSON body");
 	}
-	const { pr, head, asOf, viewer } = body as Record<string, unknown>;
+	const { pr, head, asOf, viewer, review } = body as Record<string, unknown>;
 	if (typeof pr !== "string") throw fail("pr is required");
 	const parsePr = () => {
 		try {
@@ -1832,6 +1895,15 @@ function parseOpenBody(body: unknown): OpenRequest {
 		if (!VIEWER.test(v)) throw fail(`Invalid --viewer: ${v}`);
 		req.viewer = v;
 	}
+	const r = optional("review", review);
+	if (r !== undefined) {
+		if (!/^[0-9a-hjkmnp-tv-z]{26}$/.test(r))
+			throw fail(`Invalid --review: ${r}`);
+		if (req.head || req.asOf) {
+			throw fail("--review can't be combined with --head or --as-of");
+		}
+		req.review = r;
+	}
 	return req;
 }
 
@@ -1844,13 +1916,15 @@ const WRITE_STATUS: Record<WriteError["code"], number> = {
 	"pending-review": 409,
 	changed: 409,
 	stale: 409,
+	preset: 409,
+	"read-only": 409,
 };
 
 const isThreadWrite = (method: string, url: string) =>
 	/^\/api\/threads\/[^/?]+\/(replies|resolved|comments\/[^/?]+)(\?|$)/.test(
 		url,
 	) ||
-	(method === "POST" && /^\/api\/(threads|verdict)(\?|$)/.test(url));
+	(method === "POST" && /^\/api\/(threads|verdict|merge)(\?|$)/.test(url));
 
 /** Why a conversation didn't move onto its new thread, in a few words. */
 function linkProblemOf(error: unknown): string {
@@ -2253,6 +2327,96 @@ function oidParam(name: string, raw: unknown): string {
 	}
 	return raw;
 }
+
+/** The longest path a layout write names (a lookup key, never a git argument). */
+const MAX_LAYOUT_PATH = 4096;
+/** The longest layout cluster id ("o<n>" / "n<n>") a merge names. */
+const MAX_LAYOUT_ID = 100;
+
+/**
+ * POST /review/layout's body, checked for shape and caps (HTTP 400): the
+ * edit's rows are `[side, line]` with a positive integer line, a merge's
+ * ids short strings and at most MAX_LAYOUT_ENTRIES of them. Whether they
+ * fit the file is the store's check (LayoutRefusedError).
+ */
+function parseLayoutBody(body: unknown): {
+	revision: string;
+	path: string;
+	edit: LayoutEdit;
+} {
+	const fail = (message: string) => new BadRequestError(message);
+	if (typeof body !== "object" || body === null) {
+		throw fail("Expected a JSON body");
+	}
+	const { revision, path, edit } = body as Record<string, unknown>;
+	if (typeof revision !== "string") throw fail("revision is required");
+	if (typeof path !== "string" || path === "") throw fail("path is required");
+	if (path.length > MAX_LAYOUT_PATH) {
+		throw fail(`path must be at most ${MAX_LAYOUT_PATH} characters`);
+	}
+	if (typeof edit !== "object" || edit === null) throw fail("edit is required");
+	const { op, from, to, ids, rows, before, after } = edit as Record<
+		string,
+		unknown
+	>;
+	const row = (r: unknown, name: string): LayoutRow => {
+		if (
+			!Array.isArray(r) ||
+			r.length !== 2 ||
+			(r[0] !== "o" && r[0] !== "n") ||
+			!Number.isSafeInteger(r[1]) ||
+			(r[1] as number) < 1
+		) {
+			throw fail(`${name} must be ["o" or "n", a line number]`);
+		}
+		return [r[0], r[1] as number];
+	};
+	if (op === "split" && rows !== undefined) {
+		const list = (x: unknown, name: string): LayoutRow[] => {
+			if (!Array.isArray(x)) throw fail(`${name} must be an array`);
+			// A pick's changed lines, a file's at most.
+			if (x.length > MAX_SPLIT_ROWS) {
+				throw fail(`At most ${MAX_SPLIT_ROWS} ${name}`);
+			}
+			return x.map((r) => row(r, name));
+		};
+		const picked = list(rows, "rows");
+		if (picked.length === 0) throw fail("rows must not be empty");
+		return {
+			revision,
+			path,
+			edit: {
+				op,
+				rows: picked,
+				...(before === undefined ? {} : { before: list(before, "before") }),
+				...(after === undefined ? {} : { after: list(after, "after") }),
+			},
+		};
+	}
+	if (op === "split") {
+		return {
+			revision,
+			path,
+			edit: { op, from: row(from, "from"), to: row(to, "to") },
+		};
+	}
+	if (op === "merge") {
+		if (!Array.isArray(ids)) throw fail("ids must be an array");
+		if (ids.length > MAX_LAYOUT_ENTRIES) {
+			throw fail(`At most ${MAX_LAYOUT_ENTRIES} ids`);
+		}
+		for (const id of ids) {
+			if (typeof id !== "string" || id.length > MAX_LAYOUT_ID) {
+				throw fail(`Each id must be a string of at most ${MAX_LAYOUT_ID}`);
+			}
+		}
+		return { revision, path, edit: { op, ids: ids as string[] } };
+	}
+	if (op === "reset") return { revision, path, edit: { op } };
+	throw fail("op must be split, merge or reset");
+}
+
+const MAX_SPLIT_ROWS = 50_000;
 
 function parseStatesBody(body: unknown): {
 	revision: string;

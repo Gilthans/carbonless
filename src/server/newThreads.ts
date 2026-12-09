@@ -384,6 +384,29 @@ export async function startThread(
 }
 
 /**
+ * The thread a post under `clientId` started, found and never posted
+ * (CAR-502): one this session started, else the viewer's opener on
+ * GitHub carrying the client id (findStarted); null when GitHub has none.
+ * A box that can't post (its lines gone or untraced) asks it for a press
+ * a page left before its answer, so it shows Posted rather than the box.
+ */
+export async function findThread(
+	target: NewThreadTarget,
+	clientId: string,
+): Promise<NewThreadAnswer | null> {
+	writesOff(target);
+	if (!MARKER_ID.test(clientId)) {
+		throw new WriteRefusedError(
+			"clientId must be 1 to 100 letters, digits or _.:-",
+			"invalid",
+		);
+	}
+	const record =
+		target.started(clientId) ?? (await findStarted(target, clientId));
+	return record ? answer(target, clientId, record) : null;
+}
+
+/**
  * The viewer's thread opener on GitHub carrying `clientId` in its marker
  * (REST: no GraphQL lag), remembered once found; undefined if none. After
  * an attempt whose outcome is unknown (gh killed mid-call, GitHub may
