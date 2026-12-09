@@ -36,7 +36,7 @@ import type { CodeSpan } from "./selectionActions";
  * `data-len`) and where its characters are in that line: `data-csv-at`,
  * `data-csv-runs` (its characters' runs of line indexes, when they don't
  * run on: csv.ts spanRuns) and `data-csv-esc` (escaped quotes' second
- * characters), `data-csv-raw` (its field as written: `from,to`, its
+ * characters), `data-csv-field` (its field as written: `from,to`, its
  * quotes); `data-csv-first` / `data-csv-last` on the line's first and
  * last cell. Its `[data-code]` holds the value as shown. Only a selection
  * in a file shown as Table (`data-renderer="table"`) is read this way.
@@ -496,7 +496,7 @@ function tableSpanOfRange(
 		if (!at) continue;
 		// A whole cell: its field as written (its quotes); the line's first
 		// cell from the line's start (a BOM), its last to the line's end (a CR).
-		const raw = el.getAttribute("data-csv-raw")?.split(",").map(Number);
+		const raw = el.getAttribute("data-csv-field")?.split(",").map(Number);
 		if (value && from === 0 && to === shown.length && shown.length > 0) {
 			if (el.hasAttribute("data-csv-first")) at[0] = 0;
 			else if (raw?.[0] !== undefined) at[0] = Math.min(at[0], raw[0]);
