@@ -503,6 +503,20 @@ reset it. If `config.json` itself isn't valid JSON, Global settings never
 overwrites it: a save says so until you fix the file. The lists are shared by every repo and every browser that opens
 this crb; they aren't synced to other machines.
 
+## Why does this PR open with marks I didn't make?
+
+Its description names a **preset** (CAR-334): a gallery or scratch PR built
+to show a case (`scripts/gallery/README.md`). On your first open, crb
+starts the preset's patch sets and makes its marks for you, so everyone
+with the link sees the same starting point. The Overview's banner says so
+("This is a gallery PR, with simulated actions…"), as do the Files page
+and Final Verdict, and a stamp sits beside the patch set graph. Everything is
+yours to change; **Reset to preset** brings back the starting point (a new
+review: the old one stays, and GitHub comments and verdicts are untouched).
+Presets apply only on carbonless's own playground repos, and on repos you
+list as `presets.repos` in your config: on any other repo the marker is
+ignored.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding

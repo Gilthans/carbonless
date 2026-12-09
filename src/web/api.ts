@@ -405,6 +405,27 @@ export const postVerdict = (req: VerdictRequest) =>
 const fetchVerdict = () => request<VerdictFacts>("/api/verdict");
 
 export const postRefresh = () => post<SessionInfo>("/api/refresh");
+
+/** The preset banner's Try again (CAR-334): the session as it is after. */
+export const postPresetRetry = () => post<SessionInfo>("/api/preset/retry");
+/** Reset to preset (CAR-334): the new review's id. */
+export const postPresetReset = () => post<{ id: string }>("/api/preset/reset");
+
+/**
+ * The PR's preset facts (CAR-334), read again on every mount (a mark made
+ * on the Files page shows as "changed" on the Overview) and every 5 s
+ * while the rebuilt check runs (`updated` null; the server's ls-remote
+ * ends within 15 s).
+ */
+export const presetQuery = queryOptions({
+	queryKey: ["preset"],
+	queryFn: async () => (await fetchSession()).preset ?? null,
+	staleTime: 0,
+	refetchInterval: (query) =>
+		query.state.data?.updated === null && query.state.data.state === "applied"
+			? 5000
+			: false,
+});
 const fetchHead = () => request<SessionInfo>("/api/head");
 
 /**

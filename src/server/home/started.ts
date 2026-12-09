@@ -19,7 +19,7 @@ import {
 import { CarryVerdicts } from "../review/lineMarks.js";
 import { refStamp } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
-import { reviewCreated } from "../review/reviews.js";
+import { ReviewService, reviewCreated } from "../review/reviews.js";
 import { BUILD, type BuildInfo } from "../version.js";
 import type { StartedReview } from "./facts.js";
 
@@ -645,7 +645,35 @@ export class StartedReviews {
 					: memo.review,
 			);
 		}
-		return out;
+		return this.#currentOnly(store, out);
+	}
+
+	/**
+	 * One review per PR (CAR-334): a Reset to preset leaves the PR's earlier
+	 * review beside the new one; only the review the PR's lookup names is
+	 * listed. Reads a lookup only for a PR listed twice.
+	 */
+	async #currentOnly(
+		store: RefStore,
+		out: StartedReview[],
+	): Promise<StartedReview[]> {
+		const byPr = new Map<string, StartedReview[]>();
+		for (const r of out) {
+			if (r.pinnedHead !== null) continue;
+			const key = `${r.owner}/${r.repo}#${r.number}`.toLowerCase();
+			byPr.set(key, [...(byPr.get(key) ?? []), r]);
+		}
+		const hidden = new Set<string>();
+		for (const list of byPr.values()) {
+			const [first] = list;
+			if (!first || list.length < 2) continue;
+			const current = await new ReviewService(store)
+				.findReview(first)
+				.catch(() => null);
+			if (!current || !list.some((r) => r.id === current)) continue;
+			for (const r of list) if (r.id !== current) hidden.add(r.id);
+		}
+		return hidden.size === 0 ? out : out.filter((r) => !hidden.has(r.id));
 	}
 
 	#wants(

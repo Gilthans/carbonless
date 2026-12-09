@@ -65,6 +65,7 @@ const PHASES: Record<string, (a: StepAttrs) => string> = {
 	"crb: home details": (a) =>
 		a.n && a.of ? `GitHub: PR details ${a.n} of ${a.of}` : "GitHub: PR details",
 	"crb: since": () => "Computing the since view",
+	"crb: preset": () => "Applying preset",
 	"crb: repo lock": () => "Waiting for the repo lock",
 	"crb: working": () => "Working…",
 };

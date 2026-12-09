@@ -156,6 +156,7 @@ const STATE_OF: Record<VerdictEvent, ReviewVerdict> = {
 function offReason(overview: PrOverview): string | null {
 	if (overview.writes === "as-of") return "Shown as of a past moment";
 	if (overview.writes === "viewer") return "Viewing as someone else";
+	if (overview.writes === "old-review") return "An earlier review";
 	if (overview.state === "MERGED") return "Merged: a verdict no longer counts";
 	if (overview.state === "CLOSED") return "Closed: a verdict no longer counts";
 	return null;

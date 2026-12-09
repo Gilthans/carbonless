@@ -28,7 +28,7 @@ export function ReviewHolders(props: {
 	viewer: string;
 	asOf: boolean;
 	/** The overview's `writes`: Pass to… only when "on". */
-	writes: "on" | "as-of" | "viewer" | undefined;
+	writes: "on" | "as-of" | "viewer" | "old-review" | undefined;
 }) {
 	const { owner, repo, number } = props;
 	const attention = useAttention(owner, repo, number, !props.asOf);

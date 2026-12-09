@@ -21,6 +21,7 @@ import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { MergeBlock } from "../merge/MergeBlock";
+import { PresetBanner } from "../overview/PresetBanner";
 import {
 	BotIcon,
 	LabeledIcon,
@@ -445,6 +446,8 @@ export function VerdictPage() {
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
+			{/* The preset's banner, as on the Overview (CAR-334). */}
+			<PresetBanner />
 			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
 			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
 			{(facts.isPending || overview.isPending) && !facts.isError && (
