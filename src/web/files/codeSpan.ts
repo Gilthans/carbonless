@@ -36,7 +36,8 @@ import type { CodeSpan } from "./selectionActions";
  * `data-len`) and where its characters are in that line: `data-csv-at`,
  * `data-csv-runs` (its characters' runs of line indexes, when they don't
  * run on: csv.ts spanRuns) and `data-csv-esc` (escaped quotes' second
- * characters); `data-csv-first` / `data-csv-last` on the line's first and
+ * characters), `data-csv-raw` (its field as written: `from,to`, its
+ * quotes); `data-csv-first` / `data-csv-last` on the line's first and
  * last cell. Its `[data-code]` holds the value as shown. Only a selection
  * in a file shown as Table (`data-renderer="table"`) is read this way.
  */
@@ -431,6 +432,8 @@ interface TableLine {
 	last: Element;
 	/** Its row's place top down, then LEFT before RIGHT (a pair's two lines). */
 	row: number;
+	/** Its row. */
+	tr: Element | null;
 }
 
 /**
@@ -439,14 +442,16 @@ interface TableLine {
  * selected (a value, or a code cell of a line shown as text) gives its
  * characters in its line; a line's span runs from the first of them to
  * just after the last, so a selection across cells maps to the raw
- * line's range, delimiters and quotes between them included. From a
- * line's first cell's start or to its last cell's end, the line's own
- * start or end (its BOM, a quote, a CR): over every cell, the whole line.
- * Lines go top down, a pair row's removed line before its added one; the
- * span runs from the first line's first character to the last line's
- * last. A selection holding both lines of one row (a pair's `-` and `+`
- * values, interleaved cell by cell) is whole lines: no one span of
- * columns says which of their characters it holds.
+ * line's range, delimiters and quotes between them included. A cell
+ * selected whole is its field as written, both quotes; the line's first
+ * cell from the line's start (a BOM), its last to the line's end (a CR):
+ * over every cell, the whole line. Part of a cell is its characters
+ * alone, never a quote. Lines go top down, a pair row's removed line
+ * before its added one; the span runs from the first line's first
+ * character to the last line's last. When its first or last row holds
+ * both lines of a pair (their `-` and `+` values interleaved cell by
+ * cell), it is whole lines: no one span of columns says which of their
+ * characters it holds. A pair row between them doesn't change its ends.
  */
 function tableSpanOfRange(
 	range: Range,
@@ -489,10 +494,15 @@ function tableSpanOfRange(
 			? lineRangeOf(valueSpan(el), from, to)
 			: ([from, Math.min(to, c.len)] as [number, number]);
 		if (!at) continue;
-		// From the line's first cell's start, to its last one's end: the line's own.
-		if (value && from === 0 && el.hasAttribute("data-csv-first")) at[0] = 0;
-		if (value && to === shown.length && el.hasAttribute("data-csv-last"))
-			at[1] = c.len;
+		// A whole cell: its field as written (its quotes); the line's first
+		// cell from the line's start (a BOM), its last to the line's end (a CR).
+		const raw = el.getAttribute("data-csv-raw")?.split(",").map(Number);
+		if (value && from === 0 && to === shown.length && shown.length > 0) {
+			if (el.hasAttribute("data-csv-first")) at[0] = 0;
+			else if (raw?.[0] !== undefined) at[0] = Math.min(at[0], raw[0]);
+			if (el.hasAttribute("data-csv-last")) at[1] = c.len;
+			else if (raw?.[1] !== undefined) at[1] = Math.max(at[1], raw[1]);
+		}
 		const tr = el.closest("tr");
 		if (tr && !rows.has(tr)) rows.set(tr, rows.size);
 		if (tr) sides.set(tr, (sides.get(tr) ?? new Set()).add(c.side));
@@ -510,6 +520,7 @@ function tableSpanOfRange(
 				first: el,
 				last: el,
 				row: (tr ? (rows.get(tr) ?? 0) : 0) * 2 + (c.side === "LEFT" ? 0 : 1),
+				tr,
 			});
 		}
 	}
@@ -517,7 +528,11 @@ function tableSpanOfRange(
 	const head = order[0];
 	const last = order.at(-1);
 	if (!head || !last) return null;
-	const pairRow = [...sides.values()].some((s) => s.size > 1);
+	// The first or last row holding both its lines: no columns say which of
+	// their interleaved characters it holds. A pair row between them is
+	// whole lines in the span anyway.
+	const both = (tr: Element | null) => (tr ? sides.get(tr)?.size : 0) === 2;
+	const pairRow = both(head.tr) || both(last.tr);
 	const swapped =
 		head.c.hunk === last.c.hunk &&
 		head.c.order !== undefined &&

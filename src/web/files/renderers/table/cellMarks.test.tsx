@@ -518,6 +518,102 @@ describe("a selection in cells maps to its line's characters", () => {
 		expect(spanOfRange(range, HEAD)).toBeNull();
 	});
 
+	it("a quoted cell selected whole is its field, both quotes; part of it, its characters alone (N-2)", () => {
+		const text = '"12","x"';
+		const t = tableOf([], ["a,b", text]);
+		const { container } = render(
+			<LineCellsView
+				table={t}
+				side="new"
+				cells={line(t, "new", 2)}
+				at={at("RIGHT", text)}
+			/>,
+			{ new: 2 },
+		);
+		const quoted = (v: Element, a: number, b: number) =>
+			spanOfRange(rangeOf(point(v, a), point(v, b)), HEAD)?.span;
+		const first = valueAt(container, 0);
+		const last = valueAt(container, 1);
+		// The first cell whole: '"12"', both its quotes.
+		expect(quoted(first, 0, 2)).toMatchObject({ startCol: 0, endCol: 4 });
+		// Its "1" alone, from its start: no quote.
+		expect(quoted(first, 0, 1)).toMatchObject({ startCol: 1, endCol: 2 });
+		// Its "2" alone, to its end: no quote.
+		expect(quoted(first, 1, 2)).toMatchObject({ startCol: 2, endCol: 3 });
+		// The last cell whole: '"x"'.
+		expect(quoted(last, 0, 1)).toMatchObject({ startCol: 5, endCol: 8 });
+	});
+
+	it("a changed pair row between a selection's ends keeps the ends' columns (N-1)", () => {
+		const t = tableOf(
+			["id,v", "1,a", "2,b", "3,c"],
+			["id,v", "1,a", "2,B", "3,c"],
+		);
+		const rowsView = (
+			<QueryClientProvider client={new QueryClient()}>
+				<section data-path={PATH} data-renderer="table">
+					<table>
+						<tbody>
+							<tr data-testid="diff-line" data-old-no={2} data-new-no={2}>
+								<td data-testid="code">
+									<LineCellsView
+										table={t}
+										side="new"
+										cells={line(t, "new", 2)}
+										at={at("RIGHT", "1,a", 0)}
+									/>
+								</td>
+							</tr>
+							<tr data-testid="diff-line" data-old-no={3} data-new-no={3}>
+								<td data-testid="code">
+									<PairCellsView
+										table={t}
+										del={line(t, "old", 3)}
+										add={line(t, "new", 3)}
+										oldAt={at("LEFT", "2,b", 1)}
+										newAt={at("RIGHT", "2,B", 2)}
+									/>
+								</td>
+							</tr>
+							<tr data-testid="diff-line" data-old-no={4} data-new-no={4}>
+								<td data-testid="code">
+									<LineCellsView
+										table={t}
+										side="new"
+										cells={line(t, "new", 4)}
+										at={at("RIGHT", "3,c", 3)}
+									/>
+								</td>
+							</tr>
+						</tbody>
+					</table>
+				</section>
+			</QueryClientProvider>
+		);
+		const { container } = plain(rowsView);
+		const rows = container.querySelectorAll("tr");
+		const valueIn = (r: number, u: number) => {
+			const v = rows[r]?.querySelector(
+				`[data-csv-col="${u}"] [data-csv-value]`,
+			);
+			if (!v) throw new Error("no value");
+			return v;
+		};
+		// From line 2's "a" to line 4's "3": through the pair row's `-` and `+`.
+		const found = spanOfRange(
+			rangeOf(point(valueIn(0, 1), 0), point(valueIn(2, 0), 1)),
+			HEAD,
+		);
+		expect(found?.span).toMatchObject({
+			startSide: "RIGHT",
+			startLine: 2,
+			startCol: 2,
+			side: "RIGHT",
+			line: 4,
+			endCol: 1,
+		});
+	});
+
 	it("side by side: a selection on the new side skips the old side's values it runs through; a context line's old value is its RIGHT line (M-4)", () => {
 		const del = "1,a";
 		const add = "1,b";

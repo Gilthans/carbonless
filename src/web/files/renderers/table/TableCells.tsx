@@ -161,6 +161,7 @@ function Value(props: {
 			data-csv-at={cell.span.at}
 			data-csv-runs={spanRuns(cell.span, length)}
 			data-csv-esc={cell.span.escapes?.join(",")}
+			data-csv-raw={cell.span.raw?.join(",")}
 			data-csv-first={cell.first ? "" : undefined}
 			data-csv-last={cell.last ? "" : undefined}
 			{...lineAttrs(props.at)}
