@@ -1,10 +1,4 @@
-import {
-	CheckCircleIcon,
-	HistoryIcon,
-	InfoIcon,
-	PaperclipIcon,
-	SyncIcon,
-} from "@primer/octicons-react";
+import { HistoryIcon, InfoIcon, SyncIcon } from "@primer/octicons-react";
 import {
 	useIsFetching,
 	useMutation,
@@ -40,7 +34,6 @@ import {
 } from "./agent/ReviewConversationDrawer";
 import { AgentSetupHost } from "./agent/setup/AgentSetup";
 import { SendViewHost } from "./agent/threadAgent";
-import { ARTIFACTS_SOURCE } from "./artifacts/artifactsSync";
 import { ReviewHolders } from "./attention/ReviewHolders";
 import { Logo, Mark, Wordmark } from "./brand/Brand";
 import { BrushStroke } from "./brand/BrushStroke";
@@ -49,7 +42,6 @@ import { FindButton } from "./files/find/FindButton";
 import { findFloat, findState } from "./files/find/findState";
 import { HeadToast } from "./files/HeadToast";
 import { SyncNotices } from "./files/SyncNotices";
-import { FILES_SOURCE, ReviewSourceProvider } from "./files/source";
 import { GlossaryCardHost } from "./glossary/GlossaryCard";
 import {
 	GlossaryDrawer,
@@ -86,8 +78,6 @@ import { NOT_PHONE, useMedia } from "./useMedia";
 const tabClass =
 	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
 const activeTabClass = "font-semibold text-ink";
-// A tab that is an icon on a phone: a 40px target, its icon centred.
-const phoneIconTab = "max-sm:w-10 max-sm:justify-center max-sm:px-0";
 // The active tab's underline: a brush stroke in the brand gradient, on the
 // header's border (CAR-408). Every tab holds one, shown only on the active
 // tab (the router's data-status), so switching tabs never moves anything.
@@ -424,10 +414,7 @@ export function App() {
 	const revalidating = useIsFetching({ queryKey: ["overview-revalidate"] }) > 0;
 	const refreshing = refresh.isPending || revalidating;
 	// Follows the page showing, which switches only once it can render.
-	const activePage = useActivePage();
-	// Files changed's page, and Review artifacts drawn by it (CAR-438).
-	const wide =
-		activePage === "/r/$id/files" || activePage === "/r/$id/artifacts";
+	const wide = useActivePage() === "/r/$id/files";
 	// The open find bar goes above the header; a phone's takes its place.
 	const phone = !useMedia(NOT_PHONE);
 	const { swapped, yielded: yieldToFind } = useFindSwap(phone, wide);
@@ -705,29 +692,18 @@ export function App() {
 									aria-label="PR pages"
 									className="flex shrink-0 self-stretch"
 								>
-									{/*
-									 * An icon on a phone (Overview, Artifacts, Verdict): the 360px
-									 * row holds four tabs only that way.
-									 */}
-									<Tooltip content="Overview" describe={false}>
-										{(trigger) => (
-											<Link
-												{...trigger}
-												to="/r/$id"
-												params={{ id }}
-												aria-label="Overview"
-												// Matched on the path only: a query (the first
-												// load's ?key=) must not unmark the tab.
-												activeOptions={{ exact: true, includeSearch: false }}
-												className={`${tabClass} ${phoneIconTab}`}
-												activeProps={{ className: activeTabClass }}
-											>
-												<InfoIcon size={16} aria-hidden className="sm:hidden" />
-												<span className="hidden sm:inline">Overview</span>
-												{tabBrush}
-											</Link>
-										)}
-									</Tooltip>
+									<Link
+										to="/r/$id"
+										params={{ id }}
+										// Matched on the path only: a query (the first
+										// load's ?key=) must not unmark the tab.
+										activeOptions={{ exact: true, includeSearch: false }}
+										className={tabClass}
+										activeProps={{ className: activeTabClass }}
+									>
+										Overview
+										{tabBrush}
+									</Link>
 									{/* Short labels on a phone, where the full ones don't fit. */}
 									<Link
 										to="/r/$id/files"
@@ -741,48 +717,18 @@ export function App() {
 										<span className="hidden sm:inline">Files changed</span>
 										{tabBrush}
 									</Link>
-									<Tooltip content="Review artifacts" describe={false}>
-										{(trigger) => (
-											<Link
-												{...trigger}
-												to="/r/$id/artifacts"
-												params={{ id }}
-												aria-label="Review artifacts"
-												activeOptions={{ includeSearch: false }}
-												className={`${tabClass} ${phoneIconTab}`}
-												activeProps={{ className: activeTabClass }}
-											>
-												<PaperclipIcon
-													size={16}
-													aria-hidden
-													className="sm:hidden"
-												/>
-												<span className="hidden sm:inline">Artifacts</span>
-												{tabBrush}
-											</Link>
-										)}
-									</Tooltip>
-									<Tooltip content="Final Verdict" describe={false}>
-										{(trigger) => (
-											<Link
-												{...trigger}
-												to="/r/$id/verdict"
-												params={{ id }}
-												aria-label="Final Verdict"
-												activeOptions={{ includeSearch: false }}
-												className={`${tabClass} ${phoneIconTab}`}
-												activeProps={{ className: activeTabClass }}
-											>
-												<CheckCircleIcon
-													size={16}
-													aria-hidden
-													className="sm:hidden"
-												/>
-												<span className="hidden sm:inline">Final Verdict</span>
-												{tabBrush}
-											</Link>
-										)}
-									</Tooltip>
+									<Link
+										to="/r/$id/verdict"
+										params={{ id }}
+										aria-label="Final Verdict"
+										activeOptions={{ includeSearch: false }}
+										className={tabClass}
+										activeProps={{ className: activeTabClass }}
+									>
+										<span className="sm:hidden">Verdict</span>
+										<span className="hidden sm:inline">Final Verdict</span>
+										{tabBrush}
+									</Link>
 								</nav>
 							</div>
 							{/*
@@ -909,16 +855,7 @@ export function App() {
 							<Wordmark className="text-sm" />
 						</span>
 					</footer>
-					{/* The page's own marks' notices: Review artifacts' sync there. */}
-					<ReviewSourceProvider
-						value={
-							activePage === "/r/$id/artifacts"
-								? ARTIFACTS_SOURCE
-								: FILES_SOURCE
-						}
-					>
-						<SyncNotices />
-					</ReviewSourceProvider>
+					<SyncNotices />
 					{pr && <JoinToast />}
 					{/* New commits: a toast, never a banner (nothing above the page moves). */}
 					{session.data?.head && (

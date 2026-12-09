@@ -11,14 +11,12 @@ import { findState, useFindScope } from "./findState";
 const LABEL = "Find in PR";
 
 /**
- * The app header's magnifying glass: on Files changed (or Review artifacts)
- * it opens or closes the bar; elsewhere it goes to Files changed and opens it. Carries
+ * The app header's magnifying glass: on Files changed it opens or closes the
+ * bar; elsewhere it goes to Files changed and opens it. Carries
  * `data-find-button` (the bar's close puts focus here).
  */
 export function FindButton(): ReactNode {
-	// Review artifacts is drawn by Files changed's page (CAR-438): its own find.
-	const page = useActivePage();
-	const onFiles = page === "/r/$id/files" || page === "/r/$id/artifacts";
+	const onFiles = useActivePage() === "/r/$id/files";
 	const { open } = findState.use();
 	const navigate = useNavigate();
 	const id = useReviewId();

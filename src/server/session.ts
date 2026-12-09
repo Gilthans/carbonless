@@ -418,7 +418,7 @@ export function refusal(
 	}
 }
 
-/** The artifacts tab's snapshots kept for the Files routes (Session.#artifactSnapshots). */
+/** The artifacts view's snapshots kept for the Files routes (Session.#artifactSnapshots). */
 const ARTIFACT_SNAPSHOTS_KEPT = 8;
 
 /** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
@@ -1687,7 +1687,7 @@ export class Session {
 		side: "old" | "new",
 		from?: number,
 	): Promise<{ oid: string; path: string; size: number } | null> {
-		// The artifacts tab's: the version's blob, by its attached path.
+		// An artifact's: the version's blob, by its attached path.
 		const art = this.#artifactSnapshots.get(revision);
 		if (art) {
 			if (from !== undefined) throw new RangeError("No since view here");
@@ -3625,37 +3625,6 @@ export class Session {
 		);
 	}
 
-	/**
-	 * The bytes of artifact file `index` of the tab (`ArtifactsView.files`),
-	 * one side of its pair, or, with `version`, one of that side's own
-	 * versions (the picker); never a version of another path or side.
-	 * Null where there is none (a missing side, an unknown version). With
-	 * `since`, file `index` of the since view from that patch set.
-	 */
-	async artifactBlob(
-		index: number,
-		side: "before" | "after",
-		version?: string,
-		since?: number,
-	): Promise<ArtifactVersion | null> {
-		const { view } = await this.#artifactsState(since);
-		const file = view.files[index]?.artifact;
-		if (!file) return null;
-		if (version === undefined) return file[side];
-		// A since file's two ends are one side's versions: either end's list.
-		if (file.since) {
-			const { old, new: now } = file.since;
-			return (
-				[...(old?.versions ?? []), ...(now?.versions ?? [])].find(
-					(v) => v.id === version,
-				) ?? null
-			);
-		}
-		// An unplaced file has no row: its one version is its own.
-		if (!file.row) return file[side]?.id === version ? file[side] : null;
-		return file.row[side]?.versions.find((v) => v.id === version) ?? null;
-	}
-
 	#artifactIo: ArtifactIo | null = null;
 
 	#artifactIoOf(): ArtifactIo {
@@ -3672,7 +3641,7 @@ export class Session {
 	 */
 	readonly #artifactSnapshots = new Map<string, ArtifactSnapshot>();
 
-	/** Whether `revision` is the artifacts tab's (the routes refuse `from` on one). */
+	/** Whether `revision` is the artifacts view's (the routes refuse `from` on one). */
 	isArtifactRevision(revision: string): boolean {
 		return this.#artifactSnapshots.has(revision);
 	}

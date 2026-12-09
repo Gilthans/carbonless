@@ -500,16 +500,13 @@ function ConnectorCard(props: { c: Connector; baseBranch?: string }) {
 			/>
 		);
 	}
-	// Nothing to compute (the first patch set over the branch, or no engine
-	// asked: the Review Artifacts tab): what the session knows, no to-read.
+	// Nothing to compute (the first patch set over the branch): the count alone.
 	if (!c.answer) {
 		return (
 			<Card
 				head={head}
 				body={
-					c.shape !== null && c.commits !== null ? (
-						connectorLine(stubShape(c.shape, c.commits), null)
-					) : c.commits !== null ? (
+					c.commits !== null ? (
 						commitsLabel(c.commits, false)
 					) : c.countError !== null ? (
 						<span className="text-bad">
@@ -824,11 +821,6 @@ export function PatchsetGraph(props: {
 	 */
 	live?: { from: number; to: Viewing; toRead: ToRead };
 	onViewHead?: () => void;
-	/**
-	 * The comparison target can't move here (the Review Artifacts tab's
-	 * graph, on the review's snapshot), and why: only the base moves.
-	 */
-	targetFixed?: string;
 }) {
 	const { comparison } = props;
 	const session = useWithCommits(props.session);
@@ -838,10 +830,7 @@ export function PatchsetGraph(props: {
 	// The engine's answer for each connector between two patch sets (its
 	// commit count is only there) and for the head's (its line and to-read
 	// count; its count comes from git at once).
-	// With the target fixed (the Review Artifacts tab) the engine isn't
-	// asked: its to-read counts are Files' lines, not that page's.
 	const pairs = all.flatMap((to, i) => {
-		if (props.targetFixed !== undefined) return [];
 		const from = all[i - 1];
 		if (from?.kind !== "patchset") return [];
 		if (to.kind === "patchset" || to.kind === "head") return [{ from, to }];
@@ -891,25 +880,14 @@ export function PatchsetGraph(props: {
 	});
 	const headConnector = connectors.find((c) => c.to.kind === "head") ?? null;
 	/** A dot's Comparison Base or Target: the move, or why not (moveMarker). */
-	const pressed = (
-		role: "base" | "target",
-		dot: Dot,
-	): ReturnType<typeof moveMarker> => {
-		if (!comparison.viewing) return { disabled: "Loading" };
-		const { targetFixed } = props;
-		if (role === "target" && targetFixed) return { disabled: targetFixed };
-		const move = moveMarker(role, all.indexOf(dot), all, {
-			viewing: comparison.viewing,
-			base: comparison.base,
-			baseChosen: comparison.baseChosen,
-		});
-		// A base that would push the target along can't go there either.
-		return targetFixed &&
-			!("disabled" in move) &&
-			!sameViewing(move.viewing, comparison.viewing)
-			? { disabled: targetFixed }
-			: move;
-	};
+	const pressed = (role: "base" | "target", dot: Dot) =>
+		comparison.viewing
+			? moveMarker(role, all.indexOf(dot), all, {
+					viewing: comparison.viewing,
+					base: comparison.base,
+					baseChosen: comparison.baseChosen,
+				})
+			: { disabled: "Loading" };
 	const press = (role: "base" | "target", dot: Dot) => {
 		const move = pressed(role, dot);
 		if ("disabled" in move) return;
@@ -926,8 +904,7 @@ export function PatchsetGraph(props: {
 		dx: number;
 	} | null>(null);
 	const rail = useRef<HTMLDivElement>(null);
-	const canView = (dot: Dot) =>
-		dot.viewing !== undefined && props.targetFixed === undefined;
+	const canView = (dot: Dot) => dot.viewing !== undefined;
 	const view = (dot: Dot) => {
 		if (!dot.viewing) return;
 		comparison.setViewing(dot.viewing);

@@ -1,9 +1,5 @@
 import { AlertIcon, InfoIcon } from "@primer/octicons-react";
-import {
-	type UseQueryResult,
-	useQuery,
-	useQueryClient,
-} from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
 	type CSSProperties,
@@ -22,7 +18,6 @@ import { type AgentThread, isSpanThread } from "../../shared/agent";
 import { sinceOnlyPieces } from "../../shared/pieces";
 import { openedOn } from "../../shared/rereview/openedOn";
 import type {
-	FileView,
 	ReviewThread,
 	ReviewView,
 	SessionInfo,
@@ -50,7 +45,6 @@ import {
 } from "../agent/threadAgent";
 import {
 	ApiError,
-	CURRENT_REVIEW,
 	hunksQuery,
 	overviewQuery,
 	placementsQuery,
@@ -129,8 +123,6 @@ import {
 	unitsOf,
 } from "./since";
 import { scrollPageTo } from "./smoothScroll";
-import { useReviewSource } from "./source";
-import type { PendingChange } from "./stateSync";
 import {
 	type PlacementInfo,
 	PlacementProvider,
@@ -184,8 +176,6 @@ import { useViewShortcuts } from "./viewShortcuts";
 function FilesSheet(props: {
 	open: boolean;
 	onClose: () => void;
-	/** Its title (another page's tree: PageSource.sheetLabel). */
-	label?: string;
 	children: ReactNode;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
@@ -230,7 +220,7 @@ function FilesSheet(props: {
 						id="files-sheet-title"
 						className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 					>
-						<FiligreeLabel label={props.label ?? "Files"} />
+						<FiligreeLabel label="Files" />
 					</h2>
 					<button
 						type="button"
@@ -366,8 +356,6 @@ function useDiffThreads(
 	 * placed yet show on their removed rows (CAR-233).
 	 */
 	earlierHead?: string,
-	/** False: a page without threads (source.tsx): none read, none loading. */
-	enabled = true,
 ): {
 	threads: DiffThreads | undefined;
 	/** Every thread of the read, on this head or not (people's tints). */
@@ -397,16 +385,13 @@ function useDiffThreads(
 	/** What the cards and lists know of the placements (PlacementProvider). */
 	placement: PlacementInfo;
 } {
-	// No threads, no read of them (the overview names the read).
-	const overview = useQuery({ ...overviewQuery, enabled });
+	const overview = useQuery(overviewQuery);
 	const session = useQuery(sessionQuery);
-	const { view, readId, error } = useThreads(
-		enabled ? overview.data?.readId : undefined,
-	);
+	const { view, readId, error } = useThreads(overview.data?.readId);
 	const snapshotHead = viewedHead ?? session.data?.snapshotHead;
 	// A thread whose last comment was deleted here: its bubble goes at once.
 	const { gone } = useThreadWrites();
-	const asked = enabled && readId !== undefined && to !== null;
+	const asked = readId !== undefined && to !== null;
 	// Only an answer, an error, or (after a failure) a retry under way
 	// re-render the page: a "still pending" reply and the polls behind it
 	// change nothing it shows (the spinners come from `asked` alone), and a
@@ -426,7 +411,7 @@ function useDiffThreads(
 	// A read gone (410) reads the overview again and the placements follow
 	// the new read: still on their way, failed only if that re-read fails
 	// (CAR-446).
-	const placedError = useShownError(placed.error, readId, enabled);
+	const placedError = useShownError(placed.error, readId);
 	// A failure stays until an answer lands: a Retry (whose refetch clears
 	// the query's error, then may poll a pending job) keeps the list, with a
 	// spinner in its slot, rather than dropping it for a plain pending state.
@@ -554,20 +539,19 @@ function useDiffThreads(
 	// No overview or session, no threads: that's their failure too. Only
 	// with nothing kept: a refetch failing over a kept one (a Refresh)
 	// leaves its threads loading.
-	const failed =
-		view || !enabled
-			? null
-			: (error ??
-				(overview.data ? null : overview.error) ??
-				(session.data ? null : session.error) ??
-				null);
+	const failed = view
+		? null
+		: (error ??
+			(overview.data ? null : overview.error) ??
+			(session.data ? null : session.error) ??
+			null);
 	return {
 		threads,
 		all: view?.threads,
 		listed: visible,
 		failed,
 		contentFailed: view !== undefined && error !== null,
-		loading: enabled && !threads && !failed,
+		loading: !threads && !failed,
 		outside,
 		unplacedOnError,
 		placement,
@@ -578,11 +562,11 @@ function useDiffThreads(
  * The page's frame while the diff loads (principle 8): the progress bar's
  * row with a spinner, and file cards' headers, never "no files" or 0%.
  */
-function FilesSkeleton(props: { label?: string }) {
+function FilesSkeleton() {
 	return (
 		<div data-testid="files-loading" aria-busy="true" className="space-y-3">
 			<div className="flex min-h-10 items-center gap-3 border-b border-line py-2">
-				<Spinner label={props.label ?? "Loading the diff"} />
+				<Spinner label="Loading the diff" />
 				<SkeletonBar className="flex-1" />
 			</div>
 			{["w-1/2", "w-2/3", "w-2/5"].map((w) => (
@@ -598,20 +582,8 @@ function FilesSkeleton(props: { label?: string }) {
 	);
 }
 
-const headerOf = (index: number, prefix = "file-") =>
-	document.querySelector<HTMLElement>(`#${prefix}${index} > header`);
-
-/** No comparison for the Files since engine (another page's view: PageSource). */
-const NO_ENGINE: Comparison = {
-	viewing: null,
-	base: { kind: "branch" },
-	target: CURRENT_REVIEW,
-	patchsets: [],
-	baseChosen: false,
-	setViewing: () => {},
-	setBase: () => {},
-	set: () => {},
-};
+const headerOf = (index: number) =>
+	document.querySelector<HTMLElement>(`#file-${index} > header`);
 
 /** At most this long after a move-on, the file it opened takes marks again. */
 const MOVE_ON_MAX_MS = 10_000;
@@ -704,77 +676,10 @@ function viewedRevisionOf(
 	return session?.patchsets.find((p) => p.number === viewing.number)?.revision;
 }
 
-/**
- * Another page drawn by FilesPage (CAR-438: the Review Artifacts tab):
- * its own files, marks and progress through the same tree, diffs,
- * renderers, find and settings. Rendered inside a ReviewSourceProvider
- * (source.tsx) that says where marks go and turns threads off. None:
- * Files changed, exactly as before.
- */
-export interface PageSource {
-	/** The page section's name. */
-	label: string;
-	/** The phone sheet's title (the tree). */
-	sheetLabel: string;
-	/** The comparison its patch set graph shows. */
-	useComparison(session: SessionInfo | undefined): Comparison;
-	/** Its view (a ReviewView), and the pending marks laid over it. */
-	useView(comparison: Comparison): {
-		review: UseQueryResult<ReviewView>;
-		raw: ReviewView | undefined;
-		pending: ReadonlyMap<string, PendingChange>;
-	};
-	/** The view as shown (pending marks on it), counted its own way. */
-	shown(view: ReviewView): ReviewView;
-	/** The files its progress counts (Ignore whitespace's count too). */
-	counted(files: readonly FileView[]): FileView[];
-	/** Why the graph's target can't move here. */
-	targetFixed: string;
-	/** The bar's key for its view (its meters replay on a change). */
-	viewKey(comparison: Comparison): string;
-	/** Marks refused on the whole page (as of a cutoff, as someone else). */
-	readOnly(view: ReviewView): boolean;
-	/** A file whose marks are refused (unreadable). */
-	fileReadOnly(file: FileView): boolean;
-	/** What a file's header adds (FileDiff's `extra`). */
-	fileExtra(file: FileView, view: ReviewView): ReactNode;
-	/** What an open file shows, given its body (FileDiff's `wrapBody`). */
-	fileBody(file: FileView, view: ReviewView, shown: ReactNode): ReactNode;
-	/** The loading spinner's name. */
-	loadingLabel: string;
-	/** The progress bar's own children, in the bar's unit. */
-	barExtras(view: ReviewView | undefined, unit: Unit): ReactNode;
-	/** The bar says this instead of numbers (nothing to read). */
-	instead(view: ReviewView): "empty" | undefined;
-	/** No files at all. */
-	empty: ReactNode;
-	/** A write refused because the view moved (409). */
-	staleMessage: string;
-	/** Folded folders' storage key. */
-	foldKey(pr: { owner: string; repo: string; number: number }): string;
-}
-
-/** Files changed's own view hook (PageSource.useView's shape). */
-const useFilesView = (comparison: Comparison) =>
-	useReviewView(comparison.target);
-
-export function FilesPage(props: { source?: PageSource } = {}) {
-	const page = props.source;
-	const reviewSource = useReviewSource();
-	// Threads (GitHub's and the agent's) and the verdict are Files changed's
-	// alone: another page has none (source.tsx).
-	const threadsOn = reviewSource.threads;
+export function FilesPage() {
 	// The comparison (the graph's markers): which review to show.
-	const sessionRead = useQuery(sessionQuery);
-	const session = sessionRead.data;
-	// Another page's view waits for the session (its comparison): with no
-	// session, its error, never a skeleton forever.
-	const sessionFailed =
-		page !== undefined && sessionRead.isError && session === undefined;
-	const comparison = (page?.useComparison ?? useComparison)(session);
-	// The Files since engine, the viewed-review hold and an earlier patch
-	// set's lock: Files changed's comparison; another page's view has none.
-	const engineComparison = page ? NO_ENGINE : comparison;
+	const session = useQuery(sessionQuery).data;
+	const comparison = useComparison(session);
 	// Comment on an agent conversation asked on another version moves
 	// the viewed dot there, and opens the conversation's file once that
 	// comparison's files are in, so its composer shows (one stable
@@ -791,42 +696,29 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		comparisonNow.current.setViewing(v);
 	}, []);
 	// The reviewer's intended states over the server's (useSetStates).
-	const {
-		review,
-		raw: served,
-		pending,
-	} = (page?.useView ?? useFilesView)(comparison);
+	const { review, raw: served, pending } = useReviewView(comparison.target);
 	// Never another patch set's review under this one's name (CAR-194).
 	const servedRaw = useViewedReview(
 		served,
 		review.isFetching,
-		engineComparison.viewing,
-		viewedRevisionOf(engineComparison, session),
+		comparison.viewing,
+		viewedRevisionOf(comparison, session),
 	);
 	// The engine's answer for the comparison: the since view's chips and
 	// hunks, the provisional carries over a viewed head (under the
 	// reviewer's pending states, shownView).
-	const sinceView = useSince(engineComparison, session, servedRaw, pending);
-	const pageShown = page?.shown;
-	const data = useMemo(
-		() =>
-			pageShown && sinceView.shown
-				? pageShown(sinceView.shown)
-				: sinceView.shown,
-		[pageShown, sinceView.shown],
-	);
+	const sinceView = useSince(comparison, session, servedRaw, pending);
+	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
 	const latest = session?.patchsets.at(-1)?.number ?? null;
 	// An earlier patch set opens as reviewed: its marks are locked.
 	const readOnlyOf =
-		engineComparison.viewing?.kind === "patchset" &&
+		comparison.viewing?.kind === "patchset" &&
 		latest !== null &&
-		engineComparison.viewing.number < latest
-			? engineComparison.viewing.number
+		comparison.viewing.number < latest
+			? comparison.viewing.number
 			: null;
-	const readOnly =
-		readOnlyOf !== null ||
-		(page !== undefined && !!data && page.readOnly(data));
+	const readOnly = readOnlyOf !== null;
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -917,8 +809,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 			? Number(open.slice(data.revision.length + 1))
 			: null;
 	const openHeader = useHeight(
-		() =>
-			openIndex === null ? null : headerOf(openIndex, reviewSource.idPrefix),
+		() => (openIndex === null ? null : headerOf(openIndex)),
 		openIndex,
 		!active,
 	);
@@ -1012,8 +903,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	} | null>(null);
 	/** The header to keep where it was on screen as files open and close. */
 	const anchor = useRef<{ index: number; top: number } | null>(null);
-	const sectionOf = (index: number) =>
-		document.getElementById(`${reviewSource.idPrefix}${index}`);
+	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
 	const toggleFile = (index: number, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
 		// card is no longer where they are going.
@@ -1024,7 +914,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		// Nor does a mark made before it close anything later.
 		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
-		const header = headerOf(index, reviewSource.idPrefix);
+		const header = headerOf(index);
 		anchor.current = header
 			? { index, top: header.getBoundingClientRect().top }
 			: null;
@@ -1063,7 +953,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	 */
 	/** Where the page scrolls to bring the file's header to the top. */
 	const topOf = (index: number): number | undefined => {
-		const section = document.getElementById(`${reviewSource.idPrefix}${index}`);
+		const section = document.getElementById(`file-${index}`);
 		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
 		return top - appHeader - barHeight + 1;
@@ -1098,7 +988,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		openOnly(index);
 		requestAnimationFrame(async () => {
 			if (focus) {
-				headerOf(index, reviewSource.idPrefix)
+				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
@@ -1235,8 +1125,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	const landingClient = useQueryClient();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
 	useEffect(() => {
-		// A link's landing is Files changed's (its address).
-		if (!active || !data || !search.path || page) return;
+		if (!active || !data || !search.path) return;
 		threadFocus.cancel();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
@@ -1332,9 +1221,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		threadFocus.cancel();
 		const hit = find.step(
 			dir,
-			(h) =>
-				h.index === openIndex &&
-				hitSeen(h, appHeader + barHeight, reviewSource.idPrefix),
+			(h) => h.index === openIndex && hitSeen(h, appHeader + barHeight),
 		);
 		if (!hit) return;
 		const isOpen = openIndex === hit.index;
@@ -1386,9 +1273,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	const findMarks = find.state.open && find.state.term !== "";
 
 	// What the threads (GitHub's and the agent's) are placed into.
-	const placingTo = useStableTo(
-		threadsOn ? placementsTo(comparison, session) : null,
-	);
+	const placingTo = useStableTo(placementsTo(comparison, session));
 	// On an earlier patch set: threads published before the next one started.
 	const threadsCutoff = threadsUntil(comparison, session);
 	// Comments are read in the background, the open file's threads first,
@@ -1411,7 +1296,6 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		sinceView.since === null
 			? undefined
 			: session?.patchsets.find((p) => p.number === sinceView.since)?.head,
-		threadsOn,
 	);
 	// Thread moves (CAR-139): written to the target viewed, when it takes them.
 	const moveWrites = useMoveWritesHost({
@@ -1468,7 +1352,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	const agentOn = useAgentOn();
 	const agentThreadsRead = useQuery({
 		...agentThreadsQuery,
-		enabled: agentOn && threadsOn,
+		enabled: agentOn,
 	});
 	// The GitHub threads this view lists (null: they failed): a conversation
 	// joined to a thread not among them shows where it was asked (CAR-236).
@@ -1481,9 +1365,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 					: undefined,
 		[listedThreads, threadsFailed],
 	);
-	const agentThreadsAsRead = threadsOn
-		? agentThreadsRead.data?.threads
-		: undefined;
+	const agentThreadsAsRead = agentThreadsRead.data?.threads;
 	const agentThreads = useMemo(
 		() => agentThreadsAsRead && unjoinUnlisted(agentThreadsAsRead, listedIds),
 		[agentThreadsAsRead, listedIds],
@@ -1499,7 +1381,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		to: placingTo,
 		revision: data?.revision,
 		ids: agentIds,
-		enabled: agentOn && threadsOn,
+		enabled: agentOn,
 	});
 	const agentPlacements = agentPlacingState.placements;
 	const agentPending = agentPlacingState.pending;
@@ -1593,9 +1475,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	const pr = session?.pr;
 	// The tree's Threads tab: every conversation, People's and AI's, each
 	// row going to its thread. Its tab, folds and toggle are kept per PR.
-	const [sidebar, setSidebar] = useSidebarState(
-		pr && threadsOn ? sidebarKey(pr) : null,
-	);
+	const [sidebar, setSidebar] = useSidebarState(pr ? sidebarKey(pr) : null);
 	const shownById = useMemo(
 		() => new Map((threads?.threads ?? []).map((t) => [t.id, t])),
 		[threads],
@@ -1666,9 +1546,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	// another comparison or read shows (a link's waits: it may be what
 	// changed the comparison). Leaving the page drops any (threadFocus).
 	const comparisonKey = `${data?.revision}|${threads?.readId}|${JSON.stringify(placingTo)}`;
-	useEffect(() => {
-		if (threadsOn) threadFocus.cancelOutside(comparisonKey);
-	}, [comparisonKey, threadsOn]);
+	useEffect(() => threadFocus.cancelOutside(comparisonKey), [comparisonKey]);
 	// Where the conversations' cards are, for a row's pick.
 	const focusWorld = useMemo<FocusWorld>(() => {
 		const shownFiles = new Set(files.map((f) => f.index));
@@ -1733,14 +1611,14 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		keys: "j",
 		label: "Next conversation",
 		group: "Files changed",
-		when: () => threadsOn && sidebar.tab === "threads",
+		when: () => sidebar.tab === "threads",
 		run: () => stepThreads(1),
 	});
 	useShortcut({
 		keys: "k",
 		label: "Previous conversation",
 		group: "Files changed",
-		when: () => threadsOn && sidebar.tab === "threads",
+		when: () => sidebar.tab === "threads",
 		run: () => stepThreads(-1),
 	});
 	const tree = data && (
@@ -1749,57 +1627,45 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 			unit={unit}
 			current={current}
 			onSelect={select}
-			threadsOf={
-				threadsOn ? (f) => threadsByPath.get(f.path) ?? NO_THREADS : undefined
-			}
-			agentThreadsOf={
-				threadsOn
-					? (f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS
-					: undefined
-			}
-			agentUnreadOf={
-				threadsOn ? (f) => agentUnreadPaths.has(f.path) : undefined
-			}
+			threadsOf={(f) => threadsByPath.get(f.path) ?? NO_THREADS}
+			agentThreadsOf={(f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS}
+			agentUnreadOf={(f) => agentUnreadPaths.has(f.path)}
 			threadsLoading={threadsLoading}
 			agentLoading={agentWaitingCount > 0}
-			foldKey={pr ? (page ? page.foldKey(pr) : foldsKey(pr)) : null}
+			foldKey={pr ? foldsKey(pr) : null}
 			revealSeq={reveal}
 			opened={openedIndex}
 			eyesOf={byFile ? (f) => eyesOf(f, byFile.get(f.index)) : undefined}
 			eyesFrom={sinceView.from ?? undefined}
 			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
 			find={findMarks ? find.tree : undefined}
-			tabs={
-				threadsOn
-					? {
-							tab: sidebar.tab,
-							onTab: (tab: SidebarTab) => setSidebar({ tab }),
-							count: threadsCount(peopleRows, aiRows, {
-								people: peopleFailed,
-								ai: aiFailed,
-							}),
-							panel: (
-								<ThreadsPanel
-									people={peopleRows}
-									peopleError={peopleFailed}
-									ai={aiRows}
-									aiError={aiFailed}
-									state={sidebar}
-									onState={setSidebar}
-									current={threadAt?.key ?? null}
-									shown={wide ? "column" : sheetOpen ? "sheet" : "closed"}
-									onJump={jumpTo}
-								/>
-							),
-							controls: (
-								<ShowResolvedToggle
-									on={sidebar.showResolved}
-									onChange={(showResolved) => setSidebar({ showResolved })}
-								/>
-							),
-						}
-					: undefined
-			}
+			tabs={{
+				tab: sidebar.tab,
+				onTab: (tab: SidebarTab) => setSidebar({ tab }),
+				count: threadsCount(peopleRows, aiRows, {
+					people: peopleFailed,
+					ai: aiFailed,
+				}),
+				panel: (
+					<ThreadsPanel
+						people={peopleRows}
+						peopleError={peopleFailed}
+						ai={aiRows}
+						aiError={aiFailed}
+						state={sidebar}
+						onState={setSidebar}
+						current={threadAt?.key ?? null}
+						shown={wide ? "column" : sheetOpen ? "sheet" : "closed"}
+						onJump={jumpTo}
+					/>
+				),
+				controls: (
+					<ShowResolvedToggle
+						on={sidebar.showResolved}
+						onChange={(showResolved) => setSidebar({ showResolved })}
+					/>
+				),
+			}}
 		/>
 	);
 	const since = sinceView.since;
@@ -1835,10 +1701,8 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	// (countedUnits), and the bar says how many it left out.
 	const counted = useMemo(
 		() =>
-			ignoreWs && data && !sinceAnswer
-				? countedProgress(page ? page.counted(data.files) : data.files)
-				: null,
-		[ignoreWs, data, sinceAnswer, page],
+			ignoreWs && data && !sinceAnswer ? countedProgress(data.files) : null,
+		[ignoreWs, data, sinceAnswer],
 	);
 	const sinceCounted = useMemo(
 		() => countedUnits(units, ignoreWs),
@@ -1903,20 +1767,16 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 	// The since view never shows the full diff's numbers: its own empty
 	// state, or its failure.
 	const progressInstead =
-		page && data && page.instead(data)
-			? page.instead(data)
-			: since === null
-				? // Ignore whitespace on, and nothing but whitespace-only clusters.
-					counted &&
-					counted.progress.clusters.total === 0 &&
-					counted.leftOut > 0
-					? ("empty" as const)
-					: undefined
-				: sinceAnswer && sinceCounted.units.length === 0
-					? ("empty" as const)
-					: sinceView.error
-						? ("failed" as const)
-						: undefined;
+		since === null
+			? // Ignore whitespace on, and nothing but whitespace-only clusters.
+				counted && counted.progress.clusters.total === 0 && counted.leftOut > 0
+				? ("empty" as const)
+				: undefined
+			: sinceAnswer && sinceCounted.units.length === 0
+				? ("empty" as const)
+				: sinceView.error
+					? ("failed" as const)
+					: undefined;
 	// Each file's header meter in the since view: its own units.
 	// The since view's pieces of each file (the header marks them).
 	const piecesByFile = useMemo(
@@ -1972,7 +1832,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 			return;
 		}
 		// The clicked control is gone; keep focus in the header.
-		headerOf(index, reviewSource.idPrefix)
+		headerOf(index)
 			?.querySelector<HTMLElement>("button[aria-expanded]")
 			?.focus({ preventScroll: true });
 		finished(index);
@@ -2065,7 +1925,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 		[comparison.viewing, comparison.base],
 	);
 	// And the review conversation's drawer's, from any tab (kept while hidden).
-	usePublishSendView(sendView, threadsOn);
+	usePublishSendView(sendView);
 	return (
 		<PeopleProvider threads={allThreads}>
 			<PlacementProvider value={placementInfo}>
@@ -2074,28 +1934,22 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 						<SendViewProvider value={sendView}>
 							<ShowVersionProvider value={showVersion}>
 								<section
-									aria-label={page?.label ?? "Files changed"}
+									aria-label="Files changed"
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
-									<h2 className="sr-only">{page?.label ?? "Files changed"}</h2>
+									<h2 className="sr-only">Files changed</h2>
 									{/* The graph needs the session alone: it never waits for the diff. */}
 									{session && (
 										<PatchsetGraph
 											session={session}
 											comparison={comparison}
 											live={live}
-											targetFixed={page?.targetFixed}
 										/>
 									)}
-									{(review.isPending || (served && !servedRaw)) &&
-										!sessionFailed && (
-											<FilesSkeleton label={page?.loadingLabel} />
-										)}
-									{(review.isError || sessionFailed) && (
-										<ErrorMessage
-											error={(review.error ?? sessionRead.error) as Error}
-										/>
+									{(review.isPending || (served && !servedRaw)) && (
+										<FilesSkeleton />
 									)}
+									{review.isError && <ErrorMessage error={review.error} />}
 									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
@@ -2128,11 +1982,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 												whitespaceLeftOut={whitespaceLeftOut}
 												pending={progressPending}
 												instead={progressInstead}
-												view={
-													page
-														? `${page.viewKey(comparison)}|${ignoreWs}`
-														: `${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}`
-												}
+												view={`${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}`}
 												unit={unit}
 												onUnitChange={setUnit}
 												toRead={toRead}
@@ -2173,21 +2023,18 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 											>
 												{/* Every count and bubble waits on them (principle 8). Its
 							    place is kept, so the bar moves nothing when it goes. */}
-												{threadsOn && (
-													<span className="flex h-4 w-4 shrink-0 items-center">
-														{threadsLoading && (
-															<Spinner label="Loading comments" />
-														)}
-													</span>
-												)}
-												{page?.barExtras(data, unit)}
+												<span className="flex h-4 w-4 shrink-0 items-center">
+													{threadsLoading && (
+														<Spinner label="Loading comments" />
+													)}
+												</span>
 											</ProgressBar>
 											{stale && (
 												<p
 													role="status"
 													className="mt-3 rounded-md border border-warn/30 bg-warn/10 px-3 py-2 text-sm text-ink"
 												>
-													{page?.staleMessage ?? STALE_MESSAGE}
+													{STALE_MESSAGE}
 													{stale.dropped > 0 && " Unsaved changes dropped."}
 												</p>
 											)}
@@ -2256,22 +2103,18 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 												</p>
 											)}
 											{data.files.length === 0 && gone.length === 0 ? (
-												page ? (
-													page.empty
-												) : (
-													<>
-														<p className="mt-4 text-muted">
-															<SkullGlyph className="mr-1.5" />
-															This PR changes no files.
-														</p>
-														{notInComparison}
-														<FilesVerdict
-															threads={allThreads}
-															settled={firstOpenSettled}
-															ignoreClicksUntil={verdictGuard}
-														/>
-													</>
-												)
+												<>
+													<p className="mt-4 text-muted">
+														<SkullGlyph className="mr-1.5" />
+														This PR changes no files.
+													</p>
+													{notInComparison}
+													<FilesVerdict
+														threads={allThreads}
+														settled={firstOpenSettled}
+														ignoreClicksUntil={verdictGuard}
+													/>
+												</>
 											) : (
 												<div className="mt-4 flex">
 													{/* The handle's 1rem is the gap to the diffs. */}
@@ -2317,16 +2160,9 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 																		? landing
 																		: undefined
 																}
-																threads={threadsOn ? threads : undefined}
+																threads={threads}
 																threadsLoading={threadsLoading}
 																headSure={headSure}
-																extra={page?.fileExtra(file, data)}
-																wrapBody={
-																	page
-																		? (shown) =>
-																				page.fileBody(file, data, shown)
-																		: undefined
-																}
 																since={since ?? undefined}
 																sinceInfo={sinceInfoOf(
 																	file.index,
@@ -2354,10 +2190,7 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 																			0)
 																		: undefined
 																}
-																readOnly={
-																	readOnly ||
-																	(page?.fileReadOnly(file) ?? false)
-																}
+																readOnly={readOnly}
 																pathFind={find.pathOf(file.index)}
 																find={find.diffOf(file.index)}
 															/>
@@ -2396,19 +2229,17 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 															/>
 														))}
 														{/* Threads whose file isn't in this comparison at all. */}
-														{!page && notInComparison}
+														{notInComparison}
 														{/* After the last file: the verdict (the padding above keeps it clear of the Files button). */}
-														{!page && (
-															<FilesVerdict
-																threads={allThreads}
-																settled={firstOpenSettled}
-																ignoreClicksUntil={verdictGuard}
-															/>
-														)}
+														<FilesVerdict
+															threads={allThreads}
+															settled={firstOpenSettled}
+															ignoreClicksUntil={verdictGuard}
+														/>
 													</div>
 												</div>
 											)}
-											{active && threadsOn && <MoveBar />}
+											{active && <MoveBar />}
 											<SelectionBar
 												files={data.files}
 												gonePaths={gonePaths}
@@ -2428,7 +2259,6 @@ export function FilesPage(props: { source?: PageSource } = {}) {
 													<FilesSheet
 														open={sheetOpen}
 														onClose={() => setSheetOpen(false)}
-														label={page?.sheetLabel}
 													>
 														{tree}
 													</FilesSheet>

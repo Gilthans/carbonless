@@ -1137,22 +1137,3 @@ export const postArtifact = (req: {
 	});
 };
 
-/**
- * One version's bytes, through tab file `index`: `side` is where the
- * version sits in that file (a row's before or after, an unplaced file's
- * after). Always by version id, so the URL never changes what it serves.
- */
-export const artifactBlobUrl = (
-	index: number,
-	side: "before" | "after",
-	version: string,
-	/** The since view's file `index` (its patch set); null: the full view's. */
-	since: number | null = null,
-) =>
-	reviewApiPath(
-		`/api/artifacts/${index}/blob?${new URLSearchParams({
-			side,
-			version,
-			...(since === null ? {} : { since: String(since) }),
-		})}`,
-	);

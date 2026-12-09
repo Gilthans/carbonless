@@ -188,7 +188,7 @@ interface ArtifactSince {
 }
 
 /**
- * One file of the tab: the coverage join's view (its `path` the shown
+ * One file of the artifacts view: the coverage join's view (its `path` the shown
  * one: the attached path, or under "Other commits/<commit>/" for an
  * unplaced version; the marks' pair key is `artifact.key`), and what it
  * shows. A carried mark reads inconclusive (ClusterView.inconclusiveLines).
@@ -200,17 +200,17 @@ export interface ArtifactFileView extends FileView {
 	};
 }
 
-/** How much of the tab reads "Inconclusive review", per unit. */
+/** How much of the artifacts view reads "Inconclusive review", per unit. */
 export interface ArtifactInconclusive {
 	lines: number;
 	clusters: number;
 	files: number;
 }
 
-/** The tab's files and progress: artifact lines only, never the Files'. */
+/** The artifacts view's files and progress: artifact lines only, never the Files'. */
 export interface ArtifactsView {
 	/**
-	 * The tab's snapshot id: a write names it (a stale tab is refused), and
+	 * The artifacts view's snapshot id: a write names it (a stale page is refused), and
 	 * the Files routes read its files' hunks, context and image blobs by it.
 	 */
 	revision: string;
@@ -237,7 +237,7 @@ export interface ArtifactsView {
 	unplaced: ArtifactVersion[];
 }
 
-/** GET /artifacts: the tab, who it attaches as, and whether it can write. */
+/** GET /artifacts: the artifacts view, who it attaches as, and whether it can write. */
 export interface ArtifactsResponse extends ArtifactsView {
 	/** The reviewer an upload attaches as (the viewer's slug). */
 	attacher: string;
@@ -249,7 +249,7 @@ export interface ArtifactsResponse extends ArtifactsView {
 
 /**
  * How much of `files` (the counted ones) reads inconclusive, per unit
- * (ArtifactsView.inconclusive): the server's count, and the tab's again
+ * (ArtifactsView.inconclusive): the server's count, and the artifacts view's again
  * with the reviewer's pending marks laid over it.
  */
 export function inconclusiveOf(

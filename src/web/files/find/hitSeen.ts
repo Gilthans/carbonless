@@ -12,8 +12,8 @@ export const findBarElement = () =>
  * aren't rendered (a closed file, a collapsed cluster), or when what is
  * painted current is another hit (a search still trailing the typed term).
  */
-function paintedHit(hit: Hit, prefix: string): Element | null {
-	const section = document.getElementById(`${prefix}${hit.index}`);
+function paintedHit(hit: Hit): Element | null {
+	const section = document.getElementById(`file-${hit.index}`);
 	if (!section) return null;
 	if (hit.side === "path" || hit.side === "oldPath")
 		return section.querySelector(
@@ -39,13 +39,8 @@ const overlaps = (a: DOMRect, b: DOMRect) =>
  * below `stackTop` (the sticky stack over them: for a line, its file's
  * header too) and clear of the find bar floating over the page.
  */
-export function hitSeen(
-	hit: Hit,
-	stackTop: number,
-	/** The page's file section ids (source.tsx `idPrefix`). */
-	prefix = "file-",
-): boolean {
-	const el = paintedHit(hit, prefix);
+export function hitSeen(hit: Hit, stackTop: number): boolean {
+	const el = paintedHit(hit);
 	if (!el) return false;
 	const r = el.getBoundingClientRect();
 	if (r.width === 0 && r.height === 0) return false;

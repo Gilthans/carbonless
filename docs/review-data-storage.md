@@ -1256,7 +1256,7 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   `<before version id or ->..<after version id or ->/<attached path>`. Versions
   are immutable, so a mark always names fixed content; a new version gives a
   new key that starts unmarked until a carry fills it.
-- **The since view's marks** (principle 9; the tab's `?since=<n>`) are
+- **The since view's marks** (principle 9; Files changed's since view on patch set *n*) are
   `line-marks` events under a second fixed snapshot id, `artifacts-since`.
   The since view's files are version pairs too, one per path and side: the
   version shown at the reviewer's patch set *n* (resolved on its snapshot
@@ -1271,8 +1271,8 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   lines from any patch set. Carries, checks and the fail-closed rules are the
   full view's, within that id. A side the same at both ends is listed as
   unchanged with nothing to read, and never counted as a file.
-- **Clusters are Files' own** (CAR-438, the tab drawn by Files changed's
-  page): an artifact pair's diff is cut as a PR file's is, at whitespace-only
+- **Clusters are Files' own** (CAR-438, artifacts are files of Files
+  changed's page): an artifact pair's diff is cut as a PR file's is, at whitespace-only
   runs and, for Markdown under the size cap, at its blocks (`cutClusters`),
   and its cluster keys are Files' `clusterKeys` of the pair key. Marks made
   before this cut (unreleased, PR #388's branch only) name keys no cluster
@@ -1290,7 +1290,7 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   carried over artifact should have this state, until marked as reviewed
   again"): every carried line, reviewed or crossed off at its source, reads
   **Inconclusive review** (`ClusterView.inconclusiveLines`, yellow), counts
-  unreviewed in the tab's progress and apart in `ArtifactsView.inconclusive`,
+  unreviewed in Files changed's progress and apart in `ArtifactsView.inconclusive`,
   and a carry needs no new state in storage. The reviewer's mark on it, whole
   or by lines, writes their own mark over the carry (`artifactWrite` writes
   against their own marks alone). Files' carries are unchanged.

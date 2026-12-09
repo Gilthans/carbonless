@@ -111,7 +111,7 @@ import {
 import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
-import { fileSectionId, useReviewSource } from "./source";
+import { useReviewSource } from "./source";
 import { isStale } from "./stateSync";
 import {
 	ChangeCount,
@@ -1493,7 +1493,7 @@ export function FileDiff(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={fileSectionId(source, file.index)}
+			id={`file-${file.index}`}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-file-index={file.index}
 			// How the body shows it (renderers/), open or closed.

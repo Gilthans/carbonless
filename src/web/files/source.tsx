@@ -13,11 +13,6 @@ import type { StateSync } from "./stateSync";
 export interface ReviewSource {
 	id: "files" | "artifacts";
 	/**
-	 * Each file section's element id is this and its index (`file-3`):
-	 * both pages stay mounted, so their ids never clash.
-	 */
-	idPrefix: string;
-	/**
 	 * False: no review threads, agent threads, composers, Comment or Ask
 	 * agent anywhere on the page (a hard off-switch: an artifact's path is
 	 * no PR path, and a thread started on it would go to GitHub).
@@ -29,7 +24,6 @@ export interface ReviewSource {
 
 export const FILES_SOURCE: ReviewSource = {
 	id: "files",
-	idPrefix: "file-",
 	threads: true,
 };
 
@@ -42,6 +36,3 @@ export const useReviewSource = (): ReviewSource => useContext(SourceContext);
 /** Whether threads may show and start here (ReviewSource.threads). */
 export const useThreadsOn = (): boolean => useContext(SourceContext).threads;
 
-/** A file section's element id on the source's page. */
-export const fileSectionId = (source: ReviewSource, index: number): string =>
-	`${source.idPrefix}${index}`;

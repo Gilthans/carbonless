@@ -29,7 +29,7 @@ import { runGitBuffer } from "../git.js";
 import type { ResolvedArtifacts } from "./resolve.js";
 
 /*
- * The Review Artifacts tab as a synthetic snapshot (CAR-438): one file per
+ * Review artifacts as a synthetic snapshot (CAR-438): one file per
  * shown row (its before version against its after) and per unplaced
  * version (against nothing), cut into clusters as a changed file is, so
  * the line marks, their writes and the coverage join of changed files
@@ -180,7 +180,7 @@ export interface BuiltFile {
 	/**
 	 * Each cluster's identity by the attached path (the key the same change
 	 * of the same path has in any pair): what an exact carry matches. The
-	 * cluster keys themselves are by the pair's path, unique in the tab.
+	 * cluster keys themselves are by the pair's path, unique in the artifacts view.
 	 */
 	identities: string[];
 	unreadable: boolean;
@@ -463,10 +463,10 @@ function sinceFiles(
 }
 
 /**
- * The tab's synthetic snapshot: a file per row (before against after) in
+ * The artifacts view's synthetic snapshot: a file per row (before against after) in
  * path order, then one per unplaced version (against nothing), newest
  * first; with `since`, the since view's files instead (sinceFiles), its
- * marks under ARTIFACT_SINCE_MARKS. Its `revision` names the versions shown (a tab showing others is
+ * marks under ARTIFACT_SINCE_MARKS. Its `revision` names the versions shown (a page showing others is
  * stale); `base` and `head` are the PR snapshot's (`at`).
  */
 export async function artifactSnapshot(
@@ -521,8 +521,8 @@ export async function artifactSnapshot(
 }
 
 /*
- * The tab's files read as the Files routes read a changed file's (CAR-438:
- * the tab draws its files with Files' components): display hunks, context
+ * The artifacts view's files read as the Files routes read a changed file's (CAR-438:
+ * Files changed draws its files with Files' components): display hunks, context
  * and image blobs by the snapshot's revision, from the version pair's own
  * blobs. Fail closed: an unreadable file has no lines to show (its one
  * cluster stays unmarkable), and a read that fails throws.

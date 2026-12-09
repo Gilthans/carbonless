@@ -6,9 +6,9 @@ import type { ReviewSource } from "../files/source";
 import { StateSync } from "../files/stateSync";
 
 /**
- * The Review Artifacts tab's mark sync (CAR-438): Files changed's StateSync
+ * Review artifacts' mark sync (CAR-438): Files changed's StateSync
  * (marks show at once, retried until stored, never rolled back; undo,
- * delayed and stalled notices, the unsaved guard), writing the tab's own
+ * delayed and stalled notices, the unsaved guard), writing the artifacts view's own
  * route, which never starts a patch set. One per query client.
  */
 
@@ -50,10 +50,9 @@ export function artifactsSyncFor(client: QueryClient): StateSync {
 	return sync;
 }
 
-/** The tab's source for the Files components (source.tsx): no threads. */
+/** The artifacts view's source for the Files components (source.tsx): no threads. */
 export const ARTIFACTS_SOURCE: ReviewSource = {
 	id: "artifacts",
-	idPrefix: "artifact-file-",
 	threads: false,
 	sync: artifactsSyncFor,
 };

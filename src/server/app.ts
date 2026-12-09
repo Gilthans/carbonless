@@ -272,9 +272,6 @@ const MULTIPART_SLACK = 64 * 1024;
 const httpError = (status: number, message: string): Error =>
 	Object.assign(new Error(message), { statusCode: status });
 
-const isLowerUlidString = (v: unknown): v is string =>
-	typeof v === "string" && isLowerUlid(v);
-
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
 /**
@@ -1656,68 +1653,6 @@ export async function buildApp(
 					});
 				},
 			);
-			// One side of a tab file's bytes (`side=before|after`), or one of
-			// that side's own versions (`version=<id>`: immutable then; without
-			// it the URL's bytes change with the next upload, so it revalidates).
-			review.route<{
-				Params: { index: string };
-				Querystring: { side?: unknown; version?: unknown; since?: unknown };
-			}>({
-				method: ["GET", "HEAD"],
-				url: "/artifacts/:index/blob",
-				handler: async (request, reply) => {
-					const index = fileIndex(request.params.index);
-					const { side, version } = request.query;
-					const since = sinceParam(request.query.since);
-					if (side !== "before" && side !== "after") {
-						throw new BadRequestError("side must be before or after");
-					}
-					if (version !== undefined && !isLowerUlidString(version)) {
-						throw new BadRequestError("version must be a version id");
-					}
-					const session = sessionOf(request);
-					const found = await session.artifactBlob(index, side, version, since);
-					if (!found) {
-						return reply.status(404).send({ error: `No ${side} side` });
-					}
-					// Re-checked on every read: the allow-list, not the event, decides.
-					if (!isArtifactMediaType(found.mediaType)) {
-						return reply
-							.status(415)
-							.send({ error: "Not a file type artifacts take" });
-					}
-					if (found.size > ARTIFACT_LIMITS.fileBytes) {
-						return reply.status(413).send({ error: "Too large to show" });
-					}
-					const image = found.mediaType.startsWith("image/");
-					const etag = `"${found.blob}-${found.mediaType.replace(/\W/g, "")}"`;
-					const headers = {
-						etag,
-						"cache-control":
-							version === undefined ? "private, no-cache" : IMMUTABLE,
-						// Images as themselves; everything else as inert text.
-						"content-type": image
-							? found.mediaType
-							: "text/plain; charset=utf-8",
-						"x-content-type-options": "nosniff",
-						...(found.mediaType === "image/svg+xml"
-							? { "content-security-policy": SVG_CSP }
-							: {}),
-					};
-					if (etagMatches(request.headers["if-none-match"], etag)) {
-						return reply.status(304).headers(headers).send();
-					}
-					if (request.method === "HEAD") {
-						return reply
-							.headers({ ...headers, "content-length": found.size })
-							.send();
-					}
-					const opened = await session.blobStream(found.blob, found.size);
-					return reply
-						.headers({ ...headers, "content-length": found.size })
-						.send(opened.stream);
-				},
-			});
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			review.get("/glossary", (request) =>
 				glossaryOf(request).readWithRevision(),

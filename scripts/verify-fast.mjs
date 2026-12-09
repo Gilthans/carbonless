@@ -121,18 +121,18 @@ const E2E_MAP = [
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary"],
 	],
-	// Review artifacts (CAR-438): the store, the carry rule, the tab's
-	// synthetic snapshot and its marks, the tab and its shared types, the
-	// agent's tools, and the header's tab and the graph it shows; the spec
-	// is its own. The tab is drawn by Files changed's page (FilesPage with
-	// a source): its page, file, body, chips, marks and selection bar, and
-	// the session's revision routes that serve it, run the spec too.
+	// Review artifacts (CAR-438): the store, the carry rule, the synthetic
+	// snapshot and its marks, the shared types and the agent's tools; the
+	// spec is its own. Artifacts are files of Files changed (a pseudo-folder
+	// first in its tree, one progress bar): its page, tree, file, body,
+	// chips, marks and selection bar, and the session's revision routes
+	// that serve them, run the spec too.
 	[
-		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^src\/web\/files\/PatchsetGraph\.tsx$|^src\/web\/App\.tsx$|^e2e\/artifacts\.spec\.ts$/,
+		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
 		["artifacts"],
 	],
 	[
-		/^src\/web\/files\/(FilesPage|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
+		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
 		["artifacts"],
 	],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec

@@ -245,20 +245,16 @@ export function SendViewHost(props: { children: ReactNode }) {
 }
 
 /** Files changed's comparison, published to SendViewHost (kept while the page is hidden). */
-export function usePublishSendView(
-	view: SendView | null,
-	/** False: a page that asks the agent nothing (Review artifacts) publishes none. */
-	enabled = true,
-): void {
+export function usePublishSendView(view: SendView | null): void {
 	const publish = useContext(PublishSendView);
 	useEffect(() => {
-		if (!publish || !enabled) return;
+		if (!publish) return;
 		publish(view);
-	}, [publish, view, enabled]);
+	}, [publish, view]);
 	useEffect(() => {
-		if (!publish || !enabled) return;
+		if (!publish) return;
 		return () => publish(null);
-	}, [publish, enabled]);
+	}, [publish]);
 }
 
 /**

@@ -6,7 +6,7 @@ import type {
 } from "../../shared/artifacts";
 import type { ClusterView, Progress } from "../../shared/types";
 
-/** Test data for the Review Artifacts tab (CAR-438). */
+/** Test data for the review artifacts (CAR-438). */
 
 export const BASE = "1".repeat(40);
 export const HEAD = "2".repeat(40);

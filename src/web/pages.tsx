@@ -16,10 +16,6 @@ export const FilesPage = lazyRouteComponent(
 	() => import("./files/FilesPage"),
 	"FilesPage",
 );
-export const ArtifactsPage = lazyRouteComponent(
-	() => import("./artifacts/ArtifactsPage"),
-	"ArtifactsPage",
-);
 export const VerdictPage = lazyRouteComponent(
 	() => import("./verdict/VerdictPage"),
 	"VerdictPage",
@@ -38,7 +34,6 @@ function PageLoading() {
 const PAGES = {
 	"/r/$id/": OverviewPage,
 	"/r/$id/files": FilesPage,
-	"/r/$id/artifacts": ArtifactsPage,
 	"/r/$id/verdict": VerdictPage,
 } as const;
 export type PageId = keyof typeof PAGES;
@@ -114,7 +109,6 @@ export function KeptPages() {
 	const [forgetters] = useState<Record<PageId, () => void>>(() => ({
 		"/r/$id/": () => forget("/r/$id/"),
 		"/r/$id/files": () => forget("/r/$id/files"),
-		"/r/$id/artifacts": () => forget("/r/$id/artifacts"),
 		"/r/$id/verdict": () => forget("/r/$id/verdict"),
 	}));
 	return (Object.keys(PAGES) as PageId[])

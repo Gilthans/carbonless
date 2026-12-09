@@ -22,14 +22,19 @@ commit including the merge base, without touching git history.
    attacher.
 3. Before/after: the base-side and head-side files of the same path diff like a
    repo file (images and Markdown use the existing renderers).
-4. Evolving: re-attaching a path to the same commit adds a version; any two
-   versions diff.
+4. Evolving: re-attaching a path to the same commit adds a version; the
+   patch set graph compares what was shown then with what is shown now (the
+   owner, 2026-12-09: comparing specific versions "is already supported by
+   changing the patchsets being compared").
 5. Interdiff first-class (principle 9): the since view diffs the old head's
    artifacts against the new head's.
-6. Its own **Review Artifacts** tab with its own progress bar. Artifact lines
-   never count in the Files Changed numbers.
+6. Inside **Files changed** (the owner's call, 2026-12-09, replacing a tab of
+   their own): a **Review Artifacts** pseudo-folder, always first in the file
+   list, then a separator, then the PR's files; one progress bar counting
+   both.
 7. Never merged: nothing is written to the PR branch, the PR or the repo.
-8. Ways in, first release: an upload button in the tab and an agent (MCP) tool.
+8. Ways in, first release: an upload button on the Review Artifacts folder
+   and an agent (MCP) tool.
 
 ## Non-goals
 
@@ -37,7 +42,7 @@ commit including the merge base, without touching git history.
 - Scripts that regenerate artifacts on new commits: CAR-439.
 - Artifacts in the GitHub PR itself.
 - Threads on artifact lines: not in v1 (owner's call), wanted soon (CAR-440).
-  The tab says "no threads yet" where the feature would be (principle 9).
+  An artifact file offers no thread controls at all.
 - Pushing for a reviewer without push access: their attachment stays local and
   its versions read "not shared" until it syncs (owner agreed).
 
@@ -67,26 +72,34 @@ commit the tool saw as head (or base) of this review's earlier snapshots, not
 git ancestry (principle 7). A version attached to the current commit clears the
 badge. Carrying never deletes, hides or marks anything.
 
-**Tab.** Files changed's own page (the owner, 2026-12-07: "the artifacts
-view should be almost identical to the Files Changed view... except
-threads"): the same file tree (by attached path; versions on commits the
-review never saw under `Other commits/<commit>/`), diffs inline or side by
-side, the same renderers (images, Markdown), Ignore whitespace, find, the
-selection bar, shortcuts, marks and the patch set graph, over the tab's
-synthetic snapshot served by Files' revision routes. Threads, the agent and
-the verdict are switched off (`ReviewSource.threads`): nothing on the tab
-starts or lists a thread. A file is present on a side or not, as any
-file (the owner, 2026-12-08: "This is like a file, we either have it for
-previous patchset/base or we don't"): no before/after banner. The header
-adds only what the file view can't say, as icons with tooltips: "Possibly
-outdated" (yellow, its origin commit and patch set) on a side carried
-from an earlier commit, not shared, unreadable, unchanged since the since
-view's patch set, and who attached it; and, when a side has more than
-one version, a Compare versions button whose pickers diff any two
-(read-only). An artifact on one side only reads as added or removed. A path that exists only on a carried side still appears.
+**In Files changed** (the owner, 2026-12-09: "I want the review artifacts
+to appear inside the Files Changed tab. I want the file list to have a
+pseudo-folder called Review Artifacts. It should mostly look like any other
+folder (openable, number or lines inside, etc), but it should have some
+design element making it distinct ... Artifacts should always appear first
+... with a separator ... indicating when the artifacts end and the files
+begin. The progress bar should count both"). The file tree's first entry
+is a **Review Artifacts** folder (by attached path inside; versions on
+commits the review never saw under `Other commits/<commit>/`), on a
+background of its own, then a titled divider, then the PR's files. Each
+artifact is an ordinary file of the page: the same header, diffs inline
+or side by side, renderers (images, Markdown), Ignore whitespace, find,
+selection bar, shortcuts, marks, and the next-unreviewed order (artifacts
+first). The patch set graph is the one comparison: with its base on an
+earlier patch set, the artifacts show their since view. Artifact files
+have no threads (`ReviewSource.threads`): nothing on them starts or lists
+a thread. A file is present on a side or not, as any file (the owner,
+2026-12-08). Its header adds small icons only, each named in its tooltip:
+who attached it, "Possibly outdated" (yellow, the patch set and commit it
+was attached on) on a side carried from an earlier commit, not shared,
+unreadable, unchanged since the since view's patch set; and the yellow
+Inconclusive review chip on a carried mark. The upload button sits on the
+Review Artifacts folder. An artifact on one side only reads as added or
+removed. A path that exists only on a carried side still appears.
 
 **Coverage.** Artifact lines are marked like file lines (reviewed,
-crossed-off), counted in the tab's own bar and never in the files total.
+crossed-off), counted in Files changed's one progress bar with the PR's
+files (the owner, 2026-12-09), unreviewed until marked.
 Marks carry between patch sets with the same logic as changed files (the
 storage doc's "Line marks" carries: exact, rename, lines; each carried mark is
 checked against the source lines' text hash). The owner's call, 2026-12-04.
@@ -119,10 +132,10 @@ that call, as the caller's own slug.
 ## Constraints
 
 - CLAUDE.md principles 2 (coverage), 3 (git load), 4 (no server), 7 (git
-  methodology) and 9 (interdiffs), as above. Principle 5 (mobile): the tab
-  works at 360px with 40px targets; its Playwright cases run on the phone
+  methodology) and 9 (interdiffs), as above. Principle 5 (mobile): the
+  Review Artifacts folder and its files work at 360px with 40px targets; its Playwright cases run on the phone
   project. Principle 8: spinner or skeleton while artifacts load, never an
-  empty-looking tab.
+  empty-looking folder.
 - Input sanitization: attached filenames, paths, media types and text content are
   untrusted. Escape wherever they reach HTML, argv, URLs and git args; render
   only an allow-list of media types; images and Markdown go through the
@@ -136,4 +149,4 @@ whether the same artifact set shows on the Home PR list; the upload button's
 design; where the progress bar sits; release note drafts.
 
 Release note (new): Review artifacts. Attach screenshots, metrics and reports
-to any commit, in their own tab.
+to any commit, shown first in Files changed.

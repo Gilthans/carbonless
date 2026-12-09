@@ -469,14 +469,15 @@ action, not a default.
 ## What are review artifacts, and why does one say "Possibly outdated"?
 
 Artifacts (CAR-438) are files you or your agent attach to a commit of the
-review (screenshots, metrics, reports) in the Artifacts tab, with their own
-progress bar; they are never written to the branch or the PR. The tab works
-like Files changed (its tree, side by side, the image and Markdown views,
-find, marks), without threads: an artifact is no file of the PR, so there is
-nothing on GitHub to comment on. After a push, a
-side with nothing on the new commit shows the newest earlier version with a
-"Possibly outdated" badge, so last round's evidence doesn't vanish: attach a
-fresh one to clear it. Artifact lines never count in the Files numbers.
+review (screenshots, metrics, reports); they are never written to the branch
+or the PR. They show first in Files changed, in a Review Artifacts folder
+above the PR's files, and count in the same progress bar. Each works like any
+file (side by side, the image and Markdown views, find, marks), without
+threads: an artifact is no file of the PR, so there is nothing on GitHub to
+comment on. After a push, a side with nothing on the new commit shows the
+newest earlier version with a "Possibly outdated" icon (its tooltip names
+the patch set and commit), so last round's evidence doesn't vanish: attach a
+fresh one to clear it.
 
 Your marks on an artifact's lines carry to a newer version where those lines
 are unchanged, but unlike Files they never carry as reviewed: crb can't tell
@@ -484,11 +485,10 @@ whether evidence needs a fresh look, so a carried mark reads "Inconclusive
 review" (a yellow question mark, counted apart and not as reviewed) until you
 tick it again.
 
-The tab has Files' patch set graph: with the comparison base on an earlier
-patch set (the previous one by default) it shows what changed since then, the
-version each side had at that patch set against the one now. Marks you make
-there are the since view's own: they don't mark the full view, and the full
-view's don't mark them.
+With the patch set graph's base on an earlier patch set, artifacts show what
+changed since then like the PR's files: the version each side had at that
+patch set against the one now. Marks you make there are the since view's
+own.
 
 ## Where are my one-tap questions kept?
 

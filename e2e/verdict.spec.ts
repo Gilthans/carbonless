@@ -528,7 +528,7 @@ test("the Files changed end card: the verdict, its blockers' count, clear of the
 	await expect(page.getByTestId("github-status")).toBeVisible();
 });
 
-test("the four tabs, the agent chip and Refresh fit at 360px with no horizontal scroll", async ({
+test("the three tabs, the agent chip and Refresh fit at 360px with no horizontal scroll", async ({
 	page,
 	pr,
 	startCrb,
@@ -545,12 +545,10 @@ test("the four tabs, the agent chip and Refresh fit at 360px with no horizontal 
 		"Files",
 		{ useInnerText: true },
 	);
-	// Overview, Artifacts and Verdict are icons on a phone (40px targets).
-	for (const name of ["Overview", "Review artifacts", "Final Verdict"]) {
-		const tab = nav.getByRole("link", { name });
-		await expect(tab).toHaveText("", { useInnerText: true });
-		expect((await tab.boundingBox())?.width).toBeGreaterThanOrEqual(40);
-	}
+	await expect(nav.getByRole("link", { name: "Final Verdict" })).toHaveText(
+		"Verdict",
+		{ useInnerText: true },
+	);
 	// Scrolled until the header sticks, the agent chip beside the mark
 	// (the title's pill has no room beside it at 360px).
 	await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -560,7 +558,6 @@ test("the four tabs, the agent chip and Refresh fit at 360px with no horizontal 
 		page.getByTestId("app-header-row").getByTestId("agent-chip"),
 		nav.getByRole("link", { name: "Overview" }),
 		nav.getByRole("link", { name: "Files changed" }),
-		nav.getByRole("link", { name: "Review artifacts" }),
 		nav.getByRole("link", { name: "Final Verdict" }),
 		page.getByRole("button", { name: "Refresh" }),
 		page.getByRole("button", { name: "Settings" }),

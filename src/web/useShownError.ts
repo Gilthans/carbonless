@@ -12,15 +12,12 @@ import { overviewQuery, readGone } from "./api";
 export function useShownError(
 	error: Error | null,
 	readId: string | undefined,
-	/** False: no overview read at all (a page with no threads). */
-	enabled = true,
 ): Error | null {
 	const gone = readGone(error);
 	// Only a gone read follows the overview: any other moment (a fetch after
 	// every thread write, a Refresh) re-renders nothing here.
 	const overview = useQuery({
 		...overviewQuery,
-		enabled,
 		notifyOnChangeProps: gone ? ["data", "error", "isFetching"] : [],
 	});
 	if (!gone) return error;

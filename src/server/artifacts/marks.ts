@@ -83,7 +83,7 @@ import {
  * nothing (principle 2). A rename doesn't arise: an attached path is the
  * artifact's identity, and another path is another artifact.
  *
- * A carried mark is never "reviewed" here (owner, 2026-12-07): the tab
+ * A carried mark is never "reviewed" here (owner, 2026-12-07): the artifacts view
  * can't know whether the evidence needs a fresh look, so every carried
  * line, reviewed or crossed off at its source, reads "Inconclusive
  * review" (ClusterView.inconclusiveLines, yellow) and counts unreviewed
@@ -300,7 +300,7 @@ async function carryFrom(
 }
 
 /**
- * The marks the tab reads: the reviewer's own (`own`), plus what carries
+ * The marks the artifacts view reads: the reviewer's own (`own`), plus what carries
  * into each shown file from the other pairs of its path (see above), and
  * for each file the pair the newest carry came from.
  */
@@ -378,7 +378,7 @@ function clusterLinesOf(file: FileSummary): Record<Side, LineRanges> {
 }
 
 /**
- * A cluster's view as the tab shows it: its carried lines (a whole
+ * A cluster's view as the artifacts view shows it: its carried lines (a whole
  * carry, `carried`, or by line, `linesCarried`), reviewed or crossed off
  * at the source, are inconclusive, never marked: the cluster is
  * unreviewed with only the reviewer's own marks, and the carried lines
@@ -417,7 +417,7 @@ function asInconclusive(view: ClusterView): ClusterView {
  * the renderer by extension), by index: a row's attached path; an
  * unplaced version's under `Other commits/<commit>/`; in the since view,
  * under `base/` or `head/` when both sides of a path are listed. Unique
- * in the tab (a clash gets `~2`, `~3` on its first folder); the marks'
+ * in the artifacts view (a clash gets `~2`, `~3` on its first folder); the marks'
  * pair key stays `artifact.key`, never shown.
  */
 function shownPathsOf(files: readonly ArtifactFile[]): string[] {
@@ -449,7 +449,7 @@ function shownPathsOf(files: readonly ArtifactFile[]): string[] {
 }
 
 /**
- * The coverage join on the tab's snapshot (coverage.ts buildReviewView's
+ * The coverage join on the artifacts view's snapshot (coverage.ts buildReviewView's
  * rules): a cluster with no mark is unreviewed, marks on paths or lines
  * no file has are ignored, and an unreadable file's never count.
  */
@@ -511,12 +511,12 @@ const STATES: ReadonlySet<string> = new Set<ClusterState>([
 ]);
 
 /**
- * The `line-marks` files a write of `changes` on the tab stores
+ * The `line-marks` files a write of `changes` on the artifacts view stores
  * (lineWrite, as a Files write, but against the reviewer's own marks
  * alone: a carried line is inconclusive here, never a mark, so any change
  * on it, whole or by lines, writes the reviewer's own). Refuses, naming every refused change, a key no
  * cluster has, an unknown state, lines past the cluster, a since mark
- * (Files' since-only pieces: the tab's since view marks its own pairs
+ * (Files' since-only pieces: the artifacts view's since view marks its own pairs
  * plainly), and a cluster of an unreadable file.
  */
 export function artifactWrite(
@@ -586,7 +586,7 @@ export function artifactWrite(
 	return lineWrite(art.snapshot, ownMarks(marks), undefined, parts).files;
 }
 
-/** `marks` without the carried ones (what the tab shows as inconclusive). */
+/** `marks` without the carried ones (what the artifacts view shows as inconclusive). */
 function ownMarks(marks: PatchsetMarks): PatchsetMarks {
 	const out: PatchsetMarks = new Map();
 	for (const [key, fm] of marks) {
@@ -626,7 +626,7 @@ export function withCarries(
 	return out;
 }
 
-/** Everything the tab reads, from the versions and the reviewer's events. */
+/** Everything the artifacts view reads, from the versions and the reviewer's events. */
 export interface ArtifactsState {
 	snapshot: ArtifactSnapshot;
 	/** The reviewer's marks with the carries (what a write checks against). */
