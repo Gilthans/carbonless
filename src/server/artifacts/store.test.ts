@@ -130,8 +130,8 @@ describe("ArtifactStore", () => {
 		"a\\b",
 		"a\u0000b",
 		"a\nb",
-		"a‮b",
-		"a⁦b",
+		"a\u202Eb",
+		"a\u2066b",
 		"x".repeat(ARTIFACT_LIMITS.pathLength + 1),
 		`${"x".repeat(ARTIFACT_LIMITS.segmentLength + 1)}`,
 	])("rejects the path %j", async (path) => {
