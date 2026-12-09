@@ -848,7 +848,13 @@ export function newEvent<T extends CrbEventType>(
 	by: By = "human",
 	/** Milliseconds since epoch; defaults to now. */
 	ts: number = Date.now(),
+	/**
+	 * Informational only (the fold ignores it), merged over the payload's
+	 * own: e.g. a preset's tag (CAR-334).
+	 */
+	details?: Record<string, unknown>,
 ): EventOf<T> {
+	const own = (payload as { details?: Record<string, unknown> }).details;
 	return {
 		v: 1,
 		id: nextUlid(ts).toLowerCase(),
@@ -857,6 +863,7 @@ export function newEvent<T extends CrbEventType>(
 		by,
 		actor,
 		...payload,
+		...(details ? { details: { ...own, ...details } } : {}),
 	} as unknown as EventOf<T>;
 }
 

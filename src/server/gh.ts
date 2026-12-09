@@ -1,4 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import {
+	type PresetMarker,
+	parsePresetMarker,
+} from "../shared/preset/marker.js";
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
@@ -35,6 +39,13 @@ export interface PrMeta {
 	headRepo: string;
 	headOid: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
+	/**
+	 * The body's preset marker (CAR-334), when it has one; the body itself
+	 * isn't kept.
+	 */
+	preset?: PresetMarker;
+	/** The head repository is gone (a deleted fork): headRepo is the base's stand-in. */
+	headRepoGone?: true;
 }
 
 const NOT_INSTALLED =
@@ -451,7 +462,7 @@ export async function fetchPrMeta(
 	const v = rec(
 		await prView(
 			ref,
-			"number,title,url,state,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
+			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
 			read,
 		),
 	);
@@ -466,10 +477,11 @@ export async function fetchPrMeta(
 	const headOwner = rec(v.headRepositoryOwner).login;
 	const headName = rec(v.headRepository).name;
 	// A deleted fork has no head repository; the PR head still lives in the base repo.
-	const headRepo =
-		typeof headOwner === "string" && typeof headName === "string"
-			? `${headOwner}/${headName}`
-			: `${ref.owner}/${ref.repo}`;
+	const headKnown =
+		typeof headOwner === "string" && typeof headName === "string";
+	const headRepo = headKnown
+		? `${headOwner}/${headName}`
+		: `${ref.owner}/${ref.repo}`;
 	// The PR's own URL carries GitHub's canonical owner/repo spelling (and
 	// follows renames); use it so every spelling maps to one cache dir and key.
 	const url = typeof v.url === "string" ? v.url : "";
@@ -479,6 +491,7 @@ export async function fetchPrMeta(
 	if (!validOwnerRepo(owner, repo)) {
 		throw new GhError("gh returned an unexpected response for the PR");
 	}
+	const preset = parsePresetMarker(typeof v.body === "string" ? v.body : null);
 	return {
 		owner,
 		repo,
@@ -493,6 +506,8 @@ export async function fetchPrMeta(
 		headRepo,
 		headOid: headRefOid,
 		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
+		...(preset ? { preset } : {}),
+		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
 }
 

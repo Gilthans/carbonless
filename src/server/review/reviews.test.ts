@@ -43,6 +43,7 @@ import { convertProgress } from "./compact.js";
 import { buildReviewView } from "./coverage.js";
 import { newEvent, parseEventLines } from "./events.js";
 import { clusterStates, foldProgress, type ProgressState } from "./fold.js";
+import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import {
 	findReviewById,
@@ -278,6 +279,136 @@ describe("findOrCreateReview", () => {
 		await expect(
 			svc.findOrCreateReview({ ...pr, number: 9 }, "Dan"),
 		).rejects.toThrow(/slug/);
+	});
+});
+
+describe("a preset's tag (CAR-334)", () => {
+	const tag = { preset: "x@1234567" };
+
+	it("is on every event a tagged write writes, and the fold is the same without it", async () => {
+		await svc.recordStates(
+			id,
+			"dan",
+			snap,
+			[
+				{ key: k1, state: "reviewed" },
+				{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+			],
+			undefined,
+			{ details: tag },
+		);
+		const events = await svc.progressEvents(id, "dan");
+		expect(events.map((e) => e.type)).toEqual([
+			"patchset-started",
+			"line-marks",
+		]);
+		for (const e of events) {
+			expect(e.details).toEqual(tag);
+			expect(e.by).toBe("human");
+		}
+		const tagged = await svc.getProgress(id, "dan");
+		const id2 = await svc.findOrCreateReview({ ...pr, number: 43 }, "dan");
+		await svc.recordStates(id2, "dan", snap, [
+			{ key: k1, state: "reviewed" },
+			{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+		]);
+		const plain = await svc.getProgress(id2, "dan");
+		expect(buildReviewView(snap, tagged).files).toEqual(
+			buildReviewView(snap, plain).files,
+		);
+		expect((await svc.progressEvents(id2, "dan"))[0]?.details).toBeUndefined();
+	});
+
+	it("tags a patch set start and its carries", async () => {
+		await svc.ensurePatchset(
+			id,
+			"dan",
+			snap,
+			{
+				since: null,
+				shape: null,
+				baseBranch: null,
+				interdiff: null,
+				carried: [],
+			},
+			{ details: { ...tag, presetPatchsets: 2 } },
+		);
+		const [start] = await svc.progressEvents(id, "dan");
+		expect(start).toMatchObject({
+			type: "patchset-started",
+			details: { preset: "x@1234567", presetPatchsets: 2 },
+		});
+	});
+});
+
+describe("Reset to preset's storage (CAR-334)", () => {
+	const refsOf = async (reviewId: string) =>
+		(
+			await runGit(repo, [
+				"for-each-ref",
+				"--format=%(objectname) %(refname)",
+				`refs/crb/reviews/${reviewId}`,
+			])
+		).trim();
+
+	it("starts a new review with the old one's agent threads and glossary, by OID; the old one stays byte for byte", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const commit = (
+			await runGit(repo, ["commit-tree", `${snap.head}^{tree}`, "-m", "t"], {
+				env: {
+					GIT_AUTHOR_NAME: "t",
+					GIT_AUTHOR_EMAIL: "t@t",
+					GIT_COMMITTER_NAME: "t",
+					GIT_COMMITTER_EMAIL: "t@t",
+				},
+			})
+		).trim();
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/dan/agent/threads`,
+			commit,
+		]);
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/bob/glossary`,
+			commit,
+		]);
+		const before = await refsOf(id);
+		const fresh = await svc.startResetReview(pr, "dan", id, {
+			preset: "x@1234567",
+		});
+		expect(await refsOf(id)).toBe(before);
+		const added = (await refsOf(fresh)).split("\n").map((l) => l.split(" "));
+		expect(added.map(([, ref]) => ref?.replace(fresh, "NEW")).sort()).toEqual([
+			"refs/crb/reviews/NEW/meta",
+			"refs/crb/reviews/NEW/reviewers/bob/glossary",
+			"refs/crb/reviews/NEW/reviewers/dan/agent/threads",
+		]);
+		for (const [oid, ref] of added) {
+			if (!ref?.endsWith("/meta")) expect(oid).toBe(commit);
+		}
+		// The lookup still names the old review.
+		expect(await svc.findReview(pr)).toBe(id);
+		const [meta] = await new RefStore(repo).readEvents(
+			`refs/crb/reviews/${fresh}/meta`,
+		);
+		expect(meta?.details).toEqual({ resetFrom: id, preset: "x@1234567" });
+	});
+
+	it("moves the lookup with compare-and-swap; a stale move moves nothing and names the winner", async () => {
+		const a = await svc.startResetReview(pr, "dan", id, { preset: "x@1" });
+		const b = await svc.startResetReview(pr, "dan", id, { preset: "x@1" });
+		expect(await svc.moveLookup(pr, id, a)).toBe("moved");
+		expect(await svc.findReview(pr)).toBe(a);
+		expect(await svc.moveLookup(pr, id, b)).toEqual({ winner: a });
+		expect(await svc.findReview(pr)).toBe(a);
+		const stamp = await refStamp(repo);
+		await svc.dropReview(b);
+		expect(await refsOf(b)).toBe("");
+		// Stamped: Home's listing sees the refs moved (S6).
+		expect(await refStamp(repo)).not.toBe(stamp);
+		expect(await svc.hasReview(b)).toBe(false);
+		expect(await svc.hasReview(a)).toBe(true);
 	});
 });
 

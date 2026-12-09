@@ -55,6 +55,7 @@ import { FiligreeLabel } from "../brand/Filigree";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { MergeBlock } from "../merge/MergeBlock";
+import { PresetBanner } from "../overview/PresetBanner";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
@@ -113,6 +114,7 @@ import {
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
 import { PatchsetGraph } from "./PatchsetGraph";
+import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
@@ -812,6 +814,19 @@ function FilesAddress(props: {
 	return null;
 }
 
+/**
+ * The current review's Files page, from an earlier review's (CAR-334): the
+ * URL's other params kept (the access key), never its comparison, which
+ * names patch sets of the earlier review.
+ */
+export function currentReviewHref(id: string): string {
+	const params = new URLSearchParams(window.location.search);
+	params.delete("ps");
+	params.delete("from");
+	const search = params.toString();
+	return `/r/${id}/files${search ? `?${search}` : ""}`;
+}
+
 export function FilesPage() {
 	/**
 	 * A move on's smooth scroll still under way (smoothScroll.ts): any newer
@@ -898,7 +913,10 @@ export function FilesPage() {
 		comparison.viewing.number < latest
 			? comparison.viewing.number
 			: null;
-	const readOnly = readOnlyOf !== null;
+	// An earlier review of the PR (CAR-334: one a Reset to preset
+	// replaced): every mark locked, as an earlier patch set's.
+	const earlierReview = session?.earlierReview ?? null;
+	const readOnly = readOnlyOf !== null || earlierReview !== null;
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -2274,13 +2292,26 @@ export function FilesPage() {
 								>
 									<h2 className="sr-only">Files changed</h2>
 									{/* The graph needs the session alone: it never waits for the diff. */}
-									{session && (
-										<PatchsetGraph
-											session={session}
-											comparison={pickedComparison}
-											live={live}
-										/>
-									)}
+									{session &&
+										(session.preset ? (
+											// A preset's stamp beside the graph (CAR-334).
+											<div className="flex items-start gap-1">
+												<div className="min-w-0 flex-1">
+													<PatchsetGraph
+														session={session}
+														comparison={pickedComparison}
+														live={live}
+													/>
+												</div>
+												<PresetStamp session={session} />
+											</div>
+										) : (
+											<PatchsetGraph
+												session={session}
+												comparison={pickedComparison}
+												live={live}
+											/>
+										))}
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton />
 									)}
@@ -2322,37 +2353,58 @@ export function FilesPage() {
 												onUnitChange={setUnit}
 												toRead={toRead}
 												note={
-													readOnlyOf !== null && (
+													earlierReview !== null ? (
 														<p
 															data-testid="read-only-note"
 															className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
 														>
-															<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
-																{(trigger) => (
-																	<span
-																		{...trigger}
-																		// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-																		tabIndex={0}
-																		className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
-																	>
-																		PS{readOnlyOf} · as reviewed · read-only
-																	</span>
-																)}
-															</Tooltip>
-															<button
-																type="button"
-																onClick={() =>
-																	latest !== null &&
-																	pickedComparison.setViewing({
-																		kind: "patchset",
-																		number: latest,
-																	})
-																}
-																className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-															>
-																Back to PS{latest}
-															</button>
+															<span className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint">
+																Earlier review · read-only
+															</span>
+															{earlierReview.current && (
+																<a
+																	href={currentReviewHref(
+																		earlierReview.current,
+																	)}
+																	className="inline-flex min-h-10 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Current review
+																</a>
+															)}
 														</p>
+													) : (
+														readOnlyOf !== null && (
+															<p
+																data-testid="read-only-note"
+																className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
+															>
+																<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
+																	{(trigger) => (
+																		<span
+																			{...trigger}
+																			// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+																			tabIndex={0}
+																			className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
+																		>
+																			PS{readOnlyOf} · as reviewed · read-only
+																		</span>
+																	)}
+																</Tooltip>
+																<button
+																	type="button"
+																	onClick={() =>
+																		latest !== null &&
+																		pickedComparison.setViewing({
+																			kind: "patchset",
+																			number: latest,
+																		})
+																	}
+																	className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Back to PS{latest}
+																</button>
+															</p>
+														)
 													)
 												}
 											>
@@ -2364,6 +2416,8 @@ export function FilesPage() {
 													)}
 												</span>
 											</ProgressBar>
+											{/* The preset's banner, as on the Overview (CAR-334). */}
+											<PresetBanner className="mt-3" />
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
 											<MergeBlock page="files" className="mt-3" />
 											{stale && (

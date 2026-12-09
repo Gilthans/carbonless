@@ -208,6 +208,23 @@ describe("StartedReviews", () => {
 
 	const keys = () => snap.files.flatMap((f) => f.clusters.map((c) => c.key));
 
+	it("after a Reset to preset, only the PR's review now is listed, not the one it replaced (CAR-334)", async () => {
+		const id = await reviews.findOrCreateReview(PR, "octo");
+		const [first] = keys();
+		await reviews.recordStates(id, "octo", snap, [
+			{ key: first as string, state: "reviewed" },
+		]);
+		const fresh = await reviews.startResetReview(PR, "octo", id, {
+			preset: "x@1234567",
+		});
+		await reviews.recordStates(fresh, "octo", snap, [
+			{ key: first as string, state: "reviewed" },
+		]);
+		expect(await reviews.moveLookup(PR, id, fresh)).toBe("moved");
+		const listed = await scanner().list("octo");
+		expect(listed.map((r) => r.id)).toEqual([fresh]);
+	});
+
 	it("a review opened but never acted on isn't started", async () => {
 		await reviews.findOrCreateReview(PR, "octo");
 		expect(await scanner().list("octo")).toEqual([]);

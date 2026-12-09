@@ -333,6 +333,14 @@ older versions. `details` is informational only: nothing in it can affect
 folding or coverage, so the write rules below and the coverage invariant don't
 depend on it.
 
+A PR preset's writes (CAR-334) carry `details.preset: "<case>@<preset
+commit, 7 hex>"` on every event (its `patchset-started`, `marks-carried`,
+`line-marks` and `since-lines-state`), and a patch set start and its
+carries also `details.presetPatchsets` (the preset's count); the banner's
+facts are read from them (`src/server/preset/status.ts`). A Reset to
+preset's `review-created` carries `details.resetFrom` (the review it
+replaced) and `details.preset`.
+
 Initial event types:
 
 | Ref | Type | Payload |
@@ -479,6 +487,28 @@ a reader drops what breaks them:
   start. A write against an earlier patch set is refused as read-only
   (`ReadOnlyPatchsetError`, also 409). New threads and verdicts take the
   same path before their GitHub write (re-review design, "Server").
+- **A PR preset** (CAR-334) is applied through the same path, on a
+  reviewer's first open (no patch set): each patch set started with the
+  engine's carries from the one before, then its marks recorded, every
+  event tagged (above). Nothing new is stored: the same events and
+  `patchsets/<n>` pins as a reviewer walking the case. The preset itself is
+  one branch of the PR's repo (`crb-preset/<case>`: one commit holding
+  `crb-preset.json`, its parents every commit the file names), fetched by
+  `ls-remote` and its tip's OID only when about to apply, never into a ref.
+  The marks it couldn't apply are a local note like the last-seen head
+  (`$XDG_STATE_HOME/carbonless/preset/<review-id>.json`, pruned with the
+  seen notes).
+- **Reset to preset** starts a new review of the PR: its `meta` (above), the
+  old review's `agent/threads` and `glossary` refs copied as new refs to the
+  same commits (nothing rewritten), the preset applied, the last-seen note
+  copied, then the PR's lookup ref moved from the old review's blob to the
+  new one's with compare-and-swap. A reset that loses the move to another
+  deletes its own refs and answers the winner. The old review's refs stay
+  as they were (openable read-only with the hidden `crb <pr> --review
+  <id>`). Once sync exists, the lookup's move is a non-fast-forward update
+  of that one ref, a departure from GitDB 12 ("never rewrite remote
+  history in the regular flow") allowed only on the allow-listed preset
+  repos, pushed with `--force-with-lease`.
 
 ## Line marks
 
@@ -2249,6 +2279,17 @@ Default clones and fetches don't see `refs/crb/*` at all: they ask only for
 branches and tags, and with git's protocol v2 the server only advertises refs
 the client asks for. A single-review prefix lookup took 4 ms at both 0 and 100k
 reviews.
+
+
+**PR presets** (CAR-334, `src/server/preset/apply.test.ts`, "storage"): a
+3-patch-set preset with a full-diff mark, a since mark and a dropped mark
+writes 8 events on the reviewer's progress ref and 8 refs for the review
+(meta, progress, two pins per patch set), the same refs as the same case
+written untagged; the progress ref's commits weigh 4007 bytes against
+3611, the difference exactly the `details.preset` tags (~40 bytes an
+event, ~60 on a patch set start and its carries). A Reset to preset adds
+one such review under its own id (plus a ref per copied agent-threads or
+glossary ref, sharing their objects) and nothing to any other review.
 
 ## Testing
 

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { compileCacheName, compileCacheRoot } from "./compileCache.js";
 import { runGit } from "./git.js";
 import { cacheDir } from "./paths.js";
+import { presetNoteDir } from "./preset/note.js";
 import { rereviewCacheDir, rereviewCacheRoot } from "./rereview/cache.js";
 import { seenDir } from "./seen.js";
 
@@ -72,6 +73,8 @@ export interface CacheLayout {
 	/** This engine version's folder, in rereviewRoot. */
 	rereviewDir: string;
 	seenDir: string;
+	/** Presets' dropped-marks notes (preset/note.ts), pruned as seen notes are. */
+	presetDir?: string;
 }
 
 const defaultLayout = (): CacheLayout => ({
@@ -81,6 +84,7 @@ const defaultLayout = (): CacheLayout => ({
 	rereviewRoot: rereviewCacheRoot(),
 	rereviewDir: rereviewCacheDir(),
 	seenDir: seenDir(),
+	presetDir: presetNoteDir(),
 });
 
 type Entry = { name: string; path: string; isDir: boolean };
@@ -348,6 +352,13 @@ export async function pruneDiskCaches(
 	if (signal?.aborted) return;
 	await pruneSeen({
 		dir: layout.seenDir,
+		cache: layout.cache,
+		now,
+		signal,
+	}).catch(() => {});
+	if (signal?.aborted || !layout.presetDir) return;
+	await pruneSeen({
+		dir: layout.presetDir,
 		cache: layout.cache,
 		now,
 		signal,

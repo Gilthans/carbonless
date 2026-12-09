@@ -1691,6 +1691,34 @@ guessed. Shared for all repos for now".
   12 a list, no question twice in a list (the server checks; the page's
   notes are quick feedback). Questions are text, never HTML.
 
+## Presets telegraph their marks
+
+A PR preset (CAR-334) is the one place marks are made for the reviewer.
+Principle 2's departure, approved by the owner on these terms: "it is
+allowed to have marks premade on patchsets, since this is a telegraphed
+gallery case" (2026-12-03). So it holds only together with all of these:
+
+- **Allowed repos only.** The marker counts on the owner's playgrounds
+  (Gilthans/carbonless-gallery, Gilthans/carbonless-scratch) and on repos
+  the reviewer lists in their own config (`presets.repos`), never from a
+  repo or PR. Elsewhere it is ignored and nothing is fetched.
+- **Always telegraphed.** The banner ("This is a gallery PR, with simulated
+  actions. No actions can be made on your behalf in other places.", the
+  owner's words of 2026-12-07; on the Overview, under the Files page's
+  progress bar and on Final Verdict, one component and one state) is on
+  every review that holds a preset's writes, and isn't dismissable; a stamp
+  sits beside the patch set graph. Every event a preset writes carries
+  `details.preset`.
+- **Dropped, never widened.** A mark naming a line that isn't there, or is
+  there twice, marks nothing; it is counted on the banner ("2 marks didn't
+  apply"). A since-view mark marks a piece only when it names every line of
+  it, and a since-view `review-remaining` only what the since view shows
+  (the owner's mark-only-visible rule, 2026-11-29).
+- **First open only.** A preset applies when the reviewer has no patch set;
+  after that the review is theirs. **Reset to preset** (shown once the
+  review differs: a mark, a newer patch set, a partial apply or a rebuilt
+  preset) starts a new review from the preset; the old one stays.
+
 ## Release notes never gate an update
 
 What's new shows the notes of every version between the running crb and

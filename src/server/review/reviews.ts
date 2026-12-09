@@ -290,6 +290,11 @@ function latestRevision(events: CrbEvent[]): [string] | undefined {
 	return latest ? [latest.revision] : undefined;
 }
 
+/** A write's extras: `details` on every event it writes (informational). */
+export interface WriteOpts {
+	details?: Record<string, unknown>;
+}
+
 export class ReviewService {
 	#source: SnapshotSource;
 	/** Folds by ref tip and need (#fold). */
@@ -342,6 +347,25 @@ export class ReviewService {
 			undefined,
 			[],
 		);
+	}
+
+	/** The reviewers with progress on the review (their slugs). */
+	async reviewersWithProgress(reviewId: string): Promise<string[]> {
+		checkReviewId(reviewId);
+		const tips = await this.store.tips([
+			`${reviewRef(reviewId)}/reviewers/*/progress`,
+		]);
+		const prefix = `${reviewRef(reviewId)}/reviewers/`;
+		return [...tips.keys()]
+			.map((r) => r.slice(prefix.length, -"/progress".length))
+			.filter((slug) => slug !== "" && !slug.includes("/"));
+	}
+
+	/** The reviewer's progress events, as stored (CAR-334: the preset's tags). */
+	async progressEvents(reviewId: string, slug: string): Promise<CrbEvent[]> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		return this.store.readEvents(progressRef(reviewId, slug));
 	}
 
 	#build(record: PatchsetRecord, reviewId: string, slug: string) {
@@ -590,6 +614,7 @@ export class ReviewService {
 		slug: string,
 		snapshot: Snapshot,
 		start: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -627,6 +652,7 @@ export class ReviewService {
 					tip,
 					latest ?? 0,
 					stamper(existing),
+					opts.details,
 				);
 				return this.getProgress(reviewId, slug, [snapshot]);
 			} catch (error) {
@@ -650,6 +676,7 @@ export class ReviewService {
 		snapshot: Snapshot,
 		changes: StateChange[],
 		start?: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -773,7 +800,7 @@ export class ReviewService {
 			const how = start ?? (progress.patchset ? null : FIRST_START);
 			if (!how) checkWritable(progress, snapshot);
 			else {
-				await this.ensurePatchset(reviewId, slug, snapshot, how);
+				await this.ensurePatchset(reviewId, slug, snapshot, how, opts);
 				const events = await this.store.readEvents(ref);
 				progress = foldProgress(events, undefined, []);
 				lookup = await this.#snapshotsFor(
@@ -821,6 +848,7 @@ export class ReviewService {
 					},
 					"human",
 					stamp(),
+					opts.details,
 				),
 			);
 			for (const chunk of packLineMarks(files)) {
@@ -831,6 +859,7 @@ export class ReviewService {
 						{ patchset: snapshot.revision, files: chunk },
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 			}
@@ -860,6 +889,7 @@ export class ReviewService {
 						},
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 				parts.push({
@@ -1017,6 +1047,7 @@ export class ReviewService {
 		/** The latest patch set's number (0: none). */
 		latest: number,
 		stamp: () => number,
+		details?: Record<string, unknown>,
 	): Promise<void> {
 		const ref = progressRef(reviewId, slug);
 		const number = latest + 1;
@@ -1036,6 +1067,7 @@ export class ReviewService {
 			},
 			"human",
 			stamp(),
+			details,
 		);
 		// The engine's carries, by cluster key, as lines (CAR-373): one
 		// marks-carried event per patch set they come from.
@@ -1061,6 +1093,7 @@ export class ReviewService {
 					{ from, to: number, files: chunk },
 					"auto",
 					stamp(),
+					details,
 				),
 			);
 		});
@@ -1106,6 +1139,107 @@ export class ReviewService {
 			{ ref: refs.head, newOid: snapshot.head, oldOid: null },
 			{ ref: refs.base, newOid: snapshot.base, oldOid: null },
 		]);
+	}
+
+	/** Review `id` as its meta records it, or null when this clone has none. */
+	async storedReview(id: string): Promise<StoredReview | null> {
+		checkReviewId(id);
+		return storedReview(
+			id,
+			await this.store.readEvents(`${reviewRef(id)}/meta`).catch(() => []),
+		);
+	}
+
+	/** Whether review `id` exists in this clone (its meta ref). */
+	async hasReview(id: string): Promise<boolean> {
+		checkReviewId(id);
+		return (await this.store.tip(`${reviewRef(id)}/meta`)) !== null;
+	}
+
+	/**
+	 * Reset to preset's new review of `pr` (CAR-334): its meta, with
+	 * `details.resetFrom` and the preset's tag, and, for every reviewer of
+	 * `fromId`, their agent threads and glossary as new refs pointing at the
+	 * same commits (nothing rewritten), in one transaction. The PR's lookup
+	 * is left as it is (moveLookup).
+	 */
+	async startResetReview(
+		pr: ReviewPr,
+		actor: string,
+		fromId: string,
+		details: { preset: string },
+	): Promise<string> {
+		checkSlug(actor);
+		checkReviewId(fromId);
+		const id = ulid().toLowerCase();
+		const key = prKey(pr);
+		const { owner, repo, number, url, baseBranch, headBranch, headRepo } = pr;
+		const event = newEvent("review-created", actor, {
+			source: "github-pr",
+			key,
+			pr: { owner, repo, number, url, baseBranch, headBranch, headRepo },
+			details: { resetFrom: fromId, preset: details.preset },
+		});
+		const commit = await this.store.commit(
+			null,
+			`crb: created review of ${key}, reset to its preset`,
+			[event],
+			actor,
+		);
+		const from = `${reviewRef(fromId)}/reviewers/`;
+		const kept = await this.store.tips([
+			`${from}*/agent/threads`,
+			`${from}*/glossary`,
+		]);
+		await this.store.transaction([
+			{ ref: `${reviewRef(id)}/meta`, newOid: commit, oldOid: null },
+			...[...kept].map(([ref, oid]) => ({
+				ref: `${reviewRef(id)}/reviewers/${ref.slice(from.length)}`,
+				newOid: oid,
+				oldOid: null,
+			})),
+		]);
+		return id;
+	}
+
+	/**
+	 * Moves the PR's lookup from review `fromId` to `toId` with
+	 * compare-and-swap: "moved", or the review it names now when that isn't
+	 * `fromId` (another tab's reset won).
+	 */
+	async moveLookup(
+		pr: ReviewPr,
+		fromId: string,
+		toId: string,
+	): Promise<"moved" | { winner: string | null }> {
+		checkReviewId(fromId);
+		checkReviewId(toId);
+		const lookup = lookupRef(prKey(pr));
+		const old = await this.store.tip(lookup);
+		const current = await this.#readLookup(lookup);
+		if (old === null || current !== fromId) return { winner: current };
+		const blob = await this.store.writeBlob(`${toId}\n`);
+		try {
+			await this.store.transaction([
+				{ ref: lookup, newOid: blob, oldOid: old },
+			]);
+			return "moved";
+		} catch (error) {
+			if (!(error instanceof RefConflictError)) throw error;
+			return { winner: await this.#readLookup(lookup) };
+		}
+	}
+
+	/** Deletes every ref of review `id` (a reset that lost its race only). */
+	async dropReview(id: string): Promise<void> {
+		checkReviewId(id);
+		const tips = await this.store.tips([reviewRef(id)]);
+		if (tips.size === 0) return;
+		// Through the store: its stamp tells Home's listing the refs moved.
+		const zero = "0".repeat([...tips.values()][0]?.length ?? 40);
+		await this.store.transaction(
+			[...tips].map(([ref, oid]) => ({ ref, newOid: zero, oldOid: oid })),
+		);
 	}
 
 	async #readLookup(ref: string): Promise<string | null> {
@@ -1224,6 +1358,8 @@ export interface StoredReview {
 	asOf?: string;
 	/** Pinned on this head (crb --head). */
 	head?: string;
+	/** The review a Reset to preset replaced (CAR-334). */
+	resetFrom?: string;
 }
 
 const META = /^refs\/crb\/reviews\/([0-9a-hjkmnp-tv-z]{26})\/meta$/;
@@ -1249,13 +1385,16 @@ export function reviewCreated(
 function storedReview(id: string, events: CrbEvent[]): StoredReview | null {
 	const created = reviewCreated(events);
 	if (!created) return null;
-	const { asOf, head } = created.details ?? {};
+	const { asOf, head, resetFrom } = created.details ?? {};
 	return {
 		id,
 		key: created.key,
 		pr: created.pr,
 		...(typeof asOf === "string" ? { asOf } : {}),
 		...(typeof head === "string" ? { head } : {}),
+		...(typeof resetFrom === "string" && REVIEW_ID.test(resetFrom)
+			? { resetFrom }
+			: {}),
 	};
 }
 

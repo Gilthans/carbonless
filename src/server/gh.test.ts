@@ -327,6 +327,32 @@ describe("runGh with a fake gh", () => {
 		});
 	});
 
+	it("reads the preset marker from the body, never keeping the body (CAR-334)", async () => {
+		const view = {
+			number: 12,
+			title: "t",
+			url: "https://github.com/acme/widget/pull/12",
+			state: "OPEN",
+			baseRefName: "main",
+			headRefName: "f",
+			headRefOid: "abc",
+		};
+		setEnv({
+			FAKE_VIEW: JSON.stringify({
+				...view,
+				body: "hi\n<!-- crb-preset: crb-preset/x -->",
+			}),
+		});
+		const meta = await fetchPrMeta(ref);
+		expect(meta.preset).toEqual({ name: "crb-preset/x" });
+		expect(JSON.stringify(meta)).not.toContain("hi");
+		setEnv({ FAKE_VIEW: JSON.stringify(view) });
+		expect((await fetchPrMeta(ref)).preset).toBeUndefined();
+		// The view has no head repository: a deleted fork's PR (CAR-334 R2).
+		expect((await fetchPrMeta(ref)).headRepoGone).toBe(true);
+		expect(log()).toContain("body");
+	});
+
 	it("rejects a PR url with an unsafe owner", async () => {
 		setEnv({
 			FAKE_VIEW: JSON.stringify({

@@ -577,6 +577,7 @@ branch (PRs only), and never create or move a `v*` tag.
   sessions still need the owner's word.
 - Every edge case we find or fix gets a gallery PR (its own `base/<case>`
   and `case/<case>` branches, a description of what to look at, a row in
-  the gallery README).
+  the gallery README). A case over several pushes is a preset
+  (`pnpm gallery-case`, `scripts/gallery/README.md`).
 - Report to the owner concisely: what changed, measured results, what is
   still open, and questions that are theirs to decide.
