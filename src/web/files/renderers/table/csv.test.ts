@@ -16,6 +16,8 @@ import {
 	rawAt,
 	rawChanged,
 	rowName,
+	spanOfRuns,
+	spanRuns,
 	tableDelimiter,
 } from "./csv";
 
@@ -619,24 +621,51 @@ describe("a line's spans in its cells, and a cell's characters in its line (CAR-
 		const cell = l.cells[1] ?? "";
 		expect(cell).toBe('say "hi"');
 		// "say" alone.
-		expect(lineRangeOf(span, cell, 0, 3)).toEqual([3, 6]);
+		expect(lineRangeOf(span, 0, 3)).toEqual([3, 6]);
 		// The whole cell: from after the opening quote to before the closing one.
-		const whole = lineRangeOf(span, cell, 0, cell.length);
+		const whole = lineRangeOf(span, 0, cell.length);
 		expect(whole && text.slice(...whole)).toBe('say ""hi""');
 		// Ending on an escaped quote takes both of its characters.
-		const upTo = lineRangeOf(span, cell, 0, 5);
+		const upTo = lineRangeOf(span, 0, 5);
 		expect(upTo && text.slice(...upTo)).toBe('say ""');
 		// Nothing selected: none.
-		expect(lineRangeOf(span, cell, 2, 2)).toBeNull();
+		expect(lineRangeOf(span, 2, 2)).toBeNull();
 	});
 
 	it("a cell after a BOM, or on a continuation line, maps to its own line indexes", () => {
 		const bom = lineOf(["\uFEFFid,name"]);
-		expect(lineRangeOf(bom.spans[0] ?? { at: 0 }, "id", 0, 2)).toEqual([1, 3]);
+		expect(lineRangeOf(bom.spans[0] ?? { at: 0 }, 0, 2)).toEqual([1, 3]);
 		const cont = lineOf(['1,"two', 'lines",3'], 2);
-		expect(lineRangeOf(cont.spans[0] ?? { at: 0 }, "lines", 1, 3)).toEqual([
-			1, 3,
-		]);
-		expect(lineRangeOf(cont.spans[1] ?? { at: 0 }, "3", 0, 1)).toEqual([7, 8]);
+		expect(lineRangeOf(cont.spans[0] ?? { at: 0 }, 1, 3)).toEqual([1, 3]);
+		expect(lineRangeOf(cont.spans[1] ?? { at: 0 }, 0, 1)).toEqual([7, 8]);
+	});
+
+	it("a literal quote after a closing one is one character, never an escape (M-1)", () => {
+		// '"ab"x",z': the cell is 'abx"', its last quote the line's 5th.
+		const text = '"ab"x",z';
+		const l = lineOf([text]);
+		const span = l.spans[0] ?? { at: 0 };
+		expect(l.cells[0]).toBe('abx"');
+		const whole = lineRangeOf(span, 0, 4);
+		expect(whole && text.slice(...whole)).toBe('ab"x"');
+	});
+
+	it("a value's runs in the DOM: as long as its breaks, the same characters back", () => {
+		const text = `x,"${"a".repeat(200)}""b",y`;
+		const l = lineOf([text]);
+		const span = l.spans[1] ?? { at: 0 };
+		const cell = l.cells[1] ?? "";
+		const runs = spanRuns(span, cell.length);
+		expect(runs).toBe("3+201,205+1");
+		const back = spanOfRuns(
+			span.at,
+			runs ?? null,
+			span.escapes?.join(",") ?? null,
+		);
+		for (let v = 0; v < cell.length; v++)
+			expect(rawAt(back, v)).toBe(rawAt(span, v));
+		expect(back.escapes).toEqual([204]);
+		// Running on from `at`: none.
+		expect(spanRuns({ at: 2 }, 5)).toBeUndefined();
 	});
 });

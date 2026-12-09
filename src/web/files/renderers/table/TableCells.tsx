@@ -28,6 +28,7 @@ import {
 	type PlacedCell,
 	placeCells,
 	rawChanged,
+	spanRuns,
 } from "./csv";
 
 /**
@@ -123,7 +124,7 @@ const lineAttrs = (at: LineAt | undefined) =>
  * its find hits and its glossary terms, as text. `spans` and `finds` are
  * the line's (line indexes), mapped onto the cell's characters. The value
  * says where its characters are in its line (`data-csv-at`, and
- * `data-csv-map` when they don't run on), and which line that is (`at`),
+ * `data-csv-runs` when they don't run on), and which line that is (`at`),
  * so a selection in it maps back to the line (codeSpan.ts, CAR-510).
  */
 function Value(props: {
@@ -158,8 +159,10 @@ function Value(props: {
 		<span
 			data-csv-value=""
 			data-csv-at={cell.span.at}
-			data-csv-map={cell.span.map?.join(",")}
-			data-csv-quoted={cell.span.quoted ? "" : undefined}
+			data-csv-runs={spanRuns(cell.span, length)}
+			data-csv-esc={cell.span.escapes?.join(",")}
+			data-csv-first={cell.first ? "" : undefined}
+			data-csv-last={cell.last ? "" : undefined}
 			{...lineAttrs(props.at)}
 		>
 			<CodeLine
@@ -195,7 +198,13 @@ export function TextValue(props: {
 }) {
 	const glossary = useLineGlossary(props.text);
 	return (
-		<span data-csv-value="" data-csv-at={0} {...lineAttrs(props.at)}>
+		<span
+			data-csv-value=""
+			data-csv-at={0}
+			data-csv-first=""
+			data-csv-last=""
+			{...lineAttrs(props.at)}
+		>
 			<CodeLine
 				text={props.text}
 				lang={null}

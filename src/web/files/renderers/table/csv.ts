@@ -39,6 +39,12 @@ export interface CellSpan {
 	raw?: [number, number];
 	/** Each character's line index, when they don't run on from `at` (quotes, `""`). */
 	map?: number[];
+	/**
+	 * The line index of each escaped quote's second character (`""` is one
+	 * `"` of the cell, at the first): no cell character, but a selection
+	 * ending on that quote takes both (lineRangeOf).
+	 */
+	escapes?: number[];
 }
 
 /** The line index of a cell's `v`-th character. */
@@ -111,6 +117,7 @@ export function parseSide(
 				if (ch === '"') {
 					if (text[j + 1] === '"' && j + 1 < end) {
 						put('"', j);
+						span.escapes = [...(span.escapes ?? []), j + 1];
 						j++;
 					} else inQuote = false;
 				} else put(ch, j);
@@ -604,6 +611,9 @@ export interface PlacedCell {
 	multiline: boolean;
 	/** The field as written on its line: its quotes and all. */
 	raw: string;
+	/** The line's first cell, its last, or both (a selection over them is the whole line). */
+	first?: true;
+	last?: true;
 }
 
 /** A line's cell at each shown column (undefined: none there), with its span. */
@@ -629,6 +639,8 @@ export function placeCells(
 			multiline:
 				(i === 0 && line.cont) ||
 				(i === line.cells.length - 1 && line.open === true),
+			...(i === 0 ? { first: true as const } : {}),
+			...(i === line.cells.length - 1 ? { last: true as const } : {}),
 		};
 	});
 	return out;
@@ -774,27 +786,70 @@ export function cellMarks(
 }
 
 /**
- * A cell's characters `[from, to)` (of `text`, the cell as shown) as its
- * line's (CAR-510): from the first one's line index to just after the
- * last one's, so a selection inside a quoted cell maps back to the raw
- * line, an escaped `""` it ends on whole (in a quoted field, a quote is
- * always one). Null when it holds none of them.
+ * A cell's characters `[from, to)` as its line's (CAR-510): from the first
+ * one's line index to just after the last one's, so a selection inside a
+ * quoted cell maps back to the raw line, an escaped `""` it ends on whole
+ * (the parse's `escapes`: never a literal quote after a closing one).
+ * Null when it holds none of them.
  */
 export function lineRangeOf(
 	span: CellSpan,
-	text: string,
 	from: number,
 	to: number,
 ): [number, number] | null {
 	let lo = Number.POSITIVE_INFINITY;
 	let hi = -1;
-	for (let v = Math.max(0, from); v < Math.min(to, text.length); v++) {
+	for (let v = Math.max(0, from); v < to; v++) {
 		const r = rawAt(span, v);
 		if (r < 0) continue;
 		lo = Math.min(lo, r);
 		hi = Math.max(hi, r);
 	}
 	if (hi < 0) return null;
-	const escaped = span.quoted === true && text[to - 1] === '"';
+	const escaped = span.escapes?.includes(hi + 1) === true;
 	return [lo, hi + (escaped ? 2 : 1)];
+}
+
+/**
+ * A cell's characters' line indexes as runs (`from+length`, comma
+ * separated), for the DOM (CAR-510): what the value says of where its
+ * characters are, as long as the number of breaks in them (an escaped
+ * quote, a closing quote with text after it), never as the cell. Absent
+ * when they run on from `at`.
+ */
+export function spanRuns(span: CellSpan, length: number): string | undefined {
+	if (!span.map) return undefined;
+	const runs: string[] = [];
+	let start = -1;
+	let n = 0;
+	for (let v = 0; v < length; v++) {
+		const r = rawAt(span, v);
+		if (start >= 0 && r === start + n) {
+			n++;
+			continue;
+		}
+		if (start >= 0) runs.push(`${start}+${n}`);
+		start = r;
+		n = 1;
+	}
+	if (start >= 0) runs.push(`${start}+${n}`);
+	return runs.join(",");
+}
+
+/** A value's span back from its DOM attributes (spanRuns, `escapes`). */
+export function spanOfRuns(
+	at: number,
+	runs: string | null,
+	escapes: string | null,
+): CellSpan {
+	const map: number[] = [];
+	for (const run of runs ? runs.split(",") : []) {
+		const [from, n] = run.split("+").map(Number);
+		for (let k = 0; k < (n ?? 0); k++) map.push((from ?? 0) + k);
+	}
+	return {
+		at,
+		...(runs ? { map } : {}),
+		...(escapes ? { escapes: escapes.split(",").map(Number) } : {}),
+	};
 }

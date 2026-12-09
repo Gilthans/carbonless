@@ -924,6 +924,17 @@ test("a thread's span and a glossary term show inside cells: unified and side by
 			.locator('[data-csv-side="new"] [data-csv-col="3"] [data-glossary]')
 			.first(),
 	).toHaveText("plain");
+	// Selecting in a cell there comments on its own line's characters:
+	// "1.2" of the new side's price, new line 2.
+	const newPrice = right.locator('[data-csv-col="2"] [data-csv-value]');
+	await selectCells(page, newPrice, 0, newPrice, 3);
+	await page
+		.getByTestId("selection-bar")
+		.getByRole("button", { name: "Comment" })
+		.click();
+	await expect(
+		section.getByTestId("new-thread").getByTestId("new-thread-quote"),
+	).toHaveText("1.2");
 	await expectNoPageOverflow(page);
 });
 

@@ -37,7 +37,7 @@ const PATH = "data/items.csv";
 const render = (ui: ReactNode, row: { old?: number; new?: number } = {}) =>
 	plain(
 		<QueryClientProvider client={new QueryClient()}>
-			<section data-path={PATH}>
+			<section data-path={PATH} data-renderer="table">
 				<table>
 					<tbody>
 						<tr
@@ -391,16 +391,110 @@ describe("a selection in cells maps to its line's characters", () => {
 		expect(
 			spanOfRange(rangeOf(point(same, 0), point(same, 1)), HEAD)?.span,
 		).toMatchObject({ side: "RIGHT", line: 2, startCol: 0, endCol: 1 });
-		// From the `-` value into the `+` one: removed line to added line.
+		// From the `-` value into the `+` one: both lines, whole.
 		const both = spanOfRange(rangeOf(point(old, 1), point(fresh, 2)), HEAD);
 		expect(both?.span).toMatchObject({
 			startSide: "LEFT",
 			startLine: 2,
-			startCol: 3,
+			startCol: null,
 			side: "RIGHT",
 			line: 2,
-			endCol: 4,
+			endCol: null,
 		});
+	});
+
+	it("from a `+` value into the next cell's `-` value: both lines whole, never columns of the wrong line (I-1)", () => {
+		const del = "1,10,x,a";
+		const add = "1,12,y,a";
+		const t = tableOf(["id,n,c,k", del], ["id,n,c,k", add]);
+		const { container } = render(
+			<PairCellsView
+				table={t}
+				del={line(t, "old", 2)}
+				add={line(t, "new", 2)}
+				oldAt={at("LEFT", del, 0)}
+				newAt={at("RIGHT", add, 1)}
+			/>,
+			{ old: 2, new: 2 },
+		);
+		const found = spanOfRange(
+			rangeOf(
+				point(valueAt(container, 1, "new"), 1),
+				point(valueAt(container, 2, "old"), 1),
+			),
+			HEAD,
+		);
+		expect(found?.span).toMatchObject({
+			startSide: "LEFT",
+			startLine: 2,
+			startCol: null,
+			side: "RIGHT",
+			line: 2,
+			endCol: null,
+		});
+	});
+
+	it("over every cell, the whole line: its quotes, BOM and CR included (M-2)", () => {
+		for (const [text, header] of [
+			['"1","x"', "a,b"],
+			["1,x\r", "a,b\r"],
+		] as const) {
+			cleanup();
+			const t = tableOf([], [header, text]);
+			const { container } = render(
+				<LineCellsView
+					table={t}
+					side="new"
+					cells={line(t, "new", 2)}
+					at={at("RIGHT", text)}
+				/>,
+				{ new: 2 },
+			);
+			const last = valueAt(container, 1);
+			const found = spanOfRange(
+				rangeOf(
+					point(valueAt(container, 0), 0),
+					point(
+						last,
+						last.querySelector("[data-code]")?.textContent?.length ?? 0,
+					),
+				),
+				HEAD,
+			);
+			expect(found?.span).toMatchObject({ startCol: null, endCol: null });
+		}
+		// The header line after a BOM: whole too.
+		cleanup();
+		const bom = "\uFEFFid,name";
+		const t = tableOf([], [bom, "1,x"]);
+		const { container } = render(
+			<LineCellsView
+				table={t}
+				side="new"
+				cells={line(t, "new", 1)}
+				at={at("RIGHT", bom)}
+			/>,
+			{ new: 1 },
+		);
+		expect(
+			spanOfRange(
+				rangeOf(
+					point(valueAt(container, 0), 0),
+					point(valueAt(container, 1), 4),
+				),
+				HEAD,
+			)?.span,
+		).toMatchObject({ startCol: null, endCol: null });
+		// The first cell alone, from its start: from the line's start (its BOM).
+		expect(
+			spanOfRange(
+				rangeOf(
+					point(valueAt(container, 0), 0),
+					point(valueAt(container, 0), 2),
+				),
+				HEAD,
+			)?.span,
+		).toMatchObject({ startCol: 0, endCol: 3 });
 	});
 
 	it("a selection holding no cell's characters is none", () => {
@@ -415,7 +509,122 @@ describe("a selection in cells maps to its line's characters", () => {
 			/>,
 			{ new: 2 },
 		);
+		// From the end of one value to the start of the next: only the
+		// delimiter between them, which no cell shows.
+		const a = valueAt(container, 0);
+		const b = valueAt(container, 1);
+		const range = rangeOf(point(a, 1), point(b, 0));
+		expect(range.collapsed).toBe(false);
+		expect(spanOfRange(range, HEAD)).toBeNull();
+	});
+
+	it("side by side: a selection on the new side skips the old side's values it runs through; a context line's old value is its RIGHT line (M-4)", () => {
+		const del = "1,a";
+		const add = "1,b";
+		const same = "2,c";
+		const t = tableOf(["id,v", del, same], ["id,v", add, same]);
+		const sideAt = (side: "LEFT" | "RIGHT", text: string, context = false) => ({
+			...at(side, text),
+			context,
+		});
+		const view = (
+			<QueryClientProvider client={new QueryClient()}>
+				<section data-path={PATH} data-renderer="table">
+					<table data-selecting="new">
+						<tbody>
+							<tr data-testid="diff-line" data-old-no={2} data-new-no={2}>
+								<td data-testid="code" data-side="LEFT">
+									<LineCellsView
+										table={t}
+										side="old"
+										cells={line(t, "old", 2)}
+										partner={line(t, "new", 2)}
+										at={sideAt("LEFT", del)}
+									/>
+								</td>
+								<td data-testid="code" data-side="RIGHT">
+									<LineCellsView
+										table={t}
+										side="new"
+										cells={line(t, "new", 2)}
+										partner={line(t, "old", 2)}
+										at={sideAt("RIGHT", add)}
+									/>
+								</td>
+							</tr>
+							<tr data-testid="diff-line" data-old-no={3} data-new-no={3}>
+								<td data-testid="code" data-side="LEFT" data-kind="context">
+									<LineCellsView
+										table={t}
+										side="old"
+										cells={line(t, "old", 3)}
+										at={sideAt("LEFT", same, true)}
+									/>
+								</td>
+								<td data-testid="code" data-side="RIGHT" data-kind="context">
+									<LineCellsView
+										table={t}
+										side="new"
+										cells={line(t, "new", 3)}
+										at={sideAt("RIGHT", same, true)}
+									/>
+								</td>
+							</tr>
+						</tbody>
+					</table>
+				</section>
+			</QueryClientProvider>
+		);
+		const { container } = plain(view);
+		const rows = container.querySelectorAll("tr");
+		const valueIn = (r: number, side: "old" | "new", u: number) => {
+			const v = rows[r]?.querySelector(
+				`[data-csv-side="${side}"] [data-csv-col="${u}"] [data-csv-value]`,
+			);
+			if (!v) throw new Error("no value");
+			return v;
+		};
+		// New row 1's "b" to new row 2's "2": the range runs through row 2's
+		// old values in the DOM, which hold none of it.
+		const found = spanOfRange(
+			rangeOf(point(valueIn(0, "new", 1), 0), point(valueIn(1, "new", 0), 1)),
+			HEAD,
+		);
+		expect(found?.span).toMatchObject({
+			startSide: "RIGHT",
+			startLine: 2,
+			startCol: 2,
+			side: "RIGHT",
+			line: 3,
+			endCol: 1,
+		});
+		expect(found?.lines).toEqual([
+			{ side: "RIGHT", line: 2 },
+			{ side: "RIGHT", line: 3 },
+		]);
+		// The context line's old value alone (no side being selected): its RIGHT line.
+		container.querySelector("table")?.removeAttribute("data-selecting");
+		const old = valueIn(1, "old", 1);
+		expect(
+			spanOfRange(rangeOf(point(old, 0), point(old, 1)), HEAD)?.span,
+		).toMatchObject({ side: "RIGHT", line: 3, startCol: 2, endCol: 3 });
+	});
+
+	it("in Text, never read as the Table's (the code cells' path)", () => {
+		const text = "1,pear,3";
+		const t = tableOf([], ["id,name,qty", text]);
+		const { container } = render(
+			<LineCellsView
+				table={t}
+				side="new"
+				cells={line(t, "new", 2)}
+				at={at("RIGHT", text)}
+			/>,
+			{ new: 2 },
+		);
+		container.querySelector("section")?.setAttribute("data-renderer", "text");
 		const v = valueAt(container, 1);
-		expect(spanOfRange(rangeOf(point(v, 2), point(v, 2)), HEAD)).toBeNull();
+		// No code cell in it: the code cells' path finds none.
+		expect(spanOfRange(rangeOf(point(v, 0), point(v, 2)), HEAD)).toBeNull();
 	});
 });

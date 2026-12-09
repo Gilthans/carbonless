@@ -1,5 +1,5 @@
 import type { DiffSide } from "../../shared/types";
-import { type CellSpan, lineRangeOf } from "./renderers/table/csv";
+import { type CellSpan, lineRangeOf, spanOfRuns } from "./renderers/table/csv";
 import type { CodeSpan } from "./selectionActions";
 
 /**
@@ -34,9 +34,11 @@ import type { CodeSpan } from "./selectionActions";
  * its line (`data-csv-value`), carrying the code cell's attributes for its
  * own line (`data-side`, `data-kind`, `data-hunk`, `data-order`,
  * `data-len`) and where its characters are in that line: `data-csv-at`,
- * `data-csv-map` (each character's line index, comma separated, when they
- * don't run on) and `data-csv-quoted` (csv.ts CellSpan). Its `[data-code]`
- * holds the value as shown.
+ * `data-csv-runs` (its characters' runs of line indexes, when they don't
+ * run on: csv.ts spanRuns) and `data-csv-esc` (escaped quotes' second
+ * characters); `data-csv-first` / `data-csv-last` on the line's first and
+ * last cell. Its `[data-code]` holds the value as shown. Only a selection
+ * in a file shown as Table (`data-renderer="table"`) is read this way.
  */
 
 export const CODE_CELL = "data-code-cell";
@@ -338,12 +340,85 @@ function selectedCells(range: Range): CellLine[] {
 
 /** A value's characters in its line (its `data-csv-*` attributes). */
 function valueSpan(el: Element): CellSpan {
-	const map = el.getAttribute("data-csv-map");
-	return {
-		at: Number(el.getAttribute("data-csv-at")) || 0,
-		...(map ? { map: map.split(",").map(Number) } : {}),
-		...(el.hasAttribute("data-csv-quoted") ? { quoted: true as const } : {}),
+	return spanOfRuns(
+		Number(el.getAttribute("data-csv-at")) || 0,
+		el.getAttribute("data-csv-runs"),
+		el.getAttribute("data-csv-esc"),
+	);
+}
+
+const elementOf = (node: Node): Element | null =>
+	node instanceof Element ? node : node.parentElement;
+
+/**
+ * Whether a selection is the Table view's: its start (else its end) in a
+ * file shown as Table. Two lookups up the tree: a selection in Text never
+ * reads more (spanOfRange's own path, unchanged).
+ */
+function inTableView(range: Range): boolean {
+	const shown =
+		elementOf(range.startContainer)?.closest("[data-renderer]") ??
+		elementOf(range.endContainer)?.closest("[data-renderer]");
+	return shown?.getAttribute("data-renderer") === "table";
+}
+
+/** The diff row after `tr`, across the table's row groups (a cluster's tbody each). */
+function nextRow(tr: Element): Element | null {
+	if (tr.nextElementSibling) return tr.nextElementSibling;
+	for (
+		let g = tr.parentElement?.nextElementSibling;
+		g;
+		g = g.nextElementSibling
+	) {
+		const first = g.querySelector(":scope > tr");
+		if (first) return first;
+	}
+	return null;
+}
+
+const PIECES = `[${CODE_CELL}], [${CSV_VALUE}]`;
+
+/**
+ * The pieces (values, and code cells of lines shown as text) a Table
+ * selection may hold, in document order: those of the rows from its
+ * start's to its end's, walked row by row, so the cost is the rows
+ * selected, never the file's. Where an end isn't in a row of the same
+ * table, the common ancestor's pieces from the first that doesn't end
+ * before the range (a binary search, as selectedCells).
+ */
+function selectedPieces(range: Range): Element[] {
+	const start = elementOf(range.startContainer);
+	const end = elementOf(range.endContainer);
+	const inPiece = start?.closest(PIECES);
+	if (inPiece && inPiece === end?.closest(PIECES)) return [inPiece];
+	const first = start?.closest("tr");
+	const last = end?.closest("tr");
+	const table = first?.closest("table");
+	if (first && last && table && last.closest("table") === table) {
+		const out: Element[] = [];
+		for (let tr: Element | null = first; tr; tr = nextRow(tr)) {
+			out.push(...tr.querySelectorAll(PIECES));
+			if (tr === last) return out;
+		}
+	}
+	const root = elementOf(range.commonAncestorContainer);
+	if (!root) return [];
+	const within = [...root.querySelectorAll(PIECES)];
+	const endsBefore = (el: Element) => {
+		try {
+			return range.comparePoint(el, el.childNodes.length) < 0;
+		} catch {
+			return false;
+		}
 	};
+	let lo = 0;
+	let hi = within.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (endsBefore(within[mid] as Element)) lo = mid + 1;
+		else hi = mid;
+	}
+	return within.slice(lo);
 }
 
 /** One line's part of a selection in the Table view, as its line's characters. */
@@ -359,34 +434,32 @@ interface TableLine {
 }
 
 /**
- * The span of a selection that holds Table view values (CAR-510), or
- * undefined when it holds none (spanOfRange reads the code cells). Each
- * piece selected (a value, or a code cell of a line shown as text) gives
- * its characters in its line; a line's span runs from the first of them
- * to just after the last, so a selection across cells maps to the raw
- * line's range, delimiters and quotes between them included. Lines go
- * top down, a pair row's removed line before its added one; the span
- * runs from the first line's first character to the last line's last.
+ * The span of a selection in the Table view (CAR-510), or undefined when
+ * it isn't one (spanOfRange reads the code cells, as ever). Each piece
+ * selected (a value, or a code cell of a line shown as text) gives its
+ * characters in its line; a line's span runs from the first of them to
+ * just after the last, so a selection across cells maps to the raw
+ * line's range, delimiters and quotes between them included. From a
+ * line's first cell's start or to its last cell's end, the line's own
+ * start or end (its BOM, a quote, a CR): over every cell, the whole line.
+ * Lines go top down, a pair row's removed line before its added one; the
+ * span runs from the first line's first character to the last line's
+ * last. A selection holding both lines of one row (a pair's `-` and `+`
+ * values, interleaved cell by cell) is whole lines: no one span of
+ * columns says which of their characters it holds.
  */
 function tableSpanOfRange(
 	range: Range,
 	commit: string,
 	earlier?: string,
 ): ReturnType<typeof spanOfRange> | undefined {
-	const root =
-		range.commonAncestorContainer instanceof Element
-			? range.commonAncestorContainer
-			: range.commonAncestorContainer.parentElement;
-	if (!root) return undefined;
-	const selector = `[${CODE_CELL}], [${CSV_VALUE}]`;
-	const inside = root.closest(selector);
-	const pieces = inside ? [inside] : [...root.querySelectorAll(selector)];
-	if (!pieces.some((el) => el.hasAttribute(CSV_VALUE))) return undefined;
+	if (!inTableView(range)) return undefined;
 	const lines = new Map<string, TableLine>();
 	const rows = new Map<Element, number>();
+	const sides = new Map<Element, Set<DiffSide>>();
 	let path: string | undefined;
 	let any = false;
-	for (const el of pieces) {
+	for (const el of selectedPieces(range)) {
 		if (!range.intersectsNode(el)) {
 			if (any) break;
 			continue;
@@ -411,12 +484,18 @@ function tableSpanOfRange(
 		const to =
 			b.where === "in" ? b.col : b.where === "before" ? 0 : shown.length;
 		if (from >= to) continue;
-		const at = el.hasAttribute(CSV_VALUE)
-			? lineRangeOf(valueSpan(el), shown, from, to)
+		const value = el.hasAttribute(CSV_VALUE);
+		const at = value
+			? lineRangeOf(valueSpan(el), from, to)
 			: ([from, Math.min(to, c.len)] as [number, number]);
 		if (!at) continue;
+		// From the line's first cell's start, to its last one's end: the line's own.
+		if (value && from === 0 && el.hasAttribute("data-csv-first")) at[0] = 0;
+		if (value && to === shown.length && el.hasAttribute("data-csv-last"))
+			at[1] = c.len;
 		const tr = el.closest("tr");
 		if (tr && !rows.has(tr)) rows.set(tr, rows.size);
+		if (tr) sides.set(tr, (sides.get(tr) ?? new Set()).add(c.side));
 		const key = `${c.side}:${c.line}`;
 		const had = lines.get(key);
 		if (had) {
@@ -438,6 +517,7 @@ function tableSpanOfRange(
 	const head = order[0];
 	const last = order.at(-1);
 	if (!head || !last) return null;
+	const pairRow = [...sides.values()].some((s) => s.size > 1);
 	const swapped =
 		head.c.hunk === last.c.hunk &&
 		head.c.order !== undefined &&
@@ -445,15 +525,22 @@ function tableSpanOfRange(
 		head.c.order > last.c.order;
 	const cells = order.map((l) => l.c);
 	return {
-		span: swapped
-			? spanOfCells(last.c, head.c, commit, undefined, earlier)
-			: spanOfCells(
-					head.c,
-					last.c,
-					commit,
-					{ startCol: head.from, endCol: last.to },
-					earlier,
-				),
+		span:
+			swapped || pairRow
+				? spanOfCells(
+						swapped ? last.c : head.c,
+						swapped ? head.c : last.c,
+						commit,
+						undefined,
+						earlier,
+					)
+				: spanOfCells(
+						head.c,
+						last.c,
+						commit,
+						{ startCol: head.from, endCol: last.to },
+						earlier,
+					),
 		inDiff: onGithub(head.c) && onGithub(last.c),
 		sameAsBase: !!(head.c.offGithub || last.c.offGithub),
 		noLine: noLineIn(cells, earlier),
