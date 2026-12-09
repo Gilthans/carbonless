@@ -42,7 +42,7 @@ import type { CodeSpan } from "./selectionActions";
 export const CODE_CELL = "data-code-cell";
 
 /** A Table view's value: a piece of its line (CAR-510). */
-export const CSV_VALUE = "data-csv-value";
+const CSV_VALUE = "data-csv-value";
 
 /** A code cell's line, as its attributes say. */
 export interface CellLine {

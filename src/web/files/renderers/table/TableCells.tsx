@@ -107,7 +107,7 @@ export interface LineAt {
 }
 
 /** A value's line, as the attributes a code cell carries (codeSpan.ts's contract). */
-export const lineAttrs = (at: LineAt | undefined) =>
+const lineAttrs = (at: LineAt | undefined) =>
 	at
 		? {
 				"data-side": at.side,
@@ -126,7 +126,7 @@ export const lineAttrs = (at: LineAt | undefined) =>
  * `data-csv-map` when they don't run on), and which line that is (`at`),
  * so a selection in it maps back to the line (codeSpan.ts, CAR-510).
  */
-export function Value(props: {
+function Value(props: {
 	cell: Cell;
 	marks?: readonly Mark[];
 	tone?: "add" | "del" | "add-done" | "del-done";
