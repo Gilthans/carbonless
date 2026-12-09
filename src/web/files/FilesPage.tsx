@@ -1161,7 +1161,8 @@ export function FilesPage() {
 	const landingClient = useQueryClient();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
 	useEffect(() => {
-		if (!active || !data || !search.path) return;
+		// Once the page shows (the artifacts in too): the tree it unfolds is there.
+		if (!active || !data || !artifacts.answered || !search.path) return;
 		threadFocus.cancel();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
@@ -1205,6 +1206,7 @@ export function FilesPage() {
 	}, [
 		active,
 		data,
+		artifacts.answered,
 		search.path,
 		search.line,
 		search.side,
