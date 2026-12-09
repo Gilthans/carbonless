@@ -1,6 +1,6 @@
 import { AlertIcon, InfoIcon } from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -59,6 +59,7 @@ import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
 import { SkeletonBar, Spinner } from "../Spinner";
+import { parseSearch } from "../search";
 import { useShortcut } from "../shortcuts";
 import { FindSlot, useAppHeaderHeight, useHeight, visualTop } from "../sticky";
 import { Tooltip } from "../Tooltip";
@@ -71,6 +72,16 @@ import { useMedia, WIDE } from "../useMedia";
 import { useShownError } from "../useShownError";
 import { FilesVerdict } from "../verdict/FilesVerdict";
 import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
+import {
+	type Address,
+	AddressSync,
+	addressOf,
+	navToken,
+	ownState,
+	parseAddressSearch,
+	sameAddress,
+	withAddress,
+} from "./address";
 import {
 	type Comparison,
 	useComparison,
@@ -99,6 +110,7 @@ import {
 	landingTarget,
 	parseFilesSearch,
 } from "./landing";
+import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
 import { PatchsetGraph } from "./PatchsetGraph";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
@@ -681,10 +693,156 @@ function viewedRevisionOf(
 	return session?.patchsets.find((p) => p.number === viewing.number)?.revision;
 }
 
+/** A router location, as far as a landing reads it. */
+interface NavLocation {
+	state: unknown;
+	pathname: string;
+	searchStr: string;
+}
+
+/**
+ * The router's latest navigation: "own" for any of the page's own writes
+ * (one value: they neither land nor re-render the page), else the
+ * navigation's key with its location, so a landing reads the very
+ * location its token came from, even once the page's own writes (a
+ * comparison's rewrite) have replaced it.
+ */
+function latestNavigation(s: { location: NavLocation }): string {
+	const at = s.location;
+	const token = navToken(at.state);
+	return token === "own"
+		? "own"
+		: JSON.stringify([token, at.pathname, at.searchStr]);
+}
+
+/** The location of a navigation token (latestNavigation's). */
+function navigationAt(
+	navigation: string,
+	router: { state: { location: NavLocation } },
+): Pick<NavLocation, "pathname" | "searchStr"> {
+	if (navigation !== "own") {
+		const [, pathname, searchStr] = JSON.parse(navigation) as string[];
+		return { pathname: pathname ?? "", searchStr: searchStr ?? "" };
+	}
+	return router.state.location;
+}
+
+/**
+ * Keeps the address on the file opened and the lines picked
+ * (address.ts), from the navigation last landed (`landed`; none before
+ * the first). Its own component: a pick re-renders it alone, and its
+ * writes (marked as the page's own) re-render nothing of the page.
+ */
+function FilesAddress(props: {
+	active: boolean;
+	/** The navigation last landed (0: none yet). */
+	landed: number;
+	/** A navigation waits to land: the address is the link's till then. */
+	holding: boolean;
+	/** Bumped on Back or Forward onto one of the page's own entries. */
+	returned: number;
+	/** The navigation the page last saw (latestNavigation's). */
+	seenNav: string | null;
+	/** The sync and the navigation it started from, the page's. */
+	state: { sync: { current: AddressSync }; from: { current: number } };
+	current: string | undefined;
+}) {
+	const { active, landed, holding, returned, seenNav, current } = props;
+	const picks = usePicks();
+	const router = useRouter();
+	const navigate = useNavigate();
+	const id = useReviewId();
+	// The page's (kept across this component's remounts while the files
+	// reload: a pick cleared meanwhile is still written).
+	const { sync, from } = props.state;
+	const write = useCallback(
+		(next: Address) =>
+			void navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search: (prev: FilesSearch) => withAddress(prev, next),
+				replace: true,
+				resetScroll: false,
+				state: ownState(),
+			}),
+		[navigate, id],
+	);
+	// What the router resolved last: a navigation not yet resolved, or
+	// resolved and not yet seen by the page (a link about to land), is
+	// never written over.
+	const latest = useRouterState({ select: latestNavigation });
+	// Each resolution (own writes too) runs the sync again: one skipped
+	// while its navigation resolved is written then.
+	const resolvedHref = useRouterState({
+		select: (s) => s.resolvedLocation?.href,
+	});
+	/** The address now, on the files route, once settled; null otherwise. */
+	const here = useCallback(() => {
+		const at = router.latestLocation;
+		if (at.pathname.replace(/\/$/, "") !== `/r/${id}/files`) return null;
+		if (at.href !== resolvedHref) return null;
+		if (latest !== "own" && latest !== seenNav) return null;
+		return parseAddressSearch(at.search);
+	}, [router, id, latest, resolvedHref, seenNav]);
+	useEffect(() => {
+		if (!active || landed === 0 || holding) return;
+		const input = { current, picks };
+		const now = here();
+		if (!now) return;
+		let next: Address | null;
+		if (from.current !== landed) {
+			// Landed: the address is the link's until the reader moves on
+			// (its line is picked once it shows), unless it names no file
+			// (the tab, a bare link).
+			from.current = landed;
+			next = sync.current.reset(input);
+			if (now.path !== undefined) return;
+		} else next = sync.current.next(input);
+		if (!next || sameAddress(next, now)) return;
+		write(next);
+	}, [active, landed, holding, current, picks, here, write, sync, from]);
+	// Back or Forward onto an entry the page wrote earlier: it doesn't land
+	// (Back stays as it was), but it names what the page shows now.
+	useEffect(() => {
+		if (returned === 0 || !active || holding || from.current === 0) return;
+		const now = here();
+		const shown = sync.current.now();
+		if (now && shown && !sameAddress(shown, now)) write(shown);
+	}, [returned, active, holding, here, write, sync, from]);
+	return null;
+}
+
 export function FilesPage() {
+	/**
+	 * A move on's smooth scroll still under way (smoothScroll.ts): any newer
+	 * step of the reviewer's (an open or close, a pick, a find step, a
+	 * thread jump, a link, another comparison, leaving the page) stops it,
+	 * or its frames would carry the page off where that step put it
+	 * (CAR-465).
+	 */
+	const moveScroll = useRef<AbortController | null>(null);
+	const stopMoveScroll = useCallback(() => {
+		moveScroll.current?.abort();
+		moveScroll.current = null;
+	}, []);
 	// The comparison (the graph's markers): which review to show.
 	const session = useQuery(sessionQuery).data;
 	const comparison = useComparison(session);
+	// Another comparison numbers its lines otherwise: a pick (and with it
+	// the address's line) doesn't carry over, nor a landing.
+	const compared = comparison.viewing
+		? JSON.stringify([comparison.target, comparison.base])
+		: "";
+	const lastCompared = useRef(compared);
+	useEffect(() => {
+		const was = lastCompared.current;
+		lastCompared.current = compared;
+		if (!was || !compared || was === compared) return;
+		setPicks(null);
+		// A landing shown is the old comparison's: its files' diffs, shown
+		// anew, don't replay it (a link's own switch lands after this).
+		setLanding(null);
+	}, [compared]);
 	// Comment on an agent conversation asked on another version moves
 	// the viewed dot there, and opens the conversation's file once that
 	// comparison's files are in, so its composer shows (one stable
@@ -696,10 +854,14 @@ export function FilesPage() {
 		path: string;
 		from: string | undefined;
 	} | null>(null);
-	const showVersion = useCallback((v: Viewing, path: string) => {
-		setOpenOnArrival({ path, from: revisionNow.current });
-		comparisonNow.current.setViewing(v);
-	}, []);
+	const showVersion = useCallback(
+		(v: Viewing, path: string) => {
+			stopMoveScroll();
+			setOpenOnArrival({ path, from: revisionNow.current });
+			comparisonNow.current.setViewing(v);
+		},
+		[stopMoveScroll],
+	);
 	// The reviewer's intended states over the server's (useSetStates).
 	const { review, raw: served, pending } = useReviewView(comparison.target);
 	// Never another patch set's review under this one's name (CAR-194).
@@ -713,6 +875,19 @@ export function FilesPage() {
 	// hunks, the provisional carries over a viewed head (under the
 	// reviewer's pending states, shownView).
 	const sinceView = useSince(comparison, session, servedRaw, pending);
+	// A viewed head (no patch set yet) whose engine answer isn't in, on its
+	// way or failed so far (asked again by its poll): the review shown has
+	// none of its carries, so a mark computed on it would drop them once
+	// its first mark starts the patch set with them (CAR-488). A patch
+	// set's own review holds its carries: no wait there.
+	const carriesWait: "pending" | "failed" | undefined =
+		comparison.viewing?.kind === "head" &&
+		sinceView.asked &&
+		sinceView.answer === null
+			? sinceView.error
+				? "failed"
+				: "pending"
+			: undefined;
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
 	const latest = session?.patchsets.at(-1)?.number ?? null;
@@ -745,6 +920,32 @@ export function FilesPage() {
 	// False while another page shows (kept mounted, hidden): measuring and
 	// tracking pause, root styles are given back, the sheet closes.
 	const active = usePageActive();
+	// Leaving the page (a hidden page keeps its scroll) or unmounting it.
+	useEffect(() => {
+		if (!active) stopMoveScroll();
+		return stopMoveScroll;
+	}, [active, stopMoveScroll]);
+	// The reviewer moving the graph's markers: another comparison's files,
+	// where an index may name another file (a PS2 the first tick starts
+	// isn't the reviewer's step: its move on goes on).
+	const pickedComparison = useMemo<Comparison>(
+		() => ({
+			...comparison,
+			setViewing: (v) => {
+				stopMoveScroll();
+				comparison.setViewing(v);
+			},
+			setBase: (b) => {
+				stopMoveScroll();
+				comparison.setBase(b);
+			},
+			set: (v, b) => {
+				stopMoveScroll();
+				comparison.set(v, b);
+			},
+		}),
+		[comparison, stopMoveScroll],
+	);
 	// `w` and `s` flip the diff's view settings while this page shows.
 	useViewShortcuts();
 	const diffs = useRef<HTMLDivElement>(null);
@@ -911,8 +1112,12 @@ export function FilesPage() {
 	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
 	const toggleFile = (index: number, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
-		// card is no longer where they are going.
-		if (!auto) threadFocus.cancel();
+		// card is no longer where they are going, nor is a move on's scroll
+		// still under way (it would carry the header they used off, CAR-465).
+		if (!auto) {
+			threadFocus.cancel();
+			stopMoveScroll();
+		}
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
@@ -991,16 +1196,27 @@ export function FilesPage() {
 		smooth = false,
 	) => {
 		openOnly(index);
+		// A newer open takes over from a move on's scroll still under way.
+		stopMoveScroll();
+		const move = smooth ? new AbortController() : null;
+		moveScroll.current = move;
 		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(index)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			if (smooth) {
+			if (move) {
 				// The scroll and what follows (its rise) at once: one motion.
+				// Stopped before its first frame, it doesn't start.
 				const at = window.scrollY;
-				void scrollPageTo(() => topOf(index) ?? at);
+				void scrollPageTo(
+					() => topOf(index) ?? at,
+					undefined,
+					move.signal,
+				).then(() => {
+					if (moveScroll.current === move) moveScroll.current = null;
+				});
 			} else scrollTo(index);
 			shown?.();
 		});
@@ -1130,27 +1346,105 @@ export function FilesPage() {
 		sinceView.since !== null &&
 		sinceView.answer === null &&
 		sinceView.error === null;
-	// A thread's file:line link (landing.ts): open that file alone; its diff
-	// scrolls to the line and highlights it, or says the line isn't there.
-	// The params are dropped once read, so the same link works again.
-	// Rendered among the review's kept pages, not in the files route's
-	// outlet: its search as the address has it (strings, search.ts), read
-	// as the route reads it.
-	const raw = useSearch({ strict: false }) as Record<string, unknown>;
-	const search: FilesSearch = parseFilesSearch(raw);
+	// A link (a thread's file:line, a copied address; landing.ts): open
+	// that file alone; its diff scrolls to the line and picks it, or says
+	// the line isn't there. Each navigation lands once, the first one this
+	// page sees included (a reload): keyed by the navigation, not by the
+	// params, so the same link followed again lands again, while the
+	// page's own writes (address.ts: the file opened, the lines picked, the
+	// comparison) never do. Rendered among the review's kept pages, not in
+	// the files route's outlet: its search as the address has it (strings,
+	// search.ts), read as the route reads it.
+	const router = useRouter();
+	// Each navigation as it comes (kept as pending, whatever the page
+	// writes next); it lands once the router has resolved where the
+	// address is now (`resolvedHref`), in step with the route's search the
+	// comparison reads: a link's comparison is the one shown when it
+	// lands, never the one it leaves.
+	const navigation = useRouterState({ select: latestNavigation });
 	const navigate = useNavigate();
 	const id = useReviewId();
 	const [landing, setLanding] = useState<Landing | null>(null);
 	const landingSeq = useRef(0);
 	const landingClient = useQueryClient();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
+	// The navigation last seen on this route, and the one waiting to land
+	// (its search as it came): kept until the files are in, whatever the
+	// page writes meanwhile (a comparison's rewrite, say).
+	const seen = useRef<string | null>(null);
+	const landingNext = useRef<{
+		search: FilesSearch;
+		fromOutside: boolean;
+	} | null>(null);
+	const [pendingSeq, setPendingSeq] = useState(0);
+	// The navigation last landed (pendingSeq's): the address sync starts there.
+	const [landed, setLanded] = useState(0);
+	// Back or Forward onto one of the page's own entries (FilesAddress).
+	const [returned, setReturned] = useState(0);
+	// FilesAddress's sync, kept here: it unmounts while the files reload.
+	const addressSync = useRef(new AddressSync());
+	const addressFrom = useRef(0);
+	const addressState = useMemo(
+		() => ({ sync: addressSync, from: addressFrom }),
+		[],
+	);
+	// The navigation seen last, as state (FilesAddress waits for it).
+	const [seenNav, setSeenNav] = useState<string | null>(null);
 	useEffect(() => {
-		if (!active || !data || !search.path) return;
+		if (seen.current === navigation) return;
+		// The location the token came from (a link's), or for the page's
+		// own entry on a first mount (a reload) the one resolved now.
+		const at = navigationAt(navigation, router);
+		if (at.pathname.replace(/\/$/, "") !== `/r/${id}/files`) return;
+		const first = seen.current === null;
+		seen.current = navigation;
+		setSeenNav(navigation);
+		if (navigation === "own" && !first) return;
+		landingNext.current = {
+			search: parseFilesSearch(parseSearch(at.searchStr)),
+			// A reload or Back onto the page's own entry: no unfolding the
+			// tree (the reader's folds stay); only a link from outside.
+			fromOutside: navigation !== "own",
+		};
+		setPendingSeq((n) => n + 1);
+	}, [navigation, router, id]);
+	useEffect(
+		() =>
+			router.history.subscribe(({ location, action }) => {
+				if (action.type === "PUSH" || action.type === "REPLACE") return;
+				const state = location.state as unknown;
+				if (navToken(state) === "own") setReturned((n) => n + 1);
+			}),
+		[router],
+	);
+	// While a navigation waits to land, each resolution of the router asks
+	// again (only then: the page's own writes re-render nothing here).
+	const [resolvedTick, setResolvedTick] = useState(0);
+	const waiting = landed !== pendingSeq;
+	useEffect(() => {
+		if (!waiting) return;
+		return router.subscribe("onResolved", () => setResolvedTick((n) => n + 1));
+	}, [router, waiting]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per navigation.
+	useEffect(() => {
+		if (!active || !data || landed === pendingSeq) return;
+		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
+			return;
+		}
+		const { search, fromOutside } = landingNext.current ?? {
+			search: {},
+			fromOutside: false,
+		};
 		// Waiting for the since answer (a gone file?): nothing yet, so a
 		// thread's or agent's card isn't asked for twice.
-		const target = landingTarget(data.files, gone, search, sinceWaiting);
+		const target = search.path
+			? landingTarget(data.files, gone, search, sinceWaiting)
+			: {};
 		if (target.wait) return;
+		landingNext.current = null;
+		setLanded(pendingSeq);
+		if (!search.path) return;
 		threadFocus.cancel();
+		stopMoveScroll();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
 			// Its card: its review thread's for a conversation on one.
@@ -1175,16 +1469,23 @@ export function FilesPage() {
 			index: file?.index ?? goneFile?.index ?? null,
 			seq: landingSeq.current,
 		});
+		// The pick goes to the link's line once it shows (DiffBody), if any.
+		setPicks(null);
+		// The comparison stays in the address, and the file and line it
+		// landed on (a moved line's number isn't this diff's); one-shot
+		// params go.
+		const address: Address = !file
+			? {}
+			: search.moved || search.line === undefined
+				? { path: file.path }
+				: { ...addressOf(search), path: file.path };
 		void navigate({
 			to: "/r/$id/files",
 			params: { id },
-			// The comparison stays in the address; the landing goes.
-			search: (prev: FilesSearch) => {
-				const { ps, head, from } = prev;
-				return { ps, head, from };
-			},
+			search: (prev: FilesSearch) => withAddress(prev, address),
 			replace: true,
 			resetScroll: false,
+			state: ownState(),
 		});
 		if (goneFile) {
 			openAlone(goneFile.index, false);
@@ -1192,22 +1493,20 @@ export function FilesPage() {
 		}
 		if (!file) return;
 		setCurrent(file.index);
-		openInTree(file.index);
+		// The tree marks and unfolds a link's file; a reload's or Back's
+		// leaves the tree as the reader had it (folds, the file in view).
+		if (fromOutside) openInTree(file.index);
 		anchor.current = null;
 		setAwaitingFinish(null);
 		setOpen(keyOf(file.index));
-	}, [
-		active,
-		data,
-		search.path,
-		search.line,
-		search.side,
-		search.moved,
-		search.conversation,
-		search.message,
-		gone,
-		sinceWaiting,
-	]);
+	}, [active, data, pendingSeq, resolvedTick, gone, sinceWaiting]);
+	// The address names the file the reader opened (the owner: "it should
+	// point at the currently open file"), never the one scrolled into; with
+	// every file closed, none.
+	const openPath =
+		data && openIndex !== null
+			? data.files.find((f) => f.index === openIndex)?.path
+			: undefined;
 
 	// "Not in this diff" is about the link just followed: it goes after a
 	// while, or when the page is left.
@@ -1253,6 +1552,7 @@ export function FilesPage() {
 	// next. One in a closed file is gone to: its step opens the file.
 	const stepFind = (dir: 1 | -1) => {
 		threadFocus.cancel();
+		stopMoveScroll();
 		const hit = find.step(
 			dir,
 			(h) => h.index === openIndex && hitSeen(h, appHeader + barHeight),
@@ -1630,6 +1930,7 @@ export function FilesPage() {
 		// again when it hid the card's file.
 		const plan = focusPlan(row, focusWorld);
 		threadFocus.cancel();
+		stopMoveScroll();
 		if (plan.unhide) setEyesOnly(false);
 		if (plan.open !== null && plan.open !== openIndex) openOnly(plan.open);
 		if (plan.request) {
@@ -1976,7 +2277,7 @@ export function FilesPage() {
 									{session && (
 										<PatchsetGraph
 											session={session}
-											comparison={comparison}
+											comparison={pickedComparison}
 											live={live}
 										/>
 									)}
@@ -2042,7 +2343,7 @@ export function FilesPage() {
 																type="button"
 																onClick={() =>
 																	latest !== null &&
-																	comparison.setViewing({
+																	pickedComparison.setViewing({
 																		kind: "patchset",
 																		number: latest,
 																	})
@@ -2205,6 +2506,7 @@ export function FilesPage() {
 																	file.clusters.filter((c) => c.carried).length,
 																)}
 																sincePending={sinceView.pending}
+																carriesWait={carriesWait}
 																sinceFailed={sinceView.error !== null}
 																sinceInterdiff={sinceAnswer?.interdiff}
 																sinceMarks={data.sinceMarks}
@@ -2277,6 +2579,15 @@ export function FilesPage() {
 											)}
 											{active && <MoveBar />}
 											<LayoutToast />
+											<FilesAddress
+												active={active}
+												landed={landed}
+												holding={landed !== pendingSeq}
+												returned={returned}
+												seenNav={seenNav}
+												state={addressState}
+												current={openPath}
+											/>
 											<SelectionBar
 												files={data.files}
 												gonePaths={gonePaths}

@@ -1178,7 +1178,8 @@ test("in the since view a definition's file link keeps the since comparison", as
 	await expect(target).toHaveAttribute("data-landed");
 	await expect(target).toBeInViewport();
 	await expect(page).toHaveURL(new RegExp(`head=${head}`));
-	await expect(page).not.toHaveURL(/path=/);
+	// The address keeps the file landed on (CAR-449).
+	await expect(page).toHaveURL(/[?&]path=/);
 });
 
 test("a file link in the panel's entry: on a wide desktop the panel stays beside the file; over the page (a phone, a narrow desktop) it gives way", async ({

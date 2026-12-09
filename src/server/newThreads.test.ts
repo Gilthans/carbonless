@@ -974,6 +974,27 @@ describe("new threads", () => {
 		expect(posts()).toHaveLength(1);
 	});
 
+	it("findThread (CAR-502): waits for a post still on its way and finds it, after a restart too; GitHub having none, null; never posts", async () => {
+		tweak({ commentDelayMs: 300 });
+		const req = request();
+		const posting = session.startThread(req);
+		const found = await session.findThread(req.clientId);
+		const first = await posting;
+		expect(found?.thread.id).toBe(first.thread.id);
+		expect(found?.comments.comments[0]?.id).toBe(
+			first.comments.comments[0]?.id,
+		);
+		const restarted = await Session.open(pr.arg, process.cwd());
+		expect((await restarted.findThread(req.clientId))?.thread.id).toBe(
+			first.thread.id,
+		);
+		// Another client id: GitHub has none under it.
+		expect(await restarted.findThread(request().clientId)).toBeNull();
+		expect(posts()).toHaveLength(1);
+		const bad = await refused(session.findThread("no spaces"));
+		expect(bad.code).toBe("invalid");
+	});
+
 	it("a retry whose first attempt didn't land posts it; one carrying another client id doesn't count", async () => {
 		const other = await session.startThread(request());
 		tweak({ failNext: { op: "comment", status: 502 } });

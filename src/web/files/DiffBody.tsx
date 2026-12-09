@@ -149,6 +149,7 @@ import {
 	seenBefore,
 } from "./layoutRuns";
 import {
+	codeCellsIn,
 	getPicks,
 	type Picks,
 	picked,
@@ -2451,9 +2452,11 @@ export function DiffBody(props: {
 	file: FileView;
 	revision: string;
 	/**
-	 * The since view: the file's file-level clusters didn't change since
-	 * the compared patch set, so they have no row here (CAR-444: the full
-	 * diff's alone, even left unreviewed).
+	 * The since view with no hunks read (an image or a diagram: lines hidden): the
+	 * engine's answer doesn't say yet that the file's file-level clusters
+	 * changed since the compared patch set, so they have no row here
+	 * (CAR-444: the full diff's alone, even left unreviewed). With hunks
+	 * read, the hunks say it (FileHunks.fileLevelShown, CAR-503).
 	 */
 	fileLevelHidden?: boolean;
 	/** A cluster's checkbox; in the since view, one piece of it (`piece`, pieces.ts). */
@@ -2485,6 +2488,8 @@ export function DiffBody(props: {
 	kinds?: Map<string, KindEntry>;
 	/** An earlier patch set, as reviewed: the marks are locked. */
 	readOnly?: boolean;
+	/** The engine's answer on its way, or failed: the boxes wait (ClusterControls' `waiting`). */
+	marksWaiting?: "pending" | "failed";
 	/** The find's hits in this file and its current one (FilesPage). */
 	find?: DiffFind;
 	/**
@@ -2615,7 +2620,17 @@ export function DiffBody(props: {
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
 	);
 	const noteId = (cluster: ClusterView) => noteIds.get(cluster.key);
-	const fileClusters = props.fileLevelHidden
+	// The since view's file-level rows: only for a change new since
+	// (CAR-444). As the hunks say, so they come with the hunks, under the
+	// same spinner, never shown and then taken away when the answer lands
+	// (CAR-503, principle 8); with none read (an image or a diagram), as the
+	// answer says.
+	const fileLevelHidden =
+		props.from !== undefined &&
+		(linesHidden && !props.linesElsewhere
+			? props.fileLevelHidden === true
+			: read.data?.fileLevelShown !== true);
+	const fileClusters = fileLevelHidden
 		? []
 		: file.clusters.filter((c) => c.kind === "file");
 	// The since view's file-level pieces (a mode or binary put back since,
@@ -3156,6 +3171,7 @@ export function DiffBody(props: {
 			onToggle={(c) => (marker ? marker.toggle() : props.onToggle(c))}
 			onCrossOff={(c) => (marker ? marker.crossOff() : props.onCrossOff(c))}
 			readOnly={props.readOnly}
+			waiting={props.marksWaiting}
 		/>
 	);
 
@@ -3843,7 +3859,7 @@ export function DiffBody(props: {
 						<SinceNotes
 							from={props.from}
 							clusters={
-								props.fileLevelHidden
+								fileLevelHidden
 									? file.clusters.filter((c) => c.kind !== "file")
 									: file.clusters
 							}
@@ -4271,6 +4287,43 @@ function useFindStep(
 	}, [root, seq, ready, old, line]);
 }
 
+/** The code cell a landing's row shows its line in (unified: the row's one). */
+function landingCell(root: Element, at: LineRef) {
+	const row = root.querySelector(
+		`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`,
+	);
+	const cell =
+		row?.querySelector(
+			`[${CODE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
+		) ?? row?.querySelector(`[${CODE_CELL}]`);
+	return cell ? cellLine(cell) : null;
+}
+
+/**
+ * Picks a landing's line, through its `end` when it names a range (an end
+ * no row shows: the line alone), as a link's pick (`quiet`).
+ */
+function repick(
+	root: Element,
+	at: LineRef,
+	landing: Landing,
+	left: SinceLeft | undefined,
+) {
+	const from = landingCell(root, at);
+	if (!from) return;
+	const endAt =
+		landing.end === undefined
+			? null
+			: landingRow(
+					landing.endSide ?? landing.side ?? "RIGHT",
+					landing.end,
+					left,
+				);
+	const to = (endAt && landingCell(root, endAt)) ?? from;
+	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
+	if (picks) setPicks({ ...picks, quiet: true });
+}
+
 /**
  * Follows a thread link's landing once the hunks are in: scrolls the line
  * just below the sticky headers and highlights it for a moment, or, when the
@@ -4371,6 +4424,10 @@ function useLanding(
 		setHint(null);
 		// A few lines of context above it stay in view.
 		scrollTo(row, 60);
+		// The link's line (or range) is picked again, quietly: the address
+		// keeps naming it, the bar waits for a click (CAR-449). A moved
+		// line's number isn't this diff's: never picked.
+		if (!landing.moved) repick(el, at, landing, leftNow.current);
 		const { old, line } = at;
 		setLanded({ old, line, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
@@ -5082,18 +5139,7 @@ function usePicker(
 	}, []);
 	// The file's code cells top down, one per line and side: a context line
 	// shown twice (side by side) is one pick.
-	const cells = useCallback(() => {
-		const out: CellLine[] = [];
-		for (const el of scroller.current?.querySelectorAll(`[${CODE_CELL}]`) ??
-			[]) {
-			const c = cellLine(el);
-			if (!c) continue;
-			const last = out[out.length - 1];
-			if (last && last.side === c.side && last.line === c.line) continue;
-			out.push(c);
-		}
-		return out;
-	}, [scroller]);
+	const cells = useCallback(() => codeCellsIn(scroller.current), [scroller]);
 	const targetOf = (el: Element) => {
 		const row = el.closest("tr");
 		const side = el.closest("td")?.getAttribute("data-side");
@@ -5112,7 +5158,14 @@ function usePicker(
 	const pickTo = (t: CellLine, extend: boolean, column: Element) => {
 		const cur = getPicks();
 		const mine = cur?.path === t.path ? cur : null;
-		if (extend && mine) {
+		if (
+			!extend &&
+			mine?.quiet &&
+			mine.lines.some((l) => pickKey(l) === pickKey(t))
+		) {
+			// A link's pick: a click on it brings the bar, the pick kept.
+			setPicks({ ...mine, quiet: undefined });
+		} else if (extend && mine) {
 			setPicks(
 				withColumn(pickRange(cells(), mine.anchor, picked(t)), column) ?? mine,
 			);
@@ -5177,7 +5230,10 @@ function usePicker(
 				const cur = getPicks();
 				pickTo(
 					t,
-					cur?.path === t.path && pickKey(cur.anchor) !== pickKey(t),
+					// A link's pick isn't the reader's to extend: a tap starts anew.
+					cur?.path === t.path &&
+						!cur.quiet &&
+						pickKey(cur.anchor) !== pickKey(t),
 					e.currentTarget,
 				);
 			}

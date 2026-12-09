@@ -207,12 +207,18 @@ const fetchReview = (target: ReviewTarget = CURRENT_REVIEW) =>
 	request<ReviewView>(reviewPath(target));
 
 /** With `from`, the since view's hunks: the interdiff from patch set `from`. */
-const fetchHunks = (revision: string, index: number, from?: number) =>
+const fetchHunks = (
+	revision: string,
+	index: number,
+	from?: number,
+	signal?: AbortSignal,
+) =>
 	request<FileHunks>(
 		`/api/files/${index}/hunks?${new URLSearchParams({
 			revision,
 			...(from === undefined ? {} : { from: String(from) }),
 		})}`,
+		signal ? { signal } : undefined,
 	);
 
 /**
@@ -314,6 +320,7 @@ const fetchContext = (
 	from: number,
 	to: number,
 	since?: number,
+	signal?: AbortSignal,
 ) =>
 	request<DiffLine[]>(
 		`/api/files/${index}/context?${new URLSearchParams({
@@ -322,6 +329,7 @@ const fetchContext = (
 			newTo: String(to),
 			...(since === undefined ? {} : { from: String(since) }),
 		})}`,
+		signal ? { signal } : undefined,
 	);
 
 /**
@@ -349,6 +357,15 @@ export const postReply = (threadId: string, req: ReplyRequest) =>
 /** Starts a thread on GitHub (REST, never into a pending review). */
 export const postThread = (req: NewThreadRequest) =>
 	post<NewThreadAnswer>("/api/threads", req);
+
+/**
+ * The thread a post under `clientId` started, found on GitHub, never
+ * posted (CAR-502); null when GitHub has none.
+ */
+export const findThread = (clientId: string) =>
+	request<{ answer: NewThreadAnswer | null }>(
+		`/api/threads/started/${encodeURIComponent(clientId)}`,
+	);
 
 /** Resolves or unresolves the thread on GitHub. */
 export const postResolved = (threadId: string, req: ResolveRequest) =>
@@ -917,10 +934,99 @@ export const reviewQuery = (target: ReviewTarget = CURRENT_REVIEW) =>
 		queryFn: () => fetchReview(target),
 	});
 
+/** A per-revision read answered 409: the review's session doesn't know that revision. */
+const staleAnswer = (error: unknown): boolean =>
+	error instanceof ApiError && error.status === 409;
+
+/**
+ * After a per-revision read answered 409 (the review's session no longer
+ * knows the revision: a restart or another session replaced the one that
+ * built it), reads every review shown again: the new session builds the
+ * viewed snapshot (a viewed head, a patch set) as it answers, or the page
+ * moves to the review's new revision. The session and overview are read
+ * again too. One read for a burst: a 409 while one is out joins it
+ * (`cancelRefetch: false`). Never rejects (a failed read leaves the next
+ * ask to fail as it would have) (CAR-489).
+ */
+export async function rereadReview(client: QueryClient): Promise<void> {
+	for (const queryKey of [sessionQuery.queryKey, overviewQuery.queryKey]) {
+		void client.invalidateQueries({ queryKey }, { cancelRefetch: false });
+	}
+	await client.refetchQueries(
+		{ queryKey: REVIEW_KEY, type: "active" },
+		{ cancelRefetch: false },
+	);
+}
+
+/**
+ * Asks for a snapshot's lines; a 409 reads the review again (rereadReview),
+ * then asks once more, so the lines recover by themselves and the file
+ * shows loading meanwhile, never failed (CAR-489). A second 409 fails.
+ * When the review moved to another revision the page follows it to the
+ * new key; the old key's query, unobserved, is cancelled (`signal`), so
+ * it makes no read of its own.
+ */
+async function followingSnapshot<T>(
+	client: QueryClient,
+	signal: AbortSignal,
+	ask: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await ask();
+	} catch (error) {
+		if (!staleAnswer(error) || signal.aborted) throw error;
+		await rereadReview(client);
+		if (signal.aborted) throw error;
+		return ask();
+	}
+}
+
+/**
+ * A byte read by url (the blob and tree routes, which answer 409 as the
+ * lines do): once more after rereadReview when it answered 409. The
+ * second answer is the caller's, a 409 included.
+ */
+export async function fetchFollowing(
+	client: QueryClient,
+	url: string,
+	init?: RequestInit,
+): Promise<Response> {
+	const first = await fetch(url, init);
+	if (first.status !== 409 || init?.signal?.aborted) return first;
+	await rereadReview(client);
+	return fetch(url, init);
+}
+
+/**
+ * An `<img>` that failed: whether its url answered 409 and the review has
+ * been read again (rereadReview), so the image is worth asking once more
+ * (`againUrl`). A HEAD: no bytes.
+ */
+export async function staleThenReread(
+	client: QueryClient,
+	url: string,
+): Promise<boolean> {
+	try {
+		const response = await fetch(url, { method: "HEAD" });
+		if (response.status !== 409) return false;
+	} catch {
+		return false;
+	}
+	await rereadReview(client);
+	return true;
+}
+
+/** Marks a byte url's second ask, so the browser asks anew (the server ignores it). */
+export const againUrl = (url: string): string =>
+	`${url}${url.includes("?") ? "&" : "?"}again=1`;
+
 export const hunksQuery = (revision: string, index: number, from?: number) =>
 	queryOptions({
 		queryKey: ["hunks", revision, index, from ?? null],
-		queryFn: () => fetchHunks(revision, index, from),
+		queryFn: ({ client, signal }) =>
+			followingSnapshot(client, signal, () =>
+				fetchHunks(revision, index, from, signal),
+			),
 		// A revision's hunks never change.
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
@@ -930,9 +1036,94 @@ export const hunksQuery = (revision: string, index: number, from?: number) =>
 export const REREVIEW_POLL_MS = 2000;
 
 /**
+ * A comparison's failures in a row (by its query key), until an answer
+ * lands: the last failure, and whether a job the server started anew
+ * after it is still out (answered pending since).
+ */
+const rereviewRuns = new Map<
+	string,
+	{ inARow: number; error: Error; retrying: boolean }
+>();
+/** Bumped when a comparison is left or answered: an ask out then writes no run. */
+const rereviewEpochs = new Map<string, number>();
+/** The clients whose cache ends a run when its comparison is left. */
+const watchedClients = new WeakSet<QueryClient>();
+
+/** Forgets every run of failures (tests: each starts clean). */
+export const resetRereviewRuns = () => {
+	rereviewRuns.clear();
+	rereviewEpochs.clear();
+};
+
+/**
+ * A comparison no reader observes any more ends its run of failures: one
+ * come back to starts afresh, a spinner while its job computes, never
+ * the failure it was left at (principle 8; CAR-504). A failed query is
+ * dropped from the cache (the next reader asks anew); an answer in, or
+ * still computing, is kept as it is.
+ */
+function endRunsOnLeave(client: QueryClient) {
+	if (watchedClients.has(client)) return;
+	watchedClients.add(client);
+	client.getQueryCache().subscribe((event) => {
+		if (event.query.queryKey[0] !== "rereview") return;
+		if (event.type !== "observerRemoved" && event.type !== "removed") return;
+		// After the change settles: a reader that only moved (a re-render
+		// that resubscribes) is back by then.
+		queueMicrotask(() => {
+			const query = event.query;
+			if (event.type === "observerRemoved" && query.getObserversCount() > 0)
+				return;
+			const id = query.queryHash;
+			if (!rereviewRuns.has(id)) return;
+			rereviewRuns.delete(id);
+			rereviewEpochs.set(id, (rereviewEpochs.get(id) ?? 0) + 1);
+			if (query.state.status === "error")
+				client.removeQueries({ queryKey: query.queryKey, exact: true });
+		});
+	});
+}
+
+/**
+ * The failure comparison `from` → `to` stands at, the same for every
+ * reader (CAR-504): the query's own error, else, while a failed
+ * comparison with no data yet is asked again, its run's last failure (a
+ * query with no data drops its error on each new ask; the failure stays
+ * shown meanwhile, never a spinner between two failures).
+ */
+export const rereviewError = (
+	from: number,
+	to: RereviewTo,
+	result: { error: Error | null; isFetching: boolean },
+): Error | null =>
+	result.error ??
+	(result.isFetching
+		? (rereviewRuns.get(JSON.stringify(rereviewQuery(from, to).queryKey))
+				?.error ?? null)
+		: null);
+
+/** Whether a failed comparison is asked again at once (focus, reconnect). */
+const askAgainAfterFailure = (state: { status: string; error: unknown }) =>
+	state.status === "error" && !refusal(state.error)
+		? ("always" as const)
+		: false;
+
+/**
  * The engine's answer for patch set `from` to `to`: polled every
  * REREVIEW_POLL_MS while `pending`, then kept (a mark on the compared
- * patch set invalidates it: the carries follow the marks).
+ * patch set invalidates it: the carries follow the marks). A failed ask
+ * (a server or network failure, never a refusal) is asked again by
+ * itself: the server drops a failed job and starts it anew on the next
+ * ask, and a viewed head's marks wait for the answer (CAR-488), so a
+ * failed first ask must not leave them waiting until a reload. It backs
+ * off as placements do (1 s, 2 s, 4 s … up to 30 s by the failures in a
+ * row), so an engine that keeps failing isn't restarted every 2 s, and is
+ * asked again at once on window focus or reconnect. While the restarted
+ * job is out (answered pending) it is asked every REREVIEW_POLL_MS, and
+ * the query keeps standing at the failure, so the failure's sign never
+ * flickers to a spinner and back (CAR-504); only an answer ends the run,
+ * or leaving the comparison (endRunsOnLeave). Read the failure with
+ * rereviewError.
  */
 export const rereviewQuery = (from: number, to: RereviewTo) =>
 	queryOptions({
@@ -941,12 +1132,53 @@ export const rereviewQuery = (from: number, to: RereviewTo) =>
 			from,
 			...("patchset" in to ? ["ps", to.patchset] : ["head", to.head]),
 		],
-		queryFn: () => fetchRereview(from, to),
+		queryFn: async ({ client, queryKey }) => {
+			endRunsOnLeave(client);
+			const id = JSON.stringify(queryKey);
+			const epoch = rereviewEpochs.get(id);
+			const left = () => rereviewEpochs.get(id) !== epoch;
+			let next: RereviewAnswer | { pending: true };
+			try {
+				next = await fetchRereview(from, to);
+			} catch (error) {
+				if (left()) throw error;
+				const inARow = (rereviewRuns.get(id)?.inARow ?? 0) + 1;
+				rereviewRuns.set(id, {
+					inARow,
+					error: error as Error,
+					retrying: false,
+				});
+				throw error;
+			}
+			const run = left() ? undefined : rereviewRuns.get(id);
+			if (!("pending" in next)) {
+				rereviewRuns.delete(id);
+				// An ask still out from before (cancelled, its fetch not)
+				// writes no failure over this answer.
+				rereviewEpochs.set(id, (rereviewEpochs.get(id) ?? 0) + 1);
+			} else if (run) {
+				// The job started anew: still the failure until it answers.
+				run.retrying = true;
+				throw run.error;
+			}
+			return next;
+		},
 		staleTime: Number.POSITIVE_INFINITY,
-		refetchInterval: (query) =>
-			query.state.data && "pending" in query.state.data
+		refetchInterval: (query) => {
+			if (query.state.status === "error") {
+				if (refusal(query.state.error)) return false;
+				const run = rereviewRuns.get(query.queryHash);
+				return run?.retrying
+					? REREVIEW_POLL_MS
+					: placementsBackoff(run?.inARow ?? 1);
+			}
+			return query.state.data && "pending" in query.state.data
 				? REREVIEW_POLL_MS
-				: false,
+				: false;
+		},
+		// Only after a failure: an answer in is kept (staleTime).
+		refetchOnWindowFocus: (query) => askAgainAfterFailure(query.state),
+		refetchOnReconnect: (query) => askAgainAfterFailure(query.state),
 	});
 
 /**
@@ -1092,7 +1324,10 @@ export const contextQuery = (
 ) =>
 	queryOptions({
 		queryKey: ["context", revision, index, from, to, since ?? null],
-		queryFn: () => fetchContext(revision, index, from, to, since),
+		queryFn: ({ client, signal }) =>
+			followingSnapshot(client, signal, () =>
+				fetchContext(revision, index, from, to, since, signal),
+			),
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});

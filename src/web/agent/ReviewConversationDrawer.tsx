@@ -200,6 +200,8 @@ function Drawer() {
 		);
 		if (!rule) return;
 		scrolledTo.current = divider;
+		// The reader's place, not the end: the pin lets go (CAR-410).
+		pin.leave();
 		rule.scrollIntoView?.({ block: "start" });
 	});
 	const empty = !loading && !failed && (thread?.messages.length ?? 0) === 0;

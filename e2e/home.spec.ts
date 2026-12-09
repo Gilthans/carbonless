@@ -5,6 +5,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { staleDetailsMs } from "../src/server/home/homeService";
 import { newEvent, serializeCommitMessage } from "../src/server/review/events";
 import { refsChanged } from "../src/server/review/refStamp";
+import { RETRY_DELAYS_MS, STALL_ATTEMPTS } from "../src/web/files/stateSync";
 import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
 import {
 	bumpHomePr,
@@ -49,6 +50,105 @@ const now = Date.now();
 const iso = (minutesAgo: number) =>
 	new Date(now - minutesAgo * 60_000).toISOString();
 
+/** Home's repos in the fake gh's scenario (a moveHead rewrites it: apply again). */
+function homeRepos(s: Scenario) {
+	s.repos = {
+		"acme/api": {
+			prs: [
+				homePr({
+					repo: "acme/api",
+					number: 1,
+					title: "Snooze PRs from the inbox",
+					author: VIEWER,
+					// Bob's turn: it stays in Mine (CAR-47).
+					requested: ["bob"],
+					checks: "SUCCESS",
+					updatedAt: iso(5),
+				}),
+				homePr({
+					repo: "acme/api",
+					number: 2,
+					title: "Rate-limit gh polling per repo",
+					author: "alice",
+					// The viewer reviewed, handing it back: Reviewing, alice's turn.
+					reviews: [
+						{
+							login: VIEWER,
+							state: "COMMENTED",
+							body: "Looks close",
+							at: iso(12),
+						},
+					],
+					checks: "FAILURE",
+					threads: { unresolved: 2 },
+					updatedAt: iso(10),
+				}),
+				homePr({
+					repo: "acme/api",
+					number: 3,
+					title: "Snapshot reviews of a working tree",
+					author: "alice",
+					updatedAt: iso(15),
+				}),
+				homePr({
+					repo: "acme/api",
+					number: 4,
+					title: "Migrate alerts table",
+					author: "alice",
+					requested: ["bob"],
+					updatedAt: iso(20),
+				}),
+				homePr({
+					repo: "acme/api",
+					number: 5,
+					title: "Ignore whitespace setting",
+					author: "alice",
+					state: "MERGED",
+					closedAt: iso(60),
+				}),
+				homePr({
+					repo: "acme/api",
+					number: 6,
+					title: "Dropped idea",
+					author: "alice",
+					state: "CLOSED",
+					closedAt: iso(90),
+				}),
+			],
+		},
+		// The started review's PR: every sign a row can carry.
+		[OWNER_REPO]: {
+			prs: [
+				homePr({
+					repo: OWNER_REPO,
+					number: PR_NUMBER,
+					// Long, with a word longer than a phone is wide.
+					title:
+						"Add widget cache with a rather long title: WidgetCacheInvalidationAcrossEveryRegionAndTenant",
+					author: "alice",
+					// The viewer asked for changes; bob and carol still asked:
+					// three hold its turn, none of them the viewer (Reviewing).
+					requested: ["bob", "carol"],
+					reviews: [
+						{
+							login: VIEWER,
+							state: "CHANGES_REQUESTED",
+							at: iso(60 * 24 * 300),
+						},
+					],
+					checks: "PENDING",
+					decision: "CHANGES_REQUESTED",
+					threads: { unresolved: 123 },
+					// A head past the review's: "New commits since your review".
+					head: "f".repeat(40),
+					// The longest age text: "10 months ago".
+					updatedAt: iso(60 * 24 * 300),
+				}),
+			],
+		},
+	};
+}
+
 /** The fixture PR (widget#7) and acme/api's PRs, one per section. */
 async function setup(
 	workdir: string,
@@ -66,103 +166,7 @@ async function setup(
 			],
 		},
 	});
-	made.editScenario((s) => {
-		s.repos = {
-			"acme/api": {
-				prs: [
-					homePr({
-						repo: "acme/api",
-						number: 1,
-						title: "Snooze PRs from the inbox",
-						author: VIEWER,
-						// Bob's turn: it stays in Mine (CAR-47).
-						requested: ["bob"],
-						checks: "SUCCESS",
-						updatedAt: iso(5),
-					}),
-					homePr({
-						repo: "acme/api",
-						number: 2,
-						title: "Rate-limit gh polling per repo",
-						author: "alice",
-						// The viewer reviewed, handing it back: Reviewing, alice's turn.
-						reviews: [
-							{
-								login: VIEWER,
-								state: "COMMENTED",
-								body: "Looks close",
-								at: iso(12),
-							},
-						],
-						checks: "FAILURE",
-						threads: { unresolved: 2 },
-						updatedAt: iso(10),
-					}),
-					homePr({
-						repo: "acme/api",
-						number: 3,
-						title: "Snapshot reviews of a working tree",
-						author: "alice",
-						updatedAt: iso(15),
-					}),
-					homePr({
-						repo: "acme/api",
-						number: 4,
-						title: "Migrate alerts table",
-						author: "alice",
-						requested: ["bob"],
-						updatedAt: iso(20),
-					}),
-					homePr({
-						repo: "acme/api",
-						number: 5,
-						title: "Ignore whitespace setting",
-						author: "alice",
-						state: "MERGED",
-						closedAt: iso(60),
-					}),
-					homePr({
-						repo: "acme/api",
-						number: 6,
-						title: "Dropped idea",
-						author: "alice",
-						state: "CLOSED",
-						closedAt: iso(90),
-					}),
-				],
-			},
-			// The started review's PR: every sign a row can carry.
-			[OWNER_REPO]: {
-				prs: [
-					homePr({
-						repo: OWNER_REPO,
-						number: PR_NUMBER,
-						// Long, with a word longer than a phone is wide.
-						title:
-							"Add widget cache with a rather long title: WidgetCacheInvalidationAcrossEveryRegionAndTenant",
-						author: "alice",
-						// The viewer asked for changes; bob and carol still asked:
-						// three hold its turn, none of them the viewer (Reviewing).
-						requested: ["bob", "carol"],
-						reviews: [
-							{
-								login: VIEWER,
-								state: "CHANGES_REQUESTED",
-								at: iso(60 * 24 * 300),
-							},
-						],
-						checks: "PENDING",
-						decision: "CHANGES_REQUESTED",
-						threads: { unresolved: 123 },
-						// A head past the review's: "New commits since your review".
-						head: "f".repeat(40),
-						// The longest age text: "10 months ago".
-						updatedAt: iso(60 * 24 * 300),
-					}),
-				],
-			},
-		};
-	});
+	made.editScenario(homeRepos);
 	const config = join(workdir, "config", "carbonless");
 	mkdirSync(config, { recursive: true });
 	writeFileSync(
@@ -190,6 +194,8 @@ test.beforeEach(async ({ page }) => {
 });
 
 const home = (url: string) => new URL("/", url).href;
+// The engine traces both patch sets with git on a loaded machine (as rereview.spec.ts waits).
+const GIT_WAIT = { timeout: 30_000 };
 const section = (page: Page, name: string) =>
 	page.getByRole("region", { name: new RegExp(`^${name}`) });
 const rowOf = (scope: Page | Locator, title: string) =>
@@ -375,6 +381,244 @@ test("a started review whose patch set's commits aren't readable shows as not co
 		"Coverage not counted: commits not in crb's clone",
 	);
 	await expectNoPageOverflow(page);
+});
+
+/** Holds every state write until `release()` lets them through. */
+async function holdSaves(page: Page) {
+	const held: Route[] = [];
+	await page.route("**/api/r/*/review/states", (route) => {
+		held.push(route);
+	});
+	return {
+		count: () => held.length,
+		release: async () => {
+			for (const route of held.splice(0)) await route.continue();
+		},
+	};
+}
+
+/** Counts Home's reads (`/api/home…`) from now. */
+function countHomeReads(page: Page): string[] {
+	const reads: string[] = [];
+	page.on("request", (r) => {
+		if (new URL(r.url()).pathname.startsWith("/api/home")) reads.push(r.url());
+	});
+	return reads;
+}
+
+/** A row's Status and Turn cells' boxes: what a changing coverage cell would move. */
+const metaBoxes = (row: Locator) =>
+	Promise.all(
+		["status", "turn"].map((col) =>
+			row.locator(`[data-col=${col}]`).boundingBox(),
+		),
+	);
+
+test("Home right after a mark: the coverage spins until the save lands, then shows the new count without waiting for a refresh, nothing moving (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await setup(workdir, pr, { widgetInView: true });
+	const crb = await startCrb();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await openFiles(page, crb.url, "Lines");
+	// A mark that lands on the review page: Home isn't on screen, so it
+	// reads nothing (its rows are only marked stale).
+	const homeReads = countHomeReads(page);
+	await markNewTxtReviewed(page);
+	expect(homeReads).toEqual([]);
+	const saves = await holdSaves(page);
+	const a = fileSection(page, "a.txt");
+	await fileAction(a, "Mark remaining reviewed");
+	await expect(
+		a.getByRole("progressbar", { name: "File progress" }),
+	).toHaveAttribute("aria-valuenow", "100");
+	await expect.poll(saves.count).toBe(1);
+	// Home in the same page (the header's link), while the save is held.
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	let spinning: Awaited<ReturnType<typeof metaBoxes>> = [];
+	await expectLoadingThen({
+		loading: widget.getByRole("status", { name: "Counting coverage" }),
+		// Never the count from before the mark, as if it were current.
+		empty: [widget.getByRole("img", { name: /lines? reviewed$/ })],
+		release: async () => {
+			spinning = await metaBoxes(widget);
+			await saves.release();
+		},
+		result: widget.getByRole("img", { name: "3 of 3 lines reviewed" }),
+	});
+	// The spinner stood over the old count's slot: nothing moved.
+	expect(await metaBoxes(widget)).toEqual(spinning);
+	expect(spinning.every((box) => box !== null)).toBe(true);
+	await page.unroute("**/api/r/*/review/states");
+});
+
+test("Home right after a review's first mark: the row's coverage spins, then shows the started review (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr, { widgetInView: true });
+	const crb = await startCrb();
+	await openFiles(page, crb.url, "Lines");
+	const saves = await holdSaves(page);
+	await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
+	await expect.poll(saves.count).toBe(1);
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expectLoadingThen({
+		loading: widget.getByRole("status", { name: "Counting coverage" }),
+		empty: [widget.getByRole("img", { name: /reviewed$/ })],
+		release: saves.release,
+		result: widget.getByRole("img", { name: "1 of 3 lines reviewed" }),
+	});
+	// The row now opens the started review.
+	await expect(widget.getByRole("link")).toHaveAttribute(
+		"href",
+		new URL(crb.url).pathname,
+	);
+	await page.unroute("**/api/r/*/review/states");
+});
+
+test("Home's read after a mark failing shows on the coverage as not read, never as loading (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/500|Failed to load resource/);
+	await setup(workdir, pr, { widgetInView: true });
+	await startReview(page, startCrb);
+	const saves = await holdSaves(page);
+	await fileAction(fileSection(page, "a.txt"), "Mark remaining reviewed");
+	await expect.poll(saves.count).toBe(1);
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expect(
+		widget.getByRole("status", { name: "Counting coverage" }),
+	).toBeVisible();
+	// The repo's next read fails.
+	await page.route("**/api/home/repos/**", (route) =>
+		route.fulfill({
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "boom" }),
+		}),
+	);
+	await saves.release();
+	const unread = widget.getByRole("img", { name: "Coverage not read" });
+	await expect(unread).toBeVisible();
+	await expect(unread.locator("svg.octicon-alert")).toBeVisible();
+	await expect(
+		widget.getByRole("status", { name: "Counting coverage" }),
+	).toHaveCount(0);
+	await expect(
+		widget.getByRole("img", { name: /lines? reviewed$/ }),
+	).toHaveCount(0);
+	await page.unroute("**/api/home/repos/**");
+	await page.unroute("**/api/r/*/review/states");
+});
+
+test("Home right after a mark that keeps failing to save shows it as not saved, then the count once it saves (CAR-409)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/503|Failed to load resource/);
+	await setup(workdir, pr, { widgetInView: true });
+	await installClock(page);
+	await startReview(page, startCrb);
+	let failing = true;
+	let attempts = 0;
+	await page.route("**/api/r/*/review/states", async (route) => {
+		attempts++;
+		if (!failing) return route.continue();
+		await route.fulfill({
+			status: 503,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "busy" }),
+		});
+	});
+	await fileAction(fileSection(page, "a.txt"), "Mark remaining reviewed");
+	await expect.poll(() => attempts).toBe(1);
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	const spinner = widget.getByRole("status", { name: "Counting coverage" });
+	await expect(spinner).toBeVisible();
+	// Retries back off until the save shows as stalled.
+	for (let i = 1; i < STALL_ATTEMPTS; i++) {
+		await page.clock.fastForward(RETRY_DELAYS_MS[i - 1] ?? 0);
+		await expect.poll(() => attempts).toBe(i + 1);
+	}
+	const unsaved = widget.getByRole("img", { name: "Coverage not saved" });
+	await expect(unsaved).toBeVisible();
+	// Its own icon, never the read error's alert (told apart without colour).
+	await expect(unsaved.locator("svg.octicon-clock")).toBeVisible();
+	await expect(spinner).toHaveCount(0);
+	await expect(
+		widget.getByRole("img", { name: /lines? reviewed$/ }),
+	).toHaveCount(0);
+	failing = false;
+	await page.clock.fastForward(RETRY_DELAYS_MS[STALL_ATTEMPTS - 1] ?? 0);
+	await expect(
+		widget.getByRole("img", { name: "3 of 3 lines reviewed" }),
+	).toBeVisible();
+	await expect(unsaved).toHaveCount(0);
+	await page.unroute("**/api/r/*/review/states");
+});
+
+test("Home right after a mark in the since view: the coverage spins, then shows the new count (CAR-409, principle 9)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	const crb = await startCrb();
+	await openFiles(page, crb.url, "Lines");
+	await markNewTxtReviewed(page);
+	await fileAction(fileSection(page, "a.txt"), "Mark remaining reviewed");
+	await marksStored(page);
+	// PS2 pushed (the scenario rewritten: Home's repos again), its since view open.
+	made.moveHead({ message: "PS2", files: { "b.txt": "b\n" } });
+	made.editScenario(homeRepos);
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const b = fileSection(page, "b.txt");
+	await expect(b).toBeVisible(GIT_WAIT);
+	const saves = await holdSaves(page);
+	await fileAction(b, "Mark remaining reviewed");
+	await expect.poll(saves.count).toBe(1);
+	await page.getByTestId("home-link").click();
+	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
+	await expectLoadingThen({
+		loading: widget.getByRole("status", { name: "Counting coverage" }),
+		empty: [widget.getByRole("img", { name: /lines? reviewed$/ })],
+		release: saves.release,
+		result: widget.getByRole("img", { name: /^\d+ of \d+ lines? reviewed$/ }),
+	});
+	await page.unroute("**/api/r/*/review/states");
 });
 
 test("a row whose saved details are old shows greyed and busy while its repo refreshes, then at full strength (CAR-415)", async ({

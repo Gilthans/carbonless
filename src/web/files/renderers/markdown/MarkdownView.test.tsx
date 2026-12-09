@@ -1156,7 +1156,10 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 			const removed = row?.querySelector("del.md-del img");
 			expect(removed).not.toBeNull();
 			removed?.dispatchEvent(new Event("error"));
-			expect(row?.querySelector("del.md-del img")).toBeNull();
+			// Its HEAD said why (not a 409): still.
+			await waitFor(() =>
+				expect(row?.querySelector("del.md-del img")).toBeNull(),
+			);
 			const still = row?.querySelector("del.md-del .md-local-image");
 			expect(still).toHaveAttribute("title", why);
 			expect(still).toHaveAttribute(
@@ -1175,7 +1178,44 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		);
 		const row = rowOf(await doc(), "p:0:0");
 		row?.querySelector("ins.md-ins img")?.dispatchEvent(new Event("error"));
-		expect(row?.querySelector("ins.md-ins img")).toBeNull();
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")).toBeNull(),
+		);
+		expect(row?.querySelector("ins.md-ins .md-local-image")).toHaveAttribute(
+			"title",
+			"Not loaded",
+		);
+	});
+
+	it("an image of the review's own that answers 409 (its session replaced) reads the review again and is asked once more, its skeleton kept; a second failure is still (CAR-489)", async () => {
+		const files = FILES.map((f) => ({ ...f, status: "modified" as const }));
+		const { client } = show(
+			docFixture(IOLD, INEW, imgEdit, { path: "md/images.md" }),
+			{ files },
+		);
+		// The image's HEAD answers 409: the session doesn't know the revision.
+		const served = globalThis.fetch;
+		vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+			init?.method === "HEAD"
+				? Promise.resolve(new Response(null, { status: 409 }))
+				: served(input, init),
+		);
+		const refetch = vi.spyOn(client, "refetchQueries");
+		const row = rowOf(await doc(), "img");
+		const img = row?.querySelector("ins.md-ins img");
+		const src = img?.getAttribute("src") ?? "";
+		expect(src).toContain("/blob?");
+		img?.dispatchEvent(new Event("error"));
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")?.getAttribute("src")).toBe(
+				`${src}&again=1`,
+			),
+		);
+		expect(refetch).toHaveBeenCalled();
+		row?.querySelector("ins.md-ins img")?.dispatchEvent(new Event("error"));
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")).toBeNull(),
+		);
 		expect(row?.querySelector("ins.md-ins .md-local-image")).toHaveAttribute(
 			"title",
 			"Not loaded",

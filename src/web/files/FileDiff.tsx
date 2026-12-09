@@ -78,6 +78,7 @@ import {
 	imageMode,
 	sideBySide,
 } from "../viewSettings";
+import { FAILED_TIP, WAITING_TIP } from "./ClusterControls";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
@@ -675,6 +676,13 @@ export function FileDiff(props: {
 	countedLeftOut?: number;
 	/** The engine is still computing: the chips' slot spins. */
 	sincePending?: boolean;
+	/**
+	 * A viewed head's engine answer not in yet (FilesPage): on its way
+	 * ("pending"), or failed so far ("failed", asked again by its poll).
+	 * The review shown lacks its carries, so no mark is taken until it is
+	 * in; the boxes wait in place (CAR-488).
+	 */
+	carriesWait?: "pending" | "failed";
 	/** The engine's answer failed (the page's banner says why). */
 	sinceFailed?: boolean;
 	/**
@@ -839,9 +847,29 @@ export function FileDiff(props: {
 	 * stale refusal doesn't reopen it: the page is reloading a new snapshot.
 	 */
 	const marksIgnored = () => performance.now() < (ignoreMarksUntil ?? 0);
+	// A viewed head's engine answer not in (on its way, or failed so far):
+	// which lines carry isn't known, so a mark computed now could save
+	// fewer marks than the view will show (a piece's tick dropping the
+	// carried lines, CAR-488). Every mark and reset waits, its box spinning
+	// or showing the failure in place (principle 8).
+	const carriesWait = props.carriesWait;
+	// The since view's answer on its way: what the header would mark isn't
+	// known yet, so its marks wait, spinning in place (principle 8).
+	const marksPending =
+		carriesWait === "pending" ||
+		(props.since !== undefined &&
+			props.sinceInterdiff === undefined &&
+			props.sincePending === true);
 	const mark = (changes: StateChange[]) => {
-		// An earlier patch set, as reviewed, takes no marks.
-		if (readOnly || marksIgnored()) return;
+		if (
+			marksRefused({
+				readOnly: readOnly === true,
+				carriesWait,
+				ignored: marksIgnored(),
+			})
+		) {
+			return;
+		}
 		// The since view judges by the file's units, as its header's state
 		// does (CAR-218): it never closes while a counted unit is unmarked.
 		const closing =
@@ -1002,12 +1030,6 @@ export function FileDiff(props: {
 					state,
 				);
 	};
-	// The since view's answer on its way: what the header would mark isn't
-	// known yet, so its marks wait, spinning in place (principle 8).
-	const marksPending =
-		since !== undefined &&
-		props.sinceInterdiff === undefined &&
-		props.sincePending === true;
 	// Something left, but nothing the view shows (since view: lines only
 	// the full diff shows): nothing to do here (CAR-333).
 	const crossToggle = {
@@ -1024,7 +1046,10 @@ export function FileDiff(props: {
 	};
 	// A reset is never a finish: it only adds unreviewed clusters.
 	const reset = (changes: StateChange[]) => {
-		if (readOnly) return;
+		if (
+			marksRefused({ readOnly: readOnly === true, carriesWait, ignored: false })
+		)
+			return;
 		save(changes).catch(() => {});
 	};
 	const path = displayPath(file);
@@ -1500,11 +1525,8 @@ export function FileDiff(props: {
 			lead={lead}
 			file={file}
 			revision={revision}
-			fileLevelHidden={
-				!wholeMarks &&
-				props.sinceInfo !== undefined &&
-				!props.sinceInfo.fileLevelSince
-			}
+			// Hidden while the answer is on its way, too (CAR-503).
+			fileLevelHidden={!wholeMarks && props.sinceInfo?.fileLevelSince !== true}
 			onToggle={toggle}
 			onCrossOff={crossOff}
 			onMark={mark}
@@ -1521,6 +1543,7 @@ export function FileDiff(props: {
 			linesElsewhere={linesHidden && markdown}
 			sincePieces={props.sincePieces}
 			sinceAnswer={sinceAnswer}
+			marksWaiting={carriesWait}
 		/>
 	);
 
@@ -1687,6 +1710,8 @@ export function FileDiff(props: {
 									idle={idle}
 									ignoreClicksUntil={ignoreMarksUntil}
 									pending={marksPending}
+									resetPending={carriesWait === "pending"}
+									failed={carriesWait === "failed" ? FAILED_TIP : undefined}
 									onMark={(state) => mark(markAll(state))}
 									onReset={(kind) =>
 										reset(kind === "reviewed" ? unReview : unCross)
@@ -1740,6 +1765,7 @@ export function FileDiff(props: {
 						revision={revision}
 						sideBySide={sideBySideOn}
 						readOnly={readOnly}
+						marksWaiting={carriesWait}
 						onToggle={toggle}
 						onCrossOff={crossOff}
 						onMark={mark}
@@ -2043,6 +2069,19 @@ function ResetLayout(props: {
 }
 
 /**
+ * Whether FileDiff refuses a mark or a reset: an earlier patch set (read
+ * only), a viewed head whose engine answer isn't in (its carries unknown:
+ * a mark could drop them, CAR-488), or clicks still ignored (a move-on).
+ */
+export function marksRefused(at: {
+	readOnly: boolean;
+	carriesWait: "pending" | "failed" | undefined;
+	ignored: boolean;
+}): boolean {
+	return at.readOnly || at.carriesWait !== undefined || at.ignored;
+}
+
+/**
  * A file header's whole-file actions: cross off (⊘) and mark reviewed (✓)
  * what's unreviewed; once nothing is, each resets its own kind of mark,
  * asking first (FileDiff, GoneFile).
@@ -2056,11 +2095,19 @@ function FileMarkActions(props: {
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
+	/** A viewed head's answer on its way: the resets wait too (CAR-488). */
+	resetPending?: boolean;
+	/** A viewed head's answer failed so far: every action off, saying why. */
+	failed?: string;
 	onMark: (state: "reviewed" | "crossed-off") => void;
 	onReset: (kind: "reviewed" | "crossed-off") => void;
 }) {
-	const busy = props.pending ? "Loading the comparison" : undefined;
-	const { cross, review, readOnly, idle } = props;
+	const busy = props.pending ? WAITING_TIP : undefined;
+	const resetBusy = props.resetPending ? WAITING_TIP : undefined;
+	const { cross, review, idle, failed } = props;
+	// Off with the failure as its tooltip, as an earlier patch set is.
+	const readOnly = props.readOnly === true || failed !== undefined;
+	const lockedTip = failed ?? READ_ONLY_TIP;
 	return (
 		<>
 			{cross.undo ? (
@@ -2068,15 +2115,14 @@ function FileMarkActions(props: {
 					ignoreClicksUntil={props.ignoreClicksUntil}
 					label="Undo cross-off"
 					tooltip={
-						readOnly
-							? READ_ONLY_TIP
-							: "Set crossed-off clusters back to unreviewed"
+						readOnly ? lockedTip : "Set crossed-off clusters back to unreviewed"
 					}
 					confirm="Remove all crossed-off markings from this file?"
 					icon="⊘"
 					tone="purple"
 					pressed
-					disabled={readOnly === true}
+					busy={resetBusy}
+					disabled={readOnly}
 					// Back to unreviewed, never reviewed (R21).
 					onClick={() => props.onReset("crossed-off")}
 				/>
@@ -2086,7 +2132,7 @@ function FileMarkActions(props: {
 					label="Cross off file"
 					tooltip={
 						readOnly
-							? READ_ONLY_TIP
+							? lockedTip
 							: cross.none
 								? idle
 								: "Mark all unreviewed clusters as not needing review"
@@ -2105,15 +2151,14 @@ function FileMarkActions(props: {
 					ignoreClicksUntil={props.ignoreClicksUntil}
 					label="Unmark reviewed"
 					tooltip={
-						readOnly
-							? READ_ONLY_TIP
-							: "Set reviewed clusters back to unreviewed"
+						readOnly ? lockedTip : "Set reviewed clusters back to unreviewed"
 					}
 					confirm="Remove all reviewed markings from this file?"
 					icon="✓"
 					tone="green"
 					pressed
-					disabled={readOnly === true}
+					busy={resetBusy}
+					disabled={readOnly}
 					onClick={() => props.onReset("reviewed")}
 				/>
 			) : (
@@ -2122,7 +2167,7 @@ function FileMarkActions(props: {
 					label="Mark remaining reviewed"
 					tooltip={
 						readOnly
-							? READ_ONLY_TIP
+							? lockedTip
 							: review.none
 								? idle
 								: "Mark all unreviewed clusters as reviewed"

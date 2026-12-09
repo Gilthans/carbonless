@@ -130,6 +130,7 @@ import {
 	saveMergePrefs,
 } from "./merge.js";
 import {
+	findThread,
 	type NewThreadTarget,
 	type StartedRecord,
 	startThread,
@@ -1868,6 +1869,7 @@ export class Session {
 							wholeGap: true,
 							...(hunks.pieces ? { pieces: hunks.pieces } : {}),
 							...(hunks.oldPath ? { oldPath: hunks.oldPath } : {}),
+							...(hunks.fileLevelShown ? { fileLevelShown: true } : {}),
 						}
 					: { ...hunks, newLineCount };
 			},
@@ -2834,6 +2836,17 @@ export class Session {
 				this.#commentTarget(this.#newThreadTarget(req.commit), keep),
 				req,
 			),
+		);
+	}
+
+	/**
+	 * The thread a post under `clientId` started, or null (newThreads.ts,
+	 * findThread): after any new thread still being started, so a post
+	 * still on its way is found once it lands. It never posts.
+	 */
+	findThread(clientId: string): Promise<NewThreadAnswer | null> {
+		return this.#threadExclusive(NEW_THREADS, () =>
+			findThread(this.#newThreadTarget(this.#snapshot.head), clientId),
 		);
 	}
 

@@ -4,7 +4,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RereviewAnswer, SessionInfo } from "../../shared/types";
-import { rereviewQuery } from "../api";
+import { rereviewQuery, resetRereviewRuns } from "../api";
 import type { Comparison, Viewing } from "./comparison";
 import { useSince } from "./useSince";
 
@@ -59,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	client.clear();
+	resetRereviewRuns();
 	vi.restoreAllMocks();
 });
 
@@ -179,5 +180,43 @@ describe("useSince: a snapshot answered under another name (CAR-208)", () => {
 		await vi.waitFor(() => expect(hook.result.current.error).not.toBeNull());
 		expect(hook.result.current.answer).toBeNull();
 		expect(hook.result.current.pending).toBe(false);
+	});
+});
+
+describe("useSince: a failed comparison asked again (CAR-504)", () => {
+	it("a failed first ask still reads as failed, never pending, while it is asked again; the answer clears it", async () => {
+		vi.useFakeTimers();
+		try {
+			const oid = "e".repeat(40);
+			let reply: (r: Response) => void = () => {};
+			let asks = 0;
+			vi.mocked(globalThis.fetch).mockImplementation(async () => {
+				asks++;
+				if (asks === 1)
+					return Response.json({ error: "down" }, { status: 500 });
+				return new Promise<Response>((r) => {
+					reply = r;
+				});
+			});
+			const hook = render({
+				comparison: comparison({ kind: "head", oid }, 1),
+				session: session(["r1"]),
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(hook.result.current.error).not.toBeNull();
+			expect(hook.result.current.pending).toBe(false);
+			// Asked again (1 s on): the ask is out, the failure still shows.
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(asks).toBe(2);
+			expect(hook.result.current.error).not.toBeNull();
+			expect(hook.result.current.pending).toBe(false);
+			const a = { ...answer("r2"), toHead: oid };
+			reply(Response.json(a));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(hook.result.current.error).toBeNull();
+			expect(hook.result.current.answer).toEqual(a);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

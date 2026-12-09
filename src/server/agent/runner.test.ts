@@ -1701,6 +1701,47 @@ describe("AgentRunner: lifecycle", () => {
 		},
 	);
 
+	it.runIf(process.platform === "win32")(
+		"Detach after a crash on Windows (CAR-411): the tools the agent left running are gone, then its checkout and claim",
+		async () => {
+			scenario({ crashOnPrompt: true, toolOnPrompt: true });
+			const tools = () =>
+				acpLog(logPath)
+					.filter((e) => e.method === "tool")
+					.map((e) => (e.params as { pid: number }).pid);
+			const alive = (pid: number) => {
+				try {
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			try {
+				await ask("why?");
+				makeRunner().poke();
+				await answered(1);
+				await until((s) => s.state === "error");
+				await runner.settled();
+				expect(tools()).toHaveLength(1);
+				await (host as AgentHost).detach();
+				expect(exists(tree())).toBe(false);
+				expect(exists(join(dir(), "claim.json"))).toBe(false);
+				await wait(() => {
+					for (const pid of tools()) expect(alive(pid)).toBe(false);
+				});
+			} finally {
+				for (const pid of tools()) {
+					try {
+						process.kill(pid);
+					} catch {
+						// Gone.
+					}
+				}
+			}
+		},
+	);
+
 	it("a config change during a question cancels it; the new agent answers the thread", async () => {
 		scenario({ hold: ["prompt"], answers: [{ text: "second agent" }] });
 		const t = await ask("why?");

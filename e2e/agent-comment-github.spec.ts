@@ -649,3 +649,78 @@ test("Comment on a conversation asked in the since view on a line only PS1 had: 
 		"Why was this dropped?",
 	]);
 });
+
+test("Comment on a conversation, the agent threads read again before the post's answer: it still lands where the pending thread was", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	// Two answered questions, a post (CAR-492).
+	test.slow();
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: AGENT,
+			answers: [
+				{ match: "First", text: "First answer." },
+				{ match: "Second", text: "Second answer." },
+			],
+		},
+	});
+	await holdSeen(page);
+	const section = await openFile(page, s.url, CALC);
+	const one = await ask(page, section, 3, "First question");
+	await expect(one.getByTestId("agent-message-ai")).toHaveText("First answer.");
+	const two = await ask(page, section, 3, "Second question", [0, 6]);
+	await expect(two.getByTestId("agent-message-ai")).toHaveText(
+		"Second answer.",
+	);
+	const [a, b] = [await viewportTop(one), await viewportTop(two)];
+	const lower = a > b ? one : two;
+	const other = a > b ? two : one;
+	// The server joins the conversation to the new thread before its answer
+	// reaches the page: the status poll (on that stored write) reads the
+	// agent threads again first, the conversation joined to a thread the
+	// page doesn't list yet. The post's answer waits until the page shows
+	// that read: it carries a mark, an unread answer in the review
+	// conversation (the chip's count, away from the code).
+	let joinedRead = false;
+	await page.route(/\/api\/r\/[^/]+\/agent\/threads$/, async (route) => {
+		if (route.request().method() !== "GET" || !joinedRead) {
+			return route.fallback();
+		}
+		const res = await route.fetch();
+		const body = (await res.json()) as { threads: unknown[] };
+		body.threads.push({
+			id: "01kmarkmarkmarkmarkmarkmark",
+			anchor: { subject: "review" },
+			openedBy: "human",
+			at: "2026-12-07T10:00:00Z",
+			messages: [
+				{ id: "q", by: "human", at: "2026-12-07T10:00:00Z", text: "Mark?" },
+				{ id: "a", by: "ai", at: "2026-12-07T10:00:01Z", text: "Read." },
+			],
+			resolved: false,
+			waiting: false,
+			unread: true,
+		});
+		await route.fulfill({ response: res, json: body });
+	});
+	await page.route(/\/api\/r\/[^/]+\/threads(\?.*)?$/, async (route) => {
+		if (route.request().method() !== "POST") return route.fallback();
+		const answer = await route.fetch();
+		// From now on a read is one the join is in.
+		joinedRead = true;
+		// Shown again, the page reads the status at once (else its next poll).
+		await page.evaluate(() =>
+			document.dispatchEvent(new Event("visibilitychange")),
+		);
+		await expect(page.getByTestId("agent-chip").first()).toHaveAccessibleName(
+			/1 unread/,
+		);
+		await route.fulfill({ response: answer });
+	});
+	await postInPlace(page, section, lower);
+	await expect(section.getByTestId("agent-thread")).toHaveCount(1);
+	await expect(other).toBeVisible();
+});

@@ -227,6 +227,49 @@ describe("the engine", () => {
 		expect(none.answer.files.some((f) => f.layout)).toBe(false);
 	});
 
+	it("a layout split on PS1 at a.ts shows on b.ts when PS2 renames and edits it (CAR-455)", async () => {
+		const text = (extra: string[], edit?: string) =>
+			`${[
+				...Array.from({ length: 9 }, (_, i) => `l ${i + 1}`),
+				...extra,
+				...Array.from({ length: 30 }, (_, i) =>
+					i === 20 && edit ? edit : `l ${i + 10}`,
+				),
+			].join("\n")}\n`;
+		const fx = createGitFixture([
+			{ message: "base", files: { "a.ts": text([]) } },
+			{ message: "PS1", files: { "a.ts": text(["p", "q", "r"]) } },
+			{
+				message: "PS2: rename and edit",
+				rename: { "a.ts": "b.ts" },
+				files: { "b.ts": text(["p", "q", "r"], "edited") },
+			},
+		]);
+		try {
+			const [b0 = "", p1 = "", p2 = ""] = fx.shas;
+			const ps1 = await buildSnapshot(fx.path, b0, p1);
+			const r = await buildSnapshot(fx.path, b0, p2);
+			const layout: StoredLayout = {
+				cuts: [{ o: null, n: 11, by: "h" }],
+				joins: [],
+			};
+			const ps = since(1, ps1, marked(ps1), null, new Map([["a.ts", layout]]));
+			const target = targetOf(r);
+			const traced = await traceRereview(fx.path, ps, [], target);
+			expect(traced.layoutMaps["b.ts"]?.fromPath).toBe("a.ts");
+			const { answer, start } = answerRereview(traced, ps, [], target);
+			expect(answer.files.find((f) => f.path === "b.ts")?.layout).toEqual(
+				layout,
+			);
+			expect(start.layoutCarried).toEqual({
+				from: 1,
+				files: [{ path: "b.ts", ...layout }],
+			});
+		} finally {
+			fx.cleanup();
+		}
+	});
+
 	it("a layout never changes carried marks", async () => {
 		const ps1 = await snap(h.b0, h.reworked);
 		const r = await snap(h.b0, h.h3);

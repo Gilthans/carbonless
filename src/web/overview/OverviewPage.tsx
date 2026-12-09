@@ -256,7 +256,17 @@ function OverviewContent({
 	);
 	// A thread's link from elsewhere (the Final Verdict tab): its card in
 	// view. The param is dropped once read, so the same link works again.
-	const search = useSearch({ strict: false }) as OverviewSearch;
+	// Its three params alone: Files changed's address writes (CAR-449)
+	// re-render nothing here.
+	const one = (key: keyof OverviewSearch) => (raw: unknown) => {
+		const v = (raw as Record<string, unknown>)[key];
+		return typeof v === "string" ? v : undefined;
+	};
+	const search: OverviewSearch = {
+		thread: useSearch({ strict: false, select: one("thread") }),
+		conversation: useSearch({ strict: false, select: one("conversation") }),
+		message: useSearch({ strict: false, select: one("message") }),
+	};
 	const navigate = useNavigate();
 	const active = usePageActive();
 	const reviewId = useReviewId();

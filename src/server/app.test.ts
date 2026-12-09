@@ -1169,6 +1169,28 @@ describe("API", () => {
 			endCol: 4,
 		});
 
+		it("GET threads/started/:clientId finds the thread a post under that id started (an id with . and :), null for none, 400 for a bad id; it never posts (CAR-502)", async () => {
+			await setup();
+			const clientId = "ag.T1.M1:0";
+			const res = await start({ ...ok(), clientId });
+			expect(res.statusCode, res.body).toBe(200);
+			const started = (id: string) =>
+				inject(`/api/threads/started/${encodeURIComponent(id)}`);
+			const found = await started(clientId);
+			expect(found.statusCode, found.body).toBe(200);
+			expect(found.json().answer.thread.id).toBe(res.json().thread.id);
+			const none = await started("ag.T1.M1:1");
+			expect(none.statusCode, none.body).toBe(200);
+			expect(none.json()).toEqual({ answer: null });
+			expect((await started("no spaces")).statusCode).toBe(400);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
+		});
+
 		it("200: the new thread with its span, and its comments; the overview says LEFT lines take comments", async () => {
 			await setup();
 			expect((await get("/api/overview")).commentLeft).toBe(true);

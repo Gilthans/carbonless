@@ -25,6 +25,7 @@ import {
 	expect,
 	installClock,
 	type PrOptions,
+	reloadClosed,
 	reviewPage,
 	test,
 } from "./fixtures";
@@ -871,6 +872,7 @@ test("a folded folder keeps its progress, unfolds for its file, and stays folded
 		"aria-valuetext",
 		/0 \/ 4 clusters reviewed/,
 	);
+	// A plain reload: it lands on the file read, and keeps the folds.
 	await page.reload();
 	await expect(progress(page)).toBeVisible();
 	await withTree(page, async (tree) => {
@@ -2470,7 +2472,7 @@ test("each file header has its own paint splash, under a band across the header 
 			.evaluate((el) => el.innerHTML);
 	const first = await drawing("src/core.ts");
 	expect(first).not.toBe(await drawing("src/util.ts"));
-	await page.reload();
+	await reloadClosed(page);
 	await expect(progress(page)).toBeVisible();
 	expect(await drawing("src/core.ts")).toBe(first);
 

@@ -7,6 +7,7 @@ import {
 	CALC,
 	chip,
 	expect,
+	expectFollowsUntilReader,
 	fixture,
 	inBox,
 	openFile,
@@ -576,10 +577,24 @@ test("between 640 and 1023px the drawer lies over the page, below its pinned top
 	// Scrolled, it follows the header's compact row up.
 	await page.getByTestId("find-box").press("Escape");
 	await expect(find).toHaveCount(0);
+	// The page settled first: a loading row going (Placing threads) shortens
+	// it under the scroll, and the page scrolls back above where the header
+	// sticks. Short enough that it sticks however long the page is.
+	await expect(
+		page
+			.getByRole("region", { name: "Files changed" })
+			.locator('[aria-busy="true"]'),
+	).toHaveCount(0);
+	await page.setViewportSize({ width: 900, height: 480 });
+	const full = await bottom(header);
 	await page.mouse.wheel(0, 600);
+	// The header down to its compact row, the drawer right under it.
+	await expect.poll(() => bottom(header)).toBeLessThan(full - 20);
 	await expect
-		.poll(async () => (await drawer.boundingBox())?.y ?? 0)
-		.toBeLessThanOrEqual(Math.ceil(await bottom(header)) + 1);
+		.poll(async () =>
+			Math.abs(((await drawer.boundingBox())?.y ?? 0) - (await bottom(header))),
+		)
+		.toBeLessThanOrEqual(1);
 	await chip(page).click({ trial: true });
 	// The chip still toggles it.
 	await chip(page).click();
@@ -938,4 +953,30 @@ test("scrolled up, an answer streaming in keeps what you read in place; at the e
 	const after = await topIn(paragraph, scroller);
 	expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 	await expectNoPageOverflow(page);
+});
+
+test("the review conversation follows its newest answer through any scroll but the reader's: content at its end shrinking doesn't let go, a wheel or a touch does (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: tall("End one.") }] },
+	});
+	await page.route(/\/agent\/threads\/[^/]+\/seen$/, () => {});
+	await page.goto(s.url);
+	await chip(page).click();
+	const drawer = reviewDrawer(page);
+	const scroller = drawer.getByTestId("review-conversation-scroll");
+	const answers = drawer.getByTestId("agent-message-ai");
+	await send(page, "A first question", isMobile);
+	await expect(answers.first()).toContainText("End one.");
+	await expect(drawer.getByTestId("agent-answering")).toHaveCount(0);
+	// At the end (the answer's "new" rule may have taken it up).
+	await scroller.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expectFollowsUntilReader(page, scroller, answers.last(), isMobile);
 });

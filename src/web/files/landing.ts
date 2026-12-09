@@ -11,6 +11,12 @@ export interface FilesSearch {
 	path?: string;
 	line?: number;
 	side?: "LEFT" | "RIGHT";
+	/**
+	 * A range's last line (GitHub's `#L10-L20`), on `endSide` when that is
+	 * another side than `side`. Only with `line`.
+	 */
+	end?: number;
+	endSide?: "LEFT" | "RIGHT";
 	moved?: boolean;
 	/**
 	 * A moved line's commit, the one its number counts on: the since view
@@ -48,6 +54,13 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	const line = positive(raw.line);
 	if (line !== undefined) out.line = line;
 	if (raw.side === "LEFT" || raw.side === "RIGHT") out.side = raw.side;
+	const end = positive(raw.end);
+	if (line !== undefined && end !== undefined) {
+		out.end = end;
+		if (raw.endSide === "LEFT" || raw.endSide === "RIGHT") {
+			out.endSide = raw.endSide;
+		}
+	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {
 		out.moved = true;
 	}
