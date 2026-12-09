@@ -1679,3 +1679,96 @@ describe("unread agent messages", () => {
 		expect(screen.queryByTestId("tree-agent-unread")).toBeNull();
 	});
 });
+
+describe("FileTree's Review Artifacts folder (CAR-438)", () => {
+	afterEach(cleanup);
+	const art = (i: number, path: string, states: ClusterState[]) =>
+		file(1_000_000 + i, `Review Artifacts/${path}`, states);
+
+	it("lists the artifacts first in a tinted folder, then a Files divider, then the PR's files", () => {
+		render(
+			<FileTree
+				files={files}
+				unit="clusters"
+				current={null}
+				onSelect={() => {}}
+				artifacts={{
+					files: [art(0, "perf/report.md", ["unreviewed"])],
+					action: <button type="button">Attach</button>,
+					pending: false,
+					failed: null,
+				}}
+			/>,
+		);
+		const folder = document.querySelector(
+			"[data-artifacts-folder]",
+		) as HTMLElement;
+		expect(folder).not.toBeNull();
+		// Its own name, never merged with "perf".
+		expect(
+			within(folder).getByRole("button", { name: /^Review Artifacts/ }),
+		).toBeTruthy();
+		expect(within(folder).getByRole("button", { name: "Attach" })).toBeTruthy();
+		const divider = screen.getByTestId("tree-files-divider");
+		// The artifact's row is in the folder.
+		expect(
+			within(folder)
+				.getAllByTestId("tree-name")
+				.some((n) => n.textContent?.includes("report.md")),
+		).toBe(true);
+		// Before the divider in document order; the PR's files after it.
+		expect(
+			folder.compareDocumentPosition(divider) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		const first = screen
+			.getAllByTestId("tree-name")
+			.find((n) => n.textContent?.includes("one.ts"));
+		expect(
+			divider.compareDocumentPosition(first as Node) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+
+	it("while they load: a busy row in the folder's place, never no artifacts", () => {
+		render(
+			<FileTree
+				files={files}
+				unit="clusters"
+				current={null}
+				onSelect={() => {}}
+				artifacts={{ files: [], pending: true, failed: null }}
+			/>,
+		);
+		const row = document.querySelector("[data-artifacts-folder]");
+		expect(row?.getAttribute("aria-busy")).toBe("true");
+		expect(
+			within(row as HTMLElement).getByLabelText("Loading review artifacts"),
+		).toBeTruthy();
+	});
+
+	it("without artifacts: no folder, no divider, Attach with the tree's tools", () => {
+		render(
+			<FileTree
+				files={files}
+				unit="clusters"
+				current={null}
+				onSelect={() => {}}
+				artifacts={{
+					files: [],
+					action: <button type="button">Attach</button>,
+					pending: false,
+					failed: null,
+				}}
+			/>,
+		);
+		expect(document.querySelector("[data-artifacts-folder]")).toBeNull();
+		expect(
+			within(screen.getByRole("toolbar", { name: "Folders" })).getByRole(
+				"button",
+				{ name: "Attach" },
+			),
+		).toBeTruthy();
+		expect(screen.queryByTestId("tree-files-divider")).toBeNull();
+	});
+});

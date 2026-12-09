@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	ARTIFACT_INDEX_BASE,
 	ARTIFACT_LIMITS,
 	type ArtifactFile,
 	type ArtifactVersion,
@@ -530,10 +531,12 @@ export async function artifactSnapshot(
 
 const EMPTY_TEXT = new Uint8Array();
 
+/** File `index` as the page names it (ARTIFACT_INDEX_BASE onward). */
 function fileOf(art: ArtifactSnapshot, index: number) {
-	const summary = art.snapshot.files[index];
-	const file = art.files[index];
-	if (!summary || !file || summary.index !== index) {
+	const at = index - ARTIFACT_INDEX_BASE;
+	const summary = art.snapshot.files[at];
+	const file = art.files[at];
+	if (!summary || !file || summary.index !== at) {
 		throw new RangeError(`No file ${index} in this snapshot`);
 	}
 	return { summary, file };

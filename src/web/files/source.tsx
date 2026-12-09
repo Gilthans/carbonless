@@ -22,7 +22,7 @@ export interface ReviewSource {
 	sync?: (client: QueryClient) => StateSync;
 }
 
-export const FILES_SOURCE: ReviewSource = {
+const FILES_SOURCE: ReviewSource = {
 	id: "files",
 	threads: true,
 };
@@ -35,4 +35,3 @@ export const useReviewSource = (): ReviewSource => useContext(SourceContext);
 
 /** Whether threads may show and start here (ReviewSource.threads). */
 export const useThreadsOn = (): boolean => useContext(SourceContext).threads;
-

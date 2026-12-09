@@ -728,18 +728,12 @@ export function FileDiff(props: {
 	/** The review's files: a Markdown file's relative images load from them. */
 	files?: readonly ImageFile[];
 	/**
-	 * What the header adds on a row of its own (another page's: Review
-	 * artifacts' versions, badges and version picker).
+	 * Small icons the header adds beside the path (a review artifact's:
+	 * who attached it, "Possibly outdated"; ArtifactIcons).
 	 */
 	extra?: ReactNode;
-	/**
-	 * What the open file shows instead of its body, given the body (another
-	 * page's: Review artifacts' comparison of two other versions).
-	 */
-	wrapBody?: (shown: ReactNode) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
-	const wrapBody = props.wrapBody ?? ((shown: ReactNode) => shown);
 	// Whose file it is: its section's id, and whether threads exist at all
 	// (source.tsx: off, none show and none can start).
 	const source = useReviewSource();
@@ -1499,6 +1493,8 @@ export function FileDiff(props: {
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
 			data-path={file.path}
+			// No threads in it (a review artifact): the selection bar offers none.
+			data-no-threads={threadsOn ? undefined : ""}
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
 			data-marks-from={
@@ -1567,6 +1563,14 @@ export function FileDiff(props: {
 									}
 								/>
 								{file.lfs && <LfsIcon />}
+								{props.extra && (
+									<span
+										data-testid="file-extra"
+										className="flex shrink-0 items-center"
+									>
+										{props.extra}
+									</span>
+								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
 								<ChangeCount file={file} hover={summaryTrigger} />
 							</div>
@@ -1668,14 +1672,6 @@ export function FileDiff(props: {
 								summary={summary}
 								trigger={summaryTrigger}
 							/>
-							{props.extra && (
-								<div
-									data-testid="file-extra"
-									className="flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 pb-1 pl-1 @lg:order-7"
-								>
-									{props.extra}
-								</div>
-							)}
 						</div>
 					)}
 				</Tooltip>
@@ -1701,50 +1697,48 @@ export function FileDiff(props: {
 				</div>
 			)}
 			{expanded &&
-				wrapBody(
-					markdown ? (
-						<MarkdownView
-							file={file}
-							revision={revision}
-							sideBySide={sideBySideOn}
-							readOnly={readOnly}
-							onToggle={toggle}
-							onCrossOff={crossOff}
-							threads={props.threads}
-							placement={filePlacement}
-							headSure={props.headSure}
-							find={props.find}
-							landing={props.landing}
-							view={viewSwitch(false)}
-							head={body(true)}
-							{...view.markdown}
-							agentPlacement={agentPlaced}
-							from={props.since}
-							kinds={props.sinceInfo?.kinds}
-							sinceAnswer={sinceAnswer}
-							onSinceMark={sinceMark}
-							sinceMarks={props.sinceMarks}
-							files={props.files}
-						/>
-					) : linesHidden ? (
-						<ViewBox
-							image={imageState}
-							top={
-								<ImageParts
-									file={file}
-									revision={revision}
-									from={props.since}
-									sideBySide={sideBySideOn}
-									view={viewSwitch(imageModes)}
-									onState={setImageState}
-								/>
-							}
-							below={body(true)}
-						/>
-					) : (
-						linesView(switchRow && viewSwitch(imageModes), body())
-					),
-				)}
+				(markdown ? (
+					<MarkdownView
+						file={file}
+						revision={revision}
+						sideBySide={sideBySideOn}
+						readOnly={readOnly}
+						onToggle={toggle}
+						onCrossOff={crossOff}
+						threads={props.threads}
+						placement={filePlacement}
+						headSure={props.headSure}
+						find={props.find}
+						landing={props.landing}
+						view={viewSwitch(false)}
+						head={body(true)}
+						{...view.markdown}
+						agentPlacement={agentPlaced}
+						from={props.since}
+						kinds={props.sinceInfo?.kinds}
+						sinceAnswer={sinceAnswer}
+						onSinceMark={sinceMark}
+						sinceMarks={props.sinceMarks}
+						files={props.files}
+					/>
+				) : linesHidden ? (
+					<ViewBox
+						image={imageState}
+						top={
+							<ImageParts
+								file={file}
+								revision={revision}
+								from={props.since}
+								sideBySide={sideBySideOn}
+								view={viewSwitch(imageModes)}
+								onState={setImageState}
+							/>
+						}
+						below={body(true)}
+					/>
+				) : (
+					linesView(switchRow && viewSwitch(imageModes), body())
+				))}
 		</section>
 	);
 }

@@ -12,6 +12,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { isArtifactIndex } from "../../../shared/artifacts";
 import type {
 	DiffLine,
 	DiffSide,
@@ -45,6 +46,7 @@ import {
 import { type FindState, findState } from "./findState";
 import {
 	HunksPrefetcher,
+	type HunksRoute,
 	type PrefetchSnapshot,
 	prefetchOrder,
 } from "./hunksPrefetch";
@@ -140,8 +142,30 @@ export function useFind(opts: {
 	 * held (Retry asks again).
 	 */
 	onStale?: () => Promise<string | undefined>;
+	/**
+	 * The review's artifacts' revision (CAR-438): their files (indexes from
+	 * ARTIFACT_INDEX_BASE) are read by it, with no `from` (their since
+	 * view is a revision of its own).
+	 */
+	artifactsRevision?: string;
 }): Find {
-	const { revision, files, openIndex, active, from } = opts;
+	const { revision, files, openIndex, active, from, artifactsRevision } = opts;
+	// Where each file's lines are read: the page's revision, or the artifacts'.
+	const routeOf = useCallback(
+		(index: number): HunksRoute | undefined =>
+			artifactsRevision !== undefined && isArtifactIndex(index)
+				? { revision: artifactsRevision, from: undefined }
+				: undefined,
+		[artifactsRevision],
+	);
+	const revisionOf = useCallback(
+		(index: number) => routeOf(index)?.revision ?? revision ?? "",
+		[routeOf, revision],
+	);
+	const fromOf = useCallback(
+		(index: number) => (routeOf(index) ? undefined : from),
+		[routeOf, from],
+	);
 	const onStale = useRef(opts.onStale);
 	onStale.current = opts.onStale;
 	const state = findState.use();
@@ -161,7 +185,7 @@ export function useFind(opts: {
 	// to (DiffBody's useFindStep), leaving the hit current off screen
 	// (CAR-342).
 	const deferredTerm = useDeferredValue(typedTerm);
-	const typedKey = `${open}\0${typedTerm}\0${matchCase}\0${revision}\0${from}`;
+	const typedKey = `${open}\0${typedTerm}\0${matchCase}\0${revision}\0${from}\0${artifactsRevision}`;
 	const [stepped, setStepped] = useState<Stepped | null>(null);
 	// Typing (a new term, match case, a reopen, a new revision) ends a
 	// step's caret, also when it comes back to a key stepped in before
@@ -181,29 +205,40 @@ export function useFind(opts: {
 	const hunks = useQueries({
 		queries: searchOn
 			? files.map((f) => ({
-					...hunksQuery(revision, f.index, from),
+					...hunksQuery(revisionOf(f.index), f.index, fromOf(f.index)),
 					enabled: false,
 				}))
 			: [],
 		combine: hunksData,
 	});
 	const allRanges = contextRanges.useAll(rangesKeyOf(revision ?? "", from));
+	const artifactRanges = contextRanges.useAll(
+		rangesKeyOf(artifactsRevision ?? "", undefined),
+	);
 	const ranges = useMemo(
 		() =>
 			searchOn
 				? files.flatMap((f) =>
-						(allRanges.get(f.index) ?? []).map(([from, to]) => ({
+						(
+							(routeOf(f.index) ? artifactRanges : allRanges).get(f.index) ?? []
+						).map(([from, to]) => ({
 							index: f.index,
 							from,
 							to,
 						})),
 					)
 				: [],
-		[searchOn, files, allRanges],
+		[searchOn, files, allRanges, artifactRanges, routeOf],
 	);
 	const context = useQueries({
 		queries: ranges.map((r) => ({
-			...contextQuery(revision ?? "", r.index, r.from, r.to, from),
+			...contextQuery(
+				revisionOf(r.index),
+				r.index,
+				r.from,
+				r.to,
+				fromOf(r.index),
+			),
 			enabled: false,
 		})),
 		combine: contextData,
@@ -273,7 +308,8 @@ export function useFind(opts: {
 	// the tree, j/k, a link, a Threads row…): the caret then sits at that
 	// file's start (caretAfterOpen, CAR-298). A step's own open of the file
 	// it went into isn't one.
-	const typingKey = `${open}\0${term}\0${matchCase}\0${revision}\0${from}`;
+	// (The same fields as typedKey's: a step's key is compared with both.)
+	const typingKey = `${open}\0${term}\0${matchCase}\0${revision}\0${from}\0${artifactsRevision}`;
 	const [typed, setTyped] = useState({ key: typingKey, openIndex });
 	if (typed.key !== typingKey) setTyped({ key: typingKey, openIndex });
 	const typedOpen = typed.key === typingKey ? typed.openIndex : openIndex;
@@ -388,9 +424,13 @@ export function useFind(opts: {
 		p: HunksPrefetcher;
 		revision: string;
 		from: number | undefined;
+		routeOf: (index: number) => HunksRoute | undefined;
 	} | null>(null);
 	const prefetcher =
-		started && started.revision === revision && started.from === from
+		started &&
+		started.revision === revision &&
+		started.from === from &&
+		started.routeOf === routeOf
 			? started.p
 			: null;
 	useEffect(() => {
@@ -404,14 +444,15 @@ export function useFind(opts: {
 				return read !== undefined && read !== revision;
 			},
 			from,
+			routeOf,
 		);
-		setStarted({ p, revision, from });
+		setStarted({ p, revision, from, routeOf });
 		p.queue(prefetchOrder(filesRef.current, openRef.current));
 		return () => {
 			p.stop();
 			setStarted(null);
 		};
-	}, [open, revision, active, client, from]);
+	}, [open, revision, active, client, from, routeOf]);
 	const subscribe = useMemo(
 		() =>
 			prefetcher ? (f: () => void) => prefetcher.subscribe(f) : noSubscribe,
@@ -441,12 +482,18 @@ export function useFind(opts: {
 		if (!active || revision === undefined) return;
 		ranges.forEach((r, i) => {
 			if (!context.waiting[i]) return;
-			const query = contextQuery(revision, r.index, r.from, r.to, from);
+			const query = contextQuery(
+				revisionOf(r.index),
+				r.index,
+				r.from,
+				r.to,
+				fromOf(r.index),
+			);
 			if (client.getQueryState(query.queryKey)?.fetchStatus === "fetching")
 				return;
 			void client.prefetchQuery(query);
 		});
-	}, [active, revision, ranges, context, client, from]);
+	}, [active, revision, ranges, context, client, fromOf, revisionOf]);
 	const retry = useCallback(() => {
 		if (!prefetcher) return;
 		prefetcher.retry();
@@ -458,7 +505,13 @@ export function useFind(opts: {
 		ranges.forEach((r, i) => {
 			if (context.failed[i])
 				void client.prefetchQuery(
-					contextQuery(revision, r.index, r.from, r.to, from),
+					contextQuery(
+						revisionOf(r.index),
+						r.index,
+						r.from,
+						r.to,
+						fromOf(r.index),
+					),
 				);
 		});
 	}, [
@@ -469,7 +522,8 @@ export function useFind(opts: {
 		ranges,
 		context,
 		client,
-		from,
+		revisionOf,
+		fromOf,
 	]);
 
 	const marking = searchOn && typedTerm !== "";

@@ -70,6 +70,17 @@ export interface BarTarget {
 	selected?: string;
 	/** Selected in the Rendered view of a Markdown file (CAR-356). */
 	rendered?: boolean;
+	/**
+	 * In a file without threads (a review artifact's, `data-no-threads`):
+	 * no Comment, no Ask agent there, whatever the page offers elsewhere.
+	 */
+	noThreads?: boolean;
+}
+
+/** Whether `node` is inside a file without threads (FileDiff's `data-no-threads`). */
+function noThreadsAt(node: Node | null | undefined): { noThreads?: true } {
+	const el = node instanceof Element ? node : node?.parentElement;
+	return el?.closest("[data-no-threads]") ? { noThreads: true } : {};
 }
 
 const GAP = 6;
@@ -281,6 +292,7 @@ const ofSelection = (commit: string, earlier?: string): BarTarget | null => {
 		box,
 		text: true,
 		selected: selectionText(range, found.span),
+		...noThreadsAt(found.cells.head),
 	};
 };
 
@@ -337,6 +349,7 @@ function ofRendered(
 		box,
 		text: true,
 		rendered: true,
+		...noThreadsAt(range.startContainer),
 		...(found.rows.head === found.rows.last
 			? { selected: rangeText(range) }
 			: {}),
@@ -423,6 +436,7 @@ const ofPicks = (
 		),
 		// Side by side, by the number column picked from, else its focus's side.
 		anchor: pickAnchor(lastRow, picks.column ?? picks.focus.side),
+		...noThreadsAt(firstRow),
 		after: true,
 		text: false,
 	};
@@ -482,8 +496,7 @@ export function SelectionBar(props: {
 		selectionActions,
 	);
 	// A page without threads (source.tsx) offers no Comment, no Ask agent.
-	const threadsOn = useThreadsOn();
-	const actions = registered.filter((a) => actionAllowed(a, threadsOn));
+	const pageThreads = useThreadsOn();
 	const [text, setText] = useState<BarTarget | null>(null);
 	/** Escape put the bar away for this span (until the span changes). */
 	const [dismissed, setDismissed] = useState<string | null>(null);
@@ -680,9 +693,13 @@ export function SelectionBar(props: {
 		},
 		[],
 	);
-	const file = target
-		? props.files.find((f) => f.path === target.span.path)
-		: undefined;
+	// Threads only where the page and the file have them (source.tsx).
+	const threadsOn = pageThreads && target?.noThreads !== true;
+	const actions = registered.filter((a) => actionAllowed(a, threadsOn));
+	const file =
+		target && !target.noThreads
+			? props.files.find((f) => f.path === target.span.path)
+			: undefined;
 	const ctx: SelectionContext | null =
 		target && overview
 			? {

@@ -49,7 +49,7 @@ export function reloadStale(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey });
 	void queryClient.invalidateQueries({ queryKey: ["hunks"] });
 	void queryClient.invalidateQueries({ queryKey: ["rereview"] });
-	// The artifacts tab's files are read by revision too (an image there).
+	// Review artifacts' files are read by revision too (an image there).
 	void queryClient.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 }
 
@@ -110,7 +110,7 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 }
 
 /**
- * The page's sync: its source's (source.tsx; the artifacts tab's own),
+ * The page's sync: its source's (source.tsx; review artifacts' own),
  * else Files changed's. Never none: a missing provider is Files'.
  */
 function useSync(): StateSync {
@@ -143,9 +143,6 @@ function useSyncPart<T>(select: (state: SyncState) => T): T {
 const pendingOf = (s: SyncState) => s.pending;
 const staleOf = (s: SyncState) => s.stale;
 const anyPending = (s: SyncState) => s.pending.size > 0;
-
-/** The page's marks not yet stored, by cluster key (its source's sync). */
-export const usePendingStates = () => useSyncPart(pendingOf);
 
 /** The write the server refused because the snapshot moved (SyncState.stale). */
 export const useSyncStale = () => useSyncPart(staleOf);
@@ -224,7 +221,7 @@ export function useUnsavedGuard() {
  */
 export function useUnsaved(): boolean {
 	const states = useSyncPart(anyPending);
-	// The artifacts tab's marks too, wherever this is asked from.
+	// Review artifacts' marks too, wherever this is asked from.
 	const artifactSync = artifactsSyncFor(useQueryClient());
 	const getArtifacts = () => anyPending(artifactSync.getState());
 	const artifactStates = useSyncExternalStore(

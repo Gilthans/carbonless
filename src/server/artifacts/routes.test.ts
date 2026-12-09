@@ -4,6 +4,7 @@ import { prView } from "../../../test/fake-gh/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import {
+	ARTIFACT_INDEX_BASE,
 	ARTIFACT_LIMITS,
 	type ArtifactsResponse,
 	type ArtifactVersion,
@@ -331,10 +332,13 @@ describe("artifact routes", () => {
 			const v1 = await attach("notes.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n");
 			await attach("notes.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nJ\n", "base");
 			const view = await list();
-			const i = view.files.findIndex((f) => f.artifact.path === "notes.txt");
+			const file = view.files.find((f) => f.artifact.path === "notes.txt");
+			// Its index is never a PR file's (ARTIFACT_INDEX_BASE onward).
+			const i = file?.index ?? -1;
+			expect(i).toBe(ARTIFACT_INDEX_BASE);
 			// Its path is the attached one (the tree's), its pair key apart.
-			expect(view.files[i]?.path).toBe("notes.txt");
-			expect(view.files[i]?.artifact.key).toMatch(/^[0-9a-z]{26}\.\./);
+			expect(file?.path).toBe("notes.txt");
+			expect(file?.artifact.key).toMatch(/^[0-9a-z]{26}\.\./);
 			expect(v1.path).toBe("notes.txt");
 			const rev = encodeURIComponent(view.revision);
 			const hunks = await get(`/files/${i}/hunks?revision=${rev}`);
@@ -383,7 +387,7 @@ describe("artifact routes", () => {
 			await attach("report.md", "<b>bold</b>\n");
 			const view = await list();
 			const at = (path: string) =>
-				view.files.findIndex((f) => f.artifact.path === path);
+				view.files.find((f) => f.artifact.path === path)?.index ?? -1;
 			const rev = encodeURIComponent(view.revision);
 			const png = await get(
 				`/files/${at("shot.png")}/blob?revision=${rev}&side=new`,
@@ -530,12 +534,11 @@ describe("artifact routes", () => {
 				(marked.json() as ArtifactsResponse).progress.lines.reviewed,
 			).toBeGreaterThan(0);
 			expect((await list()).progress.lines.reviewed).toBe(0);
-			// A version's bytes through the since view's file.
-			const blob = await get(
-				`/artifacts/${since.files.indexOf(file as never)}/blob?side=before&version=${one.id}&since=1`,
+			// Its lines through the Files routes, by its own revision.
+			const hunks = await get(
+				`/files/${file?.index}/hunks?revision=${encodeURIComponent(since.revision)}`,
 			);
-			expect(blob.statusCode, blob.body).toBe(200);
-			expect(blob.body).toBe("a\nb\n");
+			expect(hunks.statusCode, hunks.body).toBe(200);
 		});
 
 		it("a version attached after patch set 1 is never carried back into it", async () => {

@@ -21,6 +21,7 @@ import type {
 	VerdictFacts,
 	VerdictRequest,
 } from "../../shared/types";
+import { response as artifactsResponse } from "../artifacts/fixture";
 import { createAppRouter } from "../router";
 import { OWN_PR_TIP, VERDICT_TIPS } from "./VerdictCard";
 
@@ -263,6 +264,7 @@ function renderApp(routes: Partial<Routes> = {}, page = "/verdict") {
 		"/api/threads": ok({ threads, complete: true }),
 		"/api/verdict": verdictRoute(),
 		"/api/attention/acme/widget/12": ok(attention),
+		"/api/artifacts": ok(artifactsResponse()),
 		...routes,
 	} as Routes;
 	fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

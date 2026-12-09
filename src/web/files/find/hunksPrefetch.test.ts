@@ -265,3 +265,38 @@ describe("HunksPrefetcher", () => {
 		expect(p.snapshot().failed).toEqual([1]);
 	});
 });
+
+describe("routes (CAR-438: the artifacts' files read their own revision)", () => {
+	const ART = 1000;
+	const routeOf = (index: number) =>
+		index >= ART ? { revision: "art", from: undefined } : undefined;
+
+	it("never mixes two routes in one request, and caches each file under its own", async () => {
+		const p = new HunksPrefetcher(
+			client,
+			"r",
+			fetchBatch,
+			undefined,
+			3,
+			routeOf,
+		);
+		p.queue([ART, ART + 1, 0, 1]);
+		expect(fetchBatch.mock.calls.map((c) => [...c])).toEqual([
+			["art", [ART, ART + 1], undefined],
+			["r", [0, 1], 3],
+		]);
+		calls[0]?.resolve({
+			files: [{ index: ART, hunks: hunks("artifact") }],
+		} as unknown as HunksBatch);
+		await flushAll();
+		expect(client.getQueryData(hunksQuery("art", ART).queryKey)).toEqual(
+			hunks("artifact"),
+		);
+		expect(client.getQueryData(hunksQuery("r", ART, 3).queryKey)).toBe(
+			undefined,
+		);
+		// Already answered on its route: not asked again.
+		p.queue([ART]);
+		expect(fetchBatch).toHaveBeenCalledTimes(2);
+	});
+});

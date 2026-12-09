@@ -162,9 +162,15 @@ import { useSince } from "./useSince";
 const NO_THREADS: ReviewThread[] = [];
 const NO_AGENT_THREADS: AgentThread[] = [];
 
-import { countedProgress } from "../../shared/progress";
+import { isArtifactIndex } from "../../shared/artifacts";
+import { addProgress, countedProgress } from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
+import { ArtifactIcons, InconclusiveCount } from "../artifacts/ArtifactIcons";
+import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
+import { UploadButton } from "../artifacts/UploadButton";
+import { useArtifactFiles } from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
+import { ReviewSourceProvider } from "./source";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
@@ -710,6 +716,34 @@ export function FilesPage() {
 	const sinceView = useSince(comparison, session, servedRaw, pending);
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
+	// The review's artifacts (CAR-438; the owner, 2026-12-09): files of
+	// this page, first, under a Review Artifacts pseudo-folder, counted in
+	// its one bar. Their since view is on the comparison's patch set too.
+	// The artifacts are the session's snapshot's: their since view only
+	// from a patch set before it (a head viewed before its patch set
+	// starts shows them in full, never fewer lines to read).
+	const artSince =
+		sinceView.since !== null && sinceView.since !== session?.patchset
+			? sinceView.since
+			: null;
+	const artifacts = useArtifactFiles(artSince);
+	const artView = artifacts.view;
+	const artRevision = artView?.revision;
+	const artFiles = useMemo(() => treeOrder(artifacts.files), [artifacts.files]);
+	// What is open is named by its own snapshot: the PR's files by the
+	// review's, an artifact by the artifacts'. A new one of either closes
+	// only its own files (a mark starting a patch set renews the artifacts'
+	// alone, and must leave the PR's file open).
+	const keyOf = (index: number) =>
+		isArtifactIndex(index)
+			? `${artRevision}:${index}`
+			: `${data?.revision}:${index}`;
+	/** The file `key` names, when it is still the one keyOf names. */
+	const indexOfKey = (key: string | null) => {
+		if (!data || key === null) return null;
+		const index = Number(key.slice(key.lastIndexOf(":") + 1));
+		return keyOf(index) === key ? index : null;
+	};
 	const latest = session?.patchsets.at(-1)?.number ?? null;
 	// An earlier patch set opens as reviewed: its marks are locked.
 	const readOnlyOf =
@@ -755,7 +789,7 @@ export function FilesPage() {
 	const barHeight = useHeight(() => bar.current, data !== undefined, !active);
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		data ? `${data.revision}:${data.files.length}` : "",
+		data ? `${data.revision}:${data.files.length + artFiles.length}` : "",
 		stackTop + barHeight,
 		active,
 	);
@@ -794,20 +828,13 @@ export function FilesPage() {
 	// One file open at a time, by snapshot and index: a new snapshot starts
 	// with every file closed.
 	const [open, setOpen] = useState<string | null>(null);
-	const keyOf = (index: number) => `${data?.revision}:${index}`;
 	/** A file opened: the tree marks it and unfolds its folders. */
 	const openInTree = (index: number) => {
 		setOpened(keyOf(index));
 		setReveal((n) => n + 1);
 	};
-	const openedIndex =
-		data && opened?.startsWith(`${data.revision}:`)
-			? Number(opened.slice(data.revision.length + 1))
-			: null;
-	const openIndex =
-		data && open?.startsWith(`${data.revision}:`)
-			? Number(open.slice(data.revision.length + 1))
-			: null;
+	const openedIndex = indexOfKey(opened ?? null);
+	const openIndex = indexOfKey(open);
 	const openHeader = useHeight(
 		() => (openIndex === null ? null : headerOf(openIndex)),
 		openIndex,
@@ -1032,40 +1059,49 @@ export function FilesPage() {
 		// In the since view a file's since-only pieces are left in it too,
 		// and the gone files after the tree's (no clusters: all pieces) are
 		// files to move on to like any other.
+		// The artifacts first, as the tree shows them.
 		const candidates = [
+			...artFiles,
 			...files,
 			...gone.map((g) => ({ index: g.index, path: g.path, clusters: [] })),
 		];
+		const shownClusters = <C extends { whitespaceOnly?: true }>(
+			clusters: readonly C[],
+		) => (ignoreWs ? clusters.filter((c) => !c.whitespaceOnly) : clusters);
 		const next = nextFile(candidates, index, (f) =>
-			// The since view's files the engine answered: left while a unit
-			// the bar counts is unmarked (countedUnits: with "Ignore
-			// whitespace" on, a file of nothing else is skipped, as the full
-			// diff skips one, CAR-218). One with no unit has nothing left
-			// here, even with lines left unreviewed at the compared patch
-			// set (the full diff's, CAR-444).
-			sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
-				? sinceCounted.units.some(
-						(u) => u.index === f.index && u.state === "unreviewed",
-					)
-				: fileLeft(
-						// "Ignore whitespace" on: whitespace-only clusters aren't left.
-						ignoreWs
-							? f.clusters.filter(
-									(c: { whitespaceOnly?: true }) => !c.whitespaceOnly,
-								)
-							: f.clusters,
-						since === null || !sinceAnswer
-							? undefined
-							: {
-									marks: data?.sinceMarks,
-									since,
-									path: f.path,
-									pieces: sinceOnlyPieces(
-										piecesByFile.get(f.index) ?? [],
-										new Set(f.clusters.map((c) => c.key)),
-									),
-								},
-					),
+			// An artifact: left while a cluster the bar counts is unmarked (its
+			// since view is its own files, no pieces).
+			isArtifactIndex(f.index)
+				? fileLeft(shownClusters(f.clusters))
+				: // The since view's files the engine answered: left while a unit
+					// the bar counts is unmarked (countedUnits: with "Ignore
+					// whitespace" on, a file of nothing else is skipped, as the full
+					// diff skips one, CAR-218). One with no unit has nothing left
+					// here, even with lines left unreviewed at the compared patch
+					// set (the full diff's, CAR-444).
+					sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
+					? sinceCounted.units.some(
+							(u) => u.index === f.index && u.state === "unreviewed",
+						)
+					: fileLeft(
+							// "Ignore whitespace" on: whitespace-only clusters aren't left.
+							ignoreWs
+								? f.clusters.filter(
+										(c: { whitespaceOnly?: true }) => !c.whitespaceOnly,
+									)
+								: f.clusters,
+							since === null || !sinceAnswer
+								? undefined
+								: {
+										marks: data?.sinceMarks,
+										since,
+										path: f.path,
+										pieces: sinceOnlyPieces(
+											piecesByFile.get(f.index) ?? [],
+											new Set(f.clusters.map((c) => c.key)),
+										),
+									},
+						),
 		);
 		if (!next) {
 			// The verdict rises where the click landed: a double click's
@@ -1202,8 +1238,11 @@ export function FilesPage() {
 	);
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
 	const findFiles = useMemo(
-		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
-		[files, gone],
+		() =>
+			artFiles.length > 0 || gone.length > 0
+				? [...artFiles, ...files, ...gone.map(goneFileView)]
+				: files,
+		[artFiles, files, gone],
 	);
 	const find = useFind({
 		revision: data?.revision,
@@ -1213,6 +1252,7 @@ export function FilesPage() {
 		onStale: refetchReview,
 		// The since view searches what it shows: the interdiff.
 		from: sinceView.since ?? undefined,
+		artifactsRevision: artRevision,
 	});
 	// The first step after typing passes over a hit the reviewer already
 	// sees (painted current where they look, in the open file): on to the
@@ -1639,6 +1679,16 @@ export function FilesPage() {
 			eyesFrom={sinceView.from ?? undefined}
 			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
 			find={findMarks ? find.tree : undefined}
+			artifacts={
+				artifacts.answered
+					? {
+							files: artFiles,
+							action: artView?.writable ? <UploadButton /> : undefined,
+							pending: artifacts.pending && artifacts.had,
+							failed: artifacts.error?.message ?? null,
+						}
+					: undefined
+			}
 			tabs={{
 				tab: sidebar.tab,
 				onTab: (tab: SidebarTab) => setSidebar({ tab }),
@@ -1754,25 +1804,51 @@ export function FilesPage() {
 			: sinceView.error
 				? undefined
 				: null;
-	const viewProgress = useMemo(
+	// The artifacts' part of the bar (CAR-438: one bar counts both, the
+	// owner, 2026-12-09): its files with something to read, counted as
+	// the PR's are (Ignore whitespace too). Carried marks count unreviewed.
+	const artCounted = useMemo(() => {
+		if (!artView) return null;
+		const counting = artView.files.filter((f) => f.clusters.length > 0);
+		return ignoreWs
+			? countedProgress(counting)
+			: { progress: artView.progress, leftOut: 0 };
+	}, [artView, ignoreWs]);
+	const artTotal = artCounted?.progress.clusters.total ?? 0;
+	const filesProgress = useMemo(
 		() =>
 			sinceAnswer
 				? sinceProgress(sinceCounted.units)
 				: (counted?.progress ?? data?.progress ?? null),
 		[sinceAnswer, sinceCounted, data, counted],
 	);
-	const whitespaceLeftOut = sinceAnswer
-		? sinceCounted.leftOut
-		: counted?.leftOut;
+	const viewProgress = useMemo(
+		() =>
+			filesProgress && artCounted
+				? addProgress(filesProgress, artCounted.progress)
+				: filesProgress,
+		[filesProgress, artCounted],
+	);
+	const filesLeftOut = sinceAnswer ? sinceCounted.leftOut : counted?.leftOut;
+	const whitespaceLeftOut =
+		filesLeftOut === undefined && !artCounted?.leftOut
+			? undefined
+			: (filesLeftOut ?? 0) + (artCounted?.leftOut ?? 0);
 	// The since view never shows the full diff's numbers: its own empty
 	// state, or its failure.
-	const progressInstead =
-		since === null
+	// Artifacts that couldn't be read: never counts that leave them out
+	// (principle 2), nor "nothing to read".
+	const progressInstead = artifacts.error
+		? ("failed" as const)
+		: since === null
 			? // Ignore whitespace on, and nothing but whitespace-only clusters.
-				counted && counted.progress.clusters.total === 0 && counted.leftOut > 0
+				counted &&
+				counted.progress.clusters.total === 0 &&
+				counted.leftOut > 0 &&
+				artTotal === 0
 				? ("empty" as const)
 				: undefined
-			: sinceAnswer && sinceCounted.units.length === 0
+			: sinceAnswer && sinceCounted.units.length === 0 && artTotal === 0
 				? ("empty" as const)
 				: sinceView.error
 					? ("failed" as const)
@@ -1845,7 +1921,9 @@ export function FilesPage() {
 		pending,
 		since,
 	]);
-	const progressPending = since !== null && sinceView.pending;
+	// The artifacts' answer on its way counts too: never a bar without them.
+	const progressPending =
+		(since !== null && sinceView.pending) || artifacts.pending;
 	// The connector of the comparison on screen counts what is left here,
 	// as this view's bar does: the since view its units, the full diff
 	// (a viewed head against the latest patch set) its clusters (CAR-266).
@@ -1868,11 +1946,14 @@ export function FilesPage() {
 	// The full diff has nothing unreviewed left (the since view's "nothing
 	// to read" is then a done, else only "nothing changed here").
 	const fullDone =
-		data?.files.every((f) =>
+		(data?.files.every((f) =>
 			f.clusters.every((c) => c.state !== "unreviewed"),
-		) ?? false;
+		) ??
+			false) &&
+		artFiles.every((f) => f.clusters.every((c) => c.state !== "unreviewed"));
 	const emptySince =
 		since !== null &&
+		artTotal === 0 &&
 		sinceView.answer &&
 		byFile &&
 		data &&
@@ -1946,11 +2027,11 @@ export function FilesPage() {
 											live={live}
 										/>
 									)}
-									{(review.isPending || (served && !servedRaw)) && (
-										<FilesSkeleton />
-									)}
+									{(review.isPending ||
+										(served && !servedRaw) ||
+										(data && !artifacts.answered)) && <FilesSkeleton />}
 									{review.isError && <ErrorMessage error={review.error} />}
-									{data && (
+									{data && artifacts.answered && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
 						    put the bar in App's slot over another page. */}
@@ -2023,6 +2104,12 @@ export function FilesPage() {
 											>
 												{/* Every count and bubble waits on them (principle 8). Its
 							    place is kept, so the bar moves nothing when it goes. */}
+												{artView && !progressPending && (
+													<InconclusiveCount
+														count={artView.inconclusive[unit]}
+														unit={unit}
+													/>
+												)}
 												<span className="flex h-4 w-4 shrink-0 items-center">
 													{threadsLoading && (
 														<Spinner label="Loading comments" />
@@ -2102,7 +2189,9 @@ export function FilesPage() {
 													)}
 												</p>
 											)}
-											{data.files.length === 0 && gone.length === 0 ? (
+											{data.files.length === 0 &&
+											gone.length === 0 &&
+											artFiles.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
 														<SkullGlyph className="mr-1.5" />
@@ -2130,6 +2219,51 @@ export function FilesPage() {
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
+														{artView && artFiles.length > 0 && (
+															<>
+																{/* No threads on an artifact (source.tsx), its marks its own. */}
+																<ReviewSourceProvider value={ARTIFACTS_SOURCE}>
+																	{artFiles.map((file) => (
+																		<FileDiff
+																			key={`${artView.revision}:${file.index}`}
+																			file={file}
+																			revision={artView.revision}
+																			unit={unit}
+																			expanded={open === keyOf(file.index)}
+																			onExpandedChange={(expanded, auto) =>
+																				toggleFile(file.index, expanded, auto)
+																			}
+																			onFinished={() => finished(file.index)}
+																			ignoreMarksUntil={
+																				movedOn?.key === keyOf(file.index)
+																					? movedOn.until
+																					: undefined
+																			}
+																			otherOpen={
+																				openIndex !== null &&
+																				openIndex !== file.index
+																			}
+																			readOnly={
+																				readOnly ||
+																				!artView.writable ||
+																				file.artifact.unreadable
+																			}
+																			pathFind={find.pathOf(file.index)}
+																			find={find.diffOf(file.index)}
+																			extra={<ArtifactIcons file={file} />}
+																		/>
+																	))}
+																</ReviewSourceProvider>
+																{files.length > 0 && (
+																	<h3
+																		data-testid="files-divider"
+																		className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																	>
+																		<FiligreeLabel label="Files" />
+																	</h3>
+																)}
+															</>
+														)}
 														{files.map((file) => (
 															<FileDiff
 																// A new snapshot can reuse an index for another file.
@@ -2253,17 +2387,20 @@ export function FilesPage() {
 																?.head
 												}
 											/>
-											{!wide && (data.files.length > 0 || gone.length > 0) && (
-												<>
-													<FilesFab onOpen={openSheet} />
-													<FilesSheet
-														open={sheetOpen}
-														onClose={() => setSheetOpen(false)}
-													>
-														{tree}
-													</FilesSheet>
-												</>
-											)}
+											{!wide &&
+												(data.files.length > 0 ||
+													gone.length > 0 ||
+													artFiles.length > 0) && (
+													<>
+														<FilesFab onOpen={openSheet} />
+														<FilesSheet
+															open={sheetOpen}
+															onClose={() => setSheetOpen(false)}
+														>
+															{tree}
+														</FilesSheet>
+													</>
+												)}
 										</>
 									)}
 								</section>

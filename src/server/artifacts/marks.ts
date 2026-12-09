@@ -1,4 +1,5 @@
 import {
+	ARTIFACT_INDEX_BASE,
 	type ArtifactFile,
 	type ArtifactFileView,
 	type ArtifactsView,
@@ -482,6 +483,8 @@ function artifactsView(
 		const { clusters: _, ...summary } = file;
 		return {
 			...summary,
+			// The page's index: never a PR file's (ARTIFACT_INDEX_BASE).
+			index: ARTIFACT_INDEX_BASE + info.index,
 			path: shownPaths[info.index] as string,
 			clusters: views,
 			...fileFlags(views),

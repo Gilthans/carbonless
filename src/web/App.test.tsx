@@ -25,6 +25,7 @@ import type {
 	TimelineView,
 } from "../shared/types";
 import { COMPACT_RAMP, compactNumberHideClass, compactProgress } from "./App";
+import { response as artifactsResponse } from "./artifacts/fixture";
 import { resetShowInvisibles, setShowInvisibles } from "./code/Invisibles";
 import { findFloat, findState } from "./files/find/findState";
 import { FilesPage } from "./pages";
@@ -242,7 +243,12 @@ function mockApi(routes: Routes) {
 	const fetchMock = vi.fn(
 		async (input: RequestInfo | URL, _init?: RequestInit) => {
 			const path = apiPath(input);
-			const route = routes[path];
+			// The review's artifacts (CAR-438): none unless a test says.
+			const route =
+				routes[path] ??
+				(path === "/api/artifacts"
+					? { status: 200, body: artifactsResponse() }
+					: undefined);
 			if (!route) return new Response("{}", { status: 404 });
 			if (route.body === NEVER) return new Promise<Response>(() => {});
 			// Held (test/loading.ts): answered when the test lets it go.

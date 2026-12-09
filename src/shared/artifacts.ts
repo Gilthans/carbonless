@@ -22,6 +22,19 @@ export const ARTIFACT_LIMITS = {
 } as const;
 
 /**
+ * Where artifact file indexes start (FileView.index): artifacts are files
+ * of Files changed's page beside the PR's (the owner, 2026-12-09), so
+ * their indexes never meet a PR file's, in the tree, the open file, find
+ * or navigation. The Files routes on an artifacts revision take them as
+ * they are.
+ */
+export const ARTIFACT_INDEX_BASE = 1_000_000;
+
+/** Whether file `index` is an artifact's (ARTIFACT_INDEX_BASE). */
+export const isArtifactIndex = (index: number): boolean =>
+	index >= ARTIFACT_INDEX_BASE;
+
+/**
  * Types a version may carry: the images crb shows as images, and plain
  * text formats it can show safely. Never HTML (it would run script).
  */

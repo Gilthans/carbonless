@@ -2164,7 +2164,12 @@ function KindRow(props: {
 			) : (
 				<Rail state={props.state} gone={props.gone} />
 			)}
-			<td colSpan={props.columns - 1} className="px-2 py-0.5">
+			<td
+				colSpan={props.columns - 1}
+				// On touch, Inconclusive's chip is a button: its row leaves room
+				// for its 44px tap area, clear of the mark below (principle 5).
+				className={`px-2 py-0.5 ${props.inconclusive ? "pointer-coarse:py-5" : ""}`}
+			>
 				<span className="flex items-center gap-1">
 					{kind && (
 						<KindChip

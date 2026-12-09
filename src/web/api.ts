@@ -1088,14 +1088,14 @@ export const contextQuery = (
 		gcTime: HUNKS_KEPT_MS,
 	});
 
-/** The Review Artifacts tab's answer (CAR-438): its own files and progress. */
+/** Review artifacts' answer (CAR-438): their own files and progress. */
 export const ARTIFACTS_KEY = ["artifacts"] as const;
 
 /** `?since=<n>` for the since view from patch set n; nothing for the full view. */
 const sinceSearch = (since: number | null) =>
 	since === null ? "" : `?${new URLSearchParams({ since: String(since) })}`;
 
-/** The tab's key: the full view's (`since` null) or the since view's. */
+/** The artifacts' key: the full view's (`since` null) or the since view's. */
 export const artifactsKey = (since: number | null) =>
 	[...ARTIFACTS_KEY, since ?? "full"] as const;
 
@@ -1108,7 +1108,7 @@ export const artifactsQuery = (since: number | null) =>
 	});
 
 /**
- * Marks on the tab's lines; `revision` is ArtifactsResponse.revision (409
+ * Marks on artifact lines; `revision` is ArtifactsResponse.revision (409
  * `stale` once other versions show), `since` the view's (its own marks).
  */
 export const postArtifactStates = (
@@ -1136,4 +1136,3 @@ export const postArtifact = (req: {
 		body: form,
 	});
 };
-

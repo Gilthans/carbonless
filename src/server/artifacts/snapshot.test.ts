@@ -3,7 +3,10 @@ import {
 	createBareRepo,
 	GIT_TEST_TIMEOUTS,
 } from "../../../test/git-fixture.js";
-import type { ArtifactVersion } from "../../shared/artifacts.js";
+import {
+	ARTIFACT_INDEX_BASE,
+	type ArtifactVersion,
+} from "../../shared/artifacts.js";
 import type { Cluster, Snapshot } from "../../shared/types.js";
 import { closeCatFiles } from "../catFile.js";
 import { snapshotId } from "../diff/snapshot.js";
@@ -37,6 +40,8 @@ import { ArtifactStore } from "./store.js";
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
+/** The first artifact file's index (ARTIFACT_INDEX_BASE). */
+const A0 = ARTIFACT_INDEX_BASE;
 const REVIEW = "01k9e6m2q8x4v7c3n5b0h1j2t6";
 
 let repo: string;
@@ -543,27 +548,27 @@ describe("artifact lines", () => {
 		expect(file?.artifact.unreadable).toBe(true);
 		// Its one fail-closed cluster stands for the file: no hunks, context
 		// or bytes are ever read through the Files routes.
-		await expect(artifactHunks(state.snapshot, 0, io)).rejects.toThrow();
+		await expect(artifactHunks(state.snapshot, A0, io)).rejects.toThrow();
 		await expect(
-			artifactContext(state.snapshot, 0, 1, 2, io),
+			artifactContext(state.snapshot, A0, 1, 2, io),
 		).rejects.toThrow();
-		expect(artifactSide(state.snapshot, 0, "new")).toBeNull();
+		expect(artifactSide(state.snapshot, A0, "new")).toBeNull();
 		// The same pair, readable: its lines and its (text) side.
 		const ok = await read({ base, head: h1 });
-		const hunks = await artifactHunks(ok.snapshot, 0, io);
+		const hunks = await artifactHunks(ok.snapshot, A0, io);
 		expect(hunks.newLineCount).toBe(2);
 		expect(hunks.hunks[0]?.lines.map((l) => [l.kind, l.text])).toEqual([
 			["add", "a"],
 			["add", "b"],
 		]);
-		expect(artifactSide(ok.snapshot, 0, "new")?.id).toBe(v.id);
-		expect(artifactSide(ok.snapshot, 0, "old")).toBeNull();
+		expect(artifactSide(ok.snapshot, A0, "new")?.id).toBe(v.id);
+		expect(artifactSide(ok.snapshot, A0, "old")).toBeNull();
 		// A version the allow-list refuses now (it shrank): never served.
 		const f = ok.snapshot.files[0];
 		if (!f?.after) throw new Error("no after");
 		f.after = { ...f.after, mediaType: "text/html" };
-		expect(artifactSide(ok.snapshot, 0, "new")).toBeNull();
-		expect(() => artifactSide(ok.snapshot, 9, "new")).toThrow(RangeError);
+		expect(artifactSide(ok.snapshot, A0, "new")).toBeNull();
+		expect(() => artifactSide(ok.snapshot, A0 + 9, "new")).toThrow(RangeError);
 	});
 
 	it("cuts clusters as Files does: whitespace-only runs and Markdown blocks", async () => {
@@ -581,7 +586,9 @@ describe("artifact lines", () => {
 		expect(file?.clusters.filter((c) => c.whitespaceOnly)).toHaveLength(1);
 		// Each piece's identity is by the attached path: an exact carry
 		// finds the same change of another pair.
-		const ids = state.snapshot.identities[file?.index ?? -1] ?? [];
+		const ids =
+			state.snapshot.identities[(file?.index ?? -1) - ARTIFACT_INDEX_BASE] ??
+			[];
 		expect(ids).toHaveLength(3);
 		expect(new Set(ids).size).toBe(3);
 		expect(ids).not.toContain(file?.clusters[0]?.key);

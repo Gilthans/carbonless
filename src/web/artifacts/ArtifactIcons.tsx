@@ -3,6 +3,7 @@ import {
 	CloudOfflineIcon,
 	DashIcon,
 	PersonIcon,
+	QuestionIcon,
 	SparkleFillIcon,
 } from "@primer/octicons-react";
 import type {
@@ -10,6 +11,7 @@ import type {
 	ArtifactShown,
 	ArtifactVersion,
 } from "../../shared/artifacts";
+import { type Unit, unitWord } from "../files/unit";
 import { LabeledIcon } from "../overview/parts";
 
 /**
@@ -143,6 +145,25 @@ export function ArtifactIcons(props: { file: ArtifactFileView }) {
 					className="text-bad"
 				/>
 			)}
+		</span>
+	);
+}
+
+/**
+ * Carried marks on artifacts in the progress bar (the owner, 2026-12-07):
+ * counted unreviewed there, and how many apart, yellow, in the unit.
+ */
+export function InconclusiveCount(props: { count: number; unit: Unit }) {
+	const { count, unit } = props;
+	if (count === 0) return null;
+	return (
+		<span data-testid="inconclusive-count" className="inline-flex">
+			<LabeledIcon
+				icon={QuestionIcon}
+				label={`Inconclusive review: ${count} ${unitWord(unit, count)}`}
+				text={String(count)}
+				className="gap-1 text-sm text-warn tabular-nums"
+			/>
 		</span>
 	);
 }

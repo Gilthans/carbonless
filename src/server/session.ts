@@ -3539,7 +3539,7 @@ export class Session {
 	}
 
 	/**
-	 * The Review Artifacts tab (CAR-438): every attacher's versions resolved
+	 * The review artifacts (CAR-438): every attacher's versions resolved
 	 * on the current snapshot (the carry rule, resolve.ts), as a synthetic
 	 * snapshot with the viewer's own marks and their carries (marks.ts).
 	 * Its progress is artifact lines only, never the Files numbers.
