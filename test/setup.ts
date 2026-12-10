@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterAll, beforeEach, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { OWNER_ENV, ownerToken } from "../scripts/owner.mjs";
 import { traceparent, tracer } from "../src/server/trace";
 
@@ -90,4 +90,8 @@ if (typeof document !== "undefined") {
 	beforeEach(() => {
 		configureWordWork({ budgetMs: Number.POSITIVE_INFINITY });
 	});
+	// A page's mark sync retries a failed write on its own timer: stopped
+	// after each test, so none posts into a later test's fetch (CAR-501).
+	const { disposeStateSyncs } = await import("../src/web/files/stateSync");
+	afterEach(disposeStateSyncs);
 }

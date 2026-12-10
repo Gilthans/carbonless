@@ -1120,6 +1120,8 @@ describe("FileTree in a comparison", () => {
 	});
 });
 
+// Mark posts here are refused with a 400, never a 500: the page's sync
+// retries a 500 on its own timer, past the test (CAR-501).
 describe("GoneFile: a whole file undone since the compared patch set", () => {
 	it("each of its pieces is markable on its own, with its cross-off and a reverted chip; a tick sends that piece's mark", async () => {
 		const posts: unknown[] = [];
@@ -1155,7 +1157,8 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 				const url = new URL(String(input), "http://test");
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400): a 500 would retry (see the describe).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				const body = url.pathname === "/api/files/3/hunks" ? goneHunks : {};
 				return new Response(JSON.stringify(body), { status: 200 });
@@ -1268,7 +1271,8 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 			vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400): a 500 would retry (see the describe).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				return new Response(JSON.stringify({}), { status: 200 });
 			}),
