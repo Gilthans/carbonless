@@ -130,6 +130,8 @@ export function SuggestionList<T>(props: {
 	 * answer never looks like one still loading (owner, 2026-11-01).
 	 */
 	empty?: string;
+	/** Inside a frame of its own (a picker): no border, shadow or scroll of its own. */
+	bare?: boolean;
 	className?: string;
 	style?: CSSProperties;
 }) {
@@ -139,7 +141,7 @@ export function SuggestionList<T>(props: {
 		<div
 			onMouseDown={(e) => e.preventDefault()}
 			style={props.style}
-			className={`max-h-[70dvh] overflow-y-auto rounded-xl border border-edge bg-overlay p-1.5 shadow-float ${props.className ?? ""}`}
+			className={`${props.bare ? "" : "max-h-[70dvh] overflow-y-auto rounded-xl border border-edge bg-overlay p-1.5 shadow-float"} ${props.className ?? ""}`}
 		>
 			{props.error && (
 				<p role="alert" className="px-2.5 py-1.5 text-sm text-warn">

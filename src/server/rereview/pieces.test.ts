@@ -5,6 +5,8 @@ import {
 	GIT_TEST_TIMEOUTS,
 	type GitFixture,
 } from "../../../test/git-fixture";
+import { orderedRows, rowKey } from "../../shared/displayOrder";
+import { editLayout, fileLayout, type StoredLayout } from "../../shared/layout";
 import { size } from "../../shared/lineRanges";
 import { markdownBlocks } from "../../shared/markdownBlocks";
 import { lineRuns, type SincePiece } from "../../shared/pieces";
@@ -93,6 +95,7 @@ async function piecesOf(reviewed: (key: string, i: number) => boolean) {
 		interdiff: null,
 		snapshot: s1,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...s2, baseBranch: "main" };
 	const traced = await traceRereview(g.path, since, [], target);
@@ -224,6 +227,7 @@ describe("a base line removed next to a reverted line", () => {
 			interdiff: null,
 			snapshot: ps1,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...ps2, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -306,6 +310,7 @@ describe("identical text: a shown removed line is placed in the base by position
 			interdiff: null,
 			snapshot: a,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -340,6 +345,7 @@ describe("identical text: a shown removed line is placed in the base by position
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -406,6 +412,7 @@ describe("a file the since patch set didn't touch", () => {
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -458,6 +465,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -517,6 +525,7 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -588,6 +597,7 @@ describe("a Markdown file only the compared patch set changed (CAR-269)", () => 
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -687,6 +697,7 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, since, [], target);
@@ -750,11 +761,6 @@ describe("a Markdown since view whose patch sets the full diff cut differently (
 		expect(entry?.markdownBlocks).toBeUndefined();
 		expect(hunks.markdownBlocks).toBeUndefined();
 		expect(coveredOnce(hunks)).toBeGreaterThan(4);
-		expect(
-			hunks.hunks.every((h) =>
-				h.lines.every((l) => l.blockPiece === undefined),
-			),
-		).toBe(true);
 	});
 
 	it("over the cap on both: runs as before, no flag on the file or its hunks", async () => {
@@ -824,6 +830,7 @@ describe("since pieces judged on the interdiff (CAR-218)", () => {
 			interdiff: null,
 			snapshot: a,
 			states,
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(r.path, ps, [], target);
@@ -981,6 +988,7 @@ async function sinceView(
 		interdiff: null,
 		snapshot: a,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...b, baseBranch: "main" };
 	const traced = await traceRereview(repo, ps, [], target);
@@ -1251,15 +1259,14 @@ describe("a Markdown since run cut at its blocks, then one block group at whites
 		expect(two?.block).toBeDefined();
 		expect(one?.block).not.toBe(two?.block);
 		// ... and item two's group cut again: the re-indent a piece of its
-		// own, whitespace-only; the edit next to it not.
-		expect(two).toMatchObject({ texts: ["-- two"], ws: false });
+		// own, whitespace-only, both sides; the edit next to it, with its
+		// replacement, not (CAR-429).
+		expect(two).toMatchObject({ texts: ["-- two", "+- two!"], ws: false });
 		expect(more).toMatchObject({
-			texts: ["-  more two"],
-			block: two?.block,
+			texts: ["-  more two", "+    more two"],
 			ws: true,
 		});
-		expect(of("+    more two")).toMatchObject({ ws: true });
-		expect(of("+- two!")).toMatchObject({ ws: false });
+		expect(more?.block).not.toBe(two?.block);
 	});
 });
 
@@ -1338,13 +1345,11 @@ describe("a run mixing a re-indent and a real edit (CAR-218)", () => {
 			p.whitespaceOnly === true,
 		]);
 
-	it("read in PS1: each run is cut at its re-indent, which alone is whitespace-only", async () => {
+	it("read in PS1: each run is cut at its re-indent, which alone is whitespace-only; each removed line in one piece with its replacement (CAR-429)", async () => {
 		const view = await sinceView(r.path, a, b, allReviewed(a));
 		expect(shape(view.hunks(0))).toEqual([
-			[["-one();", "-two();"], true],
-			[["-three();"], false],
-			[["+  one();", "+  two();"], true],
-			[["+three!();"], false],
+			[["-one();", "-two();", "+  one();", "+  two();"], true],
+			[["-three();", "+three!();"], false],
 		]);
 		expectAgree(view.hunks(0), true, "a.ts");
 	});
@@ -1387,7 +1392,7 @@ describe("a run mixing a re-indent and a real edit (CAR-218)", () => {
 		);
 		expect(
 			(both.hunks(0).pieces ?? []).filter((p) => p.whitespaceOnly),
-		).toHaveLength(2);
+		).toHaveLength(1);
 	});
 });
 
@@ -1725,9 +1730,10 @@ describe("the since pieces' whitespace cost (CAR-218)", () => {
 		const at = (path: string) => b.files.findIndex((f) => f.path === path);
 		const large = () => view.hunks(at("large.ts"));
 		const small = () => view.hunks(at("small.ts"));
-		// The cut is in play: 120 blocks, each a re-indent piece per side.
+		// The cut is in play: 120 blocks, each one re-indent piece of both
+		// sides (CAR-429).
 		expect((large().pieces ?? []).filter((p) => p.whitespaceOnly)).toHaveLength(
-			240,
+			120,
 		);
 		// The file 4x as large against four runs of the quarter (test/cpu.ts):
 		// linear is about 1x, a cost quadratic in the hunks 4x.
@@ -1736,5 +1742,303 @@ describe("the since pieces' whitespace cost (CAR-218)", () => {
 			`since hunks CPU for 120 hunks: ${(best / 1000).toFixed(1)} ms, ${ratio.toFixed(2)}x four 30-hunk files`,
 		);
 		expect(ratio).toBeLessThan(2);
+	});
+});
+
+describe("the since view's pieces cut at the viewed snapshot's cluster layout (CAR-240)", () => {
+	// PS1 edits base 5; PS2 replaces base 5–8 with four new lines: one PS2
+	// cluster, one since run (-edit 5, -base 6..8, +p 1..4) by default.
+	const lines = Array.from({ length: 20 }, (_, i) => `base ${i + 1}`);
+	const at = (over: Record<number, string>) =>
+		text(lines.map((l, i) => over[i + 1] ?? l));
+	let r: GitFixture;
+	let ps1: Snapshot;
+	let ps2: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "c.txt": at({}) } },
+			{ message: "ps1", files: { "c.txt": at({ 5: "edit 5" }) } },
+			{
+				message: "ps2",
+				files: { "c.txt": at({ 5: "p 1", 6: "p 2", 7: "p 3", 8: "p 4" }) },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		ps1 = await buildSnapshot(r.path, b0, h1);
+		ps2 = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	async function sinceOf(
+		target: Parameters<typeof interdiffFileHunks>[1],
+		carried?: StoredLayout,
+	) {
+		const since: SincePatchset = {
+			number: 1,
+			revision: ps1.revision,
+			mergeBase: ps1.base,
+			head: ps1.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: ps1,
+			// PS1 reviewed: no orphan rows, one since run by default.
+			states: new Map(
+				ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+			),
+			layouts: new Map(),
+		};
+		const t = { ...ps2, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], t);
+		const { answer } = answerRereview(traced, since, [], t);
+		const file = answer.files[0];
+		if (file && carried) file.layout = carried;
+		return interdiffFileHunks(traced, target, answer, 0);
+	}
+
+	/** A layout of PS2's file: its first two rows in display order one cluster. */
+	const split = () => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const o = orderedRows(clusters);
+		const result = editLayout(
+			o,
+			clusters,
+			null,
+			{ op: "split", from: o.rows[0] as never, to: o.rows[1] as never },
+			"h",
+		);
+		if (!result.ok || !result.layout) throw new Error("no split");
+		return result.layout;
+	};
+
+	/** Each piece's layout ids, read from its lines (added by head line, removed by base line). */
+	const idsOf = (hunks: FileHunks, layout: StoredLayout | null) => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const byRow = new Map<string, string>();
+		for (const lc of fileLayout(clusters, layout).clusters) {
+			for (const part of lc.parts) {
+				const c = clusters.find((x) => x.key === part.key);
+				if (!c) continue;
+				for (const [a, b] of part.lines) {
+					for (let i = a; i < b; i++) {
+						byRow.set(
+							i < c.removed.length
+								? rowKey(["o", c.oldStart + i])
+								: rowKey(["n", c.newStart + i - c.removed.length]),
+							lc.id,
+						);
+					}
+				}
+			}
+		}
+		return (hunks.pieces ?? []).map((p) => {
+			const run = lineRuns(hunks.hunks[p.hunk]?.lines.slice(p.line) ?? [])[0];
+			const ids = new Set(
+				(run?.lines ?? []).flatMap((l: DiffLine) => {
+					const id =
+						l.kind === "add"
+							? byRow.get(rowKey(["n", l.newNo as number]))
+							: typeof l.baseNo === "number"
+								? byRow.get(rowKey(["o", l.baseNo]))
+								: undefined;
+					return id === undefined ? [] : [id];
+				}),
+			);
+			return { layout: p.layout, ids: [...ids] };
+		});
+	};
+
+	const changed = (hunks: FileHunks) =>
+		hunks.hunks.flatMap((h) =>
+			h.lines
+				.filter((l) => l.kind !== "context")
+				.map((l) => `${l.kind}${l.text}`),
+		);
+
+	it("the since view's pieces honour the viewed patch set's layout", async () => {
+		const plain = await sinceOf({ ...ps2, layouts: new Map() });
+		expect(plain.pieces).toHaveLength(1);
+		const layout = split();
+		const cut = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect((cut.pieces ?? []).length).toBeGreaterThan(1);
+		// Each piece in one layout cluster, named by it; the clusters differ.
+		const ids = idsOf(cut, layout);
+		for (const p of ids) {
+			expect(p.ids).toHaveLength(1);
+			expect(p.layout).toBe(p.ids[0]);
+		}
+		expect(new Set(ids.map((p) => p.layout)).size).toBeGreaterThan(1);
+		// The same lines, in the same order: a layout hides nothing.
+		expect(changed(cut)).toEqual(changed(plain));
+	});
+
+	it("the answer's to read counts the layout's pieces, as the since view shows them", async () => {
+		const layout = split();
+		const answerFor = async (layouts: Map<string, StoredLayout>) => {
+			const since: SincePatchset = {
+				number: 1,
+				revision: ps1.revision,
+				mergeBase: ps1.base,
+				head: ps1.head,
+				startedAt: 0,
+				since: null,
+				shape: null,
+				baseBranch: "main",
+				interdiff: null,
+				snapshot: ps1,
+				states: new Map(
+					ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+				),
+				layouts: new Map(),
+			};
+			const t = { ...ps2, baseBranch: "main", layouts };
+			const traced = await traceRereview(r.path, since, [], t);
+			return answerRereview(traced, since, [], t).answer;
+		};
+		const plain = await answerFor(new Map());
+		const cut = await answerFor(new Map([["c.txt", layout]]));
+		const hunks = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect(cut.files[0]?.pieces).toEqual(hunks.pieces);
+		expect(cut.toRead.clusters).toBe((hunks.pieces ?? []).length);
+		expect(cut.toRead.clusters).toBeGreaterThan(plain.toRead.clusters);
+	});
+
+	it("on a head that is no patch set yet, the pieces cut at the layout its start would carry", async () => {
+		const layout = split();
+		// No layouts of its own: the answer's carried one.
+		const unstarted = await sinceOf(ps2, layout);
+		const started = await sinceOf({
+			...ps2,
+			layouts: new Map([["c.txt", layout]]),
+		});
+		expect((unstarted.pieces ?? []).length).toBeGreaterThan(1);
+		expect(unstarted.pieces).toEqual(started.pieces);
+		// A patch set's own layout wins over the carried one (none: default).
+		const own = await sinceOf({ ...ps2, layouts: new Map() }, layout);
+		expect(own.pieces).toHaveLength(1);
+	});
+});
+
+describe("a since run of two edited lines, its pairs split by the layout (CAR-240)", () => {
+	// PS1 edits line 15; PS2 edits lines 5 and 7 and drops 6: git shows
+	// -5 -6 -7 +5 +7, the page pairs each edit with its old line
+	// (-5 +5 -6 -7 +7). The layout splits after the first pair.
+	const lines = Array.from(
+		{ length: 20 },
+		(_, i) => `const v${i + 1} = ${i + 1};`,
+	);
+	const at = (over: Record<number, string>) =>
+		text(lines.map((l, i) => over[i + 1] ?? l));
+	let r: GitFixture;
+	let ps1: Snapshot;
+	let ps2: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "d.ts": at({}) } },
+			{ message: "ps1", files: { "d.ts": at({ 15: "const v15 = 150;" }) } },
+			{
+				message: "ps2",
+				files: {
+					"d.ts": text(
+						lines
+							.map((l, i) =>
+								i === 4
+									? "const v5 = 500;"
+									: i === 6
+										? "const v7 = 700;"
+										: i === 14
+											? "const v15 = 150;"
+											: l,
+							)
+							.filter((_, i) => i !== 5),
+					),
+				},
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		ps1 = await buildSnapshot(r.path, b0, h1);
+		ps2 = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	it("is two pieces, one per layout cluster, in the hunks and the answer's to read", async () => {
+		const clusters = ps2.files[0]?.clusters ?? [];
+		const edited = clusters.find((c) => c.newStart === 5);
+		if (!edited) throw new Error("no cluster at 5");
+		const o = orderedRows(clusters);
+		// The page's order pairs them.
+		expect(o.rows.slice(0, 5).map(rowKey)).toEqual([
+			"o5",
+			"n5",
+			"o6",
+			"o7",
+			"n6",
+		]);
+		const result = editLayout(
+			o,
+			clusters,
+			null,
+			{ op: "split", from: ["o", 5], to: ["n", 5] },
+			"h",
+		);
+		if (!result.ok || !result.layout) throw new Error("no split");
+		const since: SincePatchset = {
+			number: 1,
+			revision: ps1.revision,
+			mergeBase: ps1.base,
+			head: ps1.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: ps1,
+			states: new Map(
+				ps1.files[0]?.clusters.map((c) => [c.key, { state: "reviewed" }]),
+			),
+			layouts: new Map(),
+		};
+		const answerOf = async (layouts: Map<string, StoredLayout>) => {
+			const t = { ...ps2, baseBranch: "main", layouts };
+			const traced = await traceRereview(r.path, since, [], t);
+			const { answer } = answerRereview(traced, since, [], t);
+			return { answer, hunks: interdiffFileHunks(traced, t, answer, 0) };
+		};
+		const plain = await answerOf(new Map());
+		const cut = await answerOf(new Map([["d.ts", result.layout]]));
+		const ofEdit = (pieces: SincePiece[] | undefined) =>
+			(pieces ?? []).filter((p) => p.key === edited.key);
+		expect(ofEdit(plain.hunks.pieces)).toHaveLength(1);
+		expect(
+			ofEdit(cut.hunks.pieces).map((p) => ({
+				layout: p.layout,
+				old: p.old,
+				new: p.new,
+			})),
+		).toEqual([
+			{ layout: "o5", old: [[5, 6]], new: [[5, 6]] },
+			{ layout: "o6", old: [[6, 8]], new: [[6, 7]] },
+		]);
+		// Each piece's rows: its removals, then its additions.
+		const rows = (cut.hunks.hunks[0]?.lines ?? [])
+			.filter((l) => l.kind !== "context")
+			.map((l) => `${l.kind === "del" ? "-" : "+"}${l.text}`);
+		expect(rows).toEqual([
+			"-const v5 = 5;",
+			"+const v5 = 500;",
+			"-const v6 = 6;",
+			"-const v7 = 7;",
+			"+const v7 = 700;",
+		]);
+		expect(cut.answer.files[0]?.pieces).toEqual(cut.hunks.pieces);
+		expect(cut.answer.toRead.clusters).toBe(plain.answer.toRead.clusters + 1);
 	});
 });

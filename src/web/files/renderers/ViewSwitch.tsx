@@ -7,12 +7,19 @@ import {
 	type Icon,
 	MirrorIcon,
 	StackIcon,
+	TableIcon,
+	WorkflowIcon,
 } from "@primer/octicons-react";
 import { useId } from "react";
 import type { FileSummary } from "../../../shared/types";
 import { Tooltip } from "../../Tooltip";
 import type { CompareMode } from "./image/ImageCompare";
-import { type RendererFile, type RendererId, rendererChoices } from "./index";
+import {
+	type RendererFile,
+	type RendererId,
+	rendererChoices,
+	tableTooLarge,
+} from "./index";
 
 /** One way to see a file: a renderer, and for Image its compare mode. */
 export type ViewId = CompareMode | RendererId;
@@ -55,6 +62,19 @@ const RENDERED: ViewOption = {
 	label: "Rendered",
 	icon: FileIcon,
 };
+const TABLE: ViewOption = {
+	id: "table",
+	renderer: "table",
+	label: "Table",
+	icon: TableIcon,
+};
+/** A Mermaid file's diagrams (CAR-436). */
+const DIAGRAM: ViewOption = {
+	id: "mermaid",
+	renderer: "mermaid",
+	label: "Rendered",
+	icon: WorkflowIcon,
+};
 const OTHERS: Record<"text" | "binary", ViewOption> = {
 	text: { id: "text", renderer: "text", label: "Text", icon: FileCodeIcon },
 	binary: {
@@ -77,10 +97,14 @@ export function viewOptions(file: RendererFile, modes: boolean): ViewOption[] {
 	// Over the size cap: Rendered shown disabled beside Text (CAR-365).
 	if (file.markdownSkipped && choices.length < 2 && !file.binary)
 		return [{ ...RENDERED, disabled: "Too large to render" }, OTHERS.text];
+	if (tableTooLarge(file))
+		return [{ ...TABLE, disabled: "Too large to render" }, OTHERS.text];
 	if (choices.length < 2) return [];
 	const out: ViewOption[] = [];
 	if (choices.includes("image")) out.push(...(modes ? IMAGE_MODES : [IMAGE]));
 	if (choices.includes("markdown")) out.push(RENDERED);
+	if (choices.includes("mermaid")) out.push(DIAGRAM);
+	if (choices.includes("table")) out.push(TABLE);
 	for (const id of ["text", "binary"] as const)
 		if (choices.includes(id)) out.push(OTHERS[id]);
 	return out;

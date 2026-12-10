@@ -1,4 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import {
+	type PresetMarker,
+	parsePresetMarker,
+} from "../shared/preset/marker.js";
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
@@ -35,6 +39,13 @@ export interface PrMeta {
 	headRepo: string;
 	headOid: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
+	/**
+	 * The body's preset marker (CAR-334), when it has one; the body itself
+	 * isn't kept.
+	 */
+	preset?: PresetMarker;
+	/** The head repository is gone (a deleted fork): headRepo is the base's stand-in. */
+	headRepoGone?: true;
 }
 
 const NOT_INSTALLED =
@@ -451,7 +462,7 @@ export async function fetchPrMeta(
 	const v = rec(
 		await prView(
 			ref,
-			"number,title,url,state,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
+			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
 			read,
 		),
 	);
@@ -466,10 +477,11 @@ export async function fetchPrMeta(
 	const headOwner = rec(v.headRepositoryOwner).login;
 	const headName = rec(v.headRepository).name;
 	// A deleted fork has no head repository; the PR head still lives in the base repo.
-	const headRepo =
-		typeof headOwner === "string" && typeof headName === "string"
-			? `${headOwner}/${headName}`
-			: `${ref.owner}/${ref.repo}`;
+	const headKnown =
+		typeof headOwner === "string" && typeof headName === "string";
+	const headRepo = headKnown
+		? `${headOwner}/${headName}`
+		: `${ref.owner}/${ref.repo}`;
 	// The PR's own URL carries GitHub's canonical owner/repo spelling (and
 	// follows renames); use it so every spelling maps to one cache dir and key.
 	const url = typeof v.url === "string" ? v.url : "";
@@ -479,6 +491,7 @@ export async function fetchPrMeta(
 	if (!validOwnerRepo(owner, repo)) {
 		throw new GhError("gh returned an unexpected response for the PR");
 	}
+	const preset = parsePresetMarker(typeof v.body === "string" ? v.body : null);
 	return {
 		owner,
 		repo,
@@ -493,6 +506,8 @@ export async function fetchPrMeta(
 		headRepo,
 		headOid: headRefOid,
 		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
+		...(preset ? { preset } : {}),
+		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
 }
 
@@ -2754,4 +2769,140 @@ async function reviewRequestsWrite(
 		() => null,
 		JSON.stringify({ reviewers: users, team_reviewers: teamSlugs(teams) }),
 	);
+}
+
+/**
+ * What the merge banner reads of PR `ref` (CAR-454), in one GraphQL call:
+ * the repo's allowed methods, the viewer's default and permission, the
+ * PR's merge facts and queue entry, and GitHub's own commit title and
+ * message for a merge and a squash (viewerMergeHeadlineText/BodyText:
+ * the repo's settings applied, as GitHub's merge box prefills them).
+ */
+const MERGE_FACTS_QUERY = `query PrMergeFacts($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    viewerDefaultMergeMethod viewerPermission deleteBranchOnMerge
+    pullRequest(number: $number) {
+      id state isDraft mergeable mergeStateStatus headRefOid viewerDidAuthor
+      reviewDecision
+      headChecks: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      isMergeQueueEnabled isInMergeQueue
+      mergeQueueEntry { position state }
+      viewerCanDeleteHeadRef
+      headRef { id name }
+      mergeHeadline: viewerMergeHeadlineText(mergeType: MERGE)
+      mergeBody: viewerMergeBodyText(mergeType: MERGE)
+      squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
+      squashBody: viewerMergeBodyText(mergeType: SQUASH)
+    }
+  }
+}`;
+
+/** The merge read's answer: the repository node, its pullRequest inside. */
+export async function fetchMergeRead(
+	ref: PrRef,
+	read: ReadSignal = {},
+): Promise<Record<string, unknown>> {
+	return notFoundAsPr(ref, async () => {
+		const out = safeJson(
+			await runGh(
+				[
+					"api",
+					"graphql",
+					"-f",
+					`query=${MERGE_FACTS_QUERY}`,
+					"-f",
+					`owner=${ref.owner}`,
+					"-f",
+					`name=${ref.repo}`,
+					"-F",
+					`number=${ref.number}`,
+				],
+				{ ...read, what: "whether the PR can merge" },
+			),
+		);
+		const repository = rec(rec(out).data).repository;
+		const pr = rec(repository).pullRequest;
+		if (pr === null || typeof pr !== "object" || Array.isArray(pr)) {
+			throw new GhError(`PR ${ref.owner}/${ref.repo}#${ref.number} not found`);
+		}
+		return rec(repository);
+	});
+}
+
+/**
+ * GitHub's refusal of a merge whose expectedHeadOid isn't the PR's head
+ * ("Head branch was modified. Review and try the merge again.",
+ * carbonless-scratch 2026-12-06). Only that: any other refusal shows
+ * GitHub's own words.
+ */
+const HEAD_MOVED = /\bhead branch was modified\b/i;
+
+/** A merge write's refusals: a moved head is "stale" (refresh), others as writeRefusal. */
+const mergeRefusal = (a: WriteAnswer): WriteRefusedError | null =>
+	!transientWrite(a) && HEAD_MOVED.test(a.message)
+		? new WriteRefusedError("The head moved: refresh to see it", "stale")
+		: null;
+
+/**
+ * The GraphQL arguments of a merge write: the query, then each variable as
+ * a raw string field (`-f`: never read as a file or a number, and sent as
+ * GraphQL variables, never into the query text).
+ */
+function graphqlArgs(query: string, vars: Record<string, string>): string[] {
+	const args = ["api", "graphql", "-f", `query=${query}`];
+	for (const [k, v] of Object.entries(vars)) args.push("-f", `${k}=${v}`);
+	return args;
+}
+
+const MERGE_MUTATION = `mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method }) { pullRequest { state } }
+}`;
+const MERGE_MESSAGE_MUTATION = `mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!, $title: String!, $body: String!) {
+  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method, commitHeadline: $title, commitBody: $body }) { pullRequest { state } }
+}`;
+const ENQUEUE_MUTATION = `mutation PrEnqueue($id: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position state } }
+}`;
+const DEQUEUE_MUTATION = `mutation PrDequeue($id: ID!) {
+  dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { id } }
+}`;
+const DELETE_REF_MUTATION = `mutation PrDeleteBranch($ref: ID!) {
+  deleteRef(input: { refId: $ref }) { clientMutationId }
+}`;
+
+/** gh's arguments for each merge write (exported for tests). */
+export const mergeWriteArgs = {
+	merge: (
+		prId: string,
+		head: string,
+		method: string,
+		message?: { title: string; body: string },
+	) =>
+		message
+			? graphqlArgs(MERGE_MESSAGE_MUTATION, {
+					id: prId,
+					head,
+					method,
+					title: message.title,
+					body: message.body,
+				})
+			: graphqlArgs(MERGE_MUTATION, { id: prId, head, method }),
+	enqueue: (prId: string, head: string) =>
+		graphqlArgs(ENQUEUE_MUTATION, { id: prId, head }),
+	dequeue: (prId: string) => graphqlArgs(DEQUEUE_MUTATION, { id: prId }),
+	deleteRef: (refId: string) =>
+		graphqlArgs(DELETE_REF_MUTATION, { ref: refId }),
+};
+
+/**
+ * One merge write (merge, enqueue, dequeue, delete the branch), as the gh
+ * login: GitHub's refusal is a WriteRefusedError with its message (a moved
+ * head "stale"); a GhError when it may have landed (never retried here).
+ */
+export async function postMergeWrite(
+	args: string[],
+	what: string,
+): Promise<void> {
+	await runWrite(args, what, mergeRefusal);
 }

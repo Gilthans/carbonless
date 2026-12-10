@@ -180,19 +180,36 @@ export function remoteImageUrl(raw: string | null): string | null {
  */
 export function failedImageWhy(src: string, from: number | undefined): string {
 	if (from === undefined) return "Not loaded";
+	const route = ownByteRoute(src);
+	if (route === "blob" && sideOf(src) === "old") return "Not at this patch set";
+	// The tree route's old side: the one with `from` (treeBlobUrl).
+	if (
+		route === "tree" &&
+		new URL(src, window.location.href).searchParams.has("from")
+	) {
+		return "Not at this patch set";
+	}
+	return "Not loaded";
+}
+
+const sideOf = (src: string) =>
+	new URL(src, window.location.href).searchParams.get("side");
+
+/**
+ * Which of the review's own byte routes `src` reads (bound to a review or
+ * not, reviewApiPath): the blob route (blobUrl), the tree route
+ * (treeBlobUrl), or neither (a remote image, not a URL).
+ */
+export function ownByteRoute(src: string): "blob" | "tree" | null {
 	try {
 		const url = new URL(src, window.location.href);
-		if (url.origin !== window.location.origin) return "Not loaded";
-		// The blob route, bound to a review or not (reviewApiPath).
-		const blob = /\/api\/(?:r\/[^/]+\/)?files\/\d+\/blob$/.test(url.pathname);
-		if (blob && url.searchParams.get("side") === "old") {
-			return "Not at this patch set";
+		if (url.origin !== window.location.origin) return null;
+		if (/\/api\/(?:r\/[^/]+\/)?files\/\d+\/blob$/.test(url.pathname)) {
+			return "blob";
 		}
-		// The tree route's old side: the one with `from` (treeBlobUrl).
-		const tree = /\/api\/(?:r\/[^/]+\/)?tree\/blob$/.test(url.pathname);
-		if (tree && url.searchParams.has("from")) return "Not at this patch set";
+		if (/\/api\/(?:r\/[^/]+\/)?tree\/blob$/.test(url.pathname)) return "tree";
 	} catch {
 		// Not a URL: not one of ours.
 	}
-	return "Not loaded";
+	return null;
 }

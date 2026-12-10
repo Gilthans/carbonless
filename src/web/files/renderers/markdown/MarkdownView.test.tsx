@@ -9,8 +9,10 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentThread, SpanAgentThread } from "../../../../shared/agent";
+import type { StoredLayout } from "../../../../shared/layout";
 import type { SincePiece } from "../../../../shared/pieces";
 import type {
 	ClusterView,
@@ -19,6 +21,7 @@ import type {
 	PrOverview,
 	ReviewThread,
 	SessionInfo,
+	StateChange,
 } from "../../../../shared/types";
 import {
 	openAgentComposer,
@@ -36,6 +39,7 @@ import type { DiffFind } from "../../DiffBody";
 import { renderedSpanOf } from "../../renderedSpans";
 import type { KindEntry } from "../../since";
 import { placeThreads, sinceEarlier, sinceLeft } from "../../threadPlacement";
+import { drawInline } from "../mermaid/drawMermaid";
 import { type DocFixture, docFixture, type Edit } from "./docFixture";
 import type { ImageFile } from "./images";
 import { MarkdownView } from "./MarkdownView";
@@ -47,6 +51,27 @@ vi.mock("./renderBlocks", async (importOriginal) => {
 	const real = await importOriginal<typeof import("./renderBlocks")>();
 	return { ...real, renderBlocks: vi.fn(real.renderBlocks) };
 });
+
+// Mermaid can't lay out in jsdom: its drawing is the test's (CAR-511).
+vi.mock("../mermaid/drawMermaid", () => ({
+	drawMermaid: vi.fn(async (source: string) => ({
+		src: `data:image/svg+xml,${encodeURIComponent(source)}`,
+		width: 400,
+		height: 200,
+	})),
+	drawInline: vi.fn(async (before: string, after: string) =>
+		after.includes("sequenceDiagram")
+			? {
+					fallback:
+						"Inline diff only supported for flowcharts and state diagrams (this is sequence)",
+				}
+			: {
+					src: `data:image/svg+xml,${encodeURIComponent(`${before}|${after}`)}`,
+					width: 500,
+					height: 200,
+				},
+	),
+}));
 
 // Spied on, still the aligner: it runs again only when the tables may differ.
 vi.mock("./tableAlign", async (importOriginal) => {
@@ -162,6 +187,8 @@ type ShowOpts = {
 	readOnly?: boolean;
 	onShowText?: () => void;
 	onToggle?: (c: ClusterView, piece?: unknown) => void;
+	/** A layout cluster's box (CAR-240): without it, the git clusters' boxes. */
+	onMark?: (changes: StateChange[]) => void;
 	onSinceMark?: (p: SincePiece, cross: boolean) => void;
 	sideBySide?: boolean;
 	/** The PR's review threads on the viewed head, placed as FileDiff places them. */
@@ -237,6 +264,7 @@ function show(fx: DocFixture, opts: ShowOpts = {}) {
 					readOnly={o.readOnly}
 					onToggle={o.onToggle ?? (() => {})}
 					onCrossOff={() => {}}
+					onMark={o.onMark}
 					view={<span>switch</span>}
 					onShowText={o.onShowText ?? (() => {})}
 					from={o.from}
@@ -749,6 +777,260 @@ describe("MarkdownView, full diff", () => {
 	});
 });
 
+describe("MarkdownView, a custom cluster layout (CAR-240)", () => {
+	// README.md's one hunk: three added paragraphs, lines 3-7.
+	const R_OLD = ["# Readme", ""];
+	const R_NEW = [
+		"# Readme",
+		"",
+		"Alpha para.",
+		"",
+		"Beta para.",
+		"",
+		"Gamma para.",
+	];
+	const R_EDITS: Edit[] = [{ key: "k1", new: [3, 8] }];
+	const split: StoredLayout = {
+		cuts: [
+			{ o: null, n: 5, by: "h" },
+			{ o: null, n: 7, by: "h" },
+		],
+		joins: [],
+	};
+	const laidOut = (fx: DocFixture, layout: StoredLayout): DocFixture => ({
+		...fx,
+		file: { ...fx.file, layout },
+	});
+
+	it("a split hunk shows a box per layout cluster; ticking one marks only its lines", async () => {
+		const onMark = vi.fn();
+		const onToggle = vi.fn();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split), {
+			onMark,
+			onToggle,
+		});
+		const root = await doc();
+		expectCoverage(root, ["layout:n3", "layout:n5", "layout:n7"]);
+		expect(rowOf(root, "layout:n5")?.textContent).toContain("Beta para.");
+		fireEvent.click(
+			boxOf(root, "layout:n5")?.querySelector("input") as HTMLInputElement,
+		);
+		expect(onToggle).not.toHaveBeenCalled();
+		expect(onMark).toHaveBeenCalledWith([
+			{ key: "k1", state: "unreviewed", reviewedLines: [[2, 4]] },
+		]);
+	});
+
+	it("the default layout, or no onMark, keeps the git clusters' boxes", async () => {
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split));
+		expectCoverage(await doc(), ["k1"]);
+		cleanup();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), { cuts: [], joins: [] }), {
+			onMark: () => {},
+		});
+		expectCoverage(await doc(), ["k1"]);
+	});
+
+	it("a custom boundary renders as a default one (owner, 2026-12-06)", async () => {
+		// The same three paragraphs: three git clusters, against one cut twice.
+		// Ids aside, and the unit each box and row names (a key, not drawn).
+		const markup = async () =>
+			(await doc()).outerHTML.replace(
+				/ (id|aria-describedby|aria-labelledby|data-unit|data-units)="[^"]*"/g,
+				"",
+			);
+		show(
+			docFixture(R_OLD, R_NEW, [
+				{ key: "k1", new: [3, 5] },
+				{ key: "k2", new: [5, 7] },
+				{ key: "k3", new: [7, 8] },
+			]),
+			{ onMark: () => {} },
+		);
+		const byDefault = await markup();
+		cleanup();
+		show(laidOut(docFixture(R_OLD, R_NEW, R_EDITS), split), {
+			onMark: () => {},
+		});
+		const root = await doc();
+		expectCoverage(root, ["layout:n3", "layout:n5", "layout:n7"]);
+		expect(await markup()).toEqual(byDefault);
+	});
+
+	// Two edited paragraphs with an unchanged one between, joined into one.
+	const J_OLD = [
+		"# T",
+		"",
+		"Alpha old.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega old.",
+	];
+	const J_NEW = [
+		"# T",
+		"",
+		"Alpha new.",
+		"",
+		"Middle stays.",
+		"",
+		"Omega new.",
+	];
+	const J_EDITS: Edit[] = [
+		{ key: "k1", old: [3, 4], new: [3, 4] },
+		{ key: "k2", old: [7, 8], new: [7, 8] },
+	];
+	const joined: StoredLayout = {
+		cuts: [],
+		joins: [{ after: ["n", 3], before: ["o", 7], by: "h" }],
+	};
+
+	for (const sideBySide of [false, true]) {
+		it(`a cluster joined across an unchanged block: one box, the block drawn unchanged (${sideBySide ? "side by side" : "unified"})`, async () => {
+			const onMark = vi.fn();
+			show(laidOut(docFixture(J_OLD, J_NEW, J_EDITS), joined), {
+				onMark,
+				sideBySide,
+			});
+			const root = await doc();
+			expectCoverage(root, ["layout:o3"]);
+			const middle = [
+				...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]'),
+			].filter((r) => r.textContent?.includes("Middle stays."));
+			expect(middle).toHaveLength(1);
+			const row = middle[0] as HTMLElement;
+			expect(row).toHaveAttribute("data-tone", "same");
+			expect(row.querySelector(".md-new")).toBeNull();
+			// One block (owner, 2026-12-06, "(c)"): the unchanged block sits on
+			// the cluster's bar, untinted; one box, on its first part.
+			expect(row).toHaveAttribute("data-inside", "unreviewed");
+			for (const body of row.querySelectorAll(".md-body")) {
+				expect(body.classList.contains("md-bar-unreviewed")).toBe(true);
+				expect(body.classList.contains("md-changed")).toBe(false);
+			}
+			// One bar for the whole cluster: its parts' bars in its state too.
+			const parts = [
+				...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]'),
+			].filter((r) => r.getAttribute("data-tone") === "changed");
+			expect(parts).toHaveLength(2);
+			for (const part of parts) {
+				for (const body of part.querySelectorAll(".md-body.md-changed")) {
+					expect(body.classList.contains("md-bar-unreviewed")).toBe(true);
+				}
+			}
+			expect(root.querySelectorAll('[data-testid="md-box"]')).toHaveLength(1);
+			// Blocks outside the cluster stay off its bar.
+			for (const r of root.querySelectorAll<HTMLElement>(
+				'[data-testid="md-block"][data-tone="same"]',
+			)) {
+				if (r === row) continue;
+				expect(r).not.toHaveAttribute("data-inside");
+			}
+			if (sideBySide) {
+				expect(
+					row.querySelector('[data-col="old"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+				expect(
+					row.querySelector('[data-col="new"]:not(.md-gutter)')?.textContent,
+				).toContain("Middle stays.");
+			}
+			fireEvent.click(
+				boxOf(root, "layout:o3")?.querySelector("input") as HTMLInputElement,
+			);
+			expect(onMark).toHaveBeenCalledWith([
+				{ key: "k1", state: "reviewed" },
+				{ key: "k2", state: "reviewed" },
+			]);
+		});
+	}
+
+	/** Every changed line as `key:index`, as a tick would mark it. */
+	const linesOf = (fx: DocFixture) =>
+		fx.file.clusters.flatMap((c) =>
+			Array.from({ length: c.lines }, (_, i) => `${c.key}:${i}`),
+		);
+	const marked = (c: ClusterView, ch: StateChange): string[] => {
+		if (ch.state === "reviewed")
+			return Array.from({ length: c.lines }, (_, i) => `${ch.key}:${i}`);
+		return (ch.reviewedLines ?? []).flatMap(([s, e]) =>
+			Array.from({ length: e - s }, (_, i) => `${ch.key}:${s + i}`),
+		);
+	};
+
+	it("property: under any stored layout, every changed line is in exactly one box", async () => {
+		const base = docFixture(OLD, NEW, EDITS);
+		const span = (side: "o" | "n", r?: [number, number]) =>
+			r
+				? Array.from({ length: r[1] - r[0] }, (_, i): ["o" | "n", number] => [
+						side,
+						r[0] + i,
+					])
+				: [];
+		const rows = EDITS.flatMap((e) => [
+			...span("o", e.old),
+			...span("n", e.new),
+		]);
+		// Named rows, and some no changed line is (a forged or stale layout).
+		const rowArb = fc.oneof(
+			fc.constantFrom(...rows),
+			fc.tuple(
+				fc.constantFrom("o" as const, "n" as const),
+				fc.integer({ min: -2, max: 40 }),
+			),
+		);
+		const layoutArb = fc.record({
+			cuts: fc.array(
+				rowArb.chain((r) =>
+					fc.record({
+						o: fc.constantFrom(r[0] === "o" ? r[1] : null, null),
+						n: fc.constantFrom(r[0] === "n" ? r[1] : null, 5, null),
+						by: fc.constant("h"),
+					}),
+				),
+				{
+					maxLength: 8,
+				},
+			),
+			joins: fc.array(
+				fc.oneof(
+					fc.integer({ min: 1, max: rows.length - 1 }).map((i) => ({
+						after: rows[i - 1] as ["o" | "n", number],
+						before: rows[i] as ["o" | "n", number],
+						by: "h",
+					})),
+					fc.record({ after: rowArb, before: rowArb, by: fc.constant("h") }),
+				),
+				{ maxLength: 6 },
+			),
+		});
+		const byKey = new Map(base.file.clusters.map((c) => [c.key, c]));
+		await fc.assert(
+			fc.asyncProperty(layoutArb, async (layout) => {
+				cleanup();
+				const ticks: string[] = [];
+				const onShowText = vi.fn();
+				show(laidOut(base, layout as StoredLayout), {
+					onShowText,
+					onToggle: (c) =>
+						ticks.push(...marked(c, { key: c.key, state: "reviewed" })),
+					onMark: (changes) => {
+						for (const ch of changes)
+							ticks.push(...marked(byKey.get(ch.key) as ClusterView, ch));
+					},
+				});
+				const root = await doc();
+				expect(onShowText).not.toHaveBeenCalled();
+				for (const box of root.querySelectorAll<HTMLInputElement>(
+					'[data-testid="md-box"] input[type="checkbox"]',
+				))
+					fireEvent.click(box);
+				expect([...ticks].sort()).toEqual([...linesOf(base)].sort());
+			}),
+			{ numRuns: 25 },
+		);
+	});
+});
+
 describe("MarkdownView: gallery #61 lists.md, full diff and since view", () => {
 	const LOLD = [
 		"- Set up a Tidewater account with the crew role", // 1
@@ -896,7 +1178,10 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 			const removed = row?.querySelector("del.md-del img");
 			expect(removed).not.toBeNull();
 			removed?.dispatchEvent(new Event("error"));
-			expect(row?.querySelector("del.md-del img")).toBeNull();
+			// Its HEAD said why (not a 409): still.
+			await waitFor(() =>
+				expect(row?.querySelector("del.md-del img")).toBeNull(),
+			);
 			const still = row?.querySelector("del.md-del .md-local-image");
 			expect(still).toHaveAttribute("title", why);
 			expect(still).toHaveAttribute(
@@ -915,7 +1200,44 @@ describe("MarkdownView: gallery #61 images, full diff and since view (CAR-167 QA
 		);
 		const row = rowOf(await doc(), "p:0:0");
 		row?.querySelector("ins.md-ins img")?.dispatchEvent(new Event("error"));
-		expect(row?.querySelector("ins.md-ins img")).toBeNull();
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")).toBeNull(),
+		);
+		expect(row?.querySelector("ins.md-ins .md-local-image")).toHaveAttribute(
+			"title",
+			"Not loaded",
+		);
+	});
+
+	it("an image of the review's own that answers 409 (its session replaced) reads the review again and is asked once more, its skeleton kept; a second failure is still (CAR-489)", async () => {
+		const files = FILES.map((f) => ({ ...f, status: "modified" as const }));
+		const { client } = show(
+			docFixture(IOLD, INEW, imgEdit, { path: "md/images.md" }),
+			{ files },
+		);
+		// The image's HEAD answers 409: the session doesn't know the revision.
+		const served = globalThis.fetch;
+		vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+			init?.method === "HEAD"
+				? Promise.resolve(new Response(null, { status: 409 }))
+				: served(input, init),
+		);
+		const refetch = vi.spyOn(client, "refetchQueries");
+		const row = rowOf(await doc(), "img");
+		const img = row?.querySelector("ins.md-ins img");
+		const src = img?.getAttribute("src") ?? "";
+		expect(src).toContain("/blob?");
+		img?.dispatchEvent(new Event("error"));
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")?.getAttribute("src")).toBe(
+				`${src}&again=1`,
+			),
+		);
+		expect(refetch).toHaveBeenCalled();
+		row?.querySelector("ins.md-ins img")?.dispatchEvent(new Event("error"));
+		await waitFor(() =>
+			expect(row?.querySelector("ins.md-ins img")).toBeNull(),
+		);
 		expect(row?.querySelector("ins.md-ins .md-local-image")).toHaveAttribute(
 			"title",
 			"Not loaded",
@@ -2272,5 +2594,187 @@ describe("MarkdownView: a text selection's span (CAR-356)", () => {
 			startLine: 3,
 			line: 3,
 		});
+	});
+});
+
+describe("MarkdownView: a changed ```mermaid fence (CAR-511)", () => {
+	const fence = (...body: string[]) => ["```mermaid", ...body, "```"];
+	const MOLD = [
+		"# Flow", // 1
+		"",
+		...fence("graph TD", "  A --> B"), // 3-6
+		"",
+		...fence("sequenceDiagram", "  A->>B: hi"), // 8-11
+		"",
+		...fence("graph LR", "  Same --> Kept"), // 13-16
+	];
+	const MNEW = [
+		"# Flow", // 1
+		"",
+		...fence("graph TD", "  A --> C"), // 3-6
+		"",
+		...fence("sequenceDiagram", "  A->>B: hello"), // 8-11
+		"",
+		...fence("graph LR", "  Same --> Kept"), // 13-16
+		"",
+		...fence("graph TD", "  Added --> Node"), // 18-21
+	];
+	const MEDITS: Edit[] = [
+		{ key: "f1", old: [5, 6], new: [5, 6] },
+		{ key: "f2", old: [10, 11], new: [10, 11] },
+		{ key: "f3", new: [17, 22] },
+	];
+	const inlineOf = (row: HTMLElement) =>
+		row.querySelector('[data-testid="md-mermaid-inline"]');
+	const fencesOf = (row: HTMLElement) =>
+		[...row.querySelectorAll('[data-testid="md-mermaid"]')].map((f) =>
+			decodeURIComponent(
+				f.querySelector("img")?.getAttribute("src")?.split(",")[1] ?? "",
+			),
+		);
+	const sameRowWith = (root: HTMLElement, text: string) =>
+		[...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]')].find(
+			(r) => r.textContent?.includes(text),
+		) as HTMLElement;
+	afterEach(() => vi.mocked(drawInline).mockClear());
+
+	it("unified: a changed flowchart fence draws once, merged; its source stays, old struck and new; the boxes are the file's", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const row = rowOf(root, "f1") as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(vi.mocked(drawInline)).toHaveBeenCalledWith(
+			expect.stringContaining("A --> B"),
+			expect.stringContaining("A --> C"),
+		);
+		// Neither side's own drawing: the merged one takes their place.
+		expect(fencesOf(row)).toEqual([]);
+		expect(row.querySelector(".md-old pre")).toHaveTextContent("A --> B");
+		expect(row.querySelector(".md-new pre")).toHaveTextContent("A --> C");
+		expect(row.querySelector('[data-testid="mermaid-inline-fallback"]')).toBe(
+			null,
+		);
+		expectCoverage(root, ["f1", "f2", "f3"]);
+	});
+
+	it("unified: a type Inline can't merge shows before and after, saying why on top", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const row = rowOf(root, "f2") as HTMLElement;
+		await waitFor(() =>
+			expect(
+				row.querySelector('[data-testid="mermaid-inline-fallback"]'),
+			).toHaveTextContent("this is sequence"),
+		);
+		const sides = [...row.querySelectorAll('[data-testid="mermaid-diagram"]')];
+		expect(
+			sides.map((d) => d.querySelector("figcaption")?.textContent),
+		).toEqual(["before", "after"]);
+		expect(inlineOf(row)).toBeNull();
+	});
+
+	it("unchanged and added fences keep their look: one plain drawing each, the added one in its green row", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const added = rowOf(root, "f3") as HTMLElement;
+		expect(added).toHaveAttribute("data-tone", "added");
+		await waitFor(() => expect(fencesOf(added)).toHaveLength(1));
+		expect(fencesOf(added)[0]).toContain("Added --> Node");
+		expect(inlineOf(added)).toBeNull();
+		const same = sameRowWith(root, "Same --> Kept");
+		expect(same).toHaveAttribute("data-tone", "same");
+		await waitFor(() => expect(fencesOf(same)).toHaveLength(1));
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalledWith(
+			expect.stringContaining("Same"),
+			expect.anything(),
+		);
+	});
+
+	it("side by side: each column draws its own side's fence, no merge", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS), { sideBySide: true });
+		const root = await doc();
+		const row = rowOf(root, "f1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(2));
+		const [before = "", after = ""] = fencesOf(row);
+		expect(before).toContain("A --> B");
+		expect(after).toContain("A --> C");
+		expect(inlineOf(row)).toBeNull();
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalled();
+	});
+
+	it("a changed fence inside a list item (its words marked) still draws: merged unified, each side in its column", async () => {
+		const LOLD = [
+			"- item",
+			"",
+			"  ```mermaid",
+			"  graph TD",
+			"    A --> B",
+			"  ```",
+		];
+		const LNEW = [
+			"- item",
+			"",
+			"  ```mermaid",
+			"  graph TD",
+			"    A --> C",
+			"  ```",
+		];
+		const fx = docFixture(LOLD, LNEW, [
+			{ key: "l1", old: [5, 6], new: [5, 6] },
+		]);
+		show(fx);
+		let root = await doc();
+		let row = rowOf(root, "l1") as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(fencesOf(row)).toEqual([]);
+		cleanup();
+		show(fx, { sideBySide: true });
+		root = await doc();
+		row = rowOf(root, "l1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(2));
+	});
+
+	it("a changed row with no pair (one fence edited, one added beside it): every fence still draws on its own, none merged", async () => {
+		const POLD = ["# Flow", "", ...fence("graph TD", "  Login --> Auth")];
+		const PNEW = [
+			"# Flow",
+			"",
+			...fence("graph TD", "  Login --> Verify"),
+			"",
+			...fence("graph TD", "  Pack --> Ship"),
+		];
+		const fx = docFixture(POLD, PNEW, [
+			{ key: "p1", old: [5, 7], new: [5, 12] },
+		]);
+		show(fx);
+		const root = await doc();
+		const row = rowOf(root, "p1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(3));
+		const drawn = fencesOf(row);
+		expect(drawn.some((d) => d.includes("Login --> Auth"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Login --> Verify"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Pack --> Ship"))).toBe(true);
+		expect(inlineOf(row)).toBeNull();
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalled();
+		expectCoverage(root, ["p1"]);
+	});
+
+	it("since view: before is the compared patch set's fence", async () => {
+		const fx = docFixture(MOLD, MNEW, MEDITS, { since: true });
+		show(fx, { from: 1 });
+		const root = await doc();
+		const key = (fx.hunks.pieces ?? []).map((p) => `p:${p.hunk}:${p.line}`)[0];
+		const row = rowOf(root, key as string) as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(vi.mocked(drawInline)).toHaveBeenCalledWith(
+			expect.stringContaining("A --> B"),
+			expect.stringContaining("A --> C"),
+		);
 	});
 });

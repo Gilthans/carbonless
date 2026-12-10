@@ -113,3 +113,12 @@ export async function seenSettled(reviewId?: string): Promise<void> {
 			: [writing.get(reviewId)].filter((w) => w !== undefined);
 	await Promise.all(pending.map((w) => w.done));
 }
+
+/**
+ * Copies review `from`'s note to review `to` (a Reset to preset's new
+ * review, CAR-334); nothing when `from` has none.
+ */
+export async function copySeen(from: string, to: string): Promise<void> {
+	const seen = await readSeen(from);
+	if (seen) await writeSeen(to, seen.head, seen.at);
+}

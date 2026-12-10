@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { ask, CALC, expect, fixture, openFile, row, test } from "./agent-ui";
 import { expectNoPageOverflow, fileSection } from "./files-ui";
+import { reloadClosed } from "./fixtures";
 
 // Its own crb serve: the agent config and its fake ACP agent.
 test.use({ crbServer: "own" });
@@ -100,7 +101,7 @@ test("an agent thread moved like a review thread: the chip, Undo focused, a relo
 	const undo = moved.getByRole("button", { name: "Undo move" });
 	await expect(undo).toBeFocused();
 	// A reload keeps it.
-	await page.reload();
+	await reloadClosed(page);
 	const again = fileSection(page, CALC);
 	await again.getByRole("button", { name: "Expand file" }).click();
 	const reopened = await openOn(again, page, 7);

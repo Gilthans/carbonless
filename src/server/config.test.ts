@@ -12,6 +12,7 @@ import type { AgentConfig } from "../shared/agent.js";
 import {
 	ConfigUnreadableError,
 	DEFAULT_CONFIG,
+	presetRepos,
 	readConfig,
 	saveUpdateAutoInstall,
 	saveUpdateChannel,
@@ -71,6 +72,22 @@ describe("config", () => {
 			},
 			problems: [],
 		});
+	});
+
+	it("presets.repos: owner/repo lowercased, bad ones dropped; absent is none (CAR-334)", async () => {
+		write(JSON.stringify({ presets: { repos: ["Acme/W", "bad", "acme/w"] } }));
+		const read = await readConfig();
+		expect(read.config.presets).toEqual({ repos: ["acme/w"] });
+		expect(read.problems).toEqual([
+			'presets.repos: "bad" is not owner/repo; dropped',
+		]);
+		expect(presetRepos(read.config)).toEqual(["acme/w"]);
+		write(JSON.stringify({}));
+		expect(presetRepos((await readConfig()).config)).toEqual([]);
+		write(JSON.stringify({ presets: "x" }));
+		const bad = await readConfig();
+		expect(presetRepos(bad.config)).toEqual([]);
+		expect(bad.problems).toEqual(["presets must be an object; using none"]);
 	});
 
 	it("bad JSON: the defaults, and says so", async () => {

@@ -18,7 +18,18 @@ import {
 	isArtifactMediaType,
 	isArtifactPath,
 } from "../../shared/artifacts.js";
-import { GLOSSARY_LIMITS, glossaryProblem } from "../../shared/glossary.js";
+import {
+	BOOK_LIMITS,
+	GLOSSARY_LIMITS,
+	glossaryProblem,
+} from "../../shared/glossary.js";
+import {
+	type LayoutCut,
+	type LayoutJoin,
+	type LayoutRow,
+	MAX_LAYOUT_BY,
+	MAX_LAYOUT_ENTRIES,
+} from "../../shared/layout.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import {
 	MAX_GITHUB_THREAD_ID,
@@ -288,6 +299,43 @@ interface MarksCarriedEvent extends EventBase {
 }
 
 /**
+ * A reviewer's or agent's cluster layout of file `path` in patch set
+ * `patchset` (its snapshot id): the cuts and joins that replace the default
+ * clustering (CAR-240; spec 2026-11-22-cluster-layout-design.md). The latest
+ * event for a (patchset, path) wins; both `null` returns the file to the
+ * default layout. It holds boundaries before named rows, never lines or a
+ * state: a layout cannot mark anything reviewed. `agent` is required when
+ * `by` is "ai". Only `by: "human"` or `"ai"`.
+ */
+interface ClusterLayoutEvent extends EventBase {
+	type: "cluster-layout";
+	patchset: string;
+	path: string;
+	cuts: LayoutCut[] | null;
+	joins: LayoutJoin[] | null;
+	agent?: AgentIdentity;
+}
+
+/** One file's layout carried to a new patch set. */
+export interface LayoutCarriedFile {
+	path: string;
+	cuts: LayoutCut[];
+	joins: LayoutJoin[];
+}
+
+/**
+ * The engine's carry of cluster layouts from patch set `from` to `to`
+ * (CAR-240). Only `by: "auto"`. Packed across events under
+ * MAX_LAYOUT_CARRIED_ENTRIES like `marks-carried`.
+ */
+export interface LayoutCarriedEvent extends EventBase {
+	type: "layout-carried";
+	from: number;
+	to: number;
+	files: LayoutCarriedFile[];
+}
+
+/**
  * A thread placed in a patch set by the reviewer (or an AI), overriding the
  * engine's own placement. `engine` is the tracer's version at the time.
  */
@@ -554,6 +602,21 @@ interface ArtifactAttachedEvent extends EventBase {
 	agent?: AgentIdentity;
 }
 
+/**
+ * A glossary book (CAR-377), in `refs/crb/books/<book-id>` of the user's
+ * private books repo: a `book-named` creates it (the first) or renames it;
+ * `book-deleted` hides it everywhere until a `book-restored`. Its entries
+ * are glossary events in the same ref. See docs/review-data-storage.md
+ * ("Books").
+ */
+interface BookNamedEvent extends EventBase {
+	type: "book-named";
+	/** 1–60 characters (BOOK_LIMITS.name). */
+	name: string;
+	/** Required when by === "ai". */
+	agent?: AgentIdentity;
+}
+
 /** Hides a version (its event stays in history). */
 interface ArtifactRemovedEvent extends EventBase {
 	type: "artifact-removed";
@@ -566,6 +629,44 @@ export type ArtifactEvent = (ArtifactAttachedEvent | ArtifactRemovedEvent) & {
 	by: "human" | "ai";
 };
 
+interface BookDeletedEvent extends EventBase {
+	type: "book-deleted";
+	agent?: AgentIdentity;
+}
+
+interface BookRestoredEvent extends EventBase {
+	type: "book-restored";
+	agent?: AgentIdentity;
+}
+
+export type BookEvent = (
+	| BookNamedEvent
+	| BookDeletedEvent
+	| BookRestoredEvent
+) & { by: "human" | "ai" };
+
+/**
+ * A review's glossary ref uses a book (CAR-377), or stops using it: the
+ * fold's order of adds is the clash precedence.
+ */
+interface GlossaryBookAddedEvent extends EventBase {
+	type: "glossary-book-added";
+	/** The book's id: a lowercase ULID. */
+	book: string;
+	agent?: AgentIdentity;
+}
+
+interface GlossaryBookRemovedEvent extends EventBase {
+	type: "glossary-book-removed";
+	book: string;
+	agent?: AgentIdentity;
+}
+
+export type GlossaryBookEvent = (
+	| GlossaryBookAddedEvent
+	| GlossaryBookRemovedEvent
+) & { by: "human" | "ai" };
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -577,6 +678,8 @@ export type CrbEvent =
 	| SplitCarriedEvent
 	| LineMarksEvent
 	| MarksCarriedEvent
+	| ClusterLayoutEvent
+	| LayoutCarriedEvent
 	| ThreadPlacedEvent
 	| ThreadMovedEvent
 	| ThreadMoveUndoneEvent
@@ -585,7 +688,9 @@ export type CrbEvent =
 	| InboxEvent
 	| AgentEvent
 	| GlossaryEvent
-	| ArtifactEvent;
+	| ArtifactEvent
+	| BookEvent
+	| GlossaryBookEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -707,6 +812,36 @@ export function packCarries(
 ): MarksCarriedEntry[][] {
 	return pack(entries, rangeCount);
 }
+/**
+ * At most this many cuts and joins in all the files of one `layout-carried`
+ * event (a file holds at most MAX_LAYOUT_ENTRIES); writers split with
+ * `packLayoutCarries`.
+ */
+export const MAX_LAYOUT_CARRIED_ENTRIES = 20_000;
+
+/** Carried layout files as the `files` of one `layout-carried` event or more, each under the caps. */
+export function packLayoutCarries(
+	files: LayoutCarriedFile[],
+): LayoutCarriedFile[][] {
+	return pack(files, (f) => f.cuts.length + f.joins.length).flatMap((group) => {
+		// `pack` caps by ranges against MAX_EVENT_RANGES; this cap is smaller.
+		const out: LayoutCarriedFile[][] = [];
+		let current: LayoutCarriedFile[] = [];
+		let n = 0;
+		for (const f of group) {
+			const c = f.cuts.length + f.joins.length;
+			if (current.length > 0 && n + c > MAX_LAYOUT_CARRIED_ENTRIES) {
+				out.push(current);
+				current = [];
+				n = 0;
+			}
+			current.push(f);
+			n += c;
+		}
+		if (current.length > 0) out.push(current);
+		return out;
+	});
+}
 /** A carry's content check (lineMarks.ts contentHash). */
 const CHECK = /^[0-9a-f]{16}$/;
 const SIDES: readonly string[] = ["LEFT", "RIGHT"];
@@ -751,7 +886,13 @@ export function newEvent<T extends CrbEventType>(
 	by: By = "human",
 	/** Milliseconds since epoch; defaults to now. */
 	ts: number = Date.now(),
+	/**
+	 * Informational only (the fold ignores it), merged over the payload's
+	 * own: e.g. a preset's tag (CAR-334).
+	 */
+	details?: Record<string, unknown>,
 ): EventOf<T> {
+	const own = (payload as { details?: Record<string, unknown> }).details;
 	return {
 		v: 1,
 		id: nextUlid(ts).toLowerCase(),
@@ -760,16 +901,26 @@ export function newEvent<T extends CrbEventType>(
 		by,
 		actor,
 		...payload,
+		...(details ? { details: { ...own, ...details } } : {}),
 	} as unknown as EventOf<T>;
 }
 
 /** Throws unless the event follows the write rules and readers would keep it. */
-/** The longest `line-marks` or `marks-carried` event a writer writes (JSON bytes). */
+/**
+ * The longest `line-marks`, `marks-carried`, `cluster-layout` or
+ * `layout-carried` event a writer writes (JSON bytes).
+ */
 const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+const SIZE_CAPPED = new Set<CrbEvent["type"]>([
+	"line-marks",
+	"marks-carried",
+	"cluster-layout",
+	"layout-carried",
+]);
 
 export function validateForWrite(e: CrbEvent): void {
 	if (
-		(e.type === "line-marks" || e.type === "marks-carried") &&
+		SIZE_CAPPED.has(e.type) &&
 		Buffer.byteLength(JSON.stringify(e)) > MAX_EVENT_BYTES
 	) {
 		throw new Error(`Refusing to write a ${e.type} event over its size cap`);
@@ -796,6 +947,17 @@ export function validateForWrite(e: CrbEvent): void {
 		e.by !== "auto"
 	) {
 		throw new Error(`${e.type} events must be written by auto (the engine)`);
+	}
+	if (e.type === "cluster-layout" && e.by !== "human" && e.by !== "ai") {
+		throw new Error("cluster-layout events must be written by a human or ai");
+	}
+	if (e.type === "cluster-layout" && e.by === "ai" && !e.agent) {
+		throw new Error("cluster-layout events by ai must name their agent");
+	}
+	if (e.type === "layout-carried" && e.by !== "auto") {
+		throw new Error(
+			"layout-carried events must be written by auto (the engine)",
+		);
 	}
 	if (e.type === "thread-placed" && e.by === "auto") {
 		throw new Error("thread-placed events must be written by a human or ai");
@@ -917,6 +1079,62 @@ function parseLineSides(
 		out[side] = ranges;
 	}
 	return out.old || out.new ? out : null;
+}
+
+/** A layout never holds a state: any of these fields drops the event. */
+const hasMarkField = (o: Obj): boolean =>
+	"state" in o || "lines" in o || "reviewed" in o;
+
+/** A layout row: `["o"|"n", positive safe integer]`. */
+function parseLayoutRow(raw: unknown): LayoutRow | null {
+	if (
+		!Array.isArray(raw) ||
+		raw.length !== 2 ||
+		(raw[0] !== "o" && raw[0] !== "n") ||
+		!isPosInt(raw[1])
+	) {
+		return null;
+	}
+	return [raw[0], raw[1]];
+}
+
+/** A cut's side: a line number, or null (the run's end on that side). */
+const parseCutSide = (raw: unknown): number | null | undefined =>
+	raw === null ? null : isPosInt(raw) ? raw : undefined;
+
+/** A cut's or join's author: non-empty, at most MAX_LAYOUT_BY code points. */
+const isLayoutBy = (by: unknown): by is string =>
+	isStr(by) && [...by].length <= MAX_LAYOUT_BY;
+
+/**
+ * The `cuts` and `joins` of a layout, ≤ MAX_LAYOUT_ENTRIES in all, or null
+ * when anything is malformed. (Both `null` is the caller's reset.)
+ */
+function parseLayoutEntries(
+	cuts: unknown,
+	joins: unknown,
+): { cuts: LayoutCut[]; joins: LayoutJoin[] } | null {
+	if (!Array.isArray(cuts) || !Array.isArray(joins)) return null;
+	if (cuts.length + joins.length > MAX_LAYOUT_ENTRIES) return null;
+	const outCuts: LayoutCut[] = [];
+	for (const c of cuts) {
+		if (!isObj(c) || hasMarkField(c)) return null;
+		const o = parseCutSide(c.o);
+		const n = parseCutSide(c.n);
+		if (o === undefined || n === undefined || (o === null && n === null))
+			return null;
+		if (!isLayoutBy(c.by)) return null;
+		outCuts.push({ o, n, by: c.by });
+	}
+	const outJoins: LayoutJoin[] = [];
+	for (const j of joins) {
+		if (!isObj(j) || hasMarkField(j)) return null;
+		const after = parseLayoutRow(j.after);
+		const before = parseLayoutRow(j.before);
+		if (!after || !before || !isLayoutBy(j.by)) return null;
+		outJoins.push({ after, before, by: j.by });
+	}
+	return { cuts: outCuts, joins: outJoins };
 }
 
 /** Returns a clean copy holding only known fields, or null to skip it. */
@@ -1208,6 +1426,51 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			}
 			return { ...base, type: "marks-carried", from, to, files: out };
 		}
+		case "cluster-layout": {
+			// Fail safe: a layout is a decision, a human's or an AI's.
+			if (base.by === "auto" || hasMarkField(raw)) return null;
+			const { patchset, path, cuts, joins, agent } = raw;
+			if (!isStr(patchset) || !isStr(path)) return null;
+			const identity = agent === undefined ? undefined : parseIdentity(agent);
+			if (identity === null || (base.by === "ai" && !identity)) return null;
+			let outCuts: LayoutCut[] | null = null;
+			let outJoins: LayoutJoin[] | null = null;
+			if (cuts !== null || joins !== null) {
+				const parsed = parseLayoutEntries(cuts, joins);
+				if (!parsed) return null;
+				outCuts = parsed.cuts;
+				outJoins = parsed.joins;
+			}
+			return {
+				...base,
+				type: "cluster-layout",
+				patchset,
+				path,
+				cuts: outCuts,
+				joins: outJoins,
+				...(identity ? { agent: identity } : {}),
+			};
+		}
+		case "layout-carried": {
+			// Fail safe: only the engine carries.
+			if (base.by !== "auto" || hasMarkField(raw)) return null;
+			const { from, to, files } = raw;
+			if (!isPosInt(from) || !isPosInt(to) || from >= to) return null;
+			if (!Array.isArray(files) || files.length > MAX_EVENT_FILES) return null;
+			const out: LayoutCarriedFile[] = [];
+			let total = 0;
+			for (const file of files) {
+				if (!isObj(file) || hasMarkField(file) || !isStr(file.path)) {
+					return null;
+				}
+				const parsed = parseLayoutEntries(file.cuts, file.joins);
+				if (!parsed) return null;
+				total += parsed.cuts.length + parsed.joins.length;
+				if (total > MAX_LAYOUT_CARRIED_ENTRIES) return null;
+				out.push({ path: file.path, cuts: parsed.cuts, joins: parsed.joins });
+			}
+			return { ...base, type: "layout-carried", from, to, files: out };
+		}
 		case "thread-placed": {
 			// A placement is a decision: the reviewer's or an AI's, never automatic.
 			if (base.by === "auto") return null;
@@ -1363,6 +1626,52 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseArtifactEvent(raw, { ...base, by: base.by });
+		case "book-named":
+		case "book-deleted":
+		case "book-restored":
+		case "glossary-book-added":
+		case "glossary-book-removed":
+			return base.by === "auto"
+				? null
+				: parseBookEvent(raw, { ...base, by: base.by });
+		default:
+			return null;
+	}
+}
+
+/**
+ * A book event or a review's use of a book (CAR-377), or null. The
+ * agent's names its agent; a name over BOOK_LIMITS.name, or empty, is
+ * dropped, never truncated.
+ */
+function parseBookEvent(
+	raw: Obj,
+	base: Omit<BookEvent, "type">,
+): BookEvent | GlossaryBookEvent | null {
+	const extras = parseExtras(raw);
+	if (!extras) return null;
+	if (base.by === "ai" && !extras.agent) return null;
+	const agent = base.by === "ai" && extras.agent ? { agent: extras.agent } : {};
+	switch (raw.type) {
+		case "book-named": {
+			const { name } = raw;
+			if (
+				typeof name !== "string" ||
+				name.trim() === "" ||
+				name.length > BOOK_LIMITS.name
+			)
+				return null;
+			return { ...base, type: "book-named", name, ...agent };
+		}
+		case "book-deleted":
+		case "book-restored":
+			return { ...base, type: raw.type, ...agent };
+		case "glossary-book-added":
+		case "glossary-book-removed": {
+			const { book } = raw;
+			if (typeof book !== "string" || !LOWER_ULID.test(book)) return null;
+			return { ...base, type: raw.type, book, ...agent };
+		}
 		default:
 			return null;
 	}

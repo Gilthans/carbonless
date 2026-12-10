@@ -1,0 +1,689 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import type { Page } from "@playwright/test";
+import {
+	MERGE_ARM_MS,
+	MERGE_CLICK_GUARD_MS,
+	MERGE_CONFIRM_MIN_MS,
+} from "../src/shared/merge";
+import { letThrough, release, type Scenario } from "../test/fake-gh/scenario";
+import { testGitEnv } from "../test/git-fixture";
+import {
+	advanceUntilVisible,
+	expect,
+	installClock,
+	type Pr,
+	type PrOptions,
+	reviewPage,
+	test,
+} from "./fixtures";
+
+/**
+ * The merge banner (CAR-454): on every page of a review whenever GitHub
+ * would let the viewer merge now; two clicks merge (the first arms);
+ * methods the repo allows, remembered per repo; the commit message box;
+ * the merge queue; GitHub's refusals; the in-flight spinner. The viewer
+ * is Octo_Cat, the PR's author; the PR is MERGEABLE and CLEAN unless a
+ * test says otherwise.
+ */
+function ready(more: Partial<PrOptions> = {}): PrOptions {
+	return {
+		...more,
+		overview: {
+			title: "Cache widgets",
+			// The viewer's own PR: the block shows on every page.
+			author: { login: "Octo_Cat" },
+			headRefName: "feature/cache",
+			mergeable: "MERGEABLE",
+			mergeStateStatus: "CLEAN",
+			...more.overview,
+		},
+	};
+}
+
+const stored = (p: Pr) =>
+	JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+const writes = (p: Pr) => stored(p).mergeWrites ?? [];
+const mutations = (p: Pr) =>
+	(p.ghLog().match(/mutation Pr(Merge|Enqueue|Dequeue|DeleteBranch)\(/g) ?? [])
+		.length;
+
+/**
+ * A merge block's element on the page showing (the kept pages hold theirs
+ * hidden).
+ */
+const vis = (page: Page, testId: string) =>
+	page.getByTestId(testId).filter({ visible: true });
+const bar = (page: Page) => vis(page, "merge-block");
+const mergeButton = (page: Page) => vis(page, "merge-button");
+
+/**
+ * Two deliberate clicks (the page's clock installed): the first arms once
+ * its re-read of GitHub answers, the second confirms past the minimum
+ * delay.
+ */
+async function confirmMerge(page: Page) {
+	await mergeButton(page).click();
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+	await mergeButton(page).click();
+}
+
+/** Counts the page's merge writes (POST …/merge) from now on. */
+function mergePosts(page: Page): () => number {
+	let n = 0;
+	page.on("request", (r) => {
+		if (r.method() === "POST" && new URL(r.url()).pathname.endsWith("/merge")) {
+			n++;
+		}
+	});
+	return () => n;
+}
+
+/**
+ * Stops the page's clock (a second ahead, so never in its past): app
+ * timers and the page's own guards see only the time a test then moves
+ * (`runFor`, advanceUntilVisible). Nothing may be armed when it jumps.
+ */
+async function pauseClock(page: Page) {
+	await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+}
+
+/** The armed Merge button (its re-read answered). */
+const armedButton = (page: Page) =>
+	page.locator('[data-testid="merge-button"][data-armed]:visible');
+
+test("the block shows in each page's own place: above What it does, under the progress bar, instead of GitHub's line; no bar at the top", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(ready());
+	const s = await startCrb();
+	const below = async (
+		upper: import("@playwright/test").Locator,
+		lower: import("@playwright/test").Locator,
+	) => {
+		const u = await upper.boundingBox();
+		const l = await lower.boundingBox();
+		expect(u && l && l.y >= u.y + u.height - 1).toBe(true);
+	};
+	// Overview: right above What it does.
+	await page.goto(s.url);
+	await expect(bar(page)).toBeVisible();
+	await below(bar(page), page.getByRole("heading", { name: /what it does/i }));
+	// Files changed: under the progress bar.
+	await page.goto(reviewPage(s.url, "files"));
+	await expect(bar(page)).toBeVisible();
+	await below(
+		page.getByRole("progressbar", { name: "Review progress" }),
+		bar(page),
+	);
+	// Final Verdict: GitHub's "ready to merge" line gives way to it.
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(bar(page)).toBeVisible();
+	await expect(vis(page, "github-status")).toHaveCount(0);
+	for (const tab of ["", "files", "verdict"]) {
+		await page.goto(reviewPage(s.url, tab));
+		await expect(bar(page)).toHaveAccessibleName("Ready to merge");
+		await expect(
+			bar(page).getByRole("img", { name: "Ready to merge" }),
+		).toBeVisible();
+		await expect(mergeButton(page)).toHaveText("Merge");
+		// A block in the page, never pinned at its top.
+		await expect(
+			page.locator("[data-pinned-top] [data-testid=merge-block]"),
+		).toHaveCount(0);
+		// A tap target of 40px.
+		expect(
+			(await mergeButton(page).boundingBox())?.height,
+		).toBeGreaterThanOrEqual(40);
+		// No horizontal page scroll (the phone too).
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth,
+			),
+		).toBe(true);
+	}
+});
+
+test("someone else's PR: the block shows on the Final Verdict only", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(ready({ overview: { author: { login: "alice" } } }));
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(bar(page)).toBeVisible();
+	await expect(vis(page, "github-status")).toHaveCount(0);
+	// The facts are in (the Verdict shows the block): the other tabs,
+	// opened from it, show none.
+	await page.getByRole("link", { name: "Overview" }).click();
+	await expect(
+		page.getByRole("heading", { name: /what it does/i }),
+	).toBeVisible();
+	await expect(bar(page)).toHaveCount(0);
+	await page.getByRole("link", { name: "Files changed" }).click();
+	await expect(
+		page.getByRole("progressbar", { name: "Review progress" }),
+	).toBeVisible();
+	await expect(bar(page)).toHaveCount(0);
+});
+
+test("no banner where GitHub wouldn't merge: blocked, a draft, no permission", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(ready({ overview: { mergeStateStatus: "BLOCKED" } }));
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect(page.getByTestId("header-title-row")).toBeVisible();
+	await expect.poll(() => p.ghLog()).toMatch(/query PrMergeFacts/);
+	await expect(bar(page)).toHaveCount(0);
+	// Now it is clean, but a draft: still none after a Refresh.
+	p.editScenario((s) => {
+		const v = s.prs[p.number]?.view as Record<string, unknown>;
+		v.mergeStateStatus = "CLEAN";
+		v.isDraft = true;
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect
+		.poll(() => (p.ghLog().match(/query PrMergeFacts/g) ?? []).length)
+		.toBeGreaterThanOrEqual(2);
+	await expect(bar(page)).toHaveCount(0);
+	// Not a draft, but the viewer can only read.
+	p.editScenario((s) => {
+		(s.prs[p.number]?.view as Record<string, unknown>).isDraft = false;
+		s.mergeRepo = { viewerPermission: "READ" };
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect
+		.poll(() => (p.ghLog().match(/query PrMergeFacts/g) ?? []).length)
+		.toBeGreaterThanOrEqual(3);
+	await expect(bar(page)).toHaveCount(0);
+	// The Final Verdict keeps GitHub's own line, as before.
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(vis(page, "github-status")).toBeVisible();
+	await expect(bar(page)).toHaveCount(0);
+});
+
+test("one click arms and doesn't merge; the arm lapses; two clicks merge; Delete branch ignores a click at once", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await mergeButton(page).click();
+	await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	// The window lapses: back to Merge, nothing sent.
+	await page.clock.fastForward(MERGE_ARM_MS);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	// Escape disarms too.
+	await mergeButton(page).click();
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	await page.keyboard.press("Escape");
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	// A click elsewhere too.
+	await mergeButton(page).click();
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	await page.getByTestId("header-title").click();
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	expect(mutations(p)).toBe(0);
+	// Two clicks merge, with GitHub's default method and message, on the
+	// head the page shows. The clock stops: Delete branch, appearing where
+	// Merge was, must still be inside its click guard.
+	await pauseClock(page);
+	await mergeButton(page).click();
+	await advanceUntilVisible(page, armedButton(page));
+	await page.clock.runFor(MERGE_CONFIRM_MIN_MS);
+	await mergeButton(page).click();
+	const del = vis(page, "merge-delete-branch");
+	await advanceUntilVisible(page, del, { maxMs: MERGE_CLICK_GUARD_MS / 2 });
+	// A click that lands at once (the merge's clicks, an impatient one): ignored.
+	await del.click();
+	await page.clock.resume();
+	await expect
+		.poll(() => writes(p))
+		.toEqual([
+			{ op: "merge", number: p.number, method: "MERGE", head: p.head() },
+		]);
+	// GitHub has it merged: the banner gives way, Delete branch offered
+	// (branches are kept on merge), the overview says Merged.
+	await expect(vis(page, "merge-branch")).toHaveText("feature/cache");
+	await expect(mergeButton(page)).toHaveCount(0);
+	await expect(page.getByText("Merged", { exact: true }).first()).toBeVisible();
+	// Past the guard, one click deletes it (the ignored one wrote nothing:
+	// the branch would be gone, and its bar with it).
+	await page.clock.fastForward(MERGE_CLICK_GUARD_MS);
+	await del.click();
+	await expect(bar(page)).toHaveCount(0);
+	expect(writes(p).map((w) => w.op)).toEqual(["merge", "deleteRef"]);
+});
+
+test("a double click or a held Enter never merges", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	const posts = mergePosts(page);
+	// A double click from rest arms, no more.
+	await mergeButton(page).dblclick();
+	await expect(armedButton(page)).toBeVisible();
+	await page.clock.fastForward(MERGE_ARM_MS);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	// Armed, a double click within the minimum delay (the clock stopped at
+	// the arm): neither of its clicks confirms.
+	await pauseClock(page);
+	await mergeButton(page).click();
+	await advanceUntilVisible(page, armedButton(page));
+	await mergeButton(page).dblclick();
+	await page.clock.resume();
+	await page.clock.fastForward(MERGE_ARM_MS);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	// A held Enter: its first press arms; its repeats, past the minimum
+	// delay, never confirm.
+	await mergeButton(page).focus();
+	await page.keyboard.down("Enter");
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+	await page.keyboard.down("Enter");
+	await page.keyboard.down("Enter");
+	await page.keyboard.up("Enter");
+	await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+	await page.clock.fastForward(MERGE_ARM_MS);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	expect(posts()).toBe(0);
+	expect(mutations(p)).toBe(0);
+});
+
+test("the head the page shows: a newer head on GitHub offers View, not Merge", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// It opens the review six times (four addresses, the Overview, the new
+	// head): 15-27 s on a loaded machine, past the default's reach.
+	test.setTimeout(60_000);
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(mergeButton(page)).toBeVisible();
+	const seen = p.head();
+	// The author pushes; the page's own reads (the 5-minute poll) see it,
+	// no Refresh.
+	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
+	await page.clock.fastForward(300_000);
+	await expect(vis(page, "merge-view-head")).toBeVisible();
+	await expect(mergeButton(page)).toHaveCount(0);
+	expect(mutations(p)).toBe(0);
+	// A `?head=` the page doesn't show counts for nothing: on the Overview,
+	// on the Final Verdict, a prefix or capitals on Files changed.
+	const b = p.head();
+	for (const [tab, head] of [
+		["", b],
+		["verdict", b],
+		["files", b.slice(0, 7)],
+		["files", b.toUpperCase()],
+	] as const) {
+		await page.goto(reviewPage(s.url, tab, `?head=${head}`));
+		await expect(vis(page, "merge-view-head")).toBeVisible();
+		await expect(mergeButton(page)).toHaveCount(0);
+	}
+	expect(mutations(p)).toBe(0);
+	// Viewing the new head offers Merge on it, once its diff has loaded.
+	await page.goto(s.url);
+	let showDiff = () => {};
+	const diffHeld = new Promise<void>((resolve) => {
+		showDiff = resolve;
+	});
+	await page.route(
+		(url) => /\/review$/.test(url.pathname) && url.searchParams.has("head"),
+		async (route) => {
+			await diffHeld;
+			await route.continue();
+		},
+	);
+	await vis(page, "merge-view-head").click();
+	await expect(page).toHaveURL(new RegExp(`head=${b}`));
+	// While its diff loads, no Merge (the block sits under the diff's
+	// progress bar, and counts the head as shown only once it is in).
+	await expect(mergeButton(page)).toHaveCount(0);
+	showDiff();
+	await confirmMerge(page);
+	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([b]);
+	expect(b).not.toBe(seen);
+});
+
+test("the first click reads GitHub again: a PR no longer ready, or a moved head, doesn't arm", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(mergeButton(page)).toBeVisible();
+	// A required check fails meanwhile: GitHub says BLOCKED.
+	p.editScenario((sc) => {
+		(sc.prs[p.number]?.view as Record<string, unknown>).mergeStateStatus =
+			"BLOCKED";
+	});
+	await mergeButton(page).click();
+	await expect(bar(page)).toHaveCount(0);
+	// Ready again, then the head moves before the click: Head moved, no arm.
+	p.editScenario((sc) => {
+		(sc.prs[p.number]?.view as Record<string, unknown>).mergeStateStatus =
+			"CLEAN";
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(mergeButton(page)).toBeVisible();
+	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
+	await mergeButton(page).click();
+	await expect(vis(page, "merge-view-head")).toBeVisible();
+	// Refresh moves an unstarted review to the new head: Merge on it.
+	await vis(page, "merge-refresh-head").click();
+	await confirmMerge(page);
+	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([p.head()]);
+});
+
+for (const queue of [false, true]) {
+	test(`armed, the ${queue ? "Merge when ready" : "Merge"} button keeps its place and width (360px too), and its tooltip says so`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		await pr(
+			ready(queue ? { scenario: { mergeRepo: { mergeQueue: true } } } : {}),
+		);
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const s = await startCrb();
+		await installClock(page);
+		await page.goto(s.url);
+		const before = await mergeButton(page).boundingBox();
+		const barBefore = await bar(page).boundingBox();
+		await mergeButton(page).click();
+		await expect(mergeButton(page)).toHaveAttribute("data-armed", "true");
+		const armed = await mergeButton(page).boundingBox();
+		const barArmed = await bar(page).boundingBox();
+		expect(armed).toEqual(before);
+		expect(barArmed?.height).toBe(barBefore?.height);
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth,
+			),
+		).toBe(true);
+		// Focused anew (the keyboard's way in): the tooltip opens at once,
+		// placed by its trigger's ref.
+		await mergeButton(page).evaluate((el) => (el as HTMLElement).blur());
+		await mergeButton(page).focus();
+		// Its tooltip is aria-hidden (the name says the same): by its text.
+		await expect(
+			page.locator('[role="tooltip"]', {
+				hasText: "Click again to merge",
+			}),
+		).toBeVisible();
+	});
+}
+
+test("the method menu shows only with more than one method, and is remembered per repo", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(
+		ready({
+			scenario: {
+				mergeRepo: {
+					rebaseMergeAllowed: false,
+					viewerDefaultMergeMethod: "SQUASH",
+				},
+			},
+		}),
+	);
+	// A second PR of the same repo, on the same head.
+	const other = p.number + 1000;
+	execFileSync("git", ["update-ref", `refs/pull/${other}/head`, p.head()], {
+		cwd: p.repo.path,
+		env: testGitEnv(),
+	});
+	p.editScenario((s) => {
+		const first = s.prs[p.number];
+		if (!first) throw new Error("no PR");
+		s.prs[other] = JSON.parse(
+			JSON.stringify({
+				...first,
+				view: {
+					...first.view,
+					number: other,
+					url: `https://github.com/${p.ownerRepo}/pull/${other}`,
+				},
+			}),
+		);
+	});
+	const s = await startCrb();
+	await page.goto(s.url);
+	const menu = vis(page, "merge-method");
+	// GitHub's default for the viewer first.
+	await expect(menu).toHaveValue("SQUASH");
+	await expect(menu.locator("option")).toHaveText(["Merge commit", "Squash"]);
+	await Promise.all([
+		page.waitForResponse((r) => r.url().includes("/merge/prefs")),
+		menu.selectOption("MERGE"),
+	]);
+	await page.reload();
+	await expect(menu).toHaveValue("MERGE");
+	const second = await startCrb(`${p.ownerRepo}#${other}`);
+	await page.goto(second.url);
+	await expect(menu).toHaveValue("MERGE");
+	// One method only: no menu, its name instead.
+	p.editScenario((sc) => {
+		sc.mergeRepo = { mergeCommitAllowed: false, rebaseMergeAllowed: false };
+	});
+	await page.reload();
+	await expect(vis(page, "merge-method-only")).toHaveText("Squash");
+	await expect(menu).toHaveCount(0);
+});
+
+test("an edited commit title and message are sent, and the open box is remembered", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(
+		ready({ scenario: { mergeRepo: { viewerDefaultMergeMethod: "SQUASH" } } }),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(vis(page, "merge-message")).toHaveCount(0);
+	await Promise.all([
+		page.waitForResponse((r) => r.url().includes("/merge/prefs")),
+		vis(page, "merge-edit").click(),
+	]);
+	// GitHub's own prefill for a squash.
+	await expect(vis(page, "merge-title")).toHaveValue(
+		`Cache widgets (#${p.number})`,
+	);
+	await page.reload();
+	await expect(vis(page, "merge-message")).toBeVisible();
+	const title = 'Cache "widgets" <b>now</b> $(id)';
+	await vis(page, "merge-title").fill(title);
+	await vis(page, "merge-body").fill("Line one\n\nLine=two");
+	await confirmMerge(page);
+	await expect
+		.poll(() => writes(p))
+		.toEqual([
+			{
+				op: "merge",
+				number: p.number,
+				method: "SQUASH",
+				head: p.head(),
+				title,
+				body: "Line one\n\nLine=two",
+			},
+		]);
+});
+
+test("a merge queue: Merge when ready enqueues, the queued state shows, Remove dequeues", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(
+		ready({
+			// Behind its base: the queue merges onto the latest base anyway.
+			// approved, its checks passing (none reported).
+			overview: {
+				queuePosition: 2,
+				mergeStateStatus: "BEHIND",
+				reviewDecision: "APPROVED",
+				statusCheckRollup: [],
+			},
+			scenario: { mergeRepo: { mergeQueue: true } },
+		}),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	// The queue picks the method: no menu.
+	await expect(vis(page, "merge-method")).toHaveCount(0);
+	await mergeButton(page).click();
+	await expect(mergeButton(page)).toHaveAccessibleName("Confirm");
+	expect(mutations(p)).toBe(0);
+	await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+	await mergeButton(page).click();
+	await expect(vis(page, "merge-queue-state")).toContainText("Queued #2");
+	// Remove from queue takes its clicks only past the guard; held, its
+	// spinner takes its icon's place.
+	await page.clock.fastForward(MERGE_CLICK_GUARD_MS);
+	p.editScenario((sc) => {
+		sc.hold = ["merge"];
+	});
+	const dequeue = vis(page, "merge-dequeue");
+	const before = await dequeue.boundingBox();
+	await dequeue.click();
+	await expect(
+		dequeue.getByRole("status", { name: "Removing from the queue" }),
+	).toBeVisible();
+	expect(await dequeue.boundingBox()).toEqual(before);
+	release(p.scenarioPath, "merge");
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	expect(writes(p).map((w) => w.op)).toEqual(["enqueue", "dequeue"]);
+});
+
+test("a read of GitHub that started before a write never lands over its answer", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(
+		ready({
+			overview: { isInMergeQueue: true, queuePosition: 1 },
+			scenario: { mergeRepo: { mergeQueue: true } },
+		}),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(vis(page, "merge-queue-state")).toBeVisible();
+	await page.clock.fastForward(MERGE_CLICK_GUARD_MS);
+	// A Refresh's re-read of the merge facts is out, held at GitHub: it
+	// read the PR still queued.
+	p.editScenario((sc) => {
+		sc.hold = ["mergeFacts"];
+	});
+	const before = (p.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+	const staleRead = page.waitForRequest(
+		(r) => r.method() === "GET" && new URL(r.url()).pathname.endsWith("/merge"),
+	);
+	await page.getByRole("button", { name: "Refresh" }).click();
+	const stale = await staleRead;
+	const settled = new Promise<void>((resolve) => {
+		const done = (r: import("@playwright/test").Request) => {
+			if (r === stale) resolve();
+		};
+		page.on("requestfinished", done);
+		page.on("requestfailed", done);
+	});
+	await expect
+		.poll(() => (p.ghLog().match(/query PrMergeFacts/g) ?? []).length)
+		.toBe(before + 1);
+	// The dequeue's own reads go at once; it lands.
+	letThrough(p.scenarioPath, "mergeFacts");
+	await vis(page, "merge-dequeue").click();
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	// The old read answers now (still queued): it changes nothing.
+	release(p.scenarioPath, "mergeFacts");
+	await settled;
+	await page.clock.runFor(100);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge when ready");
+	await expect(vis(page, "merge-queue-state")).toHaveCount(0);
+});
+
+test("GitHub's refusal shows its message in red, and nothing is retried", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/400/);
+	const p = await pr(
+		ready({
+			scenario: {
+				failNext: {
+					op: "merge",
+					graphql: { message: "Repository rule violations found" },
+				},
+			},
+		}),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await confirmMerge(page);
+	await expect(vis(page, "merge-error")).toHaveText(
+		"Repository rule violations found",
+	);
+	await expect(mergeButton(page)).toHaveAccessibleName("Merge");
+	expect(mutations(p)).toBe(1);
+	expect(writes(p)).toEqual([]);
+});
+
+test("a held merge shows the spinner in place of the icon, the bar busy", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(ready({ scenario: { hold: ["merge"] } }));
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	const before = await mergeButton(page).boundingBox();
+	await confirmMerge(page);
+	const spinner = mergeButton(page).getByRole("status", { name: "Merging" });
+	await expect(spinner).toBeVisible();
+	await expect(bar(page)).toHaveAttribute("aria-busy", "true");
+	await expect(mergeButton(page)).toBeDisabled();
+	// In place: the button keeps its spot.
+	const during = await mergeButton(page).boundingBox();
+	expect(during?.x).toBeCloseTo(before?.x ?? 0, 0);
+	expect(during?.y).toBeCloseTo(before?.y ?? 0, 0);
+	expect(writes(p)).toEqual([]);
+	release(p.scenarioPath, "merge");
+	await expect(vis(page, "merge-delete-branch")).toBeVisible();
+	await expect(spinner).toHaveCount(0);
+});

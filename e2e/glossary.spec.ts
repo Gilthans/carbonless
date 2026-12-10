@@ -45,7 +45,7 @@ const fixture: PrOptions = {
 /** New line numbers of ADDED's lines. */
 const LINE = (i: number) => BASE.length + 1 + i;
 
-type Seed = Omit<GlossaryEntry, "id" | "by"> & { id?: string };
+type Seed = Omit<GlossaryEntry, "id" | "by" | "books"> & { id?: string };
 const SEED: Seed[] = [
 	{
 		term: "EnrichmentWorker",
@@ -1178,7 +1178,8 @@ test("in the since view a definition's file link keeps the since comparison", as
 	await expect(target).toHaveAttribute("data-landed");
 	await expect(target).toBeInViewport();
 	await expect(page).toHaveURL(new RegExp(`head=${head}`));
-	await expect(page).not.toHaveURL(/path=/);
+	// The address keeps the file landed on (CAR-449).
+	await expect(page).toHaveURL(/[?&]path=/);
 });
 
 test("a file link in the panel's entry: on a wide desktop the panel stays beside the file; over the page (a phone, a narrow desktop) it gives way", async ({

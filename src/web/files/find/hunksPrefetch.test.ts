@@ -10,6 +10,7 @@ import {
 import { ApiError, HUNKS_KEPT_MS, hunksQuery } from "../../api";
 import { newQueryClient } from "../../queryClient";
 import {
+	acquirePrefetcher,
 	HUNKS_IN_FLIGHT,
 	HunksPrefetcher,
 	prefetchOrder,
@@ -157,12 +158,61 @@ describe("HunksPrefetcher", () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	const answerAll = (call: Call | undefined) =>
+		call?.resolve({
+			files: call.indexes.map((index) => ({
+				index,
+				hunks: hunks(String(index)),
+			})),
+		});
+
+	it("after a 409, when the review comes back on the same revision (its session replaced: the re-read built it again, CAR-489), the held files are asked once more, first, and land", async () => {
+		const onStale = vi.fn(() => Promise.resolve(false));
+		const p = new HunksPrefetcher(client, "r", fetchBatch, onStale);
+		p.queue(nums(0, HUNKS_BATCH * 3));
+		calls[0]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(1);
+		expect(p.snapshot()).toEqual({ pending: HUNKS_BATCH * 3, failed: [] });
+		// The held batch goes first, before the one waiting its turn.
+		expect(calls).toHaveLength(3);
+		expect(calls[2]?.indexes).toEqual(nums(0, HUNKS_BATCH));
+		answerAll(calls[1]);
+		answerAll(calls[2]);
+		await flushAll();
+		expect(calls).toHaveLength(4);
+		expect(calls[3]?.indexes).toEqual(nums(HUNKS_BATCH * 2, HUNKS_BATCH));
+		answerAll(calls[3]);
+		await flushAll();
+		expect(p.snapshot()).toEqual({ pending: 0, failed: [] });
+	});
+
+	it("a 409 again on the files asked once more, the review still on the same revision: they and the queue fail, never an endless loop", async () => {
+		const onStale = vi.fn(() => Promise.resolve(false));
+		const p = new HunksPrefetcher(client, "r", fetchBatch, onStale);
+		p.queue(nums(0, HUNKS_BATCH * 3));
+		calls[0]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		calls[2]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(2);
+		expect(p.snapshot().failed).toEqual(
+			nums(0, HUNKS_BATCH).concat(nums(HUNKS_BATCH * 2, HUNKS_BATCH)),
+		);
+		expect(calls).toHaveLength(3);
+		// An answer in between starts the next 409 afresh: asked once more.
+		answerAll(calls[1]);
+		await flushAll();
+		p.retry();
+		calls[3]?.reject(new ApiError(409, "stale"));
+		await flushAll();
+		expect(onStale).toHaveBeenCalledTimes(3);
+		expect(p.snapshot().failed).toEqual([]);
+		expect(calls.at(-1)?.indexes).toEqual(calls[3]?.indexes);
+	});
+
 	it.each([
 		["the review can't be read again", () => Promise.reject(new Error("down"))],
-		[
-			"the review comes back on the same revision",
-			() => Promise.resolve(false),
-		],
 	])(
 		"after a 409, when %s, its files and the queue fail (no endless spinner), and Retry sends again",
 		async (_, answer) => {
@@ -263,6 +313,73 @@ describe("HunksPrefetcher", () => {
 		p.retry();
 		expect(onChange).not.toHaveBeenCalled();
 		expect(p.snapshot().failed).toEqual([1]);
+	});
+});
+
+describe("acquirePrefetcher (one per comparison, shared: CAR-382)", () => {
+	const acquire = (revision = "r", from?: number) =>
+		acquirePrefetcher(client, revision, from, async () => false, fetchBatch);
+
+	it("two holders share one prefetcher: a file is asked once", async () => {
+		const a = acquire();
+		const b = acquire();
+		expect(b.p).toBe(a.p);
+		a.p.queue([1, 2]);
+		b.p.queue([2, 3]);
+		await flushAll();
+		expect(calls.flatMap((c) => c.indexes).sort()).toEqual([1, 2, 3]);
+		// Another comparison has its own.
+		expect(acquire("r", 1).p).not.toBe(a.p);
+		expect(acquire("r2").p).not.toBe(a.p);
+	});
+
+	it("a release and an acquire in the same turn keep it (a card handing over to the panel)", async () => {
+		const a = acquire();
+		a.p.queue([1]);
+		a.release();
+		const b = acquire();
+		await flushAll();
+		expect(b.p).toBe(a.p);
+		calls[0]?.resolve({ files: [{ index: 1, hunks: hunks("1") }] });
+		await flushAll();
+		expect(b.p.snapshot().pending).toBe(0);
+		expect(fetchBatch).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops after the last release; the next acquire makes a new one", async () => {
+		const a = acquire();
+		const b = acquire();
+		a.p.queue(nums(0, HUNKS_BATCH * (HUNKS_IN_FLIGHT + 1)));
+		a.release();
+		await flushAll();
+		// One holder left: still going.
+		expect(a.p.snapshot().pending).toBeGreaterThan(0);
+		b.release();
+		await flushAll();
+		// Stopped: its queue dropped.
+		expect(a.p.snapshot().pending).toBe(0);
+		const c = acquire();
+		expect(c.p).not.toBe(a.p);
+		// A release twice counts once.
+		c.release();
+		c.release();
+		const d = acquire();
+		expect(d.p).toBe(c.p);
+	});
+});
+
+describe("queue first", () => {
+	it("puts the given files before those queued, moving ones already queued up", async () => {
+		const p = prefetcher();
+		// Fill the requests out, so the rest wait in the queue.
+		p.queue(nums(0, HUNKS_BATCH * HUNKS_IN_FLIGHT));
+		p.queue([100, 101, 102]);
+		p.queue([102, 103], { first: true });
+		await flushAll();
+		calls[0]?.resolve({ files: [] });
+		calls[1]?.resolve({ files: [] });
+		await flushAll();
+		expect(calls[2]?.indexes).toEqual([102, 103, 100, 101]);
 	});
 });
 

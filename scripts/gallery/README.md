@@ -70,3 +70,74 @@ login's own, so GitHub takes only Comment from it.
 
 After a run, add the case's row to the gallery's README on `main` (the
 script prints the PR number).
+
+## Preset cases (`pnpm gallery-case`)
+
+A multi-push case (a carry scenario: marks carried to later pushes, line
+carries, split carries, rewrites) is described once, as data, and built as
+a **PR preset** (CAR-334): whoever opens the PR in their own crb gets the
+same patch sets and the same starting marks, under an Overview banner that
+says they are pre-made, with **Reset to preset** to start over. No crb runs
+while building.
+
+    pnpm gallery-case <case> [--repo gallery|scratch] [--upto N]
+                             [--new-pr|--reuse-pr] [--keep-body] [--readme]
+                             [--dry-run]
+
+A case is `cases/<case>.ts` (TypeScript rather than JSON or YAML: file
+contents read as code, tsc checks the shape, and the e2e suite imports the
+same file). Its default export (`defineCase`, `case.ts`) holds:
+
+- `base`: the base branch's commit, on the repo's first commit;
+- `patchsets`: each push in order: its `message`, the `files` it changes
+  (path to text; `null` deletes), how it's pushed (`push`: `append` by
+  default, `amend`, `squash`, or `rebase` with the `base` the base branch
+  moves on by first), and the `marks` to make on it;
+- `title`, `body` (`{ps1}`, `{ps2}`… become those heads' short SHAs) and
+  `readme` (the README row's "What it shows").
+
+Marks are made in the full diff, as the page makes them: `review-remaining`
+/ `cross-remaining` (a file header's actions; every file without `file`),
+`review` / `cross-off` / `unreview` a cluster (named by one of its lines),
+and `tick` / `cross` / `untick` lines (the cluster's other lines keep their
+marks). With `since: k` a mark is made in the since view of the patch set
+against PS k instead, named by the interdiff's lines: a piece is marked
+only when every changed line of it is named, and `review-remaining` there
+marks only what the since view shows. A line is named by its trimmed text,
+with `+ ` or `- ` first to pick a side.
+
+What the command does:
+
+1. Builds every commit up front, deterministically (fixed author and
+   dates), so a rebuild makes the same SHAs and `--dry-run` prints them,
+   the three branches and the marker.
+2. Checks the preset: applies it, as crb would on a first open, to the
+   commits it built (a throwaway clone, a scratch reviewer). A mark that
+   wouldn't apply fails the build, so a published case applies whole.
+3. Force-pushes `base/<case>` and `case/<case>` at their final commits and
+   `crb-preset/<case>`: one commit holding `crb-preset.json`, whose parents
+   are every patch set's head and base (so they stay fetchable). An open PR
+   of `case/<case>` is rebuilt only with `--reuse-pr` (in place) or
+   `--new-pr` (closed first: someone may be walking it); it refuses while
+   another open PR uses `base/<case>` as its base.
+4. Creates or edits the PR with `<!-- crb-preset: crb-preset/<case> -->`
+   above the body (`--keep-body` leaves an open PR's), prints the README
+   row (`--readme` writes it to the repo's `main`).
+
+`--upto N` builds patch sets 1…N with N's marks left out, for the reviewer
+to walk on from there. It writes only to Gilthans/carbonless-gallery and
+Gilthans/carbonless-scratch: a check in code refuses any other repo, every
+git call names its clone's git dir, drops the caller's `GIT_*` variables
+and pushes to the playground's URL. crb itself applies a marker only on
+those two repos (and any the reviewer adds as `presets.repos` in their own
+config).
+
+To add a case: copy one of `cases/*.ts`, describe the pushes and marks,
+`--dry-run` it, build it on `--repo scratch` first and open it, then on the
+gallery with `--readme`. `e2e/preset-case.ts` builds the same description
+against the fake gh (its base never moves, so not a `rebase`).
+
+What a preset can't express: a merge of the base into the branch (S3), a
+retarget or stacked PR, comments and verdicts, and anything that needs an
+older crb (e.g. CAR-308's re-cut of a patch set's snapshot): the carries
+are computed by the opening crb's engine.

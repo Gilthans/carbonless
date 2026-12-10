@@ -8,6 +8,8 @@ import type {
 	ArtifactsResponse,
 	ArtifactVersion,
 } from "../shared/artifacts.js";
+import type { LayoutEdit } from "../shared/layout.js";
+import type { PresetMarker } from "../shared/preset/marker.js";
 import {
 	foldMoves,
 	liveMove,
@@ -37,6 +39,7 @@ import type {
 	NewThreadAnswer,
 	NewThreadRequest,
 	PlacementsAnswer,
+	PresetInfo,
 	PrOverview,
 	ReplyRequest,
 	RereviewAnswer,
@@ -63,7 +66,7 @@ import {
 	waitOn,
 	workOf,
 } from "./activity.js";
-import { type AgentHost, reviewAgentHost } from "./agent/host.js";
+import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
 import { isSafePath } from "./agent/prompt.js";
 import {
 	type AgentDiff,
@@ -99,7 +102,13 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
-import { ensureClone, ensureCommit, fetchPr, prefetchPr } from "./clone.js";
+import {
+	ensureClone,
+	ensureCommit,
+	fetchPr,
+	lsRemoteBranch,
+	prefetchPr,
+} from "./clone.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -118,17 +127,32 @@ import { WriteRefusedError } from "./errors.js";
 import {
 	fetchHeadAsOf,
 	fetchMergeBase,
+	fetchMergeRead,
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
 	fetchRuleReads,
 	fetchVerdict,
 	fetchVerdictAsOf,
+	GhError,
+	mergeWriteArgs,
 	type PrMeta,
 	type PrRef,
+	postMergeWrite,
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
+import { booksAt } from "./glossary/books.js";
+import { ReviewGlossary } from "./glossary/compose.js";
+import { applyPreset } from "./preset/apply.js";
+import { loadPreset } from "./preset/fetch.js";
+import {
+	applyOnOpen,
+	notePresetResult,
+	presetApplies,
+	presetFacts,
+} from "./preset/open.js";
+import { presetTag } from "./preset/status.js";
 
 /**
  * Blobs up to this many bytes are read whole through the clone's shared
@@ -139,13 +163,22 @@ import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
  */
 export const STREAM_MIN_BYTES = 1024 * 1024;
 
+import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
 import {
+	mergeFactsOf,
+	noMerge,
+	readMergePrefs,
+	saveMergePrefs,
+} from "./merge.js";
+import {
+	findThread,
 	type NewThreadTarget,
 	type StartedRecord,
 	startThread,
 } from "./newThreads.js";
 import { OverviewRead } from "./overviewRead.js";
+import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
 import {
 	BackgroundCounts,
@@ -188,12 +221,20 @@ import {
 } from "./review/fold.js";
 import { RefStore } from "./review/refStore.js";
 import {
+	type LayoutAuthor,
 	type PatchsetStart,
+	prKey,
 	ReadOnlyPatchsetError,
 	ReviewService,
 	StaleSnapshotError,
 } from "./review/reviews.js";
-import { readSeen, recordSeen, type Seen, seenSettled } from "./seen.js";
+import {
+	copySeen,
+	readSeen,
+	recordSeen,
+	type Seen,
+	seenSettled,
+} from "./seen.js";
 import { slugify } from "./slug.js";
 import { ThreadCodeSource } from "./threadCode.js";
 import {
@@ -265,6 +306,8 @@ const UNFETCHABLE_MS = 5 * 60_000;
 const NEW_THREADS = "new-threads";
 /** The write queue verdicts share (one PR's: one at a time). */
 const VERDICTS = "verdicts";
+/** The merge banner's writes, one at a time (CAR-454). */
+const MERGES = "merges";
 
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
@@ -328,6 +371,11 @@ export interface SessionOptions {
 	 * than HEAD_REUSE_MS (the server's opens: a page loads right after).
 	 */
 	reuseOpenHead?: boolean;
+	/**
+	 * Open this review of the PR (an earlier one a Reset to preset left
+	 * behind, CAR-334), read-only.
+	 */
+	review?: string;
 }
 
 /** Comparison endpoints: merge-base(origin/<base>, head) → head. */
@@ -578,7 +626,12 @@ export class Session {
 		// agent either (as of a cutoff, as someone else).
 		this.#glossary =
 			this.writes() === "on"
-				? new GlossaryStore(new RefStore(repo), reviewId, viewer)
+				? new ReviewGlossary(
+						new GlossaryStore(new RefStore(repo), reviewId, viewer),
+						// The user's books (CAR-377): one store per process, every review's.
+						booksAt(booksRepoDir()),
+						viewer,
+					)
 				: null;
 		// The reviewer's artifacts (CAR-438), attached by them or their agent:
 		// none where there is no glossary either.
@@ -598,9 +651,9 @@ export class Session {
 	}
 
 	/** The reviewer's glossary ref's store; none as of a cutoff or as --viewer someone else. */
-	readonly #glossary: GlossaryStore | null;
+	readonly #glossary: ReviewGlossary | null;
 
-	get glossary(): GlossaryStore | null {
+	get glossary(): ReviewGlossary | null {
 		return this.#glossary;
 	}
 
@@ -683,6 +736,24 @@ export class Session {
 				return out;
 			},
 			coverage: (target, opts) => this.coverage(target, opts),
+			// The head the page offers (spec "MCP", ruling PF12): the session's
+			// snapshot, the latest patch set (or the head, before the first).
+			layout: {
+				clusters: async () => {
+					const snapshot = this.#snapshot;
+					const view = buildReviewView(
+						snapshot,
+						await this.#progress([snapshot.revision]),
+					);
+					return view.files.flatMap((f) => fileClusters(f) ?? []);
+				},
+				edit: async (path, edit, agent) => {
+					await this.editLayout(this.#snapshot.revision, path, edit, {
+						by: "ai",
+						agent,
+					});
+				},
+			},
 			githubThread: async (id, view) => {
 				const { read, threads } = await this.#agentGithub();
 				const thread = threads.find((t) => t.id === id);
@@ -899,13 +970,47 @@ export class Session {
 		// pinned head has a review of its own: progress on the PR's review is
 		// pinned on its own patch set's head.
 		const view = { asOf, head: pinned ?? undefined };
-		const reviewId = over
-			? await reviews.findReview(meta, view)
-			: await reviews.findOrCreateReview(meta, viewer, view);
-		const state =
+		// An earlier review a Reset to preset left behind (CAR-334): read-only.
+		const reviewId = options.review
+			? (await reviews.storedReview(options.review))?.key === prKey(meta)
+				? options.review
+				: null
+			: over
+				? await reviews.findReview(meta, view)
+				: await reviews.findOrCreateReview(meta, viewer, view);
+		let state =
 			reviewId === null ? null : await reviews.getPatchsets(reviewId, viewer);
-		if (reviewId === null || state === null || (over && !state.patchset)) {
+		if (
+			reviewId === null ||
+			state === null ||
+			((over || options.review) && !state.patchset)
+		) {
 			throw new Error(refusal(meta));
+		}
+		// The PR's preset (CAR-334): a reviewer with no patch set opens on it.
+		// Never from a view that doesn't write (as of, pinned, an earlier
+		// review, --viewer someone else).
+		const viewingOther =
+			options.viewer !== undefined && slugify(options.viewer) !== viewer;
+		const presetOn = await presetApplies({
+			marker: meta.preset,
+			owner: meta.owner,
+			repo: meta.repo,
+			headRepo: meta.headRepoGone ? null : meta.headRepo,
+			open: !over,
+			ownView: !asOf && !pinned && !options.review && !viewingOther,
+		});
+		const presetCtx = {
+			repo,
+			reviews,
+			reviewId,
+			viewer,
+			baseBranch: meta.baseBranch,
+		};
+		let presetError: PresetInfo | null = null;
+		if (presetOn && meta.preset) {
+			presetError = await applyOnOpen(presetCtx, meta.preset, progress);
+			state = await reviews.getPatchsets(reviewId, viewer);
 		}
 		// What the reviewer saw last time, then this time's head in its place.
 		// Losing the note (an unwritable state dir) costs the toast its
@@ -954,6 +1059,22 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
+		// The banner's facts: from the tags whenever the review holds any,
+		// whatever the marker, the PR's state or the config say now.
+		session.#presetMarker = presetOn && meta.preset ? meta.preset : null;
+		session.#preset =
+			presetError ??
+			(await presetFacts(presetCtx, session.#presetMarker).catch(() => null));
+		if (options.review) {
+			const current = await reviews.findReview(meta).catch(() => null);
+			session.#currentReview = current && current !== reviewId ? current : null;
+			if (session.#preset) {
+				session.#preset.actions = false;
+				session.#preset.updated = false;
+				session.#preset.replacedBy = session.#currentReview;
+			}
+		}
+		session.#checkPresetUpdated();
 		// Merged or closed on GitHub (never as of a cutoff): its refs are
 		// compacted in the background, after the open's own writes.
 		if (over) session.#compact();
@@ -1067,7 +1188,184 @@ export class Session {
 				: {}),
 			lastSeen: this.#lastSeen,
 			head: this.#head,
+			...(this.options.review
+				? { earlierReview: { current: this.#currentReview } }
+				: {}),
+			...(this.#preset
+				? {
+						preset: {
+							...this.#preset,
+							...(this.#preset.patchsets
+								? { patchsets: { ...this.#preset.patchsets } }
+								: {}),
+						},
+					}
+				: {}),
 		};
+	}
+
+	/** The PR's preset marker when it counts here (CAR-334). */
+	#presetMarker: PresetMarker | null = null;
+	/** An earlier review's: the PR's review now (CAR-334). */
+	#currentReview: string | null = null;
+	/** A Reset to preset moved the PR to another review: writes refused. */
+	#resetAway = false;
+	/** The banner's facts (CAR-334); null without a preset. */
+	#preset: PresetInfo | null = null;
+
+	/**
+	 * Whether the preset branch moved on since the applied preset (one
+	 * `ls-remote`, never waited for): `updated` is null until it answers.
+	 */
+	#checkPresetUpdated(): void {
+		const p = this.#preset;
+		const m = this.#presetMarker;
+		if (
+			p?.state !== "applied" ||
+			!p.actions ||
+			!p.commit ||
+			!m ||
+			!("name" in m)
+		) {
+			return;
+		}
+		const commit = p.commit;
+		p.updated = null;
+		lsRemoteBranch(this.repo, m.name, this.#stop.signal).then(
+			(tip) => {
+				// A deleted branch isn't a rebuilt preset.
+				if (this.#preset === p)
+					p.updated = tip !== null && !tip.startsWith(commit);
+			},
+			() => {
+				if (this.#preset === p) p.updated = false;
+			},
+		);
+	}
+
+	/**
+	 * The preset's marker read again with the PR (Refresh): one added, or
+	 * a repo allowed, since the open counts now (never an earlier review's).
+	 */
+	async #rereadPreset(meta: PrMeta): Promise<void> {
+		if (this.options.review || this.#resetAway) return;
+		const on = await presetApplies({
+			marker: meta.preset,
+			owner: meta.owner,
+			repo: meta.repo,
+			headRepo: meta.headRepoGone ? null : meta.headRepo,
+			open: meta.state === "OPEN",
+			ownView: !this.options.asOf && !this.pinned && this.writes() === "on",
+		});
+		this.#presetMarker = on && meta.preset ? meta.preset : null;
+		const facts = await presetFacts(
+			this.#presetContext(),
+			this.#presetMarker,
+		).catch(() => this.#preset);
+		// The facts' own `changed` and `updated` come again from the tags.
+		this.#preset = facts;
+	}
+
+	#presetContext() {
+		return {
+			repo: this.repo,
+			reviews: this.reviews,
+			reviewId: this.reviewId,
+			viewer: this.viewer,
+			baseBranch: this.#meta.baseBranch,
+			signal: this.#stop.signal,
+		};
+	}
+
+	/**
+	 * The banner's Try again (CAR-334): loads the preset again and applies
+	 * it when the reviewer still has no patch set (then the session moves
+	 * onto its last patch set); else only reads the facts again.
+	 */
+	retryPreset(): Promise<SessionInfo> {
+		return this.#exclusive(async () => {
+			const marker = this.#presetMarker;
+			if (!marker || this.writes() !== "on") {
+				throw new WriteRefusedError(
+					"This review can't load its preset",
+					"preset",
+				);
+			}
+			const error = await applyOnOpen(this.#presetContext(), marker);
+			const progress = await this.#progress();
+			if (progress.patchset) {
+				await this.#moveTo(progress, {
+					mergeBase: this.#snapshot.base,
+					head: this.#snapshot.head,
+				});
+			}
+			this.#preset =
+				error ?? (await presetFacts(this.#presetContext(), marker));
+			this.#checkPresetUpdated();
+			return this.info();
+		});
+	}
+
+	/**
+	 * Reset to preset (CAR-334): a new review of the PR with the preset
+	 * applied, as a first open makes it; the agent threads, glossary and
+	 * last-seen note carried over; the PR's lookup moved to it with
+	 * compare-and-swap. This review stays as it is. Nothing is written when
+	 * the preset can't load (a 409 with why). A reset that loses to
+	 * another's drops its own and answers the winner.
+	 */
+	resetToPreset(): Promise<{ id: string }> {
+		return this.#exclusive(async () => {
+			// Another tab's Reset got here first: go where it went.
+			if (this.#resetAway) {
+				const current = await this.reviews.findReview(this.#meta);
+				return { id: current ?? this.reviewId };
+			}
+			const marker = this.#presetMarker;
+			if (!marker || !("name" in marker) || this.writes() !== "on") {
+				throw new WriteRefusedError("This review has no preset", "preset");
+			}
+			const current = await this.reviews.findReview(this.#meta);
+			if (current !== this.reviewId) return { id: current ?? this.reviewId };
+			const loaded = await loadPreset(
+				this.repo,
+				marker.name,
+				this.#stop.signal,
+			);
+			if (!loaded.ok) throw new WriteRefusedError(loaded.error, "preset");
+			const id = await this.reviews.startResetReview(
+				this.#meta,
+				this.viewer,
+				this.reviewId,
+				{ preset: presetTag(loaded.name, loaded.commit) },
+			);
+			const result = await applyPreset(
+				{ ...this.#presetContext(), reviewId: id },
+				loaded,
+			);
+			// Nothing written: the new review goes, the lookup stays.
+			if (result.stopped === "failed" && result.applied === 0) {
+				await this.reviews.dropReview(id).catch(() => {});
+				throw new WriteRefusedError(
+					result.error ?? "the preset couldn't apply",
+					"preset",
+				);
+			}
+			await notePresetResult(id, this.viewer, result);
+			await copySeen(this.reviewId, id).catch(() => {});
+			const moved = await this.reviews.moveLookup(
+				this.#meta,
+				this.reviewId,
+				id,
+			);
+			if (moved !== "moved") {
+				await this.reviews.dropReview(id).catch(() => {});
+				return { id: moved.winner ?? this.reviewId };
+			}
+			// A save queued behind the reset would land in this old review.
+			this.#resetAway = true;
+			return { id };
+		});
 	}
 
 	snapshot(): Snapshot {
@@ -1837,10 +2135,14 @@ export class Session {
 		if (!since) throw new RangeError(`No patch set ${from}`);
 		// `sources`: the patch set's marks (own and carried in) the answer
 		// judged its pieces' whitespace by; the page's pieces take the same, so they agree.
-		const { answer, sources, traced } = await this.#sinceAnswer(
-			since,
-			snapshot,
-		);
+		// `laidOut`: the snapshot with the layouts the answer's pieces were
+		// cut at (CAR-240); the hunks' pieces take the same, so they agree.
+		const {
+			answer,
+			sources,
+			traced,
+			target: laidOut,
+		} = await this.#sinceAnswer(since, snapshot);
 		const known = new Set([
 			...snapshot.files.map((f) => f.index),
 			...answer.files.map((f) => f.index),
@@ -1849,12 +2151,12 @@ export class Session {
 			answer,
 			has: (index) => known.has(index),
 			changed: (index) =>
-				interdiffFileHunks(traced, snapshot, answer, index, sources),
+				interdiffFileHunks(traced, laidOut, answer, index, sources),
 			facts: (index) => interdiffFileFacts(traced, answer, index),
 			hunks: async (index) => {
 				const hunks = interdiffFileHunks(
 					traced,
-					snapshot,
+					laidOut,
 					answer,
 					index,
 					sources,
@@ -1885,6 +2187,7 @@ export class Session {
 							wholeGap: true,
 							...(hunks.pieces ? { pieces: hunks.pieces } : {}),
 							...(hunks.oldPath ? { oldPath: hunks.oldPath } : {}),
+							...(hunks.fileLevelShown ? { fileLevelShown: true } : {}),
 						}
 					: { ...hunks, newLineCount };
 			},
@@ -2460,7 +2763,12 @@ export class Session {
 		target: Snapshot,
 		traced: Traced,
 		opts?: { walk?: SinceWalk },
-	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }>;
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	>;
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
@@ -2469,7 +2777,13 @@ export class Session {
 			walk?: SinceWalk;
 			refresh: (fresh: Promise<Traced>, key: string) => void;
 		},
-	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null>;
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	>;
 	async #answerFor(
 		since: PatchsetRecord,
 		target: Snapshot,
@@ -2481,7 +2795,13 @@ export class Session {
 			walk?: SinceWalk;
 			refresh?: (fresh: Promise<Traced>, key: string) => void;
 		} = {},
-	): Promise<(ReturnType<typeof answerRereview> & { traced: Traced }) | null> {
+	): Promise<
+		| (ReturnType<typeof answerRereview> & {
+				traced: Traced;
+				target: TargetSnapshot;
+		  })
+		| null
+	> {
 		const { progress, earlier } = walk ?? (await this.#walkOf(since));
 		const walked = new Set(traced.earlier);
 		let current = traced;
@@ -2493,14 +2813,18 @@ export class Session {
 				return null;
 			}
 		}
+		// The target with its layouts (CAR-240): the answer's pieces are cut
+		// at them, and the hunks' pieces take the same.
+		const laidOut = this.#targetOf(target, progress);
 		return {
 			...answerRereview(
 				current,
 				await this.#sinceOf(since, progress),
 				earlier,
-				this.#targetOf(target),
+				laidOut,
 			),
 			traced: current,
+			target: laidOut,
 		};
 	}
 
@@ -2508,7 +2832,12 @@ export class Session {
 	async #sinceAnswer(
 		since: PatchsetRecord,
 		target: Snapshot,
-	): Promise<ReturnType<typeof answerRereview> & { traced: Traced }> {
+	): Promise<
+		ReturnType<typeof answerRereview> & {
+			traced: Traced;
+			target: TargetSnapshot;
+		}
+	> {
 		const walk = await this.#walkOf(since);
 		const traced = await this.#traced(since, target, walk);
 		return this.#answerFor(since, target, traced, { walk });
@@ -2525,6 +2854,7 @@ export class Session {
 			baseBranch: record.baseBranch ?? this.#snapshotBase,
 			snapshot: await this.#snapshotOf(record),
 			states: clusterStates(progress, await this.#snapshotOf(record)),
+			layouts: progress.layouts.get(record.revision) ?? new Map(),
 		};
 	}
 
@@ -2545,8 +2875,20 @@ export class Session {
 		);
 	}
 
-	#targetOf(snapshot: Snapshot): TargetSnapshot {
-		return { ...snapshot, baseBranch: this.#meta.baseBranch };
+	/**
+	 * The engine's target: with `progress`, its own cluster layouts when it
+	 * is a patch set already (CAR-240: the since view's pieces cut at them;
+	 * a head that is none yet takes the carried ones, sinceLayout).
+	 */
+	#targetOf(snapshot: Snapshot, progress?: ProgressState): TargetSnapshot {
+		const target: TargetSnapshot = {
+			...snapshot,
+			baseBranch: this.#meta.baseBranch,
+		};
+		if (progress?.patchsets.some((p) => p.revision === snapshot.revision)) {
+			target.layouts = progress.layouts.get(snapshot.revision) ?? new Map();
+		}
+		return target;
 	}
 
 	/** PS1's start: nothing before it, nothing carried; the base branch's name. */
@@ -2590,6 +2932,11 @@ export class Session {
 			}
 		}
 		this.#patchset = progress.patchset?.number ?? null;
+		// A patch set past the preset's: a local change (the banner's Reset).
+		const p = this.#preset;
+		if (p?.patchsets && progress.patchsets.length > p.patchsets.of) {
+			p.changed = true;
+		}
 	}
 
 	/**
@@ -2742,6 +3089,8 @@ export class Session {
 	 */
 	writes(): PrOverview["writes"] {
 		if (this.options.asOf) return "as-of";
+		// An earlier review, or this one once a Reset moved the PR on.
+		if (this.options.review || this.#resetAway) return "old-review";
 		const { viewer } = this.options;
 		if (viewer !== undefined && slugify(viewer) !== this.viewer)
 			return "viewer";
@@ -2812,6 +3161,17 @@ export class Session {
 				this.#commentTarget(this.#newThreadTarget(req.commit), keep),
 				req,
 			),
+		);
+	}
+
+	/**
+	 * The thread a post under `clientId` started, or null (newThreads.ts,
+	 * findThread): after any new thread still being started, so a post
+	 * still on its way is found once it lands. It never posts.
+	 */
+	findThread(clientId: string): Promise<NewThreadAnswer | null> {
+		return this.#threadExclusive(NEW_THREADS, () =>
+			findThread(this.#newThreadTarget(this.#snapshot.head), clientId),
 		);
 	}
 
@@ -2956,6 +3316,128 @@ export class Session {
 				},
 				req,
 			);
+		});
+	}
+
+	/**
+	 * What the merge banner offers now (merge.ts mergeFactsOf), from a new
+	 * GitHub read each time it is asked (the page asks on load, on Refresh
+	 * and with the head check). Nothing where this session doesn't write
+	 * (as of a cutoff, as --viewer someone else); a failed read offers
+	 * nothing either, with why (never an HTTP failure: the banner is extra).
+	 */
+	mergeFacts(fresh = false): Promise<MergeFacts> {
+		if (this.closed) {
+			return Promise.reject(new SessionClosedError("The session is closed"));
+		}
+		// Shared by every page of the review asking at once (tabs, a focus,
+		// a poll): one GitHub read while one is out. `fresh` never joins
+		// one that started before (the first click's check, after a write).
+		const out = this.#mergeRead;
+		if (out && !fresh) return out;
+		const read = this.#readMergeFacts();
+		this.#mergeRead = read;
+		const done = () => {
+			if (this.#mergeRead === read) this.#mergeRead = null;
+		};
+		void read.then(done, done);
+		return read;
+	}
+
+	#mergeRead: Promise<MergeFacts> | null = null;
+
+	async #readMergeFacts(): Promise<MergeFacts> {
+		if (this.writes() !== "on") return noMerge();
+		const ref = this.#ref();
+		try {
+			const [repository, prefs] = await Promise.all([
+				fetchMergeRead(ref, { signal: this.#stop.signal }),
+				readMergePrefs(this.viewer, ref.owner, ref.repo),
+			]);
+			const pr = repository.pullRequest as Record<string, unknown>;
+			const headRef = pr.headRef as Record<string, unknown> | null;
+			this.#mergeIds = {
+				pr: typeof pr.id === "string" ? pr.id : "",
+				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,
+			};
+			return mergeFactsOf(repository, prefs);
+		} catch (error) {
+			if (error instanceof SessionClosedError) throw error;
+			return noMerge(
+				error instanceof Error && error.message
+					? error.message
+					: "GitHub couldn't be read",
+			);
+		}
+	}
+
+	/** The PR's node id and its head branch's, from the last merge read. */
+	#mergeIds: { pr: string; headRef: string | null } | null = null;
+
+	/** Remembers the viewer's merge choices on this repo (merge.ts). */
+	async setMergePrefs(prefs: MergePrefs): Promise<void> {
+		if (this.writes() !== "on") {
+			throw new WriteRefusedError("This view doesn't write", "writes-off");
+		}
+		const { owner, repo } = this.#ref();
+		await saveMergePrefs(this.viewer, owner, repo, prefs);
+	}
+
+	/**
+	 * One merge write on the reviewer's click (CAR-454): merge (with the
+	 * head the page shows as GitHub's expectedHeadOid, so it never merges
+	 * a head they haven't seen), add to or remove from the merge queue, or
+	 * delete the merged head branch. Ids come from a fresh merge read,
+	 * never from the page. Nothing is retried. Answers the facts after it.
+	 */
+	merge(req: MergeRequest): Promise<MergeFacts> {
+		return this.#threadExclusive(MERGES, async () => {
+			if (this.closed) throw new SessionClosedError("The session is closed");
+			if (this.writes() !== "on") {
+				throw new WriteRefusedError("This view doesn't write", "writes-off");
+			}
+			const before = await this.mergeFacts(true);
+			const ids = this.#mergeIds;
+			if (before.error || !ids?.pr) {
+				throw new GhError(before.error ?? "GitHub couldn't be read");
+			}
+			const { owner, repo } = this.#ref();
+			switch (req.action) {
+				case "merge":
+					await postMergeWrite(
+						mergeWriteArgs.merge(ids.pr, req.headOid, req.method, req.message),
+						"the merge",
+					);
+					await saveMergePrefs(this.viewer, owner, repo, {
+						method: req.method,
+						edit: req.message !== undefined,
+					}).catch(() => {});
+					break;
+				case "enqueue":
+					await postMergeWrite(
+						mergeWriteArgs.enqueue(ids.pr, req.headOid),
+						"adding the PR to the merge queue",
+					);
+					break;
+				case "dequeue":
+					await postMergeWrite(
+						mergeWriteArgs.dequeue(ids.pr),
+						"removing the PR from the merge queue",
+					);
+					break;
+				case "delete-branch":
+					if (before.offer !== "delete-branch" || !ids.headRef) {
+						throw new WriteRefusedError("The branch can't be deleted", "gone");
+					}
+					await postMergeWrite(
+						mergeWriteArgs.deleteRef(ids.headRef),
+						"deleting the branch",
+					);
+					break;
+			}
+			// What GitHub says now: merged, queued, or the branch gone.
+			this.#verdictRead = null;
+			return this.mergeFacts(true);
 		});
 	}
 
@@ -3498,28 +3980,83 @@ export class Session {
 	 * lands on a snapshot the reviewer never saw.
 	 */
 	setStates(revision: string, changes: StateChange[]): Promise<ReviewView> {
+		return this.#writeOn(revision, async (snapshot, start) => {
+			const progress = await this.reviews.recordStates(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				changes,
+				start,
+			);
+			// The review's marks now differ from the preset's.
+			if (this.#preset?.state === "applied") this.#preset.changed = true;
+			return progress;
+		});
+	}
+
+	/**
+	 * Records an edit of file `path`'s cluster layout (CAR-240) made against
+	 * the snapshot with this `revision`, as setStates does marks. `author` is
+	 * the reviewer, or an agent.
+	 */
+	editLayout(
+		revision: string,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+	): Promise<ReviewView> {
+		return this.#writeOn(revision, (snapshot, start) =>
+			this.reviews.recordLayout(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				path,
+				edit,
+				author,
+				start,
+			),
+		);
+	}
+
+	/**
+	 * A progress write (`write`) against the snapshot with this `revision`,
+	 * the view after it. A snapshot that is no patch set yet starts the next
+	 * one (the first with nothing before it; a later one with the engine's
+	 * carries from the latest, awaited) inside the write. A tab still
+	 * showing a snapshot the session has moved off, by head or by base, or
+	 * an earlier patch set, gets a StaleSnapshotError.
+	 */
+	#writeOn(
+		revision: string,
+		write: (
+			snapshot: Snapshot,
+			start: PatchsetStart | undefined,
+		) => Promise<ProgressState>,
+	): Promise<ReviewView> {
+		if (this.options.review || this.#resetAway) {
+			return Promise.reject(
+				new WriteRefusedError(
+					"An earlier review of this PR is read-only",
+					"read-only",
+				),
+			);
+		}
 		return this.#exclusive(async () => {
-			const snapshot = this.#current(revision);
-			try {
-				// A snapshot that is no patch set yet starts the next one (the
-				// first with nothing before it; a later one with the engine's
-				// carries from the latest, awaited), then takes the marks.
-				const before = await this.#progress();
-				const known = before.patchsets.some(
-					(p) => p.revision === snapshot.revision,
+			if (this.#resetAway) {
+				throw new WriteRefusedError(
+					"This review was reset to its preset; reload",
+					"read-only",
 				);
+			}
+			const snapshot = this.#current(revision);
+			let known = false;
+			try {
+				const before = await this.#progress();
+				known = before.patchsets.some((p) => p.revision === snapshot.revision);
 				const start = known
 					? undefined
 					: await this.#startFor(snapshot, before);
-				const progress = this.#noted(
-					await this.reviews.recordStates(
-						this.reviewId,
-						this.viewer,
-						snapshot,
-						changes,
-						start,
-					),
-				);
+				const progress = this.#noted(await write(snapshot, start));
 				if (!known) this.#adopt(snapshot, progress);
 				const view = buildReviewView(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
@@ -3532,6 +4069,15 @@ export class Session {
 						mergeBase: snapshot.base,
 						head: snapshot.head,
 					});
+				} else if (!known) {
+					// Refused after its start landed (a race): the session still
+					// takes the patch set it started.
+					const progress = await this.#progress();
+					if (
+						progress.patchsets.some((p) => p.revision === snapshot.revision)
+					) {
+						this.#adopt(snapshot, progress);
+					}
 				}
 				throw error;
 			}
@@ -3857,6 +4403,8 @@ export class Session {
 				await this.#moveTo(progress, fetched);
 				this.#fetched(meta, fetched.mergeBase);
 				this.#head = await this.#headInfo(meta, fetched.mergeBase);
+				await this.#rereadPreset(meta);
+				this.#checkPresetUpdated();
 				return this.info();
 			}),
 		);

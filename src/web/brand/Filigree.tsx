@@ -80,15 +80,30 @@ export const SMALL_FLOURISH = "h-2.5 w-[53px] sm:h-3 sm:w-16";
 export function FiligreeLabel({
 	label,
 	size,
+	truncate = false,
 }: {
 	label: string;
 	/** The flourishes' size (Flourish's `size`), for smaller labels. */
 	size?: string;
+	/**
+	 * A label of the reader's own text (a book's name), which may be
+	 * longer than the room: once the flourishes are gone it truncates,
+	 * never overflowing what holds it.
+	 */
+	truncate?: boolean;
 }) {
 	return (
 		<span className="flex items-center justify-center gap-2 sm:gap-2.5">
 			<Flourish mirror size={size} />
-			<span className="shrink-0 whitespace-nowrap">{label}</span>
+			<span
+				className={`shrink-0 whitespace-nowrap ${
+					// The room less the two gaps (2.5 at most): the flourishes
+					// shrink to nothing first.
+					truncate ? "max-w-[calc(100%-1.25rem)] truncate" : ""
+				}`}
+			>
+				{label}
+			</span>
 			<Flourish size={size} />
 		</span>
 	);

@@ -104,10 +104,14 @@ function show(
 	text: string,
 	thread: AgentThread = lineThread(),
 	msg: AgentMessage = thread.messages[0] ?? message(),
+	/** The page's client (a box mounted again on the same page); a new page's by default. */
+	page?: QueryClient,
 ) {
-	const client = new QueryClient({
-		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-	});
+	const client =
+		page ??
+		new QueryClient({
+			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+		});
 	client.setQueryData(overviewQuery.queryKey, {
 		readId: "r1",
 		writes: "on",
@@ -956,6 +960,7 @@ describe("AgentComment: kept in the browser", () => {
 				sending: {
 					attemptedAt: "2026-11-16T10:02:00.000Z",
 					body: "Sent before",
+					known: ["PRRC_1"],
 				},
 			}),
 		);
@@ -972,9 +977,154 @@ describe("AgentComment: kept in the browser", () => {
 			}),
 		);
 		expect(box()).toHaveProperty("value", "Sent before");
-		expect(screen.getByRole("alert").textContent).toMatch(/may have landed/i);
+		// It can't be pressed here: no "press again".
+		expect(screen.getByRole("alert").textContent).toBe("May have landed");
 		expect(button()).toHaveAccessibleDescription(THREAD_GONE);
 		expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		// A reply's press is resent where it can post: not looked for here.
+		expect(calls.filter((c) => c.path.includes("/threads/started/"))).toEqual(
+			[],
+		);
+	});
+
+	describe("a new comment's press an earlier page left, where the block can't post (its lines gone; CAR-502)", () => {
+		const off = lineThread({
+			anchor: {
+				subject: "line",
+				path: "src/x.ts",
+				commit: OLD,
+				side: "RIGHT",
+				line: 44,
+				startSide: "RIGHT",
+				startLine: 41,
+			},
+		});
+		const LOOKUP = `/threads/started/${encodeURIComponent(CLIENT_ID)}`;
+		const lookups = () => calls.filter((c) => c.path.endsWith(LOOKUP));
+		beforeEach(() => {
+			// The lines are gone where it is viewed: the box can't post.
+			placements = async () =>
+				json({
+					revision: "r",
+					threads: [
+						{
+							id: T,
+							placement: {
+								kind: "unplaced",
+								fate: "deleted",
+								path: "src/x.ts",
+								nearest: null,
+							},
+						},
+					],
+				} satisfies AgentPlacementsAnswer);
+			localStorage.setItem(
+				KEY,
+				JSON.stringify({
+					sending: {
+						attemptedAt: "2026-11-16T10:02:00.000Z",
+						body: "Sent before",
+					},
+				}),
+			);
+		});
+
+		/** Whether a "may have landed" alert ever showed from now on (a flash too). */
+		function watchAlerts(): () => boolean {
+			let seen = !!document.querySelector('[role="alert"]');
+			const o = new MutationObserver(() => {
+				if (document.querySelector('[role="alert"]')) seen = true;
+			});
+			o.observe(document.body, { childList: true, subtree: true });
+			return () => {
+				o.disconnect();
+				return seen;
+			};
+		}
+
+		it("is looked for on GitHub, a spinner from the first paint, never an alert nor the box's plain state; a box mounted again waits on the same lookup; found, Posted and recorded, nothing posted", async () => {
+			let found: (r: Response) => void = () => {};
+			answer = (method, path) => {
+				if (method === "GET" && path.endsWith(LOOKUP)) {
+					return new Promise((r) => {
+						found = r;
+					});
+				}
+				return Promise.resolve(json(off));
+			};
+			const alerted = watchAlerts();
+			const { client } = show("x", off);
+			// The first paint: placing, a spinner, no alert.
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			expect(screen.queryByRole("alert")).toBeNull();
+			await vi.waitFor(() => expect(lookups()).toHaveLength(1));
+			const group = screen.getByRole("group", { name: SUGGESTED });
+			expect(group.getAttribute("aria-busy")).toBe("true");
+			expect(screen.queryByText("Posted")).toBeNull();
+			// Mounted again on the page while it is out: still on its way,
+			// asked once.
+			cleanup();
+			show("x", off, off.messages[0], client);
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			await act(async () => {});
+			expect(lookups()).toHaveLength(1);
+			expect(alerted()).toBe(false);
+			await act(async () =>
+				found(json({ answer: newThreadAnswer("Sent before") })),
+			);
+			await screen.findByText("Posted");
+			const record = calls.find((c) => c.path.endsWith("/posted"));
+			expect(record?.body).toMatchObject({
+				block: 0,
+				text: "Sent before",
+				github: { thread: "PRRT_9", comment: "PRRC_9" },
+			});
+			expect(
+				calls.filter((c) => c.method === "POST" && c.path.endsWith("/threads")),
+			).toEqual([]);
+			await vi.waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+			// Once per page.
+			expect(lookups()).toHaveLength(1);
+		});
+
+		it("GitHub has none: the press didn't land, the box is back as before it", async () => {
+			answer = async (method, path) =>
+				method === "GET" && path.endsWith(LOOKUP)
+					? json({ answer: null })
+					: json({ error: "no" }, 500);
+			show("x", off);
+			await vi.waitFor(() => expect(box()).toHaveProperty("readOnly", false));
+			expect(box()).toHaveProperty("value", "x");
+			expect(screen.queryByRole("alert")).toBeNull();
+			expect(lookups()).toHaveLength(1);
+			expect(localStorage.getItem(KEY)).toBeNull();
+			expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		});
+
+		it("GitHub can't be asked: it may have landed, kept for a resend where it can post", async () => {
+			answer = async () => json({ error: "unreachable" }, 502);
+			show("x", off);
+			await vi.waitFor(() => expect(lookups()).toHaveLength(1));
+			await vi.waitFor(() =>
+				expect(
+					screen.getByRole("group", { name: SUGGESTED }),
+				).not.toHaveAttribute("aria-busy"),
+			);
+			expect(screen.getByRole("alert").textContent).toBe("May have landed");
+			expect(box()).toHaveProperty("value", "Sent before");
+			expect(JSON.parse(localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+				sending: { body: "Sent before" },
+			});
+			expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		});
 	});
 
 	it("a kept post whose record is in the agent ref is dropped from the browser", async () => {

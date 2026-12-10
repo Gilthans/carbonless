@@ -198,7 +198,8 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   dismissing your own standing approval or change request, and the
   review requests a verdict's Next line or Pass to… hand the turn with,
   and re-requesting your own review after your reply or new comment,
-  which GitHub drops, while you hold the turn by a request):
+  which GitHub drops, while you hold the turn by a request, and the merge
+  block's merge, merge-queue add and remove, and delete branch):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario
@@ -576,6 +577,7 @@ branch (PRs only), and never create or move a `v*` tag.
   sessions still need the owner's word.
 - Every edge case we find or fix gets a gallery PR (its own `base/<case>`
   and `case/<case>` branches, a description of what to look at, a row in
-  the gallery README).
+  the gallery README). A case over several pushes is a preset
+  (`pnpm gallery-case`, `scripts/gallery/README.md`).
 - Report to the owner concisely: what changed, measured results, what is
   still open, and questions that are theirs to decide.

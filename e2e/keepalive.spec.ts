@@ -260,7 +260,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 
 	// Browser back and forward do the same.
 	await page.goBack();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expect(progress(page)).toBeVisible();
 	await expectScroll(page, filesY);
 	expect(await filesState(page)).toEqual(files);
@@ -270,7 +270,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	await expectScroll(page, overviewY);
 	await expect(botPreview(page)).toHaveAttribute("aria-expanded", "true");
 	await page.goForward();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expectScroll(page, filesY);
 	expect(await filesState(page)).toEqual(files);
 	await expectHidden(page, overviewKept(page), "What it does");

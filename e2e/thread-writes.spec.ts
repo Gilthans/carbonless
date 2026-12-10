@@ -18,6 +18,7 @@ import {
 	installClock,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	test,
 } from "./fixtures";
 
@@ -407,7 +408,7 @@ test("reply and resolve from Files changed", async ({ page, pr, startCrb }) => {
 	await expect.poll(() => storedReplies(p, "From the diff")).toBe(1);
 	// On GitHub before the reload reads it back.
 	await expect.poll(() => storedResolved(p, "a.txt")).toBe(true);
-	await page.reload();
+	await reloadClosed(page);
 	await fileSection(page, "a.txt")
 		.getByRole("button", { name: "Expand file" })
 		.click();
@@ -430,7 +431,7 @@ test("reply and resolve from Files changed", async ({ page, pr, startCrb }) => {
 		}),
 	).toHaveCount(0);
 	await expect.poll(() => storedResolved(p, "a.txt")).toBe(false);
-	await page.reload();
+	await reloadClosed(page);
 	await fileSection(page, "a.txt")
 		.getByRole("button", { name: "Expand file" })
 		.click();
@@ -540,7 +541,7 @@ test("a reload while an unresolve is read back shows it unresolved at once", asy
 	// GitHub has it and the server's read-back of the thread is out, held.
 	await expect.poll(contentReads).toBe(before + 1);
 	expect(storedResolved(p, "a.txt")).toBe(false);
-	await page.reload();
+	await reloadClosed(page);
 	await section().getByRole("button", { name: "Expand file" }).click();
 	// Answered without waiting for the read-back.
 	await expect(

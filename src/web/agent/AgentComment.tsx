@@ -58,7 +58,9 @@ import {
 	type CommentPlace,
 	commentPlace,
 	dropKeptPosted,
+	findAgentComment,
 	keptOf,
+	lookupState,
 	opensThreadCard,
 	type PostingThread,
 	placeLabel,
@@ -68,6 +70,7 @@ import {
 	postsFrom,
 	recordPosted,
 	refusalText,
+	resendDue,
 	setDraft,
 	siblingKey,
 	siblingOf,
@@ -348,6 +351,26 @@ function CommentBox(props: {
 		const resend = takeResend(clientId);
 		if (resend) send(resend.body, resend);
 	}, [posted, postable, clientId, send]);
+	// Where it can't post at all (its lines gone, untraced; CAR-502): such
+	// a press is looked for on GitHub instead, Posted when it landed. Due
+	// or out, the box shows it on its way from its first paint (a box of
+	// the same block mounted again, or a second one, too).
+	const looks = writes && place.kind === "off" && sentBody !== null;
+	const lookup = useSyncExternalStore(
+		subscribeKept,
+		() => lookupState(clientId),
+		() => "none" as const,
+	);
+	const finding = looks && !posted && (lookup === "due" || lookup === "out");
+	useEffect(() => {
+		if (!finding) return;
+		findAgentComment(client, { thread, message, block })?.then(
+			(p) => {
+				if (p) setPostedNow(p);
+			},
+			() => {},
+		);
+	}, [finding, client, thread, message, block]);
 	// Posted on an earlier load whose record didn't land: written now.
 	useEffect(() => {
 		if (!keptPosted) return;
@@ -360,12 +383,16 @@ function CommentBox(props: {
 
 	const blank = !text.trim();
 	const pending = place.kind === "pending";
+	// A press an earlier page left, about to be resent here: on its way
+	// from the first paint, never "may have landed" first.
+	const resending = postable && phase.kind === "ready" && resendDue(clientId);
+	const busy = sending || finding || resending;
 	const off: string | null = !writes
 		? WRITES_OFF
 		: place.kind === "off"
 			? place.why
 			: null;
-	const disabled = blank || sending || pending || off !== null;
+	const disabled = blank || busy || pending || off !== null;
 	// Button, icon and target agree on where it posts (CAR-237).
 	const reply = postsAsReply(place, thread);
 	const label = placeLabel(place, thread.anchor, reply);
@@ -379,11 +406,11 @@ function CommentBox(props: {
 			{...trigger}
 			type="button"
 			aria-disabled={disabled || undefined}
-			aria-busy={sending || pending || undefined}
+			aria-busy={busy || pending || undefined}
 			onClick={press}
 			className="flex h-10 w-full items-center justify-center gap-2 self-end rounded-md bg-ok-fill px-4 text-sm font-semibold text-canvas hover:brightness-110 focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-overlay aria-disabled:text-muted aria-disabled:hover:brightness-100 sm:w-auto"
 		>
-			{(sending || pending) && <SpinnerIcon size={14} />}
+			{(busy || pending) && <SpinnerIcon size={14} />}
 			{postLabel(place, thread)}
 		</button>
 	);
@@ -402,7 +429,7 @@ function CommentBox(props: {
 			data-block={block}
 			role="group"
 			aria-label={SUGGESTED}
-			aria-busy={sending || pending || undefined}
+			aria-busy={busy || pending || undefined}
 			className={FRAME}
 		>
 			<div className="flex min-h-7 min-w-0 items-center gap-1.5 text-xs text-muted">
@@ -465,7 +492,7 @@ function CommentBox(props: {
 				box={box}
 				value={text}
 				hidden={view.mode === "preview"}
-				readOnly={sending || sentBody !== null}
+				readOnly={busy || sentBody !== null}
 				onChange={(v) => setDraft(clientId, v, props.text)}
 				onKeyDown={onKeyDown}
 			/>
@@ -486,13 +513,15 @@ function CommentBox(props: {
 					{phase.why}
 				</p>
 			)}
-			{(phase.kind === "doubt" || (sentBody !== null && !sending)) && (
+			{(phase.kind === "doubt" || (sentBody !== null && !busy && !pending)) && (
 				<p
 					role="alert"
 					className="flex items-start gap-1.5 text-sm text-warn break-words"
 				>
 					<AlertIcon size={14} aria-hidden className="mt-0.5 shrink-0" />
-					May have landed; press again to check
+					{postable
+						? "May have landed; press again to check"
+						: "May have landed"}
 				</p>
 			)}
 			{why ? (

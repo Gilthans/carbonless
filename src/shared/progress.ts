@@ -1,3 +1,4 @@
+import { noteFiltered, unitClusters } from "./layoutMarks.js";
 import { size } from "./lineRanges.js";
 import type { ClusterView, Counts, FileView, Progress } from "./types.js";
 
@@ -26,17 +27,22 @@ export function reviewProgress(files: FileView[]): Progress {
 	const lines = counts();
 	const fileCounts = { ...counts(), done: 0 };
 	for (const file of files) {
-		for (const c of file.clusters) {
+		// The clusters unit counts the file's units (layout clusters under
+		// a custom layout, CAR-240), each done only on its lines; the lines
+		// unit counts its clusters' lines, whatever the layout.
+		for (const c of unitClusters(file)) {
 			clusters.total++;
+			if (c.state === "reviewed") clusters.reviewed++;
+			else if (c.state === "crossed-off") clusters.crossedOff++;
+		}
+		for (const c of file.clusters) {
 			lines.total += c.lines;
 			const crossed = size(c.crossedLines ?? []);
 			if (c.state === "reviewed") {
-				clusters.reviewed++;
 				// Some lines may be crossed off one piece at a time.
 				lines.reviewed += c.lines - crossed;
 				lines.crossedOff += crossed;
 			} else if (c.state === "crossed-off") {
-				clusters.crossedOff++;
 				lines.crossedOff += c.lines;
 			} else {
 				// Partly marked: unreviewed, but its marked lines count.
@@ -62,18 +68,40 @@ function counts(): Counts {
  * their marks, and its flags from the rest. The same object when it has
  * none; no clusters at all when every one is whitespace-only. A view of
  * the reviewer's choosing (the switch, CAR-156): the clusters stay in the
- * review, shown and markable, and count again with the switch off.
+ * review, shown and markable, and count again with the switch off. Its
+ * layout stays: read over the whole file, its whitespace-only layout
+ * clusters drop and mixed ones keep their other parts (layoutMarks.ts).
  */
 export function withoutWhitespaceOnly(file: FileView): FileView {
-	if (!file.clusters.some((c) => c.whitespaceOnly)) return file;
+	const hit = filtered.get(file.clusters);
+	if (hit) return hit.clusters ? { ...file, ...hit } : file;
+	if (!file.clusters.some((c) => c.whitespaceOnly)) {
+		filtered.set(file.clusters, {});
+		return file;
+	}
 	const clusters = file.clusters.filter((c) => !c.whitespaceOnly);
-	return { ...file, clusters, ...fileFlags(clusters) };
+	noteFiltered(clusters, file.clusters);
+	const out = { clusters, ...fileFlags(clusters) };
+	filtered.set(file.clusters, out);
+	return { ...file, ...out };
 }
+
+/**
+ * The filtered clusters (and their flags) per file clusters array, so a
+ * render with the switch on hands layoutViews the same array each time
+ * and its memo holds (CAR-456: a miss rebuilt a large file's layout
+ * clusters, ~3 ms, on every render). A mark makes a new array, so a new
+ * entry: never a stale one. Empty: nothing to leave out.
+ */
+const filtered = new WeakMap<
+	readonly ClusterView[],
+	Partial<Pick<FileView, "clusters" | "done" | "reviewed" | "crossedOff">>
+>();
 
 /**
  * The review's progress with "Ignore whitespace" on: every file without
  * its whitespace-only clusters (a file of nothing else counts nowhere,
- * not even in files), and how many clusters that left out.
+ * not even in files), and how many clusters (units) that left out.
  */
 export function countedProgress(files: FileView[]): {
 	progress: Progress;
@@ -83,7 +111,7 @@ export function countedProgress(files: FileView[]): {
 	const counted: FileView[] = [];
 	for (const file of files) {
 		const shown = withoutWhitespaceOnly(file);
-		leftOut += file.clusters.length - shown.clusters.length;
+		leftOut += unitClusters(file).length - unitClusters(shown).length;
 		if (shown.clusters.length > 0 || file.clusters.length === 0) {
 			counted.push(shown);
 		}

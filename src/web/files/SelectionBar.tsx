@@ -5,6 +5,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -13,18 +14,29 @@ import type { DiffSide, FileView } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
 import { rangeText } from "../code/Invisibles";
 import { dockedDrawer } from "../DrawerShell";
+import { ScissorsIcon } from "../ScissorsIcon";
+import { Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
+import { advanced, sideBySide } from "../viewSettings";
 import {
 	CODE_CELL,
+	cellLine,
 	type NoLine,
 	noLineIn,
 	onGithub,
 	spanOfCells,
 	spanOfRange,
 } from "./codeSpan";
-import { getPicks, type Picks, setPicks, usePicks } from "./linePicks";
+import {
+	getPicks,
+	type Picks,
+	pickKey,
+	setPicks,
+	setSplitPreview,
+	usePicks,
+} from "./linePicks";
 import { renderedSpanOf } from "./renderedSpans";
 import {
 	actionAllowed,
@@ -43,6 +55,60 @@ import {
 	useMoveMode,
 	useMoveWrites,
 } from "./threadMove";
+import { type SplitLine, splitEdit, useLayoutEdit } from "./useLayoutEdit";
+
+/**
+ * The diff rows of file `path` as drawn, top down, each its code cells'
+ * lines (side by side: a pair row's two): what a side-by-side pick
+ * covers (rowsPicked).
+ */
+function tableRows(path: string): SplitLine[][] {
+	const out: SplitLine[][] = [];
+	for (const tr of document.querySelectorAll('tr[data-testid="diff-line"]')) {
+		if (tr.closest("[data-path]")?.getAttribute("data-path") !== path) continue;
+		out.push(
+			[...tr.querySelectorAll(`[${CODE_CELL}]`)].flatMap((cell) => {
+				const c = cellLine(cell);
+				if (!c) return [];
+				return [
+					{
+						side: c.side,
+						line: c.line,
+						...(c.base !== undefined ? { base: c.base } : {}),
+					},
+				];
+			}),
+		);
+	}
+	return out;
+}
+
+/**
+ * An Escape that something other than a link's pick may take: pressed in
+ * a field, a dialog, a popover or a menu, or with a visible dialog or a
+ * popover open.
+ */
+function escapeTaken(e: KeyboardEvent): boolean {
+	const at = e.target instanceof Element ? e.target : document.activeElement;
+	if (
+		at?.matches("input, select, textarea, [contenteditable]") ||
+		at?.closest("dialog, [role=dialog], [role=menu], [popover]")
+	) {
+		return true;
+	}
+	// An open dialog the reader sees (a kept page's hidden one doesn't count).
+	for (const d of document.querySelectorAll<HTMLElement>("dialog[open]")) {
+		if (d.checkVisibility ? d.checkVisibility() : d.offsetParent !== null) {
+			return true;
+		}
+	}
+	try {
+		return document.querySelector(":popover-open") !== null;
+	} catch {
+		// No :popover-open (an older engine): nothing open to tell.
+		return false;
+	}
+}
 
 /** What the bar acts on: a span, where it ends on screen, and its text. */
 export interface BarTarget {
@@ -70,6 +136,13 @@ export interface BarTarget {
 	selected?: string;
 	/** Selected in the Rendered view of a Markdown file (CAR-356). */
 	rendered?: boolean;
+	/**
+	 * Its lines as shown, picked or under the selection; none in a
+	 * rendered view. Split cluster makes them one cluster: unified, these
+	 * lines; side by side, every changed line of the rows they are on
+	 * (splitEdit).
+	 */
+	lines?: readonly SplitLine[];
 	/**
 	 * In a file without threads (a review artifact's, `data-no-threads`):
 	 * no Comment, no Ask agent there, whatever the page offers elsewhere.
@@ -439,6 +512,7 @@ const ofPicks = (
 		...noThreadsAt(firstRow),
 		after: true,
 		text: false,
+		lines: picks.lines,
 	};
 };
 
@@ -468,8 +542,15 @@ export function SelectionBar(props: {
 	 * until it is, a span's lines are the old head's, so line actions wait.
 	 */
 	headSure?: boolean;
-	/** An earlier patch set: Comment off (Ask agent stays). */
+	/** An earlier patch set: Comment off (Ask agent stays), no Split cluster. */
 	readOnly?: boolean;
+	/**
+	 * The review's revision the files are (ReviewView.revision): where
+	 * Split cluster sends its edit (CAR-240). No Split cluster without it.
+	 */
+	revision?: string;
+	/** The since view: a removed line is named by its base line (splitEdit). */
+	since?: boolean;
 	/**
 	 * The since view: the compared patch set's head, where a span of lines
 	 * only it had goes (CAR-233).
@@ -540,7 +621,21 @@ export function SelectionBar(props: {
 	const target =
 		text ?? (picks && commit ? ofPicks(picks, commit, props.earlier) : null);
 	const targetKey = target ? keyOf(target.span) : null;
-	const hidden = !target || dismissed === targetKey;
+	// A link's pick (CAR-449) shows no bar until a picked number is clicked.
+	const quiet = !text && picks?.quiet === true;
+	const hidden = !target || dismissed === targetKey || quiet;
+	// Escape clears a link's pick too (the bar's own Escape needs it shown),
+	// unless it was another's to take: a field, a dialog, a popover.
+	useEffect(() => {
+		if (!quiet) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || e.defaultPrevented) return;
+			if (escapeTaken(e)) return;
+			setPicks(null);
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, [quiet]);
 	// Escape's dismissal lasts while its span does: gone or changed, a span
 	// picked or selected again (even the same one) brings the bar back.
 	useEffect(() => {
@@ -719,6 +814,69 @@ export function SelectionBar(props: {
 					...(target.rendered ? { rendered: true } : {}),
 				}
 			: null;
+	// The Advanced setting's Split cluster (CAR-240): the picked rows
+	// become one cluster. Only where a layout can be edited (the latest
+	// patch set, its head's diff shown, a file with lines) and where the
+	// span holds a changed row of this snapshot.
+	const advancedOn = advanced.use();
+	const layout = useLayoutEdit(props.revision ?? "", target?.span.path ?? "");
+	// Side by side, the rows the pick covers (owner, 2026-12-06: "split by
+	// the rows you see"): every changed line on them, both columns.
+	const sbs = sideBySide.use();
+	const picked = target?.lines;
+	const path = target?.span.path;
+	const editable = Boolean(
+		advancedOn &&
+			props.revision &&
+			!props.readOnly &&
+			props.headSure !== false &&
+			file &&
+			!props.gonePaths?.has(file.path) &&
+			file.clusters.some((c) => c.kind === "lines"),
+	);
+	// A text selection's target is rebuilt on every scroll frame (its rects
+	// move): the split, and the rows it reads, follow the lines alone.
+	const pickedKey = picked
+		? picked.map((l) => `${pickKey(l)}:${l.base ?? ""}`).join(" ")
+		: "";
+	const pickedNow = useRef(picked);
+	pickedNow.current = picked;
+	const since = props.since === true;
+	const { split: splitAt, previewKeys } = useMemo(() => {
+		const lines = pickedNow.current;
+		if (!editable || !file || !lines || !pickedKey) {
+			return { split: null, previewKeys: "" };
+		}
+		// The drawn rows, both views: where an unpicked side's lines showed.
+		const rows = path ? tableRows(path) : undefined;
+		const r = splitEdit(file, lines, since, rows && { rows, sideBySide: sbs });
+		// The lines of the picked rows besides the picked ones (side by
+		// side: a pick in one column takes its rows' other column too),
+		// outlined before the scissors.
+		const keys =
+			r && rows && sbs
+				? rows
+						.flat()
+						.filter((l) => r.has(l))
+						.map(pickKey)
+						.sort()
+						.join(" ")
+				: "";
+		return { split: r?.edit ?? null, previewKeys: keys };
+	}, [editable, file, pickedKey, sbs, path, since]);
+	useEffect(() => {
+		setSplitPreview(
+			previewKeys && path
+				? { path, keys: new Set(previewKeys.split(" ")) }
+				: null,
+		);
+	}, [previewKeys, path]);
+	useEffect(() => () => setSplitPreview(null), []);
+	const splitting = layout.pending === "split";
+	const split = () => {
+		if (!splitAt || layout.pending !== null) return;
+		void layout.run(splitAt).then(clear);
+	};
 	const run = (action: SelectionAction) => {
 		if (!target) return;
 		action.start(target.span, target.selected);
@@ -896,6 +1054,28 @@ export function SelectionBar(props: {
 						</Tooltip>
 					);
 				})}
+			{splitAt && (
+				<Tooltip content="Split cluster" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							data-action="split-cluster"
+							aria-label="Split cluster"
+							aria-busy={splitting || undefined}
+							disabled={layout.pending !== null}
+							onClick={split}
+							className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink hover:bg-pressed focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed"
+						>
+							{splitting ? (
+								<Spinner label="Splitting cluster" size={16} />
+							) : (
+								<ScissorsIcon />
+							)}
+						</button>
+					)}
+				</Tooltip>
+			)}
 		</div>
 	);
 }

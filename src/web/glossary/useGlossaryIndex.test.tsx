@@ -10,6 +10,7 @@ import { GlossaryMatchProvider, useLineGlossary } from "./useGlossaryIndex";
 
 const entry = (n: number, term: string): GlossaryEntry => ({
 	id: `01jgl${String(n).padStart(21, "0")}`,
+	books: [],
 	term,
 	synonyms: [],
 	definition: "",

@@ -30,6 +30,32 @@ describe("a Markdown file over the size cap (CAR-365)", () => {
 	});
 });
 
+describe("a CSV (CAR-437)", () => {
+	it("shows as Table by default, Text when picked", () => {
+		expect(resolveRenderer(f("a.csv"), undefined)).toBe("table");
+		expect(resolveRenderer(f("a.csv"), "text")).toBe("text");
+	});
+	it("over the size cap on either side, Text whatever was picked", () => {
+		const big = f("a.csv", { oldSize: 600 * 1024 });
+		expect(resolveRenderer(big, undefined)).toBe("text");
+		expect(resolveRenderer(big, "table")).toBe("text");
+	});
+	it("a stored Table pick reads back (the picks' known ids)", () => {
+		rendererPicks.set("a.csv", "table");
+		try {
+			expect(rendererPicks.get("a.csv")).toBe("table");
+		} finally {
+			rendererPicks.reset();
+		}
+	});
+	it("is a lines renderer: boxes per cluster, comments on lines", () => {
+		expect(RENDERERS.find((r) => r.id === "table")).toMatchObject({
+			units: "lines",
+			anchors: ["file", "lines"],
+		});
+	});
+});
+
 describe("rendererChoices", () => {
 	it.each<[string, RendererFile, RendererId[]]>([
 		[
@@ -60,6 +86,25 @@ describe("rendererChoices", () => {
 			"a gone file's Markdown (lines only, CAR-269)",
 			f("a.md", { linesOnly: true, markdownBlocks: true }),
 			["markdown", "text"],
+		],
+		["a CSV (CAR-437)", f("data/a.csv"), ["table", "text"]],
+		["a TSV", f("a.TSV"), ["table", "text"]],
+		[
+			"a CSV under the cap",
+			f("a.csv", { oldSize: 512 * 1024, newSize: 10 }),
+			["table", "text"],
+		],
+		["a CSV over the cap", f("a.csv", { newSize: 512 * 1024 + 1 }), ["text"]],
+		[
+			"a binary CSV (no Table)",
+			f("a.csv", { binary: true }),
+			["binary", "image"],
+		],
+		["an LFS CSV", f("a.csv", { lfs: true }), ["text"]],
+		[
+			"a gone file's CSV (lines only)",
+			f("a.csv", { linesOnly: true }),
+			["table", "text"],
 		],
 		[
 			"a submodule at an image path",
@@ -206,5 +251,54 @@ describe("markdown", () => {
 		).toEqual(["markdown", "text"]);
 		// Cut in the full diff, not in this comparison: Text only.
 		expect(rendererChoices(rendererFileIn(md("a.md"), {}))).toEqual(["text"]);
+	});
+});
+
+describe("mermaid (CAR-436)", () => {
+	it("a .mmd or .mermaid file opens Rendered, with Text beside it", () => {
+		for (const path of ["docs/flow.mmd", "Design.MERMAID", "a/b.Mmd"]) {
+			expect(resolveRenderer(f(path), undefined)).toBe("mermaid");
+			expect(rendererChoices(f(path))).toEqual(["mermaid", "text"]);
+		}
+	});
+
+	it("never for an LFS pointer, a submodule, a binary file or another extension", () => {
+		expect(rendererChoices(f("a.mmd", { lfs: true }))).toEqual(["text"]);
+		expect(rendererChoices(f("a.mmd", { submodule: true }))).toEqual(["text"]);
+		expect(rendererChoices(f("a.mmd", { binary: true }))).not.toContain(
+			"mermaid",
+		);
+		for (const path of ["mmd", ".mmd", "a.mmd.txt", "a.md", "mermaid.ts"]) {
+			expect(rendererChoices(f(path))).not.toContain("mermaid");
+		}
+	});
+
+	it("a gone file of the since view (lines only) is still drawn: its lines stay under it", () => {
+		const gone = f("flow.mmd", { linesOnly: true });
+		expect(rendererChoices(gone)).toEqual(["mermaid", "text"]);
+		expect(resolveRenderer(gone, undefined)).toBe("mermaid");
+	});
+
+	it("the reviewer's Text is kept; a stale pick elsewhere is ignored", () => {
+		expect(resolveRenderer(f("a.mmd"), "text")).toBe("text");
+		expect(resolveRenderer(f("a.mmd"), "image")).toBe("mermaid");
+		expect(resolveRenderer(f("a.ts"), "mermaid")).toBe("text");
+	});
+
+	it("a pick of Rendered is kept per path", () => {
+		rendererPicks.set("a.mmd", "mermaid");
+		try {
+			expect(rendererPicks.get("a.mmd")).toBe("mermaid");
+		} finally {
+			rendererPicks.reset();
+		}
+	});
+
+	it("ticks the whole file, as an image does: the diagram alone, its lines in Text (owner QA 2)", () => {
+		const by = Object.fromEntries(RENDERERS.map((r) => [r.id, r]));
+		expect(by.mermaid).toMatchObject({
+			units: "whole-file",
+			anchors: ["file"],
+		});
 	});
 });

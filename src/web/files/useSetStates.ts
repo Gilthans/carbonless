@@ -18,6 +18,7 @@ import {
 } from "../api";
 import { artifactsSyncFor } from "../artifacts/artifactsSync";
 import { noteOwnMark } from "../brand/bloomRules";
+import { coverageOwedFor } from "../home/coverageOwed";
 import { viewSaverFor } from "../home/viewSaver";
 import { unsent, useDrafts, useDraftsDurable } from "../threads/drafts";
 import { useThreadWrites } from "../threads/threadWrites";
@@ -49,6 +50,9 @@ export function reloadStale(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: sessionQuery.queryKey });
 	void queryClient.invalidateQueries({ queryKey: ["hunks"] });
 	void queryClient.invalidateQueries({ queryKey: ["rereview"] });
+	// Byte reads keep a stale answer as an answer: asked again too (CAR-489).
+	void queryClient.invalidateQueries({ queryKey: ["mermaid-source"] });
+	void queryClient.invalidateQueries({ queryKey: ["md-image-since"] });
 	// Review artifacts' files are read by revision too (an image there).
 	void queryClient.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 }
@@ -73,6 +77,9 @@ const syncs = new WeakMap<QueryClient, StateSync>();
 export function stateSyncFor(queryClient: QueryClient): StateSync {
 	let sync = syncs.get(queryClient);
 	if (!sync) {
+		// Home, shown in this page while marks land, reads them again
+		// (CAR-409): it never shows a count older than the last stored mark.
+		const owed = coverageOwedFor(queryClient);
 		sync = new StateSync({
 			post: postStates,
 			stored: async (view) => {
@@ -96,18 +103,31 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 					queryKey: sessionQuery.queryKey,
 				});
 				void queryClient.invalidateQueries({ queryKey: ["rereview"] });
+				owed.landed();
 			},
-			staled: () => reloadStale(queryClient),
+			staled: () => {
+				reloadStale(queryClient);
+				owed.landed();
+			},
 			// A batch's marks land whole or not at all, but a patch set it
 			// started may have been written: reread what the server has.
 			failed: () => {
 				void queryClient.invalidateQueries({ queryKey: REVIEW_KEY });
+				owed.landed();
 			},
+		});
+		const s = sync;
+		s.subscribe(() => {
+			const state = s.getState();
+			owed.saving(savingOf(state), state.stalled !== null);
 		});
 		syncs.set(queryClient, sync);
 	}
 	return sync;
 }
+
+/** Marks on their way: pending changes not refused for good. */
+const savingOf = (s: SyncState) => s.pending.size > s.rejected.size;
 
 /**
  * The page's sync: its source's (source.tsx; review artifacts' own),

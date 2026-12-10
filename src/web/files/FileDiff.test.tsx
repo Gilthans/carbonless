@@ -36,11 +36,13 @@ import {
 	resetShowInvisibles,
 	setShowInvisibles,
 } from "../code/Invisibles";
+import { UNDO_ARM_MS } from "../confirmArm";
 import { openComposer, resetComposers } from "../threads/newThreads";
-import { ignoreWhitespace, sideBySide } from "../viewSettings";
+import { advanced, ignoreWhitespace, sideBySide } from "../viewSettings";
 import { contextRanges } from "./contextRanges";
 import type { DiffFind, DiffThreads } from "./DiffBody";
-import { FileDiff, UNDO_ARM_MS } from "./FileDiff";
+import { FileDiff, marksRefused } from "./FileDiff";
+import { LayoutToast } from "./LayoutToast";
 import type { Landing } from "./landing";
 import { rendererPicks } from "./renderers";
 import { SyncNotices } from "./SyncNotices";
@@ -48,6 +50,7 @@ import { type FileSince, unitsFile } from "./since";
 import { threadFocus } from "./threadFocus";
 import type { Placements } from "./threadPlacement";
 import type { Unit } from "./unit";
+import { dismissLayoutRefusal } from "./useLayoutEdit";
 import { stateSyncFor, useReviewView } from "./useSetStates";
 import { viewBarOver } from "./viewBar";
 
@@ -183,11 +186,17 @@ type Extra = {
 	sinceInfo?: FileSince;
 	/** The engine's answer still on its way, or failed. */
 	sincePending?: boolean;
+	/** A viewed head's answer not in (FilesPage's carriesWait). */
+	carriesWait?: "pending" | "failed";
 	sinceFailed?: boolean;
 	/** The find's view of the file's diff (a step bumps its stepSeq). */
 	find?: DiffFind;
 	/** A thread link landing in the file. */
 	landing?: Landing;
+	/** An earlier patch set (read-only). */
+	readOnly?: boolean;
+	/** The diff shown is the viewed head's. */
+	headSure?: boolean;
 };
 
 function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
@@ -219,9 +228,12 @@ function Shown({ unit, ...extra }: { unit: Unit } & Extra) {
 						threads={extra.threads}
 						sinceInfo={extra.sinceInfo}
 						sincePending={extra.sincePending}
+						carriesWait={extra.carriesWait}
 						sinceFailed={extra.sinceFailed}
 						find={extra.find}
 						landing={extra.landing}
+						readOnly={extra.readOnly}
+						headSure={extra.headSure}
 					/>
 				</AgentPlacingProvider>
 			)}
@@ -720,6 +732,161 @@ describe("FileDiff", () => {
 					{ key: "k2", state: "reviewed" },
 				]),
 			);
+		});
+
+		for (const where of ["since view", "viewed head's full diff"] as const) {
+			it(`${where}: while the answer is on its way, a cluster's box spins in its place and ⊘ waits; nothing is sent; once in, it marks (CAR-488)`, async () => {
+				const f = file([cluster("k1")]);
+				const since = where === "since view" ? 1 : undefined;
+				const { posts, user, update } = setup(
+					f,
+					() => ({ status: 200, body: view(f) }),
+					hunks,
+					"clusters",
+					{ since, sincePending: true, carriesWait: "pending" },
+				);
+				await user.click(screen.getByRole("button", { name: "Expand file" }));
+				await screen.findAllByTestId("diff-line");
+				expect(
+					screen.queryByRole("checkbox", { name: "Mark cluster reviewed" }),
+				).toBeNull();
+				const slot = screen.getAllByTestId("cluster-box-target")[0];
+				expect(slot).toHaveAttribute("aria-busy", "true");
+				expect(
+					within(slot as HTMLElement).getByRole("status", {
+						name: "Loading the comparison",
+					}),
+				).toBeInTheDocument();
+				const cross = screen.getByRole("button", { name: "Cross off cluster" });
+				expect(cross).toBeDisabled();
+				await user.click(cross);
+				expect(posts()).toEqual([]);
+				update({
+					sincePending: false,
+					carriesWait: undefined,
+					...(since === undefined
+						? {}
+						: { sinceInterdiff: "available" as const }),
+				});
+				const box = await screen.findByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				});
+				expect(
+					screen.queryByRole("status", { name: "Loading the comparison" }),
+				).toBeNull();
+				await user.click(box);
+				await waitFor(() => expect(posts()).toHaveLength(1));
+			});
+		}
+
+		for (const where of ["since view", "viewed head's full diff"] as const) {
+			it(`${where}: while the answer has failed, the box slot shows the failure, ✓ and ⊘ are off saying why; nothing is sent; once in, it marks (CAR-488)`, async () => {
+				const f = file([cluster("k1")]);
+				const since = where === "since view" ? 1 : undefined;
+				const { posts, user, update } = setup(
+					f,
+					() => ({ status: 200, body: view(f) }),
+					hunks,
+					"clusters",
+					{ since, sinceFailed: true, carriesWait: "failed" },
+				);
+				for (const name of ["Mark remaining reviewed", "Cross off file"]) {
+					const b = screen.getByRole("button", { name });
+					expect(b).toBeDisabled();
+					expect(b).toHaveAccessibleDescription("Comparison not computed");
+				}
+				await user.click(screen.getByRole("button", { name: "Expand file" }));
+				await screen.findAllByTestId("diff-line");
+				expect(
+					screen.queryByRole("checkbox", { name: "Mark cluster reviewed" }),
+				).toBeNull();
+				const slot = screen.getAllByTestId("cluster-box-target")[0];
+				expect(slot).not.toHaveAttribute("aria-busy");
+				expect(
+					within(slot as HTMLElement).getByRole("img", {
+						name: "Comparison not computed",
+					}),
+				).toBeInTheDocument();
+				// Never a spinner or an empty state for a failure.
+				expect(within(slot as HTMLElement).queryByRole("status")).toBeNull();
+				const cross = screen.getByRole("button", { name: "Cross off cluster" });
+				expect(cross).toBeDisabled();
+				await user.click(cross);
+				expect(posts()).toEqual([]);
+				update({
+					sinceFailed: false,
+					carriesWait: undefined,
+					...(since === undefined
+						? {}
+						: { sinceInterdiff: "available" as const }),
+				});
+				const box = await screen.findByRole("checkbox", {
+					name: "Mark cluster reviewed",
+				});
+				expect(
+					screen.queryByRole("img", { name: "Comparison not computed" }),
+				).toBeNull();
+				await user.click(box);
+				await waitFor(() => expect(posts()).toHaveLength(1));
+			});
+		}
+
+		it("a finished file on a viewed head: Unmark waits for the answer too (CAR-488)", async () => {
+			const f = file([cluster("k1", { state: "reviewed" })]);
+			const { update } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ sincePending: true, carriesWait: "pending" },
+			);
+			const unmark = screen.getByRole("button", { name: "Unmark reviewed" });
+			expect(unmark).toBeDisabled();
+			expect(unmark).toHaveAttribute("aria-busy", "true");
+			update({ sincePending: false, carriesWait: undefined });
+			expect(
+				screen.getByRole("button", { name: "Unmark reviewed" }),
+			).toBeEnabled();
+		});
+
+		it("mark() and reset() refuse while a viewed head's answer isn't in, on its way or failed (CAR-488)", () => {
+			const at = { readOnly: false, ignored: false } as const;
+			expect(marksRefused({ ...at, carriesWait: undefined })).toBe(false);
+			expect(marksRefused({ ...at, carriesWait: "pending" })).toBe(true);
+			expect(marksRefused({ ...at, carriesWait: "failed" })).toBe(true);
+			expect(
+				marksRefused({
+					readOnly: true,
+					ignored: false,
+					carriesWait: undefined,
+				}),
+			).toBe(true);
+			expect(
+				marksRefused({
+					readOnly: false,
+					ignored: true,
+					carriesWait: undefined,
+				}),
+			).toBe(true);
+		});
+
+		it("a patch set's since view, its answer on its way: the boxes take ticks (its carries are stored), the header waits (CAR-488)", async () => {
+			const f = file([cluster("k1")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"clusters",
+				{ since: 1, sincePending: true },
+			);
+			expect(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			).toHaveAttribute("aria-busy", "true");
+			await user.click(screen.getByRole("button", { name: "Expand file" }));
+			await user.click(
+				await screen.findByRole("checkbox", { name: "Mark cluster reviewed" }),
+			);
+			await waitFor(() => expect(posts()).toHaveLength(1));
 		});
 
 		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
@@ -4179,5 +4346,228 @@ describe("FileDiff: review in the image view", () => {
 		await pick(user, "Image");
 		expect(shown()).toBe("image");
 		expect(rendererPicks.get(SVG)).toBe("image");
+	});
+});
+
+describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", () => {
+	beforeEach(() => {
+		setShowInvisibles(false);
+	});
+	afterEach(() => {
+		advanced.set(false);
+		dismissLayoutRefusal();
+		localStorage.clear();
+		resetShowInvisibles();
+		contextRanges.reset();
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+
+	/** k1 (old 5 → new 5) cut before its added line: two layout clusters. */
+	const split = file([cluster("k1")], {
+		layout: { cuts: [{ o: null, n: 5, by: "human" }], joins: [] },
+	});
+	const reset = () => screen.queryByRole("button", { name: "Reset clusters" });
+	const boxes = () =>
+		screen.queryAllByRole("checkbox", { name: "Mark cluster reviewed" });
+
+	it("reset only for a custom layout with Advanced on", async () => {
+		const one = setup(split);
+		expect(reset()).toBeNull();
+		act(() => advanced.set(true));
+		expect(reset()).toBeInTheDocument();
+		// Its tooltip and touch target.
+		expect(reset()?.className).toContain("pointer-coarse:@lg:h-10");
+		one.rendered.unmount();
+		// The default layout: nothing to reset.
+		setup(file([cluster("k1")]));
+		expect(reset()).toBeNull();
+		cleanup();
+		// An earlier patch set, or a head whose diff isn't shown yet: none.
+		setup(split, undefined, undefined, "clusters", { readOnly: true });
+		expect(reset()).toBeNull();
+		cleanup();
+		setup(split, undefined, undefined, "clusters", { headSure: false });
+		expect(reset()).toBeNull();
+	});
+
+	it("reset sends reset; while held, its spinner and the old clusters, then the default ones", async () => {
+		advanced.set(true);
+		const held = heldJson();
+		const { posts, user } = setup(split, (url) =>
+			url.pathname === "/api/review/layout"
+				? held.response
+				: { status: 404, body: {} },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByText(codeLine("new five"));
+		expect(boxes()).toHaveLength(2);
+		await user.click(reset() as HTMLElement);
+		expect(posts()).toEqual([
+			{
+				path: "/api/review/layout",
+				body: { revision: "r1", path: "src/a.ts", edit: { op: "reset" } },
+			},
+		]);
+		await expectLoadingThen({
+			loading: () =>
+				screen.queryByRole("status", { name: "Resetting clusters" }),
+			// Never an empty diff: the old clusters stay.
+			empty: [() => (boxes().length === 2 ? null : document.body)],
+			release: () => held.release(view(file([cluster("k1")]))),
+			result: () => (boxes().length === 1 ? (boxes()[0] as HTMLElement) : null),
+		});
+		expect(reset()).toBeNull();
+	});
+
+	it("a refused reset says why; nothing changes", async () => {
+		advanced.set(true);
+		const { user } = setup(split, (url) =>
+			url.pathname === "/api/review/layout"
+				? {
+						status: 400,
+						body: {
+							error: "nope",
+							reason: "This file's layout can't be edited",
+						},
+					}
+				: { status: 404, body: {} },
+		);
+		render(<LayoutToast />);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await screen.findByText(codeLine("new five"));
+		await user.click(reset() as HTMLElement);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"This file's layout can't be edited",
+		);
+		expect(boxes()).toHaveLength(2);
+		expect(reset()).not.toBeDisabled();
+		await user.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByTestId("layout-refused")).toBeNull();
+	});
+});
+
+/*
+ * The since view's file-level rows (CAR-444: only for a change new since)
+ * while the engine's answer is on its way (CAR-503, principle 8): a row
+ * the answer would take away never shows first; one it keeps comes with
+ * the hunks (FileHunks.fileLevelShown), or, with no hunks read (an
+ * image), with the answer, a spinner holding its place.
+ */
+describe("FileDiff: the since view's file-level rows while the answer is out (CAR-503)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	const mode: ClusterView = {
+		...cluster("mode"),
+		kind: "file",
+		label: "Mode changed 100644 → 100755",
+		lines: 0,
+	};
+	const info = (fileLevelSince: boolean): FileSince => ({
+		kinds: new Map(),
+		conflict: false,
+		counts: {
+			reworked: 0,
+			new: 0,
+			gone: 0,
+			carried: 0,
+			reverted: 0,
+			removed: 0,
+			unticked: 0,
+		},
+		left: { units: 1, lines: 2 },
+		...(fileLevelSince ? { fileLevelSince: true as const } : {}),
+	});
+	const modeRow = () => screen.queryByText("Mode changed 100644 → 100755");
+
+	it("unchanged since: no row while the hunks and the answer load, nor once they land", async () => {
+		const held = heldJson();
+		const { user, update } = setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			() => held.response,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading diff" }),
+			empty: [modeRow],
+			release: () => held.release(hunks),
+			result: () => screen.queryAllByText(codeLine("new five"))[0] ?? null,
+		});
+		// The hunks are in, the answer still out: no row to take away later.
+		expect(modeRow()).toBeNull();
+		update({ sincePending: false, sinceInfo: info(false) });
+		expect(modeRow()).toBeNull();
+		expect(
+			screen.getAllByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toHaveLength(1);
+	});
+
+	it("new since: the row comes with the hunks, the answer still out, and stays once it lands", async () => {
+		const held = heldJson();
+		const { user, update } = setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			() => held.response,
+			"clusters",
+			{ since: 1, sincePending: true },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading diff" }),
+			empty: [modeRow],
+			release: () => held.release({ ...hunks, fileLevelShown: true }),
+			result: modeRow,
+		});
+		update({ sincePending: false, sinceInfo: info(true) });
+		expect(modeRow()).toBeInTheDocument();
+	});
+
+	it("no interdiff (every change new): the row shows, as the hunks say", async () => {
+		setup(
+			file([mode, cluster("k1")]),
+			undefined,
+			{ ...hunks, fileLevelShown: true },
+			"clusters",
+			{ since: 1, sinceInterdiff: "unavailable", sinceInfo: info(false) },
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(
+			await screen.findByText("Mode changed 100644 → 100755"),
+		).toBeInTheDocument();
+		expect(
+			screen.getAllByRole("checkbox", { name: "Mark cluster reviewed" }),
+		).toHaveLength(2);
+	});
+
+	it("an image (no hunks read): a spinner holds the row's place until the answer says", async () => {
+		const png = file([{ ...mode, label: "Binary file changed" }], {
+			path: "img/logo.png",
+			binary: true,
+			additions: 0,
+			deletions: 0,
+		});
+		const binary = () => screen.queryByText("Binary file changed");
+		const { user, update } = setup(
+			png,
+			undefined,
+			{ newLineCount: 0, hunks: [] },
+			"clusters",
+			{ since: 1, sincePending: true, sincePieces: [] },
+		);
+		await user.click(screen.getByRole("button", { name: "Expand file" }));
+		expect(await screen.findByTestId("since-notes-loading")).toBeVisible();
+		expect(binary()).toBeNull();
+		update({
+			sincePending: false,
+			sinceInfo: info(true),
+			sinceInterdiff: "available",
+		});
+		expect(await screen.findByText("Binary file changed")).toBeInTheDocument();
+		expect(screen.queryByTestId("since-notes-loading")).toBeNull();
 	});
 });

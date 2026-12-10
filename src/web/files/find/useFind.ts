@@ -45,7 +45,8 @@ import {
 } from "./findInPr";
 import { type FindState, findState } from "./findState";
 import {
-	HunksPrefetcher,
+	acquirePrefetcher,
+	type HunksPrefetcher,
 	type HunksRoute,
 	type PrefetchSnapshot,
 	prefetchOrder,
@@ -435,21 +436,26 @@ export function useFind(opts: {
 			: null;
 	useEffect(() => {
 		if (!open || revision === undefined || !active) return;
-		const p = new HunksPrefetcher(
+		// Shared with Used in (CAR-382): a file one asked for isn't asked again.
+		const { p, release } = acquirePrefetcher(
 			client,
 			revision,
-			undefined,
+			from,
 			async () => {
 				const read = await onStale.current?.();
 				return read !== undefined && read !== revision;
 			},
-			from,
+			undefined,
 			routeOf,
 		);
 		setStarted({ p, revision, from, routeOf });
-		p.queue(prefetchOrder(filesRef.current, openRef.current));
+		// The open file and those near it first, also when another reader
+		// queued them already.
+		p.queue(prefetchOrder(filesRef.current, openRef.current), {
+			first: true,
+		});
 		return () => {
-			p.stop();
+			release();
 			setStarted(null);
 		};
 	}, [open, revision, active, client, from, routeOf]);
@@ -464,8 +470,12 @@ export function useFind(opts: {
 	// Files that couldn't be searched: the prefetch's, and those whose own
 	// request (the open file's diff) failed while the prefetch left them to it;
 	// never a file whose hunks came since (opened: its diff asked again).
+	// The prefetch is shared (acquirePrefetcher): only this search's files
+	// count here, never another reader's (Used in's files beyond the
+	// "needs eyes" filter, say).
 	const failedFiles = useMemo(() => {
-		const all = new Set(snapshot.failed);
+		const own = new Set(files.map((f) => f.index));
+		const all = new Set(snapshot.failed.filter((n) => own.has(n)));
 		files.forEach((f, i) => {
 			if (hunks.failed[i]) all.add(f.index);
 			if (hunks.data[i] !== undefined) all.delete(f.index);
@@ -526,6 +536,20 @@ export function useFind(opts: {
 		fromOf,
 	]);
 
+	// This search's files still on their way: no hunks yet, and asked (a
+	// Retry's) or not failed (the shared prefetch's pending count is every
+	// reader's). Read anew on each of its snapshots.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the snapshot is the prefetch's state.
+	const ownPending = useMemo(() => {
+		const failed = new Set(failedFiles);
+		return files.some(
+			(f, i) =>
+				!f.binary &&
+				!f.submodule &&
+				hunks.data[i] === undefined &&
+				(prefetcher?.has(f.index) === true || !failed.has(f.index)),
+		);
+	}, [files, hunks.data, failedFiles, prefetcher, snapshot]);
 	const marking = searchOn && typedTerm !== "";
 	// Not final while the prefetch has files out, a file's own request is out,
 	// an expanded range isn't loaded yet, or (the first render of an open bar
@@ -533,7 +557,7 @@ export function useFind(opts: {
 	const searching =
 		marking &&
 		(term !== typedTerm ||
-			snapshot.pending > 0 ||
+			(prefetcher !== null && ownPending) ||
 			hunks.fetching ||
 			context.waiting.some(Boolean) ||
 			(active && prefetcher === null));

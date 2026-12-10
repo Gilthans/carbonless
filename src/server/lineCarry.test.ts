@@ -9,6 +9,7 @@ import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import {
 	type SincePiece,
 	sinceOnlyPieces,
+	sincePieceChanges,
 	sinceToggleChange,
 	sinceUnits,
 	toggleChange,
@@ -167,9 +168,11 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 		const owned = pieces.filter((p) => p.key === key && p.owns);
 		expect(owned.length).toBeGreaterThan(1);
 		for (const p of owned) {
-			view = await s.setStates(view.revision, [
-				toggleChange(grown(view), p.owns ?? []),
-			]);
+			// As the page does: a piece's rest with it (CAR-429).
+			view = await s.setStates(
+				view.revision,
+				sincePieceChanges(grown(view), p, view.sinceMarks, 1, PATH),
+			);
 		}
 		const keys = new Set(fileOf(view).clusters.map((c) => c.key));
 		for (const p of sinceOnlyPieces(pieces, keys)) {
@@ -566,9 +569,10 @@ describe("line carry from the compared patch set (CAR-195)", () => {
 			const pieces = pick(since.pieces ?? []);
 			const key = grown(view).key;
 			for (const p of pieces.filter((p) => p.key === key && p.owns)) {
-				ticked = await s.setStates(ticked.revision, [
-					toggleChange(grown(ticked), p.owns ?? []),
-				]);
+				ticked = await s.setStates(
+					ticked.revision,
+					sincePieceChanges(grown(ticked), p, ticked.sinceMarks, 1, PATH),
+				);
 			}
 			const keys = new Set(fileOf(ticked).clusters.map((c) => c.key));
 			for (const p of sinceOnlyPieces(pieces, keys)) {

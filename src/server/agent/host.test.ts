@@ -34,6 +34,7 @@ import type {
 } from "../../shared/types.js";
 import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
 import { RefStore } from "../review/refStore.js";
+import { LayoutRefusedError } from "../review/reviews.js";
 import {
 	AgentConflictError,
 	type AgentGithub,
@@ -47,6 +48,8 @@ import {
 	buildAgentHost,
 	CoverageError,
 	commentPostsOf,
+	type FileClustersOut,
+	fileClusters,
 	type HostRunner,
 	missingCommitsNotice,
 	NotHandedError,
@@ -1560,6 +1563,122 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 		});
 
+		describe("cluster layouts (CAR-240)", () => {
+			const listed: FileClustersOut[] = [
+				{ path: "a.txt", layout: "default", clusters: [] },
+			];
+			it("layoutRev changes after an MCP layout write", async () => {
+				const edits: unknown[] = [];
+				let refuse = false;
+				sessionExtra = {
+					layout: {
+						clusters: async () => listed,
+						edit: async (path, edit, agent) => {
+							if (refuse) throw new LayoutRefusedError("Not a changed line");
+							edits.push({ path, edit, agent: agent.name });
+						},
+					},
+				};
+				await host.close();
+				host = make();
+				const token = await approve();
+				expect((await host.status()).layoutRev).toBeUndefined();
+				// A read moves nothing.
+				expect(await host.sessionClusters(token)).toEqual(listed);
+				expect((await host.status()).layoutRev).toBeUndefined();
+				expect(
+					await host.sessionLayout(token, "a.txt", { op: "reset" }),
+				).toEqual(listed[0]);
+				expect(edits).toEqual([
+					{ path: "a.txt", edit: { op: "reset" }, agent: WHO.name },
+				]);
+				const first = (await host.status()).layoutRev;
+				expect(first).toBeDefined();
+				await host.sessionLayout(token, "a.txt", { op: "reset" });
+				const second = (await host.status()).layoutRev;
+				expect(second).not.toBe(first);
+				// A refused edit writes nothing and moves nothing.
+				refuse = true;
+				await expect(
+					host.sessionLayout(token, "a.txt", { op: "reset" }),
+				).rejects.toBeInstanceOf(LayoutRefusedError);
+				expect((await host.status()).layoutRev).toBe(second);
+				// A token that isn't joined edits nothing.
+				refuse = false;
+				await expect(
+					host.sessionLayout("Z".repeat(43), "a.txt", { op: "reset" }),
+				).rejects.toBeInstanceOf(SessionTokenError);
+				expect(edits).toHaveLength(2);
+			});
+
+			it("clusters: a read that fails is unavailable, never an empty list", async () => {
+				sessionExtra = {
+					layout: {
+						clusters: async () => {
+							throw new Error("git broke");
+						},
+						edit: async () => {},
+					},
+				};
+				await host.close();
+				host = make();
+				const token = await approve();
+				await expect(host.sessionClusters(token)).rejects.toBeInstanceOf(
+					CoverageError,
+				);
+			});
+
+			it("fileClusters: per layout cluster its ranges, lines, and marks read from its lines (fails closed)", () => {
+				const c = {
+					key: "k",
+					kind: "lines" as const,
+					oldStart: 10,
+					oldCount: 2,
+					newStart: 10,
+					newCount: 3,
+					removed: ["a", "b"],
+					added: ["x", "y", "z"],
+					lines: 5,
+					state: "unreviewed" as const,
+					// Lines 0 and 2 reviewed, 3 crossed off and reviewed: crossed.
+					reviewedLines: [
+						[0, 1],
+						[2, 4],
+					] as [number, number][],
+					crossedLines: [[3, 4]] as [number, number][],
+				};
+				const file = {
+					index: 0,
+					path: "a.txt",
+					status: "modified",
+					clusters: [c],
+				} as unknown as Parameters<typeof fileClusters>[0];
+				const plain = fileClusters(file);
+				expect(plain).toEqual({
+					path: "a.txt",
+					layout: "default",
+					clusters: [
+						{
+							id: "o10",
+							old: [[10, 11]],
+							new: [[10, 12]],
+							lines: 5,
+							reviewed: 2,
+							crossedOff: 1,
+						},
+					],
+				});
+				// A state it doesn't know marks nothing.
+				const odd = fileClusters({
+					...file,
+					clusters: [{ ...c, state: "weird" as never }],
+				});
+				expect(odd?.clusters[0]).toMatchObject({ reviewed: 0, crossedOff: 0 });
+				// No changed lines: none.
+				expect(fileClusters({ ...file, clusters: [] })).toBeNull();
+			});
+		});
+
 		it("opens the review conversation once", async () => {
 			const first = await host.open({
 				clientId: "c1",
@@ -2233,6 +2352,21 @@ describe("AgentHost with a session joined through MCP", () => {
 			state: "busy",
 			answering: { thread: "t1", asked: "m1", text: "", activity: [] },
 		});
+	});
+
+	it("a thread handed out to a session gone away: away, no answering; the hand-out kept for next", async () => {
+		await approve();
+		host.join.handOut("t1", "m1");
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			vi.setSystemTime(Date.now() + JOIN.busyMs);
+			const s = await host.status();
+			expect(s.state).toBe("away");
+			expect(s.answering).toBeUndefined();
+			expect(host.join.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("a question while joined wakes the watcher, not the ACP runner", async () => {

@@ -262,6 +262,45 @@ describe("toReadClusters", () => {
 	});
 });
 
+describe("toReadClusters under a custom cluster layout (CAR-240)", () => {
+	// core.ts: "a" reworked (new 1–4), "b" carried (new 20–21).
+	const A = {
+		...cluster("a", "unreviewed", false, 4),
+		oldCount: 0,
+		newCount: 4,
+		removed: [],
+		added: ["p", "q", "r", "s"],
+		reviewedLines: [[0, 1]] as [number, number][],
+	};
+	const B = {
+		...cluster("b", "unreviewed", false, 2),
+		oldStart: 20,
+		oldCount: 0,
+		newStart: 20,
+		newCount: 2,
+		removed: [],
+		added: ["x", "y"],
+	};
+	const core = (layout: FileView["layout"]) =>
+		view([{ ...file(0, "core.ts", [A, B]), layout }]);
+
+	it("counts the layout clusters the full diff shows: each to read while any of its parts is", () => {
+		// "a" cut in two: two to read, its unmarked lines in lines.
+		const split = core({ cuts: [{ o: null, n: 3, by: "me" }], joins: [] });
+		expect(toReadClusters(a, split, "clusters", false)).toBe(2);
+		expect(toReadClusters(a, split, "lines", false)).toBe(3);
+		// "a" and the carried "b" merged: one, its lines a's alone.
+		const merged = core({
+			cuts: [],
+			joins: [{ after: ["n", 4], before: ["n", 20], by: "me" }],
+		});
+		expect(toReadClusters(a, merged, "clusters", false)).toBe(1);
+		expect(toReadClusters(a, merged, "lines", false)).toBe(3);
+		// The default layout: "a" alone.
+		expect(toReadClusters(a, core(undefined), "clusters", false)).toBe(1);
+	});
+});
+
 describe("unitsFile", () => {
 	it("is the file as its units count it: done only when every unit is marked", () => {
 		const base = {

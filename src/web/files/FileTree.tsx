@@ -13,6 +13,7 @@ import {
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
 import { isArtifactIndex } from "../../shared/artifacts";
+import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
 import { ARTIFACTS_FOLDER } from "../artifacts/useArtifactFiles";
@@ -602,9 +603,9 @@ function FolderItem(
 	// Only renamed files' old paths inside: a faded ghost with no numbers.
 	const ghost = files.length === 0;
 	// Counted as the page's bar counts (countedFolder); the change count is
-	// all of it.
-	// An artifact with nothing to read (the same at both ends) is listed,
-	// never counted (the artifacts' own rule, ArtifactsView.progress).
+	// all of it, in clusters as each file's row counts them (its layout
+	// clusters, CAR-240). An artifact with nothing to read (the same at both
+	// ends) is listed, never counted (the artifacts' own rule).
 	const counting = files.filter(
 		(f) => f.clusters.length > 0 || !isArtifactIndex(f.index),
 	);
@@ -614,7 +615,7 @@ function FolderItem(
 	);
 	const p = {
 		...counted,
-		clusters: files.flatMap((f) => f.clusters),
+		clusters: files.flatMap((f) => unitClusters(f)),
 	};
 	const numbers = ghost ? "" : describeFolderProgress(p, unit);
 	const found = files.reduce(

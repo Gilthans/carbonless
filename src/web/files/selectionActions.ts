@@ -150,6 +150,8 @@ export function commentAvailable(
 	ctx: SelectionContext,
 ): true | string {
 	if (ctx.writes === "as-of") return "Comments are off as of a cutoff";
+	if (ctx.writes === "old-review")
+		return "Comments are off in an earlier review";
 	if (ctx.readOnly) return "An earlier patch set: comment on the latest";
 	if (ctx.headUnsure && span.subject !== "file") return HEAD_UNSURE;
 	if (ctx.writes === "viewer") {

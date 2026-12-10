@@ -8,6 +8,7 @@ import type {
 import type { ReviewTarget } from "../api";
 import { usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
+import { ownState } from "./address";
 import { type FilesSearch, parseFilesSearch } from "./landing";
 
 /**
@@ -278,8 +279,21 @@ const hasComparison = (s: ComparisonSearch) =>
  * the last comparison is kept and written back when the page shows again.
  */
 export function useComparison(session: SessionInfo | undefined): Comparison {
-	const raw = useSearch({ strict: false }) as Record<string, unknown>;
-	const { ps, head, from } = parseFilesSearch(raw);
+	// The three params alone: the address following the file and lines
+	// read (address.ts) re-renders nothing here.
+	const named3 = useSearch({
+		strict: false,
+		select: (raw) => {
+			const { ps, head, from } = parseFilesSearch(
+				raw as Record<string, unknown>,
+			);
+			return `${ps ?? ""} ${head ?? ""} ${from ?? ""}`;
+		},
+	});
+	const { ps, head, from } = useMemo(() => {
+		const [p, h, f] = named3.split(" ");
+		return parseFilesSearch({ ps: p, head: h, from: f });
+	}, [named3]);
 	// The comparison the address names (by value: the three params).
 	const inAddress = useMemo(() => pick({ ps, head, from }), [ps, head, from]);
 	const active = usePageActive();
@@ -310,6 +324,8 @@ export function useComparison(session: SessionInfo | undefined): Comparison {
 				}),
 				replace: true,
 				resetScroll: false,
+				// The page's own write: nothing to land on (FilesPage).
+				state: ownState(),
 			});
 		},
 		[navigate, id],

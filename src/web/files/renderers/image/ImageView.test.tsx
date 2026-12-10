@@ -344,7 +344,36 @@ describe("ImageView", () => {
 		expect(screen.getByTestId("image-dims")).toHaveTextContent("41 → 44 KB");
 	});
 
-	it("stale: the review is read again (as for a refused write), never the undecodable fallback", async () => {
+	it("a first 409 reads the review again and asks the image once more (its session replaced, CAR-489): still loading, and it loads", async () => {
+		const held = heldJson();
+		fetchMock.mockReturnValue(held.response);
+		const { client } = show(file());
+		const refetch = vi.spyOn(client, "refetchQueries");
+		const first = screen.getByAltText("After").getAttribute("src");
+		fireEvent.error(screen.getByAltText("After"));
+		await act(async () => held.release({ error: "stale" }, 409));
+		await waitFor(() =>
+			expect(screen.getByAltText("After").getAttribute("src")).toBe(
+				`${first}&again=1`,
+			),
+		);
+		expect(refetch).toHaveBeenCalledWith(
+			{ queryKey: REVIEW_KEY, type: "active" },
+			{ cancelRefetch: false },
+		);
+		expect(screen.getByRole("status", { name: "Loading image" })).toBeVisible();
+		expect(screen.queryByText(STALE_MESSAGE)).toBeNull();
+		fireEvent.load(screen.getByAltText("After"));
+		fireEvent.load(screen.getByAltText("Before"));
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("status", { name: "Loading image" }),
+			).toBeNull(),
+		);
+		expect(screen.queryByText(STALE_MESSAGE)).toBeNull();
+	});
+
+	it("stale: a 409 again after the re-read reads the review again (as for a refused write), never the undecodable fallback", async () => {
 		const held = heldJson();
 		fetchMock.mockReturnValue(held.response);
 		const { client } = show(file());
@@ -353,6 +382,13 @@ describe("ImageView", () => {
 		// While the probe is held: still loading, never a fallback.
 		expect(screen.getByRole("status", { name: "Loading image" })).toBeVisible();
 		await act(async () => held.release({ error: "stale" }, 409));
+		await waitFor(() =>
+			expect(screen.getByAltText("After").getAttribute("src")).toContain(
+				"again=1",
+			),
+		);
+		fetchMock.mockResolvedValue(new Response(null, { status: 409 }));
+		fireEvent.error(screen.getByAltText("After"));
 		await waitFor(() => expect(screen.getByText(STALE_MESSAGE)).toBeVisible());
 		expect(screen.queryByTestId("image-view")).toBeNull();
 		// The re-read starts in an effect, which React may run after the
@@ -414,6 +450,21 @@ describe("ImageView", () => {
 			</QueryClientProvider>,
 		);
 		for (const img of screen.getAllByAltText("After")) fireEvent.error(img);
+		// Each image's first 409 joins one re-read of the review (held).
+		await waitFor(() => expect(reviewFetch).toHaveBeenCalledTimes(1));
+		await act(async () => read.release({ revision: "r1" }));
+		await waitFor(() =>
+			expect(
+				screen
+					.getAllByAltText("After")
+					.every((img) => img.getAttribute("src")?.includes("again=1")),
+			).toBe(true),
+		);
+		expect(reviewFetch).toHaveBeenCalledTimes(1);
+		// A 409 again: stale, and one more re-read for the three.
+		const again = heldJson();
+		reviewFetch.mockImplementation(() => again.response.then((r) => r.json()));
+		for (const img of screen.getAllByAltText("After")) fireEvent.error(img);
 		await waitFor(() =>
 			expect(screen.getAllByText(STALE_MESSAGE)).toHaveLength(3),
 		);
@@ -421,12 +472,12 @@ describe("ImageView", () => {
 		// the messages are on screen (passive effects on a scheduler task):
 		// wait until all three images asked, then one read is out (held).
 		await waitFor(() => expect(reloadStale).toHaveBeenCalledTimes(3));
-		expect(reviewFetch).toHaveBeenCalledTimes(1);
+		expect(reviewFetch).toHaveBeenCalledTimes(2);
 		// Answered and settled: still the one read.
-		await act(async () => read.release({ revision: "r1" }));
+		await act(async () => again.release({ revision: "r1" }));
 		await waitFor(() =>
 			expect(client.getQueryState([...REVIEW_KEY])?.fetchStatus).toBe("idle"),
 		);
-		expect(reviewFetch).toHaveBeenCalledTimes(1);
+		expect(reviewFetch).toHaveBeenCalledTimes(2);
 	});
 });

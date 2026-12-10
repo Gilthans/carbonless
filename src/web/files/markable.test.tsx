@@ -318,7 +318,8 @@ const SINCE: Case[] = [
 		name: "a file-level cluster (no interdiff lines)",
 		clusters: [fileLevel("f", "Mode changed 100644 → 100755")],
 		kinds: kindsOf([["f", "new"]]),
-		hunks: NO_HUNKS,
+		// New since: the server's hunks say its row is the since view's (CAR-503).
+		hunks: { ...NO_HUNKS, fileLevelShown: true },
 	},
 	{
 		name: "one cluster reworked in three pieces",

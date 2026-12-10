@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { reviewProgress } from "../progress.js";
 import type { FileView, RereviewAnswer, ReviewView } from "../types.js";
 import { linesCarriedView, overlayCarries } from "./overlay.js";
 
@@ -141,6 +142,67 @@ describe("overlayCarries", () => {
 	it("returns the view itself when nothing carries", () => {
 		const v = view();
 		expect(overlayCarries(v, answer([{ key: "k1", kind: "new" }]))).toBe(v);
+	});
+});
+
+describe("overlayCarries: the carried layout (CAR-240)", () => {
+	/** a.txt: two clusters at lines 2 and 30, each a removed and an added line. */
+	const laidOut = (): ReviewView => {
+		const v = view();
+		const file = v.files[0] as FileView;
+		file.clusters = [
+			{ ...cluster("k1"), oldStart: 2, newStart: 2 },
+			{ ...cluster("k2"), oldStart: 30, newStart: 30 },
+		];
+		return v;
+	};
+	/** k1 cut between its removed and its added line. */
+	const split = {
+		cuts: [{ o: null, n: 2, by: "h" }],
+		joins: [],
+	};
+	const withLayout = (layout = split): RereviewAnswer => {
+		const a = answer([{ key: "k1", kind: "new" }]);
+		(a.files[0] as RereviewAnswer["files"][number]).layout = layout;
+		return a;
+	};
+
+	it("an unstarted head shows the carried layout; Home's count is the same before and after the first write", () => {
+		const raw = laidOut();
+		expect(reviewProgress(raw.files).clusters.total).toBe(2);
+		const out = overlayCarries(raw, withLayout());
+		expect(out.files[0]?.layout).toEqual(split);
+		const before = reviewProgress(overlayCarries(raw, withLayout()).files);
+		expect(before.clusters.total).toBe(3);
+		expect(out.progress).toEqual(before);
+		// The first write starts the patch set: the fold stores the carried
+		// layout as it is (layout-carried), and the view reads it as its own.
+		const started: ReviewView = {
+			...raw,
+			patchset: 2,
+			files: raw.files.map((f) => ({ ...f, layout: split })),
+		};
+		expect(reviewProgress(started.files).clusters).toEqual(before.clusters);
+		// The lines are the same whatever the layout.
+		expect(before.lines).toEqual(reviewProgress(raw.files).lines);
+	});
+
+	it("a file's own layout, or a started patch set, keeps its own", () => {
+		const own = { cuts: [], joins: [] };
+		const raw = laidOut();
+		(raw.files[0] as FileView).layout = own;
+		expect(overlayCarries(raw, withLayout()).files[0]?.layout).toBe(own);
+		const started = { ...laidOut(), patchset: 2 };
+		expect(overlayCarries(started, withLayout())).toBe(started);
+	});
+
+	it("another file's layout never lands on this one", () => {
+		const a = withLayout();
+		(a.files[0] as RereviewAnswer["files"][number]).path = "b.txt";
+		const raw = laidOut();
+		const out = overlayCarries(raw, a);
+		expect(out.files[0]).not.toHaveProperty("layout");
+		expect(out.progress).toEqual(reviewProgress(raw.files));
 	});
 });
 

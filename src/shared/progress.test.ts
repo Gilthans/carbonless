@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { orderedRows } from "./displayOrder.js";
+import { editLayout, type LayoutEdit, type StoredLayout } from "./layout.js";
+import { unitClusters } from "./layoutMarks.js";
 import {
 	addProgress,
 	countedProgress,
@@ -6,7 +9,7 @@ import {
 	reviewProgress,
 	withoutWhitespaceOnly,
 } from "./progress.js";
-import type { ClusterState, ClusterView, FileView } from "./types.js";
+import type { Cluster, ClusterState, ClusterView, FileView } from "./types.js";
 
 const cluster = (
 	key: string,
@@ -118,5 +121,86 @@ describe("addProgress (CAR-438: one bar for the files and the artifacts)", () =>
 		expect(sum.lines.reviewed).toBeLessThan(sum.lines.total);
 		expect(sum.files.done).toBe(1);
 		expect(sum.files.total).toBe(2);
+	});
+});
+
+describe("progress over layout clusters (CAR-240)", () => {
+	const lines = (
+		key: string,
+		oldStart: number,
+		removed: number,
+		newStart: number,
+		added: number,
+		ws = false,
+	): Cluster => ({
+		key,
+		kind: "lines",
+		oldStart,
+		oldCount: removed,
+		newStart,
+		newCount: added,
+		removed: Array.from({ length: removed }, (_, i) => `${key}-${i}`),
+		added: Array.from({ length: added }, (_, i) => `${key}+${i}`),
+		lines: removed + added,
+		...(ws ? { whitespaceOnly: true as const } : {}),
+	});
+	const stored = (clusters: Cluster[], edits: LayoutEdit[]): StoredLayout => {
+		const o = orderedRows(clusters);
+		let layout: StoredLayout | null = null;
+		for (const edit of edits) {
+			const r = editLayout(o, clusters, layout, edit, "human");
+			if (!r.ok) throw new Error(r.reason);
+			layout = r.layout;
+		}
+		return layout as StoredLayout;
+	};
+	const withLayout = (
+		views: ClusterView[],
+		layout: StoredLayout,
+	): FileView => ({ ...file(0, views), layout });
+
+	it("clusters unit counts layout clusters, lines unchanged", () => {
+		const snap = [lines("A", 1, 6, 1, 0)];
+		const layout = stored(snap, [
+			{ op: "split", from: ["o", 1], to: ["o", 2] },
+			{ op: "split", from: ["o", 3], to: ["o", 4] },
+		]);
+		// Lines 0..2 reviewed: the first layout cluster is done.
+		const views: ClusterView[] = [
+			{ ...(snap[0] as Cluster), state: "unreviewed", reviewedLines: [[0, 2]] },
+		];
+		const p = reviewProgress([withLayout(views, layout)]);
+		expect(p.clusters).toEqual({ total: 3, reviewed: 1, crossedOff: 0 });
+		expect(p.lines).toEqual({ total: 6, reviewed: 2, crossedOff: 0 });
+		// Without the layout: one cluster, the same lines.
+		const plainP = reviewProgress([file(0, views)]);
+		expect(plainP.clusters).toEqual({ total: 1, reviewed: 0, crossedOff: 0 });
+		expect(plainP.lines).toEqual(p.lines);
+	});
+
+	it("withoutWhitespaceOnly drops whitespace-only layout clusters, keeps mixed ones", () => {
+		const snap = [
+			lines("A", 1, 2, 1, 0),
+			lines("W", 30, 0, 29, 1, true),
+			lines("V", 60, 0, 58, 2, true),
+		];
+		// A + W merged (mixed), V on its own (whitespace-only).
+		const layout = stored(snap, [{ op: "merge", ids: ["o1", "n29"] }]);
+		const views = snap.map((c): ClusterView => ({ ...c, state: "reviewed" }));
+		const f = withLayout(views, layout);
+		expect(unitClusters(f).map((c) => c.key)).toEqual([
+			"layout:o1",
+			"layout:n58",
+		]);
+		const shown = withoutWhitespaceOnly(f);
+		expect(shown.layout).toBe(layout);
+		expect(shown.clusters.map((c) => c.key)).toEqual(["A"]);
+		expect(unitClusters(shown).map((c) => [c.key, c.lines])).toEqual([
+			["layout:o1", 2],
+		]);
+		const { progress, leftOut } = countedProgress([f]);
+		expect(progress.clusters).toEqual({ total: 1, reviewed: 1, crossedOff: 0 });
+		expect(progress.lines).toEqual({ total: 2, reviewed: 2, crossedOff: 0 });
+		expect(leftOut).toBe(1);
 	});
 });

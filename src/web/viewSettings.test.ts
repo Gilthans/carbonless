@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	advanced,
 	choiceSetting,
 	ignoreWhitespace,
 	imageMode,
@@ -111,6 +112,14 @@ describe("viewSetting", () => {
 		expect(showInvisibles.read()).toBe(true);
 		expect(ignoreWhitespace.key).toBe("crb.diff.ignoreWhitespace");
 		expect(ignoreWhitespace.read()).toBe(false);
+	});
+
+	it("has advanced off by default, remembered once turned on", () => {
+		expect(advanced.key).toBe("crb.diff.advanced");
+		expect(advanced.read()).toBe(false);
+		act(() => advanced.set(true));
+		expect(localStorage.getItem("crb.diff.advanced")).toBe("on");
+		act(() => advanced.set(false));
 	});
 
 	it("has side by side off by default, remembered once turned on", () => {

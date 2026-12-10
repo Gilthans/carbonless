@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ulid } from "ulid";
+import type { AgentIdentity } from "../../shared/agent.js";
+import { orderedRows } from "../../shared/displayOrder.js";
+import {
+	editLayout,
+	type LayoutEdit,
+	type StoredLayout,
+} from "../../shared/layout.js";
 import { type LineRanges, parseRanges, size } from "../../shared/lineRanges.js";
 import { fitRanges, sinceMarkKey } from "../../shared/pieces.js";
 import type {
@@ -25,11 +32,13 @@ import {
 	type CrbEvent,
 	type EventBase,
 	isSlug,
+	type LayoutCarriedEvent,
 	type LineMarksEvent,
 	type LinesCarriedEvent,
 	type MarksCarriedEntry,
 	newEvent,
 	packCarries,
+	packLayoutCarries,
 	packLineMarks,
 	parseEventLines,
 	type ReviewCreatedEvent,
@@ -79,6 +88,47 @@ export class UnknownClusterError extends RefusedChangeError {}
 export class InvalidChangeError extends RefusedChangeError {}
 
 /**
+ * A cluster layout edit refused for what it says (HTTP 400): an unknown
+ * path, a file with no line clusters, rows that aren't changed lines,
+ * clusters that are unknown or not adjacent, too many entries. `reason`
+ * says why; `ids`, when given, are the layout cluster ids at fault. Not a
+ * RefusedChangeError: those name cluster keys of state changes.
+ */
+export class LayoutRefusedError extends Error {
+	constructor(
+		readonly reason: string,
+		readonly ids?: string[],
+	) {
+		super(reason);
+	}
+}
+
+/** Who edits a layout: the reviewer, or an agent (named in the event). */
+export type LayoutAuthor = { by: "human" } | { by: "ai"; agent: AgentIdentity };
+
+/**
+ * The layout of file `path` that starting a patch set with `start` carries
+ * in (its `layoutCarried`), so a layout edit on a snapshot that is no patch
+ * set yet is checked against what the reviewer sees before it starts one.
+ */
+function layoutOnStart(
+	start: PatchsetStart | undefined,
+	path: string,
+): StoredLayout | undefined {
+	const file = start?.layoutCarried?.files.find((f) => f.path === path);
+	return file ? { cuts: file.cuts, joins: file.joins } : undefined;
+}
+
+/** A layout edit that leaves the stored layout as it is: nothing to write. */
+class UnchangedLayout extends Error {}
+
+const LAYOUT_VERBS = {
+	split: "split clusters",
+	merge: "merged clusters",
+	reset: "reset clusters",
+} as const;
+
+/**
  * The message for `refused` changes: the first one's, and how many more.
  */
 export function refusedMessage(first: string, refused: number): string {
@@ -118,6 +168,11 @@ export interface PatchsetStart {
 	carried: Omit<CarriedEvent, keyof EventBase | "to">[];
 	/** The line carries (CAR-195), one event; none: nothing carried by line. */
 	linesCarried?: Pick<LinesCarriedEvent, "from" | "states">;
+	/**
+	 * The cluster layouts carried in (CAR-240), as written: `layout-carried`
+	 * by auto. None: no file carries a layout.
+	 */
+	layoutCarried?: Pick<LayoutCarriedEvent, "from" | "files">;
 }
 
 /** PS1's start: nothing before it, nothing carried. */
@@ -237,6 +292,11 @@ function latestRevision(events: CrbEvent[]): [string] | undefined {
 	return latest ? [latest.revision] : undefined;
 }
 
+/** A write's extras: `details` on every event it writes (informational). */
+export interface WriteOpts {
+	details?: Record<string, unknown>;
+}
+
 export class ReviewService {
 	#source: SnapshotSource;
 	/** Folds by ref tip and need (#fold). */
@@ -289,6 +349,25 @@ export class ReviewService {
 			undefined,
 			[],
 		);
+	}
+
+	/** The reviewers with progress on the review (their slugs). */
+	async reviewersWithProgress(reviewId: string): Promise<string[]> {
+		checkReviewId(reviewId);
+		const tips = await this.store.tips([
+			`${reviewRef(reviewId)}/reviewers/*/progress`,
+		]);
+		const prefix = `${reviewRef(reviewId)}/reviewers/`;
+		return [...tips.keys()]
+			.map((r) => r.slice(prefix.length, -"/progress".length))
+			.filter((slug) => slug !== "" && !slug.includes("/"));
+	}
+
+	/** The reviewer's progress events, as stored (CAR-334: the preset's tags). */
+	async progressEvents(reviewId: string, slug: string): Promise<CrbEvent[]> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		return this.store.readEvents(progressRef(reviewId, slug));
 	}
 
 	#build(record: PatchsetRecord, reviewId: string, slug: string) {
@@ -537,6 +616,7 @@ export class ReviewService {
 		slug: string,
 		snapshot: Snapshot,
 		start: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -574,6 +654,7 @@ export class ReviewService {
 					tip,
 					latest ?? 0,
 					stamper(existing),
+					opts.details,
 				);
 				return this.getProgress(reviewId, slug, [snapshot]);
 			} catch (error) {
@@ -597,6 +678,7 @@ export class ReviewService {
 		snapshot: Snapshot,
 		changes: StateChange[],
 		start?: PatchsetStart,
+		opts: WriteOpts = {},
 	): Promise<ProgressState> {
 		checkReviewId(reviewId);
 		checkSlug(slug);
@@ -720,7 +802,7 @@ export class ReviewService {
 			const how = start ?? (progress.patchset ? null : FIRST_START);
 			if (!how) checkWritable(progress, snapshot);
 			else {
-				await this.ensurePatchset(reviewId, slug, snapshot, how);
+				await this.ensurePatchset(reviewId, slug, snapshot, how, opts);
 				const events = await this.store.readEvents(ref);
 				progress = foldProgress(events, undefined, []);
 				lookup = await this.#snapshotsFor(
@@ -768,6 +850,7 @@ export class ReviewService {
 					},
 					"human",
 					stamp(),
+					opts.details,
 				),
 			);
 			for (const chunk of packLineMarks(files)) {
@@ -778,6 +861,7 @@ export class ReviewService {
 						{ patchset: snapshot.revision, files: chunk },
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 			}
@@ -807,6 +891,7 @@ export class ReviewService {
 						},
 						"human",
 						stamp(),
+						opts.details,
 					),
 				);
 				parts.push({
@@ -818,13 +903,6 @@ export class ReviewService {
 			return { summary: subjectOf(parts, paths), events };
 		});
 		return this.getProgress(reviewId, slug, [snapshot]);
-	}
-
-	/** The reviewer's progress ref's events (artifact marks read them: CAR-438). */
-	progressEvents(reviewId: string, slug: string): Promise<CrbEvent[]> {
-		checkReviewId(reviewId);
-		checkSlug(slug);
-		return this.store.readEvents(progressRef(reviewId, slug));
 	}
 
 	/**
@@ -876,6 +954,108 @@ export class ReviewService {
 		}
 	}
 
+	/**
+	 * Records an edit of file `path`'s cluster layout in `snapshot`'s patch
+	 * set (CAR-240): one `cluster-layout` event holding the file's whole new
+	 * layout, by the author. It never touches a mark (principle 2). A
+	 * snapshot that is no patch set yet is started first, as recordStates
+	 * does; an earlier patch set is read-only. The edit is computed again on
+	 * the newest fold on every try, so racing writes compose; one that
+	 * changes nothing writes nothing. Refused (LayoutRefusedError) before
+	 * anything is written when the path, the rows or the ids don't fit.
+	 */
+	async recordLayout(
+		reviewId: string,
+		slug: string,
+		snapshot: Snapshot,
+		path: string,
+		edit: LayoutEdit,
+		author: LayoutAuthor,
+		start?: PatchsetStart,
+	): Promise<ProgressState> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		// `path` is only a key into the snapshot: never a git argument.
+		const file = snapshot.files.find((f) => f.path === path);
+		if (!file?.clusters.some((c) => c.kind === "lines")) {
+			throw new LayoutRefusedError(
+				file ? "No changed lines to lay out" : "No such file in this snapshot",
+			);
+		}
+		const { clusters } = file;
+		// The rows and the clusters from the same snapshot (orderedRows memo).
+		const o = orderedRows(clusters);
+		const by = author.by === "human" ? "h" : author.agent.name;
+		const edited = (stored: StoredLayout | undefined) => {
+			const result = editLayout(o, clusters, stored, edit, by);
+			if (!result.ok) throw new LayoutRefusedError(result.reason, result.ids);
+			return result;
+		};
+		const ref = progressRef(reviewId, slug);
+		let progress = foldProgress(
+			await this.store.readEvents(ref),
+			undefined,
+			[],
+		);
+		const known = progress.patchsets.some(
+			(p) => p.revision === snapshot.revision,
+		);
+		// Checked before a start is written, so a refused edit (any kind)
+		// starts nothing: against the stored layout, or on a snapshot that is
+		// no patch set yet, the one its start would carry in.
+		edited(
+			known
+				? progress.layouts.get(snapshot.revision)?.get(path)
+				: layoutOnStart(start, path),
+		);
+		if (known) checkWritable(progress, snapshot);
+		else {
+			// PS1 needs no start; a later one does (else the tab is stale).
+			const how = start ?? (progress.patchset ? null : FIRST_START);
+			if (!how) checkWritable(progress, snapshot);
+			else {
+				await this.ensurePatchset(reviewId, slug, snapshot, how);
+				progress = foldProgress(
+					await this.store.readEvents(ref),
+					undefined,
+					[],
+				);
+				checkWritable(progress, snapshot);
+			}
+		}
+		try {
+			await this.store.appendBuilt(ref, slug, (current) => {
+				const folded = foldProgress(current, undefined, []);
+				checkWritable(folded, snapshot);
+				const result = edited(folded.layouts.get(snapshot.revision)?.get(path));
+				if (!result.changed) throw new UnchangedLayout();
+				const event = newEvent(
+					"cluster-layout",
+					slug,
+					{
+						patchset: snapshot.revision,
+						path,
+						cuts: result.layout?.cuts ?? null,
+						joins: result.layout?.joins ?? null,
+						...(author.by === "ai" ? { agent: author.agent } : {}),
+					},
+					author.by,
+					stamper(current)(),
+				);
+				return {
+					summary: subjectOf(
+						[{ verb: LAYOUT_VERBS[edit.op], clusters: false }],
+						[path],
+					),
+					events: [event],
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof UnchangedLayout)) throw error;
+		}
+		return this.getProgress(reviewId, slug, [snapshot]);
+	}
+
 	/** The snapshots of the patch sets `start`'s carries come from, by number. */
 	async #sourcesOf(
 		reviewId: string,
@@ -918,6 +1098,7 @@ export class ReviewService {
 		/** The latest patch set's number (0: none). */
 		latest: number,
 		stamp: () => number,
+		details?: Record<string, unknown>,
 	): Promise<void> {
 		const ref = progressRef(reviewId, slug);
 		const number = latest + 1;
@@ -937,6 +1118,7 @@ export class ReviewService {
 			},
 			"human",
 			stamp(),
+			details,
 		);
 		// The engine's carries, by cluster key, as lines (CAR-373): one
 		// marks-carried event per patch set they come from.
@@ -962,9 +1144,25 @@ export class ReviewService {
 					{ from, to: number, files: chunk },
 					"auto",
 					stamp(),
+					details,
 				),
 			);
 		});
+		// The carried cluster layouts (CAR-240): boundaries only, after the
+		// marks, in the same commit.
+		const layoutFrom = start.layoutCarried?.from;
+		const layouts =
+			layoutFrom === undefined
+				? []
+				: packLayoutCarries(start.layoutCarried?.files ?? []).map((files) =>
+						newEvent(
+							"layout-carried",
+							slug,
+							{ from: layoutFrom, to: number, files },
+							"auto",
+							stamp(),
+						),
+					);
 		const total = start.carried.reduce((n, e) => n + e.states.length, 0);
 		const lineTotal = (start.linesCarried?.states ?? []).reduce(
 			(n, e) => n + size(e.lines),
@@ -983,7 +1181,7 @@ export class ReviewService {
 		const commit = await this.store.commit(
 			tip,
 			summary,
-			[started, ...carried],
+			[started, ...carried, ...layouts],
 			slug,
 		);
 		const refs = patchsetRefs(reviewerRef(reviewId, slug), number);
@@ -992,6 +1190,107 @@ export class ReviewService {
 			{ ref: refs.head, newOid: snapshot.head, oldOid: null },
 			{ ref: refs.base, newOid: snapshot.base, oldOid: null },
 		]);
+	}
+
+	/** Review `id` as its meta records it, or null when this clone has none. */
+	async storedReview(id: string): Promise<StoredReview | null> {
+		checkReviewId(id);
+		return storedReview(
+			id,
+			await this.store.readEvents(`${reviewRef(id)}/meta`).catch(() => []),
+		);
+	}
+
+	/** Whether review `id` exists in this clone (its meta ref). */
+	async hasReview(id: string): Promise<boolean> {
+		checkReviewId(id);
+		return (await this.store.tip(`${reviewRef(id)}/meta`)) !== null;
+	}
+
+	/**
+	 * Reset to preset's new review of `pr` (CAR-334): its meta, with
+	 * `details.resetFrom` and the preset's tag, and, for every reviewer of
+	 * `fromId`, their agent threads and glossary as new refs pointing at the
+	 * same commits (nothing rewritten), in one transaction. The PR's lookup
+	 * is left as it is (moveLookup).
+	 */
+	async startResetReview(
+		pr: ReviewPr,
+		actor: string,
+		fromId: string,
+		details: { preset: string },
+	): Promise<string> {
+		checkSlug(actor);
+		checkReviewId(fromId);
+		const id = ulid().toLowerCase();
+		const key = prKey(pr);
+		const { owner, repo, number, url, baseBranch, headBranch, headRepo } = pr;
+		const event = newEvent("review-created", actor, {
+			source: "github-pr",
+			key,
+			pr: { owner, repo, number, url, baseBranch, headBranch, headRepo },
+			details: { resetFrom: fromId, preset: details.preset },
+		});
+		const commit = await this.store.commit(
+			null,
+			`crb: created review of ${key}, reset to its preset`,
+			[event],
+			actor,
+		);
+		const from = `${reviewRef(fromId)}/reviewers/`;
+		const kept = await this.store.tips([
+			`${from}*/agent/threads`,
+			`${from}*/glossary`,
+		]);
+		await this.store.transaction([
+			{ ref: `${reviewRef(id)}/meta`, newOid: commit, oldOid: null },
+			...[...kept].map(([ref, oid]) => ({
+				ref: `${reviewRef(id)}/reviewers/${ref.slice(from.length)}`,
+				newOid: oid,
+				oldOid: null,
+			})),
+		]);
+		return id;
+	}
+
+	/**
+	 * Moves the PR's lookup from review `fromId` to `toId` with
+	 * compare-and-swap: "moved", or the review it names now when that isn't
+	 * `fromId` (another tab's reset won).
+	 */
+	async moveLookup(
+		pr: ReviewPr,
+		fromId: string,
+		toId: string,
+	): Promise<"moved" | { winner: string | null }> {
+		checkReviewId(fromId);
+		checkReviewId(toId);
+		const lookup = lookupRef(prKey(pr));
+		const old = await this.store.tip(lookup);
+		const current = await this.#readLookup(lookup);
+		if (old === null || current !== fromId) return { winner: current };
+		const blob = await this.store.writeBlob(`${toId}\n`);
+		try {
+			await this.store.transaction([
+				{ ref: lookup, newOid: blob, oldOid: old },
+			]);
+			return "moved";
+		} catch (error) {
+			if (!(error instanceof RefConflictError)) throw error;
+			return { winner: await this.#readLookup(lookup) };
+		}
+	}
+
+	/** Deletes every ref of review `id` (a reset that lost its race only). */
+	async dropReview(id: string): Promise<void> {
+		checkReviewId(id);
+		const tips = await this.store.tips([reviewRef(id)]);
+		if (tips.size === 0) return;
+		// Through the store: its stamp tells Home's listing the refs moved.
+		const zero = "0".repeat([...tips.values()][0]?.length ?? 40);
+		await this.store.transaction(
+			[...tips].map(([ref, oid]) => ({ ref, newOid: zero, oldOid: oid })),
+		);
 	}
 
 	async #readLookup(ref: string): Promise<string | null> {
@@ -1110,6 +1409,8 @@ export interface StoredReview {
 	asOf?: string;
 	/** Pinned on this head (crb --head). */
 	head?: string;
+	/** The review a Reset to preset replaced (CAR-334). */
+	resetFrom?: string;
 }
 
 const META = /^refs\/crb\/reviews\/([0-9a-hjkmnp-tv-z]{26})\/meta$/;
@@ -1135,13 +1436,16 @@ export function reviewCreated(
 function storedReview(id: string, events: CrbEvent[]): StoredReview | null {
 	const created = reviewCreated(events);
 	if (!created) return null;
-	const { asOf, head } = created.details ?? {};
+	const { asOf, head, resetFrom } = created.details ?? {};
 	return {
 		id,
 		key: created.key,
 		pr: created.pr,
 		...(typeof asOf === "string" ? { asOf } : {}),
 		...(typeof head === "string" ? { head } : {}),
+		...(typeof resetFrom === "string" && REVIEW_ID.test(resetFrom)
+			? { resetFrom }
+			: {}),
 	};
 }
 

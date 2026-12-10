@@ -1,0 +1,17 @@
+/*
+ * The Table view (CAR-437): DiffBody's rows, each line's code as cells.
+ * The line-number gutter scrolls sideways with the cells at every width
+ * (the owner, 2026-12-07: "I don't want it to be sticky").
+ *
+ * The file's header line is the grid's header (the owner, 2026-12-07:
+ * "the first row ... should appear only in the header"): its body row,
+ * when the diff shows it, reads as the header (bold, the band's ground)
+ * and the pinned header strip only shows once that row has gone under
+ * the bar (TableHeader).
+ */
+tr[data-csv-header] [data-csv-cells] {
+	font-weight: 600;
+}
+tr[data-csv-header][data-kind="context"] > td[data-testid="code"] {
+	background-color: var(--color-band);
+}
