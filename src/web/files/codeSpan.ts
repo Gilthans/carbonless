@@ -97,6 +97,13 @@ export interface CellLine {
 	 * (CAR-293).
 	 */
 	offGithub?: boolean;
+	/**
+	 * One of the two lines of a unified Table row that pairs a removed and
+	 * an added line (`data-pair`, CAR-516): the row's cell is its added
+	 * line, a hidden marker in it its removed one. A pick takes both; a
+	 * comment anchors on the added one, as Text's paired line.
+	 */
+	pair?: boolean;
 }
 
 /**
@@ -197,6 +204,7 @@ export function cellLine(cell: Element): CellLine | null {
 			? { psMoved: true }
 			: {}),
 		...(gone ? { gone: true } : {}),
+		...(cell.hasAttribute("data-pair") ? { pair: true } : {}),
 		...(side === "RIGHT" && row?.hasAttribute("data-off-github")
 			? { offGithub: true }
 			: {}),

@@ -11,6 +11,7 @@ import {
 	marksReady,
 	openFiles,
 	progress,
+	setSwitch,
 	sideBySide,
 } from "./files-ui";
 import { expect, expectLoadingThen, test } from "./fixtures";
@@ -1256,5 +1257,100 @@ test("the since view: a row's number picks its whole row there too, and Comment 
 	await expect
 		.poll(() => postedSpans(p))
 		.toEqual([{ startLine: 17, line: 18, side: "RIGHT", body: "Three?" }]);
+	await expectNoPageOverflow(page);
+});
+
+test("unified: a changed row picks its removed and added line, both numbers pressed; Split keeps the pair whole; an old record longer than its new one is one row from any of its numbers", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	// Rows 1-3 changed (one cluster of three pairs); row 4 changed and its
+	// quoted note lost a line: old lines 5-7, new 5-6 (two pairs, then the
+	// removed ↳).
+	const p = await pr({
+		base: {
+			[CSV]: 'id,v\n1,a\n2,b\n3,c\n4,"x\ny\nz"\n5,e\n',
+		},
+		files: [
+			{
+				message: "edit",
+				files: { [CSV]: 'id,v\n1,A\n2,B\n3,C\n4,"X\nyy"\n5,e\n' },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await setSwitch(page, "Enable Advanced Features", true);
+	const section = await openTable(page);
+	const picked = section.locator("tr[data-picked]");
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	// Row 2 (old and new line 3): both numbers pressed while it's picked.
+	await pickNumber(numberAt(section, "new", 3), isMobile);
+	await expect(picked).toHaveCount(1);
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 3).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	// Split takes both its lines: three clusters, each a whole pair row,
+	// every changed line in one of them.
+	const before = await boxes.count();
+	await selectionBar(page)
+		.getByRole("button", { name: "Split cluster" })
+		.click();
+	await expect(boxes).toHaveCount(before + 2);
+	const clusterOf = (n: number) =>
+		section.locator(
+			`tbody:has(> tr[data-testid="diff-line"][data-new-no="${n}"])`,
+		);
+	await expect(atNew(section, 3)).toHaveAttribute("data-kind", "pair");
+	await expect(atOld(section, 3)).toHaveAttribute("data-new-no", "3");
+	await expect(
+		clusterOf(3).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(1);
+	await expect(clusterOf(3).locator('tr[data-testid="diff-line"]')).toHaveCount(
+		1,
+	);
+	// Row 4: its number, its old number, its ↳ and its removed ↳ each pick
+	// its three table rows: old 5-7, new 5-6.
+	await expect(atNew(section, 6)).toHaveAttribute("data-kind", "pair");
+	for (const [side, n] of [
+		["new", 5],
+		["old", 5],
+		["new", 6],
+		["old", 7],
+	] as const) {
+		await pickNumber(numberAt(section, side, n), isMobile);
+		await expect(picked).toHaveCount(3);
+		await expect(atOld(section, 7)).toHaveAttribute("data-picked");
+		await expect(atNew(section, 5)).toHaveAttribute("data-picked");
+		await page.keyboard.press("Escape");
+		await expect(picked).toHaveCount(0);
+	}
+	// Comment from the removed ↳: the removed line 7 through the added 5-6.
+	await pickNumber(numberAt(section, "old", 7), isMobile);
+	await commentOnPick(page, section, "Lost a line?");
+	await expect
+		.poll(() => {
+			const sc = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+			return (
+				(sc.prs[p.number]?.graphql?.reviewThreads ?? []) as {
+					originalLine: number | null;
+					originalStartLine: number | null;
+					diffSide: string;
+					startDiffSide: string | null;
+				}[]
+			).map((t) => [
+				t.startDiffSide,
+				t.originalStartLine,
+				t.diffSide,
+				t.originalLine,
+			]);
+		})
+		.toEqual([["LEFT", 7, "RIGHT", 6]]);
 	await expectNoPageOverflow(page);
 });

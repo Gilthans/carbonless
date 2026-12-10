@@ -1,5 +1,4 @@
-import { bar, expect, test } from "./agent-ui";
-import { fileSection, openFiles } from "./files-ui";
+import { bar, expect, openFile, test } from "./agent-ui";
 
 // Its own crb serve: the agent config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -35,16 +34,14 @@ test("Ask agent from a row's number asks on the whole row: a two-line record's b
 			asks.push(r.postData() ?? "");
 		}
 	});
-	await openFiles(page, s.url);
-	const section = fileSection(page, CSV);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	// Expanded by its button, then shown as a table.
+	const section = await openFile(page, s.url, CSV);
 	await expect(section).toHaveAttribute("data-renderer", "table");
 	// Row 2 is new lines 3 and 4: its ↳ picks both.
 	const cont = section
 		.locator('[data-testid="diff-line"][data-new-no="4"]')
 		.locator('td[data-testid="new"]');
-	await expect(cont).toHaveText("↳", { timeout: 30_000 });
+	await expect(cont).toHaveText("↳");
 	if (isMobile) await cont.tap();
 	else await cont.click();
 	await expect(section.locator("tr[data-picked]")).toHaveCount(2);

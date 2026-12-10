@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CellLine } from "./codeSpan";
 import {
+	anchorLines,
 	type PickedLine,
 	pickKey,
 	pickRecords,
@@ -112,5 +113,82 @@ describe("pickRecords (the Table view picks whole rows, CAR-516)", () => {
 			samePicks(a, pickRecords(cells, c("RIGHT", 2), c("RIGHT", 2), recordOf)),
 		).toBe(false);
 		expect(samePicks(a, null)).toBe(false);
+	});
+});
+
+describe("pickRecords in the unified Table: a pair row is both its lines (CAR-516)", () => {
+	// Rows as drawn: a row pairing a removed and an added line has one
+	// cell, the added line's, with the removed line's hidden marker in it.
+	const tr = (name: string) => ({ name }) as unknown as Element;
+	const at = (row: Element): Element =>
+		({ closest: () => row }) as unknown as Element;
+	const pairCell = (
+		side: "LEFT" | "RIGHT",
+		line: number,
+		order: number,
+		row: Element,
+	): CellLine => ({ ...cell(side, line, order), cell: at(row), pair: true });
+	const plain = (
+		side: "LEFT" | "RIGHT",
+		line: number,
+		order: number,
+		row: Element,
+	): CellLine => ({ ...cell(side, line, order), cell: at(row) });
+	// Row 1 (old 2, new 2), one line each side, paired. Row 2: old lines
+	// 3-5 (a quoted cell over three lines), new 3-4: two pair rows, then
+	// the old record's third line alone (a removed ↳).
+	const [r1, r2a, r2b, r2c] = ["r1", "r2a", "r2b", "r2c"].map(tr) as Element[];
+	const cells = [
+		pairCell("RIGHT", 2, 4, r1 as Element),
+		pairCell("LEFT", 2, 0, r1 as Element),
+		pairCell("RIGHT", 3, 5, r2a as Element),
+		pairCell("LEFT", 3, 1, r2a as Element),
+		pairCell("RIGHT", 4, 6, r2b as Element),
+		pairCell("LEFT", 4, 2, r2b as Element),
+		plain("LEFT", 5, 3, r2c as Element),
+	];
+	const recs: Record<string, [number, number][]> = {
+		LEFT: [
+			[2, 2],
+			[3, 5],
+		],
+		RIGHT: [
+			[2, 2],
+			[3, 4],
+		],
+	};
+	const recordOf: RecordOf = (l) => {
+		const r = recs[l.side]?.find(([a, b]) => l.line >= a && l.line <= b);
+		return r ? { first: r[0], last: r[1] } : null;
+	};
+	const one = (side: "LEFT" | "RIGHT", line: number) => {
+		const c = cells.find((x) => x.side === side && x.line === line);
+		if (!c) throw new Error("no cell");
+		const { cell: _, ...rest } = c;
+		return pickRecords(cells, rest, rest, recordOf);
+	};
+	it("a one-line changed row: its removed and its added line; the comment on the added", () => {
+		for (const side of ["RIGHT", "LEFT"] as const) {
+			const p = one(side, 2);
+			expect(keys(p)).toEqual(["LEFT:2", "RIGHT:2"]);
+			expect(anchorLines(p?.lines ?? []).map(pickKey)).toEqual(["RIGHT:2"]);
+		}
+	});
+	it("an old record longer than its new one: its number, its old number or its removed ↳ pick the whole record", () => {
+		const whole = ["LEFT:3", "LEFT:4", "LEFT:5", "RIGHT:3", "RIGHT:4"];
+		for (const [side, n] of [
+			["RIGHT", 3],
+			["LEFT", 3],
+			["RIGHT", 4],
+			["LEFT", 5],
+		] as const) {
+			expect(keys(one(side, n))).toEqual(whole);
+		}
+		// The comment: the removed ↳ and the added lines (Text's span).
+		expect(anchorLines(one("LEFT", 5)?.lines ?? []).map(pickKey)).toEqual([
+			"LEFT:5",
+			"RIGHT:3",
+			"RIGHT:4",
+		]);
 	});
 });

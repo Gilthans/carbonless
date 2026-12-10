@@ -2442,9 +2442,23 @@ function MergedCells(props: {
 				data-hunk={props.hunk}
 				data-order={(right ?? left)?.order}
 				data-len={(right ?? left)?.line.text.length}
+				data-pair={lineKind === "pair" ? "" : undefined}
 				data-csv-raw={asText && table ? "" : undefined}
 				className={`whitespace-pre ${bubblePad(count)} ${bg} ${mark}`}
 			>
+				{lineKind === "pair" && left && (
+					// The pair's removed line, for picks (CAR-516): a pick of the
+					// row takes both its lines, as Split and the rest need.
+					<span
+						hidden
+						data-line-cell=""
+						data-pair=""
+						data-side="LEFT"
+						data-hunk={props.hunk}
+						data-order={left.order}
+						data-len={left.line.text.length}
+					/>
+				)}
 				{count > 0 && (
 					<BubbleSlot>
 						{rb.lead}

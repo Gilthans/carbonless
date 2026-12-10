@@ -138,16 +138,73 @@ export function pickRecords(
 		}
 		return best ? picked(best) : l;
 	};
-	if (pickKey(anchor) === pickKey(focus)) {
-		const first = widen(anchor, true);
-		const last = widen(anchor, false);
-		return pickRange(cells, first, last);
+	const range =
+		pickKey(anchor) === pickKey(focus)
+			? pickRange(cells, widen(anchor, true), widen(anchor, false))
+			: pickRange(
+					cells,
+					widen(anchor, anchorFirst),
+					widen(focus, !anchorFirst),
+				);
+	return range && withPairs(cells, range, recordOf);
+}
+
+/**
+ * A pick in the unified Table with every line of the rows it touches
+ * (CAR-516): a row pairing a removed and an added line (`pair`) is both
+ * of them, and each of those its whole record on its side (an old record
+ * longer than its new one: its later, removed lines too), until nothing
+ * more joins. Its lines in GitHub's order in a hunk, else as shown.
+ */
+function withPairs(
+	cells: readonly CellLine[],
+	picks: Picks,
+	recordOf: RecordOf,
+): Picks {
+	if (!cells.some((c) => c.pair)) return picks;
+	const byKey = new Map(cells.map((c, i) => [pickKey(c), { c, i }]));
+	const rowOf = (c: CellLine) => c.cell.closest("tr");
+	const taken = new Map<string, { c: CellLine; i: number }>();
+	const queue: CellLine[] = [];
+	const take = (key: string) => {
+		const hit = byKey.get(key);
+		if (!hit || taken.has(key)) return;
+		taken.set(key, hit);
+		queue.push(hit.c);
+	};
+	for (const l of picks.lines) take(pickKey(l));
+	for (let c = queue.pop(); c; c = queue.pop()) {
+		const rec = recordOf(c);
+		if (rec) {
+			for (let n = rec.first; n <= rec.last; n++) take(`${c.side}:${n}`);
+		}
+		if (c.pair) {
+			const row = rowOf(c);
+			for (const other of cells) {
+				if (other.pair && other !== c && rowOf(other) === row)
+					take(pickKey(other));
+			}
+		}
 	}
-	return pickRange(
-		cells,
-		widen(anchor, anchorFirst),
-		widen(focus, !anchorFirst),
+	if (taken.size === picks.lines.length) return picks;
+	const lines = [...taken.values()].sort((x, y) =>
+		x.c.hunk === y.c.hunk && x.c.order !== undefined && y.c.order !== undefined
+			? x.c.order - y.c.order
+			: x.i - y.i,
 	);
+	return { ...picks, lines: lines.map((t) => picked(t.c)) };
+}
+
+/**
+ * The picked lines a comment anchors on: a unified Table pair row's added
+ * line, not its removed one (`pair` on LEFT), as Text anchors a paired
+ * line (CAR-516); every line elsewhere.
+ */
+export function anchorLines<T extends Pick<CellLine, "side" | "pair">>(
+	lines: readonly T[],
+): readonly T[] {
+	const own = lines.filter((l) => !(l.pair && l.side === "LEFT"));
+	return own.length > 0 ? own : lines;
 }
 
 /** The hunk's cells whose place in GitHub's order lies between `a` and `b`, in that order. */

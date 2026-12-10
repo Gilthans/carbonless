@@ -30,6 +30,7 @@ import {
 	spanOfRange,
 } from "./codeSpan";
 import {
+	anchorLines,
 	getPicks,
 	type Picks,
 	pickKey,
@@ -457,8 +458,11 @@ const ofPicks = (
 	commit: string,
 	earlier?: string,
 ): BarTarget | null => {
-	const head = picks.lines[0];
-	const tail = picks.lines[picks.lines.length - 1];
+	// A unified Table pair row's removed line is picked with it, the
+	// comment on its added one (anchorLines, CAR-516).
+	const own = anchorLines(picks.lines);
+	const head = own[0];
+	const tail = own[own.length - 1];
 	if (!head || !tail) return null;
 	const rowOf = (line: number, side: string) =>
 		document
@@ -483,7 +487,7 @@ const ofPicks = (
 		span,
 		inDiff: onGithub(head) && onGithub(tail),
 		sameAsBase: !!(head.offGithub || tail.offGithub),
-		noLine: noLineIn(picks.lines, earlier),
+		noLine: noLineIn(own, earlier),
 		first,
 		last,
 		box: new DOMRect(
