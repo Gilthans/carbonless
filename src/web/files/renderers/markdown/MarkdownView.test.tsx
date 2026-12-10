@@ -39,6 +39,7 @@ import type { DiffFind } from "../../DiffBody";
 import { renderedSpanOf } from "../../renderedSpans";
 import type { KindEntry } from "../../since";
 import { placeThreads, sinceEarlier, sinceLeft } from "../../threadPlacement";
+import { drawInline } from "../mermaid/drawMermaid";
 import { type DocFixture, docFixture, type Edit } from "./docFixture";
 import type { ImageFile } from "./images";
 import { MarkdownView } from "./MarkdownView";
@@ -50,6 +51,27 @@ vi.mock("./renderBlocks", async (importOriginal) => {
 	const real = await importOriginal<typeof import("./renderBlocks")>();
 	return { ...real, renderBlocks: vi.fn(real.renderBlocks) };
 });
+
+// Mermaid can't lay out in jsdom: its drawing is the test's (CAR-511).
+vi.mock("../mermaid/drawMermaid", () => ({
+	drawMermaid: vi.fn(async (source: string) => ({
+		src: `data:image/svg+xml,${encodeURIComponent(source)}`,
+		width: 400,
+		height: 200,
+	})),
+	drawInline: vi.fn(async (before: string, after: string) =>
+		after.includes("sequenceDiagram")
+			? {
+					fallback:
+						"Inline diff only supported for flowcharts and state diagrams (this is sequence)",
+				}
+			: {
+					src: `data:image/svg+xml,${encodeURIComponent(`${before}|${after}`)}`,
+					width: 500,
+					height: 200,
+				},
+	),
+}));
 
 // Spied on, still the aligner: it runs again only when the tables may differ.
 vi.mock("./tableAlign", async (importOriginal) => {
@@ -2572,5 +2594,187 @@ describe("MarkdownView: a text selection's span (CAR-356)", () => {
 			startLine: 3,
 			line: 3,
 		});
+	});
+});
+
+describe("MarkdownView: a changed ```mermaid fence (CAR-511)", () => {
+	const fence = (...body: string[]) => ["```mermaid", ...body, "```"];
+	const MOLD = [
+		"# Flow", // 1
+		"",
+		...fence("graph TD", "  A --> B"), // 3-6
+		"",
+		...fence("sequenceDiagram", "  A->>B: hi"), // 8-11
+		"",
+		...fence("graph LR", "  Same --> Kept"), // 13-16
+	];
+	const MNEW = [
+		"# Flow", // 1
+		"",
+		...fence("graph TD", "  A --> C"), // 3-6
+		"",
+		...fence("sequenceDiagram", "  A->>B: hello"), // 8-11
+		"",
+		...fence("graph LR", "  Same --> Kept"), // 13-16
+		"",
+		...fence("graph TD", "  Added --> Node"), // 18-21
+	];
+	const MEDITS: Edit[] = [
+		{ key: "f1", old: [5, 6], new: [5, 6] },
+		{ key: "f2", old: [10, 11], new: [10, 11] },
+		{ key: "f3", new: [17, 22] },
+	];
+	const inlineOf = (row: HTMLElement) =>
+		row.querySelector('[data-testid="md-mermaid-inline"]');
+	const fencesOf = (row: HTMLElement) =>
+		[...row.querySelectorAll('[data-testid="md-mermaid"]')].map((f) =>
+			decodeURIComponent(
+				f.querySelector("img")?.getAttribute("src")?.split(",")[1] ?? "",
+			),
+		);
+	const sameRowWith = (root: HTMLElement, text: string) =>
+		[...root.querySelectorAll<HTMLElement>('[data-testid="md-block"]')].find(
+			(r) => r.textContent?.includes(text),
+		) as HTMLElement;
+	afterEach(() => vi.mocked(drawInline).mockClear());
+
+	it("unified: a changed flowchart fence draws once, merged; its source stays, old struck and new; the boxes are the file's", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const row = rowOf(root, "f1") as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(vi.mocked(drawInline)).toHaveBeenCalledWith(
+			expect.stringContaining("A --> B"),
+			expect.stringContaining("A --> C"),
+		);
+		// Neither side's own drawing: the merged one takes their place.
+		expect(fencesOf(row)).toEqual([]);
+		expect(row.querySelector(".md-old pre")).toHaveTextContent("A --> B");
+		expect(row.querySelector(".md-new pre")).toHaveTextContent("A --> C");
+		expect(row.querySelector('[data-testid="mermaid-inline-fallback"]')).toBe(
+			null,
+		);
+		expectCoverage(root, ["f1", "f2", "f3"]);
+	});
+
+	it("unified: a type Inline can't merge shows before and after, saying why on top", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const row = rowOf(root, "f2") as HTMLElement;
+		await waitFor(() =>
+			expect(
+				row.querySelector('[data-testid="mermaid-inline-fallback"]'),
+			).toHaveTextContent("this is sequence"),
+		);
+		const sides = [...row.querySelectorAll('[data-testid="mermaid-diagram"]')];
+		expect(
+			sides.map((d) => d.querySelector("figcaption")?.textContent),
+		).toEqual(["before", "after"]);
+		expect(inlineOf(row)).toBeNull();
+	});
+
+	it("unchanged and added fences keep their look: one plain drawing each, the added one in its green row", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS));
+		const root = await doc();
+		const added = rowOf(root, "f3") as HTMLElement;
+		expect(added).toHaveAttribute("data-tone", "added");
+		await waitFor(() => expect(fencesOf(added)).toHaveLength(1));
+		expect(fencesOf(added)[0]).toContain("Added --> Node");
+		expect(inlineOf(added)).toBeNull();
+		const same = sameRowWith(root, "Same --> Kept");
+		expect(same).toHaveAttribute("data-tone", "same");
+		await waitFor(() => expect(fencesOf(same)).toHaveLength(1));
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalledWith(
+			expect.stringContaining("Same"),
+			expect.anything(),
+		);
+	});
+
+	it("side by side: each column draws its own side's fence, no merge", async () => {
+		show(docFixture(MOLD, MNEW, MEDITS), { sideBySide: true });
+		const root = await doc();
+		const row = rowOf(root, "f1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(2));
+		const [before = "", after = ""] = fencesOf(row);
+		expect(before).toContain("A --> B");
+		expect(after).toContain("A --> C");
+		expect(inlineOf(row)).toBeNull();
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalled();
+	});
+
+	it("a changed fence inside a list item (its words marked) still draws: merged unified, each side in its column", async () => {
+		const LOLD = [
+			"- item",
+			"",
+			"  ```mermaid",
+			"  graph TD",
+			"    A --> B",
+			"  ```",
+		];
+		const LNEW = [
+			"- item",
+			"",
+			"  ```mermaid",
+			"  graph TD",
+			"    A --> C",
+			"  ```",
+		];
+		const fx = docFixture(LOLD, LNEW, [
+			{ key: "l1", old: [5, 6], new: [5, 6] },
+		]);
+		show(fx);
+		let root = await doc();
+		let row = rowOf(root, "l1") as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(fencesOf(row)).toEqual([]);
+		cleanup();
+		show(fx, { sideBySide: true });
+		root = await doc();
+		row = rowOf(root, "l1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(2));
+	});
+
+	it("a changed row with no pair (one fence edited, one added beside it): every fence still draws on its own, none merged", async () => {
+		const POLD = ["# Flow", "", ...fence("graph TD", "  Login --> Auth")];
+		const PNEW = [
+			"# Flow",
+			"",
+			...fence("graph TD", "  Login --> Verify"),
+			"",
+			...fence("graph TD", "  Pack --> Ship"),
+		];
+		const fx = docFixture(POLD, PNEW, [
+			{ key: "p1", old: [5, 7], new: [5, 12] },
+		]);
+		show(fx);
+		const root = await doc();
+		const row = rowOf(root, "p1") as HTMLElement;
+		await waitFor(() => expect(fencesOf(row)).toHaveLength(3));
+		const drawn = fencesOf(row);
+		expect(drawn.some((d) => d.includes("Login --> Auth"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Login --> Verify"))).toBe(true);
+		expect(drawn.some((d) => d.includes("Pack --> Ship"))).toBe(true);
+		expect(inlineOf(row)).toBeNull();
+		expect(vi.mocked(drawInline)).not.toHaveBeenCalled();
+		expectCoverage(root, ["p1"]);
+	});
+
+	it("since view: before is the compared patch set's fence", async () => {
+		const fx = docFixture(MOLD, MNEW, MEDITS, { since: true });
+		show(fx, { from: 1 });
+		const root = await doc();
+		const key = (fx.hunks.pieces ?? []).map((p) => `p:${p.hunk}:${p.line}`)[0];
+		const row = rowOf(root, key as string) as HTMLElement;
+		await waitFor(() =>
+			expect(inlineOf(row)).toHaveAttribute("data-state", "ready"),
+		);
+		expect(vi.mocked(drawInline)).toHaveBeenCalledWith(
+			expect.stringContaining("A --> B"),
+			expect.stringContaining("A --> C"),
+		);
 	});
 });

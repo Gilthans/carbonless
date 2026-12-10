@@ -8,7 +8,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import { Fragment, type ReactNode, useEffect } from "react";
 import type { FileView } from "../../../../shared/types";
 import { blobUrl, fetchFollowing } from "../../../api";
 import { SkeletonBar, Spinner } from "../../../Spinner";
@@ -17,6 +17,7 @@ import { threadFocus } from "../../threadFocus";
 import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
 import { VIEW_BAR } from "../ViewSwitch";
 import { type Drawn, drawInline, drawMermaid } from "./drawMermaid";
+import type { FenceItem } from "./fencePairs";
 
 /**
  * A Mermaid file's Rendered view (CAR-436): its diagrams, before and after
@@ -194,6 +195,38 @@ function DiagramBox(props: {
 	);
 }
 
+/** Why Inline isn't drawn (a type it can't merge, a side it can't read): over the sides. */
+function FallbackNote(props: { why: string }) {
+	return (
+		<p
+			data-testid="mermaid-inline-fallback"
+			className="mb-3 flex items-start gap-2 text-ink-soft text-sm"
+		>
+			<InfoIcon aria-hidden size={16} className="mt-0.5 shrink-0 text-muted" />
+			<span>
+				<span className="sr-only">Shown side by side: </span>
+				{props.why}
+			</span>
+		</p>
+	);
+}
+
+/** Before and after: side by side where its container has room, else stacked. */
+function DiagramPair(props: {
+	before: Shown | undefined;
+	after: Shown | undefined;
+}) {
+	return (
+		<div
+			data-testid="mermaid-pair"
+			className="grid min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2"
+		>
+			<DiagramBox drawn={props.before} tone="del" tag="before" />
+			<DiagramBox drawn={props.after} tone="add" tag="after" />
+		</div>
+	);
+}
+
 /** A side's drawing: undefined while read or drawn. */
 function sideDrawn(
 	source: ReturnType<typeof useSource>,
@@ -335,20 +368,7 @@ export function MermaidParts(props: {
 				className="@container border-line border-b p-3"
 			>
 				{inlineWanted && fallback !== undefined && two && !stale && (
-					<p
-						data-testid="mermaid-inline-fallback"
-						className="mb-3 flex items-start gap-2 text-ink-soft text-sm"
-					>
-						<InfoIcon
-							aria-hidden
-							size={16}
-							className="mt-0.5 shrink-0 text-muted"
-						/>
-						<span>
-							<span className="sr-only">Shown side by side: </span>
-							{fallback}
-						</span>
-					</p>
+					<FallbackNote why={fallback} />
 				)}
 				{stale ? (
 					<p
@@ -366,13 +386,7 @@ export function MermaidParts(props: {
 						testId="mermaid-inline"
 					/>
 				) : two ? (
-					<div
-						data-testid="mermaid-pair"
-						className="grid min-w-0 grid-cols-1 gap-3 @lg:grid-cols-2"
-					>
-						<DiagramBox drawn={shown(before)} tone="del" tag="before" />
-						<DiagramBox drawn={shown(after)} tone="add" tag="after" />
-					</div>
+					<DiagramPair before={shown(before)} after={shown(after)} />
 				) : after !== "missing" ? (
 					<DiagramBox
 						drawn={shown(after)}
@@ -431,9 +445,20 @@ export function mermaidFences(html: string): string[] {
 		.map((code) => code.textContent ?? "");
 }
 
-function FenceDiagram(props: { source: string }) {
+function FenceDiagram(props: {
+	source: string;
+	tone?: DiagramTone;
+	tag?: string;
+}) {
 	const drawn = useDrawn(props.source);
-	return <DiagramBox drawn={shownOf(drawn)} testId="md-mermaid" />;
+	return (
+		<DiagramBox
+			drawn={shownOf(drawn)}
+			testId="md-mermaid"
+			{...(props.tone ? { tone: props.tone } : {})}
+			{...(props.tag ? { tag: props.tag } : {})}
+		/>
+	);
 }
 
 /**
@@ -451,4 +476,74 @@ export function MermaidFences(props: { sources: readonly string[] }) {
 			))}
 		</div>
 	);
+}
+
+/**
+ * A changed fence, old and new (CAR-511): as a `.mmd` file draws them
+ * (MermaidParts). Under the unified setting, one merged diagram (drawInline);
+ * one it can't merge shows before and after, with why on top. Both texts
+ * are the row's own fences, read from its sanitized HTML (mermaidFences):
+ * the same strict frame and checks as every other diagram.
+ */
+function FencePair(props: { before: string; after: string }) {
+	const inline = useInline(props.before, props.after);
+	const result = inline.data;
+	const fallback = result && "fallback" in result ? result.fallback : undefined;
+	const sides = fallback !== undefined;
+	const before = useDrawn(props.before, sides);
+	const after = useDrawn(props.after, sides);
+	if (sides) {
+		return (
+			<div data-testid="md-mermaid-pair" className="@container min-w-0">
+				<FallbackNote why={fallback} />
+				<DiagramPair before={shownOf(before)} after={shownOf(after)} />
+			</div>
+		);
+	}
+	const merged: Shown | undefined = inline.isError
+		? {
+				error: "Couldn't load the diagram renderer",
+				retry: () => void inline.refetch(),
+			}
+		: result && !("fallback" in result)
+			? result
+			: undefined;
+	return (
+		<DiagramBox
+			drawn={merged}
+			alt="Diagram, its changes marked"
+			testId="md-mermaid-inline"
+		/>
+	);
+}
+
+/**
+ * A changed Markdown row's fences under the unified setting (CAR-511),
+ * paired (fencePairs.ts): a changed one merged, as a `.mmd` file; one with
+ * no counterpart framed as deleted or added; an unchanged one as ever.
+ * They take the place of the fences its rendered blocks would draw.
+ */
+export function MermaidFenceItems(props: { items: readonly FenceItem[] }) {
+	if (props.items.length === 0) return null;
+	return (
+		<div data-testid="md-mermaid-items" className="grid min-w-0 gap-2 py-1">
+			{props.items.map((item, i) => (
+				// biome-ignore lint/suspicious/noArrayIndexKey: a row's fences in order; the same source may repeat.
+				<Fragment key={i}>{fenceItem(item)}</Fragment>
+			))}
+		</div>
+	);
+}
+
+function fenceItem(item: FenceItem): ReactNode {
+	switch (item.kind) {
+		case "pair":
+			return <FencePair before={item.before} after={item.after} />;
+		case "same":
+			return <FenceDiagram source={item.source} />;
+		case "old":
+			return <FenceDiagram source={item.source} tone="del" tag="deleted" />;
+		case "new":
+			return <FenceDiagram source={item.source} tone="add" tag="added" />;
+	}
 }

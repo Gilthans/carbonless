@@ -106,6 +106,8 @@ import {
 	sinceLeft,
 } from "../../threadPlacement";
 import { wordMarks } from "../../wordDiff";
+import { anyPaired, fencePairs } from "../mermaid/fencePairs";
+import { MermaidFenceItems, mermaidFences } from "../mermaid/MermaidView";
 import { VIEW_BAR } from "../ViewSwitch";
 import { ImageChangeDialog } from "./ImageChangeDialog";
 import {
@@ -1288,11 +1290,12 @@ export function MarkdownView(props: {
 		ids.map((i) => list[i]?.html ?? "").join("");
 	const noteId = (key: string) => `${idBase}-note-${key}`;
 
-	const content = (html: string, extra = "") => (
+	const content = (html: string, extra = "", fenceHtml?: string) => (
 		<MdContent
 			html={html}
 			className={`markdown-body md-content min-w-0 ${extra}`}
 			onRedrawn={realignSoon}
+			{...(fenceHtml === undefined ? {} : { fenceHtml })}
 		/>
 	);
 	/**
@@ -1527,17 +1530,36 @@ export function MarkdownView(props: {
 				row.oldBlocks.length === 1 && row.newBlocks.length === 1
 					? pair(row.oldBlocks[0] as number, row.newBlocks[0] as number)
 					: null;
+			// Its ```mermaid fences (CAR-511), read from each side's clean
+			// HTML (a marked side's code holds both sides' words): each
+			// column draws its own side's; unified, a changed fence paired
+			// with its old version draws once, merged (MermaidFenceItems),
+			// in place of the fences the blocks would draw.
+			const oldClean = htmlOf(oldHtml, row.oldBlocks);
+			const newClean = htmlOf(newHtml, row.newBlocks);
+			const fences = split
+				? []
+				: fencePairs(mermaidFences(oldClean), mermaidFences(newClean));
+			const drawn = anyPaired(fences) ? "" : undefined;
 			if (marked) {
-				left = content(marked.old);
-				right = content(marked.new);
-				unified = content(marked.merged);
+				left = content(marked.old, "", oldClean);
+				right = content(marked.new, "", newClean);
+				unified = content(marked.merged, "", drawn);
 			} else {
-				left = struck(htmlOf(oldHtml, row.oldBlocks));
-				right = content(htmlOf(newHtml, row.newBlocks), "md-new");
+				left = struck(oldClean);
+				right = content(newClean, "md-new");
 				unified = (
 					<>
-						{left}
-						{right}
+						{content(oldClean, "md-old", drawn)}
+						{content(newClean, "md-new", drawn)}
+					</>
+				);
+			}
+			if (drawn !== undefined) {
+				unified = (
+					<>
+						<MermaidFenceItems items={fences} />
+						{unified}
 					</>
 				);
 			}

@@ -481,6 +481,122 @@ test("a ```mermaid fence in a Markdown file's Rendered view draws as a diagram o
 	await expectNoPageOverflow(page);
 });
 
+/** A Markdown file with a flowchart fence and a sequence fence, each `label`ed. */
+const mdDoc = (step: string, greeting: string) =>
+	`# Design\n\nThe flow:\n\n\`\`\`mermaid\n${flow(step)}\`\`\`\n\nThe talk:\n\n\`\`\`mermaid\nsequenceDiagram\n  Alice->>Bob: ${greeting}\n\`\`\`\n`;
+/** A Markdown change row holding `text` (a changed block's row). */
+const mdRow = (section: Locator, text: string) =>
+	section
+		.getByTestId("md-block")
+		.filter({ has: section.page().locator(".md-content", { hasText: text }) })
+		.first();
+
+test("a changed ```mermaid fence in a Markdown file: one merged diagram under the unified setting, before and after in their columns under Side by side; a type Inline can't merge shows both sides, saying why", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr({
+		base: { [DOC]: mdDoc("BaseStep", "Hello") },
+		files: [{ message: "doc", files: { [DOC]: mdDoc("NewStep", "Howdy") } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await open(page, DOC);
+	await expect(section.getByTestId("md-doc")).toBeVisible();
+	const flowRow = mdRow(section, "NewStep");
+	const inline = flowRow.getByTestId("md-mermaid-inline");
+	await expect(inline).toHaveAttribute("data-state", "ready", GIT_WAIT);
+	const [merged = ""] = await drawnText(flowRow);
+	expect(await nodesBy(page, merged)).toMatchObject({
+		crbDel: ["BaseStep"],
+		crbAdd: ["NewStep"],
+	});
+	// Drawn once: neither side's own diagram beside the merged one.
+	await expect(flowRow.getByTestId("md-mermaid")).toHaveCount(0);
+	// Its source stays, old struck above new; its box is the file's.
+	await expect(flowRow.locator(".md-old pre")).toContainText("BaseStep");
+	await expect(flowRow.locator(".md-new pre")).toContainText("NewStep");
+	await expect(flowRow.getByTestId("md-box")).toHaveCount(1);
+
+	const talkRow = mdRow(section, "Howdy");
+	await expect(talkRow.getByTestId("mermaid-inline-fallback")).toHaveText(
+		"Shown side by side: Inline diff only supported for flowcharts and state diagrams (this is sequence)",
+	);
+	await expect(talkRow.getByTestId("mermaid-diagram")).toHaveCount(2);
+	await expect(
+		talkRow.getByTestId("mermaid-diagram").locator("figcaption"),
+	).toHaveText(["before", "after"]);
+	await expect(talkRow.locator("[data-mermaid-svg] img")).toHaveCount(2);
+	await expectNoPageOverflow(page);
+
+	await sideBySide(page, true);
+	await expect(flowRow.getByTestId("md-mermaid-inline")).toHaveCount(0);
+	await expect(flowRow.getByTestId("md-mermaid")).toHaveCount(2);
+	await expect(flowRow.locator("[data-mermaid-svg] img")).toHaveCount(2);
+	const [before = "", after = ""] = await drawnText(flowRow);
+	expect(before).toContain("BaseStep");
+	expect(before).not.toContain("NewStep");
+	expect(after).toContain("NewStep");
+	await expect(section.getByTestId("mermaid-inline-fallback")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	await sideBySide(page, false);
+});
+
+test("a changed ```mermaid fence in a Markdown file's since view: before is the compared patch set's fence, never the base's", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const p = await pr({
+		base: { [DOC]: mdDoc("BaseStep", "Hello") },
+		files: [{ message: "ps1", files: { [DOC]: mdDoc("FirstStep", "Hello") } }],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let section = await open(page, DOC);
+	await marksReady(page, section);
+	await section
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({
+		message: "ps2",
+		files: { [DOC]: mdDoc("SecondStep", "Hello") },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	section = await open(page, DOC);
+	const row = mdRow(section, "SecondStep");
+	await expect(row.getByTestId("md-mermaid-inline")).toHaveAttribute(
+		"data-state",
+		"ready",
+		GIT_WAIT,
+	);
+	const [merged = ""] = await drawnText(row);
+	expect(await nodesBy(page, merged)).toMatchObject({
+		crbDel: ["FirstStep"],
+		crbAdd: ["SecondStep"],
+	});
+	expect(merged).not.toContain("BaseStep");
+});
+
 test("the since view: before is the compared patch set's version, after the head's; a file put back since (a gone file) is drawn too; one added since shows alone and says why, never a spinner forever", async ({
 	page,
 	pr,
