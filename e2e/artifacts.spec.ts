@@ -504,7 +504,7 @@ test("after a push a carried mark reads Inconclusive review, yellow and counted 
 	await chooseUnit(page, "Clusters");
 });
 
-test("loading: the page waits for the artifacts too, never a bar or a tree without them", async ({
+test("loading: the bar counts nothing until the artifacts answer, a busy bar meanwhile, never a count without them", async ({
 	page,
 	pr,
 	startCrb,
@@ -520,9 +520,10 @@ test("loading: the page waits for the artifacts too, never a bar or a tree witho
 		else void route.continue();
 	});
 	await page.goto(reviewPage(s.url, "files"));
+	const counted = progress(page).and(page.locator("[aria-valuenow]"));
 	await expectLoadingThen({
-		loading: page.getByTestId("files-loading"),
-		empty: [progress(page), page.getByText("This PR changes no files.")],
+		loading: progress(page).and(page.locator('[aria-busy="true"]')),
+		empty: [counted, page.getByText("This PR changes no files.")],
 		release: async () => {
 			await expect.poll(() => held.length).toBeGreaterThan(0);
 			holding = false;
@@ -530,7 +531,7 @@ test("loading: the page waits for the artifacts too, never a bar or a tree witho
 		},
 		result: rowOf(page, REPORT),
 	});
-	await expect(progress(page)).toBeVisible();
+	await expect(counted).toBeVisible();
 });
 
 test("at 360px nothing scrolls sideways and the controls are 40px tall", async ({

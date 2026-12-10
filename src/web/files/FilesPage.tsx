@@ -2300,7 +2300,7 @@ export function FilesPage() {
 		pending,
 		since,
 	]);
-	// The artifacts' answer on its way counts too: never a bar without them.
+	// The artifacts' answer on its way counts too: a busy bar, never counts without them.
 	const progressPending =
 		(since !== null && sinceView.pending) || artifacts.pending;
 	// The connector of the comparison on screen counts what is left here,
@@ -2419,11 +2419,11 @@ export function FilesPage() {
 												live={live}
 											/>
 										))}
-									{(review.isPending ||
-										(served && !servedRaw) ||
-										(data && !artifacts.answered)) && <FilesSkeleton />}
+									{(review.isPending || (served && !servedRaw)) && (
+										<FilesSkeleton />
+									)}
 									{review.isError && <ErrorMessage error={review.error} />}
-									{data && artifacts.answered && (
+									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
 						    put the bar in App's slot over another page. */}
