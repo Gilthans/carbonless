@@ -67,6 +67,9 @@ function install(): void {
 		},
 		true,
 	);
+	// A pane closing (Save, Cancel, a click away) takes its fields out of
+	// the page after the event: look again once it has.
+	const later = () => setTimeout(notify, 0);
 	document.addEventListener(
 		"input",
 		(e) => {
@@ -74,13 +77,15 @@ function install(): void {
 			if (!field) return;
 			if (!baselines.has(field)) baselines.set(field, "");
 			typed.add(field);
-			notify();
+			// Never now (CAR-500): this listener runs before React's, and the
+			// browser flushes microtasks between listeners, so a render it
+			// started (with any render waiting, which React joins to a sync
+			// one) would re-render a controlled box with its old value before
+			// its onChange saw the new one: the typed text gone.
+			later();
 		},
 		true,
 	);
-	// A pane closing (Save, Cancel, a click away) takes its fields out of
-	// the page after the event: look again once it has.
-	const later = () => setTimeout(notify, 0);
 	document.addEventListener("click", later, true);
 	document.addEventListener("focusout", later, true);
 	document.addEventListener("keyup", later, true);
