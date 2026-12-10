@@ -157,7 +157,9 @@ export async function clicksReady(page: Page, button: Locator) {
 
 /**
  * Waits until a file a move-on opened takes marks (its boxes, cross-offs
- * and file actions): its section's `data-marks-from` (FileDiff.tsx).
+ * and file actions): its section's `data-marks-from` (FileDiff.tsx),
+ * "pending" (never passed) while its body is still on its way, as its
+ * arrival restarts the wait.
  */
 export async function marksReady(page: Page, section: Locator) {
 	await readyBy(page, section, "data-marks-from");
