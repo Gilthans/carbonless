@@ -1384,3 +1384,46 @@ test("unified: a link to a changed row's old line picks its row, both lines; one
 		"true",
 	);
 });
+
+test("a link to a row waits for the table: its skeleton while it loads, never 'isn't in this diff'; then the row is landed on and picked", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr({
+		base: { [CSV]: "id,v\n1,a\n2,b\n" },
+		files: [{ message: "edit", files: { [CSV]: "id,v\n1,A\n2,b\n" } }],
+	});
+	const s = await startCrb();
+	// The table's document held from the start: the hunks come, the rows
+	// can't be drawn yet.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/files/*/context?*", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page.goto(reviewPage(s.url, "files", `path=${CSV}&line=2&side=LEFT`));
+	const section = fileSection(page, CSV);
+	const notHere = page.getByText(/isn't in this/);
+	await expectLoadingThen({
+		loading: section.getByTestId("table-pending").first(),
+		empty: [notHere, section.locator("[data-csv-cells]")],
+		release: async () => {
+			await expect(
+				section.getByRole("status", { name: "Loading table" }).first(),
+			).toHaveAttribute("aria-busy", "true");
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: section.locator("[data-csv-cells]").first(),
+	});
+	await expect(atNew(section, 2)).toBeInViewport();
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 2).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	await expect(notHere).toHaveCount(0);
+});
