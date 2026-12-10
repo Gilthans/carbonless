@@ -18,6 +18,17 @@
  * (more rows cost more each, in memory), the check grows to 8x, so the
  * limit can sit between them with room on both sides (CAR-300 measured
  * 3.5 as such a limit).
+ *
+ * The ratio is the median of each round's pair, the two sides measured
+ * back to back (in alternating order), not the best of one side over the
+ * best of the other: on a runner whose load comes and goes, the best of
+ * five can catch a quiet stretch on one side only. CI failed linear checks
+ * that way, 2.07-2.17 against 2, on a reference read at half its usual
+ * CPU (sinceWhitespaceCpu's hunks: 11.0 ms where its rerun read 22.0 ms
+ * against the same 23.6-29.0 ms of the large side; CAR-498). A pair sees
+ * the same stretch of load, and the median outvotes a round that didn't.
+ * Over 20 loaded local runs (`--load 2`) the median spread 0.97-1.26
+ * where best over best spread 0.85-1.64, on the same rounds.
  */
 
 /** CPU µs (user + system) this thread spends in `run`. */
@@ -41,7 +52,10 @@ export type CpuRatio = {
 	best: number;
 	/** Best CPU µs of `reference`. */
 	ref: number;
-	/** `best / ref`. */
+	/**
+	 * The median of the rounds' `run / reference`, each round's two
+	 * measured back to back (not `best / ref`: see the top of this file).
+	 */
 	ratio: number;
 	/** How many runs `best` and `ref` are each of (the floor's repeats). */
 	times: number;
@@ -54,12 +68,12 @@ export type CpuRatio = {
 const MIN_SIDE_MICROS = 20_000;
 
 /**
- * CPU of `run` against `reference`, after a warm-up of each: the best of
- * `rounds` (load only adds time), the two taken in turn so they see the
- * same load. A cheap pair runs both the same number of times over, until
- * the warm reference takes `MIN_SIDE_MICROS` (the less of two reads: one
- * slowed by load would size it too small); `best` and `ref` are then of
- * that many runs. Sized on a cold first run instead, a reference sped up
+ * CPU of `run` against `reference`, after a warm-up of each: the median
+ * of `rounds` paired ratios, the two taken back to back so each pair sees
+ * the same load (top of this file). A cheap pair runs both the same
+ * number of times over, until the warm reference takes `MIN_SIDE_MICROS`
+ * (the less of two reads: one slowed by load would size it too small);
+ * `best` and `ref` are then of that many runs. Sized on a cold first run instead, a reference sped up
  * once warm ran under the floor: CI read a 2.06x ratio of 22.7 ms to 11.0 ms
  * where its other runs read 0.84-1.6x (CAR-188).
  */
@@ -76,13 +90,18 @@ export function bestCpuRatio(
 	while (sized() < MIN_SIDE_MICROS) times *= 2;
 	const runs = repeat(times, run);
 	const references = repeat(times, reference);
-	let best = Number.POSITIVE_INFINITY;
-	let ref = Number.POSITIVE_INFINITY;
+	const pairs: [number, number][] = [];
 	for (let round = 0; round < rounds; round++) {
-		best = Math.min(best, cpuOf(runs));
-		ref = Math.min(ref, cpuOf(references));
+		// Alternating which goes first: neither side always follows the other.
+		if (round % 2 === 0) {
+			const a = cpuOf(runs);
+			pairs.push([a, cpuOf(references)]);
+		} else {
+			const b = cpuOf(references);
+			pairs.push([cpuOf(runs), b]);
+		}
 	}
-	return { best, ref, ratio: best / ref, times };
+	return { ...ofPairs(pairs), times };
 }
 
 /** As `bestCpuRatio` (sized the same way), for work that awaits. */
@@ -102,13 +121,30 @@ export async function bestCpuRatioAsync(
 	while ((await sized()) < MIN_SIDE_MICROS) times *= 2;
 	const runs = repeatAsync(times, run);
 	const references = repeatAsync(times, reference);
-	let best = Number.POSITIVE_INFINITY;
-	let ref = Number.POSITIVE_INFINITY;
+	const pairs: [number, number][] = [];
 	for (let round = 0; round < rounds; round++) {
-		best = Math.min(best, await cpuOfAsync(runs));
-		ref = Math.min(ref, await cpuOfAsync(references));
+		if (round % 2 === 0) {
+			const a = await cpuOfAsync(runs);
+			pairs.push([a, await cpuOfAsync(references)]);
+		} else {
+			const b = await cpuOfAsync(references);
+			pairs.push([await cpuOfAsync(runs), b]);
+		}
 	}
-	return { best, ref, ratio: best / ref, times };
+	return { ...ofPairs(pairs), times };
+}
+
+/**
+ * The rounds' `[run, reference]` CPU: each side's best, and the median of
+ * the pairs' ratios (the lower middle one of an even count).
+ */
+function ofPairs(pairs: [number, number][]): Omit<CpuRatio, "times"> {
+	const ratios = pairs.map(([a, b]) => a / b).sort((x, y) => x - y);
+	return {
+		best: Math.min(...pairs.map(([a]) => a)),
+		ref: Math.min(...pairs.map(([, b]) => b)),
+		ratio: ratios[Math.floor((ratios.length - 1) / 2)] ?? Number.NaN,
+	};
 }
 
 /** `body`, `times` times over, one after the other. */
