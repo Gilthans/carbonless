@@ -1,4 +1,5 @@
 import type { DiffSide } from "../../shared/types";
+import { type CellSpan, lineRangeOf, spanOfRuns } from "./renderers/table/csv";
 import type { CodeSpan } from "./selectionActions";
 
 /**
@@ -27,9 +28,24 @@ import type { CodeSpan } from "./selectionActions";
  *   lines is in GitHub's diff on the head (CAR-256).
  * The side comes from the cell, never the row: a side-by-side view puts
  * two cells in one row.
+ *
+ * The Table view (CAR-437) shows a line as cells, a pair's two lines
+ * interleaved in one code cell (CAR-510): there, each value is a piece of
+ * its line (`data-csv-value`), carrying the code cell's attributes for its
+ * own line (`data-side`, `data-kind`, `data-hunk`, `data-order`,
+ * `data-len`) and where its characters are in that line: `data-csv-at`,
+ * `data-csv-runs` (its characters' runs of line indexes, when they don't
+ * run on: csv.ts spanRuns) and `data-csv-esc` (escaped quotes' second
+ * characters), `data-csv-field` (its field as written: `from,to`, its
+ * quotes); `data-csv-first` / `data-csv-last` on the line's first and
+ * last cell. Its `[data-code]` holds the value as shown. Only a selection
+ * in a file shown as Table (`data-renderer="table"`) is read this way.
  */
 
 export const CODE_CELL = "data-code-cell";
+
+/** A Table view's value: a piece of its line (CAR-510). */
+const CSV_VALUE = "data-csv-value";
 
 /** A code cell's line, as its attributes say. */
 export interface CellLine {
@@ -323,6 +339,235 @@ function selectedCells(range: Range): CellLine[] {
 	return cells;
 }
 
+/** A value's characters in its line (its `data-csv-*` attributes). */
+function valueSpan(el: Element): CellSpan {
+	return spanOfRuns(
+		Number(el.getAttribute("data-csv-at")) || 0,
+		el.getAttribute("data-csv-runs"),
+		el.getAttribute("data-csv-esc"),
+	);
+}
+
+const elementOf = (node: Node): Element | null =>
+	node instanceof Element ? node : node.parentElement;
+
+/**
+ * Whether a selection is the Table view's: its start (else its end) in a
+ * file shown as Table. Two lookups up the tree: a selection in Text never
+ * reads more (spanOfRange's own path, unchanged).
+ */
+function inTableView(range: Range): boolean {
+	const shown =
+		elementOf(range.startContainer)?.closest("[data-renderer]") ??
+		elementOf(range.endContainer)?.closest("[data-renderer]");
+	return shown?.getAttribute("data-renderer") === "table";
+}
+
+/** The diff row after `tr`, across the table's row groups (a cluster's tbody each). */
+function nextRow(tr: Element): Element | null {
+	if (tr.nextElementSibling) return tr.nextElementSibling;
+	for (
+		let g = tr.parentElement?.nextElementSibling;
+		g;
+		g = g.nextElementSibling
+	) {
+		const first = g.querySelector(":scope > tr");
+		if (first) return first;
+	}
+	return null;
+}
+
+const PIECES = `[${CODE_CELL}], [${CSV_VALUE}]`;
+
+/**
+ * The pieces (values, and code cells of lines shown as text) a Table
+ * selection may hold, in document order: those of the rows from its
+ * start's to its end's, walked row by row, so the cost is the rows
+ * selected, never the file's. Where an end isn't in a row of the same
+ * table, the common ancestor's pieces from the first that doesn't end
+ * before the range (a binary search, as selectedCells).
+ */
+function selectedPieces(range: Range): Element[] {
+	const start = elementOf(range.startContainer);
+	const end = elementOf(range.endContainer);
+	const inPiece = start?.closest(PIECES);
+	if (inPiece && inPiece === end?.closest(PIECES)) return [inPiece];
+	const first = start?.closest("tr");
+	const last = end?.closest("tr");
+	const table = first?.closest("table");
+	if (first && last && table && last.closest("table") === table) {
+		const out: Element[] = [];
+		for (let tr: Element | null = first; tr; tr = nextRow(tr)) {
+			out.push(...tr.querySelectorAll(PIECES));
+			if (tr === last) return out;
+		}
+	}
+	const root = elementOf(range.commonAncestorContainer);
+	if (!root) return [];
+	const within = [...root.querySelectorAll(PIECES)];
+	const endsBefore = (el: Element) => {
+		try {
+			return range.comparePoint(el, el.childNodes.length) < 0;
+		} catch {
+			return false;
+		}
+	};
+	let lo = 0;
+	let hi = within.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (endsBefore(within[mid] as Element)) lo = mid + 1;
+		else hi = mid;
+	}
+	return within.slice(lo);
+}
+
+/** One line's part of a selection in the Table view, as its line's characters. */
+interface TableLine {
+	c: CellLine;
+	from: number;
+	to: number;
+	/** Its first and last piece selected, as shown. */
+	first: Element;
+	last: Element;
+	/** Its row's place top down, then LEFT before RIGHT (a pair's two lines). */
+	row: number;
+	/** Its row. */
+	tr: Element | null;
+}
+
+/**
+ * The span of a selection in the Table view (CAR-510), or undefined when
+ * it isn't one (spanOfRange reads the code cells, as ever). Each piece
+ * selected (a value, or a code cell of a line shown as text) gives its
+ * characters in its line; a line's span runs from the first of them to
+ * just after the last, so a selection across cells maps to the raw
+ * line's range, delimiters and quotes between them included. A cell
+ * selected whole is its field as written, both quotes; the line's first
+ * cell from the line's start (a BOM), its last to the line's end (a CR):
+ * over every cell, the whole line. Part of a cell is its characters
+ * alone, never a quote. Lines go top down, a pair row's removed line
+ * before its added one; the span runs from the first line's first
+ * character to the last line's last. When its first or last row holds
+ * both lines of a pair (their `-` and `+` values interleaved cell by
+ * cell), it is whole lines: no one span of columns says which of their
+ * characters it holds. A pair row between them doesn't change its ends.
+ */
+function tableSpanOfRange(
+	range: Range,
+	commit: string,
+	earlier?: string,
+): ReturnType<typeof spanOfRange> | undefined {
+	if (!inTableView(range)) return undefined;
+	const lines = new Map<string, TableLine>();
+	const rows = new Map<Element, number>();
+	const sides = new Map<Element, Set<DiffSide>>();
+	let path: string | undefined;
+	let any = false;
+	for (const el of selectedPieces(range)) {
+		if (!range.intersectsNode(el)) {
+			if (any) break;
+			continue;
+		}
+		if (unselectable(el)) continue;
+		const c = cellLine(el);
+		if (!c) continue;
+		if (path !== undefined && c.path !== path) break;
+		path = c.path;
+		any = true;
+		const code = el.querySelector("[data-code]");
+		const shown = code?.textContent ?? "";
+		const a = pointIn(
+			el,
+			shown.length,
+			range.startContainer,
+			range.startOffset,
+		);
+		const b = pointIn(el, shown.length, range.endContainer, range.endOffset);
+		const from =
+			a.where === "in" ? a.col : a.where === "before" ? 0 : shown.length;
+		const to =
+			b.where === "in" ? b.col : b.where === "before" ? 0 : shown.length;
+		if (from >= to) continue;
+		const value = el.hasAttribute(CSV_VALUE);
+		const at = value
+			? lineRangeOf(valueSpan(el), from, to)
+			: ([from, Math.min(to, c.len)] as [number, number]);
+		if (!at) continue;
+		// A whole cell: its field as written (its quotes); the line's first
+		// cell from the line's start (a BOM), its last to the line's end (a CR).
+		const raw = el.getAttribute("data-csv-field")?.split(",").map(Number);
+		if (value && from === 0 && to === shown.length && shown.length > 0) {
+			if (el.hasAttribute("data-csv-first")) at[0] = 0;
+			else if (raw?.[0] !== undefined) at[0] = Math.min(at[0], raw[0]);
+			if (el.hasAttribute("data-csv-last")) at[1] = c.len;
+			else if (raw?.[1] !== undefined) at[1] = Math.max(at[1], raw[1]);
+		}
+		const tr = el.closest("tr");
+		if (tr && !rows.has(tr)) rows.set(tr, rows.size);
+		if (tr) sides.set(tr, (sides.get(tr) ?? new Set()).add(c.side));
+		const key = `${c.side}:${c.line}`;
+		const had = lines.get(key);
+		if (had) {
+			had.from = Math.min(had.from, at[0]);
+			had.to = Math.max(had.to, at[1]);
+			had.last = el;
+		} else {
+			lines.set(key, {
+				c,
+				from: at[0],
+				to: at[1],
+				first: el,
+				last: el,
+				row: (tr ? (rows.get(tr) ?? 0) : 0) * 2 + (c.side === "LEFT" ? 0 : 1),
+				tr,
+			});
+		}
+	}
+	const order = [...lines.values()].sort((x, y) => x.row - y.row);
+	const head = order[0];
+	const last = order.at(-1);
+	if (!head || !last) return null;
+	// The first or last row holding both its lines: no columns say which of
+	// their interleaved characters it holds. A pair row between them is
+	// whole lines in the span anyway.
+	const both = (tr: Element | null) => (tr ? sides.get(tr)?.size : 0) === 2;
+	const pairRow = both(head.tr) || both(last.tr);
+	const swapped =
+		head.c.hunk === last.c.hunk &&
+		head.c.order !== undefined &&
+		last.c.order !== undefined &&
+		head.c.order > last.c.order;
+	const cells = order.map((l) => l.c);
+	return {
+		span:
+			swapped || pairRow
+				? spanOfCells(
+						swapped ? last.c : head.c,
+						swapped ? head.c : last.c,
+						commit,
+						undefined,
+						earlier,
+					)
+				: spanOfCells(
+						head.c,
+						last.c,
+						commit,
+						{ startCol: head.from, endCol: last.to },
+						earlier,
+					),
+		inDiff: onGithub(head.c) && onGithub(last.c),
+		sameAsBase: !!(head.c.offGithub || last.c.offGithub),
+		noLine: noLineIn(cells, earlier),
+		cells: { head: head.first, last: last.last },
+		lines: cells.map((c) => ({
+			side: c.side,
+			line: c.line,
+			...(c.base === undefined ? {} : { base: c.base }),
+		})),
+	};
+}
+
 /**
  * The code span a selection makes, or null when it holds no code: clamped
  * to the code cells of one file (the first it touches); a row it only
@@ -356,6 +601,8 @@ export function spanOfRange(
 	lines: Pick<CellLine, "side" | "line" | "base">[];
 } | null {
 	if (range.collapsed) return null;
+	const table = tableSpanOfRange(range, commit, earlier);
+	if (table !== undefined) return table;
 	let cells = selectedCells(range);
 	if (cells.length === 0) return null;
 	const first = cells[0] as CellLine;

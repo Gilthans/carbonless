@@ -6,7 +6,13 @@ import {
 	useLayoutEffect,
 	useRef,
 } from "react";
-import { CodeLine, type FindMark, type Mark } from "../../../code/Invisibles";
+import {
+	CodeLine,
+	type FindMark,
+	type Mark,
+	type Words,
+} from "../../../code/Invisibles";
+import { useLineGlossary } from "../../../glossary/useGlossaryIndex";
 import { SkeletonBar } from "../../../Spinner";
 import { Tooltip } from "../../../Tooltip";
 import { WORD_DIFF_MAX, wordMarks } from "../../wordDiff";
@@ -15,12 +21,14 @@ import {
 	type CsvTable,
 	cellChanged,
 	cellFinds,
+	cellMarks,
 	type LineCells,
 	lineEdges,
 	MIN_WIDTH,
 	type PlacedCell,
 	placeCells,
 	rawChanged,
+	spanRuns,
 } from "./csv";
 
 /**
@@ -84,33 +92,130 @@ function tokenMarks(before: string, after: string) {
 	return wordMarks(before, after);
 }
 
-/** A cell's value as Text draws a line: its marks, its find hits, as text. */
+/**
+ * The line a cell's characters are of, as a code cell says it (codeSpan.ts):
+ * the side its cell is on, `context` for an unchanged line (RIGHT from
+ * either side), its hunk or gap, its place in GitHub's order of the hunk
+ * and its text's length. A selection inside the cell maps back to that
+ * line's characters (CAR-510).
+ */
+export interface LineAt {
+	side: "LEFT" | "RIGHT";
+	context?: boolean;
+	hunk: string;
+	order?: number;
+	len: number;
+}
+
+/** A value's line, as the attributes a code cell carries (codeSpan.ts's contract). */
+const lineAttrs = (at: LineAt | undefined) =>
+	at
+		? {
+				"data-side": at.side,
+				"data-kind": at.context ? "context" : undefined,
+				"data-hunk": at.hunk,
+				"data-order": at.order,
+				"data-len": at.len,
+			}
+		: {};
+
+/**
+ * A cell's value as Text draws a line: its word marks, its threads' spans,
+ * its find hits and its glossary terms, as text. `spans` and `finds` are
+ * the line's (line indexes), mapped onto the cell's characters. The value
+ * says where its characters are in its line (`data-csv-at`, and
+ * `data-csv-runs` when they don't run on), and which line that is (`at`),
+ * so a selection in it maps back to the line (codeSpan.ts, CAR-510).
+ */
 function Value(props: {
 	cell: Cell;
 	marks?: readonly Mark[];
 	tone?: "add" | "del" | "add-done" | "del-done";
 	finds?: readonly FindMark[];
-	/** Another line's hits on the same value (an unchanged cell of a pair). */
-	also?: { cell: Cell; finds?: readonly FindMark[] };
+	/** The line's threads' spans (line indexes). */
+	spans?: readonly Mark[];
+	/** The line the value's characters are of. */
+	at?: LineAt;
+	/** Another line's hits and spans on the same value (an unchanged cell of a pair). */
+	also?: {
+		cell: Cell;
+		finds?: readonly FindMark[];
+		spans?: readonly Mark[];
+	};
 }) {
 	const { cell, also } = props;
+	// Glossary terms on the value as it reads (CAR-335), as Text's line.
+	const glossary = useLineGlossary(cell?.text ?? "");
 	if (!cell) return null;
-	const hits = cellFinds(cell.span, cell.text.length, props.finds);
-	if (also?.cell)
+	const length = cell.text.length;
+	const hits = cellFinds(cell.span, length, props.finds);
+	const spans: Mark[] = cellMarks(cell.span, length, props.spans);
+	if (also?.cell) {
 		hits.push(...cellFinds(also.cell.span, also.cell.text.length, also.finds));
+		spans.push(...cellMarks(also.cell.span, also.cell.text.length, also.spans));
+	}
+	spans.sort((a, b) => a[0] - b[0]);
 	return (
-		<CodeLine
-			text={cell.text}
-			lang={null}
-			// A cell ends with no line break: no end-of-line mark.
-			newline={false}
-			finds={hits}
-			words={
-				props.marks && props.marks.length > 0 && props.tone
-					? { marks: props.marks, tone: props.tone }
-					: undefined
-			}
-		/>
+		<span
+			data-csv-value=""
+			data-csv-at={cell.span.at}
+			data-csv-runs={spanRuns(cell.span, length)}
+			data-csv-esc={cell.span.escapes?.join(",")}
+			data-csv-field={cell.span.raw?.join(",")}
+			data-csv-first={cell.first ? "" : undefined}
+			data-csv-last={cell.last ? "" : undefined}
+			{...lineAttrs(props.at)}
+		>
+			<CodeLine
+				text={cell.text}
+				lang={null}
+				// A cell ends with no line break: no end-of-line mark.
+				newline={false}
+				marks={spans}
+				finds={hits}
+				glossary={glossary}
+				words={
+					props.marks && props.marks.length > 0 && props.tone
+						? { marks: props.marks, tone: props.tone }
+						: undefined
+				}
+			/>
+		</span>
+	);
+}
+
+/**
+ * A line shown as its text in the Table view (only its quoting changed,
+ * or the parse hasn't it): as Text draws it, its characters the line's
+ * own from its start, so a selection in it maps back as one in Text does.
+ */
+export function TextValue(props: {
+	text: string;
+	newline: boolean;
+	marks?: readonly Mark[];
+	finds?: readonly FindMark[];
+	words?: Words;
+	at?: LineAt;
+}) {
+	const glossary = useLineGlossary(props.text);
+	return (
+		<span
+			data-csv-value=""
+			data-csv-at={0}
+			data-csv-first=""
+			data-csv-last=""
+			{...lineAttrs(props.at)}
+		>
+			<CodeLine
+				text={props.text}
+				lang={null}
+				newline={props.newline}
+				marks={props.marks}
+				finds={props.finds}
+				words={props.words}
+				glossary={glossary}
+			/>
+		</span>
 	);
 }
 
@@ -161,6 +266,10 @@ export function LineCellsView(props: {
 	partner?: LineCells;
 	contextOld?: LineCells;
 	finds?: readonly FindMark[];
+	/** The line's threads' spans (line indexes), marked in its cells. */
+	spans?: readonly Mark[];
+	/** The line its cells' characters are of (a selection maps back to it). */
+	at?: LineAt;
 	reviewed?: boolean;
 }) {
 	const { table, side, cells, partner } = props;
@@ -249,6 +358,10 @@ export function LineCellsView(props: {
 							marks={marks}
 							tone={props.reviewed ? `${tone}-done` : tone}
 							finds={mine[u] ? props.finds : undefined}
+							// An unchanged line's removed column (its old parse):
+							// the same text, so the same characters.
+							spans={props.spans}
+							at={props.at}
 						/>
 						{cr && edges?.cr[side] && (
 							<EdgeMark side={side} label="CR" sr="carriage return" />
@@ -276,9 +389,19 @@ export function PairCellsView(props: {
 	header?: boolean;
 	oldFinds?: readonly FindMark[];
 	newFinds?: readonly FindMark[];
+	/** Each line's threads' spans (line indexes), marked in its cells. */
+	oldSpans?: readonly Mark[];
+	newSpans?: readonly Mark[];
+	/** The lines the cells' characters are of (a selection maps back to them). */
+	oldAt?: LineAt;
+	newAt?: LineAt;
 	reviewed?: boolean;
 }) {
 	const { table, reviewed } = props;
+	const spansOf = (side: "old" | "new") =>
+		side === "old" ? props.oldSpans : props.newSpans;
+	const atOf = (side: "old" | "new") =>
+		side === "old" ? props.oldAt : props.newAt;
 	const before = placeCells(table, "old", props.del);
 	const after = placeCells(table, "new", props.add);
 	const marks = table.columns.map((_, u) => {
@@ -296,9 +419,14 @@ export function PairCellsView(props: {
 				const n = after[u];
 				const style = widthOf(table.widths[u] ?? MIN_WIDTH);
 				const one = (
+					side: "old" | "new",
 					cell: Cell,
 					finds?: readonly FindMark[],
-					also?: { cell: Cell; finds?: readonly FindMark[] },
+					also?: {
+						cell: Cell;
+						finds?: readonly FindMark[];
+						spans?: readonly Mark[];
+					},
 				) => (
 					<span
 						// biome-ignore lint/suspicious/noArrayIndexKey: columns are positions.
@@ -311,15 +439,27 @@ export function PairCellsView(props: {
 						{props.header &&
 						(col.kind === "added" || col.kind === "removed") ? (
 							<ColumnChange col={col}>
-								<Value cell={cell} finds={finds} also={also} />
+								<Value
+									cell={cell}
+									finds={finds}
+									spans={spansOf(side)}
+									at={atOf(side)}
+									also={also}
+								/>
 							</ColumnChange>
 						) : (
-							<Value cell={cell} finds={finds} also={also} />
+							<Value
+								cell={cell}
+								finds={finds}
+								spans={spansOf(side)}
+								at={atOf(side)}
+								also={also}
+							/>
 						)}
 					</span>
 				);
-				if (col.kind === "added") return one(n, props.newFinds);
-				if (col.kind === "removed") return one(o, props.oldFinds);
+				if (col.kind === "added") return one("new", n, props.newFinds);
+				if (col.kind === "removed") return one("old", o, props.oldFinds);
 				const m = marks[u];
 				// The same value written another way (its quotes), or the
 				// row's BOM / CR end on its first / last shared cell.
@@ -327,8 +467,13 @@ export function PairCellsView(props: {
 				const bom = u === first && edges.bom.old !== edges.bom.new;
 				const cr = u === last && edges.cr.old !== edges.cr.new;
 				if (!changed[u] && !written && !bom && !cr)
-					// The same on both lines: either line's hits on it.
-					return one(n, props.newFinds, { cell: o, finds: props.oldFinds });
+					// The same on both lines: either line's hits and spans on it
+					// (a selection in it is the new line's).
+					return one("new", n, props.newFinds, {
+						cell: o,
+						finds: props.oldFinds,
+						spans: props.oldSpans,
+					});
 				if (!changed[u]) {
 					const rawMarks = written
 						? tokenMarks(o?.raw ?? "", n?.raw ?? "")
@@ -354,6 +499,8 @@ export function PairCellsView(props: {
 												: "add"
 									}
 									finds={side === "old" ? props.oldFinds : props.newFinds}
+									spans={spansOf(side)}
+									at={atOf(side)}
 								/>
 								{cr && edges.cr[side] && (
 									<EdgeMark side={side} label="CR" sr="carriage return" />
@@ -393,6 +540,8 @@ export function PairCellsView(props: {
 								marks={m?.old}
 								tone={reviewed ? "del-done" : "del"}
 								finds={props.oldFinds}
+								spans={props.oldSpans}
+								at={props.oldAt}
 							/>
 							{opens(o) && !opens(n) && <LineBreak side="old" />}
 						</SubLine>
@@ -402,6 +551,8 @@ export function PairCellsView(props: {
 								marks={m?.new}
 								tone={reviewed ? "add-done" : "add"}
 								finds={props.newFinds}
+								spans={props.newSpans}
+								at={props.newAt}
 							/>
 							{opens(n) && !opens(o) && <LineBreak side="new" />}
 						</SubLine>
