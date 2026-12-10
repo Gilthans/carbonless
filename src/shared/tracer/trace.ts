@@ -50,9 +50,11 @@ import {
  * behind a block moved up in its own hunk stays, as one edited in order
  * does: it no longer helps a copy elsewhere carry its neighbour away, and
  * a copy of the hunk's other lines can carry those; a range split by a move
- * whose part crossed collapses onto the part's last line (CAR-431).
+ * whose part crossed collapses onto the part's last line (CAR-431). 7: and
+ * so when its hunk is cut off by a boundary (its partner "unknown"): it no
+ * longer helps a copy carry its neighbour away (CAR-522).
  */
-export const TRACER_VERSION = 6;
+export const TRACER_VERSION = 7;
 
 export interface Position {
 	side: DiffSide;
@@ -502,8 +504,13 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 			const h = diffs.bd.hunkRemovingOld(n);
 			if (!h) return false;
 			const p = localPartner(h, n, diffs);
-			if (p === "unknown") return false;
-			if (p !== null) return p.line !== image;
+			if (p !== null && p !== "unknown") return p.line !== image;
+			// A partner that can't be told (a boundary cut the hunk off from
+			// code added past it) only ever counts against a move (CAR-522):
+			// with an edited version left out of order at home, not gone
+			// with a run; still among the lines a pure deletion's run must
+			// carry (-1).
+			if (p === "unknown" && image === -1) return false;
 			return editedOutOfOrder(h, n, image, diffs);
 		},
 	};
@@ -976,11 +983,12 @@ function localPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Local {
 }
 
 /**
- * Whether old line `line`, with no partner in its hunk's pairing (null, not
- * "unknown"), still has an edited version there other than `image`: an
- * added line of its own hunk, at least PAIR_MIN_SIMILARITY alike, that no
- * removed line pairs with, neither in the hunk alone nor in its joined run
- * (one paired there is another hunk's line). The pairing keeps order, so a
+ * Whether old line `line`, with no partner in its hunk's pairing (null; or
+ * "unknown", for a run's line only, CAR-522), still has an edited version
+ * there other than `image`: an added line of its own hunk, at least
+ * PAIR_MIN_SIMILARITY alike, that no removed line pairs with, neither in
+ * the hunk alone nor in its joined run (one paired there is another
+ * hunk's line). The pairing keeps order, so a
  * block moved up past a line edited in place leaves that line's partner
  * behind it, unpaired (CAR-431).
  *
