@@ -6,7 +6,13 @@ import {
 	type XIcon,
 } from "@primer/octicons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+	type ReactNode,
+	useLayoutEffect,
+	useRef,
+	useSyncExternalStore,
+} from "react";
+import { artifactsSyncFor } from "../artifacts/artifactsSync";
 import { LabeledIcon } from "../overview/parts";
 import { Tooltip } from "../Tooltip";
 import {
@@ -15,7 +21,7 @@ import {
 	useThreadWrites,
 } from "../threads/threadWrites";
 import { RefusedWrites, writeWhere } from "./RefusedWrites";
-import { describePending, pendingFiles } from "./stateSync";
+import { describePending, pendingFiles, type SyncState } from "./stateSync";
 import { useSetStates, useSyncState } from "./useSetStates";
 
 const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
@@ -120,16 +126,25 @@ export function FailedNotice(props: {
  * GitHub refused are listed under one chip at the bottom (RefusedWrites).
  */
 export function SyncNotices() {
-	const { pending, rejected, delayed, failure, waiting, stalled } =
-		useSyncState();
+	const files = useSyncState();
 	const { retry } = useSetStates();
+	// Review artifacts' marks (CAR-438): their own sync, the same notices.
+	const artifactSync = artifactsSyncFor(useQueryClient());
+	const artifacts = useSyncExternalStore(
+		artifactSync.subscribe,
+		artifactSync.getState,
+		artifactSync.getState,
+	);
 	const writes = useThreadWrites();
 	const stack = useRef<HTMLDivElement>(null);
 	const writeNotices = [...writes.threads.values()].filter(
 		(t) => t.stalled || t.delayed || t.resumed,
 	);
 	const shown =
-		pending.size > 0 || writeNotices.length > 0 || writes.refused.length > 0;
+		files.pending.size > 0 ||
+		artifacts.pending.size > 0 ||
+		writeNotices.length > 0 ||
+		writes.refused.length > 0;
 	// How far up from the window's bottom the notices reach, as
 	// --sync-notices, so the file list can pad its end by it.
 	useLayoutEffect(() => {
@@ -163,6 +178,21 @@ export function SyncNotices() {
 	// Nothing unsaved: nothing here. With something unsaved the status region
 	// is in place (empty) before the delayed notice fills it, so it's announced.
 	if (!shown) return null;
+	return (
+		<div ref={stack} data-testid="sync-notices" className={NOTICE_STACK}>
+			<ThreadWriteNotices threads={writeNotices} />
+			<MarkNotices state={files} retry={retry} />
+			<MarkNotices state={artifacts} retry={() => artifactSync.retry()} />
+			<RefusedWrites />
+		</div>
+	);
+}
+
+/** One sync's marks not yet stored: refused, stalled, or delayed. */
+function MarkNotices(props: { state: SyncState; retry: () => void }) {
+	const { pending, rejected, delayed, failure, waiting, stalled } = props.state;
+	const { retry } = props;
+	if (pending.size === 0) return null;
 	const syncing = new Map([...pending].filter(([key]) => !rejected.has(key)));
 	const showStalled = stalled !== null && syncing.size > 0;
 	const showDelayed = delayed && syncing.size > 0 && !showStalled;
@@ -182,8 +212,7 @@ export function SyncNotices() {
 		</Tooltip>
 	);
 	return (
-		<div ref={stack} data-testid="sync-notices" className={NOTICE_STACK}>
-			<ThreadWriteNotices threads={writeNotices} />
+		<>
 			{failure && rejected.size > 0 && (
 				<FailedNotice
 					testId="save-failed"
@@ -214,8 +243,7 @@ export function SyncNotices() {
 					/>
 				)}
 			</div>
-			<RefusedWrites />
-		</div>
+		</>
 	);
 }
 

@@ -560,6 +560,8 @@ export const REVIEW_TOOLS = [
 	"`glossary` (the reviewer's personal glossary of this PR's terms)",
 	"`define` (adds a glossary entry, or fixes one by id)",
 	"`forget` (removes a wrong glossary entry by id)",
+	"`artifacts` (files attached to the review's commits)",
+	"`artifact` (attaches a text file to a commit)",
 ] as const;
 
 /**
@@ -568,6 +570,13 @@ export const REVIEW_TOOLS = [
  */
 export const GLOSSARY_INSTRUCTION =
 	"The reviewer keeps a personal glossary of this PR's terms. Read it with glossary; when asked to explain or organize the PR's terms, add or fix entries with define (short definitions; one entry per concept, its other spellings as synonyms) and remove wrong ones with forget. Definitions are Markdown; say where a term is defined as `path:line`. File terms that hold beyond this PR (a library's, a domain's) into a book the reviewer uses (books, define with books, file_entry); keep PR-specific ones in This review.";
+
+/**
+ * The review's artifacts (CAR-438), in the attach instructions: how to read
+ * the attached files' list and when to attach one.
+ */
+export const ARTIFACT_INSTRUCTION =
+	"The reviewer can attach files (screenshots, metrics, reports) to the review's commits, shown in the Artifacts tab. List them with artifacts; when asked, attach a text report or output with artifact (path, side base or head, content). Reviewed marks on artifacts are the reviewer's alone: you never mark them.";
 
 /**
  * Opens a review-conversation question (`next`): generic instructions, no

@@ -139,7 +139,7 @@ import { Labelled, labelReserve } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
 import { hunkLayout, piecesByFirstLine } from "./hunkLayout";
-import { KindChip } from "./KindChip";
+import { InconclusiveChip, KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
 import {
 	gapsInside,
@@ -182,6 +182,7 @@ import { type CodeSpan, describeSpan } from "./selectionActions";
 import type { SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
 import { SinceNotes } from "./sinceNotes";
+import { useThreadsOn } from "./source";
 import { StackControls, useStickyControls } from "./stickyControls";
 import { BubbleSlot, ThreadBubble } from "./ThreadBubble";
 import { notHereText } from "./ThreadFate";
@@ -2528,10 +2529,39 @@ const kindRowShows = (props: {
 	carried?: ClusterView["carried"];
 	linesCarried?: ClusterView["linesCarried"];
 	sinceOnly?: string;
+	inconclusive?: Inconclusive;
 }) =>
 	kindOf(props.entry, props.carried) !== null ||
 	props.sinceOnly !== undefined ||
+	props.inconclusive !== undefined ||
 	(props.linesCarried ? size(props.linesCarried.lines) : 0) > 0;
+
+/**
+ * Review artifacts' carried mark on a cluster (ClusterView.inconclusiveLines):
+ * its chip marks the cluster reviewed (InconclusiveChip).
+ */
+interface Inconclusive {
+	onReview: () => void;
+	readOnly?: boolean;
+	/** Some of its lines only: how many. */
+	lines?: number;
+}
+
+/** A cluster's inconclusive chip, when it has carried lines (Review artifacts). */
+function inconclusiveOf(
+	cluster: ClusterView | undefined,
+	onToggle: ((c: ClusterView) => void) | undefined,
+	readOnly: boolean | undefined,
+): Inconclusive | undefined {
+	const lines = cluster?.inconclusiveLines;
+	if (!cluster || !lines || lines.length === 0 || !onToggle) return undefined;
+	const n = size(lines);
+	return {
+		onReview: () => onToggle(cluster),
+		readOnly,
+		...(cluster.kind === "lines" && n < cluster.lines ? { lines: n } : {}),
+	};
+}
 
 function KindRow(props: {
 	columns: number;
@@ -2544,6 +2574,8 @@ function KindRow(props: {
 	/** A piece that owns no line of this snapshot: reverted, or removed. */
 	sinceOnly?: "reverted" | "removed";
 	from?: number;
+	/** Review artifacts' carried mark: a yellow chip that marks it. */
+	inconclusive?: Inconclusive;
 }) {
 	const kind = kindOf(props.entry, props.carried);
 	const lines = props.linesCarried ? size(props.linesCarried.lines) : 0;
@@ -2551,11 +2583,23 @@ function KindRow(props: {
 	return (
 		<tr
 			data-testid="cluster-kind"
-			data-kind={kind ?? props.sinceOnly}
+			data-kind={
+				kind ?? props.sinceOnly ?? (props.inconclusive && "inconclusive")
+			}
+			data-inconclusive={props.inconclusive ? "" : undefined}
 			className="bg-band"
 		>
-			<Rail state={props.state} gone={props.gone} />
-			<td colSpan={props.columns - 1} className="px-2 py-0.5">
+			{props.inconclusive ? (
+				<td aria-hidden className="w-1 min-w-1 bg-warn p-0" />
+			) : (
+				<Rail state={props.state} gone={props.gone} />
+			)}
+			<td
+				colSpan={props.columns - 1}
+				// On touch, Inconclusive's chip is a button: its row leaves room
+				// for its 44px tap area, clear of the mark below (principle 5).
+				className={`px-2 py-0.5 ${props.inconclusive ? "pointer-coarse:py-5" : ""}`}
+			>
 				<span className="flex items-center gap-1">
 					{kind && (
 						<KindChip
@@ -2575,6 +2619,13 @@ function KindRow(props: {
 							count={lines}
 							testId="lines-carried"
 							tip={`${lines} line${lines === 1 ? "" : "s"} unchanged since PS${props.linesCarried?.from}: your marks carried over`}
+						/>
+					)}
+					{props.inconclusive && (
+						<InconclusiveChip
+							onReview={props.inconclusive.onReview}
+							readOnly={props.inconclusive.readOnly}
+							lines={props.inconclusive.lines}
 						/>
 					)}
 				</span>
@@ -3149,9 +3200,13 @@ export function DiffBody(props: {
 		() => newThreadItems(drafts, composerList),
 		[drafts, composerList],
 	);
-	const mineNew = allItems.filter(
-		(i) => i.span.path === file.path && i.span.subject === "line",
-	);
+	// A page without threads (source.tsx) draws none, nor any composer.
+	const threadsOn = useThreadsOn();
+	const mineNew = threadsOn
+		? allItems.filter(
+				(i) => i.span.path === file.path && i.span.subject === "line",
+			)
+		: [];
 	const onEarlier = (span: CodeSpan) =>
 		span.earlier === true &&
 		earlierHead !== undefined &&
@@ -3175,9 +3230,11 @@ export function DiffBody(props: {
 	const sessionNow = sessionData;
 	const sessionHead = sessionNow?.snapshotHead;
 	// FilesPage reads them (and the tree counts them); here, from the cache.
-	const agentThreads = useQuery({ ...agentThreadsQuery, enabled: false }).data
+	const agentRead = useQuery({ ...agentThreadsQuery, enabled: false }).data
 		?.threads;
-	const agentComposerList = useAgentComposers();
+	const agentThreads = threadsOn ? agentRead : undefined;
+	const agentComposersAll = useAgentComposers();
+	const agentComposerList = threadsOn ? agentComposersAll : [];
 	const agentHeadNow = snapshotHead ?? sessionHead;
 	// Each where the tracer put it in the viewed head (or where it was asked).
 	const agentPlacing = useAgentPlacing();
@@ -3958,8 +4015,20 @@ export function DiffBody(props: {
 	};
 	const clusterRows = fileClusters.map((cluster) => {
 		const lead = takeLead();
+		const inconclusive = inconclusiveOf(
+			cluster,
+			props.onToggle,
+			props.readOnly,
+		);
 		return (
 			<tbody key={cluster.key} className="group">
+				{inconclusive && (
+					<KindRow
+						columns={columns}
+						state={cluster.state}
+						inconclusive={inconclusive}
+					/>
+				)}
 				<tr className={cluster.state === "reviewed" ? "text-muted" : ""}>
 					<Rail state={cluster.state} />
 					<ControlsCell className="py-1">{checkbox(cluster)}</ControlsCell>
@@ -4029,6 +4098,8 @@ export function DiffBody(props: {
 				prose={prose}
 				tabWidth={file.tabWidth}
 				checkbox={checkbox}
+				onInconclusive={props.onToggle}
+				readOnly={props.readOnly}
 				pieces={pieces}
 				markOf={markOf}
 				from={props.from}
@@ -4908,6 +4979,9 @@ function HunkRows(props: {
 	prose: boolean;
 	tabWidth?: number;
 	checkbox: (cluster: ClusterView, marker?: Marker) => ReactNode;
+	/** Review artifacts: an inconclusive cluster's chip marks it reviewed. */
+	onInconclusive?: (cluster: ClusterView) => void;
+	readOnly?: boolean;
 	/** The since view's pieces, by their run's first line; null in the full diff. */
 	pieces?: ReadonlyMap<DiffLine, SincePiece> | null;
 	markOf?: (
@@ -5176,6 +5250,14 @@ function HunkRows(props: {
 								// view never shows them.
 								linesCarried: props.pieces ? undefined : cluster?.linesCarried,
 								sinceOnly,
+								// Review artifacts' carried mark (the full view's clusters).
+								inconclusive: props.pieces
+									? undefined
+									: inconclusiveOf(
+											cluster,
+											props.onInconclusive,
+											props.readOnly,
+										),
 							}
 						: {};
 					const kindRow = (

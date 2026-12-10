@@ -3,6 +3,7 @@ import { orderedRows } from "./displayOrder.js";
 import { editLayout, type LayoutEdit, type StoredLayout } from "./layout.js";
 import { unitClusters } from "./layoutMarks.js";
 import {
+	addProgress,
 	countedProgress,
 	fileFlags,
 	reviewProgress,
@@ -90,6 +91,36 @@ describe("progress with Ignore whitespace on (CAR-156)", () => {
 		const off = reviewProgress([mixed, allWs]);
 		expect(off.clusters).toEqual({ total: 4, reviewed: 2, crossedOff: 0 });
 		expect(off.files.done).toBe(0);
+	});
+});
+
+describe("addProgress (CAR-438: one bar for the files and the artifacts)", () => {
+	it("sums every count of both, field by field", () => {
+		const files = reviewProgress([
+			file(0, [cluster("a", "reviewed"), cluster("b", "unreviewed")]),
+		]);
+		const artifacts = reviewProgress([
+			file(1, [cluster("c", "crossed-off", false, 6)]),
+			file(2, [cluster("d", "unreviewed", false, 2)]),
+		]);
+		expect(addProgress(files, artifacts)).toEqual(
+			reviewProgress([
+				file(0, [cluster("a", "reviewed"), cluster("b", "unreviewed")]),
+				file(1, [cluster("c", "crossed-off", false, 6)]),
+				file(2, [cluster("d", "unreviewed", false, 2)]),
+			]),
+		);
+	});
+
+	it("an unreviewed artifact keeps the sum unfinished", () => {
+		const files = reviewProgress([file(0, [cluster("a", "reviewed")])]);
+		const sum = addProgress(
+			files,
+			reviewProgress([file(1, [cluster("x", "unreviewed")])]),
+		);
+		expect(sum.lines.reviewed).toBeLessThan(sum.lines.total);
+		expect(sum.files.done).toBe(1);
+		expect(sum.files.total).toBe(2);
 	});
 });
 

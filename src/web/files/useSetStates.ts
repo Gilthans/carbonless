@@ -8,6 +8,7 @@ import type { ReviewView, StateChange } from "../../shared/types";
 import { agentCommentsUnsent, subscribeKept } from "../agent/agentComments";
 import { useUnaskedQuestion } from "../agent/agentWrites";
 import {
+	ARTIFACTS_KEY,
 	CURRENT_REVIEW,
 	postStates,
 	REVIEW_KEY,
@@ -15,6 +16,7 @@ import {
 	reviewQuery,
 	sessionQuery,
 } from "../api";
+import { artifactsSyncFor } from "../artifacts/artifactsSync";
 import { noteOwnMark } from "../brand/bloomRules";
 import { coverageOwedFor } from "../home/coverageOwed";
 import { viewSaverFor } from "../home/viewSaver";
@@ -23,6 +25,7 @@ import { useThreadWrites } from "../threads/threadWrites";
 import { useTypedFields } from "../typedFields";
 import { useVerdictDraft, verdictDraftFor } from "../verdict/verdictDraft";
 import { noteOwnMark as noteOwnMeterMark } from "./ownMark";
+import { useReviewSource } from "./source";
 import { overlayReview, StateSync, type SyncState } from "./stateSync";
 
 export const STALE_MESSAGE = "The review moved to a new snapshot; reloaded.";
@@ -50,6 +53,8 @@ export function reloadStale(queryClient: QueryClient): void {
 	// Byte reads keep a stale answer as an answer: asked again too (CAR-489).
 	void queryClient.invalidateQueries({ queryKey: ["mermaid-source"] });
 	void queryClient.invalidateQueries({ queryKey: ["md-image-since"] });
+	// Review artifacts' files are read by revision too (an image there).
+	void queryClient.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 }
 
 const syncs = new WeakMap<QueryClient, StateSync>();
@@ -124,9 +129,19 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 /** Marks on their way: pending changes not refused for good. */
 const savingOf = (s: SyncState) => s.pending.size > s.rejected.size;
 
+/**
+ * The page's sync: its source's (source.tsx; review artifacts' own),
+ * else Files changed's. Never none: a missing provider is Files'.
+ */
+function useSync(): StateSync {
+	const client = useQueryClient();
+	const source = useReviewSource();
+	return (source.sync ?? stateSyncFor)(client);
+}
+
 /** The sync's state: what is pending, delayed, failed or stale. */
 export function useSyncState(): SyncState {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	return useSyncExternalStore(sync.subscribe, sync.getState, sync.getState);
 }
 
@@ -140,7 +155,7 @@ export function useSyncState(): SyncState {
  * notification per highlighted line (CAR-147).
  */
 function useSyncPart<T>(select: (state: SyncState) => T): T {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	const get = () => select(sync.getState());
 	return useSyncExternalStore(sync.subscribe, get, get);
 }
@@ -157,7 +172,7 @@ export const useSyncStale = () => useSyncPart(staleOf);
  * once and resolves once stored (see StateSync.apply).
  */
 export function useSetStates() {
-	const sync = stateSyncFor(useQueryClient());
+	const sync = useSync();
 	return {
 		save: (revision: string, path: string, changes: StateChange[]) => {
 			// The reviewer's own mark in this tab: what may bloom (bloomRules.ts).
@@ -226,6 +241,14 @@ export function useUnsavedGuard() {
  */
 export function useUnsaved(): boolean {
 	const states = useSyncPart(anyPending);
+	// Review artifacts' marks too, wherever this is asked from.
+	const artifactSync = artifactsSyncFor(useQueryClient());
+	const getArtifacts = () => anyPending(artifactSync.getState());
+	const artifactStates = useSyncExternalStore(
+		artifactSync.subscribe,
+		getArtifacts,
+		getArtifacts,
+	);
 	const drafts = unsent(useDrafts());
 	const durable = useDraftsDurable();
 	const { busy, lost } = useThreadWrites();
@@ -242,6 +265,7 @@ export function useUnsaved(): boolean {
 	const question = useUnaskedQuestion();
 	return (
 		states ||
+		artifactStates ||
 		view ||
 		lost ||
 		verdictUnsaved ||

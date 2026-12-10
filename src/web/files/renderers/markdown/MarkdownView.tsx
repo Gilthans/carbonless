@@ -81,7 +81,7 @@ import {
 	type DiffFind,
 	type DiffThreads,
 } from "../../DiffBody";
-import { KindChip } from "../../KindChip";
+import { InconclusiveChip, KindChip } from "../../KindChip";
 import type { Landing } from "../../landing";
 import { pieceMark } from "../../pieceMark";
 import { type RenderedSpan, registerRenderedSpans } from "../../renderedSpans";
@@ -94,6 +94,7 @@ import {
 } from "../../selectionActions";
 import type { KindEntry } from "../../since";
 import { SinceNotes } from "../../sinceNotes";
+import { useThreadsOn } from "../../source";
 import { ThreadBubble } from "../../ThreadBubble";
 import { AgentThreadCards, ThreadBlock } from "../../ThreadRow";
 import { useFocusAmong } from "../../threadFocus";
@@ -384,6 +385,7 @@ export function MarkdownView(props: {
 							entry: props.kinds?.get(c.key),
 							carried: c.carried,
 							linesCarried: c.linesCarried,
+							inconclusive: (c.inconclusiveLines?.length ?? 0) > 0,
 						},
 					});
 				}
@@ -746,8 +748,11 @@ export function MarkdownView(props: {
 		span.earlier === true &&
 		earlierHead !== undefined &&
 		span.commit === earlierHead;
+	// A page without threads (source.tsx): no composer, no Comment on block.
+	const threadsOn = useThreadsOn();
 	const lineItems = allItems.filter(
 		(i) =>
+			threadsOn &&
 			i.span.path === file.path &&
 			i.span.subject === "line" &&
 			(i.span.commit === snapshotHead || onEarlier(i.span)) &&
@@ -794,6 +799,7 @@ export function MarkdownView(props: {
 	// Ask agent on lines: under the block, as comments being written are.
 	const agentItems = useAgentComposers().filter(
 		(c) =>
+			threadsOn &&
 			c.span.path === file.path &&
 			c.span.subject === "line" &&
 			(c.span.commit === snapshotHead || onEarlier(c.span)),
@@ -1450,6 +1456,7 @@ export function MarkdownView(props: {
 
 	/** A changed block's comment button: on its last cluster's changed lines. */
 	const commentOf = (row: Extract<DocRow, { kind: "change" }>) => {
+		if (!threadsOn) return null;
 		const range = blockCommentSpan(
 			row.units.flatMap((k) => {
 				const u = model.lines.get(k);
@@ -1601,7 +1608,7 @@ export function MarkdownView(props: {
 			if (adds.length > 0) right = under(right, rows(false, true));
 		}
 		const chips = boxes.flatMap(({ key, u }) => {
-			const chip = unitChips(u, from);
+			const chip = unitChips(u, from, props.readOnly === true);
 			return chip ? [<span key={key}>{chip}</span>] : [];
 		});
 		const notes = boxes.filter(({ u }) => u.cluster.state === "crossed-off");
@@ -1988,12 +1995,15 @@ interface UnitControl {
 	 * on its first run's row.
 	 */
 	boxElsewhere?: true;
+	/** Review artifacts: a carried mark, Inconclusive review (its chip re-ticks it). */
+	inconclusive?: boolean;
 }
 
 /** A unit's chips, as the line view's kind row shows them. */
 function unitChips(
 	u: UnitControl,
 	from: number | undefined,
+	readOnly: boolean,
 ): ReactElement | null {
 	const kind =
 		u.entry?.kind === "gone"
@@ -2005,9 +2015,20 @@ function unitChips(
 					: null;
 	const lines =
 		from === undefined && u.linesCarried ? size(u.linesCarried.lines) : 0;
-	if (!kind && !u.sinceOnly && lines === 0) return null;
+	if (!kind && !u.sinceOnly && lines === 0 && !u.inconclusive) return null;
+	// Some of its lines only: how many (none: the whole cluster).
+	const carriedLines = size(u.cluster.inconclusiveLines ?? []);
+	const inconclusive =
+		carriedLines < u.cluster.lines ? carriedLines : undefined;
 	return (
 		<span data-testid="cluster-kind" className="flex items-center gap-1">
+			{u.inconclusive && (
+				<InconclusiveChip
+					onReview={u.toggle}
+					readOnly={readOnly}
+					lines={inconclusive}
+				/>
+			)}
 			{kind && (
 				<KindChip
 					kind={kind}

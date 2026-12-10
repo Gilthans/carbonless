@@ -11,15 +11,22 @@ import {
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
+import { isArtifactIndex } from "../../shared/artifacts";
 import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
+import {
+	ARTIFACTS_FOLDER,
+	artifactSectionsShown,
+} from "../artifacts/useArtifactFiles";
+import { FiligreeLabel, SMALL_FLOURISH } from "../brand/Filigree";
 import type { FindMark } from "../code/Invisibles";
+import { LabeledIcon } from "../overview/parts";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { Keys } from "../shortcuts";
 import { Tooltip, TooltipPath } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { ignoreWhitespace } from "../viewSettings";
+import { advanced, ignoreWhitespace } from "../viewSettings";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	buildTree,
@@ -582,15 +589,21 @@ interface Level {
  * it, and a folder with anything unreviewed never looks finished.
  */
 function FolderItem(props: Level & { folder: Folder }) {
-	const { folder, unit, folds } = props;
+	// What its children take: never the folder itself.
+	const { folder, ...level } = props;
+	const { unit, folds } = props;
 	const files = filesIn(folder);
 	// Only renamed files' old paths inside: a faded ghost with no numbers.
 	const ghost = files.length === 0;
 	// Counted as the page's bar counts (countedFolder); the change count is
 	// all of it, in clusters as each file's row counts them (its layout
-	// clusters, CAR-240).
+	// clusters, CAR-240). An artifact with nothing to read (the same at both
+	// ends) is listed, never counted (the artifacts' own rule).
+	const counting = files.filter(
+		(f) => f.clusters.length > 0 || !isArtifactIndex(f.index),
+	);
 	const counted = folderUnitProgress(
-		countedFolder(files, ignoreWhitespace.use()),
+		countedFolder(counting, ignoreWhitespace.use()),
 		unit,
 	);
 	const p = {
@@ -624,118 +637,120 @@ function FolderItem(props: Level & { folder: Folder }) {
 			style={{ marginLeft: `${props.depth * 0.75}rem` }}
 			className="my-0.5 rounded-md border border-line"
 		>
-			{/* The numbers are in the name already: the tooltip only shows them. */}
-			<Tooltip
-				content={
-					<>
-						<TipTitle
-							name={folder.name}
-							path={<TooltipPath>{folder.path}</TooltipPath>}
-							pathText={folder.path}
-						/>
-						<TipLines>
-							{said && (
-								<TipLine kind="mark" icon={<MarkDot mark={mark} legend />}>
-									{capital(said)}
-								</TipLine>
+			<div className="flex items-center">
+				{/* The numbers are in the name already: the tooltip only shows them. */}
+				<Tooltip
+					content={
+						<>
+							<TipTitle
+								name={folder.name}
+								path={<TooltipPath>{folder.path}</TooltipPath>}
+								pathText={folder.path}
+							/>
+							<TipLines>
+								{said && (
+									<TipLine kind="mark" icon={<MarkDot mark={mark} legend />}>
+										{capital(said)}
+									</TipLine>
+								)}
+								{waiting && (
+									<TipLine kind="threads" icon={<ThreadDot tone="bg-warn" />}>
+										{capital(waiting)}
+									</TipLine>
+								)}
+								{found > 0 && (
+									<TipLine kind="find" icon={FIND_SWATCH}>
+										{capital(findSaid(found, props.find, " in this folder"))}
+									</TipLine>
+								)}
+								{ghost ? (
+									// Its row has no icon for it: nor does the line.
+									<TipLine kind="moved">Moved away</TipLine>
+								) : (
+									<TipProgressLines
+										changes={p}
+										counts={p.counts}
+										incomplete={!p.done}
+										progress={numbers}
+									/>
+								)}
+							</TipLines>
+						</>
+					}
+					lazy
+					describe={false}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-expanded={!folded}
+							data-folder={folder.path}
+							data-ghost={ghost || undefined}
+							data-finished={(!ghost && p.done) || undefined}
+							data-holds-current={mark === "in view" || undefined}
+							data-holds-opened={mark === "opened" || undefined}
+							onClick={() => folds.toggle(folder.path)}
+							style={indent(0)}
+							className={`flex w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-1 pointer-coarse:min-h-10 text-left text-sm text-muted transition-colors hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none ${
+								ghost
+									? "opacity-60"
+									: p.done
+										? "bg-ok/8 shadow-[inset_2px_0_0_var(--color-ok-fill)]"
+										: "bg-band"
+							}`}
+						>
+							<Chevron
+								size={16}
+								aria-hidden
+								className="w-4 shrink-0 text-faint"
+							/>
+							<span
+								data-testid="tree-name"
+								className="min-w-0 truncate font-mono text-[0.8125rem]"
+							>
+								{folder.name}
+							</span>
+							<FindCount count={found} />
+							<span className="flex min-w-0 flex-1 items-center">
+								<MarkDot mark={mark} />
+							</span>
+							{waiting && (
+								// The file rows' thread column; its name follows the numbers.
+								<span
+									aria-hidden
+									data-testid="tree-threads"
+									className="flex h-4 w-2 shrink-0 items-center"
+								>
+									<ThreadDot tone="bg-warn" />
+								</span>
+							)}
+							{agentUnread && AGENT_UNREAD}
+							{!ghost && (
+								<>
+									<ChangeCount file={p} />
+									<span data-testid="tree-numbers" className="sr-only">
+										{numbers}
+									</span>
+								</>
 							)}
 							{waiting && (
-								<TipLine kind="threads" icon={<ThreadDot tone="bg-warn" />}>
-									{capital(waiting)}
-								</TipLine>
-							)}
-							{found > 0 && (
-								<TipLine kind="find" icon={FIND_SWATCH}>
-									{capital(findSaid(found, props.find, " in this folder"))}
-								</TipLine>
-							)}
-							{ghost ? (
-								// Its row has no icon for it: nor does the line.
-								<TipLine kind="moved">Moved away</TipLine>
-							) : (
-								<TipProgressLines
-									changes={p}
-									counts={p.counts}
-									incomplete={!p.done}
-									progress={numbers}
-								/>
-							)}
-						</TipLines>
-					</>
-				}
-				lazy
-				describe={false}
-			>
-				{(trigger) => (
-					<button
-						type="button"
-						{...trigger}
-						aria-expanded={!folded}
-						data-folder={folder.path}
-						data-ghost={ghost || undefined}
-						data-finished={(!ghost && p.done) || undefined}
-						data-holds-current={mark === "in view" || undefined}
-						data-holds-opened={mark === "opened" || undefined}
-						onClick={() => folds.toggle(folder.path)}
-						style={indent(0)}
-						className={`flex w-full items-center gap-1.5 rounded-md py-0.5 pr-1 pointer-coarse:min-h-10 text-left text-sm text-muted transition-colors hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none ${
-							ghost
-								? "opacity-60"
-								: p.done
-									? "bg-ok/8 shadow-[inset_2px_0_0_var(--color-ok-fill)]"
-									: "bg-band"
-						}`}
-					>
-						<Chevron
-							size={16}
-							aria-hidden
-							className="w-4 shrink-0 text-faint"
-						/>
-						<span
-							data-testid="tree-name"
-							className="min-w-0 truncate font-mono text-[0.8125rem]"
-						>
-							{folder.name}
-						</span>
-						<FindCount count={found} />
-						<span className="flex min-w-0 flex-1 items-center">
-							<MarkDot mark={mark} />
-						</span>
-						{waiting && (
-							// The file rows' thread column; its name follows the numbers.
-							<span
-								aria-hidden
-								data-testid="tree-threads"
-								className="flex h-4 w-2 shrink-0 items-center"
-							>
-								<ThreadDot tone="bg-warn" />
-							</span>
-						)}
-						{agentUnread && AGENT_UNREAD}
-						{!ghost && (
-							<>
-								<ChangeCount file={p} />
-								<span data-testid="tree-numbers" className="sr-only">
-									{numbers}
+								<span data-testid="tree-waiting" className="sr-only">
+									, {waiting}
 								</span>
-							</>
-						)}
-						{waiting && (
-							<span data-testid="tree-waiting" className="sr-only">
-								, {waiting}
-							</span>
-						)}
-						{ghost && <span className="sr-only">, moved away</span>}
-						{said && <span className="sr-only">, {said}</span>}
-						{!ghost && (
-							// Never full while any file is left (one with no clusters
-							// counts nothing but isn't done either).
-							<TreeMeter counts={p.counts} incomplete={!p.done} />
-						)}
-					</button>
-				)}
-			</Tooltip>
-			{!folded && <Children {...props} nodes={folder.children} depth={1} />}
+							)}
+							{ghost && <span className="sr-only">, moved away</span>}
+							{said && <span className="sr-only">, {said}</span>}
+							{!ghost && (
+								// Never full while any file is left (one with no clusters
+								// counts nothing but isn't done either).
+								<TreeMeter counts={p.counts} incomplete={!p.done} />
+							)}
+						</button>
+					)}
+				</Tooltip>
+			</div>
+			{!folded && <Children {...level} nodes={folder.children} depth={1} />}
 		</li>
 	);
 }
@@ -879,6 +894,87 @@ function TreeAction(props: {
 				</button>
 			)}
 		</Tooltip>
+	);
+}
+
+/** The review's artifacts in the tree (FileTree's `artifacts`). */
+export interface TreeArtifacts {
+	/** Their files, every shown path under ARTIFACTS_FOLDER. */
+	files: FileView[];
+	/** Asked, not answered: a busy row under the title, never none. */
+	pending: boolean;
+	/** They couldn't be read: said under the title, never none. */
+	failed: string | null;
+}
+
+/**
+ * A section's title in the tree: a small label between the brand's
+ * flourishes (Filigree), as Home's sections have.
+ */
+function SectionTitle(props: { label: string; testId: string }) {
+	return (
+		<h3
+			data-testid={props.testId}
+			className="mt-2 mb-1 text-[11px] font-semibold tracking-[0.18em] text-label uppercase"
+		>
+			<FiligreeLabel label={props.label} size={SMALL_FLOURISH} />
+		</h3>
+	);
+}
+
+/**
+ * The Review Artifacts section (a title, then the artifacts as a tree of
+ * their own folders; or its busy or failed row), then the Files title.
+ * Nothing when there are no artifacts and Advanced is off: the tree as
+ * ever, with no titles.
+ */
+function ArtifactsPart(props: {
+	artifacts: TreeArtifacts;
+	tree: Folder | null;
+	level: Level;
+}) {
+	const { artifacts, tree, level } = props;
+	const advancedOn = advanced.use();
+	if (
+		!artifactSectionsShown({
+			count: artifacts.files.length,
+			pending: artifacts.pending,
+			failed: artifacts.failed !== null,
+			advanced: advancedOn,
+		})
+	) {
+		return null;
+	}
+	// The one top folder is the title's: what is under it shows as the tree.
+	const top = tree?.children[0];
+	const row = (content: ReactNode, busy?: boolean) => (
+		<ul>
+			<li
+				aria-busy={busy || undefined}
+				className="flex min-h-8 items-center px-2 text-sm text-muted"
+			>
+				{content}
+			</li>
+		</ul>
+	);
+	return (
+		<div data-testid="tree-artifacts">
+			<SectionTitle label={ARTIFACTS_FOLDER} testId="tree-artifacts-title" />
+			{artifacts.failed ? (
+				row(
+					<LabeledIcon
+						icon={AlertIcon}
+						label={`Review artifacts couldn't be read: ${artifacts.failed}`}
+						className="text-bad"
+					/>,
+				)
+			) : artifacts.pending ? (
+				row(<Spinner label="Loading review artifacts" size={12} />, true)
+			) : top?.kind === "folder" ? (
+				<Children {...level} nodes={top.folder.children} />
+			) : null}
+			<SectionTitle label="Files" testId="tree-files-divider" />
+		</div>
 	);
 }
 
@@ -1031,8 +1127,15 @@ export function FileTree(props: {
 	find?: TreeFind;
 	/** The Files / Threads tabs above the tree (Files changed's sidebar). */
 	tabs?: TreeTabs;
+	/**
+	 * The review's artifacts (CAR-438): a Review Artifacts section first
+	 * (its title, then their folders), then the Files title, then the PR's
+	 * files. None (no artifacts, and none on their way, and Advanced off):
+	 * the tree as ever.
+	 */
+	artifacts?: TreeArtifacts;
 }) {
-	const { files, current, filter, tabs } = props;
+	const { files, current, filter, tabs, artifacts } = props;
 	const ids = useId();
 	const tabId = (t: SidebarTab) => `${ids}-tab-${t}`;
 	const panelId = `${ids}-panel`;
@@ -1058,13 +1161,54 @@ export function FileTree(props: {
 	};
 	const opened = props.opened ?? null;
 	const tree = useMemo(() => buildTree(files), [files]);
-	const allFolders = useMemo(() => folderPaths(tree), [tree]);
-	const folds = useFolds(props.foldKey ?? null, files, {
+	const artFiles = artifacts?.files;
+	// Its one top folder (every shown path is under it), never merged with
+	// what is inside.
+	const artTree = useMemo(
+		() =>
+			artFiles && artFiles.length > 0
+				? buildTree(artFiles, { keepTop: true })
+				: null,
+		[artFiles],
+	);
+	const allFolders = useMemo(
+		() => [
+			...(artTree?.children[0]?.kind === "folder"
+				? folderPaths(artTree.children[0].folder)
+				: []),
+			...folderPaths(tree),
+		],
+		[tree, artTree],
+	);
+	const everyFile = useMemo(
+		() => (artFiles?.length ? [...artFiles, ...files] : files),
+		[artFiles, files],
+	);
+	const folds = useFolds(props.foldKey ?? null, everyFile, {
 		seq: props.revealSeq ?? 0,
 		index: opened,
 	});
 	const pathOf = (index: number | null) =>
-		index === null ? undefined : files.find((f) => f.index === index)?.path;
+		index === null ? undefined : everyFile.find((f) => f.index === index)?.path;
+	const level = {
+		unit: props.unit,
+		depth: 0,
+		current,
+		currentPath: pathOf(current),
+		openedPath: pathOf(opened),
+		onSelect: props.onSelect,
+		threadsOf: props.threadsOf ?? NONE,
+		agentThreadsOf: props.agentThreadsOf ?? NO_AGENT,
+		agentUnreadOf: props.agentUnreadOf ?? NO_UNREAD,
+		threadsLoading: props.threadsLoading === true,
+		folds,
+		eyesOf: props.eyesOf ?? NO_EYES,
+		eyesFrom: props.eyesFrom,
+		find: props.find,
+	};
+	const artifactsPart = artifacts && (
+		<ArtifactsPart artifacts={artifacts} tree={artTree} level={level} />
+	);
 	const folderTools = (allFolders.length > 0 || filter) && (
 		<div
 			role="toolbar"
@@ -1124,23 +1268,8 @@ export function FileTree(props: {
 					className="pointer-events-none absolute top-0 right-0 z-[5] h-6 rounded-full border border-line bg-raised px-1 shadow-control"
 				/>
 			)}
-			<Children
-				nodes={tree.children}
-				unit={props.unit}
-				depth={0}
-				current={current}
-				currentPath={pathOf(current)}
-				openedPath={pathOf(opened)}
-				onSelect={props.onSelect}
-				threadsOf={props.threadsOf ?? NONE}
-				agentThreadsOf={props.agentThreadsOf ?? NO_AGENT}
-				agentUnreadOf={props.agentUnreadOf ?? NO_UNREAD}
-				threadsLoading={props.threadsLoading === true}
-				folds={folds}
-				eyesOf={props.eyesOf ?? NO_EYES}
-				eyesFrom={props.eyesFrom}
-				find={props.find}
-			/>
+			{artifactsPart}
+			<Children nodes={tree.children} {...level} />
 		</nav>
 	);
 	// Stays on top while the tree scrolls under it, on the background of

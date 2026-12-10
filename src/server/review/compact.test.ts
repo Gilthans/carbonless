@@ -11,6 +11,7 @@ import {
 	agentThreadsRef,
 	foldAgentThreads,
 } from "../agent/store.js";
+import { ArtifactStore, artifactsRef } from "../artifacts/store.js";
 import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
@@ -537,5 +538,34 @@ describe("compactReview", () => {
 		const at4K = await spawnsOf(fourth);
 		expect(at4K).toBe(atK);
 		expect(atK).toBe(atSmall);
+	});
+});
+
+describe("compaction of an artifacts ref (CAR-438)", () => {
+	it("compaction keeps every blob and every version of an artifacts ref", async () => {
+		const id = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+		const commit = await store.commit(null, "pr", [], "dan");
+		const artifacts = new ArtifactStore(store, id, "dan");
+		const content = (s: string) => new TextEncoder().encode(s);
+		const input = (path: string, s: string) => ({
+			commit,
+			side: "head" as const,
+			path,
+			content: content(s),
+			mediaType: "text/markdown",
+		});
+		const a = await artifacts.attach(input("a.md", "one"));
+		const b = await artifacts.attach(input("a.md", "two"));
+		const c = await artifacts.attach(input("b.md", "three"));
+		await artifacts.remove(c.id);
+		const ref = artifactsRef(id, "dan");
+		const before = await artifacts.read();
+		const result = await compactReview(store, id, "dan");
+		expect(result.compacted.map((x) => x.ref)).toEqual([ref]);
+		expect(git("rev-list", "--count", ref)).toBe("1");
+		expect(await artifacts.read()).toEqual(before);
+		expect(git("show", `${ref}:${a.id}/a.md`)).toBe("one");
+		expect(git("show", `${ref}:${b.id}/a.md`)).toBe("two");
+		expect(git("show", `${ref}:${c.id}/b.md`)).toBe("three");
 	});
 });

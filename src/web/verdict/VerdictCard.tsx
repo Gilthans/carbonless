@@ -29,6 +29,10 @@ import type {
 	VerdictSince,
 } from "../../shared/types";
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
+import {
+	useArtifactsCounted,
+	withArtifacts,
+} from "../artifacts/useArtifactFiles";
 import { attentionKey, useAttention } from "../attention/attentionApi";
 import { NextLine, useNextLine } from "../attention/NextLine";
 import { FiligreeLabel } from "../brand/Filigree";
@@ -655,10 +659,16 @@ export function VerdictCard(props: {
 		}
 	};
 
-	// Information only: never a condition.
+	// Information only: never a condition. With the review's artifacts
+	// (CAR-438), as Files changed's one bar counts; none until they are in.
 	const { data: review } = useReviewView();
 	const counted = useCountedReview(review);
-	const lines = counted?.progress.lines;
+	const artifacts = useArtifactsCounted(ignoreWhitespace.use());
+	const withArts =
+		counted && !artifacts.pending && !artifacts.error
+			? withArtifacts(counted, artifacts.counted)
+			: null;
+	const lines = withArts?.progress.lines;
 	const mine = (props.threads ?? []).filter(
 		(t) => isViewer(t.author, session.viewer) && t.unavailable === undefined,
 	);
@@ -669,7 +679,7 @@ export function VerdictCard(props: {
 			: null;
 	// The `~` follows the lines it is about, and shows whenever anything was
 	// left out, even when that is everything (no lines to count).
-	const leftOut = counted?.leftOut ?? 0;
+	const leftOut = withArts?.leftOut ?? 0;
 	const threadsText =
 		mine.length > 0
 			? `${open} of your threads ${open === 1 ? "is" : "are"} open`

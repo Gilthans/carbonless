@@ -17,6 +17,7 @@ import type {
 	Snapshot,
 	StateChange,
 } from "../../shared/types.js";
+import { ARTIFACT_MARKS, ARTIFACT_SINCE_MARKS } from "../artifacts/snapshot.js";
 import { readBlob, readRef } from "../catFile.js";
 import { clonePathIn } from "../clone.js";
 import { buildSnapshot } from "../diff/snapshot.js";
@@ -32,6 +33,7 @@ import {
 	type EventBase,
 	isSlug,
 	type LayoutCarriedEvent,
+	type LineMarksEvent,
 	type LinesCarriedEvent,
 	type MarksCarriedEntry,
 	newEvent,
@@ -269,7 +271,7 @@ const lookupRef = (key: string) =>
 const reviewRef = (id: string) => `refs/crb/reviews/${id}`;
 const reviewerRef = (id: string, slug: string) =>
 	`${reviewRef(id)}/reviewers/${slug}`;
-const progressRef = (id: string, slug: string) =>
+export const progressRef = (id: string, slug: string) =>
 	`${reviewerRef(id, slug)}/progress`;
 /** The refs pinning patch set `n`'s head and merge base (storage doc, "Ref layout"). */
 const patchsetRefs = (reviewer: string, n: number) => ({
@@ -901,6 +903,55 @@ export class ReviewService {
 			return { summary: subjectOf(parts, paths), events };
 		});
 		return this.getProgress(reviewId, slug, [snapshot]);
+	}
+
+	/**
+	 * Records the reviewer's marks on artifact lines (CAR-438,
+	 * src/server/artifacts/marks.ts): `build` gives the `line-marks` files
+	 * from the progress ref's events, again on every try. Written under
+	 * ARTIFACT_MARKS (the since view's: ARTIFACT_SINCE_MARKS), never a
+	 * patch set's snapshot id: no patch set starts and the Files fold never
+	 * reads them. Nothing to write: no commit.
+	 */
+	async recordArtifactMarks(
+		reviewId: string,
+		slug: string,
+		build: (existing: CrbEvent[]) => LineMarksEvent["files"],
+		marksId: string = ARTIFACT_MARKS,
+	): Promise<void> {
+		checkReviewId(reviewId);
+		checkSlug(slug);
+		if (marksId !== ARTIFACT_MARKS && marksId !== ARTIFACT_SINCE_MARKS) {
+			throw new Error(`Not an artifact marks id: ${marksId}`);
+		}
+		const nothing = new Error("nothing to write");
+		try {
+			await this.store.appendBuilt(
+				progressRef(reviewId, slug),
+				slug,
+				(current) => {
+					const files = build(current);
+					if (files.length === 0) throw nothing;
+					const stamp = stamper(current);
+					const events = packLineMarks(files).map((chunk) =>
+						newEvent(
+							"line-marks",
+							slug,
+							{ patchset: marksId, files: chunk },
+							"human",
+							stamp(),
+						),
+					);
+					const n = new Set(files.map((f) => f.path)).size;
+					return {
+						summary: `crb: marked lines of ${n} artifact${n === 1 ? "" : "s"}`,
+						events,
+					};
+				},
+			);
+		} catch (error) {
+			if (error !== nothing) throw error;
+		}
 	}
 
 	/**

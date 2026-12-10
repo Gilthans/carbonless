@@ -23,6 +23,13 @@ import {
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
+import {
+	ARTIFACT_LIMITS,
+	artifactContentMatches,
+	artifactMediaTypeOf,
+	isArtifactMediaType,
+	isArtifactPath,
+} from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
 import type { MyBook } from "../shared/glossary.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
@@ -89,6 +96,11 @@ import {
 	UnknownAgentThreadError,
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
+import { MultipartError, parseMultipart } from "./artifacts/multipart.js";
+import {
+	ArtifactLimitError,
+	UnknownArtifactVersionError,
+} from "./artifacts/store.js";
 import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
@@ -151,6 +163,7 @@ import {
 	StaleSnapshotError,
 } from "./review/reviews.js";
 import {
+	NoArtifactsError,
 	type Session,
 	SessionClosedError,
 	UnknownReadError,
@@ -272,6 +285,13 @@ const sessionOf = (request: FastifyRequest): Session => {
 	if (!session) throw new Error("No review for this request");
 	return session;
 };
+
+/** A multipart body's framing and text fields, on top of its one file. */
+const MULTIPART_SLACK = 64 * 1024;
+
+/** An error answered with `status` (Fastify's own 4xx path). */
+const httpError = (status: number, message: string): Error =>
+	Object.assign(new Error(message), { statusCode: status });
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -480,6 +500,16 @@ export async function buildApp(
 		// schema, not before crb listens (lazyCompilers.ts, CAR-433).
 		schemaController: { compilersFactory: lazyCompilers() },
 	});
+	// The artifact upload's body, whole (its route's bodyLimit stops it as
+	// it streams in); parsed by parseMultipart, which trusts nothing in it.
+	app.addContentTypeParser(
+		"multipart/form-data",
+		{
+			parseAs: "buffer",
+			bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK,
+		},
+		(_request, body, done) => done(null, body),
+	);
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
@@ -493,6 +523,19 @@ export async function buildApp(
 	 * and an immutable cache on a 200 or 304 only, an SVG's sandbox CSP.
 	 * HEAD reads no bytes.
 	 */
+	/**
+	 * The artifacts tab's files on the Files routes (CAR-438) have no
+	 * interdiff: its since view is a snapshot of its own (its revision).
+	 */
+	const noArtifactSince = (
+		request: FastifyRequest,
+		revision: string,
+		from: unknown,
+	) => {
+		if (from !== undefined && sessionOf(request).isArtifactRevision(revision)) {
+			throw new BadRequestError("The artifacts' files take no from");
+		}
+	};
 	const sendImage = async (
 		request: FastifyRequest,
 		reply: import("fastify").FastifyReply,
@@ -640,6 +683,20 @@ export async function buildApp(
 			return reply
 				.status(404)
 				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof NoArtifactsError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-artifacts" });
+		}
+		if (
+			error instanceof ArtifactLimitError ||
+			error instanceof MultipartError
+		) {
+			return send(400, error.message);
+		}
+		if (error instanceof UnknownArtifactVersionError) {
+			return send(404, error.message);
 		}
 		if (error instanceof GlossaryLimitError) {
 			return reply
@@ -1109,6 +1166,7 @@ export async function buildApp(
 				if (indexes.length > HUNKS_BATCH) {
 					throw new BadRequestError(`At most ${HUNKS_BATCH} files a request`);
 				}
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunksBatch(
 						patchsetParam(from),
@@ -1127,6 +1185,7 @@ export async function buildApp(
 				const revision = revisionParam(request.query.revision);
 				const index = fileIndex(request.params.index);
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunks(
 						patchsetParam(from),
@@ -1162,6 +1221,7 @@ export async function buildApp(
 					if (sniff !== undefined && sniff !== "1") {
 						throw new BadRequestError("sniff must be 1");
 					}
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.blob(
 						revision,
@@ -1200,6 +1260,7 @@ export async function buildApp(
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const { from } = request.query;
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.treeBlob(
 						revision,
@@ -1236,6 +1297,7 @@ export async function buildApp(
 				// With `from=<n>`, the since view's: the interdiff's context
 				// (Session.interdiffContext), numbered as its hunks are.
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffContext(
 						patchsetParam(from),
@@ -1606,6 +1668,70 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
+			// The review artifacts tab (CAR-438): the viewer's own marks and
+			// uploads. An error is an error (never `files: []`); as of a cutoff or
+			// as someone else the tab reads (`writable: false`) and refuses writes.
+			// `since=<n>`: the since view from the viewer's patch set n, its own
+			// files, marks and progress (404 for no earlier patch set n).
+			review.get<{ Querystring: { since?: unknown } }>(
+				"/artifacts",
+				(request) =>
+					sessionOf(request).artifacts(sinceParam(request.query.since)),
+			);
+			review.post<{ Querystring: { since?: unknown } }>(
+				"/artifacts/states",
+				(request) => {
+					const since = sinceParam(request.query.since);
+					const { revision, changes } = parseStatesBody(request.body);
+					return sessionOf(request).setArtifactStates(revision, changes, since);
+				},
+			);
+			review.post(
+				"/artifacts",
+				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
+				async (request) => {
+					const session = sessionOf(request);
+					// Before anything the client sent is looked at.
+					if (!session.artifactStore) throw new NoArtifactsError();
+					const body = request.body;
+					if (!Buffer.isBuffer(body)) {
+						throw new BadRequestError("multipart/form-data expected");
+					}
+					const { fields, file } = parseMultipart(
+						request.headers["content-type"] ?? "",
+						body,
+					);
+					const side = fields.get("side");
+					if (side !== "base" && side !== "head") {
+						throw new BadRequestError("side must be base or head");
+					}
+					const path = fields.get("path");
+					if (!isArtifactPath(path)) {
+						throw new BadRequestError(`Unsafe artifact path: ${path}`);
+					}
+					if (!file) throw new BadRequestError("file is required");
+					if (file.content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+						throw httpError(413, "Too large");
+					}
+					// From the path's extension, then checked against the bytes.
+					const mediaType = artifactMediaTypeOf(path);
+					if (
+						!mediaType ||
+						!isArtifactMediaType(mediaType) ||
+						!artifactContentMatches(mediaType, file.content)
+					) {
+						throw httpError(415, "Not a file type artifacts take");
+					}
+					const commit = fields.get("commit");
+					return session.attachArtifact({
+						side,
+						path,
+						...(commit ? { commit } : {}),
+						content: file.content,
+						mediaType,
+					});
+				},
+			);
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			// Books (CAR-377): This review plus the user's books it uses.
 			review.get("/glossary", (request) => glossaryOf(request).read());
@@ -2495,6 +2621,11 @@ function revisionParam(raw: unknown): string {
 		throw new BadRequestError("revision is required");
 	}
 	return raw;
+}
+
+/** An optional `since=<n>` (the artifacts tab's since view): absent, or a patch set number. */
+function sinceParam(raw: unknown): number | undefined {
+	return raw === undefined ? undefined : patchsetParam(raw);
 }
 
 function patchsetParam(raw: unknown): number {

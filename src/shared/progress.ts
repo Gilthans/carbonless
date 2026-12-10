@@ -118,3 +118,24 @@ export function countedProgress(files: FileView[]): {
 	}
 	return { progress: reviewProgress(counted), leftOut };
 }
+
+const addCounts = <C extends Counts>(a: C, b: C): C => {
+	const out = { ...a };
+	for (const k of Object.keys(b) as (keyof C)[]) {
+		(out[k] as number) = (a[k] as number) + (b[k] as number);
+	}
+	return out;
+};
+
+/**
+ * Two parts' progress as one (Files changed's bar counts the review's
+ * artifacts with the PR's files, the owner's call 2026-12-09): every
+ * count, unit by unit, summed.
+ */
+export function addProgress(a: Progress, b: Progress): Progress {
+	return {
+		clusters: addCounts(a.clusters, b.clusters),
+		lines: addCounts(a.lines, b.lines),
+		files: addCounts(a.files, b.files),
+	};
+}

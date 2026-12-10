@@ -5,6 +5,12 @@ import { ApiError, fetchHunksBatch, hunksQuery } from "../../api";
 /** Batched requests out at once. */
 export const HUNKS_IN_FLIGHT = 2;
 
+/** Where a file's hunks are read: a revision, and the since view's patch set. */
+export interface HunksRoute {
+	revision: string;
+	from: number | undefined;
+}
+
 export interface PrefetchSnapshot {
 	/** Files asked for and not answered yet (queued or in flight). */
 	pending: number;
@@ -39,6 +45,11 @@ export class HunksPrefetcher {
 	readonly #revision: string;
 	/** The since view's patch set: its hunks (hunksQuery's `from`), not the full diff's. */
 	readonly #from: number | undefined;
+	/**
+	 * Files read by another revision (a review artifact's, CAR-438): theirs,
+	 * batched apart; undefined for the page's own.
+	 */
+	#routeOf: (index: number) => HunksRoute | undefined;
 	readonly #fetchBatch: typeof fetchHunksBatch;
 	readonly #onStale: () => Promise<boolean>;
 	/** A request answered 409 and the page is reading the review again. */
@@ -69,10 +80,12 @@ export class HunksPrefetcher {
 		/** Reads the review again; true when it moved to a new revision. */
 		onStale: () => Promise<boolean> = async () => false,
 		from?: number,
+		routeOf: (index: number) => HunksRoute | undefined = () => undefined,
 	) {
 		this.#client = client;
 		this.#revision = revision;
 		this.#from = from;
+		this.#routeOf = routeOf;
 		this.#fetchBatch = fetchBatch;
 		this.#onStale = onStale;
 	}
@@ -144,10 +157,23 @@ export class HunksPrefetcher {
 		this.#changed();
 	}
 
+	/** The page's routes changed (its artifacts came or went): the shared one follows. */
+	setRouteOf(routeOf: (index: number) => HunksRoute | undefined): void {
+		this.#routeOf = routeOf;
+	}
+
+	/** Where file `index`'s hunks are read: its route's, else the page's. */
+	#at(index: number): HunksRoute {
+		return (
+			this.#routeOf(index) ?? { revision: this.#revision, from: this.#from }
+		);
+	}
+
 	/** The file's own entry is answered or being fetched. */
 	#cached(index: number): boolean {
+		const { revision, from } = this.#at(index);
 		const state = this.#client.getQueryState(
-			hunksQuery(this.#revision, index, this.#from).queryKey,
+			hunksQuery(revision, index, from).queryKey,
 		);
 		return state?.status === "success" || state?.fetchStatus === "fetching";
 	}
@@ -191,16 +217,29 @@ export class HunksPrefetcher {
 			this.#queue.length > 0
 		) {
 			const batch: number[] = [];
+			// One request reads one revision: the first file's route decides.
+			let route: HunksRoute | null = null;
 			while (batch.length < HUNKS_BATCH && this.#queue.length > 0) {
-				const index = this.#queue.shift() as number;
-				this.#queued.delete(index);
+				const next = this.#queue[0] as number;
+				const at = this.#at(next);
+				if (
+					route &&
+					(at.revision !== route.revision || at.from !== route.from)
+				) {
+					break;
+				}
+				this.#queue.shift();
+				this.#queued.delete(next);
 				// Its own fetch may have started or ended while it waited.
-				if (!this.#cached(index)) batch.push(index);
+				if (!this.#cached(next)) {
+					route ??= at;
+					batch.push(next);
+				}
 			}
-			if (batch.length === 0) continue;
+			if (batch.length === 0 || !route) continue;
 			for (const index of batch) this.#inFlight.add(index);
 			this.#out++;
-			void this.#send(batch);
+			void this.#send(batch, route);
 		}
 	}
 
@@ -245,10 +284,10 @@ export class HunksPrefetcher {
 		this.#changed();
 	}
 
-	async #send(batch: number[]): Promise<void> {
+	async #send(batch: number[], route: HunksRoute): Promise<void> {
 		let failed: number[] = [];
 		try {
-			const answer = await this.#fetchBatch(this.#revision, batch, this.#from);
+			const answer = await this.#fetchBatch(route.revision, batch, route.from);
 			this.#askedAgain = false;
 			const answered = new Set<number>();
 			for (const file of answer.files) {
@@ -257,7 +296,7 @@ export class HunksPrefetcher {
 					answered.add(file.index);
 					// Built with the query's options, so its gcTime applies.
 					const options = this.#client.defaultQueryOptions(
-						hunksQuery(this.#revision, file.index, this.#from),
+						hunksQuery(route.revision, file.index, route.from),
 					);
 					this.#client.getQueryCache().build(this.#client, options);
 					this.#client.setQueryData(options.queryKey, file.hunks);
@@ -351,21 +390,31 @@ export function acquirePrefetcher(
 	from: number | undefined,
 	onStale: () => Promise<boolean>,
 	fetchBatch: typeof fetchHunksBatch = fetchHunksBatch,
+	/** Files read by another revision (a review artifact's, CAR-438); its own prefetcher. */
+	routeOf?: (index: number) => HunksRoute | undefined,
 ): { p: HunksPrefetcher; release: () => void } {
 	let byKey = sharedPrefetchers.get(client);
 	if (!byKey) {
 		byKey = new Map();
 		sharedPrefetchers.set(client, byKey);
 	}
-	const key = `${revision}\0${from ?? ""}`;
+	const key = `${revision}\0${from ?? ""}${routeOf ? "\0routed" : ""}`;
 	let entry = byKey.get(key);
 	if (!entry) {
 		entry = {
-			p: new HunksPrefetcher(client, revision, fetchBatch, onStale, from),
+			p: new HunksPrefetcher(
+				client,
+				revision,
+				fetchBatch,
+				onStale,
+				from,
+				routeOf,
+			),
 			refs: 0,
 		};
 		byKey.set(key, entry);
 	}
+	if (routeOf) entry.p.setRouteOf(routeOf);
 	entry.refs++;
 	const held = entry;
 	const map = byKey;
