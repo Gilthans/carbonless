@@ -658,9 +658,10 @@ test("the since view's gone file is listed, and its row lands on its line; a lin
 	startCrb,
 	isMobile,
 }) => {
-	// Two patch sets marked, then four since-view loads (the view, two
-	// reloads, a pasted link), each waiting on the engine's git work:
-	// past the default timeout on a loaded machine.
+	// Two patch sets marked, then five since-view loads (the view, a
+	// reload, a pasted link to line 6, a reload, a pasted link to line
+	// 40), each waiting on the engine's git work: past the default
+	// timeout on a loaded machine.
 	test.slow();
 	const p = await pr({
 		base: { [WORKER]: text(BASE), [GONE]: text(GONE_BASE) },

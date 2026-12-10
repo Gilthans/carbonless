@@ -5770,3 +5770,89 @@ test("marks carried into PS2 carry on to PS3: the block PS1 reviewed and PS2 edi
 	await page.reload();
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 });
+
+/*
+ * A gone file's number is its place after the comparison's files
+ * (target.files.length + i), so another base numbers them otherwise:
+ * the gone file open isn't carried to whichever gone file takes its
+ * number there (CAR-515).
+ */
+const GONE_A = "src/a-gone.ts";
+const GONE_B = "src/b-gone.ts";
+const KEEP = "src/keep.ts";
+const goneLines = Array.from({ length: 6 }, (_, i) => `line ${i + 1}`);
+
+test("another base doesn't open the gone file that takes the open one's number (CAR-515)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Three patch sets marked and four comparisons, each waiting on the
+	// engine's git work: past the default timeout on a loaded machine.
+	test.slow();
+	const base = {
+		[KEEP]: text(goneLines),
+		[GONE_A]: text(goneLines),
+		[GONE_B]: text(goneLines),
+	};
+	const p = await pr({
+		base,
+		files: [
+			{
+				message: "ps1",
+				files: {
+					[KEEP]: edit(goneLines, { 2: "keep 2 changed" }),
+					[GONE_A]: edit(goneLines, { 3: "a 3 changed" }),
+					[GONE_B]: edit(goneLines, { 3: "b 3 changed" }),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [GONE_A, GONE_B, KEEP]) {
+		const button = fileActionButton(
+			fileSection(page, path),
+			"Mark remaining reviewed",
+		);
+		await clicksReady(page, button);
+		await button.click();
+		await expect(
+			fileActionButton(fileSection(page, path), "Unmark reviewed"),
+		).toBeVisible();
+	}
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS2: A back to the base; B changed again, and marked.
+	p.moveHead({
+		message: "ps2",
+		files: {
+			[GONE_A]: text(goneLines),
+			[GONE_B]: edit(goneLines, { 3: "b 3 changed again" }),
+		},
+	});
+	await startNext(page, 2, GONE_B);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS3: B back to the base. Since PS1, A and B are gone (numbers 1, 2);
+	// since PS2, B alone (number 1).
+	p.moveHead({ message: "ps3", files: { [GONE_B]: text(goneLines) } });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await baseOn(page, "ps1", "[");
+	const a = fileSection(page, GONE_A);
+	await expect(a).toHaveAttribute("data-gone-file", GONE_A, GIT_WAIT);
+	await expect(fileSection(page, GONE_B)).toHaveAttribute(
+		"data-gone-file",
+		GONE_B,
+	);
+	await a.getByRole("button", { name: "Expand file" }).click();
+	await expect(a.getByRole("button", { name: "Collapse file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_A);
+
+	await baseOn(page, "ps2", "]");
+	const b = fileSection(page, GONE_B);
+	await expect(b).toHaveAttribute("data-gone-file", GONE_B, GIT_WAIT);
+	await expect(fileSection(page, GONE_A)).toHaveCount(0);
+	await expect(b.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") !== GONE_B);
+});

@@ -1033,6 +1033,22 @@ export function FilesPage() {
 		data && open?.startsWith(`${data.revision}:`)
 			? Number(open.slice(data.revision.length + 1))
 			: null;
+	// A gone file's number is its place after the comparison's files, so
+	// another comparison gives it to another gone file: the one open
+	// closes rather than open that one (CAR-515). A file of the diff
+	// keeps its number, and stays open.
+	const openCompared = useRef(compared);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per comparison.
+	useEffect(() => {
+		if (openCompared.current === compared) return;
+		openCompared.current = compared;
+		if (
+			openIndex !== null &&
+			data &&
+			!data.files.some((f) => f.index === openIndex)
+		)
+			setOpen(null);
+	}, [compared]);
 	const openHeader = useHeight(
 		() => (openIndex === null ? null : headerOf(openIndex)),
 		openIndex,
