@@ -652,7 +652,7 @@ const GONE_PS1 = GONE_BASE.map((l, i) =>
 	i === 2 ? "const g2 = RoleMap.of(2);" : l,
 );
 
-test("the since view's gone file is listed, and its row opens that file", async ({
+test("the since view's gone file is listed, and its row lands on its line; a link to its lines lands too (CAR-515)", async ({
 	page,
 	pr,
 	startCrb,
@@ -718,12 +718,41 @@ test("the since view's gone file is listed, and its row opens that file", async 
 	await expect(goneFile).toHaveAttribute("data-gone", "true");
 	await tap(goneFile.getByTestId("used-in-file-toggle"), isMobile);
 	const row = goneFile.getByTestId("used-in-row");
+	// PS1's line 3, a line only it had: shown on its removed row 3.
+	await expect(row).toHaveAttribute("data-side", "LEFT");
+	await expect(row).toHaveAttribute("data-line", "3");
 	const href = new URL((await row.getAttribute("href")) ?? "", page.url());
 	expect(href.searchParams.get("path")).toBe(GONE);
-	expect(href.searchParams.get("line")).toBeNull();
+	expect(href.searchParams.get("line")).toBe("3");
 	await tap(row, isMobile);
 	const section = fileSection(page, GONE);
-	await expect(section.getByTestId("diff-line").first()).toBeVisible();
-	await expect(section).toBeInViewport();
+	const removed = oldRow(section, 3);
+	await expect(removed).toHaveAttribute("data-landed");
+	await expect(removed).toBeInViewport();
+	await expect(removed).toHaveAttribute("data-picked", "true");
 	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+
+	// A pasted link (a thread's, an agent's) to a line of it, on a fresh
+	// load: it waits for the since answer, then lands and picks.
+	const land = async (line: number) => {
+		const url = new URL(page.url());
+		url.searchParams.set("path", GONE);
+		url.searchParams.set("line", String(line));
+		url.searchParams.set("side", "RIGHT");
+		await page.goto(url.toString());
+	};
+	await land(6);
+	const kept = newRow(fileSection(page, GONE), 6);
+	await expect(kept).toHaveAttribute("data-landed", GIT_WAIT);
+	await expect(kept).toBeInViewport();
+	await expect(kept).toHaveAttribute("data-picked", "true");
+	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+
+	// A line the file doesn't show: the hint, as for any file.
+	await land(40);
+	const hint = fileSection(page, GONE).getByTestId("landing-hint");
+	await expect(hint).toContainText("Line 40", GIT_WAIT);
+	await expect(fileSection(page, GONE).locator("tr[data-landed]")).toHaveCount(
+		0,
+	);
 });

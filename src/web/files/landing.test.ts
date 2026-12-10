@@ -185,12 +185,26 @@ describe("landingTarget (CAR-382)", () => {
 		});
 	});
 
-	it("a thread's or agent's link with a line to a gone file keeps the hint, and never waits", () => {
+	it("a link with a line to a gone file opens it to land on the line (CAR-515)", () => {
 		expect(
 			landingTarget([a], gone, { path: "g.ts", line: 2, side: "RIGHT" }, false),
-		).toEqual({});
+		).toEqual({ gone: gone[0] });
+		expect(
+			landingTarget(
+				[a],
+				gone,
+				{ path: "g.ts", line: 3, side: "RIGHT", moved: true, commit: "c" },
+				false,
+			),
+		).toEqual({ gone: gone[0] });
+	});
+
+	it("a link with a line not in the diff waits for the since answer too, then gives the hint", () => {
 		expect(
 			landingTarget([a], [], { path: "g.ts", line: 2, side: "RIGHT" }, true),
+		).toEqual({ wait: true });
+		expect(
+			landingTarget([a], [], { path: "g.ts", line: 2, side: "RIGHT" }, false),
 		).toEqual({});
 	});
 

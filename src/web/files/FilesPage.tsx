@@ -1478,8 +1478,8 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		// A since view's gone file (Used in's line-less row, CAR-382) opens
-		// at its top (landingTarget).
+		// A since view's gone file (landingTarget): its body lands on the
+		// line as any file's does (CAR-515), or it opens at its top.
 		const { file, gone: goneFile } = target;
 		landingSeq.current += 1;
 		setLanding({
@@ -1506,7 +1506,9 @@ export function FilesPage() {
 			state: ownState(),
 		});
 		if (goneFile) {
-			openAlone(goneFile.index, false);
+			// With a line, its body scrolls there (DiffBody), as any file's.
+			if (search.line === undefined) openAlone(goneFile.index, false);
+			else openOnly(goneFile.index);
 			return;
 		}
 		if (!file) return;
@@ -2592,6 +2594,11 @@ export function FilesPage() {
 															<GoneFile
 																key={`${data.revision}:gone:${file.index}`}
 																index={file.index}
+																landing={
+																	landing?.index === file.index
+																		? landing
+																		: undefined
+																}
 																path={file.path}
 																revision={data.revision}
 																since={since as number}

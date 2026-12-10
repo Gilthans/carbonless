@@ -179,11 +179,12 @@ export function earlierRow(
 }
 
 /**
- * Where a landing goes: a file of the diff (landingFile); else, for a
- * link with no line (Used in's row, CAR-382), a since view's gone file,
- * opened at its top; else nowhere (the "not in this diff" hint). A thread
- * or agent link with a line to a gone file keeps the hint: its rows
- * aren't numbered for a landing. `wait`: the since view's answer, which
+ * Where a landing goes: a file of the diff (landingFile); else a since
+ * view's gone file, opened to land on the line as any file's (CAR-515:
+ * its rows are numbered as the since view numbers any file's, so
+ * landingRow and earlierRow find them), or at its top for a link with no
+ * line (Used in's row of a line no landing reaches, CAR-382); else nowhere
+ * (the "not in this diff" hint). `wait`: the since view's answer, which
  * says which files are gone, is on its way and could change that.
  */
 export function landingTarget(
@@ -196,7 +197,6 @@ export function landingTarget(
 	| { wait?: false; file?: FileView; gone?: { index: number } } {
 	const file = landingFile(files, search);
 	if (file) return { file };
-	if (search.line !== undefined) return {};
 	const goneFile = gone.find((g) => g.path === search.path);
 	if (goneFile) return { gone: goneFile };
 	return sinceWaiting ? { wait: true } : {};
