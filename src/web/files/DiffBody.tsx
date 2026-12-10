@@ -4732,6 +4732,8 @@ function repick(
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
+	/** The Table view's rows (tableRecords): picked as a number picks them. */
+	recordOf: RecordOf | null,
 ) {
 	const from = landingCell(root, at);
 	if (!from) return;
@@ -4744,7 +4746,10 @@ function repick(
 					left,
 				);
 	const to = (endAt && landingCell(root, endAt)) ?? from;
-	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
+	const cells = codeCellsIn(root);
+	const picks = recordOf
+		? pickRecords(cells, picked(from), picked(to), recordOf)
+		: pickRange(cells, picked(from), picked(to));
 	if (picks) setPicks({ ...picks, quiet: true });
 }
 
@@ -4778,12 +4783,18 @@ function useLanding(
 	earlyNow.current = early;
 	const notHereNow = useRef(notHere);
 	notHereNow.current = notHere;
+	// The Table view picks whole rows, a changed row's both lines (CAR-516),
+	// and lands once its rows are drawn: while it parses they aren't yet.
+	const tableState = useContext(TableContext);
+	const recordNow = useRef<RecordOf | null>(null);
+	recordNow.current = tableRecords(tableState);
+	const drawn = ready && tableState?.status !== "pending";
 	// Until the landing below has run (it sets state when it does).
 	const pending =
-		landing !== undefined && ready && done.current !== landing.seq;
+		landing !== undefined && drawn && done.current !== landing.seq;
 	useEffect(() => {
 		const el = root.current;
-		if (!landing || !ready || !el || done.current === landing.seq) return;
+		if (!landing || !drawn || !el || done.current === landing.seq) return;
 		done.current = landing.seq;
 		const section = el.closest("section");
 		const scrollTo = (target: Element, margin: number) =>
@@ -4851,7 +4862,8 @@ function useLanding(
 		// The link's line (or range) is picked again, quietly: the address
 		// keeps naming it, the bar waits for a click (CAR-449). A moved
 		// line's number isn't this diff's: never picked.
-		if (!landing.moved) repick(el, at, landing, leftNow.current);
+		if (!landing.moved)
+			repick(el, at, landing, leftNow.current, recordNow.current);
 		const { old, line } = at;
 		setLanded({ old, line, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
@@ -4874,7 +4886,7 @@ function useLanding(
 			window.clearTimeout(end);
 			setLanded(null);
 		};
-	}, [root, landing, ready]);
+	}, [root, landing, drawn]);
 	return { hint, landed, pending };
 }
 
@@ -5615,11 +5627,7 @@ function usePicker(
 	// The file's code cells top down, one per line and side: a context line
 	// shown twice (side by side) is one pick.
 	const cells = useCallback(() => codeCellsIn(scroller.current), [scroller]);
-	const tableState = useContext(TableContext);
-	const table = tableState?.status === "ready" ? tableState.table : null;
-	const recordOf: RecordOf | null = table
-		? (l) => rowLines(table, l.side === "LEFT" ? "old" : "new", l.line)
-		: null;
+	const recordOf = tableRecords(useContext(TableContext));
 	const targetOf = (el: Element) => {
 		const row = el.closest("tr");
 		const side = el.closest("td")?.getAttribute("data-side");
@@ -5762,6 +5770,18 @@ function usePicker(
 		},
 		onFocus: (stop) => setFocused({ shown, stop }),
 	};
+}
+
+/**
+ * How the Table view picks (CAR-516): a line's whole row once the table is
+ * parsed (none while it is: a changed row still both its lines); null
+ * outside the Table view, where a number picks its line.
+ */
+function tableRecords(state: TableState | null): RecordOf | null {
+	if (!state) return null;
+	if (state.status !== "ready") return () => null;
+	const { table } = state;
+	return (l) => rowLines(table, l.side === "LEFT" ? "old" : "new", l.line);
 }
 
 /**

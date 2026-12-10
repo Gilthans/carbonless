@@ -14,7 +14,7 @@ import {
 	setSwitch,
 	sideBySide,
 } from "./files-ui";
-import { expect, expectLoadingThen, test } from "./fixtures";
+import { expect, expectLoadingThen, reviewPage, test } from "./fixtures";
 
 /*
  * The Table view (CAR-437): a .csv or .tsv opens as a table of cells over
@@ -1353,4 +1353,34 @@ test("unified: a changed row picks its removed and added line, both numbers pres
 		})
 		.toEqual([["LEFT", 7, "RIGHT", 6]]);
 	await expectNoPageOverflow(page);
+});
+
+test("unified: a link to a changed row's old line picks its row, both lines; one click on its old number brings the bar", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr({
+		base: { [CSV]: "id,v\n1,a\n2,b\n" },
+		files: [{ message: "edit", files: { [CSV]: "id,v\n1,A\n2,b\n" } }],
+	});
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files", `path=${CSV}&line=2&side=LEFT`));
+	const section = fileSection(page, CSV);
+	await expect(section).toHaveAttribute("data-renderer", "table");
+	await expect(atNew(section, 2)).toHaveAttribute("data-kind", "pair");
+	// Landed: the row's two lines picked, quietly (no bar yet).
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 2).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	await expect(selectionBar(page)).toHaveCount(0);
+	await pickNumber(numberAt(section, "old", 2), isMobile);
+	await expect(selectionBar(page)).toBeVisible();
+	await expect(numberAt(section, "new", 2).getByRole("button")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 });
