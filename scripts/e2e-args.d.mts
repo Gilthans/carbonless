@@ -6,3 +6,7 @@ export function runsExtension(
 	args: readonly string[],
 	specs?: readonly string[],
 ): boolean;
+export function takeShard(args: string[]): {
+	args: string[];
+	shard: string | undefined;
+};
