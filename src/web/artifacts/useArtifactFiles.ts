@@ -109,7 +109,11 @@ export function useArtifactFiles(
 	return {
 		view,
 		files: view?.files ?? NO_FILES,
-		pending: query.isPending || query.isPlaceholderData,
+		// No answer at all yet. A new view (the since view once a patch set
+		// starts) keeps the last one on screen meanwhile: the bar never
+		// blinks to a skeleton, and so never moves the page, on every mark
+		// that starts a patch set.
+		pending: query.isPending,
 		answered: last.current !== null || query.isError,
 		had: last.current?.had ?? false,
 		error: query.error,
