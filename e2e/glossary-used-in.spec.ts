@@ -731,6 +731,16 @@ test("the since view's gone file is listed, and its row lands on its line; a lin
 	await expect(removed).toBeInViewport();
 	await expect(removed).toHaveAttribute("data-picked", "true");
 	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+	// The address names the gone file it landed in (its line has no
+	// number to name: one only PS1 had), and a reload lands there again.
+	await expect(page).toHaveURL(
+		(u) => u.searchParams.get("path") === GONE && !u.searchParams.has("line"),
+	);
+	await page.reload();
+	const again = fileSection(page, GONE);
+	await expect(again.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
+	await expect(again).toBeInViewport();
+	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
 
 	// A pasted link (a thread's, an agent's) to a line of it, on a fresh
 	// load: it waits for the since answer, then lands and picks.
@@ -747,6 +757,17 @@ test("the since view's gone file is listed, and its row lands on its line; a lin
 	await expect(kept).toBeInViewport();
 	await expect(kept).toHaveAttribute("data-picked", "true");
 	await expect(page.getByTestId("landing-hint")).toHaveCount(0);
+	// The address keeps the line it landed on; a reload lands again.
+	await expect(page).toHaveURL(
+		(u) =>
+			u.searchParams.get("path") === GONE &&
+			u.searchParams.get("line") === "6" &&
+			u.searchParams.get("side") === "RIGHT",
+	);
+	await page.reload();
+	const keptAgain = newRow(fileSection(page, GONE), 6);
+	await expect(keptAgain).toHaveAttribute("data-landed", GIT_WAIT);
+	await expect(keptAgain).toHaveAttribute("data-picked", "true");
 
 	// A line the file doesn't show: the hint, as for any file.
 	await land(40);

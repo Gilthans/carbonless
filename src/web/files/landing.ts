@@ -194,10 +194,27 @@ export function landingTarget(
 	sinceWaiting: boolean,
 ):
 	| { wait: true }
-	| { wait?: false; file?: FileView; gone?: { index: number } } {
+	| {
+			wait?: false;
+			file?: FileView;
+			gone?: { index: number; path: string };
+	  } {
 	const file = landingFile(files, search);
 	if (file) return { file };
 	const goneFile = gone.find((g) => g.path === search.path);
 	if (goneFile) return { gone: goneFile };
 	return sinceWaiting ? { wait: true } : {};
+}
+
+/**
+ * A landing waits for the since view's answer (which says which files are
+ * gone) only while that answer is asked and not in: a since view that
+ * asks nothing (no viewed snapshot, or a base past it) never answers, and
+ * its links give their hint at once.
+ */
+export function sinceWaiting(view: {
+	since: number | null;
+	pending: boolean;
+}): boolean {
+	return view.since !== null && view.pending;
 }

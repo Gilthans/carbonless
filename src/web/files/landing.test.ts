@@ -5,6 +5,7 @@ import {
 	landingFile,
 	landingTarget,
 	parseFilesSearch,
+	sinceWaiting,
 	threadTarget,
 } from "./landing";
 
@@ -213,5 +214,15 @@ describe("landingTarget (CAR-382)", () => {
 			wait: true,
 		});
 		expect(landingTarget([a], [], { path: "g.ts" }, false)).toEqual({});
+	});
+});
+
+describe("sinceWaiting", () => {
+	it("waits only in the since view, while its answer is asked and not in", () => {
+		expect(sinceWaiting({ since: 1, pending: true })).toBe(true);
+		// Never asked (no viewed snapshot, or a base past it): nothing to
+		// wait for, so a link gives its hint at once.
+		expect(sinceWaiting({ since: 1, pending: false })).toBe(false);
+		expect(sinceWaiting({ since: null, pending: true })).toBe(false);
 	});
 });

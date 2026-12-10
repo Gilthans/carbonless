@@ -110,6 +110,7 @@ import {
 	landingFile,
 	landingTarget,
 	parseFilesSearch,
+	sinceWaiting as sinceWaits,
 } from "./landing";
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
@@ -1360,10 +1361,7 @@ export function FilesPage() {
 		[sinceView.since, sinceView.answer, data],
 	);
 	// The since view's answer, with its gone files, is still on its way.
-	const sinceWaiting =
-		sinceView.since !== null &&
-		sinceView.answer === null &&
-		sinceView.error === null;
+	const sinceWaiting = sinceWaits(sinceView);
 	// A link (a thread's file:line, a copied address; landing.ts): open
 	// that file alone; its diff scrolls to the line and picks it, or says
 	// the line isn't there. Each navigation lands once, the first one this
@@ -1492,11 +1490,14 @@ export function FilesPage() {
 		// The comparison stays in the address, and the file and line it
 		// landed on (a moved line's number isn't this diff's); one-shot
 		// params go.
-		const address: Address = !file
-			? {}
-			: search.moved || search.line === undefined
-				? { path: file.path }
-				: { ...addressOf(search), path: file.path };
+		// A gone file's too (CAR-515): its path, and its line when nameable.
+		const landedPath = file?.path ?? goneFile?.path;
+		const address: Address =
+			landedPath === undefined
+				? {}
+				: search.moved || search.line === undefined
+					? { path: landedPath }
+					: { ...addressOf(search), path: landedPath };
 		void navigate({
 			to: "/r/$id/files",
 			params: { id },
@@ -1525,7 +1526,8 @@ export function FilesPage() {
 	// every file closed, none.
 	const openPath =
 		data && openIndex !== null
-			? data.files.find((f) => f.index === openIndex)?.path
+			? (data.files.find((f) => f.index === openIndex)?.path ??
+				gone.find((g) => g.index === openIndex)?.path)
 			: undefined;
 
 	// "Not in this diff" is about the link just followed: it goes after a
