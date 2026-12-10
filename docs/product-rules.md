@@ -139,6 +139,20 @@ on the teams: each answer folds its rows with the list as it is then, so a
 changed list shows on the repo's next answer and an unchanged one costs
 nothing more.
 
+Home's reads take the viewer's login the same way (CAR-462): the last one
+read, kept in `$XDG_CACHE_HOME/carbonless/home/viewer.json` too, answers
+at once while one older than 10 minutes (or kept from before a restart)
+is read again in the background; a switched gh account shows on the
+answer after that read. Only a first read (nothing kept, another GitHub
+host's, or gh found logged out since) is waited for. What writes in the
+viewer's name (a review's open, an annotation) still waits for a current
+login (a hand-off too). The page asks the repos it showed last (kept in
+the browser) at once, just after the view (at most five), and the server reads at
+most six repos from GitHub at a time, a Refresh or Retry going before
+the timed reads waiting. Each repo's answer names the login its rows
+were folded for: one other than the view's has the page ask for the view
+again at once, as does a Pass to… refused as built for someone else.
+
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
 2026-11-24: "If the backend is cloning the repo, UI should show a message
