@@ -1497,7 +1497,9 @@ export function FilesPage() {
 	}, [router, waiting]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per navigation.
 	useEffect(() => {
-		if (!active || !data || landed === pendingSeq) return;
+		// Once the page shows (the artifacts in too): the tree it unfolds is there.
+		if (!active || !data || !artifacts.answered || landed === pendingSeq)
+			return;
 		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
 			return;
 		}
@@ -1570,7 +1572,15 @@ export function FilesPage() {
 		anchor.current = null;
 		setAwaitingFinish(null);
 		setOpen(keyOf(file.index));
-	}, [active, data, pendingSeq, resolvedTick, gone, sinceWaiting]);
+	}, [
+		active,
+		data,
+		artifacts.answered,
+		pendingSeq,
+		resolvedTick,
+		gone,
+		sinceWaiting,
+	]);
 	// The address names the file the reader opened (the owner: "it should
 	// point at the currently open file"), never the one scrolled into; with
 	// every file closed, none.
@@ -1596,8 +1606,11 @@ export function FilesPage() {
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
 	const goneViews = useMemo(() => gone.map(goneFileView), [gone]);
 	const findFiles = useMemo(
-		() => (goneViews.length > 0 ? [...files, ...goneViews] : files),
-		[files, goneViews],
+		() =>
+			artFiles.length > 0 || goneViews.length > 0
+				? [...artFiles, ...files, ...goneViews]
+				: files,
+		[artFiles, files, goneViews],
 	);
 	// Used in (CAR-382) searches the comparison this page shows.
 	usePublishUsedInSource({
@@ -2406,11 +2419,11 @@ export function FilesPage() {
 												live={live}
 											/>
 										))}
-									{(review.isPending || (served && !servedRaw)) && (
-										<FilesSkeleton />
-									)}
+									{(review.isPending ||
+										(served && !servedRaw) ||
+										(data && !artifacts.answered)) && <FilesSkeleton />}
 									{review.isError && <ErrorMessage error={review.error} />}
-									{data && (
+									{data && artifacts.answered && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not
 						    put the bar in App's slot over another page. */}
