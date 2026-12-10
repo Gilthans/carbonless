@@ -92,6 +92,14 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 					},
 					view,
 				);
+				// A read cancelled with nothing to fall back to (another patch
+				// set's first read, out when the write answered) is left
+				// pending and idle: asked again, after the write (CAR-521).
+				void queryClient.refetchQueries({
+					queryKey: REVIEW_KEY,
+					type: "active",
+					predicate: (q) => q.state.data === undefined,
+				});
 				// The first check-off starts a patch set, which the session
 				// reports; the carries follow the marks.
 				void queryClient.invalidateQueries({
