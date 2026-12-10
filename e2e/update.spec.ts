@@ -699,8 +699,9 @@ it("unsaved work: Update asks first; crb back, Reload, and leaving asks as alway
 	await card.getByRole("checkbox", { name: "Include a message" }).check();
 	await card.getByRole("textbox", { name: "Message" }).fill("Half a thought");
 	// The message is there before Update is asked about it: once on CI it
-	// was empty right after the fill (the textarea mounted ~40ms before),
-	// and the failure showed up later as "Update asked nothing" (CAR-494).
+	// was empty right after the fill, and the failure showed up later as
+	// "Update asked nothing" (CAR-494). The unsent-text net had rendered
+	// the box ahead of its onChange (CAR-500, typedFields.test.tsx).
 	await expect(card.getByRole("textbox", { name: "Message" })).toHaveValue(
 		"Half a thought",
 	);

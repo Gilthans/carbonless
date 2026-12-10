@@ -35,6 +35,17 @@ function type(field: HTMLInputElement | HTMLTextAreaElement, text: string) {
 	field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+/** type(), then the net's look after the event (it never renders during one: CAR-500). */
+async function typeSeen(
+	field: HTMLInputElement | HTMLTextAreaElement,
+	text: string,
+) {
+	await act(async () => {
+		type(field, text);
+		await new Promise((r) => setTimeout(r, 0));
+	});
+}
+
 describe("unsent text (CAR-423)", () => {
 	for (const [box, key] of [
 		["a thread's Ask agent box", "PRRT_1"],
@@ -55,12 +66,12 @@ describe("unsent text (CAR-423)", () => {
 		const area = document.createElement("textarea");
 		const input = document.createElement("input");
 		document.body.append(area, input);
-		act(() => type(area, "a definition"));
+		await typeSeen(area, "a definition");
 		expect(result.current.typed).toBe(true);
 		expect(typedFieldsDirty()).toBe(true);
-		act(() => type(area, ""));
+		await typeSeen(area, "");
 		expect(result.current.typed).toBe(false);
-		act(() => type(input, "a question"));
+		await typeSeen(input, "a question");
 		expect(result.current.typed).toBe(true);
 		// The pane closes: the field leaves the page.
 		await act(async () => {
