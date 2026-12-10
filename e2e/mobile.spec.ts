@@ -91,7 +91,12 @@ async function noPageScrollOverviewAndFiles(
 		await route.fulfill({ response, json: view });
 	});
 	await openFiles(page, s.url, "Lines");
-	await expect(page.getByText("12345 / 94444 lines reviewed")).toBeVisible();
+	// Compact below Tailwind's `sm`, on one line; exact on a tap (CAR-523).
+	await expect(
+		page.getByRole("progressbar", { name: "Review progress" }),
+	).toContainText(
+		width < 640 ? "12.3k / 94.4k" : "12345 / 94444 lines reviewed",
+	);
 	await expectNoPageOverflow(page);
 	const header = fileSection(page, "src/f0.ts").getByRole("progressbar", {
 		name: "File progress",
