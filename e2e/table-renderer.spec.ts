@@ -11,9 +11,10 @@ import {
 	marksReady,
 	openFiles,
 	progress,
+	setSwitch,
 	sideBySide,
 } from "./files-ui";
-import { expect, expectLoadingThen, test } from "./fixtures";
+import { expect, expectLoadingThen, reviewPage, test } from "./fixtures";
 
 /*
  * The Table view (CAR-437): a .csv or .tsv opens as a table of cells over
@@ -1069,4 +1070,360 @@ test("the since view: a selection in a cell comments on its line, spans and term
 		.poll(() => spanText(row.locator('[data-csv-col="2"] [data-sub="new"]')))
 		.toBe("2.00");
 	await expectNoPageOverflow(page);
+});
+
+/*
+ * A row's number picks the whole row (CAR-516): Comment and Ask agent on
+ * it, as Text's line numbers; a multi-line record is all of its lines.
+ */
+
+/** The review threads the fake gh holds, as GitHub anchors them. */
+function postedSpans(p: { scenarioPath: string; number: number }) {
+	const sc = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	return (
+		(sc.prs[p.number]?.graphql?.reviewThreads ?? []) as {
+			originalLine: number | null;
+			originalStartLine: number | null;
+			diffSide: string;
+			comments: { nodes: { body: string }[] };
+		}[]
+	).map((t) => ({
+		startLine: t.originalStartLine,
+		line: t.originalLine,
+		side: t.diffSide,
+		body: (t.comments.nodes[0]?.body ?? "").replace(/\s*<!--[\s\S]*$/, ""),
+	}));
+}
+
+/** A row's number cell on `side` (`new`/`old`), by its line there. */
+const numberAt = (section: Locator, side: "new" | "old", n: number) =>
+	(side === "new" ? atNew(section, n) : atOld(section, n)).locator(
+		`td[data-testid="${side}"]`,
+	);
+
+/** Picks a number: a tap on a phone, else a click (Shift extends). */
+async function pickNumber(cell: Locator, isMobile: boolean, extend = false) {
+	if (isMobile) await cell.tap();
+	else await cell.click(extend ? { modifiers: ["Shift"] } : undefined);
+}
+
+/** Comments `body` on the picked rows from the bar; it shows as a thread. */
+async function commentOnPick(page: Page, section: Locator, body: string) {
+	await selectionBar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = section.getByTestId("new-thread");
+	const box = composer.getByRole("textbox", { name: "Comment" });
+	await box.fill(body);
+	await box.press("Control+Enter");
+	await expect(
+		section.getByTestId("files-thread").filter({ hasText: body }),
+	).toBeVisible();
+}
+
+test("a row's number picks the whole row: a two-line record from its number or its ↳, the header, a range by rows; Comment posts on all its lines", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const picked = section.locator("tr[data-picked]");
+	// Row 16 is new lines 17 and 18 (its note "two\nlines").
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(2);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await expect(atNew(section, 18)).toHaveAttribute("data-picked");
+	await expect(selectionBar(page)).toBeVisible();
+	// Its number again: the pick is gone.
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(0);
+	// Its ↳ (keyboard: the button, named for the row) picks the same row.
+	await numberAt(section, "new", 18).getByRole("button").focus();
+	await page.keyboard.press("Enter");
+	await expect(picked).toHaveCount(2);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	// A range from row 15 to the ↳ takes row 16 whole.
+	await pickNumber(numberAt(section, "new", 16), isMobile);
+	await pickNumber(numberAt(section, "new", 18), isMobile, true);
+	await expect(picked).toHaveCount(3);
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	// Upwards from the ↳ to row 17 below: still row 16 whole, and 17.
+	await pickNumber(numberAt(section, "new", 19), isMobile);
+	await pickNumber(numberAt(section, "new", 18), isMobile, true);
+	await expect(picked).toHaveCount(3);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	// The ↳ alone, then Comment: the record's two lines post.
+	await pickNumber(numberAt(section, "new", 18), isMobile);
+	await commentOnPick(page, section, "Two lines?");
+	// The header row, `#`.
+	await pickNumber(numberAt(section, "new", 1), isMobile);
+	await expect(picked).toHaveCount(1);
+	await commentOnPick(page, section, "Header?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([
+			{ startLine: 17, line: 18, side: "RIGHT", body: "Two lines?" },
+			{ startLine: null, line: 1, side: "RIGHT", body: "Header?" },
+		]);
+	// The threads sit under the rows, the table's columns kept.
+	await expectNoPageOverflow(page);
+});
+
+test("side by side: each side's number picks its own side's row; a Comment from the old one posts LEFT", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	const section = await openTable(page);
+	// The picked numbers (a picked code cell is marked too).
+	const picked = section.locator(
+		'td[data-testid="old"][data-picked], td[data-testid="new"][data-picked]',
+	);
+	// Row 16: old line 18 on the left, new lines 17-18 on the right.
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(2);
+	await expect(numberAt(section, "new", 18)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	await pickNumber(numberAt(section, "old", 18), isMobile);
+	await expect(picked).toHaveCount(1);
+	await expect(numberAt(section, "old", 18)).toHaveAttribute("data-picked");
+	await commentOnPick(page, section, "Old row?");
+	await pickNumber(numberAt(section, "new", 18), isMobile);
+	await expect(picked).toHaveCount(2);
+	await commentOnPick(page, section, "New row?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([
+			{ startLine: null, line: 18, side: "LEFT", body: "Old row?" },
+			{ startLine: 17, line: 18, side: "RIGHT", body: "New row?" },
+		]);
+	await expectNoPageOverflow(page);
+});
+
+test("the since view: a row's number picks its whole row there too, and Comment posts on its lines", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const first = await openTable(page);
+	await marksReady(page, first);
+	await first.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Row 16's two-line note changes.
+	p.moveHead({
+		message: "renote",
+		files: { [CSV]: PS1.replace('"two\nlines"', '"three\nlines"') },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await fileSection(page, CSV)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	const since = await openTable(page);
+	await pickNumber(numberAt(since, "new", 18), isMobile);
+	await expect(since.locator("tr[data-picked]")).toHaveCount(2);
+	await expect(atNew(since, 17)).toHaveAttribute("data-picked");
+	await commentOnPick(page, since, "Three?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([{ startLine: 17, line: 18, side: "RIGHT", body: "Three?" }]);
+	await expectNoPageOverflow(page);
+});
+
+test("unified: a changed row picks its removed and added line, both numbers pressed; Split keeps the pair whole; an old record longer than its new one is one row from any of its numbers", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	// Rows 1-3 changed (one cluster of three pairs); row 4 changed and its
+	// quoted note lost a line: old lines 5-7, new 5-6 (two pairs, then the
+	// removed ↳).
+	const p = await pr({
+		base: {
+			[CSV]: 'id,v\n1,a\n2,b\n3,c\n4,"x\ny\nz"\n5,e\n',
+		},
+		files: [
+			{
+				message: "edit",
+				files: { [CSV]: 'id,v\n1,A\n2,B\n3,C\n4,"X\nyy"\n5,e\n' },
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	await setSwitch(page, "Enable Advanced Features", true);
+	const section = await openTable(page);
+	const picked = section.locator("tr[data-picked]");
+	const boxes = section.getByRole("checkbox", {
+		name: "Mark cluster reviewed",
+	});
+	// Row 2 (old and new line 3): both numbers pressed while it's picked.
+	await pickNumber(numberAt(section, "new", 3), isMobile);
+	await expect(picked).toHaveCount(1);
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 3).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	// Split takes both its lines: three clusters, each a whole pair row,
+	// every changed line in one of them.
+	const before = await boxes.count();
+	await selectionBar(page)
+		.getByRole("button", { name: "Split cluster" })
+		.click();
+	await expect(boxes).toHaveCount(before + 2);
+	const clusterOf = (n: number) =>
+		section.locator(
+			`tbody:has(> tr[data-testid="diff-line"][data-new-no="${n}"])`,
+		);
+	await expect(atNew(section, 3)).toHaveAttribute("data-kind", "pair");
+	await expect(atOld(section, 3)).toHaveAttribute("data-new-no", "3");
+	await expect(
+		clusterOf(3).getByRole("checkbox", { name: "Mark cluster reviewed" }),
+	).toHaveCount(1);
+	await expect(clusterOf(3).locator('tr[data-testid="diff-line"]')).toHaveCount(
+		1,
+	);
+	// Row 4: its number, its old number, its ↳ and its removed ↳ each pick
+	// its three table rows: old 5-7, new 5-6.
+	await expect(atNew(section, 6)).toHaveAttribute("data-kind", "pair");
+	for (const [side, n] of [
+		["new", 5],
+		["old", 5],
+		["new", 6],
+		["old", 7],
+	] as const) {
+		await pickNumber(numberAt(section, side, n), isMobile);
+		await expect(picked).toHaveCount(3);
+		await expect(atOld(section, 7)).toHaveAttribute("data-picked");
+		await expect(atNew(section, 5)).toHaveAttribute("data-picked");
+		await page.keyboard.press("Escape");
+		await expect(picked).toHaveCount(0);
+	}
+	// Comment from the removed ↳: the removed line 7 through the added 5-6.
+	await pickNumber(numberAt(section, "old", 7), isMobile);
+	await commentOnPick(page, section, "Lost a line?");
+	await expect
+		.poll(() => {
+			const sc = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+			return (
+				(sc.prs[p.number]?.graphql?.reviewThreads ?? []) as {
+					originalLine: number | null;
+					originalStartLine: number | null;
+					diffSide: string;
+					startDiffSide: string | null;
+				}[]
+			).map((t) => [
+				t.startDiffSide,
+				t.originalStartLine,
+				t.diffSide,
+				t.originalLine,
+			]);
+		})
+		.toEqual([["LEFT", 7, "RIGHT", 6]]);
+	await expectNoPageOverflow(page);
+});
+
+test("unified: a link to a changed row's old line picks its row, both lines; one click on its old number brings the bar", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr({
+		base: { [CSV]: "id,v\n1,a\n2,b\n" },
+		files: [{ message: "edit", files: { [CSV]: "id,v\n1,A\n2,b\n" } }],
+	});
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files", `path=${CSV}&line=2&side=LEFT`));
+	const section = fileSection(page, CSV);
+	await expect(section).toHaveAttribute("data-renderer", "table");
+	await expect(atNew(section, 2)).toHaveAttribute("data-kind", "pair");
+	// Landed: the row's two lines picked, quietly (no bar yet).
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 2).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	await expect(selectionBar(page)).toHaveCount(0);
+	await pickNumber(numberAt(section, "old", 2), isMobile);
+	await expect(selectionBar(page)).toBeVisible();
+	await expect(numberAt(section, "new", 2).getByRole("button")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+});
+
+test("a link to a row waits for the table: its skeleton while it loads, never 'isn't in this diff'; then the row is landed on and picked", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr({
+		base: { [CSV]: "id,v\n1,a\n2,b\n" },
+		files: [{ message: "edit", files: { [CSV]: "id,v\n1,A\n2,b\n" } }],
+	});
+	const s = await startCrb();
+	// The table's document held from the start: the hunks come, the rows
+	// can't be drawn yet.
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/files/*/context?*", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page.goto(reviewPage(s.url, "files", `path=${CSV}&line=2&side=LEFT`));
+	const section = fileSection(page, CSV);
+	const notHere = page.getByText(/isn't in this/);
+	await expectLoadingThen({
+		loading: section.getByTestId("table-pending").first(),
+		empty: [notHere, section.locator("[data-csv-cells]")],
+		release: async () => {
+			await expect(
+				section.getByRole("status", { name: "Loading table" }).first(),
+			).toHaveAttribute("aria-busy", "true");
+			await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+		result: section.locator("[data-csv-cells]").first(),
+	});
+	await expect(atNew(section, 2)).toBeInViewport();
+	for (const side of ["old", "new"] as const) {
+		await expect(
+			numberAt(section, side, 2).getByRole("button"),
+		).toHaveAttribute("aria-pressed", "true");
+	}
+	await expect(notHere).toHaveCount(0);
 });
