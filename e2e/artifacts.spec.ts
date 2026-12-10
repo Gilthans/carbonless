@@ -8,6 +8,7 @@ import {
 	marksStored,
 	openFiles,
 	progress,
+	setSwitch,
 	tapHeight,
 	withTree,
 } from "./files-ui";
@@ -23,9 +24,9 @@ import { png } from "./images";
 /*
  * Review artifacts (CAR-438, docs/superpowers/specs/2026-12-04-review-
  * artifacts-design.md): files attached to a commit of the review, shown
- * first in Files changed under a Review Artifacts pseudo-folder, then a
- * divider, then the PR's files (the owner, 2026-12-09); one progress bar
- * counts both. Each is a file like any other, with no threads.
+ * first in Files changed under a Review Artifacts title (with its Upload
+ * under Advanced), then a Files title, then the PR's files (the owner,
+ * 2026-12-09 and 12-10); one progress bar counts both. Each is a file like any other, with no threads.
  */
 
 const REPORT = "perf/report.md";
@@ -66,10 +67,6 @@ const FOLDER = "Review Artifacts";
 /** File `path`'s section in Files changed: an artifact's is under FOLDER. */
 const rowOf = (page: Page, path: string) =>
 	page.getByRole("region", { name: `${FOLDER}/${path}` });
-
-/** The tree's Review Artifacts folder (its row's toggle). */
-const folderOf = (page: Page) =>
-	page.getByTestId("file-tree").locator(`[data-folder="${FOLDER}"]`);
 
 /** Opens file `path` (Files opens one at a time) and returns its section. */
 async function openRow(page: Page, path: string): Promise<Locator> {
@@ -172,7 +169,7 @@ async function counts(page: Page): Promise<[number, number]> {
 	return [Number(m[1]), Number(m[2])];
 }
 
-test("Files only: no folder, no divider; an upload brings the folder first, the divider, and one bar counting both", async ({
+test("Files only: no titles; Advanced shows an empty Review Artifacts section with Upload; an upload brings the section first, the Files title, and one bar counting both", async ({
 	page,
 	pr,
 	startCrb,
@@ -181,67 +178,80 @@ test("Files only: no folder, no divider; an upload brings the folder first, the 
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const [, filesShown] = await counts(page);
+	const upload = page.getByRole("button", { name: "Upload Review Artifact" });
 	await withTree(page, async (tree) => {
-		// A review with no artifacts looks as ever: no folder, no divider.
+		// A review with no artifacts, Advanced off, looks as ever: no titles.
 		await expect(tree.getByTestId("tree-artifacts")).toHaveCount(0);
 		await expect(tree.getByTestId("tree-files-divider")).toHaveCount(0);
-		// Upload the base side with the dialog, the head side too.
-		for (const [side, content] of [
-			["Base", BASE_REPORT],
-			["Head", HEAD_REPORT],
-		] as const) {
-			await page.getByRole("button", { name: "Attach a file" }).click();
-			const dialog = page.getByRole("dialog", { name: "Attach a file" });
-			await dialog.getByLabel("File").setInputFiles({
-				name: "report.md",
-				mimeType: "text/markdown",
-				buffer: Buffer.from(content),
-			});
-			await dialog.getByLabel("Path").fill(REPORT);
-			await dialog.getByText(side, { exact: true }).click();
-			await dialog.getByRole("button", { name: "Attach" }).click();
-			await expect(dialog).toHaveCount(0);
-		}
-		// The folder first, then the divider, then the PR's files.
-		const folder = folderOf(page);
-		await expect(folder).toBeVisible();
+	});
+	await expect(page.getByTestId("artifacts-heading")).toHaveCount(0);
+	await expect(page.getByTestId("files-divider")).toHaveCount(0);
+	await expect(upload).toHaveCount(0);
+	// Advanced on: the empty section, titled, with Upload right under it.
+	await setSwitch(page, "Enable Advanced Features", true);
+	await expect(page.getByTestId("artifacts-heading")).toBeVisible();
+	await expect(upload).toBeVisible();
+	await expect(page.getByTestId("files-divider")).toBeVisible();
+	const heading = await page.getByTestId("artifacts-heading").boundingBox();
+	const button = await upload.boundingBox();
+	expect((button?.y ?? 0) > (heading?.y ?? 0)).toBe(true);
+	await withTree(page, async (tree) => {
+		await expect(tree.getByTestId("tree-artifacts-title")).toBeVisible();
+		await expect(tree.getByTestId("tree-files-divider")).toBeVisible();
+		// Upload is not the tree's: only the list's.
+		await expect(
+			tree.getByRole("button", { name: "Upload Review Artifact" }),
+		).toHaveCount(0);
+	});
+	// Upload the base side with the dialog, the head side too.
+	for (const [side, content] of [
+		["Base", BASE_REPORT],
+		["Head", HEAD_REPORT],
+	] as const) {
+		await upload.click();
+		const dialog = page.getByRole("dialog", { name: "Upload Review Artifact" });
+		await dialog.getByLabel("File").setInputFiles({
+			name: "report.md",
+			mimeType: "text/markdown",
+			buffer: Buffer.from(content),
+		});
+		await dialog.getByLabel("Path").fill(REPORT);
+		await dialog.getByText(side, { exact: true }).click();
+		await dialog.getByRole("button", { name: "Upload", exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+	}
+	await withTree(page, async (tree) => {
+		// The title first, then the artifacts, the Files title, the PR's files.
 		const order = await tree.evaluate((el) =>
 			[
 				...el.querySelectorAll(
-					"[data-folder], [data-testid=tree-files-divider], [data-testid=tree-name]",
+					"[data-testid=tree-artifacts-title], [data-testid=tree-files-divider], [data-testid=tree-name]",
 				),
-			].map((n) =>
-				n.getAttribute("data-testid") === "tree-files-divider"
-					? "|"
-					: (n.getAttribute("data-folder") ?? n.textContent ?? ""),
-			),
+			].map((n) => {
+				const id = n.getAttribute("data-testid");
+				return id === "tree-artifacts-title"
+					? "#"
+					: id === "tree-files-divider"
+						? "|"
+						: (n.textContent ?? "");
+			}),
 		);
-		expect(order[0]).toBe(FOLDER);
+		expect(order[0]).toBe("#");
 		const divider = order.indexOf("|");
 		expect(divider).toBeGreaterThan(0);
-		expect(order.slice(0, divider)).toContain("report.md");
+		expect(order.slice(1, divider)).toContain("report.md");
 		expect(order.slice(divider + 1)).toEqual(
 			expect.arrayContaining(["a.txt", "new.txt"]),
 		);
-		// Its own background (a token, never a plain folder's band).
-		const band = await page.evaluate(() => {
-			const probe = document.createElement("span");
-			probe.style.backgroundColor = "var(--color-band)";
-			document.body.append(probe);
-			const color = getComputedStyle(probe).backgroundColor;
-			probe.remove();
-			return color;
-		});
-		await expect(folder).not.toHaveCSS("background-color", band);
-		// The upload is the folder's now: an icon on its row.
-		await expect(
-			tree
-				.locator("[data-artifacts-folder]")
-				.getByRole("button", { name: "Attach a file" }),
-		).toBeVisible();
 	});
-	// In the diff list too: the artifact first, the divider, then the files.
+	// In the diff list too: the title, Upload, the artifact, the Files title.
 	await expect(page.getByTestId("files-divider")).toBeVisible();
+	// Advanced off again: the artifacts stay; Upload goes.
+	await setSwitch(page, "Enable Advanced Features", false);
+	await expect(upload).toHaveCount(0);
+	await expect(page.getByTestId("artifacts-heading")).toBeVisible();
+	await expect(rowOf(page, REPORT)).toBeVisible();
+	await setSwitch(page, "Enable Advanced Features", true);
 
 	// One bar: the artifact's clusters join the files', unreviewed.
 	const [reviewed0, shown0] = await counts(page);
@@ -559,18 +569,18 @@ test("at 360px nothing scrolls sideways and the controls are 40px tall", async (
 			expect(await tapHeight(t), name).toBeGreaterThanOrEqual(40);
 		}
 	}
-	await withTree(page, async () => {
-		const attachButton = page
-			.locator("[data-artifacts-folder]")
-			.getByRole("button", { name: "Attach a file" });
-		await expect(attachButton).toBeVisible();
-		if (info.project.name === "phone") {
-			expect(await tapHeight(attachButton)).toBeGreaterThanOrEqual(40);
-		}
-		await attachButton.click();
-		const dialog = page.getByRole("dialog", { name: "Attach a file" });
-		await expect(dialog).toBeVisible();
-		await expectNoPageOverflow(page);
-		await dialog.getByRole("button", { name: "Close" }).click();
+	// Upload is under Advanced, under the section's title, 40px on a phone.
+	await setSwitch(page, "Enable Advanced Features", true);
+	const uploadButton = page.getByRole("button", {
+		name: "Upload Review Artifact",
 	});
+	await expect(uploadButton).toBeVisible();
+	if (info.project.name === "phone") {
+		expect(await tapHeight(uploadButton)).toBeGreaterThanOrEqual(40);
+	}
+	await uploadButton.click();
+	const dialog = page.getByRole("dialog", { name: "Upload Review Artifact" });
+	await expect(dialog).toBeVisible();
+	await expectNoPageOverflow(page);
+	await dialog.getByRole("button", { name: "Close" }).click();
 });

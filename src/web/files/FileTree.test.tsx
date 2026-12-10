@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClusterState, FileView, ReviewThread } from "../../shared/types";
+import { advanced } from "../viewSettings";
 import { FileTree } from "./FileTree";
 
 function file(
@@ -1730,46 +1731,47 @@ describe("FileTree: a custom cluster layout (CAR-240)", () => {
 	});
 });
 
-describe("FileTree's Review Artifacts folder (CAR-438)", () => {
-	afterEach(cleanup);
+describe("FileTree's Review Artifacts section (CAR-438)", () => {
+	afterEach(() => {
+		cleanup();
+		advanced.set(false);
+	});
 	const art = (i: number, path: string, states: ClusterState[]) =>
 		file(1_000_000 + i, `Review Artifacts/${path}`, states);
-
-	it("lists the artifacts first in a tinted folder, then a Files divider, then the PR's files", () => {
+	const tree = (artifacts: {
+		files: FileView[];
+		pending?: boolean;
+		failed?: string | null;
+	}) =>
 		render(
 			<FileTree
 				files={files}
 				unit="clusters"
 				current={null}
 				onSelect={() => {}}
-				artifacts={{
-					files: [art(0, "perf/report.md", ["unreviewed"])],
-					action: <button type="button">Attach</button>,
-					pending: false,
-					failed: null,
-				}}
+				artifacts={{ pending: false, failed: null, ...artifacts }}
 			/>,
 		);
-		const folder = document.querySelector(
-			"[data-artifacts-folder]",
-		) as HTMLElement;
-		expect(folder).not.toBeNull();
-		// Its own name, never merged with "perf".
-		expect(
-			within(folder).getByRole("button", { name: /^Review Artifacts/ }),
-		).toBeTruthy();
-		expect(within(folder).getByRole("button", { name: "Attach" })).toBeTruthy();
+
+	it("lists a title first, the artifacts as their own folders, then the Files title, then the PR's files", () => {
+		tree({ files: [art(0, "perf/report.md", ["unreviewed"])] });
+		const title = screen.getByTestId("tree-artifacts-title");
+		expect(title.textContent).toContain("Review Artifacts");
 		const divider = screen.getByTestId("tree-files-divider");
-		// The artifact's row is in the folder.
+		expect(divider.textContent).toContain("Files");
+		// The artifact's own folder ("perf") and file, no pseudo-folder row.
+		const section = screen.getByTestId("tree-artifacts");
 		expect(
-			within(folder)
+			within(section)
 				.getAllByTestId("tree-name")
-				.some((n) => n.textContent?.includes("report.md")),
-		).toBe(true);
+				.map((n) => n.textContent),
+		).toEqual(["perf", "report.md"]);
+		expect(
+			screen.queryByRole("button", { name: /^Review Artifacts/ }),
+		).toBeNull();
 		// Before the divider in document order; the PR's files after it.
 		expect(
-			folder.compareDocumentPosition(divider) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
+			title.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
 		const first = screen
 			.getAllByTestId("tree-name")
@@ -1778,47 +1780,34 @@ describe("FileTree's Review Artifacts folder (CAR-438)", () => {
 			divider.compareDocumentPosition(first as Node) &
 				Node.DOCUMENT_POSITION_FOLLOWING,
 		).toBeTruthy();
+		// No Upload in the tree: it is the list's.
+		expect(
+			screen.queryByRole("button", { name: "Upload Review Artifact" }),
+		).toBeNull();
 	});
 
-	it("while they load: a busy row in the folder's place, never no artifacts", () => {
-		render(
-			<FileTree
-				files={files}
-				unit="clusters"
-				current={null}
-				onSelect={() => {}}
-				artifacts={{ files: [], pending: true, failed: null }}
-			/>,
-		);
-		const row = document.querySelector("[data-artifacts-folder]");
-		expect(row?.getAttribute("aria-busy")).toBe("true");
+	it("while they load: a busy row under the title, never no artifacts", () => {
+		tree({ files: [], pending: true });
+		const section = screen.getByTestId("tree-artifacts");
 		expect(
-			within(row as HTMLElement).getByLabelText("Loading review artifacts"),
+			within(section).getByLabelText("Loading review artifacts"),
 		).toBeTruthy();
+		expect(screen.getByTestId("tree-artifacts-title").textContent).toContain(
+			"Review Artifacts",
+		);
 	});
 
-	it("without artifacts: no folder, no divider, Attach with the tree's tools", () => {
-		render(
-			<FileTree
-				files={files}
-				unit="clusters"
-				current={null}
-				onSelect={() => {}}
-				artifacts={{
-					files: [],
-					action: <button type="button">Attach</button>,
-					pending: false,
-					failed: null,
-				}}
-			/>,
-		);
-		expect(document.querySelector("[data-artifacts-folder]")).toBeNull();
-		expect(
-			within(screen.getByRole("toolbar", { name: "Folders" })).getByRole(
-				"button",
-				{ name: "Attach" },
-			),
-		).toBeTruthy();
+	it("without artifacts and Advanced off: no titles, the tree as ever", () => {
+		tree({ files: [] });
+		expect(screen.queryByTestId("tree-artifacts")).toBeNull();
+		expect(screen.queryByTestId("tree-artifacts-title")).toBeNull();
 		expect(screen.queryByTestId("tree-files-divider")).toBeNull();
+	});
+
+	it("without artifacts and Advanced on: the empty section, titled", () => {
+		advanced.set(true);
+		tree({ files: [] });
+		expect(screen.getByTestId("tree-artifacts-title")).toBeTruthy();
+		expect(screen.getByTestId("tree-files-divider")).toBeTruthy();
 	});
 });

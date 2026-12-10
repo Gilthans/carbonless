@@ -480,7 +480,7 @@ action, not a default.
 
 Artifacts (CAR-438) are files you or your agent attach to a commit of the
 review (screenshots, metrics, reports); they are never written to the branch
-or the PR. They show first in Files changed, in a Review Artifacts folder
+or the PR. They show first in Files changed, under a Review Artifacts title
 above the PR's files, and count in the same progress bar. Each works like any
 file (side by side, the image and Markdown views, find, marks), without
 threads: an artifact is no file of the PR, so there is nothing on GitHub to

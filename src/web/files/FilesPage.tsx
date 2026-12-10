@@ -72,7 +72,12 @@ import { ErrorMessage } from "../ui";
 import { useMedia, WIDE } from "../useMedia";
 import { useShownError } from "../useShownError";
 import { FilesVerdict } from "../verdict/FilesVerdict";
-import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	showInvisibles,
+	sideBySide,
+} from "../viewSettings";
 import {
 	type Address,
 	AddressSync,
@@ -187,7 +192,10 @@ import { requestConversationOpen } from "../agent/conversationLinks";
 import { ArtifactIcons, InconclusiveCount } from "../artifacts/ArtifactIcons";
 import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
 import { UploadButton } from "../artifacts/UploadButton";
-import { useArtifactFiles } from "../artifacts/useArtifactFiles";
+import {
+	artifactSectionsShown,
+	useArtifactFiles,
+} from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
 import { ReviewSourceProvider } from "./source";
 import { type Unit, useUnit } from "./unit";
@@ -925,6 +933,15 @@ export function FilesPage() {
 	const artView = artifacts.view;
 	const artRevision = artView?.revision;
 	const artFiles = useMemo(() => treeOrder(artifacts.files), [artifacts.files]);
+	// The Review Artifacts section (and the Files title after it): with
+	// artifacts, or under Advanced, where Upload is; else a files list only.
+	const advancedOn = advanced.use();
+	const artSections = artifactSectionsShown({
+		count: artFiles.length,
+		pending: false,
+		failed: artifacts.error !== null,
+		advanced: advancedOn,
+	});
 	// What is open is named by its own snapshot: the PR's files by the
 	// review's, an artifact by the artifacts'. A new one of either closes
 	// only its own files (a mark starting a patch set renews the artifacts'
@@ -2033,7 +2050,6 @@ export function FilesPage() {
 				artifacts.answered
 					? {
 							files: artFiles,
-							action: artView?.writable ? <UploadButton /> : undefined,
 							pending: artifacts.pending && artifacts.had,
 							failed: artifacts.error?.message ?? null,
 						}
@@ -2607,15 +2623,27 @@ export function FilesPage() {
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
-														{artView && artFiles.length > 0 && (
+														{artSections && (
 															<>
+																<h3
+																	data-testid="artifacts-heading"
+																	className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																>
+																	<FiligreeLabel label="Review Artifacts" />
+																</h3>
+																{advancedOn && artView?.writable && (
+																	<UploadButton />
+																)}
+																{artifacts.error && (
+																	<ErrorMessage error={artifacts.error} />
+																)}
 																{/* No threads on an artifact (source.tsx), its marks its own. */}
 																<ReviewSourceProvider value={ARTIFACTS_SOURCE}>
 																	{artFiles.map((file) => (
 																		<FileDiff
-																			key={`${artView.revision}:${file.index}`}
+																			key={`${artView?.revision}:${file.index}`}
 																			file={file}
-																			revision={artView.revision}
+																			revision={artView?.revision ?? ""}
 																			unit={unit}
 																			expanded={open === keyOf(file.index)}
 																			onExpandedChange={(expanded, auto) =>
@@ -2633,7 +2661,7 @@ export function FilesPage() {
 																			}
 																			readOnly={
 																				readOnly ||
-																				!artView.writable ||
+																				!artView?.writable ||
 																				file.artifact.unreadable
 																			}
 																			pathFind={find.pathOf(file.index)}

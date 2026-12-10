@@ -8,10 +8,9 @@ import {
 } from "../../shared/artifacts";
 import { ARTIFACTS_KEY, postArtifact } from "../api";
 import { SpinnerIcon } from "../Spinner";
-import { Tooltip } from "../Tooltip";
 
 /**
- * Attaches a file to the review (CAR-438): a file, its side (the head by
+ * Uploads a file to the review as a Review Artifact (CAR-438): a file, its side (the head by
  * default) and its path (the file's name by default). The path is checked
  * here as the server checks it (the server stays the authority); its
  * refusals (400, 413, 415) show in the panel, short.
@@ -31,9 +30,9 @@ function problem(file: File | null, path: string): string | null {
 const BUTTON =
 	"flex h-10 w-10 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent";
 
-/** The tree's size: a tree action's on a mouse, 40px on touch (principle 5). */
-const TREE_BUTTON =
-	"flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:w-10";
+/** Under the Review Artifacts title: a text button, 40px tall on touch (principle 5). */
+const UPLOAD_BUTTON =
+	"inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line-strong px-2.5 text-sm font-medium text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-10";
 
 export function UploadButton() {
 	const [open, setOpen] = useState(false);
@@ -71,21 +70,16 @@ export function UploadButton() {
 	};
 	return (
 		<div className="relative">
-			<Tooltip content="Attach a file" describe={false}>
-				{(trigger) => (
-					<button
-						type="button"
-						{...trigger}
-						aria-label="Attach a file"
-						aria-expanded={open}
-						aria-controls={open ? panelId : undefined}
-						onClick={() => (open ? close() : setOpen(true))}
-						className={TREE_BUTTON}
-					>
-						<UploadIcon size={16} aria-hidden />
-					</button>
-				)}
-			</Tooltip>
+			<button
+				type="button"
+				aria-expanded={open}
+				aria-controls={open ? panelId : undefined}
+				onClick={() => (open ? close() : setOpen(true))}
+				className={UPLOAD_BUTTON}
+			>
+				<UploadIcon size={16} aria-hidden />
+				Upload Review Artifact
+			</button>
 			{open && (
 				<dialog
 					ref={dialog}
@@ -113,7 +107,7 @@ export function UploadButton() {
 					>
 						<div className="flex items-center justify-between">
 							<h2 id={titleId} className="font-semibold text-ink">
-								Attach a file
+								Upload Review Artifact
 							</h2>
 							<button
 								type="button"
@@ -181,7 +175,7 @@ export function UploadButton() {
 							className="flex min-h-10 items-center justify-center gap-2 rounded-md bg-accent px-3 text-sm font-semibold text-canvas disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							{upload.isPending && <SpinnerIcon size={14} />}
-							Attach
+							Upload
 						</button>
 					</form>
 				</dialog>

@@ -7,7 +7,6 @@ import {
 	EyeIcon,
 	FileDirectoryIcon,
 	FoldIcon,
-	PaperclipIcon,
 	UnfoldIcon,
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
@@ -16,7 +15,10 @@ import { isArtifactIndex } from "../../shared/artifacts";
 import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
-import { ARTIFACTS_FOLDER } from "../artifacts/useArtifactFiles";
+import {
+	ARTIFACTS_FOLDER,
+	artifactSectionsShown,
+} from "../artifacts/useArtifactFiles";
 import { FiligreeLabel, SMALL_FLOURISH } from "../brand/Filigree";
 import type { FindMark } from "../code/Invisibles";
 import { LabeledIcon } from "../overview/parts";
@@ -24,7 +26,7 @@ import { Spinner, SpinnerIcon } from "../Spinner";
 import { Keys } from "../shortcuts";
 import { Tooltip, TooltipPath } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { ignoreWhitespace } from "../viewSettings";
+import { advanced, ignoreWhitespace } from "../viewSettings";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	buildTree,
@@ -586,19 +588,10 @@ interface Level {
  * Folding is view state only: the numbers and the meter never change with
  * it, and a folder with anything unreviewed never looks finished.
  */
-function FolderItem(
-	props: Level & {
-		folder: Folder;
-		/**
-		 * The Review Artifacts pseudo-folder (CAR-438): a folder like any
-		 * other, on a background of its own, with its action (Upload) beside it.
-		 */
-		pseudo?: { action?: ReactNode };
-	},
-) {
-	// What its children take: never the pseudo-folder's own parts.
-	const { pseudo, folder: _, ...level } = props;
-	const { folder, unit, folds } = props;
+function FolderItem(props: Level & { folder: Folder }) {
+	// What its children take: never the folder itself.
+	const { folder, ...level } = props;
+	const { unit, folds } = props;
 	const files = filesIn(folder);
 	// Only renamed files' old paths inside: a faded ghost with no numbers.
 	const ghost = files.length === 0;
@@ -642,8 +635,7 @@ function FolderItem(
 		<li
 			data-folder-group={folder.path}
 			style={{ marginLeft: `${props.depth * 0.75}rem` }}
-			data-artifacts-folder={pseudo ? "" : undefined}
-			className={`my-0.5 rounded-md border ${pseudo ? "border-violet/40 bg-violet/8" : "border-line"}`}
+			className="my-0.5 rounded-md border border-line"
 		>
 			<div className="flex items-center">
 				{/* The numbers are in the name already: the tooltip only shows them. */}
@@ -703,11 +695,9 @@ function FolderItem(
 							className={`flex w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-1 pointer-coarse:min-h-10 text-left text-sm text-muted transition-colors hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none ${
 								ghost
 									? "opacity-60"
-									: pseudo
-										? `bg-violet/10${p.done ? " shadow-[inset_2px_0_0_var(--color-ok-fill)]" : ""}`
-										: p.done
-											? "bg-ok/8 shadow-[inset_2px_0_0_var(--color-ok-fill)]"
-											: "bg-band"
+									: p.done
+										? "bg-ok/8 shadow-[inset_2px_0_0_var(--color-ok-fill)]"
+										: "bg-band"
 							}`}
 						>
 							<Chevron
@@ -715,13 +705,6 @@ function FolderItem(
 								aria-hidden
 								className="w-4 shrink-0 text-faint"
 							/>
-							{pseudo && (
-								<PaperclipIcon
-									size={14}
-									aria-hidden
-									className="shrink-0 text-violet"
-								/>
-							)}
 							<span
 								data-testid="tree-name"
 								className="min-w-0 truncate font-mono text-[0.8125rem]"
@@ -766,7 +749,6 @@ function FolderItem(
 						</button>
 					)}
 				</Tooltip>
-				{pseudo?.action}
 			</div>
 			{!folded && <Children {...level} nodes={folder.children} depth={1} />}
 		</li>
@@ -917,79 +899,82 @@ function TreeAction(props: {
 
 /** The review's artifacts in the tree (FileTree's `artifacts`). */
 export interface TreeArtifacts {
-	/** Their files, every shown path under the pseudo-folder. */
+	/** Their files, every shown path under ARTIFACTS_FOLDER. */
 	files: FileView[];
-	/** On the folder's row, beside it (Upload). */
-	action?: ReactNode;
-	/** Asked, not answered: a busy row in the folder's place, never none. */
+	/** Asked, not answered: a busy row under the title, never none. */
 	pending: boolean;
-	/** They couldn't be read: said in the folder's place, never none. */
+	/** They couldn't be read: said under the title, never none. */
 	failed: string | null;
 }
 
 /**
- * The divider between the artifacts and the PR's files: a small label
- * between the brand's flourishes (Filigree), as Home's sections have.
+ * A section's title in the tree: a small label between the brand's
+ * flourishes (Filigree), as Home's sections have.
  */
-function FilesDivider() {
+function SectionTitle(props: { label: string; testId: string }) {
 	return (
-		<li data-testid="tree-files-divider" className="mt-2 mb-1">
-			<h3 className="text-[11px] font-semibold tracking-[0.18em] text-label uppercase">
-				<FiligreeLabel label="Files" size={SMALL_FLOURISH} />
-			</h3>
-		</li>
+		<h3
+			data-testid={props.testId}
+			className="mt-2 mb-1 text-[11px] font-semibold tracking-[0.18em] text-label uppercase"
+		>
+			<FiligreeLabel label={props.label} size={SMALL_FLOURISH} />
+		</h3>
 	);
 }
 
-/** The Review Artifacts pseudo-folder (or its busy or failed row), then the divider. */
+/**
+ * The Review Artifacts section (a title, then the artifacts as a tree of
+ * their own folders; or its busy or failed row), then the Files title.
+ * Nothing when there are no artifacts and Advanced is off: the tree as
+ * ever, with no titles.
+ */
 function ArtifactsPart(props: {
 	artifacts: TreeArtifacts;
 	tree: Folder | null;
 	level: Level;
 }) {
 	const { artifacts, tree, level } = props;
-	const folder = tree?.children[0];
+	const advancedOn = advanced.use();
+	if (
+		!artifactSectionsShown({
+			count: artifacts.files.length,
+			pending: artifacts.pending,
+			failed: artifacts.failed !== null,
+			advanced: advancedOn,
+		})
+	) {
+		return null;
+	}
+	// The one top folder is the title's: what is under it shows as the tree.
+	const top = tree?.children[0];
 	const row = (content: ReactNode, busy?: boolean) => (
-		<li
-			data-artifacts-folder=""
-			aria-busy={busy || undefined}
-			className="my-0.5 flex min-h-8 items-center gap-1.5 rounded-md border border-violet/40 bg-violet/10 px-1 text-sm text-muted pointer-coarse:min-h-10"
-		>
-			<PaperclipIcon
-				size={14}
-				aria-hidden
-				className="ml-5 shrink-0 text-violet"
-			/>
-			<span className="min-w-0 flex-1 truncate font-mono text-[0.8125rem]">
-				{ARTIFACTS_FOLDER}
-			</span>
-			{content}
-			{artifacts.action}
-		</li>
-	);
-	const head = artifacts.failed ? (
-		row(
-			<LabeledIcon
-				icon={AlertIcon}
-				label={`Review artifacts couldn't be read: ${artifacts.failed}`}
-				className="text-bad"
-			/>,
-		)
-	) : artifacts.pending ? (
-		row(<Spinner label="Loading review artifacts" size={12} />, true)
-	) : folder?.kind === "folder" ? (
-		<FolderItem
-			{...level}
-			folder={folder.folder}
-			pseudo={{ action: artifacts.action }}
-		/>
-	) : null;
-	if (!head) return null;
-	return (
-		<ul data-testid="tree-artifacts">
-			{head}
-			<FilesDivider />
+		<ul>
+			<li
+				aria-busy={busy || undefined}
+				className="flex min-h-8 items-center px-2 text-sm text-muted"
+			>
+				{content}
+			</li>
 		</ul>
+	);
+	return (
+		<div data-testid="tree-artifacts">
+			<SectionTitle label={ARTIFACTS_FOLDER} testId="tree-artifacts-title" />
+			{artifacts.failed ? (
+				row(
+					<LabeledIcon
+						icon={AlertIcon}
+						label={`Review artifacts couldn't be read: ${artifacts.failed}`}
+						className="text-bad"
+					/>,
+				)
+			) : artifacts.pending ? (
+				row(<Spinner label="Loading review artifacts" size={12} />, true)
+			) : top?.kind === "folder" ? (
+				<Children {...level} nodes={top.folder.children} />
+			) : null}
+			<SectionTitle label="Files" testId="tree-files-divider" />
+		</div>
 	);
 }
 
@@ -1143,9 +1128,10 @@ export function FileTree(props: {
 	/** The Files / Threads tabs above the tree (Files changed's sidebar). */
 	tabs?: TreeTabs;
 	/**
-	 * The review's artifacts (CAR-438): a Review Artifacts pseudo-folder
-	 * first, then a divider, then the PR's files. None (no artifacts, and
-	 * none on their way): the tree as ever.
+	 * The review's artifacts (CAR-438): a Review Artifacts section first
+	 * (its title, then their folders), then the Files title, then the PR's
+	 * files. None (no artifacts, and none on their way, and Advanced off):
+	 * the tree as ever.
 	 */
 	artifacts?: TreeArtifacts;
 }) {
@@ -1186,7 +1172,12 @@ export function FileTree(props: {
 		[artFiles],
 	);
 	const allFolders = useMemo(
-		() => [...(artTree ? folderPaths(artTree) : []), ...folderPaths(tree)],
+		() => [
+			...(artTree?.children[0]?.kind === "folder"
+				? folderPaths(artTree.children[0].folder)
+				: []),
+			...folderPaths(tree),
+		],
 		[tree, artTree],
 	);
 	const everyFile = useMemo(
@@ -1218,13 +1209,7 @@ export function FileTree(props: {
 	const artifactsPart = artifacts && (
 		<ArtifactsPart artifacts={artifacts} tree={artTree} level={level} />
 	);
-	// No artifacts (and none on their way): the tree as ever, Upload with
-	// the tree's tools.
-	const uploadInBar =
-		artifacts && !artTree && !artifacts.pending && !artifacts.failed
-			? artifacts.action
-			: undefined;
-	const folderTools = (allFolders.length > 0 || filter || uploadInBar) && (
+	const folderTools = (allFolders.length > 0 || filter) && (
 		<div
 			role="toolbar"
 			aria-label="Folders"
@@ -1264,7 +1249,6 @@ export function FileTree(props: {
 					/>
 				</>
 			)}
-			{uploadInBar}
 		</div>
 	);
 	const treeNav = (

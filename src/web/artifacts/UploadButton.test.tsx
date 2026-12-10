@@ -44,14 +44,18 @@ const png = () =>
 describe("UploadButton", () => {
 	it("attaches a picked file at its name on the chosen side", async () => {
 		const { calls, user } = setup(() => json({ id: "v" }));
-		await user.click(screen.getByRole("button", { name: "Attach a file" }));
-		const dialog = screen.getByRole("dialog", { name: "Attach a file" });
+		await user.click(
+			screen.getByRole("button", { name: "Upload Review Artifact" }),
+		);
+		const dialog = screen.getByRole("dialog", {
+			name: "Upload Review Artifact",
+		});
 		await user.upload(within(dialog).getByLabelText("File"), png());
 		expect(
 			(within(dialog).getByLabelText("Path") as HTMLInputElement).value,
 		).toBe("shot.png");
 		await user.click(within(dialog).getByRole("radio", { name: "Base" }));
-		await user.click(within(dialog).getByRole("button", { name: "Attach" }));
+		await user.click(within(dialog).getByRole("button", { name: "Upload" }));
 		const post = calls.find((c) => c.init?.method === "POST");
 		expect(post?.url).toBe("/api/artifacts");
 		const form = post?.init?.body as FormData;
@@ -62,8 +66,12 @@ describe("UploadButton", () => {
 
 	it("refuses an unsafe path before asking the server", async () => {
 		const { calls, user } = setup(() => json({ id: "v" }));
-		await user.click(screen.getByRole("button", { name: "Attach a file" }));
-		const dialog = screen.getByRole("dialog", { name: "Attach a file" });
+		await user.click(
+			screen.getByRole("button", { name: "Upload Review Artifact" }),
+		);
+		const dialog = screen.getByRole("dialog", {
+			name: "Upload Review Artifact",
+		});
 		await user.upload(within(dialog).getByLabelText("File"), png());
 		const path = within(dialog).getByLabelText("Path");
 		await user.clear(path);
@@ -74,7 +82,7 @@ describe("UploadButton", () => {
 		expect(
 			(
 				within(dialog).getByRole("button", {
-					name: "Attach",
+					name: "Upload",
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(true);
@@ -85,10 +93,14 @@ describe("UploadButton", () => {
 		const { user } = setup(() =>
 			json({ error: "Not a file type artifacts take" }, 415),
 		);
-		await user.click(screen.getByRole("button", { name: "Attach a file" }));
-		const dialog = screen.getByRole("dialog", { name: "Attach a file" });
+		await user.click(
+			screen.getByRole("button", { name: "Upload Review Artifact" }),
+		);
+		const dialog = screen.getByRole("dialog", {
+			name: "Upload Review Artifact",
+		});
 		await user.upload(within(dialog).getByLabelText("File"), png());
-		await user.click(within(dialog).getByRole("button", { name: "Attach" }));
+		await user.click(within(dialog).getByRole("button", { name: "Upload" }));
 		expect((await within(dialog).findByRole("alert")).textContent).toContain(
 			"Not a file type artifacts take",
 		);

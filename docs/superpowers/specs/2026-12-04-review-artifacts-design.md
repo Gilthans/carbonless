@@ -29,12 +29,14 @@ commit including the merge base, without touching git history.
 5. Interdiff first-class (principle 9): the since view diffs the old head's
    artifacts against the new head's.
 6. Inside **Files changed** (the owner's call, 2026-12-09, replacing a tab of
-   their own): a **Review Artifacts** pseudo-folder, always first in the file
-   list, then a separator, then the PR's files; one progress bar counting
-   both.
+   their own): a **Review Artifacts** section, always first in the file
+   list and in the list of diffs, titled with the brand's filigree, then a
+   **Files** title, then the PR's files; one progress bar counting both. With
+   no artifacts and Advanced off, no titles: a files list only.
 7. Never merged: nothing is written to the PR branch, the PR or the repo.
-8. Ways in, first release: an upload button on the Review Artifacts folder
-   and an agent (MCP) tool.
+8. Ways in, first release: an **Upload Review Artifact** button under the
+   section's title (only with Advanced on; with no artifacts the section
+   shows empty, with the button) and an agent (MCP) tool.
 
 ## Non-goals
 
@@ -79,9 +81,13 @@ folder (openable, number or lines inside, etc), but it should have some
 design element making it distinct ... Artifacts should always appear first
 ... with a separator ... indicating when the artifacts end and the files
 begin. The progress bar should count both"). The file tree's first entry
-is a **Review Artifacts** folder (by attached path inside; versions on
-commits the review never saw under `Other commits/<commit>/`), on a
-background of its own, then a titled divider, then the PR's files. Each
+is a **Review Artifacts** title (filigree), then the artifacts as folders
+and files of their own (by attached path; versions on commits the review
+never saw under `Other commits/<commit>/`; no collapsing of the section),
+then a **Files** title, then the PR's files. The list of diffs has the same
+two titles. (The owner, 2026-12-10: "a title with a filigree ... the upload
+button should move out ... if advanced is turned off, and there's no
+artifact, it should look like it did before".) Each
 artifact is an ordinary file of the page: the same header, diffs inline
 or side by side, renderers (images, Markdown), Ignore whitespace, find,
 selection bar, shortcuts, marks, and the next-unreviewed order (artifacts
@@ -93,8 +99,8 @@ a thread. A file is present on a side or not, as any file (the owner,
 who attached it, "Possibly outdated" (yellow, the patch set and commit it
 was attached on) on a side carried from an earlier commit, not shared,
 unreadable, unchanged since the since view's patch set; and the yellow
-Inconclusive review chip on a carried mark. The upload button sits on the
-Review Artifacts folder. An artifact on one side only reads as added or
+Inconclusive review chip on a carried mark. The upload button sits under the
+Review Artifacts title in the list of diffs, with Advanced on. An artifact on one side only reads as added or
 removed. A path that exists only on a carried side still appears.
 
 **Coverage.** Artifact lines are marked like file lines (reviewed,

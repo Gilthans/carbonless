@@ -29,6 +29,22 @@ import { artifactsSyncFor } from "./artifactsSync";
 /** The pseudo-folder every artifact's shown path is under. */
 export const ARTIFACTS_FOLDER = "Review Artifacts";
 
+/**
+ * Whether the Review Artifacts section (its title, and the Files title
+ * after it) shows, in the tree and in the list alike: with artifacts (or
+ * while they load, or when they failed to), and, with none, only under
+ * Advanced (where Upload lives, so the section is never missing then).
+ * With none and Advanced off, the page is as it was: a files list only.
+ */
+export function artifactSectionsShown(a: {
+	count: number;
+	pending: boolean;
+	failed: boolean;
+	advanced: boolean;
+}): boolean {
+	return a.count > 0 || a.pending || a.failed || a.advanced;
+}
+
 /** Files with something to read: the ones its progress counts. */
 const countedOf = (files: readonly FileView[]): FileView[] =>
 	files.filter((f) => f.clusters.length > 0);
