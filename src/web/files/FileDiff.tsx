@@ -816,10 +816,8 @@ export function FileDiff(props: {
 	const hunkData = linesHidden ? null : (hunks.data ?? null);
 	// Opened by a move-on, its lines (or what shows instead) arrive under the
 	// pointer once read: just as unseen, so they restart the wait for marks.
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
-		expanded && !hunksPending,
-	);
+	const bodyIn = expanded && !hunksPending;
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	const { save: saveStates } = useSetStates();
 	// The header's status icon: where a finish blooms (FileBloom).
 	const statusEl = useRef<HTMLSpanElement>(null);
@@ -1576,9 +1574,7 @@ export function FileDiff(props: {
 			data-path={file.path}
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className={`overflow-clip rounded-lg border bg-surface ${
 				shown.done ? "border-ok-fill/50" : "border-line"
 			}`}
@@ -2240,6 +2236,20 @@ function FileMarkActions(props: {
 }
 
 /**
+ * `data-marks-from`, for tests to wait on: when the file takes marks
+ * again, or "pending" while it's open with its body still on its way,
+ * since the body's arrival restarts the wait (useMarksWait). Never a time
+ * that has passed while a later one is still to come.
+ */
+function marksFrom(
+	until: number | undefined,
+	bodyPending: boolean,
+): string | undefined {
+	if (until === undefined) return undefined;
+	return bodyPending ? "pending" : String(Math.ceil(until));
+}
+
+/**
  * When a file opened by a move-on takes marks again: `until`, or later
  * once its lines (or what shows instead: `bodyIn`) arrive under the
  * pointer, just as unseen, restarting the wait (UNDO_ARM_MS from then).
@@ -2363,12 +2373,11 @@ export function GoneFile(props: {
 		),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
+	const bodyIn =
 		expanded &&
-			!hunks.isPending &&
-			!(markdown && documentLength > 0 && documentLines.isPending),
-	);
+		!hunks.isPending &&
+		!(markdown && documentLength > 0 && documentLines.isPending);
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	// Rendered places the file's threads itself, as FileDiff does: each
 	// under the block holding its line (the hunks and the document), a line
 	// only the compared patch set had on its removed block (CAR-256). Until
@@ -2529,9 +2538,7 @@ export function GoneFile(props: {
 			data-renderer={renderer}
 			aria-label={props.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
 			{/* The full diff's header splash too (principle 9), same seed. */}
