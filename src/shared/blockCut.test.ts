@@ -550,7 +550,7 @@ describe("cutAtBlocks cost", () => {
 			},
 		);
 		console.info(
-			`cutAtBlocks 16,000 items: ${best} µs, ${ratio.toFixed(2)}x four runs of 4,000 (${ref} µs)`,
+			`cutAtBlocks 16,000 items: ${best} µs against ${ref} µs for four runs of 4,000 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});

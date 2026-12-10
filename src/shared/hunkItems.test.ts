@@ -316,7 +316,7 @@ describe("hunkItems", () => {
 				},
 			);
 			console.info(
-				`hunkItems 40 costliest group stretches: ${best} µs, ${ratio.toFixed(2)}x tokenizing and ${grouped} stretches' word steps (${ref} µs)`,
+				`hunkItems 40 costliest group stretches: ${best} µs against ${ref} µs for tokenizing and ${grouped} stretches' word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},

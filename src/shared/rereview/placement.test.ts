@@ -1782,7 +1782,7 @@ describe("a replaced hunk's CPU (CAR-95)", () => {
 			() => placeThread(thread(25), () => N),
 		);
 		console.info(
-			`range 1-${N}: ${best} µs, ${ratio.toFixed(2)}x one line (${ref} µs)`,
+			`range 1-${N}: ${best} µs against ${ref} µs for one line (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		// Measured 1.4x on the devbox; with no memo per line, both ends
 		// walked and each line re-tokenized per score: 24x.
@@ -1799,7 +1799,7 @@ describe("a replaced hunk's CPU (CAR-95)", () => {
 			() => placeThread(thread(25), () => N),
 		);
 		console.info(
-			`8 threads on one hunk: ${best} µs, ${ratio.toFixed(2)}x one (${ref} µs)`,
+			`8 threads on one hunk: ${best} µs against ${ref} µs for one (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		// Measured 1.1x; the pairings memoized per thread instead: 8.9x.
 		expect(ratio).toBeLessThan(3);
@@ -1913,7 +1913,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			for (let i = 0; i < 4; i++) placeIn(small)();
 		});
 		console.info(
-			`move search, 1600 lines: ${best} µs, ${ratio.toFixed(2)}x four of 400 (${ref} µs)`,
+			`move search, 1600 lines: ${best} µs against ${ref} µs for four of 400 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -1937,7 +1937,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			},
 		);
 		console.info(
-			`${threadsOf(big).length} threads on 1600 lines: ${best} µs, ${ratio.toFixed(2)}x four of 400 (${ref} µs)`,
+			`${threadsOf(big).length} threads on 1600 lines: ${best} µs against ${ref} µs for four of 400 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -1978,7 +1978,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			},
 		);
 		console.info(
-			`near-copies, block of 160: ${best} µs, ${ratio.toFixed(2)}x four of 40 (${ref} µs)`,
+			`near-copies, block of 160: ${best} µs against ${ref} µs for four of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -2582,7 +2582,7 @@ describe("an edit out of order in its hunk reads as the same edit in order (CAR-
 			for (let i = 0; i < 4; i++) run(small)();
 		});
 		console.info(
-			`edits out of order, 160 functions: ${best} µs, ${ratio.toFixed(2)}x four of 40 (${ref} µs)`,
+			`edits out of order, 160 functions: ${best} µs against ${ref} µs for four of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});

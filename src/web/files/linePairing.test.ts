@@ -193,7 +193,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`lineSimilarity 1000 tokens: ${best} µs, ${ratio.toFixed(2)}x tokenizing and 31,250 plain word steps (${ref} µs)`,
+				`lineSimilarity 1000 tokens: ${best} µs against ${ref} µs for tokenizing and 31,250 plain word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
@@ -215,7 +215,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`lineSimilarity 100,000 chars: ${best} µs, ${ratio.toFixed(2)}x four of 25,000 (${ref} µs)`,
+				`lineSimilarity 100,000 chars: ${best} µs against ${ref} µs for four of 25,000 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(2);
 		},
@@ -269,7 +269,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`alignCluster 50x50 of 192 tokens: ${best} µs, ${ratio.toFixed(2)}x tokenizing and 2.88M plain word steps (${ref} µs)`,
+				`alignCluster 50x50 of 192 tokens: ${best} µs against ${ref} µs for tokenizing and 2.88M plain word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
@@ -308,7 +308,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`alignCluster 1x2500: ${best} µs, ${ratio.toFixed(2)}x as 50 clusters of 1x50 (${ref} µs)`,
+				`alignCluster 1x2500: ${best} µs against ${ref} µs for as 50 clusters of 1x50 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(2);
 		},
@@ -332,7 +332,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`alignCluster over ALIGN_WORD_OPS: ${best} µs, ${ratio.toFixed(2)}x tokenizing the lines (${ref} µs)`,
+				`alignCluster over ALIGN_WORD_OPS: ${best} µs against ${ref} µs for tokenizing the lines (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
@@ -354,7 +354,7 @@ describe("alignCluster", () => {
 				},
 			);
 			console.info(
-				`alignCluster over ALIGN_CHARS: ${best} µs, ${ratio.toFixed(3)}x tokenizing the lines (${ref} µs)`,
+				`alignCluster over ALIGN_CHARS: ${best} µs against ${ref} µs for tokenizing the lines (bests); asserted ratio ${ratio.toFixed(3)}x`,
 			);
 			expect(ratio).toBeLessThan(0.5);
 		},
@@ -989,7 +989,7 @@ describe("alignGroups", () => {
 				},
 			);
 			console.info(
-				`alignGroups worst stretch: ${best} µs, ${ratio.toFixed(2)}x tokenizing and ${ops} plain word steps (${ref} µs)`,
+				`alignGroups worst stretch: ${best} µs against ${ref} µs for tokenizing and ${ops} plain word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
@@ -1023,7 +1023,7 @@ describe("alignGroups", () => {
 				},
 			);
 			console.info(
-				`alignGroups 1x80: ${best} µs, ${ratio.toFixed(2)}x four of 1x20 (${ref} µs)`,
+				`alignGroups 1x80: ${best} µs against ${ref} µs for four of 1x20 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(2);
 		},

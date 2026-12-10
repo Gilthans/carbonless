@@ -1270,7 +1270,7 @@ describe("similarity pairing's cost in Find (Ignore whitespace off)", () => {
 				},
 			);
 			console.info(
-				`Find over 40 worst clusters (Ignore whitespace off): ${best} µs, ${ratio.toFixed(2)}x unpaired search, tokenizing 4 clusters and their word steps (${ref} µs)`,
+				`Find over 40 worst clusters (Ignore whitespace off): ${best} µs against ${ref} µs for unpaired search, tokenizing 4 clusters and their word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
@@ -1526,7 +1526,7 @@ describe("findInPr over split and joined lines (CAR-130)", () => {
 				},
 			);
 			console.info(
-				`Find over 40 costliest group stretches: ${best} µs, ${ratio.toFixed(2)}x unpaired search, tokenizing and one stretch's word steps (${ref} µs)`,
+				`Find over 40 costliest group stretches: ${best} µs against ${ref} µs for unpaired search, tokenizing and one stretch's word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},
