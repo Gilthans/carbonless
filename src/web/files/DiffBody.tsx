@@ -121,7 +121,7 @@ import {
 	READ_ONLY_TIP,
 	UNTICK_TO_CROSS,
 } from "./ClusterControls";
-import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
+import { type CellLine, CODE_CELL, cellLine, LINE_CELL } from "./codeSpan";
 import { contextRanges, rangesKeyOf } from "./contextRanges";
 import { FullDiffLink, type FullDiffTarget } from "./FullDiffLink";
 import {
@@ -151,10 +151,14 @@ import {
 import {
 	codeCellsIn,
 	getPicks,
+	type PickedLine,
 	type Picks,
 	picked,
 	pickKey,
 	pickRange,
+	pickRecords,
+	type RecordOf,
+	samePicks,
 	setPicks,
 	usePicks,
 	useSplitPreview,
@@ -164,6 +168,7 @@ import {
 	cellsOf,
 	isHeaderLine,
 	pairShowsChange,
+	rowLines,
 	rowName,
 } from "./renderers/table/csv";
 import {
@@ -1305,6 +1310,8 @@ function CodeCell(props: {
 			{...(tableCells || tableState?.status === "pending"
 				? {}
 				: { [CODE_CELL]: "" })}
+			// Its line, as picks and the bar find it, in either view (LINE_CELL).
+			data-line-cell=""
 			data-side={props.side}
 			data-len={line.text.length}
 			data-hunk={props.hunk}
@@ -2429,6 +2436,12 @@ function MergedCells(props: {
 			<td
 				data-testid="code"
 				data-side={right ? "RIGHT" : "LEFT"}
+				// The row's line, as picks and the bar find it (LINE_CELL,
+				// CAR-516): a pair's or an unchanged line's RIGHT one, as Text.
+				data-line-cell=""
+				data-hunk={props.hunk}
+				data-order={(right ?? left)?.order}
+				data-len={(right ?? left)?.line.text.length}
 				data-csv-raw={asText && table ? "" : undefined}
 				className={`whitespace-pre ${bubblePad(count)} ${bg} ${mark}`}
 			>
@@ -4691,8 +4704,8 @@ function landingCell(root: Element, at: LineRef) {
 	);
 	const cell =
 		row?.querySelector(
-			`[${CODE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
-		) ?? row?.querySelector(`[${CODE_CELL}]`);
+			`[${LINE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
+		) ?? row?.querySelector(`[${LINE_CELL}]`);
 	return cell ? cellLine(cell) : null;
 }
 
@@ -5588,12 +5601,17 @@ function usePicker(
 	// The file's code cells top down, one per line and side: a context line
 	// shown twice (side by side) is one pick.
 	const cells = useCallback(() => codeCellsIn(scroller.current), [scroller]);
+	const tableState = useContext(TableContext);
+	const table = tableState?.status === "ready" ? tableState.table : null;
+	const recordOf: RecordOf | null = table
+		? (l) => rowLines(table, l.side === "LEFT" ? "old" : "new", l.line)
+		: null;
 	const targetOf = (el: Element) => {
 		const row = el.closest("tr");
 		const side = el.closest("td")?.getAttribute("data-side");
 		const cell =
-			row?.querySelector(`[${CODE_CELL}][data-side="${side}"]`) ??
-			row?.querySelector(`[${CODE_CELL}]`);
+			row?.querySelector(`[${LINE_CELL}][data-side="${side}"]`) ??
+			row?.querySelector(`[${LINE_CELL}]`);
 		return cell ? cellLine(cell) : null;
 	};
 	// Side by side, picks with the number column their focus was picked
@@ -5603,6 +5621,12 @@ function usePicker(
 		next && view === "side-by-side"
 			? { ...next, column: sideOf(column) }
 			: next;
+	// The Table view picks whole rows (CAR-516): a number picks its row's
+	// every line (a quoted cell's line breaks), a range widens to rows.
+	const range = (anchor: PickedLine, focus: PickedLine) =>
+		recordOf
+			? pickRecords(cells(), anchor, focus, recordOf)
+			: pickRange(cells(), anchor, focus);
 	const pickTo = (t: CellLine, extend: boolean, column: Element) => {
 		const cur = getPicks();
 		const mine = cur?.path === t.path ? cur : null;
@@ -5614,20 +5638,15 @@ function usePicker(
 			// A link's pick: a click on it brings the bar, the pick kept.
 			setPicks({ ...mine, quiet: undefined });
 		} else if (extend && mine) {
-			setPicks(
-				withColumn(pickRange(cells(), mine.anchor, picked(t)), column) ?? mine,
-			);
-		} else if (
-			mine?.lines.length === 1 &&
-			pickKey(mine.anchor) === pickKey(t)
-		) {
+			setPicks(withColumn(range(mine.anchor, picked(t)), column) ?? mine);
+		} else if (mine && samePicks(mine, range(picked(t), picked(t)))) {
 			// Its number again clears it; a context line's other number
 			// (side by side) moves it to that column (none yet: its focus's).
 			const moved = withColumn(mine, column);
 			const was = mine.column ?? mine.focus.side;
 			setPicks(!moved?.column || moved.column === was ? null : moved);
 		} else {
-			setPicks(withColumn(pickRange(cells(), picked(t), picked(t)), column));
+			setPicks(withColumn(range(picked(t), picked(t)), column));
 		}
 		// Picked lines, not text: one or the other makes the span.
 		window.getSelection()?.removeAllRanges();
@@ -5662,10 +5681,7 @@ function usePicker(
 			const cur = getPicks();
 			if (!t || cur?.path !== t.path) return;
 			setPicks(
-				withColumn(
-					pickRange(cells(), cur.anchor, picked(t)),
-					e.currentTarget,
-				) ?? cur,
+				withColumn(range(cur.anchor, picked(t)), e.currentTarget) ?? cur,
 			);
 		},
 		onClick: (e) => {
@@ -5728,7 +5744,7 @@ function usePicker(
 			if (!from || !to) return;
 			const cur = getPicks();
 			const anchor = cur?.path === from.path ? cur.anchor : picked(from);
-			setPicks(withColumn(pickRange(cells(), anchor, picked(to)), next));
+			setPicks(withColumn(range(anchor, picked(to)), next));
 		},
 		onFocus: (stop) => setFocused({ shown, stop }),
 	};

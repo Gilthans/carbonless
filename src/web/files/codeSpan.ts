@@ -44,6 +44,13 @@ import type { CodeSpan } from "./selectionActions";
 
 export const CODE_CELL = "data-code-cell";
 
+/**
+ * Every row's line cell, its characters mapped (CODE_CELL) or not (a Table
+ * view row's cells): what line picks, the selection bar and a link's
+ * landing find a line by (CAR-516: a Table row's number picks it too).
+ */
+export const LINE_CELL = "data-line-cell";
+
 /** A Table view's value: a piece of its line (CAR-510). */
 const CSV_VALUE = "data-csv-value";
 

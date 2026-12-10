@@ -1070,3 +1070,191 @@ test("the since view: a selection in a cell comments on its line, spans and term
 		.toBe("2.00");
 	await expectNoPageOverflow(page);
 });
+
+/*
+ * A row's number picks the whole row (CAR-516): Comment and Ask agent on
+ * it, as Text's line numbers; a multi-line record is all of its lines.
+ */
+
+/** The review threads the fake gh holds, as GitHub anchors them. */
+function postedSpans(p: { scenarioPath: string; number: number }) {
+	const sc = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	return (
+		(sc.prs[p.number]?.graphql?.reviewThreads ?? []) as {
+			originalLine: number | null;
+			originalStartLine: number | null;
+			diffSide: string;
+			comments: { nodes: { body: string }[] };
+		}[]
+	).map((t) => ({
+		startLine: t.originalStartLine,
+		line: t.originalLine,
+		side: t.diffSide,
+		body: (t.comments.nodes[0]?.body ?? "").replace(/\s*<!--[\s\S]*$/, ""),
+	}));
+}
+
+/** A row's number cell on `side` (`new`/`old`), by its line there. */
+const numberAt = (section: Locator, side: "new" | "old", n: number) =>
+	(side === "new" ? atNew(section, n) : atOld(section, n)).locator(
+		`td[data-testid="${side}"]`,
+	);
+
+/** Picks a number: a tap on a phone, else a click (Shift extends). */
+async function pickNumber(cell: Locator, isMobile: boolean, extend = false) {
+	if (isMobile) await cell.tap();
+	else await cell.click(extend ? { modifiers: ["Shift"] } : undefined);
+}
+
+/** Comments `body` on the picked rows from the bar; it shows as a thread. */
+async function commentOnPick(page: Page, section: Locator, body: string) {
+	await selectionBar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = section.getByTestId("new-thread");
+	const box = composer.getByRole("textbox", { name: "Comment" });
+	await box.fill(body);
+	await box.press("Control+Enter");
+	await expect(
+		section.getByTestId("files-thread").filter({ hasText: body }),
+	).toBeVisible();
+}
+
+test("a row's number picks the whole row: a two-line record from its number or its ↳, the header, a range by rows; Comment posts on all its lines", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openTable(page);
+	const picked = section.locator("tr[data-picked]");
+	// Row 16 is new lines 17 and 18 (its note "two\nlines").
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(2);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await expect(atNew(section, 18)).toHaveAttribute("data-picked");
+	await expect(selectionBar(page)).toBeVisible();
+	// Its number again: the pick is gone.
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(0);
+	// Its ↳ (keyboard: the button, named for the row) picks the same row.
+	await numberAt(section, "new", 18).getByRole("button").focus();
+	await page.keyboard.press("Enter");
+	await expect(picked).toHaveCount(2);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	// A range from row 15 to the ↳ takes row 16 whole.
+	await pickNumber(numberAt(section, "new", 16), isMobile);
+	await pickNumber(numberAt(section, "new", 18), isMobile, true);
+	await expect(picked).toHaveCount(3);
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	// Upwards from the ↳ to row 17 below: still row 16 whole, and 17.
+	await pickNumber(numberAt(section, "new", 19), isMobile);
+	await pickNumber(numberAt(section, "new", 18), isMobile, true);
+	await expect(picked).toHaveCount(3);
+	await expect(atNew(section, 17)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	// The ↳ alone, then Comment: the record's two lines post.
+	await pickNumber(numberAt(section, "new", 18), isMobile);
+	await commentOnPick(page, section, "Two lines?");
+	// The header row, `#`.
+	await pickNumber(numberAt(section, "new", 1), isMobile);
+	await expect(picked).toHaveCount(1);
+	await commentOnPick(page, section, "Header?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([
+			{ startLine: 17, line: 18, side: "RIGHT", body: "Two lines?" },
+			{ startLine: null, line: 1, side: "RIGHT", body: "Header?" },
+		]);
+	// The threads sit under the rows, the table's columns kept.
+	await expectNoPageOverflow(page);
+});
+
+test("side by side: each side's number picks its own side's row; a Comment from the old one posts LEFT", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sideBySide(page, true);
+	const section = await openTable(page);
+	// The picked numbers (a picked code cell is marked too).
+	const picked = section.locator(
+		'td[data-testid="old"][data-picked], td[data-testid="new"][data-picked]',
+	);
+	// Row 16: old line 18 on the left, new lines 17-18 on the right.
+	await pickNumber(numberAt(section, "new", 17), isMobile);
+	await expect(picked).toHaveCount(2);
+	await expect(numberAt(section, "new", 18)).toHaveAttribute("data-picked");
+	await page.keyboard.press("Escape");
+	await expect(picked).toHaveCount(0);
+	await pickNumber(numberAt(section, "old", 18), isMobile);
+	await expect(picked).toHaveCount(1);
+	await expect(numberAt(section, "old", 18)).toHaveAttribute("data-picked");
+	await commentOnPick(page, section, "Old row?");
+	await pickNumber(numberAt(section, "new", 18), isMobile);
+	await expect(picked).toHaveCount(2);
+	await commentOnPick(page, section, "New row?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([
+			{ startLine: null, line: 18, side: "LEFT", body: "Old row?" },
+			{ startLine: 17, line: 18, side: "RIGHT", body: "New row?" },
+		]);
+	await expectNoPageOverflow(page);
+});
+
+test("the since view: a row's number picks its whole row there too, and Comment posts on its lines", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const first = await openTable(page);
+	await marksReady(page, first);
+	await first.getByRole("button", { name: "Mark remaining reviewed" }).click();
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Row 16's two-line note changes.
+	p.moveHead({
+		message: "renote",
+		files: { [CSV]: PS1.replace('"two\nlines"', '"three\nlines"') },
+	});
+	await page.reload();
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		GIT_WAIT,
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		page
+			.getByTestId("ps-node-ps1")
+			.getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await fileSection(page, CSV)
+		.getByRole("button", { name: "Expand file" })
+		.click();
+	const since = await openTable(page);
+	await pickNumber(numberAt(since, "new", 18), isMobile);
+	await expect(since.locator("tr[data-picked]")).toHaveCount(2);
+	await expect(atNew(since, 17)).toHaveAttribute("data-picked");
+	await commentOnPick(page, since, "Three?");
+	await expect
+		.poll(() => postedSpans(p))
+		.toEqual([{ startLine: 17, line: 18, side: "RIGHT", body: "Three?" }]);
+	await expectNoPageOverflow(page);
+});

@@ -15,6 +15,7 @@ import {
 	placeCells,
 	rawAt,
 	rawChanged,
+	rowLines,
 	rowName,
 	spanOfRuns,
 	spanRuns,
@@ -667,5 +668,32 @@ describe("a line's spans in its cells, and a cell's characters in its line (CAR-
 		expect(back.escapes).toEqual([204]);
 		// Running on from `at`: none.
 		expect(spanRuns({ at: 2 }, 5)).toBeUndefined();
+	});
+});
+
+describe("rowLines: a line's whole row (CAR-516)", () => {
+	const t = buildTable(
+		{
+			old: ['id,"long', 'name"', "1,a", '2,"x', "y", 'z"'],
+			new: ["id,note", "1,a", '2,"two', 'lines"', "3,c"],
+		},
+		",",
+	);
+	if (!t) throw new Error("no table");
+	it("a one-line row is that line", () => {
+		expect(rowLines(t, "new", 2)).toEqual({ first: 2, last: 2 });
+		expect(rowLines(t, "new", 5)).toEqual({ first: 5, last: 5 });
+	});
+	it("a multi-line row is every line of it, from its first or a later one", () => {
+		expect(rowLines(t, "new", 3)).toEqual({ first: 3, last: 4 });
+		expect(rowLines(t, "new", 4)).toEqual({ first: 3, last: 4 });
+		expect(rowLines(t, "old", 5)).toEqual({ first: 4, last: 6 });
+	});
+	it("the header row, one line or several", () => {
+		expect(rowLines(t, "new", 1)).toEqual({ first: 1, last: 1 });
+		expect(rowLines(t, "old", 2)).toEqual({ first: 1, last: 2 });
+	});
+	it("a line the parse hasn't: none", () => {
+		expect(rowLines(t, "new", 9)).toBeNull();
 	});
 });

@@ -21,8 +21,8 @@ import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { advanced, sideBySide } from "../viewSettings";
 import {
-	CODE_CELL,
 	cellLine,
+	LINE_CELL,
 	type NoLine,
 	noLineIn,
 	onGithub,
@@ -65,7 +65,7 @@ function tableRows(path: string): SplitLine[][] {
 	for (const tr of document.querySelectorAll('tr[data-testid="diff-line"]')) {
 		if (tr.closest("[data-path]")?.getAttribute("data-path") !== path) continue;
 		out.push(
-			[...tr.querySelectorAll(`[${CODE_CELL}]`)].flatMap((cell) => {
+			[...tr.querySelectorAll(`[${LINE_CELL}]`)].flatMap((cell) => {
 				const c = cellLine(cell);
 				if (!c) return [];
 				return [
@@ -463,7 +463,7 @@ const ofPicks = (
 	const rowOf = (line: number, side: string) =>
 		document
 			.querySelector(
-				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${CODE_CELL}][data-side="${side}"]`,
+				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${LINE_CELL}][data-side="${side}"]`,
 			)
 			?.closest("tr") ?? null;
 	const firstRow = rowOf(head.line, head.side);
