@@ -1,5 +1,6 @@
 import { availableParallelism } from "node:os";
 import { defineConfig, devices } from "@playwright/test";
+import { parseShard, shardMatchers } from "./scripts/e2e-shards.mjs";
 import { queuedWorkers, requireQueue } from "./scripts/queue-guard.mjs";
 import { startTraceRun } from "./test/trace-run";
 
@@ -64,7 +65,7 @@ export default defineConfig({
 	// persistent Chromium context of their own (extension/e2e/fixtures.ts):
 	// desktop only, as Chrome on phones runs no extensions. Its section's
 	// layout on a phone is e2e/extension-settings.spec.ts's.
-	projects: [
+	projects: shard([
 		{ name: "chromium", use: { ...devices["Desktop Chrome"] } },
 		...(process.env.CRB_NO_PHONE === "1"
 			? []
@@ -74,5 +75,23 @@ export default defineConfig({
 			testDir: "extension/e2e",
 			use: { ...devices["Desktop Chrome"] },
 		},
-	],
+	]),
 });
+
+/**
+ * With $CRB_E2E_SHARD (`i/n`, set by scripts/e2e.mjs from `--shard`), each
+ * project keeps only its spec files in shard i, the shards cut to about
+ * equal measured time (scripts/e2e-shards.mjs, CAR-524).
+ */
+function shard<P extends { name: string; testDir?: string }>(projects: P[]) {
+	const value = process.env.CRB_E2E_SHARD;
+	if (!value) return projects;
+	const { index, count } = parseShard(value);
+	const matchers = shardMatchers(
+		import.meta.dirname,
+		projects.map((p) => ({ name: p.name, testDir: p.testDir ?? "e2e" })),
+		index,
+		count,
+	);
+	return projects.map((p) => ({ ...p, testMatch: matchers[p.name] }));
+}

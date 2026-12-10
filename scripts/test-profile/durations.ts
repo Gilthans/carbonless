@@ -1,5 +1,10 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+	E2E_DURATIONS_FILE,
+	readE2eDurations,
+	unitKey,
+} from "../e2e-shards.mjs";
 import type { Span } from "./load";
 import { DURATIONS_FILE, type Durations, readDurations } from "./sequencer.mjs";
 
@@ -20,6 +25,32 @@ export function fileDurations(spans: Span[]): Durations {
 		out.set(file, Math.max(out.get(file) ?? 0, ms));
 	}
 	return Object.fromEntries([...out].sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/**
+ * Each (project, spec file)'s test time in an e2e run, the sum of its
+ * tests' spans (e2e/trace-reporter.ts), rounded to 100 ms, keyed
+ * `<project> <file>` (scripts/e2e-shards.mjs) and sorted. What the shards
+ * are cut by: the work a file brings, whichever worker runs it.
+ */
+export function e2eDurations(spans: Span[]): Durations {
+	const out = new Map<string, number>();
+	for (const s of spans) {
+		if (s.service !== "e2e" || s.attrs["crb.kind"] !== "test") continue;
+		const file = s.attrs["test.file"];
+		const project = s.attrs["test.project"];
+		if (typeof file !== "string" || typeof project !== "string") continue;
+		const key = unitKey(project, file.replaceAll("\\", "/"));
+		out.set(key, (out.get(key) ?? 0) + (s.endMs - s.startMs));
+	}
+	return Object.fromEntries(
+		[...out]
+			.map(([k, ms]): [string, number] => [
+				k,
+				Math.max(100, Math.round(ms / 100) * 100),
+			])
+			.sort(([a], [b]) => (a < b ? -1 : 1)),
+	);
 }
 
 /**
@@ -105,30 +136,38 @@ function formatChanges(changes: RefreshCheck["changes"], top = 10): string {
 }
 
 /**
- * Writes the hint list the sequencer reads, after checkRefresh (throwing
- * its problems unless `force`); returns the run's file count and the
- * biggest changes, for printing.
+ * Writes the list a run refreshes, after checkRefresh (throwing its
+ * problems unless `force`): a unit run's, the hint list the sequencer
+ * reads; an e2e run's (all shards: CI's merged `test-traces-e2e`), the
+ * list the shards are cut by. Returns the list's path, the run's file
+ * count and the biggest changes, for printing.
  */
 export function writeDurations(
 	root: string,
 	spans: Span[],
 	force = false,
-): { count: number; changes: string } {
-	const run = fileDurations(spans);
+): { file: string; count: number; changes: string } {
+	const e2e = e2eDurations(spans);
+	const isE2e = Object.keys(e2e).length > 0;
+	const run = isE2e ? e2e : fileDurations(spans);
+	const file = isE2e ? E2E_DURATIONS_FILE : DURATIONS_FILE;
 	const count = Object.keys(run).length;
-	if (count === 0) throw new Error("no unit file spans in this run");
-	const exists = (f: string) => existsSync(join(root, f));
-	const old = readDurations(root);
+	if (count === 0)
+		throw new Error("no unit file or e2e test spans in this run");
+	// An e2e key is `<project> <file>`: the file is what may be gone.
+	const exists = (k: string) =>
+		existsSync(join(root, isE2e ? k.slice(k.indexOf(" ") + 1) : k));
+	const old = isE2e ? readE2eDurations(root) : readDurations(root);
 	const check = checkRefresh(old, run, exists);
 	const changes = formatChanges(check.changes);
 	if (check.problems.length > 0 && !force) {
 		throw new Error(
-			`not refreshing ${DURATIONS_FILE}: ${check.problems.join("; ")} (a filtered or partial run?). --force writes it anyway.\nbiggest changes:\n${changes}`,
+			`not refreshing ${file}: ${check.problems.join("; ")} (a filtered or partial run?). --force writes it anyway.\nbiggest changes:\n${changes}`,
 		);
 	}
 	writeFileSync(
-		join(root, DURATIONS_FILE),
+		join(root, file),
 		`${JSON.stringify(mergeDurations(old, run, exists), null, "\t")}\n`,
 	);
-	return { count, changes };
+	return { file, count, changes };
 }

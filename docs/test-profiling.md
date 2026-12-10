@@ -460,6 +460,33 @@ the listed files, or many times below a third of the listed ones: a `-t`
 or flake-check run); `--force` writes it anyway. Keys use forward slashes
 on every OS.
 
+## E2e shards (CAR-524)
+
+CI's e2e runs in 4 shards (`pnpm test:e2e --shard=i/4`). Playwright's own
+`--shard` cuts the test list into runs of equal count, so the shard that
+got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
+takes the flag out and passes it as `$CRB_E2E_SHARD`; `playwright.config.ts`
+then gives each project only its spec files in that shard
+(`scripts/e2e-shards.mjs`): every (project, spec file) is a unit, weighed
+by its tests' summed time in a full CI run, and the units go longest first
+onto the least loaded shard. A unit the list doesn't know (a new spec)
+weighs the median one. Each unit runs in exactly one shard, and the tests
+within a shard are spread over its workers as before. On CI each shard
+runs the cores but one as workers (3 on the 4-core runner; Playwright's
+default was half the cores).
+
+The list is `e2e/shard-durations.json`. Refresh it from a recent master
+run when specs were added or their times moved:
+
+```sh
+gh run download <run-id> -R Gilthans/carbonless -n test-traces-e2e -D /tmp/ci-traces
+pnpm test-profile /tmp/ci-traces --write-durations
+```
+
+It refuses a partial run (one shard, or no phone project) as for the unit
+list. A stale list only costs balance, never a test: every spec file runs
+in some shard whatever the list says.
+
 ## Mutation testing (CAR-263)
 
 `pnpm mutation` runs Stryker (`stryker.config.mjs`) on the code that
