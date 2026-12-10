@@ -50,9 +50,11 @@ import {
  * behind a block moved up in its own hunk stays, as one edited in order
  * does: it no longer helps a copy elsewhere carry its neighbour away, and
  * a copy of the hunk's other lines can carry those; a range split by a move
- * whose part crossed collapses onto the part's last line (CAR-431).
+ * whose part crossed collapses onto the part's last line (CAR-431). 7: and
+ * so when its hunk is cut off by a boundary (its partner "unknown"): it no
+ * longer helps a copy carry its neighbour away (CAR-522).
  */
-export const TRACER_VERSION = 6;
+export const TRACER_VERSION = 7;
 
 export interface Position {
 	side: DiffSide;
