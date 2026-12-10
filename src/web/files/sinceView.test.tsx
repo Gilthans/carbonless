@@ -1155,7 +1155,10 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 				const url = new URL(String(input), "http://test");
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400), never a 500: the page's sync retries
+					// a 500 on its own timer, past this test, into the next test's
+					// fetch (CAR-501).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				const body = url.pathname === "/api/files/3/hunks" ? goneHunks : {};
 				return new Response(JSON.stringify(body), { status: 200 });
@@ -1268,7 +1271,10 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 			vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400), never a 500: the page's sync retries
+					// a 500 on its own timer, past this test, into the next test's
+					// fetch (CAR-501).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				return new Response(JSON.stringify({}), { status: 200 });
 			}),
