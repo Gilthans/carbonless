@@ -5782,14 +5782,16 @@ const GONE_B = "src/b-gone.ts";
 const KEEP = "src/keep.ts";
 const goneLines = Array.from({ length: 6 }, (_, i) => `line ${i + 1}`);
 
-test("another base doesn't open the gone file that takes the open one's number (CAR-515)", async ({
-	page,
-	pr,
-	startCrb,
-}) => {
-	// Three patch sets marked and four comparisons, each waiting on the
-	// engine's git work: past the default timeout on a loaded machine.
-	test.slow();
+/**
+ * PS1 changes A and B, PS2 puts A back and changes B again, PS3 puts B
+ * back; all marked. Shown at the head since PS1: A and B gone (numbers 1,
+ * 2); since PS2, B alone (number 1).
+ */
+async function goneAB(
+	page: Page,
+	pr: (o: PrOptions) => Promise<Pr>,
+	startCrb: () => Promise<Crb>,
+) {
 	const base = {
 		[KEEP]: text(goneLines),
 		[GONE_A]: text(goneLines),
@@ -5839,6 +5841,17 @@ test("another base doesn't open the gone file that takes the open one's number (
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
 	await baseOn(page, "ps1", "[");
+}
+
+test("another base doesn't open the gone file that takes the open one's number (CAR-515)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Three patch sets marked and four comparisons, each waiting on the
+	// engine's git work: past the default timeout on a loaded machine.
+	test.slow();
+	await goneAB(page, pr, startCrb);
 	const a = fileSection(page, GONE_A);
 	await expect(a).toHaveAttribute("data-gone-file", GONE_A, GIT_WAIT);
 	await expect(fileSection(page, GONE_B)).toHaveAttribute(
@@ -5855,4 +5868,29 @@ test("another base doesn't open the gone file that takes the open one's number (
 	await expect(fileSection(page, GONE_A)).toHaveCount(0);
 	await expect(b.getByRole("button", { name: "Expand file" })).toBeVisible();
 	await expect(page).toHaveURL((u) => u.searchParams.get("path") !== GONE_B);
+});
+
+test("another base keeps the open gone file open at its new number (CAR-515)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// As above: three patch sets marked and four comparisons.
+	test.slow();
+	await goneAB(page, pr, startCrb);
+	const b = fileSection(page, GONE_B);
+	await expect(b).toHaveAttribute("data-gone-file", GONE_B, GIT_WAIT);
+	await b.getByRole("button", { name: "Expand file" }).click();
+	await expect(b.getByRole("button", { name: "Collapse file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_B);
+
+	// Since PS2, B is number 1 (it was 2): still the one open.
+	await baseOn(page, "ps2", "]");
+	await expect(fileSection(page, GONE_A)).toHaveCount(0, GIT_WAIT);
+	const bAgain = fileSection(page, GONE_B);
+	await expect(
+		bAgain.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(bAgain.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_B);
 });

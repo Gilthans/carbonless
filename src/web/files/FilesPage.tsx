@@ -1365,10 +1365,11 @@ export function FilesPage() {
 	// The open gone file, by path: its number is its place after the
 	// comparison's files, so another comparison (another base) gives the
 	// number to another gone file (CAR-515). Once that comparison's answer
-	// is in, the path's file is the one open, or none if it's gone no
-	// more; the same file at the same number (a mark that starts a patch
-	// set of the snapshot, CAR-208) stays as it is. Set in render: no
-	// frame shows the file the number now names.
+	// is in, the path's file is the one open (at its new number), or none
+	// if it's gone no more, or the answer failed; meanwhile the address
+	// keeps the path (openPath). The same file at the same number (a mark
+	// that starts a patch set of the snapshot, CAR-208) stays as it is.
+	// Set in render: no frame shows the file the number now names.
 	const [goneOpen, setGoneOpen] = useState<{
 		key: string | null;
 		path?: string;
@@ -1552,10 +1553,15 @@ export function FilesPage() {
 	// The address names the file the reader opened (the owner: "it should
 	// point at the currently open file"), never the one scrolled into; with
 	// every file closed, none.
+	// An open gone file's path: while a new comparison's answer is on its
+	// way its number names nothing yet, and the address keeps its path (a
+	// reload then still opens it).
 	const openPath =
 		data && openIndex !== null
 			? (data.files.find((f) => f.index === openIndex)?.path ??
-				gone.find((g) => g.index === openIndex)?.path)
+				(sinceWaiting
+					? goneOpen.path
+					: gone.find((g) => g.index === openIndex)?.path))
 			: undefined;
 
 	// "Not in this diff" is about the link just followed: it goes after a
