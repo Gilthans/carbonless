@@ -462,7 +462,7 @@ on every OS.
 
 ## E2e shards (CAR-524)
 
-CI's e2e runs in 4 shards (`pnpm test:e2e --shard=i/4`). Playwright's own
+CI's e2e runs in 6 shards (`pnpm test:e2e --shard=i/6`; 4 until CAR-524). Playwright's own
 `--shard` cuts the test list into runs of equal count, so the shard that
 got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
 takes the flag out and passes it as `$CRB_E2E_SHARD`; `playwright.config.ts`
@@ -473,7 +473,9 @@ onto the least loaded shard. A unit the list doesn't know (a new spec)
 weighs the median one. Each unit runs in exactly one shard, and the tests
 within a shard are spread over its workers as before. On CI each shard
 runs the cores but one as workers (3 on the 4-core runner; Playwright's
-default was half the cores).
+default was half the cores). A 4-core shard is close to CPU-bound at 2
+workers already: a test takes ~1.35x as long at 3, so the third worker adds
+~10%, and a fourth would add little. More shards is what scales.
 
 The list is `e2e/shard-durations.json`. Refresh it from a recent master
 run when specs were added or their times moved:
