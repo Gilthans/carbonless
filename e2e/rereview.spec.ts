@@ -5641,8 +5641,11 @@ test("a file back to the base's version since PS1 (gone from the full diff): its
 			.getByTestId("agent-not-in-comparison")
 			.filter({ hasText: "Why was this here?" }),
 	).toBeVisible(GIT_WAIT);
+	// The address named the gone file open (CAR-515): the reload opens it.
 	const again = fileSection(page, BACK);
-	await again.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		again.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
 	const ownAgain = again.locator(
 		'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
 	);
