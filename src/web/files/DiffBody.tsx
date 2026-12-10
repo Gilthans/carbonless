@@ -4823,8 +4823,15 @@ function useLanding(
 		scrollTo(row, 60);
 		// The link's line (or range) is picked again, quietly: the address
 		// keeps naming it, the bar waits for a click (CAR-449). A moved
-		// line's number isn't this diff's: never picked.
-		if (!landing.moved) repick(el, at, landing, leftNow.current);
+		// line found on its row (earlierRow: the compared patch set's own
+		// line, as a gone file's mostly are, CAR-515) is picked alone: its
+		// range's end isn't numbered for this view.
+		repick(
+			el,
+			at,
+			landing.moved ? { ...landing, end: undefined } : landing,
+			leftNow.current,
+		);
 		const { old, line } = at;
 		setLanded({ old, line, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the

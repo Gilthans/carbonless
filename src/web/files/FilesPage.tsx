@@ -110,6 +110,7 @@ import {
 	landingFile,
 	landingTarget,
 	parseFilesSearch,
+	sinceWaiting as sinceWaits,
 } from "./landing";
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
@@ -1360,10 +1361,36 @@ export function FilesPage() {
 		[sinceView.since, sinceView.answer, data],
 	);
 	// The since view's answer, with its gone files, is still on its way.
-	const sinceWaiting =
-		sinceView.since !== null &&
-		sinceView.answer === null &&
-		sinceView.error === null;
+	const sinceWaiting = sinceWaits(sinceView);
+	// The open gone file, by path: its number is its place after the
+	// comparison's files, so another comparison (another base) gives the
+	// number to another gone file (CAR-515). Once that comparison's answer
+	// is in, the path's file is the one open (at its new number), or none
+	// if it's gone no more, or the answer failed; meanwhile the address
+	// keeps the path (openPath). The same file at the same number (a mark
+	// that starts a patch set of the snapshot, CAR-208) stays as it is.
+	// Set in render: no frame shows the file the number now names.
+	const [goneOpen, setGoneOpen] = useState<{
+		key: string | null;
+		path?: string;
+	}>({ key: null });
+	const openGoneAt =
+		openIndex === null || !data || data.files.some((f) => f.index === openIndex)
+			? undefined
+			: gone.find((g) => g.index === openIndex);
+	if (open !== goneOpen.key) {
+		setGoneOpen({ key: open, path: openGoneAt?.path });
+	} else if (
+		goneOpen.path !== undefined &&
+		openIndex !== null &&
+		!sinceWaiting &&
+		openGoneAt?.path !== goneOpen.path
+	) {
+		const now = gone.find((g) => g.path === goneOpen.path);
+		const key = now ? keyOf(now.index) : null;
+		setOpen(key);
+		setGoneOpen({ key, path: now?.path });
+	}
 	// A link (a thread's file:line, a copied address; landing.ts): open
 	// that file alone; its diff scrolls to the line and picks it, or says
 	// the line isn't there. Each navigation lands once, the first one this
@@ -1478,8 +1505,8 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		// A since view's gone file (Used in's line-less row, CAR-382) opens
-		// at its top (landingTarget).
+		// A since view's gone file (landingTarget): its body lands on the
+		// line as any file's does (CAR-515), or it opens at its top.
 		const { file, gone: goneFile } = target;
 		landingSeq.current += 1;
 		setLanding({
@@ -1492,11 +1519,14 @@ export function FilesPage() {
 		// The comparison stays in the address, and the file and line it
 		// landed on (a moved line's number isn't this diff's); one-shot
 		// params go.
-		const address: Address = !file
-			? {}
-			: search.moved || search.line === undefined
-				? { path: file.path }
-				: { ...addressOf(search), path: file.path };
+		// A gone file's too (CAR-515): its path, and its line when nameable.
+		const landedPath = file?.path ?? goneFile?.path;
+		const address: Address =
+			landedPath === undefined
+				? {}
+				: search.moved || search.line === undefined
+					? { path: landedPath }
+					: { ...addressOf(search), path: landedPath };
 		void navigate({
 			to: "/r/$id/files",
 			params: { id },
@@ -1506,7 +1536,9 @@ export function FilesPage() {
 			state: ownState(),
 		});
 		if (goneFile) {
-			openAlone(goneFile.index, false);
+			// With a line, its body scrolls there (DiffBody), as any file's.
+			if (search.line === undefined) openAlone(goneFile.index, false);
+			else openOnly(goneFile.index);
 			return;
 		}
 		if (!file) return;
@@ -1521,9 +1553,15 @@ export function FilesPage() {
 	// The address names the file the reader opened (the owner: "it should
 	// point at the currently open file"), never the one scrolled into; with
 	// every file closed, none.
+	// An open gone file's path: while a new comparison's answer is on its
+	// way its number names nothing yet, and the address keeps its path (a
+	// reload then still opens it).
 	const openPath =
 		data && openIndex !== null
-			? data.files.find((f) => f.index === openIndex)?.path
+			? (data.files.find((f) => f.index === openIndex)?.path ??
+				(sinceWaiting
+					? goneOpen.path
+					: gone.find((g) => g.index === openIndex)?.path))
 			: undefined;
 
 	// "Not in this diff" is about the link just followed: it goes after a
@@ -2592,6 +2630,11 @@ export function FilesPage() {
 															<GoneFile
 																key={`${data.revision}:gone:${file.index}`}
 																index={file.index}
+																landing={
+																	landing?.index === file.index
+																		? landing
+																		: undefined
+																}
 																path={file.path}
 																revision={data.revision}
 																since={since as number}

@@ -2309,6 +2309,8 @@ export function GoneFile(props: {
 	threads?: DiffThreads;
 	/** The diff on screen is the viewed head's (FileDiff's). */
 	headSure?: boolean;
+	/** A link landing in this file (FilesPage): on its line, as any file's (CAR-515). */
+	landing?: Landing;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2334,6 +2336,7 @@ export function GoneFile(props: {
 		},
 		section: sectionEl,
 		find: props.find,
+		landing: props.landing,
 	});
 	const { renderer, viewSwitch } = view;
 	const markdown = renderer === "markdown";
@@ -2510,6 +2513,7 @@ export function GoneFile(props: {
 				find={props.find}
 				threads={props.threads}
 				headSure={props.headSure}
+				landing={props.landing}
 				gone
 				linesHidden={linesHidden}
 				linesElsewhere={elsewhere}
@@ -2618,6 +2622,7 @@ export function GoneFile(props: {
 						placement={placement}
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
+						landing={props.landing}
 						gone
 					/>
 				) : renderer === "mermaid" ? (
