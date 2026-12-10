@@ -1049,17 +1049,17 @@ test("switching the unit keeps the line in place when the bar's height changes",
 	const barHeight = async () =>
 		(await page.locator("[data-page-bar]").boundingBox())?.height ?? 0;
 	const clustersBar = await barHeight();
-	// In lines only the rename is left, and the bar says so on a line of its own.
+	// In lines only the rename is left, and the bar says so with a sign in
+	// its line: it never grows (CAR-523).
 	await chooseUnit(page, "Lines");
-	await expect(
-		page.getByText("1 cluster without changed lines left"),
-	).toBeVisible();
-	expect(await barHeight()).toBeGreaterThan(clustersBar);
+	const hiddenLeft = page.getByRole("img", {
+		name: "1 cluster without changed lines left",
+	});
+	await expect(hiddenLeft).toBeVisible();
+	expect(await barHeight()).toBe(clustersBar);
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 	await chooseUnit(page, "Clusters");
-	await expect(
-		page.getByText("1 cluster without changed lines left"),
-	).toHaveCount(0);
+	await expect(hiddenLeft).toHaveCount(0);
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 

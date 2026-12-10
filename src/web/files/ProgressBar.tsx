@@ -1,9 +1,11 @@
+import { AlertIcon } from "@primer/octicons-react";
 import { type ReactNode, type Ref, useId, useRef } from "react";
 import type { Counts, Progress } from "../../shared/types";
 import { ReviewBloom } from "../brand/Bloom";
 import { SkullGlyph } from "../brand/Calavera";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { NOT_PHONE, useMedia } from "../useMedia";
 import { meterWidths } from "./meterWidths";
 import { PicadoMeter } from "./PicadoMeter";
 import {
@@ -129,6 +131,67 @@ export function WhitespaceLeftOut({
 	);
 }
 
+/** 1234 → "1.2k": a phone's counts stay on one line (CAR-523). */
+const compactFormat = new Intl.NumberFormat("en", {
+	notation: "compact",
+	maximumFractionDigits: 1,
+});
+export const compactCount = (n: number) =>
+	n < 1000 ? String(n) : compactFormat.format(n).toLowerCase();
+
+/**
+ * Counts shown compact (a phone's "1.2k / 5.7k"): the exact text in a
+ * tooltip, on tap or focus. Exact counts are shown as they are.
+ */
+function ExactOnTap(props: {
+	compact: boolean;
+	exact: string;
+	children: ReactNode;
+}) {
+	if (!props.compact) return <>{props.children}</>;
+	return (
+		<Tooltip content={props.exact} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					data-compact
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					className="rounded focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					{props.children}
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
+/**
+ * The counts leave out clusters that weigh nothing in lines (a rename, a
+ * mode change): a warning sign in the bar's line, its name and tooltip
+ * saying how many. In the line, not under it: it never grows the bar.
+ */
+function HiddenLeft({ label }: { label: string }) {
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={label}
+					data-testid="hidden-left"
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					// As the `~`: an invisible 40px target laid over it on touch.
+					className="relative ml-1.5 inline-flex h-5 w-4 items-center justify-center rounded text-warn focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-10 pointer-coarse:before:-translate-x-1/2 pointer-coarse:before:-translate-y-1/2 pointer-coarse:before:content-['']"
+				>
+					<AlertIcon size={12} aria-hidden />
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
 /**
  * Sticky review progress in the selected unit: one bar, reviewed out of what
  * isn't crossed off.
@@ -170,6 +233,9 @@ export function ProgressBar(props: {
 	view?: string;
 }) {
 	const { progress, unit } = props;
+	// A phone's line has no room to wrap into: its counts go compact.
+	const phone = !useMedia(NOT_PHONE);
+	const fmt = (n: number) => (phone ? compactCount(n) : String(n));
 	const toRead =
 		props.toRead === undefined
 			? null
@@ -300,21 +366,36 @@ export function ProgressBar(props: {
 							ref={meter}
 							counts={counts}
 							incomplete={left > 0}
-							className="min-w-12 flex-1"
+							// On a phone it gives up its width before the counts do.
+							className="min-w-6 flex-1 sm:min-w-12"
 						/>
-						<span className="min-w-0 text-sm text-muted tabular-nums">
+						<span className="min-w-0 text-sm text-muted tabular-nums max-sm:shrink-0 max-sm:whitespace-nowrap">
 							{empty ? (
-								summary
+								phone ? (
+									// The heading says it all: the summary's short form.
+									<ExactOnTap compact exact={summary}>
+										{fmt(counts.crossedOff)} crossed off
+									</ExactOnTap>
+								) : (
+									summary
+								)
 							) : (
-								<>
-									{counts.reviewed} / {shown}
+								<ExactOnTap
+									compact={
+										fmt(counts.reviewed) !== String(counts.reviewed) ||
+										fmt(shown) !== String(shown)
+									}
+									exact={summary}
+								>
+									{fmt(counts.reviewed)} / {fmt(shown)}
 									{/* The picker beside it names the unit on a phone. */}
 									<span className="hidden sm:inline"> {word} reviewed</span>
-								</>
+								</ExactOnTap>
 							)}
 							{(props.whitespaceLeftOut ?? 0) > 0 && (
 								<WhitespaceLeftOut count={props.whitespaceLeftOut ?? 0} />
 							)}
+							{hiddenLeft && <HiddenLeft label={note} />}
 							{toRead !== null && (
 								<span
 									data-testid="to-read"
@@ -324,7 +405,12 @@ export function ProgressBar(props: {
 									{toRead === "pending" ? (
 										<Spinner label="Counting what is to read" size={12} />
 									) : (
-										toRead
+										<ExactOnTap
+											compact={fmt(props.toRead ?? 0) !== String(props.toRead)}
+											exact={toRead}
+										>
+											{fmt(props.toRead ?? 0)} to read
+										</ExactOnTap>
 									)}
 								</span>
 							)}
@@ -333,7 +419,6 @@ export function ProgressBar(props: {
 				)}
 				{props.children}
 			</div>
-			{hiddenLeft && <p className="mt-1 text-xs text-warn">{note}</p>}
 			{props.note}
 			<ReviewBloom complete={complete} anchor={meter} view={props.view} />
 		</div>

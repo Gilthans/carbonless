@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Progress } from "../../shared/types";
-import { Meter, ProgressBar } from "./ProgressBar";
+import { compactCount, Meter, ProgressBar } from "./ProgressBar";
 
 const sample: Progress = {
 	clusters: { total: 39, reviewed: 18, crossedOff: 4 },
@@ -370,8 +370,91 @@ describe("ProgressBar", () => {
 		);
 		expect(flags).toContain("reviewed");
 		expect(flags.at(-1)).toBe("todo");
+		// A sign in the bar's line, never a row under it (CAR-523).
 		expect(
-			screen.getByText("1 cluster without changed lines left"),
+			screen.getByRole("img", {
+				name: "1 cluster without changed lines left",
+			}),
 		).toBeInTheDocument();
+		expect(
+			screen.queryByText("1 cluster without changed lines left", {
+				selector: "p",
+			}),
+		).toBeNull();
+	});
+});
+
+describe("a phone's counts (CAR-523)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	/** Below Tailwind's `sm`: NOT_PHONE doesn't match. */
+	const asPhone = () =>
+		vi.stubGlobal(
+			"matchMedia",
+			(query: string) =>
+				({
+					matches: false,
+					media: query,
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}) as unknown as MediaQueryList,
+		);
+	const big: Progress = {
+		clusters: { total: 40, reviewed: 20, crossedOff: 0 },
+		lines: { total: 67890, reviewed: 12345, crossedOff: 0 },
+		files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+	};
+
+	it("compacts four digits and up, keeps fewer as they are", () => {
+		expect(compactCount(0)).toBe("0");
+		expect(compactCount(999)).toBe("999");
+		expect(compactCount(1000)).toBe("1k");
+		expect(compactCount(1234)).toBe("1.2k");
+		expect(compactCount(12345)).toBe("12.3k");
+		expect(compactCount(1_234_567)).toBe("1.2m");
+	});
+
+	it("shows compact counts on a phone, the exact ones in the value text and a tooltip", async () => {
+		asPhone();
+		render(
+			<ProgressBar
+				progress={big}
+				unit="lines"
+				onUnitChange={() => {}}
+				toRead={55555}
+			/>,
+		);
+		const bar = screen.getByRole("progressbar", { name: "Review progress" });
+		expect(bar).toHaveTextContent("12.3k / 67.9k");
+		expect(bar).toHaveTextContent("55.6k to read");
+		expect(bar).toHaveAttribute(
+			"aria-valuetext",
+			"18%, 12345 / 67890 lines reviewed, 55555 to read",
+		);
+		const [counts, toRead] = bar.querySelectorAll("[data-compact]");
+		await userEvent.hover(counts as Element);
+		expect(
+			await screen.findByText("12345 / 67890 lines reviewed"),
+		).toBeInTheDocument();
+		await userEvent.unhover(counts as Element);
+		await userEvent.hover(toRead as Element);
+		expect(await screen.findByText("55555 to read")).toBeInTheDocument();
+	});
+
+	it("keeps exact counts on a wider screen", () => {
+		render(
+			<ProgressBar
+				progress={big}
+				unit="lines"
+				onUnitChange={() => {}}
+				toRead={55555}
+			/>,
+		);
+		const bar = screen.getByRole("progressbar", { name: "Review progress" });
+		expect(bar).toHaveTextContent("12345 / 67890 lines reviewed");
+		expect(bar).toHaveTextContent("55555 to read");
+		expect(bar.querySelector("[data-compact]")).toBeNull();
 	});
 });
