@@ -189,7 +189,11 @@ const NO_AGENT_THREADS: AgentThread[] = [];
 import { isArtifactIndex } from "../../shared/artifacts";
 import { addProgress, countedProgress } from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
-import { ArtifactIcons, InconclusiveCount } from "../artifacts/ArtifactIcons";
+import {
+	ArtifactIcons,
+	ArtifactOutdatedNotes,
+	InconclusiveCount,
+} from "../artifacts/ArtifactIcons";
 import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
 import { UploadButton } from "../artifacts/UploadButton";
 import {
@@ -2680,6 +2684,12 @@ export function FilesPage() {
 																			pathFind={find.pathOf(file.index)}
 																			find={find.diffOf(file.index)}
 																			extra={<ArtifactIcons file={file} />}
+																			notes={(sideBySide) => (
+																				<ArtifactOutdatedNotes
+																					file={file}
+																					sideBySide={sideBySide}
+																				/>
+																			)}
 																		/>
 																	))}
 																</ReviewSourceProvider>

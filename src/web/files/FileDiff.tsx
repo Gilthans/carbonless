@@ -723,6 +723,11 @@ export function FileDiff(props: {
 	 * who attached it, "Possibly outdated"; ArtifactIcons).
 	 */
 	extra?: ReactNode;
+	/**
+	 * What a review artifact adds above its open diff (the outdated
+	 * warnings, ArtifactOutdatedNotes): told whether the diff is side by side.
+	 */
+	notes?: (sideBySide: boolean) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
 	// Whose file it is: its section's id, and whether threads exist at all
@@ -1783,6 +1788,7 @@ export function FileDiff(props: {
 				// Closed: a file comment being written stays in sight.
 				<div className="border-b border-line bg-canvas p-2">{newItems}</div>
 			)}
+			{expanded && props.notes?.(sideBySideOn)}
 			{expanded && props.threads && (
 				<WaitingThreads waiting={filePlacement?.waiting ?? []} />
 			)}

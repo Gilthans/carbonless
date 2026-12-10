@@ -88,6 +88,108 @@ function outdatedLabel(
 	return `Possibly outdated: the ${side}'s version was attached on ${on}, not on this commit`;
 }
 
+/**
+ * The outdated warnings inside the diff (the owner, 2026-12-10: "the
+ * outdated icon should appear inside the diff as well as outside ... in
+ * side-by-side mode, above the outdated part"): one strip above the diff,
+ * a warning over each carried side. Side by side (wide) the base's is over
+ * the left half and the head's over the right (both: two warnings); inline
+ * or narrow they stack, each naming its side. Nothing when no side is
+ * carried. The header keeps its icon too.
+ */
+export function ArtifactOutdatedNotes(props: {
+	file: ArtifactFileView;
+	/** The diff shows its two sides next to each other. */
+	sideBySide: boolean;
+}) {
+	const { artifact } = props.file;
+	const { row, since } = artifact;
+	// Left (the base's, the compared patch set's) and right (the head's).
+	const slots: {
+		slot: "left" | "right";
+		side: "base" | "head";
+		outdated: NonNullable<ArtifactShown["outdated"]>;
+	}[] = [];
+	if (since) {
+		// Its two ends are one side's then and now: the carry that matters is now's.
+		const now = since.new ?? since.old;
+		const version = artifact.after ?? artifact.before;
+		if (now?.outdated && version) {
+			slots.push({
+				slot: "right",
+				side: version.side,
+				outdated: now.outdated,
+			});
+		}
+	} else if (row) {
+		if (row.before?.outdated) {
+			slots.push({
+				slot: "left",
+				side: "base",
+				outdated: row.before.outdated,
+			});
+		}
+		if (row.after?.outdated) {
+			slots.push({
+				slot: "right",
+				side: "head",
+				outdated: row.after.outdated,
+			});
+		}
+	}
+	if (slots.length === 0) return null;
+	const place = (slot: "left" | "right") => slots.find((x) => x.slot === slot);
+	const note = (x: (typeof slots)[number]) => (
+		<p
+			key={x.slot}
+			data-testid="artifact-outdated-note"
+			data-side={x.side}
+			data-slot={x.slot}
+			className="flex min-w-0 items-center gap-2 rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-xs text-ink"
+		>
+			<LabeledIcon
+				icon={AlertIcon}
+				label="Possibly outdated"
+				className="text-warn"
+			/>
+			<span className="min-w-0">
+				<span className="font-semibold uppercase">{x.side}</span> ·{" "}
+				{x.outdated.patchset === null
+					? `attached on ${short(x.outdated.fromCommit)}`
+					: `attached on PS ${x.outdated.patchset} (${short(x.outdated.fromCommit)})`}
+			</span>
+		</p>
+	);
+	return (
+		<div
+			data-testid="artifact-outdated-notes"
+			className={`grid gap-2 border-b border-line bg-canvas p-2 ${
+				props.sideBySide ? "md:grid-cols-2" : ""
+			}`}
+		>
+			{props.sideBySide ? (
+				<>
+					{/* Over its own half (an empty cell keeps the other where it is). */}
+					<div className="min-w-0 empty:hidden md:empty:block">
+						{(() => {
+							const x = place("left");
+							return x ? note(x) : null;
+						})()}
+					</div>
+					<div className="min-w-0 empty:hidden md:empty:block">
+						{(() => {
+							const x = place("right");
+							return x ? note(x) : null;
+						})()}
+					</div>
+				</>
+			) : (
+				slots.map(note)
+			)}
+		</div>
+	);
+}
+
 /** A review artifact's icons in its file header (FileDiff's `extra`). */
 export function ArtifactIcons(props: { file: ArtifactFileView }) {
 	const { file } = props;

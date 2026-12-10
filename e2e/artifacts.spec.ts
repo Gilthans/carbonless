@@ -9,6 +9,7 @@ import {
 	openFiles,
 	progress,
 	setSwitch,
+	sideBySide,
 	tapHeight,
 	withTree,
 } from "./files-ui";
@@ -282,10 +283,11 @@ test("Files only: no titles; Advanced shows an empty Review Artifacts section wi
 	expect(await counts(page)).toEqual([artifactClusters, shown0]);
 });
 
-test("a push: each carried side is a yellow icon naming the patch set and commit it was attached on; attaching again clears it", async ({
+test("a push: each carried side is a yellow icon naming the patch set and commit it was attached on, in the header and in the open diff over its side; attaching again clears it", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	const p = await pr();
 	const s = await startCrb();
@@ -324,11 +326,33 @@ test("a push: each carried side is a yellow icon naming the patch set and commit
 		);
 	}
 
+	// Inside the open diff too: a warning per carried side, each naming its
+	// side; side by side (wide), the base's over the left half, the head's
+	// over the right.
+	const open = await openRow(page, REPORT);
+	const notes = open.getByTestId("artifact-outdated-note");
+	await expect(notes).toHaveCount(2);
+	await expect(notes.nth(0)).toContainText(/base.*attached on .*[0-9a-f]{7}/i);
+	await expect(notes.nth(1)).toContainText(/head.*attached on .*[0-9a-f]{7}/i);
+	await sideBySide(page, true);
+	await expect(notes).toHaveCount(2);
+	if (!isMobile) {
+		const left = await open
+			.locator('[data-testid="artifact-outdated-note"][data-side="base"]')
+			.boundingBox();
+		const right = await open
+			.locator('[data-testid="artifact-outdated-note"][data-side="head"]')
+			.boundingBox();
+		expect(left && right && left.x + left.width <= right.x + 1).toBe(true);
+	}
+	await sideBySide(page, false);
+
 	await attach(s.url, "base", REPORT, BASE_REPORT);
 	await attach(s.url, "head", REPORT, `${HEAD_REPORT}p99: 95 ms\n`);
 	await page.reload();
 	await expect(rowOf(page, REPORT)).toBeVisible();
 	await expect(page.getByTestId("artifact-outdated")).toHaveCount(0);
+	await expect(page.getByTestId("artifact-outdated-note")).toHaveCount(0);
 });
 
 test("after a force-push the artifact still opens, as carried or listed under other commits", async ({
