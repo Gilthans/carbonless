@@ -1354,7 +1354,7 @@ describe("the block cut and cluster identity (CAR-167)", () => {
 				for (let i = 0; i < 4; i++) quarter();
 			});
 			console.info(
-				`cutClusters of a 300 KiB README${ws ? " with whitespace pieces" : ""}: ${best} µs, ${ratio.toFixed(2)}x four cuts of its quarter (${ref} µs)`,
+				`cutClusters of a 300 KiB README${ws ? " with whitespace pieces" : ""}: ${best} µs against ${ref} µs for four cuts of its quarter (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(2);
 		},

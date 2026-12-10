@@ -344,7 +344,7 @@ describe("hunkPairs", () => {
 				},
 			);
 			console.info(
-				`hunkPairs: ${rows.length} rows in ${best} µs CPU, ${ratio.toFixed(2)}x as 200-row hunks (${ref} µs)`,
+				`hunkPairs: ${rows.length} rows in ${best} µs against ${ref} µs for as 200-row hunks (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(2);
 		},
@@ -454,7 +454,7 @@ describe("hunkPairs' per-hunk budget (HUNK_ALIGN_WORD_OPS)", () => {
 				},
 			);
 			console.info(
-				`hunkPairs 40 worst clusters: ${best} µs, ${ratio.toFixed(2)}x tokenizing 4 clusters and their word steps (${ref} µs)`,
+				`hunkPairs 40 worst clusters: ${best} µs against ${ref} µs for tokenizing 4 clusters and their word steps (bests); asserted ratio ${ratio.toFixed(2)}x`,
 			);
 			expect(ratio).toBeLessThan(12);
 		},

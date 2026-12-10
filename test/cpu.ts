@@ -19,16 +19,23 @@
  * limit can sit between them with room on both sides (CAR-300 measured
  * 3.5 as such a limit).
  *
- * The ratio is the median of each round's pair, the two sides measured
- * back to back (in alternating order), not the best of one side over the
- * best of the other: on a runner whose load comes and goes, the best of
- * five can catch a quiet stretch on one side only. CI failed linear checks
+ * The ratio asserted is the lesser of two estimates of the same thing:
+ * the median of each round's pair (the two sides measured back to back,
+ * in alternating order) and the best of one side over the best of the
+ * other. Each fails in its own load: best over best when one side
+ * catches a quiet stretch the other never does (CI failed linear checks
  * that way, 2.07-2.17 against 2, on a reference read at half its usual
- * CPU (sinceWhitespaceCpu's hunks: 11.0 ms where its rerun read 22.0 ms
- * against the same 23.6-29.0 ms of the large side; CAR-498). A pair sees
- * the same stretch of load, and the median outvotes a round that didn't.
- * Over 20 loaded local runs (`--load 2`) the median spread 0.97-1.26
- * where best over best spread 0.85-1.64, on the same rounds.
+ * CPU: sinceWhitespaceCpu's hunks, 11.0 ms where its rerun read 22.0 ms
+ * against the same 23.6-29.0 ms of the large side; CAR-498); the median
+ * when load flips faster than a pair, so each pair's two sides see
+ * different load. In a model of 2x busy stretches flipping with
+ * probability p per measurement and a true ratio of 1.3, best over best
+ * failed a bound of 2 in 2-5% of runs, the median in 0.02% (p 0.05) to
+ * 10% (p 0.5, independent), the lesser of the two in 0.01-1.6% at every
+ * p, while a true 2.5 still failed in 88-98% (CAR-498's review). A
+ * check fails only when both estimates exceed its bound. Over 20 loaded
+ * local runs (`--load 2`) the median spread 0.97-1.26 where best over
+ * best spread 0.85-1.64, on the same rounds.
  */
 
 /** CPU µs (user + system) this thread spends in `run`. */
@@ -53,8 +60,9 @@ export type CpuRatio = {
 	/** Best CPU µs of `reference`. */
 	ref: number;
 	/**
-	 * The median of the rounds' `run / reference`, each round's two
-	 * measured back to back (not `best / ref`: see the top of this file).
+	 * The ratio asserted: the lesser of `best / ref` and the median of the
+	 * rounds' `run / reference`, each round's two measured back to back
+	 * (top of this file).
 	 */
 	ratio: number;
 	/** How many runs `best` and `ref` are each of (the floor's repeats). */
@@ -68,9 +76,9 @@ export type CpuRatio = {
 const MIN_SIDE_MICROS = 20_000;
 
 /**
- * CPU of `run` against `reference`, after a warm-up of each: the median
- * of `rounds` paired ratios, the two taken back to back so each pair sees
- * the same load (top of this file). A cheap pair runs both the same
+ * CPU of `run` against `reference`, after a warm-up of each: the lesser
+ * of the median of `rounds` paired ratios (the two taken back to back)
+ * and best over best (top of this file). A cheap pair runs both the same
  * number of times over, until the warm reference takes `MIN_SIDE_MICROS`
  * (the less of two reads: one slowed by load would size it too small);
  * `best` and `ref` are then of that many runs. Sized on a cold first run instead, a reference sped up
@@ -135,16 +143,20 @@ export async function bestCpuRatioAsync(
 }
 
 /**
- * The rounds' `[run, reference]` CPU: each side's best, and the median of
- * the pairs' ratios (the lower middle one of an even count).
+ * The rounds' `[run, reference]` CPU: each side's best, and the lesser of
+ * best over best and the median of the pairs' ratios (of an even count,
+ * the mean of the middle two: neither one favoured).
  */
 function ofPairs(pairs: [number, number][]): Omit<CpuRatio, "times"> {
 	const ratios = pairs.map(([a, b]) => a / b).sort((x, y) => x - y);
-	return {
-		best: Math.min(...pairs.map(([a]) => a)),
-		ref: Math.min(...pairs.map(([, b]) => b)),
-		ratio: ratios[Math.floor((ratios.length - 1) / 2)] ?? Number.NaN,
-	};
+	const mid = ratios.length / 2;
+	const median =
+		ratios.length % 2 === 1
+			? (ratios[Math.floor(mid)] as number)
+			: ((ratios[mid - 1] as number) + (ratios[mid] as number)) / 2;
+	const best = Math.min(...pairs.map(([a]) => a));
+	const ref = Math.min(...pairs.map(([, b]) => b));
+	return { best, ref, ratio: Math.min(median, best / ref) };
 }
 
 /** `body`, `times` times over, one after the other. */
