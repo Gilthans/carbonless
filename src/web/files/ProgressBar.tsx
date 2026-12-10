@@ -207,7 +207,7 @@ export function ProgressBar(props: {
 			data-page-bar
 			className="sticky top-[var(--app-header,0px)] z-20 border-b border-line bg-canvas py-2"
 		>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-y-2">
 				<div className="flex shrink-0 items-center gap-2">
 					<UnitPicker unit={unit} onChange={props.onUnitChange} />
 				</div>
