@@ -187,9 +187,11 @@ test("the view bar pins under the header deep in a file; switching mid-file keep
 	section = fileSection(page, DOC);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
-	// Wait for the comparison's answer: the counted bar. Its landing grows
-	// the progress bar on a phone and moves the view bar under a click,
-	// whose retry scrolls the page and loses the line read (CAR-506).
+	// Wait for the comparison's answer: the counted bar. Its landing used
+	// to grow the progress bar on a phone and move the view bar under a
+	// click, whose retry scrolled the page and lost the line read (CAR-506;
+	// the bar keeps its height since CAR-523). Kept: the switch is checked
+	// on a settled view, and a failed comparison fails here.
 	await expect(
 		page.getByRole("progressbar", { name: "Review progress" }),
 	).toHaveAttribute("aria-valuetext", /, 30 to read$/, GIT_WAIT);

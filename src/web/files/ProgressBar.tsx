@@ -16,6 +16,17 @@ import {
 	unitWord,
 } from "./unit";
 
+/**
+ * The bar's one line (%, meter, counts; or the spinner, skeleton and "to
+ * read" spinner; or a state of its own), 24px tall. On a phone it
+ * takes a full-width row under the unit picker: beside the picker, counts
+ * landing ("0 / 80 · 40 to read") wrapped onto a row of their own and
+ * moved the page down 24px (CAR-523). Last, so the page's spinner slot
+ * (children) stays beside the picker. Beside the picker on wider screens.
+ */
+const ROW =
+	"order-last flex min-h-6 min-w-0 basis-full items-center gap-x-3 sm:order-none sm:flex-1 sm:basis-0";
+
 /** Crossed off: violet stripes (the `hatch` utility, index.css). */
 const HATCH = "hatch";
 
@@ -206,16 +217,16 @@ export function ProgressBar(props: {
 						aria-label="Review progress"
 						aria-busy="true"
 						aria-valuetext="Counting the comparison"
-						// Laid out as the counted bar is (the % line, the meter's 20px
-						// slot under it on a phone), so nothing moves when counts land.
-						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
+						// Laid out as the counted bar is (ROW), so nothing moves when
+						// counts land.
+						className={ROW}
 					>
 						<span className="flex h-6 w-11 shrink-0 items-center justify-end">
 							<Spinner label="Counting the comparison" size={14} />
 						</span>
 						<div
 							data-testid="meter-skeleton"
-							className="order-last flex h-5 w-full items-center sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+							className="flex h-5 min-w-12 flex-1 items-center"
 						>
 							<SkeletonBar className="h-2.5 w-full" />
 						</div>
@@ -240,7 +251,7 @@ export function ProgressBar(props: {
 							props.instead === "empty" ? "Nothing to read" : "Not counted"
 						}
 						data-state={props.instead}
-						className="flex min-w-0 flex-1 basis-0 items-center gap-x-3"
+						className={ROW}
 					>
 						<span
 							className={`font-display text-base font-semibold ${props.instead === "failed" ? "text-bad" : ""}`}
@@ -274,8 +285,7 @@ export function ProgressBar(props: {
 											: ""
 									}`
 						}
-						// Beside the unit picker even on a phone: the bar stays compact.
-						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
+						className={ROW}
 					>
 						{empty ? (
 							<span className="shrink-0 font-display text-base font-semibold">
@@ -290,7 +300,7 @@ export function ProgressBar(props: {
 							ref={meter}
 							counts={counts}
 							incomplete={left > 0}
-							className="order-last w-full sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+							className="min-w-12 flex-1"
 						/>
 						<span className="min-w-0 text-sm text-muted tabular-nums">
 							{empty ? (
