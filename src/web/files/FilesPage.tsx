@@ -1033,22 +1033,6 @@ export function FilesPage() {
 		data && open?.startsWith(`${data.revision}:`)
 			? Number(open.slice(data.revision.length + 1))
 			: null;
-	// A gone file's number is its place after the comparison's files, so
-	// another comparison gives it to another gone file: the one open
-	// closes rather than open that one (CAR-515). A file of the diff
-	// keeps its number, and stays open.
-	const openCompared = useRef(compared);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per comparison.
-	useEffect(() => {
-		if (openCompared.current === compared) return;
-		openCompared.current = compared;
-		if (
-			openIndex !== null &&
-			data &&
-			!data.files.some((f) => f.index === openIndex)
-		)
-			setOpen(null);
-	}, [compared]);
 	const openHeader = useHeight(
 		() => (openIndex === null ? null : headerOf(openIndex)),
 		openIndex,
@@ -1378,6 +1362,34 @@ export function FilesPage() {
 	);
 	// The since view's answer, with its gone files, is still on its way.
 	const sinceWaiting = sinceWaits(sinceView);
+	// The open gone file, by path: its number is its place after the
+	// comparison's files, so another comparison (another base) gives the
+	// number to another gone file (CAR-515). Once that comparison's answer
+	// is in, the path's file is the one open, or none if it's gone no
+	// more; the same file at the same number (a mark that starts a patch
+	// set of the snapshot, CAR-208) stays as it is. Set in render: no
+	// frame shows the file the number now names.
+	const [goneOpen, setGoneOpen] = useState<{
+		key: string | null;
+		path?: string;
+	}>({ key: null });
+	const openGoneAt =
+		openIndex === null || !data || data.files.some((f) => f.index === openIndex)
+			? undefined
+			: gone.find((g) => g.index === openIndex);
+	if (open !== goneOpen.key) {
+		setGoneOpen({ key: open, path: openGoneAt?.path });
+	} else if (
+		goneOpen.path !== undefined &&
+		openIndex !== null &&
+		!sinceWaiting &&
+		openGoneAt?.path !== goneOpen.path
+	) {
+		const now = gone.find((g) => g.path === goneOpen.path);
+		const key = now ? keyOf(now.index) : null;
+		setOpen(key);
+		setGoneOpen({ key, path: now?.path });
+	}
 	// A link (a thread's file:line, a copied address; landing.ts): open
 	// that file alone; its diff scrolls to the line and picks it, or says
 	// the line isn't there. Each navigation lands once, the first one this
