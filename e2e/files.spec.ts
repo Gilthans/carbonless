@@ -1031,7 +1031,7 @@ test("switching the unit keeps the line being read in place", async ({
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 
-test("switching the unit keeps the line in place when the bar's height changes", async ({
+test("switching the unit keeps the line in place and the bar its height", async ({
 	page,
 	pr,
 	startCrb,
