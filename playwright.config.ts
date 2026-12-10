@@ -25,8 +25,13 @@ export default defineConfig({
 	// their first tests don't all load cold at once (e2e/global-setup.ts).
 	globalSetup: "./e2e/global-setup.ts",
 	// A run in the queue (scripts/queue.mjs) shares the machine with the
-	// other slots only: a worker per core it gets. Otherwise Playwright's default.
-	workers: queuedWorkers(availableParallelism()),
+	// other slots only: a worker per core it gets. CI has no queue but a
+	// runner of its own: the cores but one, as a lone slot gets (Playwright's
+	// default, half the cores, left a 4-core shard at 2 workers: CAR-524).
+	// Otherwise Playwright's default.
+	workers:
+		queuedWorkers(availableParallelism()) ??
+		(process.env.CI ? Math.max(1, availableParallelism() - 1) : undefined),
 	forbidOnly: !!process.env.CI,
 	// No retries, in CI either: a flaky test must fail visibly to get fixed.
 	retries: 0,
