@@ -213,11 +213,12 @@ jobs:
             echo "::error file=.github/workflows/ci.yml::@playwright/test is $locked, the e2e image is v$IMAGE_PLAYWRIGHT: set matrix.playwright in e2e-shard to $locked"
             exit 1
           fi
-      # Queued (scripts/queue.mjs): the lock is free on a runner, and a run
-      # holding it gets a Playwright worker per core. The shards split every
-      # project's tests, the Chrome extension's (`extension`, CAR-370) too:
-      # scripts/e2e.mjs builds its extension/dist-test for each shard, and
-      # its Chromium loads it in the new headless mode (no display needed).
+      # A runner has no queue file, so nothing queues (scripts/queue.mjs);
+      # playwright.config.ts gives CI the cores but one as workers. The
+      # shards split every project's tests, the Chrome extension's
+      # (`extension`, CAR-370) too: scripts/e2e.mjs builds its
+      # extension/dist-test for each shard, and its Chromium loads it in the
+      # new headless mode (no display needed).
       - id: tests
         run: pnpm test:e2e --shard=${{ matrix.shard }}/6
         timeout-minutes: 20

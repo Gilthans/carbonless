@@ -181,6 +181,13 @@ describe("the shard argument", () => {
 			shard: undefined,
 		});
 	});
+
+	it("a --shard with no value throws, never runs the whole suite", () => {
+		expect(() => takeShard(["--shard"])).toThrow(/--shard takes a value/);
+		expect(() => takeShard(["--shard", "-g", "x"])).toThrow(
+			/--shard takes a value/,
+		);
+	});
 });
 
 describe("the e2e durations list", () => {
