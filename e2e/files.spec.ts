@@ -18,6 +18,7 @@ import {
 	resetFile,
 	sideBySide,
 	splashOffenders,
+	tapHeight,
 	treeNumbers,
 	unitPicker,
 	withTree,
@@ -1044,10 +1045,14 @@ test("switching the unit keeps the line being read in place", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(unitSwitchFixture);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
+	// A thumb-sized picker on a phone (principle 5).
+	if (isMobile)
+		expect(await tapHeight(unitPicker(page))).toBeGreaterThanOrEqual(40);
 	const top = await readMiddleOfLongFile(page);
 	const before = await top();
 	for (const unit of ["Files", "Lines", "Files"] as const) {

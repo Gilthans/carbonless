@@ -70,16 +70,32 @@ export function Meter({
 /**
  * The unit, one compact choice (a native select: keyboard, screen readers
  * and a phone's own picker for free). Its width is its widest option's, so
- * switching never moves the bar; 40px tall on touch.
+ * switching never moves the bar; 40px tall on touch, 16px text there so
+ * iOS doesn't zoom in on focus.
+ *
+ * Picked with a mouse or a tap, it lets go of focus: a focused select is a
+ * typing target, which would swallow the page's single-key shortcuts and
+ * let a letter switch the unit (its typeahead). Picked from the keyboard,
+ * focus stays for the next arrow.
  */
 function UnitPicker(props: { unit: Unit; onChange: (unit: Unit) => void }) {
+	const byPointer = useRef(false);
 	return (
 		<select
 			aria-label="Count progress in"
-			data-testid="unit-picker"
 			value={props.unit}
-			onChange={(e) => props.onChange(e.target.value as Unit)}
-			className="h-7 shrink-0 cursor-pointer rounded-lg border border-line-strong bg-surface px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:text-sm"
+			onPointerDown={() => {
+				byPointer.current = true;
+			}}
+			onKeyDown={() => {
+				byPointer.current = false;
+			}}
+			onChange={(e) => {
+				props.onChange(e.target.value as Unit);
+				if (byPointer.current) e.currentTarget.blur();
+				byPointer.current = false;
+			}}
+			className="h-7 shrink-0 cursor-pointer rounded-lg border border-line-strong bg-surface px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:text-base"
 		>
 			{UNITS.map((u) => (
 				<option key={u.id} value={u.id}>
