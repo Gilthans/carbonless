@@ -251,7 +251,7 @@ test("four lines edited around a blank line only re-indented, PS1 marked: every 
 		/8 to read/,
 	);
 	await ignoreWhitespace(page, true);
-	await expect(page.getByTestId("to-read")).toHaveText(/2 to read/);
+	await expect(page.getByTestId("to-read")).toHaveText(/6 to read/);
 	await openWhitespace(section);
 	await expect(wsRow(section, 3, 3)).toBeVisible();
 	await expect(oneSided(section)).toHaveCount(0);

@@ -3524,7 +3524,7 @@ test("a removal-only piece inside a cluster is markable, chipped removed, and ma
 	// Ticking the removal piece marks the merged cluster: reviewed in the full diff.
 	await all.nth(3).click();
 	await expect(all.nth(3)).toBeChecked();
-	await expect(toRead(page)).toHaveText(/4 to read/);
+	await expect(toRead(page)).toHaveText(/8 to read/);
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await toFullDiff(page);
 	const full = fileSection(page, PIECES);
@@ -3537,10 +3537,10 @@ test("a removal-only piece inside a cluster is markable, chipped removed, and ma
 	await toSince(page);
 	await all.nth(4).click();
 	await expect(all.nth(4)).toBeChecked();
-	await expect(toRead(page)).toHaveText(/3 to read/);
+	await expect(toRead(page)).toHaveText(/6 to read/);
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await reloadClosed(page);
-	await expect(toRead(page)).toHaveText(/3 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/6 to read/, GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
 	await expect(boxes(since).nth(4)).toBeChecked();
@@ -3559,7 +3559,7 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	const all = boxes(since);
 	// Five pieces: the block's three, the merged cluster's removal, the revert.
 	await expect(progress(page)).toContainText("0 / 14 lines reviewed");
-	await expect(toRead(page)).toHaveText(/5 to read/);
+	await expect(toRead(page)).toHaveText(/14 to read/);
 	const fileMeter = since.getByRole("progressbar", { name: "File progress" });
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
@@ -3577,7 +3577,7 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await expect(all.nth(4)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toContainText("2 / 14 lines reviewed");
-	await expect(toRead(page)).toHaveText(/4 to read/);
+	await expect(toRead(page)).toHaveText(/12 to read/);
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
 		/2 of 14 lines reviewed/,
@@ -3589,7 +3589,7 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await expect(all.nth(0)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toContainText("4 / 14 lines reviewed");
-	await expect(toRead(page)).toHaveText(/3 to read/);
+	await expect(toRead(page)).toHaveText(/10 to read/);
 	await connectorSays("1 file to read");
 
 	// The full diff counts the snapshot's clusters: two, none reviewed, the

@@ -1122,7 +1122,9 @@ clusters carried something lines can't (changes without changed lines,
 like a rename or a mode change, left unreviewed after every line is),
 it is said in files ("2 files left without changed lines", a file's
 "not done"), and Home, Overview and the verdict's meter count files
-then, so nothing unreviewed looks done (principle 2).
+then, so nothing unreviewed looks done (principle 2). A comparison's
+"N to read" in lines never reads 0 while such a change is to read: the
+files holding them are counted instead.
 
 ## A file is crossed off only when all of it is
 
