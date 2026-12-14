@@ -18,7 +18,9 @@ import {
 	resetFile,
 	sideBySide,
 	splashOffenders,
+	tapHeight,
 	treeNumbers,
+	unitPicker,
 	withTree,
 } from "./files-ui";
 import {
@@ -123,9 +125,7 @@ test("checking a cluster updates file and overall progress", async ({
 	await page.reload();
 	await expect(progress(page)).toContainText("0 / 3 files reviewed");
 	// The unit is remembered.
-	await expect(
-		page.getByRole("radio", { name: "Files", exact: true }),
-	).toBeChecked();
+	await expect(unitPicker(page)).toHaveValue("files");
 	await chooseUnit(page, "Lines");
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "28");
 });
@@ -147,15 +147,11 @@ test("a Clusters unit kept from before opens on Lines; the picker offers Lines a
 	await page.goto(reviewPage(s.url, "files"));
 	const bar = progress(page);
 	await expect(bar).toContainText("0 / 7 lines reviewed");
-	await expect(
-		page.getByRole("radio", { name: "Lines", exact: true }),
-	).toBeChecked();
-	await expect(
-		page.getByRole("group", { name: "Count progress in" }).getByRole("radio"),
-	).toHaveCount(2);
-	await expect(
-		page.getByRole("radio", { name: "Clusters", exact: true }),
-	).toHaveCount(0);
+	await expect(unitPicker(page)).toHaveValue("lines");
+	await expect(unitPicker(page).getByRole("option")).toHaveText([
+		"Lines",
+		"Files",
+	]);
 	await expect(bar).not.toContainText("cluster");
 });
 
@@ -1049,10 +1045,14 @@ test("switching the unit keeps the line being read in place", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(unitSwitchFixture);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
+	// A thumb-sized picker on a phone (principle 5).
+	if (isMobile)
+		expect(await tapHeight(unitPicker(page))).toBeGreaterThanOrEqual(40);
 	const top = await readMiddleOfLongFile(page);
 	const before = await top();
 	for (const unit of ["Files", "Lines", "Files"] as const) {
@@ -1060,8 +1060,9 @@ test("switching the unit keeps the line being read in place", async ({
 		expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 	}
 	// From the keyboard too: arrows move between the units.
-	await page.keyboard.press("ArrowLeft");
-	await expect(page.getByRole("radio", { name: "Lines" })).toBeChecked();
+	await unitPicker(page).focus();
+	await page.keyboard.press("ArrowUp");
+	await expect(unitPicker(page)).toHaveValue("lines");
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 

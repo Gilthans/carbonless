@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Progress } from "../../shared/types";
+import { ShortcutsProvider, useShortcut } from "../shortcuts";
 import { compactCount, Meter, ProgressBar } from "./ProgressBar";
+import { UNITS, type Unit } from "./unit";
 
 const sample: Progress = {
 	clusters: { total: 39, reviewed: 18, crossedOff: 4 },
@@ -27,7 +30,7 @@ describe("ProgressBar", () => {
 
 		// Lines and files only: no Clusters choice (CAR-532).
 		expect(
-			screen.getAllByRole("radio").map((r) => r.getAttribute("value")),
+			screen.getAllByRole("option").map((o) => o.getAttribute("value")),
 		).toEqual(["lines", "files"]);
 		expect(bar.textContent).not.toMatch(/cluster/);
 
@@ -198,9 +201,66 @@ describe("ProgressBar", () => {
 				onUnitChange={onUnitChange}
 			/>,
 		);
-		expect(screen.getByRole("radio", { name: "Lines" })).toBeChecked();
-		await userEvent.click(screen.getByRole("radio", { name: "Files" }));
+		expect(screen.queryAllByRole("radio")).toHaveLength(0);
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		expect(picker).toHaveValue("lines");
+		// Every unit is an option, in UNITS' order.
+		expect(
+			Array.from((picker as HTMLSelectElement).options, (o) => o.value),
+		).toEqual(UNITS.map((u) => u.id));
+		expect(screen.getByRole("option", { name: "Lines" })).toHaveProperty(
+			"selected",
+			true,
+		);
+		await userEvent.selectOptions(picker, "Files");
 		expect(onUnitChange).toHaveBeenCalledWith("files");
+	});
+
+	it("lets go of focus after a pointer pick, so the page's shortcuts still run (CAR-534)", async () => {
+		const ran = vi.fn();
+		function Page() {
+			const [unit, setUnit] = useState<Unit>("lines");
+			useShortcut({
+				keys: "c",
+				label: "Comment",
+				group: "Files changed",
+				run: ran,
+			});
+			return (
+				<ProgressBar progress={sample} unit={unit} onUnitChange={setUnit} />
+			);
+		}
+		render(
+			<ShortcutsProvider>
+				<Page />
+			</ShortcutsProvider>,
+		);
+		const user = userEvent.setup();
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		await user.selectOptions(picker, "Files");
+		expect(picker).toHaveValue("files");
+		expect(picker).not.toHaveFocus();
+		await user.keyboard("c");
+		expect(ran).toHaveBeenCalledTimes(1);
+		// The letter went to the shortcut, never the select's typeahead.
+		expect(picker).toHaveValue("files");
+	});
+
+	it("keeps focus after a keyboard pick, for the next arrow", async () => {
+		const onUnitChange = vi.fn();
+		render(
+			<ProgressBar
+				progress={sample}
+				unit="lines"
+				onUnitChange={onUnitChange}
+			/>,
+		);
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		picker.focus();
+		fireEvent.keyDown(picker, { key: "ArrowDown" });
+		fireEvent.change(picker, { target: { value: "files" } });
+		expect(onUnitChange).toHaveBeenCalledWith("files");
+		expect(picker).toHaveFocus();
 	});
 
 	it("says nothing is left to review when everything is crossed off", () => {

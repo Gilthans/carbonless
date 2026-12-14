@@ -426,7 +426,9 @@ describe("FilesPage", () => {
 		const user = userEvent.setup();
 		const tree = await screen.findByTestId("file-tree");
 		const bar = () => within(tree).getByRole("button", { name: /a\.txt/ });
-		expect(screen.getByRole("radio", { name: "Lines" })).toBeChecked();
+		const picker = () =>
+			screen.getByRole("combobox", { name: "Count progress in" });
+		expect(picker()).toHaveValue("lines");
 		expect(bar()).toHaveAccessibleName(/0 of 2 lines reviewed$/);
 		expect(tree).toHaveTextContent("+1 −1");
 		const region = screen.getByRole("region", { name: "a.txt" });
@@ -439,8 +441,8 @@ describe("FilesPage", () => {
 		// Lines only: no cluster count (CAR-532).
 		expect(counts).toBe("+1 −1");
 		expect(fileBar()).toHaveTextContent("0 / 2 lines");
-		expect(screen.queryByRole("radio", { name: "Clusters" })).toBeNull();
-		await user.click(screen.getByRole("radio", { name: "Files" }));
+		expect(screen.queryByRole("option", { name: "Clusters" })).toBeNull();
+		await user.selectOptions(picker(), "Files");
 		expect(
 			header().querySelector("[data-testid=change-count]")?.textContent,
 		).toBe(counts);
@@ -455,7 +457,9 @@ describe("FilesPage", () => {
 				body: { ...emptyReview, files: [oneFile] },
 			}),
 		});
-		expect(await screen.findByRole("radio", { name: "Files" })).toBeChecked();
+		expect(
+			await screen.findByRole("combobox", { name: "Count progress in" }),
+		).toHaveValue("files");
 		localStorage.clear();
 	});
 

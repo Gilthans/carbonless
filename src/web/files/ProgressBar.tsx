@@ -1,5 +1,5 @@
 import { AlertIcon } from "@primer/octicons-react";
-import { type ReactNode, type Ref, useId, useRef } from "react";
+import { type ReactNode, type Ref, useRef } from "react";
 import type { Counts, Progress } from "../../shared/types";
 import { ReviewBloom } from "../brand/Bloom";
 import { SkullGlyph } from "../brand/Calavera";
@@ -67,29 +67,42 @@ export function Meter({
 	);
 }
 
-/** Segmented Lines / Files choice. */
+/**
+ * The unit, one compact choice (a native select: keyboard, screen readers
+ * and a phone's own picker for free). Its width is its widest option's, so
+ * switching never moves the bar; 40px tall on touch, 16px text there so
+ * iOS doesn't zoom in on focus.
+ *
+ * Picked with a mouse or a tap, it lets go of focus: a focused select is a
+ * typing target, which would swallow the page's single-key shortcuts and
+ * let a letter switch the unit (its typeahead). Picked from the keyboard,
+ * focus stays for the next arrow.
+ */
 function UnitPicker(props: { unit: Unit; onChange: (unit: Unit) => void }) {
-	const name = useId();
+	const byPointer = useRef(false);
 	return (
-		<fieldset className="flex shrink-0 rounded-lg border border-line-strong bg-surface p-0.5 text-xs">
-			<legend className="sr-only">Count progress in</legend>
+		<select
+			aria-label="Count progress in"
+			value={props.unit}
+			onPointerDown={() => {
+				byPointer.current = true;
+			}}
+			onKeyDown={() => {
+				byPointer.current = false;
+			}}
+			onChange={(e) => {
+				props.onChange(e.target.value as Unit);
+				if (byPointer.current) e.currentTarget.blur();
+				byPointer.current = false;
+			}}
+			className="h-7 shrink-0 cursor-pointer rounded-lg border border-line-strong bg-surface px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:text-base"
+		>
 			{UNITS.map((u) => (
-				<label
-					key={u.id}
-					className="flex cursor-pointer items-center rounded px-2 py-1 font-medium text-muted transition-colors hover:text-ink has-checked:bg-accent has-checked:text-canvas motion-reduce:transition-none has-focus-visible:outline-2 has-focus-visible:outline-accent pointer-coarse:min-h-10 pointer-coarse:px-3"
-				>
-					<input
-						type="radio"
-						name={name}
-						value={u.id}
-						checked={props.unit === u.id}
-						onChange={() => props.onChange(u.id)}
-						className="sr-only"
-					/>
+				<option key={u.id} value={u.id}>
 					{u.label}
-				</label>
+				</option>
 			))}
-		</fieldset>
+		</select>
 	);
 }
 

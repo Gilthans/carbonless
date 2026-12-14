@@ -50,15 +50,12 @@ export async function openFiles(
 	await chooseUnit(page, unit);
 }
 
+export const unitPicker = (page: Page) =>
+	page.getByRole("combobox", { name: "Count progress in" });
+
 export async function chooseUnit(page: Page, unit: UnitName) {
-	// The radio itself is visually hidden: tap its label like a person would.
-	await page
-		.getByRole("group", { name: "Count progress in" })
-		.getByText(unit, { exact: true })
-		.click();
-	await expect(
-		page.getByRole("radio", { name: unit, exact: true }),
-	).toBeChecked();
+	await unitPicker(page).selectOption({ label: unit });
+	await expect(unitPicker(page)).toHaveValue(unit.toLowerCase());
 }
 
 export const fileSection = (page: Page, path: string) =>
