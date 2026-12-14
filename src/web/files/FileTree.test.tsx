@@ -309,7 +309,7 @@ describe("FileTree", () => {
 		expectNoProgressIcon(two);
 		expect(one).not.toHaveAttribute("data-finished");
 		expect(two).toHaveAttribute("data-finished", "true");
-		expect(numbers(two)).toBe("1 of 1 cluster reviewed");
+		expect(numbers(two)).toBe("2 of 2 lines reviewed");
 		expect(within(tree).getByRole("button", { name: /b\.ts/ })).toHaveAttribute(
 			"aria-current",
 			"true",
