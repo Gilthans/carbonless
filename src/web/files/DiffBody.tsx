@@ -4611,15 +4611,23 @@ const LANDED_CLASS = {
 	fading: LANDED_ROW.fading,
 } as const;
 
-/** The landed-on line, by its number on one side, and how far along it is. */
+/**
+ * The landed-on lines (a range's every row, CAR-126), by their numbers on
+ * one side (`landedKey`), and how far along the highlight is.
+ */
 export interface Landed {
-	old: boolean;
-	line: number;
+	keys: ReadonlySet<string>;
 	phase: keyof typeof LANDED_CLASS;
 }
 
+/** A landed line's key: `o12` the old side's line 12, `n12` the new side's. */
+const landedKey = (at: { old: boolean; line: number }) =>
+	`${at.old ? "o" : "n"}${at.line}`;
+
 const landedPhase = (landed: Landed | null, line: RowLine) =>
-	landed && (landed.old ? line.oldNo : line.newNo) === landed.line
+	landed &&
+	((line.oldNo !== undefined && landed.keys.has(`o${line.oldNo}`)) ||
+		(line.newNo !== undefined && landed.keys.has(`n${line.newNo}`)))
 		? landed.phase
 		: undefined;
 
@@ -4696,29 +4704,108 @@ function landingCell(root: Element, at: LineRef) {
 	return cell ? cellLine(cell) : null;
 }
 
+/** The view's rows by their numbers, each side's (a context row is in both). */
+interface RowIndex {
+	old: Map<number, Element>;
+	new: Map<number, Element>;
+}
+
+/** Collects `root`'s rows once, so a range's lines are looked up, never searched. */
+function rowIndex(root: Element): RowIndex {
+	const index: RowIndex = { old: new Map(), new: new Map() };
+	for (const row of root.querySelectorAll("tr[data-old-no], tr[data-new-no]")) {
+		const o = Number(row.getAttribute("data-old-no") ?? Number.NaN);
+		const n = Number(row.getAttribute("data-new-no") ?? Number.NaN);
+		if (Number.isInteger(o) && !index.old.has(o)) index.old.set(o, row);
+		if (Number.isInteger(n) && !index.new.has(n)) index.new.set(n, row);
+	}
+	return index;
+}
+
+/**
+ * How many of a since-view base range's lines are looked up (each goes
+ * through the base-to-view mapping, so a range is walked line by line);
+ * past it, a range's end no row shows falls back to its first line. Other
+ * ranges scan the rows the view has instead, whatever their length.
+ */
+const SINCE_RANGE_WALK = 10_000;
+
+/**
+ * The first (or last) line of a landing's range on one side, after its
+ * first line, that a row of the view shows (CAR-126: a range partly
+ * outside the view goes from or to what is shown of it); null for a
+ * single line, a range across sides, or none shown.
+ */
+function shownRow(
+	index: RowIndex,
+	landing: Landing,
+	from: "first" | "last",
+	left: SinceLeft | undefined,
+): { at: LineRef; row: Element } | null {
+	const side = landing.side ?? "RIGHT";
+	const { line, end } = landing;
+	if (
+		line === undefined ||
+		end === undefined ||
+		end <= line ||
+		(landing.endSide ?? side) !== side
+	) {
+		return null;
+	}
+	if (side === "RIGHT" || !left) {
+		// Numbers as the view's: the rows it has, whatever the range's length.
+		const old = side === "LEFT";
+		let best: number | null = null;
+		for (const n of (old ? index.old : index.new).keys()) {
+			if (n <= line || n > end) continue;
+			if (best === null || (from === "first" ? n < best : n > best)) best = n;
+		}
+		const row =
+			best === null ? undefined : (old ? index.old : index.new).get(best);
+		return best === null || !row ? null : { at: { old, line: best }, row };
+	}
+	const steps = Math.min(end - line, SINCE_RANGE_WALK);
+	for (let i = 1; i <= steps; i++) {
+		const n = from === "first" ? line + i : end - i + 1;
+		const at = landingRow(side, n, left);
+		const row = at && (at.old ? index.old : index.new).get(at.line);
+		if (at && row) return { at, row };
+	}
+	return null;
+}
+
 /**
  * Picks a landing's line, through its `end` when it names a range (an end
- * no row shows: the line alone), as a link's pick (`quiet`).
+ * no row shows: through the range's last line one does, else the line
+ * alone), as a link's pick (`quiet`). Returns the picked lines, by
+ * landedKey (the line alone when nothing could be picked).
  */
 function repick(
 	root: Element,
+	index: RowIndex,
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
-) {
+): Set<string> {
+	const alone = new Set([landedKey(at)]);
 	const from = landingCell(root, at);
-	if (!from) return;
+	if (!from) return alone;
+	const endSide = landing.endSide ?? landing.side ?? "RIGHT";
 	const endAt =
 		landing.end === undefined
 			? null
-			: landingRow(
-					landing.endSide ?? landing.side ?? "RIGHT",
-					landing.end,
-					left,
-				);
-	const to = (endAt && landingCell(root, endAt)) ?? from;
+			: (landingRow(endSide, landing.end, left) ?? null);
+	const shownEnd =
+		endAt && landingCell(root, endAt)
+			? endAt
+			: shownRow(index, landing, "last", left)?.at;
+	const to = (shownEnd && landingCell(root, shownEnd)) ?? from;
 	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
-	if (picks) setPicks({ ...picks, quiet: true });
+	if (!picks) return alone;
+	setPicks({ ...picks, quiet: true });
+	return new Set(
+		picks.lines.map((l) => landedKey({ old: l.side === "LEFT", line: l.line })),
+	);
 }
 
 /**
@@ -4767,15 +4854,23 @@ function useLanding(
 		// a LEFT (base) line is where its thread shows (landingRow).
 		// A moved line: only on the since view's removed row of a line its
 		// compared patch set alone had, numbered on that commit (earlierRow).
-		const at =
+		let at =
 			landing.line === undefined
 				? null
 				: landing.moved
 					? earlierRow(landing, earlyNow.current)
 					: landingRow(side, landing.line, leftNow.current);
-		const row =
+		let row =
 			at &&
 			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+		// A range whose first line no row shows: from its first line one
+		// does (CAR-126), as what is shown of it is highlighted.
+		// The view's rows, read once for a range's lines (shownRow).
+		const index = rowIndex(el);
+		if ((!row || !at) && !landing.moved) {
+			const shown = shownRow(index, landing, "first", leftNow.current);
+			if (shown) ({ at, row } = shown);
+		}
 		if (!row || !at) {
 			// A line no row of the since view shows: the full diff may.
 			const since = leftNow.current !== undefined;
@@ -4826,14 +4921,15 @@ function useLanding(
 		// line found on its row (earlierRow: the compared patch set's own
 		// line, as a gone file's mostly are, CAR-515) is picked alone: its
 		// range's end isn't numbered for this view.
-		repick(
+		// The landed tint covers the picked lines: a range's every row.
+		const keys = repick(
 			el,
+			index,
 			at,
 			landing.moved ? { ...landing, end: undefined } : landing,
 			leftNow.current,
 		);
-		const { old, line } = at;
-		setLanded({ old, line, phase: "on" });
+		setLanded({ keys, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
 		// line's first paint often comes with heavy work (the highlighter's
 		// first load), and a highlight that faded while the page was busy
@@ -4842,7 +4938,7 @@ function useLanding(
 		let end: number | undefined;
 		const start = () => {
 			fade = window.setTimeout(
-				() => setLanded({ old, line, phase: "fading" }),
+				() => setLanded({ keys, phase: "fading" }),
 				LANDED_MS,
 			);
 			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);

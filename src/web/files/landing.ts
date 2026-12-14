@@ -41,10 +41,14 @@ const ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 /** A GitHub review thread's node id (e.g. `PRRT_kwDO…`). */
 const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
+/** The highest line number a link may name (no file has more). */
+export const MAX_LINE = 10_000_000;
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;
-	return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined;
+	return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= MAX_LINE
+		? n
+		: undefined;
 }
 
 /** Untrusted URL params to FilesSearch; anything odd is dropped. */
@@ -56,9 +60,17 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	if (raw.side === "LEFT" || raw.side === "RIGHT") out.side = raw.side;
 	const end = positive(raw.end);
 	if (line !== undefined && end !== undefined) {
-		out.end = end;
-		if (raw.endSide === "LEFT" || raw.endSide === "RIGHT") {
-			out.endSide = raw.endSide;
+		const endSide =
+			raw.endSide === "LEFT" || raw.endSide === "RIGHT"
+				? raw.endSide
+				: undefined;
+		// On one side, a range runs down (across sides the numbers don't
+		// compare: the view's order decides). Any length: the landing looks
+		// its lines up in the rows the view has (DiffBody.tsx shownRow).
+		const oneSide = (endSide ?? out.side ?? "RIGHT") === (out.side ?? "RIGHT");
+		if (!oneSide || end >= line) {
+			out.end = end;
+			if (endSide) out.endSide = endSide;
 		}
 	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {
