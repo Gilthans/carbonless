@@ -75,6 +75,7 @@ import {
 	type AgentProgressRequest,
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
+import { withAges } from "./artifacts/age.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -4228,7 +4229,11 @@ export class Session {
 			})),
 		];
 		const state = await artifactsState({
-			resolved: resolveArtifacts(versions, earlier, current),
+			resolved: await withAges(resolveArtifacts(versions, earlier, current), {
+				repo: this.repo,
+				current,
+				patchsets: patchsets.patchsets,
+			}),
 			versions,
 			at: current,
 			events,

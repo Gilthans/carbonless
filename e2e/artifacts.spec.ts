@@ -313,18 +313,20 @@ test("a push: each carried side is a yellow icon naming the patch set and commit
 	await page.reload();
 	await viewNewHead(page);
 	await expect(row).toBeVisible();
-	for (const side of ["base", "head"]) {
-		await expect(
-			row.locator(
-				`[data-testid="artifact-outdated"][data-side="${side}"] [role=img]`,
-			),
-		).toHaveAttribute(
-			"aria-label",
-			new RegExp(
-				`^Possibly outdated: the ${side}'s version was attached on .*[0-9a-f]{7}`,
-			),
+	// The base moved forward: its attach is commits back. The head was
+	// rewritten (not a descendant): no count, only where it was attached.
+	const label = (side: string) =>
+		row.locator(
+			`[data-testid="artifact-outdated"][data-side="${side}"] [role=img]`,
 		);
-	}
+	await expect(label("base")).toHaveAttribute(
+		"aria-label",
+		/^Possibly outdated: the base's version\. Attached on [0-9a-f]{7} \((PS \d+|before PS \d+)\), \d+ commits? ago$/,
+	);
+	await expect(label("head")).toHaveAttribute(
+		"aria-label",
+		/^Possibly outdated: the head's version\. Attached on [0-9a-f]{7} \((PS \d+|before PS \d+)\)$/,
+	);
 
 	// Inside the open diff too: a warning per carried side, each naming its
 	// side; side by side (wide), the base's over the left half, the head's
@@ -332,8 +334,14 @@ test("a push: each carried side is a yellow icon naming the patch set and commit
 	const open = await openRow(page, REPORT);
 	const notes = open.getByTestId("artifact-outdated-note");
 	await expect(notes).toHaveCount(2);
-	await expect(notes.nth(0)).toContainText(/base.*attached on .*[0-9a-f]{7}/i);
-	await expect(notes.nth(1)).toContainText(/head.*attached on .*[0-9a-f]{7}/i);
+	await expect(notes.nth(0)).toContainText(/base/i);
+	await expect(notes.nth(0)).toContainText(
+		/Attached on [0-9a-f]{7} \((PS \d+|before PS \d+)\), \d+ commits? ago/,
+	);
+	await expect(notes.nth(1)).toContainText(/head/i);
+	await expect(notes.nth(1)).toContainText(
+		/Attached on [0-9a-f]{7} \((PS \d+|before PS \d+)\)$/,
+	);
 	await sideBySide(page, true);
 	await expect(notes).toHaveCount(2);
 	if (!isMobile) {

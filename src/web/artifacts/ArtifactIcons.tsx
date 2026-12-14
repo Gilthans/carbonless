@@ -76,16 +76,33 @@ function shownSides(file: ArtifactFileView): {
 	return out;
 }
 
-/** "Possibly outdated: the head's version was attached on PS 2 (abc1234)". */
+/**
+ * Where and how long ago a carried version was attached (the owner,
+ * 2026-12-14: "Attached on XXXX (before PS Z), Y commits ago"): its
+ * commit; the patch set that commit was the head of, or, for one no
+ * patch set had, the patch set that came after it; and how many commits
+ * back it is (nothing when that is unknown, as after a rebase).
+ */
+function attachedOn(outdated: NonNullable<ArtifactShown["outdated"]>): string {
+	const where =
+		outdated.patchset !== null
+			? ` (PS ${outdated.patchset})`
+			: outdated.beforePatchset !== undefined
+				? ` (before PS ${outdated.beforePatchset})`
+				: "";
+	const ago =
+		outdated.commitsAgo === undefined
+			? ""
+			: `, ${outdated.commitsAgo} ${outdated.commitsAgo === 1 ? "commit" : "commits"} ago`;
+	return `Attached on ${short(outdated.fromCommit)}${where}${ago}`;
+}
+
+/** "Possibly outdated: the head's version. Attached on abc1234 (PS 2), 3 commits ago". */
 function outdatedLabel(
 	side: "base" | "head",
 	outdated: NonNullable<ArtifactShown["outdated"]>,
 ): string {
-	const on =
-		outdated.patchset === null
-			? short(outdated.fromCommit)
-			: `PS ${outdated.patchset} (${short(outdated.fromCommit)})`;
-	return `Possibly outdated: the ${side}'s version was attached on ${on}, not on this commit`;
+	return `Possibly outdated: the ${side}'s version. ${attachedOn(outdated)}`;
 }
 
 /**
@@ -154,9 +171,7 @@ export function ArtifactOutdatedNotes(props: {
 			/>
 			<span className="min-w-0">
 				<span className="font-semibold uppercase">{x.side}</span> ·{" "}
-				{x.outdated.patchset === null
-					? `attached on ${short(x.outdated.fromCommit)}`
-					: `attached on PS ${x.outdated.patchset} (${short(x.outdated.fromCommit)})`}
+				{attachedOn(x.outdated)}
 			</span>
 		</p>
 	);

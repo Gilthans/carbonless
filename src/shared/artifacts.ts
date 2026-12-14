@@ -152,7 +152,17 @@ export interface ArtifactShown {
 	 * the viewer's own patch set number, null when only another reviewer
 	 * pinned that commit.
 	 */
-	outdated: { fromCommit: string; patchset: number | null } | null;
+	outdated: {
+		fromCommit: string;
+		patchset: number | null;
+		/**
+		 * With no patch set (`patchset` null): the reviewer's first patch set
+		 * that started after the attach, "attached before PS n".
+		 */
+		beforePatchset?: number;
+		/** Commits between it and the one shown; absent when unknown (a rebase). */
+		commitsAgo?: number;
+	} | null;
 	/** Every version of this path and side, newest first (version picker). */
 	versions: ArtifactVersion[];
 }

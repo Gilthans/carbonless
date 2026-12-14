@@ -160,7 +160,11 @@ describe("artifact routes", () => {
 		const after = await list();
 		const row = after.files[0]?.artifact.row?.after;
 		expect(row?.version.id).toBe(version.id);
-		expect(row?.outdated).toMatchObject({ fromCommit: h1, patchset: 1 });
+		expect(row?.outdated).toMatchObject({
+			fromCommit: h1,
+			patchset: 1,
+			commitsAgo: 1,
+		});
 		// Progress counts the (unreviewed) artifact line, never the Files'.
 		expect(after.progress.lines.total).toBeGreaterThan(0);
 		expect(after.progress.lines.reviewed).toBe(0);
@@ -176,7 +180,14 @@ describe("artifact routes", () => {
 		expect(view.unplaced).toEqual([]);
 		const shown = view.files[0]?.artifact.row?.after;
 		expect(shown?.version.id).toBe(version.id);
-		expect(shown?.outdated).toEqual({ fromCommit: h1, patchset: null });
+		// Attached before the viewer's first patch set (the one the next mark
+		// starts), one commit back.
+		expect(shown?.outdated).toEqual({
+			fromCommit: h1,
+			patchset: null,
+			beforePatchset: 1,
+			commitsAgo: 1,
+		});
 	});
 
 	it("a reviewer who has not started still sees 'possibly outdated', not unplaced", async () => {
@@ -210,6 +221,8 @@ describe("artifact routes", () => {
 		expect(view.files[0]?.artifact.row?.after?.outdated).toEqual({
 			fromCommit: h1,
 			patchset: null,
+			beforePatchset: 1,
+			commitsAgo: 1,
 		});
 	});
 

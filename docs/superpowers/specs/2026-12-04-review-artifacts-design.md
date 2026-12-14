@@ -96,8 +96,10 @@ earlier patch set, the artifacts show their since view. Artifact files
 have no threads (`ReviewSource.threads`): nothing on them starts or lists
 a thread. A file is present on a side or not, as any file (the owner,
 2026-12-08). Its header adds small icons only, each named in its tooltip:
-who attached it, "Possibly outdated" (yellow, the patch set and commit it
-was attached on) on a side carried from an earlier commit, not shared,
+who attached it, "Possibly outdated" (yellow: "Attached on abc1234 (PS 2), 3 commits
+ago", or "(before PS 3)" for a commit no patch set had; the count is
+left out after a rebase) on a side carried from an earlier commit, in the
+header and as a warning over that side inside the open diff, not shared,
 unreadable, unchanged since the since view's patch set; and the yellow
 Inconclusive review chip on a carried mark. The upload button sits under the
 Review Artifacts title in the list of diffs, with Advanced on. An artifact on one side only reads as added or
