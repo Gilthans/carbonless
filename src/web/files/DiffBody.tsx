@@ -4611,15 +4611,23 @@ const LANDED_CLASS = {
 	fading: LANDED_ROW.fading,
 } as const;
 
-/** The landed-on line, by its number on one side, and how far along it is. */
+/**
+ * The landed-on lines (a range's every row, CAR-126), by their numbers on
+ * one side (`landedKey`), and how far along the highlight is.
+ */
 export interface Landed {
-	old: boolean;
-	line: number;
+	keys: ReadonlySet<string>;
 	phase: keyof typeof LANDED_CLASS;
 }
 
+/** A landed line's key: `o12` the old side's line 12, `n12` the new side's. */
+const landedKey = (at: { old: boolean; line: number }) =>
+	`${at.old ? "o" : "n"}${at.line}`;
+
 const landedPhase = (landed: Landed | null, line: RowLine) =>
-	landed && (landed.old ? line.oldNo : line.newNo) === landed.line
+	landed &&
+	((line.oldNo !== undefined && landed.keys.has(`o${line.oldNo}`)) ||
+		(line.newNo !== undefined && landed.keys.has(`n${line.newNo}`)))
 		? landed.phase
 		: undefined;
 
@@ -4697,28 +4705,79 @@ function landingCell(root: Element, at: LineRef) {
 }
 
 /**
+ * A landing's range on one side (`end` on `side`): the lines from `line`
+ * to `end`, `from` the first or the last (CAR-126: a range partly outside
+ * the view goes from or to the last of its lines a row shows). Empty for
+ * a single line, or a range across sides.
+ */
+function rangeLines(
+	landing: Landing,
+	from: "first" | "last",
+): { side: DiffSide; lines: Iterable<number> } {
+	const side = landing.side ?? "RIGHT";
+	const { line, end } = landing;
+	if (
+		line === undefined ||
+		end === undefined ||
+		end <= line ||
+		(landing.endSide ?? side) !== side
+	) {
+		return { side, lines: [] };
+	}
+	const lines = function* () {
+		if (from === "first") for (let n = line + 1; n <= end; n++) yield n;
+		else for (let n = end; n > line; n--) yield n;
+	};
+	return { side, lines: lines() };
+}
+
+/** The first row of `lines` on `side` the view shows, as landingRow places it. */
+function shownRow(
+	root: Element,
+	range: { side: DiffSide; lines: Iterable<number> },
+	left: SinceLeft | undefined,
+): { at: LineRef; row: Element } | null {
+	for (const n of range.lines) {
+		const at = landingRow(range.side, n, left);
+		const row =
+			at &&
+			root.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+		if (at && row) return { at, row };
+	}
+	return null;
+}
+
+/**
  * Picks a landing's line, through its `end` when it names a range (an end
- * no row shows: the line alone), as a link's pick (`quiet`).
+ * no row shows: through the range's last line one does, else the line
+ * alone), as a link's pick (`quiet`). Returns the picked lines, by
+ * landedKey (the line alone when nothing could be picked).
  */
 function repick(
 	root: Element,
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
-) {
+): Set<string> {
+	const alone = new Set([landedKey(at)]);
 	const from = landingCell(root, at);
-	if (!from) return;
+	if (!from) return alone;
+	const endSide = landing.endSide ?? landing.side ?? "RIGHT";
 	const endAt =
 		landing.end === undefined
 			? null
-			: landingRow(
-					landing.endSide ?? landing.side ?? "RIGHT",
-					landing.end,
-					left,
-				);
-	const to = (endAt && landingCell(root, endAt)) ?? from;
+			: (landingRow(endSide, landing.end, left) ?? null);
+	const shownEnd =
+		endAt && landingCell(root, endAt)
+			? endAt
+			: shownRow(root, rangeLines(landing, "last"), left)?.at;
+	const to = (shownEnd && landingCell(root, shownEnd)) ?? from;
 	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
-	if (picks) setPicks({ ...picks, quiet: true });
+	if (!picks) return alone;
+	setPicks({ ...picks, quiet: true });
+	return new Set(
+		picks.lines.map((l) => landedKey({ old: l.side === "LEFT", line: l.line })),
+	);
 }
 
 /**
@@ -4767,15 +4826,21 @@ function useLanding(
 		// a LEFT (base) line is where its thread shows (landingRow).
 		// A moved line: only on the since view's removed row of a line its
 		// compared patch set alone had, numbered on that commit (earlierRow).
-		const at =
+		let at =
 			landing.line === undefined
 				? null
 				: landing.moved
 					? earlierRow(landing, earlyNow.current)
 					: landingRow(side, landing.line, leftNow.current);
-		const row =
+		let row =
 			at &&
 			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+		// A range whose first line no row shows: from its first line one
+		// does (CAR-126), as what is shown of it is highlighted.
+		if ((!row || !at) && !landing.moved) {
+			const shown = shownRow(el, rangeLines(landing, "first"), leftNow.current);
+			if (shown) ({ at, row } = shown);
+		}
 		if (!row || !at) {
 			// A line no row of the since view shows: the full diff may.
 			const since = leftNow.current !== undefined;
@@ -4826,14 +4891,14 @@ function useLanding(
 		// line found on its row (earlierRow: the compared patch set's own
 		// line, as a gone file's mostly are, CAR-515) is picked alone: its
 		// range's end isn't numbered for this view.
-		repick(
+		// The landed tint covers the picked lines: a range's every row.
+		const keys = repick(
 			el,
 			at,
 			landing.moved ? { ...landing, end: undefined } : landing,
 			leftNow.current,
 		);
-		const { old, line } = at;
-		setLanded({ old, line, phase: "on" });
+		setLanded({ keys, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
 		// line's first paint often comes with heavy work (the highlighter's
 		// first load), and a highlight that faded while the page was busy
@@ -4842,7 +4907,7 @@ function useLanding(
 		let end: number | undefined;
 		const start = () => {
 			fade = window.setTimeout(
-				() => setLanded({ old, line, phase: "fading" }),
+				() => setLanded({ keys, phase: "fading" }),
 				LANDED_MS,
 			);
 			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);

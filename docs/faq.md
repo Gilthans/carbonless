@@ -575,7 +575,8 @@ PR's head once, at Spawn, and never moves it.
 
 **How does the agent point at code?** Two ways. In an answer, a
 `path:line` or `path:start-end` of one of the PR's files becomes a link
-to Files changed. And while it answers you, it can open a conversation
+to Files changed, landing with that line or every line of the range
+highlighted (what the view shows of it). And while it answers you, it can open a conversation
 on the place itself (`open`): on lines, a text range or a whole changed
 file, at the head your question showed it, or on a GitHub thread (at the
 end of that thread's conversation, if it has one). Each starts with a Re

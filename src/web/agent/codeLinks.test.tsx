@@ -20,7 +20,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReviewView, SessionInfo } from "../../shared/types";
 import { reviewQuery, sessionQuery } from "../api";
-import { parseFilesSearch } from "../files/landing";
+import { MAX_RANGE, parseFilesSearch } from "../files/landing";
 import { parseSearch, stringifySearch } from "../search";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { codeLinkSearch, codeLinkTarget, linkCodeRefs } from "./codeLinks";
@@ -40,20 +40,37 @@ describe("codeLinkTarget", () => {
 
 	it("opens the answer's head: ps when it is a patch set's, head otherwise", () => {
 		expect(codeLinkTarget(ref, H3, files, patchsets)).toBe(
-			"?path=src%2Fa.ts&line=12&side=RIGHT&ps=3",
+			"?path=src%2Fa.ts&line=12&side=RIGHT&end=18&ps=3",
 		);
 		expect(codeLinkTarget(ref, H9, files, patchsets)).toBe(
-			`?path=src%2Fa.ts&line=12&side=RIGHT&head=${H9}`,
+			`?path=src%2Fa.ts&line=12&side=RIGHT&end=18&head=${H9}`,
 		);
 	});
 
 	it("opens the current view without a head, and for one that is no commit id", () => {
 		expect(codeLinkTarget(ref, undefined, files, patchsets)).toBe(
-			"?path=src%2Fa.ts&line=12&side=RIGHT",
+			"?path=src%2Fa.ts&line=12&side=RIGHT&end=18",
 		);
 		expect(
 			codeLinkSearch(ref, "javascript:alert(1)", files, patchsets),
-		).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT" });
+		).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT", end: 18 });
+	});
+
+	it("a range lands through its end (CAR-126); one line, or a range too long, on its line alone", () => {
+		const at = (start: number, end: number) =>
+			codeLinkSearch({ path: "src/a.ts", start, end }, undefined, files, []);
+		expect(at(12, 12)).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT" });
+		expect(at(1, 1 + MAX_RANGE)).toMatchObject({ end: 1 + MAX_RANGE });
+		expect(at(1, 2 + MAX_RANGE)).not.toHaveProperty("end");
+		// What the link carries survives the page's own check of it.
+		const search = at(12, 20);
+		expect(
+			parseFilesSearch(
+				parseSearch(
+					stringifySearch(search as Record<string, unknown>).slice(1),
+				),
+			),
+		).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT", end: 20 });
 	});
 
 	it("is null for a path not in the PR", () => {
@@ -239,6 +256,17 @@ describe("linkCodeRefs with a bare path (the glossary's, CAR-357)", () => {
 		});
 		// The agent's links: only path:line.
 		expect(linked(html).links).toEqual(["src/a.ts:4"]);
+	});
+
+	it("a reversed range is the same lines; a garbage end, its start alone (CAR-126)", () => {
+		expect(
+			linked(
+				"<p>src/a.ts:20-12, src/a.ts:5-99999999999, src/a.ts:0-4, src/a.ts:99999999999</p>",
+			).refs,
+		).toEqual([
+			{ path: "src/a.ts", start: 12, end: 20 },
+			{ path: "src/a.ts", start: 5, end: 5 },
+		]);
 	});
 
 	it("never a path the PR doesn't have, nor a part of a longer path or word", () => {

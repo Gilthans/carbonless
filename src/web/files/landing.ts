@@ -41,10 +41,20 @@ const ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 /** A GitHub review thread's node id (e.g. `PRRT_kwDO…`). */
 const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
+/** The highest line number a link may name (no file has more). */
+export const MAX_LINE = 10_000_000;
+/**
+ * The most lines past its first a link's range may span (CAR-126); a
+ * longer one lands on its first line alone.
+ */
+export const MAX_RANGE = 10_000;
+
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;
-	return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined;
+	return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= MAX_LINE
+		? n
+		: undefined;
 }
 
 /** Untrusted URL params to FilesSearch; anything odd is dropped. */
@@ -56,9 +66,16 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	if (raw.side === "LEFT" || raw.side === "RIGHT") out.side = raw.side;
 	const end = positive(raw.end);
 	if (line !== undefined && end !== undefined) {
-		out.end = end;
-		if (raw.endSide === "LEFT" || raw.endSide === "RIGHT") {
-			out.endSide = raw.endSide;
+		const endSide =
+			raw.endSide === "LEFT" || raw.endSide === "RIGHT"
+				? raw.endSide
+				: undefined;
+		// On one side, a range runs down, and no longer than MAX_RANGE (across
+		// sides the numbers don't compare: the view's order decides).
+		const oneSide = (endSide ?? out.side ?? "RIGHT") === (out.side ?? "RIGHT");
+		if (!oneSide || (end >= line && end - line <= MAX_RANGE)) {
+			out.end = end;
+			if (endSide) out.endSide = endSide;
 		}
 	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {

@@ -24,8 +24,10 @@ import {
 	marksReady,
 	marksStored,
 	openFiles,
+	passLanding,
 	progress,
 } from "./files-ui";
+import { installClock } from "./fixtures";
 
 // Its own crb serve: the agent config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -430,6 +432,53 @@ test("a code link in an answer goes to the line: the drawer stays on a desktop, 
 	} else {
 		await expect(reviewDrawer(page)).toBeVisible();
 	}
+});
+
+test("a code link to a range lands with every line of it highlighted, and only those (CAR-126)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: AGENT,
+			answers: [{ text: `The change is ${CALC}:2-4.` }],
+		},
+	});
+	// The landed tint fades on a timer: the page's clock holds it.
+	await installClock(page);
+	await page.goto(s.url);
+	await chip(page).click();
+	await send(page, "Where is the change?", isMobile);
+	const link = reviewDrawer(page).getByTestId("agent-code-link");
+	await expect(link).toHaveText(`${CALC}:2-4`);
+	await link.click();
+	await expect(page).toHaveURL(/\/files\?/);
+	const url = new URL(page.url());
+	expect(url.searchParams.get("line")).toBe("2");
+	expect(url.searchParams.get("end")).toBe("4");
+	const section = page.locator(`[data-path="${CALC}"]`);
+	const row = (side: "old" | "new", n: number) =>
+		section.locator(`tr[data-testid="diff-line"][data-${side}-no="${n}"]`);
+	// New lines 2 to 4, and the removed old line 3 between them.
+	const range = [row("new", 2), row("old", 3), row("new", 3), row("new", 4)];
+	for (const r of range) {
+		await expect(r).toHaveAttribute("data-landed", "true");
+	}
+	await expect(section.locator("tr[data-landed]")).toHaveCount(4);
+	await expect(row("new", 1)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 5)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 2)).toBeInViewport();
+	// The tint fades as a line's does; the range stays picked (CAR-449).
+	await passLanding(page);
+	await expect(section.locator("tr[data-landed]")).toHaveCount(0);
+	for (const r of range) {
+		await expect(r).toHaveAttribute("data-picked", "true");
+	}
+	await expect(row("new", 1)).not.toHaveAttribute("data-picked");
+	await expect(row("new", 5)).not.toHaveAttribute("data-picked");
 });
 
 test("the agent cites a conversation it opened: tapping the cite lands on it (desktop: drawer open; phone: closed)", async ({
