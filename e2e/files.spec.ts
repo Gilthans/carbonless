@@ -35,12 +35,10 @@ async function expectNoProgressIcon(where: Locator) {
 	for (const name of ["not started", "partly done", "done", "crossed off"]) {
 		await expect(where.getByRole("img", { name, exact: true })).toHaveCount(0);
 	}
-	// A glyph outside the buttons (the header's actions draw ⊘ and ✓).
-	const glyphs = ["○", "◐", "✓", "⊘"]
-		.map((g) => `normalize-space()='${g}'`)
-		.join(" or ");
+	// Nor the header's decorative glyph (hovered for the summary; the
+	// header's actions draw their own ⊘ and ✓).
 	await expect(
-		where.locator(`xpath=.//span[not(ancestor::button)][${glyphs}]`),
+		where.locator("span.cursor-help[aria-hidden]", { hasText: /^[○◐✓⊘]$/ }),
 	).toHaveCount(0);
 }
 
