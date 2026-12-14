@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
+	fileAction,
 	fileSection,
 	openFiles,
 	tapHeight,
@@ -368,26 +369,29 @@ const wideFixture: PrOptions = {
 	],
 };
 
-test("scrolled sideways, a hidden-lines row keeps its label and function name in view", async ({
-	page,
-	pr,
-	startCrb,
-	isMobile,
-}) => {
-	await pr(wideFixture);
-	const s = await startCrb();
-	// Narrow enough to cut the name: 360 on a phone, a narrow window else.
-	await page.setViewportSize({ width: isMobile ? 360 : 640, height: 780 });
-	await openFiles(page, s.url);
-	const section = fileSection(page, PAGE);
-	await section.getByRole("button", { name: "Expand file" }).click();
-	const gap = gapRow(section, "hidden lines").first();
-	const heading = gap.getByTestId("hunk-heading");
-	// git's heading (cut at 80 bytes, as GitHub shows it) is the heading's
-	// whole text, so its accessible name; on screen it is cut by the row.
-	const NAME = COMPONENT.slice(0, 80);
-	await expect(heading).toHaveText(NAME);
-	await gap.evaluate((el) => el.scrollIntoView({ block: "center" }));
+/** The wide PR, with a thread on hidden line 20 (a bubble on the row). */
+async function widePr(pr: (opts?: PrOptions) => Promise<Pr>) {
+	const p = await pr(wideFixture);
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((s) => {
+		const graph = s.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: PAGE, line: 20, subjectType: "LINE" }, [
+				threadComment({ login: "rev1", text: "Wide one", commit: head }),
+			]),
+		];
+	});
+	return p;
+}
+
+/** Narrow enough to cut the name: 360 on a phone, a narrow window else. */
+const narrow = (page: Page, isMobile: boolean) =>
+	page.setViewportSize({ width: isMobile ? 360 : 640, height: 780 });
+
+/** Scrolls the diff around `row` all the way right; returns its box. */
+async function scrollRight(section: Locator, row: Locator) {
+	await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	const scroller = diffScroller(section);
 	const room = await scroller.evaluate((el) => el.scrollWidth - el.clientWidth);
 	expect(room).toBeGreaterThan(200);
@@ -399,14 +403,54 @@ test("scrolled sideways, a hidden-lines row keeps its label and function name in
 		.toBe(room);
 	const view = await scroller.boundingBox();
 	if (!view) throw new Error("no scroller");
-	// The label and the name stay on screen, never scrolled into blank band.
-	for (const el of [gap.getByText(/\d+ hidden lines/), heading]) {
+	return view;
+}
+
+/** Each of `els` on screen inside the scroller `view`, never a blank band. */
+async function expectInView(
+	view: { x: number; width: number },
+	els: Locator[],
+) {
+	for (const el of els) {
 		const box = await el.boundingBox();
 		if (!box) throw new Error("not shown");
 		expect(box.x).toBeGreaterThanOrEqual(view.x);
 		expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width + 1);
 		expect(box.width).toBeGreaterThan(20);
 	}
+}
+
+// git's heading (cut at 80 bytes, as GitHub shows it) is the heading's
+// whole text, so its accessible name; on screen it is cut by the row.
+const NAME = COMPONENT.slice(0, 80);
+
+test("scrolled sideways, a hidden-lines row keeps its label and function name in view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await widePr(pr);
+	const s = await startCrb();
+	await narrow(page, isMobile);
+	await openFiles(page, s.url);
+	const section = fileSection(page, PAGE);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const gap = gapRow(section, "hidden lines").first();
+	const heading = gap.getByTestId("hunk-heading");
+	await expect(heading).toHaveText(NAME);
+	const bubble = gap.getByRole("button", { name: /^1 comment on hidden line/ });
+	await expect(bubble).toBeVisible();
+	const view = await scrollRight(section, gap);
+	await expectInView(view, [
+		gap.getByText(/\d+ hidden lines/),
+		heading,
+		bubble,
+	]);
+	// The name ends before the row's bubble, pinned at the right.
+	const [h, b] = [await heading.boundingBox(), await bubble.boundingBox()];
+	if (!h || !b) throw new Error("not shown");
+	expect(h.x + h.width).toBeLessThanOrEqual(b.x);
 	// Cut with an ellipsis; the whole name on hover (desktop).
 	expect(await heading.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
 		true,
@@ -418,6 +462,84 @@ test("scrolled sideways, a hidden-lines row keeps its label and function name in
 			page.locator("[role=tooltip]").filter({ hasText: NAME }),
 		).toBeVisible();
 	}
+	await expectNoPageOverflow(page);
+});
+
+test("scrolled sideways, a hidden-lines row whose lines didn't load keeps the alert and Retry in view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+	expectConsoleError,
+}) => {
+	await pr(wideFixture);
+	const s = await startCrb();
+	await narrow(page, isMobile);
+	expectConsoleError(/500/);
+	await page.route("**/files/*/context?*", (route) =>
+		route.fulfill({ status: 500, body: "nope" }),
+	);
+	await openFiles(page, s.url);
+	const section = fileSection(page, PAGE);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	// The 5–30 row: by place, as its text turns into the alert.
+	const gap = section.getByTestId("gap-row").first();
+	await expect(gap).toContainText("26 hidden lines");
+	await gap.getByRole("button", { name: "Load 20 lines above" }).click();
+	const alert = gap.getByRole("alert");
+	await expect(alert).toBeVisible();
+	const retry = alert.getByRole("button", { name: "Retry" });
+	const view = await scrollRight(section, gap);
+	await expectInView(view, [alert, retry]);
+	await expectNoPageOverflow(page);
+});
+
+test("since view: scrolled sideways, a hidden-lines row keeps its label in view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await pr(wideFixture);
+	const s = await startCrb();
+	await narrow(page, isMobile);
+	await openFiles(page, s.url);
+	const section = fileSection(page, PAGE);
+	await fileAction(section, "Mark remaining reviewed");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS2 changes lines 1 and 34 again: the since view has both hunks.
+	p.moveHead({
+		message: "PS2",
+		files: {
+			[PAGE]: text(
+				pageBase.map((l, i) =>
+					[1, 34].includes(i + 1) ? `${l} // changed again` : l,
+				),
+			),
+		},
+	});
+	await page.reload();
+	// The head check's fetch and the new snapshot wait on git.
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		{ timeout: 30_000 },
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		section
+			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
+			.first(),
+	).toBeVisible({ timeout: 30_000 });
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const gap = gapRow(section, "hidden lines").first();
+	const label = gap.getByText(/\d+ hidden lines/);
+	await expect(label).toBeVisible();
+	const view = await scrollRight(section, gap);
+	await expectInView(view, [label]);
 	await expectNoPageOverflow(page);
 });
 
