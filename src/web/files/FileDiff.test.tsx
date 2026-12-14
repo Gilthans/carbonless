@@ -2120,10 +2120,17 @@ describe("FileDiff", () => {
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
 		// The page's wait is over before the lines are in.
 		tick(2 * UNDO_ARM_MS);
+		// Tests wait on data-marks-from: while the lines are on their way it
+		// never reads as a time already passed (CAR-518).
+		const section = screen.getByRole("region");
+		expect(section).toHaveAttribute("data-marks-from", "pending");
 		lines.release(hunks);
 		const box = await screen.findByRole("checkbox", {
 			name: "Mark cluster reviewed",
 		});
+		expect(
+			Number(section.getAttribute("data-marks-from")),
+		).toBeGreaterThanOrEqual(performance.now() + UNDO_ARM_MS - 1);
 		// They showed up under the pointer just now: not marked.
 		await user.click(box);
 		await user.click(
@@ -2159,10 +2166,15 @@ describe("FileDiff", () => {
 		expect(shown()).toBe("markdown");
 		// The page's wait is over before the document is in.
 		tick(2 * UNDO_ARM_MS);
+		const section = screen.getByRole("region");
+		expect(section).toHaveAttribute("data-marks-from", "pending");
 		doc.release(unchanged);
 		const box = await screen.findByRole("checkbox", {
 			name: "Mark cluster reviewed",
 		});
+		expect(
+			Number(section.getAttribute("data-marks-from")),
+		).toBeGreaterThanOrEqual(performance.now() + UNDO_ARM_MS - 1);
 		// It showed up under the pointer just now: not marked.
 		await user.click(box);
 		expect(posts()).toHaveLength(0);

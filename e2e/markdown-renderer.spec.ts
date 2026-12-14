@@ -502,13 +502,23 @@ test("in-repo images show at the file's revision, changed or not, a skeleton whi
 		expect(await noSideScroll()).toBe(true);
 		// The image toolbar sits at the top of the dialog's body, above the
 		// picture: never pinned below the page's own sticky bars, over it.
-		const body = await dialog.getByTestId("md-image-change-body").boundingBox();
-		const bar = await dialog.locator("[data-view-bar]").boundingBox();
-		const stage = await dialog.getByTestId("image-stage").boundingBox();
+		// Read in one frame: the centred dialog moves as its pictures load
+		// (CAR-518).
+		const { body, bar, stage } = await dialog.evaluate((d) => {
+			const top = (sel: string) => {
+				const r = d.querySelector(sel)?.getBoundingClientRect();
+				return r ? { y: r.y, bottom: r.bottom } : null;
+			};
+			return {
+				body: top('[data-testid="md-image-change-body"]'),
+				bar: top("[data-view-bar]"),
+				stage: top('[data-testid="image-stage"]'),
+			};
+		});
 		expect(body && bar && stage).toBeTruthy();
 		if (body && bar && stage) {
 			expect(Math.abs(bar.y - body.y)).toBeLessThanOrEqual(1);
-			expect(bar.y + bar.height).toBeLessThanOrEqual(stage.y + 1);
+			expect(bar.bottom).toBeLessThanOrEqual(stage.y + 1);
 		}
 		await tapSize(dialog.getByRole("button", { name: "Close" }));
 		if (since) {
