@@ -266,8 +266,9 @@ test("since view: a reworked cluster and a new one are markable on their own; an
 
 	// PS1, as reviewed: read-only, with its chip.
 	await page.keyboard.press("Control+[");
-	// 0.2-0.4 s on a single run: the default wait. (A loaded phone run
-	// once sat on "Loading the diff" past 10 s: reported, not waited out.)
+	// 0.2-0.4 s on a single run: the default wait. (Pressed while the last
+	// mark was saving, PS1's read used to be cancelled by the mark's answer
+	// and sat on "Loading the diff" for good: CAR-521.)
 	await expect(page.getByTestId("read-only-note")).toBeVisible();
 	const ps1 = fileSection(page, "src/core.ts");
 	if ((await ps1.getByRole("button", { name: "Expand file" }).count()) > 0) {

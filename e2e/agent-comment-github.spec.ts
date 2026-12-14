@@ -684,11 +684,16 @@ test("Comment on a conversation, the agent threads read again before the post's 
 	// page doesn't list yet. The post's answer waits until the page shows
 	// that read: it carries a mark, an unread answer in the review
 	// conversation (the chip's count, away from the code).
-	let joinedRead = false;
+	// The post's answer from the server, once the test has it: a read
+	// asked while the post is out waits for it (CAR-521: a status poll
+	// landing after the server's join, but before the answer reached the
+	// test, read the threads unmarked, and nothing read them again).
+	let answered: Promise<void> | null = null;
 	await page.route(/\/api\/r\/[^/]+\/agent\/threads$/, async (route) => {
-		if (route.request().method() !== "GET" || !joinedRead) {
+		if (route.request().method() !== "GET" || !answered) {
 			return route.fallback();
 		}
+		await answered;
 		const res = await route.fetch();
 		const body = (await res.json()) as { threads: unknown[] };
 		body.threads.push({
@@ -708,9 +713,13 @@ test("Comment on a conversation, the agent threads read again before the post's 
 	});
 	await page.route(/\/api\/r\/[^/]+\/threads(\?.*)?$/, async (route) => {
 		if (route.request().method() !== "POST") return route.fallback();
+		let done = () => {};
+		answered = new Promise((resolve) => {
+			done = resolve;
+		});
 		const answer = await route.fetch();
 		// From now on a read is one the join is in.
-		joinedRead = true;
+		done();
 		// Shown again, the page reads the status at once (else its next poll).
 		await page.evaluate(() =>
 			document.dispatchEvent(new Event("visibilitychange")),

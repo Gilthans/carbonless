@@ -1,4 +1,6 @@
 import {
+	hashKey,
+	type Query,
 	type QueryClient,
 	useQuery,
 	useQueryClient,
@@ -78,11 +80,26 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 		sync = new StateSync({
 			post: postStates,
 			stored: async (view) => {
+				// The reads the cancel drops: a cancelled read is left as it
+				// was before it left (no data: pending for good; data: the
+				// old answer, e.g. rereadReview's after a 409), and nothing
+				// asks again. Those the write's answer doesn't replace are
+				// asked again after it (CAR-521).
+				const sessionKey = reviewQuery().queryKey;
+				const replaced = (q: Query) =>
+					q.queryHash === hashKey(sessionKey) ||
+					(q.state.data as ReviewView | undefined)?.revision === view.revision;
+				const dropped = new Set(
+					queryClient
+						.getQueryCache()
+						.findAll({ queryKey: REVIEW_KEY, fetchStatus: "fetching" })
+						.filter((q) => !replaced(q)),
+				);
 				await queryClient.cancelQueries({ queryKey: REVIEW_KEY });
 				// The session's own review is the written snapshot's now (a
 				// first mark on a viewed head started its patch set); so is any
 				// other read of that snapshot (the viewed head's), at once.
-				queryClient.setQueryData(reviewQuery().queryKey, view);
+				queryClient.setQueryData(sessionKey, view);
 				queryClient.setQueriesData<ReviewView>(
 					{
 						queryKey: REVIEW_KEY,
@@ -92,6 +109,12 @@ export function stateSyncFor(queryClient: QueryClient): StateSync {
 					},
 					view,
 				);
+				if (dropped.size > 0) {
+					void queryClient.refetchQueries({
+						queryKey: REVIEW_KEY,
+						predicate: (q) => dropped.has(q),
+					});
+				}
 				// The first check-off starts a patch set, which the session
 				// reports; the carries follow the marks.
 				void queryClient.invalidateQueries({
