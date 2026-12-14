@@ -778,6 +778,237 @@ test("the since view's bar keeps its height from counting to counted (the meter'
 	);
 });
 
+/** Forty lines, all changed by the PR and all reworked by the push: long counts. */
+const LONG = "src/long.ts";
+const longLines = (tag: string) =>
+	Array.from({ length: 40 }, (_, i) => `const v${i} = "${tag}";`);
+const longFixture: PrOptions = {
+	base: { [LONG]: text(longLines("base")) },
+	files: [{ message: "PR change", files: { [LONG]: text(longLines("pr")) } }],
+};
+const longRework = {
+	message: "rework all",
+	files: { [LONG]: text(longLines("reworked")) },
+};
+
+/**
+ * Five-digit counts with Ignore whitespace's `~`: two 6000-line files the
+ * PR changes whole and the push reworks; the push also changes a file's
+ * whitespace only. With one of them reviewed in the since view it reads
+ * "12000 / 24000 ~ · 12000 to read": too long for a 360px line unless the
+ * phone shows it compact.
+ */
+const BIG_A = "src/big-a.ts";
+const BIG_B = "src/big-b.ts";
+const WS = "src/ws.ts";
+const bigLines = (tag: string) =>
+	Array.from({ length: 6000 }, (_, i) => `const v${i} = "${tag}";`);
+const bigFixture: PrOptions = {
+	base: {
+		[BIG_A]: text(bigLines("base")),
+		[BIG_B]: text(bigLines("base")),
+		[WS]: text(["function f() {", "  return 1;", "}"]),
+	},
+	files: [
+		{
+			message: "PR change",
+			files: { [BIG_A]: text(bigLines("pr")), [BIG_B]: text(bigLines("pr")) },
+		},
+	],
+};
+const bigRework = {
+	message: "rework all, reindent ws",
+	files: {
+		[BIG_A]: text(bigLines("reworked")),
+		[BIG_B]: text(bigLines("reworked")),
+		// Whitespace only: left out of the counts once it's ignored.
+		[WS]: text(["function f() {", "    return 1;", "}"]),
+	},
+};
+
+for (const view of ["since", "full"] as const) {
+	test(`the bar's counts landing move nothing below it, however long they read (${view === "since" ? "since view" : "full diff"}; CAR-523)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		// The narrowest phone the app supports (principle 5).
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const p = await pr(longFixture);
+		const s = await startCrb();
+		await openFiles(page, s.url, "Lines");
+		const section = fileSection(page, LONG);
+		await fileActionButton(section, "Mark remaining reviewed").click();
+		await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+		p.moveHead(longRework);
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		let asked = 0;
+		let passed = 0;
+		// Held from the reload on: the head's card asks too, and an answer
+		// the server already has would come with the head's view.
+		await page.route(REREVIEW, async (route) => {
+			asked++;
+			try {
+				await held;
+				await route.continue();
+			} finally {
+				passed++;
+			}
+		});
+		await page.reload();
+		await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+		await toast(page).getByRole("button", { name: "View" }).click();
+		await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+		const bar = progress(page);
+		if (view === "full") {
+			await page.keyboard.press("Control+Shift+[");
+			await expect(
+				node(page, "branch").getByRole("button", { name: "comparison base" }),
+			).toBeVisible();
+			// The full diff's counts, the comparison's "to read" spinning.
+			await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
+			await expect(
+				toRead(page).getByRole("status", { name: "Counting what is to read" }),
+			).toBeVisible();
+		} else {
+			await expect(bar).toHaveAttribute("aria-busy", "true");
+			await expect(bar.getByTestId("meter-skeleton")).toBeVisible();
+		}
+		await expect.poll(() => asked).toBeGreaterThan(0);
+		await page.evaluate(() => window.scrollTo(0, 0));
+		const pageBar = page.locator("[data-page-bar]");
+		const below = section.locator(":scope > header");
+		const boxOf = async (el: Locator) => {
+			const b = await el.boundingBox();
+			if (!b) throw new Error("not rendered");
+			return b;
+		};
+		const barBefore = await boxOf(pageBar);
+		const belowBefore = await boxOf(below);
+		release();
+		await expect.poll(() => passed).toBe(asked);
+		await page.unroute(REREVIEW);
+		await expect(bar).toHaveAttribute(
+			"aria-valuetext",
+			/, \d+ to read$/,
+			GIT_WAIT,
+		);
+		await expect(toRead(page)).toHaveText(/\d+ to read/);
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+		const barAfter = await boxOf(pageBar);
+		const belowAfter = await boxOf(below);
+		expect(barAfter.height - barBefore.height, "the bar's height").toBe(0);
+		expect(belowAfter.y - belowBefore.y, "the file below the bar").toBe(0);
+	});
+}
+
+test("the bar's counts landing move nothing below it, however long they read (since view, five digits with Ignore whitespace's ~; CAR-523)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.setTimeout(60_000); // a 24000-line diff, marked twice and counted
+	// The narrowest phone the app supports (principle 5).
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const p = await pr(bigFixture);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	const section = fileSection(page, BIG_A);
+	for (const path of [BIG_A, BIG_B]) {
+		await fileActionButton(
+			fileSection(page, path),
+			"Mark remaining reviewed",
+		).click();
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	}
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuenow",
+		"100",
+		GIT_WAIT,
+	);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await ignoreWhitespace(page, true);
+	p.moveHead(bigRework);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	// One reworked file reviewed here: the counts have a reviewed part.
+	await fileActionButton(section, "Mark remaining reviewed").click();
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute(
+		"aria-valuetext",
+		/12000 \/ 24000 lines reviewed, 12000 to read$/,
+		GIT_WAIT,
+	);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	let passed = 0;
+	await page.route(REREVIEW, async (route) => {
+		asked++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
+	});
+	await page.reload();
+	await expect(bar).toHaveAttribute("aria-busy", "true", GIT_WAIT);
+	await expect(bar.getByTestId("meter-skeleton")).toBeVisible();
+	await expect.poll(() => asked).toBeGreaterThan(0);
+	await page.evaluate(() => window.scrollTo(0, 0));
+	const pageBar = page.locator("[data-page-bar]");
+	const below = section.locator(":scope > header");
+	const boxOf = async (el: Locator) => {
+		const b = await el.boundingBox();
+		if (!b) throw new Error("not rendered");
+		return b;
+	};
+	const barBefore = await boxOf(pageBar);
+	const belowBefore = await boxOf(below);
+	release();
+	await expect.poll(() => passed).toBe(asked);
+	await page.unroute(REREVIEW);
+	await expect(bar).toHaveAttribute(
+		"aria-valuetext",
+		/12000 \/ 24000 lines reviewed, 12000 to read$/,
+		GIT_WAIT,
+	);
+	await expect(bar.getByTestId("ws-left-out")).toBeVisible();
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	const barAfter = await boxOf(pageBar);
+	const belowAfter = await boxOf(below);
+	expect(barAfter.height - barBefore.height, "the bar's height").toBe(0);
+	expect(belowAfter.y - belowBefore.y, "the file below the bar").toBe(0);
+	await expectNoPageOverflow(page);
+	// A phone's line has room only for compact counts; the exact ones are a
+	// tap away. Wider screens show them as they are.
+	if (isMobile) {
+		await expect(bar).toContainText("12k / 24k");
+		await expect(toRead(page)).toHaveText("· 12k to read");
+		await toRead(page).locator("[data-compact]").tap();
+		await expect(
+			page
+				.locator("[role=tooltip]:not([hidden])")
+				.filter({ hasText: "12000 to read" }),
+		).toBeVisible();
+	} else {
+		await expect(bar).toContainText("12000 / 24000 lines reviewed");
+		await expect(toRead(page)).toHaveText("· 12000 to read");
+	}
+});
+
 test("an empty since view says so once the engine has answered, with a spinner until then", async ({
 	page,
 	pr,
@@ -803,6 +1034,8 @@ test("an empty since view says so once the engine has answered, with a spinner u
 		}
 	});
 	await toast(page).getByRole("button", { name: "View" }).click();
+	const pageBar = page.locator("[data-page-bar]");
+	let heldHeight = 0;
 	await expectLoadingThen({
 		...GIT_WAIT,
 		loading: toRead(page).getByRole("status", {
@@ -819,6 +1052,7 @@ test("an empty since view says so once the engine has answered, with a spinner u
 			await expect
 				.poll(() => asked, { message: "the hold saw the rereview call" })
 				.toBeGreaterThan(0);
+			heldHeight = (await pageBar.boundingBox())?.height ?? 0;
 			release();
 			// Unrouted mid-flight, the call would be let through by unroute and
 			// continue() would throw: let the held calls go first.
@@ -827,6 +1061,8 @@ test("an empty since view says so once the engine has answered, with a spinner u
 		},
 		result: page.getByTestId("since-empty-all"),
 	});
+	// The empty answer moves nothing below the bar either (CAR-523).
+	expect((await pageBar.boundingBox())?.height).toBe(heldHeight);
 	await expect(page.getByTestId("since-empty-all")).toHaveText(
 		"Nothing to read since PS1 · 3 carried",
 	);

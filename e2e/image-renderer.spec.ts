@@ -873,6 +873,9 @@ test("comment on file from the image view posts a file comment", async ({
 	const section = await openImage(page, PNG);
 	const bubble = section.getByRole("button", { name: "Comment on file" });
 	await expect(bubble).toBeVisible();
+	// Off the viewport's bottom edge, where the floating Files button sits
+	// over whatever is under it (the hit test would measure that).
+	await bubble.evaluate((n) => n.scrollIntoView({ block: "center" }));
 	if (isMobile) expect(await tapHeight(bubble)).toBeGreaterThanOrEqual(40);
 	await bubble.click();
 	const composer = section.getByTestId("new-thread");
