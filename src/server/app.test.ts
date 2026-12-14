@@ -5641,10 +5641,15 @@ describe("tree route (CAR-268)", () => {
 
 describe("blob route streams (CAR-189)", () => {
 	const SIZE = 4_000_000;
+	// Binary to git, as a real PNG is (its IHDR length starts with NULs):
+	// filled with text bytes, git diffed the images as text, and the
+	// session's background headings run (snapshot.ts) read all of them
+	// into one ~30 MB buffer, sometimes while a test below measured
+	// buffers (CAR-522).
 	const sized = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-			Buffer.alloc(n - 8, 9),
+			Buffer.alloc(n - 8, 0),
 		]);
 	const big = sized(SIZE);
 	// Well past what the socket buffers (loopback autotunes to ~6 MB) can

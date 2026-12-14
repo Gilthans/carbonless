@@ -2297,6 +2297,44 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 				12: "changed 10",
 			},
 		},
+		{
+			// CAR-522: the edited line's hunk is cut off by a function's
+			// close from an edit added just above it, so its partner nearby
+			// can't be told ("unknown", not none); its edited version out of
+			// order still says it stayed.
+			name: "seed 527456262 (CI, CAR-522)",
+			tuning: {},
+			draw: {
+				functions: [
+					[-1, -1],
+					[-1, -1, -1, -1, -1],
+					[-1, -1, 0, 4, 2],
+					[-1, -1, -1, -1, -1],
+					[3, 0, -1],
+					[-1, -1, -1, -1, -1],
+					[2, -1, 3, -1, 4],
+					[2, -1, -1, 4, -1, -1],
+					[3, -1, -1, 2, -1, -1],
+					[-1, -1, -1, -1],
+					[3, -1, -1, 4, 2, -1],
+					[4, -1, 1],
+				],
+				edits: [15, 14],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 5, at: 2, k: 2, to: 5 },
+				drop: null,
+				decoys: ["copy-edited", "copy-edited", "copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				37: "rewritten",
+				38: "rewritten",
+				39: "changed 55",
+				40: "changed 56",
+			},
+		},
 	];
 	for (const c of outOfOrder) {
 		it(`an edit out of order behind a block moved up in its hunk stays: ${c.name} (CAR-431)`, () => {
