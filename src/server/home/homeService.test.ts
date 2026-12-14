@@ -385,6 +385,141 @@ describe("HomeService", () => {
 		);
 	});
 
+	describe("attentionSoon (the review page's chip, CAR-463)", () => {
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		/** GitHub now: carol, not bob, is asked to review #4. */
+		const carolAsked = () =>
+			fx?.scenario({
+				repos: {
+					"acme/api": {
+						prs: scenarioPrs().map((p) =>
+							p.number === 4
+								? homePr({
+										repo: "acme/api",
+										number: 4,
+										author: "alice",
+										requested: ["carol"],
+										updatedAt: iso(T0 - H),
+									})
+								: p,
+						),
+					},
+				},
+			});
+		const logins = (a: { holders: { login: string }[] }) =>
+			a.holders.map((h) => h.login);
+
+		it("answers from Home's old facts while their read is held; attentionOf waits for it, then both answer fresh", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			carolAsked();
+			fx.scenario({ hold: ["homePr:4"] });
+			const before = details();
+			const soon = await home.attentionSoon("acme", "api", 4);
+			expect(logins(soon)).toEqual(["bob"]);
+			expect(soon.refreshing).toBe(true);
+			// Asked again meanwhile: the same old answer, no second read.
+			expect((await home.attentionSoon("acme", "api", 4)).refreshing).toBe(
+				true,
+			);
+			let landed = false;
+			const fresh = home.attentionOf("acme", "api", 4).then((a) => {
+				landed = true;
+				return a;
+			});
+			await vi.waitFor(() => expect(details()).toBe(before + 1), {
+				timeout: 10_000,
+			});
+			expect(landed).toBe(false);
+			release(fx.path, "homePr:4");
+			const after = await fresh;
+			expect(logins(after)).toEqual(["carol"]);
+			expect(after.refreshing).toBeUndefined();
+			// One read behind, shared; now cached.
+			expect(details()).toBe(before + 1);
+			const again = await home.attentionSoon("acme", "api", 4);
+			expect(logins(again)).toEqual(["carol"]);
+			expect(again.refreshing).toBeUndefined();
+			expect(details()).toBe(before + 1);
+		});
+
+		it("answers from the agent memo as it is within its lifetime; past it the same way, outside Home's repos", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+			const { home, clock } = service({ repos: [] });
+			await home.attentionOf("acme", "api", 4);
+			// Within the memo's lifetime (FRESH_MS here): as it is, no read.
+			const known = await home.attentionSoon("acme", "api", 4);
+			expect(known.refreshing).toBeUndefined();
+			expect(logins(known)).toEqual(["bob"]);
+			expect(details()).toBe(1);
+			clock.now += FRESH_MS;
+			carolAsked();
+			fx.scenario({ hold: ["homePr:4"] });
+			const soon = await home.attentionSoon("acme", "api", 4);
+			expect(logins(soon)).toEqual(["bob"]);
+			expect(soon.refreshing).toBe(true);
+			const fresh = home.attentionOf("acme", "api", 4);
+			release(fx.path, "homePr:4");
+			expect(logins(await fresh)).toEqual(["carol"]);
+			expect(details()).toBe(2);
+			expect(home.cachedRepos()).toEqual([]);
+		});
+
+		it("with nothing cached, waits for the read: never an answer it doesn't have", async () => {
+			fx = createHomeFixture({
+				repos: { "acme/api": { prs: scenarioPrs() } },
+				hold: ["homePr:4"],
+			});
+			const { home } = service();
+			let answered = false;
+			const soon = home.attentionSoon("acme", "api", 4).then((a) => {
+				answered = true;
+				return a;
+			});
+			await vi.waitFor(() => expect(details()).toBe(1), { timeout: 10_000 });
+			expect(answered).toBe(false);
+			release(fx.path, "homePr:4");
+			const a = await soon;
+			expect(logins(a)).toEqual(["bob"]);
+			expect(a.refreshing).toBeUndefined();
+		});
+
+		it("a read behind that lands after a hand-off's refreshPr never puts its older facts back", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: scenarioPrs() } } });
+			const { home, clock } = service();
+			await refresh(home);
+			clock.now += 3 * H;
+			fx.scenario({ hold: ["homePr:4"] });
+			const before = details();
+			await home.attentionSoon("acme", "api", 4);
+			// Waits for that read behind.
+			const behind = home.attentionOf("acme", "api", 4);
+			await vi.waitFor(() => expect(details()).toBe(before + 1), {
+				timeout: 10_000,
+			});
+			// The hand-off: carol asked, and its read goes past the held one.
+			carolAsked();
+			clock.now += 1000;
+			letThrough(fx.path, "homePr:4");
+			await home.refreshPr("acme", "api", 4);
+			// The held read (begun earlier) answers bob, as GitHub had it then.
+			fx.scenario({ repos: { "acme/api": { prs: scenarioPrs() } } });
+			release(fx.path, "homePr:4");
+			expect(logins(await behind)).toEqual(["bob"]);
+			const after = await home.attentionOf("acme", "api", 4);
+			expect(logins(after)).toEqual(["carol"]);
+			expect(logins(await home.attentionSoon("acme", "api", 4))).toEqual([
+				"carol",
+			]);
+		});
+	});
+
 	describe("attentionOfMany (the agent tools)", () => {
 		const details = () =>
 			fx

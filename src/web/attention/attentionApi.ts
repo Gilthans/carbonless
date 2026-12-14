@@ -1,4 +1,8 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+	type UseQueryResult,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import type { PrAttention } from "../../shared/attention";
 import { fetchJson } from "../api";
 
@@ -10,17 +14,70 @@ const path = (owner: string, repo: string, number: number) =>
 export const attentionKey = (owner: string, repo: string, number: number) =>
 	["attention", owner.toLowerCase(), repo.toLowerCase(), number] as const;
 
-/** A PR's attention set (`GET /api/attention/…`), for the Next line and the review header. */
+/**
+ * The attention set as the page holds it: an answer from old details
+ * (`refreshing`, CAR-463) carries the id of the fresh read it waits for,
+ * and `refreshFailed` once that read failed (the old turn, never passed
+ * off as current).
+ */
+export type HeldAttention = PrAttention & {
+	refreshId?: number;
+	refreshFailed?: true;
+};
+
+/** Ids of the fresh reads asked: each old answer names its own. */
+let refreshIds = 0;
+
+/**
+ * The set to build a line from (Pass to…, the verdict's Next line): none
+ * while the answer is old (`refreshing`), so they show their loading state
+ * until the fresh one lands; none after a failed refresh either (with
+ * `refreshFailed`, shown as an error).
+ */
+export const settledAttention = (
+	a: HeldAttention | undefined,
+): PrAttention | undefined => (a?.refreshing ? undefined : a);
+
+/**
+ * A PR's attention set (`GET /api/attention/…`), for the Next line and the
+ * review header. An answer from old details (`refreshing`, CAR-463) shows
+ * at once; the fresh one (`?fresh=1`) replaces that very answer when its
+ * read lands, never one that took its place since (a Pass to…, a refetch).
+ * A fresh read that fails marks it `refreshFailed`.
+ */
 export function useAttention(
 	owner: string,
 	repo: string,
 	number: number,
 	enabled = true,
-): UseQueryResult<PrAttention> {
+): UseQueryResult<HeldAttention> {
+	const client = useQueryClient();
+	const key = attentionKey(owner, repo, number);
 	return useQuery({
-		queryKey: attentionKey(owner, repo, number),
-		queryFn: ({ signal }) =>
-			fetchJson<PrAttention>(path(owner, repo, number), { signal }),
+		queryKey: key,
+		queryFn: async ({ signal }): Promise<HeldAttention> => {
+			const a = await fetchJson<PrAttention>(path(owner, repo, number), {
+				signal,
+			});
+			if (!a.refreshing) return a;
+			const refreshId = ++refreshIds;
+			const mine = () =>
+				client.getQueryData<HeldAttention>(key)?.refreshId === refreshId;
+			fetchJson<PrAttention>(`${path(owner, repo, number)}?fresh=1`, {
+				signal,
+			}).then(
+				(fresh) => {
+					if (mine()) client.setQueryData(key, fresh);
+				},
+				() => {
+					const held = client.getQueryData<HeldAttention>(key);
+					if (!signal.aborted && held && mine()) {
+						client.setQueryData(key, { ...held, refreshFailed: true });
+					}
+				},
+			);
+			return { ...a, refreshId };
+		},
 		staleTime: 30_000,
 		enabled,
 	});
