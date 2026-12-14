@@ -68,6 +68,17 @@ describe("assignPeople", () => {
 		expect(personOf(spoke, "Octo_Cat").tint).toBe(0);
 	});
 
+	it("knows the viewer's avatar from the session; a thread's wins (CAR-529)", () => {
+		const quiet = assignPeople([thread(said("a", 1))], "Me", "https://x/me");
+		expect(personOf(quiet, "me").avatarUrl).toBe("https://x/me");
+		const spoke = assignPeople(
+			[thread(said("me", 1, "https://x/thread"))],
+			"me",
+			"https://x/me",
+		);
+		expect(personOf(spoke, "me").avatarUrl).toBe("https://x/thread");
+	});
+
 	it("knows each person's avatar from any thread; the comment's own wins", () => {
 		const url = "https://avatars.githubusercontent.com/u/1?s=40";
 		const people = assignPeople([

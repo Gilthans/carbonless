@@ -52,7 +52,7 @@ import {
 	newThreadItems,
 	useComposers,
 } from "../threads/newThreads";
-import { Avatar, tintSurface, usePerson } from "../threads/people";
+import { tintSurface, usePerson, ViewerAvatar } from "../threads/people";
 import { AgentFace } from "./AgentFace";
 import { AgentMarkdown } from "./AgentMarkdown";
 import {
@@ -359,7 +359,7 @@ function QuestionBar(props: {
 				aria-hidden
 				className={`absolute inset-0 -z-10 border-b ${tintSurface(me.tint)}`}
 			/>
-			<Avatar login={props.viewer} url="" size={16} />
+			<ViewerAvatar size={16} />
 			<span
 				data-testid="agent-question-text"
 				className="min-w-0 flex-1 truncate"
@@ -392,7 +392,7 @@ function HumanMessage(props: { message: AgentMessage; viewer: string }) {
 	return (
 		<div className="min-w-0 space-y-1">
 			<Who>
-				<Avatar login={props.viewer} url="" />
+				<ViewerAvatar />
 				<span className="font-semibold text-ink-soft">{props.viewer}</span>
 				<RelativeTime iso={props.message.at} />
 				{props.message.view && <ViewChip view={props.message.view} />}
@@ -1189,7 +1189,7 @@ function PendingReply(props: {
 			className="min-w-0 space-y-1"
 		>
 			<Who>
-				<Avatar login={props.viewer} url="" />
+				<ViewerAvatar />
 				<span className="font-semibold text-ink-soft">{props.viewer}</span>
 				{!props.error && <Spinner label="Sending" size={12} />}
 			</Who>

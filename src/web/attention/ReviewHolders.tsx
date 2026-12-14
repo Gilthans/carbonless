@@ -8,8 +8,14 @@ import { Sign } from "../home/PrRow";
 import { Popover, Sheet } from "../home/RowActions";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { useViewer } from "../threads/people";
 import { useMedia } from "../useMedia";
-import { attentionKey, settledAttention, useAttention } from "./attentionApi";
+import {
+	attentionKey,
+	prPeople,
+	settledAttention,
+	useAttention,
+} from "./attentionApi";
 import { HolderAvatars } from "./HolderAvatars";
 import { PassTo } from "./PassTo";
 
@@ -33,6 +39,7 @@ export function ReviewHolders(props: {
 	const { owner, repo, number } = props;
 	const attention = useAttention(owner, repo, number, !props.asOf);
 	const client = useQueryClient();
+	const viewerAvatar = useViewer().avatarUrl;
 	const hover = useMedia("(hover: hover)");
 	const [open, setOpen] = useState(false);
 	const wrapper = useRef<HTMLSpanElement>(null);
@@ -64,11 +71,14 @@ export function ReviewHolders(props: {
 		client.setQueryData(attentionKey(owner, repo, number), a);
 	// Who's ringed and what Pass pre-fills need the viewer: a spinner until then.
 	const a = props.viewer === "" ? undefined : attention.data;
-	// Avatars from Home's rows, when Home read the PR; else initials.
-	const people =
+	// Avatars from Home's rows, the set's own and the viewer's; else initials.
+	const people = prPeople(
 		client
 			.getQueryData<RepoHome>(repoKey(`${owner}/${repo}`))
-			?.rows.find((r) => r.number === number)?.people ?? {};
+			?.rows.find((r) => r.number === number)?.people,
+		attention.data,
+		{ login: props.viewer, avatarUrl: viewerAvatar },
+	);
 	const failed = (
 		<Sign
 			focusable

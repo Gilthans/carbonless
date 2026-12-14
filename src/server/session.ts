@@ -546,6 +546,8 @@ export class Session {
 	readonly #placing = new Map<string, PlacingJob>();
 	/** Placement jobs placeAgain left running (stale): close waits for them. */
 	readonly #retiredPlacing = new Set<PlacingJob>();
+	/** The gh login's GitHub avatar, as read at open; "" when unknown. */
+	#viewerAvatarUrl = "";
 	/** Converting the reviewer's old-format marks (#convertOldMarks): close waits for it. */
 	#conversion: Promise<void> = Promise.resolve();
 	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
@@ -867,13 +869,15 @@ export class Session {
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
-		const [viewer, prMeta] = await Promise.all([
-			(options.viewers ?? new ViewerCache()).slug(),
-			fetchPrMeta(ref).then((m) => {
-				metaAt = Date.now();
-				return m;
-			}),
-		]);
+		// The slug and avatar from one read: the same account's, no second call.
+		const [{ slug: viewer, avatarUrl: viewerAvatarUrl }, prMeta] =
+			await Promise.all([
+				(options.viewers ?? new ViewerCache()).me(),
+				fetchPrMeta(ref).then((m) => {
+					metaAt = Date.now();
+					return m;
+				}),
+			]);
 		const { asOf } = options;
 		let meta = prMeta;
 		if (asOf) {
@@ -1008,6 +1012,7 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
+		session.#viewerAvatarUrl = viewerAvatarUrl;
 		// The banner's facts: from the tags whenever the review holds any,
 		// whatever the marker, the PR's state or the config say now.
 		session.#presetMarker = presetOn && meta.preset ? meta.preset : null;
@@ -1095,6 +1100,7 @@ export class Session {
 		return {
 			pr: { owner, repo, number, title, url },
 			viewer: this.viewer,
+			viewerAvatarUrl: this.#viewerAvatarUrl,
 			snapshotHead: this.#snapshot.head,
 			snapshotBase: this.#snapshot.base,
 			currentHead: headOid,

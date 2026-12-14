@@ -50,11 +50,20 @@ export class ViewerCache {
 
 	/** The login's slug (the review's `viewer`), failing on one that has none. */
 	async slug(): Promise<string> {
-		const slug = slugify((await this.get()).login);
+		return (await this.me()).slug;
+	}
+
+	/**
+	 * The login's slug and its avatar, from one read (so both are the same
+	 * account's), failing on a login with no slug.
+	 */
+	async me(): Promise<{ slug: string; avatarUrl: string }> {
+		const person = await this.get();
+		const slug = slugify(person.login);
 		if (!slug.replace(/-/g, "")) {
 			throw new GhError("Could not determine your GitHub login");
 		}
-		return slug;
+		return { slug, avatarUrl: person.avatarUrl };
 	}
 
 	/** Reads the login again on the next get(). */

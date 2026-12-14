@@ -31,6 +31,7 @@ import type {
 import { sinceHeadKey, verdictHeadKey, verdictQuery } from "../api";
 import {
 	attentionKey,
+	prPeople,
 	settledAttention,
 	useAttention,
 } from "../attention/attentionApi";
@@ -572,11 +573,14 @@ export function VerdictCard(props: {
 	// still loading; one whose refresh failed, an error.
 	const current = settledAttention(attention.data);
 	const line = useNextLine(current, session.viewer, "review");
-	// Avatars from Home's rows, when Home read the PR; else initials.
-	const people =
+	// Avatars from Home's rows, the set's own and the viewer's; else initials.
+	const people = prPeople(
 		client
 			.getQueryData<RepoHome>(repoKey(`${pr.owner}/${pr.repo}`))
-			?.rows.find((r) => r.number === pr.number)?.people ?? {};
+			?.rows.find((r) => r.number === pr.number)?.people,
+		attention.data,
+		{ login: session.viewer, avatarUrl: session.viewerAvatarUrl ?? "" },
+	);
 	const nextOf = () => {
 		const a = current;
 		if (!handing || !a) return undefined;
