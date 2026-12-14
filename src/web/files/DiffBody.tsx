@@ -183,7 +183,7 @@ import type { SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
 import { SinceNotes } from "./sinceNotes";
 import { StackControls, useStickyControls } from "./stickyControls";
-import { BubbleSlot, ThreadBubble } from "./ThreadBubble";
+import { BubbleSlot, bubbleSlotsOf, ThreadBubble } from "./ThreadBubble";
 import { notHereText } from "./ThreadFate";
 import {
 	AgentThreadRow,
@@ -276,9 +276,11 @@ function FileBubbleSlot(props: { children: ReactNode; count?: number }) {
 		<span
 			data-testid="file-bubble-slot"
 			className={`sticky z-[4] float-left flex justify-center select-none ${
-				(props.count ?? 1) > 1
-					? "left-[calc(50%-2.5rem)] -mr-20 w-20"
-					: "left-[calc(50%-1.25rem)] -mr-10 w-10"
+				(props.count ?? 1) > 2
+					? "left-[calc(50%-3.75rem)] -mr-30 w-30"
+					: (props.count ?? 1) > 1
+						? "left-[calc(50%-2.5rem)] -mr-20 w-20"
+						: "left-[calc(50%-1.25rem)] -mr-10 w-10"
 			}`}
 		>
 			{props.children}
@@ -416,7 +418,11 @@ const bubblePad = (n: number) =>
 			? "pr-12 pl-2"
 			: n === 2
 				? "pr-24 pl-2"
-				: "pr-36 pl-2";
+				: n === 3
+					? "pr-36 pl-2"
+					: n === 4
+						? "pr-48 pl-2"
+						: "pr-60 pl-2";
 
 /** What a row needs of the file's threads: the placement and which bubbles are open. */
 interface RowThreads {
@@ -1237,6 +1243,8 @@ function CodeCell(props: {
 	lang: string | null;
 	tabWidth?: number;
 	bubble?: ReactNode;
+	/** The comment bubble's slots: two with its Resolve beside it (bubbleSlotsOf). */
+	bubbleSlots?: number;
 	/** Its agent threads' bubble, after the comment bubble. */
 	agentBubble?: ReactNode;
 	lead?: ReactNode;
@@ -1301,7 +1309,7 @@ function CodeCell(props: {
 		);
 	const tableCells = quotingOnly ? undefined : parsed;
 	const bubbles =
-		(bubble ? 1 : 0) +
+		(bubble ? (props.bubbleSlots ?? 1) : 0) +
 		(lead ? (props.leadCount ?? 1) : 0) +
 		(agentBubble ? 1 : 0);
 	return (
@@ -1779,11 +1787,13 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 					marks={marksOf(keys, threads)}
 					finds={props.find?.marksOf(cell.side, cell.line)}
 					words={wordsOf(line, props, reviewed)}
+					bubbleSlots={bubbleSlotsOf(ending)}
 					bubble={
 						endKey &&
 						threads && (
 							<ThreadBubble
 								inline
+								resolve
 								threads={ending}
 								where={where}
 								open={open}
@@ -1831,6 +1841,8 @@ function LineRow(props: RowProps & { line: RowLine; order?: number }) {
 interface Bubbles {
 	lead?: ReactNode;
 	bubble?: ReactNode;
+	/** The comment bubble's slots: two with its Resolve beside it. */
+	bubbleSlots?: number;
 	agent?: ReactNode;
 }
 
@@ -2007,6 +2019,7 @@ function PairRow(
 		const lineBubble = cell && endKey && threads && (
 			<ThreadBubble
 				inline
+				resolve
 				threads={cell.ending}
 				where={cell.where}
 				open={Boolean(expanded)}
@@ -2024,6 +2037,7 @@ function PairRow(
 		return {
 			lead: fileBubble,
 			bubble: lineBubble || undefined,
+			bubbleSlots: lineBubble ? bubbleSlotsOf(cell.ending) : 0,
 			agent: cell
 				? agentBubbleOf(
 						cellAgent(agentKeys, agent),
@@ -2297,7 +2311,12 @@ function MergedCells(props: {
 	const parts = [rb.lead, lb.bubble, rb.bubble, lb.agent, rb.agent].filter(
 		Boolean,
 	);
-	const count = parts.length + (rb.lead ? (props.leadCount ?? 1) - 1 : 0);
+	// A comment bubble with its Resolve beside it takes two slots.
+	const count =
+		parts.length +
+		(rb.lead ? (props.leadCount ?? 1) - 1 : 0) +
+		(lb.bubble ? (lb.bubbleSlots ?? 1) - 1 : 0) +
+		(rb.bubble ? (rb.bubbleSlots ?? 1) - 1 : 0);
 	const table = props.state?.status === "ready" ? props.state.table : null;
 	const found = (line?: RowLine) =>
 		table && line ? cellsOf(table, line) : undefined;
@@ -3760,7 +3779,8 @@ export function DiffBody(props: {
 					: undefined;
 			if (heading) headedOnGap.add(gap.index);
 			const bubbles =
-				(runThreads.length > 0 ? 1 : 0) + (runAgent.length > 0 ? 1 : 0);
+				(runThreads.length > 0 ? bubbleSlotsOf(runThreads) : 0) +
+				(runAgent.length > 0 ? 1 : 0);
 			rows.push(
 				<GapRowTr
 					key={`gap${gap.index}:${run.from}`}
@@ -3817,6 +3837,7 @@ export function DiffBody(props: {
 								{runThreads.length > 0 && (
 									<ThreadBubble
 										inline
+										resolve
 										threads={runThreads}
 										where={where}
 										open={runOpen}

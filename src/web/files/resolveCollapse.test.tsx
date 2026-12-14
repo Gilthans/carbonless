@@ -21,6 +21,7 @@ import type {
 import { resetAgentDrafts, setAgentDraft } from "../agent/threadAgent";
 import { overlayThreads, useThreadWrites } from "../threads/threadWrites";
 import { sideBySide } from "../viewSettings";
+import { contextRanges } from "./contextRanges";
 import { DiffBody } from "./DiffBody";
 import { FileDiff } from "./FileDiff";
 import {
@@ -434,6 +435,21 @@ const bubbleOn = (line: number) => {
 	const all = within(row).getAllByTestId("thread-bubble");
 	return all[all.length - 1] as HTMLElement;
 };
+/** The inline Resolve buttons in a line's row (beside its bubbles). */
+const inlineResolves = (line: number) => {
+	const row = document.querySelector<HTMLElement>(
+		`[data-testid="diff-line"][data-new-no="${line}"]`,
+	) as HTMLElement;
+	return [...row.querySelectorAll<HTMLElement>("[data-inline]")];
+};
+/** A line's Resolve beside its bubble, by name (the right cell's, side by side). */
+const resolveBeside = (line: number, name = "Resolve") => {
+	const row = document.querySelector<HTMLElement>(
+		`[data-testid="diff-line"][data-new-no="${line}"]`,
+	) as HTMLElement;
+	const all = within(row).getAllByRole("button", { name });
+	return all[all.length - 1] as HTMLElement;
+};
 const opened = () =>
 	screen
 		.queryAllByTestId("files-thread")
@@ -610,6 +626,44 @@ describe.each([
 		expect(bubbleOn(4)).toHaveAttribute("aria-expanded", "true");
 	});
 
+	it("resolves a closed bubble's one thread in one click, never opening it; Unresolve once resolved (CAR-525)", async () => {
+		const user = setup([thread("A", 4)]);
+		await screen.findByText("added");
+		const resolve = resolveBeside(4);
+		expect(resolve).toHaveAccessibleName("Resolve");
+		await user.click(resolve);
+		expect(resolveCalls).toEqual([{ resolved: true }]);
+		expect(opened()).toEqual([]);
+		expect(bubbleOn(4)).toHaveAttribute("aria-expanded", "false");
+		expect(bubbleOn(4)).toHaveAccessibleName("1 comment on line 4, resolved");
+		// Unresolve from the same place (it goes once the resolve is answered).
+		await user.click(resolveBeside(4, "Unresolve"));
+		expect(resolveBeside(4)).toHaveAccessibleName("Resolve");
+		expect(bubbleOn(4)).toHaveAccessibleName("1 comment on line 4");
+		expect(opened()).toEqual([]);
+	});
+
+	it("has no Resolve beside a bubble of two threads, nor beside an opened one", async () => {
+		const user = setup([thread("A", 4), thread("B", 4), thread("C", 6)]);
+		await screen.findByText("added");
+		expect(inlineResolves(4)).toEqual([]);
+		expect(inlineResolves(6)).not.toEqual([]);
+		await user.click(bubbleOn(6));
+		expect(inlineResolves(6)).toEqual([]);
+		// The opened thread's own Resolve stands in for it.
+		expect(screen.getAllByRole("button", { name: "Resolve" })).toHaveLength(1);
+	});
+
+	it("shows no Resolve beside the bubble where the viewer can't resolve", async () => {
+		setup([
+			thread("A", 4, {
+				viewerCan: { reply: true, resolve: false, unresolve: false },
+			}),
+		]);
+		await screen.findByText("added");
+		expect(inlineResolves(4)).toEqual([]);
+	});
+
 	it("keeps a thread open when its reply box holds a draft", async () => {
 		const user = setup([thread("A", 4)]);
 		await screen.findByText("added");
@@ -682,6 +736,50 @@ describe("Resolve under a hidden-lines row", () => {
 	});
 });
 
+describe("Resolve beside a hidden-lines row's bubble", () => {
+	beforeEach(() => {
+		// The lines an earlier test loaded stay hidden here.
+		contextRanges.reset();
+		window.scrollTo = vi.fn();
+		window.scrollBy = vi.fn();
+		resolveCalls = [];
+		resolveAnswer = () => new Promise(() => {});
+		currentHunks = {
+			newLineCount: 20,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 2,
+					newStart: 1,
+					newCount: 3,
+					lines: [
+						ctx(1, 1),
+						ctx(2, 2),
+						{ kind: "add", newNo: 3, text: "added", clusterKey: "c" },
+					],
+				},
+			],
+		};
+	});
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+		localStorage.clear();
+		currentHunks = hunks;
+	});
+
+	it("resolves the run's one thread in one click (CAR-525)", async () => {
+		const user = setup([thread("A", 15)]);
+		await screen.findByText("added");
+		await user.click(screen.getByRole("button", { name: "Resolve" }));
+		expect(resolveCalls).toEqual([{ resolved: true }]);
+		expect(opened()).toEqual([]);
+		expect(
+			screen.getByRole("button", { name: /^1 comment on hidden lines/ }),
+		).toHaveAccessibleName(/resolved/);
+	});
+});
+
 describe("Resolve on a file comment", () => {
 	beforeEach(() => {
 		window.scrollTo = vi.fn();
@@ -714,5 +812,22 @@ describe("Resolve on a file comment", () => {
 		await waitFor(() => expect(bubble).toHaveFocus());
 		await user.click(bubble);
 		expect(opened()).toEqual(["Resolved thread by rev-F"]);
+	});
+
+	it("resolves a lone file comment from beside its closed bubble (CAR-525)", async () => {
+		const fileThread = thread("F", 0, {
+			subject: "file",
+			line: null,
+			currentLine: null,
+			anchor: null,
+		} as unknown as Partial<ReviewThread>);
+		const user = setup([fileThread], true);
+		await screen.findByText("added");
+		await user.click(screen.getByRole("button", { name: "Resolve" }));
+		expect(resolveCalls).toEqual([{ resolved: true }]);
+		expect(opened()).toEqual([]);
+		expect(
+			screen.getByRole("button", { name: /on this file/ }),
+		).toHaveAccessibleName(/resolved/);
 	});
 });

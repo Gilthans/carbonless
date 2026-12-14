@@ -940,6 +940,82 @@ describe("a resolved unplaced thread", () => {
 		).toBeTruthy();
 	});
 
+	/** Writes on, every thread write recorded (and left on its way). */
+	function writing(node: ReactNode) {
+		const calls: { path: string; body: unknown }[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: string, init?: RequestInit) => {
+				const url = new URL(String(input), "http://crb");
+				if (url.pathname.startsWith("/api/threads/")) {
+					calls.push({
+						path: url.pathname,
+						body: JSON.parse(String(init?.body ?? "null")),
+					});
+				}
+				return new Promise(() => {});
+			}),
+		);
+		const client = new QueryClient();
+		client.setQueryData(overviewQuery.queryKey, {
+			readId: "r1",
+			writes: "on",
+			pendingReview: null,
+		} as unknown as PrOverview);
+		render(
+			<QueryClientProvider client={client}>
+				<PlacementProvider value={info()}>{node}</PlacementProvider>
+			</QueryClientProvider>,
+		);
+		return { calls, user: userEvent.setup() };
+	}
+	const may = { reply: true, resolve: true, unresolve: true };
+
+	it("unresolves from its quiet line in one click, never expanding it (CAR-525)", async () => {
+		const { calls, user } = writing(
+			<UnplacedRow
+				thread={thread({ id: "T4", resolved: true, viewerCan: may })}
+				readId="r1"
+				fate="deleted"
+			/>,
+		);
+		const quiet = screen.getByTestId("unplaced-thread");
+		await user.click(within(quiet).getByRole("button", { name: "Unresolve" }));
+		expect(calls).toEqual([
+			{ path: "/api/threads/T4/resolved", body: { resolved: false } },
+		]);
+		vi.unstubAllGlobals();
+	});
+
+	it("an open one resolves from its closed row in one click, before Show more (CAR-525)", async () => {
+		const { calls, user } = writing(
+			<UnplacedRow
+				thread={thread({ id: "T5", viewerCan: may })}
+				readId="r1"
+				fate="deleted"
+			/>,
+		);
+		// The row is closed: no reply box yet.
+		expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Resolve" }));
+		expect(calls).toEqual([
+			{ path: "/api/threads/T5/resolved", body: { resolved: true } },
+		]);
+		vi.unstubAllGlobals();
+	});
+
+	it("has no Resolve where GitHub says the viewer can't", () => {
+		writing(
+			<UnplacedRow
+				thread={thread({ id: "T6", resolved: true })}
+				readId="r1"
+				fate="deleted"
+			/>,
+		);
+		expect(screen.queryByRole("button", { name: "Unresolve" })).toBeNull();
+		vi.unstubAllGlobals();
+	});
+
 	it("unresolving restores the full row at once; resolving collapses it", () => {
 		const t = thread({ id: "T3" });
 		const { rerender } = render(

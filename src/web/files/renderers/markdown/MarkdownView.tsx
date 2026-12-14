@@ -1077,6 +1077,7 @@ export function MarkdownView(props: {
 			<>
 				{list.length > 0 && (
 					<ThreadBubble
+						resolve
 						threads={list}
 						where="on this block"
 						open={shown}

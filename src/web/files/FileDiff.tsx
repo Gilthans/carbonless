@@ -129,7 +129,7 @@ import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
 import { isStale } from "./stateSync";
 import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
-import { ThreadBubble } from "./ThreadBubble";
+import { bubbleSlotsOf, ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
 import { useFocusAmong } from "./threadFocus";
@@ -1388,12 +1388,17 @@ export function FileDiff(props: {
 	 */
 	const fileShown = header.filter((h) => collapse.shows(h.thread));
 	const lead: FileLead = {
-		count: agentLead.length > 0 || agentLoading ? 2 : 1,
+		// A lone file thread's Resolve beside its bubble takes a slot too.
+		count:
+			(agentLead.length > 0 || agentLoading ? 2 : 1) +
+			bubbleSlotsOf(header.map((h) => h.thread)) -
+			1,
 		bubble: (
 			<>
 				<ThreadBubble
 					inline
 					file
+					resolve
 					threads={header.map((h) => h.thread)}
 					// Its line threads wait for the hunks (which rows they're on): it
 					// spins till then, never an outline that reads as none.
