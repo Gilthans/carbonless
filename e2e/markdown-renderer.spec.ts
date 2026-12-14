@@ -1283,7 +1283,7 @@ test("ticks made before PS2's answer: one of two, or a tick undone, leave the fi
 	).toBeVisible();
 	await expect(unticked).toHaveCount(1);
 	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
-	await expect(progress(page)).toContainText("1 to read");
+	await expect(progress(page)).toContainText("2 to read");
 });
 
 test("a finishing tick before PS2's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
@@ -1708,10 +1708,7 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	const empty = other.getByTestId("since-empty");
 	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(empty).toHaveText(
-		"Nothing to read since PS1 · 0 carried",
-		GIT_WAIT,
-	);
+	await expect(empty).toHaveText("Nothing to read since PS1", GIT_WAIT);
 	await expect(
 		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toHaveCount(0);

@@ -4,12 +4,14 @@ import { size } from "../../shared/lineRanges";
 import { withoutWhitespaceOnly } from "../../shared/progress";
 import type { Counts, FileView, Progress } from "../../shared/types";
 
-/** The unit every count on the Files page is shown in. */
-export type Unit = "lines" | "clusters" | "files";
+/**
+ * The unit every count on the Files page is shown in. Lines and files only:
+ * a count of clusters isn't shown anywhere (CAR-532).
+ */
+export type Unit = "lines" | "files";
 
 export const UNITS: { id: Unit; label: string }[] = [
 	{ id: "lines", label: "Lines" },
-	{ id: "clusters", label: "Clusters" },
 	{ id: "files", label: "Files" },
 ];
 
@@ -18,7 +20,10 @@ export const UNIT_STORAGE_KEY = "crb.files.unit";
 const isUnit = (value: unknown): value is Unit =>
 	UNITS.some((u) => u.id === value);
 
-/** The remembered unit; lines when storage is empty, unknown or unavailable. */
+/**
+ * The remembered unit; lines when storage is empty, unknown (a `clusters`
+ * kept from before CAR-532 too) or unavailable.
+ */
 export function readUnit(): Unit {
 	try {
 		const stored = localStorage.getItem(UNIT_STORAGE_KEY);
@@ -59,11 +64,18 @@ export function pageCounts(progress: Progress, unit: Unit): Counts {
 	return { total, reviewed, crossedOff };
 }
 
-/** Clusters neither reviewed nor crossed off. */
+/**
+ * Clusters neither reviewed nor crossed off: never shown as a number, only
+ * what keeps the page from looking finished (principle 2).
+ */
 export const clustersLeft = (progress: Progress) =>
 	progress.clusters.total -
 	progress.clusters.reviewed -
 	progress.clusters.crossedOff;
+
+/** Files not done: what the bar names while lines look finished. */
+export const filesLeft = (progress: Progress) =>
+	progress.files.total - progress.files.done;
 
 /**
  * The page's percentage in the unit. Clusters without changed lines (a rename,
@@ -103,20 +115,25 @@ export interface FileUnitProgress {
 	/** "3 / 8" (reviewed / not crossed off), or null when `status` says it all. */
 	fraction: string | null;
 	/**
-	 * "done", "crossed off" or "1 cluster left", when there's no fraction
+	 * "done", "crossed off" or "not done", when there's no fraction
 	 * (see formatFileProgress for a partly crossed-off "done").
 	 */
 	status: string | null;
-	/** Unreviewed clusters. */
+	/** Unreviewed clusters: never shown as a number, only what keeps the file unfinished. */
 	clustersLeft: number;
-	/** Crossed-off clusters of a done file that isn't wholly crossed off (it counts reviewed). */
+	/** Crossed-off lines of a done file that isn't wholly crossed off (it counts reviewed). */
 	partlyCrossedOff: number;
+	/**
+	 * Such a file has a crossed-off part at all: also one without lines (a
+	 * rename crossed off), which `partlyCrossedOff` can't count.
+	 */
+	partlyCrossed: boolean;
 	/** The fraction looks finished but clusters without changed lines are left. */
 	hiddenLeft: boolean;
 }
 
-const clustersPhrase = (n: number) =>
-	`${n} ${n === 1 ? "cluster" : "clusters"}`;
+/** A file not done whose counts say nothing (no changed lines, or all crossed off). */
+const NOT_DONE = "not done";
 
 /** Weighs a cluster by its lines (a partly reviewed one's reviewed lines count). */
 const BY_LINES = (lines: number) => lines;
@@ -154,9 +171,20 @@ export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
 	const reviewed = file.reviewed;
 	const partlyCrossedOff =
 		file.done && !file.crossedOff
-			? units.filter((c) => c.state === "crossed-off").length
+			? clusterCounts(file, BY_LINES).crossedOff
 			: 0;
-	const base = { clustersLeft, partlyCrossedOff, hiddenLeft: false };
+	const partlyCrossed =
+		file.done &&
+		!file.crossedOff &&
+		units.some(
+			(c) => c.state === "crossed-off" || size(c.crossedLines ?? []) > 0,
+		);
+	const base = {
+		clustersLeft,
+		partlyCrossedOff,
+		partlyCrossed,
+		hiddenLeft: false,
+	};
 	// A finished file: "crossed off" when all of it is, else "done" (plus
 	// how much was crossed off, when formatted).
 	const finished = file.crossedOff ? "crossed off" : "done";
@@ -174,7 +202,7 @@ export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
 			status: file.done ? finished : null,
 		};
 	}
-	let counts = clusterCounts(file, unit === "lines" ? BY_LINES : BY_CLUSTER);
+	let counts = clusterCounts(file, BY_LINES);
 	const noLines = counts.total === 0;
 	if (noLines) counts = clusterCounts(file, BY_CLUSTER);
 	const value = capped(percent(counts), counts, clustersLeft);
@@ -186,7 +214,7 @@ export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
 			counts,
 			percent: value,
 			fraction: null,
-			status: file.done ? finished : `${clustersPhrase(clustersLeft)} left`,
+			status: file.done ? finished : NOT_DONE,
 		};
 	}
 	return {
@@ -204,7 +232,7 @@ export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
 export interface FormatOptions {
 	/** "3 / 8 lines" rather than "3 / 8". */
 	withUnit?: boolean;
-	/** "· 1 left" rather than "· 1 cluster left". */
+	/** "done · ⊘3" rather than "done · 3 lines crossed off". */
 	short?: boolean;
 }
 
@@ -222,7 +250,11 @@ export function formatFileProgress(
 	if (p.status === "done" && p.partlyCrossedOff > 0) {
 		return opts.short
 			? `done · ⊘${p.partlyCrossedOff}`
-			: `done · ${p.partlyCrossedOff} crossed off`;
+			: `done · ${crossedOffLines(p.partlyCrossedOff)}`;
+	}
+	// Only a part without lines crossed off (a rename): said, with no number.
+	if (p.status === "done" && p.partlyCrossed) {
+		return opts.short ? "done · ⊘" : "done · crossed off";
 	}
 	if (p.status !== null || p.fraction === null) return p.status ?? "";
 	let text = p.fraction;
@@ -230,13 +262,15 @@ export function formatFileProgress(
 		const shown = p.counts.total - p.counts.crossedOff;
 		text += ` ${unitWord(unit, shown)}`;
 	}
-	if (p.hiddenLeft) {
-		text += opts.short
-			? ` · ${p.clustersLeft} left`
-			: ` · ${clustersPhrase(p.clustersLeft)} left`;
-	}
+	// Every line reviewed, but a change without lines (a rename, a mode
+	// change) isn't: never a finished-looking fraction (principle 2).
+	if (p.hiddenLeft) text += ` · ${NOT_DONE}`;
 	return text;
 }
+
+/** "3 lines crossed off". */
+export const crossedOffLines = (n: number) =>
+	`${n} ${unitWord("lines", n)} crossed off`;
 
 /**
  * The file's progress as a sentence with the exact numbers, for tooltips and
@@ -248,9 +282,7 @@ export function describeFileProgress(file: FileView, unit: Unit): string {
 	const { counts } = p;
 	const crossed =
 		counts.crossedOff > 0 ? `, ${counts.crossedOff} crossed off` : "";
-	const left = p.hiddenLeft
-		? `, ${p.clustersLeft} ${p.clustersLeft === 1 ? "cluster" : "clusters"} without changed lines left`
-		: "";
+	const left = p.hiddenLeft ? ", a change without changed lines left" : "";
 	const shown = counts.total - counts.crossedOff;
 	return `${counts.reviewed} of ${shown} ${unitWord(unit, shown)} reviewed${crossed}${left}`;
 }
@@ -258,9 +290,11 @@ export function describeFileProgress(file: FileView, unit: Unit): string {
 export interface FolderUnitProgress {
 	/**
 	 * The folder's files' counts summed in the unit (clusters when none of
-	 * them has changed lines), behind its meter.
+	 * them has changed lines: `noLines`), behind its meter.
 	 */
 	counts: Counts;
+	/** In lines, none of its files has changed lines: `counts` are its clusters, never said as lines. */
+	noLines: boolean;
 	/** Unreviewed clusters in any of its files. */
 	clustersLeft: number;
 	/** Files not done. */
@@ -271,8 +305,6 @@ export interface FolderUnitProgress {
 	crossedOff: boolean;
 	additions: number;
 	deletions: number;
-	/** Every cluster of its files, for the change count. */
-	clusters: FileView["clusters"];
 }
 
 /**
@@ -295,6 +327,7 @@ export function folderUnitProgress(
 		return counts;
 	};
 	let counts: Counts;
+	let noLines = false;
 	if (unit === "files") {
 		counts = { total: 0, reviewed: 0, crossedOff: 0 };
 		for (const file of files) {
@@ -304,11 +337,15 @@ export function folderUnitProgress(
 			counts.crossedOff += c.crossedOff;
 		}
 	} else {
-		counts = sum(unit === "lines" ? BY_LINES : BY_CLUSTER);
-		if (counts.total === 0) counts = sum(BY_CLUSTER);
+		counts = sum(BY_LINES);
+		if (counts.total === 0) {
+			counts = sum(BY_CLUSTER);
+			noLines = true;
+		}
 	}
 	return {
 		counts,
+		noLines,
 		clustersLeft: files.reduce(
 			(n, f) =>
 				n + unitClusters(f).filter((c) => c.state === "unreviewed").length,
@@ -319,7 +356,6 @@ export function folderUnitProgress(
 		crossedOff: files.length > 0 && files.every((f) => f.crossedOff),
 		additions: files.reduce((n, f) => n + f.additions, 0),
 		deletions: files.reduce((n, f) => n + f.deletions, 0),
-		clusters: files.flatMap((f) => unitClusters(f)),
 	};
 }
 
@@ -338,7 +374,7 @@ export function describeFolderProgress(
 	const left = `${p.filesLeft} ${unitWord("files", p.filesLeft)} left`;
 	if (unit === "files")
 		return `${p.counts.reviewed} / ${shown} ${unitWord(unit, shown)}`;
-	if (shown === 0) return left;
+	if (shown === 0 || p.noLines) return left;
 	return `${p.counts.reviewed} / ${shown} ${unitWord(unit, shown)} · ${left}`;
 }
 

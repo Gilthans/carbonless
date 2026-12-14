@@ -1225,7 +1225,7 @@ describe("HomeService", () => {
 			repo: "api",
 			number: 3,
 			asOf: null,
-			coverage: { done: 1, total: 2, unit: "clusters" as const },
+			coverage: { done: 1, total: 2, unit: "files" as const },
 		};
 		const started: StartedReview[] = [
 			{

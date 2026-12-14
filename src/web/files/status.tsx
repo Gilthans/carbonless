@@ -1,6 +1,4 @@
-import { StackIcon } from "@primer/octicons-react";
 import type { ReactNode } from "react";
-import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView } from "../../shared/types";
 
 export type FileProgress =
@@ -88,21 +86,8 @@ export function StatusIcon({
 	);
 }
 
-/**
- * What a change count reads: a file's (its layout, if any, says what its
- * clusters are), or a folder's sums.
- */
-export type Changes = Pick<FileView, "additions" | "deletions" | "clusters"> &
-	Partial<Pick<FileView, "layout">>;
-
-/** How many clusters: a file's layout clusters (CAR-240), else its clusters. */
-const clustersIn = (file: Changes): number => unitClusters(file).length;
-
-/** "2 clusters". */
-export function clusterCount(file: Changes): string {
-	const n = clustersIn(file);
-	return `${n} ${n === 1 ? "cluster" : "clusters"}`;
-}
+/** What a change count reads: a file's, or a folder's sums. */
+export type Changes = Pick<FileView, "additions" | "deletions">;
 
 /** "12 lines added, 3 deleted". */
 export function lineCount(file: Changes): string {
@@ -111,8 +96,8 @@ export function lineCount(file: Changes): string {
 }
 
 /**
- * How much the file changes, whatever the unit: "+X −Y" in lines and the
- * cluster count. The unit only switches progress, never these.
+ * How much the file changes, whatever the unit: "+X −Y" in lines (no
+ * cluster count, CAR-532). The unit only switches progress, never these.
  */
 export function ChangeCount({
 	file,
@@ -129,14 +114,6 @@ export function ChangeCount({
 			<NamedGlyph label={lineCount(file)} hover={hover} className="shrink-0">
 				<span className="text-ok">+{file.additions}</span>{" "}
 				<span className="text-bad">−{file.deletions}</span>
-			</NamedGlyph>
-			<NamedGlyph
-				label={clusterCount(file)}
-				hover={hover}
-				className="inline-flex shrink-0 items-center gap-0.5 text-muted"
-			>
-				{clustersIn(file)}
-				<StackIcon size={12} className="text-faint" />
 			</NamedGlyph>
 		</span>
 	);

@@ -167,11 +167,11 @@ test("a condition split in two since PS1, PS1 marked: the re-indented body is tw
 			],
 		},
 		// Three pieces: the edit, the re-indent, the new `}`.
-		/3 to read/,
+		/8 to read/,
 	);
 	await ignoreWhitespace(page, true);
 	// The re-indent read at PS1 is left out; the edit and the `}` count.
-	await expect(page.getByTestId("to-read")).toHaveText(/2 to read/);
+	await expect(page.getByTestId("to-read")).toHaveText(/4 to read/);
 	await openWhitespace(section);
 	// f() and h(): each one row with both sides, never one-sided.
 	await expect(wsRow(section, 4, 5)).toBeVisible();
@@ -248,10 +248,10 @@ test("four lines edited around a blank line only re-indented, PS1 marked: every 
 			],
 		},
 		// Three pieces: MAX, the blank, the note and the map.
-		/3 to read/,
+		/8 to read/,
 	);
 	await ignoreWhitespace(page, true);
-	await expect(page.getByTestId("to-read")).toHaveText(/2 to read/);
+	await expect(page.getByTestId("to-read")).toHaveText(/6 to read/);
 	await openWhitespace(section);
 	await expect(wsRow(section, 3, 3)).toBeVisible();
 	await expect(oneSided(section)).toHaveCount(0);

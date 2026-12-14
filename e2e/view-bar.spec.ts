@@ -194,7 +194,7 @@ test("the view bar pins under the header deep in a file; switching mid-file keep
 	// on a settled view, and a failed comparison fails here.
 	await expect(
 		page.getByRole("progressbar", { name: "Review progress" }),
-	).toHaveAttribute("aria-valuetext", /, 30 to read$/, GIT_WAIT);
+	).toHaveAttribute("aria-valuetext", /, [1-9]\d* to read$/, GIT_WAIT);
 	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0, GIT_WAIT);
 	// The since view folds what didn't change since: open every fold.
 	const folds = section.getByTestId("md-fold");

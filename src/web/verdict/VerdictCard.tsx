@@ -18,7 +18,7 @@ import {
 	useState,
 } from "react";
 import type { RepoHome } from "../../shared/home";
-import { countedProgress } from "../../shared/progress";
+import { countedProgress, shownCoverage } from "../../shared/progress";
 import type {
 	PrOverview,
 	ReviewThread,
@@ -297,20 +297,14 @@ function shownChanges(
 	return changes.status === "done" ? sinceCounts(changes, ignoreWs) : changes;
 }
 
-/** "3 commits · 2 files · 1 reworked, 1 new cluster" (and "· 1 gone"). */
+/**
+ * "3 commits · 2 files" (and "· reviewed code gone"). No cluster counts
+ * (CAR-532): the files are those with anything reworked or new.
+ */
 export function sinceLine(c: SinceDone): string {
 	const parts = [plural(c.commits, "commit")];
 	if (c.files > 0) parts.push(plural(c.files, "file"));
-	const kinds = [
-		c.reworked > 0 ? `${c.reworked} reworked` : "",
-		c.new > 0 ? `${c.new} new` : "",
-	].filter(Boolean);
-	if (kinds.length > 0) {
-		// The noun agrees with the count next to it: "1 reworked, 1 new cluster".
-		const n = c.new > 0 ? c.new : c.reworked;
-		parts.push(`${kinds.join(", ")} ${n === 1 ? "cluster" : "clusters"}`);
-	}
-	if (c.gone > 0) parts.push(`${c.gone} gone`);
+	if (c.gone > 0) parts.push("reviewed code gone");
 	return parts.join(" · ");
 }
 
@@ -401,9 +395,15 @@ function SinceVerdict(props: {
 	}
 	const target = since.to.patchset;
 	const onTarget = target !== null && review?.patchset === target;
-	const counts = onTarget ? (props.counted?.progress.clusters ?? null) : null;
+	// In lines, files while only lineless changes are left (shownCoverage).
+	const shown =
+		onTarget && props.counted ? shownCoverage(props.counted.progress) : null;
+	const counts = shown
+		? { total: shown.total, reviewed: shown.done, crossedOff: 0 }
+		: null;
 	const leftOut = onTarget ? (props.counted?.leftOut ?? 0) : 0;
-	const left = counts ? counts.total - counts.crossedOff : 0;
+	const left = shown?.total ?? 0;
+	const word = shown ? (left === 1 ? shown.unit.slice(0, -1) : shown.unit) : "";
 	return (
 		<div
 			data-testid="verdict-since"
@@ -416,7 +416,7 @@ function SinceVerdict(props: {
 			</span>
 			{counts && (
 				<Tooltip
-					content={`${counts.reviewed} of ${left} reviewed on PS${target}`}
+					content={`${counts.reviewed} of ${left} ${word} reviewed on PS${target}`}
 				>
 					{(trigger) => (
 						<span
@@ -430,7 +430,7 @@ function SinceVerdict(props: {
 								className="h-1.5 w-24 sm:w-40"
 							/>
 							<span className="font-mono text-xs text-muted">
-								{counts.reviewed} / {left} on PS{target}
+								{counts.reviewed} / {left} {word} on PS{target}
 							</span>
 						</span>
 					)}

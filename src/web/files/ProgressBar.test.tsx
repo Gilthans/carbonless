@@ -25,11 +25,11 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveTextContent("28%");
 		expect(bar).toHaveTextContent("100 / 350 lines reviewed");
 
-		rerender(
-			<ProgressBar progress={sample} unit="clusters" onUnitChange={() => {}} />,
-		);
-		expect(bar).toHaveAttribute("aria-valuenow", "51");
-		expect(bar).toHaveTextContent("18 / 35 clusters reviewed");
+		// Lines and files only: no Clusters choice (CAR-532).
+		expect(
+			screen.getAllByRole("radio").map((r) => r.getAttribute("value")),
+		).toEqual(["lines", "files"]);
+		expect(bar.textContent).not.toMatch(/cluster/);
 
 		rerender(
 			<ProgressBar progress={sample} unit="files" onUnitChange={() => {}} />,
@@ -38,7 +38,7 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveTextContent("2 / 9 files reviewed");
 	});
 
-	it("says, with a `~`, how many whitespace-only clusters Ignore whitespace leaves out, only while any are (CAR-156)", () => {
+	it("says, with a `~`, that Ignore whitespace leaves whitespace-only changes out, only while any are (CAR-156)", () => {
 		const { rerender } = render(
 			<ProgressBar
 				progress={sample}
@@ -48,7 +48,7 @@ describe("ProgressBar", () => {
 			/>,
 		);
 		const note = screen.getByRole("img", {
-			name: "3 whitespace-only clusters not counted",
+			name: "Whitespace-only changes not counted",
 		});
 		expect(note).toHaveTextContent("~");
 		rerender(
@@ -61,7 +61,7 @@ describe("ProgressBar", () => {
 		);
 		expect(
 			screen.getByRole("img", {
-				name: "1 whitespace-only cluster not counted",
+				name: "Whitespace-only changes not counted",
 			}),
 		).toBeInTheDocument();
 		// Nothing else to count: "Nothing to read", the `~` beside it.
@@ -79,7 +79,7 @@ describe("ProgressBar", () => {
 		).toHaveTextContent("Nothing to read");
 		expect(
 			screen.getByRole("img", {
-				name: "2 whitespace-only clusters not counted",
+				name: "Whitespace-only changes not counted",
 			}),
 		).toBeInTheDocument();
 		for (const none of [0, undefined]) {
@@ -104,7 +104,7 @@ describe("ProgressBar", () => {
 		render(
 			<ProgressBar
 				progress={zero}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				pending
 				toRead={null}
@@ -124,7 +124,7 @@ describe("ProgressBar", () => {
 			render(
 				<ProgressBar
 					progress={sample}
-					unit="clusters"
+					unit="lines"
 					onUnitChange={() => {}}
 					pending
 					instead={instead}
@@ -147,7 +147,7 @@ describe("ProgressBar", () => {
 			render(
 				<ProgressBar
 					progress={sample}
-					unit="clusters"
+					unit="lines"
 					onUnitChange={() => {}}
 					instead={instead}
 				/>,
@@ -180,20 +180,6 @@ describe("ProgressBar", () => {
 			<ProgressBar progress={one} unit="lines" onUnitChange={() => {}} />,
 		);
 		expect(bar).toHaveTextContent("1 / 1 line reviewed");
-		rerender(
-			<ProgressBar
-				progress={{
-					...one,
-					clusters: { total: 1, reviewed: 0, crossedOff: 1 },
-				}}
-				unit="clusters"
-				onUnitChange={() => {}}
-			/>,
-		);
-		expect(bar).toHaveAttribute(
-			"aria-valuetext",
-			"Nothing left to review: 1 cluster crossed off, 0 reviewed",
-		);
 	});
 
 	it("has no crossed-off legend line", () => {
@@ -225,7 +211,7 @@ describe("ProgressBar", () => {
 					lines: { total: 4, reviewed: 0, crossedOff: 4 },
 					files: { total: 1, reviewed: 0, crossedOff: 1, done: 1 },
 				}}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 			/>,
 		);
@@ -235,7 +221,7 @@ describe("ProgressBar", () => {
 		expect(bar).not.toHaveTextContent("100%");
 		expect(bar).toHaveAttribute(
 			"aria-valuetext",
-			"Nothing left to review: 2 clusters crossed off, 0 reviewed",
+			"Nothing left to review: 4 lines crossed off, 0 reviewed",
 		);
 	});
 
@@ -346,7 +332,7 @@ describe("ProgressBar", () => {
 		expect(width("crossed-off")).toBe(0);
 	});
 
-	it("says when clusters without changed lines are left", () => {
+	it("says, in files, when changes without changed lines are left (CAR-532)", () => {
 		render(
 			<ProgressBar
 				progress={{
@@ -362,7 +348,7 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveAttribute("aria-valuenow", "99");
 		expect(bar).toHaveAttribute(
 			"aria-valuetext",
-			"99%, 4 / 4 lines reviewed, 1 cluster without changed lines left",
+			"99%, 4 / 4 lines reviewed, 1 file left",
 		);
 		// The meter keeps a flag open: it never looks full.
 		const flags = [...bar.querySelectorAll("[data-flag]")].map((f) =>
@@ -373,11 +359,11 @@ describe("ProgressBar", () => {
 		// A sign in the bar's line, never a row under it (CAR-523).
 		expect(
 			screen.getByRole("img", {
-				name: "1 cluster without changed lines left",
+				name: "1 file left",
 			}),
 		).toBeInTheDocument();
 		expect(
-			screen.queryByText("1 cluster without changed lines left", {
+			screen.queryByText("1 file left", {
 				selector: "p",
 			}),
 		).toBeNull();

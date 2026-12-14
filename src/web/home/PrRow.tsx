@@ -276,7 +276,6 @@ function CreatedCell({ row, stacked }: { row: HomeRow; stacked: boolean }) {
 
 const UNIT_WORDS: Record<Coverage["unit"], [string, string]> = {
 	lines: ["line", "lines"],
-	clusters: ["cluster", "clusters"],
 	files: ["file", "files"],
 };
 

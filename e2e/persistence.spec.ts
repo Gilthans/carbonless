@@ -9,7 +9,7 @@ const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 
-/** Four clusters, as in files.spec.ts. */
+/** Seven changed lines and a rename, as in files.spec.ts. */
 const fixture: PrOptions = {
 	base: {
 		"src/core.ts": text(core),
@@ -51,7 +51,7 @@ async function checkFirstCluster(page: Page) {
 	await box.click();
 	// The file's one cluster: marking it finishes the file, which closes.
 	await expect(box).toHaveCount(0);
-	await expect(clusters(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect(clusters(page)).toHaveAttribute("aria-valuenow", "28");
 	// Shown at once; stored once nothing is left unsaved.
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 }
@@ -75,7 +75,7 @@ test.describe("a restarted server", () => {
 
 		const second = await startCrb();
 		await openFiles(page, second.url);
-		await expect(clusters(page)).toHaveAttribute("aria-valuenow", "25");
+		await expect(clusters(page)).toHaveAttribute("aria-valuenow", "28");
 	});
 });
 
@@ -112,7 +112,7 @@ test("a started review stays on its snapshot after a push", async ({
 	await expect(
 		page.getByRole("region", { name: "src/util.ts" }),
 	).not.toContainText("pushed");
-	await expect(clusters(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect(clusters(page)).toHaveAttribute("aria-valuenow", "28");
 	// A finished file shows closed: open it to see its mark.
 	const utilFile = page.getByRole("region", { name: "src/util.ts" });
 	await utilFile.getByRole("button", { name: "Expand file" }).click();
@@ -130,15 +130,15 @@ ownTest(
 		const p = await pr(fixture);
 		const s = await startCrb();
 		await openFiles(page, s.url);
-		await expect(clusters(page)).toContainText("0 / 4 clusters reviewed");
+		await expect(clusters(page)).toContainText("0 / 7 lines reviewed");
 
 		p.moveHead({
 			message: "later push",
 			files: { "src/extra.ts": "export const extra = 1;\n" },
 		});
 		await page.getByRole("button", { name: "Refresh" }).click();
-		// The unpinned review follows the new head: five clusters, up to date.
-		await expect(clusters(page)).toContainText("0 / 5 clusters reviewed");
+		// The unpinned review follows the new head: eight lines, up to date.
+		await expect(clusters(page)).toContainText("0 / 8 lines reviewed");
 		await expect(tail(page)).toHaveAttribute("data-state", "up-to-date");
 		await expect(
 			page.getByRole("region", { name: "src/extra.ts" }),
@@ -165,7 +165,7 @@ test("a push found by the head poll shows the head dot and the toast; nothing ch
 	const s = await startCrb();
 	await page.clock.install();
 	await openFiles(page, s.url);
-	await expect(clusters(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(clusters(page)).toContainText("0 / 7 lines reviewed");
 
 	p.moveHead({
 		message: "later push",
@@ -175,5 +175,5 @@ test("a push found by the head poll shows the head dot and the toast; nothing ch
 	await expect(toast(page)).toContainText("1 new commit");
 	await expect(tail(page)).toHaveAttribute("data-state", "head");
 	// Nothing changed under the reader.
-	await expect(clusters(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(clusters(page)).toContainText("0 / 7 lines reviewed");
 });

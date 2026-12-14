@@ -1047,7 +1047,7 @@ describe("OverviewPage", () => {
 			you: true,
 		};
 		// The Review files button shows progress once the review data is in.
-		const reviewLoaded = () => screen.findByText(/clusters ·/);
+		const reviewLoaded = () => screen.findByText(/lines ·/);
 		const line = async () => {
 			const who = await screen.findByRole("region", { name: "Who's on it" });
 			const p = who.querySelector("p");
@@ -2345,7 +2345,7 @@ describe("OverviewPage", () => {
 		expect(screen.queryByTestId("as-of")).toBeNull();
 	});
 
-	it("while review progress loads, the Review files button spins, never 0 clusters", async () => {
+	it("while review progress loads, the Review files button spins, never 0 lines", async () => {
 		const progress = heldJson();
 		renderApp({ "/api/review": { status: 200, body: progress.response } });
 		const link = await screen.findByRole("link", { name: /Review files/ });
@@ -2353,18 +2353,38 @@ describe("OverviewPage", () => {
 			loading: () =>
 				screen.queryByRole("status", { name: "Loading review progress" }),
 			empty: [
-				() => within(link).queryByText(/clusters/),
+				() => within(link).queryByText(/lines/),
 				() => screen.queryByText("Loading progress…"),
 			],
 			release: () => progress.release(review),
-			result: () => within(link).queryByText("2 / 5 clusters · 40%"),
+			result: () => within(link).queryByText("10 / 38 lines · 26%"),
 		});
+	});
+
+	it("counts files on the Review files button while every line is reviewed but a rename is left: never 100% (CAR-532)", async () => {
+		renderApp({
+			"/api/review": {
+				status: 200,
+				body: {
+					...review,
+					progress: {
+						clusters: counts(2, 1, 0),
+						lines: counts(5, 5, 0),
+						files: { ...counts(2, 1, 0), done: 1 },
+					},
+				},
+			},
+		});
+		const link = await screen.findByRole("link", { name: /Review files/ });
+		expect(
+			await within(link).findByText("1 / 2 files · 50%"),
+		).toBeInTheDocument();
 	});
 
 	it("shows review progress on the Review files button", async () => {
 		renderApp();
 		const link = await screen.findByRole("link", { name: /Review files/ });
-		expect(await within(link).findByText(/2 \/ 5/)).toBeInTheDocument();
+		expect(await within(link).findByText(/10 \/ 38/)).toBeInTheDocument();
 		expect(link).toHaveAttribute("href", `/r/${ID}/files`);
 	});
 });

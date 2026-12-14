@@ -28,10 +28,10 @@ export function toReadCounts(
 const plural = (n: number, word: string) =>
 	`${n} ${n === 1 ? word : `${word}s`}`;
 
-/** "2 files, 5 clusters to read" or "nothing new". */
+/** "2 files to read" or "nothing new" (no cluster count, CAR-532). */
 function readPart(toRead: ToRead): string {
 	if (toRead.clusters === 0 && toRead.files === 0) return "nothing new";
-	return `${plural(toRead.files, "file")}, ${plural(toRead.clusters, "cluster")} to read`;
+	return `${plural(toRead.files, "file")} to read`;
 }
 
 const conflictsPart = (shape: Shape) =>
@@ -64,9 +64,9 @@ const noInterdiff = (shape: Shape) =>
 	shape.virtualRebase !== "ok" && shape.virtualRebase !== "conflict";
 
 /**
- * "3 new commits · 2 files, 5 clusters to read", "Rebased, nothing new",
+ * "3 new commits · 2 files to read", "Rebased, nothing new",
  * "Rebased, 2 files had conflicts · …", "Base merged in, nothing new",
- * "Squashed, nothing new", "Head moved back: 4 reviewed clusters gone",
+ * "Squashed, nothing new", "Head moved back: reviewed code gone",
  * "Retargeted to main · …". With `toRead` null (the engine still
  * computing) the shape's words alone: the caller shows a spinner in the
  * to-read slot.
@@ -80,9 +80,7 @@ export function connectorLine(
 	if (shape.code === "S6") {
 		if (!toRead) return what;
 		const gone = toRead.gone ?? 0;
-		return gone === 0
-			? `${what}, nothing gone`
-			: `${what}: ${plural(gone, "reviewed cluster")} gone`;
+		return gone === 0 ? `${what}, nothing gone` : `${what}: reviewed code gone`;
 	}
 	const head = noInterdiff(shape) ? `${what}, no interdiff` : what;
 	if (!toRead) return head;

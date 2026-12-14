@@ -37,13 +37,13 @@ export const meterFlags = (page: Page) =>
 		.locator("[data-flag]")
 		.evaluateAll((flags) => flags.map((f) => f.getAttribute("data-flag")));
 
-export type UnitName = "Lines" | "Clusters" | "Files";
+export type UnitName = "Lines" | "Files";
 
 /** Opens the Files page and counts in `unit`. */
 export async function openFiles(
 	page: Page,
 	url: string,
-	unit: UnitName = "Clusters",
+	unit: UnitName = "Lines",
 ) {
 	await page.goto(reviewPage(url, "files"));
 	await expect(progress(page)).toBeVisible();

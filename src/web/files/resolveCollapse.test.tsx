@@ -327,7 +327,7 @@ function Overlaid(props: { threads: ReviewThread[]; whole?: boolean }) {
 			<FileDiff
 				file={file}
 				revision="r1"
-				unit="clusters"
+				unit="lines"
 				expanded
 				threads={threads}
 				headSure

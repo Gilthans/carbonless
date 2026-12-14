@@ -10,6 +10,7 @@ import { meterWidths } from "./meterWidths";
 import { PicadoMeter } from "./PicadoMeter";
 import {
 	clustersLeft,
+	filesLeft,
 	nothingLeft,
 	pageCounts,
 	pagePercent,
@@ -66,7 +67,7 @@ export function Meter({
 	);
 }
 
-/** Segmented Lines / Clusters / Files choice. */
+/** Segmented Lines / Files choice. */
 function UnitPicker(props: { unit: Unit; onChange: (unit: Unit) => void }) {
 	const name = useId();
 	return (
@@ -92,13 +93,17 @@ function UnitPicker(props: { unit: Unit; onChange: (unit: Unit) => void }) {
 	);
 }
 
-/** What the `~` says: how many whitespace-only clusters the counts leave out. */
-export const whitespaceLeftOutLabel = (count: number) =>
-	`${count} whitespace-only ${count === 1 ? "cluster" : "clusters"} not counted`;
+/**
+ * What the `~` says: whitespace-only changes are left out of the counts.
+ * No number: the counts are lines and files, never clusters (CAR-532).
+ */
+export const whitespaceLeftOutLabel = () =>
+	"Whitespace-only changes not counted";
 
 /**
  * The `~` after the counts while "Ignore whitespace" leaves whitespace-only
- * clusters out of them: its name and tooltip say how many.
+ * clusters out of them (`count` of them, any above 0): its name and
+ * tooltip say so.
  */
 export function WhitespaceLeftOut({
 	count,
@@ -108,7 +113,7 @@ export function WhitespaceLeftOut({
 	/** In a slot of its own (a file header's): no margin of its own. */
 	slot?: boolean;
 }) {
-	const label = whitespaceLeftOutLabel(count);
+	const label = whitespaceLeftOutLabel();
 	return (
 		<Tooltip content={label} describe={false}>
 			{(trigger) => (
@@ -167,9 +172,10 @@ function ExactOnTap(props: {
 }
 
 /**
- * The counts leave out clusters that weigh nothing in lines (a rename, a
+ * The counts leave out changes that weigh nothing in lines (a rename, a
  * mode change): a warning sign in the bar's line, its name and tooltip
- * saying how many. In the line, not under it: it never grows the bar.
+ * saying how many files they leave unfinished. In the line, not under it:
+ * it never grows the bar.
  */
 function HiddenLeft({ label }: { label: string }) {
 	return (
@@ -257,7 +263,10 @@ export function ProgressBar(props: {
 		unit === "lines" &&
 		counts.total - counts.reviewed - counts.crossedOff === 0 &&
 		left > 0;
-	const note = `${left} ${left === 1 ? "cluster" : "clusters"} without changed lines left`;
+	// Said in files: with every line marked, each file not done holds only
+	// changes without lines (CAR-532).
+	const files = filesLeft(progress);
+	const note = `${files} ${unitWord("files", files)} left`;
 	// Nothing left unreviewed, counted (not pending, not another state):
 	// the reviewer's own mark getting here blooms (ReviewBloom).
 	const complete =

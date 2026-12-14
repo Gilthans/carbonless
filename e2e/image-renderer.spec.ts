@@ -565,7 +565,7 @@ test("an image whose review moved on (another tab's Refresh) stays loading while
 	await other.goto(s.url);
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 3",
+		"0 / 1 line",
 	);
 	await other.close();
 	// This tab's review read after the 409 waits for the test.
@@ -590,7 +590,7 @@ test("an image whose review moved on (another tab's Refresh) stays loading while
 	for (const route of held.splice(0)) await route.continue();
 	// The page moved to the new snapshot (which opens with its files
 	// closed), and its image loads.
-	await expect(progress(page)).toContainText("0 / 3");
+	await expect(progress(page)).toContainText("0 / 1 line reviewed");
 	const reopened = await openImage(page, PNG);
 	await expect(splitOf(reopened)).toBeVisible();
 	await expect(reopened.locator('[data-image-state="fallback"]')).toHaveCount(
@@ -771,7 +771,7 @@ test("renamed with no content change shows the image once, and says no binary ch
 	await expect(box).not.toBeChecked();
 	await box.click();
 	// Ticked, the file is fully reviewed and folds away: its progress says so.
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	const shots = process.env.DESIGN_SHOTS;
 	if (shots) {
 		await page.screenshot({
@@ -836,29 +836,29 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	let section = await openImage(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	await fileActionButton(section, "Mark remaining reviewed").click();
 	await expect(fileActionButton(section, "Unmark reviewed")).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	// Only this file: the PNG is still to read.
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	// Stored before the reload: a reload overtakes a write on its way.
 	await marksStored(page);
 	// A fresh open reads the stored marks (a plain reload lands on the
 	// file read, opened: CAR-449).
 	await reloadClosed(page);
 	section = fileSection(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	section = await openImage(page, BMP);
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toBeChecked();
-	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/^not done/);
 });
 
 test("comment on file from the image view posts a file comment", async ({
@@ -889,7 +889,7 @@ test("comment on file from the image view posts a file comment", async ({
 	).toContainText("Darker?");
 	// Still the image view, and nothing reviewed by commenting.
 	await expect(stageOf(section)).toBeVisible();
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	expect(stored(p)).toMatchObject([
 		// crb's own marker follows the text.
 		{
