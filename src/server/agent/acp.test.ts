@@ -11,6 +11,7 @@ import { ownerToken } from "../../../scripts/owner.mjs";
 import {
 	type AcpScenario,
 	acpLog,
+	acpPids,
 	FAKE_ACP_BIN,
 	releaseAcp,
 	writeAcpScenario,
@@ -98,7 +99,26 @@ const allSwept = () => Promise.all(sweeps.splice(0)).then(() => {});
 afterEach(async () => {
 	await Promise.all(agents.splice(0).map((a) => a.close()));
 	await allSwept();
-	rmSync(dir, { recursive: true, force: true });
+	// Windows won't remove a directory a process still runs in, and a stop
+	// through the stand-in tree kill (a plain taskkill /t, its sweep
+	// "done" at once) doesn't wait for the agent's own processes to go
+	// (CAR-530: a layer, run in `dir`, still dying). Each one the fakes
+	// logged is waited for: one left running fails here by its pid, never
+	// as the rm's EPERM. Then the rm retries a moment, for the handles
+	// Windows releases just after a process is gone.
+	await vi.waitFor(
+		() => {
+			for (const pid of acpPids(logPath, join(dir, "check.log")))
+				expect(alive(pid), `fake agent process ${pid} alive`).toBe(false);
+		},
+		{ timeout: 20_000, interval: 50 },
+	);
+	rmSync(dir, {
+		recursive: true,
+		force: true,
+		maxRetries: 10,
+		retryDelay: 100,
+	});
 });
 
 const scenario = (s: Partial<AcpScenario> = {}) => {
