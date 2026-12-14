@@ -209,7 +209,7 @@ export class HomePeople {
 
 	async people(q: string): Promise<PeopleResult> {
 		const text = q.trim().replace(/^@/, "").toLowerCase();
-		const viewer = await this.#home.viewerLogin();
+		const viewer = await this.#home.viewerLoginForRead();
 		const members = this.#orgMembers();
 		const close = this.#repoPeople();
 		for (const person of members.people) {
