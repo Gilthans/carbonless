@@ -9,6 +9,7 @@ import { ApiError } from "../api";
 import {
 	DELAYED_MS,
 	describePending,
+	disposeStateSyncs,
 	isTransient,
 	MAX_CHANGES,
 	overlayReview,
@@ -198,6 +199,29 @@ describe("StateSync", () => {
 			expect(sync.getState().pending.size).toBe(0);
 		},
 	);
+
+	it("disposed (disposeStateSyncs), it sends nothing more: no retry, none from a write still out (CAR-501)", async () => {
+		// A retry already waiting is dropped.
+		const first = harness();
+		void first.sync.apply("r1", "a.ts", [set("k1", "reviewed")]);
+		first.calls[0]?.reject(new ApiError(500, "boom"));
+		await first.flush();
+		// A write still out answers 500 after the dispose: no retry is armed.
+		const second = harness();
+		void second.sync.apply("r1", "a.ts", [set("k1", "reviewed")]);
+		disposeStateSyncs();
+		second.calls[0]?.reject(new ApiError(500, "boom"));
+		await second.flush();
+		expect(vi.getTimerCount()).toBe(0);
+		// Nor does a newer change send anything.
+		void first.sync.apply("r1", "a.ts", [set("k2", "reviewed")]);
+		await vi.advanceTimersByTimeAsync(
+			RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) + DELAYED_MS,
+		);
+		expect(first.calls).toHaveLength(1);
+		expect(second.calls).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 
 	it("turns red after 5 transient failures in a row, retrying on until stored", async () => {
 		const { sync, calls, flush } = harness();
