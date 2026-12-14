@@ -4457,6 +4457,64 @@ test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking th
 	).toHaveAttribute("data-reviewed", "true");
 });
 
+test("a cluster crossed off in PS1 and carried in part shows partly crossed off in the full diff; its box crosses off the rest, never reviews (CAR-513)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "cross");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	// The blank carried its cross-off; the rest is new: partly crossed off.
+	const rest = full.getByRole("checkbox", { name: "Cross off the rest" });
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	await expect(boxes(full)).toHaveCount(0);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	await rest.hover();
+	await expect(page.getByRole("tooltip")).toHaveText(
+		/^Partly crossed off: 1 of \d+ lines$/,
+	);
+	await rest.click();
+	// Crossed off whole, which finishes the file: it closes.
+	await expect(full.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Every cluster crossed off, none reviewed.
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/crossed off, 0 reviewed/,
+	);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	const undo = full.getByRole("checkbox", { name: "Undo cross-off" });
+	await expect(undo).toHaveCount(1);
+	for (const row of await full
+		.locator('[data-testid="diff-line"]:not([data-kind="context"])')
+		.all()) {
+		await expect(row).toHaveAttribute("data-crossed", "true");
+		await expect(row).not.toHaveAttribute("data-reviewed");
+	}
+	// A reload reads the same from the stored marks.
+	await reloadClosed(page);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(undo).toHaveCount(1, GIT_WAIT);
+	// The since view: the constant's piece crossed off with it; the edited
+	// lines' piece also shows PS1's lines they replace, the since view's
+	// own (CAR-429), so it stays to read there. Nothing reads reviewed.
+	await toSince(page);
+	// Open as the full diff left it, or closed: open it.
+	const toggle = since.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	await expect(toggle).toBeVisible();
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await expect(
+		since.getByRole("checkbox", { name: "Undo cross-off" }),
+	).toHaveCount(1);
+	await expect(boxes(since)).toHaveCount(1);
+	await expect(since.getByRole("checkbox", { checked: true })).toHaveCount(0);
+});
+
 /**
  * CAR-216 / CAR-444 (gallery #58): the base's blank after `count: int` is
  * PS1's line 6, context there. PS2 inserts `Totals`, which starts like the
