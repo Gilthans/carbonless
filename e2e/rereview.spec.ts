@@ -3592,10 +3592,10 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await expect(toRead(page)).toHaveText(/10 to read/);
 	await connectorSays("1 file to read");
 
-	// The full diff counts the snapshot's clusters: two, none reviewed, the
-	// block's mixed.
+	// The full diff counts the snapshot's lines: the block's partly
+	// reviewed, its box mixed.
 	await toFullDiff(page);
-	await expect(progress(page)).toContainText(/\b0 \/ [1-9]\d* lines reviewed/);
+	await expect(progress(page)).toContainText("14 / 17 lines reviewed");
 	const full = fileSection(page, PIECES);
 	await expect(boxes(full).first()).toHaveAttribute("aria-checked", "mixed");
 	await expectNoPageOverflow(page);
