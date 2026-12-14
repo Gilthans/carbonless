@@ -350,7 +350,7 @@ const indent = (depth: number) => ({
 });
 
 /**
- * One file: status, name, change count and a mini progress bar like the
+ * One file: name, change count and a mini progress bar like the
  * page's (same cap: never full while a cluster is left). The exact numbers end
  * the row's accessible name and show in a tooltip on hover and keyboard focus.
  */
