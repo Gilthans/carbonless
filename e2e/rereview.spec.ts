@@ -4479,7 +4479,10 @@ test("a cluster crossed off in PS1 and carried in part shows partly crossed off 
 	await expect(full.getByRole("button", { name: "Expand file" })).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	// Every cluster crossed off, none reviewed.
-	await expect(progress(page)).toContainText(/crossed off, 0 reviewed/);
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/crossed off, 0 reviewed/,
+	);
 	await full.getByRole("button", { name: "Expand file" }).click();
 	const undo = full.getByRole("checkbox", { name: "Undo cross-off" });
 	await expect(undo).toHaveCount(1);
