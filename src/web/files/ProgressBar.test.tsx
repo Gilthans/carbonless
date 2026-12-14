@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Progress } from "../../shared/types";
 import { compactCount, Meter, ProgressBar } from "./ProgressBar";
+import { UNITS } from "./unit";
 
 const sample: Progress = {
 	clusters: { total: 39, reviewed: 18, crossedOff: 4 },
@@ -27,7 +28,7 @@ describe("ProgressBar", () => {
 
 		// Lines and files only: no Clusters choice (CAR-532).
 		expect(
-			screen.getAllByRole("radio").map((r) => r.getAttribute("value")),
+			screen.getAllByRole("option").map((o) => o.getAttribute("value")),
 		).toEqual(["lines", "files"]);
 		expect(bar.textContent).not.toMatch(/cluster/);
 
@@ -198,8 +199,18 @@ describe("ProgressBar", () => {
 				onUnitChange={onUnitChange}
 			/>,
 		);
-		expect(screen.getByRole("radio", { name: "Lines" })).toBeChecked();
-		await userEvent.click(screen.getByRole("radio", { name: "Files" }));
+		expect(screen.queryAllByRole("radio")).toHaveLength(0);
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		expect(picker).toHaveValue("lines");
+		// Every unit is an option, in UNITS' order.
+		expect(
+			Array.from((picker as HTMLSelectElement).options, (o) => o.value),
+		).toEqual(UNITS.map((u) => u.id));
+		expect(screen.getByRole("option", { name: "Lines" })).toHaveProperty(
+			"selected",
+			true,
+		);
+		await userEvent.selectOptions(picker, "Files");
 		expect(onUnitChange).toHaveBeenCalledWith("files");
 	});
 
