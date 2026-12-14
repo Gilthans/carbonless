@@ -304,6 +304,12 @@ export interface Scenario {
 		squashMergeCommitTitle?: "PR_TITLE" | "COMMIT_OR_PR_TITLE";
 		/** A squash's prefilled body: BLANK, PR_BODY, else the commits' list. */
 		squashMergeCommitMessage?: "BLANK" | "PR_BODY" | "COMMIT_MESSAGES";
+		/**
+		 * The base requires conversation resolution: every read says BLOCKED
+		 * while one of the PR's review threads is open (its `isResolved`, as
+		 * resolving in the fake leaves it), else the view's merge state.
+		 */
+		requiresConversationResolution?: boolean;
 	};
 	/**
 	 * Every merge write the fake took (written by the fake, for tests), in
