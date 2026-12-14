@@ -279,9 +279,10 @@ touched is reworked or new, and unreviewed. A carry is stored as a
 carried event that doesn't check out (an unknown patch set, a source that
 isn't reviewed) is ignored, leaving the cluster unreviewed (principle 2).
 
-A cluster that carries only part of its marks (it grew, or lost lines)
-shows partly marked the way it was marked (CAR-513): carried cross-offs
-alone read **partly crossed off** (a crossed mixed box, "Cross off the
+A cluster that carries only part of its marks (it grew, or lost lines),
+or one marked a piece at a time in the since view, shows partly marked
+the way it was marked (CAR-513): cross-offs alone read **partly crossed
+off** (a crossed mixed box, "Cross off the
 rest"), and its box crosses off the rest, never reviews it; with any line
 reviewed it reads partly reviewed, and its box reviews it whole.
 

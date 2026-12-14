@@ -694,6 +694,29 @@ describe("pieces: one reworked cluster in three pieces", () => {
 	});
 });
 
+describe("a partly crossed-off cluster (CAR-513)", () => {
+	beforeEach(() => {
+		window.scrollTo = vi.fn();
+	});
+	it("reads partly crossed off in the cross-off colour, never green, and its box crosses off the rest", async () => {
+		const c = FULL.find((x) =>
+			x.name.startsWith("a partly crossed-off cluster"),
+		) as Case;
+		mount(c);
+		await loaded(c);
+		expect(statesOf(collectUnits(document.body))).toEqual([
+			"partly-crossed",
+			"unreviewed",
+		]);
+		const box = boxOf(0) as HTMLInputElement;
+		expect(box.getAttribute("aria-label")).toBe("Cross off the rest");
+		expect(box.indeterminate).toBe(true);
+		expect(box.className).toContain("accent-crossed");
+		expect(box.className).not.toContain("accent-ok-fill");
+		await use(0, "box", "crossed-off");
+	});
+});
+
 describe("the designed exception: an earlier patch set, read-only", () => {
 	beforeEach(() => {
 		window.scrollTo = vi.fn();
