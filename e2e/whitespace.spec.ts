@@ -161,7 +161,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="10 whitespace-only clusters not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	// Reviewed from the collapsed row: the mark is stored, not counted.
@@ -319,7 +319,7 @@ test("an expanded whitespace-only cluster's controls float below the file header
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="1 whitespace-only cluster not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	const section = await expand(page, "src/long.ts");
@@ -564,7 +564,7 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="3 whitespace-only clusters not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	await expect(boxes).toHaveCount(5);

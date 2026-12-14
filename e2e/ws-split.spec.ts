@@ -67,7 +67,7 @@ async function expand(page: Page) {
 	return section;
 }
 
-const LEFT_OUT = "1 whitespace-only cluster not counted";
+const LEFT_OUT = "Whitespace-only changes not counted";
 /** The `~` beside the Files page's bar. */
 const leftOut = (page: Page) =>
 	page
@@ -87,7 +87,7 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const bar = progress(page);
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 12 lines reviewed");
 	await expect(leftOut(page)).toHaveCount(0);
 
 	// Three clusters, three boxes, in both views.
@@ -107,7 +107,7 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	await expect(ws).toHaveCount(1);
 	await expect(ws).toContainText("Whitespace only · 4 lines");
 	await expect(boxes(section)).toHaveCount(3);
-	await expect(bar).toContainText("0 / 2 clusters reviewed");
+	await expect(bar).toContainText("0 / 8 lines reviewed");
 	await expect(leftOut(page)).toBeVisible();
 	await expect(leftOut(page)).toHaveText("~");
 	// The `~` never grows the bar (a taller bar would move the rows being read).
@@ -120,16 +120,16 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 
 	// Ticking the two changes reaches 100%: the file is done and closes.
 	await boxes(section).first().click();
-	await expect(bar).toContainText("1 / 2 clusters reviewed");
+	await expect(bar).toContainText("4 / 8 lines reviewed");
 	await boxes(section).last().click();
 	await expect(bar).toContainText("100%");
-	await expect(bar).toContainText("2 / 2 clusters reviewed");
+	await expect(bar).toContainText("8 / 8 lines reviewed");
 	await expect(leftOut(page)).toBeVisible();
 	await expect(section.locator("header")).toHaveAttribute("data-finished");
 
 	// Off: the middle one counts again, unreviewed, and shows unticked.
 	await ignoreWhitespace(page, false);
-	await expect(bar).toContainText("2 / 3 clusters reviewed");
+	await expect(bar).toContainText("8 / 12 lines reviewed");
 	await expect(leftOut(page)).toHaveCount(0);
 	await expect(section.locator("header")).not.toHaveAttribute("data-finished");
 	if ((await section.locator("table").count()) === 0) await expand(page);
@@ -142,10 +142,10 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	// The Overview's progress follows the switch too, with the same `~`.
 	await page.goto(reviewPage(s.url, ""));
 	const files = page.getByRole("link", { name: /Review files/ });
-	await expect(files).toContainText("2 / 3 clusters");
+	await expect(files).toContainText("8 / 12 lines");
 	await expect(anyLeftOut(page)).toHaveCount(0);
 	await ignoreWhitespace(page, true);
-	await expect(files).toContainText("2 / 2 clusters · 100%");
+	await expect(files).toContainText("8 / 8 lines · 100%");
 	await expect(anyLeftOut(page)).toBeVisible();
 });
 
@@ -162,7 +162,7 @@ test.describe("a review started before the split", () => {
 		const p = await pr(fixture);
 		const s = await startCrb();
 		await openFiles(page, s.url);
-		await expect(progress(page)).toContainText("0 / 3 clusters reviewed");
+		await expect(progress(page)).toContainText("0 / 12 lines reviewed");
 		await page.goto("about:blank");
 		await s.stop();
 
@@ -205,7 +205,7 @@ test.describe("a review started before the split", () => {
 
 		const again = await startCrb();
 		await openFiles(page, again.url);
-		await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+		await expect(progress(page)).toContainText("12 / 12 lines reviewed");
 		const section = await expand(page);
 		await expect(boxes(section)).toHaveCount(3);
 		for (let i = 0; i < 3; i++)
@@ -544,11 +544,11 @@ test("a graph card's to-read count follows the switch: a push that only re-inden
 		await expect(card).toContainText(text, GIT_WAIT);
 		await page.mouse.move(0, 0);
 	};
-	await says("1 file, 1 cluster to read");
+	await says("1 file to read");
 	await ignoreWhitespace(page, true);
 	await says("nothing new");
 	await ignoreWhitespace(page, false);
-	await says("1 file, 1 cluster to read");
+	await says("1 file to read");
 });
 
 test("the full diff with a comparison open: its connector's card counts as the bar's to read, the switch off and on; the since view's counts its units (CAR-266)", async ({
@@ -606,10 +606,10 @@ test("the full diff with a comparison open: its connector's card counts as the b
 		await page.mouse.move(0, 0);
 	};
 	await expect(toRead).toHaveText(/1 to read/, GIT_WAIT);
-	await says("1 file, 1 cluster to read");
+	await says("1 file to read");
 	await ignoreWhitespace(page, true);
 	await expect(toRead).toHaveText(/1 to read/);
-	await says("1 file, 1 cluster to read");
+	await says("1 file to read");
 	await ignoreWhitespace(page, false);
 	// The since view (PS1 is the base again): its units, as its bar.
 	await page.keyboard.press("Control+Shift+]");
@@ -619,7 +619,7 @@ test("the full diff with a comparison open: its connector's card counts as the b
 			.getByRole("button", { name: "comparison base" }),
 	).toHaveCount(0);
 	await expect(toRead).toHaveText(/1 to read/, GIT_WAIT);
-	await says("1 file, 1 cluster to read");
+	await says("1 file to read");
 });
 
 test("the since view: a run mixing a re-indent read in PS1 and a real edit is one piece per stretch, each with its box, the switch off and on", async ({
@@ -696,7 +696,7 @@ test("the since view: a run mixing a re-indent read in PS1 and a real edit is on
 
 // The since view's `~` in the test above: the re-indent, its old lines
 // with its new ones (one piece, CAR-429; CAR-218).
-const SINCE_LEFT_OUT = "1 whitespace-only cluster not counted";
+const SINCE_LEFT_OUT = "Whitespace-only changes not counted";
 const sinceLeftOut = (page: Page) =>
 	page
 		.locator("[data-page-bar]")
@@ -899,7 +899,7 @@ test("the since view: a re-indent across an accidental unchanged line of markup 
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="3 whitespace-only clusters not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	const cardSection = fileSection(page, CARD);
@@ -966,7 +966,7 @@ test("the since view: a re-indent of markup nobody marked in PS1, whitespace onl
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="1 whitespace-only cluster not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	// The card's re-indents read quiet: whitespace-only rows; no added row.

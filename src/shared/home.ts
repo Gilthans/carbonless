@@ -18,7 +18,7 @@ export interface Person {
 export interface Coverage {
 	done: number;
 	total: number;
-	unit: "lines" | "clusters" | "files";
+	unit: "lines" | "files";
 }
 export interface RowReview {
 	id: string; // review id, for /r/<id>

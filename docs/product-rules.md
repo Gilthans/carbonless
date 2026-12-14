@@ -1109,6 +1109,21 @@ head branch (`deleteRef`), each on one press of its button
 - **Tests write only to the fake gh.** Real writes happen only on the
   owner's scratch PR (see `CLAUDE.md`).
 
+## Progress is counted in lines and files, never clusters
+
+Owner 2026-12-14 (CAR-532): "Let's remove the number of clusters from
+where it appears - it's not an interesting data point. Progress by
+clusters should be removed as well. Lines and files should be the only
+metric." The unit picker offers Lines and Files; a `clusters` choice kept
+from before reads as Lines. No count of clusters is shown anywhere (the
+tree's change counts, file headers, the since chips, the patch set
+graph's cards, the verdict's since line, Overview, Home). Where a count of
+clusters carried something lines can't (changes without changed lines,
+like a rename or a mode change, left unreviewed after every line is),
+it is said in files ("2 files left without changed lines", a file's
+"not done"), and Home, Overview and the verdict's meter count files
+then, so nothing unreviewed looks done (principle 2).
+
 ## A file is crossed off only when all of it is
 
 In the files unit (the progress bar, the file list) a file whose clusters
@@ -1192,10 +1207,10 @@ whitespace-only against the base, stays open. A file is
 nothing else when all its since units are whitespace-only (not its
 snapshot clusters), and its header then counts them all, with no `~`,
 while the bar, its "to read" and the move-on leave it out (the full
-diff's bar and move-on do too). The `~` counts a cluster's units as
-one and each unit without a cluster on its own. Home doesn't: it never
+diff's bar and move-on do too). The `~` shows whenever any was left
+out, with no number (CAR-532: no cluster counts). Home doesn't: it never
 reads a review's view settings (owner 2026-11-16: "Home shouldn't probe
-for specific review settings"), so it counts every cluster.
+for specific review settings"), so it counts every changed line.
 
 The view still pairs whitespace-equal lines as quiet `~` rows
 (`src/web/files/whitespace.ts`), over the whole display hunk, context

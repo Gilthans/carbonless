@@ -310,7 +310,7 @@ test.describe("phone", () => {
 		await page.touchscreen.tap(box.x + 4, box.y + box.height / 2);
 		await expect(
 			section.getByRole("progressbar", { name: "File progress" }),
-		).toHaveAttribute("aria-valuetext", /1 of 1 cluster reviewed$/);
+		).toHaveAttribute("aria-valuetext", /2 of 2 lines reviewed$/);
 	});
 
 	test("a long path starts scrolled to the file name", async ({
@@ -573,7 +573,7 @@ test("an open tooltip causes no horizontal page overflow", async ({
 	await section.getByRole("progressbar", { name: "File progress" }).focus();
 	// Its text is the progressbar's value text, so it is hidden from the a11y tree.
 	const tip = page.locator("[role=tooltip]:not([hidden])").filter({
-		hasText: /^not started · \d+ lines? added, \d+ deleted · 1 cluster · /,
+		hasText: /^not started · \d+ lines? added, \d+ deleted · /,
 	});
 	await expect(tip).toBeVisible();
 	await expectNoPageOverflow(page);

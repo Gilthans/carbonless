@@ -20,6 +20,13 @@ import type {
 import { overlayReview, type PendingChange } from "./stateSync";
 import type { Unit } from "./unit";
 
+/**
+ * What a to-read count counts in: the page's unit, or clusters (the
+ * engine's own count, as fullDiffToRead's: something to read at all, never
+ * shown as a number, CAR-532).
+ */
+export type CountUnit = Unit | "clusters";
+
 // The page's and the agent's `progress` (CAR-451) share these.
 export { sinceProgress, unitsOf };
 
@@ -346,7 +353,10 @@ export function goneFileView(file: { index: number; path: string }): FileView {
  * counts nowhere on the bar, its "to read" included, though its row and
  * header keep their counts (sinceByFile).
  */
-export function toReadCount(units: readonly SinceUnit[], unit: Unit): number {
+export function toReadCount(
+	units: readonly SinceUnit[],
+	unit: CountUnit,
+): number {
 	let n = 0;
 	const files = new Set<number>();
 	for (const u of units) {
@@ -367,7 +377,7 @@ export function toReadCount(units: readonly SinceUnit[], unit: Unit): number {
 export function toReadClusters(
 	answer: RereviewAnswer,
 	view: ReviewView,
-	unit: Unit,
+	unit: CountUnit,
 	ignoreWhitespace: boolean,
 ): number {
 	let n = 0;
@@ -377,11 +387,13 @@ export function toReadClusters(
 	return n;
 }
 
-/** toReadClusters by file: each file's index and what it has to read. */
+/**
+ * toReadClusters by file: each file's index and what it has to read.
+ */
 function toReadByFile(
 	answer: RereviewAnswer,
 	view: ReviewView,
-	unit: Unit,
+	unit: CountUnit,
 	ignoreWhitespace: boolean,
 ): { index: number; count: number }[] {
 	const kinds = new Map(
@@ -566,10 +578,3 @@ export function nothingSince(
 	for (const s of since.values()) if (s.conflict) return false;
 	return true;
 }
-
-/** How many of the view's clusters carry a mark. */
-export const carriedCount = (view: ReviewView): number =>
-	view.files.reduce(
-		(n, f) => n + f.clusters.filter((c) => c.carried).length,
-		0,
-	);

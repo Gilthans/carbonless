@@ -9,7 +9,6 @@ import type {
 } from "../../shared/types";
 import { finishes } from "./fileFinish";
 import {
-	carriedCount,
 	countedFileUnits,
 	countedUnits,
 	eyesOf,
@@ -1006,12 +1005,6 @@ describe("nothingSince", () => {
 				),
 			),
 		).toBe(false);
-	});
-});
-
-describe("carriedCount", () => {
-	it("counts the view's carried clusters", () => {
-		expect(carriedCount(v)).toBe(2);
 	});
 });
 

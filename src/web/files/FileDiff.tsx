@@ -130,7 +130,6 @@ import { type FileSince, goneFileView } from "./since";
 import { isStale } from "./stateSync";
 import {
 	ChangeCount,
-	clusterCount,
 	fileProgress as fileStatus,
 	lineCount,
 	StatusIcon,
@@ -474,8 +473,9 @@ function PathScroller({
 }
 
 /**
- * The header's chips for a comparison: "1 reworked · 1 new · 4 carried",
- * "gone" and "conflict" when any (KindChip, each with its tooltip).
+ * The header's chips for a comparison: "reworked", "new", "carried",
+ * "gone" and "conflict" when any (KindChip, each with its tooltip). No
+ * counts: a count of clusters isn't shown (CAR-532).
  */
 function SinceChips(props: { info?: FileSince; since?: number }) {
 	const { info } = props;
@@ -484,24 +484,12 @@ function SinceChips(props: { info?: FileSince; since?: number }) {
 	return (
 		<>
 			{info.conflict && <KindChip kind="conflict" />}
-			{counts.reworked > 0 && (
-				<KindChip kind="reworked" count={counts.reworked} from={props.since} />
-			)}
-			{counts.new > 0 && (
-				<KindChip kind="new" count={counts.new} from={props.since} />
-			)}
-			{counts.gone > 0 && (
-				<KindChip kind="gone" count={counts.gone} from={props.since} />
-			)}
-			{counts.reverted > 0 && (
-				<KindChip kind="reverted" count={counts.reverted} from={props.since} />
-			)}
-			{counts.removed > 0 && (
-				<KindChip kind="removed" count={counts.removed} from={props.since} />
-			)}
-			{counts.carried > 0 && (
-				<KindChip kind="carried" count={counts.carried} from={props.since} />
-			)}
+			{counts.reworked > 0 && <KindChip kind="reworked" from={props.since} />}
+			{counts.new > 0 && <KindChip kind="new" from={props.since} />}
+			{counts.gone > 0 && <KindChip kind="gone" from={props.since} />}
+			{counts.reverted > 0 && <KindChip kind="reverted" from={props.since} />}
+			{counts.removed > 0 && <KindChip kind="removed" from={props.since} />}
+			{counts.carried > 0 && <KindChip kind="carried" from={props.since} />}
 		</>
 	);
 }
@@ -1070,9 +1058,8 @@ export function FileDiff(props: {
 	const summary = [
 		sentence.startsWith(status) ? null : status,
 		lineCount(file),
-		clusterCount(file),
 		sentence,
-		leftOut > 0 ? whitespaceLeftOutLabel(leftOut) : null,
+		leftOut > 0 ? whitespaceLeftOutLabel() : null,
 		file.lfs ? LFS_LABEL : null,
 	]
 		.filter(Boolean)

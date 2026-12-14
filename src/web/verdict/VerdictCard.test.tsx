@@ -295,14 +295,12 @@ describe("sinceLine and nothingToReread", () => {
 			VerdictSince["changes"],
 			{ status: "done" }
 		>;
-		expect(sinceLine(done)).toBe(
-			"3 commits · 2 files · 1 reworked, 1 new cluster",
-		);
+		expect(sinceLine(done)).toBe("3 commits · 2 files");
 		expect(
 			sinceLine({ ...done, commits: 1, files: 1, reworked: 0, new: 2 }),
-		).toBe("1 commit · 1 file · 2 new clusters");
+		).toBe("1 commit · 1 file");
 		expect(sinceLine({ ...done, files: 0, reworked: 0, new: 0, gone: 2 })).toBe(
-			"3 commits · 2 gone",
+			"3 commits · reviewed code gone",
 		);
 	});
 
@@ -314,12 +312,8 @@ describe("sinceLine and nothingToReread", () => {
 			>),
 			withoutWhitespaceOnly: { files: 1, reworked: 0, new: 1 },
 		};
-		expect(sinceLine(sinceCounts(done, false))).toBe(
-			"3 commits · 2 files · 1 reworked, 1 new cluster",
-		);
-		expect(sinceLine(sinceCounts(done, true))).toBe(
-			"3 commits · 1 file · 1 new cluster",
-		);
+		expect(sinceLine(sinceCounts(done, false))).toBe("3 commits · 2 files");
+		expect(sinceLine(sinceCounts(done, true))).toBe("3 commits · 1 file");
 		// Nothing whitespace-only: the same counts either way.
 		const { withoutWhitespaceOnly: _, ...plain } = done;
 		expect(sinceCounts(plain, true)).toEqual(plain);
@@ -365,12 +359,10 @@ describe("the verdict card since your verdict", () => {
 		);
 		const since = within(c).getByTestId("verdict-since");
 		expect(since).toHaveAttribute("data-state", "changed");
-		expect(since).toHaveTextContent(
-			"Since then: 3 commits · 2 files · 1 reworked, 1 new cluster",
-		);
+		expect(since).toHaveTextContent("Since then: 3 commits · 2 files");
 		expect(
 			await within(c).findByTestId("verdict-since-meter"),
-		).toHaveTextContent("4 / 6 on PS2");
+		).toHaveTextContent("30 / 40 lines on PS2");
 		expect(within(c).queryByText(/nothing to re-read/)).toBeNull();
 		expect(within(c).queryByTestId("verdict-older")).toBeNull();
 		const approve = within(c).getByRole("button", { name: "Approve f9e8d7c" });
@@ -438,7 +430,7 @@ describe("the verdict card since your verdict", () => {
 		// Another element (the changed line): asked for again.
 		await waitFor(() =>
 			expect(within(c).getByTestId("verdict-since")).toHaveTextContent(
-				"Since then: 2 commits · 1 file · 1 new cluster",
+				"Since then: 2 commits · 1 file",
 			),
 		);
 		expect(
@@ -458,9 +450,7 @@ describe("the verdict card since your verdict", () => {
 		const c = await card();
 		const since = await within(c).findByTestId("verdict-since");
 		expect(since).toHaveAttribute("data-state", "changed");
-		expect(since).toHaveTextContent(
-			"Since then: 2 commits · 1 file · 1 new cluster",
-		);
+		expect(since).toHaveTextContent("Since then: 2 commits · 1 file");
 		expect(within(c).queryByText(/nothing to re-read/)).toBeNull();
 		expect(
 			within(c).queryByRole("button", { name: /Approve again/ }),
@@ -891,7 +881,7 @@ describe('the verdict card follows "Ignore whitespace" (CAR-184)', () => {
 	});
 	const leftOut = (el: HTMLElement) =>
 		within(el).queryByRole("img", {
-			name: "1 whitespace-only cluster not counted",
+			name: "Whitespace-only changes not counted",
 		});
 
 	it("off: every cluster counts, no `~`", async () => {
@@ -906,7 +896,7 @@ describe('the verdict card follows "Ignore whitespace" (CAR-184)', () => {
 		expect(info).toHaveTextContent("You reviewed 4 of 6 lines");
 		expect(
 			await within(card_).findByTestId("verdict-since-meter"),
-		).toHaveTextContent("1 / 2 on PS2");
+		).toHaveTextContent("4 / 6 lines on PS2");
 		expect(leftOut(card_)).toBeNull();
 	});
 
@@ -950,7 +940,7 @@ describe('the verdict card follows "Ignore whitespace" (CAR-184)', () => {
 		const since = await within(card_).findByTestId("verdict-since");
 		expect(
 			await within(since).findByTestId("verdict-since-meter"),
-		).toHaveTextContent("1 / 1 on PS2");
+		).toHaveTextContent("4 / 4 lines on PS2");
 		expect(leftOut(since)).not.toBeNull();
 		// Off again: counted again, unreviewed.
 		act(() => ignoreWhitespace.set(false));
@@ -958,7 +948,7 @@ describe('the verdict card follows "Ignore whitespace" (CAR-184)', () => {
 			expect(info).toHaveTextContent("You reviewed 4 of 6 lines"),
 		);
 		expect(within(card_).getByTestId("verdict-since-meter")).toHaveTextContent(
-			"1 / 2 on PS2",
+			"4 / 6 lines on PS2",
 		);
 		expect(leftOut(card_)).toBeNull();
 	});

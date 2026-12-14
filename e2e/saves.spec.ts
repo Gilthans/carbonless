@@ -70,8 +70,8 @@ test("a click shows at once while its write is held, and a reload shows what was
 	const a = fileSection(page, "src/a.ts");
 	await fileAction(a, "Mark remaining reviewed");
 	// Reviewed before the server answers.
-	await expect(fileProgress(a)).toContainText("1 / 1 cluster");
-	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await expect(fileProgress(a)).toContainText("2 / 2 lines");
+	await expect(progress(page)).toContainText("2 / 4 lines reviewed");
 	await expect(fileActionButton(a, "Unmark reviewed")).toBeEnabled();
 	await expect.poll(writes.count).toBe(1);
 	// The delayed notice after DELAYED_MS, naming what waits; gone once stored.
@@ -87,9 +87,9 @@ test("a click shows at once while its write is held, and a reload shows what was
 
 	await page.reload();
 	await expect(fileProgress(fileSection(page, "src/a.ts"))).toContainText(
-		"1 / 1 cluster",
+		"2 / 2 lines",
 	);
-	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("2 / 4 lines reviewed");
 });
 
 test("a failing write shows what failed with its message, and Retry saves it", async ({
@@ -256,16 +256,16 @@ test("a change refused for good doesn't hold up the next ones", async ({
 			r.ok(),
 	);
 	await fileAction(fileSection(page, "src/b.ts"), "Mark remaining reviewed");
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 4 lines reviewed");
 	// b is stored: only a is left unsaved.
 	await bStored;
 	await expect(alert).toContainText("Reviewed · src/a.ts");
 	await expect(page.getByTestId("save-delayed")).toHaveCount(0);
 	await page.unroute("**/api/r/*/review/states");
 	await page.reload();
-	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("2 / 4 lines reviewed");
 	await expect(fileProgress(fileSection(page, "src/b.ts"))).toContainText(
-		"1 / 1 cluster",
+		"2 / 2 lines",
 	);
 });
 
@@ -303,7 +303,7 @@ test("a write that fails transiently is retried and stored, with no error", asyn
 	await page.unroute("**/api/r/*/review/states");
 	await page.reload();
 	await expect(fileProgress(fileSection(page, "src/a.ts"))).toContainText(
-		"1 / 1 cluster",
+		"2 / 2 lines",
 	);
 });
 
@@ -403,6 +403,6 @@ test("a save that keeps failing transiently turns red after 5 tries, and still s
 	await page.unroute("**/api/r/*/review/states");
 	await page.reload();
 	await expect(fileProgress(fileSection(page, "src/a.ts"))).toContainText(
-		"1 / 1 cluster",
+		"2 / 2 lines",
 	);
 });

@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileFlags } from "../../shared/progress";
 import type { ClusterState, ClusterView, FileView } from "../../shared/types";
-import { clusterCount } from "./status";
 import {
 	countedFile,
 	countedFolder,
@@ -68,7 +67,6 @@ describe("pageCounts and pagePercent", () => {
 
 	it("picks the selected unit's counts", () => {
 		expect(pageCounts(progress, "lines")).toEqual(progress.lines);
-		expect(pageCounts(progress, "clusters")).toEqual(progress.clusters);
 		expect(pageCounts(progress, "files")).toEqual({
 			total: 3,
 			reviewed: 1,
@@ -132,7 +130,7 @@ describe("nothingLeft", () => {
 });
 
 describe("fileUnitProgress, lines crossed off inside a cluster", () => {
-	it("a reviewed cluster's crossed-off lines count crossed off, not reviewed; a cluster counts once in clusters", () => {
+	it("a reviewed cluster's crossed-off lines count crossed off, not reviewed; partly marked ones count their marked lines", () => {
 		const f = file([
 			{ ...cluster("reviewed", 5), crossedLines: [[0, 2]] },
 			{
@@ -145,11 +143,6 @@ describe("fileUnitProgress, lines crossed off inside a cluster", () => {
 			total: 9,
 			reviewed: 3 + 1,
 			crossedOff: 2 + 1,
-		});
-		expect(fileUnitProgress(f, "clusters").counts).toEqual({
-			total: 2,
-			reviewed: 1,
-			crossedOff: 0,
 		});
 		// Not done: a crossed-off cluster isn't counted as a done file's.
 		expect(
@@ -180,14 +173,13 @@ describe("fileUnitProgress", () => {
 	const text = (f: FileView, unit: Unit, opts?: FormatOptions) =>
 		formatFileProgress(fileUnitProgress(f, unit), unit, opts);
 
-	it("counts lines and clusters, leaving crossed off out of the total", () => {
+	it("counts lines, leaving crossed off out of the total", () => {
 		expect(fileUnitProgress(mixed, "lines")).toMatchObject({
 			counts: { total: 10, reviewed: 3, crossedOff: 2 },
 			percent: 37,
 		});
 		expect(text(mixed, "lines")).toBe("3 / 8");
 		expect(text(mixed, "lines", { withUnit: true })).toBe("3 / 8 lines");
-		expect(text(mixed, "clusters", { withUnit: true })).toBe("1 / 2 clusters");
 	});
 
 	it("shows a file as done or not done in the files unit", () => {
@@ -211,13 +203,16 @@ describe("fileUnitProgress", () => {
 			reviewed: 1,
 			crossedOff: 0,
 		});
-		expect(text(partly, "files")).toBe("done · 2 crossed off");
-		expect(text(partly, "files", { short: true })).toBe("done · ⊘2");
+		// The crossed-off part in lines, never clusters (CAR-532).
+		expect(text(partly, "files")).toBe("done · 3 lines crossed off");
+		expect(text(partly, "files", { short: true })).toBe("done · ⊘3");
 	});
 
 	it("says done when all a file's lines left were crossed off", () => {
 		const f = file([cluster("reviewed", 0, "file"), cluster("crossed-off", 4)]);
-		expect(text(f, "lines", { withUnit: true })).toBe("done · 1 crossed off");
+		expect(text(f, "lines", { withUnit: true })).toBe(
+			"done · 4 lines crossed off",
+		);
 	});
 
 	it("takes whether a file is reviewed from the server", () => {
@@ -232,7 +227,7 @@ describe("fileUnitProgress", () => {
 			cluster("crossed-off", 2),
 			cluster("crossed-off", 1),
 		]);
-		for (const unit of ["lines", "clusters", "files"] as const) {
+		for (const unit of ["lines", "files"] as const) {
 			const p = fileUnitProgress(crossed, unit);
 			expect(formatFileProgress(p, unit)).toBe("crossed off");
 			expect(p.counts.reviewed).toBe(0);
@@ -262,18 +257,18 @@ describe("fileUnitProgress", () => {
 		expect(p.percent).toBe(99);
 		expect(p.clustersLeft).toBe(1);
 		expect(text(renamedAndEdited, "lines", { withUnit: true })).toBe(
-			"3 / 3 lines · 1 cluster left",
+			"3 / 3 lines · not done",
 		);
 		expect(text(renamedAndEdited, "lines", { short: true })).toBe(
-			"3 / 3 · 1 left",
+			"3 / 3 · not done",
 		);
 	});
 
 	it("shows a status phrase for a file without changed lines in lines", () => {
 		const rename = file([cluster("unreviewed", 0, "file")]);
 		expect(fileUnitProgress(rename, "lines").percent).toBe(0);
-		expect(text(rename, "lines", { withUnit: true })).toBe("1 cluster left");
-		expect(text(rename, "lines", { short: true })).toBe("1 cluster left");
+		expect(text(rename, "lines", { withUnit: true })).toBe("not done");
+		expect(text(rename, "lines", { short: true })).toBe("not done");
 		const reviewed = file([cluster("reviewed", 0, "file")]);
 		expect(text(reviewed, "lines")).toBe("done");
 		expect(fileUnitProgress(reviewed, "lines").percent).toBe(100);
@@ -290,35 +285,25 @@ describe("describeFileProgress", () => {
 		expect(describeFileProgress(f, "lines")).toBe(
 			"3 of 8 lines reviewed, 2 crossed off",
 		);
-		expect(describeFileProgress(f, "clusters")).toBe(
-			"1 of 2 clusters reviewed, 1 crossed off",
-		);
 		expect(describeFileProgress(f, "files")).toBe("0 of 1 file reviewed");
 		const one = file([cluster("reviewed", 1), cluster("crossed-off", 1)]);
 		expect(describeFileProgress(one, "lines")).toBe(
 			"1 of 1 line reviewed, 1 crossed off",
 		);
-		expect(
-			formatFileProgress(fileUnitProgress(f, "clusters"), "clusters", {
-				withUnit: true,
-			}),
-		).toBe("1 / 2 clusters");
-		const single = file([cluster("unreviewed", 3)]);
-		expect(
-			formatFileProgress(fileUnitProgress(single, "clusters"), "clusters", {
-				withUnit: true,
-			}),
-		).toBe("0 / 1 cluster");
 	});
 
-	it("says clusters without changed lines are left", () => {
-		const f = file([cluster("unreviewed", 0, "file"), cluster("reviewed", 3)]);
+	it("says a change without changed lines is left, with no cluster count", () => {
+		const f = file([
+			cluster("unreviewed", 0, "file"),
+			cluster("unreviewed", 0, "file"),
+			cluster("reviewed", 3),
+		]);
 		expect(describeFileProgress(f, "lines")).toBe(
-			"3 of 3 lines reviewed, 1 cluster without changed lines left",
+			"3 of 3 lines reviewed, a change without changed lines left",
 		);
 		expect(
 			describeFileProgress(file([cluster("unreviewed", 0, "file")]), "lines"),
-		).toBe("1 cluster left");
+		).toBe("not done");
 	});
 });
 
@@ -348,7 +333,12 @@ describe("the remembered unit", () => {
 			throw new Error("denied");
 		});
 		expect(readUnit()).toBe("lines");
-		expect(() => writeUnit("clusters")).not.toThrow();
+		expect(() => writeUnit("files")).not.toThrow();
+	});
+
+	it("reads a clusters choice kept from before as lines (CAR-532)", () => {
+		localStorage.setItem(UNIT_STORAGE_KEY, "clusters");
+		expect(readUnit()).toBe("lines");
 	});
 });
 
@@ -369,17 +359,11 @@ describe("folderUnitProgress", () => {
 		expect(p.counts).toEqual({ total: 14, reviewed: 5, crossedOff: 4 });
 		expect(p.additions).toBe(6);
 		expect(p.deletions).toBe(3);
-		expect(p.clusters).toHaveLength(4);
 		expect(p.clustersLeft).toBe(1);
 		expect(p.filesLeft).toBe(1);
 		expect(p.done).toBe(false);
 		expect(describeFolderProgress(p, "lines")).toBe(
 			"5 / 10 lines · 1 file left",
-		);
-		const c = folderUnitProgress([open, done, crossed], "clusters");
-		expect(c.counts).toEqual({ total: 4, reviewed: 2, crossedOff: 1 });
-		expect(describeFolderProgress(c, "clusters")).toBe(
-			"2 / 3 clusters · 1 file left",
 		);
 		const f = folderUnitProgress([open, done, crossed], "files");
 		expect(f.counts).toEqual({ total: 3, reviewed: 1, crossedOff: 1 });
@@ -398,6 +382,9 @@ describe("folderUnitProgress", () => {
 		// Nothing but renames: counted in clusters, like a file.
 		const only = folderUnitProgress([rename], "lines");
 		expect(only.counts).toEqual({ total: 1, reviewed: 0, crossedOff: 0 });
+		// ... never said as lines: the files left say it.
+		expect(only.noLines).toBe(true);
+		expect(describeFolderProgress(only, "lines")).toBe("1 file left");
 		// Everything counted crossed off, a rename left: the files left say it.
 		const rest = folderUnitProgress([crossed, rename], "lines");
 		expect(describeFolderProgress(rest, "lines")).toBe("1 file left");
@@ -419,9 +406,9 @@ describe("folderUnitProgress", () => {
 		expect(p.done).toBe(true);
 		expect(p.crossedOff).toBe(false);
 		expect(describeFolderProgress(p, "lines")).toBe("done");
-		const x = folderUnitProgress([crossed], "clusters");
+		const x = folderUnitProgress([crossed], "lines");
 		expect(x.crossedOff).toBe(true);
-		expect(describeFolderProgress(x, "clusters")).toBe("crossed off");
+		expect(describeFolderProgress(x, "lines")).toBe("crossed off");
 	});
 });
 
@@ -440,11 +427,6 @@ describe("a partly reviewed cluster", () => {
 		const lines = fileUnitProgress(f, "lines");
 		expect(lines.counts).toEqual({ total: 12, reviewed: 6, crossedOff: 0 });
 		expect(lines.clustersLeft).toBe(1);
-		expect(fileUnitProgress(f, "clusters").counts).toEqual({
-			total: 2,
-			reviewed: 1,
-			crossedOff: 0,
-		});
 		expect(fileUnitProgress(f, "files").counts.reviewed).toBe(0);
 		expect(folderUnitProgress([f], "lines").counts).toEqual({
 			total: 12,
@@ -515,22 +497,15 @@ describe("a custom cluster layout (CAR-240)", () => {
 		layout: { cuts: [{ o: null, n: 3, by: "me" }], joins: [] },
 	};
 
-	it("file row and header count layout clusters", () => {
-		const p = fileUnitProgress(split, "clusters");
-		expect(p.counts).toEqual({ total: 2, reviewed: 1, crossedOff: 0 });
+	it("file row and header count lines whatever the layout; its layout clusters keep it unfinished", () => {
+		const p = fileUnitProgress(split, "lines");
+		expect(p.counts).toEqual({ total: 4, reviewed: 2, crossedOff: 0 });
 		expect(p.clustersLeft).toBe(1);
-		expect(formatFileProgress(p, "clusters", { withUnit: true })).toBe(
-			"1 / 2 clusters",
+		expect(formatFileProgress(p, "lines", { withUnit: true })).toBe(
+			"2 / 4 lines",
 		);
-		// Lines don't change with the layout.
-		expect(fileUnitProgress(split, "lines").counts.total).toBe(4);
-		// The change count beside the name.
-		expect(clusterCount(split)).toBe("2 clusters");
-		expect(clusterCount(file([four]))).toBe("1 cluster");
-		// A folder sums its files' layout clusters.
-		const folder = folderUnitProgress([split], "clusters");
-		expect(folder.counts.total).toBe(2);
+		const folder = folderUnitProgress([split], "lines");
+		expect(folder.counts.total).toBe(4);
 		expect(folder.clustersLeft).toBe(1);
-		expect(clusterCount(folder)).toBe("2 clusters");
 	});
 });

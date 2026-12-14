@@ -247,7 +247,7 @@ describe("listJoinable", () => {
 				started: async () =>
 					many.map((s) => ({
 						...s,
-						coverage: { done: 0, total: 0, unit: "clusters" as const },
+						coverage: { done: 0, total: 0, unit: "files" as const },
 					})),
 				coverage: async (_slug, reviews) => {
 					asked.push(reviews.map((r) => r.number));

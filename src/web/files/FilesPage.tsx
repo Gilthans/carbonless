@@ -125,7 +125,6 @@ import {
 } from "./scrollAnchor";
 import { sidebarKey, useSidebarState } from "./sidebarState";
 import {
-	carriedCount,
 	countedFileUnits,
 	countedUnits,
 	eyesOf,
@@ -2272,7 +2271,7 @@ export function FilesPage() {
 			byFile,
 			sinceCounted.leftOut > 0 ? sinceCounted.units : undefined,
 		)
-			? `Nothing to read since PS${since} · ${carriedCount(data)} carried`
+			? `Nothing to read since PS${since}`
 			: null;
 
 	const notInComparison = (

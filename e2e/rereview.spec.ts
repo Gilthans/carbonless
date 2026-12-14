@@ -254,10 +254,10 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	// until then, never 0).
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 reworked" })).toBeVisible();
-	await expect(chips(coreS).filter({ hasText: "1 carried" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 new" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "reworked" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "carried" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "new" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await expect(toRead(page)).toHaveText(/2 to read/);
 	// The since view's bar counts its pieces: the reworked and the new one.
 	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
@@ -390,7 +390,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await pushed(page, s, p);
 	await toast(page).getByRole("button", { name: "View" }).click();
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(utilS).filter({ hasText: "1 new" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "new" })).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	// Nothing left to read in util.ts: it closes (the page moves on).
 	await boxes(utilS).click();
@@ -428,7 +428,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 		node(page, "ps2").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	await expect(chips(utilS).filter({ hasText: "1 gone" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	const goneBlock = utilS.locator("tbody[data-gone]");
 	await expect(goneBlock).toHaveCount(1);
@@ -646,8 +646,8 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await toast(page).getByRole("button", { name: "View" }).click();
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 reworked" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "reworked" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await expect(toRead(page)).toHaveText(/1 to read/);
 	await withTree(page, async (tree) => {
 		await expect(
@@ -679,7 +679,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(utilS).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	await expect(utilS.getByTestId("since-empty")).toHaveText(
-		"Nothing to read since PS1 · 1 carried",
+		"Nothing to read since PS1",
 	);
 	await page.keyboard.press("Control+Shift+[");
 	await expect(boxes(utilS)).toHaveCount(1);
@@ -700,7 +700,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(toRead(page)).toHaveText(/1 to read/);
 	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
 	await expect(utilS.getByTestId("since-empty")).toHaveText(
-		"Nothing to read since PS1 · 0 carried",
+		"Nothing to read since PS1",
 	);
 	await expect(utilS.getByText(/only in the full diff/)).toHaveCount(0);
 });
@@ -1064,7 +1064,7 @@ test("an empty since view says so once the engine has answered, with a spinner u
 	// The empty answer moves nothing below the bar either (CAR-523).
 	expect((await pageBar.boundingBox())?.height).toBe(heldHeight);
 	await expect(page.getByTestId("since-empty-all")).toHaveText(
-		"Nothing to read since PS1 · 3 carried",
+		"Nothing to read since PS1",
 	);
 	// The since view's own empty state, never the full diff's numbers.
 	await expect(progress(page)).toHaveText("Nothing to read");
@@ -1535,7 +1535,7 @@ test("the head connector's card spins in its to-read slot until the engine answe
 			await expect.poll(() => passed).toBe(asked);
 			await page.unroute(REREVIEW);
 		},
-		result: card(page).getByText("1 new commit · 2 files, 2 clusters to read"),
+		result: card(page).getByText("1 new commit · 2 files to read"),
 	});
 	await expect(conn).toHaveAttribute("data-tone", "warn");
 });
@@ -3113,7 +3113,7 @@ test("the verdict tab says what changed since your approval, with the patch set'
 		GIT_WAIT,
 	);
 	await expect(card.getByTestId("verdict-since")).toHaveText(
-		"Since then: 1 commit · 2 files · 1 reworked, 1 new cluster",
+		"Since then: 1 commit · 2 files",
 	);
 	// No patch set on the head yet: no meter; the verdict would start it.
 	await expect(card.getByTestId("verdict-since-meter")).toHaveCount(0);
@@ -3157,11 +3157,12 @@ test("the verdict tab says what changed since your approval, with the patch set'
 	expect(reviewRefs(s, p)).toContain("/patchsets/2 ");
 	await page.getByRole("link", { name: "Final Verdict" }).click();
 	await expect(card.getByTestId("verdict-since-meter")).toHaveText(
-		/\d+ \/ \d+ on PS2/,
+		/\d+ \/ \d+ (lines?|files?) on PS2/,
 		GIT_WAIT,
 	);
+	// No cluster counts (CAR-532): commits and files.
 	await expect(card.getByTestId("verdict-since")).toContainText(
-		"1 reworked, 1 new cluster",
+		"1 commit · 2 files",
 	);
 
 	await approve.click();
@@ -3239,16 +3240,11 @@ test("a push that only re-indents: the verdict's since line counts it with Ignor
 	);
 	const card = verdictCard(page);
 	const since = card.getByTestId("verdict-since");
-	await expect(since).toHaveText(
-		"Since then: 1 commit · 1 file · 1 new cluster",
-		GIT_WAIT,
-	);
+	await expect(since).toHaveText("Since then: 1 commit · 1 file", GIT_WAIT);
 	await ignoreWhitespace(page, true);
 	await expect(since).toHaveText("Since then: 1 commit");
 	await ignoreWhitespace(page, false);
-	await expect(since).toHaveText(
-		"Since then: 1 commit · 1 file · 1 new cluster",
-	);
+	await expect(since).toHaveText("Since then: 1 commit · 1 file");
 });
 
 test("a new thread on the viewed head starts PS2 and the page follows: the PS2 dot, up to date, PS1 read-only", async ({
@@ -3342,7 +3338,7 @@ test("the since line spins while the engine computes, never says nothing or 0, t
 		result: card.locator('[data-testid="verdict-since"][data-state="changed"]'),
 	});
 	await expect(card.getByTestId("verdict-since")).toHaveText(
-		"Since then: 1 commit · 2 files · 1 reworked, 1 new cluster",
+		"Since then: 1 commit · 2 files",
 	);
 });
 
@@ -3584,7 +3580,7 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 		"aria-valuetext",
 		/1 of 5 clusters reviewed/,
 	);
-	await connectorSays("1 file, 4 clusters to read");
+	await connectorSays("1 file to read");
 
 	// One piece of the three-piece cluster.
 	await all.nth(0).click();
@@ -3592,7 +3588,7 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toContainText("2 / 5 clusters reviewed");
 	await expect(toRead(page)).toHaveText(/3 to read/);
-	await connectorSays("1 file, 3 clusters to read");
+	await connectorSays("1 file to read");
 
 	// The full diff counts the snapshot's clusters: two, none reviewed, the
 	// block's mixed.

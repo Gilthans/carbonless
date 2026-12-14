@@ -1708,10 +1708,7 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	const empty = other.getByTestId("since-empty");
 	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(empty).toHaveText(
-		"Nothing to read since PS1 · 0 carried",
-		GIT_WAIT,
-	);
+	await expect(empty).toHaveText("Nothing to read since PS1", GIT_WAIT);
 	await expect(
 		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toHaveCount(0);

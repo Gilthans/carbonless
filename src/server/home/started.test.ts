@@ -161,19 +161,13 @@ describe("coverageOf (CAR-240)", () => {
 		ts++,
 	);
 
-	it("counts a split file's layout clusters", () => {
-		// The default: A and B, both done; the image left.
-		expect(coverageOf(snap, foldProgress(events))).toEqual({
-			done: 2,
-			total: 3,
-			unit: "clusters",
-		});
-		// A split in two: three clusters in a.ts.
-		expect(coverageOf(snap, foldProgress([...events, split]))).toEqual({
-			done: 3,
-			total: 4,
-			unit: "clusters",
-		});
+	it("counts files while only lineless changes are left, never clusters; a split changes nothing (CAR-532)", () => {
+		// Every line of a.ts reviewed; the image (no changed lines) left:
+		// files stand in, so it never reads as done.
+		const files = { done: 1, total: 2, unit: "files" };
+		expect(coverageOf(snap, foldProgress(events))).toEqual(files);
+		// A split in two: still lines and files only.
+		expect(coverageOf(snap, foldProgress([...events, split]))).toEqual(files);
 	});
 });
 

@@ -309,7 +309,7 @@ describe("DiffBody in the since view", () => {
 			]),
 		});
 		expect(await screen.findByTestId("since-empty")).toHaveTextContent(
-			"Nothing to read since PS1 · 1 carried",
+			"Nothing to read since PS1",
 		);
 		expect(screen.queryByText(/only in the full diff/)).toBeNull();
 		expect(screen.queryAllByTestId("diff-line")).toHaveLength(0);
@@ -326,7 +326,7 @@ describe("DiffBody in the since view", () => {
 			kinds,
 		});
 		expect(await screen.findByTestId("since-empty")).toHaveTextContent(
-			"Nothing to read since PS1 · 2 carried",
+			"Nothing to read since PS1",
 		);
 		expect(screen.queryAllByTestId("diff-line")).toHaveLength(0);
 	});
@@ -1018,7 +1018,7 @@ describe("ProgressBar's to-read slot", () => {
 		const { rerender } = render(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				toRead={5}
 			/>,
@@ -1030,7 +1030,7 @@ describe("ProgressBar's to-read slot", () => {
 		rerender(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				toRead={null}
 			/>,
@@ -1040,7 +1040,7 @@ describe("ProgressBar's to-read slot", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText(/0 to read/)).toBeNull();
 		rerender(
-			<ProgressBar progress={sample} unit="clusters" onUnitChange={() => {}} />,
+			<ProgressBar progress={sample} unit="lines" onUnitChange={() => {}} />,
 		);
 		expect(screen.queryByTestId("to-read")).toBeNull();
 	});
@@ -1048,7 +1048,7 @@ describe("ProgressBar's to-read slot", () => {
 		render(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				note={<p data-testid="note">as reviewed · read-only</p>}
 			/>,
@@ -1070,7 +1070,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				eyesOf={(f) => (f.index === 0 ? "read" : "carried")}
@@ -1093,7 +1093,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -1106,7 +1106,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				eyesOf={() => "read"}

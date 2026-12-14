@@ -36,7 +36,7 @@ export interface JoinableReview {
 	progress: {
 		reviewed: number;
 		total: number;
-		unit: "lines" | "clusters" | "files";
+		unit: "lines" | "files";
 	} | null;
 	buddy: "none" | "acp" | "joined" | "pending";
 	joinable: boolean;

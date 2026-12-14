@@ -35,7 +35,6 @@ import type { Eyes } from "./since";
 import {
 	ChangeCount,
 	type Changes,
-	clusterCount,
 	crossOffReasons,
 	fileProgress,
 	lineCount,
@@ -45,6 +44,7 @@ import { bubbleLabel, waitingLabel, waitsOnYou } from "./ThreadBubble";
 import {
 	countedFile,
 	countedFolder,
+	crossedOffLines,
 	describeFileProgress,
 	describeFolderProgress,
 	fileUnitProgress,
@@ -269,15 +269,15 @@ const STATE_TEXT = {
 
 /**
  * A file's progress for its legend, without what its status line says:
- * none for "done" or "crossed off", "2 crossed off" for a done file with
- * some crossed off.
+ * none for "done" or "crossed off", "2 lines crossed off" for a done file
+ * with some crossed off.
  */
 function legendProgress(
 	p: ReturnType<typeof fileUnitProgress>,
 	numbers: string,
 ): string | null {
 	if (p.status === "done" && p.partlyCrossedOff > 0)
-		return `${p.partlyCrossedOff} crossed off`;
+		return crossedOffLines(p.partlyCrossedOff);
 	return numbers === "done" || numbers === "crossed off" ? null : numbers;
 }
 
@@ -325,7 +325,7 @@ function TipProgressLines(props: {
 	return (
 		<>
 			<TipLine kind="changes" icon={<ChangeCount file={props.changes} />}>
-				{capital(lineCount(props.changes))} · {clusterCount(props.changes)}
+				{capital(lineCount(props.changes))}
 			</TipLine>
 			{props.progress !== null && (
 				<TipLine

@@ -39,7 +39,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { countedProgress } from "../../shared/progress";
+import { countedProgress, shownCoverage } from "../../shared/progress";
 import {
 	type CodeRow,
 	type CodeWindow,
@@ -438,13 +438,16 @@ function ReviewFilesButton() {
 	);
 }
 
-/** Cluster progress: reviewed of all that aren't crossed off. */
+/**
+ * Progress in lines (files while only lineless changes are left,
+ * shownCoverage): reviewed of all that aren't crossed off. Never clusters
+ * (CAR-532).
+ */
 function progressText(progress: Progress): string {
-	const { total, reviewed, crossedOff } = progress.clusters;
-	const denominator = total - crossedOff;
-	const percent =
-		denominator === 0 ? 100 : Math.floor((reviewed / denominator) * 100);
-	return `${reviewed} / ${denominator} clusters · ${percent}%`;
+	const { done, total, unit } = shownCoverage(progress);
+	const percent = total === 0 ? 100 : Math.floor((done / total) * 100);
+	const word = total === 1 ? unit.slice(0, -1) : unit;
+	return `${done} / ${total} ${word} · ${percent}%`;
 }
 
 // ---- What it does ----
