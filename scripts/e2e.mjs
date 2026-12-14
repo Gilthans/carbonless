@@ -8,12 +8,16 @@
 // reach the Chrome extension's project (CAR-370) also builds its test build,
 // extension/dist-test, under the same lock (the browsers load it from there).
 import { join } from "node:path";
-import { runsExtension } from "./e2e-args.mjs";
+import { runsExtension, takeShard } from "./e2e-args.mjs";
+import { parseShard } from "./e2e-shards.mjs";
 import { run as runChild } from "./run-child.mjs";
 
-const run = (c, a) => runChild("test:e2e", c, a);
+const run = (c, a, env) => runChild("test:e2e", c, a, env);
 const script = (name) => join(import.meta.dirname, name);
-const args = process.argv.slice(2);
+// `--shard=i/n` splits by measured time, not Playwright's count
+// (scripts/e2e-shards.mjs, CAR-524): it reaches the config as an env var.
+const { args, shard } = takeShard(process.argv.slice(2));
+if (shard !== undefined) parseShard(shard); // A bad one fails before the build.
 
 const built = await run("pnpm", ["build"]);
 if (built !== 0) process.exit(built);
@@ -28,15 +32,21 @@ if (runsExtension(args)) {
 	if (extension !== 0) process.exit(extension);
 }
 process.exit(
-	await run(process.execPath, [
-		script("queue.mjs"),
+	await run(
 		process.execPath,
-		script("dist-lock.mjs"),
-		"--shared",
-		"pnpm",
-		"exec",
-		"playwright",
-		"test",
-		...args,
-	]),
+		[
+			script("queue.mjs"),
+			process.execPath,
+			script("dist-lock.mjs"),
+			"--shared",
+			"pnpm",
+			"exec",
+			"playwright",
+			"test",
+			...args,
+		],
+		shard === undefined
+			? process.env
+			: { ...process.env, CRB_E2E_SHARD: shard },
+	),
 );
