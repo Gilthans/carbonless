@@ -258,7 +258,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(chips(coreS).filter({ hasText: "carried" })).toBeVisible();
 	await expect(chips(utilS).filter({ hasText: "new" })).toBeVisible();
 	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	// The since view's bar counts its pieces: the reworked and the new one.
 	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
 	await expectNoPageOverflow(page);
@@ -402,7 +402,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	// The since view counts its two pieces; the new one is marked.
-	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("1 / 3 lines reviewed");
 	// util.ts's first cluster carried into PS2: mark it by hand too (untick,
 	// tick), so PS2 holds the reviewer's own state for it.
 	await page.keyboard.press("Control+Shift+[");
@@ -3884,7 +3884,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	).toBeVisible();
 	const extra = fileSection(page, "src/extra.ts");
 	await expect(extra).toHaveAttribute("data-gone-file", "src/extra.ts");
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
 	await expect(toRead(page)).toHaveText(/1 to read/);
 	await expectNoPageOverflow(page);
 
@@ -4013,7 +4013,7 @@ test("in the since view, marking a file's last cluster keeps it open while a rev
 	).toBeVisible();
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 gone" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "gone" })).toBeVisible();
 	await expand(page, "src/core.ts");
 	const gone = coreS.locator("tbody[data-gone]");
 	await expect(gone).toHaveCount(1);

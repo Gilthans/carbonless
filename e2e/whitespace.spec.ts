@@ -99,7 +99,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const bar = progress(page);
-	await expect(bar).toContainText("0 / 14 clusters");
+	await expect(bar).toContainText("0 / 76 lines");
 
 	// Off: plain add/del rows, as always.
 	let section = await expand(page, "src/indent.ts");
@@ -350,7 +350,7 @@ test("an expanded whitespace-only cluster's controls float below the file header
 	// the mark counts once the switch is off.
 	await expect(checkbox).toHaveCount(0);
 	await ignoreWhitespace(page, false);
-	await expect(progress(page)).toContainText("1 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("240 / 240 lines reviewed");
 	expect(await overflow(page)).toBeLessThanOrEqual(0);
 });
 
@@ -547,7 +547,7 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 	await openFiles(page, s.url);
 	const bar = progress(page);
 	// Off: every cluster counts.
-	await expect(bar).toContainText("0 / 5 clusters reviewed");
+	await expect(bar).toContainText("0 / 12 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 	const section = await expand(page, path);
 	const boxes = section.getByRole("checkbox", { name: /cluster reviewed$/ });

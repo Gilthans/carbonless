@@ -134,6 +134,7 @@ import {
 	liveToRead,
 	marksMore,
 	nothingSince,
+	shownToRead,
 	sinceProgress,
 	toReadClusters,
 	toReadCount,
@@ -2135,12 +2136,17 @@ export function FilesPage() {
 	// in the unit (the since view: the bar's own units, countedUnits, so
 	// it agrees with the bar's count); a spinner while the engine
 	// computes; nothing in a plain full diff (no comparison asked).
+	// Never 0 while a change without lines is to read (shownToRead).
+	const toReadAnswer = sinceView.answer;
 	const toRead = !sinceView.asked
 		? undefined
-		: byFile && data && sinceView.answer
+		: byFile && data && toReadAnswer
 			? sinceView.since !== null
-				? toReadCount(sinceCounted.units, unit)
-				: toReadClusters(sinceView.answer, data, unit, ignoreWs)
+				? shownToRead((u) => toReadCount(sinceCounted.units, u), unit)
+				: shownToRead(
+						(u) => toReadClusters(toReadAnswer, data, u, ignoreWs),
+						unit,
+					)
 			: sinceView.error
 				? undefined
 				: null;

@@ -368,6 +368,21 @@ export function toReadCount(
 }
 
 /**
+ * "N to read" as the bar shows it: in the unit, but never 0 while
+ * something is to read. In lines, changes without changed lines (a mode
+ * change, a rename) weigh nothing: while only they are left, the files
+ * holding them are counted instead (principle 2, CAR-532).
+ */
+export function shownToRead(
+	count: (unit: CountUnit) => number,
+	unit: Unit,
+): number {
+	const n = count(unit);
+	if (n > 0 || unit !== "lines" || count("clusters") === 0) return n;
+	return Math.max(1, count("files"));
+}
+
+/**
  * The full diff's "to read" (it counts the snapshot's clusters): the
  * view's clusters the engine lists as reworked or new, not reviewed or
  * crossed off yet, in the unit (lines: the ones not marked). With

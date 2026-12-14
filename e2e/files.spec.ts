@@ -1688,9 +1688,9 @@ for (const [where, control] of [
 		// long the move-on took, which the guard doesn't count).
 		expect(second.hit, `${second.seen} after ${second.after} ms`).toBe(true);
 		// This file is reviewed and closed; the next one is open, untouched.
-		await expect(fileProgress(section)).toContainText(/\b(\d+) \/ \1 lines?/);
+		await expect(fileProgress(section)).toContainText(/(\d+) \/ \1 lines?$/);
 		const next = fileSection(page, nextPath);
-		await expect(fileProgress(next)).toContainText(/\b0 \/ \d+ lines?/);
+		await expect(fileProgress(next)).toHaveText(/^0 \/ \d+/);
 		await expect(
 			next.getByRole("button", { name: "Collapse file" }),
 		).toBeVisible();
@@ -1734,7 +1734,7 @@ test("a double click that finishes the last file doesn't send a verdict", async 
 		true,
 	);
 	expect(second.hit, `${second.seen} after ${second.after} ms`).toBe(true);
-	await expect(fileProgress(section)).toContainText(/\b(\d+) \/ \1 lines?/);
+	await expect(fileProgress(section)).toContainText(/(\d+) \/ \1 lines?$/);
 	// A press shows at once as sending ("your-verdict"); none did, and the
 	// fake gh has no review.
 	await clicksReady(page, card);

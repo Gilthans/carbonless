@@ -19,6 +19,7 @@ import {
 	nothingSince,
 	shownView,
 	sinceByFile,
+	shownToRead,
 	sinceProgress,
 	toReadClusters,
 	toReadCount,
@@ -1553,5 +1554,20 @@ describe("unitsFinish: a mark finishes a since view's file by its units (CAR-218
 			]),
 		]);
 		expect(unitsFinish(fa, done, 0, "core.ts", [tick("a")], true)).toBe(false);
+	});
+});
+
+describe("shownToRead (CAR-532)", () => {
+	it("is the unit's count, but never 0 in lines while a change without lines is to read", () => {
+		const counts = (lines: number, clusters: number, files: number) => {
+			const by = { lines, clusters, files };
+			return (u: keyof typeof by) => by[u];
+		};
+		expect(shownToRead(counts(5, 2, 1), "lines")).toBe(5);
+		expect(shownToRead(counts(5, 2, 1), "files")).toBe(1);
+		expect(shownToRead(counts(0, 0, 0), "lines")).toBe(0);
+		// A mode change left: no lines, one file.
+		expect(shownToRead(counts(0, 1, 1), "lines")).toBe(1);
+		expect(shownToRead(counts(0, 3, 2), "lines")).toBe(2);
 	});
 });

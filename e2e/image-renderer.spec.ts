@@ -565,7 +565,7 @@ test("an image whose review moved on (another tab's Refresh) stays loading while
 	await other.goto(s.url);
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 3",
+		"0 / 1 line",
 	);
 	await other.close();
 	// This tab's review read after the 409 waits for the test.
@@ -771,7 +771,7 @@ test("renamed with no content change shows the image once, and says no binary ch
 	await expect(box).not.toBeChecked();
 	await box.click();
 	// Ticked, the file is fully reviewed and folds away: its progress says so.
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	const shots = process.env.DESIGN_SHOTS;
 	if (shots) {
 		await page.screenshot({
@@ -836,7 +836,7 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	let section = await openImage(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	await fileActionButton(section, "Mark remaining reviewed").click();
 	await expect(fileActionButton(section, "Unmark reviewed")).toHaveAttribute(
 		"aria-pressed",
@@ -889,7 +889,7 @@ test("comment on file from the image view posts a file comment", async ({
 	).toContainText("Darker?");
 	// Still the image view, and nothing reviewed by commenting.
 	await expect(stageOf(section)).toBeVisible();
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	expect(stored(p)).toMatchObject([
 		// crb's own marker follows the text.
 		{

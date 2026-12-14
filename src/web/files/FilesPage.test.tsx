@@ -436,14 +436,14 @@ describe("FilesPage", () => {
 		const counts = header().querySelector(
 			"[data-testid=change-count]",
 		)?.textContent;
-		expect(counts).toMatch(/^\+1 −1\d+$/);
+		// Lines only: no cluster count (CAR-532).
+		expect(counts).toBe("+1 −1");
 		expect(fileBar()).toHaveTextContent("0 / 2 lines");
-		await user.click(screen.getByRole("radio", { name: "Clusters" }));
+		expect(screen.queryByRole("radio", { name: "Clusters" })).toBeNull();
+		await user.click(screen.getByRole("radio", { name: "Files" }));
 		expect(
 			header().querySelector("[data-testid=change-count]")?.textContent,
 		).toBe(counts);
-		expect(fileBar()).not.toHaveTextContent("lines");
-		await user.click(screen.getByRole("radio", { name: "Files" }));
 		expect(bar()).toHaveAccessibleName(/0 of 1 file reviewed$/);
 		// Only progress follows the unit: the change counts stay.
 		expect(tree).toHaveTextContent("+1 −1");

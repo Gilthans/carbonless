@@ -303,7 +303,7 @@ test("Ignore whitespace on: the file row reads done, the header and verdict with
 	await expect(header(plain).getByRole("img", { name: LEFT_OUT })).toHaveCount(
 		0,
 	);
-	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	await expect(progress(page)).toContainText("10 / 10 lines reviewed");
 	await expect(leftOut(page)).toBeVisible();
 	await withTree(page, async (tree) => {
 		const split = rowOf(tree, /split\.ts/);
@@ -406,7 +406,7 @@ test("the since view follows the switch: its bar, the header and the move-on lea
 	// One changed run cut as the full diff cuts it (CAR-429): the change,
 	// the re-indent, the change, each its old lines with their new ones;
 	// the re-indent whitespace-only since PS1 (the reviewer read it there).
-	await expect(progress(page)).toContainText("0 / 3 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 12 lines reviewed");
 	await expect(sinceLeftOut(page)).toHaveCount(0);
 
 	// On: two to read, the `~` says one is left out.
@@ -498,7 +498,7 @@ test("the full diff with a comparison open: to read leaves out whitespace-only c
 	).toBeVisible();
 	const toRead = page.getByTestId("to-read");
 	const bar = progress(page);
-	await expect(toRead).toHaveText(/3 to read/, GIT_WAIT);
+	await expect(toRead).toHaveText(/10 to read/, GIT_WAIT);
 	await expect(bar).toContainText("1 / 4 clusters reviewed");
 	await ignoreWhitespace(page, true);
 	await expect(toRead).toHaveText(/2 to read/);
@@ -618,7 +618,7 @@ test("the full diff with a comparison open: its connector's card counts as the b
 			.getByTestId("ps-node-branch")
 			.getByRole("button", { name: "comparison base" }),
 	).toHaveCount(0);
-	await expect(toRead).toHaveText(/1 to read/, GIT_WAIT);
+	await expect(toRead).toHaveText(/2 to read/, GIT_WAIT);
 	await says("1 file to read");
 });
 
@@ -666,7 +666,7 @@ test("the since view: a run mixing a re-indent read in PS1 and a real edit is on
 		.getByRole("button", { name: "View" })
 		.click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 6 lines reviewed");
 	const since = await expand(page);
 	// Every piece has its box (each its own run of the view).
 	await expect(boxes(since)).toHaveCount(2);
@@ -749,7 +749,7 @@ test("the since view: a change carried, only the indent reworked: the file is no
 		.getByRole("button", { name: "View" })
 		.click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
-	await expect(progress(page)).toContainText(/0 \/ \d+ clusters? reviewed/);
+	await expect(progress(page)).toContainText(/0 \/ \d+ lines? reviewed/);
 	const since = fileSection(page, PATH);
 	await expect(header(since)).not.toHaveAttribute("data-finished");
 
@@ -841,7 +841,7 @@ async function sinceReindent(
 	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	await expect(progress(page)).toContainText(/0 \/ \d+ clusters reviewed/);
+	await expect(progress(page)).toContainText(/0 \/ \d+ lines reviewed/);
 	for (const path of mark) {
 		const section = fileSection(page, path);
 		// The move-on may have opened it already.
@@ -1037,7 +1037,7 @@ test("the since view: a .txt line PS1 only re-indented, nobody marked, re-indent
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
 	const bar = progress(page);
 	// Off: the re-indent counts with the edit.
-	await expect(bar).toContainText(/0 \/ \d+ clusters reviewed/);
+	await expect(bar).toContainText(/0 \/ \d+ lines reviewed/);
 	await expect(bar).not.toContainText("0 / 1 cluster reviewed");
 	// On: the full diff reads notes.txt as whitespace only, and so does
 	// the since view: only real.txt's edit is left to read.
@@ -1106,7 +1106,7 @@ test("the since view: a real edit since PS1, in a cluster whitespace-only agains
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
 	const bar = progress(page);
 	// One piece since PS1: the edit's run, `unload()` gone, `  load()` new.
-	await expect(bar).toContainText("0 / 1 cluster reviewed");
+	await expect(bar).toContainText("0 / 2 lines reviewed");
 
 	// On: the edit still counts, and its lines show.
 	await ignoreWhitespace(page, true);
@@ -1169,7 +1169,7 @@ test("the since view: ticking a change never closes the file while a real edit s
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
 	const bar = progress(page);
 	await ignoreWhitespace(page, true);
-	await expect(bar).toContainText("0 / 2 clusters reviewed");
+	await expect(bar).toContainText("0 / 4 lines reviewed");
 	const since = fileSection(page, path);
 	await opened(since);
 	await marksReady(page, since);
@@ -1314,7 +1314,7 @@ test.describe("Home", () => {
 		await boxes(section).first().click();
 		await expect(boxes(section).first()).toBeChecked();
 		await boxes(section).last().click();
-		await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+		await expect(progress(page)).toContainText("8 / 8 lines reviewed");
 		await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 
 		// Home, with the switch still on: 8 of the 12 lines, the
@@ -1364,7 +1364,7 @@ test("an added file is one box per blank-line-ended block; ticking each finishes
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const bar = progress(page);
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 8 lines reviewed");
 	const section = fileSection(page, ADDED);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.locator("table")).toBeVisible();
@@ -1403,7 +1403,7 @@ test("an added machine-made file (by name, `.min.js`) is one box, next to an ord
 	await openFiles(page, s.url);
 	const bar = progress(page);
 	// 3 pieces of the ordinary file, 1 for the minified one.
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 16 lines reviewed");
 	const generated = fileSection(page, GENERATED);
 	await generated.getByRole("button", { name: "Expand file" }).click();
 	await expect(generated.locator("table")).toBeVisible();

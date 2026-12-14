@@ -1283,7 +1283,7 @@ test("ticks made before PS2's answer: one of two, or a tick undone, leave the fi
 	).toBeVisible();
 	await expect(unticked).toHaveCount(1);
 	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
-	await expect(progress(page)).toContainText("1 to read");
+	await expect(progress(page)).toContainText("2 to read");
 });
 
 test("a finishing tick before PS2's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
