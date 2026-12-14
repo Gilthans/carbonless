@@ -7,7 +7,7 @@
  * `path` too where the caller asks for it (a glossary definition,
  * CAR-357): then only one exactly among the paths it gives.
  */
-import { type FilesSearch, MAX_LINE, MAX_RANGE } from "../files/landing";
+import { type FilesSearch, MAX_LINE } from "../files/landing";
 
 export interface CodeRef {
 	path: string;
@@ -81,13 +81,8 @@ export function codeLinkSearch(
 	if (ref.start !== undefined) {
 		search.line = ref.start;
 		search.side = "RIGHT";
-		// A range lands highlighted through its last line (CAR-126); one
-		// longer than a link may name lands on its first line alone.
-		if (
-			ref.end !== undefined &&
-			ref.end > ref.start &&
-			ref.end - ref.start <= MAX_RANGE
-		) {
+		// A range lands highlighted through its last line (CAR-126).
+		if (ref.end !== undefined && ref.end > ref.start) {
 			search.end = ref.end;
 		}
 	}

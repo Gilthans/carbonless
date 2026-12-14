@@ -4704,16 +4704,44 @@ function landingCell(root: Element, at: LineRef) {
 	return cell ? cellLine(cell) : null;
 }
 
+/** The view's rows by their numbers, each side's (a context row is in both). */
+interface RowIndex {
+	old: Map<number, Element>;
+	new: Map<number, Element>;
+}
+
+/** Collects `root`'s rows once, so a range's lines are looked up, never searched. */
+function rowIndex(root: Element): RowIndex {
+	const index: RowIndex = { old: new Map(), new: new Map() };
+	for (const row of root.querySelectorAll("tr[data-old-no], tr[data-new-no]")) {
+		const o = Number(row.getAttribute("data-old-no") ?? Number.NaN);
+		const n = Number(row.getAttribute("data-new-no") ?? Number.NaN);
+		if (Number.isInteger(o) && !index.old.has(o)) index.old.set(o, row);
+		if (Number.isInteger(n) && !index.new.has(n)) index.new.set(n, row);
+	}
+	return index;
+}
+
 /**
- * A landing's range on one side (`end` on `side`): the lines from `line`
- * to `end`, `from` the first or the last (CAR-126: a range partly outside
- * the view goes from or to the last of its lines a row shows). Empty for
- * a single line, or a range across sides.
+ * How many of a since-view base range's lines are looked up (each goes
+ * through the base-to-view mapping, so a range is walked line by line);
+ * past it, a range's end no row shows falls back to its first line. Other
+ * ranges scan the rows the view has instead, whatever their length.
  */
-function rangeLines(
+const SINCE_RANGE_WALK = 10_000;
+
+/**
+ * The first (or last) line of a landing's range on one side, after its
+ * first line, that a row of the view shows (CAR-126: a range partly
+ * outside the view goes from or to what is shown of it); null for a
+ * single line, a range across sides, or none shown.
+ */
+function shownRow(
+	index: RowIndex,
 	landing: Landing,
 	from: "first" | "last",
-): { side: DiffSide; lines: Iterable<number> } {
+	left: SinceLeft | undefined,
+): { at: LineRef; row: Element } | null {
 	const side = landing.side ?? "RIGHT";
 	const { line, end } = landing;
 	if (
@@ -4722,26 +4750,25 @@ function rangeLines(
 		end <= line ||
 		(landing.endSide ?? side) !== side
 	) {
-		return { side, lines: [] };
+		return null;
 	}
-	const lines = function* () {
-		if (from === "first") for (let n = line + 1; n <= end; n++) yield n;
-		else for (let n = end; n > line; n--) yield n;
-	};
-	return { side, lines: lines() };
-}
-
-/** The first row of `lines` on `side` the view shows, as landingRow places it. */
-function shownRow(
-	root: Element,
-	range: { side: DiffSide; lines: Iterable<number> },
-	left: SinceLeft | undefined,
-): { at: LineRef; row: Element } | null {
-	for (const n of range.lines) {
-		const at = landingRow(range.side, n, left);
+	if (side === "RIGHT" || !left) {
+		// Numbers as the view's: the rows it has, whatever the range's length.
+		const old = side === "LEFT";
+		let best: number | null = null;
+		for (const n of (old ? index.old : index.new).keys()) {
+			if (n <= line || n > end) continue;
+			if (best === null || (from === "first" ? n < best : n > best)) best = n;
+		}
 		const row =
-			at &&
-			root.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+			best === null ? undefined : (old ? index.old : index.new).get(best);
+		return best === null || !row ? null : { at: { old, line: best }, row };
+	}
+	const steps = Math.min(end - line, SINCE_RANGE_WALK);
+	for (let i = 1; i <= steps; i++) {
+		const n = from === "first" ? line + i : end - i + 1;
+		const at = landingRow(side, n, left);
+		const row = at && (at.old ? index.old : index.new).get(at.line);
 		if (at && row) return { at, row };
 	}
 	return null;
@@ -4755,6 +4782,7 @@ function shownRow(
  */
 function repick(
 	root: Element,
+	index: RowIndex,
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
@@ -4770,7 +4798,7 @@ function repick(
 	const shownEnd =
 		endAt && landingCell(root, endAt)
 			? endAt
-			: shownRow(root, rangeLines(landing, "last"), left)?.at;
+			: shownRow(index, landing, "last", left)?.at;
 	const to = (shownEnd && landingCell(root, shownEnd)) ?? from;
 	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
 	if (!picks) return alone;
@@ -4837,8 +4865,10 @@ function useLanding(
 			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
 		// A range whose first line no row shows: from its first line one
 		// does (CAR-126), as what is shown of it is highlighted.
+		// The view's rows, read once for a range's lines (shownRow).
+		const index = rowIndex(el);
 		if ((!row || !at) && !landing.moved) {
-			const shown = shownRow(el, rangeLines(landing, "first"), leftNow.current);
+			const shown = shownRow(index, landing, "first", leftNow.current);
 			if (shown) ({ at, row } = shown);
 		}
 		if (!row || !at) {
@@ -4894,6 +4924,7 @@ function useLanding(
 		// The landed tint covers the picked lines: a range's every row.
 		const keys = repick(
 			el,
+			index,
 			at,
 			landing.moved ? { ...landing, end: undefined } : landing,
 			leftNow.current,

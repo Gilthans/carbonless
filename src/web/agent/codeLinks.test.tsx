@@ -20,7 +20,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReviewView, SessionInfo } from "../../shared/types";
 import { reviewQuery, sessionQuery } from "../api";
-import { MAX_RANGE, parseFilesSearch } from "../files/landing";
+import { parseFilesSearch } from "../files/landing";
 import { parseSearch, stringifySearch } from "../search";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { codeLinkSearch, codeLinkTarget, linkCodeRefs } from "./codeLinks";
@@ -56,12 +56,11 @@ describe("codeLinkTarget", () => {
 		).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT", end: 18 });
 	});
 
-	it("a range lands through its end (CAR-126); one line, or a range too long, on its line alone", () => {
+	it("a range lands through its end, however long (CAR-126); one line on its line alone", () => {
 		const at = (start: number, end: number) =>
 			codeLinkSearch({ path: "src/a.ts", start, end }, undefined, files, []);
 		expect(at(12, 12)).toEqual({ path: "src/a.ts", line: 12, side: "RIGHT" });
-		expect(at(1, 1 + MAX_RANGE)).toMatchObject({ end: 1 + MAX_RANGE });
-		expect(at(1, 2 + MAX_RANGE)).not.toHaveProperty("end");
+		expect(at(1, 50_000)).toMatchObject({ end: 50_000 });
 		// What the link carries survives the page's own check of it.
 		const search = at(12, 20);
 		expect(

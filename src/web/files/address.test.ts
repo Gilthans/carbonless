@@ -8,7 +8,7 @@ import {
 	parseAddressSearch,
 	withAddress,
 } from "./address";
-import { MAX_LINE, MAX_RANGE, parseFilesSearch } from "./landing";
+import { MAX_LINE, parseFilesSearch } from "./landing";
 import type { PickedLine, Picks } from "./linePicks";
 
 const at = (
@@ -56,24 +56,15 @@ describe("the address's search", () => {
 		).toEqual({ path: "a", line: 2, end: 3, endSide: "LEFT" });
 	});
 
-	it("a range on one side runs down and spans at most MAX_RANGE lines past its first (CAR-126)", () => {
+	it("a range on one side runs down, any length: a long pick survives a reload (CAR-126)", () => {
 		const at = (raw: Record<string, unknown>) =>
 			parseFilesSearch({ path: "a", line: "12", side: "RIGHT", ...raw });
 		expect(at({ end: "20" })).toMatchObject({ line: 12, end: 20 });
-		// Reversed, garbage, fractions, too long: the first line alone.
-		for (const end of [
-			"4",
-			"x",
-			"13.5",
-			"1e3x",
-			"",
-			String(12 + MAX_RANGE + 1),
-		]) {
+		// Reversed, garbage, fractions, past any file: the first line alone.
+		for (const end of ["4", "x", "13.5", "1e3x", "", String(MAX_LINE + 1)]) {
 			expect(at({ end })).toEqual({ path: "a", line: 12, side: "RIGHT" });
 		}
-		expect(at({ end: String(12 + MAX_RANGE) })).toMatchObject({
-			end: 12 + MAX_RANGE,
-		});
+		expect(at({ end: "20012" })).toMatchObject({ end: 20012 });
 		// The same side named as endSide: still one side.
 		expect(at({ end: "4", endSide: "RIGHT" })).not.toHaveProperty("end");
 		// Across sides the numbers don't compare: kept.

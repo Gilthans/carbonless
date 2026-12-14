@@ -443,4 +443,36 @@ describe("a range's landing highlights every row of it (CAR-126)", () => {
 		);
 		expect(landedRows()).toEqual([]);
 	});
+
+	/** How many row searches (`tr[data-…-no=…]`) the DOM is asked for. */
+	function countRowSearches() {
+		const real = Element.prototype.querySelector;
+		const calls = { n: 0 };
+		vi.spyOn(Element.prototype, "querySelector").mockImplementation(function (
+			this: Element,
+			sel: string,
+		) {
+			if (sel.startsWith("tr[data-")) calls.n++;
+			return real.call(this, sel);
+		});
+		return calls;
+	}
+
+	it("a long range looks its lines up in the view's rows, never searches the DOM line by line", async () => {
+		const searches = countRowSearches();
+		renderSince(at(10, 100_010));
+		await screen.findByText("new four");
+		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
+			"Line 10 isn't in this view",
+		);
+		expect(landedRows()).toEqual([]);
+		cleanup();
+		renderSince({ ...at(3, 100_000), seq: 2 });
+		await screen.findByText("new four");
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n3", "n4"]));
+		// A few per landing, however long the range (a search per line was
+		// 100,000 of them).
+		expect(searches.n).toBeLessThan(100);
+		vi.restoreAllMocks();
+	});
 });

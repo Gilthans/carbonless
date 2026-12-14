@@ -21,13 +21,17 @@ import {
 } from "./agent-ui";
 import {
 	expectNoPageOverflow,
+	fileAction,
 	marksReady,
 	marksStored,
 	openFiles,
 	passLanding,
 	progress,
 } from "./files-ui";
-import { installClock } from "./fixtures";
+import { installClock, reviewPage } from "./fixtures";
+
+/** crb's git (a new head, the since view) on a loaded machine. */
+const GIT_WAIT = { timeout: 30_000 };
 
 // Its own crb serve: the agent config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -440,7 +444,9 @@ test("a code link to a range lands with every line of it highlighted, and only t
 	agentCrb,
 	isMobile,
 }) => {
-	await pr(fixture);
+	// A push and the since view's git (GIT_WAIT) on a loaded machine.
+	test.setTimeout(120_000);
+	const p = await pr(fixture);
 	const s = await agentCrb({
 		scenario: {
 			agent: AGENT,
@@ -479,6 +485,50 @@ test("a code link to a range lands with every line of it highlighted, and only t
 	}
 	await expect(row("new", 1)).not.toHaveAttribute("data-picked");
 	await expect(row("new", 5)).not.toHaveAttribute("data-picked");
+
+	// The since view too: a range there, as its address names it (the link's
+	// search, with the view's comparison), lands on every row of it.
+	await fileAction(section, "Mark remaining reviewed");
+	await marksStored(page);
+	p.moveHead({
+		message: "PS2",
+		files: {
+			// PS1's lines (agent-ui.ts fixture), lines 5 and 6 changed.
+			[CALC]: `${Array.from({ length: 12 }, (_, i) =>
+				i === 2
+					? "export const total = v1 + v2;"
+					: i === 4 || i === 5
+						? `export const w${i + 1} = ${i + 1};`
+						: `export const v${i + 1} = ${i + 1};`,
+			).join("\n")}\n`,
+		},
+	});
+	await page.reload();
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click(GIT_WAIT);
+	await expect(
+		section
+			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
+			.first(),
+	).toBeVisible(GIT_WAIT);
+	const at = new URL(page.url()).searchParams;
+	const view = new URLSearchParams(
+		[...at].filter(([k]) => ["ps", "head", "from"].includes(k)),
+	);
+	expect([...view.keys()].length).toBeGreaterThan(0);
+	view.set("path", CALC);
+	view.set("line", "5");
+	view.set("side", "RIGHT");
+	view.set("end", "6");
+	await page.goto(reviewPage(s.url, "files", `?${view}`));
+	// The new lines 5 and 6 (their removed lines come before them).
+	await expect(row("new", 5)).toHaveAttribute("data-landed", "true", GIT_WAIT);
+	await expect(row("new", 6)).toHaveAttribute("data-landed", "true");
+	await expect(section.locator("tr[data-landed]")).toHaveCount(2);
+	await expect(row("new", 4)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 7)).not.toHaveAttribute("data-landed");
 });
 
 test("the agent cites a conversation it opened: tapping the cite lands on it (desktop: drawer open; phone: closed)", async ({

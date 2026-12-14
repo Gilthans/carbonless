@@ -43,12 +43,6 @@ const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
 /** The highest line number a link may name (no file has more). */
 export const MAX_LINE = 10_000_000;
-/**
- * The most lines past its first a link's range may span (CAR-126); a
- * longer one lands on its first line alone.
- */
-export const MAX_RANGE = 10_000;
-
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;
@@ -70,10 +64,11 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 			raw.endSide === "LEFT" || raw.endSide === "RIGHT"
 				? raw.endSide
 				: undefined;
-		// On one side, a range runs down, and no longer than MAX_RANGE (across
-		// sides the numbers don't compare: the view's order decides).
+		// On one side, a range runs down (across sides the numbers don't
+		// compare: the view's order decides). Any length: the landing looks
+		// its lines up in the rows the view has (DiffBody.tsx shownRow).
 		const oneSide = (endSide ?? out.side ?? "RIGHT") === (out.side ?? "RIGHT");
-		if (!oneSide || (end >= line && end - line <= MAX_RANGE)) {
+		if (!oneSide || end >= line) {
 			out.end = end;
 			if (endSide) out.endSide = endSide;
 		}
