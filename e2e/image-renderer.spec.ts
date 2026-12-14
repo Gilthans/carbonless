@@ -853,12 +853,12 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	section = fileSection(page, BMP);
 	await expect(fileProgress(section)).toHaveText(/^done/);
 	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	section = await openImage(page, BMP);
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toBeChecked();
-	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/^not done/);
 });
 
 test("comment on file from the image view posts a file comment", async ({

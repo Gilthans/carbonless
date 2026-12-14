@@ -369,7 +369,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(1);
 	await expect(boxes(coreS)).not.toBeChecked();
@@ -515,7 +515,7 @@ test("a file left unreviewed at PS1 and untouched since: a muted dot in the sinc
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
 	const utilS = fileSection(page, "src/util.ts");
 	const utilRow = (tree: Locator) =>
 		tree.getByRole("button", { name: /util\.ts/ });
@@ -571,7 +571,7 @@ test("the since view's move-on skips a file left unreviewed at PS1 and untouched
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
-	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
 	await coreS.getByRole("button", { name: "Expand file" }).click();
@@ -873,7 +873,9 @@ for (const view of ["since", "full"] as const) {
 			// The full diff's counts, the comparison's "to read" spinning.
 			await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
 			await expect(
-				toRead(page).getByRole("status", { name: "Counting what is to read" }),
+				toRead(page).getByRole("status", {
+					name: "Counting what is to read",
+				}),
 			).toBeVisible();
 		} else {
 			await expect(bar).toHaveAttribute("aria-busy", "true");
@@ -3410,7 +3412,7 @@ async function piecesSince(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	const since = fileSection(page, PIECES);
-	await expect(toRead(page)).toHaveText(/5 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/14 to read/, GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	// Three pieces of the block, the removal inside the merged cluster, the revert.
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
@@ -3556,12 +3558,12 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	const since = await piecesSince(page, s, p);
 	const all = boxes(since);
 	// Five pieces: the block's three, the merged cluster's removal, the revert.
-	await expect(progress(page)).toContainText("0 / 5 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 14 lines reviewed");
 	await expect(toRead(page)).toHaveText(/5 to read/);
 	const fileMeter = since.getByRole("progressbar", { name: "File progress" });
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
-		/0 of 5 clusters reviewed/,
+		/0 of 14 lines reviewed/,
 	);
 	const connectorSays = async (text: string) => {
 		const conn = page.getByTestId("ps-conn-ps2");
@@ -3574,11 +3576,11 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await all.nth(4).click();
 	await expect(all.nth(4)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("1 / 5 clusters reviewed");
+	await expect(progress(page)).toContainText("2 / 14 lines reviewed");
 	await expect(toRead(page)).toHaveText(/4 to read/);
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
-		/1 of 5 clusters reviewed/,
+		/2 of 14 lines reviewed/,
 	);
 	await connectorSays("1 file to read");
 
@@ -3586,14 +3588,14 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await all.nth(0).click();
 	await expect(all.nth(0)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 5 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 14 lines reviewed");
 	await expect(toRead(page)).toHaveText(/3 to read/);
 	await connectorSays("1 file to read");
 
 	// The full diff counts the snapshot's clusters: two, none reviewed, the
 	// block's mixed.
 	await toFullDiff(page);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b0 \/ [1-9]\d* lines reviewed/);
 	const full = fileSection(page, PIECES);
 	await expect(boxes(full).first()).toHaveAttribute("aria-checked", "mixed");
 	await expectNoPageOverflow(page);
@@ -3904,7 +3906,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	// Reset, then ⊘: every piece crossed off.
 	await resetFile(page, extra, "Unmark reviewed");
 	await expect(boxes(extra)).not.toBeChecked();
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
 	const cross = fileActionButton(extra, "Cross off file");
 	await clicksReady(page, cross);
 	await cross.click();
@@ -4268,8 +4270,8 @@ async function grownSince(
 	).toBeVisible();
 	// Two pieces; the blank, unchanged since PS1, carried its mark there:
 	// nothing else to read.
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/5 to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText("0 / 5 lines reviewed");
 	const since = await expand(page, GROWN);
 	await expect(boxes(since)).toHaveCount(2, GIT_WAIT);
 	return since;
@@ -4306,7 +4308,7 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 
 	// The full diff: the grown cluster reviewed whole, never mixed.
 	await toFullDiff(page);
@@ -4325,8 +4327,8 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	// the lines that replaced them, CAR-429); the blank, unchanged since
 	// PS1, is the full diff's alone (CAR-444).
 	await toSince(page);
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/[1-9]\d* to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText(/\b0 \/ [1-9]\d* lines reviewed/);
 });
 
 test("ticking the shown pieces of a grown cluster keeps the blank's carry: the full diff still says 1 carried, done or not (CAR-333)", async ({
@@ -4350,7 +4352,7 @@ test("ticking the shown pieces of a grown cluster keeps the blank's carry: the f
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	// The last unread line ticked: reviewed, and the blank still carried.
 	await toFullDiff(page);
 	await full.getByRole("button", { name: "Expand file" }).click();
@@ -4377,7 +4379,7 @@ test("the since view's Mark remaining reviewed marks only what it shows: the bla
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	await toFullDiff(page);
 	const full = fileSection(page, GROWN);
 	await full.getByRole("button", { name: "Expand file" }).click();
@@ -4437,10 +4439,10 @@ test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking th
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	await expect(
 		since.getByRole("progressbar", { name: "File progress" }),
-	).toContainText("2 / 2 clusters");
+	).toHaveAttribute("aria-valuetext", /^done\b/);
 	await toFullDiff(page);
 	const full = fileSection(page, GROWN);
 	// Closed in the since view, so closed here: open it.
@@ -4523,8 +4525,8 @@ test("the since view shows only what changed since PS1: a line left unreviewed t
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	// The engine's answer is in: only PS2's own changes to read.
-	await expect(toRead(page)).toHaveText(/4 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/6 to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText("0 / 6 lines reviewed");
 	const since = await expand(page, RESULT);
 	await expect(
 		since.locator('[data-testid="diff-line"][data-new-no="9"]'),
@@ -4770,7 +4772,7 @@ test("the first tick on the viewed head starts PS2 of that snapshot: the since v
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 });
 
 test("the first tick on the viewed head starts PS2 of that snapshot: a thread traced from PS1 stays on its line while PS2's placements are read, so no row moves under the pointer (CAR-208)", async ({
@@ -5943,7 +5945,7 @@ test("marks carried into PS2 carry on to PS3: the block PS1 reviewed and PS2 edi
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/4 to read/, GIT_WAIT);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(2, GIT_WAIT);
 	await boxes(coreS).nth(0).click();

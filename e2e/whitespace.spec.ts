@@ -237,7 +237,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	await expect(rows(section, "del")).toHaveCount(4);
 	await expect(rows(section, "add")).toHaveCount(4);
 	await expect(rows(section, "ws")).toHaveCount(0);
-	await expect(bar).toContainText("1 / 14 clusters reviewed");
+	await expect(bar).toContainText("16 / 76 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
 
@@ -603,6 +603,6 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 
 	// Off: the three whitespace-only clusters count again, unreviewed.
 	await ignoreWhitespace(page, false);
-	await expect(bar).toContainText("2 / 5 clusters reviewed");
+	await expect(bar).toContainText("2 / 12 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
