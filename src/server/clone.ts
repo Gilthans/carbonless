@@ -788,10 +788,11 @@ async function defaultBranch(path: string): Promise<string | null> {
  * force-push dropped it from the PR).
  *
  * A merged or closed PR (GitHub's `state`, never ancestry) compares against
- * GitHub's frozen base (`meta.baseOid`, the base as it was when the PR
- * ended) in place of the base branch's tip, which a merge commit or a
- * rebase-and-merge would have moved past the PR's changes (CAR-527); the
- * tip still when GitHub gave none, or it can't be had.
+ * GitHub's `baseRefOid` (`meta.baseOid`: the base as of the PR's last
+ * update, kept once it's merged or closed) in place of the base branch's
+ * tip, which a merge commit or a rebase-and-merge would have moved past the
+ * PR's changes (CAR-527); merge-base gives the PR's own fork point either
+ * way. The tip still when GitHub gave none, or it can't be had.
  *
  * The refs' fetch is shared (fetchPrRefs): fetchPrs of one clone made
  * while another's fetch runs share the next one, under one repo lock hold.
@@ -888,7 +889,7 @@ export async function fetchPr(
 }
 
 /**
- * A merged or closed PR's frozen base (`baseOid`), when the clone has it
+ * A merged or closed PR's `baseRefOid` (`baseOid`), when the clone has it
  * (it normally does: the base branch's history holds it) or it can be
  * fetched by OID; null otherwise.
  */

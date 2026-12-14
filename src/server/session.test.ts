@@ -261,6 +261,38 @@ describe("Session", () => {
 		});
 	});
 
+	it("a merged PR whose base moved on between its last push and the merge (another PR merged first) shows only its own files (CAR-527)", async () => {
+		// GitHub's baseRefOid: the base at the PR's last push (its fork point),
+		// not the base at the merge.
+		const lastPushBase = pr.mergeBase;
+		const git = (...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: pr.repo.path,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim();
+		// Another PR lands on main, then this one by a merge commit on top.
+		writeFileSync(join(pr.repo.path, "other.txt"), "other PR\n");
+		git("add", "other.txt");
+		git("commit", "--quiet", "-m", "Other PR");
+		git("merge", "--quiet", "--no-ff", "-m", "Merge PR 12", pr.head());
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						baseRefOid: lastPushBase,
+						state: "MERGED",
+					}),
+				},
+			},
+		});
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.snapshot()).toMatchObject({ base: lastPushBase, head: pr.head() });
+		expect(prPaths(s)).toEqual(["a.txt", "new.txt"]);
+	});
+
 	it("opens a closed PR, saying when it closed", async () => {
 		land("CLOSED", { closedAt: "2026-12-02T10:00:00Z" });
 		const s = await Session.open(pr.arg, process.cwd());

@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { homePr } from "../test/fake-gh/scenario";
+import { testGitEnv } from "../test/git-fixture";
 import { expectNoPageOverflow, fileSection, openFiles } from "./files-ui";
 import { expect, type Pr, startServe, stopChild, test } from "./fixtures";
 
@@ -13,8 +15,16 @@ import { expect, type Pr, startServe, stopChild, test } from "./fixtures";
 
 const MERGED_AT = new Date(Date.now() - 2 * 3_600_000).toISOString();
 
-/** GitHub says `p` merged by maintainer two hours ago, its base frozen where it branched. */
+/**
+ * `p` merged by maintainer two hours ago: main moved onto its head (as a
+ * fast-forward landing would, so the base tip's comparison is empty), and
+ * GitHub's baseRefOid where its last push saw the base (its fork point).
+ */
 function merge(p: Pr) {
+	execFileSync("git", ["update-ref", "refs/heads/main", p.head()], {
+		cwd: p.repo.path,
+		env: testGitEnv(),
+	});
 	p.editScenario((s) => {
 		const entry = s.prs[p.number];
 		if (!entry) throw new Error(`no PR ${p.number}`);

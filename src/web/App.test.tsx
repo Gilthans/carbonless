@@ -434,18 +434,18 @@ describe("App", () => {
 		);
 	});
 
-	it("a review its PR now refuses says why, with the way Home", async () => {
+	it("a review the server refuses says why, with the way Home", async () => {
 		renderApp({
 			"/api/session": {
 				status: 409,
 				body: {
-					error: "PR acme/widget#12 is already merged; nothing to review",
+					error: "PR acme/widget#12 not found on GitHub",
 					code: "refused",
 				},
 			},
 		});
 		expect(await screen.findByTestId("not-found")).toHaveTextContent(
-			"PR acme/widget#12 is already merged; nothing to review",
+			"PR acme/widget#12 not found on GitHub",
 		);
 		expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
 			"href",

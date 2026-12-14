@@ -30,7 +30,7 @@ export interface PrMeta {
 	baseBranch: string;
 	/**
 	 * The commit GitHub takes the PR's base at (`baseRefOid`: the branch's
-	 * tip while open, frozen once merged or closed); absent if GitHub gave
+	 * base as of the PR's last update, kept once it's merged or closed); absent if GitHub gave
 	 * none.
 	 */
 	baseOid?: string;

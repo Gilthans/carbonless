@@ -15,9 +15,11 @@ history.
   reachable from the base" misses them.
   - `MERGED` / `CLOSED` and the reviewer has no patch set: the review opens
     (CAR-527) on the PR as it ended: `merge-base(baseRefOid, head) → head`,
-    GitHub's `baseRefOid` being the base frozen once the PR is merged or
-    closed, so a merge commit or rebase-and-merge that moved the base past
-    the PR's changes never empties it (the base branch's tip only when
+    GitHub's `baseRefOid` being the base as of the PR's last update (kept
+    once it's merged or closed; not the base at the merge, which later
+    merges may have moved), so the merge base is the PR's own fork point
+    and a merge commit or rebase-and-merge that moved the base past the
+    PR's changes never empties it (the base branch's tip only when
     GitHub gives no `baseRefOid`, or the clone can't have it). A banner
     over every page says Merged (by whom, when) or Closed (when).
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
@@ -185,7 +187,7 @@ Every permutation proves:
     (the conflicted file's own base lines), none elsewhere;
   - once landed: a running unstarted session keeps its snapshot on refresh;
     a new open, merged or not, shows the PR's own changes of the updated
-    stage (merged: against the frozen `baseRefOid`) and says merged only
+    stage (merged: against `baseRefOid`) and says merged only
     when GitHub does;
   - a review started at the opened stage stays pinned through the update and
     the landing, survives `reflog expire` + `gc --prune=now`, and keeps its

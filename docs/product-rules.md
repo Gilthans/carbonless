@@ -604,9 +604,9 @@ loses them their turn.
 "A merged PR should still be viewable, with a big banner (like the merge
 one)"). Its review opens from Home (every row links to its review, never
 to GitHub) and from `crb <pr>`, started or not: a started one on its patch
-set, an unstarted one on the PR as it ended (GitHub's frozen
-`baseRefOid`, `docs/git-methodology.md`). Marks, replies and the verdict
-work as on an open PR. A big banner at the top of every page of the
+set, an unstarted one on the PR as it ended (against GitHub's
+`baseRefOid`, `docs/git-methodology.md`). Marks and replies work as on an
+open PR; the verdict is off (it no longer counts). A big banner at the top of every page of the
 review, styled like the merge block and in the page (it pushes the page
 down, never covers the header), says Merged, by whom and when, or Closed
 and when, from GitHub's PR state; none while open or as of a cutoff

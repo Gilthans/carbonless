@@ -4084,10 +4084,10 @@ export class Session {
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();
-				// An unstarted review of a merged or closed PR has nothing to move
-				// to (a merge commit empties the comparison): keep the current
-				// snapshot (headMoved tells the UI). An open PR always moves, even
-				// to an empty comparison.
+				// An unstarted review of a merged or closed PR keeps the snapshot it
+				// opened on (headMoved tells the UI): the PR is over, its head no
+				// longer moves the review. An open PR always moves, even to an
+				// empty comparison.
 				if (!progress.patchset && meta.state !== "OPEN") {
 					this.#patchset = null;
 					this.#head = null;
