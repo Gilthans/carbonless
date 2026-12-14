@@ -38,7 +38,6 @@ import {
 	crossOffReasons,
 	fileProgress,
 	lineCount,
-	StatusIcon,
 } from "./status";
 import { bubbleLabel, waitingLabel, waitsOnYou } from "./ThreadBubble";
 import {
@@ -408,7 +407,7 @@ function FileItem(props: {
 							pathText={file.oldPath ? "" : file.path}
 						/>
 						<TipLines>
-							<TipLine kind="status" icon={<StatusIcon file={file} />}>
+							<TipLine kind="status">
 								{STATE_TEXT[fileProgress(file)]}
 								{file.crossedOff &&
 									crossOffReasons(file).length > 0 &&
@@ -479,7 +478,6 @@ function FileItem(props: {
 									: "text-ink-soft"
 						}`}
 					>
-						<StatusIcon file={file} />
 						{eyes && (
 							<span
 								data-testid="tree-eyes"

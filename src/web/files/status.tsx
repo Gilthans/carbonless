@@ -23,13 +23,6 @@ export function crossOffReasons(file: FileView): string[] {
 	return [...new Set(reasons)];
 }
 
-const ICON: Record<FileProgress, { glyph: string; className: string }> = {
-	"not started": { glyph: "○", className: "text-unreviewed" },
-	"partly done": { glyph: "◐", className: "text-warn" },
-	done: { glyph: "✓", className: "text-ok" },
-	"crossed off": { glyph: "⊘", className: "text-done" },
-};
-
 /** Mouse handlers a decorative piece forwards to the header's one tooltip. */
 export interface HoverProps {
 	onMouseEnter: () => void;
@@ -63,26 +56,6 @@ function NamedGlyph(props: {
 		>
 			{props.children}
 		</span>
-	);
-}
-
-export function StatusIcon({
-	file,
-	hover,
-}: {
-	file: FileView;
-	hover?: HoverProps;
-}) {
-	const progress = fileProgress(file);
-	const icon = ICON[progress];
-	return (
-		<NamedGlyph
-			label={progress}
-			hover={hover}
-			className={`inline-block w-4 shrink-0 text-center ${icon.className}`}
-		>
-			{icon.glyph}
-		</NamedGlyph>
 	);
 }
 

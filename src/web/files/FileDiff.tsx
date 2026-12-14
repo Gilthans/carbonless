@@ -132,7 +132,6 @@ import {
 	ChangeCount,
 	fileProgress as fileStatus,
 	lineCount,
-	StatusIcon,
 } from "./status";
 import { ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
@@ -807,8 +806,6 @@ export function FileDiff(props: {
 	const bodyIn = expanded && !hunksPending;
 	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	const { save: saveStates } = useSetStates();
-	// The header's status icon: where a finish blooms (FileBloom).
-	const statusEl = useRef<HTMLSpanElement>(null);
 	const save = (changes: StateChange[]) =>
 		saveStates(revision, file.path, changes);
 	// The file as its state reads (status, finished, closing): with "Ignore
@@ -1607,7 +1604,7 @@ export function FileDiff(props: {
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
-				 * to toggle, status, path and counts, actions, progress.
+				 * to toggle, path and counts, actions, progress.
 				 */}
 				<Tooltip content={summary} describe={false}>
 					{(summaryTrigger) => (
@@ -1660,13 +1657,11 @@ export function FileDiff(props: {
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span ref={statusEl} className="flex shrink-0 @lg:order-2">
-								<StatusIcon file={shown} hover={summaryTrigger} />
-							</span>
+							{/* A finish blooms on the toggle (no status icon: CAR-533). */}
 							<FileBloom
 								done={shown.done}
 								path={file.path}
-								anchor={statusEl}
+								anchor={toggleButton}
 								view={`${props.since ?? "full"}|${ignoreWs}`}
 							/>
 							<div className="ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
@@ -2562,7 +2557,7 @@ export function GoneFile(props: {
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
-				{/* No status icon here: a finish blooms on its toggle. */}
+				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
 					done={pieces.length > 0 && !left}
 					path={props.path}
