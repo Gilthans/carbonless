@@ -2119,6 +2119,7 @@ function PairRow(
 					lead={bubbles.lead}
 					leadCount={lead?.count}
 					agentBubble={bubbles.agent}
+					bubbleSlots={bubbles.bubbleSlots}
 					cell={{
 						paint: `${bg} ${mark}`,
 						landed: cell.landed === "on",

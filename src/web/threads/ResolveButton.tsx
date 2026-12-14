@@ -14,9 +14,11 @@ export function canToggle(thread: ReviewThread, writesOn: boolean): boolean {
 }
 
 /**
- * The thread could be resolved or unresolved here by what GitHub says of
- * it, writes or not: where a row keeps room for an inline Resolve, so
- * nothing moves when the session starts or stops writing.
+ * The thread could be resolved or unresolved by what its `viewerCan`
+ * says, whether or not this page writes: where a row keeps room for an
+ * inline Resolve. That room stays while the page's writes are off on the
+ * client; a session the server reads without writes (as of a cutoff,
+ * another viewer) sends `viewerCan` false, so no room is kept there.
  */
 export function mayToggle(thread: ReviewThread): boolean {
 	return canToggle(thread, true);
@@ -46,11 +48,28 @@ export function ResolveButton(props: {
 	compact?: boolean;
 	/** The icon alone in a pill, a row's height (40px on touch). */
 	inline?: boolean;
+	/**
+	 * Inline: where it can't show (`hidden`, or not allowed here) an
+	 * invisible box of its size in its place, so what sits beside it never
+	 * moves or rewraps (a bubble's float, a gutter's column).
+	 */
+	keepRoom?: boolean;
+	/** Inline with `keepRoom`: its box only, invisible (its bubble is open). */
+	hidden?: boolean;
 }) {
 	const { thread } = props;
 	const writer = useThreadWriter();
 	const on = useWritesOn();
-	if (!canToggle(thread, on)) return null;
+	const room = props.inline && props.keepRoom;
+	if (!canToggle(thread, on) || (room && props.hidden)) {
+		return room ? (
+			<span
+				aria-hidden
+				data-testid="resolve-room"
+				className="invisible flex h-5 min-w-10 shrink-0 pointer-coarse:h-10"
+			/>
+		) : null;
+	}
 	const label = thread.resolved ? "Unresolve" : "Resolve";
 	const IconEl = thread.resolved ? IssueReopenedIcon : CheckCircleIcon;
 	const flip = (from: Element) => {

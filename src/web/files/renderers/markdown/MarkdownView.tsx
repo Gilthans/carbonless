@@ -1078,6 +1078,9 @@ export function MarkdownView(props: {
 				{list.length > 0 && (
 					<ThreadBubble
 						resolve
+						// Below the bubble in the gutter's column: the bubble keeps
+						// its place at the block's top.
+						resolveAfter
 						threads={list}
 						where="on this block"
 						open={shown}

@@ -873,8 +873,12 @@ head branch (`deleteRef`), each on one press of its button
   opening a menu or going to the thread first. Overview's closed card
   has it on its Show more row; a closed bubble of one thread (a diff
   line, a hidden-lines row, file comments, a rendered Markdown block) has
-  it as an icon just before the bubble, hidden while the bubble is open
-  (the thread's own shows) with its room kept, so nothing moves; an
+  it as an icon just before the bubble (just below it in a Markdown
+  gutter), hidden while the bubble is open (the thread's own shows) or
+  while the page doesn't write, its box kept invisible in its place, so
+  opening the bubble never moves or rewraps the line (a session the
+  server reads without writes sends no `viewerCan`, so no box is kept
+  there); an
   unplaced or gone-file thread has it on its closed row and on a resolved
   one's quiet line; each People row of the Threads tab has it at its end;
   an open thread and its agent conversation have it beside the reply box.

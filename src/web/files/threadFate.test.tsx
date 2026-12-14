@@ -1004,6 +1004,33 @@ describe("a resolved unplaced thread", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("under Not in this comparison: resolves and unresolves in one click each (CAR-525)", async () => {
+		const { calls, user } = writing(
+			<NotInComparison
+				threads={[
+					{
+						thread: thread({ id: "T7", viewerCan: may }),
+						placement: { kind: "outside", path: "a.ts", fate: "file-gone" },
+					},
+					{
+						thread: thread({ id: "T8", resolved: true, viewerCan: may }),
+						placement: { kind: "outside", path: "b.ts", fate: "file-gone" },
+					},
+				]}
+				readId="r1"
+				pending={false}
+			/>,
+		);
+		const group = screen.getByTestId("not-in-comparison");
+		await user.click(within(group).getByRole("button", { name: "Resolve" }));
+		await user.click(within(group).getByRole("button", { name: "Unresolve" }));
+		expect(calls).toEqual([
+			{ path: "/api/threads/T7/resolved", body: { resolved: true } },
+			{ path: "/api/threads/T8/resolved", body: { resolved: false } },
+		]);
+		vi.unstubAllGlobals();
+	});
+
 	it("has no Resolve where GitHub says the viewer can't", () => {
 		writing(
 			<UnplacedRow

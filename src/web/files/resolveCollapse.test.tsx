@@ -316,7 +316,12 @@ const file: FileView = {
 };
 
 /** The threads as FilesPage gives them: a resolve on its way shows at once. */
-function Overlaid(props: { threads: ReviewThread[]; whole?: boolean }) {
+function Overlaid(props: {
+	threads: ReviewThread[];
+	whole?: boolean;
+	/** The since view, from this patch set. */
+	from?: number;
+}) {
 	const writes = useThreadWrites();
 	const threads = {
 		readId: "r",
@@ -339,6 +344,7 @@ function Overlaid(props: { threads: ReviewThread[]; whole?: boolean }) {
 		<DiffBody
 			file={file}
 			revision="r1"
+			from={props.from}
 			onToggle={() => {}}
 			onCrossOff={() => {}}
 			threads={{
@@ -358,7 +364,12 @@ let replyAnswer: () => Promise<Response> = () => new Promise(() => {});
 /** Renders the threads anew, as a refresh does. */
 let reread: (threads: ReviewThread[]) => void = () => {};
 
-function setup(threads: ReviewThread[], whole = false) {
+function setup(
+	threads: ReviewThread[],
+	whole = false,
+	from?: number,
+	writes: PrOverview["writes"] = "on",
+) {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: string, init?: RequestInit) => {
@@ -410,16 +421,19 @@ function setup(threads: ReviewThread[], whole = false) {
 	});
 	client.setQueryData(["overview"], {
 		readId: "r",
-		writes: "on",
+		writes,
 		pendingReview: null,
 	} as unknown as PrOverview);
 	client.setQueryData(["session"], {
 		viewer: "octo",
 		snapshotHead: HEAD,
-	} as SessionInfo);
+		// The since view's compared patch set, by its own head.
+		patchsets:
+			from === undefined ? [] : [{ number: from, head: "e".repeat(40) }],
+	} as unknown as SessionInfo);
 	const tree = (t: ReviewThread[]) => (
 		<QueryClientProvider client={client}>
-			<Overlaid threads={t} whole={whole} />
+			<Overlaid threads={t} whole={whole} from={from} />
 		</QueryClientProvider>
 	);
 	const { rerender } = render(tree(threads));
@@ -441,6 +455,13 @@ const inlineResolves = (line: number) => {
 		`[data-testid="diff-line"][data-new-no="${line}"]`,
 	) as HTMLElement;
 	return [...row.querySelectorAll<HTMLElement>("[data-inline]")];
+};
+/** The invisible boxes kept for a line's hidden Resolve. */
+const roomsOn = (line: number) => {
+	const row = document.querySelector<HTMLElement>(
+		`[data-testid="diff-line"][data-new-no="${line}"]`,
+	) as HTMLElement;
+	return [...row.querySelectorAll<HTMLElement>('[data-testid="resolve-room"]')];
 };
 /** A line's Resolve beside its bubble, by name (the right cell's, side by side). */
 const resolveBeside = (line: number, name = "Resolve") => {
@@ -650,8 +671,52 @@ describe.each([
 		expect(inlineResolves(6)).not.toEqual([]);
 		await user.click(bubbleOn(6));
 		expect(inlineResolves(6)).toEqual([]);
+		// Its box stays, invisible and out of reach: the bubbles' float keeps
+		// its width, so the line never rewraps.
+		const room = roomsOn(6);
+		expect(room).not.toEqual([]);
+		for (const r of room) {
+			expect(r).toHaveAttribute("aria-hidden", "true");
+			expect(r.className).toContain("invisible");
+			expect(r.className).toContain("min-w-10");
+		}
+		// None for a bubble of two (no slot is kept for it).
+		expect(roomsOn(4)).toEqual([]);
 		// The opened thread's own Resolve stands in for it.
 		expect(screen.getAllByRole("button", { name: "Resolve" })).toHaveLength(1);
+	});
+
+	it("the commented code cell keeps room for the bubble and its Resolve (two slots)", async () => {
+		setup([thread("A", 3), thread("B", 4), thread("C", 4)]);
+		await screen.findByText("added");
+		const cellOf = (line: number) => {
+			const row = document.querySelector<HTMLElement>(
+				`[data-testid="diff-line"][data-new-no="${line}"]`,
+			) as HTMLElement;
+			const cells = row.querySelectorAll<HTMLElement>('[data-testid="code"]');
+			return cells[cells.length - 1] as HTMLElement;
+		};
+		// One thread on the added line: its bubble and Resolve, two slots
+		// (side by side too, where the added line's cell is its own).
+		expect(cellOf(3).className).toMatch(/\bpr-24\b/);
+		// Two threads: the bubble alone.
+		expect(cellOf(4).className).toMatch(/\bpr-12\b/);
+	});
+
+	it("in the since view too: a closed bubble's one thread resolves in one click (CAR-525)", async () => {
+		const user = setup([thread("A", 4)], false, 1);
+		await screen.findByText("added");
+		await user.click(resolveBeside(4));
+		expect(resolveCalls).toEqual([{ resolved: true }]);
+		expect(opened()).toEqual([]);
+		expect(bubbleOn(4)).toHaveAccessibleName("1 comment on line 4, resolved");
+	});
+
+	it("keeps the Resolve's box while the page doesn't write: nothing moves when writes come on", async () => {
+		setup([thread("A", 4)], false, undefined, "as-of");
+		await screen.findByText("added");
+		expect(inlineResolves(4)).toEqual([]);
+		expect(roomsOn(4)).not.toEqual([]);
 	});
 
 	it("shows no Resolve beside the bubble where the viewer can't resolve", async () => {
