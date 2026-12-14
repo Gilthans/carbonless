@@ -138,6 +138,37 @@ const FULL: Case[] = [
 		]),
 	},
 	{
+		name: "a partly crossed-off cluster (a cross-off carried to a new patch set in part, CAR-513)",
+		clusters: [lines("k1", { crossedLines: [[1, 2]] }), lines("k2")],
+		hunks: hunkOf([
+			["ctx", "a"],
+			["del", "b", "k1"],
+			["add", "B", "k1"],
+			["ctx", "c"],
+			["add", "d", "k2"],
+		]),
+	},
+	{
+		name: "a cluster partly reviewed and partly crossed off (CAR-513)",
+		clusters: [
+			lines("k1", {
+				lines: 3,
+				newCount: 2,
+				reviewedLines: [[0, 1]],
+				crossedLines: [[1, 2]],
+			}),
+			lines("k2"),
+		],
+		hunks: hunkOf([
+			["ctx", "a"],
+			["del", "b", "k1"],
+			["add", "B", "k1"],
+			["add", "B2", "k1"],
+			["ctx", "c"],
+			["add", "d", "k2"],
+		]),
+	},
+	{
 		name: "two modified clusters in one hunk",
 		clusters: [lines("k1"), lines("k2")],
 		hunks: hunkOf([
@@ -533,6 +564,9 @@ async function expectEveryUnitMarkable(c: Case) {
 		} else if (now === "mixed") {
 			await use(u.index, "box", "reviewed");
 			await use(u.index, "box", "unreviewed");
+		} else if (now === "partly-crossed") {
+			await use(u.index, "box", "crossed-off");
+			await use(u.index, "box", "unreviewed");
 		} else if (now === "crossed-off") {
 			await use(u.index, "box", "unreviewed");
 			await use(u.index, "cross", "crossed-off");
@@ -843,13 +877,16 @@ describe("the helper itself", () => {
 		);
 	});
 
-	it("reads a crossed-off box by its name and a mixed box as mixed, not crossed off", () => {
+	it("reads a crossed-off box by its name, a mixed box as mixed, not crossed off, and a partly crossed-off box by its name", () => {
 		document.body.innerHTML = `<table>
 			<tbody><tr data-testid="diff-line" data-kind="add"><td>
 				<input type="checkbox" aria-label="Undo cross-off">
 				<button aria-label="Cross off cluster"></button></td></tr></tbody>
 			<tbody><tr data-testid="diff-line" data-kind="add"><td>
 				<input type="checkbox" aria-label="Mark cluster reviewed" aria-checked="mixed">
+				<button aria-label="Cross off cluster"></button></td></tr></tbody>
+			<tbody><tr data-testid="diff-line" data-kind="add"><td>
+				<input type="checkbox" aria-label="Cross off the rest" aria-checked="mixed">
 				<button aria-label="Cross off cluster"></button></td></tr></tbody>
 		</table>`;
 		for (const box of document.querySelectorAll("input")) {
@@ -858,6 +895,7 @@ describe("the helper itself", () => {
 		expect(statesOf(collectUnits(document.body))).toEqual([
 			"crossed-off",
 			"mixed",
+			"partly-crossed",
 		]);
 		document.body.innerHTML = "";
 	});

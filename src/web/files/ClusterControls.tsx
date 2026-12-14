@@ -1,6 +1,11 @@
 import { AlertIcon } from "@primer/octicons-react";
 import { useContext } from "react";
-import { crossedCount, partlyMarked, reviewedCount } from "../../shared/pieces";
+import {
+	crossedCount,
+	partlyCrossed,
+	partlyMarked,
+	reviewedCount,
+} from "../../shared/pieces";
 import type { ClusterView } from "../../shared/types";
 import { Spinner } from "../Spinner";
 import { Tooltip, type TooltipTriggerProps } from "../Tooltip";
@@ -11,7 +16,9 @@ import { CONTROLS, SLOT, StackControls } from "./stickyControls";
  * cluster shows a mixed box named "Undo cross-off" and described by its note,
  * and clicking it makes the cluster unreviewed again, never reviewed. Next to
  * it, a toggle crosses the cluster off or undoes that (to unreviewed); a
- * reviewed cluster must be unchecked first.
+ * reviewed cluster must be unchecked first. A partly crossed-off cluster
+ * (only cross-offs among its marks, CAR-513) shows a crossed mixed box
+ * named "Cross off the rest", which crosses off the rest.
  */
 export function ClusterControls(props: {
 	cluster: ClusterView;
@@ -29,9 +36,11 @@ export function ClusterControls(props: {
 	waiting?: "pending" | "failed";
 }) {
 	const crossedOff = props.cluster.state === "crossed-off";
-	// Marked one piece at a time, not all of it: a dash; a click reviews
-	// the whole cluster.
+	// Marked one piece at a time, not all of it: a dash; a click completes
+	// the whole cluster the way it is marked (toggleChange).
 	const partly = partlyMarked(props.cluster);
+	// Only cross-offs among its marks: the box crosses off the rest.
+	const partlyX = partlyCrossed(props.cluster);
 	const reviewed = props.cluster.state === "reviewed";
 	const readOnly = props.readOnly === true;
 	const waiting = readOnly ? undefined : props.waiting;
@@ -52,7 +61,13 @@ export function ClusterControls(props: {
 		>
 			<input
 				type="checkbox"
-				aria-label={crossedOff ? "Undo cross-off" : "Mark cluster reviewed"}
+				aria-label={
+					crossedOff
+						? "Undo cross-off"
+						: partlyX
+							? CROSS_REST
+							: "Mark cluster reviewed"
+				}
 				aria-describedby={crossedOff ? props.noteId : undefined}
 				aria-checked={partly ? "mixed" : undefined}
 				data-partly={partly || undefined}
@@ -63,7 +78,7 @@ export function ClusterControls(props: {
 				disabled={readOnly}
 				onChange={() => props.onToggle(props.cluster)}
 				className={`h-3.5 w-3.5 cursor-pointer disabled:cursor-not-allowed ${
-					crossedOff ? "accent-crossed" : "accent-ok-fill"
+					crossedOff || partlyX ? "accent-crossed" : "accent-ok-fill"
 				}`}
 			/>
 		</label>
@@ -173,13 +188,22 @@ export function ClusterControls(props: {
 	);
 }
 
-/** "Partly reviewed: 3 of 10 lines" (and how many are crossed off). */
+/**
+ * "Partly reviewed: 3 of 10 lines" (and how many are crossed off), or
+ * "Partly crossed off: 3 of 10 lines" with cross-offs alone.
+ */
 function partlyTip(cluster: ClusterView): string {
 	const crossed = crossedCount(cluster);
+	if (partlyCrossed(cluster)) {
+		return `Partly crossed off: ${crossed} of ${cluster.lines} lines`;
+	}
 	return `Partly reviewed: ${reviewedCount(cluster)} of ${cluster.lines} lines${
 		crossed > 0 ? `, ${crossed} crossed off` : ""
 	}`;
 }
+
+/** A partly crossed-off cluster's box: it crosses off the rest (CAR-513). */
+const CROSS_REST = "Cross off the rest";
 
 /** Why a reviewed cluster's cross-off is off (R21: untick it first). */
 export const UNTICK_TO_CROSS = "Reviewed: untick to cross off";
