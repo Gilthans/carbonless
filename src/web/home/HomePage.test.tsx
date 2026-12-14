@@ -446,32 +446,27 @@ describe("HomePage", () => {
 		expect(within(r).getAllByRole("link")[0]).toHaveAttribute("href", "/r/NEW");
 	});
 
-	it("links a merged PR with nothing to review to GitHub", async () => {
+	it("opens a merged or closed PR's review from its row, never GitHub (CAR-527)", async () => {
 		fakeApi(
 			view({
 				closed: [
-					row({
-						title: "Gone in",
-						state: "MERGED",
-						closedAt: ago(60),
-						openable: false,
-					}),
+					row({ title: "Gone in", state: "MERGED", closedAt: ago(60) }),
 					row({
 						number: 2,
 						title: "Dropped",
 						state: "CLOSED",
 						closedAt: ago(60),
-						openable: false,
 					}),
 				],
 			}),
 		);
 		renderWithQuery(<HomePage />);
-		const link = await screen.findByRole("link", { name: /Gone in/ });
-		expect(link).toHaveAttribute("href", "https://github.com/acme/api/pull/1");
-		expect(link).toHaveAttribute("target", "_blank");
-		expect(link).toHaveAccessibleDescription(
-			"Merged, nothing to review here. Open on GitHub",
+		const merged = await screen.findByRole("link", { name: /Gone in/ });
+		expect(merged).toHaveAttribute("href", "/pr/acme/api/1");
+		expect(merged).not.toHaveAttribute("target");
+		expect(screen.getByRole("link", { name: /Dropped/ })).toHaveAttribute(
+			"href",
+			"/pr/acme/api/2",
 		);
 		const closed = section("Recently closed");
 		within(closed).getByRole("img", { name: "Merged" });

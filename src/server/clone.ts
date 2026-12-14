@@ -787,6 +787,12 @@ async function defaultBranch(path: string): Promise<string | null> {
  * branch's current tip; it is fetched by OID too when the clone lacks it (a
  * force-push dropped it from the PR).
  *
+ * A merged or closed PR (GitHub's `state`, never ancestry) compares against
+ * GitHub's frozen base (`meta.baseOid`, the base as it was when the PR
+ * ended) in place of the base branch's tip, which a merge commit or a
+ * rebase-and-merge would have moved past the PR's changes (CAR-527); the
+ * tip still when GitHub gave none, or it can't be had.
+ *
  * The refs' fetch is shared (fetchPrRefs): fetchPrs of one clone made
  * while another's fetch runs share the next one, under one repo lock hold.
  * A `prefetched` fetch against the same base stands in for it when it
@@ -860,9 +866,15 @@ export async function fetchPr(
 					: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
 		);
 	}
-	const baseTip = asOf
-		? await baseTipAt(path, baseRef, asOf)
-		: (await runGit(path, ["rev-parse", "--verify", baseRef])).trim();
+	const frozen =
+		!asOf && meta.state !== "OPEN" && meta.baseOid
+			? await frozenBase(path, meta.baseOid, signal)
+			: null;
+	const baseTip =
+		frozen ??
+		(asOf
+			? await baseTipAt(path, baseRef, asOf)
+			: (await runGit(path, ["rev-parse", "--verify", baseRef])).trim());
 	const mergeBase = (
 		await runGit(path, ["merge-base", baseTip, head], {
 			allowFailure: true,
@@ -873,6 +885,26 @@ export async function fetchPr(
 	}
 	noteHead(path, meta.number, head);
 	return { baseTip, head, mergeBase };
+}
+
+/**
+ * A merged or closed PR's frozen base (`baseOid`), when the clone has it
+ * (it normally does: the base branch's history holds it) or it can be
+ * fetched by OID; null otherwise.
+ */
+async function frozenBase(
+	path: string,
+	oid: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const has = () =>
+		runGit(path, ["cat-file", "-e", `${oid}^{commit}`]).then(
+			() => true,
+			() => false,
+		);
+	if (await has()) return oid;
+	await ensureCommit(path, oid, signal);
+	return (await has()) ? oid : null;
 }
 
 /**

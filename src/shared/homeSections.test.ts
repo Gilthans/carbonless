@@ -41,7 +41,6 @@ function row(
 		hidden: null,
 		woke: null,
 		reviews: [],
-		openable: true,
 		...over,
 	};
 }

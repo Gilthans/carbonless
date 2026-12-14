@@ -83,7 +83,6 @@ export function row(over: Partial<HomeRow> = {}): HomeRow {
 		hidden: null,
 		woke: null,
 		reviews: [],
-		openable: true,
 		...over,
 	};
 }

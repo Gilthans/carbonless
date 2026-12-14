@@ -481,8 +481,9 @@ export function createMethodologyRepo(
 				number,
 				url: `https://github.com/acme/widget/pull/${number}`,
 				baseRefName: "main",
-				// GitHub's base oid: the branch's tip (frozen once merged).
-				baseRefOid: mainAt(stage),
+				// GitHub's base oid: the branch's tip, frozen once merged where
+				// it stood before the landing (b2; the merge moved main past it).
+				baseRefOid: merged ? b2 : mainAt(stage),
 				headRefOid: stage === "opened" ? p1b : updated,
 				state: merged ? "MERGED" : "OPEN",
 				mergeable: merged ? "UNKNOWN" : "MERGEABLE",

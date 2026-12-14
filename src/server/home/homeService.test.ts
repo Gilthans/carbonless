@@ -235,12 +235,10 @@ describe("HomeService", () => {
 		expect(view.viewerError).toBe(null);
 		expect(row(view, 2)?.section).toBe("turn");
 		expect(row(view, 5)).toMatchObject({
-			openable: false,
 			state: "MERGED",
 			attention: { holders: [] },
 		});
 		expect(row(view, 2)).toMatchObject({
-			openable: true,
 			attention: {
 				holders: [
 					{

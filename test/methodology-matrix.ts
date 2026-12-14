@@ -56,7 +56,7 @@ import { settleGh } from "./settle-gh";
 /**
  * The git-methodology matrix (docs/git-methodology.md): however the PR branch
  * was kept current and however the PR landed, carbonless shows the PR's own
- * changes, refuses only what GitHub says is merged, and keeps a started
+ * changes, opens a merged one on its changes as it ended, and keeps a started
  * review pinned.
  *
  * One test file per way of keeping the branch current
@@ -284,7 +284,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 	it(
 		m.landing === "open"
 			? "keeps showing a PR that is still open"
-			: "refuses an unstarted review once GitHub says merged; an open session keeps its snapshot",
+			: "opens an unstarted review once GitHub says merged, on the PR's own changes against GitHub's frozen base; an open session keeps its snapshot",
 		async () => {
 			stage("updated");
 			const s = await open();
@@ -296,13 +296,11 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				patchset: null,
 			});
 			expectPrOwnChanges(s, "updated");
-			if (m.landing === "open") {
-				expectPrOwnChanges(await open(), "updated");
-			} else {
-				await expect(open()).rejects.toThrow(
-					`PR ${ARG} is already merged; nothing to review`,
-				);
-			}
+			const again = await open();
+			expectPrOwnChanges(again, "updated");
+			expect(again.info().ended?.state ?? null).toBe(
+				m.landing === "open" ? null : "MERGED",
+			);
 		},
 	);
 
@@ -376,11 +374,10 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		});
 		expectPrOwnChanges(again, pinnedStage);
 		expect((await again.review()).progress.clusters.reviewed).toBe(1);
-		if (m.landing === "open") {
-			expect((await open()).info().patchset).toBeNull();
-		} else {
-			await expect(open()).rejects.toThrow("already merged");
-		}
+		// The PR's own review, never started, opens too, merged or not.
+		const own = await open();
+		expect(own.info().patchset).toBeNull();
+		expectPrOwnChanges(own, "updated");
 	});
 
 	it("builds thread code from the clone: the PR's own diff at each comment's commit, through the update and the landing", async () => {

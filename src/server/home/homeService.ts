@@ -870,7 +870,6 @@ export class HomeService {
 			hidden,
 			woke: wokeOf(annotations, pr, now),
 			reviews,
-			openable: pr.state === "OPEN" || reviews.length > 0,
 		};
 	}
 

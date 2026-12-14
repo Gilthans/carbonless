@@ -600,6 +600,18 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+**A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
+"A merged PR should still be viewable, with a big banner (like the merge
+one)"). Its review opens from Home (every row links to its review, never
+to GitHub) and from `crb <pr>`, started or not: a started one on its patch
+set, an unstarted one on the PR as it ended (GitHub's frozen
+`baseRefOid`, `docs/git-methodology.md`). Marks, replies and the verdict
+work as on an open PR. A big banner at the top of every page of the
+review, styled like the merge block and in the page (it pushes the page
+down, never covers the header), says Merged, by whom and when, or Closed
+and when, from GitHub's PR state; none while open or as of a cutoff
+(`src/web/merge/EndedBanner.tsx`).
+
 Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
