@@ -413,7 +413,7 @@ export async function findThread(
 	}
 	const record =
 		target.started(clientId) ?? (await findStarted(target, clientId));
-	return record ? answer(target, clientId, record) : null;
+	return record ? answer(target, clientId, record, false) : null;
 }
 
 /**
