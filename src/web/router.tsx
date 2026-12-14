@@ -107,7 +107,7 @@ function ReviewRoot() {
 	);
 	if (!bound) return null;
 	const error = session.error instanceof ApiError ? session.error : null;
-	// No such review, or one its PR now refuses (merged, closed): say why.
+	// No such review, or one the server refuses (no such PR, gh logged out): say why.
 	if (error && [404, 409, 410].includes(error.status)) {
 		return (
 			<main className="mx-auto min-h-screen max-w-5xl px-4 py-6 font-sans sm:px-6">

@@ -423,21 +423,14 @@ interface PlacingJob {
 }
 
 /**
- * Why a PR has no review to open: merged, closed (reopening it on GitHub is
- * the way back), or, for an open PR, that its review couldn't be read.
+ * Why a PR's review can't be opened: it couldn't be read (an earlier review
+ * of another PR, or one with nothing started). A merged or closed PR is
+ * never a reason (CAR-527).
  */
 export function refusal(
-	meta: Pick<PrMeta, "owner" | "repo" | "number" | "state">,
+	meta: Pick<PrMeta, "owner" | "repo" | "number">,
 ): string {
-	const pr = `PR ${meta.owner}/${meta.repo}#${meta.number}`;
-	switch (meta.state) {
-		case "MERGED":
-			return `${pr} is already merged; nothing to review`;
-		case "CLOSED":
-			return `${pr} is closed; reopen it on GitHub to review`;
-		default:
-			return `Could not open the review of ${pr}`;
-	}
+	return `Could not open the review of PR ${meta.owner}/${meta.repo}#${meta.number}`;
 }
 
 /**
@@ -918,25 +911,24 @@ export class Session {
 		// base (docs/git-methodology.md). As of a cutoff, meta says OPEN.
 		const over = meta.state !== "OPEN";
 		const reviews = new ReviewService(new RefStore(repo));
-		// A started review stays open once the PR is merged or closed; an
-		// unstarted one has nothing left to show, so don't create it. A
-		// pinned head has a review of its own: progress on the PR's review is
-		// pinned on its own patch set's head.
+		// A merged or closed PR's review opens like an open one's (CAR-527):
+		// a started one on its patch set, an unstarted one on the PR as it
+		// ended (fetchPr's frozen base). A pinned head has a review of its
+		// own: progress on the PR's review is pinned on its own patch set's
+		// head.
 		const view = { asOf, head: pinned ?? undefined };
 		// An earlier review a Reset to preset left behind (CAR-334): read-only.
 		const reviewId = options.review
 			? (await reviews.storedReview(options.review))?.key === prKey(meta)
 				? options.review
 				: null
-			: over
-				? await reviews.findReview(meta, view)
-				: await reviews.findOrCreateReview(meta, viewer, view);
+			: await reviews.findOrCreateReview(meta, viewer, view);
 		let state =
 			reviewId === null ? null : await reviews.getPatchsets(reviewId, viewer);
 		if (
 			reviewId === null ||
 			state === null ||
-			((over || options.review) && !state.patchset)
+			(options.review && !state.patchset)
 		) {
 			throw new Error(refusal(meta));
 		}
@@ -1095,10 +1087,18 @@ export class Session {
 		return this.#meta;
 	}
 
+	/** info().ended: GitHub's state, never history; as of a cutoff, open. */
+	#ended(): SessionInfo["ended"] {
+		const { state, endedAt, mergedBy } = this.#meta;
+		if (state === "OPEN" || this.options.asOf) return null;
+		return { state, at: endedAt ?? null, by: mergedBy ?? null };
+	}
+
 	info(): SessionInfo {
 		const { owner, repo, number, title, url, headOid } = this.#meta;
 		return {
 			pr: { owner, repo, number, title, url },
+			ended: this.#ended(),
 			viewer: this.viewer,
 			viewerAvatarUrl: this.#viewerAvatarUrl,
 			snapshotHead: this.#snapshot.head,
@@ -4084,10 +4084,10 @@ export class Session {
 				});
 				this.#setMeta(seq, meta);
 				const progress = await this.#progress();
-				// An unstarted review of a merged or closed PR has nothing to move
-				// to (a merge commit empties the comparison): keep the current
-				// snapshot (headMoved tells the UI). An open PR always moves, even
-				// to an empty comparison.
+				// An unstarted review of a merged or closed PR keeps the snapshot it
+				// opened on (headMoved tells the UI): the PR is over, its head no
+				// longer moves the review. An open PR always moves, even to an
+				// empty comparison.
 				if (!progress.patchset && meta.state !== "OPEN") {
 					this.#patchset = null;
 					this.#head = null;

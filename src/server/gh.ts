@@ -30,7 +30,7 @@ export interface PrMeta {
 	baseBranch: string;
 	/**
 	 * The commit GitHub takes the PR's base at (`baseRefOid`: the branch's
-	 * tip while open, frozen once merged or closed); absent if GitHub gave
+	 * base as of the PR's last update, kept once it's merged or closed); absent if GitHub gave
 	 * none.
 	 */
 	baseOid?: string;
@@ -39,6 +39,13 @@ export interface PrMeta {
 	headRepo: string;
 	headOid: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
+	/**
+	 * When a merged or closed PR ended (GitHub's `mergedAt`, else
+	 * `closedAt`), and who merged it (`mergedBy`); absent when GitHub gave
+	 * none (CAR-527's banner).
+	 */
+	endedAt?: string;
+	mergedBy?: string;
 	/**
 	 * The body's preset marker (CAR-334), when it has one; the body itself
 	 * isn't kept.
@@ -462,7 +469,7 @@ export async function fetchPrMeta(
 	const v = rec(
 		await prView(
 			ref,
-			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
+			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner,mergedAt,mergedBy,closedAt",
 			read,
 		),
 	);
@@ -492,6 +499,17 @@ export async function fetchPrMeta(
 		throw new GhError("gh returned an unexpected response for the PR");
 	}
 	const preset = parsePresetMarker(typeof v.body === "string" ? v.body : null);
+	const state: PrMeta["state"] =
+		v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN";
+	const isoOf = (t: unknown) =>
+		typeof t === "string" && !Number.isNaN(Date.parse(t)) ? t : undefined;
+	const endedAt =
+		(state === "MERGED" ? isoOf(v.mergedAt) : undefined) ?? isoOf(v.closedAt);
+	const mergedLogin = rec(v.mergedBy).login;
+	const mergedBy =
+		typeof mergedLogin === "string" && mergedLogin !== ""
+			? mergedLogin
+			: undefined;
 	return {
 		owner,
 		repo,
@@ -505,7 +523,9 @@ export async function fetchPrMeta(
 		headBranch: headRefName,
 		headRepo,
 		headOid: headRefOid,
-		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
+		state,
+		...(state !== "OPEN" && endedAt ? { endedAt } : {}),
+		...(state === "MERGED" && mergedBy ? { mergedBy } : {}),
 		...(preset ? { preset } : {}),
 		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
