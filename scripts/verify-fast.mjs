@@ -411,6 +411,8 @@ const E2E_MAP = [
 	[/^test\/methodology-fixture\.ts$/, ["methodology"]],
 	// Only src/cli.test.ts preloads it.
 	[/^test\/module-log\.mjs$/, []],
+	// The CPU-ratio helpers: unit tests' alone.
+	[/^test\/cpu\.ts$/, []],
 	[/^e2e\/files-ui\.ts$/, ["files", "sticky", "mobile", "gutter-pin"]],
 	[
 		/^e2e\/agent-ui\.ts$/,
