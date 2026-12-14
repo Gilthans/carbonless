@@ -570,7 +570,9 @@ export const test = base.extend<
 		async ({ page }, use) => {
 			// The fake gh's avatars (test/fake-gh/scenario.ts) are on a host
 			// that doesn't resolve: every page gets a plain disc for them (a
-			// test's own route wins).
+			// test's own route wins). Routing turns off the browser's HTTP
+			// cache (Playwright), so every test's page loads without it: a
+			// test of browser caching needs a page of its own, unrouted.
 			await page.route("https://avatars.example/**", (route) =>
 				route.fulfill({ contentType: "image/svg+xml", body: AVATAR_SVG }),
 			);

@@ -869,14 +869,15 @@ export class Session {
 		// Independent reads: at once (each gh call is a few hundred ms). The
 		// login is the server's (ViewerCache), read only when it has none.
 		let metaAt = 0;
-		const viewers = options.viewers ?? new ViewerCache();
-		const [viewer, prMeta] = await Promise.all([
-			viewers.slug(),
-			fetchPrMeta(ref).then((m) => {
-				metaAt = Date.now();
-				return m;
-			}),
-		]);
+		// The slug and avatar from one read: the same account's, no second call.
+		const [{ slug: viewer, avatarUrl: viewerAvatarUrl }, prMeta] =
+			await Promise.all([
+				(options.viewers ?? new ViewerCache()).me(),
+				fetchPrMeta(ref).then((m) => {
+					metaAt = Date.now();
+					return m;
+				}),
+			]);
 		const { asOf } = options;
 		let meta = prMeta;
 		if (asOf) {
@@ -1011,11 +1012,7 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
-		// The login's avatar, from the same kept read as its slug (no gh call).
-		session.#viewerAvatarUrl = await viewers.get().then(
-			(p) => p.avatarUrl,
-			() => "",
-		);
+		session.#viewerAvatarUrl = viewerAvatarUrl;
 		// The banner's facts: from the tags whenever the review holds any,
 		// whatever the marker, the PR's state or the config say now.
 		session.#presetMarker = presetOn && meta.preset ? meta.preset : null;

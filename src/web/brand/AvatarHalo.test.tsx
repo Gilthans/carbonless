@@ -111,6 +111,27 @@ describe("AvatarHalo", () => {
 		expect(box.style.height).toBe("16px");
 	});
 
+	it("Home's avatar: GitHub's image; a non-http URL refused, the initials instead (CAR-529)", () => {
+		render(
+			<RowAvatar
+				person={{ login: "noa", avatarUrl: "https://a.example/noa" }}
+			/>,
+		);
+		expect(
+			screen
+				.getByTestId("avatar-noa")
+				.querySelector("img")
+				?.getAttribute("src"),
+		).toBe("https://a.example/noa");
+		cleanup();
+		render(
+			<RowAvatar person={{ login: "noa", avatarUrl: "javascript:alert(1)" }} />,
+		);
+		const avatar = screen.getByTestId("avatar-noa");
+		expect(avatar.querySelector("img")).toBeNull();
+		expect(avatar.textContent).toBe("NO");
+	});
+
 	it("Home's avatar: flourishes, or none where halo is false (chips)", () => {
 		render(<RowAvatar person={{ login: "noa", avatarUrl: "" }} halo={false} />);
 		expect(screen.queryByTestId("avatar-halo")).toBeNull();

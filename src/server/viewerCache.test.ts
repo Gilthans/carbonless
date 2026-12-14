@@ -61,6 +61,12 @@ describe("ViewerCache", () => {
 		expect(c.reads()).toBe(2);
 	});
 
+	it("gives the slug and the avatar from one read (CAR-529)", async () => {
+		const c = counted();
+		expect(await c.cache.me()).toEqual({ slug: "octo-cat", avatarUrl: "a" });
+		expect(c.reads()).toBe(1);
+	});
+
 	it("reads again after forget()", async () => {
 		const c = counted();
 		await c.cache.get();

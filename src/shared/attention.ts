@@ -56,8 +56,9 @@ export interface PrAttention {
 	 */
 	refreshing?: true;
 	/**
-	 * GitHub avatars of the people above, by lowercased login (teams by
-	 * `org/slug`): what the page draws them with (CAR-529).
+	 * Everyone the PR's facts list with their GitHub avatar (the author,
+	 * requested reviewers and teams, reviewers, other actors), by lowercased
+	 * login (teams by `org/slug`): what the page draws them with (CAR-529).
 	 */
 	people?: Record<string, Person>;
 }
