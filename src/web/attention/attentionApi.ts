@@ -3,7 +3,8 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import type { PrAttention } from "../../shared/attention";
+import { type PrAttention, sameLogin } from "../../shared/attention";
+import type { Person } from "../../shared/home";
 import { fetchJson } from "../api";
 
 /** A PR's path under `/api/attention`. */
@@ -99,4 +100,27 @@ export function passTurn(
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(line),
 	});
+}
+
+/**
+ * Avatars for a PR's attention set on its review page (CAR-529): Home's
+ * row when Home read the PR, the set's own (GitHub's, with every read),
+ * and the viewer's from the session. A login none of them knows draws its
+ * initial.
+ */
+export function prPeople(
+	home: Record<string, Person> | undefined,
+	attention: Pick<PrAttention, "people"> | undefined,
+	viewer: Person | undefined,
+): Record<string, Person> {
+	const out: Record<string, Person> = { ...home, ...attention?.people };
+	if (!viewer?.login || !viewer.avatarUrl) return out;
+	let known = false;
+	for (const [k, p] of Object.entries(out)) {
+		if (!sameLogin(k, viewer.login)) continue;
+		known = true;
+		if (!p.avatarUrl) out[k] = { ...p, avatarUrl: viewer.avatarUrl };
+	}
+	if (!known) out[viewer.login.toLowerCase()] = viewer;
+	return out;
 }

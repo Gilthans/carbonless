@@ -155,6 +155,15 @@ describe("Session", () => {
 		return key;
 	};
 
+	it("gives the viewer's GitHub avatar beside their login (CAR-529)", async () => {
+		pr.scenario({
+			user: { login: "Octo_Cat", avatarUrl: "https://avatars.example/octo" },
+		});
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.info().viewer).toBe("octo-cat");
+		expect(s.info().viewerAvatarUrl).toBe("https://avatars.example/octo");
+	});
+
 	it("opens a PR on merge-base → head with no patch set", async () => {
 		const s = await Session.open(pr.arg, process.cwd());
 		expect(s.info()).toEqual({
@@ -166,6 +175,7 @@ describe("Session", () => {
 				url: "https://github.com/acme/widget/pull/12",
 			},
 			viewer: "octo-cat",
+			viewerAvatarUrl: "",
 			snapshotHead: pr.head(),
 			snapshotBase: pr.mergeBase,
 			currentHead: pr.head(),

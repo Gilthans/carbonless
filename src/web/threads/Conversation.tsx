@@ -180,7 +180,8 @@ function useSending(
 	comments: ThreadComment[] | undefined,
 ): ThreadComment[] {
 	const sending = useThreadWrites().threads.get(threadId)?.replies ?? [];
-	const viewer = useQuery({ ...sessionQuery, enabled: false }).data?.viewer;
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const viewer = session?.viewer;
 	const clean = (t: string) => t.replace(/\s+$/, "");
 	return sending
 		.filter(
@@ -197,7 +198,7 @@ function useSending(
 			id: "",
 			author: viewer ?? "you",
 			bot: false,
-			avatarUrl: "",
+			avatarUrl: session?.viewerAvatarUrl ?? "",
 			publishedAt: null,
 			pending: false,
 			html: "",

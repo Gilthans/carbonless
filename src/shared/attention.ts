@@ -5,6 +5,8 @@
  * Spec: docs/superpowers/specs/2026-11-12-attention-set-design.md.
  */
 
+import type { Person } from "./home.js";
+
 /** Why a holder holds the set. */
 export type AttentionKind =
 	| "requested"
@@ -53,6 +55,11 @@ export interface PrAttention {
 	 * `GET /api/attention/…`); `?fresh=1` waits for that read.
 	 */
 	refreshing?: true;
+	/**
+	 * GitHub avatars of the people above, by lowercased login (teams by
+	 * `org/slug`): what the page draws them with (CAR-529).
+	 */
+	people?: Record<string, Person>;
 }
 
 /**

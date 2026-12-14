@@ -1411,6 +1411,8 @@ export interface SessionInfo {
 	};
 	/** The reviewer's slug. */
 	viewer: string;
+	/** The reviewer's GitHub avatar (gh's login); "" when unknown. */
+	viewerAvatarUrl?: string;
 	/** Head of the snapshot being reviewed (the patch set's, once started). */
 	snapshotHead: string;
 	/**

@@ -203,6 +203,35 @@ test("select a span and comment: it posts, and the span is painted after a reloa
 	await expect(row(again, "RIGHT", 3)).toHaveAttribute("data-commented", "");
 });
 
+test("the composer shows the viewer's GitHub avatar, not their initial (CAR-529)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const avatar = "https://avatars.example/Octo_Cat";
+	p.editScenario((sc) => {
+		sc.user = { login: "Octo_Cat", avatarUrl: avatar };
+	});
+	// The avatar, served here: a tiny grey PNG, never the network.
+	await page.route("https://avatars.example/**", (route) =>
+		route.fulfill({ contentType: "image/png", body: PNG }),
+	);
+	const s = await startCrb();
+	const section = await openFile(page, s.url, GREET);
+	await selectText(page, GREET, 3, 16, 27);
+	await bar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = section.getByTestId("new-thread");
+	await expect(composer.getByTestId("avatar")).toHaveAttribute("src", avatar);
+	await expect(composer.getByTestId("avatar-fallback")).toHaveCount(0);
+});
+
+/** A 1x1 grey PNG. */
+const PNG = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN4+/btfwAJdAPyRIT0OQAAAABJRU5ErkJggg==",
+	"base64",
+);
+
 test("pick lines by their numbers and comment on them", async ({
 	page,
 	pr,
