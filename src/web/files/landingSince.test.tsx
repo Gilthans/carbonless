@@ -12,8 +12,9 @@ import type {
 import { sessionQuery } from "../api";
 import { contextRanges } from "./contextRanges";
 import { DiffBody } from "./DiffBody";
-import { type Landing, landingRow } from "./landing";
-import { sinceLeft } from "./threadPlacement";
+import { earlierRow, type Landing, landingRow } from "./landing";
+import { goneFileView } from "./since";
+import { sinceEarlier, sinceLeft } from "./threadPlacement";
 
 vi.mock("./highlight", () => ({
 	languageFor: () => null,
@@ -131,14 +132,60 @@ describe("landingRow: a link's line on the view's rows", () => {
 	});
 });
 
-function renderSince(landing: Landing) {
+/*
+ * A gone file (CAR-515): PS1 rewrote line 3, the head puts the base back,
+ * so the full diff hasn't the file (no clusters) and the since view shows
+ * PS1's line 3 removed (PS1's own: psNo) and the base's back; the lines
+ * around it PS1 left alone (psKept).
+ */
+const goneHunks: FileHunks = {
+	newLineCount: 6,
+	hunks: [
+		{
+			oldStart: 1,
+			oldCount: 6,
+			newStart: 1,
+			newCount: 6,
+			lines: [
+				line("context", 2, 2, "g one", { psKept: 2 }),
+				line("del", 3, undefined, "ps1's three", { baseNo: null, psNo: 3 }),
+				line("add", undefined, 3, "g three"),
+				line("context", 4, 4, "g four", { psKept: 4 }),
+			],
+		},
+	],
+	pieces: [],
+};
+const gone = goneFileView({ index: 0, path: PATH });
+
+describe("a gone file's rows for a landing (CAR-515)", () => {
+	const left = sinceLeft(gone.clusters, goneHunks.hunks);
+	const early = sinceEarlier(H1, goneHunks.hunks);
+
+	it("a head (RIGHT) line: its row; a base line: the same line (the file is the base's)", () => {
+		expect(landingRow("RIGHT", 4, left)).toEqual({ old: false, line: 4 });
+		expect(landingRow("LEFT", 4, left)).toEqual({ old: false, line: 4 });
+	});
+
+	it("a line only PS1 had, on its commit: its removed row", () => {
+		expect(earlierRow({ side: "RIGHT", line: 3, commit: H1 }, early)).toEqual({
+			old: true,
+			line: 3,
+		});
+	});
+});
+
+function renderSince(
+	landing: Landing,
+	of: { file: FileView; hunks: FileHunks } = { file, hunks: sinceHunks },
+) {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: RequestInfo | URL) => {
 			const url = new URL(String(input), "http://test");
 			const body =
 				url.pathname === "/api/files/0/hunks"
-					? sinceHunks
+					? of.hunks
 					: url.pathname === "/api/comments"
 						? { threads: [] }
 						: {};
@@ -156,7 +203,7 @@ function renderSince(landing: Landing) {
 			{inRouter(() => (
 				<section data-path={PATH}>
 					<DiffBody
-						file={file}
+						file={of.file}
 						revision="r2"
 						onToggle={vi.fn()}
 						onCrossOff={vi.fn()}
@@ -269,6 +316,8 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 		expect(row).toHaveAttribute("data-old-no", "2");
 		expect(row).toHaveTextContent("branch's own");
 		expect(screen.queryByTestId("landing-hint")).toBeNull();
+		// Picked, as any landing's line (CAR-515).
+		await vi.waitFor(() => expect(row).toHaveAttribute("data-picked", "true"));
 	});
 
 	it("a moved link on another commit still says so", async () => {
@@ -276,6 +325,45 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 		await screen.findByText("new four");
 		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
 			"Line 2 is from another commit",
+		);
+		expect(landedRow()).toBeNull();
+	});
+});
+
+describe("a gone file lands a link on its line (CAR-515)", () => {
+	const at = (n: number, more: Partial<Landing> = {}): Landing => ({
+		path: PATH,
+		line: n,
+		side: "RIGHT",
+		index: 0,
+		seq: 1,
+		...more,
+	});
+	const of = { file: gone, hunks: goneHunks };
+
+	it("a head line: its row, picked", async () => {
+		renderSince(at(4), of);
+		await screen.findByText("g four");
+		const row = await vi.waitFor(() => landedRow() ?? Promise.reject());
+		expect(row).toHaveAttribute("data-new-no", "4");
+		await vi.waitFor(() => expect(row).toHaveAttribute("data-picked", "true"));
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("a line only the compared patch set had: its removed row, picked", async () => {
+		renderSince(at(3, { moved: true, commit: H1 }), of);
+		await screen.findByText("g four");
+		const row = await vi.waitFor(() => landedRow() ?? Promise.reject());
+		expect(row).toHaveAttribute("data-old-no", "3");
+		expect(row).toHaveTextContent("ps1's three");
+		await vi.waitFor(() => expect(row).toHaveAttribute("data-picked", "true"));
+	});
+
+	it("a line the file doesn't show: the hint", async () => {
+		renderSince(at(40), of);
+		await screen.findByText("g four");
+		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
+			"Line 40 isn't in this view",
 		);
 		expect(landedRow()).toBeNull();
 	});
