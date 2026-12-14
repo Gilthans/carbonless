@@ -1705,6 +1705,18 @@ export class ThreadWrites {
 const pages = new WeakMap<QueryClient, ThreadWrites>();
 
 /**
+ * GitHub took a write that can change whether the PR may merge (CAR-526):
+ * the merge facts are read again. A read still out was asked before the
+ * write, so it is cancelled first, never joined (an invalidation joins one
+ * while no facts are in yet); the facts on screen stay while it reads.
+ */
+function rereadMerge(client: QueryClient): void {
+	void client
+		.cancelQueries({ queryKey: mergeQuery.queryKey })
+		.then(() => client.invalidateQueries({ queryKey: mergeQuery.queryKey }));
+}
+
+/**
  * GitHub's answer to a write, into what the page shows: the thread in
  * every read's thread lists (card, bubble, dot) and its comments
  * (commentsQuery), the read on screen included when they weren't read yet.
@@ -1786,7 +1798,7 @@ export function addThread(client: QueryClient, answer: NewThreadAnswer): void {
 	void client.invalidateQueries({ queryKey: verdictQuery.queryKey });
 	// One more open conversation: a PR whose base requires conversations
 	// resolved can't merge now (CAR-526).
-	void client.invalidateQueries({ queryKey: mergeQuery.queryKey });
+	rereadMerge(client);
 	// Made on another commit than the snapshot's (an earlier patch set's,
 	// CAR-233): placed anew (the server computes the placements again), so
 	// every view shows it, never only the since view.
@@ -1958,7 +1970,7 @@ export function applyVerdict(client: QueryClient, answer: VerdictAnswer): void {
 	void client.invalidateQueries({ queryKey: verdictQuery.queryKey });
 	void client.invalidateQueries({ queryKey: ["timeline"] });
 	// A review can unblock the merge, or block it (CAR-526).
-	void client.invalidateQueries({ queryKey: mergeQuery.queryKey });
+	rereadMerge(client);
 	// A verdict on a head that was no patch set yet started one (the
 	// graph's new dot, its carried marks).
 	void client.invalidateQueries({ queryKey: sessionQuery.queryKey });
@@ -2005,8 +2017,7 @@ export function threadWritesFor(client: QueryClient): ThreadWrites {
 			// The merge block shows (or goes) without a reload once a resolve
 			// leaves no conversation open, or opens one (CAR-526). The facts
 			// on screen stay while they're read again.
-			mergeMayChange: () =>
-				void client.invalidateQueries({ queryKey: mergeQuery.queryKey }),
+			mergeMayChange: () => rereadMerge(client),
 			gone: (threadId) => dropThread(client, threadId),
 			theirs: (threadId, comment) => applyComment(client, threadId, comment),
 			drafts: draftsFor(client),

@@ -754,7 +754,7 @@ test("resolving the last open conversation shows the block without a reload; unr
 	const before = reads();
 	await thread.getByRole("button", { name: "Resolve" }).click();
 	await expect.poll(isResolved).toBe(true);
-	await expect.poll(reads).toBe(before + 1);
+	await expect.poll(reads).toBeGreaterThan(before);
 	await expect(bar(page)).toHaveCount(0);
 	release(p.scenarioPath, "mergeFacts");
 	await expect(bar(page)).toHaveAccessibleName("Ready to merge");
@@ -769,7 +769,7 @@ test("resolving the last open conversation shows the block without a reload; unr
 		.click();
 	await thread.getByRole("button", { name: "Unresolve" }).click();
 	await expect.poll(isResolved).toBe(false);
-	await expect.poll(reads).toBe(again + 1);
+	await expect.poll(reads).toBeGreaterThan(again);
 	await expect(bar(page)).toHaveAccessibleName("Ready to merge");
 	await expect(mergeButton(page)).toBeVisible();
 	release(p.scenarioPath, "mergeFacts");

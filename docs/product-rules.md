@@ -621,6 +621,10 @@ head branch (`deleteRef`), each on one press of its button
   thread, a thread deleted with its last comment (a base requiring
   conversations resolved), and a verdict. Not a reply or an edit, which
   leave it as it was. The facts on screen stay while it is read again.
+  One read is enough: GitHub answers the new merge state on the first read
+  after the write (a base requiring conversation resolution, 2026-12-14:
+  CLEAN about 0.5 s after the resolve answered, BLOCKED as soon after an
+  unresolve or a new thread, never a stale state or UNKNOWN in between).
   Never as of a cutoff or as `--viewer` someone else; a
   failed read shows nothing. Pages of the review asking at once share
   one GitHub read, but never one that started before such a write; once the PR is closed, or merged with nothing

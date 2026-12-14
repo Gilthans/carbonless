@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
 	EditRequest,
@@ -1619,6 +1619,29 @@ describe("merge facts after a write (CAR-526)", () => {
 		expect(mergeChecks).toBe(1);
 	});
 
+	it("a merge read still out from before the write (no facts yet) is never joined: it is asked again", async () => {
+		const client = new QueryClient();
+		let asked = 0;
+		const observer = new QueryObserver(client, {
+			...mergeQuery,
+			// The page's first read, out at GitHub until the test ends.
+			queryFn: () => {
+				asked++;
+				return new Promise<never>(() => {});
+			},
+		});
+		const unsubscribe = observer.subscribe(() => {});
+		await flush();
+		expect(asked).toBe(1);
+		addThread(client, {
+			thread: { id: "N1", author: "octo", resolved: false } as ReviewThread,
+			comments: { threadId: "N1", comments: [] },
+		});
+		await flush();
+		expect(asked).toBe(2);
+		unsubscribe();
+	});
+
 	it("the page's writes invalidate the merge read once GitHub answered a resolve, and on a new thread", async () => {
 		let answer: (r: Response) => void = () => {};
 		vi.stubGlobal(
@@ -1650,6 +1673,6 @@ describe("merge facts after a write (CAR-526)", () => {
 			thread: { id: "N1", author: "octo", resolved: false } as ReviewThread,
 			comments: { threadId: "N1", comments: [] },
 		});
-		expect(merge()).toBe(true);
+		await vi.waitFor(() => expect(merge()).toBe(true));
 	});
 });

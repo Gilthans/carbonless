@@ -3245,23 +3245,26 @@ export class Session {
 		req: VerdictRequest,
 		handoff?: HandoffDeps,
 	): Promise<VerdictAnswer> {
-		return this.#threadExclusive(VERDICTS, async () => {
-			// A verdict on the PR's head past the latest patch set (Approve
-			// again on it): its snapshot, built if no view or answer has yet,
-			// so the verdict starts its patch set.
-			// Null as of a cutoff or pinned. A failed build leaves the
-			// verdict's own check to refuse it (stale).
-			if (this.#head?.oid === req.commit) {
-				await this.#headSnapshot(req.commit).catch(() => {});
-			}
-			return submitVerdict(
-				{
-					...this.#verdictTarget(req.commit),
-					...(handoff ? { handoff } : {}),
-				},
-				req,
-			);
-		});
+		// A review can unblock the merge (a required approval), or block it.
+		return this.#mergeAffecting(
+			this.#threadExclusive(VERDICTS, async () => {
+				// A verdict on the PR's head past the latest patch set (Approve
+				// again on it): its snapshot, built if no view or answer has yet,
+				// so the verdict starts its patch set.
+				// Null as of a cutoff or pinned. A failed build leaves the
+				// verdict's own check to refuse it (stale).
+				if (this.#head?.oid === req.commit) {
+					await this.#headSnapshot(req.commit).catch(() => {});
+				}
+				return submitVerdict(
+					{
+						...this.#verdictTarget(req.commit),
+						...(handoff ? { handoff } : {}),
+					},
+					req,
+				);
+			}),
+		);
 	}
 
 	/**
@@ -3292,8 +3295,8 @@ export class Session {
 	#mergeRead: Promise<MergeFacts> | null = null;
 
 	/**
-	 * A thread write that can change whether the PR may merge (a required
-	 * conversation resolution, CAR-526): once it's settled, the page's next
+	 * A write that can change whether the PR may merge (a required
+	 * conversation resolution or approval, CAR-526): once it's settled, the page's next
 	 * merge read asks GitHub anew instead of joining one that started
 	 * before GitHub had it.
 	 */
