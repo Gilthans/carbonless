@@ -923,8 +923,8 @@ function IsItReady({
 }
 
 /**
- * One row of chips: draft, conflicts and a CI summary. A CI chip opens the
- * list of checks, failing first.
+ * One row of chips: draft, conflicts (open PRs only) and a CI summary. A CI
+ * chip opens the list of checks, failing first.
  */
 function Checks({ pr }: { pr: PrOverview }) {
 	const [open, setOpen] = useState(false);
@@ -1016,9 +1016,12 @@ function Checks({ pr }: { pr: PrOverview }) {
 							</Chip>
 						</li>
 					)}
-					<li>
-						<ConflictsChip pr={pr} />
-					</li>
+					{/* Merged or closed (GitHub's state): nothing left to conflict. */}
+					{pr.state === "OPEN" && (
+						<li>
+							<ConflictsChip pr={pr} />
+						</li>
+					)}
 					{ci.map((chip, i) => (
 						// Fixed order: failing, pending, passing.
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
