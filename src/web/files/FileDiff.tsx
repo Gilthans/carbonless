@@ -128,11 +128,7 @@ import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
 import { isStale } from "./stateSync";
-import {
-	ChangeCount,
-	fileProgress as fileStatus,
-	lineCount,
-} from "./status";
+import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
 import { ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
