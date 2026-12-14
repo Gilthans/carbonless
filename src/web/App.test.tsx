@@ -1251,6 +1251,27 @@ describe("OverviewPage", () => {
 		).toEqual(["Conflicts unknown", "No checks"]);
 	});
 
+	it("shows no conflicts chip on a merged or closed PR (GitHub's state)", async () => {
+		for (const [state, mergeable] of [
+			["MERGED", "UNKNOWN"],
+			["MERGED", "MERGEABLE"],
+			["CLOSED", "UNKNOWN"],
+			["CLOSED", "CONFLICTING"],
+		] as const) {
+			renderApp({
+				"/api/overview": ok({ ...overview, state, mergeable, checks: [] }),
+			});
+			const ready = await screen.findByRole("region", { name: "Is it ready" });
+			expect(
+				within(within(ready).getByRole("list", { name: "Readiness" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+				`${state} ${mergeable}`,
+			).toEqual(["No checks"]);
+			cleanup();
+		}
+	});
+
 	it("explains a chip in a tooltip on focus", async () => {
 		renderApp();
 		const ready = await screen.findByRole("region", { name: "Is it ready" });
