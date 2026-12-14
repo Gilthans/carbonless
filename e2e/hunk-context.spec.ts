@@ -335,3 +335,91 @@ test("on a phone a cut heading scrolls sideways in place, and only a tap loads",
 	await expect(line(section, 34)).toHaveCount(0);
 	await expectNoPageOverflow(page);
 });
+
+// CAR-384: a long function name over a hunk whose code is wider than the
+// screen, so the diff scrolls sideways. Lines 1 and 34 change: the hidden
+// row between their hunks (5–30) is headed by the component (line 3), clear
+// of the file bubble on the diff's first row.
+const PAGE = "src/page.tsx";
+const COMPONENT =
+	"export default function OrganizationPageWithAVeryLongDescriptiveName({ organization, members, invitations }: Props) {";
+const pageBase = [
+	"import React from 'react';",
+	"",
+	COMPONENT,
+	...Array.from({ length: 30 }, (_, i) => `  const v${i + 1} = ${i + 1};`),
+	`  const wide = [${Array.from({ length: 40 }, (_, i) => `"item-${i + 1}"`).join(", ")}];`,
+	...Array.from({ length: 10 }, (_, i) => `  const w${i + 1} = ${i + 1};`),
+	"}",
+];
+const wideFixture: PrOptions = {
+	base: { [PAGE]: text(pageBase) },
+	files: [
+		{
+			message: "Touch the wide line",
+			files: {
+				[PAGE]: text(
+					pageBase.map((l, i) =>
+						[1, 34].includes(i + 1) ? `${l} // changed` : l,
+					),
+				),
+			},
+		},
+	],
+};
+
+test("scrolled sideways, a hidden-lines row keeps its label and function name in view", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	await pr(wideFixture);
+	const s = await startCrb();
+	// Narrow enough to cut the name: 360 on a phone, a narrow window else.
+	await page.setViewportSize({ width: isMobile ? 360 : 640, height: 780 });
+	await openFiles(page, s.url);
+	const section = fileSection(page, PAGE);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const gap = gapRow(section, "hidden lines").first();
+	const heading = gap.getByTestId("hunk-heading");
+	// git's heading (cut at 80 bytes, as GitHub shows it) is the heading's
+	// whole text, so its accessible name; on screen it is cut by the row.
+	const NAME = COMPONENT.slice(0, 80);
+	await expect(heading).toHaveText(NAME);
+	await gap.evaluate((el) => el.scrollIntoView({ block: "center" }));
+	const scroller = diffScroller(section);
+	const room = await scroller.evaluate((el) => el.scrollWidth - el.clientWidth);
+	expect(room).toBeGreaterThan(200);
+	await scroller.evaluate((el) => {
+		el.scrollLeft = el.scrollWidth;
+	});
+	await expect
+		.poll(() => scroller.evaluate((el) => Math.round(el.scrollLeft)))
+		.toBe(room);
+	const view = await scroller.boundingBox();
+	if (!view) throw new Error("no scroller");
+	// The label and the name stay on screen, never scrolled into blank band.
+	for (const el of [gap.getByText(/\d+ hidden lines/), heading]) {
+		const box = await el.boundingBox();
+		if (!box) throw new Error("not shown");
+		expect(box.x).toBeGreaterThanOrEqual(view.x);
+		expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width + 1);
+		expect(box.width).toBeGreaterThan(20);
+	}
+	// Cut with an ellipsis; the whole name on hover (desktop).
+	expect(await heading.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+		true,
+	);
+	if (!isMobile) {
+		await heading.hover();
+		// describe={false}: the tip is aria-hidden (the heading holds the text).
+		await expect(
+			page.locator("[role=tooltip]").filter({ hasText: NAME }),
+		).toBeVisible();
+	}
+	await expectNoPageOverflow(page);
+});
+
+const diffScroller = (section: Locator) =>
+	section.locator("div.overflow-x-auto:has(table)");

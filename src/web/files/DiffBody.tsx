@@ -135,7 +135,7 @@ import {
 } from "./GroupBracket";
 import { EXPAND_STEP, fileGaps, type Gap, gapState } from "./gaps";
 import type { GroupSpan } from "./groupSpans";
-import { Labelled, labelReserve } from "./HunkHeading";
+import { Labelled } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
 import { hunkLayout, piecesByFirstLine } from "./hunkLayout";
@@ -3874,13 +3874,13 @@ export function DiffBody(props: {
 									)
 								}
 								heading={heading}
-								reserve={labelReserve(
-									"var(--gutter) + 0.5rem",
-									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0),
-									runLead && centred
-										? { count: runLead.count ?? 1 }
-										: undefined,
-								)}
+								left="var(--gutter) + 0.5rem"
+								bubbles={
+									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0)
+								}
+								centred={
+									runLead && centred ? { count: runLead.count ?? 1 } : undefined
+								}
 							/>
 						) : null}
 					</td>
@@ -5172,11 +5172,9 @@ function HunkRows(props: {
 						<Labelled
 							label={hunkHeader(hunk)}
 							heading={props.heading}
-							reserve={labelReserve(
-								"0.5rem",
-								lead && !centred ? (lead.count ?? 1) : 0,
-								lead && centred ? { count: lead.count ?? 1 } : undefined,
-							)}
+							left="0.5rem"
+							bubbles={lead && !centred ? (lead.count ?? 1) : 0}
+							centred={lead && centred ? { count: lead.count ?? 1 } : undefined}
 						/>
 					</td>
 				</tr>
