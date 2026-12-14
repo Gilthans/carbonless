@@ -614,9 +614,16 @@ head branch (`deleteRef`), each on one press of its button
   blocked, behind or unknown: no banner; while GitHub still computes
   (`mergeable` UNKNOWN) the page asks again every 5 s, six times at most.
   It is read on load, on Refresh, every 5 minutes and on focus (the head
-  check's pace), never as of a cutoff or as `--viewer` someone else; a
+  check's pace), and again once GitHub takes a write that can change it
+  (CAR-526; the owner, 2026-12-14: "After resolving a comment, should
+  refresh the merge check so the panel would appear if this was the last
+  comment to resolve"): a resolve or unresolve from anywhere, a new
+  thread, a thread deleted with its last comment (a base requiring
+  conversations resolved), and a verdict. Not a reply or an edit, which
+  leave it as it was. The facts on screen stay while it is read again.
+  Never as of a cutoff or as `--viewer` someone else; a
   failed read shows nothing. Pages of the review asking at once share
-  one GitHub read; once the PR is closed, or merged with nothing
+  one GitHub read, but never one that started before such a write; once the PR is closed, or merged with nothing
   left to delete, the page stops asking (a reopened PR shows again on
   Refresh or a reload). It is PR-level, so the since view has it too.
   A block inside the page, never a bar at the top (the owner, 2026-12-07:

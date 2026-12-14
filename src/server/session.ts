@@ -3059,8 +3059,10 @@ export class Session {
 		threadId: string,
 		resolved: boolean,
 	): Promise<ThreadUpdate> {
-		return this.#threadExclusive(threadId, () =>
-			setResolved(this.#writeTarget(), threadId, resolved),
+		return this.#mergeAffecting(
+			this.#threadExclusive(threadId, () =>
+				setResolved(this.#writeTarget(), threadId, resolved),
+			),
 		);
 	}
 
@@ -3080,8 +3082,11 @@ export class Session {
 		threadId: string,
 		commentId: string,
 	): Promise<DeleteAnswer> {
-		return this.#threadExclusive(threadId, () =>
-			deleteThreadComment(this.#writeTarget(), threadId, commentId),
+		// The last comment takes its thread along: one conversation fewer.
+		return this.#mergeAffecting(
+			this.#threadExclusive(threadId, () =>
+				deleteThreadComment(this.#writeTarget(), threadId, commentId),
+			),
 		);
 	}
 
@@ -3094,10 +3099,12 @@ export class Session {
 		req: NewThreadRequest,
 		keep?: KeepDeps,
 	): Promise<NewThreadAnswer> {
-		return this.#threadExclusive(NEW_THREADS, () =>
-			startThread(
-				this.#commentTarget(this.#newThreadTarget(req.commit), keep),
-				req,
+		return this.#mergeAffecting(
+			this.#threadExclusive(NEW_THREADS, () =>
+				startThread(
+					this.#commentTarget(this.#newThreadTarget(req.commit), keep),
+					req,
+				),
 			),
 		);
 	}
@@ -3283,6 +3290,20 @@ export class Session {
 	}
 
 	#mergeRead: Promise<MergeFacts> | null = null;
+
+	/**
+	 * A thread write that can change whether the PR may merge (a required
+	 * conversation resolution, CAR-526): once it's settled, the page's next
+	 * merge read asks GitHub anew instead of joining one that started
+	 * before GitHub had it.
+	 */
+	#mergeAffecting<T>(write: Promise<T>): Promise<T> {
+		const settled = () => {
+			this.#mergeRead = null;
+		};
+		void write.then(settled, settled);
+		return write;
+	}
 
 	async #readMergeFacts(): Promise<MergeFacts> {
 		if (this.writes() !== "on") return noMerge();

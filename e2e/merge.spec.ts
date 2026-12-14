@@ -6,8 +6,15 @@ import {
 	MERGE_CLICK_GUARD_MS,
 	MERGE_CONFIRM_MIN_MS,
 } from "../src/shared/merge";
-import { letThrough, release, type Scenario } from "../test/fake-gh/scenario";
+import {
+	letThrough,
+	release,
+	reviewThread,
+	type Scenario,
+	threadComment,
+} from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
+import { fileSection, openFiles } from "./files-ui";
 import {
 	advanceUntilVisible,
 	expect,
@@ -686,4 +693,85 @@ test("a held merge shows the spinner in place of the icon, the bar busy", async 
 	release(p.scenarioPath, "merge");
 	await expect(vis(page, "merge-delete-branch")).toBeVisible();
 	await expect(spinner).toHaveCount(0);
+});
+
+test("resolving the last open conversation shows the block without a reload; unresolving takes it away (CAR-526)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// GitHub would merge it but for one open thread: its base requires
+	// conversations resolved.
+	const p = await pr(
+		ready({
+			baseDate: "2026-01-01T00:00:00Z",
+			files: [
+				{
+					message: "PR change",
+					files: { "new.txt": "new\n" },
+					date: "2026-01-02T00:00:00Z",
+				},
+			],
+			scenario: { mergeRepo: { requiresConversationResolution: true } },
+		}),
+	);
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: "new.txt", line: 1, subjectType: "LINE" }, [
+				threadComment({
+					login: "rev1",
+					text: "Why new?",
+					createdAt: "2026-01-02T09:00:00Z",
+					commit: head,
+					diffHunk: "@@ -0,0 +1 @@\n+new",
+				}),
+			]),
+		];
+	});
+	const reads = () => (p.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+	const isResolved = () =>
+		(
+			stored(p).prs[p.number]?.graphql?.reviewThreads as
+				| { isResolved: boolean }[]
+				| undefined
+		)?.[0]?.isResolved;
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await expect.poll(reads).toBeGreaterThanOrEqual(1);
+	await expect(bar(page)).toHaveCount(0);
+	const section = fileSection(page, "new.txt");
+	const thread = section.getByTestId("files-thread");
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await section.getByRole("button", { name: /^1 comment on line 1/ }).click();
+	// The merge read after the resolve is held at GitHub: no block yet, and
+	// none flashes in empty while it's out.
+	p.editScenario((sc) => {
+		sc.hold = ["mergeFacts"];
+	});
+	const before = reads();
+	await thread.getByRole("button", { name: "Resolve" }).click();
+	await expect.poll(isResolved).toBe(true);
+	await expect.poll(reads).toBe(before + 1);
+	await expect(bar(page)).toHaveCount(0);
+	release(p.scenarioPath, "mergeFacts");
+	await expect(bar(page)).toHaveAccessibleName("Ready to merge");
+	await expect(mergeButton(page)).toHaveText("Merge");
+	// And back: the block stays as it was while the re-read is out, then goes.
+	p.editScenario((sc) => {
+		sc.hold = ["mergeFacts"];
+	});
+	const again = reads();
+	await section
+		.getByRole("button", { name: /^1 comment on line 1, resolved/ })
+		.click();
+	await thread.getByRole("button", { name: "Unresolve" }).click();
+	await expect.poll(isResolved).toBe(false);
+	await expect.poll(reads).toBe(again + 1);
+	await expect(bar(page)).toHaveAccessibleName("Ready to merge");
+	await expect(mergeButton(page)).toBeVisible();
+	release(p.scenarioPath, "mergeFacts");
+	await expect(bar(page)).toHaveCount(0);
 });
