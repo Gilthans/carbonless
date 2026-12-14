@@ -560,7 +560,9 @@ for (const view of ["unified", "side-by-side"] as const) {
 	});
 }
 
-for (const view of ["unified", "side-by-side"] as const) {
+// Side by side, where code wraps (unified keeps a line on one row and
+// scrolls it sideways).
+for (const view of ["side-by-side"] as const) {
 	test(`a wrapped commented line never rewraps as its bubble opens and closes (CAR-525, ${view})`, async ({
 		page,
 		pr,
@@ -597,7 +599,7 @@ for (const view of ["unified", "side-by-side"] as const) {
 		});
 		const s = await startCrb();
 		await openFiles(page, s.url);
-		if (view === "side-by-side") await sideBySide(page, true);
+		await sideBySide(page, true);
 		const section = fileSection(page, "a.txt");
 		await section.getByRole("button", { name: "Expand file" }).click();
 		const bubble = section
