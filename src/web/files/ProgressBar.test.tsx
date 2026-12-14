@@ -348,7 +348,7 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveAttribute("aria-valuenow", "99");
 		expect(bar).toHaveAttribute(
 			"aria-valuetext",
-			"99%, 4 / 4 lines reviewed, 1 file left without changed lines",
+			"99%, 4 / 4 lines reviewed, 1 file left",
 		);
 		// The meter keeps a flag open: it never looks full.
 		const flags = [...bar.querySelectorAll("[data-flag]")].map((f) =>
@@ -359,11 +359,11 @@ describe("ProgressBar", () => {
 		// A sign in the bar's line, never a row under it (CAR-523).
 		expect(
 			screen.getByRole("img", {
-				name: "1 file left without changed lines",
+				name: "1 file left",
 			}),
 		).toBeInTheDocument();
 		expect(
-			screen.queryByText("1 file left without changed lines", {
+			screen.queryByText("1 file left", {
 				selector: "p",
 			}),
 		).toBeNull();

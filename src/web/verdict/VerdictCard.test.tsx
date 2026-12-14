@@ -900,6 +900,41 @@ describe('the verdict card follows "Ignore whitespace" (CAR-184)', () => {
 		expect(leftOut(card_)).toBeNull();
 	});
 
+	it("every line reviewed, a rename left: the meter counts files, never full (CAR-532)", async () => {
+		const done = [c("a", "reviewed", 4)];
+		const rename = [{ ...c("r", "unreviewed", 0), kind: "file" as const }];
+		const two: FileView[] = [
+			{ ...(files[0] as FileView), clusters: done, ...fileFlags(done) },
+			{
+				...(files[0] as FileView),
+				index: 1,
+				path: "docs/new.md",
+				status: "renamed",
+				additions: 0,
+				deletions: 0,
+				clusters: rename,
+				...fileFlags(rename),
+			},
+		];
+		renderTab(
+			() => facts(given()),
+			session(),
+			() => null,
+			{
+				reviewOf: (patchsetNo) => ({
+					revision: "r2",
+					patchset: patchsetNo,
+					files: two,
+					progress: reviewProgress(two),
+				}),
+			},
+		);
+		const card_ = await card();
+		expect(
+			await within(card_).findByTestId("verdict-since-meter"),
+		).toHaveTextContent("1 / 2 files on PS2");
+	});
+
 	it("on, every cluster whitespace-only: no lines to count, but the `~` still says one was left out", async () => {
 		ignoreWhitespace.set(true);
 		const only = [c("w", "unreviewed", 2, true)];

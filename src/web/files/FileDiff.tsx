@@ -2570,13 +2570,10 @@ export function GoneFile(props: {
 					view={`${props.since}`}
 				/>
 				<span data-testid="since-chips" className="flex items-center gap-1">
-					{/* A count of zero shows no chip, never "0 gone" (CAR-319). */}
+					{/* No count (CAR-532: it counts clusters); none at all for zero,
+					    never "0 gone" (CAR-319). */}
 					{props.info?.counts.gone !== 0 && (
-						<KindChip
-							kind="gone"
-							count={props.info?.counts.gone}
-							from={props.since}
-						/>
+						<KindChip kind="gone" from={props.since} />
 					)}
 				</span>
 				{pieces.length > 0 && (

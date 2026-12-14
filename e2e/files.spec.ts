@@ -582,6 +582,10 @@ test("marking the rest reviewed or crossing it off closes the file", async ({
 		await expect(section.getByTestId("diff-line")).toHaveCount(0);
 	}
 	await expect(bar).toContainText("5 / 5 lines reviewed");
+	// The rename is still left: the bar's sign says so (principle 2).
+	await expect(bar.getByTestId("hidden-left")).toHaveAccessibleName(
+		"1 file left",
+	);
 
 	// Undoing the cross-off of an open file leaves it open.
 	const util = await expand(page, "src/util.ts");
@@ -1083,7 +1087,7 @@ test("switching the unit keeps the line in place and the bar its height", async 
 	// a sign in its line: it never grows (CAR-523, CAR-532).
 	await chooseUnit(page, "Lines");
 	const hiddenLeft = page.getByRole("img", {
-		name: "1 file left without changed lines",
+		name: "1 file left",
 	});
 	await expect(hiddenLeft).toBeVisible();
 	expect(await barHeight()).toBe(filesBar);

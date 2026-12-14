@@ -6,6 +6,7 @@ import {
 	countedProgress,
 	fileFlags,
 	reviewProgress,
+	shownCoverage,
 	withoutWhitespaceOnly,
 } from "./progress.js";
 import type { Cluster, ClusterState, ClusterView, FileView } from "./types.js";
@@ -171,5 +172,50 @@ describe("progress over layout clusters (CAR-240)", () => {
 		expect(progress.clusters).toEqual({ total: 1, reviewed: 1, crossedOff: 0 });
 		expect(progress.lines).toEqual({ total: 2, reviewed: 2, crossedOff: 0 });
 		expect(leftOut).toBe(1);
+	});
+});
+
+describe("shownCoverage (CAR-532)", () => {
+	const counts = (total: number, reviewed: number, crossedOff = 0) => ({
+		total,
+		reviewed,
+		crossedOff,
+	});
+	it("is lines, reviewed out of what isn't crossed off", () => {
+		expect(
+			shownCoverage({
+				clusters: counts(4, 1, 1),
+				lines: counts(40, 10, 2),
+				files: { ...counts(3, 1), done: 1 },
+			}),
+		).toEqual({ done: 10, total: 38, unit: "lines" });
+	});
+
+	it("counts files while every line is marked but a change without lines is left: never done early", () => {
+		// a.ts reviewed; the rename left (no lines).
+		expect(
+			shownCoverage({
+				clusters: counts(2, 1),
+				lines: counts(4, 4),
+				files: { ...counts(2, 1), done: 1 },
+			}),
+		).toEqual({ done: 1, total: 2, unit: "files" });
+	});
+
+	it("is lines when everything is crossed off or reviewed", () => {
+		expect(
+			shownCoverage({
+				clusters: counts(2, 0, 2),
+				lines: counts(4, 0, 4),
+				files: { ...counts(1, 0, 1), done: 1 },
+			}),
+		).toEqual({ done: 0, total: 0, unit: "lines" });
+		expect(
+			shownCoverage({
+				clusters: counts(2, 2),
+				lines: counts(4, 4),
+				files: { ...counts(2, 2), done: 2 },
+			}),
+		).toEqual({ done: 4, total: 4, unit: "lines" });
 	});
 });

@@ -263,9 +263,10 @@ export function ProgressBar(props: {
 		unit === "lines" &&
 		counts.total - counts.reviewed - counts.crossedOff === 0 &&
 		left > 0;
-	// Said in files: every file not done is one such change's (CAR-532).
+	// Said in files: with every line marked, each file not done holds only
+	// changes without lines (CAR-532).
 	const files = filesLeft(progress);
-	const note = `${files} ${unitWord("files", files)} left without changed lines`;
+	const note = `${files} ${unitWord("files", files)} left`;
 	// Nothing left unreviewed, counted (not pending, not another state):
 	// the reviewer's own mark getting here blooms (ReviewBloom).
 	const complete =

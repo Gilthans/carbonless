@@ -123,6 +123,11 @@ export interface FileUnitProgress {
 	clustersLeft: number;
 	/** Crossed-off lines of a done file that isn't wholly crossed off (it counts reviewed). */
 	partlyCrossedOff: number;
+	/**
+	 * Such a file has a crossed-off part at all: also one without lines (a
+	 * rename crossed off), which `partlyCrossedOff` can't count.
+	 */
+	partlyCrossed: boolean;
 	/** The fraction looks finished but clusters without changed lines are left. */
 	hiddenLeft: boolean;
 }
@@ -168,7 +173,18 @@ export function fileUnitProgress(file: FileView, unit: Unit): FileUnitProgress {
 		file.done && !file.crossedOff
 			? clusterCounts(file, BY_LINES).crossedOff
 			: 0;
-	const base = { clustersLeft, partlyCrossedOff, hiddenLeft: false };
+	const partlyCrossed =
+		file.done &&
+		!file.crossedOff &&
+		units.some(
+			(c) => c.state === "crossed-off" || size(c.crossedLines ?? []) > 0,
+		);
+	const base = {
+		clustersLeft,
+		partlyCrossedOff,
+		partlyCrossed,
+		hiddenLeft: false,
+	};
 	// A finished file: "crossed off" when all of it is, else "done" (plus
 	// how much was crossed off, when formatted).
 	const finished = file.crossedOff ? "crossed off" : "done";
@@ -235,6 +251,10 @@ export function formatFileProgress(
 		return opts.short
 			? `done · ⊘${p.partlyCrossedOff}`
 			: `done · ${crossedOffLines(p.partlyCrossedOff)}`;
+	}
+	// Only a part without lines crossed off (a rename): said, with no number.
+	if (p.status === "done" && p.partlyCrossed) {
+		return opts.short ? "done · ⊘" : "done · crossed off";
 	}
 	if (p.status !== null || p.fraction === null) return p.status ?? "";
 	let text = p.fraction;

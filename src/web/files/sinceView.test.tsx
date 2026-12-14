@@ -1221,7 +1221,7 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 		});
 	});
 
-	it('its header shows the gone count, and no chip at all for zero, never "0 gone" (CAR-319)', () => {
+	it('its header shows a gone chip without a count (CAR-532), and no chip at all for zero, never "0 gone" (CAR-319)', () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
@@ -1258,7 +1258,7 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 			screen
 				.getByTestId("since-chips")
 				.querySelectorAll('[data-testid="kind-chip"]');
-		expect([...chips()].map((c) => c.textContent)).toEqual(["2 gone"]);
+		expect([...chips()].map((c) => c.textContent)).toEqual(["gone"]);
 		rerender(shown(0));
 		expect(chips()).toHaveLength(0);
 		expect(screen.queryByText(/0 gone/)).toBeNull();

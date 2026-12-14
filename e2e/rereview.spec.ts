@@ -3971,8 +3971,8 @@ test("a file undone since the last review shows no chip for a zero count: none f
 	const done = fileSection(page, "done.txt");
 	await expect(notes).toHaveAttribute("data-gone-file", "notes.txt", GIT_WAIT);
 	await expect(done).toHaveAttribute("data-gone-file", "done.txt");
-	// The reviewed edit undone: "1 gone".
-	await expect(chips(done)).toHaveText(["1 gone"]);
+	// The reviewed edit undone: "gone", no count of clusters (CAR-532).
+	await expect(chips(done)).toHaveText(["gone"]);
 	// The full diff's header splash, here too (principle 9; CAR-388): its
 	// band across the header, the text over both.
 	await expect(done.locator("header").getByTestId("splash")).toHaveAttribute(
@@ -5604,6 +5604,12 @@ test("a mode change reverted since the last review is gone with its label, to re
 	await expect(run).toHaveAttribute("data-gone-file", "bin/run.sh", GIT_WAIT);
 	await expect(toRead(page)).toHaveText(/1 to read/);
 	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
+	// No lines to count, yet never finished: 0%, and the sign says what is
+	// left (principle 2, CAR-532).
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "0");
+	await expect(
+		page.locator("[data-page-bar]").getByTestId("hidden-left"),
+	).toHaveAccessibleName("1 file left");
 	await expect(page.getByTestId("since-empty-all")).toHaveCount(0);
 	await run.getByRole("button", { name: "Expand file" }).click();
 	const level = run.getByTestId("since-file-level");

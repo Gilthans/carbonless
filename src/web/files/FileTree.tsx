@@ -278,6 +278,7 @@ function legendProgress(
 ): string | null {
 	if (p.status === "done" && p.partlyCrossedOff > 0)
 		return crossedOffLines(p.partlyCrossedOff);
+	if (p.status === "done" && p.partlyCrossed) return "some crossed off";
 	return numbers === "done" || numbers === "crossed off" ? null : numbers;
 }
 

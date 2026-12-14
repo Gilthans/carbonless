@@ -2361,6 +2361,26 @@ describe("OverviewPage", () => {
 		});
 	});
 
+	it("counts files on the Review files button while every line is reviewed but a rename is left: never 100% (CAR-532)", async () => {
+		renderApp({
+			"/api/review": {
+				status: 200,
+				body: {
+					...review,
+					progress: {
+						clusters: counts(2, 1, 0),
+						lines: counts(5, 5, 0),
+						files: { ...counts(2, 1, 0), done: 1 },
+					},
+				},
+			},
+		});
+		const link = await screen.findByRole("link", { name: /Review files/ });
+		expect(
+			await within(link).findByText("1 / 2 files · 50%"),
+		).toBeInTheDocument();
+	});
+
 	it("shows review progress on the Review files button", async () => {
 		renderApp();
 		const link = await screen.findByRole("link", { name: /Review files/ });

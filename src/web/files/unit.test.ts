@@ -208,6 +208,13 @@ describe("fileUnitProgress", () => {
 		expect(text(partly, "files", { short: true })).toBe("done · ⊘3");
 	});
 
+	it("keeps the crossed-off note when the only part crossed off has no lines (a rename)", () => {
+		const f = file([cluster("reviewed", 3), cluster("crossed-off", 0, "file")]);
+		expect(text(f, "lines")).toBe("done · crossed off");
+		expect(text(f, "lines", { short: true })).toBe("done · ⊘");
+		expect(text(f, "files")).toBe("done · crossed off");
+	});
+
 	it("says done when all a file's lines left were crossed off", () => {
 		const f = file([cluster("reviewed", 0, "file"), cluster("crossed-off", 4)]);
 		expect(text(f, "lines", { withUnit: true })).toBe(

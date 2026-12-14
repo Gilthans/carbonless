@@ -1120,7 +1120,7 @@ tree's change counts, file headers, the since chips, the patch set
 graph's cards, the verdict's since line, Overview, Home). Where a count of
 clusters carried something lines can't (changes without changed lines,
 like a rename or a mode change, left unreviewed after every line is),
-it is said in files ("2 files left without changed lines", a file's
+it is said in files ("2 files left" beside a warning sign, a file's
 "not done"), and Home, Overview and the verdict's meter count files
 then, so nothing unreviewed looks done (principle 2). A comparison's
 "N to read" in lines never reads 0 while such a change is to read: the
