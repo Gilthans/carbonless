@@ -155,7 +155,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 
 	// With the switch on, whitespace-only clusters aren't counted: the
 	// bar says how many it leaves out.
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 6 lines reviewed");
 	// The bar's (file headers that left one out have their own).
 	await expect(
 		page
@@ -175,7 +175,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(box).toBeChecked();
 	await expect(collapsed).toHaveAttribute("data-reviewed", "true");
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 6 lines reviewed");
 
 	// Lines 3-6 re-indented with line 4 changed: three clusters, the real
 	// change as add/del rows between two collapsed whitespace-only ones.
@@ -559,7 +559,7 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 	// On: the block is quiet `~` all through, each of its clusters a
 	// collapsed row; only the two Provider lines are changes, and counted.
 	await ignoreWhitespace(page, true);
-	await expect(bar).toContainText("0 / 2 clusters reviewed");
+	await expect(bar).toContainText("0 / 2 lines reviewed");
 	await expect(
 		page
 			.locator("[data-page-bar]")
@@ -596,9 +596,9 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 			.filter({ has: page.getByRole("button", { name: line, exact: true }) })
 			.getByRole("checkbox", { name: /cluster reviewed$/ });
 	await boxOf("Line 3").click();
-	await expect(bar).toContainText("1 / 2 clusters reviewed");
+	await expect(bar).toContainText("1 / 2 lines reviewed");
 	await boxOf("Line 11").click();
-	await expect(bar).toContainText("2 / 2 clusters reviewed");
+	await expect(bar).toContainText("2 / 2 lines reviewed");
 	await expect(bar).toContainText("100%");
 
 	// Off: the three whitespace-only clusters count again, unreviewed.

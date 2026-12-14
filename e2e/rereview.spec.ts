@@ -260,7 +260,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await expect(toRead(page)).toHaveText(/3 to read/);
 	// The since view's bar counts its pieces: the reworked and the new one.
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
 	await expectNoPageOverflow(page);
 	// On the narrowest phone the chips take a row of their own: the path
 	// keeps its width (principle 5).
@@ -340,7 +340,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	expect(after).not.toBe(refs);
 	expect(after).toContain("/patchsets/2 ");
 	expect(after).toContain("/patchsets/2-base ");
-	await expect(progress(page)).toContainText("3 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 7 lines reviewed");
 	// The base is on the branch: a plain full diff of PS2, no comparison
 	// to count what is to read. The address names PS2 now.
 	await expect(toRead(page)).toHaveCount(0);
@@ -353,10 +353,10 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(boxes(coreS).first()).toBeChecked();
 	await boxes(coreS).last().click();
 	await expect(boxes(coreS).last()).not.toBeChecked();
-	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 7 lines reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await reloadClosed(page);
-	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 7 lines reviewed");
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison target" }),
 	).toBeVisible();
@@ -416,7 +416,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 		utilS.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
-	await expect(progress(page)).toContainText("3 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 7 lines reviewed");
 	const refs = reviewRefs(s, p);
 
 	// Push 3 undoes util.ts's first cluster: gone since PS2.
@@ -427,7 +427,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 gone" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "gone" })).toBeVisible();
 	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	const goneBlock = utilS.locator("tbody[data-gone]");
@@ -450,8 +450,8 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	// The since view counts its pieces: the gone one, to read. core.ts's
 	// reworked cluster, never reviewed in PS2 and unchanged since, is the
 	// full diff's (CAR-444).
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
+	await expect(toRead(page)).toHaveText(/2 to read/);
 	expect(reviewRefs(s, p)).toBe(refs);
 	await expectNoPageOverflow(page);
 
@@ -465,7 +465,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await expect(page).toHaveURL(/ps=1/);
 	const note = page.getByTestId("read-only-note");
 	await expect(note).toContainText("PS1 · as reviewed · read-only");
-	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 6 lines reviewed");
 	const coreS = fileSection(page, "src/core.ts");
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(2);
@@ -648,7 +648,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	const utilS = fileSection(page, "src/util.ts");
 	await expect(chips(coreS).filter({ hasText: "reworked" })).toBeVisible();
 	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(toRead(page)).toHaveText(/2 to read/);
 	await withTree(page, async (tree) => {
 		await expect(
 			tree.getByRole("button", { name: /core\.ts/ }).getByTestId("tree-eyes"),
@@ -670,7 +670,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(coreS).toBeVisible();
 	// The hidden file hides no piece: its only cluster is carried, not in
 	// the since view; the bar counts the since view's one piece.
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
 	// Unticking a carried mark makes the file need eyes again: marking
 	// starts PS2 first, then the file is back.
 	await withTree(page, async () => {
@@ -697,8 +697,8 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/);
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
 	await expect(utilS.getByTestId("since-empty")).toHaveText(
 		"Nothing to read since PS1",
 	);
@@ -3885,7 +3885,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	const extra = fileSection(page, "src/extra.ts");
 	await expect(extra).toHaveAttribute("data-gone-file", "src/extra.ts");
 	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	await expectNoPageOverflow(page);
 
 	// ✓ on the closed header: every piece reviewed, the counts move.
@@ -3895,7 +3895,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	await review.click();
 	await expect(fileActionButton(extra, "Unmark reviewed")).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("1 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("3 / 3 lines reviewed");
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await extra.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(extra)).toHaveCount(1, GIT_WAIT);
@@ -4106,7 +4106,7 @@ async function moveOnSince(page: Page, s: Crb, p: Pr) {
 		"data-gone-file",
 		"src/extra.ts",
 	);
-	await expect(toRead(page)).toHaveText(/3 to read/);
+	await expect(toRead(page)).toHaveText(/7 to read/);
 }
 
 /** A file a move-on opened: its lines in, it takes marks. */
@@ -5601,7 +5601,7 @@ test("a mode change reverted since the last review is gone with its label, to re
 	const run = fileSection(page, "bin/run.sh");
 	await expect(run).toHaveAttribute("data-gone-file", "bin/run.sh", GIT_WAIT);
 	await expect(toRead(page)).toHaveText(/1 to read/);
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	await expect(page.getByTestId("since-empty-all")).toHaveCount(0);
 	await run.getByRole("button", { name: "Expand file" }).click();
 	const level = run.getByTestId("since-file-level");

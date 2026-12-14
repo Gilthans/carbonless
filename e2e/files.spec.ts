@@ -1690,7 +1690,7 @@ for (const [where, control] of [
 		// This file is reviewed and closed; the next one is open, untouched.
 		await expect(fileProgress(section)).toContainText(/(\d+) \/ \1 lines?$/);
 		const next = fileSection(page, nextPath);
-		await expect(fileProgress(next)).toHaveText(/^0 \/ \d+/);
+		await expect(fileProgress(next)).toHaveText(/^(0 \/ \d+|not done)/);
 		await expect(
 			next.getByRole("button", { name: "Collapse file" }),
 		).toBeVisible();

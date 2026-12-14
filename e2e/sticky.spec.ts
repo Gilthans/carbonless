@@ -1047,7 +1047,8 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 		.getByRole("checkbox", { name: /cluster reviewed$/ })
 		.first()
 		.click();
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", /^[1-9]/);
+	// a.ts's two lines of many: in lines the percent may still floor to 0.
+	await expect(progress(page)).toContainText(/\b2 \/ \d+ lines reviewed/);
 	p.moveHead({
 		message: "PS2",
 		files: {

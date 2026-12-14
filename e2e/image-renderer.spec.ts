@@ -590,7 +590,7 @@ test("an image whose review moved on (another tab's Refresh) stays loading while
 	for (const route of held.splice(0)) await route.continue();
 	// The page moved to the new snapshot (which opens with its files
 	// closed), and its image loads.
-	await expect(progress(page)).toContainText("0 / 3");
+	await expect(progress(page)).toContainText("0 / 1 line reviewed");
 	const reopened = await openImage(page, PNG);
 	await expect(splitOf(reopened)).toBeVisible();
 	await expect(reopened.locator('[data-image-state="fallback"]')).toHaveCount(
@@ -842,16 +842,16 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 		"aria-pressed",
 		"true",
 	);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	// Only this file: the PNG is still to read.
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	// Stored before the reload: a reload overtakes a write on its way.
 	await marksStored(page);
 	// A fresh open reads the stored marks (a plain reload lands on the
 	// file read, opened: CAR-449).
 	await reloadClosed(page);
 	section = fileSection(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
 	await expect(progress(page)).toContainText("1 / 2");
 	section = await openImage(page, BMP);

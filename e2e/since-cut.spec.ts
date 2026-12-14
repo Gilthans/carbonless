@@ -167,7 +167,7 @@ test("a condition split in two since PS1, PS1 marked: the re-indented body is tw
 			],
 		},
 		// Three pieces: the edit, the re-indent, the new `}`.
-		/3 to read/,
+		/8 to read/,
 	);
 	await ignoreWhitespace(page, true);
 	// The re-indent read at PS1 is left out; the edit and the `}` count.
