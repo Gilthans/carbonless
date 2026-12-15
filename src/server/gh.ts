@@ -582,15 +582,14 @@ async function runGhNow(
 	// same way, and call the token invalid).
 	const t = transientFailure(result.stderr);
 	if (t) throw new GhError(transientMessage(t));
-	const isAuthStatus = args[0] === "auth" && args[1] === "status";
-	if (!isAuthStatus) {
-		const host = env.GH_HOST || "github.com";
-		const auth = await spawnGh(
-			["auth", "status", "--active", "--hostname", host],
-			{ cwd: opts.cwd, env, signal: opts.signal },
-		);
-		if (auth.code !== 0 && authSaysLoggedOut(auth)) throw loggedOut();
-	}
+	// Whether gh is logged in (a failed `gh auth status` itself asks again:
+	// one more local call, no branch on the call's args).
+	const host = env.GH_HOST || "github.com";
+	const auth = await spawnGh(
+		["auth", "status", "--active", "--hostname", host],
+		{ cwd: opts.cwd, env, signal: opts.signal },
+	);
+	if (auth.code !== 0 && authSaysLoggedOut(auth)) throw loggedOut();
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
