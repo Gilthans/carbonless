@@ -454,6 +454,29 @@ describe("AgentComment: posting", () => {
 		expect(sent[1]?.attemptedAt).toBe(sent[0]?.attemptedAt);
 	});
 
+	it("a 2xx whose body isn't a thread: GitHub has it, so the press stays in doubt and the next goes as a retry (CAR-550)", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (_m, path) => {
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) return new Response("not json", { status: 200 });
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		expect(posts.map((p) => (p.body as { retry: boolean }).retry)).toEqual([
+			false,
+			true,
+		]);
+	});
+
 	it("a conversation on a GitHub thread replies to it, with the comments known when the agent wrote", async () => {
 		const user = userEvent.setup();
 		const thread = lineThread({

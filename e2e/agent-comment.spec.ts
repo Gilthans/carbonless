@@ -245,6 +245,7 @@ test("a press whose answer was lost, then crb restarted: the next load resends i
 	pr,
 	agentCrb,
 }) => {
+	// Two crb starts, each opening the review, and a second page load.
 	test.slow();
 	const p = await pr(fixture);
 	const scenario = { agent: AGENT, answers: [{ text: ANSWER }] };
@@ -294,6 +295,59 @@ test("a press whose answer was lost, then crb restarted: the next load resends i
 	await expect(box((await joinedPanel(page, again.url)).panel)).toContainText(
 		"Posted",
 	);
+	expect(
+		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
+	).toHaveLength(1);
+});
+
+test("posted and recorded, then crb restarted: another device's first press of the same block (a page older than the record) finds it on GitHub, never posts twice (CAR-550)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	// Two crb starts, each opening the review.
+	test.slow();
+	const p = await pr(fixture);
+	const scenario = { agent: AGENT, answers: [{ text: ANSWER }] };
+	const s = await agentCrb({ scenario });
+	const { card } = await askLine3(page, s.url);
+	const press = page.waitForRequest(
+		(r) => r.method() === "POST" && /\/api\/r\/[^/]+\/threads$/.test(r.url()),
+	);
+	const recorded = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" &&
+			/\/agent\/threads\/[^/]+\/posted$/.test(new URL(r.url()).pathname),
+	);
+	await addButton(card).click();
+	const sent = (await press).postDataJSON() as Record<string, unknown>;
+	expect(sent.retry).toBe(false);
+	expect((await recorded).ok()).toBe(true);
+	expect(newThreadPosts(p)).toHaveLength(1);
+	await s.stop();
+	const again = await agentCrb({ scenario, spawn: false });
+	// The other device's page still shows the box (its agent read predates
+	// the record) and nothing is kept there: the same press, a first one.
+	const u = new URL(again.url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1] ?? "";
+	const key = u.searchParams.get("key");
+	const res = await fetch(
+		`${u.origin}/api/r/${id}/threads${key ? `?${new URLSearchParams({ key })}` : ""}`,
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				...sent,
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+			}),
+		},
+	);
+	expect(res.status).toBe(200);
+	// The block's record in the agent ref makes crb look first: found by
+	// its id, answered, nothing posted.
+	expect(commentLists(p)).toHaveLength(1);
+	expect(newThreadPosts(p)).toHaveLength(1);
 	expect(
 		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
 	).toHaveLength(1);

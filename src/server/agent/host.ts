@@ -1077,6 +1077,23 @@ export class AgentHost {
 		return this.#view(await this.#joinedOne(t));
 	}
 
+	/**
+	 * Whether block `block` of agent message `message` (conversation
+	 * `thread`) has its posted record in the agent ref: a press of it may
+	 * then be a second one (another device's, a page older than the
+	 * record), so the new-thread post looks on GitHub first (CAR-550).
+	 * Kept in git: it outlives a restart and a session's close.
+	 */
+	async postedBlock(
+		thread: string,
+		message: string,
+		block: number,
+	): Promise<boolean> {
+		const t = (await this.store.read()).find((x) => x.id === thread);
+		const m = t?.messages.find((x) => x.id === message);
+		return m?.posted?.some((p) => p.block === block) ?? false;
+	}
+
 	cancel(): Promise<void> {
 		return this.runner.cancel();
 	}

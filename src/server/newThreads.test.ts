@@ -15,7 +15,7 @@ import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import type { AttentionKind } from "../shared/attention";
 import { type NewThreadRequest, SAME_AS_BASE } from "../shared/types";
 import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
-import { GhError, WriteRefusedError } from "./errors";
+import { GhError, LandedRefusedError, WriteRefusedError } from "./errors";
 import { postThread } from "./gh";
 import { newThreadProblem, placeOf, postedBody } from "./newThreads";
 import { mapThreads } from "./overview";
@@ -774,6 +774,31 @@ describe("new threads", () => {
 			expect(stored().at(-1)).toMatchObject({ removed: true });
 		});
 	}
+
+	it("a force-push moved the post and removing it failed: refused, yet its id is in doubt, so a first press again finds it on GitHub and posts nothing (CAR-550)", async () => {
+		const review = await session.review();
+		const key = review.files[0]?.clusters[0]?.key ?? "";
+		await session.setStates(review.revision, [{ key, state: "reviewed" }]);
+		const path = process.env.CRB_FAKE_GH ?? "";
+		tweak({ hold: ["comment"], failNext: { op: "delete", status: 500 } });
+		const req = request({ line: 2 });
+		const out = session.startThread(req).then(
+			() => null,
+			(e: unknown) => e,
+		);
+		await vi.waitFor(() => expect(posts()).toHaveLength(1), {
+			timeout: 10_000,
+		});
+		forcePush();
+		release(path, "comment");
+		const error = await out;
+		expect(error).toBeInstanceOf(LandedRefusedError);
+		expect((error as Error).message).toMatch(/removing it failed/);
+		const from = pr.ghLog().length;
+		await session.startThread({ ...req, retry: false }).catch(() => {});
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		expect(posts()).toHaveLength(1);
+	});
 
 	it("an earlier patch set's commit a force-push dropped from the PR: refused before GitHub, which would silently put it on the head (CAR-233)", async () => {
 		const review = await session.review();

@@ -24,6 +24,13 @@ export class WriteRefusedError extends GhError {
  * the lines (or file) asked for. "gone", told apart from other refusals
  * (a 404) by its kind (CAR-293).
  */
+/**
+ * A refusal of a post that is on GitHub all the same (it landed where it
+ * mustn't stay and couldn't be removed): its client id is in doubt, so a
+ * later press looks for it before posting again (CAR-550).
+ */
+export class LandedRefusedError extends WriteRefusedError {}
+
 export class UnresolvedError extends WriteRefusedError {
 	constructor(message: string) {
 		super(message, "gone");

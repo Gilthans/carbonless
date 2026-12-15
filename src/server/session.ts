@@ -1,8 +1,9 @@
 import { Readable } from "node:stream";
-import type {
-	AgentPlacementsAnswer,
-	AgentView,
-	AgentViewTarget,
+import {
+	type AgentPlacementsAnswer,
+	type AgentView,
+	type AgentViewTarget,
+	agentCommentOf,
 } from "../shared/agent.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
@@ -3868,6 +3869,15 @@ export class Session {
 			},
 			startPatchset: this.#startHook(snapshot),
 			started: (clientId) => this.#started.get(clientId),
+			recorded: async (clientId) => {
+				const block = agentCommentOf(clientId);
+				if (!block || !this.#agent) return false;
+				return this.#agent.postedBlock(
+					block.thread,
+					block.message,
+					block.block,
+				);
+			},
 			rememberStarted: (clientId, record) =>
 				this.#started.set(clientId, record),
 			add: (id, nodes, seq, startedAt) => {

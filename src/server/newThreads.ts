@@ -8,7 +8,12 @@ import {
 	type NewThreadRequest,
 	SAME_AS_BASE,
 } from "../shared/types.js";
-import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
+import {
+	GhError,
+	LandedRefusedError,
+	UnresolvedError,
+	WriteRefusedError,
+} from "./errors.js";
 import {
 	fetchReviewComments,
 	findNewThread,
@@ -75,6 +80,12 @@ export interface NewThreadTarget extends ThreadWriteTarget {
 	 */
 	rightInDiff?: (path: string, line: number) => Promise<boolean>;
 	started: (clientId: string) => StartedRecord | undefined;
+	/**
+	 * Whether a post under `clientId` is recorded as posted outside this
+	 * session's memory (an agent block's record in the agent ref, CAR-550):
+	 * then it is looked for on GitHub first, as a retry is. Absent: none.
+	 */
+	recorded?: (clientId: string) => Promise<boolean>;
 	rememberStarted: (clientId: string, record: StartedRecord) => void;
 	/**
 	 * Puts a new thread, as a re-read started at `startedAt` (ms) found it,
@@ -232,7 +243,8 @@ export function postedBody(req: NewThreadRequest): string {
  * joins a pending review), with carbonless's marker (marker.ts) on the
  * body. Never twice: a thread this session started under `req.clientId`
  * isn't posted again, and a retry (`req.retry`), or any post under a
- * client id this session's attempt left in doubt, first looks for the
+ * client id this session's attempt left in doubt or recorded as posted
+ * (`target.recorded`), first looks for the
  * viewer's comment carrying the client id among the PR's (findStarted);
  * either is answered as it is. Only a post is checked: on the snapshot's
  * head ("stale" otherwise), LEFT lines only where GitHub's merge base is
@@ -257,10 +269,15 @@ export async function startThread(
 	let record = target.started(req.clientId);
 	const earlier = req.earlier === true;
 	// A retry looks for it on GitHub first, and so does any post under a
-	// client id whose attempt this session left in doubt (another device's
-	// first press of the same agent block, CAR-550). A first press posts
-	// without listing the PR's comments.
-	const look = !record && (req.retry || target.inDoubt(req.clientId));
+	// client id whose attempt this session left in doubt, or recorded as
+	// posted (an agent block's record: another device's press, a page
+	// older than the record, after a restart too; CAR-550). A first press
+	// posts without listing the PR's comments.
+	const look =
+		!record &&
+		(req.retry ||
+			target.inDoubt(req.clientId) ||
+			((await target.recorded?.(req.clientId)) ?? false));
 	// That look and an earlier commit's check of the PR's commits (below)
 	// are both reads before the post: at once (CAR-464).
 	const listed = look && earlier ? target.prCommits() : undefined;
@@ -378,7 +395,12 @@ export async function startThread(
 			) {
 				target.setPendingReview({ url: error.url });
 			}
-			if (!(error instanceof WriteRefusedError)) {
+			// It may be on GitHub (or is, a refusal of one that landed):
+			// a later press looks first, never posting it twice.
+			if (
+				!(error instanceof WriteRefusedError) ||
+				error instanceof LandedRefusedError
+			) {
 				target.setInDoubt(req.clientId, true);
 			}
 			throw error;

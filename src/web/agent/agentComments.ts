@@ -694,6 +694,9 @@ export async function postAgentComment(
 	let github: AgentPostedRequest["github"];
 	let url: string | undefined;
 	let text: string | undefined;
+	// GitHub's answer came (a 2xx): whatever fails after it, the post is
+	// on GitHub, never refused (a body that isn't JSON, CAR-550).
+	let answered = false;
 	try {
 		if (place.kind === "reply") {
 			const known =
@@ -712,6 +715,7 @@ export async function postAgentComment(
 				clientId,
 				knownCommentIds: known,
 			});
+			answered = true;
 			try {
 				applyThreadUpdate(client, answer);
 			} catch {
@@ -735,6 +739,7 @@ export async function postAgentComment(
 				// press lists none of the PR's comments (CAR-550).
 				retry: earlier !== undefined,
 			});
+			answered = true;
 			try {
 				addThread(client, answer);
 			} catch {
@@ -751,7 +756,7 @@ export async function postAgentComment(
 		}
 	} catch (error) {
 		const e = error instanceof Error ? error : new Error(String(error));
-		const inDoubt = isTransient(error);
+		const inDoubt = answered || isTransient(error);
 		// Refused: not on GitHub, and never resent by itself.
 		if (!inDoubt) {
 			const { sending: _, ...rest } = keptOf(clientId);
