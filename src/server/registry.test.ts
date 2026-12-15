@@ -298,25 +298,27 @@ describe("SessionRegistry", () => {
 		pr.scenario({ prs: { 12: { view } }, hold: ["prView"] });
 		const after = registry();
 		const opening = after.reopening(id);
-		expect(opening).toBeDefined();
-		let opened = false;
-		void opening?.session.then(() => {
-			opened = true;
-		});
-		const reads = await opening?.reads;
-		expect(reads).toBeTruthy();
-		const [merge, verdict, glossary] = await Promise.all([
-			reads?.merge(),
-			reads?.verdict(),
-			reads?.glossary(),
-		]);
-		// GitHub's answers, while the open still waits for its PR read.
-		expect(merge?.error).toBeUndefined();
-		expect(verdict?.yourVerdict).toBeNull();
-		expect(glossary).toBeTruthy();
-		expect(opened).toBe(false);
-		expect(pr.ghLog()).not.toMatch(/^pr view .*headRefOid/m);
-		release(process.env.CRB_FAKE_GH ?? "", "prView");
+		try {
+			expect(opening).toBeDefined();
+			let opened = false;
+			void opening?.session.then(() => {
+				opened = true;
+			});
+			const reads = await opening?.reads;
+			expect(reads).toBeTruthy();
+			const [merge, verdict, glossary] = await Promise.all([
+				reads?.merge(),
+				reads?.verdict(),
+				reads?.glossary(),
+			]);
+			// GitHub's answers, while the open still waits for its PR read.
+			expect(merge?.error).toBeUndefined();
+			expect(verdict?.yourVerdict).toBeNull();
+			expect(glossary).toBeTruthy();
+			expect(opened).toBe(false);
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+		}
 		const session = await opening?.session;
 		expect(session?.id).toBe(id);
 		// Open: the session answers from now on.

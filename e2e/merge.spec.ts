@@ -787,7 +787,11 @@ test("a review reopening (closed as idle, or crb restarted): the block's next re
 	pr,
 	startCrb,
 	sharedCrb,
+	expectConsoleError,
 }) => {
+	// The reopened review doesn't know the old session's overview read: the
+	// page's next read of it is gone (410), as after any restart.
+	expectConsoleError(/410/);
 	const p = await pr(ready());
 	const s = await startCrb();
 	await installClock(page);
