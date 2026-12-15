@@ -46,6 +46,7 @@ import {
 	mergeRequestProblem,
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -595,6 +596,17 @@ export async function buildApp(
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
 	});
+	// The page build this server serves, on every API answer (CAR-544): a
+	// page of another build reloads rather than misread them. Read once: a
+	// dist rebuilt under a running server is another build than its code.
+	const pageEntry = await servedPageEntry(options.webRoot);
+	if (pageEntry !== null) {
+		app.addHook("onRequest", async (request, reply) => {
+			if (/^\/api(\/|\?|$)/.test(request.url)) {
+				reply.header(PAGE_BUILD_HEADER, pageEntry);
+			}
+		});
+	}
 	registerHostCheck(app, {
 		loopback: options.loopback ?? options.accessKey === null,
 		publicUrl: options.publicUrl,
@@ -2069,6 +2081,18 @@ export async function buildApp(
 	}
 
 	return app;
+}
+
+/** The entry of the page `webRoot` serves (pageEntryOf); null without one. */
+async function servedPageEntry(
+	webRoot: string | undefined,
+): Promise<string | null> {
+	if (!webRoot) return null;
+	try {
+		return pageEntryOf(await readFile(join(webRoot, "index.html"), "utf8"));
+	} catch {
+		return null;
+	}
 }
 
 /** `/api/r/<id>`, before a review route's own path. */

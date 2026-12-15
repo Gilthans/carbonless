@@ -13,6 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateInfo } from "../shared/update";
+import { resetPageStale, staleGuardFetch } from "./stalePage";
 import { ToastStack } from "./Toasts";
 import { resetTypedFields } from "./typedFields";
 import {
@@ -958,5 +959,54 @@ describe("UpdateToast", () => {
 		expect(screen.getByTestId("update-output").textContent).toBe(
 			"An update is already under way",
 		);
+	});
+});
+
+describe("a page of another build than its server's (CAR-544)", () => {
+	beforeEach(() => {
+		resetPageStale();
+		sessionStorage.clear();
+	});
+	afterEach(() => resetPageStale());
+
+	/** A read through the page's guard, answered by a server of build `server`. */
+	const readFrom = (server: string) =>
+		staleGuardFetch(
+			async () => new Response("{}", { headers: { "x-crb-page": server } }),
+			"/assets/index-old.js",
+		)("/api/home");
+
+	it("reloads at once, once per server build; still stale after it, offers Reload instead of looping", async () => {
+		serve({
+			info: () => ({ ...OFFER, available: null }),
+			version: () => "0.3.0",
+		});
+		show();
+		await act(() => readFrom("/assets/index-new.js"));
+		await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		// The reloaded page (a new module state) still finds the same server
+		// build: its dist was rebuilt under it.
+		cleanup();
+		resetPageStale();
+		show();
+		await act(() => readFrom("/assets/index-new.js"));
+		const t = await toast();
+		expect(t.dataset.state).toBe("back");
+		expect(t).toHaveTextContent("Updated to v0.3.0");
+		expect(reload).toHaveBeenCalledTimes(1);
+	});
+
+	it("with unsaved work: no reload by itself, Reload instead", async () => {
+		page.unsaved = true;
+		serve({
+			info: () => ({ ...OFFER, available: null }),
+			version: () => "0.3.0",
+		});
+		show();
+		await act(() => readFrom("/assets/index-new.js"));
+		expect((await toast()).dataset.state).toBe("back");
+		expect(reload).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+		expect(reload).toHaveBeenCalledTimes(1);
 	});
 });

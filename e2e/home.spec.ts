@@ -727,6 +727,54 @@ test("a row whose saved details are old shows greyed and busy while its repo ref
 	await expect(chip.getByTestId("repo-refreshing")).toHaveCount(0);
 });
 
+test("a Home tab older than its server's build never reads its rows: it reloads once, then offers Reload, and the rows open in carbonless (CAR-544)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr);
+	const crb = await startCrb();
+	let loads = 0;
+	page.on("load", () => loads++);
+	await goHome(page, crb.url);
+	expect(loads).toBe(1);
+	// crb now serves another build (an update this tab didn't make): its
+	// answers say so. The owner's rc.19 tab read rc.20's rows, which no
+	// longer carried `openable`, and showed every row as closed, on GitHub.
+	const rows = "**/api/home/repos/**";
+	await page.route(rows, async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({
+			response,
+			headers: {
+				...response.headers(),
+				"x-crb-page": "/assets/index-newer.js",
+			},
+		});
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	// Reloaded once; the new page, still stale (its server's answers still
+	// name the other build), offers Reload instead of reloading again.
+	const toast = page.getByTestId("update-toast");
+	await expect(toast).toHaveAttribute("data-state", "back");
+	expect(loads).toBe(2);
+	await expect(page.locator('main a[href^="https://github.com/"]')).toHaveCount(
+		0,
+	);
+	// The server's page again: Reload shows the rows, each opening here.
+	await page.unroute(rows);
+	await toast.getByRole("button", { name: "Reload" }).click();
+	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
+	expect(loads).toBe(3);
+	await expect(toast).toHaveCount(0);
+	await expect(
+		section(page, "Recently closed").getByRole("link", {
+			name: /Ignore whitespace/,
+		}),
+	).toHaveAttribute("href", "/pr/acme/api/5");
+});
+
 test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
 	page,
 	workdir,

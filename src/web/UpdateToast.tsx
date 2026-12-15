@@ -27,6 +27,7 @@ import {
 	useOfferCheck,
 } from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
+import { onPageStale } from "./stalePage";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
 import {
@@ -59,6 +60,26 @@ const UPDATE_FIRST_CHECK_MS = 3_000;
 export const BACK_POLL_MS = 1_000;
 /** How long crb may take to install and come back before the page calls it failed. */
 export const BACK_LIMIT_MS = 5 * 60_000;
+
+/** The server build a stale page last reloaded for (sessionStorage, CAR-544). */
+const STALE_RELOAD = "crb:stale-reload";
+
+function reloadedFor(server: string): boolean {
+	try {
+		return window.sessionStorage.getItem(STALE_RELOAD) === server;
+	} catch {
+		// Unreadable: never reload by itself, Reload is offered.
+		return true;
+	}
+}
+
+function markReloadedFor(server: string): void {
+	try {
+		window.sessionStorage.setItem(STALE_RELOAD, server);
+	} catch {
+		// Blocked: reloadedFor says so already.
+	}
+}
 
 const DISMISSED = "crb:update-dismissed";
 /** The auto-installed version whose toast was opened or dismissed. */
@@ -267,6 +288,36 @@ function Toast(props: {
 			} else window.location.reload();
 		},
 		[setPhase],
+	);
+	// An API answer came from another build than this page's (CAR-544): a
+	// tab left open across an update another tab (or auto-install) made,
+	// before this one's poll saw it. The same as crb coming back on a new
+	// version, once per server build: a page still stale after its reload
+	// (a dist rebuilt under a running server) offers Reload, never loops.
+	const phaseNow = useRef(phase);
+	phaseNow.current = phase;
+	useEffect(
+		() =>
+			onPageStale((server) => {
+				void fetchJson<{ version: string }>("/api/version", {
+					cache: "no-store",
+				})
+					.then(
+						(v) => v.version,
+						() => "",
+					)
+					.then((version) => {
+						// This page's own Update reloads by itself.
+						if (phaseNow.current.kind === "updating") return;
+						if (reloadedFor(server)) {
+							setPhase({ kind: "back", version });
+							return;
+						}
+						markReloadedFor(server);
+						back(version);
+					});
+			}),
+		[back, setPhase],
 	);
 	const info = useQuery({
 		queryKey: UPDATE_KEY,
@@ -491,7 +542,13 @@ function Toast(props: {
 							className="shrink-0 text-ok"
 						/>
 						<span className="min-w-0 flex-1 truncate">
-							Updated to <b className="font-semibold">v{phase.version}</b>
+							{phase.version ? (
+								<>
+									Updated to <b className="font-semibold">v{phase.version}</b>
+								</>
+							) : (
+								"Updated"
+							)}
 						</span>
 						<Tooltip content="Load the new version" describe={false}>
 							{(trigger) => (

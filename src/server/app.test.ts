@@ -3645,6 +3645,39 @@ describe("API", () => {
 			expect(pinned.headers.location).not.toBe(`/r/${id}`);
 		});
 
+		it("every API answer names the page build it serves; none without a built page (CAR-544)", async () => {
+			const web = mkdtempSync(join(tmpdir(), "crb-web-"));
+			writeFileSync(
+				join(web, "index.html"),
+				'<html><head></head><body><script type="module" crossorigin src="/assets/index-Ab12.js"></script></body></html>',
+			);
+			const built = await buildApp(registry, {
+				webRoot: web,
+				accessKey: "k3y",
+			});
+			const unbuilt = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				for (const url of [
+					"/api/version?key=k3y",
+					"/api/nope?key=k3y",
+					"/api/version",
+				]) {
+					const res = await built.inject({ url });
+					expect(res.headers["x-crb-page"], url).toBe("/assets/index-Ab12.js");
+				}
+				// The page itself carries none: it names its build in its script.
+				const page = await built.inject({ url: "/?key=k3y" });
+				expect(page.headers["x-crb-page"]).toBeUndefined();
+				const res = await unbuilt.inject({ url: "/api/version?key=k3y" });
+				expect(res.statusCode).toBe(200);
+				expect(res.headers["x-crb-page"]).toBeUndefined();
+			} finally {
+				await built.close();
+				await unbuilt.close();
+				rmSync(web, { recursive: true, force: true });
+			}
+		});
+
 		it("GET /pr/... with the web UI answers the page at once; the page opens the review", async () => {
 			const web = mkdtempSync(join(tmpdir(), "crb-web-"));
 			writeFileSync(join(web, "index.html"), "<html><head></head><p>spa</p>");
