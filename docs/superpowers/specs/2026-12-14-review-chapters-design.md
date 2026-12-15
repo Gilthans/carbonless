@@ -153,7 +153,7 @@ Tests: a property test in the style of `src/shared/layout.property.test.ts` (any
 - **A cut file** carries a scissors chip that names its other chapters. In a hunk, the lines that belong elsewhere show as one row ("12 lines in 2 ›") that opens that chapter. A cut file shows as text: the Markdown, table and diagram views are for a file that is whole in the chapter.
 - **Tests** carry the flask.
 - **The left panel** lists the page's sections and their files in reading order, in place of the folders. Its Threads tab is unchanged.
-- **The progress bar** counts the chapter, in the unit picked (lines, clusters or files). A cluster with lines in two chapters counts in each, as the part it has there. "Needs eyes" and "Ignore whitespace" work as on All.
+- **The progress bar** counts the chapter, in the unit picked (lines or files: the bar lost its clusters unit in CAR-532, after the mockups). A cluster with lines in two chapters counts its lines in each, as the part it has there. "Needs eyes" and "Ignore whitespace" work as on All.
 - **Finishing a file** opens the next unread file of the chapter. Finishing the last one brings the foot into view, as All brings the verdict, with the same guard against a double click.
 - **The foot:** "Next: 2 …" names the next chapter with something unread (Unplaced included), beside "All chapters". When nothing is unread in the whole PR it points to Final Verdict.
 - **Everything outside the page counts the whole PR,** as today: Overview's button, the verdict, the patch set cards, Home, the agent's `progress` tool.
