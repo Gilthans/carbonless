@@ -39,7 +39,7 @@
 2. **Files with only a file-level change** (a mode change, a binary file, a pure rename): their one row is old-side line 0 and counts no line. Expected: `whole` and `rest` take it, a line range never does; until a chapter takes it the file is listed as unplaced though "placed of the total" may already be equal; it is kept through a push when the file has it on both sides. Tests: Tasks 3, 4 and 5.
 3. **A push that renames a file.** The line maps are keyed by the new path and name the old one (`LayoutMap.fromPath`). Expected: the file's kept rows keep their chapter under the new path, and the old path leaves the holds. Test: Task 5.
 4. **A chapter deleted between an agent's read and its next write** (a second agent call now, the reviewer's hand edit in a later step). Expected: `place_lines` into a chapter that is gone, or that gained subchapters, is refused and stores nothing; it never lands rows on a chapter no page shows. Each write is checked against the tip it is built on. Test: Task 4.
-5. **crb restarted in the middle of a split.** The turn's "chapters turn" mark is in memory and is lost. Expected: what was stored stays and reads the same; `chaptersRev` still moves (it is the ref's tip, not a counter); the timers fall back to today's limits until the agent's next chapters call marks the turn again. Tests: Tasks 4, 6 and 8.
+5. **crb restarted in the middle of a split.** The turn's "chapters turn" mark is in memory and is lost. Expected: what was stored stays and reads the same; `chaptersRev` still moves (it is the ref's tip, not a counter); the timers fall back to today's limits until the agent's next chapters call marks the turn again. For an invited agent that is after its next `next`: its hand-out lives in memory, so until it takes its question back a chapters call marks nothing and it reads as away, as an invited agent does after any restart today (keeping a hand-out across a restart is a change of its own). Tests: Tasks 4, 6 and 8.
 
 ---
 
@@ -418,19 +418,19 @@ touched(): void;
 chaptersTurn(): void;
 
 // join.ts (JoinBroker)
-/** The joined session called a crb tool: with a question handed out or delivered and no watcher, the busy window starts again. */
+/** The joined session called a crb tool: with a question handed out or delivered and no watcher, the busy window starts again. A delivery that `next` has since answered with nothing doesn't count. */
 toolCalled(): void;
 
 // host.ts (AgentHost)
-/** A chapters call (Global Constraints) by the session that holds a question: marks its turn. */
-noteChaptersCall(): void;
+/** A chapters call (Global Constraints) by the session that holds a question: marks its turn. Only the live joined token marks (`join.check`, in the same tick): a replaced agent's grace token marks nothing. */
+noteChaptersCall(secret: string): void;
 ```
 
 - `isCrbToolCall`'s three patterns take `[a-z_]+`, so the book tools already in `CRB_TOOLS` (`create_book`, `file_entry`, `unfile_entry`, `use_book`) match too.
 - `AgentHost.sessionAllowed` is the tools' token check (`tokenHost` in `src/server/mcp/server.ts`; the watcher uses `sessionWatch`). After the joined session's live token checks out (`join.check`, never a replaced agent's grace token): for a spawned agent `runner.touched()`, for an invited one `join.toolCalled()`.
 - The runner: a turn's chapters mark lives on its hand (`Hand`), so the next question starts without it. `touched()` re-arms the limit (`#handDue`, `#arm`) only when the hand is marked.
 - `JoinBroker.toolCalled()` restarts the absence window (`#arm()`) only when a question is handed out or delivered (`#handed`, `#woken`), the session is not spawned and no watcher is open. With nothing handed out it changes nothing.
-- `noteChaptersCall()`: `runner.chaptersTurn()` for the spawned agent, and the host remembers the hand-out (`join.handedOut()`'s thread and `asked`). `status()` carries `splitting: true` while the hand-out is still that one and the status has `answering`. The mark is dropped when that question is answered. With nothing held the call marks nothing.
+- `noteChaptersCall(secret)`: `runner.chaptersTurn()` for the spawned agent, and the host remembers the hand-out (`join.handedOut()`'s thread and `asked`). `status()` carries `splitting: true` while that hand-out is still held and the status has `answering`. The mark follows the hand-out, as the runner's does: a `next` that hands out the thread still held (the same question, or a newer message on it) keeps it; a hand-out that starts after the earlier one ended (a reply, a release, a failure), or that goes to another session, starts without it. With nothing held the call marks nothing.
 - The page-idle rule (`AGENT_PAGE_IDLE_MS`) is unchanged.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -488,7 +488,7 @@ export function registerChaptersTools(server: McpServer, ctx: {
 	tokenHost: (token: string) => Promise<{ host: AgentHost; secret: string; id: string }>;
 }): void;
 
-// host.ts: each checks the token and names the agent as the author; all but sessionChapters call noteChaptersCall()
+// host.ts: each checks the token and names the agent as the author; all but sessionChapters call noteChaptersCall(secret)
 sessionChaptersGuide(secret: string): Promise<{ guide: string; source: "default" | "own"; note?: string }>;
 sessionChapters(secret: string): Promise<ChaptersView>;
 sessionSetChapters(secret: string, input: SetChaptersInput): Promise<ChaptersCheck>;
