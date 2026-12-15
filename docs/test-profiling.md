@@ -79,9 +79,9 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   killed by its timeout or an abort (`exit: "killed"`), also carries
   `stderr`: the line that says why (its first `fatal:`/`error:` line, else
   its first non-empty one; a streamed git keeps its stderr's first and
-  last 4 KB to find it), credentials removed (URLs' userinfo, `?key=`,
-  `#key=`, `?access_token=`, GitHub tokens however short, also glued to a
-  name, bearer and basic auth, secret-named options), control characters
+  last 4 KB to find it), credentials removed (the mailbox's list,
+  [telemetry-mailbox.md](telemetry-mailbox.md); also a URL's whole query
+  and fragment, and GitHub tokens however short), control characters
   dropped, at most 200 characters (`errorLine`, `src/server/scrub.ts`;
   ~100 bytes a failed call, nothing on success). It may name local paths
   and repos, as the traces' other attributes do. One that never ran has

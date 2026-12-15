@@ -6,12 +6,29 @@
 
 export const REMOVED = "[removed]";
 
-/** Text that is a secret wherever it appears. */
+/** A secret's name, in `name: value`, `name=value` and JSON keys. */
+const SECRET_WORD =
+	"password|passwd|passphrase|secret|auth|token|access_token|api[_-]?key|private[_-]?key|credentials?";
+
+/**
+ * Text that is a secret wherever it appears. The one list (CAR-548):
+ * the mailbox's logs and state, and every span's error line (errorLine,
+ * also CAR-447's fetch tracing). Each is a single linear pass.
+ */
 const SECRET_TEXT: [RegExp, string][] = [
 	// scheme://user:pass@host → scheme://[removed]@host
-	[/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"'<>]+@/gi, `$1${REMOVED}@`],
-	// …and a password with a `/` in it (user:pa/ss@host).
-	[/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"'<>:]*:[^\s@"'<>]*@/gi, `$1${REMOVED}@`],
+	[/\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s@"'<>]+@/gi, `$1${REMOVED}@`],
+	// …and a password with a `/` in it (user:pa/ss@host); bounded, so a
+	// long line of scheme:// starts is still read in one pass.
+	[
+		/\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^/\s@"'<>:]{0,256}:[^\s@"'<>]{0,256}@/gi,
+		`$1${REMOVED}@`,
+	],
+	// …and with no scheme: user:secret@host (never ssh's git@host:path).
+	[
+		/(?<![\w/:.%+-])[A-Za-z0-9._%+-]+:[^\s/@"'<>:]+@(?=[A-Za-z0-9.-])/g,
+		`${REMOVED}@`,
+	],
 	// crb's links carry the access key as ?key=… (or #key=… in a fragment)
 	[/([?&#](?:key|token|access_token)=)[^&\s"'<>]+/gi, `$1${REMOVED}`],
 	// GitHub tokens (classic, fine-grained, app), common API keys; also
@@ -20,6 +37,14 @@ const SECRET_TEXT: [RegExp, string][] = [
 	[/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b/g, REMOVED],
 	[/\bsk-[A-Za-z0-9_-]{20,}\b/g, REMOVED],
 	[/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, REMOVED],
+	// GitLab personal access tokens.
+	[/(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{8,}/g, REMOVED],
+	// An Authorization header's value, its scheme kept (before the
+	// Bearer/Basic rules, which then find nothing left).
+	[
+		/\b(Authorization\s*[:=]\s*)((?:Bearer|Basic|Digest|token)\s+)?[^\s"',;]+/gi,
+		`$1$2${REMOVED}`,
+	],
 	[/\b(Bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, `$1 ${REMOVED}`],
 	// HTTP basic auth: base64 of user:password (mixed case or digits past
 	// its first character, so "Basic authentication" stays).
@@ -27,9 +52,28 @@ const SECRET_TEXT: [RegExp, string][] = [
 		/\b(Basic|basic|BASIC)\s+(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]+[A-Z0-9+/])[A-Za-z0-9+/]{8,}=*/g,
 		`$1 ${REMOVED}`,
 	],
-	// A command-line option carrying one: --api-key=…, -token …, --password x
+	// A JSON value under a secret's name: "token":"…", "api_key": "…"
+	// (the name's ends bounded: a long quoted word is read once).
 	[
-		/(-{1,2}[\w-]*(?:key|token|secret|passw)[\w-]*)(=|[ \t]+)[^\s"'\\]+/gi,
+		new RegExp(
+			`("[\\w-]{0,40}(?:${SECRET_WORD})[\\w-]{0,40}"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
+			"gi",
+		),
+		`$1"${REMOVED}"`,
+	],
+	// name: value, name=value (password: x, secret=y, auth=z), unless
+	// already removed.
+	[
+		new RegExp(
+			`\\b(${SECRET_WORD})(\\s*[:=]\\s*)(?!\\[removed\\]|")[^\\s"',;&]+`,
+			"gi",
+		),
+		`$1$2${REMOVED}`,
+	],
+	// A command-line option carrying one: --api-key=…, -token …, --password x
+	// (its name bounded: a long run of -x-x-x is read in one pass)
+	[
+		/(-{1,2}[\w-]{0,40}(?:key|token|secret|passw)[\w-]{0,40})(=|[ \t]+)[^\s"'\\]+/gi,
 		`$1$2${REMOVED}`,
 	],
 ];
@@ -74,7 +118,21 @@ export function errorLine(stderr: string | Buffer): string | undefined {
 		.filter(Boolean);
 	const line = lines.find((l) => PROBLEM.test(l)) ?? lines[0];
 	if (line === undefined) return undefined;
-	const clean = scrubText(line, [])
+	// Cut before scrubbing (only the first ERROR_LINE_MAX are kept, and
+	// a long line costs no more than this), with room past the cut so a
+	// secret across it is still seen whole.
+	const clean = scrubText(
+		Array.from(line)
+			.slice(0, ERROR_LINE_MAX * 4)
+			.join(""),
+		[],
+	)
+		// A URL keeps its scheme, host and path: a query or fragment may
+		// hold anything (CAR-447's rule).
+		.replace(
+			/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s?#"'<>]*)[?#][^\s"'<>]*/gi,
+			"$1",
+		)
 		.replace(
 			/(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g,
 			REMOVED,

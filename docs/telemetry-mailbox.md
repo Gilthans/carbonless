@@ -48,8 +48,12 @@ Repo names, paths and hosts stay (it's your private repo). What
 authenticates never leaves: the access key (also scrubbed from logs and
 traces), anything named like a key, token, secret, password, credential,
 auth, cookie or session, an agent's `env` values, a command-line option's
-value named so (`--api-key=…`, `--token …`), URLs' userinfo, and GitHub
-tokens or API keys wherever they appear. The key is scrubbed as its current
+value named so (`--api-key=…`, `--token …`), a value after such a name in
+text (`password: x`, `secret=y`, a JSON `"token":"…"`), URLs' userinfo
+(with or without a scheme: `user:secret@host`), Authorization, Bearer and
+Basic values, and GitHub and GitLab tokens or API keys wherever they
+appear (one list, `src/server/scrub.ts`, also used for spans' error
+lines). The key is scrubbed as its current
 value and as any `?key=…`: a log line with a key rotated away since
 (`crb serve --new-key`) is caught by the latter only. In trace files, an
 option and its value recorded as separate items of a JSON array

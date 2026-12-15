@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bestCpuRatio, repeat } from "../../test/cpu";
 import { BoundedText, ERROR_LINE_MAX, errorLine, scrubText } from "./scrub";
 
 describe("errorLine", () => {
@@ -58,15 +59,42 @@ describe("errorLine", () => {
 	});
 });
 
-describe("scrubText's gaps closed (review)", () => {
+describe("scrubText's gaps closed (reviews of CAR-548 and CAR-447)", () => {
 	it.each([
 		["Authorization: Basic dXNlcjpzZWNyZXQ=", "Authorization: Basic [removed]"],
+		["authorization=abcdef0123456789", "authorization=[removed]"],
+		[
+			"Authorization: Bearer x.y.z, next",
+			"Authorization: Bearer [removed], next",
+		],
 		["auth basic YWJjOmRlZmdoaQ== sent", "auth basic [removed] sent"],
 		[`GH_TOKEN_ghp_${"Ab1".repeat(12)} set`, "GH_TOKEN_[removed] set"],
+		[`using glpat-${"x1Y".repeat(7)} now`, "using [removed] now"],
 		[
 			"fetch https://me:pa/ss@github.com/a/b.git failed",
 			"fetch https://[removed]@github.com/a/b.git failed",
 		],
+		[
+			"cloning me:s3cret@example.com/a.git",
+			"cloning [removed]@example.com/a.git",
+		],
+		["password: hunter2 given", "password: [removed] given"],
+		["PASSWORD=hunter2", "PASSWORD=[removed]"],
+		["secret=abc auth=def", "secret=[removed] auth=[removed]"],
+		[
+			'body {"token":"abc\\"def","name":"x"}',
+			'body {"token":"[removed]","name":"x"}',
+		],
+		[
+			'{"api_key": "k1", "client_secret":"s2"}',
+			'{"api_key": "[removed]", "client_secret":"[removed]"}',
+		],
+	])("%s", (input, out) => {
+		expect(scrubText(input, [])).toBe(out);
+		expect(errorLine(input)).toBe(out);
+	});
+
+	it.each([
 		[
 			"open http://h/r/x#key=s3cr3tk3y now",
 			"open http://h/r/x#key=[removed] now",
@@ -75,20 +103,61 @@ describe("scrubText's gaps closed (review)", () => {
 			"open http://h/r/x#a=1&key=s3cr3tk3y",
 			"open http://h/r/x#a=1&key=[removed]",
 		],
-	])("%s", (input, out) => {
+	])("a fragment's key: %s", (input, out) => {
 		expect(scrubText(input, [])).toBe(out);
-		expect(errorLine(input)).toBe(out);
 	});
 
-	it("leaves plain words and plain URLs alone", () => {
+	it("an error line drops a URL's whole query and fragment", () => {
+		expect(
+			errorLine(
+				"fatal: unable to access 'https://h/r.git/?x=1&sig=abc#k=v': 403",
+			),
+		).toBe("fatal: unable to access 'https://h/r.git/': 403");
+		expect(errorLine("open http://h/r/x#key=s3cr3tk3y now")).toBe(
+			"open http://h/r/x now",
+		);
+	});
+
+	it("leaves plain words, ssh remotes and plain URLs alone", () => {
 		for (const text of [
 			"Basic authentication failed",
 			"Basic Authentication required",
 			"fatal: unable to access 'https://github.com/a/b.git/': 403",
 			"see https://host:8080/x for more",
+			"fatal: could not read from git@github.com:acme/widget.git",
+			"gh auth login",
+			"error: authentication required",
+			'{"key":"service.name","value":{"stringValue":"crb"}}',
+			"at 12:30 the token expired",
 		]) {
 			expect(scrubText(text, [])).toBe(text);
 		}
+	});
+
+	// Each rule one linear pass: an input 4x as large costs about 4 runs of
+	// the quarter (limit 2.5, as markdownEscape's: test/cpu.ts).
+	it.each([
+		["a long quoted word", (k: number) => `"${"a".repeat(40_000 * k)}"`],
+		["many quoted words", (k: number) => '"abc",'.repeat(8000 * k)],
+		[
+			"a long user:… with no host",
+			(k: number) => `${"a".repeat(20_000 * k)}:${"b".repeat(20_000 * k)}`,
+		],
+		["many name: pairs", (k: number) => "tokenx: a ".repeat(5000 * k)],
+		["many scheme:// starts", (k: number) => "x://a:b".repeat(6000 * k)],
+		// Quadratic before CAR-548's round: a scheme's or an option's name
+		// read to the end of the run from each of its starts.
+		["a long run of words and dashes", (k: number) => "a-".repeat(20_000 * k)],
+		["a long run of -key", (k: number) => "-key".repeat(8000 * k)],
+	])("stays linear on %s", (_name, body) => {
+		const full = body(4);
+		const quarter = body(1);
+		const { ratio } = bestCpuRatio(
+			() => scrubText(full, []),
+			repeat(4, () => scrubText(quarter, [])),
+			3,
+		);
+		expect(ratio).toBeLessThan(2.5);
 	});
 });
 
