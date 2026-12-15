@@ -62,6 +62,49 @@ export interface FlowStep {
 	chapter?: string;
 }
 
+/**
+ * A text of a split as the page reads it, and who wrote it on which patch set.
+ * @public
+ */
+export interface TextOf {
+	text: string;
+	by: "human" | "ai";
+	/** The patch set it was written on. */
+	patchset: number;
+}
+
+/** A chapter as the page reads it (CAR-537). */
+export interface PageChapter {
+	id: string;
+	/** "1", "2.3"; none for the housekeeping chapter and its subchapters. */
+	number?: string;
+	title: string;
+	intro: TextOf;
+	closed?: true;
+	housekeeping?: true;
+	/** Its own rows by file, in reading order: half-open ranges, changed rows of this patch set only. */
+	files: FileHold[];
+	/** Top level only. */
+	chapters?: PageChapter[];
+}
+
+/** A split as the page reads it (CAR-537): no Unplaced and no counts, which the page computes. */
+export interface SplitPage {
+	/** The snapshot this is the split of: the review's `revision`. */
+	revision: string;
+	/** Its patch set; null for a head that is none yet. */
+	patchset: number | null;
+	by: "human" | "ai";
+	/** The patch set the split was made on, and when (ms). */
+	madeOn: number;
+	at: number;
+	overview: TextOf;
+	/** `chapter` is an id. */
+	flow: FlowStep[];
+	chapters: PageChapter[];
+	corrections: number;
+}
+
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 const n = (count: number): string => count.toLocaleString("en-US");
