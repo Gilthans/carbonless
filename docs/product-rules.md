@@ -65,10 +65,20 @@ it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
 (CAR-416). Opens of one repo's PRs at once share fetches: those asked while
 one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, kept 10
-minutes) as a header for the remote's host, rather than through the
+N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+again after a refused fetch, and beside a fetch once 10 minutes old, never
+before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
 fetch of a private repo (~1 s on Linux).
+Nothing on the open waits for the fetch that doesn't need it (CAR-459):
+GitHub's part of the page's first read (overview, threads' summaries,
+timeline) starts beside the fetch, and the page's first read within 10 s
+takes it over (`EARLY_READ_MS`; a later one, or a fresh one, reads anew);
+a started review's patch set, its snapshot and marks are read beside the
+fetch too (its commits are in the clone already). After the fetch come only
+the PR head's merge base and its commits over the patch set (one
+`rev-list`); the head and the base's tip are read through the shared
+cat-file, and a plain base branch name is checked without git.
 
 Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
 Windows (more under load) against a few ms on Linux, so a page that runs 50

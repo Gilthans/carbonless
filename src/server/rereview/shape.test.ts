@@ -9,7 +9,13 @@ import {
 	type RereviewHistory,
 } from "../../../test/rereview-fixture";
 import { countSpawns } from "../../../test/spawn-count";
-import { CommitCounter, checkOid, detectShape, type Endpoints } from "./shape";
+import {
+	CommitCounter,
+	checkOid,
+	commitsSince,
+	detectShape,
+	type Endpoints,
+} from "./shape";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -251,5 +257,62 @@ describe("CommitCounter", () => {
 		const counter = new CommitCounter(h.path);
 		await expect(counter.count(h.b0, "f".repeat(40))).rejects.toThrow();
 		expect(await counter.count(h.b0, h.p1)).toBe(count(h.b0, h.p1));
+	});
+});
+
+describe("commitsSince", () => {
+	let h: History;
+	beforeAll(() => {
+		h = createRereviewHistory();
+	});
+	afterAll(() => h.cleanup());
+
+	const revCount = (...args: string[]) =>
+		Number(
+			execFileSync("git", ["rev-list", "--count", ...args, "--"], {
+				cwd: h.path,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim(),
+		);
+	/** The count as two gits gave it before CAR-459. */
+	const twoGits = (from: string, to: string, mergeBase: string) =>
+		from === to
+			? 0
+			: revCount(
+					"--first-parent",
+					`${revCount(`${to}..${from}`) === 0 ? from : mergeBase}..${to}`,
+				);
+
+	it("counts as before over every pair of the histories, one git when the head descends", async () => {
+		// Appended, merged the base in (the old head a first parent, the
+		// base a second one), rebased, amended, reworked, moved back.
+		const commits = [
+			h.b0,
+			h.p1,
+			h.p2,
+			h.h3,
+			h.reworked,
+			h.b1,
+			h.merged,
+			h.mergedPlus,
+			h.rebased,
+			h.amended,
+		];
+		for (const from of commits) {
+			for (const to of commits) {
+				const spawns = countSpawns();
+				let got: number;
+				try {
+					got = await commitsSince(h.path, from, to, h.b0);
+				} finally {
+					spawns.stop();
+				}
+				const want = twoGits(from, to, h.b0);
+				expect({ from, to, got }).toEqual({ from, to, got: want });
+				const descends = from !== to && revCount(`${to}..${from}`) === 0;
+				if (descends) expect(spawns.shapes).toEqual(["git rev-list"]);
+			}
+		}
 	});
 });
