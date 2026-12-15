@@ -39,7 +39,11 @@ export type {
 	PlaceLinesInput,
 	SetChaptersInput,
 } from "./types.js";
-export { ChaptersHeadError, ChaptersRefusedError } from "./types.js";
+export {
+	ChaptersCarryError,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+} from "./types.js";
 
 import type {
 	ArrangeChaptersInput,
@@ -55,12 +59,44 @@ import type {
 	PlaceLinesInput,
 	SetChaptersInput,
 } from "./types.js";
-import { ChaptersHeadError, ChaptersRefusedError } from "./types.js";
+import {
+	ChaptersCarryError,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+} from "./types.js";
 import { viewOf } from "./view.js";
 import { buildArrange, buildPlace, buildText, planSet } from "./writes.js";
 
+type Folded = ReturnType<typeof foldChapters>;
+
 export class ReviewChapters {
 	constructor(private readonly source: ChaptersSource) {}
+
+	/** The ref's tip each array of events was read at (the fold cache's key). */
+	readonly #tips = new WeakMap<readonly CrbEvent[], string>();
+	/** One fold, of the events read at one tip over one list of patch sets. */
+	#folded: { key: string; value: Folded } | null = null;
+
+	/** The ref's events, remembered with their tip. */
+	async #events(): Promise<CrbEvent[]> {
+		const { tip, events } = await this.source.store.read();
+		this.#tips.set(events, tip);
+		return events;
+	}
+
+	/** foldChapters, cached for the events of the ref's tip: a read and a write fold them several times. */
+	#fold(
+		events: readonly CrbEvent[],
+		records: readonly PatchsetRecord[],
+	): Folded {
+		const tip = this.#tips.get(events);
+		if (tip === undefined) return foldChapters(events, records);
+		const key = `${tip}\0${records.map((r) => `${r.number}:${r.revision}`).join(",")}`;
+		if (this.#folded?.key === key) return this.#folded.value;
+		const value = foldChapters(events, records);
+		this.#folded = { key, value };
+		return value;
+	}
 
 	/** The chapters ref's tip, "" before the first write (`chaptersRev`). */
 	revision(): Promise<string> {
@@ -69,8 +105,16 @@ export class ReviewChapters {
 
 	/** The split of the review's head. Never writes. */
 	async read(): Promise<ChaptersView> {
-		const events = await this.source.store.events();
-		const ctx = await this.#context(events);
+		const events = await this.#events();
+		let ctx: Context;
+		try {
+			ctx = await this.#context(events);
+		} catch (error) {
+			// The session moved while it was read (a patch set started):
+			// once more, on where it is now.
+			if (!(error instanceof ChaptersHeadError)) throw error;
+			ctx = await this.#context(events);
+		}
 		const owed = this.#owed(ctx, events);
 		const view = viewOf(ctx, owed.events);
 		if (owed.carry && view.split) view.split.computed = true;
@@ -85,14 +129,20 @@ export class ReviewChapters {
 	 */
 	async carried(): Promise<void> {
 		try {
-			const events = await this.source.store.events();
+			// No ref, no split to carry: one read of the tip, nothing more.
+			if ((await this.source.store.revision()) === "") return;
+			const events = await this.#events();
 			const ctx = await this.#context(events);
 			if (ctx.head.patchset === null) return;
-			if (!this.#owed(ctx, events).carry) return;
+			const owed = this.#owed(ctx, events).carry;
+			if (!owed) return;
 			await this.source.store.append((tip) => {
 				const now = this.source.head();
 				if (now.revision !== ctx.head.revision) return null;
-				const { carry } = this.#owed(ctx, tip);
+				// The tip read before: the carry computed then.
+				const same =
+					tip.length === events.length && tip.at(-1)?.id === events.at(-1)?.id;
+				const carry = same ? owed : this.#owed(ctx, tip).carry;
 				if (!carry) return null;
 				return { summary: "crb: chapters carried", events: [carry] };
 			});
@@ -157,7 +207,24 @@ export class ReviewChapters {
 		return now;
 	}
 
-	async #context(events?: readonly CrbEvent[]): Promise<Context> {
+	/**
+	 * A session that is behind (another crb on the clone started a newer
+	 * patch set) writes nothing: its head is read-only, as marks are there.
+	 */
+	#checkNewest(ctx: Context): void {
+		const newest = ctx.records.reduce<PatchsetRecord | null>(
+			(m, p) => (m === null || p.number > m.number ? p : m),
+			null,
+		);
+		if (newest && newest.revision !== ctx.head.revision) {
+			throw new ChaptersHeadError({
+				commit: newest.head,
+				patchset: newest.number,
+			});
+		}
+	}
+
+	async #context(events: readonly CrbEvent[]): Promise<Context> {
 		const [{ commit, view, newer }, patchsets] = await Promise.all([
 			this.source.view(),
 			this.source.patchsets(),
@@ -198,21 +265,23 @@ export class ReviewChapters {
 			rows: diffRows(view.files),
 			records,
 			carry: { rows: new Map(), maps: new Map() },
+			fold: (e) => this.#fold(e, records),
 		};
-		const chain = this.#chain(
-			ctx,
-			events ?? (await this.source.store.events()),
-		);
+		const chain = this.#chain(ctx, events);
 		if (chain) {
-			await Promise.all([
-				...chain.slice(0, -1).map(async (p) => {
-					ctx.carry.rows.set(p.revision, await this.source.rows(p));
-				}),
-				...chain.slice(1).map(async (p, i) => {
-					const prev = chain[i] as PatchsetRecord;
-					ctx.carry.maps.set(p.revision, await this.source.maps(prev, p));
-				}),
-			]);
+			try {
+				await Promise.all([
+					...chain.slice(0, -1).map(async (p) => {
+						ctx.carry.rows.set(p.revision, await this.source.rows(p));
+					}),
+					...chain.slice(1).map(async (p, i) => {
+						const prev = chain[i] as PatchsetRecord;
+						ctx.carry.maps.set(p.revision, await this.source.maps(prev, p));
+					}),
+				]);
+			} catch (cause) {
+				throw new ChaptersCarryError(head.patchset ?? 0, cause);
+			}
 		}
 		return ctx;
 	}
@@ -227,7 +296,7 @@ export class ReviewChapters {
 		const sorted = [...ctx.records].sort((a, b) => a.number - b.number);
 		const hi = sorted.findIndex((p) => p.revision === ctx.head.revision);
 		if (hi <= 0) return null;
-		const folded = foldChapters(events, ctx.records);
+		const folded = ctx.fold(events);
 		const own = (i: number) =>
 			folded.get((sorted[i] as PatchsetRecord).revision)?.own ?? 0;
 		if (own(hi) > 0) return null;
@@ -247,22 +316,22 @@ export class ReviewChapters {
 	#owed(
 		ctx: Context,
 		events: readonly CrbEvent[],
-	): { events: CrbEvent[]; carry: ChaptersEvent | null } {
+	): { events: readonly CrbEvent[]; carry: ChaptersEvent | null } {
 		const chain = this.#chain(ctx, events);
-		if (!chain) return { events: [...events], carry: null };
+		if (!chain) return { events, carry: null };
 		const out = [...events];
 		let carry: ChaptersEvent | null = null;
 		for (let k = 1; k < chain.length; k++) {
 			const prev = chain[k - 1] as PatchsetRecord;
 			const cur = chain[k] as PatchsetRecord;
-			const split = foldChapters(out, ctx.records).get(prev.revision)?.split;
+			const split = ctx.fold(out).get(prev.revision)?.split;
 			const from = ctx.carry.rows.get(prev.revision);
 			const to =
 				cur.revision === ctx.head.revision
 					? ctx.rows
 					: ctx.carry.rows.get(cur.revision);
 			const maps = ctx.carry.maps.get(cur.revision);
-			if (!split) return { events: [...events], carry: null };
+			if (!split) return { events, carry: null };
 			if (!from || !to || maps === undefined) {
 				throw new ChaptersRefusedError(
 					"Refused: the chapters changed while this was written; try again",
@@ -306,7 +375,7 @@ export class ReviewChapters {
 			by: ChaptersAuthor,
 		) => Built,
 	): Promise<ChaptersCheck> {
-		let events = await this.source.store.events();
+		let events = await this.#events();
 		let ctx = await this.#context(events);
 		if (ctx.head.revision !== head.revision) {
 			throw new ChaptersHeadError({
@@ -314,6 +383,7 @@ export class ReviewChapters {
 				patchset: ctx.head.patchset,
 			});
 		}
+		this.#checkNewest(ctx);
 		let before: Built;
 		try {
 			before = build(ctx, this.#owed(ctx, events).events, author);
@@ -342,7 +412,7 @@ export class ReviewChapters {
 				}
 				throw error;
 			}
-			events = await this.source.store.events();
+			events = await this.#events();
 			ctx = await this.#context(events);
 			if (ctx.head.revision !== head.revision || ctx.head.patchset === null) {
 				throw new ChaptersHeadError({
@@ -350,6 +420,7 @@ export class ReviewChapters {
 					patchset: ctx.head.patchset,
 				});
 			}
+			this.#checkNewest(ctx);
 		}
 		let landed: Built | undefined;
 		await this.source.store.append((events) => {
@@ -382,7 +453,7 @@ export class ReviewChapters {
 				unplaced: [],
 				twice: [],
 				unmatched: [],
-				limits: [],
+				faults: [],
 				...(started ? { started: true as const } : {}),
 			};
 		}

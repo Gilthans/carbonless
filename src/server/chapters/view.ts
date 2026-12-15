@@ -60,7 +60,7 @@ export function splitOf(
 	ctx: Context,
 	events: readonly CrbEvent[],
 ): { raw: RawSplit; read: SplitRead } | null {
-	const raw = foldChapters(events, ctx.records).get(ctx.head.revision)?.split;
+	const raw = ctx.fold(events).get(ctx.head.revision)?.split;
 	return raw ? { raw, read: readSplit(raw, ctx.rows) } : null;
 }
 
@@ -217,6 +217,6 @@ export function checkOf(
 		unplaced,
 		twice: faults.twice,
 		unmatched: faults.unmatched,
-		limits: faults.limits,
+		faults: faults.faults,
 	};
 }

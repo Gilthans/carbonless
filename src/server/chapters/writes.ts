@@ -14,7 +14,7 @@ import {
 	type FlowStep,
 	OVERVIEW,
 } from "../../shared/chapters.js";
-import { union } from "../../shared/lineRanges.js";
+import { type LineRanges, union } from "../../shared/lineRanges.js";
 import { stampAfter } from "../agent/store.js";
 import { cleanDefinition, cleanName } from "../glossary/store.js";
 import {
@@ -23,6 +23,7 @@ import {
 	type EventPayload,
 	MAX_EVENT_BYTES,
 	newEvent,
+	validateForWrite,
 } from "../review/events.js";
 import type { Sides } from "./counts.js";
 import { type FileEntry, resolveEntries } from "./entries.js";
@@ -55,7 +56,7 @@ const quoted = (text: unknown): string =>
 	);
 
 const hasFault = (f: Faults) =>
-	f.twice.length + f.unmatched.length + f.limits.length > 0;
+	f.twice.length + f.unmatched.length + f.faults.length > 0;
 
 function faultMessage(f: Faults): string {
 	const parts: string[] = [];
@@ -82,7 +83,7 @@ function faultMessage(f: Faults): string {
 			`an entry that matches nothing (${u.why}): ${quoted(path ?? "")}`,
 		);
 	}
-	parts.push(...f.limits);
+	parts.push(...f.faults);
 	return `Refused: ${parts.join("; ")}`;
 }
 
@@ -131,6 +132,87 @@ function sizeFaults(e: ChaptersEvent, ranges: number): string[] {
 	return out;
 }
 
+/**
+ * Every limit or tree rule `chaptersProblem` finds, not only its first:
+ * the tree once (texts aside), then each text on its own, the flow's
+ * length and each step.
+ */
+function everyProblem(input: {
+	chapters?: readonly {
+		id: string;
+		parent?: string;
+		title?: string;
+		intro?: string;
+		housekeeping?: true;
+	}[];
+	overview?: string;
+	flow?: readonly FlowStep[];
+}): string[] {
+	const out: (string | null)[] = [];
+	const { chapters, overview, flow } = input;
+	if (chapters) {
+		out.push(
+			chaptersProblem({
+				chapters: chapters.map(({ title: _t, intro: _i, ...tree }) => tree),
+			}),
+		);
+		for (const c of chapters) {
+			if (c.title !== undefined) {
+				out.push(chaptersProblem({ chapters: [{ id: c.id, title: c.title }] }));
+			}
+			if (c.intro !== undefined) {
+				out.push(chaptersProblem({ chapters: [{ id: c.id, intro: c.intro }] }));
+			}
+		}
+	}
+	if (overview !== undefined) out.push(chaptersProblem({ overview }));
+	if (flow) {
+		out.push(chaptersProblem({ flow: flow.map(() => ({ step: "-" })) }));
+		for (const s of flow) out.push(chaptersProblem({ flow: [s] }));
+	}
+	return out.filter((p): p is string => p !== null);
+}
+
+/** The rows of a split, chapter by chapter, as sets: what a write must change. */
+function contentOf(split: ReturnType<typeof splitOf>): string {
+	if (!split) return "null";
+	const { read } = split;
+	const holds = [...read.holds.entries()]
+		.map(([chapter, files]) => {
+			const byPath = new Map<
+				string,
+				{ old: LineRanges; new: LineRanges; test: boolean }
+			>();
+			for (const f of files) {
+				const had = byPath.get(f.path) ?? { old: [], new: [], test: false };
+				byPath.set(f.path, {
+					old: union(had.old, f.old ?? []),
+					new: union(had.new, f.new ?? []),
+					test: had.test || f.test === true,
+				});
+			}
+			return [
+				chapter,
+				[...byPath.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+			] as const;
+		})
+		.filter(([, files]) => files.length > 0)
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return JSON.stringify({
+		chapters: read.chapters.map((c) => [
+			c.id,
+			c.parent,
+			c.title,
+			c.intro,
+			c.closed,
+			c.housekeeping,
+		]),
+		overview: read.overview,
+		flow: read.flow,
+		holds,
+	});
+}
+
 function eventOf<T extends ChaptersEvent["type"]>(
 	slug: string,
 	type: T,
@@ -155,12 +237,12 @@ export function planSet(
 	slug: string,
 	input: SetChaptersInput,
 ): (ctx: Context, events: readonly CrbEvent[], by: ChaptersAuthor) => Built {
-	const limits: string[] = [];
+	const problems: string[] = [];
 	const entries: ChapterEntry[] = [];
 	const asks: { chapter: string; files: FileEntry[] }[] = [];
 	const byNumber = new Map<string, string>();
 	const tops = Array.isArray(input?.chapters) ? input.chapters : [];
-	if (!Array.isArray(input?.chapters)) limits.push("chapters is not a list");
+	if (!Array.isArray(input?.chapters)) problems.push("chapters is not a list");
 	let top = 0;
 	const entryOf = (
 		c: ChapterInput,
@@ -169,18 +251,23 @@ export function planSet(
 	): string => {
 		const id = mint();
 		if (typeof c !== "object" || c === null) {
-			limits.push(`chapter ${where} is not an object`);
+			problems.push(`chapter ${where} is not an object`);
 			return id;
 		}
-		const title = text(c.title, `chapter ${where}'s title`, cleanName, limits);
+		const title = text(
+			c.title,
+			`chapter ${where}'s title`,
+			cleanName,
+			problems,
+		);
 		const intro = text(
 			c.intro ?? "",
 			`chapter ${where}'s intro`,
 			cleanDefinition,
-			limits,
+			problems,
 		);
 		if (!isBool(c.closed) || !isBool(c.housekeeping)) {
-			limits.push(
+			problems.push(
 				`chapter ${where}: closed and housekeeping are true or false`,
 			);
 		}
@@ -202,11 +289,11 @@ export function planSet(
 		if (number !== undefined) byNumber.set(number, id);
 		const subs = c?.chapters;
 		if (subs !== undefined && !Array.isArray(subs)) {
-			limits.push(`chapter ${where}'s chapters is not a list`);
+			problems.push(`chapter ${where}'s chapters is not a list`);
 		}
 		const hasSubs = Array.isArray(subs) && subs.length > 0;
 		if (hasSubs && c.files !== undefined && c.files.length > 0) {
-			limits.push(
+			problems.push(
 				`chapter ${where} has both subchapters and files: a chapter with subchapters holds no lines`,
 			);
 		}
@@ -217,41 +304,41 @@ export function planSet(
 				const sid = entryOf(s, id, subWhere);
 				if (number !== undefined) byNumber.set(subWhere, sid);
 				if (s?.chapters !== undefined && s.chapters.length > 0) {
-					limits.push(
+					problems.push(
 						`chapter ${subWhere} has subchapters: two levels at most`,
 					);
 				}
 				if (s?.housekeeping === true) {
-					limits.push(
+					problems.push(
 						`chapter ${subWhere} is housekeeping: housekeeping is a top-level chapter`,
 					);
 				}
 				if (Array.isArray(s?.files))
 					asks.push({ chapter: sid, files: s.files });
 				else if (s?.files !== undefined)
-					limits.push(`chapter ${subWhere}'s files is not a list`);
+					problems.push(`chapter ${subWhere}'s files is not a list`);
 			}
 		} else if (Array.isArray(c?.files)) {
 			asks.push({ chapter: id, files: c.files });
 		} else if (c?.files !== undefined) {
-			limits.push(`chapter ${where}'s files is not a list`);
+			problems.push(`chapter ${where}'s files is not a list`);
 		}
 	}
 	const overview = text(
 		input?.overview ?? "",
 		"the overview",
 		cleanDefinition,
-		limits,
+		problems,
 	);
 	const flow: FlowStep[] = [];
 	if (input?.flow !== undefined && !Array.isArray(input.flow)) {
-		limits.push("the flow is not a list");
+		problems.push("the flow is not a list");
 	}
 	for (const [i, s] of (Array.isArray(input?.flow)
 		? input.flow
 		: []
 	).entries()) {
-		const step = text(s?.step, `flow step ${i + 1}`, cleanName, limits);
+		const step = text(s?.step, `flow step ${i + 1}`, cleanName, problems);
 		if (s?.chapter === undefined) {
 			flow.push({ step });
 			continue;
@@ -259,28 +346,37 @@ export function planSet(
 		const id =
 			typeof s.chapter === "string" ? byNumber.get(s.chapter) : undefined;
 		if (id === undefined) {
-			limits.push(
+			problems.push(
 				`flow step ${i + 1} names chapter ${quoted(s.chapter)}, which this call doesn't have`,
 			);
 			flow.push({ step });
 		} else flow.push({ step, chapter: id });
 	}
-	const problem = chaptersProblem({ chapters: entries, overview, flow });
-	if (problem) limits.push(problem);
+	problems.push(...everyProblem({ chapters: entries, overview, flow }));
+	// No chapters: the set removes the split, and carries nothing else.
+	const removes = Array.isArray(input?.chapters) && tops.length === 0;
+	if (removes && (overview !== "" || flow.length > 0)) {
+		problems.push(
+			"a set with no chapters removes the split: send no overview and no flow with it",
+		);
+	}
 	return (ctx, events, by) => {
 		const resolved = resolveEntries(asks, ctx.rows);
 		const faults: Faults = {
 			twice: resolved.twice,
 			unmatched: resolved.unmatched,
-			limits: [...limits],
+			faults: [...problems],
 		};
 		const holds: ChapterHolds[] = resolved.holds.map((h) => ({
 			chapter: h.chapter as string,
 			files: h.files,
 		}));
 		const had = splitOf(ctx, events);
+		if (removes && !had) {
+			faults.faults.push("the head has no split to remove");
+		}
 		if (had && input.replace !== true) {
-			faults.limits.push(
+			faults.faults.push(
 				`This replaces ${n(had.read.chapters.length)} chapters and ${n(had.read.corrections)} of the reviewer's corrections: send replace: true to replace them`,
 			);
 		}
@@ -297,7 +393,7 @@ export function planSet(
 			by,
 			events,
 		);
-		faults.limits.push(...sizeFaults(event, rangesOf(holds)));
+		faults.faults.push(...sizeFaults(event, rangesOf(holds)));
 		return {
 			...finish(ctx, events, [event], faults, "crb: chapters set"),
 			replaces: true,
@@ -305,14 +401,38 @@ export function planSet(
 	};
 }
 
-/** The check of `events` plus `mine`; refused (thrown) on a fault. */
+/**
+ * The check of `events` plus `mine`; refused (thrown) on a fault. What the
+ * writer would refuse is a fault here, before anything starts. `change`:
+ * a write after which the split reads the same is refused.
+ */
 function finish(
 	ctx: Context,
 	events: readonly CrbEvent[],
 	mine: ChaptersEvent[],
 	faults: Faults,
 	summary: string,
+	change = false,
 ): Built {
+	if (!hasFault(faults)) {
+		for (const e of mine) {
+			try {
+				validateForWrite(e);
+			} catch (error) {
+				faults.faults.push(
+					`the event can't be stored: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		}
+	}
+	if (
+		change &&
+		!hasFault(faults) &&
+		contentOf(splitOf(ctx, events)) ===
+			contentOf(splitOf(ctx, [...events, ...mine]))
+	) {
+		faults.faults.push("Nothing to change");
+	}
 	const valid = !hasFault(faults);
 	const check = checkOf(
 		ctx,
@@ -337,10 +457,10 @@ export function buildPlace(
 			"Refused: the head has no split; store one with set_chapters first",
 		);
 	}
-	const faults: Faults = { twice: [], unmatched: [], limits: [] };
+	const faults: Faults = { twice: [], unmatched: [], faults: [] };
 	const moves = Array.isArray(input?.moves) ? input.moves : [];
 	if (!Array.isArray(input?.moves) || moves.length === 0) {
-		faults.limits.push("no moves");
+		faults.faults.push("no moves");
 	}
 	const tree = new Map(split.read.chapters.map((c) => [c.id, c]));
 	const parents = new Set(
@@ -351,20 +471,20 @@ export function buildPlace(
 		const chapter = m?.chapter;
 		if (chapter !== null) {
 			if (typeof chapter !== "string" || !tree.has(chapter)) {
-				faults.limits.push(
+				faults.faults.push(
 					`move ${i + 1}: chapter ${quoted(chapter)} is not in the split`,
 				);
 				continue;
 			}
 			if (parents.has(chapter)) {
-				faults.limits.push(
+				faults.faults.push(
 					`move ${i + 1}: chapter ${chapter} has subchapters: place lines in one of them`,
 				);
 				continue;
 			}
 		}
 		if (!Array.isArray(m?.files)) {
-			faults.limits.push(`move ${i + 1}: files is not a list`);
+			faults.faults.push(`move ${i + 1}: files is not a list`);
 			continue;
 		}
 		asks.push({ chapter, files: m.files });
@@ -384,7 +504,7 @@ export function buildPlace(
 	faults.unmatched.push(...resolved.unmatched);
 	const placed = resolved.holds.filter((h) => h.files.length > 0);
 	if (placed.length === 0 && !hasFault(faults)) {
-		faults.limits.push("nothing to place");
+		faults.faults.push("nothing to place");
 	}
 	const event = eventOf(
 		slug,
@@ -403,15 +523,15 @@ export function buildPlace(
 				if (!f || (e.whole !== true && e.rest !== true)) continue;
 				const runs = f.old.length + f.new.length;
 				if (runs > CHAPTER_LIMITS.ranges) {
-					faults.limits.push(
+					faults.faults.push(
 						`${quoted(e.path)} has ${n(runs)} separate changed runs, more than one call places (${n(CHAPTER_LIMITS.ranges)}): place it by line ranges, in several calls`,
 					);
 				}
 			}
 		}
 	}
-	faults.limits.push(...sizeFaults(event, ranges));
-	return finish(ctx, events, [event], faults, "crb: chapter rows placed");
+	faults.faults.push(...sizeFaults(event, ranges));
+	return finish(ctx, events, [event], faults, "crb: chapter rows placed", true);
 }
 
 export function buildText(
@@ -427,41 +547,53 @@ export function buildText(
 			"Refused: the head has no split; store one with set_chapters first",
 		);
 	}
-	const limits: string[] = [];
+	const problems: string[] = [];
 	const has = (k: keyof EditChapterInput) => input?.[k] !== undefined;
 	const chapter = input?.chapter;
 	const ids = new Set(split.read.chapters.map((c) => c.id));
 	let payload: Omit<EventPayload<"chapter-text">, "agent">;
 	if (chapter === OVERVIEW) {
 		if (has("title") || has("intro")) {
-			limits.push("the overview takes overview and flow, not title or intro");
+			problems.push("the overview takes overview and flow, not title or intro");
 		}
-		if (!has("overview") && !has("flow")) limits.push("nothing to change");
-		const overview = has("overview")
-			? text(input.overview, "the overview", cleanDefinition, limits)
+		if (!has("overview") && !has("flow")) problems.push("Nothing to change");
+		const given = has("overview")
+			? text(input.overview, "the overview", cleanDefinition, problems)
 			: undefined;
 		let flow: FlowStep[] | undefined;
 		if (has("flow")) {
-			if (!Array.isArray(input.flow)) limits.push("the flow is not a list");
+			if (!Array.isArray(input.flow)) problems.push("the flow is not a list");
 			flow = [];
 			for (const [i, s] of (Array.isArray(input.flow)
 				? input.flow
 				: []
 			).entries()) {
-				const step = text(s?.step, `flow step ${i + 1}`, cleanName, limits);
+				const step = text(s?.step, `flow step ${i + 1}`, cleanName, problems);
 				if (s?.chapter === undefined) flow.push({ step });
 				else if (typeof s.chapter !== "string" || !ids.has(s.chapter)) {
-					limits.push(
+					problems.push(
 						`flow step ${i + 1} names chapter ${quoted(s.chapter)}, which is not in the split`,
 					);
 				} else flow.push({ step, chapter: s.chapter });
 			}
 		}
-		const problem = chaptersProblem({
-			...(overview !== undefined ? { overview } : {}),
-			...(flow !== undefined ? { flow } : {}),
-		});
-		if (problem) limits.push(problem);
+		problems.push(
+			...everyProblem({
+				...(given !== undefined ? { overview: given } : {}),
+				...(flow !== undefined ? { flow } : {}),
+			}),
+		);
+		// A text equal to the stored one is left out: its author stays.
+		const overview = given !== split.read.overview ? given : undefined;
+		if (
+			flow !== undefined &&
+			JSON.stringify(flow) === JSON.stringify(split.read.flow)
+		) {
+			flow = undefined;
+		}
+		if (problems.length === 0 && overview === undefined && flow === undefined) {
+			problems.push("Nothing to change");
+		}
 		payload = {
 			patchset: ctx.head.revision,
 			chapter: OVERVIEW,
@@ -475,25 +607,33 @@ export function buildText(
 			);
 		}
 		if (has("overview") || has("flow")) {
-			limits.push("a chapter takes title and intro, not overview or flow");
+			problems.push("a chapter takes title and intro, not overview or flow");
 		}
-		if (!has("title") && !has("intro")) limits.push("nothing to change");
-		const title = has("title")
-			? text(input.title, "the title", cleanName, limits)
+		if (!has("title") && !has("intro")) problems.push("Nothing to change");
+		const newTitle = has("title")
+			? text(input.title, "the title", cleanName, problems)
 			: undefined;
-		const intro = has("intro")
-			? text(input.intro, "the intro", cleanDefinition, limits)
+		const newIntro = has("intro")
+			? text(input.intro, "the intro", cleanDefinition, problems)
 			: undefined;
-		const problem = chaptersProblem({
-			chapters: [
-				{
-					id: chapter,
-					...(title !== undefined ? { title } : {}),
-					...(intro !== undefined ? { intro } : {}),
-				},
-			],
-		});
-		if (problem) limits.push(problem);
+		problems.push(
+			...everyProblem({
+				chapters: [
+					{
+						id: chapter,
+						...(newTitle !== undefined ? { title: newTitle } : {}),
+						...(newIntro !== undefined ? { intro: newIntro } : {}),
+					},
+				],
+			}),
+		);
+		// A text equal to the stored one is left out: its author stays.
+		const stored = split.read.chapters.find((c) => c.id === chapter);
+		const title = newTitle !== stored?.title ? newTitle : undefined;
+		const intro = newIntro !== stored?.intro ? newIntro : undefined;
+		if (problems.length === 0 && title === undefined && intro === undefined) {
+			problems.push("Nothing to change");
+		}
 		payload = {
 			patchset: ctx.head.revision,
 			chapter,
@@ -506,8 +646,9 @@ export function buildText(
 		ctx,
 		events,
 		[event],
-		{ twice: [], unmatched: [], limits },
+		{ twice: [], unmatched: [], faults: problems },
 		"crb: chapter text",
+		true,
 	);
 }
 
@@ -525,15 +666,15 @@ export function buildArrange(
 			"Refused: the head has no split; store one with set_chapters first",
 		);
 	}
-	const limits: string[] = [];
+	const problems: string[] = [];
 	const existing = new Map(split.read.chapters.map((c) => [c.id, c]));
 	const deleted = new Set<string>();
 	if (input?.delete !== undefined && !Array.isArray(input.delete)) {
-		limits.push("delete is not a list");
+		problems.push("delete is not a list");
 	}
 	for (const d of Array.isArray(input?.delete) ? input.delete : []) {
 		if (typeof d !== "string" || !existing.has(d)) {
-			limits.push(`delete names ${quoted(d)}, which is not in the split`);
+			problems.push(`delete names ${quoted(d)}, which is not in the split`);
 		} else deleted.add(d);
 	}
 	const listed = new Set<string>();
@@ -543,39 +684,39 @@ export function buildArrange(
 		parent: string | undefined,
 	): string | null => {
 		if (typeof item !== "object" || item === null) {
-			limits.push("an item that is not an object");
+			problems.push("an item that is not an object");
 			return null;
 		}
 		if (!isBool(item.closed) || !isBool(item.housekeeping)) {
-			limits.push("closed and housekeeping are true or false");
+			problems.push("closed and housekeeping are true or false");
 		}
 		const title =
 			item.title !== undefined
-				? text(item.title, "a title", cleanName, limits)
+				? text(item.title, "a title", cleanName, problems)
 				: undefined;
 		const intro =
 			item.intro !== undefined
-				? text(item.intro, "an intro", cleanDefinition, limits)
+				? text(item.intro, "an intro", cleanDefinition, problems)
 				: undefined;
 		let id: string;
 		let old: ChapterState | undefined;
 		if (item.id !== undefined) {
 			if (typeof item.id !== "string" || !existing.has(item.id)) {
-				limits.push(`chapter ${quoted(item.id)} is not in the split`);
+				problems.push(`chapter ${quoted(item.id)} is not in the split`);
 				return null;
 			}
 			id = item.id;
 			old = existing.get(id);
 			if (listed.has(id)) {
-				limits.push(`chapter ${id} is listed twice`);
+				problems.push(`chapter ${id} is listed twice`);
 				return null;
 			}
 			if (deleted.has(id)) {
-				limits.push(`chapter ${id} is both listed and deleted`);
+				problems.push(`chapter ${id} is both listed and deleted`);
 			}
 		} else {
 			if (title === undefined) {
-				limits.push("a new chapter needs a title");
+				problems.push("a new chapter needs a title");
 				return null;
 			}
 			id = ids.get(item) ?? mint();
@@ -589,17 +730,18 @@ export function buildArrange(
 			...(parent !== undefined ? { parent } : {}),
 			...(closed === true ? { closed: true as const } : {}),
 			...(housekeeping === true ? { housekeeping: true as const } : {}),
-			...(title !== undefined ? { title } : {}),
-			...(intro !== undefined ? { intro } : {}),
+			// A text equal to the stored one is left out: its author stays.
+			...(title !== undefined && title !== old?.title ? { title } : {}),
+			...(intro !== undefined && intro !== old?.intro ? { intro } : {}),
 		});
 		return id;
 	};
-	if (!Array.isArray(input?.chapters)) limits.push("chapters is not a list");
+	if (!Array.isArray(input?.chapters)) problems.push("chapters is not a list");
 	for (const item of Array.isArray(input?.chapters) ? input.chapters : []) {
 		const id = entryOf(item, undefined);
 		if (id === null || item.chapters === undefined) continue;
 		if (!Array.isArray(item.chapters)) {
-			limits.push(`chapter ${id}'s chapters is not a list`);
+			problems.push(`chapter ${id}'s chapters is not a list`);
 			continue;
 		}
 		for (const sub of item.chapters) {
@@ -609,7 +751,7 @@ export function buildArrange(
 				sub.chapters !== undefined &&
 				sub.chapters.length > 0
 			) {
-				limits.push(`chapter ${sid} has subchapters: two levels at most`);
+				problems.push(`chapter ${sid} has subchapters: two levels at most`);
 			}
 		}
 	}
@@ -617,12 +759,16 @@ export function buildArrange(
 		(id) => !listed.has(id) && !deleted.has(id),
 	);
 	if (missing.length > 0) {
-		limits.push(
+		problems.push(
 			`chapters in neither the list nor delete (added after you read the split?): ${missing.join(", ")}`,
 		);
 	}
-	const problem = chaptersProblem({ chapters: entries });
-	if (problem) limits.push(problem);
+	if (Array.isArray(input?.chapters) && entries.length === 0) {
+		problems.push(
+			"an arrange leaves at least one chapter: to remove the split, send set_chapters with no chapters",
+		);
+	}
+	problems.push(...everyProblem({ chapters: entries }));
 	const event = eventOf(
 		slug,
 		"chapters-arranged",
@@ -634,7 +780,8 @@ export function buildArrange(
 		ctx,
 		events,
 		[event],
-		{ twice: [], unmatched: [], limits },
+		{ twice: [], unmatched: [], faults: problems },
 		"crb: chapters arranged",
+		true,
 	);
 }

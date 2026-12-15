@@ -13,7 +13,7 @@ import {
 	type FileHold,
 } from "../../shared/chapters.js";
 import type { LayoutMap } from "../../shared/layout.js";
-import { has, type LineRanges, normalize } from "../../shared/lineRanges.js";
+import { type LineRanges, normalize } from "../../shared/lineRanges.js";
 import {
 	createLineMapper,
 	IDENTITY,
@@ -42,6 +42,23 @@ function ownerAt(owners: Owners | undefined, line: number): string | null {
 }
 
 const rowKey = (side: Side, line: number) => `${side}:${line}`;
+
+/** The file-level row's key: kept with its chapter, never a neighbour for Between. */
+const FILE_ROW = rowKey("old", 0);
+
+/** Whether `line` is in sorted, disjoint half-open `ranges`: a binary search. */
+function inRanges(ranges: LineRanges, line: number): boolean {
+	let lo = 0;
+	let hi = ranges.length - 1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >> 1;
+		const [s, e] = ranges[mid] as [number, number];
+		if (line < s) hi = mid - 1;
+		else if (line >= e) lo = mid + 1;
+		else return true;
+	}
+	return false;
+}
 
 /** The chapters in the closed view: a chapter's own flag, or its parent's. */
 export function closedChapters(
@@ -131,10 +148,9 @@ export function carryHolds(input: {
 		const files = out.get(chapter);
 		if (!files) continue;
 		const order = sourceOrder.get(chapter) ?? [];
-		const rank = (path: string) => {
-			const i = order.indexOf(fromOf.get(path) ?? "");
-			return i < 0 ? order.length : i;
-		};
+		const index = new Map(order.map((p, i) => [p, i]));
+		const rank = (path: string) =>
+			index.get(fromOf.get(path) ?? "") ?? order.length;
 		const paths = [...files.keys()]
 			.map((p, i) => ({ p, i }))
 			.sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
@@ -178,8 +194,8 @@ function keptRows(
 				? IDENTITY
 				: createLineMapper(map.base);
 	const kept = new Map<string, string | null>();
-	if (has(source.old, 0) && has(target.old, 0)) {
-		kept.set(rowKey("old", 0), ownerAt(owners?.old, 0));
+	if (inRanges(source.old, 0) && inRanges(target.old, 0)) {
+		kept.set(FILE_ROW, ownerAt(owners?.old, 0));
 	}
 	for (const side of SIDES) {
 		const mapper = side === "new" ? head : base;
@@ -187,7 +203,9 @@ function keptRows(
 		for (const [s, e] of source[side]) {
 			for (let line = Math.max(s, 1); line < e; line++) {
 				const image = mapper.oldToNew(line);
-				if (image === null || image < 1 || !has(target[side], image)) continue;
+				if (image === null || image < 1 || !inRanges(target[side], image)) {
+					continue;
+				}
 				kept.set(rowKey(side, image), ownerAt(owners?.[side], line));
 			}
 		}
@@ -197,8 +215,10 @@ function keptRows(
 
 /**
  * Gives each kept row its chapter, and each other row a chapter only when
- * the nearest kept rows before and after it, in the file's diff order, are
- * both held by that chapter and it is not in the closed view.
+ * the nearest kept lines before and after it, in the file's diff order, are
+ * both held by that chapter and it is not in the closed view. The
+ * file-level row keeps its chapter but is no neighbour: only a line the
+ * maps carry is one.
  */
 function between(
 	file: FileRows,
@@ -213,16 +233,18 @@ function between(
 	for (let i = order.length - 1; i >= 0; i--) {
 		after[i] = next;
 		const row = order[i] as { side: Side; line: number };
-		const k = kept.get(rowKey(row.side, row.line));
-		if (k !== undefined) next = k;
+		const key = rowKey(row.side, row.line);
+		const k = kept.get(key);
+		if (k !== undefined && key !== FILE_ROW) next = k;
 	}
 	let prev: string | null | undefined;
 	for (let i = 0; i < order.length; i++) {
 		const row = order[i] as { side: Side; line: number };
-		const k = kept.get(rowKey(row.side, row.line));
+		const key = rowKey(row.side, row.line);
+		const k = kept.get(key);
 		if (k !== undefined) {
 			if (k !== null) give(row.side, row.line, k);
-			prev = k;
+			if (key !== FILE_ROW) prev = k;
 			continue;
 		}
 		const n = after[i];
@@ -238,9 +260,10 @@ const CARRY_BYTES = MAX_EVENT_BYTES - 64 * 1024;
 /**
  * A carry cut to what one event holds (spec "Carry"; plan Task 5): each
  * file packed (packHold: a side over MAX_RANGES ranges becomes several
- * holds of the path), then chapter by chapter in order and file by file
- * while the event stays within CHAPTER_LIMITS.ranges ranges and its byte
- * cap. The rest is left out, so it reads as Unplaced. The computed carry
+ * holds of the path), then chapter by chapter in order and file by file,
+ * each taken when the event stays within CHAPTER_LIMITS.ranges ranges and
+ * its byte cap with it: one that doesn't fit is left out (it reads as
+ * Unplaced), and the files after it that fit are still taken. The computed carry
  * and the stored one both go through here, so they are always equal.
  */
 export function fitCarry(
@@ -257,7 +280,6 @@ export function fitCarry(
 		const files: FileHold[] = [];
 		const overhead =
 			Buffer.byteLength(JSON.stringify({ chapter: c.chapter, files: [] })) + 1;
-		let full = false;
 		for (const f of c.files) {
 			const packed = packHold(
 				f.path,
@@ -272,16 +294,13 @@ export function fitCarry(
 				(m, h) => m + Buffer.byteLength(JSON.stringify(h)) + 1,
 				files.length === 0 ? overhead : 0,
 			);
-			if (ranges + r > limits.ranges || bytes + b > limits.bytes) {
-				full = true;
-				break;
-			}
+			// A file that doesn't fit what is left is skipped; later ones may.
+			if (ranges + r > limits.ranges || bytes + b > limits.bytes) continue;
 			ranges += r;
 			bytes += b;
 			files.push(...packed);
 		}
 		if (files.length > 0) out.push({ chapter: c.chapter, files });
-		if (full) break;
 	}
 	return out;
 }

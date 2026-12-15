@@ -649,11 +649,9 @@ export class Session {
 			patchsets: async () => (await this.#progress()).patchsets,
 			start: (revision) => this.#startChapters(revision),
 			rows: async (record) => diffRows((await this.#snapshotOf(record)).files),
+			// The engine's trace alone (cached per pair): no marks are needed.
 			maps: async (from, to) => {
-				const { traced } = await this.#sinceAnswer(
-					from,
-					await this.#snapshotOf(to),
-				);
+				const traced = await this.#traced(from, await this.#snapshotOf(to));
 				return traced.interdiff.status === "available"
 					? traced.layoutMaps
 					: null;

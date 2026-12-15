@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bestCpuRatio, repeat } from "../../../test/cpu";
 import type { DiffRows, FileRows, Side } from "../../shared/chapterRows";
 import { CHAPTER_LIMITS, type FileHold } from "../../shared/chapters";
 import type { LayoutMap } from "../../shared/layout";
@@ -300,6 +301,27 @@ describe("carryHolds", () => {
 		expect(carry(h, from, rows({ bin: fresh(1) }))).toEqual([]);
 	});
 
+	it("above a file's first kept line, in a file with a file-level row: none", () => {
+		// A renamed or mode-changed file: its file-level row and line 10 in C.
+		const from = rows({ "a.ts": file(["old", 0], ["new", 10]) });
+		const to = rows({
+			"a.ts": file(["old", 0], ["new", 5], ["new", 10], ["new", 20]),
+		});
+		const h = holds([[C, [{ path: "a.ts", old: [[0, 1]], new: [[10, 11]] }]]]);
+		expect(carry(h, from, to)).toEqual([
+			{ chapter: C, files: [{ path: "a.ts", old: [[0, 1]], new: [[10, 11]] }] },
+		]);
+	});
+
+	it("a file whose only kept row is the file-level row: a new line stays unplaced", () => {
+		const from = rows({ "a.ts": file(["old", 0]) });
+		const to = rows({ "a.ts": file(["old", 0], ["new", 1]) });
+		const h = holds([[C, [{ path: "a.ts", old: [[0, 1]] }]]]);
+		expect(carry(h, from, to)).toEqual([
+			{ chapter: C, files: [{ path: "a.ts", old: [[0, 1]] }] },
+		]);
+	});
+
 	it("between is read in the diff's order: a cluster's removed rows before its added rows", () => {
 		// One cluster: old 5-6 then new 5-6. Kept: old 5 and new 6, both C.
 		const from = rows({ "a.ts": file(["old", 5], ["new", 6]) });
@@ -387,17 +409,60 @@ describe("fitCarry", () => {
 			{ chapter: D, files: [{ path: "c.ts", new: runs(10) }] },
 		];
 		const out = fitCarry(big);
-		// a.ts fits; b.ts would pass 20,000 ranges: it and everything after stay out.
+		// a.ts fits; b.ts would pass 20,000 ranges: it stays out, c.ts still fits.
 		expect(
 			out.map((c) => [c.chapter, [...new Set(c.files.map((f) => f.path))]]),
-		).toEqual([[C, ["a.ts"]]]);
+		).toEqual([
+			[C, ["a.ts"]],
+			[D, ["c.ts"]],
+		]);
 		const ranges = out
 			.flatMap((c) => c.files)
 			.reduce((m, f) => m + (f.new?.length ?? 0), 0);
 		expect(ranges).toBeLessThanOrEqual(CHAPTER_LIMITS.ranges);
 		// By bytes too.
 		const small = fitCarry(big, { ranges: 1e9, bytes: 1_000 });
-		expect(small).toEqual([]);
-		expect(fitCarry(big, { ranges: 12_000, bytes: 1e9 })).toHaveLength(1);
+		expect(small.map((c) => c.chapter)).toEqual([D]);
+		expect(
+			fitCarry(big, { ranges: 12_000, bytes: 1e9 }).map((c) => c.chapter),
+		).toEqual([C]);
+	});
+
+	it("a file that doesn't fit is skipped, and the files after it that fit are taken", () => {
+		const out = fitCarry([
+			{
+				chapter: C,
+				files: [
+					{ path: "huge.ts", new: runs(20_001) },
+					{ path: "small.ts", new: runs(3) },
+				],
+			},
+			{ chapter: D, files: [{ path: "c.ts", new: runs(2) }] },
+		]);
+		expect(out).toEqual([
+			{ chapter: C, files: [{ path: "small.ts", new: runs(3) }] },
+			{ chapter: D, files: [{ path: "c.ts", new: runs(2) }] },
+		]);
+	});
+});
+
+describe("carryHolds' cost", () => {
+	/** A file of `n` one-line runs, every one held by C, carried unchanged. */
+	const work = (n: number) => {
+		const lines = Array.from({ length: n }, (_, i) => 1 + 2 * i);
+		const from = rows({ "a.ts": fresh(...lines) });
+		const h = holds([
+			[C, [{ path: "a.ts", new: from.get("a.ts")?.new ?? [] }]],
+		]);
+		return () => {
+			carry(h, from, from);
+		};
+	};
+
+	it("grows linearly with a file's runs: 20,000 against four of 5,000", () => {
+		// Each kept row is looked up in the target's runs: a scan per row was
+		// quadratic (0.39 s for one file of 20,000 runs).
+		const { ratio } = bestCpuRatio(work(20_000), repeat(4, work(5_000)));
+		expect(ratio).toBeLessThan(2);
 	});
 });

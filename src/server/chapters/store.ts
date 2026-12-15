@@ -9,6 +9,7 @@ import { stampAfter } from "../agent/store.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,
+	isChaptersEvent,
 	isLowerUlid,
 	isSlug,
 } from "../review/events.js";
@@ -42,6 +43,12 @@ export class ChaptersStore {
 		return (await this.store.readEventsAt(this.#ref)).events;
 	}
 
+	/** The events with the tip they were read at ("" before the first write). */
+	async read(): Promise<{ tip: string; events: CrbEvent[] }> {
+		const { tip, events } = await this.store.readEventsAt(this.#ref);
+		return { tip: tip ?? "", events };
+	}
+
 	/** The ref's tip, "" before the first write. */
 	async revision(): Promise<string> {
 		return (await this.store.tip(this.#ref)) ?? "";
@@ -63,6 +70,15 @@ export class ChaptersStore {
 				await this.store.appendBuilt(this.#ref, this.slug, (existing) => {
 					const built = build(existing);
 					if (!built || built.events.length === 0) throw NOTHING;
+					// This ref holds chapters events only, whatever a caller built.
+					const stray = built.events.find(
+						(e) => !isChaptersEvent(e as CrbEvent),
+					);
+					if (stray) {
+						throw new Error(
+							`Refusing to write a ${String(stray.type)} event to the chapters ref`,
+						);
+					}
 					const first = stampAfter(existing);
 					const events = built.events.map(
 						(e, i) => ({ ...e, ts: first + i }) as ChaptersEvent,

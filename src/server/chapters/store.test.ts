@@ -98,19 +98,16 @@ describe("ChaptersStore", () => {
 	});
 
 	it("events are stamped after the tip's, in the order built", async () => {
+		// A first event stamped in the future, written past the store.
 		const future = Date.now() + 10 * 60_000;
-		await store.append(() => ({
-			summary: "s",
-			events: [text("a", future)],
-		}));
+		await refs.appendEvents(ref, "s", [text("a", future)], "dan");
 		await store.append(() => ({
 			summary: "s",
 			events: [text("b", 5), text("c", 5)],
 		}));
-		const events = await store.events();
-		const ts = events.map((e) => e.ts);
-		// The first keeps a stamp no earlier than now; the next are after it.
-		expect(ts[1]).toBeGreaterThan(ts[0] as number);
+		const ts = (await store.events()).map((e) => e.ts);
+		expect(ts[0]).toBe(future);
+		expect(ts[1]).toBeGreaterThan(future);
 		expect(ts[2]).toBeGreaterThan(ts[1] as number);
 	});
 
@@ -140,6 +137,24 @@ describe("ChaptersStore", () => {
 		).rejects.toThrow("no");
 		await store.append(() => ({ summary: "s", events: [text("a")] }));
 		expect(await store.events()).toHaveLength(1);
+	});
+
+	it("an event that is not a chapters event lands nothing", async () => {
+		const mark = newEvent(
+			"line-marks",
+			"dan",
+			{
+				patchset: PS1,
+				files: [
+					{ path: "a.txt", marks: [{ state: "reviewed", new: [[1, 2]] }] },
+				],
+			},
+			"human",
+		) as unknown as ChaptersEvent;
+		await expect(
+			store.append(() => ({ summary: "s", events: [text("a"), mark] })),
+		).rejects.toThrow(/line-marks event to the chapters ref/);
+		expect(exists()).toBe(false);
 	});
 
 	it("an event the writer would refuse lands nothing", async () => {

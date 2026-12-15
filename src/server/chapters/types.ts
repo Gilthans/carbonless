@@ -4,9 +4,10 @@ import type { DiffRows } from "../../shared/chapterRows.js";
 import type { FlowStep } from "../../shared/chapters.js";
 import type { LayoutMap } from "../../shared/layout.js";
 import type { ReviewView } from "../../shared/types.js";
-import type { ChaptersEvent } from "../review/events.js";
+import type { ChaptersEvent, CrbEvent } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
 import type { FileEntry, FileLines, Twice, Unmatched } from "./entries.js";
+import type { foldChapters } from "./fold.js";
 import type { ChaptersStore } from "./store.js";
 
 export type ChaptersAuthor =
@@ -31,6 +32,18 @@ export class ChaptersHeadError extends Error {
 				now.patchset === null ? "no patch set yet" : `patch set ${now.patchset}`
 			}). Read the chapters again before writing.`,
 		);
+	}
+}
+
+/**
+ * A split that can't be carried into the head (a predecessor's rows or
+ * the line maps failed to read): fails the read, and a write that owes the
+ * carry, which stores nothing. The engine's error is the `cause`, never
+ * part of the message.
+ */
+export class ChaptersCarryError extends Error {
+	constructor(patchset: number, cause: unknown) {
+		super(`The split can't be carried to patch set ${patchset}.`, { cause });
 	}
 }
 
@@ -110,7 +123,8 @@ export interface ChaptersCheck {
 	unplaced: FileLines[];
 	twice: Twice[];
 	unmatched: Unmatched[];
-	limits: string[];
+	/** Every other reason the call is refused, one sentence each: each broken limit, a chapter with files and subchapters, a chapter the split lacks, "send replace: true", "Nothing to change". */
+	faults: string[];
 	/** This write made the head a patch set: for the host, not part of a tool's answer. */
 	started?: true;
 }
@@ -203,6 +217,8 @@ export interface Context {
 		rows: Map<string, DiffRows>;
 		maps: Map<string, Readonly<Record<string, LayoutMap>> | null>;
 	};
+	/** The chapters fold of `events` over `records` (cached for the ref's tip). */
+	fold(events: readonly CrbEvent[]): ReturnType<typeof foldChapters>;
 }
 
 /** One write: the events it stores and its check, or a refusal (thrown). */
@@ -218,5 +234,5 @@ export interface Built {
 export interface Faults {
 	twice: Twice[];
 	unmatched: Unmatched[];
-	limits: string[];
+	faults: string[];
 }

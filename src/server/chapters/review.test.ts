@@ -4,8 +4,10 @@ import { prView } from "../../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import type { ReviewView, StateChange } from "../../shared/types";
+import { buildSnapshot } from "../diff/snapshot";
 import { type CrbEvent, newEvent } from "../review/events";
 import { RefStore } from "../review/refStore";
+import { ReviewService } from "../review/reviews";
 import { Session } from "../session";
 import {
 	type ChapterInput,
@@ -100,6 +102,54 @@ const setTwo = (ch: ReviewChapters, head: string, extra = {}) =>
 		ai,
 	);
 
+/** The chapters ref's events as "type by". */
+const typesOf = async (s: Session) =>
+	(await new RefStore(repoOf(s)).readEvents(chaptersRefOf(s) ?? "")).map(
+		(e) => `${e.type} ${e.by}`,
+	);
+
+/**
+ * Holds the first append at the store until a second one arrives, then
+ * lets the first into the store's write chain before the second: both
+ * writes passed their check before the store on the same events, and
+ * nothing depends on timing.
+ */
+function gateAppends() {
+	const append = ChaptersStore.prototype.append;
+	let release = () => {};
+	const gate = new Promise<void>((r) => {
+		release = r;
+	});
+	let entered = () => {};
+	const inChain = new Promise<void>((r) => {
+		entered = r;
+	});
+	let arrived = () => {};
+	const first = new Promise<void>((r) => {
+		arrived = r;
+	});
+	let calls = 0;
+	const spy = vi
+		.spyOn(ChaptersStore.prototype, "append")
+		.mockImplementation(function (this: ChaptersStore, build) {
+			calls++;
+			if (calls === 1) {
+				arrived();
+				return gate.then(() => {
+					const landed = append.call(this, build);
+					entered();
+					return landed;
+				});
+			}
+			if (calls === 2) {
+				release();
+				return inChain.then(() => append.call(this, build));
+			}
+			return append.call(this, build);
+		});
+	return { first, restore: () => spy.mockRestore() };
+}
+
 /** What progress reads: lines, clusters and each cluster's marks. */
 const marksOf = (view: ReviewView) => ({
 	progress: view.progress,
@@ -138,7 +188,7 @@ describe("ReviewChapters", () => {
 			lines: { placed: 5, total: 5 },
 			twice: [],
 			unmatched: [],
-			limits: [],
+			faults: [],
 		});
 		expect(check.chapters.map((c) => [c.number, c.title, c.lines])).toEqual([
 			["1", "The change", 2],
@@ -821,6 +871,242 @@ describe("ReviewChapters", () => {
 	});
 });
 
+describe("removing the split", () => {
+	const empty = (head: string, extra = {}) => ({
+		head,
+		overview: "",
+		flow: [],
+		chapters: [],
+		...extra,
+	});
+
+	it("a set with no chapters and an overview is refused, starts nothing, and the dry run says so", async () => {
+		const { s, ch } = await open();
+		const before = crbRefs(s);
+		const words = empty(pr.head(), { overview: "Only words." });
+		const dry = await ch.set({ ...words, dryRun: true }, ai);
+		expect(dry.stored).toBe(false);
+		expect(dry.faults).toContain(
+			"a set with no chapters removes the split: send no overview and no flow with it",
+		);
+		await expect(ch.set(words, ai)).rejects.toBeInstanceOf(
+			ChaptersRefusedError,
+		);
+		expect(crbRefs(s)).toEqual(before);
+		expect((await s.agentPatchsets()).patchsets).toEqual([]);
+	});
+
+	it("a set with no chapters on a review with no split writes no ref and starts no patch set", async () => {
+		const { s, ch } = await open();
+		const before = crbRefs(s);
+		const error = await ch.set(empty(pr.head()), ai).catch((e) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect(error.message).toContain("the head has no split to remove");
+		expect(crbRefs(s)).toEqual(before);
+		expect(chaptersRefOf(s)).toBeUndefined();
+		expect((await s.agentPatchsets()).patchsets).toEqual([]);
+	});
+
+	it("with replace it removes the split", async () => {
+		const { ch } = await open();
+		await setTwo(ch, pr.head());
+		const error = await ch.set(empty(pr.head()), ai).catch((e) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect(error.message).toContain("This replaces 2 chapters");
+		expect((await ch.read()).split).not.toBeNull();
+		const check = await ch.set(empty(pr.head(), { replace: true }), ai);
+		expect(check.stored).toBe(true);
+		expect((await ch.read()).split).toBeNull();
+	});
+
+	it("an author the writer refuses is refused before anything starts", async () => {
+		const { s, ch } = await open();
+		const before = crbRefs(s);
+		// An ai author without its agent: the writer would refuse the event.
+		const nameless = { kind: "ai" } as unknown as typeof ai;
+		const dry = await ch.set(
+			{
+				head: pr.head(),
+				overview: "",
+				flow: [],
+				chapters: twoChapters(),
+				dryRun: true,
+			},
+			nameless,
+		);
+		expect(dry.stored).toBe(false);
+		expect(dry.faults.join(" ")).toMatch(/can't be stored/);
+		await expect(
+			ch.set(
+				{ head: pr.head(), overview: "", flow: [], chapters: twoChapters() },
+				nameless,
+			),
+		).rejects.toBeInstanceOf(ChaptersRefusedError);
+		expect(crbRefs(s)).toEqual(before);
+		expect((await s.agentPatchsets()).patchsets).toEqual([]);
+	});
+});
+
+describe("each write is checked on the tip it lands on", () => {
+	it("two sets at once without replace: the second is refused", async () => {
+		const { s, ch } = await open();
+		const gate = gateAppends();
+		try {
+			const first = setTwo(ch, pr.head());
+			await gate.first;
+			const second = setTwo(ch, pr.head()).catch((e) => e);
+			expect((await first).stored).toBe(true);
+			const error = await second;
+			expect(error).toBeInstanceOf(ChaptersRefusedError);
+			expect(error.message).toContain("This replaces 2 chapters");
+		} finally {
+			gate.restore();
+		}
+		expect(
+			(await typesOf(s)).filter((t) => t.startsWith("chapters-set")),
+		).toHaveLength(1);
+	});
+
+	it("an arrange that deletes a chapter, racing a place into it: the place is refused", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const [one, two] = (await ch.read()).split?.chapters ?? [];
+		const gate = gateAppends();
+		try {
+			const arranged = ch.arrange(
+				{
+					head: pr.head(),
+					chapters: [{ id: one?.id }],
+					delete: [two?.id ?? ""],
+				},
+				human,
+			);
+			await gate.first;
+			const placed = ch
+				.place(
+					{
+						head: pr.head(),
+						moves: [
+							{
+								chapter: two?.id ?? "",
+								files: [{ path: "bin.dat", whole: true }],
+							},
+						],
+					},
+					ai,
+				)
+				.catch((e) => e);
+			await arranged;
+			const error = await placed;
+			expect(error).toBeInstanceOf(ChaptersRefusedError);
+			expect(error.message).toContain("is not in the split");
+		} finally {
+			gate.restore();
+		}
+		expect(await typesOf(s)).not.toContain("rows-placed ai");
+		expect((await ch.read()).split?.chapters.map((c) => c.id)).toEqual([
+			one?.id,
+		]);
+	});
+
+	it("a place that enters the store after a mark started the next patch set is refused, naming it", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const first = pr.head();
+		const [one] = (await ch.read()).split?.chapters ?? [];
+		const gate = gateAppends();
+		let next = "";
+		try {
+			const placed = ch
+				.place(
+					{
+						head: first,
+						moves: [
+							{
+								chapter: one?.id ?? "",
+								files: [{ path: "bin.dat", whole: true }],
+							},
+						],
+					},
+					ai,
+				)
+				.catch((e) => e);
+			await gate.first;
+			next = pr.moveHead({ "added.txt": "added\n" });
+			await s.checkHead();
+			const view = await s.viewHead(next);
+			const added = view.files.find((f) => f.path === "added.txt");
+			// The mark starts patch set 2; its carry's append lets the place in.
+			const after = await s.setStates(view.revision, [
+				{ key: added?.clusters[0]?.key ?? "", state: "reviewed" },
+			]);
+			expect(after.patchset).toBe(2);
+			const error = await placed;
+			expect(error).toBeInstanceOf(ChaptersHeadError);
+			expect(error.now).toEqual({ commit: next, patchset: 2 });
+		} finally {
+			gate.restore();
+		}
+		expect(await typesOf(s)).not.toContain("rows-placed ai");
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+	});
+});
+
+describe("a session that is behind", () => {
+	it("refuses every write, naming the newest patch set, and still reads its own", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const first = pr.head();
+		const [one] = (await ch.read()).split?.chapters ?? [];
+		// Another crb on the clone starts patch set 2.
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		const clone = repoOf(s);
+		const snap2 = await buildSnapshot(clone, pr.mergeBase, next);
+		await new ReviewService(new RefStore(clone)).ensurePatchset(
+			s.id,
+			slugOf(s),
+			snap2,
+			{
+				since: 1,
+				shape: "S1",
+				baseBranch: "main",
+				interdiff: "available",
+				carried: [],
+			},
+		);
+		const tip = crbRefs(s)[chaptersRefOf(s) ?? ""];
+		const now = { commit: next, patchset: 2 };
+		for (const write of [
+			() =>
+				ch.place(
+					{
+						head: first,
+						moves: [
+							{
+								chapter: one?.id ?? "",
+								files: [{ path: "bin.dat", whole: true }],
+							},
+						],
+					},
+					ai,
+				),
+			() =>
+				ch.editText({ head: first, chapter: one?.id ?? "", title: "T" }, ai),
+			() => ch.arrange({ head: first, chapters: [{ id: one?.id }] }, ai),
+			() => setTwo(ch, first, { replace: true }),
+		]) {
+			const error = await write().catch((e) => e);
+			expect(error).toBeInstanceOf(ChaptersHeadError);
+			expect(error.now).toEqual(now);
+		}
+		expect(crbRefs(s)[chaptersRefOf(s) ?? ""]).toBe(tip);
+		const read = await ch.read();
+		expect(read.head).toMatchObject({ commit: first, patchset: 1 });
+		expect(read.split?.chapters).toHaveLength(2);
+	});
+});
+
 describe("chapters and marks", () => {
 	/** Every line of a.txt reviewed but its second change crossed off, part of new.txt's. */
 	async function marked(s: Session): Promise<ReviewView> {
@@ -891,11 +1177,19 @@ describe("chapters and marks", () => {
 			(e) => e.type === "line-marks" || e.type === "cluster-state",
 		);
 		expect(marks.length).toBeGreaterThan(0);
-		const forgedMark = {
-			...(marks.at(-1) as CrbEvent),
-			id: "01jf0000000000000000000099",
-			ts: Date.now() + 1000,
-		} as CrbEvent;
+		// One that would change a state if it were read: new.txt is
+		// unreviewed, this marks it reviewed.
+		const forgedMark = newEvent(
+			"line-marks",
+			slugOf(s),
+			{
+				patchset: (await s.review()).revision,
+				files: [
+					{ path: "new.txt", marks: [{ state: "reviewed", new: [[1, 2]] }] },
+				],
+			},
+			"human",
+		);
 		const forgedState = newEvent(
 			"cluster-state",
 			slugOf(s),
@@ -960,6 +1254,27 @@ describe("chapters and marks", () => {
 			"The change",
 			"The rest",
 		]);
+		// The forged mark bites where marks are read: in the progress ref.
+		await refs.appendEvents(progressRef, "forged", [forgedMark], slugOf(s));
+		expect(marksOf(await s.review())).not.toEqual(before);
+		// A carry among the writes: patch set 2 started with its carry held
+		// back, then stored.
+		const held = vi.spyOn(ch, "carried").mockResolvedValueOnce();
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		const v2 = await s.viewHead(next);
+		const added = v2.files.find((f) => f.path === "added.txt");
+		await s.setStates(v2.revision, [
+			{ key: added?.clusters[0]?.key ?? "", state: "reviewed" },
+		]);
+		held.mockRestore();
+		const before2 = marksOf(await s.review());
+		const progress2 = (await s.coverage()).view.progress;
+		expect((await typesOf(s)).at(-1)).not.toBe("chapters-carried auto");
+		await ch.carried();
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+		expect(marksOf(await s.review())).toEqual(before2);
+		expect((await s.coverage()).view.progress).toEqual(progress2);
 	});
 
 	it("the chapters' and Unplaced's lines, reviewed and crossed off add up to the progress read's", async () => {
@@ -1036,11 +1351,6 @@ describe("the carry", () => {
 		expect(after.patchset).toBe(2);
 		return after;
 	};
-	const typesOf = async (s: Session) =>
-		(await new RefStore(repoOf(s)).readEvents(chaptersRefOf(s) ?? "")).map(
-			(e) => `${e.type} ${e.by}`,
-		);
-
 	it("a mark that starts patch set 2 stores the carry", async () => {
 		const { s, ch, next, view } = await pushed();
 		await markOn(s, view);
@@ -1059,6 +1369,120 @@ describe("the carry", () => {
 			"added.txt",
 			"bin.dat",
 		]);
+	});
+
+	it("a write on the earlier patch set's commit is refused, naming patch set 2", async () => {
+		const { s, ch, first, next, view } = await pushed();
+		await markOn(s, view);
+		const [one] = (await ch.read()).split?.chapters ?? [];
+		const tip = crbRefs(s)[chaptersRefOf(s) ?? ""];
+		const error = await ch
+			.editText({ head: first, chapter: one?.id ?? "", title: "Late" }, ai)
+			.catch((e) => e);
+		expect(error).toBeInstanceOf(ChaptersHeadError);
+		expect(error.now).toEqual({ commit: next, patchset: 2 });
+		expect(crbRefs(s)[chaptersRefOf(s) ?? ""]).toBe(tip);
+	});
+
+	it("a closed chapter gains no line through a push", async () => {
+		const { s, ch } = await open();
+		await ch.set(
+			{
+				head: pr.head(),
+				overview: "",
+				flow: [],
+				chapters: [
+					{
+						title: "Closed",
+						intro: "",
+						closed: true,
+						files: [{ path: "a.txt", whole: true }],
+					},
+					{
+						title: "New",
+						intro: "",
+						files: [{ path: "new.txt", whole: true }],
+					},
+				],
+			},
+			ai,
+		);
+		// The push changes line 10 too: between a.txt's two kept changes.
+		const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+		lines[1] = "line 2 changed";
+		lines[9] = "line 10 pushed";
+		lines[25] = "line 26 changed";
+		const next = pr.moveHead({
+			"a.txt": `${lines.join("\n")}\n`,
+			"added.txt": "added\n",
+		});
+		await s.checkHead();
+		await markOn(s, await s.viewHead(next));
+		const read = await ch.read();
+		expect(read.split?.computed).toBeUndefined();
+		expect(read.split?.chapters[0]?.files).toEqual([
+			{
+				path: "a.txt",
+				old: [
+					[2, 2],
+					[26, 26],
+				],
+				new: [
+					[2, 2],
+					[26, 26],
+				],
+				lines: 4,
+			},
+		]);
+		expect(read.split?.unplaced.find((u) => u.path === "a.txt")).toEqual({
+			path: "a.txt",
+			old: [[10, 10]],
+			new: [[10, 10]],
+			lines: 2,
+		});
+	});
+
+	it("a verdict that starts patch set 2 stores the carry", async () => {
+		const { s, next } = await pushed();
+		await s.submitVerdict({
+			clientId: "v1",
+			event: "APPROVE",
+			commit: next,
+			attemptedAt: new Date().toISOString(),
+			retry: false,
+		});
+		expect(s.info()).toMatchObject({ patchset: 2, snapshotHead: next });
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+	});
+
+	it("a mark refused after its start landed still stores the carry", async () => {
+		const { s, view } = await pushed();
+		const record = vi
+			.spyOn(ReviewService.prototype, "recordStates")
+			.mockImplementationOnce(async function (
+				this: ReviewService,
+				reviewId,
+				slug,
+				snapshot,
+				_changes,
+				start,
+			) {
+				if (!start) throw new Error("no start");
+				await this.ensurePatchset(reviewId, slug, snapshot, start);
+				throw new Error("refused after the start");
+			});
+		try {
+			const added = view.files.find((f) => f.path === "added.txt");
+			await expect(
+				s.setStates(view.revision, [
+					{ key: added?.clusters[0]?.key ?? "", state: "reviewed" },
+				]),
+			).rejects.toThrow("refused after the start");
+		} finally {
+			record.mockRestore();
+		}
+		expect(s.info().patchset).toBe(2);
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
 	});
 
 	it("a patch set start with no split writes nothing", async () => {
