@@ -32,6 +32,18 @@ import {
 	test,
 } from "./fixtures";
 
+/** No per-file progress icon (CAR-533), in a tree row or a file header. */
+async function expectNoProgressIcon(where: Locator) {
+	for (const name of ["not started", "partly done", "done", "crossed off"]) {
+		await expect(where.getByRole("img", { name, exact: true })).toHaveCount(0);
+	}
+	// Nor the header's decorative glyph (hovered for the summary; the
+	// header's actions draw their own ⊘ and ✓).
+	await expect(
+		where.locator("span.cursor-help[aria-hidden]", { hasText: /^[○◐✓⊘]$/ }),
+	).toHaveCount(0);
+}
+
 const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
@@ -330,7 +342,8 @@ test("cross off a file without a reason", async ({ page, pr, startCrb }) => {
 	await withTree(page, async (tree) => {
 		const entry = tree.getByRole("button", { name: /new\.md/ });
 		await expect(entry.locator("s")).toHaveText("new.md");
-		await expect(entry.getByRole("img", { name: "crossed off" })).toBeVisible();
+		// No progress icon (CAR-533): the strike and the tag say it.
+		await expectNoProgressIcon(entry);
 	});
 	await expect(page.getByText(/Crossed off, not reviewed/)).toHaveCount(0);
 	const bar = progress(page);
@@ -470,8 +483,11 @@ test("mark remaining reviewed", async ({ page, pr, startCrb }) => {
 		await expect(treeNumbers(tree, /core\.ts/)).toHaveText(
 			"5 of 5 lines reviewed",
 		);
-		await expect(entry.getByRole("img", { name: "done" })).toBeVisible();
+		// No progress icon (CAR-533): the row's green tint and meter say it.
+		await expect(entry).toHaveAttribute("data-finished", "true");
+		await expectNoProgressIcon(entry);
 	});
+	await expectNoProgressIcon(section.locator("header"));
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "71");
 	await chooseUnit(page, "Files");
 	await expect(fileProgress(section)).toContainText("done");
