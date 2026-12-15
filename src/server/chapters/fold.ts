@@ -8,6 +8,13 @@
  */
 import type { AgentIdentity } from "../../shared/agent.js";
 import {
+	type DiffRows,
+	lineCount,
+	meet,
+	minus,
+	type Side,
+} from "../../shared/chapterRows.js";
+import {
 	type ChapterHolds,
 	type FileHold,
 	type FlowStep,
@@ -20,7 +27,6 @@ import {
 	isChaptersEvent,
 } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
-import { type DiffRows, lineCount, meet, minus, type Side } from "./rows.js";
 
 export interface TextBy {
 	by: "human" | "ai";

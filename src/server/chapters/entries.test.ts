@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DiffRows, FileRows } from "../../shared/chapterRows";
 import { type LineRanges, MAX_RANGES } from "../../shared/lineRanges";
 import {
 	type FileEntry,
@@ -8,7 +9,6 @@ import {
 	type Twice,
 	type Unmatched,
 } from "./entries";
-import type { DiffRows, FileRows } from "./rows";
 
 const A = "01jf0000000000000000000001";
 const B = "01jf0000000000000000000002";

@@ -4,6 +4,14 @@
  * with inclusive line ranges as `diff` shows them. crb stores rows, never
  * the entries: a range takes only the changed lines inside it.
  */
+
+import {
+	type DiffRows,
+	type FileRows,
+	lineCount,
+	meet,
+	minus,
+} from "../../shared/chapterRows.js";
 import type { FileHold } from "../../shared/chapters.js";
 import {
 	type LineRanges,
@@ -11,13 +19,6 @@ import {
 	normalize,
 	union,
 } from "../../shared/lineRanges.js";
-import {
-	type DiffRows,
-	type FileRows,
-	lineCount,
-	meet,
-	minus,
-} from "./rows.js";
 
 /** A file entry as a tool takes it: exactly one of whole, rest, or line ranges (numbers as `diff` shows them, both ends included). */
 export interface FileEntry {

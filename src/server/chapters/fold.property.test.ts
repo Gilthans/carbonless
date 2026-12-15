@@ -1,9 +1,15 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import {
+	type DiffRows,
+	type FileRows,
+	lineCount,
+	meet,
+	minus,
+} from "../../shared/chapterRows";
 import { type LineRanges, normalize, union } from "../../shared/lineRanges";
 import { parseEventLines } from "../review/events";
 import { foldChapters, readSplit } from "./fold";
-import { type DiffRows, type FileRows, lineCount, meet, minus } from "./rows";
 
 /**
  * The invariant (spec "The invariant, and how it is enforced"), over

@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+	type DiffRows,
+	diffRows,
+	type FileRows,
+	lineCount,
+} from "../../shared/chapterRows";
 import type { FileHold } from "../../shared/chapters";
 import type { LineRanges } from "../../shared/lineRanges";
 import type { Cluster } from "../../shared/types";
@@ -16,7 +22,6 @@ import {
 	readSplit,
 	type TextBy,
 } from "./fold";
-import { type DiffRows, diffRows, type FileRows, lineCount } from "./rows";
 
 const id = (i: number) => `01jf00000000000000000${String(i).padStart(5, "0")}`;
 const PS1 = "1".repeat(64);
@@ -684,63 +689,5 @@ describe("readSplit", () => {
 		expect(r.holds.get(id(2))).toEqual([{ path: "b.ts", new: [[3, 4]] }]);
 		expect(r.holds.has(id(9))).toBe(false);
 		expect(r.unplaced).toContainEqual({ path: "b.ts", new: [[2, 3]] });
-	});
-});
-
-describe("diffRows", () => {
-	const cluster = (c: Partial<Cluster>): Cluster => ({
-		key: "k",
-		kind: "lines",
-		oldStart: 0,
-		oldCount: 0,
-		newStart: 0,
-		newCount: 0,
-		removed: [],
-		added: [],
-		lines: 0,
-		...c,
-	});
-
-	it("a cluster's removed lines come before its added lines", () => {
-		const d = diffRows([
-			{
-				path: "a.ts",
-				clusters: [
-					cluster({
-						oldStart: 3,
-						newStart: 3,
-						removed: ["x", "y"],
-						added: ["z"],
-					}),
-					cluster({ oldStart: 9, newStart: 8, added: ["w"] }),
-				],
-			},
-		]);
-		expect(d.get("a.ts")).toEqual({
-			order: [
-				{ side: "old", line: 3 },
-				{ side: "old", line: 4 },
-				{ side: "new", line: 3 },
-				{ side: "new", line: 8 },
-			],
-			old: [[3, 5]],
-			new: [
-				[3, 4],
-				[8, 9],
-			],
-		});
-	});
-
-	it("a file-level change is old-side line 0", () => {
-		const d = diffRows([
-			{ path: "b.bin", clusters: [cluster({ kind: "file", label: "Binary" })] },
-			{ path: "a.ts", clusters: [] },
-		]);
-		expect(d.get("b.bin")).toEqual({
-			order: [{ side: "old", line: 0 }],
-			old: [[0, 1]],
-			new: [],
-		});
-		expect([...d.keys()]).toEqual(["b.bin", "a.ts"]);
 	});
 });

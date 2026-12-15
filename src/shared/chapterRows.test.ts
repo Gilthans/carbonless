@@ -1,0 +1,177 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { diffRows, lineCount, meet, minus } from "./chapterRows";
+import { intersect, type LineRanges, normalize, subtract } from "./lineRanges";
+import type { Cluster, ReviewView } from "./types";
+
+const cluster = (c: Partial<Cluster>): Cluster => ({
+	key: "k",
+	kind: "lines",
+	oldStart: 0,
+	oldCount: 0,
+	newStart: 0,
+	newCount: 0,
+	removed: [],
+	added: [],
+	lines: 0,
+	...c,
+});
+
+describe("diffRows", () => {
+	it("a cluster's removed lines come before its added lines", () => {
+		const d = diffRows([
+			{
+				path: "a.ts",
+				clusters: [
+					cluster({
+						oldStart: 3,
+						newStart: 3,
+						removed: ["x", "y"],
+						added: ["z"],
+					}),
+					cluster({ oldStart: 9, newStart: 8, added: ["w"] }),
+				],
+			},
+		]);
+		expect(d.get("a.ts")).toEqual({
+			order: [
+				{ side: "old", line: 3 },
+				{ side: "old", line: 4 },
+				{ side: "new", line: 3 },
+				{ side: "new", line: 8 },
+			],
+			old: [[3, 5]],
+			new: [
+				[3, 4],
+				[8, 9],
+			],
+		});
+	});
+
+	it("a file-level change is old-side line 0", () => {
+		const d = diffRows([
+			{ path: "b.bin", clusters: [cluster({ kind: "file", label: "Binary" })] },
+			{ path: "a.ts", clusters: [] },
+		]);
+		expect(d.get("b.bin")).toEqual({
+			order: [{ side: "old", line: 0 }],
+			old: [[0, 1]],
+			new: [],
+		});
+		expect([...d.keys()]).toEqual(["b.bin", "a.ts"]);
+	});
+
+	it("merges a file-level row with lines from 1 (normalized)", () => {
+		const d = diffRows([
+			{
+				path: "a.sh",
+				clusters: [
+					cluster({ kind: "file", label: "Mode changed" }),
+					cluster({ oldStart: 1, newStart: 1, removed: ["x", "y"] }),
+				],
+			},
+		]);
+		expect(d.get("a.sh")?.old).toEqual([[0, 3]]);
+		expect(lineCount(d.get("a.sh") ?? {})).toBe(2);
+	});
+
+	it("a path listed twice is one file, its rows merged", () => {
+		const d = diffRows([
+			{ path: "a.ts", clusters: [cluster({ newStart: 5, added: ["a"] })] },
+			{ path: "b.ts", clusters: [] },
+			{ path: "a.ts", clusters: [cluster({ newStart: 1, added: ["b"] })] },
+		]);
+		expect([...d.keys()]).toEqual(["a.ts", "b.ts"]);
+		expect(d.get("a.ts")).toEqual({
+			order: [
+				{ side: "new", line: 5 },
+				{ side: "new", line: 1 },
+			],
+			old: [],
+			new: [
+				[1, 2],
+				[5, 6],
+			],
+		});
+	});
+
+	it("takes a ReviewView's files as they are (the page's call)", () => {
+		// Compile-time: a FileView[] is what diffRows takes, unchanged.
+		const files: Parameters<typeof diffRows>[0] = [] as ReviewView["files"];
+		const view = { files: [] } as unknown as ReviewView;
+		expect(diffRows(view.files).size).toBe(files.length);
+	});
+});
+
+/** Ranges as a caller might build them: unsorted, overlapping, touching, empty. */
+const loose = fc.array(
+	fc
+		.tuple(fc.nat(60), fc.integer({ min: -2, max: 8 }))
+		.map(([s, n]): [number, number] => [s, s + n]),
+	{ maxLength: 8 },
+);
+const tidy = loose.map((r) => normalize(r));
+const anyRanges = fc.oneof(loose, tidy);
+
+describe("minus, meet and lineCount", () => {
+	it("equal lineRanges' subtract and intersect on any ranges", () => {
+		fc.assert(
+			fc.property(anyRanges, anyRanges, (a, b) => {
+				expect(minus(a, b)).toEqual(subtract(a, b));
+				expect(meet(a, b)).toEqual(intersect(a, b));
+			}),
+			{ numRuns: 3000, seed: 536 },
+		);
+	});
+
+	it("are right on unsorted input", () => {
+		const a: LineRanges = [
+			[5, 7],
+			[0, 2],
+		];
+		expect(minus(a, [[0, 1]])).toEqual([
+			[1, 2],
+			[5, 7],
+		]);
+		expect(meet(a, [[0, 1]])).toEqual([[0, 1]]);
+		expect(
+			lineCount({
+				old: [
+					[5, 6],
+					[0, 1],
+				],
+			}),
+		).toBe(1);
+		expect(
+			lineCount({
+				new: [
+					[1, 3],
+					[2, 4],
+				],
+			}),
+		).toBe(3);
+	});
+});
+
+describe("chapterRows' imports", () => {
+	it("reach no node: module and nothing under src/server (the page imports it)", () => {
+		const seen = new Set<string>();
+		const visit = (file: string) => {
+			if (seen.has(file)) return;
+			seen.add(file);
+			const text = readFileSync(file, "utf8");
+			for (const [, spec] of text.matchAll(
+				/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)";/gms,
+			)) {
+				expect(spec, file).not.toMatch(/^node:|\/server\//);
+				if (spec?.startsWith(".")) {
+					visit(join(dirname(file), (spec as string).replace(/\.js$/, ".ts")));
+				}
+			}
+		};
+		visit(join(import.meta.dirname, "chapterRows.ts"));
+		expect(seen.size).toBeGreaterThan(1);
+	});
+});

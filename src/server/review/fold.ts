@@ -1,3 +1,4 @@
+import { clusterLines, type SideRanges } from "../../shared/clusterLines.js";
 import type { StoredLayout } from "../../shared/layout.js";
 import {
 	contains,
@@ -25,7 +26,6 @@ import {
 	type CarryVerdicts,
 	checkedMarks,
 	checkerOf,
-	clusterLines,
 	type FileMarks,
 	fileMarksOf,
 	type LineMark,
@@ -33,7 +33,6 @@ import {
 	type PatchsetMarks,
 	realOf,
 	SIDES,
-	type SideRanges,
 	statesOf,
 } from "./lineMarks.js";
 import { splitCarries } from "./splitCarry.js";
