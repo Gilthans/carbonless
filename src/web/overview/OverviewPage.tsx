@@ -343,8 +343,10 @@ function OverviewSkeleton() {
 		(r) => r.method === "GET" && /\/overview(?:\?|$)/.test(r.path),
 		true,
 	);
+	// At least a screen tall: what sits under it (Review files, the
+	// footer) waits below the fold, not mid-screen to be pushed down.
 	return (
-		<div className="relative">
+		<div className="relative min-h-svh">
 			<p
 				aria-live="polite"
 				data-testid="overview-step"
@@ -898,6 +900,7 @@ function IsItReady({
 				onShown={onShown}
 				icon={CommentDiscussionIcon}
 				threads={list?.filter((t) => !t.bot)}
+				countsRow
 				orphans={orphans}
 				writesOn={pr.writes === "on"}
 				failed={failed}
@@ -1269,6 +1272,12 @@ function ThreadGroup(props: {
 	orphans?: OrphanDraftItem[];
 	/** This session writes: a card can show its draft. */
 	writesOn: boolean;
+	/**
+	 * Its counts usually come (a reviewer's threads, two chips): on a
+	 * phone, where they wrap under the heading, their row is kept while
+	 * the threads are read.
+	 */
+	countsRow?: boolean;
 }) {
 	const { asOf, focus, readId, onShown, label } = props;
 	const orphans = props.orphans ?? [];
@@ -1366,7 +1375,11 @@ function ThreadGroup(props: {
 					{props.label}
 				</h3>
 				{loading ? (
-					<SkeletonBar className="w-32" />
+					<div
+						className={`flex min-h-10 items-center ${props.countsRow ? "max-sm:basis-full" : ""}`}
+					>
+						<SkeletonBar className="w-32" />
+					</div>
 				) : props.threads === undefined ? null : threads.length === 0 &&
 					draftCount === 0 ? (
 					<p className="text-sm text-faint">
@@ -1431,16 +1444,7 @@ function ThreadGroup(props: {
 						className="space-y-3"
 					>
 						<li className="sr-only">Loading…</li>
-						{[0, 1].map((i) => (
-							<li
-								key={i}
-								className="space-y-2.5 rounded-lg border border-edge bg-surface px-3 py-3"
-							>
-								<SkeletonBar className="w-1/2" />
-								<SkeletonBar className="w-full" />
-								<SkeletonBar className="w-3/4" />
-							</li>
-						))}
+						<ThreadCardSkeleton />
 					</ul>
 				)}
 				{threads.length > 0 &&
@@ -1710,17 +1714,7 @@ function ThreadItem({
 		</div>
 	) : !thread.loaded ? (
 		// Its text is still on its way: the comment's frame.
-		<div
-			id={commentId}
-			data-testid="thread-body-loading"
-			aria-busy="true"
-			className={`${COMMENT_SURFACE} space-y-2.5 py-3`}
-		>
-			<span className="sr-only">Loading…</span>
-			<SkeletonBar className="w-full" />
-			<SkeletonBar className="w-4/5" />
-			<SkeletonBar className="w-2/3" />
-		</div>
+		<CommentFrame id={commentId} />
 	) : thread.html.trim() ? (
 		<div
 			ref={setCommentBox}
@@ -2017,6 +2011,75 @@ function ThreadItem({
 	);
 }
 
+/**
+ * A thread's code on its way: a clipped pane's frame, as tall as the
+ * usual one (GitHub's hunk ends at the comment, three rows before it:
+ * four 20px rows and the border), so the code replaces it in place.
+ */
+function CodeFrame(props: { testId?: string }) {
+	return (
+		<div
+			data-testid={props.testId}
+			aria-busy={props.testId ? "true" : undefined}
+			aria-hidden={props.testId ? undefined : true}
+			className="flex h-[5.125rem] min-w-0 flex-col justify-center gap-2 rounded-md border border-line bg-code px-3"
+		>
+			{props.testId && <span className="sr-only">Loading…</span>}
+			{["w-3/5", "w-4/5", "w-full", "w-2/3"].map((w) => (
+				<SkeletonBar key={w} className={w} />
+			))}
+		</div>
+	);
+}
+
+/** A comment's text on its way: its surface with two lines' bars. */
+function CommentFrame(props: { id?: string }) {
+	return (
+		<div
+			id={props.id}
+			data-testid={props.id ? "thread-body-loading" : undefined}
+			aria-busy={props.id ? "true" : undefined}
+			aria-hidden={props.id ? undefined : true}
+			// Two lines' height: most comments are one to three.
+			className={`${COMMENT_SURFACE} flex h-[3.875rem] flex-col justify-center gap-2.5`}
+		>
+			{props.id && <span className="sr-only">Loading…</span>}
+			<SkeletonBar className="w-full" />
+			<SkeletonBar className="w-2/3" />
+		</div>
+	);
+}
+
+/**
+ * A thread card while the list is read: a listed card's shape (its head,
+ * its place, the code and comment frames, the Show more row), so the
+ * cards that come take its place without pushing what is under them.
+ */
+function ThreadCardSkeleton() {
+	return (
+		<li
+			aria-hidden
+			className="min-w-0 overflow-hidden rounded-lg border border-edge bg-surface"
+		>
+			{/* A phone's head wraps: who and when, then the chips. */}
+			<div className="flex h-[4.625rem] flex-col justify-center gap-4 border-b border-line bg-band px-2.5 py-1.5 sm:h-[2.1875rem] sm:flex-row sm:items-center sm:justify-start">
+				<SkeletonBar className="w-1/2" />
+				<SkeletonBar className="w-16 sm:ml-auto" />
+			</div>
+			<div className="space-y-2 px-3 pt-1 pb-3">
+				<div className="flex min-h-10 items-center">
+					<SkeletonBar className="w-32" />
+				</div>
+				<div className="grid gap-3 md:grid-cols-2 md:items-start">
+					<CodeFrame />
+					<CommentFrame />
+				</div>
+				<div className="h-8" />
+			</div>
+		</li>
+	);
+}
+
 /** A threads request that brings the threads' code. */
 const CODE_STAGES = /\/threads\?(?:.*&)?stage=(?:firstCode|full)(?:&|$)/;
 
@@ -2034,16 +2097,7 @@ function ThreadCodeLoading() {
 	);
 	return (
 		<div className="relative min-w-0">
-			<div
-				data-testid="thread-code-loading"
-				aria-busy="true"
-				className="min-w-0 space-y-2 rounded-md border border-line bg-code px-3 py-3"
-			>
-				<span className="sr-only">Loading…</span>
-				{["w-3/5", "w-4/5", "w-full", "w-2/3", "w-3/4"].map((w) => (
-					<SkeletonBar key={w} className={w} />
-				))}
-			</div>
+			<CodeFrame testId="thread-code-loading" />
 			{/* Outside the busy frame, so a screen reader reads it out (the
 			    first pane's; the others' are the same words, hidden). */}
 			<p
