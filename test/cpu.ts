@@ -145,9 +145,10 @@ export async function bestCpuRatioAsync(
 /**
  * The rounds' `[run, reference]` CPU: each side's best, and the lesser of
  * best over best and the median of the pairs' ratios (of an even count,
- * the mean of the middle two: neither one favoured).
+ * the mean of the middle two: neither one favoured). Exported for pairs
+ * measured elsewhere (another process's CPU: compileCache.test).
  */
-function ofPairs(pairs: [number, number][]): Omit<CpuRatio, "times"> {
+export function ofPairs(pairs: [number, number][]): Omit<CpuRatio, "times"> {
 	const ratios = pairs.map(([a, b]) => a / b).sort((x, y) => x - y);
 	const mid = ratios.length / 2;
 	const median =
