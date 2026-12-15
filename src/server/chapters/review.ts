@@ -34,6 +34,7 @@ import {
 	type FlowStep,
 	OVERVIEW,
 } from "../../shared/chapters.js";
+import type { LayoutMap } from "../../shared/layout.js";
 import {
 	all,
 	type LineRanges,
@@ -53,6 +54,7 @@ import {
 } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
 import { StaleSnapshotError } from "../review/reviews.js";
+import { carryHolds, closedChapters, fitCarry } from "./carry.js";
 import {
 	type FileEntry,
 	type FileLines,
@@ -240,6 +242,16 @@ export interface ChaptersSource {
 	 * StaleSnapshotError when the review moved off it.
 	 */
 	start(revision: string): Promise<boolean>;
+	/** A patch set's changed rows (its full diff). */
+	rows(record: PatchsetRecord): Promise<DiffRows>;
+	/**
+	 * The line maps from patch set `from` to patch set `to`, by `to`'s
+	 * paths (the layout carry's, Traced.layoutMaps); null with no interdiff.
+	 */
+	maps(
+		from: PatchsetRecord,
+		to: PatchsetRecord,
+	): Promise<Readonly<Record<string, LayoutMap>> | null>;
 }
 
 const nextUlid = monotonicFactory();
@@ -369,6 +381,11 @@ interface Context {
 	rows: DiffRows;
 	/** The patch sets, the head included (as the next one when it is none yet). */
 	records: PatchsetRecord[];
+	/** What a carry owed into the head needs, read ahead (#owed is synchronous). */
+	carry: {
+		rows: Map<string, DiffRows>;
+		maps: Map<string, Readonly<Record<string, LayoutMap>> | null>;
+	};
 }
 
 /** One write: the events it stores and its check, or a refusal (thrown). */
@@ -376,6 +393,8 @@ interface Built {
 	events: ChaptersEvent[];
 	summary: string;
 	check?: ChaptersCheck;
+	/** A set: it replaces the split, so no owed carry is stored before it. */
+	replaces?: true;
 }
 
 /** The faults of one write, collected. */
@@ -472,9 +491,38 @@ export class ReviewChapters {
 
 	/** The split of the review's head. Never writes. */
 	async read(): Promise<ChaptersView> {
-		const ctx = await this.#context();
 		const events = await this.source.store.events();
-		return this.#view(ctx, events);
+		const ctx = await this.#context(events);
+		const owed = this.#owed(ctx, events);
+		const view = this.#view(ctx, owed.events);
+		if (owed.carry && view.split) view.split.computed = true;
+		return view;
+	}
+
+	/**
+	 * After a patch set started: stores its carry when its predecessor has
+	 * a split and it has no chapters event. Never throws: a failure is
+	 * logged, and the next read computes the carry, the next write stores
+	 * it first.
+	 */
+	async carried(): Promise<void> {
+		try {
+			const events = await this.source.store.events();
+			const ctx = await this.#context(events);
+			if (ctx.head.patchset === null) return;
+			if (!this.#owed(ctx, events).carry) return;
+			await this.source.store.append((tip) => {
+				const now = this.source.head();
+				if (now.revision !== ctx.head.revision) return null;
+				const { carry } = this.#owed(ctx, tip);
+				if (!carry) return null;
+				return { summary: "crb: chapters carried", events: [carry] };
+			});
+		} catch (error) {
+			console.warn(
+				`crb: the chapters weren't carried into the new patch set: ${String(error)}`,
+			);
+		}
 	}
 
 	async set(
@@ -531,7 +579,7 @@ export class ReviewChapters {
 		return now;
 	}
 
-	async #context(): Promise<Context> {
+	async #context(events?: readonly CrbEvent[]): Promise<Context> {
 		const [{ commit, view, newer }, patchsets] = await Promise.all([
 			this.source.view(),
 			this.source.patchsets(),
@@ -565,7 +613,102 @@ export class ReviewChapters {
 						interdiff: null,
 					},
 				];
-		return { head, view, newer, rows: diffRows(view.files), records };
+		const ctx: Context = {
+			head,
+			view,
+			newer,
+			rows: diffRows(view.files),
+			records,
+			carry: { rows: new Map(), maps: new Map() },
+		};
+		const chain = this.#chain(
+			ctx,
+			events ?? (await this.source.store.events()),
+		);
+		if (chain) {
+			await Promise.all([
+				...chain.slice(0, -1).map(async (p) => {
+					ctx.carry.rows.set(p.revision, await this.source.rows(p));
+				}),
+				...chain.slice(1).map(async (p, i) => {
+					const prev = chain[i] as PatchsetRecord;
+					ctx.carry.maps.set(p.revision, await this.source.maps(prev, p));
+				}),
+			]);
+		}
+		return ctx;
+	}
+
+	/**
+	 * When the head has no chapters event of its own: the patch sets from
+	 * the latest one that has (with a split) up to the head, whose carries
+	 * are owed. Null when none is.
+	 */
+	#chain(ctx: Context, events: readonly CrbEvent[]): PatchsetRecord[] | null {
+		if (ctx.head.patchset === null) return null;
+		const sorted = [...ctx.records].sort((a, b) => a.number - b.number);
+		const hi = sorted.findIndex((p) => p.revision === ctx.head.revision);
+		if (hi <= 0) return null;
+		const folded = foldChapters(events, ctx.records);
+		const own = (i: number) =>
+			folded.get((sorted[i] as PatchsetRecord).revision)?.own ?? 0;
+		if (own(hi) > 0) return null;
+		let j = hi;
+		while (j > 0 && own(j) === 0) j--;
+		if (!folded.get((sorted[j] as PatchsetRecord).revision)?.split) return null;
+		return sorted.slice(j, hi + 1);
+	}
+
+	/**
+	 * `events` with the carries owed into the head computed (each patch set
+	 * of the chain from its predecessor, chained), and the head's own: the
+	 * one a write stores first, and a read shows as computed. Synchronous,
+	 * from what #context read ahead; a chain it didn't read ahead (the ref
+	 * moved under it) is refused.
+	 */
+	#owed(
+		ctx: Context,
+		events: readonly CrbEvent[],
+	): { events: CrbEvent[]; carry: ChaptersEvent | null } {
+		const chain = this.#chain(ctx, events);
+		if (!chain) return { events: [...events], carry: null };
+		const out = [...events];
+		let carry: ChaptersEvent | null = null;
+		for (let k = 1; k < chain.length; k++) {
+			const prev = chain[k - 1] as PatchsetRecord;
+			const cur = chain[k] as PatchsetRecord;
+			const split = foldChapters(out, ctx.records).get(prev.revision)?.split;
+			const from = ctx.carry.rows.get(prev.revision);
+			const to =
+				cur.revision === ctx.head.revision
+					? ctx.rows
+					: ctx.carry.rows.get(cur.revision);
+			const maps = ctx.carry.maps.get(cur.revision);
+			if (!split) return { events: [...events], carry: null };
+			if (!from || !to || maps === undefined) {
+				throw new ChaptersRefusedError(
+					"Refused: the chapters changed while this was written; try again",
+				);
+			}
+			const holds = fitCarry(
+				carryHolds({
+					holds: readSplit(split, from).holds,
+					closed: closedChapters(split.chapters),
+					maps,
+					from,
+					to,
+				}),
+			);
+			carry = newEvent(
+				"chapters-carried",
+				this.source.slug,
+				{ patchset: cur.revision, from: prev.revision, holds },
+				"auto",
+				stampAfter(out),
+			) as ChaptersEvent;
+			out.push(carry);
+		}
+		return { events: out, carry };
 	}
 
 	/** The head's split as folded from `events`, checked against its rows; null for none. */
@@ -748,7 +891,8 @@ export class ReviewChapters {
 			by: ChaptersAuthor,
 		) => Built,
 	): Promise<ChaptersCheck> {
-		let ctx = await this.#context();
+		let events = await this.source.store.events();
+		let ctx = await this.#context(events);
 		if (ctx.head.revision !== head.revision) {
 			throw new ChaptersHeadError({
 				commit: ctx.head.commit,
@@ -757,7 +901,7 @@ export class ReviewChapters {
 		}
 		let before: Built;
 		try {
-			before = build(ctx, await this.source.store.events(), author);
+			before = build(ctx, this.#owed(ctx, events).events, author);
 		} catch (error) {
 			// A dry run answers what a write would: its check, faults and all.
 			if (dryRun && error instanceof ChaptersRefusedError && error.check) {
@@ -783,7 +927,8 @@ export class ReviewChapters {
 				}
 				throw error;
 			}
-			ctx = await this.#context();
+			events = await this.source.store.events();
+			ctx = await this.#context(events);
 			if (ctx.head.revision !== head.revision || ctx.head.patchset === null) {
 				throw new ChaptersHeadError({
 					commit: ctx.head.commit,
@@ -800,8 +945,18 @@ export class ReviewChapters {
 					patchset: now.patchset,
 				});
 			}
-			landed = build(ctx, events, author);
-			return { summary: landed.summary, events: landed.events };
+			// A carry owed into the head is stored first, in the same commit
+			// (a set replaces the split: none).
+			const owed = this.#owed(ctx, events);
+			const built = build(ctx, owed.events, author);
+			landed = built;
+			return {
+				summary: built.summary,
+				events:
+					owed.carry && !built.replaces
+						? [owed.carry, ...built.events]
+						: built.events,
+			};
 		});
 		const check = landed?.check ?? before.check;
 		if (!check) {
@@ -992,7 +1147,10 @@ export class ReviewChapters {
 				events,
 			);
 			faults.limits.push(...sizeFaults(event, rangesOf(holds)));
-			return this.#finish(ctx, events, [event], faults, "crb: chapters set");
+			return {
+				...this.#finish(ctx, events, [event], faults, "crb: chapters set"),
+				replaces: true,
+			};
 		};
 	}
 

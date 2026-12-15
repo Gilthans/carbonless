@@ -4,6 +4,7 @@ import type {
 	AgentView,
 	AgentViewTarget,
 } from "../shared/agent.js";
+import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
 import {
@@ -647,6 +648,16 @@ export class Session {
 			},
 			patchsets: async () => (await this.#progress()).patchsets,
 			start: (revision) => this.#startChapters(revision),
+			rows: async (record) => diffRows((await this.#snapshotOf(record)).files),
+			maps: async (from, to) => {
+				const { traced } = await this.#sinceAnswer(
+					from,
+					await this.#snapshotOf(to),
+				);
+				return traced.interdiff.status === "available"
+					? traced.layoutMaps
+					: null;
+			},
 		});
 	}
 
@@ -2980,6 +2991,7 @@ export class Session {
 						start,
 					);
 					this.#adopt(snapshot, progress);
+					await this.#chapters?.carried();
 				} catch (error) {
 					if (error instanceof StaleSnapshotError) {
 						throw new WriteRefusedError(error.message, "stale");
@@ -4079,7 +4091,12 @@ export class Session {
 					? undefined
 					: await this.#startFor(snapshot, before);
 				const progress = this.#noted(await write(snapshot, start));
-				if (!known) this.#adopt(snapshot, progress);
+				if (!known) {
+					this.#adopt(snapshot, progress);
+					// The split's carry into the patch set just started (CAR-34):
+					// never fails the write.
+					await this.#chapters?.carried();
+				}
 				const view = buildReviewView(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 				return view;
@@ -4099,6 +4116,7 @@ export class Session {
 						progress.patchsets.some((p) => p.revision === snapshot.revision)
 					) {
 						this.#adopt(snapshot, progress);
+						await this.#chapters?.carried();
 					}
 				}
 				throw error;

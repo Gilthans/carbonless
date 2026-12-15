@@ -13,6 +13,7 @@ import {
 	ChaptersRefusedError,
 	type ReviewChapters,
 } from "./review";
+import { ChaptersStore } from "./store";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -1012,5 +1013,166 @@ describe("chapters and marks", () => {
 			reviewed: 1,
 			crossedOff: 0,
 		});
+	});
+});
+
+describe("the carry", () => {
+	/** PS1 split in two; PS2 pushed with a new file, viewed, not yet a patch set. */
+	async function pushed() {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const first = pr.head();
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		return { s, ch, first, next, view };
+	}
+	/** A mark on the viewed head: it starts patch set 2. */
+	const markOn = async (s: Session, view: ReviewView) => {
+		const added = view.files.find((f) => f.path === "added.txt");
+		const after = await s.setStates(view.revision, [
+			{ key: added?.clusters[0]?.key ?? "", state: "reviewed" },
+		]);
+		expect(after.patchset).toBe(2);
+		return after;
+	};
+	const typesOf = async (s: Session) =>
+		(await new RefStore(repoOf(s)).readEvents(chaptersRefOf(s) ?? "")).map(
+			(e) => `${e.type} ${e.by}`,
+		);
+
+	it("a mark that starts patch set 2 stores the carry", async () => {
+		const { s, ch, next, view } = await pushed();
+		await markOn(s, view);
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+		const read = await ch.read();
+		expect(read.head).toEqual({ commit: next, patchset: 2 });
+		expect(read.split?.computed).toBeUndefined();
+		expect(read.split?.chapters.map((c) => c.files)).toEqual([
+			[{ path: "a.txt", old: [[2, 2]], new: [[2, 2]], lines: 2 }],
+			[
+				{ path: "a.txt", old: [[26, 26]], new: [[26, 26]], lines: 2 },
+				{ path: "new.txt", whole: true, test: true, lines: 1 },
+			],
+		]);
+		expect(read.split?.unplaced.map((u) => u.path)).toEqual([
+			"added.txt",
+			"bin.dat",
+		]);
+	});
+
+	it("a patch set start with no split writes nothing", async () => {
+		const { s } = await open();
+		const first = await s.review();
+		await s.setStates(first.revision, [
+			{ key: first.files[0]?.clusters[0]?.key ?? "", state: "reviewed" },
+		]);
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		await markOn(s, await s.viewHead(next));
+		expect(chaptersRefOf(s)).toBeUndefined();
+	});
+
+	it("a patch set with no chapters event reads the computed carry, and the read writes nothing", async () => {
+		const { s, ch, view } = await pushed();
+		// A start that misses the call (another machine's, a crash between
+		// the two writes): patch set 2 has no chapters event.
+		ch.carried = async () => {};
+		await markOn(s, view);
+		const tips = crbRefs(s);
+		const read = await ch.read();
+		expect(crbRefs(s)).toEqual(tips);
+		expect(read.head.patchset).toBe(2);
+		expect(read.split?.computed).toBe(true);
+		expect(read.split?.chapters[0]?.files).toEqual([
+			{ path: "a.txt", old: [[2, 2]], new: [[2, 2]], lines: 2 },
+		]);
+		expect(read.split?.unplaced.map((u) => u.path)).toEqual([
+			"added.txt",
+			"bin.dat",
+		]);
+	});
+
+	it("the first write on it stores the carry first", async () => {
+		const { s, ch, next, view } = await pushed();
+		ch.carried = async () => {};
+		await markOn(s, view);
+		const computed = await ch.read();
+		const [one] = computed.split?.chapters ?? [];
+		const before = await typesOf(s);
+		await ch.place(
+			{
+				head: next,
+				moves: [
+					{
+						chapter: one?.id ?? "",
+						files: [{ path: "added.txt", whole: true }],
+					},
+				],
+			},
+			ai,
+		);
+		const after = await typesOf(s);
+		expect(after.slice(before.length)).toEqual([
+			"chapters-carried auto",
+			"rows-placed ai",
+		]);
+		// In one commit.
+		const message = git(
+			repoOf(s),
+			"log",
+			"-1",
+			"--format=%B",
+			chaptersRefOf(s) ?? "",
+		);
+		expect(
+			message.match(/"type":"chapters-carried"|"type":"rows-placed"/g),
+		).toEqual(['"type":"chapters-carried"', '"type":"rows-placed"']);
+		// The stored carry is the computed one.
+		const stored = await ch.read();
+		expect(stored.split?.computed).toBeUndefined();
+		expect(stored.split?.chapters[0]?.files).toEqual([
+			...(computed.split?.chapters[0]?.files ?? []),
+			{ path: "added.txt", whole: true, lines: 1 },
+		]);
+		expect(stored.split?.chapters[1]).toEqual(computed.split?.chapters[1]);
+		expect(stored.split?.unplaced.map((u) => u.path)).toEqual(["bin.dat"]);
+	});
+
+	it("a carry that fails doesn't fail the mark", async () => {
+		const { s, ch, view } = await pushed();
+		const append = vi
+			.spyOn(ChaptersStore.prototype, "append")
+			.mockRejectedValueOnce(new Error("disk full"));
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await markOn(s, view);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("disk full"));
+		} finally {
+			append.mockRestore();
+			warn.mockRestore();
+		}
+		expect((await typesOf(s)).at(-1)).not.toBe("chapters-carried auto");
+		expect((await ch.read()).split?.computed).toBe(true);
+	});
+
+	it("texts keep who wrote them and on which patch set", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const [one] = (await ch.read()).split?.chapters ?? [];
+		await ch.editText(
+			{ head: pr.head(), chapter: one?.id ?? "", title: "Mine" },
+			human,
+		);
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		await markOn(s, await s.viewHead(next));
+		const read = await ch.read();
+		expect(read.head.patchset).toBe(2);
+		const c = read.split?.chapters[0];
+		expect(c?.title).toBe("Mine");
+		expect(c?.titleBy).toMatchObject({ by: "human", patchset: 1 });
+		expect(c?.introBy).toMatchObject({ by: "ai", agent, patchset: 1 });
+		expect(read.split?.patchset).toBe(1);
 	});
 });
