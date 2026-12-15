@@ -171,6 +171,8 @@ describe("the compile cache across an update", () => {
 			expect(first.status).toBe(constants.compileCacheStatus.ENABLED);
 			expect(first.misses).toEqual([after]);
 			expect(first.hits.length).toBe(kept.size - 1);
+			expect(first.hits).not.toContain(before);
+			for (const dep of deps) expect(first.hits).toContain(dep);
 			const now = entriesOf(dir);
 			// Every entry it found it used as it was (Node rewrites one it
 			// rejected or compiled anew), and it added only its own module.
@@ -190,7 +192,11 @@ describe("the compile cache across an update", () => {
 			// The main thread's CPU, not the process's: on Windows a
 			// process's CPU is counted in 15.6 ms ticks per thread, and the
 			// background threads (GC, the platform's workers) add ticks
-			// that have nothing to do with the cache. Over 30 pairs on a
+			// that have nothing to do with the cache. The main thread's own
+			// count is in the same ticks (GetThreadTimes): this removes the
+			// other threads' ticks, not the grain. A side of ~13 ticks, ±1,
+			// still reads ±7% each time, so 0.85 stays too tight for
+			// Windows' ~0.79 however the pairs are taken. Over 30 pairs on a
 			// Windows runner (CAR-545) the process's pairs read 0.55-1.33
 			// (the old best-of-5 check failed 0.85 at 0.86-1.14), the main
 			// thread's 0.67-0.94, median 0.79. Resampling those 30, 9 pairs
