@@ -459,6 +459,21 @@ describe("carryHolds' cost", () => {
 		};
 	};
 
+	it("grows linearly with a chapter's files: 20,000 against four of 5,000", () => {
+		// Each held file was looked up in the chapter's list of paths so far:
+		// quadratic (0.70 s for 20,000 files in one chapter).
+		const files = (n: number) => {
+			const paths = Array.from({ length: n }, (_, i) => `f${i}.ts`);
+			const from = rows(Object.fromEntries(paths.map((p) => [p, fresh(1)])));
+			const h = holds([[C, paths.map((path) => ({ path, new: [[1, 2]] }))]]);
+			return () => {
+				carry(h, from, from);
+			};
+		};
+		const { ratio } = bestCpuRatio(files(20_000), repeat(4, files(5_000)));
+		expect(ratio).toBeLessThan(2);
+	});
+
 	it("grows linearly with a file's runs: 20,000 against four of 5,000", () => {
 		// Each kept row is looked up in the target's runs: a scan per row was
 		// quadratic (0.39 s for one file of 20,000 runs).

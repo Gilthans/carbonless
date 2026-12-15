@@ -16,6 +16,7 @@
  * session's head at that moment.
  */
 import { diffRows } from "../../shared/chapterRows.js";
+import type { ChapterHolds } from "../../shared/chapters.js";
 import { stampAfter } from "../agent/store.js";
 import {
 	type ChaptersEvent,
@@ -40,6 +41,7 @@ export type {
 	SetChaptersInput,
 } from "./types.js";
 export {
+	ChaptersBehindError,
 	ChaptersCarryError,
 	ChaptersHeadError,
 	ChaptersRefusedError,
@@ -60,6 +62,7 @@ import type {
 	SetChaptersInput,
 } from "./types.js";
 import {
+	ChaptersBehindError,
 	ChaptersCarryError,
 	ChaptersHeadError,
 	ChaptersRefusedError,
@@ -147,8 +150,12 @@ export class ReviewChapters {
 				return { summary: "crb: chapters carried", events: [carry] };
 			});
 		} catch (error) {
+			const cause =
+				error instanceof Error && error.cause !== undefined
+					? ` (${String(error.cause)})`
+					: "";
 			console.warn(
-				`crb: the chapters weren't carried into the new patch set: ${String(error)}`,
+				`crb: the chapters weren't carried into the new patch set: ${String(error)}${cause}`,
 			);
 		}
 	}
@@ -157,15 +164,19 @@ export class ReviewChapters {
 		input: SetChaptersInput,
 		author: ChaptersAuthor,
 	): Promise<ChaptersCheck> {
+		await this.#checkBehind();
 		const head = this.#checkHead(input?.head);
 		const plan = planSet(this.source.slug, input);
-		return this.#write(head, author, input.dryRun === true, plan);
+		// A set owes no carry (it replaces the split): one that can't be
+		// computed doesn't stop it.
+		return this.#write(head, author, input.dryRun === true, plan, true);
 	}
 
 	async place(
 		input: PlaceLinesInput,
 		author: ChaptersAuthor,
 	): Promise<ChaptersCheck> {
+		await this.#checkBehind();
 		const head = this.#checkHead(input?.head);
 		return this.#write(head, author, input.dryRun === true, (ctx, events, by) =>
 			buildPlace(this.source.slug, input, ctx, events, by),
@@ -176,6 +187,7 @@ export class ReviewChapters {
 		input: EditChapterInput,
 		author: ChaptersAuthor,
 	): Promise<ChaptersView> {
+		await this.#checkBehind();
 		const head = this.#checkHead(input?.head);
 		await this.#write(head, author, false, (ctx, events, by) =>
 			buildText(this.source.slug, input, ctx, events, by),
@@ -187,12 +199,29 @@ export class ReviewChapters {
 		input: ArrangeChaptersInput,
 		author: ChaptersAuthor,
 	): Promise<ChaptersView> {
+		await this.#checkBehind();
 		const head = this.#checkHead(input?.head);
 		const ids = new Map<ArrangeItem, string>();
 		await this.#write(head, author, false, (ctx, events, by) =>
 			buildArrange(this.source.slug, input, ids, ctx, events, by),
 		);
 		return this.read();
+	}
+
+	/**
+	 * A session that is behind refuses every write, before the caller's
+	 * `head` is compared: its two heads would each name the other.
+	 */
+	async #checkBehind(): Promise<void> {
+		const now = this.source.head();
+		if (now.patchset === null) return;
+		const latest = (await this.source.patchsets()).reduce(
+			(m, p) => Math.max(m, p.number),
+			0,
+		);
+		if (latest > now.patchset) {
+			throw new ChaptersBehindError(now.patchset, latest);
+		}
 	}
 
 	/** `head` as text against the session's snapshot's commit, before anything else. */
@@ -217,14 +246,14 @@ export class ReviewChapters {
 			null,
 		);
 		if (newest && newest.revision !== ctx.head.revision) {
-			throw new ChaptersHeadError({
-				commit: newest.head,
-				patchset: newest.number,
-			});
+			throw new ChaptersBehindError(ctx.head.patchset ?? 0, newest.number);
 		}
 	}
 
-	async #context(events: readonly CrbEvent[]): Promise<Context> {
+	async #context(
+		events: readonly CrbEvent[],
+		{ lenient = false }: { lenient?: boolean } = {},
+	): Promise<Context> {
 		const [{ commit, view, newer }, patchsets] = await Promise.all([
 			this.source.view(),
 			this.source.patchsets(),
@@ -280,7 +309,8 @@ export class ReviewChapters {
 					}),
 				]);
 			} catch (cause) {
-				throw new ChaptersCarryError(head.patchset ?? 0, cause);
+				if (!lenient) throw new ChaptersCarryError(head.patchset ?? 0, cause);
+				ctx.carry.broken = true;
 			}
 		}
 		return ctx;
@@ -332,20 +362,23 @@ export class ReviewChapters {
 					: ctx.carry.rows.get(cur.revision);
 			const maps = ctx.carry.maps.get(cur.revision);
 			if (!split) return { events, carry: null };
-			if (!from || !to || maps === undefined) {
-				throw new ChaptersRefusedError(
-					"Refused: the chapters changed while this was written; try again",
+			let holds: ChapterHolds[] = [];
+			if (!ctx.carry.broken) {
+				if (!from || !to || maps === undefined) {
+					throw new ChaptersRefusedError(
+						"Refused: the chapters changed while this was written; try again",
+					);
+				}
+				holds = fitCarry(
+					carryHolds({
+						holds: readSplit(split, from).holds,
+						closed: closedChapters(split.chapters),
+						maps,
+						from,
+						to,
+					}),
 				);
 			}
-			const holds = fitCarry(
-				carryHolds({
-					holds: readSplit(split, from).holds,
-					closed: closedChapters(split.chapters),
-					maps,
-					from,
-					to,
-				}),
-			);
 			carry = newEvent(
 				"chapters-carried",
 				this.source.slug,
@@ -374,9 +407,11 @@ export class ReviewChapters {
 			events: readonly CrbEvent[],
 			by: ChaptersAuthor,
 		) => Built,
+		/** A set: owes no carry, so one that can't be computed doesn't stop it. */
+		lenient = false,
 	): Promise<ChaptersCheck> {
 		let events = await this.#events();
-		let ctx = await this.#context(events);
+		let ctx = await this.#context(events, { lenient });
 		if (ctx.head.revision !== head.revision) {
 			throw new ChaptersHeadError({
 				commit: ctx.head.commit,
@@ -413,7 +448,7 @@ export class ReviewChapters {
 				throw error;
 			}
 			events = await this.#events();
-			ctx = await this.#context(events);
+			ctx = await this.#context(events, { lenient });
 			if (ctx.head.revision !== head.revision || ctx.head.patchset === null) {
 				throw new ChaptersHeadError({
 					commit: ctx.head.commit,

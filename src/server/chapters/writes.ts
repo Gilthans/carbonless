@@ -41,7 +41,7 @@ import type {
 	SetChaptersInput,
 } from "./types.js";
 import { ChaptersRefusedError } from "./types.js";
-import { checkOf, splitOf } from "./view.js";
+import { chapterNumbers, checkOf, splitOf } from "./view.js";
 
 const nextUlid = monotonicFactory();
 const mint = () => nextUlid().toLowerCase();
@@ -135,7 +135,8 @@ function sizeFaults(e: ChaptersEvent, ranges: number): string[] {
 /**
  * Every limit or tree rule `chaptersProblem` finds, not only its first:
  * the tree once (texts aside), then each text on its own, the flow's
- * length and each step.
+ * length and each step. A text's fault names its chapter by `labels`
+ * (its number in the call's order, or in the split).
  */
 function everyProblem(input: {
 	chapters?: readonly {
@@ -147,9 +148,12 @@ function everyProblem(input: {
 	}[];
 	overview?: string;
 	flow?: readonly FlowStep[];
+	labels?: ReadonlyMap<string, string>;
 }): string[] {
 	const out: (string | null)[] = [];
-	const { chapters, overview, flow } = input;
+	const { chapters, overview, flow, labels } = input;
+	const of = (id: string, problem: string | null) =>
+		problem === null ? null : `Chapter ${labels?.get(id) ?? id}: ${problem}`;
 	if (chapters) {
 		out.push(
 			chaptersProblem({
@@ -158,10 +162,20 @@ function everyProblem(input: {
 		);
 		for (const c of chapters) {
 			if (c.title !== undefined) {
-				out.push(chaptersProblem({ chapters: [{ id: c.id, title: c.title }] }));
+				out.push(
+					of(
+						c.id,
+						chaptersProblem({ chapters: [{ id: c.id, title: c.title }] }),
+					),
+				);
 			}
 			if (c.intro !== undefined) {
-				out.push(chaptersProblem({ chapters: [{ id: c.id, intro: c.intro }] }));
+				out.push(
+					of(
+						c.id,
+						chaptersProblem({ chapters: [{ id: c.id, intro: c.intro }] }),
+					),
+				);
 			}
 		}
 	}
@@ -241,6 +255,8 @@ export function planSet(
 	const entries: ChapterEntry[] = [];
 	const asks: { chapter: string; files: FileEntry[] }[] = [];
 	const byNumber = new Map<string, string>();
+	/** Each chapter's number in the call, for its faults. */
+	const labels = new Map<string, string>();
 	const tops = Array.isArray(input?.chapters) ? input.chapters : [];
 	if (!Array.isArray(input?.chapters)) problems.push("chapters is not a list");
 	let top = 0;
@@ -250,6 +266,7 @@ export function planSet(
 		where: string,
 	): string => {
 		const id = mint();
+		labels.set(id, where);
 		if (typeof c !== "object" || c === null) {
 			problems.push(`chapter ${where} is not an object`);
 			return id;
@@ -352,7 +369,7 @@ export function planSet(
 			flow.push({ step });
 		} else flow.push({ step, chapter: id });
 	}
-	problems.push(...everyProblem({ chapters: entries, overview, flow }));
+	problems.push(...everyProblem({ chapters: entries, overview, flow, labels }));
 	// No chapters: the set removes the split, and carries nothing else.
 	const removes = Array.isArray(input?.chapters) && tops.length === 0;
 	if (removes && (overview !== "" || flow.length > 0)) {
@@ -616,6 +633,7 @@ export function buildText(
 		const newIntro = has("intro")
 			? text(input.intro, "the intro", cleanDefinition, problems)
 			: undefined;
+		const number = chapterNumbers(split.read.chapters).get(chapter);
 		problems.push(
 			...everyProblem({
 				chapters: [
@@ -625,6 +643,7 @@ export function buildText(
 						...(newIntro !== undefined ? { intro: newIntro } : {}),
 					},
 				],
+				labels: new Map([[chapter, number ?? chapter]]),
 			}),
 		);
 		// A text equal to the stored one is left out: its author stays.
@@ -679,13 +698,21 @@ export function buildArrange(
 	}
 	const listed = new Set<string>();
 	const entries: EventPayload<"chapters-arranged">["chapters"] = [];
+	/** Each chapter's place in the call ("2", "2.1"), for its faults. */
+	const labels = new Map<string, string>();
+	let rejected = false;
 	const entryOf = (
 		item: ArrangeItem,
 		parent: string | undefined,
+		where: string,
 	): string | null => {
-		if (typeof item !== "object" || item === null) {
-			problems.push("an item that is not an object");
+		const reject = (problem: string) => {
+			problems.push(problem);
+			rejected = true;
 			return null;
+		};
+		if (typeof item !== "object" || item === null) {
+			return reject("an item that is not an object");
 		}
 		if (!isBool(item.closed) || !isBool(item.housekeeping)) {
 			problems.push("closed and housekeeping are true or false");
@@ -702,27 +729,21 @@ export function buildArrange(
 		let old: ChapterState | undefined;
 		if (item.id !== undefined) {
 			if (typeof item.id !== "string" || !existing.has(item.id)) {
-				problems.push(`chapter ${quoted(item.id)} is not in the split`);
-				return null;
+				return reject(`chapter ${quoted(item.id)} is not in the split`);
 			}
 			id = item.id;
 			old = existing.get(id);
-			if (listed.has(id)) {
-				problems.push(`chapter ${id} is listed twice`);
-				return null;
-			}
+			if (listed.has(id)) return reject(`chapter ${id} is listed twice`);
 			if (deleted.has(id)) {
 				problems.push(`chapter ${id} is both listed and deleted`);
 			}
 		} else {
-			if (title === undefined) {
-				problems.push("a new chapter needs a title");
-				return null;
-			}
+			if (title === undefined) return reject("a new chapter needs a title");
 			id = ids.get(item) ?? mint();
 			ids.set(item, id);
 		}
 		listed.add(id);
+		labels.set(id, where);
 		const closed = item.closed ?? old?.closed ?? false;
 		const housekeeping = item.housekeeping ?? old?.housekeeping ?? false;
 		entries.push({
@@ -737,15 +758,18 @@ export function buildArrange(
 		return id;
 	};
 	if (!Array.isArray(input?.chapters)) problems.push("chapters is not a list");
-	for (const item of Array.isArray(input?.chapters) ? input.chapters : []) {
-		const id = entryOf(item, undefined);
+	for (const [i, item] of (Array.isArray(input?.chapters)
+		? input.chapters
+		: []
+	).entries()) {
+		const id = entryOf(item, undefined, String(i + 1));
 		if (id === null || item.chapters === undefined) continue;
 		if (!Array.isArray(item.chapters)) {
 			problems.push(`chapter ${id}'s chapters is not a list`);
 			continue;
 		}
-		for (const sub of item.chapters) {
-			const sid = entryOf(sub, id);
+		for (const [k, sub] of item.chapters.entries()) {
+			const sid = entryOf(sub, id, `${i + 1}.${k + 1}`);
 			if (
 				sid !== null &&
 				sub.chapters !== undefined &&
@@ -763,12 +787,13 @@ export function buildArrange(
 			`chapters in neither the list nor delete (added after you read the split?): ${missing.join(", ")}`,
 		);
 	}
-	if (Array.isArray(input?.chapters) && entries.length === 0) {
+	// Told only when no item was refused: an unknown id is the fault then.
+	if (Array.isArray(input?.chapters) && entries.length === 0 && !rejected) {
 		problems.push(
 			"an arrange leaves at least one chapter: to remove the split, send set_chapters with no chapters",
 		);
 	}
-	problems.push(...everyProblem({ chapters: entries }));
+	problems.push(...everyProblem({ chapters: entries, labels }));
 	const event = eventOf(
 		slug,
 		"chapters-arranged",

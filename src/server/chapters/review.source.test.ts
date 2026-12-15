@@ -21,6 +21,7 @@ import type { PatchsetRecord } from "../review/fold.js";
 import { RefStore } from "../review/refStore.js";
 import { packHold } from "./entries.js";
 import {
+	ChaptersBehindError,
 	ChaptersCarryError,
 	ChaptersRefusedError,
 	type ChaptersSource,
@@ -257,6 +258,7 @@ describe("a carry that can't be computed", () => {
 		const { ch } = await failing();
 		const error = await ch.read().catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(ChaptersCarryError);
+		expect((error as Error).name).toBe("ChaptersCarryError");
 		expect((error as Error).message).toBe(
 			"The split can't be carried to patch set 2.",
 		);
@@ -275,6 +277,10 @@ describe("a carry that can't be computed", () => {
 		try {
 			await ch.carried();
 			expect(warn).toHaveBeenCalledTimes(1);
+			// The sentence, and the cause beside it for whoever reads the log.
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringMatching(/carried to patch set 2\..*bad object/),
+			);
 		} finally {
 			warn.mockRestore();
 		}
@@ -339,7 +345,9 @@ describe("the writes' refusals", () => {
 				ai,
 			),
 		);
-		expect(message).toMatch(/a title of 121 characters.*a title of 121/s);
+		expect(message).toContain("Chapter 1: a title of 121 characters");
+		expect(message).toContain("Chapter 2: a title of 121 characters");
+		expect(message).toContain("Chapter 1: an intro of 2,001 characters");
 		expect(message).toMatch(/an intro of 2,001 characters/);
 		expect(message).toMatch(/an overview of 3,001 characters/);
 		expect(message).toMatch(/31 flow steps/);
@@ -471,4 +479,372 @@ describe("the writes' refusals", () => {
 		);
 		expect(await store.revision()).toBe(tip);
 	});
+});
+
+const E = "01jf0000000000000000000003";
+const types = async () =>
+	(await store.events()).map(
+		(e) => `${e.type} ${e.by} ps${(e as { patchset?: string }).patchset?.[0]}`,
+	);
+const two = (files: Record<string, LineRanges>) =>
+	fake({
+		views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+		records: [record(1, R1), record(2, R2)],
+		head: R2,
+	});
+
+describe("a set when the carry can't be computed", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+	async function broken() {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		const f = two(files);
+		f.source.maps.mockRejectedValue(new Error("fatal: the trace failed"));
+		return f;
+	}
+	const fresh = (extra = {}) => ({
+		head: commitOf(R2),
+		overview: "",
+		flow: [],
+		chapters: [
+			{ title: "New", intro: "", files: [{ path: "b.ts", whole: true }] },
+		],
+		...extra,
+	});
+
+	it("without replace is refused, naming what it replaces, and its dry run says so", async () => {
+		const { ch } = await broken();
+		const error = await ch.set(fresh(), ai).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect((error as Error).message).toContain("This replaces 2 chapters");
+		const dry = await ch.set(fresh({ dryRun: true }), ai);
+		expect(dry.stored).toBe(false);
+		expect(dry.faults.join(" ")).toContain("This replaces 2 chapters");
+		expect(await types()).toEqual(["chapters-set human ps1"]);
+	});
+
+	it("with replace it stores, with no carry, and the read after it answers", async () => {
+		const { ch } = await broken();
+		expect((await ch.set(fresh({ replace: true }), ai)).stored).toBe(true);
+		expect(await types()).toEqual([
+			"chapters-set human ps1",
+			"chapters-set ai ps2",
+		]);
+		const read = await ch.read();
+		expect(read.split?.chapters.map((c) => c.title)).toEqual(["New"]);
+	});
+
+	it("a removal stores", async () => {
+		const { ch } = await broken();
+		const check = await ch.set(
+			{
+				head: commitOf(R2),
+				overview: "",
+				flow: [],
+				chapters: [],
+				replace: true,
+			},
+			ai,
+		);
+		expect(check.stored).toBe(true);
+		expect((await ch.read()).split).toBeNull();
+	});
+
+	it("a place still fails with ChaptersCarryError and stores nothing", async () => {
+		const { ch } = await broken();
+		const error = await ch
+			.place(
+				{
+					head: commitOf(R2),
+					moves: [{ chapter: C, files: [{ path: "b.ts", whole: true }] }],
+				},
+				ai,
+			)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersCarryError);
+		expect(await types()).toEqual(["chapters-set human ps1"]);
+	});
+});
+
+describe("the carry and the writes around it", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+
+	it("carried() computes the carry again when the tip moved under it", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		const f = two(files);
+		// A place lands on patch set 1 after carried() read the ref.
+		f.source.view.mockImplementationOnce(async () => {
+			await write(
+				newEvent(
+					"rows-placed",
+					"dan",
+					{
+						patchset: R1,
+						moves: [{ chapter: D, files: [{ path: "b.ts", new: runs(1) }] }],
+					},
+					"human",
+				) as ChaptersEvent,
+			);
+			return { commit: commitOf(R2), view: viewOf(R2, files), newer: false };
+		});
+		await f.ch.carried();
+		expect((await types()).at(-1)).toBe("chapters-carried auto ps2");
+		const read = await f.ch.read();
+		expect(read.split?.chapters[1]?.files.map((x) => x.path)).toEqual(["b.ts"]);
+		expect(read.split?.unplaced).toEqual([]);
+	});
+
+	it("a replacing set on a patch set that owes a carry stores no carry", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		const { ch } = two(files);
+		await ch.set(
+			{
+				head: commitOf(R2),
+				overview: "",
+				flow: [],
+				chapters: [{ title: "New", intro: "" }],
+				replace: true,
+			},
+			ai,
+		);
+		await ch.set(
+			{
+				head: commitOf(R2),
+				overview: "",
+				flow: [],
+				chapters: [],
+				replace: true,
+			},
+			ai,
+		);
+		expect(await types()).toEqual([
+			"chapters-set human ps1",
+			"chapters-set ai ps2",
+			"chapters-set ai ps2",
+		]);
+	});
+
+	it("a start after which a newer patch set is there is refused, and stores nothing", async () => {
+		const records: PatchsetRecord[] = [];
+		const f = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records,
+			head: R1,
+		});
+		// Another crb on the clone starts patch set 2 right after this one's 1.
+		f.source.start.mockImplementation(async () => {
+			records.push(record(1, R1), record(2, R2));
+			return true;
+		});
+		const error = await f.ch
+			.set(
+				{
+					head: commitOf(R1),
+					overview: "",
+					flow: [],
+					chapters: [
+						{ title: "One", intro: "", files: [{ path: "a.ts", whole: true }] },
+					],
+				},
+				ai,
+			)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersBehindError);
+		expect(error).toMatchObject({ shown: 1, latest: 2 });
+		expect(await store.revision()).toBe("");
+	});
+});
+
+describe("what a write changes", () => {
+	const files = { "a.ts": runs(3) };
+	const head = commitOf(R1);
+	/** C holds a.ts; D and E hold nothing; the reviewer wrote the overview and a flow. */
+	async function three() {
+		const f = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		await write(
+			set(R1, [{ path: "a.ts", new: runs(3) }], [C, D, E]),
+			newEvent(
+				"chapter-text",
+				"dan",
+				{
+					patchset: R1,
+					chapter: "overview",
+					overview: "Why.",
+					flow: [{ step: "One" }],
+				},
+				"human",
+			) as ChaptersEvent,
+		);
+		return f;
+	}
+	/** Stored, then refused "Nothing to change" when sent again. */
+	async function storedOnce(call: () => Promise<unknown>) {
+		const before = await store.revision();
+		await call();
+		const after = await store.revision();
+		expect(after).not.toBe(before);
+		const error = await call().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect((error as Error).message).toMatch(/Nothing to change/);
+		expect(await store.revision()).toBe(after);
+	}
+
+	it("an editText of only the overview, only the flow, or only a step's chapter is stored once", async () => {
+		const { ch } = await three();
+		await storedOnce(() =>
+			ch.editText({ head, chapter: "overview", overview: "Why not." }, ai),
+		);
+		await storedOnce(() =>
+			ch.editText({ head, chapter: "overview", flow: [{ step: "Two" }] }, ai),
+		);
+		await storedOnce(() =>
+			ch.editText(
+				{ head, chapter: "overview", flow: [{ step: "Two", chapter: C }] },
+				ai,
+			),
+		);
+		await storedOnce(() =>
+			ch.editText(
+				{ head, chapter: "overview", flow: [{ step: "Two", chapter: D }] },
+				ai,
+			),
+		);
+	});
+
+	it("an arrange of only closed, only housekeeping, or only a parent is stored once", async () => {
+		const { ch } = await three();
+		await storedOnce(() =>
+			ch.arrange(
+				{ head, chapters: [{ id: C, closed: true }, { id: D }, { id: E }] },
+				ai,
+			),
+		);
+		// E under D: the order and every row stay; only E's parent moves.
+		await storedOnce(() =>
+			ch.arrange(
+				{ head, chapters: [{ id: C }, { id: D, chapters: [{ id: E }] }] },
+				ai,
+			),
+		);
+		await storedOnce(() =>
+			ch.arrange(
+				{
+					head,
+					chapters: [
+						{ id: C },
+						{ id: D, housekeeping: true, chapters: [{ id: E }] },
+					],
+				},
+				ai,
+			),
+		);
+	});
+
+	it("a text sent back unchanged beside a changed one keeps its author", async () => {
+		const { ch } = await three();
+		const who = async () => {
+			const s = (await ch.read()).split;
+			const c = s?.chapters.find((x) => x.id === C);
+			return {
+				overview: s?.overviewBy.by,
+				flow: s?.flowBy.by,
+				title: c?.titleBy.by,
+				intro: c?.introBy.by,
+			};
+		};
+		// The overview sent back with a new flow, then the flow with a new overview.
+		await ch.editText(
+			{ head, chapter: "overview", overview: "Why.", flow: [{ step: "Two" }] },
+			ai,
+		);
+		expect(await who()).toMatchObject({ overview: "human", flow: "ai" });
+		await ch.editText(
+			{ head, chapter: "overview", overview: "Mine.", flow: [{ step: "Two" }] },
+			human,
+		);
+		expect(await who()).toMatchObject({ overview: "human", flow: "ai" });
+		// An intro sent back with a new title, by editText and by arrange.
+		await ch.editText({ head, chapter: C, title: "By ai", intro: "" }, ai);
+		expect(await who()).toMatchObject({ title: "ai", intro: "human" });
+		await ch.editText({ head, chapter: C, title: "Mine" }, human);
+		await ch.arrange(
+			{
+				head,
+				chapters: [
+					{ id: C, title: "By ai again", intro: "" },
+					{ id: D },
+					{ id: E },
+				],
+			},
+			ai,
+		);
+		expect(await who()).toMatchObject({ title: "ai", intro: "human" });
+	});
+});
+
+describe("a fault names its chapter", () => {
+	const files = { "a.ts": runs(3) };
+	const head = commitOf(R1);
+	const one = () =>
+		fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+	const refused = (p: Promise<unknown>) =>
+		p.then(
+			() => {
+				throw new Error("not refused");
+			},
+			(e: unknown) => (e as Error).message,
+		);
+
+	it("by its number in the call, or in the split", async () => {
+		const { ch } = one();
+		const long = "t".repeat(121);
+		const planned = await refused(
+			ch.set(
+				{
+					head,
+					overview: "",
+					flow: [],
+					chapters: [
+						{
+							title: "Fine",
+							intro: "",
+							chapters: [{ title: long, intro: "" }],
+						},
+						{ title: long, intro: "" },
+					],
+				},
+				ai,
+			),
+		);
+		expect(planned).toContain("Chapter 1.1: a title of 121 characters");
+		expect(planned).toContain("Chapter 2: a title of 121 characters");
+		await write(set3());
+		const text = await refused(
+			ch.editText({ head, chapter: D, title: long }, ai),
+		);
+		expect(text).toContain("Chapter 2: a title of 121 characters");
+		const arranged = await refused(
+			ch.arrange({ head, chapters: [{ id: C }, { id: D, title: long }] }, ai),
+		);
+		expect(arranged).toContain("Chapter 2: a title of 121 characters");
+	});
+
+	it("an arrange whose only item is unknown is told only that", async () => {
+		const { ch } = one();
+		await write(set3());
+		const message = await refused(
+			ch.arrange({ head, chapters: [{ id: E }], delete: [C, D] }, ai),
+		);
+		expect(message).toContain("is not in the split");
+		expect(message).not.toContain("leaves at least one chapter");
+	});
+
+	const set3 = () => set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]);
 });

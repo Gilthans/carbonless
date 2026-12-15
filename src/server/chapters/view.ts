@@ -8,7 +8,6 @@ import { add, countRows, markedRows, ZERO } from "./counts.js";
 import { type FileLines, fileLines } from "./entries.js";
 import {
 	type ChapterState,
-	foldChapters,
 	type RawSplit,
 	readSplit,
 	type SplitRead,
@@ -24,7 +23,7 @@ import type {
 } from "./types.js";
 
 /** Numbers by id: the top level without housekeeping "1", "2"; a subchapter "1.2"; housekeeping and its subchapters none. */
-function chapterNumbers(
+export function chapterNumbers(
 	chapters: readonly {
 		id: string;
 		parent: string | null;

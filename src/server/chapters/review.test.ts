@@ -12,6 +12,7 @@ import { ReviewService } from "../review/reviews";
 import { Session } from "../session";
 import {
 	type ChapterInput,
+	ChaptersBehindError,
 	ChaptersHeadError,
 	ChaptersRefusedError,
 	type ReviewChapters,
@@ -1076,32 +1077,54 @@ describe("a session that is behind", () => {
 				carried: [],
 			},
 		);
-		const tip = crbRefs(s)[chaptersRefOf(s) ?? ""];
-		const now = { commit: next, patchset: 2 };
-		for (const write of [
-			() =>
-				ch.place(
-					{
-						head: first,
-						moves: [
-							{
-								chapter: one?.id ?? "",
-								files: [{ path: "bin.dat", whole: true }],
-							},
-						],
-					},
-					ai,
-				),
-			() =>
-				ch.editText({ head: first, chapter: one?.id ?? "", title: "T" }, ai),
-			() => ch.arrange({ head: first, chapters: [{ id: one?.id }] }, ai),
-			() => setTwo(ch, first, { replace: true }),
-		]) {
-			const error = await write().catch((e) => e);
-			expect(error).toBeInstanceOf(ChaptersHeadError);
-			expect(error.now).toEqual(now);
+		const refs = crbRefs(s);
+		const patchsets = (await s.agentPatchsets()).patchsets.length;
+		// Naming either head, and as a dry run: the same refusal.
+		for (const head of [first, next]) {
+			for (const write of [
+				() =>
+					ch.place(
+						{
+							head,
+							moves: [
+								{
+									chapter: one?.id ?? "",
+									files: [{ path: "bin.dat", whole: true }],
+								},
+							],
+						},
+						ai,
+					),
+				() =>
+					ch.place(
+						{
+							head,
+							moves: [
+								{
+									chapter: one?.id ?? "",
+									files: [{ path: "bin.dat", whole: true }],
+								},
+							],
+							dryRun: true,
+						},
+						ai,
+					),
+				() => ch.editText({ head, chapter: one?.id ?? "", title: "T" }, ai),
+				() => ch.arrange({ head, chapters: [{ id: one?.id }] }, ai),
+				() => setTwo(ch, head, { replace: true }),
+				() => setTwo(ch, head, { replace: true, dryRun: true }),
+			]) {
+				const error = await write().catch((e) => e);
+				expect(error).toBeInstanceOf(ChaptersBehindError);
+				expect(error).toBeInstanceOf(ChaptersRefusedError);
+				expect(error).toMatchObject({ shown: 1, latest: 2 });
+				expect(error.message).toBe(
+					"This review shows patch set 1, which is read-only now: patch set 2 is the latest. Reload the review before changing its chapters.",
+				);
+			}
 		}
-		expect(crbRefs(s)[chaptersRefOf(s) ?? ""]).toBe(tip);
+		expect(crbRefs(s)).toEqual(refs);
+		expect((await s.agentPatchsets()).patchsets).toHaveLength(patchsets);
 		const read = await ch.read();
 		expect(read.head).toMatchObject({ commit: first, patchset: 1 });
 		expect(read.split?.chapters).toHaveLength(2);

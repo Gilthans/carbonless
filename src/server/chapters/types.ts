@@ -26,6 +26,7 @@ export interface ChaptersHead {
 
 /** A write on another head than the review's. */
 export class ChaptersHeadError extends Error {
+	override name = "ChaptersHeadError";
 	constructor(readonly now: { commit: string; patchset: number | null }) {
 		super(
 			`That is not the review's head: it is now ${now.commit} (${
@@ -42,6 +43,7 @@ export class ChaptersHeadError extends Error {
  * part of the message.
  */
 export class ChaptersCarryError extends Error {
+	override name = "ChaptersCarryError";
 	constructor(patchset: number, cause: unknown) {
 		super(`The split can't be carried to patch set ${patchset}.`, { cause });
 	}
@@ -49,11 +51,30 @@ export class ChaptersCarryError extends Error {
 
 /** A refused write: `message` names every fault; `check` is what a dry run would answer. */
 export class ChaptersRefusedError extends Error {
+	override name = "ChaptersRefusedError";
 	constructor(
 		message: string,
 		readonly check?: ChaptersCheck,
 	) {
 		super(message);
+	}
+}
+
+/**
+ * A write from a session that is behind: another crb on the clone started
+ * a newer patch set, so the one this review shows is read-only (as marks
+ * are there). Whatever head the caller names: reading again answers the
+ * same head, so the way on is to reload the review.
+ */
+export class ChaptersBehindError extends ChaptersRefusedError {
+	override name = "ChaptersBehindError";
+	constructor(
+		readonly shown: number,
+		readonly latest: number,
+	) {
+		super(
+			`This review shows patch set ${shown}, which is read-only now: patch set ${latest} is the latest. Reload the review before changing its chapters.`,
+		);
 	}
 }
 
@@ -216,6 +237,11 @@ export interface Context {
 	carry: {
 		rows: Map<string, DiffRows>;
 		maps: Map<string, Readonly<Record<string, LayoutMap>> | null>;
+		/**
+		 * The carry couldn't be read (a set, which owes none, goes on): each
+		 * owed carry holds no row, and is never stored.
+		 */
+		broken?: true;
 	};
 	/** The chapters fold of `events` over `records` (cached for the ref's tip). */
 	fold(events: readonly CrbEvent[]): ReturnType<typeof foldChapters>;

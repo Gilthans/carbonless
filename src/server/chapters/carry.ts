@@ -80,7 +80,8 @@ export function closedChapters(
  * interdiff. Returns the target's holds, chapters in `holds`' order,
  * files in the order the earlier chapter had them, a file new to a
  * chapter last. A side may have more than MAX_RANGES ranges: fitCarry
- * packs them.
+ * packs them. `from` and `to` are rows as diffRows gives them (each side's
+ * ranges sorted and merged): the lookups are binary searches over them.
  */
 export function carryHolds(input: {
 	holds: ReadonlyMap<string, readonly FileHold[]>;
@@ -98,8 +99,12 @@ export function carryHolds(input: {
 	const sourceOrder = new Map<string, string[]>();
 	for (const [chapter, files] of holds) {
 		const order: string[] = [];
+		const seen = new Set<string>();
 		for (const f of files) {
-			if (!order.includes(f.path)) order.push(f.path);
+			if (!seen.has(f.path)) {
+				seen.add(f.path);
+				order.push(f.path);
+			}
 			if (f.test) tests.add(`${chapter}\0${f.path}`);
 			let sides = owners.get(f.path);
 			if (!sides) {
