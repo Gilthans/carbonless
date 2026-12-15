@@ -18,6 +18,7 @@ Approved by the owner, 2026-12-14: "The design looks good - as do the calls. Let
 - **The strip is not sticky** (2026-12-09): "it takes a lot of space, but we should have some reminder on the screen of what chapter we're in, that we can click on to go see the chapters again."
 - **Every file is a row** (2026-12-09): "each file should be represented I think. Let's defer this design decision and keep each file separate for now."
 - **No tick on a chapter** (2026-12-09): "It's inviting a misclick more than offering something legitimate."
+- **A gallery case with chapters, later** (2026-12-14, on this document): "I do want a gallery case with chapters, but it's ok to defer this for now."
 
 ## Calls made here, approved with the design
 
@@ -92,7 +93,7 @@ The reviewer still reads every line. A chapter never marks anything.
 - Learning the reviewer's preferences from their corrections. The corrections are kept so that this can come later.
 - A page in crb to edit the guide. It is a file.
 - Moving a text's code references along with a push (call 17).
-- A gallery case or a preset that carries a split. A split is private, so a case shows its chapters only after the viewer's own agent has made them.
+- A gallery case or a preset that carries a split, for now. The owner wants one (2026-12-14) and deferred it (CAR-541): it needs a preset format that can seed a split. Until then a split is private, so a case shows its chapters only after the viewer's own agent has made them.
 
 ## Anti-goals
 
@@ -453,7 +454,7 @@ Each step is one or more PRs, with a ticket under CAR-34. The plan cuts them.
 - `docs/review-data-storage.md`: a "Chapters ref" section, the ref layout, sync's allow-list, the measurements.
 - `docs/product-rules.md`: "A split can't hide a change", "After a push nothing is guessed", and the sentence added to "Skills are the agent's".
 - `docs/faq.md`: why a line is in Unplaced; how to use a guide of your own.
-- Gallery: PRs worth splitting, each with what to ask and what to look at: a large mixed PR (subchapters, Housekeeping), a mostly mechanical PR (the closed view), a PR with a push whose new lines land in Unplaced. A split is private, so no case carries one: the viewer's own agent makes it. A preset that seeds a split would need a new preset format, and is left out.
+- Gallery: PRs worth splitting, each with what to ask and what to look at: a large mixed PR (subchapters, Housekeeping), a mostly mechanical PR (the closed view), a PR with a push whose new lines land in Unplaced. A split is private, so no case carries one: the viewer's own agent makes it. A case that carries a split is wanted, and deferred by the owner (2026-12-14): it needs a new preset format that seeds a split, and has its own ticket (CAR-541).
 
 ## Left to the builder
 
