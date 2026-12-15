@@ -155,8 +155,10 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 		// CAR-373 moved the fold (patch sets now from foldLegacy over the
 		// events that aren't old marks): the same summary, no bump. CAR-443
 		// added foldProgress's verdicts and its unchecked set (marks only,
-		// never the patch set chosen): no bump.
-		sources: "33481427677d66ee80d9f01c4bda81174f644214c1eea527f913eee39e9e43da",
+		// never the patch set chosen): no bump. CAR-536's chapters events
+		// count as no activity (they were dropped as unknown before): the
+		// same summary, no bump.
+		sources: "8966ddb494c60d56d4af2d28c43bd9f0e4e9928a355628d4c85b04db73ef26a5",
 	};
 
 	it("what summary reads hasn't changed since SUMMARY_VERSION was set", () => {
