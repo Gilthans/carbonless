@@ -613,8 +613,8 @@ How it differs from a joined session:
   stops, the spawn flag clears, its checkout goes. So does closing every
   page of the review: after 30 minutes with no page open (its own tool
   calls don't count), between two answers. An answer still going 30
-  minutes later (a long chapters split) is ended then: what it stored
-  stays, and the question waits again.
+  minutes later is ended then: what it stored stays, and the question
+  waits again.
 - **The chip** says it was spawned, not joined.
 
 The agent runs with the server's environment minus variables that look
@@ -794,17 +794,18 @@ a `carbonless:` line too, saying to call `attach` again.
 **Presence.** While the watcher is connected the chip is green
 (listening). Once it has delivered a question the chip is yellow
 (answering) until the session replies or runs the watch again; with
-neither, and no call to crb's tools, for 10 minutes it turns away. Any other drop turns the chip yellow
-(reconnecting) at once, then away after 60 s. Away (yellow, with since
-when) is still joined: questions asked meanwhile wait and go out when the
-watcher reconnects with the same token. A question it was handed shows
-waiting again (not answering), and `next` hands it back on its return.
-Away with nothing handed out, the review may close as idle; the watcher's
-reconnect opens it again from `joined.json`. The Invite tab then says the
-session lost its watch, with a line to send it (run the watch again) and
-**Revoke & Invite Another Session** (Detach, back to Invite). The join
-ends only by Detach, another approved session, or 7 days with no contact
-at all (no watcher, no tool call): then it leaves as lost.
+neither, and no call to crb's tools, for 10 minutes it turns away. Any
+other drop turns the chip yellow (reconnecting) at once, then away after
+60 s. Away (yellow, with since when) is still joined: questions asked
+meanwhile wait and go out when the watcher reconnects with the same
+token. A question it was handed shows waiting again (not answering), and
+`next` hands it back on its return. Away with nothing handed out, the
+review may close as idle; the watcher's reconnect opens it again from
+`joined.json`. The Invite tab then says the session lost its watch,
+with a line to send it (run the watch again) and **Revoke & Invite
+Another Session** (Detach, back to Invite). The join ends only by
+Detach, another approved session, or 7 days with no contact at all (no
+watcher, no tool call): then it leaves as lost.
 
 **Restarts.** The approval survives a crb restart (`joined.json` in
 `<cache>/agents/<review-id>/`, with the token's hash only, and the last

@@ -550,7 +550,10 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 		await tick(800);
 		broker.handOut("t1", "m2");
 		runner.handed("t1");
-		// Still a chapters turn: a call moves the limit past the hand-out's.
+		// Still a chapters turn (the same hand, its mark kept): a call 100 ms
+		// later moves the limit to 2,000. A new hand would be cut at 1,900,
+		// a dropped mark at 1,100.
+		await tick(100);
 		runner.touched();
 		await tick(999);
 		expect(stored).not.toHaveBeenCalled();

@@ -1278,6 +1278,45 @@ describe("JoinBroker: tool calls keep a busy session busy (CAR-536)", () => {
 		expect(b.view().presence).toBe("away");
 	});
 
+	it("a new delivery counts again after one that `next` no longer returned", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const first = b.watcher(token) as WatchLease;
+		b.wake();
+		await first.deliver;
+		first.close();
+		b.nextFoundNone();
+		// It runs the watch again, and another question is delivered.
+		const second = b.watcher(token) as WatchLease;
+		b.wake();
+		await second.deliver;
+		second.close();
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a question handed out after a delivery that `next` no longer returned counts again", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const first = b.watcher(token) as WatchLease;
+		b.wake();
+		await first.deliver;
+		first.close();
+		b.nextFoundNone();
+		// A later next hands a question out.
+		b.handOut("t1", "m1");
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
 	it("a silent one reads away after JOIN.busyMs", async () => {
 		const { b, tick } = clocked();
 		const token = await joined(b);

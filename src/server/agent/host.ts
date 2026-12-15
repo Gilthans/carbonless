@@ -1158,10 +1158,11 @@ export class AgentHost {
 	}
 
 	/**
-	 * The hand-out whose turn made a chapters call, while it is still held
-	 * (in memory only: a restart forgets it, and so does an invited
-	 * session's hand-out, so its chapters calls mark nothing until `next`
-	 * hands the question back).
+	 * The hand-out whose turn made a chapters call. The mark lasts while
+	 * that hand-out is held. It is in memory only: a restart forgets it,
+	 * and an invited session holds nothing after a restart until `next`
+	 * hands its question back, so its chapters calls mark nothing until
+	 * then.
 	 */
 	#chapters: { thread: string; asked: string | undefined } | null = null;
 
@@ -1432,9 +1433,11 @@ export class AgentHost {
 				threads.find((t) => t.id === handed.thread && isOpenToAgent(t))) ||
 			threads.find((t) => isAgentQuestion(t) && !skipped.has(t.id));
 		if (!thread) {
-			// A question delivered before is gone: it no longer keeps the
-			// session answering.
-			this.join.nextFoundNone();
+			// A question delivered before is gone: the session stays busy to
+			// the end of its window, but the delivery no longer counts for its
+			// tool calls. Only if the session is still the joined one: a
+			// replaced session's read must not touch the new one's delivery.
+			if (this.join.check(secret)) this.join.nextFoundNone();
 			return null;
 		}
 		// The read took a while: the session may have left meanwhile.

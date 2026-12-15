@@ -4385,6 +4385,44 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).state).toBe("away");
 		});
 
+		it("a replaced session's `next` that finds none leaves the new session's delivery alone", async () => {
+			await clocked();
+			const first = await approve();
+			// Its next is held in the read.
+			let reached = () => {};
+			const inRead = new Promise<void>((r) => {
+				reached = r;
+			});
+			let release = () => {};
+			const hold = new Promise<void>((r) => {
+				release = r;
+			});
+			vi.spyOn(store, "read").mockImplementationOnce(async () => {
+				reached();
+				await hold;
+				return [];
+			});
+			let done = false;
+			const next = host.sessionNext(first).finally(() => {
+				done = true;
+			});
+			await inRead;
+			// Another session replaces it; its watcher delivers and closes.
+			const second = await approve();
+			const lease = host.join.watcher(second);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			expect(done).toBe(false);
+			release();
+			expect(await next).toBeNull();
+			// The new session's delivery still counts for its tool calls.
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(second)).toBe(true);
+			clock += 1;
+			expect((await host.status()).state).toBe("busy");
+		});
+
 		it("after a restart an invited session's chapters calls mark nothing until `next` hands the question back", async () => {
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
