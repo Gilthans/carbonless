@@ -255,7 +255,7 @@ export function nextUnread(model: SplitModel, page: string): string | undefined;
 
 **Files:**
 - Create: `src/web/chapters/ChapterText.tsx`, `ChapterText.test.tsx`
-- Modify: `src/web/glossary/definition.ts` (the new link form, off unless asked for), `src/web/agent/codeLinks.ts` if the reference parser needs exporting
+- Modify: `src/web/glossary/definition.ts` (the new link form, off unless asked for), `src/web/glossary/GlossaryText.tsx` (two optional props, `links` and `commit`, so a chapter's text goes through the one renderer; nothing changes when they are absent), `src/web/agent/codeLinks.ts` if the reference parser needs exporting
 
 **Interfaces:**
 - Produces: `<ChapterText text={TextOf} commit={string | undefined} />`: `commit` is the head of the patch set the text was written on when that is not the patch set shown. It renders through `definitionDom` with glossary term links (`useGlossaryIndex`), and beside it the agent's mark while `by === "ai"`, with "PS n" when `commit` is given.
