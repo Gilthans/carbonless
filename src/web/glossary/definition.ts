@@ -21,6 +21,7 @@
  */
 import { Marked, type Token, type Tokens } from "marked";
 import { type CodeRef, linkCodeRefs } from "../agent/codeLinks";
+import { INVISIBLE } from "../code/invisibleChars";
 import { sanitizeGithubHtml } from "../sanitizeGithubHtml";
 
 /** The attribute a file link's checked ref travels in. */
@@ -158,7 +159,7 @@ export function definitionDom(
 		// A named link with no text (an empty label, an image's, a nested
 		// link the parser closed it before): the checked target is its text.
 		for (const [link, ref] of namedLinks) {
-			if (!link.textContent?.trim()) {
+			if (!showsText(link)) {
 				link.replaceChildren(doc.createTextNode(refText(ref)));
 			}
 		}
@@ -189,6 +190,19 @@ export function definitionDom(
 	return root;
 }
 
+/**
+ * Whether a label shows anything: a character that prints, outside an svg
+ * (drawn as nothing). White space and invisible characters don't.
+ */
+function showsText(el: Element): boolean {
+	const copy = el.cloneNode(true) as Element;
+	for (const svg of copy.querySelectorAll("svg")) svg.remove();
+	for (const ch of copy.textContent ?? "") {
+		if (!/^\s$/u.test(ch) && !INVISIBLE.test(ch)) return true;
+	}
+	return false;
+}
+
 /** A checked ref as text: `path:line` or `path:start-end`. */
 const refText = (ref: CodeRef): string =>
 	ref.start === undefined
@@ -198,9 +212,10 @@ const refText = (ref: CodeRef): string =>
 			: `${ref.path}:${ref.start}`;
 
 /**
- * What is left of this render's marker addresses anywhere in the output
- * (text a raw `<textarea>` held, an attribute), as the ref's own
- * `path:line`: no placeholder survives the render.
+ * What is left of this render's marker addresses in the output: in text
+ * (a raw `<textarea>` held one), the ref's own `path:line`; an attribute
+ * holding one (an address a raw block left open swallowed it into) is
+ * removed, never given a file's path. No placeholder survives the render.
  */
 function scrubMarkers(
 	root: HTMLElement,
@@ -225,9 +240,8 @@ function scrubMarkers(
 	}
 	for (const el of root.querySelectorAll("*")) {
 		for (const attr of [...el.attributes]) {
-			if (attr.value.includes(named.nonce)) {
-				el.setAttribute(attr.name, swap(attr.value));
-			}
+			// Never a path in an attribute (an address among them): gone.
+			if (attr.value.includes(named.nonce)) el.removeAttribute(attr.name);
 		}
 	}
 }

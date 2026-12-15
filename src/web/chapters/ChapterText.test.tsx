@@ -188,9 +188,11 @@ describe("ChapterText", () => {
 						"noembed",
 						"noframes",
 						"select",
-					].map((tag) => `<${tag}>[in ${tag}](${FILE}:4)</${tag}>`),
-					`<!-- [in a comment](${FILE}:4) -->`,
-					`<plaintext>[in plaintext](${FILE}:4)`,
+						// A word first, so the container is inline and the link
+						// inside it is rendered (the form that leaked).
+					].map((tag) => `in <${tag}>[in ${tag}](${FILE}:4)</${tag}>`),
+					`in <!-- [in a comment](${FILE}:4) -->`,
+					`in <plaintext>[in plaintext](${FILE}:4)`,
 				].join("\n\n"),
 			),
 		);
@@ -216,13 +218,13 @@ describe("ChapterText", () => {
 
 	it("a title-like line and bidi characters stay inside the text, isolated from the page's words", async () => {
 		const { container } = show(
-			ai("# Heading\n\nabc‮def​\n\nlast line"),
+			ai("# Heading\n\nabc\u202edef\u200b\n\nlast line"),
 			OLD_HEAD,
 		);
 		await screen.findByText(/last line/);
 		expect(container.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
 		const text = container.querySelector("[class*='unicode-bidi']");
-		expect(text?.textContent).toContain("abc‮def​");
+		expect(text?.textContent).toContain("abc\u202edef\u200b");
 		expect(text?.textContent).not.toContain("PS 1");
 		// The patch set's words sit outside the isolated text.
 		expect(text?.contains(screen.getByTestId("chapter-text-patchset"))).toBe(

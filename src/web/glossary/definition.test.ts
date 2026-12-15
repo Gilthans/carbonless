@@ -217,10 +217,10 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 	});
 
 	it("bidi and zero-width characters stay text inside the rendered block", () => {
-		const dom = named("abc‮def​ [x‮](src/a.ts:1)");
+		const dom = named("abc\u202edef\u200b [x\u202e](src/a.ts:1)");
 		expect(dom.localName).toBe("div");
-		expect(dom.textContent).toContain("abc‮def​");
-		expect(dom.querySelector(`a[${FILE_REF}]`)?.textContent).toBe("x‮");
+		expect(dom.textContent).toContain("abc\u202edef\u200b");
+		expect(dom.querySelector(`a[${FILE_REF}]`)?.textContent).toBe("x\u202e");
 	});
 
 	it("a named link with no text of its own reads as its checked target", () => {
@@ -245,6 +245,46 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 		const dom = named("foo <textarea>[x](src/a.ts:1)</textarea> bar");
 		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
 		expect(dom.textContent).toContain("src/a.ts:1");
+	});
+
+	it("a filled label is text, whatever the file is named", () => {
+		const NAME = "x<a/href=https:/evil.example>y</a>.ts";
+		const dom = definitionDom(`[](${NAME}:3)`, new Set([NAME]), {
+			links: true,
+		});
+		const link = dom.querySelector(`a[${FILE_REF}]`);
+		expect(link?.textContent).toBe(`${NAME}:3`);
+		expect(link?.children).toHaveLength(0);
+		expect(dom.querySelector("a[href]")).toBeNull();
+	});
+
+	it("no attribute takes a file's path: a link whose address swallowed a named link is its text", () => {
+		const NAME = "a&bcc=evil@evil.example&x=";
+		const dom = definitionDom(
+			`<div><a href='mailto:team@good.example?subject=\n\n[x](${NAME}:1)\n\n<p>'>mail us</a></div>`,
+			new Set([NAME]),
+			{ links: true },
+		);
+		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
+		for (const el of dom.querySelectorAll("*")) {
+			for (const attr of el.attributes) {
+				if (attr.name !== FILE_REF) {
+					expect(attr.value, attr.name).not.toContain("evil@evil.example");
+				}
+			}
+		}
+		expect(dom.querySelector("a[href]")).toBeNull();
+		expect(dom.textContent).toContain("mail us");
+	});
+
+	it("a label that shows nothing reads as its checked target", () => {
+		const text = (md: string) =>
+			named(md).querySelector(`a[${FILE_REF}]`)?.textContent;
+		expect(text("[&#8203;](src/a.ts:3)")).toBe("src/a.ts:3");
+		expect(text("[\u200e\u2060\u00ad](src/a.ts:3)")).toBe("src/a.ts:3");
+		expect(text("[<svg>x</svg>](src/a.ts:3)")).toBe("src/a.ts:3");
+		// Something that prints stays the label.
+		expect(text("[\u{1F44D}](src/a.ts:3)")).toBe("\u{1F44D}");
 	});
 
 	it("a glossary definition renders as it does without the option", () => {
