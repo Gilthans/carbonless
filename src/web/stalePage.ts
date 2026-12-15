@@ -50,16 +50,20 @@ function reloadedFor(): string | null {
 	}
 }
 
-/** Reloads the page for server build `server`, once: its answers are read after. */
-export function reloadFor(server: string): void {
+/**
+ * Reloads the page for server build `server`, once: its answers are read
+ * after. False when it can't mark it (storage blocked): it doesn't reload,
+ * since the reloaded page couldn't tell it already had; the caller offers
+ * Reload instead.
+ */
+export function reloadFor(server: string): boolean {
 	try {
 		window.sessionStorage.setItem(RELOADED, server);
 	} catch {
-		// Blocked: the reloaded page may find it stale again, and reloads
-		// no more than a page whose storage works would (it asks Reload).
-		return;
+		return false;
 	}
 	window.location.reload();
+	return true;
 }
 
 let staleFor: string | null = null;

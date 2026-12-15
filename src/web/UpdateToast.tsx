@@ -282,8 +282,9 @@ function Toast(props: {
 	useEffect(() => {
 		// This page's own Update reloads by itself.
 		if (staleServer === null || phaseNow.current.kind === "updating") return;
-		if (!unsaved && !typed && !typedFieldsDirty()) {
-			reloadFor(staleServer);
+		// Nothing unsaved: reloads, unless it can't mark the reload (storage
+		// blocked), when it offers Reload as for unsaved work.
+		if (!unsaved && !typed && !typedFieldsDirty() && reloadFor(staleServer)) {
 			return;
 		}
 		if (phaseNow.current.kind === "back") return;

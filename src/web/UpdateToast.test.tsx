@@ -1024,4 +1024,28 @@ describe("a page of another build than its server's (CAR-544)", () => {
 		);
 		area.remove();
 	});
+
+	it("storage blocked: Reload offered, nothing reloads by itself (the reload couldn't be marked)", async () => {
+		const setItem = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(() => {
+				throw new DOMException("blocked", "SecurityError");
+			});
+		try {
+			serve({
+				info: () => ({ ...OFFER, available: null }),
+				version: () => "0.3.0",
+			});
+			show();
+			await act(() => readFrom("/assets/index-new.js"));
+			const t = await toast();
+			expect(t.dataset.state).toBe("back");
+			expect(t).toHaveTextContent("Updated to v0.3.0");
+			expect(reload).not.toHaveBeenCalled();
+			fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+			expect(reload).toHaveBeenCalledTimes(1);
+		} finally {
+			setItem.mockRestore();
+		}
+	});
 });
