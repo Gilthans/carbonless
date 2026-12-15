@@ -900,7 +900,6 @@ function IsItReady({
 				onShown={onShown}
 				icon={CommentDiscussionIcon}
 				threads={list?.filter((t) => !t.bot)}
-				countsRow
 				orphans={orphans}
 				writesOn={pr.writes === "on"}
 				failed={failed}
@@ -1272,12 +1271,6 @@ function ThreadGroup(props: {
 	orphans?: OrphanDraftItem[];
 	/** This session writes: a card can show its draft. */
 	writesOn: boolean;
-	/**
-	 * Its counts usually come (a reviewer's threads, two chips): on a
-	 * phone, where they wrap under the heading, their row is kept while
-	 * the threads are read.
-	 */
-	countsRow?: boolean;
 }) {
 	const { asOf, focus, readId, onShown, label } = props;
 	const orphans = props.orphans ?? [];
@@ -1375,9 +1368,10 @@ function ThreadGroup(props: {
 					{props.label}
 				</h3>
 				{loading ? (
-					<div
-						className={`flex min-h-10 items-center ${props.countsRow ? "max-sm:basis-full" : ""}`}
-					>
+					// On a phone the counts wrap under the heading: their row is
+					// kept while the threads are read ("No threads" fits beside
+					// the heading, and the band then shrinks).
+					<div className="flex min-h-10 items-center max-sm:basis-full">
 						<SkeletonBar className="w-32" />
 					</div>
 				) : props.threads === undefined ? null : threads.length === 0 &&
@@ -2014,7 +2008,8 @@ function ThreadItem({
 /**
  * A thread's code on its way: a clipped pane's frame, as tall as the
  * usual one (GitHub's hunk ends at the comment, three rows before it:
- * four 20px rows and the border), so the code replaces it in place.
+ * four of ThreadCodePane's leading-5 rows and its border), so the code
+ * replaces it in place.
  */
 function CodeFrame(props: { testId?: string }) {
 	return (
@@ -2054,6 +2049,10 @@ function CommentFrame(props: { id?: string }) {
  * A thread card while the list is read: a listed card's shape (its head,
  * its place, the code and comment frames, the Show more row), so the
  * cards that come take its place without pushing what is under them.
+ * Its heights mirror ThreadItem's: the head is a text-xs line beside a
+ * Badge (22px) in py-1.5 and a border (two lines and the chips under them
+ * on a phone), the place ThreadPlace's min-h-10, the last row MoreToggle's
+ * 32px. e2e/overview-shift.spec.ts checks it against the card that comes.
  */
 function ThreadCardSkeleton() {
 	return (

@@ -551,7 +551,9 @@ export function App() {
 								// the header never changes height (principle 8).
 								<div
 									data-testid="header-error"
-									className="relative flex min-h-11 items-center sm:min-h-12"
+									// The loading frame's height (the title row's), and the
+									// repo line's slot under it: Retry's answer moves nothing.
+									className="relative flex min-h-10 items-center"
 								>
 									<div
 										className={session.isFetching ? "invisible" : undefined}
@@ -568,6 +570,7 @@ export function App() {
 									)}
 								</div>
 							)}
+							{shownError && <div aria-hidden className="mt-1 h-5" />}
 							{pr && (
 								<div
 									data-testid="header-title-row"
@@ -837,9 +840,11 @@ export function App() {
 					{/* The diff gets the whole window; the overview stays readable. */}
 					<main
 						// A phone's find bar, in the header's place, meets the page.
-						// At least a screen tall: while the page loads, the footer
-						// waits below the fold instead of jumping down from mid-screen.
-						className={`mx-auto min-h-svh px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
+						// At least a screen tall while the PR loads: the footer waits
+						// below the fold instead of jumping down from mid-screen (the
+						// page's own loading frames hold it there after). A loaded
+						// page keeps its own height.
+						className={`mx-auto ${session.isPending ? "min-h-svh" : ""} px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
 					>
 						{/* A merged or closed PR's banner: in the page, pushing it down (CAR-527). */}
 						<EndedBanner className="mb-4 sm:mb-6" />
