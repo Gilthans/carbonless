@@ -9,6 +9,10 @@ describe("pageEntryOf (CAR-544)", () => {
 		expect(
 			pageEntryOf('<script src="/assets/index-a.js" type="module"></script>'),
 		).toBe("/assets/index-a.js");
+		// HTML's tags and attributes are any case.
+		expect(
+			pageEntryOf('<SCRIPT TYPE="module" SRC="/assets/index-b.js"></SCRIPT>'),
+		).toBe("/assets/index-b.js");
 	});
 
 	it("is null for a page that isn't built: the dev server's, a test's", () => {

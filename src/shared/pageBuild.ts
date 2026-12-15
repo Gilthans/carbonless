@@ -12,9 +12,9 @@ export const PAGE_BUILD_HEADER = "x-crb-page";
  * built (the dev server's, a test's).
  */
 export function pageEntryOf(html: string): string | null {
-	for (const tag of html.match(/<script\b[^>]*>/g) ?? []) {
-		if (!/\btype="module"/.test(tag)) continue;
-		const src = /\bsrc="(\/assets\/[^"]+)"/.exec(tag)?.[1];
+	for (const tag of html.match(/<script\b[^>]*>/gi) ?? []) {
+		if (!/\btype="module"/i.test(tag)) continue;
+		const src = /\bsrc="(\/assets\/[^"]+)"/i.exec(tag)?.[1];
 		if (src) return src;
 	}
 	return null;
