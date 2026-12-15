@@ -8,6 +8,7 @@ import { GitError, runGit } from "../git.js";
 import {
 	type BookEvent,
 	type CrbEvent,
+	isChaptersEvent,
 	isLowerUlid,
 	newEvent,
 } from "../review/events.js";
@@ -108,6 +109,9 @@ function foldBook(
 	let deleted = false;
 	let lastTs = 0;
 	for (const e of [...events]
+		// A chapters event is never a book's (CAR-536): dropped before the
+		// dedupe, so one with a book event's id can't take its place.
+		.filter((e) => !isChaptersEvent(e))
 		.filter((e) => !seen.has(e.id) && seen.add(e.id))
 		.sort(order)) {
 		lastTs = Math.max(lastTs, e.ts);

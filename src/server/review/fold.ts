@@ -15,6 +15,7 @@ import type {
 } from "../../shared/types.js";
 import {
 	type CrbEvent,
+	isChaptersEvent,
 	newEvent,
 	type ShapeCode,
 	type ThreadPlacedEvent,
@@ -476,10 +477,14 @@ function heldOf(
 /**
  * Events in fold order: duplicate ids dropped, sorted by (ts, id). Sorting
  * on the full JSON as a last tie-break keeps the fold deterministic even
- * if two different events share an id (forged data).
+ * if two different events share an id (forged data). Chapters events are
+ * no progress (CAR-536): they are dropped first, so one forged into this
+ * ref with a real event's id can't take that event's place.
  */
 function orderEvents(events: CrbEvent[]): CrbEvent[] {
-	const keyed = events.map((e) => ({ e, json: JSON.stringify(e) }));
+	const keyed = events
+		.filter((e) => !isChaptersEvent(e))
+		.map((e) => ({ e, json: JSON.stringify(e) }));
 	keyed.sort(
 		(a, b) =>
 			a.e.ts - b.e.ts || compare(a.e.id, b.e.id) || compare(a.json, b.json),
