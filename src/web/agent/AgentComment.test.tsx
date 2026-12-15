@@ -235,7 +235,7 @@ describe("AgentComment: the box", () => {
 });
 
 describe("AgentComment: posting", () => {
-	it("posts the box's text as a new thread on the conversation's lines, as a retry under the block's id; then Posted with a link", async () => {
+	it("posts the box's text as a new thread on the conversation's lines under the block's id, a first press no retry (CAR-550); then Posted with a link", async () => {
 		const user = userEvent.setup();
 		answer = async (_m, path, body) =>
 			path.endsWith("/threads")
@@ -267,7 +267,7 @@ describe("AgentComment: posting", () => {
 		expect(post.body).toMatchObject({
 			clientId: CLIENT_ID,
 			body: "Why one retry? Really?",
-			retry: true,
+			retry: false,
 			path: "src/x.ts",
 			commit: HEAD,
 			subject: "line",
@@ -342,6 +342,16 @@ describe("AgentComment: posting", () => {
 		show("Why?");
 		await act(async () => {});
 		expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		// Refused, it isn't on GitHub: pressed again, a first press (CAR-550).
+		answer = async (_m, path) =>
+			path.endsWith("/threads")
+				? json(newThreadAnswer("Why?"))
+				: json({ error: "down" }, 500);
+		await user.click(button());
+		await screen.findByText("Posted");
+		expect(calls.find((c) => c.path.endsWith("/threads"))?.body).toMatchObject({
+			retry: false,
+		});
 	});
 
 	it("a lost record: after a reload the box shows Posted from what the browser kept, and the record is written then; nothing posts again", async () => {
@@ -374,7 +384,7 @@ describe("AgentComment: posting", () => {
 		);
 	});
 
-	it("a second press on another device (nothing kept) goes as a retry under the same id (the server finds it: never twice)", async () => {
+	it("a second press on another device (nothing kept) goes under the same id, a first press there (the server answers the id it posted: never twice)", async () => {
 		const user = userEvent.setup();
 		answer = async (_m, path) =>
 			path.endsWith("/threads")
@@ -393,7 +403,7 @@ describe("AgentComment: posting", () => {
 		const posts = calls.filter((c) => c.path.endsWith("/threads"));
 		expect(posts).toHaveLength(2);
 		for (const p of posts) {
-			expect(p.body).toMatchObject({ clientId: CLIENT_ID, retry: true });
+			expect(p.body).toMatchObject({ clientId: CLIENT_ID, retry: false });
 		}
 	});
 
@@ -418,6 +428,30 @@ describe("AgentComment: posting", () => {
 		const posts = calls.filter((c) => c.path.endsWith("/threads"));
 		expect(posts).toHaveLength(1);
 		expect(posts[0]?.body).toMatchObject({ body: "Why?!", retry: true });
+	});
+
+	it("a press again after one in doubt on this page goes as a retry, as it was sent (CAR-550)", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (_m, path) => {
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) return json({ error: "unreachable" }, 502);
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		const sent = posts.map(
+			(p) => p.body as { retry: boolean; attemptedAt: string },
+		);
+		expect(sent.map((b) => b.retry)).toEqual([false, true]);
+		expect(sent[1]?.attemptedAt).toBe(sent[0]?.attemptedAt);
 	});
 
 	it("a conversation on a GitHub thread replies to it, with the comments known when the agent wrote", async () => {

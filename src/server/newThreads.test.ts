@@ -1017,6 +1017,18 @@ describe("new threads", () => {
 		expect(stored()).toHaveLength(2);
 	});
 
+	it("a post left in doubt, then the same client id's first press (another device's, no retry): looked for on GitHub first, answered as it is, never posted twice (CAR-550)", async () => {
+		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
+		const req = request();
+		await expect(session.startThread(req)).rejects.toBeInstanceOf(GhError);
+		expect(posts()).toHaveLength(1);
+		const from = pr.ghLog().length;
+		const again = await session.startThread({ ...req, retry: false });
+		expect(again.thread.id).toBe("T12-1");
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		expect(posts()).toHaveLength(1);
+	});
+
 	it("a lost answer, then the head moves: the retry still returns the thread, not stale, and posts nothing", async () => {
 		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
 		const req = request();

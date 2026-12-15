@@ -54,6 +54,12 @@ const newThreadPosts = (p: Pr) =>
 		.ghLog()
 		.split("\n")
 		.filter((l) => /^api -X POST \S+\/pulls\/\d+\/comments /.test(l));
+/** The fake gh's lists of all the PR's review comments (REST). */
+const commentLists = (p: Pr) =>
+	p
+		.ghLog()
+		.split("\n")
+		.filter((l) => /^api \S+\/pulls\/\d+\/comments --paginate/.test(l));
 const replyPosts = (p: Pr) =>
 	p
 		.ghLog()
@@ -161,6 +167,8 @@ test("a line conversation: edit the suggestion, post it as a new thread on those
 	await expect(box(joined)).toContainText("A List<String> would do.");
 	// The fake gh got one new thread on line 3, with the edited text, escaped.
 	expect(newThreadPosts(p)).toHaveLength(1);
+	// A first press: no list of the PR's comments before it (CAR-550).
+	expect(commentLists(p)).toHaveLength(0);
 	const [t] = storedThreads(p);
 	expect(t).toMatchObject({ path: CALC, line: 3 });
 	expect(t?.bodies[0]).toContain(`${SUGGESTED} A List\\<String> would do.`);
@@ -230,6 +238,65 @@ test("the record of a post lost: Posted holds across a reload and the record is 
 	);
 	expect(newThreadPosts(p)).toHaveLength(1);
 	expect(storedThreads(p)).toHaveLength(1);
+});
+
+test("a press whose answer was lost, then crb restarted: the next load resends it as a retry, which finds it on GitHub by its id; posted once (CAR-550)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	const p = await pr(fixture);
+	const scenario = { agent: AGENT, answers: [{ text: ANSWER }] };
+	const s = await agentCrb({ scenario });
+	const { card } = await askLine3(page, s.url);
+	// crb gets the press and GitHub takes it; the page never sees the answer.
+	let cut = true;
+	await page.route(/\/api\/r\/[^/]+\/threads$/, async (route) => {
+		if (!cut || route.request().method() !== "POST") return route.fallback();
+		cut = false;
+		await route.fetch().catch(() => {});
+	});
+	await addButton(card).click();
+	await expect.poll(() => newThreadPosts(p).length).toBe(1);
+	// A first press: posted without listing the PR's comments.
+	expect(commentLists(p)).toHaveLength(0);
+	// The browser keeps the press as on its way (its origin moves with
+	// crb's port here: carried over, as one browser at one address).
+	const kept = await page.evaluate(() =>
+		Object.fromEntries(
+			Object.entries(localStorage).filter(([k]) =>
+				k.startsWith("crb:agent-comment:"),
+			),
+		),
+	);
+	expect(Object.values(kept).some((v) => v.includes('"sending"'))).toBe(true);
+	// crb restarted: it no longer knows the post.
+	await s.stop();
+	const again = await agentCrb({ scenario, spawn: false });
+	await page.goto(again.url);
+	await page.evaluate((entries) => {
+		for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v);
+	}, kept);
+	const recorded = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" &&
+			/\/agent\/threads\/[^/]+\/posted$/.test(new URL(r.url()).pathname),
+	);
+	// Its box mounts with the card: the press is resent from there.
+	const section = await openFile(page, again.url, CALC);
+	await row(section, 3).getByTestId("agent-bubble").click();
+	// The resend is a retry: crb lists the PR's comments, finds the one
+	// carrying the block's id, and posts nothing.
+	expect((await recorded).ok()).toBe(true);
+	expect(commentLists(p)).toHaveLength(1);
+	expect(newThreadPosts(p)).toHaveLength(1);
+	await expect(box((await joinedPanel(page, again.url)).panel)).toContainText(
+		"Posted",
+	);
+	expect(
+		storedThreads(p).filter((t) => t.bodies.some((b) => b.includes(SUGGESTED))),
+	).toHaveLength(1);
 });
 
 test("a GitHub-thread conversation: the box replies to that thread", async ({
