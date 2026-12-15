@@ -245,6 +245,8 @@ export function nextUnread(model: SplitModel, page: string, left?: (part: FilePa
 **Requirements:**
 - **Unplaced is computed here:** every changed row of `files` that no hold names, per file. A file-level row no hold names is Unplaced's.
 - A row named by two holds is the first's (chapters in order, then the hold's order). A hold for a path not in `files`, and ranges that name no changed row, are ignored.
+- **A chapter the model can't trust is skipped, as a repeated one is:** one whose id is not a lowercase ULID (`isChapterId` in `src/shared/chapters.ts`: a string of 26 lowercase Crockford characters, the one check `chaptersProblem`, the model and Task 6's `parseFilesSearch` share), a subchapter's too. Its rows go to the next hold that names them, else to Unplaced: never lost, never on two pages.
+- **`model.chapters`, `sections` and `pageOf` are what a view draws from.** A skipped chapter is still in `model.split.chapters`, in its parent's `chapters` and possibly in `split.flow`: Tasks 6, 7, 10 and 12 never draw the strip, a page or a flow step's link from those (a flow step whose chapter is no page reads as a step with no link).
 - `pageOf`, `chapterOf` and `partsOf` are lookups, not scans: a row's chapter by binary search over the file's ranges.
 - A subchapter's parts never appear on another chapter's page. The housekeeping chapter is last.
 
