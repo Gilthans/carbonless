@@ -75,6 +75,8 @@ mkdirSync("dist", { recursive: true });
 writeFileSync("dist/build-info.json", process.env.STAMP);
 `,
 	);
+	// The assets tsc doesn't copy (the chapters guide): none in this tree.
+	exe(join(tree, "scripts", "build-assets.mjs"), "");
 	exe(join(bin, "tsc"), "#!/bin/sh\nexit 0\n");
 	exe(
 		join(bin, "vite"),
