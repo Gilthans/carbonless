@@ -958,6 +958,8 @@ test("review threads GitHub keeps failing with a 5xx say GitHub is unavailable, 
 	const failed = page.getByTestId("threads-failed").getByRole("img", {
 		name: /^Review threads couldn't be read/,
 	});
+	// As the failGraphql test above: the open's clone and fetch come first,
+	// then the threads' read fails twice (a try and its retry).
 	await expect(failed).toBeVisible({ timeout: 20_000 });
 	await expect(failed).toHaveAccessibleName(
 		/GitHub is unavailable \(HTTP 504\)/,

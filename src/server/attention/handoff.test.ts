@@ -335,6 +335,7 @@ describe("keepRequest", () => {
 	it("a failure is logged, never thrown", async () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: [pr([])] } },
+			// Past the read's one retry (CAR-547): it stays failed.
 			failNext: { op: "pull", status: 502, times: 2 },
 		});
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -732,6 +733,7 @@ describe("passTurn, through the fake gh", () => {
 		fx = createHomeFixture({
 			user: { login: "bob" },
 			repos: { "acme/api": { prs: [pr(["bob"])] } },
+			// Past the read's one retry (CAR-547): it stays failed.
 			failNext: { op: "pull", status: 502, times: 2 },
 		});
 		const answer = await passTurn(homeOf(), ref, {
