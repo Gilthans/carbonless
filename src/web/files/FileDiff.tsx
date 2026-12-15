@@ -79,6 +79,7 @@ import {
 	sideBySide,
 } from "../viewSettings";
 import { FAILED_TIP, WAITING_TIP } from "./ClusterControls";
+import { type CardId, fileCard } from "./cards";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
@@ -611,6 +612,8 @@ function opensFile(event: MouseEvent<HTMLElement>): boolean {
 
 export function FileDiff(props: {
 	file: FileView;
+	/** Which card of the page this is (its section's id); the file's only one by default. */
+	card?: CardId;
 	revision: string;
 	unit: Unit;
 	expanded?: boolean;
@@ -713,6 +716,7 @@ export function FileDiff(props: {
 	notes?: (sideBySide: boolean) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
+	const card = props.card ?? fileCard(file.index);
 	// Whose file it is: its section's id, and whether threads exist at all
 	// (source.tsx: off, none show and none can start).
 	const source = useReviewSource();
@@ -1569,8 +1573,9 @@ export function FileDiff(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${file.index}`}
+			id={`file-${card}`}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
+			data-card={card}
 			data-file-index={file.index}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
@@ -2292,6 +2297,8 @@ function useMarksWait(
  */
 export function GoneFile(props: {
 	index: number;
+	/** Which card of the page this is (its section's id); the file's only one by default. */
+	card?: CardId;
 	path: string;
 	revision: string;
 	since: number;
@@ -2342,6 +2349,7 @@ export function GoneFile(props: {
 	};
 	const toggleButton = useRef<HTMLButtonElement>(null);
 	const file = goneFileView(props);
+	const card = props.card ?? fileCard(props.index);
 	const sectionEl = useRef<HTMLElement>(null);
 	// The open header sticks, as any file's does, and the view bar pins
 	// under it (`--file-head`: VIEW_BAR); a switch keeps the place read
@@ -2544,8 +2552,9 @@ export function GoneFile(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${props.index}`}
+			id={`file-${card}`}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
+			data-card={card}
 			// Its rows take a selection's actions as any file's (codeSpan.ts):
 			// `data-gone-file` says none of them is in GitHub's diff on the head.
 			data-path={props.path}
