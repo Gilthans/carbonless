@@ -976,7 +976,7 @@ describe("a page of another build than its server's (CAR-544)", () => {
 			"/assets/index-old.js",
 		)("/api/home");
 
-	it("reloads at once, once per server build; still stale after it, offers Reload instead of looping", async () => {
+	it("reloads at once, once for that build: the reloaded page reads its answers", async () => {
 		serve({
 			info: () => ({ ...OFFER, available: null }),
 			version: () => "0.3.0",
@@ -984,29 +984,44 @@ describe("a page of another build than its server's (CAR-544)", () => {
 		show();
 		await act(() => readFrom("/assets/index-new.js"));
 		await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-		// The reloaded page (a new module state) still finds the same server
-		// build: its dist was rebuilt under it.
+		expect(sessionStorage.getItem("crb:stale-reload")).toBe(
+			"/assets/index-new.js",
+		);
+		// The reloaded page (new module state), its answers from that build
+		// still not its own: read as they come, no toast, no second reload.
 		cleanup();
 		resetPageStale();
 		show();
-		await act(() => readFrom("/assets/index-new.js"));
-		const t = await toast();
-		expect(t.dataset.state).toBe("back");
-		expect(t).toHaveTextContent("Updated to v0.3.0");
+		const res = await act(() => readFrom("/assets/index-new.js"));
+		expect(res.status).toBe(200);
+		expect(screen.queryByTestId("update-toast")).toBeNull();
 		expect(reload).toHaveBeenCalledTimes(1);
 	});
 
-	it("with unsaved work: no reload by itself, Reload instead", async () => {
-		page.unsaved = true;
+	it("with something typed: Reload instead, nothing marked; it reloads by itself once that is cleared", async () => {
 		serve({
 			info: () => ({ ...OFFER, available: null }),
 			version: () => "0.3.0",
 		});
 		show();
+		const area = document.createElement("textarea");
+		document.body.append(area);
+		area.focus();
+		area.value = "a half-written reply";
+		area.dispatchEvent(new Event("input", { bubbles: true }));
 		await act(() => readFrom("/assets/index-new.js"));
-		expect((await toast()).dataset.state).toBe("back");
+		const t = await toast();
+		expect(t.dataset.state).toBe("back");
+		expect(t).toHaveTextContent("Updated to v0.3.0");
 		expect(reload).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-		expect(reload).toHaveBeenCalledTimes(1);
+		expect(sessionStorage.getItem("crb:stale-reload")).toBeNull();
+		// Sent (or cleared): nothing unsaved any more.
+		area.value = "";
+		area.dispatchEvent(new Event("input", { bubbles: true }));
+		await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		expect(sessionStorage.getItem("crb:stale-reload")).toBe(
+			"/assets/index-new.js",
+		);
+		area.remove();
 	});
 });

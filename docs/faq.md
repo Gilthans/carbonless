@@ -380,13 +380,14 @@ answers. Before CAR-544, a Home tab left open across the update from
 0.7.0-rc.19 to rc.20 showed every row as "Closed, nothing to review
 here. Open on GitHub": rc.20 no longer sent a row field the old page
 read. Every API answer now names the page build its server serves
-(`x-crb-page`, `src/shared/pageBuild.ts`). When it isn't the tab's own,
-the tab never reads that answer (a read fails instead,
-`src/web/stalePage.ts`) and reloads at once. With unsaved work, or when
-it is still stale right after reloading for the same build (a `dist`
-rebuilt under a running server), it doesn't reload by itself: the
-update toast offers Reload. A write's answer still reaches the page,
-since the write is already done.
+(`x-crb-page`, `src/shared/pageBuild.ts`: the `index.html` it serves
+now, so a `dist` rebuilt under a running server names its new page).
+When it isn't the tab's own, the tab never reads that answer (a read
+fails as a `StalePageError`, `src/web/stalePage.ts`, which nothing takes
+for a refusal) and reloads at once, once for that build. With unsaved
+work it offers Reload instead, and reloads by itself once that work is
+saved or cleared. A write's answer still reaches the page, since the
+write is already done.
 
 ## How long does a browser keep the access key?
 

@@ -27,7 +27,7 @@ import {
 	useOfferCheck,
 } from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
-import { onPageStale } from "./stalePage";
+import { onPageStale, reloadFor } from "./stalePage";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
 import {
@@ -60,26 +60,6 @@ const UPDATE_FIRST_CHECK_MS = 3_000;
 export const BACK_POLL_MS = 1_000;
 /** How long crb may take to install and come back before the page calls it failed. */
 export const BACK_LIMIT_MS = 5 * 60_000;
-
-/** The server build a stale page last reloaded for (sessionStorage, CAR-544). */
-const STALE_RELOAD = "crb:stale-reload";
-
-function reloadedFor(server: string): boolean {
-	try {
-		return window.sessionStorage.getItem(STALE_RELOAD) === server;
-	} catch {
-		// Unreadable: never reload by itself, Reload is offered.
-		return true;
-	}
-}
-
-function markReloadedFor(server: string): void {
-	try {
-		window.sessionStorage.setItem(STALE_RELOAD, server);
-	} catch {
-		// Blocked: reloadedFor says so already.
-	}
-}
 
 const DISMISSED = "crb:update-dismissed";
 /** The auto-installed version whose toast was opened or dismissed. */
@@ -291,34 +271,37 @@ function Toast(props: {
 	);
 	// An API answer came from another build than this page's (CAR-544): a
 	// tab left open across an update another tab (or auto-install) made,
-	// before this one's poll saw it. The same as crb coming back on a new
-	// version, once per server build: a page still stale after its reload
-	// (a dist rebuilt under a running server) offers Reload, never loops.
+	// before this one's poll saw it. Reloads at once, for that build once
+	// (stalePage.ts reloadFor); with something unsaved, offers Reload and
+	// reloads by itself once it is saved (or cleared).
+	const typed = useTypedUnsent();
+	const [staleServer, setStaleServer] = useState<string | null>(null);
+	useEffect(() => onPageStale(setStaleServer), []);
 	const phaseNow = useRef(phase);
 	phaseNow.current = phase;
-	useEffect(
-		() =>
-			onPageStale((server) => {
-				void fetchJson<{ version: string }>("/api/version", {
-					cache: "no-store",
-				})
-					.then(
-						(v) => v.version,
-						() => "",
-					)
-					.then((version) => {
-						// This page's own Update reloads by itself.
-						if (phaseNow.current.kind === "updating") return;
-						if (reloadedFor(server)) {
-							setPhase({ kind: "back", version });
-							return;
-						}
-						markReloadedFor(server);
-						back(version);
-					});
-			}),
-		[back, setPhase],
-	);
+	useEffect(() => {
+		// This page's own Update reloads by itself.
+		if (staleServer === null || phaseNow.current.kind === "updating") return;
+		if (!unsaved && !typed && !typedFieldsDirty()) {
+			reloadFor(staleServer);
+			return;
+		}
+		if (phaseNow.current.kind === "back") return;
+		let live = true;
+		void fetchJson<{ version: string }>("/api/version", { cache: "no-store" })
+			.then(
+				(v) => v.version,
+				() => "",
+			)
+			.then((version) => {
+				if (live && phaseNow.current.kind !== "updating") {
+					setPhase({ kind: "back", version });
+				}
+			});
+		return () => {
+			live = false;
+		};
+	}, [staleServer, unsaved, typed, setPhase]);
 	const info = useQuery({
 		queryKey: UPDATE_KEY,
 		queryFn: fetchUpdate,

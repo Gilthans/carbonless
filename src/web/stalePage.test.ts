@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PAGE_BUILD_HEADER } from "../shared/pageBuild";
+import { fetchJson, StalePageError } from "./api";
 import {
 	onPageStale,
 	ownPageEntry,
 	pageStale,
 	resetPageStale,
 	STALE_PAGE_CODE,
+	STALE_PAGE_STATUS,
 	staleGuardFetch,
 } from "./stalePage";
 
@@ -25,19 +27,23 @@ const server = (body: unknown, build: string | null) =>
 	);
 
 describe("staleGuardFetch (CAR-544)", () => {
-	it("a read answered by another build is never read: a 409 the page shows as an error, and the page is stale", async () => {
+	it("a read answered by another build is never read: its own status, and the page is stale", async () => {
 		// rc.20's rows dropped `openable`: rc.19's code read every row as closed.
 		const inner = server({ rows: [{ number: 1, state: "OPEN" }] }, NEW);
 		const seen: string[] = [];
 		onPageStale((s) => seen.push(s));
-		const res = await staleGuardFetch(inner, OWN)("/api/home/repos/a/b");
-		expect(res.status).toBe(409);
+		const res = await staleGuardFetch(
+			inner,
+			OWN,
+			() => null,
+		)("/api/home/repos/a/b");
+		expect(res.status).toBe(STALE_PAGE_STATUS);
 		const body = await res.json();
 		expect(body.code).toBe(STALE_PAGE_CODE);
 		expect(body.rows).toBeUndefined();
 		expect(pageStale()).toBe(NEW);
 		// Told once, however many answers say so.
-		await staleGuardFetch(inner, OWN)("/api/home");
+		await staleGuardFetch(inner, OWN, () => null)("/api/home");
 		expect(seen).toEqual([NEW]);
 	});
 
@@ -55,6 +61,34 @@ describe("staleGuardFetch (CAR-544)", () => {
 		const inner = server({ version: "0.3.0" }, NEW);
 		for (const path of ["/api/version", "/api/update", "/api/update/notes"]) {
 			expect((await staleGuardFetch(inner, OWN)(path)).status, path).toBe(200);
+		}
+	});
+
+	it("a page already reloaded for that build reads its answers as they come (never refused for good)", async () => {
+		const res = await staleGuardFetch(
+			server({ a: 1 }, NEW),
+			OWN,
+			() => NEW,
+		)("/api/x");
+		expect(await res.json()).toEqual({ a: 1 });
+		expect(pageStale()).toBeNull();
+	});
+
+	it("fetchJson throws it as a StalePageError, which no handler takes for a refusal (409) or a gone read (410)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			staleGuardFetch(server({ rows: [] }, NEW), OWN, () => null),
+		);
+		try {
+			const error = (await fetchJson("/api/session").catch(
+				(e: unknown) => e,
+			)) as StalePageError;
+			expect(error).toBeInstanceOf(StalePageError);
+			expect(error.status).not.toBe(409);
+			expect(error.status).not.toBe(410);
+			expect(error.status).not.toBe(404);
+		} finally {
+			vi.unstubAllGlobals();
 		}
 	});
 

@@ -25,11 +25,13 @@ import type {
 	TimelineView,
 } from "../shared/types";
 import { COMPACT_RAMP, compactNumberHideClass, compactProgress } from "./App";
+import { StalePageError } from "./api";
 import { response as artifactsResponse } from "./artifacts/fixture";
 import { resetShowInvisibles, setShowInvisibles } from "./code/Invisibles";
 import { findFloat, findState } from "./files/find/findState";
 import { FilesPage } from "./pages";
 import { createAppRouter } from "./router";
+import { resetPageStale, staleGuardFetch } from "./stalePage";
 import { draftsFor } from "./threads/drafts";
 
 const info: SessionInfo = {
@@ -457,6 +459,51 @@ describe("App", () => {
 			"href",
 			"/",
 		);
+	});
+
+	it("a session read answered by another build keeps the review shown, never the not-found page (CAR-544)", async () => {
+		const { client } = renderApp();
+		await screen.findByRole("region", { name: "What it does" });
+		// The server now serves another build (an update this tab missed);
+		// the page's guard (stalePage.ts) holds its answers back. A mark or
+		// a post refetches the session while the Reload toast waits.
+		const served = fetchMock;
+		const guarded = staleGuardFetch(
+			async (input, init) => {
+				const answer = await served(input, init);
+				const headers = new Headers(answer.headers);
+				headers.set("x-crb-page", "/assets/index-new.js");
+				return new Response(await answer.text(), {
+					status: answer.status,
+					headers,
+				});
+			},
+			"/assets/index-old.js",
+			() => null,
+		);
+		vi.stubGlobal("fetch", guarded);
+		const location = Object.getOwnPropertyDescriptor(window, "location");
+		const reload = vi.fn();
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...window.location, reload },
+		});
+		try {
+			await act(() => client.refetchQueries({ queryKey: ["session"] }));
+			expect(client.getQueryState(["session"])?.error).toBeInstanceOf(
+				StalePageError,
+			);
+			expect(screen.queryByTestId("not-found")).toBeNull();
+			expect(
+				screen.getByRole("region", { name: "What it does" }),
+			).toBeInTheDocument();
+			// Nothing unsaved: the page reloads into the server's build.
+			await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		} finally {
+			if (location) Object.defineProperty(window, "location", location);
+			resetPageStale();
+			sessionStorage.clear();
+		}
 	});
 
 	it("still asks before leaving with a draft storage can't keep once Home shows", async () => {

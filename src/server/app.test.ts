@@ -3645,29 +3645,37 @@ describe("API", () => {
 			expect(pinned.headers.location).not.toBe(`/r/${id}`);
 		});
 
-		it("every API answer names the page build it serves; none without a built page (CAR-544)", async () => {
+		it("every authorized API answer names the page build it serves now; none without a built page (CAR-544)", async () => {
 			const web = mkdtempSync(join(tmpdir(), "crb-web-"));
-			writeFileSync(
-				join(web, "index.html"),
-				'<html><head></head><body><script type="module" crossorigin src="/assets/index-Ab12.js"></script></body></html>',
-			);
+			const page = (entry: string) =>
+				writeFileSync(
+					join(web, "index.html"),
+					`<html><head></head><body><script type="module" crossorigin src="${entry}"></script></body></html>`,
+				);
+			page("/assets/index-Ab12.js");
 			const built = await buildApp(registry, {
 				webRoot: web,
 				accessKey: "k3y",
 			});
 			const unbuilt = await buildApp(registry, { accessKey: "k3y" });
 			try {
-				for (const url of [
-					"/api/version?key=k3y",
-					"/api/nope?key=k3y",
-					"/api/version",
-				]) {
+				for (const url of ["/api/version?key=k3y", "/api/nope?key=k3y"]) {
 					const res = await built.inject({ url });
 					expect(res.headers["x-crb-page"], url).toBe("/assets/index-Ab12.js");
 				}
+				// Not to whoever lacks the key.
+				const refused = await built.inject({ url: "/api/version" });
+				expect([401, 403]).toContain(refused.statusCode);
+				expect(refused.headers["x-crb-page"]).toBeUndefined();
 				// The page itself carries none: it names its build in its script.
-				const page = await built.inject({ url: "/?key=k3y" });
-				expect(page.headers["x-crb-page"]).toBeUndefined();
+				const html = await built.inject({ url: "/?key=k3y" });
+				expect(html.headers["x-crb-page"]).toBeUndefined();
+				// The dist rebuilt under the running server: the page it serves now.
+				page("/assets/index-NewBuild99.js");
+				const rebuilt = await built.inject({ url: "/api/version?key=k3y" });
+				expect(rebuilt.headers["x-crb-page"]).toBe(
+					"/assets/index-NewBuild99.js",
+				);
 				const res = await unbuilt.inject({ url: "/api/version?key=k3y" });
 				expect(res.statusCode).toBe(200);
 				expect(res.headers["x-crb-page"]).toBeUndefined();

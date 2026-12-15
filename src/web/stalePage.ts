@@ -5,17 +5,23 @@ import { PAGE_BUILD_HEADER } from "../shared/pageBuild";
  * across an update, or a server restarted on a new build. Its code may
  * misread the new server's answers (the owner, 2026-12-15, after rc.20
  * dropped a row field: every Home row read "Closed, nothing to review
- * here. Open on GitHub"). Every API answer names the server's page build
- * (PAGE_BUILD_HEADER); one that isn't this page's is never read: a read
- * fails as StalePageError's 409 and the page reloads (UpdateToast, or
- * offers Reload while something is unsaved). A write's answer still
- * reaches its caller: the write is done, and a failure would invite a
- * second one.
+ * here. Open on GitHub"). Every API answer names the page build its
+ * server serves (PAGE_BUILD_HEADER); one that isn't this page's is never
+ * read: a read answers STALE_PAGE_STATUS instead (fetchJson throws it as
+ * a StalePageError, api.ts, which no other handler reads as a refusal or
+ * a stale snapshot), and the page reloads (UpdateToast; once what is
+ * unsaved is saved). A write's answer still reaches its caller: the write
+ * is done, and a failure would invite a second one.
+ *
+ * A page reloaded for a server build that still isn't its own (one the
+ * server didn't serve it, say) gives up: that build's answers are read as
+ * they come, as before this guard, never refused for good.
  */
 
-/** What a read from another build answers instead of its body. */
-const STALE_PAGE_MESSAGE = "carbonless was updated: reload this page";
+/** What a read from another build answers instead: a status nothing else uses. */
+export const STALE_PAGE_STATUS = 412;
 export const STALE_PAGE_CODE = "page-stale";
+const STALE_PAGE_MESSAGE = "carbonless was updated: reload this page";
 
 /**
  * Reads the update flow itself needs: never held back (their shapes don't
@@ -30,6 +36,30 @@ export function ownPageEntry(doc: Document = document): string | null {
 		if (src?.startsWith("/assets/")) return src;
 	}
 	return null;
+}
+
+/** The server build this tab last reloaded for (sessionStorage). */
+const RELOADED = "crb:stale-reload";
+
+/** The server build this tab reloaded for; null: none, or unreadable. */
+export function reloadedFor(): string | null {
+	try {
+		return window.sessionStorage.getItem(RELOADED);
+	} catch {
+		return null;
+	}
+}
+
+/** Reloads the page for server build `server`, once: its answers are read after. */
+export function reloadFor(server: string): void {
+	try {
+		window.sessionStorage.setItem(RELOADED, server);
+	} catch {
+		// Blocked: the reloaded page may find it stale again, and reloads
+		// no more than a page whose storage works would (it asks Reload).
+		return;
+	}
+	window.location.reload();
 }
 
 let staleFor: string | null = null;
@@ -80,16 +110,22 @@ const pathOf = (input: RequestInfo | URL): string => {
 	}
 };
 
-/** `inner` holding back a read answered by a server of a build other than `own`. */
+/**
+ * `inner` holding back a read answered by a server of a build other than
+ * `own`, unless the page already reloaded for that build (`reloaded`).
+ */
 export function staleGuardFetch(
 	inner: typeof fetch,
 	own: string | null,
+	reloaded: () => string | null = reloadedFor,
 ): typeof fetch {
 	return async (input, init) => {
 		const response = await inner(input, init);
 		if (own === null) return response;
 		const server = response.headers.get(PAGE_BUILD_HEADER);
-		if (server === null || server === own) return response;
+		if (server === null || server === own || server === reloaded()) {
+			return response;
+		}
 		markStale(server);
 		const method = methodOf(input, init);
 		if (method !== "GET" && method !== "HEAD") return response;
@@ -97,7 +133,10 @@ export function staleGuardFetch(
 		void response.body?.cancel().catch(() => {});
 		return new Response(
 			JSON.stringify({ error: STALE_PAGE_MESSAGE, code: STALE_PAGE_CODE }),
-			{ status: 409, headers: { "content-type": "application/json" } },
+			{
+				status: STALE_PAGE_STATUS,
+				headers: { "content-type": "application/json" },
+			},
 		);
 	};
 }
