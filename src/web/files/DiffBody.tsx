@@ -135,7 +135,7 @@ import {
 } from "./GroupBracket";
 import { EXPAND_STEP, fileGaps, type Gap, gapState } from "./gaps";
 import type { GroupSpan } from "./groupSpans";
-import { Labelled, labelReserve } from "./HunkHeading";
+import { Labelled } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
 import { hunkLayout, piecesByFirstLine } from "./hunkLayout";
@@ -325,9 +325,15 @@ function LeadSlot(props: { lead: FileLead; centred: boolean }) {
 	);
 }
 
-/** A non-code row's text cell beside the file bubble: its padding and line. */
-const leadText = (lead: FileLead | undefined, centred: boolean, others = 0) =>
-	`${bubblePad(others + (lead && !centred ? (lead.count ?? 1) : 0))} ${lead && centred ? LEAD_LINE : ""}`;
+/**
+ * A non-code row's text cell beside the file bubble: its padding and line.
+ * No room kept for the bubbles at its end (bubblePad): its label keeps
+ * clear of them itself (Labelled), and with none kept, the bubbles sit at
+ * the visible right however far the diff scrolls. Kept, they'd rest that
+ * far in from the table's end, over the pinned label (CAR-384).
+ */
+const leadText = (lead: FileLead | undefined, centred: boolean) =>
+	`px-2 ${lead && centred ? LEAD_LINE : ""}`;
 
 /**
  * A file-level label ("Renamed from …", a mode change) and the file's
@@ -3796,7 +3802,7 @@ export function DiffBody(props: {
 					</td>
 					<td
 						colSpan={columns - 2}
-						className={`font-sans ${leadText(runLead, centred, bubbles)}`}
+						className={`font-sans ${leadText(runLead, centred)}`}
 					>
 						{runLead && centred && (
 							<FileBubbleSlot count={runLead.count}>
@@ -3852,7 +3858,12 @@ export function DiffBody(props: {
 							</BubbleSlot>
 						)}
 						{failed.length > 0 || short.length > 0 ? (
-							<span role="alert" className="text-bad">
+							// Sticky where the label would be, so a wide diff scrolled
+							// sideways keeps it and Retry in view (CAR-384).
+							<span
+								role="alert"
+								className="sticky left-[calc(var(--gutter)+0.5rem)] text-bad"
+							>
 								{failed[0]?.error?.message ?? "Lines didn't load"}{" "}
 								<button
 									type="button"
@@ -3874,13 +3885,13 @@ export function DiffBody(props: {
 									)
 								}
 								heading={heading}
-								reserve={labelReserve(
-									"var(--gutter) + 0.5rem",
-									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0),
-									runLead && centred
-										? { count: runLead.count ?? 1 }
-										: undefined,
-								)}
+								left="var(--gutter) + 0.5rem"
+								bubbles={
+									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0)
+								}
+								centred={
+									runLead && centred ? { count: runLead.count ?? 1 } : undefined
+								}
 							/>
 						) : null}
 					</td>
@@ -5172,11 +5183,9 @@ function HunkRows(props: {
 						<Labelled
 							label={hunkHeader(hunk)}
 							heading={props.heading}
-							reserve={labelReserve(
-								"0.5rem",
-								lead && !centred ? (lead.count ?? 1) : 0,
-								lead && centred ? { count: lead.count ?? 1 } : undefined,
-							)}
+							left="0.5rem"
+							bubbles={lead && !centred ? (lead.count ?? 1) : 0}
+							centred={lead && centred ? { count: lead.count ?? 1 } : undefined}
 						/>
 					</td>
 				</tr>
