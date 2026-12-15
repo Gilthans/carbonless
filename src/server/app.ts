@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 // Its types (reply.sendFile); the plugin itself loads only with a web root.
 import type {} from "@fastify/static";
@@ -2100,15 +2100,20 @@ function servedPageEntry(webRoot: string): () => Promise<string | null> {
 	const file = join(webRoot, "index.html");
 	let known: { stamp: string; entry: string | null } | null = null;
 	return async () => {
+		// One open file: its stat and its text are the same file's.
+		let handle: FileHandle | undefined;
 		try {
-			const { mtimeMs, size } = await stat(file);
+			handle = await open(file, "r");
+			const { mtimeMs, size } = await handle.stat();
 			const stamp = `${mtimeMs} ${size}`;
 			if (known?.stamp !== stamp) {
-				known = { stamp, entry: pageEntryOf(await readFile(file, "utf8")) };
+				known = { stamp, entry: pageEntryOf(await handle.readFile("utf8")) };
 			}
 			return known.entry;
 		} catch {
 			return null;
+		} finally {
+			await handle?.close().catch(() => {});
 		}
 	};
 }
