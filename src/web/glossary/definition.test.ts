@@ -126,6 +126,121 @@ describe("definitionDom", () => {
 	});
 });
 
+describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
+	const PATHS = new Set(["src/a.ts", "src/b c.ts", "javascript", "docs/b.md"]);
+	const named = (text: string) => definitionDom(text, PATHS, { links: true });
+	const refs = (text: string) =>
+		[...named(text).querySelectorAll(`a[${FILE_REF}]`)].map((a) => [
+			a.textContent,
+			JSON.parse(a.getAttribute(FILE_REF) ?? ""),
+			[...a.attributes].map((x) => x.name),
+		]);
+
+	it("a Markdown link to path:line or path:start-end of the PR is a file link labelled with its text", () => {
+		expect(
+			refs("See [foldBook](src/a.ts:12) and [the loop](src/a.ts:12-20)."),
+		).toEqual([
+			["foldBook", { path: "src/a.ts", start: 12, end: 12 }, [FILE_REF]],
+			["the loop", { path: "src/a.ts", start: 12, end: 20 }, [FILE_REF]],
+		]);
+		expect(refs("[spaced](<src/b c.ts:3>)")).toEqual([
+			["spaced", { path: "src/b c.ts", start: 3, end: 3 }, [FILE_REF]],
+		]);
+	});
+
+	it("keeps no address: the link holds only the checked ref", () => {
+		const dom = named('[x](src/a.ts:3 "a title")');
+		const a = dom.querySelector("a");
+		expect(a?.getAttribute("href")).toBeNull();
+		expect(a?.getAttribute("title")).toBeNull();
+		expect(dom.innerHTML).not.toMatch(/invalid|target=|rel=/);
+	});
+
+	it("any other target is handled as today: a path not in the diff, a bad number, another scheme", () => {
+		const dom = named(
+			[
+				"[gone](src/gone.ts:3)",
+				"[zero](src/a.ts:0)",
+				"[back](src/a.ts:9-3)",
+				"[huge](src/a.ts:99999999999999999999)",
+				"[bare](src/a.ts)",
+				"[neg](src/a.ts:-1)",
+				"[js](javascript:alert(1))",
+				"[js1](javascript:1x)",
+				"[ext](https://example.com/src/a.ts:3)",
+				"[rel](./src/a.ts:3)",
+			].join(" "),
+		);
+		expect(dom.querySelector(`a[${FILE_REF}]`)).toBeNull();
+		const links = [...dom.querySelectorAll("a")];
+		expect(links.map((a) => a.getAttribute("href"))).toEqual([
+			"https://example.com/src/a.ts:3",
+		]);
+		expect(dom.textContent).toContain(
+			"gone zero back huge bare neg js js1 ext rel",
+		);
+		expect(dom.innerHTML).not.toMatch(/javascript:|alert/);
+	});
+
+	it("a path named like a scheme links only as a checked line of that file", () => {
+		expect(refs("[s](javascript:1)")).toEqual([
+			["s", { path: "javascript", start: 1, end: 1 }, [FILE_REF]],
+		]);
+	});
+
+	it("a label holding HTML, a script or an image keeps only safe markup", () => {
+		const dom = named(
+			'[<img src=x onerror="alert(1)"><script>alert(2)</script>**bold** <a href="https://evil.example">in</a>](src/a.ts:4) [![alt text](src/a.ts:1)](src/a.ts:2)',
+		);
+		expect(dom.innerHTML).not.toMatch(/<script|onerror|<img|alert\(/);
+		const found = [...dom.querySelectorAll(`a[${FILE_REF}]`)].map((a) =>
+			JSON.parse(a.getAttribute(FILE_REF) ?? ""),
+		);
+		expect(found).toContainEqual({ path: "src/a.ts", start: 2, end: 2 });
+		expect(dom.textContent).toContain("alt text");
+		// A file link never holds another link.
+		expect(dom.querySelector(`a[${FILE_REF}] a`)).toBeNull();
+	});
+
+	it("a marker address the text writes itself is its text", () => {
+		const dom = named(
+			'[a](https://crb-ref.invalid/00/0) <a href="https://crb-ref.invalid/x/0">b</a> [c](src/a.ts:5)',
+		);
+		const links = [...dom.querySelectorAll("a")];
+		expect(links).toHaveLength(1);
+		expect(JSON.parse(links[0]?.getAttribute(FILE_REF) ?? "")).toEqual({
+			path: "src/a.ts",
+			start: 5,
+			end: 5,
+		});
+		expect(dom.textContent).toContain("a b c");
+	});
+
+	it("bidi and zero-width characters stay text inside the rendered block", () => {
+		const dom = named("abc‮def​ [x‮](src/a.ts:1)");
+		expect(dom.localName).toBe("div");
+		expect(dom.textContent).toContain("abc‮def​");
+		expect(dom.querySelector(`a[${FILE_REF}]`)?.textContent).toBe("x‮");
+	});
+
+	it("a glossary definition renders as it does without the option", () => {
+		const text =
+			"[foldBook](src/a.ts:12), `src/a.ts:3` and [ext](https://example.com)";
+		const today = definitionDom(text, PATHS);
+		expect(today.innerHTML).toBe(definitionDom(text, PATHS, {}).innerHTML);
+		expect(
+			[...today.querySelectorAll(`a[${FILE_REF}]`)].map((a) => a.textContent),
+		).toEqual(["src/a.ts:3"]);
+		expect(today.textContent).toContain("foldBook,");
+		// Without the PR's files, no named link either.
+		expect(
+			definitionDom(text, new Set(), { links: true }).querySelector(
+				`a[${FILE_REF}]`,
+			),
+		).toBeNull();
+	});
+});
+
 describe("definitionLine", () => {
 	it("is the first line's text with the Markdown marks gone", () => {
 		expect(

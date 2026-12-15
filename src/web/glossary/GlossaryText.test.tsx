@@ -229,6 +229,21 @@ describe("file links in a definition", () => {
 		expect(onFile).toHaveBeenCalledOnce();
 	});
 
+	it("without `links`, a Markdown link to a line is its text, as before chapters (CAR-537); a plain path:line still links", async () => {
+		show(
+			`See [foldBook](${FILE}:12) and \`${FILE}:3\`, [range](${FILE}:4-9).`,
+			"/r/RV1/files",
+		);
+		const links = await screen.findAllByTestId("glossary-file-link");
+		expect(links.map((l) => l.getAttribute("href"))).toEqual([
+			"/r/RV1/files?path=src%2Fenrich%2Froles.ts&line=3&side=RIGHT",
+		]);
+		expect(screen.queryByRole("link", { name: "foldBook" })).toBeNull();
+		expect(screen.queryByRole("link", { name: "range" })).toBeNull();
+		expect(screen.getByText(/foldBook/).closest("a")).toBeNull();
+		expect(document.body.innerHTML).not.toMatch(/crb-ref\.invalid|moved=|end=/);
+	});
+
 	it("a path not in the PR stays plain code, and nothing links without a router", () => {
 		show("`src/other.ts:4`", "/r/RV1/files");
 		expect(screen.queryAllByTestId("glossary-file-link")).toHaveLength(0);

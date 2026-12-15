@@ -26,13 +26,32 @@ export function GlossaryText(props: {
 	onLink: (entry: string) => void;
 	/** A file link was followed (the card or panel may give way). */
 	onFile?: () => void;
+	/**
+	 * A chapter's text (CAR-537): a Markdown link to a line of the PR's
+	 * files is a file link too (definitionDom), and a range carries its end.
+	 */
+	links?: boolean;
+	/**
+	 * The commit the text's line numbers count on, when it is not the one
+	 * shown: a file link to a line opens as moved, as a thread's does.
+	 */
+	commit?: string;
 }) {
-	const { text, index, self, onLink, onFile } = props;
+	const { text, index, self, onLink, onFile, links: named, commit } = props;
 	const links = useCodeLinkRouter();
 	const paths = links.id ? links.files : undefined;
-	const dom = useMemo(() => definitionDom(text, paths), [text, paths]);
+	const dom = useMemo(
+		() => definitionDom(text, paths, { links: named }),
+		[text, paths, named],
+	);
 	const file = (ref: CodeRef, children: ReactNode, key: string): ReactNode => {
-		const search = codeLinkSearch(ref, undefined, links.files, links.patchsets);
+		let search = codeLinkSearch(ref, undefined, links.files, links.patchsets);
+		if (search?.line !== undefined) {
+			if (named && ref.end !== undefined && ref.end > search.line) {
+				search = { ...search, end: ref.end };
+			}
+			if (commit) search = { ...search, moved: true, commit };
+		}
 		const href = search ? links.href(search) : "";
 		if (!search || !href) return children;
 		const click = (e: MouseEvent<HTMLAnchorElement>) => {
