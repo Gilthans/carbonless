@@ -165,10 +165,47 @@ async function cloneStates(): Promise<CloneState[]> {
 	return out;
 }
 
-/** This process's memory, as state.json and its history record it. */
-function processMemory(): { rssBytes: number; heapUsedBytes: number } {
-	const m = process.memoryUsage();
-	return { rssBytes: m.rss, heapUsedBytes: m.heapUsed };
+/** Where memory is read from (tests pass ones that fail). */
+export interface MemoryReaders {
+	usage: () => { rss: number; heapUsed: number };
+	free: () => number;
+	total: () => number;
+}
+
+const MEMORY: MemoryReaders = {
+	usage: () => process.memoryUsage(),
+	free: freemem,
+	total: totalmem,
+};
+
+/** `read()`, or undefined when it throws. */
+function attempt<T>(read: () => T): T | undefined {
+	try {
+		return read();
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * This process's memory and the machine's, as state.json records them. A
+ * read that fails (a machine out of memory or file handles: reading RSS
+ * opens /proc on Linux) leaves its fields out, never the snapshot.
+ */
+export function memoryState(read: MemoryReaders = MEMORY): {
+	process: { rssBytes?: number; heapUsedBytes?: number };
+	os: { freeMemBytes?: number; totalMemBytes?: number };
+} {
+	const usage = attempt(read.usage);
+	return {
+		process: usage
+			? { rssBytes: usage.rss, heapUsedBytes: usage.heapUsed }
+			: {},
+		os: {
+			freeMemBytes: attempt(read.free),
+			totalMemBytes: attempt(read.total),
+		},
+	};
 }
 
 export interface StateOptions {
@@ -189,6 +226,7 @@ export async function collectState(opts: StateOptions): Promise<unknown> {
 		})
 	).trim();
 	const server = await readLiveServerState().catch(() => null);
+	const memory = memoryState();
 	const state = {
 		at: opts.now.toISOString(),
 		by: opts.by,
@@ -202,8 +240,7 @@ export async function collectState(opts: StateOptions): Promise<unknown> {
 			// MemAvailable, Windows' available physical memory); Windows'
 			// commit charge isn't in Node's os module (it would take a
 			// spawned PowerShell, itself memory a short machine lacks).
-			freeMemBytes: freemem(),
-			totalMemBytes: totalmem(),
+			...memory.os,
 		},
 		// Which machine and install pushed it: two crbs sharing a device
 		// name, or a reinstall, read apart.
@@ -230,7 +267,7 @@ export async function collectState(opts: StateOptions): Promise<unknown> {
 		process: {
 			pid: process.pid,
 			uptimeSeconds: Math.round(process.uptime()),
-			...processMemory(),
+			...memory.process,
 		},
 		config: opts.config,
 		traces: opts.traceDir

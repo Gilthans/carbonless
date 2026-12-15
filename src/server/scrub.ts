@@ -10,14 +10,23 @@ export const REMOVED = "[removed]";
 const SECRET_TEXT: [RegExp, string][] = [
 	// scheme://user:pass@host → scheme://[removed]@host
 	[/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"'<>]+@/gi, `$1${REMOVED}@`],
-	// crb's links carry the access key as ?key=…
-	[/([?&](?:key|token|access_token)=)[^&\s"'<>]+/gi, `$1${REMOVED}`],
-	// GitHub tokens (classic, fine-grained, app), common API keys.
-	[/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, REMOVED],
-	[/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, REMOVED],
+	// …and a password with a `/` in it (user:pa/ss@host).
+	[/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"'<>:]*:[^\s@"'<>]*@/gi, `$1${REMOVED}@`],
+	// crb's links carry the access key as ?key=… (or #key=… in a fragment)
+	[/([?&#](?:key|token|access_token)=)[^&\s"'<>]+/gi, `$1${REMOVED}`],
+	// GitHub tokens (classic, fine-grained, app), common API keys; also
+	// glued to a name before them (GH_TOKEN_ghp_…).
+	[/(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}\b/g, REMOVED],
+	[/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b/g, REMOVED],
 	[/\bsk-[A-Za-z0-9_-]{20,}\b/g, REMOVED],
 	[/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, REMOVED],
 	[/\b(Bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, `$1 ${REMOVED}`],
+	// HTTP basic auth: base64 of user:password (mixed case or digits past
+	// its first character, so "Basic authentication" stays).
+	[
+		/\b(Basic|basic|BASIC)\s+(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]+[A-Z0-9+/])[A-Za-z0-9+/]{8,}=*/g,
+		`$1 ${REMOVED}`,
+	],
 	// A command-line option carrying one: --api-key=…, -token …, --password x
 	[
 		/(-{1,2}[\w-]*(?:key|token|secret|passw)[\w-]*)(=|[ \t]+)[^\s"'\\]+/gi,
@@ -66,10 +75,52 @@ export function errorLine(stderr: string | Buffer): string | undefined {
 	const line = lines.find((l) => PROBLEM.test(l)) ?? lines[0];
 	if (line === undefined) return undefined;
 	const clean = scrubText(line, [])
-		.replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, REMOVED)
+		.replace(
+			/(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g,
+			REMOVED,
+		)
 		.replace(/\s+/g, " ");
 	const points = Array.from(clean);
 	return points.length > ERROR_LINE_MAX
 		? `${points.slice(0, ERROR_LINE_MAX - 1).join("")}…`
 		: clean;
+}
+
+/**
+ * A child's output kept within bounds: its first `limit` bytes and its
+ * last `limit` (a late `fatal:` after pages of warnings is still there).
+ */
+export class BoundedText {
+	#head: Buffer[] = [];
+	#headBytes = 0;
+	#tail: Buffer = Buffer.alloc(0);
+	#cut = false;
+	constructor(readonly limit = 4096) {}
+
+	push(chunk: Buffer): void {
+		let rest = chunk;
+		if (this.#headBytes < this.limit) {
+			const take = rest.subarray(0, this.limit - this.#headBytes);
+			this.#head.push(take);
+			this.#headBytes += take.length;
+			rest = rest.subarray(take.length);
+			if (rest.length === 0) return;
+		}
+		this.#tail = Buffer.concat([this.#tail, rest]);
+		if (this.#tail.length > this.limit) {
+			this.#tail = this.#tail.subarray(this.#tail.length - this.limit);
+			this.#cut = true;
+		}
+	}
+
+	/** The head, then the tail's whole lines when bytes between were dropped. */
+	text(): string {
+		if (!this.#cut) {
+			return Buffer.concat([...this.#head, this.#tail]).toString("utf8");
+		}
+		const tail = this.#tail.toString("utf8");
+		const nl = /\r\n|\r|\n/.exec(tail);
+		const whole = nl ? tail.slice(nl.index + nl[0].length) : "";
+		return `${Buffer.concat(this.#head).toString("utf8")}\n…\n${whole}`;
+	}
 }

@@ -75,19 +75,28 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   they pass the total cap, never one written in the last 5 minutes (another
   live crb serve's, during an update's restart). Nothing else in the
   directory is touched.
-- A git or gh span carries `exit`; one that exited non-zero also carries
+- A git or gh span carries `exit`; one that exited non-zero, or was
+  killed by its timeout or an abort (`exit: "killed"`), also carries
   `stderr`: the line that says why (its first `fatal:`/`error:` line, else
-  its first non-empty one), credentials removed (URLs' userinfo,
-  `?key=`/`?access_token=`, GitHub tokens however short, bearer tokens,
-  secret-named options), control characters dropped, at most 200
-  characters (`errorLine`, `src/server/scrub.ts`; ~100 bytes a failed
-  call, nothing on success). One that never ran has its error as the
-  span's status instead (a failed spawn: `spawn UNKNOWN`).
-- Spans are timed by the process's monotonic clock from its start
-  (`performance.timeOrigin + performance.now()`), not the wall clock: over
-  a long run the two part (a device that slept, the OS correcting its
-  time; ~1.3 s seen on a Windows device). Page spans are placed on that
-  same clock (`tracer.now()`), so they sit right beside the server's.
+  its first non-empty one; a streamed git keeps its stderr's first and
+  last 4 KB to find it), credentials removed (URLs' userinfo, `?key=`,
+  `#key=`, `?access_token=`, GitHub tokens however short, also glued to a
+  name, bearer and basic auth, secret-named options), control characters
+  dropped, at most 200 characters (`errorLine`, `src/server/scrub.ts`;
+  ~100 bytes a failed call, nothing on success). It may name local paths
+  and repos, as the traces' other attributes do. One that never ran has
+  its error as the span's status instead (a failed spawn: `spawn UNKNOWN`).
+- Spans started with `tracer.start` are timed by the process's monotonic
+  clock from its start (`performance.timeOrigin + performance.now()`), not
+  the wall clock: over a long run the two part (a device that slept, the
+  OS correcting its time; ~1.3 s seen on a Windows device). Page spans are
+  placed on that same clock (`tracer.now()`), so they sit right beside the
+  server's. The exception: the updater's `update: …` spans
+  (`src/server/update/updater.ts`, `updateTrace.ts`) are recorded with
+  `Date.now()` on purpose, as they join the old and the new process's
+  times, and across processes the wall clock is the only shared one. After
+  a long uptime they may sit off the request span they belong to by that
+  same gap.
 - Defaults, overridable in the environment: `CRB_TRACE_FILE_MB` (32 per
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.

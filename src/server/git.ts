@@ -8,7 +8,7 @@ import {
 	GitSlots,
 	type SlotStats,
 } from "./gitSlots.js";
-import { errorLine } from "./scrub.js";
+import { BoundedText, errorLine } from "./scrub.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
 import {
@@ -548,7 +548,11 @@ function startGit(
 		clearTimeout(timer);
 		opts.signal?.removeEventListener("abort", onAbort);
 		endStep();
-		span?.end({ exit: "killed" }, message);
+		// What it printed before the kill says why it stalled.
+		span?.end(
+			{ exit: "killed", stderr: errorLine(Buffer.concat(err)) },
+			message,
+		);
 		let swept = Promise.resolve();
 		if (opts.timeoutMs !== undefined && !opts.attached)
 			swept = killGroup(child);
@@ -657,8 +661,7 @@ export function spawnGitStream(
 		endStep();
 		if (error !== undefined) span?.end(undefined, error);
 		else if (exit === 0) span?.end({ exit });
-		else
-			span?.end({ exit: exit ?? -1, stderr: errorLine(Buffer.concat(stderr)) });
+		else span?.end({ exit: exit ?? -1, stderr: errorLine(stderr.text()) });
 	};
 	noteSpawn("git", args, name);
 	const child = spawn("git", ["-C", repoPath, ...args], {
@@ -681,20 +684,16 @@ export function spawnGitStream(
 		end(null, e.message);
 	});
 	const stdout = child.stdout;
-	const stderr: Buffer[] = [];
-	let errBytes = 0;
-	child.stderr.on("data", (c: Buffer) => {
-		if (errBytes < 4096) {
-			stderr.push(c);
-			errBytes += c.length;
-		}
-	});
+	// Its head and its tail: a late fatal: line after pages of warnings
+	// is still there.
+	const stderr = new BoundedText();
+	child.stderr.on("data", (c: Buffer) => stderr.push(c));
 	const exited = new Promise<number | string>((resolve) => {
 		child.once("close", (code) => resolve(code ?? -1));
 		child.once("error", (e) => resolve(e.message));
 	});
 	const failure = (code: number | string): GitError => {
-		const text = Buffer.concat(stderr).toString("utf8").trim();
+		const text = stderr.text().trim();
 		return new GitError(text || `git exited with code ${code}`);
 	};
 	let handedOver = false;

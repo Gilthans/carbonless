@@ -1,4 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -110,12 +116,56 @@ describe("a failed git's span", () => {
 		await expect(
 			git.spawnGitStream(repo, ["cat-file", "blob", TOKEN]),
 		).rejects.toThrow();
-		await vi.waitFor(() => {
-			const line = String(last("git cat-file")?.attrs.stderr);
-			expect(line).toMatch(/^fatal: .*\[removed\]/);
-			expect(line).not.toContain("a1B2");
-		});
+		// Its span ends in the close listener registered before the one
+		// that rejects: already there.
+		const line = String(last("git cat-file")?.attrs.stderr);
+		expect(line).toMatch(/^fatal: .*\[removed\]/);
+		expect(line).not.toContain("a1B2");
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"streamed: a fatal line after pages of warnings is still found",
+		async () => {
+			// ~10 KB of warnings, then the cause (a shell alias: POSIX sh).
+			const noisy =
+				"!f() { i=0; while [ $i -lt 300 ]; do echo \"warning: noise $i, padding padding\" >&2; i=$((i+1)); done; echo 'fatal: the late cause' >&2; exit 1; }; f";
+			await expect(
+				git.spawnGitStream(repo, ["-c", `alias.noisy=${noisy}`, "noisy"]),
+			).rejects.toThrow(/fatal: the late cause/);
+			expect(last("git noisy")?.attrs).toMatchObject({
+				exit: 1,
+				stderr: "fatal: the late cause",
+			});
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"stopped (an abort or its timeout): what it printed before the kill",
+		async () => {
+			const marker = join(repo, "stalled");
+			const stall = `!echo "fatal: stalled on the remote" >&2; touch '${marker}'; exec sleep 60`;
+			const stop = new AbortController();
+			const run = git.runGitFull(
+				repo,
+				["-c", `alias.stall=${stall}`, "stall"],
+				// A timeout: its own process group, so the kill takes the sleep.
+				{ signal: stop.signal, timeoutMs: 120_000, allowFailure: true },
+			);
+			// Printed (before the marker); then a poll phase reads the pipe.
+			await vi.waitFor(() => expect(existsSync(marker)).toBe(true), {
+				timeout: 10_000,
+				interval: 10,
+			});
+			await new Promise((r) => setImmediate(r));
+			await new Promise((r) => setImmediate(r));
+			stop.abort();
+			expect((await run).code).toBe(-1);
+			expect(last("git stall")).toMatchObject({
+				attrs: { exit: "killed", stderr: "fatal: stalled on the remote" },
+				error: "git was stopped",
+			});
+		},
+	);
 });
 
 describe.skipIf(process.platform === "win32")("a failed gh's span", () => {
@@ -126,7 +176,7 @@ describe.skipIf(process.platform === "win32")("a failed gh's span", () => {
 		const bin = join(dir, "gh");
 		writeFileSync(
 			bin,
-			`#!/bin/sh\necho "HTTP 504: Gateway Timeout (https://api.github.com/graphql?access_token=${TOKEN})" >&2\necho "second line" >&2\nexit 1\n`,
+			`#!/bin/sh\nif [ "$1" = stall ]; then echo "error: stalled on GitHub" >&2; touch '${join(dir, "stalled")}'; exec sleep 60; fi\necho "HTTP 504: Gateway Timeout (https://api.github.com/graphql?access_token=${TOKEN})" >&2\necho "second line" >&2\nexit 1\n`,
 		);
 		chmodSync(bin, 0o755);
 		path = process.env.PATH;
@@ -151,5 +201,23 @@ describe.skipIf(process.platform === "win32")("a failed gh's span", () => {
 		});
 		expect(String(span?.attrs.stderr)).not.toContain("a1B2");
 		expect(String(span?.attrs.stderr)).not.toContain("second line");
+	});
+
+	it("stopped (an abort or its timeout): what it printed before the kill", async () => {
+		const stop = new AbortController();
+		const run = gh.runGh(["stall"], { signal: stop.signal });
+		run.catch(() => {});
+		await vi.waitFor(
+			() => expect(existsSync(join(dir, "stalled"))).toBe(true),
+			{ timeout: 10_000, interval: 10 },
+		);
+		await new Promise((r) => setImmediate(r));
+		await new Promise((r) => setImmediate(r));
+		stop.abort();
+		await expect(run).rejects.toThrow();
+		expect(last("gh stall")?.attrs).toMatchObject({
+			exit: "killed",
+			stderr: "error: stalled on GitHub",
+		});
 	});
 });

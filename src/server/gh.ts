@@ -167,7 +167,14 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		const err: Buffer[] = [];
 		const stop = (error: GhError) => {
 			endStep();
-			span?.end({ exit: "killed" }, error.message);
+			// What it printed before the kill says why it stalled.
+			span?.end(
+				{
+					exit: "killed",
+					stderr: errorLine(Buffer.concat(err).toString("utf8")),
+				},
+				error.message,
+			);
 			child.kill("SIGKILL");
 			child.stdout.destroy();
 			child.stderr.destroy();
