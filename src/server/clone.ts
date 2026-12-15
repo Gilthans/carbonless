@@ -1083,7 +1083,7 @@ interface LockHold {
  * each git's index-pack costs the machine (CAR-368), and its negotiation
  * can't see what the others bring. Asks made meanwhile gather in the next.
  */
-export const MAX_PR_FETCHES = 2;
+const MAX_PR_FETCHES = 2;
 
 /**
  * A fetch joins the lock hold of those running only while it was taken
