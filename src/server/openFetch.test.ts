@@ -20,11 +20,13 @@ import {
 } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { countSpawns } from "../../test/spawn-count";
+import { Activity, runIn } from "./activity";
 import { closeCatFiles } from "./catFile";
 import {
 	clonePath,
 	ensureClone,
 	ensureCommit,
+	FetchTimeoutError,
 	fetchPr,
 	forgetFetchHistory,
 	noteReview,
@@ -61,6 +63,8 @@ const calls = vi.hoisted(() => ({
 	failFetch: null as
 		| ((env?: Record<string, string>, args?: string[]) => string | null)
 		| null,
+	/** Fetches it picks run past their timeout (GitHub stalled), without running. */
+	stallFetch: null as ((args: string[]) => boolean) | null,
 }));
 vi.mock("./git", async (original) => {
 	const real = await original<typeof import("./git")>();
@@ -93,6 +97,14 @@ vi.mock("./git", async (original) => {
 				: null;
 			if (failure) {
 				return { code: 128, stdout: Buffer.alloc(0), stderr: failure };
+			}
+			if (args.includes("fetch") && calls.stallFetch?.(args)) {
+				return {
+					code: 1,
+					stdout: Buffer.alloc(0),
+					stderr: "",
+					timedOut: true as const,
+				};
 			}
 			return f(repo, args, ...rest);
 		};
@@ -160,6 +172,7 @@ beforeEach(() => {
 	calls.gated = null;
 	calls.after = false;
 	calls.failFetch = null;
+	calls.stallFetch = null;
 	resetFetchAuth();
 });
 
@@ -393,8 +406,15 @@ describe("fetches of a clone", () => {
 		// The first fails once let go: main never came with it.
 		calls.failFetch = (_env, args) =>
 			args?.includes("refs/pull/9/head") ? "fatal: refused by test" : null;
+		// PR 2's own fetch of main, held: the clone's batcher has it (the
+		// first's ended with it, the last running, and went idle).
+		const h1 = holdFetches();
 		h0.open();
 		expect((await failing)?.message).toMatch(/refused by test/);
+		await h1.waiting;
+		expect(pendingPrAsks(clone)).toBe(1);
+		expect(runningPrFetches(clone)).toBe(1);
+		h1.release();
 		await expect(second).resolves.toMatchObject({ head: head2 });
 		// PR 2 fetched main itself: the new tip, not the one from before.
 		expect(fetches()).toHaveLength(3);
@@ -402,6 +422,91 @@ describe("fetches of a clone", () => {
 			"+refs/heads/main:refs/remotes/origin/main",
 		);
 		expect(git(clone, "rev-parse", "refs/remotes/origin/main")).toBe(moved);
+	});
+
+	it("an ask whose base a stalled fetch was to bring fails as that one did: no second wait as long (CAR-546)", async () => {
+		const [head9, head2] = [pushPr(9), pushPr(2)];
+		const h0 = holdFetches();
+		const stalled = fetchPr(clone, meta(9, head9)).then(
+			() => null,
+			(error: Error) => error,
+		);
+		await h0.waiting;
+		calls.gate = null;
+		const second = fetchPr(clone, meta(2, head2)).then(
+			() => null,
+			(error: Error) => error,
+		);
+		await expect.poll(() => fetches().length).toBe(2);
+		await expect.poll(() => runningPrFetches(clone)).toBe(1);
+		calls.stallFetch = (args) => args.includes("refs/pull/9/head");
+		h0.open();
+		expect(await stalled).toBeInstanceOf(FetchTimeoutError);
+		expect(await second).toBeInstanceOf(FetchTimeoutError);
+		// No fetch of main again for PR 2.
+		expect(fetches()).toHaveLength(2);
+	});
+
+	it("an ask whose base a fetch with all its own asks stopped was to bring fetches the base itself (CAR-546)", async () => {
+		const [head9, head8, head2] = [pushPr(9), pushPr(8), pushPr(2)];
+		const h0 = holdFetches();
+		const stop = new AbortController();
+		// Asked together: one fetch, which fails on the missing base "gone".
+		const own = [
+			fetchPr(clone, meta(9, head9), { signal: stop.signal }),
+			fetchPr(clone, meta(8, head8, "gone"), { signal: stop.signal }),
+		].map((p) =>
+			p.then(
+				() => null,
+				(error: Error) => error,
+			),
+		);
+		await h0.waiting;
+		calls.gate = null;
+		const second = fetchPr(clone, meta(2, head2));
+		await expect.poll(() => fetches().length).toBe(2);
+		await expect.poll(() => runningPrFetches(clone)).toBe(1);
+		// Its own asks stop: it runs on for PR 2's base, then fails.
+		stop.abort();
+		for (const e of await Promise.all(own)) {
+			expect(e?.message).toBe("git was stopped");
+		}
+		expect(fetches()[0]?.signal?.aborted).toBe(false);
+		h0.open();
+		await expect(second).resolves.toMatchObject({ head: head2 });
+		// No per-PR retry for asks gone; PR 2 fetched main itself.
+		expect(fetches()).toHaveLength(3);
+		expect(fetches()[2]?.args).toContain(
+			"+refs/heads/main:refs/remotes/origin/main",
+		);
+	});
+
+	it("a waiter on the repo lock in this process gets it before the next fetch's hold (CAR-546)", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		const order: string[] = [];
+		const held = holdFetches();
+		const first = fetchPr(clone, meta(1, heads[0] ?? ""));
+		await held.waiting;
+		// A commit fetch, a clone check: waits for the hold's lock.
+		const waiting = new Activity();
+		const waiter = runIn(waiting, () =>
+			withRepoLock(clone, async () => {
+				order.push("waiter");
+			}),
+		);
+		// Seen waiting (its step starts right after the hold hears of it).
+		await expect.poll(() => waiting.size).toBe(1);
+		const second = fetchPr(clone, meta(2, heads[1] ?? "")).then((r) => {
+			order.push("second");
+			return r;
+		});
+		// Its fetch doesn't join the hold the waiter waits for.
+		await expect.poll(() => pendingPrAsks(clone)).toBe(2);
+		expect(fetches()).toHaveLength(1);
+		held.release();
+		await Promise.all([first, waiter, second]);
+		expect(order).toEqual(["waiter", "second"]);
+		expect(fetches()).toHaveLength(2);
 	});
 
 	it("at most two fetches of a clone run at once; later asks gather in the next (CAR-546)", async () => {

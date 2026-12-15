@@ -87,6 +87,8 @@ export class ReopenReads {
 			busy?: (reads: ReopenReads) => void;
 			/** What a read asked after close() fails with. */
 			closed?: () => Error;
+			/** False once it belongs to a server state gone (a reset): it closes. */
+			live?: () => boolean;
 		} = {},
 	) {}
 
@@ -165,6 +167,11 @@ export class ReopenReads {
 		});
 	}
 
+	/** Whether a read of it runs now. */
+	get busy(): boolean {
+		return this.#out.size > 0;
+	}
+
 	/** Resolves once no read of it runs. */
 	async idle(): Promise<void> {
 		while (this.#out.size > 0) await Promise.allSettled([...this.#out]);
@@ -177,6 +184,8 @@ export class ReopenReads {
 	}
 
 	#track<T>(make: () => Promise<T>): Promise<T> {
+		// Asked after a reset it missed (its reopen ended before): no read.
+		if (this.hooks.live && !this.hooks.live()) void this.close();
 		if (this.#stop.signal.aborted) {
 			return Promise.reject(
 				this.hooks.closed?.() ?? new Error("The review's reads were stopped"),

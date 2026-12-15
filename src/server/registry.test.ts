@@ -325,6 +325,32 @@ describe("SessionRegistry", () => {
 		expect(after.reopening(id)).toBeUndefined();
 	});
 
+	it("a reopen's reads, asked after a reset, fail without asking GitHub (CAR-546)", async () => {
+		const before = registry();
+		const { id } = await before.open({ pr: pr.arg });
+		await before.closeAll();
+		// Held: its reads are made before the open ends.
+		const view = prView({ headRefOid: pr.head(), baseRefName: "main" });
+		pr.scenario({ prs: { 12: { view } }, hold: ["prView"] });
+		const after = registry();
+		const opening = after.reopening(id);
+		let reads: Awaited<NonNullable<typeof opening>["reads"]> | undefined;
+		try {
+			reads = await opening?.reads;
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+		}
+		expect(reads).toBeTruthy();
+		await opening?.session;
+		// The reopen ended and its reads are idle; then the server resets.
+		await after.reset();
+		const calls = pr.ghLog().length;
+		await expect(reads?.merge()).rejects.toThrow("The server was reset");
+		await expect(reads?.verdict()).rejects.toThrow("The server was reset");
+		await expect(reads?.glossary()).rejects.toThrow("The server was reset");
+		expect(pr.ghLog().length).toBe(calls);
+	});
+
 	it("an as-of review's reads wait for its open (CAR-546)", async () => {
 		const before = registry();
 		const asOf = parseAsOf(new Date(Date.now() + 60_000).toISOString());

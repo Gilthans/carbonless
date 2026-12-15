@@ -326,7 +326,11 @@ export class SessionRegistry {
 				// The session answers from here on (or the open failed).
 				ended = true;
 				offer(null);
-				void reads.then((r) => r?.idle().then(() => this.#liveReads.delete(r)));
+				void reads.then((r) =>
+					r?.idle().then(() => {
+						if (!r.busy) this.#liveReads.delete(r);
+					}),
+				);
 				if (this.#reopenReads.get(id) === reads) this.#reopenReads.delete(id);
 			}
 		});
@@ -368,9 +372,12 @@ export class SessionRegistry {
 			// Tracked while a read of it is out, for a reset to stop.
 			busy: (r) => {
 				this.#liveReads.add(r);
-				void r.idle().then(() => this.#liveReads.delete(r));
+				void r.idle().then(() => {
+					if (!r.busy) this.#liveReads.delete(r);
+				});
 			},
 			closed: () => new SessionClosedError("The server was reset"),
+			live: () => generation === this.#generation,
 		});
 		// Until its reopen ends (then busy() tracks it while a read is out).
 		this.#liveReads.add(made);
