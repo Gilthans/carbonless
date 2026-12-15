@@ -14,6 +14,7 @@ import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import type { AttentionKind } from "../shared/attention";
 import { type NewThreadRequest, SAME_AS_BASE } from "../shared/types";
+import { AgentHost } from "./agent/host";
 import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
 import { GhError, LandedRefusedError, WriteRefusedError } from "./errors";
 import { postThread } from "./gh";
@@ -795,9 +796,31 @@ describe("new threads", () => {
 		expect(error).toBeInstanceOf(LandedRefusedError);
 		expect((error as Error).message).toMatch(/removing it failed/);
 		const from = pr.ghLog().length;
-		await session.startThread({ ...req, retry: false }).catch(() => {});
+		const second = await session.startThread({ ...req, retry: false });
 		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		// Answered with the comment GitHub has, where it landed.
+		expect(second.thread.id).toBe("T12-1");
+		expect(second.comments.comments[0]?.body).toBe("Why not a map?");
 		expect(posts()).toHaveLength(1);
+	});
+
+	it("an agent block's posted record that can't be read: looked for on GitHub all the same, then posted once (CAR-550)", async () => {
+		expect(session.agent).not.toBeNull();
+		const read = vi
+			.spyOn(AgentHost.prototype, "postedBlock")
+			.mockRejectedValue(new Error("the agent ref can't be read"));
+		try {
+			const from = pr.ghLog().length;
+			const { thread } = await session.startThread(
+				request({ clientId: "ag.t1.m1.0" }),
+			);
+			expect(read).toHaveBeenCalledWith("t1", "m1", 0);
+			expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+			expect(thread.id).toBe("T12-1");
+			expect(posts()).toHaveLength(1);
+		} finally {
+			read.mockRestore();
+		}
 	});
 
 	it("an earlier patch set's commit a force-push dropped from the PR: refused before GitHub, which would silently put it on the head (CAR-233)", async () => {

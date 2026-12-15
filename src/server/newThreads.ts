@@ -272,12 +272,13 @@ export async function startThread(
 	// client id whose attempt this session left in doubt, or recorded as
 	// posted (an agent block's record: another device's press, a page
 	// older than the record, after a restart too; CAR-550). A first press
-	// posts without listing the PR's comments.
+	// posts without listing the PR's comments. A record that can't be
+	// read: looked for all the same, never posted blind.
 	const look =
 		!record &&
 		(req.retry ||
 			target.inDoubt(req.clientId) ||
-			((await target.recorded?.(req.clientId)) ?? false));
+			((await target.recorded?.(req.clientId).catch(() => true)) ?? false));
 	// That look and an earlier commit's check of the PR's commits (below)
 	// are both reads before the post: at once (CAR-464).
 	const listed = look && earlier ? target.prCommits() : undefined;

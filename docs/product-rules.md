@@ -822,7 +822,8 @@ head branch (`deleteRef`), each on one press of its button
   the block's posted record is in the agent ref (another device's press,
   a page older than the record, after a restart too); one crb already
   posted it for is answered as it is. Not covered: the post lands, its
-  record isn't written, crb restarts, and a device that kept nothing
+  record isn't written, crb restarts (or the review's session closes,
+  after 30 minutes idle), and a device that kept nothing
   presses before the pressing page writes the record. A reply always goes
   as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for

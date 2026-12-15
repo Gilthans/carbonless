@@ -20,17 +20,17 @@ export class WriteRefusedError extends GhError {
 }
 
 /**
- * GitHub's 422 "could not be resolved" on a new thread: its diff hasn't
- * the lines (or file) asked for. "gone", told apart from other refusals
- * (a 404) by its kind (CAR-293).
- */
-/**
  * A refusal of a post that is on GitHub all the same (it landed where it
  * mustn't stay and couldn't be removed): its client id is in doubt, so a
  * later press looks for it before posting again (CAR-550).
  */
 export class LandedRefusedError extends WriteRefusedError {}
 
+/**
+ * GitHub's 422 "could not be resolved" on a new thread: its diff hasn't
+ * the lines (or file) asked for. "gone", told apart from other refusals
+ * (a 404) by its kind (CAR-293).
+ */
 export class UnresolvedError extends WriteRefusedError {
 	constructor(message: string) {
 		super(message, "gone");
