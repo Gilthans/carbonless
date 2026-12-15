@@ -58,6 +58,18 @@ import type {
 	Snapshot,
 	ThreadComment,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
+import {
+	type ArrangeChaptersInput,
+	type ChaptersCheck,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+	type ChaptersView,
+	type EditChapterInput,
+	type PlaceLinesInput,
+	type ReviewChapters,
+	type SetChaptersInput,
+} from "../chapters/review.js";
 import { missingCommits } from "../clone.js";
 import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
@@ -388,6 +400,8 @@ export interface SessionFacts {
 	glossary?: ReviewGlossary;
 	/** The review's cluster layouts (CAR-240): `clusters`, `split`, `merge`, `reset`. */
 	layout?: ReviewAgentSource["layout"];
+	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -632,6 +646,17 @@ export type AgentGithub = Pick<
 };
 
 /**
+ * The errors a chapters tool answers as they are (the MCP maps each to its
+ * code); anything else becomes one sentence (AgentHost #chaptersCall).
+ * PLACE FOR THE CARRY'S ERROR (CAR-536 store fix round): the class for a
+ * split that can't be carried to the head's patch set joins this list,
+ * and server.ts maps it as ChaptersRefusedError (its message, never its
+ * `cause`).
+ */
+const CHAPTERS_ANSWERS: readonly (abstract new (...args: never[]) => Error)[] =
+	[ChaptersHeadError, ChaptersRefusedError, SessionTokenError, CoverageError];
+
+/**
  * A review's agent as its Session owns it: the ACP runner, the join broker
  * (a session joined through MCP answers instead while it is joined), and
  * the one store of the reviewer's agent threads every route goes through
@@ -762,7 +787,10 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
-		const glossaryRev = await this.#glossaryRev();
+		const [glossaryRev, chaptersRev] = await Promise.all([
+			this.#glossaryRev(),
+			this.#chaptersRev(),
+		]);
 		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
 		const via = view.via ?? "mcp";
@@ -773,6 +801,7 @@ export class AgentHost {
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
 			...(glossaryRev !== undefined ? { glossaryRev } : {}),
+			...(chaptersRev !== undefined ? { chaptersRev } : {}),
 			...(this.#layoutRev > 0 ? { layoutRev: String(this.#layoutRev) } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
@@ -846,6 +875,22 @@ export class AgentHost {
 		if (!glossary) return undefined;
 		try {
 			return await glossary.revision();
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
+			return undefined;
+		}
+	}
+
+	/**
+	 * The chapters ref's tip ("" before the first write), so the page reads
+	 * the split again when the agent writes it (CAR-34). Absent with no
+	 * chapters, or while git can't read the ref (as `glossaryRev`).
+	 */
+	async #chaptersRev(): Promise<string | undefined> {
+		const chapters = this.session?.chapters;
+		if (!chapters) return undefined;
+		try {
+			return await chapters.revision();
 		} catch (error) {
 			if (!(error instanceof GitError)) throw error;
 			return undefined;
@@ -2114,6 +2159,112 @@ export class AgentHost {
 	#layoutRev = 0;
 
 	/**
+	 * The review's chapters for a chapters tool, after the session's own
+	 * token check (`#token`, a live token only: a replaced agent's grace
+	 * token is refused as every write tool refuses it). A call that is a
+	 * chapters call (all but the read `chapters`) marks the turn after
+	 * that check (`noteChaptersCall`), refused or dry run alike.
+	 */
+	async #chaptersFor(secret: string, note: boolean): Promise<ReviewChapters> {
+		await this.#token(secret);
+		const chapters = this.session?.chapters;
+		if (!chapters) {
+			throw new CoverageError(
+				"This review has no chapters: it is a view as of a past moment, as another reviewer, or of an earlier review",
+			);
+		}
+		if (note) this.noteChaptersCall(secret);
+		return chapters;
+	}
+
+	/**
+	 * A chapters call's own refusals as they are; anything else (git, a
+	 * read that failed) as one sentence, never the system's text or a
+	 * local path. The cause is logged.
+	 */
+	async #chaptersCall<T>(fn: () => Promise<T>): Promise<T> {
+		try {
+			return await fn();
+		} catch (error) {
+			if (CHAPTERS_ANSWERS.some((known) => error instanceof known)) throw error;
+			console.warn(`crb: a chapters call failed: ${oneError(error)}`);
+			throw new CoverageError(
+				"The chapters couldn't be read or written just now: read chapters again before you go on",
+			);
+		}
+	}
+
+	/** `chapters_guide`: the reviewer's own guide, else crb's default. A chapters call. */
+	async sessionChaptersGuide(
+		secret: string,
+	): Promise<{ guide: string; source: "default" | "own"; note?: string }> {
+		await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(() => chaptersGuide());
+	}
+
+	/** `chapters`: the split of the review's head. Not a chapters call: it marks nothing. */
+	async sessionChapters(secret: string): Promise<ChaptersView> {
+		const chapters = await this.#chaptersFor(secret, false);
+		return this.#chaptersCall(() => chapters.read());
+	}
+
+	/**
+	 * `set_chapters`, by the joined agent. A write that started the head's
+	 * patch set bumps `layoutRev`, so an open page reads the review and its
+	 * patch sets again; `started` is the host's, never the agent's.
+	 */
+	async sessionSetChapters(
+		secret: string,
+		input: SetChaptersInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started, ...check } = await this.#chaptersCall(() =>
+			chapters.set(input, { kind: "ai", agent }),
+		);
+		if (started) this.#layoutRev++;
+		return check;
+	}
+
+	/** `place_lines`, by the joined agent. */
+	async sessionPlaceLines(
+		secret: string,
+		input: PlaceLinesInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started, ...check } = await this.#chaptersCall(() =>
+			chapters.place(input, { kind: "ai", agent }),
+		);
+		if (started) this.#layoutRev++;
+		return check;
+	}
+
+	/** `edit_chapter`, by the joined agent: the split as it now is. */
+	async sessionEditChapter(
+		secret: string,
+		input: EditChapterInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(() =>
+			chapters.editText(input, { kind: "ai", agent }),
+		);
+	}
+
+	/** `arrange_chapters`, by the joined agent: the split as it now is. */
+	async sessionArrangeChapters(
+		secret: string,
+		input: ArrangeChaptersInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(() =>
+			chapters.arrange(input, { kind: "ai", agent }),
+		);
+	}
+
+	/**
 	 * The `diff` read (CAR-182), read-only towards review state: the full
 	 * diff of the review's head (or of patch set `to`, or of the PR's head:
 	 * `to: "head"`), or with `from` the since view from that patch set
@@ -3161,6 +3312,8 @@ export interface ReviewAgentSource {
 	store?: AgentThreadStore;
 	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
 	glossary?: ReviewGlossary;
+	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3514,6 +3667,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			facts,
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
+			...(src.chapters ? { chapters: src.chapters } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),

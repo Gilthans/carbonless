@@ -32,6 +32,7 @@ import type {
 	ReviewView,
 	Snapshot,
 } from "../../shared/types.js";
+import type { ReviewChapters } from "../chapters/review.js";
 import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
@@ -4367,6 +4368,75 @@ describe("AgentHost with a session joined through MCP", () => {
 			// The live token's call marks it.
 			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a replaced agent's chapters call with its grace token marks nothing for the new agent's question (CAR-536)", async () => {
+			const reads: string[] = [];
+			const set = vi.fn(async () => ({
+				stored: true,
+				chapters: [],
+				lines: { placed: 0, total: 0 },
+				unplaced: [],
+				twice: [],
+				unmatched: [],
+				limits: [],
+			}));
+			sessionExtra = {
+				chapters: {
+					read: async () => {
+						reads.push("read");
+						return { head: { commit: "h", patchset: null }, split: null };
+					},
+					set,
+					revision: async () => "",
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			// Answered as today's tools answer a grace token: refused, nothing done.
+			await expect(host.sessionChaptersGuide(spawned)).rejects.toBeInstanceOf(
+				SessionTokenError,
+			);
+			await expect(
+				host.sessionSetChapters(spawned, {
+					head: "h",
+					overview: "",
+					flow: [],
+					chapters: [],
+				}),
+			).rejects.toBeInstanceOf(SessionTokenError);
+			expect(set).not.toHaveBeenCalled();
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The read alone marks nothing; the live agent's guide call does.
+			await host.sessionChapters(token);
+			expect(reads).toEqual(["read"]);
+			expect((await host.status()).splitting).toBeUndefined();
+			await host.sessionChaptersGuide(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a session with no chapters answers unavailable, and marks nothing (CAR-536)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			await expect(host.sessionChapters(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			await expect(host.sessionChaptersGuide(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			expect((await host.status()).splitting).toBeUndefined();
+			expect((await host.status()).chaptersRev).toBeUndefined();
 		});
 
 		it("a delivered question gone before `next`: the session's tool calls don't keep it answering", async () => {

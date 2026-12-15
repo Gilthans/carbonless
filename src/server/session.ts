@@ -756,6 +756,7 @@ export class Session {
 		return reviewAgentHost({
 			store: this.#threadStore,
 			...(this.#glossary ? { glossary: this.#glossary } : {}),
+			...(this.#chapters ? { chapters: this.#chapters } : {}),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,

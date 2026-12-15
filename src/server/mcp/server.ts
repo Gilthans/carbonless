@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
 	ARTIFACT_INSTRUCTION,
+	CHAPTERS_INSTRUCTION,
 	COMMENT_INSTRUCTION,
 	COMMENT_OPENED,
 	COMMENT_WHICH,
@@ -38,6 +39,7 @@ import {
 } from "../agent/host.js";
 import { UnknownAgentThreadError } from "../agent/store.js";
 import { ArtifactLimitError } from "../artifacts/store.js";
+import { ChaptersHeadError, ChaptersRefusedError } from "../chapters/review.js";
 import {
 	BooksUnavailableError,
 	bookKey,
@@ -60,6 +62,11 @@ import {
 import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { NoArtifactsError } from "../session.js";
 import { BUILD } from "../version.js";
+import {
+	chaptersRefusal,
+	headRefusal,
+	registerChaptersTools,
+} from "./chaptersTools.js";
 import type { JoinableReview } from "./reviews.js";
 import {
 	approvalWaitCommand,
@@ -136,7 +143,8 @@ class ToolError extends Error {
 			| "no-artifacts"
 			| "artifact-limit"
 			| "no-book"
-			| "books-unavailable",
+			| "books-unavailable"
+			| "chapters-refused",
 		message: string,
 	) {
 		super(message);
@@ -235,6 +243,16 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		// crb started one elsewhere): nothing written.
 		if (error instanceof StaleSnapshotError) {
 			return fail("refused", error.message);
+		}
+		// A chapters write refused (CAR-34): nothing stored. A head that
+		// moved names the head it is now; a refusal names every fault.
+		// (The store's error for a split that can't be carried maps here as
+		// ChaptersRefusedError does, once it exists: its message only.)
+		if (error instanceof ChaptersHeadError) {
+			return fail("chapters-refused", headRefusal(error));
+		}
+		if (error instanceof ChaptersRefusedError) {
+			return fail("chapters-refused", chaptersRefusal(error));
 		}
 		throw error;
 	}
@@ -441,7 +459,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -450,7 +468,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -1068,6 +1086,8 @@ export function createMcpServer(
 				return { ok: true };
 			}),
 	);
+
+	registerChaptersTools(server, { TOKEN, run, tokenHost });
 
 	server.registerTool(
 		"skills",
