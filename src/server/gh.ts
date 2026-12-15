@@ -319,7 +319,8 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 									}
 								: {}),
 						},
-				t ? transientMessage(t) : undefined,
+				// gh's line here, scrubbed (errorLine); the reviewer's text is short.
+				t ? `${transientMessage(t)}: ${errorLine(t.line) ?? ""}` : undefined,
 			);
 			done();
 			resolve({
@@ -351,39 +352,77 @@ const LOGGED_OUT =
 	/not logged in|not logged into|gh auth login|no oauth token|authentication failed|bad credentials|token .*(invalid|expired)/i;
 
 /**
- * GitHub answered with a 5xx: `gh api`'s "gh: HTTP 504" or "… (HTTP 502)",
- * other commands' "HTTP 504: 504 Gateway Timeout (<url>)". `gh auth status`
- * lists it as its "- Error:" line, under "The token … is invalid".
+ * GitHub answered with a 5xx, in gh's forms only (a line of stderr each):
+ * `gh api`'s "gh: HTTP 504" or "gh: <message> (HTTP 502)", other
+ * commands' "HTTP 504: 504 Gateway Timeout (<url>)", and `gh auth
+ * status`'s "- Error: HTTP 504: …" (under "The token … is invalid").
  */
-const UNAVAILABLE = /\bHTTP (5\d\d)\b/;
+const UNAVAILABLE = [
+	/^(?:gh: )?HTTP (5\d\d)\b/,
+	/\(HTTP (5\d\d)\)$/,
+	/^- Error: HTTP (5\d\d)\b/,
+];
 
 /**
  * GitHub couldn't be reached: gh's "error connecting to <host>" (DNS), its
- * "Timeout trying to log in" (`gh auth status`), and Go's network errors.
+ * "Timeout trying to log in" (`gh auth status`), and Go's net errors as
+ * they read on Linux and macOS ("read: connection reset by peer",
+ * "connect: connection timed out", a dropped answer's bare ": EOF") and on
+ * Windows, where Winsock's text follows "wsarecv:", "wsasend:" or
+ * "connectex:" ("An existing connection was forcibly closed by the remote
+ * host.", "…the connected party did not properly respond after a period of
+ * time…", "…the target machine actively refused it.").
  */
 const UNREACHABLE =
-	/error connecting to |timeout trying to log in|i\/o timeout|connection reset by peer|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|unexpected EOF|connection refused|network is unreachable|no such host/i;
+	/error connecting to |timeout trying to log in|i\/o timeout|connection timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|connection reset|forcibly closed by the remote host|broken pipe|connection refused|actively refused it|no route to host|network is unreachable|no such host|unexpected EOF|: EOF\.?$|\bwsarecv: |\bwsasend: |\bconnectex: |proxyconnect /i;
+
+/**
+ * A network failure's short cause for the reviewer (the whole line, with
+ * addresses, stays on the span): first match wins.
+ */
+const UNREACHABLE_REASONS: [RegExp, string][] = [
+	[/proxyconnect /i, "proxy failed"],
+	[
+		/timeout trying to log in|i\/o timeout|timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded/i,
+		"timed out",
+	],
+	[/connection reset|forcibly closed|broken pipe/i, "connection reset"],
+	[/refused/i, "connection refused"],
+	[/no route to host|network is unreachable/i, "network unreachable"],
+	[/error connecting to |no such host/i, "host not found"],
+	[/EOF\.?$/i, "connection closed"],
+];
 
 /** A failure a second try may not have: GitHub unavailable or unreachable. */
 export type Transient =
-	| { kind: "unavailable"; status: number }
-	| { kind: "unreachable"; line: string };
+	| { kind: "unavailable"; status: number; line: string }
+	| { kind: "unreachable"; reason: string; line: string };
 
 /** What gh's output says of GitHub's state, when it failed as a retry may fix. */
 export function transientFailure(text: string): Transient | null {
-	const status = UNAVAILABLE.exec(text)?.[1];
-	if (status) return { kind: "unavailable", status: Number(status) };
-	const line = text.split("\n").find((l) => UNREACHABLE.test(l));
-	return line === undefined
-		? null
-		: { kind: "unreachable", line: line.trim().replace(/^gh: /, "") };
+	const lines = text.split("\n").map((l) => l.trim());
+	for (const line of lines) {
+		for (const re of UNAVAILABLE) {
+			const status = re.exec(line)?.[1];
+			if (status) return { kind: "unavailable", status: Number(status), line };
+		}
+	}
+	const line = lines.find((l) => UNREACHABLE.test(l));
+	if (line === undefined) return null;
+	// gh's own DNS line is short already: "error connecting to <host>".
+	const own = /^(?:gh: )?(error connecting to \S+)$/.exec(line)?.[1];
+	const reason =
+		own ??
+		UNREACHABLE_REASONS.find(([re]) => re.test(line))?.[1] ??
+		"no connection";
+	return { kind: "unreachable", reason, line };
 }
 
 /** The message of a read that failed as GitHub unavailable or unreachable. */
 function transientMessage(t: Transient): string {
 	return t.kind === "unavailable"
 		? `GitHub is unavailable (HTTP ${t.status})`
-		: `GitHub is unreachable (${t.line})`;
+		: `GitHub is unreachable (${t.reason})`;
 }
 
 /**
@@ -413,17 +452,24 @@ function retriable(args: readonly string[]): boolean {
 /**
  * A read's gh run: one that fails as GitHub unavailable (a 5xx) or
  * unreachable (the network) runs once more after a short pause. Each try
- * is its own span (the failed one ends with its exit and `retried`). Never
+ * is its own span (the failed one ends with its exit and `gh.failure`). Never
  * for writes (runWrite): one may have landed.
  */
 async function spawnRead(args: string[], run: GhRun): Promise<GhResult> {
+	const startMs = Date.now();
 	const first = await spawnGh(args, run);
 	if (first.code === 0 || !retriable(args)) return first;
 	const t = transientFailure(first.stderr);
 	if (!t) return first;
+	// Both tries together keep the one read's limit: what the first used,
+	// and the pause, come off the retry's; none left, no retry.
+	const pauseMs = retryPauseMs();
+	const limit = run.timeoutMs ?? 0;
+	const left = limit > 0 ? limit - (Date.now() - startMs) - pauseMs : 0;
+	if (limit > 0 && left <= 0) return first;
 	const what = run.what ?? `gh ${args.slice(0, 2).join(" ")}`;
-	await pause(retryPauseMs(), run.signal, what);
-	return spawnGh(args, { ...run, attempt: 2 });
+	await pause(pauseMs, run.signal, what);
+	return spawnGh(args, { ...run, timeoutMs: left, attempt: 2 });
 }
 
 /** Waits `ms`, failing as aborted if `signal` aborts meanwhile. */

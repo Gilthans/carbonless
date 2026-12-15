@@ -2194,6 +2194,7 @@ describe("the verdict, through the session and the fake gh", () => {
 		});
 
 		it("the fresh read after the comment fails: the resend posts nothing and finishes the dismissal", async () => {
+			// times: 2: past the read's one retry (CAR-547), it stays failed.
 			scenario({ failNext: { op: "reviews", status: 502, times: 2 } }, {}, [
 				mine("CHANGES_REQUESTED"),
 			]);
@@ -2435,6 +2436,7 @@ describe("the verdict, through the session and the fake gh", () => {
 
 		it("the hand-off's read fails: the review is posted and settled, the answer says the hand-off failed", async () => {
 			scenario(
+				// times: 2: past the read's one retry (CAR-547), it stays failed.
 				{ failNext: { op: "pull", status: 502, times: 2 } },
 				asked("Octo_Cat"),
 			);
