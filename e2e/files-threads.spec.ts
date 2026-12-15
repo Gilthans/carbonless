@@ -959,6 +959,28 @@ test("review threads that couldn't be read are flagged, not shown as none", asyn
 	).toBeVisible();
 });
 
+test("review threads GitHub keeps failing with a 5xx say GitHub is unavailable, not logged out (CAR-547)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/50\d|Failed to load resource/);
+	await setup(pr, {
+		unavailable: { match: "reviewThreads", times: "always" },
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const failed = page.getByTestId("threads-failed").getByRole("img", {
+		name: /^Review threads couldn't be read/,
+	});
+	await expect(failed).toBeVisible({ timeout: 20_000 });
+	await expect(failed).toHaveAccessibleName(
+		/GitHub is unavailable \(HTTP 504\)/,
+	);
+	await expect(failed).not.toHaveAccessibleName(/logged in/);
+});
+
 test("a thread on a file's last line opens below its no-newline marker", async ({
 	page,
 	pr,

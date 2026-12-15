@@ -23,6 +23,10 @@ process.env[OWNER_ENV] = ownerToken(process.pid);
 // every served page (browserTrace.test.ts turns them on for itself).
 process.env.CRB_TRACE_BROWSER = "0";
 
+// A gh read failing as GitHub unavailable is retried after a short pause
+// (gh.ts spawnRead): a test's 5xx doesn't wait the reviewer's second.
+process.env.CRB_GH_RETRY_MS = "5";
+
 // Names the running test for the real gh trap (test/real-gh-trap.ts): a call
 // that reaches it was started by this test or one before it in this file.
 process.env.CRB_TEST_FILE = expect.getState().testPath ?? "?";

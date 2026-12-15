@@ -676,6 +676,18 @@ box focused reaches the browser's find, and in a comment box the key stays
 the browser's.
 On a phone there's no keyboard: the help isn't offered there.
 
+## GitHub's trouble reads as GitHub's
+
+A gh read that GitHub answers with a 5xx, or that can't reach GitHub (the
+network), is tried once more after about a second (CAR-547), while the page
+keeps showing it loading; each try is its own span in the trace. Writes are
+never retried this way: one may have landed. A failure that stays says what
+happened, "GitHub is unavailable (HTTP 504)" or "GitHub is unreachable
+(…)", never "gh is not logged in": that message is only for gh saying the
+login is missing or invalid, not for `gh auth status` failing because
+GitHub couldn't answer it (gh reports that as an invalid token too;
+`src/server/gh.ts`, `transientFailure`).
+
 ## Writing to GitHub
 
 carbonless writes to GitHub only on the reviewer's explicit action, as the
