@@ -25,6 +25,7 @@
 				"e2e/global-setup.ts",
 				"e2e/trace-reporter.ts",
 				// Inside package.json's `build` (`sh -c '…'`, which knip doesn't parse).
+				"scripts/build-assets.mjs",
 				"scripts/build-info.mjs",
 				"scripts/extension-notes.mjs",
 				// Run by a systemd timer (CLAUDE.local.md), not package.json.
