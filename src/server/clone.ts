@@ -532,7 +532,7 @@ const GH_CREDENTIALS = [
  * What every fetch from origin runs with (CAR-416): gh's login, as a
  * header when fetchAuth has its token (the helper otherwise), and no
  * `maintenance run --auto` after it (a process for nothing: crb's clones
- * keep gc.auto=0 and have their own maintenance).
+ * keep gc.auto=0 and have their own maintenance), and no FETCH_HEAD.
  */
 const FETCH_ORIGIN = [
 	...GH_CREDENTIALS,
@@ -541,6 +541,9 @@ const FETCH_ORIGIN = [
 	"fetch",
 	"--quiet",
 	"--no-tags",
+	// Nothing of crb reads it, and two fetches of a clone may run at once
+	// (CAR-546): no shared file both write.
+	"--no-write-fetch-head",
 ];
 
 /**
@@ -1038,6 +1041,12 @@ interface PrBatch {
 	span: SpanContext | null;
 	/** Asks of later fetches waiting for its base branches: it runs on for them. */
 	dependents: Set<PrAsk>;
+	/**
+	 * The base branches it brought (its git updated their refs): a later
+	 * fetch's ask for one it didn't bring (it failed, stalled, or was
+	 * stopped) fetches the base itself.
+	 */
+	brought: Set<string>;
 	/** Resolves once it has answered all its asks. */
 	settled: Promise<void>;
 }
@@ -1050,6 +1059,7 @@ const newPrBatch = (): PrBatch => ({
 	joinable: false,
 	span: null,
 	dependents: new Set(),
+	brought: new Set(),
 	settled: Promise.resolve(),
 });
 
@@ -1062,7 +1072,33 @@ interface LockHold {
 	release: () => void;
 	/** Settles once the lock is let go. */
 	done: Promise<void>;
+	/** When it was taken (epoch ms; 0 until then). */
+	since: number;
+	/** Someone else waits for the lock: no fetch joins it any more. */
+	waited: boolean;
 }
+
+/**
+ * At most this many PR fetches of one clone run side by side (CAR-546):
+ * each git's index-pack costs the machine (CAR-368), and its negotiation
+ * can't see what the others bring. Asks made meanwhile gather in the next.
+ */
+export const MAX_PR_FETCHES = 2;
+
+/**
+ * A fetch joins the lock hold of those running only while it was taken
+ * less than this long ago: under the lock's wait (LOCK_DEFAULTS), so
+ * another user of the lock (a commit fetch, ensureClone, another crb)
+ * never waits past it however many opens keep coming.
+ */
+const HOLD_JOIN_MS = 30_000;
+
+/**
+ * After a hold someone else waited for, the next one waits this long
+ * before it takes the lock: the waiter, looking every 100 ms
+ * (withRepoLock), gets it first.
+ */
+const HOLD_YIELD_MS = 250;
 
 /** Answers `fetchPrRefs` asks for one clone (see there). */
 class PrFetchBatcher {
@@ -1108,9 +1144,17 @@ class PrFetchBatcher {
 			pr: want.number,
 			joined,
 		});
+		// What a request waiting on it shows: its fetch, then the one
+		// bringing its base.
+		let shown = batch;
 		const answered = new Promise<boolean>((resolve, reject) => {
 			let done = false;
 			let answeredOnce = false;
+			const own = span.context?.traceId;
+			const link = (b: PrBatch) => {
+				// The fetch in its own trace is there already.
+				if (b.span && b.span.traceId !== own) span.link(b.span);
+			};
 			const finish = (error: Error | null) => {
 				if (done) return;
 				done = true;
@@ -1119,8 +1163,8 @@ class PrFetchBatcher {
 					other.dependents.delete(ask);
 					this.#stopIfUnwanted(other);
 				}
-				span.link(batch.span);
-				for (const other of ask.after) span.link(other.span);
+				link(batch);
+				for (const other of ask.after) link(other);
 				span.end(undefined, error?.message);
 				if (error) reject(error);
 				else resolve(joined);
@@ -1133,9 +1177,22 @@ class PrFetchBatcher {
 					answeredOnce = true;
 					if (error || ask.after.length === 0) return finish(error);
 					// Its base branch comes with another fetch: once it ends too.
-					void Promise.all(ask.after.map((b) => b.settled)).then(() =>
-						finish(null),
-					);
+					const [other] = ask.after;
+					if (other) shown = other;
+					void Promise.all(ask.after.map((b) => b.settled)).then(() => {
+						if (done) return;
+						if (ask.after.every((b) => b.brought.has(ask.base))) {
+							return finish(null);
+						}
+						// That fetch failed, stalled or was stopped before its
+						// base came: the base in a fetch of its own (it fails
+						// as that fetch would have, if GitHub still won't).
+						const again = this.ask({ ...want, join: false }, signal);
+						void again.then(
+							() => finish(null),
+							(e: Error) => finish(e),
+						);
+					});
 				},
 			};
 			const onAbort = () => {
@@ -1148,7 +1205,7 @@ class PrFetchBatcher {
 			batch.asks.add(ask);
 			if (batch === this.#next) this.#schedule();
 		});
-		return waitOn(answered, () => batch.activity);
+		return waitOn(answered, () => shown.activity);
 	}
 
 	/**
@@ -1189,13 +1246,23 @@ class PrFetchBatcher {
 		}
 	}
 
-	/** Starts the next fetch once this turn's asks are in, beside any running one. */
+	/**
+	 * Starts the next fetch once this turn's asks are in, beside those
+	 * running, while fewer than MAX_PR_FETCHES run (else once one ends).
+	 */
 	#schedule(): void {
 		if (this.#scheduled) return;
 		this.#scheduled = true;
 		setImmediate(() => {
 			this.#scheduled = false;
 			const batch = this.#next;
+			if (
+				batch &&
+				batch.asks.size > 0 &&
+				this.#running.size >= MAX_PR_FETCHES
+			) {
+				return;
+			}
 			this.#next = null;
 			if (!batch || batch.asks.size === 0) return this.#maybeIdle();
 			this.#running.add(batch);
@@ -1213,6 +1280,8 @@ class PrFetchBatcher {
 				.finally(() => {
 					answerAll(batch.asks, new GitError("git was stopped"));
 					this.#running.delete(batch);
+					// Asks that gathered while the most ran: theirs now.
+					if (this.#next) this.#schedule();
 					this.#maybeIdle();
 				});
 		});
@@ -1253,6 +1322,14 @@ class PrFetchBatcher {
 	 */
 	async #holding(fn: () => Promise<void>): Promise<void> {
 		let hold = this.#hold;
+		// Held long enough, or wanted by someone else: a new hold, after it.
+		if (
+			hold &&
+			(hold.waited ||
+				(hold.since > 0 && Date.now() - hold.since > HOLD_JOIN_MS))
+		) {
+			hold = null;
+		}
 		if (!hold) {
 			let release = () => {};
 			const released = new Promise<void>((r) => {
@@ -1262,13 +1339,27 @@ class PrFetchBatcher {
 			const ready = new Promise<void>((resolve) => {
 				held = resolve;
 			});
-			const after = this.#released;
+			const before = this.#hold;
+			const after = this.#released.then(() =>
+				before?.waited
+					? new Promise<void>((r) => setTimeout(r, HOLD_YIELD_MS))
+					: undefined,
+			);
 			const done = after.then(() =>
-				withRepoLock(this.path, () => {
-					held();
-					// A waiter on the lock shows the newest fetch's step.
-					return waitOn(released, () => this.#shown());
-				}),
+				withRepoLock(
+					this.path,
+					() => {
+						made.since = Date.now();
+						held();
+						// A waiter on the lock shows the newest fetch's step.
+						return waitOn(released, () => this.#shown());
+					},
+					{
+						onWaiter: () => {
+							made.waited = true;
+						},
+					},
+				),
 			);
 			const made: LockHold = {
 				users: 0,
@@ -1278,6 +1369,8 @@ class PrFetchBatcher {
 					() => {},
 					() => {},
 				),
+				since: 0,
+				waited: false,
 			};
 			hold = made;
 			this.#hold = made;
@@ -1356,7 +1449,15 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 	});
 	// Its asks now: those that joined it meanwhile (their refs were in it) too.
 	const all = [...batch.asks];
-	if (result.code === 0) return answerAll(all, null);
+	/** The bases of `asks` this fetch brought (a later fetch's asks wait on them). */
+	const brought = (asks: Iterable<PrAsk>) => {
+		for (const a of asks)
+			if (!only || only.has(a.base)) batch.brought.add(a.base);
+	};
+	if (result.code === 0) {
+		for (const b of only ?? []) batch.brought.add(b);
+		return answerAll(all, null);
+	}
 	// A stalled GitHub: no fetch per ask after it, each as slow.
 	if (result.timedOut) return answerAll(all, failure(result));
 	// One ask's ref GitHub lacks (a deleted base branch) fails the
@@ -1374,6 +1475,7 @@ async function answerPrBatch(path: string, batch: PrBatch): Promise<void> {
 			...timed,
 			tips: askTips(live),
 		});
+		if (alone.code === 0) brought(live);
 		answerAll(live, alone.code === 0 ? null : failure(alone));
 		if (alone.timedOut) return answerAll(batch.asks, failure(alone));
 	}

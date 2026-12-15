@@ -58,7 +58,9 @@ const calls = vi.hoisted(() => ({
 	/** The gate holds a fetch once its git has run (its answer), not before. */
 	after: false,
 	/** Fetches fail like this (without running) while it is set. */
-	failFetch: null as ((env?: Record<string, string>) => string | null) | null,
+	failFetch: null as
+		| ((env?: Record<string, string>, args?: string[]) => string | null)
+		| null,
 }));
 vi.mock("./git", async (original) => {
 	const real = await original<typeof import("./git")>();
@@ -87,7 +89,7 @@ vi.mock("./git", async (original) => {
 				return ran;
 			}
 			const failure = args.includes("fetch")
-				? calls.failFetch?.(opts?.env)
+				? calls.failFetch?.(opts?.env, args)
 				: null;
 			if (failure) {
 				return { code: 128, stdout: Buffer.alloc(0), stderr: failure };
@@ -359,6 +361,69 @@ describe("fetches of a clone", () => {
 			{ head: heads[0] },
 			{ head: heads[1] },
 		]);
+	});
+
+	it("an ask whose base a failed fetch was to bring fetches the base itself, never answering on a stale one (CAR-546)", async () => {
+		// The clone knows main as it was; then main moves on GitHub.
+		await fetchPr(clone, meta(1, pushPr(1)));
+		const moved = git(
+			origin.path,
+			"commit-tree",
+			`${base}^{tree}`,
+			"-p",
+			git(origin.path, "rev-parse", "main"),
+			"-m",
+			"main moved on",
+		);
+		git(origin.path, "update-ref", "refs/heads/main", moved);
+		const [head9, head2] = [pushPr(9), pushPr(2)];
+		calls.log.length = 0;
+		const h0 = holdFetches();
+		const failing = fetchPr(clone, meta(9, head9)).then(
+			() => null,
+			(error: Error) => error,
+		);
+		await h0.waiting;
+		// Later fetches run ungated; the first stays held.
+		calls.gate = null;
+		const second = fetchPr(clone, meta(2, head2));
+		// PR 2's own fetch (its head only: main comes with the first) ends.
+		await expect.poll(() => fetches().length).toBe(2);
+		await expect.poll(() => runningPrFetches(clone)).toBe(1);
+		// The first fails once let go: main never came with it.
+		calls.failFetch = (_env, args) =>
+			args?.includes("refs/pull/9/head") ? "fatal: refused by test" : null;
+		h0.open();
+		expect((await failing)?.message).toMatch(/refused by test/);
+		await expect(second).resolves.toMatchObject({ head: head2 });
+		// PR 2 fetched main itself: the new tip, not the one from before.
+		expect(fetches()).toHaveLength(3);
+		expect(fetches()[2]?.args).toContain(
+			"+refs/heads/main:refs/remotes/origin/main",
+		);
+		expect(git(clone, "rev-parse", "refs/remotes/origin/main")).toBe(moved);
+	});
+
+	it("at most two fetches of a clone run at once; later asks gather in the next (CAR-546)", async () => {
+		const heads = [1, 2, 3, 4].map((n) => pushPr(n));
+		const held = holdFetches();
+		const a = fetchPr(clone, meta(1, heads[0] ?? ""));
+		await held.waiting;
+		const b = fetchPr(clone, meta(2, heads[1] ?? ""));
+		// The second's git started beside the first's.
+		await expect.poll(() => fetches().length).toBe(2);
+		const rest = [3, 4].map((n) => fetchPr(clone, meta(n, heads[n - 1] ?? "")));
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		expect(runningPrFetches(clone)).toBe(2);
+		expect(fetches()).toHaveLength(2);
+		held.release();
+		const all = await Promise.all([a, b, ...rest]);
+		expect(all.map((f) => f.head)).toEqual(heads);
+		// The two that waited, in one fetch.
+		expect(fetches()).toHaveLength(3);
+		for (const n of [3, 4]) {
+			expect(fetches()[2]?.args).toContain(`refs/pull/${n}/head`);
+		}
 	});
 
 	it("each waiting open's trace has its wait, linked to the fetch that served it (CAR-546)", async () => {

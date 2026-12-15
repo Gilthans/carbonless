@@ -2911,6 +2911,73 @@ describe("API", () => {
 			expect((await inject("/api/verdict?maxAge=0")).statusCode).toBe(502);
 		});
 
+		it("a reopening review answers its merge, verdict facts and glossary without its open; what changed since your verdict waits for it (CAR-546)", async () => {
+			await setup();
+			// As a restart does: the next request reopens the review, and its
+			// PR read is held, so the open waits.
+			await registry.reset();
+			await setup({ hold: ["prView"] });
+			let session: Promise<{ statusCode: number }> | null = null;
+			let withVerdict: Promise<{
+				statusCode: number;
+				json: () => unknown;
+			}> | null = null;
+			let sessionDone = false;
+			let verdictDone = false;
+			try {
+				// No verdict of yours: GitHub's facts at once, nothing since.
+				expect(await get("/api/verdict")).toMatchObject({
+					mergeStateStatus: "BLOCKED",
+					yourVerdict: null,
+					since: null,
+				});
+				expect((await get("/api/merge")).error).toBeUndefined();
+				expect(await get("/api/glossary")).toBeTruthy();
+				// A route without the option waits for the open.
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				// Your approval: what changed since it needs the open's patch sets.
+				await setup({ hold: ["prView"] }, {}, [
+					{
+						author: { login: "Octo_Cat" },
+						state: "APPROVED",
+						submittedAt: "2026-01-01T00:00:00Z",
+						body: "",
+						commit: { oid: pr.head() },
+					},
+				]);
+				const verdictReads = () =>
+					(pr.ghLog().match(/mergeStateStatus reviewDecision/g) ?? []).length;
+				const before = verdictReads();
+				withVerdict = inject("/api/verdict").then((res) => {
+					verdictDone = true;
+					return res;
+				});
+				// GitHub's part is read; the answer still waits for the open.
+				await expect.poll(verdictReads).toBeGreaterThan(before);
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(sessionDone).toBe(false);
+				expect(verdictDone).toBe(false);
+			} finally {
+				release(process.env.CRB_FAKE_GH ?? "", "prView");
+			}
+			expect((await session)?.statusCode).toBe(200);
+			const answered = await withVerdict;
+			expect(answered?.statusCode).toBe(200);
+			expect(answered?.json()).toMatchObject({
+				yourVerdict: { state: "APPROVED" },
+			});
+			// An unknown review: no reads to answer from, the open's 404.
+			const unknown = await app.inject({
+				method: "GET",
+				url: "/api/r/00000000000000000000000000/verdict",
+				headers: { host },
+			});
+			expect(unknown.statusCode).toBe(404);
+		});
+
 		it("POST 200: the review as GitHub recorded it, without the marker", async () => {
 			await setup();
 			const res = await post("/api/verdict", {

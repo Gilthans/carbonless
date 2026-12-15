@@ -816,7 +816,19 @@ test("a review reopening (closed as idle, or crb restarted): the block's next re
 		open = true;
 	});
 	// The block's own pace (5 minutes): its read answers, the open still held.
+	const read = page.waitForResponse(
+		(r) =>
+			r.request().method() === "GET" &&
+			new URL(r.url()).pathname.endsWith("/merge"),
+	);
 	await page.clock.fastForward(300_000);
+	// GitHub's new facts, read: nothing to merge, and no error in their place.
+	const facts = (await (await read).json()) as {
+		offer: unknown;
+		error?: string;
+	};
+	expect(facts.error).toBeUndefined();
+	expect(facts.offer).toBeNull();
 	await expect(bar(page)).toHaveCount(0);
 	expect(open).toBe(false);
 	release(p.scenarioPath, "prView");

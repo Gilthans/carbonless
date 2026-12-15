@@ -290,7 +290,7 @@ export class SessionRegistry {
 			}
 			const { pr, head, asOf } = found.review;
 			// Beside the open, never in its way.
-			void this.#readsFor(id, found.repoDir, pr, head, asOf).then(
+			void this.#readsFor(generation, id, found.repoDir, pr, head, asOf).then(
 				(r) => {
 					// Too late: the session answers already.
 					if (r && ended) this.#liveReads.delete(r);
@@ -326,9 +326,8 @@ export class SessionRegistry {
 				// The session answers from here on (or the open failed).
 				ended = true;
 				offer(null);
-				if (this.#reopenReads.get(id) === reads) this.#reopenReads.delete(id);
-				// Kept for a reset only while a read of theirs is still out.
 				void reads.then((r) => r?.idle().then(() => this.#liveReads.delete(r)));
+				if (this.#reopenReads.get(id) === reads) this.#reopenReads.delete(id);
 			}
 		});
 		this.#reopening.set(id, run);
@@ -347,6 +346,7 @@ export class SessionRegistry {
 	 * preset moved it on). Null for any other.
 	 */
 	async #readsFor(
+		generation: number,
 		id: string,
 		repoDir: string,
 		pr: { owner: string; repo: string; number: number },
@@ -359,10 +359,20 @@ export class SessionRegistry {
 			.findReview(ref)
 			.catch(() => null);
 		if (current !== id) return null;
+		// A reset meanwhile: nothing of the old process's reads after it.
+		if (generation !== this.#generation) return null;
 		const viewer = this.viewers.me().then((v) => v.slug);
 		// Its failure is a read's to answer with, never unhandled.
 		viewer.catch(() => {});
-		const made = new ReopenReads(ref, repoDir, id, viewer);
+		const made = new ReopenReads(ref, repoDir, id, viewer, {
+			// Tracked while a read of it is out, for a reset to stop.
+			busy: (r) => {
+				this.#liveReads.add(r);
+				void r.idle().then(() => this.#liveReads.delete(r));
+			},
+			closed: () => new SessionClosedError("The server was reset"),
+		});
+		// Until its reopen ends (then busy() tracks it while a read is out).
 		this.#liveReads.add(made);
 		return made;
 	}

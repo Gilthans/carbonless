@@ -82,6 +82,12 @@ export class ReopenReads {
 		readonly reviewId: string,
 		/** The session's viewer to be: the gh login's slug. */
 		readonly viewer: Promise<string>,
+		private readonly hooks: {
+			/** A read starts: the owner tracks it until idle() (a reset stops it). */
+			busy?: (reads: ReopenReads) => void;
+			/** What a read asked after close() fails with. */
+			closed?: () => Error;
+		} = {},
 	) {}
 
 	/**
@@ -91,7 +97,17 @@ export class ReopenReads {
 	merge(fresh = false): Promise<MergeFacts> {
 		if (fresh) this.#merge = null;
 		this.#merge ??= this.#track(async () => {
-			const viewer = await this.viewer;
+			let viewer: string;
+			try {
+				viewer = await this.viewer;
+			} catch (error) {
+				// As the session's read answers a failure: nothing to offer, with why.
+				return noMerge(
+					error instanceof Error && error.message
+						? error.message
+						: "GitHub couldn't be read",
+				);
+			}
 			return (await readMergeFacts(this.ref, viewer, this.#stop.signal)).facts;
 		});
 		const read = this.#merge;
@@ -161,8 +177,14 @@ export class ReopenReads {
 	}
 
 	#track<T>(make: () => Promise<T>): Promise<T> {
+		if (this.#stop.signal.aborted) {
+			return Promise.reject(
+				this.hooks.closed?.() ?? new Error("The review's reads were stopped"),
+			);
+		}
 		const p = make();
 		this.#out.add(p);
+		this.hooks.busy?.(this);
 		const done = () => {
 			this.#out.delete(p);
 		};

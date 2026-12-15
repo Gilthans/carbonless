@@ -1082,6 +1082,8 @@ export async function buildApp(
 						: undefined;
 					const reads = opening ? await opening.reads : null;
 					if (opening && reads) {
+						// No pageSeen: a review still opening has no agent yet
+						// (its open starts it), so no page clock to restart.
 						reopenings.set(request, { reads, session: opening.session });
 						return;
 					}
