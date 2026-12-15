@@ -168,6 +168,8 @@ export type HostRunner = Pick<
 	| "fenced"
 	| "holdsAgent"
 	| "pastLimit"
+	| "touched"
+	| "chaptersTurn"
 	| "skills"
 >;
 
@@ -746,6 +748,10 @@ export class AgentHost {
 
 	/** The runner's status, with a joined session (or a request to join) laid over it. */
 	async status(): Promise<AgentStatus> {
+		return this.#withSplitting(await this.#status());
+	}
+
+	async #status(): Promise<AgentStatus> {
 		await this.#restored;
 		const { seen: acpSeen, ...base } = await this.runner.status();
 		const { presence, ...view } = this.join.view();
@@ -1136,7 +1142,47 @@ export class AgentHost {
 	 */
 	async sessionAllowed(secret: string): Promise<boolean> {
 		await this.#restored;
-		return this.join.check(secret) || this.join.graceAllows(secret);
+		if (this.join.check(secret)) {
+			// A tool call by the live session: its timer hears of it (the
+			// runner's for the spawned agent, the join's for an invited
+			// one). A replaced agent's grace token moves nothing.
+			if (this.join.isSpawned()) this.runner.touched();
+			else this.join.toolCalled();
+			return true;
+		}
+		return this.join.graceAllows(secret);
+	}
+
+	/**
+	 * The hand-out whose turn made a chapters call (in memory only: a
+	 * restart forgets it until the next chapters call).
+	 */
+	#chapters: { thread: string; asked: string | undefined } | null = null;
+
+	/**
+	 * A chapters call by the session that holds a question: marks its turn
+	 * (the status says `splitting`; the spawned agent's limit counts from
+	 * its last crb call). With nothing held it marks nothing. Call it only
+	 * after the live token checked out.
+	 */
+	noteChaptersCall(): void {
+		const handed = this.join.handedOut();
+		if (!handed) return;
+		if (this.join.isSpawned()) this.runner.chaptersTurn();
+		this.#chapters = handed;
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const mark = this.#chapters;
+		if (!mark) return s;
+		const handed = this.join.handedOut();
+		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
+			// Answered, handed back or failed: the mark goes with it.
+			this.#chapters = null;
+			return s;
+		}
+		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1383,6 +1429,10 @@ export class AgentHost {
 		const joined = this.join.view().joined;
 		if (!joined) throw new SessionTokenError();
 		const asked = thread.messages.findLast((m) => m.by === "human")?.id;
+		// A new hand-out starts unmarked (the same one again keeps its mark).
+		const held = this.join.handedOut();
+		if (held?.thread !== thread.id || held.asked !== asked)
+			this.#chapters = null;
 		this.join.handOut(thread.id, asked);
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();

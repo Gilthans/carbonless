@@ -296,6 +296,8 @@ export interface AgentStatus {
 		/** The last human message the turn answers: its reply names it in `replyTo`. */
 		asked?: string;
 	};
+	/** The agent holds a question and has made a chapters call while answering it. */
+	splitting?: true;
 	error?: string;
 	/**
 	 * With state "error": the last lines a spawned agent wrote to stderr

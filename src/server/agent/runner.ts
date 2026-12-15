@@ -235,9 +235,9 @@ export function isCrbToolCall(call: {
 	return names.some((raw) => {
 		const n = raw.trim();
 		const m =
-			/^mcp__crb__([a-z]+)$/.exec(n) ??
-			/^crb(?:__|\.|\/|:)([a-z]+)$/.exec(n) ??
-			/^([a-z]+) \(crb MCP Server\)$/.exec(n);
+			/^mcp__crb__([a-z_]+)$/.exec(n) ??
+			/^crb(?:__|\.|\/|:)([a-z_]+)$/.exec(n) ??
+			/^([a-z_]+) \(crb MCP Server\)$/.exec(n);
 		return m !== null && CRB_TOOLS.has(m[1] as string);
 	});
 }
@@ -369,6 +369,11 @@ interface Hand {
 	activity: AgentActivity[];
 	/** toolCallId → its entry in `activity`. */
 	calls: Map<string, AgentActivity>;
+	/**
+	 * The turn made a chapters call while holding it: its time limit then
+	 * counts from the agent's last call to a crb tool (CAR-536).
+	 */
+	chapters?: true;
 }
 
 /**
@@ -787,6 +792,41 @@ export class AgentRunner {
 		const ms = this.#deps.turnMs ?? AGENT_TURN_MS;
 		this.#handDue = { thread, at: this.#now() + ms };
 		this.#arm(ms);
+	}
+
+	/**
+	 * The spawned agent called a crb tool: in a chapters turn the held
+	 * question's time limit starts again. Any other turn keeps its limit
+	 * from the hand-out, and a question already past it stays past it.
+	 */
+	touched(): void {
+		const hand = this.#liveMark();
+		if (!hand?.chapters) return;
+		const ms = this.#deps.turnMs ?? AGENT_TURN_MS;
+		this.#handDue = { thread: hand.thread, at: this.#now() + ms };
+		this.#arm(ms);
+	}
+
+	/** The held question's turn works on chapters (and this call counts as touched()). */
+	chaptersTurn(): void {
+		const hand = this.#liveMark();
+		if (!hand) return;
+		hand.chapters = true;
+		this.touched();
+	}
+
+	/**
+	 * The hand the spawned agent holds now, within its limit: null with
+	 * nothing held, or once the limit passed (its failure is on its way).
+	 */
+	#liveMark(): Hand | null {
+		const { join } = this.#deps;
+		const hand = this.#hand;
+		const due = this.#handDue;
+		if (!hand || !join.isSpawned()) return null;
+		if (join.handedOut()?.thread !== hand.thread) return null;
+		if (due?.thread !== hand.thread || this.#now() >= due.at) return null;
+		return hand;
 	}
 
 	/** Whether the question `thread` handed out is past its time limit (its failure is on its way). */

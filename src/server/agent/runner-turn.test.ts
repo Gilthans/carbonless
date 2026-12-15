@@ -10,6 +10,7 @@ import { JoinBroker } from "./join.js";
 import {
 	AgentRunner,
 	CANCEL_GRACE_MS,
+	type RunnerDeps,
 	type RunnerFacts,
 	WAKE_LINE,
 } from "./runner.js";
@@ -106,6 +107,7 @@ const tick = async (ms: number) => {
 function start(
 	agent: { prompt: unknown },
 	config: () => AgentConfig | null = () => AGENT,
+	over: Partial<RunnerDeps> = {},
 ) {
 	vi.mocked(AcpAgent.spawn).mockImplementation(async (opts) => {
 		secret = opts.mcp?.headers[0]?.value ?? "";
@@ -143,6 +145,7 @@ function start(
 		} as unknown as ReviewClaim,
 		join: broker,
 		mcp: () => ({ url: "http://127.0.0.1:1/mcp", key: null }),
+		...over,
 	});
 	runner.poke();
 }
@@ -344,6 +347,195 @@ describe("a turn's limit and the wake-up", () => {
 				}),
 			),
 		);
+	});
+});
+
+describe("a chapters turn's limit counts from the agent's last call to a crb tool (CAR-536)", () => {
+	/** The limit (ms). Every time named below is counted from the hand-out. */
+	const MS = 1000;
+	/** Today's failure of a question past its limit. */
+	const cut = (asked: string) =>
+		expect.objectContaining({
+			stop: "error",
+			replyTo: asked,
+			error: "The agent took longer than 1 min",
+		});
+
+	/**
+	 * Lets the runner's promises run on without moving a timer. Not
+	 * vi.waitFor: each of its polls moves the fake timers 50 ms on, and the
+	 * limits here are exact to the millisecond.
+	 */
+	const settle = async () => {
+		for (let i = 0; i < 10; i++) await flush();
+	};
+	/** `next` hands `thread` out, as the host does it (sessionNext). */
+	const handOut = (thread: string, asked: string) => {
+		broker.handOut(thread, asked);
+		runner.handed(thread);
+	};
+	/**
+	 * A spawned agent in the turn it was woken for, holding t1 as `next`
+	 * handed it out just now: its limit counts from here. `wake` is that
+	 * turn (default: it never ends by itself), `more` the turns after it.
+	 */
+	async function holding(
+		wake: (text: string, end: End) => void = () => {},
+		...more: ((text: string, end: End) => void)[]
+	) {
+		const agent = scripted([wake, ...more]);
+		start(agent, () => AGENT, { turnMs: MS });
+		await settle();
+		expect(broker.attached()).toBe(true);
+		await runner.settled();
+		questions = [QUESTION];
+		runner.asked();
+		await settle();
+		expect(agent.texts).toEqual([expect.any(String), WAKE_LINE]);
+		handOut("t1", "m1");
+		return agent;
+	}
+
+	it("a turn that never calls chapters is cut at the limit, whatever it calls", async () => {
+		const agent = await holding();
+		await tick(900);
+		runner.touched();
+		await tick(99);
+		expect(stored).not.toHaveBeenCalled();
+		expect(agent.cancel).not.toHaveBeenCalled();
+		await tick(1);
+		expect(stored).toHaveBeenCalledTimes(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
+		await settle();
+		expect(agent.cancel).toHaveBeenCalledTimes(1);
+		expect(broker.handedOut()).toBeNull();
+	});
+
+	it("a chapters turn that keeps calling crb isn't cut", async () => {
+		const agent = await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		await tick(800);
+		runner.touched();
+		await tick(900);
+		runner.touched();
+		// 2,700 ms after the hand-out, 900 after its last call.
+		await tick(900);
+		expect(stored).not.toHaveBeenCalled();
+		expect(agent.cancel).not.toHaveBeenCalled();
+		expect(broker.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+		expect(runner.pastLimit("t1")).toBe(false);
+	});
+
+	it("a chapters turn that goes silent is cut one limit after its last call", async () => {
+		const agent = await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		await tick(800);
+		runner.touched();
+		await tick(900);
+		// Its last call, 1,800 ms after the hand-out.
+		runner.touched();
+		await tick(999);
+		expect(stored).not.toHaveBeenCalled();
+		expect(agent.cancel).not.toHaveBeenCalled();
+		await tick(1);
+		// Today's message and today's cleanup: the question fails, its
+		// hand-out ends, the turn is cancelled.
+		expect(stored).toHaveBeenCalledTimes(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
+		await settle();
+		expect(agent.cancel).toHaveBeenCalledTimes(1);
+		expect(broker.handedOut()).toBeNull();
+	});
+
+	it("a chapters call alone counts as a call: cut one limit after it", async () => {
+		await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		await tick(999);
+		expect(stored).not.toHaveBeenCalled();
+		await tick(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
+	});
+
+	it("the next question starts with today's limit", async () => {
+		const agent = await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		await tick(800);
+		runner.touched();
+		// It replies 1,500 ms in, and next hands it another question.
+		await tick(600);
+		broker.replied("t1");
+		runner.replied("t1");
+		handOut("t2", "m2");
+		// 900 ms into that one: a crb call that isn't a chapters call.
+		await tick(900);
+		runner.touched();
+		await tick(99);
+		expect(stored).not.toHaveBeenCalled();
+		await tick(1);
+		expect(stored).toHaveBeenCalledTimes(1);
+		expect(stored).toHaveBeenCalledWith("t2", cut("m2"));
+		await settle();
+		expect(agent.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("a hold reminder keeps a chapters turn's limit: one limit after its last call, not after the hand-out or the reminder", async () => {
+		let endWake: End = () => {};
+		const agent = await holding(
+			(_t, end) => {
+				endWake = end;
+			},
+			// The reminder: it hangs.
+			() => {},
+		);
+		await tick(100);
+		runner.chaptersTurn();
+		// Its turn ends 500 ms in, without a reply.
+		await tick(400);
+		endWake({ text: "", stop: "end_turn" });
+		await settle();
+		expect(agent.texts).toHaveLength(3);
+		expect(agent.texts[2]).toContain("You still hold thread t1");
+		// Past the hand-out's own limit (1,000), short of the call's (1,100).
+		await tick(599);
+		expect(stored).not.toHaveBeenCalled();
+		await tick(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
+	});
+
+	it("a call with no question held, or after the question failed, arms nothing", async () => {
+		const agent = scripted([]);
+		start(agent, () => AGENT, { turnMs: MS });
+		await settle();
+		expect(broker.attached()).toBe(true);
+		await runner.settled();
+		// Between turns, nothing handed out.
+		runner.chaptersTurn();
+		runner.touched();
+		await tick(MS * 3);
+		expect(stored).not.toHaveBeenCalled();
+		expect(agent.cancel).not.toHaveBeenCalled();
+		expect((await runner.status()).state).toBe("ready");
+	});
+
+	it("a call once the limit has passed doesn't revive the question: its failure is on its way", async () => {
+		await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		// The clock runs past the limit (1,100) while the timer has 500 ms to
+		// go: a stalled event loop.
+		await vi.advanceTimersByTimeAsync(500);
+		clock += 1000;
+		expect(runner.pastLimit("t1")).toBe(true);
+		runner.touched();
+		runner.chaptersTurn();
+		expect(runner.pastLimit("t1")).toBe(true);
+		expect(stored).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
 	});
 });
 

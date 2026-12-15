@@ -701,6 +701,18 @@ export class JoinBroker {
 		this.#arm();
 	}
 
+	/**
+	 * The joined session called a crb tool: with a question handed out or
+	 * delivered and no watcher, the busy window starts again. With nothing
+	 * handed out it changes nothing (the reconnecting grace keeps running).
+	 */
+	toolCalled(): void {
+		const j = this.#joined;
+		if (!j || j.spawned || this.#closed || this.#lease) return;
+		if (!this.#handed && !this.#woken) return;
+		this.#arm();
+	}
+
 	handedOut(): { thread: string; asked: string | undefined } | null {
 		return this.#handed ? { ...this.#handed } : null;
 	}
