@@ -325,7 +325,7 @@ Read `docs/gitdb-design-principles.md` first. This follows it, with one choice t
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters
 ```
 
-Not in `progress`: a split is the reviewer's agent's prose about the code, personal as the glossary is, and `progress` is on sync's push list. Principle 3 says to split refs by writer, not by kind of data, unless the data has a different fetch pattern. This data is never pushed or fetched, so it gets its own ref, on sync's allow-list for neither. Events only, in the usual commit format (empty tree, slug identities, compare-and-swap), written by this server on the reviewer's behalf.
+Not in `progress`: a split is the reviewer's agent's prose about the code, personal as the glossary is, and `progress` is on sync's push list. The progress fold drops a chapters event before it compares ids, and the chapters fold drops every other event the same way, so an event forged into the wrong ref can't take a real one's place. Principle 3 says to split refs by writer, not by kind of data, unless the data has a different fetch pattern. This data is never pushed or fetched, so it gets its own ref, on sync's allow-list for neither. Events only, in the usual commit format (empty tree, slug identities, compare-and-swap), written by this server on the reviewer's behalf.
 
 **Events.** Each has `v`, `type`, `id`, `ts`, `by` and `patchset`. An agent's carries `agent`, as a glossary event's does.
 
@@ -337,14 +337,17 @@ Not in `progress`: a split is the reviewer's agent's prose about the code, perso
 | `rows-placed` | human, ai | `moves` (`[{chapter, files: [{path, old?, new?, test?}]}]`); `chapter` is an id, or `null` for none |
 | `chapters-carried` | auto | `from` (the source patch set) and `holds`: the patch set's starting rows |
 
-**Fold.** Per patch set, in order. Patch set 1 starts empty. A later one starts with the tree and texts its predecessor ended with, and the holds of its `chapters-carried` event. Then its own events apply by `(ts, id)`: a set replaces everything; a text sets the fields it carries and who wrote them; an arrange sets the tree; a placement gives each row it names to its chapter, the latest winning. A chapter's files keep the order in which they first appear; a file new to a chapter goes last.
+**Fold.** Per patch set, in order. Patch set 1 starts empty. A later one starts with the tree and texts its predecessor ended with, and the holds of its `chapters-carried` event. Then its own events apply by `(ts, id)`, and by their stored text where two different events share both, the first of each id kept, so any read order folds the same: a set replaces everything; a text sets the fields it carries and who wrote them; an arrange sets the tree; a placement gives each row it names to its chapter, the latest winning. A chapter's files keep the order in which they first appear; a file new to a chapter goes last.
+
+Only a chapter without subchapters holds rows: one that gains subchapters loses what it held, as a deleted one does. A file's part in a chapter is test code once an event gives the chapter rows of the file with `test`, and stays so while the chapter holds any row of the file.
 
 **Reading.** Everything is checked against the patch set's diff:
 
 - An event that doesn't parse, passes a limit, names a patch set the review doesn't have, is an agent's without `agent`, or carries a mark field (`state`, `lines`, `reviewed`) is dropped. So is a patch set's second `chapters-carried`.
 - A row that is not a changed row of the patch set is dropped.
-- A row one event gives to two chapters is given to neither.
-- A row whose chapter is deleted, unknown or has subchapters is held by none.
+- A hold or a move for a chapter the split doesn't have, or one that has subchapters, is not read: in a set or a carry its rows are held by none, and in a placement they stay where they were.
+- A row one event gives to two chapters, or to a chapter and to none, is given to neither.
+- A row whose chapter is deleted or gains subchapters is held by none.
 - A patch set that has chapters events but no `chapters-carried` starts with no row placed.
 - What no chapter holds is Unplaced.
 
