@@ -2194,7 +2194,7 @@ describe("the verdict, through the session and the fake gh", () => {
 		});
 
 		it("the fresh read after the comment fails: the resend posts nothing and finishes the dismissal", async () => {
-			scenario({ failNext: { op: "reviews", status: 502 } }, {}, [
+			scenario({ failNext: { op: "reviews", status: 502, times: 2 } }, {}, [
 				mine("CHANGES_REQUESTED"),
 			]);
 			const req = comment();
@@ -2434,7 +2434,10 @@ describe("the verdict, through the session and the fake gh", () => {
 		});
 
 		it("the hand-off's read fails: the review is posted and settled, the answer says the hand-off failed", async () => {
-			scenario({ failNext: { op: "pull", status: 502 } }, asked("Octo_Cat"));
+			scenario(
+				{ failNext: { op: "pull", status: 502, times: 2 } },
+				asked("Octo_Cat"),
+			);
 			const req = request({ next: ["octo-author", "carol"] });
 			const answer = await session.submitVerdict(req);
 			expect(answer.review.state).toBe("APPROVED");
