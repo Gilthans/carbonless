@@ -520,9 +520,9 @@ describe("chapters events", () => {
 		});
 	});
 
-	describe("ts: an integer from 0 to the largest time a ULID holds", () => {
-		it("is 2^48 - 1 ms", () => {
-			expect(MAX_CHAPTERS_TS).toBe(281474976710655);
+	describe("ts: an integer from 0 to well inside what a ULID holds", () => {
+		it("is 2^47 ms", () => {
+			expect(MAX_CHAPTERS_TS).toBe(140737488355328);
 		});
 
 		it("reads and writes each type at the ceiling", () => {
@@ -531,6 +531,26 @@ describe("chapters events", () => {
 				expect(back(top), e.type).toMatchObject({ ts: MAX_CHAPTERS_TS });
 				expect(() => validateForWrite(top), e.type).not.toThrow();
 			}
+		});
+
+		it("an id still encodes after an event that can't be stamped", () => {
+			// The ulid factory keeps the latest time it saw, even one it then
+			// fails to encode: newEvent refuses it first.
+			const text = (ts: number) => () =>
+				newEvent(
+					"chapter-text",
+					"dan",
+					{ patchset: "p", chapter: "overview", overview: "x" },
+					"human",
+					ts,
+				);
+			expect(text(2 ** 48)).toThrow();
+			const mark = newEvent("line-marks", "dan", { patchset: "p", files: [] });
+			expect(mark.id).toMatch(/^[0-9a-z]{26}$/);
+			expect(text(2 ** 48)).toThrow(
+				"An event's time must be an integer from 0 to 281474976710655 ms, not 281474976710656",
+			);
+			for (const ts of [-1, 1.5]) expect(text(ts)).toThrow("An event's time");
 		});
 
 		it("drops each type past the ceiling, below 0 or fractional, and refuses to write it", () => {

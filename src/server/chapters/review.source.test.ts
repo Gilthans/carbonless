@@ -16,7 +16,11 @@ import type { FileHold } from "../../shared/chapters.js";
 import type { LayoutMap } from "../../shared/layout.js";
 import type { LineRanges } from "../../shared/lineRanges.js";
 import type { ReviewView } from "../../shared/types.js";
-import { type ChaptersEvent, newEvent } from "../review/events.js";
+import {
+	type ChaptersEvent,
+	MAX_CHAPTERS_TS,
+	newEvent,
+} from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
 import { RefStore } from "../review/refStore.js";
 import { packHold } from "./entries.js";
@@ -847,4 +851,28 @@ describe("a fault names its chapter", () => {
 	});
 
 	const set3 = () => set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]);
+});
+
+describe("a chapters event stamped at the ceiling", () => {
+	it("leaves room for the carry after it, and for every later event", async () => {
+		const files = { "a.ts": runs(3), "b.ts": runs(1) };
+		const f = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1), record(2, R2)],
+			head: R2,
+		});
+		// Past the store, as a forged one would be.
+		const e = set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]);
+		await new RefStore(repo).appendEvents(
+			`refs/crb/reviews/${REVIEW}/reviewers/dan/chapters`,
+			"forged",
+			[{ ...e, ts: MAX_CHAPTERS_TS }],
+			"dan",
+		);
+		const read = await f.ch.read();
+		expect(read.split?.computed).toBe(true);
+		expect(read.split?.chapters[0]?.files.map((x) => x.path)).toEqual(["a.ts"]);
+		const mark = newEvent("line-marks", "dan", { patchset: R2, files: [] });
+		expect(mark.id).toMatch(/^[0-9a-z]{26}$/);
+	});
 });

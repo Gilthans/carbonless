@@ -927,6 +927,9 @@ export function isLowerUlid(value: string): boolean {
 
 const nextUlid = monotonicFactory();
 
+/** The largest time a ULID encodes (48 bits of milliseconds). */
+const MAX_ULID_TIME = 2 ** 48 - 1;
+
 export function newEvent<T extends CrbEventType>(
 	type: T,
 	actor: string,
@@ -940,6 +943,13 @@ export function newEvent<T extends CrbEventType>(
 	 */
 	details?: Record<string, unknown>,
 ): EventOf<T> {
+	// Before the factory sees it: a time it can't encode would stay its
+	// latest, and every later id, of any type, would fail to encode.
+	if (!Number.isInteger(ts) || ts < 0 || ts > MAX_ULID_TIME) {
+		throw new Error(
+			`An event's time must be an integer from 0 to ${MAX_ULID_TIME} ms, not ${ts}`,
+		);
+	}
 	const own = (payload as { details?: Record<string, unknown> }).details;
 	return {
 		v: 1,
@@ -2321,12 +2331,13 @@ function chaptersMarkKey(raw: Obj): string | null {
 }
 
 /**
- * The latest `ts` a chapters event may carry: the largest time a ULID holds
- * (2^48 - 1 ms). Past it the next event's id couldn't encode its time, so
- * every later chapters write would fail; and a time past what a Date holds
- * would make every read that formats it throw.
+ * The latest `ts` a chapters event may carry: 2^47 ms, well inside what a
+ * ULID holds (2^48 - 1). A write stamps after the latest event (`stampAfter`),
+ * so an event at the ceiling still leaves every later id room to encode its
+ * time; and a time past what a Date holds would make every read that
+ * formats it throw.
  */
-export const MAX_CHAPTERS_TS = 2 ** 48 - 1;
+export const MAX_CHAPTERS_TS = 2 ** 47;
 
 /** A chapters event's `ts`: an integer from 0 to MAX_CHAPTERS_TS. */
 const isChaptersTs = (ts: unknown): boolean =>
