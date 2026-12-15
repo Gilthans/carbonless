@@ -125,7 +125,8 @@ export const ONE_CARD_PER_FILE: PageCards;
 ### Task 2: The page's read
 
 **Files:**
-- Modify: `src/shared/chapters.ts`, `src/shared/types.ts` (`ReviewView.chapters`), `src/server/chapters/review.ts`, `src/server/session.ts` (the three review reads), `src/server/app.ts` (the route), `src/server/agent/host.ts` only if `splitting` isn't reachable from the session
+- Create: `src/server/chapters/page.ts` (the split as the page reads it, beside `view.ts`)
+- Modify: `src/shared/chapters.ts`, `src/shared/types.ts` (`ReviewView.chapters`), `src/server/chapters/review.ts` (`page`, `has`) and `types.ts` (`ChaptersTarget`, what the source needs for a viewed head), `src/server/session.ts` (the three review reads), `src/server/app.ts` (the route), `src/server/agent/host.ts` only if `splitting` isn't reachable from the session
 - Test: `src/server/chapters/review.test.ts`, `src/server/app.chapters.test.ts` (new), `src/server/session.test.ts`
 
 **Interfaces:**
@@ -181,6 +182,7 @@ class ReviewChapters {
 - **A patch set with no chapters event of its own** whose predecessor has a split answers the computed carry, as step 1's `read()` does, and writes nothing. A viewed head answers the same carry from the latest patch set, with the maps the since view of that head uses (`Session.#sinceAnswer`'s `traced.layoutMaps`); with no interdiff every row is unplaced.
 - The review's answer must not get slower for a review with no chapters ref: `has()` reads the ref's tip (one read, shared with `rev`) and folds only when there is a ref, cached by tip. It never computes a carry.
 - A hold of the page read holds only rows `readSplit` kept (changed rows of that snapshot, each in one chapter).
+- **A read that fails says so:** a carry that can't be computed (`ChaptersCarryError`, step 1) is the route's error answer, with its one sentence and nothing of its cause; never `{ split: null }`, which would read as no split. A session that is behind still answers its own head's split.
 
 - [ ] **Step 1:** Tests. `review.test.ts`: `page()` of a review with no ref is null and creates no ref; of a split, the chapters in order with numbers, subchapters nested, each text's `by` and `patchset`, holds half-open, `revision` the review's; an earlier patch set's split after a push is what it was when that patch set ended (an edit made on patch set 2 doesn't show on 1); a pushed head that is no patch set yet gives the carry with `patchset: null`, the kept rows in their chapters, and the ref's tip unchanged; the same head once a mark started its patch set gives the same holds, stored; a first-review head with no patch set gives null. `app.chapters.test.ts`: the route's answers above; `patchset=abc` and a `head` that is no OID are 400. `session.test.ts`: `review()` carries `chapters: {rev: "", split: false}` before a split and `{rev: <tip>, split: true}` after; a cutoff session has no `chapters`; the review read of a review with no chapters ref runs no extra git process (count the calls, as the storage tests do).
 - [ ] **Step 2:** Implement.

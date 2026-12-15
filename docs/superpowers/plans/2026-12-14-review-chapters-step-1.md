@@ -52,7 +52,11 @@
 | `src/server/chapters/fold.ts` | The fold per patch set, and the read rules against a diff |
 | `src/server/chapters/entries.ts` | The tools' file entries to rows; inclusive ranges; packing |
 | `src/server/chapters/store.ts` | The chapters ref: read, append, revision |
-| `src/server/chapters/review.ts` | `ReviewChapters`: read, the four writes, the carry at a patch set's start |
+| `src/server/chapters/review.ts` | `ReviewChapters`, the class: read, the four writes, the carry at a patch set's start, the context of a read or a write, one fold per tip |
+| `src/server/chapters/types.ts` | Its views, check, inputs and source (`ChaptersSource`), and the three errors (`ChaptersHeadError`, `ChaptersRefusedError`, `ChaptersCarryError`) |
+| `src/server/chapters/view.ts` | What a read answers: the split of a patch set as a view, the check, the chapters' numbers |
+| `src/server/chapters/writes.ts` | The four writes as builders of events (set, place, text, arrange), every fault of a call, and whether a write changes anything |
+| `src/server/chapters/counts.ts` | A chapter's lines, reviewed and crossed off, from the review's marks |
 | `src/server/chapters/carry.ts` | Kept and Between |
 | `src/server/chapters/guide.ts`, `guide.md` | The default guide and the reviewer's own |
 | `src/server/mcp/chaptersTools.ts` | The six tools' registrations |
@@ -238,9 +242,9 @@ Rules: `whole` takes every changed row of the file, the file-level row included.
 ### Task 4: The store, `ReviewChapters` and the session
 
 **Files:**
-- Create: `src/server/chapters/store.ts`, `src/server/chapters/review.ts`
-- Modify: `src/server/session.ts` (`Session.chapters`, built where `#glossary` is), `src/server/glossary/store.ts` (exports its definition cleaner as `cleanDefinition`)
-- Test: `src/server/chapters/store.test.ts`, `src/server/chapters/review.test.ts` (a real repo and session, as the session's own tests build them)
+- Create: `src/server/chapters/store.ts`, `src/server/chapters/review.ts` with `types.ts`, `view.ts`, `writes.ts` and `counts.ts` beside it (one file was too large to hold: the class stays in `review.ts`)
+- Modify: `src/server/session.ts` (`Session.chapters`, built where `#glossary` is), `src/server/glossary/store.ts` (exports its definition cleaner as `cleanDefinition`), `src/server/review/compact.ts` (`EVENT_REF`)
+- Test: `src/server/chapters/store.test.ts`, `src/server/chapters/review.test.ts` (a real repo and session, as the session's own tests build them), `src/server/chapters/review.source.test.ts` (a fake `ChaptersSource`, for what a real repo can't be made to do: a carry past the limits, a source that fails), `src/server/review/compact.test.ts`
 
 **Interfaces:**
 - Consumes: Tasks 1 to 3; `RefStore.appendBuilt`, `readEventsAt`, `tip`; `newEvent`; `stampAfter` (`src/server/agent/store.ts`, as `GlossaryStore` stamps); `cleanName`, `cleanDefinition`; `Session.#writeOn`, `#snapshot`, `coverage`; `progressFile`'s way of reading a file's marked lines (`src/server/agent/host.ts`).
@@ -557,6 +561,6 @@ The forged-event e2e tests of the spec's "Tests" come with step 2, when a page f
 
 ## After the tasks (the coordinator)
 
-1. A whole-branch review, then the PR ("Fixes CAR-536", "Part of CAR-34", "Part of CAR-36") out of draft once CI's full suite is green.
+1. A whole-branch review, then the PR ("Fixes CAR-536"; the epic and the invariant's ticket as "Related to CAR-34" and "Related to CAR-36", since the release-note check wants the tickets a description links with Fixes or Part of to be the title's) out of draft once CI's full suite is green.
 2. A branch instance, and a split made through the tools by a real agent: a small PR first, then a large one (spec "The guide"). What they show (time, calls, refusals met, lines left unplaced, where the guide or a description misled) goes to CAR-509, and a fault in a description is fixed here.
 3. The ready report to the owner with the instance's link and what to try.
