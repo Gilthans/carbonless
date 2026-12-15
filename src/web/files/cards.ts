@@ -8,6 +8,9 @@ export type CardId = string & { readonly __card: unique symbol };
 /** A file's only card, on a page that shows each file once. */
 export const fileCard = (index: number): CardId => String(index) as CardId;
 
+/** A card's section's DOM id (`getElementById`; never a raw selector). */
+export const cardDomId = (card: CardId) => `file-${card}`;
+
 /** What the page knows of its cards: today the identity both ways. */
 export interface PageCards {
 	/**

@@ -88,7 +88,12 @@ import {
 	sameAddress,
 	withAddress,
 } from "./address";
-import { type CardId, ONE_CARD_PER_FILE, type PageCards } from "./cards";
+import {
+	type CardId,
+	cardDomId,
+	ONE_CARD_PER_FILE,
+	type PageCards,
+} from "./cards";
 import {
 	type Comparison,
 	useComparison,
@@ -288,18 +293,34 @@ function FilesSheet(props: {
  * opening or closing, a bar wrapping) holds the file in view until the page
  * next scrolls, which picks it afresh.
  * What it reports of a section is `keyOf`'s: the page's, its card
- * (`data-card`); by default its file's index.
+ * (`data-card`); without one, its file's index. A section it answers
+ * undefined for is skipped. `keyOf` is read when the observer is made, not
+ * as one of the effect's dependencies, so it must be the same function on
+ * every render: a stable, module-level one (a new one would go unseen
+ * until `sections`, the band or `active` change).
  */
-export function useCurrentFile<K = number>(
+export function useCurrentFile(
 	container: RefObject<HTMLElement | null>,
 	sections: string,
 	top: number,
 	active: boolean,
-	keyOf: (section: HTMLElement) => K = fileIndexOf as (
-		section: HTMLElement,
-	) => K,
-) {
-	const [current, setCurrent] = useState<K | null>(null);
+): readonly [number | null, (key: number | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf: (section: HTMLElement) => K | undefined,
+): readonly [K | null, (key: K | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf?: (section: HTMLElement) => K | undefined,
+): readonly [K | number | null, (key: K | number | null) => void] {
+	const read = keyOf ?? fileIndexOf;
+	const [current, setCurrent] = useState<K | number | null>(null);
 	// The visual viewport's pan (iOS's keyboard): the stack sits that lower.
 	const pan = visualTop.use();
 	const band = top + pan;
@@ -325,12 +346,17 @@ export function useCurrentFile<K = number>(
 			was.sections === sections &&
 			was.pan === pan &&
 			was.top !== top;
-		const visible = new Set<K>();
+		const visible = new Set<K | number>();
 		// The first in the page's order (fileOrder), not the lowest index.
-		const firstVisible = () =>
-			[...root.querySelectorAll<HTMLElement>("[data-file-index]")]
-				.map(keyOf)
-				.find((key) => visible.has(key));
+		const firstVisible = () => {
+			for (const el of root.querySelectorAll<HTMLElement>(
+				"[data-file-index]",
+			)) {
+				const key = read(el);
+				if (key !== undefined && visible.has(key)) return key;
+			}
+			return undefined;
+		};
 		heldAt.current = null;
 		const onScroll = () => {
 			if (heldAt.current === null || window.scrollY === heldAt.current) return;
@@ -342,7 +368,8 @@ export function useCurrentFile<K = number>(
 		const observer = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
-					const key = keyOf(entry.target as HTMLElement);
+					const key = read(entry.target as HTMLElement);
+					if (key === undefined) continue;
 					if (entry.isIntersecting) visible.add(key);
 					else visible.delete(key);
 				}
@@ -374,7 +401,7 @@ export function useCurrentFile<K = number>(
 			heldAt.current = null;
 		};
 	}, [container, sections, band, active]);
-	const set = useCallback((key: K | null) => {
+	const set = useCallback((key: K | number | null) => {
 		heldAt.current = null;
 		setCurrent(key);
 	}, []);
@@ -630,10 +657,13 @@ function FilesSkeleton() {
 /** A file section's index (`data-file-index`). */
 const fileIndexOf = (section: HTMLElement) => Number(section.dataset.fileIndex);
 
-/** A card's section's card (`data-card`). */
-const cardOf = (section: HTMLElement) => section.dataset.card as CardId;
+/** A card's section's card (`data-card`); undefined on a section without one. */
+const cardOf = (section: HTMLElement): CardId | undefined => {
+	const card = section.dataset.card;
+	return card === undefined ? undefined : (card as CardId);
+};
 
-const sectionOf = (card: CardId) => document.getElementById(`file-${card}`);
+const sectionOf = (card: CardId) => document.getElementById(cardDomId(card));
 
 const headerOf = (card: CardId) =>
 	sectionOf(card)?.querySelector<HTMLElement>(":scope > header") ?? null;
@@ -1319,8 +1349,8 @@ export function FilesPage() {
 		}
 		setOpenOnArrival(null);
 		const file = landingFile(data.files, { path: openOnArrival.path });
-		const card = file && cards.cardFor(file.index);
-		if (card) openAlone(card, false);
+		const card = file ? cards.cardFor(file.index) : undefined;
+		if (card !== undefined) openAlone(card, false);
 	}, [openOnArrival, data]);
 	/** A card picked (its file in the tree): open it alone and bring its header to the top. */
 	const select = (card: CardId) => {
@@ -1335,7 +1365,7 @@ export function FilesPage() {
 	/** A file picked in the tree: its first card. */
 	const selectFile = (index: number) => {
 		const card = cards.cardFor(index);
-		if (card) select(card);
+		if (card !== undefined) select(card);
 	};
 	/** The verdict a move-on brought into view ignores clicks until then. */
 	const [verdictGuard, setVerdictGuard] = useState<number | undefined>();
@@ -1425,7 +1455,7 @@ export function FilesPage() {
 		// not mark it unseen. Its marks wait until a moment after it is in
 		// place, risen (a long file can take a while to close).
 		const nextCard = cards.cardFor(next.index);
-		if (!nextCard) return;
+		if (nextCard === undefined) return;
 		const key = keyOf(nextCard);
 		setMovedOn({ key, until: performance.now() + MOVE_ON_MAX_MS });
 		// The page scrolls there smoothly (smoothScroll.ts) as it rises.
@@ -1478,8 +1508,8 @@ export function FilesPage() {
 		openGoneAt?.path !== goneOpen.path
 	) {
 		const now = gone.find((g) => g.path === goneOpen.path);
-		const nowCard = now && cards.cardFor(now.index);
-		const key = nowCard ? keyOf(nowCard) : null;
+		const nowCard = now ? cards.cardFor(now.index) : undefined;
+		const key = nowCard === undefined ? null : keyOf(nowCard);
 		setOpen(key);
 		setGoneOpen({ key, path: now?.path });
 	}
@@ -1606,17 +1636,20 @@ export function FilesPage() {
 		// line as any file's does (CAR-515), or it opens at its top.
 		const { file, gone: goneFile } = target;
 		// The card that shows the line (the file's first without one); none:
-		// as a path not in this diff.
+		// as a path not in this diff. A moved line's number counts on another
+		// commit, not this diff (landing.ts): the file's first card.
 		const landedIndex = file?.index ?? goneFile?.index;
-		const card =
+		const landedCard =
 			landedIndex === undefined
 				? undefined
-				: cards.cardFor(landedIndex, search.side, search.line);
+				: search.moved
+					? cards.cardFor(landedIndex)
+					: cards.cardFor(landedIndex, search.side, search.line);
 		landingSeq.current += 1;
 		setLanding({
 			...search,
-			index: card === undefined ? null : (landedIndex ?? null),
-			card,
+			index: landedCard === undefined ? null : (landedIndex ?? null),
+			card: landedCard,
 			seq: landingSeq.current,
 		});
 		// The pick goes to the link's line once it shows (DiffBody), if any.
@@ -1640,21 +1673,21 @@ export function FilesPage() {
 			resetScroll: false,
 			state: ownState(),
 		});
-		if (!card) return;
+		if (landedCard === undefined) return;
 		if (goneFile) {
 			// With a line, its body scrolls there (DiffBody), as any file's.
-			if (search.line === undefined) openAlone(card, false);
-			else openOnly(card);
+			if (search.line === undefined) openAlone(landedCard, false);
+			else openOnly(landedCard);
 			return;
 		}
 		if (!file) return;
-		setCurrent(card);
+		setCurrent(landedCard);
 		// The tree marks and unfolds a link's file; a reload's or Back's
 		// leaves the tree as the reader had it (folds, the file in view).
-		if (fromOutside) openInTree(card);
+		if (fromOutside) openInTree(landedCard);
 		anchor.current = null;
 		setAwaitingFinish(null);
-		setOpen(keyOf(card));
+		setOpen(keyOf(landedCard));
 	}, [
 		active,
 		data,
@@ -1742,7 +1775,7 @@ export function FilesPage() {
 		});
 		if (!hit) return;
 		const card = cardOfHit(hit);
-		if (!card) return;
+		if (card === undefined) return;
 		const isOpen = openCard === card;
 		if (hit.side === "path" || hit.side === "oldPath") {
 			if (isOpen) scrollTo(card);
@@ -2119,7 +2152,7 @@ export function FilesPage() {
 		if (plan.unhide) setEyesOnly(false);
 		// Its file's first card: a row knows its line, not its side.
 		const card = plan.open === null ? undefined : cards.cardFor(plan.open);
-		if (card && card !== openCard) openOnly(card);
+		if (card !== undefined && card !== openCard) openOnly(card);
 		if (plan.request) {
 			threadFocus.request({ ...plan.request, scope: comparisonKey });
 		}

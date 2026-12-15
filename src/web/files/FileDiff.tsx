@@ -79,7 +79,7 @@ import {
 	sideBySide,
 } from "../viewSettings";
 import { FAILED_TIP, WAITING_TIP } from "./ClusterControls";
-import { type CardId, fileCard } from "./cards";
+import { type CardId, cardDomId, fileCard } from "./cards";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
@@ -1573,7 +1573,7 @@ export function FileDiff(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${card}`}
+			id={cardDomId(card)}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-card={card}
 			data-file-index={file.index}
@@ -2552,7 +2552,7 @@ export function GoneFile(props: {
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${card}`}
+			id={cardDomId(card)}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-card={card}
 			// Its rows take a selection's actions as any file's (codeSpan.ts):

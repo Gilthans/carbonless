@@ -69,10 +69,11 @@ function boxOf(el: Element): { top: number; bottom: number } {
 export function selectorsOf(el: Element): string[] {
 	const section = el.closest("[data-file-index]");
 	// By its card: two cards of one file both carry its index (CAR-537).
-	const card = section?.getAttribute("data-card");
-	const fileSel = card
-		? `[data-card="${CSS.escape(card)}"]`
-		: `[data-file-index="${section?.getAttribute("data-file-index")}"]`;
+	const card = section?.getAttribute("data-card") ?? null;
+	const fileSel =
+		card !== null
+			? `[data-card="${CSS.escape(card)}"]`
+			: `[data-file-index="${section?.getAttribute("data-file-index")}"]`;
 	if (el.matches("[data-file-index]")) return [fileSel];
 	const old = el.getAttribute("data-old-no");
 	const nu = el.getAttribute("data-new-no");

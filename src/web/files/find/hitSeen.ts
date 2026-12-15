@@ -1,4 +1,4 @@
-import { type CardId, fileCard } from "../cards";
+import { type CardId, cardDomId, fileCard } from "../cards";
 import { viewBarOver } from "../viewBar";
 import type { Hit } from "./findInPr";
 
@@ -14,7 +14,7 @@ export const findBarElement = () =>
  * painted current is another hit (a search still trailing the typed term).
  */
 function paintedHit(hit: Hit, card: CardId): Element | null {
-	const section = document.getElementById(`file-${card}`);
+	const section = document.getElementById(cardDomId(card));
 	if (!section) return null;
 	if (hit.side === "path" || hit.side === "oldPath")
 		return section.querySelector(
