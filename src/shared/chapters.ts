@@ -66,6 +66,16 @@ const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 const n = (count: number): string => count.toLocaleString("en-US");
 
+/**
+ * Untrusted text in a message: its first 40 characters, quoted, control
+ * and bidirectional characters escaped.
+ */
+const quoted = (text: string): string =>
+	JSON.stringify(text.slice(0, 40)).replace(
+		/[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+	);
+
 /** "a title of 121 characters: at most 120", or null. */
 function length(
 	what: string,
@@ -110,7 +120,7 @@ export function chaptersProblem(input: {
 		const byId = new Map<string, (typeof chapters)[number]>();
 		for (const c of chapters) {
 			if (!LOWER_ULID.test(c.id)) {
-				return `a chapter id that is not a lowercase ULID: ${JSON.stringify(c.id.slice(0, 40))}`;
+				return `a chapter id that is not a lowercase ULID: ${quoted(c.id)}`;
 			}
 			if (byId.has(c.id)) return `the chapter id ${c.id} twice`;
 			byId.set(c.id, c);
@@ -128,7 +138,7 @@ export function chaptersProblem(input: {
 			if (c.parent !== undefined) {
 				const parent = byId.get(c.parent);
 				if (!parent || c.parent === c.id) {
-					return `chapter ${c.id} under ${c.parent}, which is not in the list`;
+					return `chapter ${c.id} under ${quoted(c.parent)}, which is not in the list`;
 				}
 				if (parent.parent !== undefined) {
 					return `chapter ${c.id} under ${c.parent}, itself a subchapter: two levels at most`;

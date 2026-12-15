@@ -66,7 +66,10 @@ export interface PatchsetChapters {
 	split: RawSplit | null;
 	/** How many chapters events the patch set has of its own. */
 	own: number;
-	/** Whether one of them is its `chapters-carried`. */
+	/**
+	 * Whether its carry applied: its first `chapters-carried`, from its
+	 * predecessor, onto a split (false for no carry, or one skipped).
+	 */
 	carried: boolean;
 }
 
@@ -83,7 +86,10 @@ interface State {
 	corrections: number;
 	/** path → side → chapter → rows. */
 	rows: Map<string, Record<Side, Map<string, LineRanges>>>;
-	/** chapter → its files in the order they first appeared → test. */
+	/**
+	 * chapter → its files in the order they first appeared → the test
+	 * mark (sticky while the chapter holds a row of the file).
+	 */
 	files: Map<string, Map<string, boolean>>;
 }
 
@@ -137,16 +143,29 @@ function contested(byKey: ReadonlyMap<string, LineRanges>): LineRanges {
 	return twice;
 }
 
+/** The chapters that can hold rows: in the tree, with no subchapters. */
+function holders(chapters: readonly ChapterState[]): Set<string> {
+	const parents = new Set(
+		chapters.flatMap((c) => (c.parent !== null ? [c.parent] : [])),
+	);
+	return new Set(chapters.map((c) => c.id).filter((id) => !parents.has(id)));
+}
+
 /**
  * Gives each claimed row to its chapter (`""`: to none), the event's
  * order irrelevant; a row claimed for two is held by none (and loses the
- * chapter it had). A claim for a chapter `known` rejects is skipped.
+ * chapter it had). A claim for a chapter that can't hold rows (not in
+ * the tree, or with subchapters) is skipped: its rows stay where they
+ * were. The test mark: a file's part in a chapter is test code once an
+ * event places rows of it there with `test`, and stays so while the
+ * chapter holds a row of the file. Returns whether a group named a
+ * chapter that can hold rows, or none (`null`).
  */
 function place(
 	state: State,
 	groups: readonly { chapter: string | null; files: readonly FileHold[] }[],
-): void {
-	const known = new Set(state.chapters.map((c) => c.id));
+): boolean {
+	const can = holders(state.chapters);
 	const claims = claimsOf(groups);
 	for (const [path, sides] of claims.rows) {
 		let held = state.rows.get(path);
@@ -158,33 +177,40 @@ function place(
 			const byKey = sides[side];
 			if (byKey.size === 0) continue;
 			const twice = contested(byKey);
-			const holders = held[side];
+			const holding = held[side];
 			const take = (rows: LineRanges) => {
 				if (rows.length === 0) return;
-				for (const [ch, r] of holders) {
+				for (const [ch, r] of holding) {
 					const left = minus(r, rows);
-					if (left.length > 0) holders.set(ch, left);
-					else holders.delete(ch);
+					if (left.length > 0) holding.set(ch, left);
+					else holding.delete(ch);
 				}
 			};
 			take(twice);
 			for (const [key, r] of byKey) {
-				if (key !== NONE && !known.has(key)) continue;
+				if (key !== NONE && !can.has(key)) continue;
 				const rows = minus(r, twice);
 				if (rows.length === 0) continue;
 				take(rows);
 				if (key === NONE) continue;
-				const had = holders.get(key);
-				holders.set(key, had ? union(had, rows) : rows);
+				const had = holding.get(key);
+				holding.set(key, had ? union(had, rows) : rows);
 				let files = state.files.get(key);
 				if (!files) {
 					files = new Map();
 					state.files.set(key, files);
 				}
-				files.set(path, claims.test.get(key)?.get(path) ?? false);
+				const marked = claims.test.get(key)?.get(path) === true;
+				files.set(path, marked || files.get(path) === true);
 			}
 		}
+		// A chapter that holds no row of the file any more loses its mark.
+		for (const [ch, files] of state.files) {
+			if (files.get(path) !== true) continue;
+			if (!held.old.has(ch) && !held.new.has(ch)) files.set(path, false);
+		}
 	}
+	return groups.some((g) => g.chapter === null || can.has(g.chapter));
 }
 
 /** Takes every row a chapter holds away from it. */
@@ -357,16 +383,31 @@ function apply(
 		}
 		case "rows-placed":
 			if (!state) return null;
-			place(state, e.moves);
+			// A placement that names no chapter that can hold rows changes
+			// nothing, and is no correction.
+			if (!place(state, e.moves)) return state;
 			break;
 	}
 	if (state && e.by === "human") state.corrections++;
 	return state;
 }
 
-/** Events by `(ts, id)`. */
-const byTsId = (a: CrbEvent, b: CrbEvent): number =>
-	a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/**
+ * Events by `(ts, id, JSON)`, as the progress fold orders them: two
+ * different events with one id sort the same in any read order.
+ */
+function byTsIdJson(a: Keyed, b: Keyed): number {
+	return (
+		a.e.ts - b.e.ts ||
+		(a.e.id < b.e.id ? -1 : a.e.id > b.e.id ? 1 : 0) ||
+		(a.json < b.json ? -1 : a.json > b.json ? 1 : 0)
+	);
+}
+
+interface Keyed {
+	e: ChaptersEvent;
+	json: string;
+}
 
 /** By snapshot id. `patchsets` in any order; a patch set's predecessor is the one with the next lower number. */
 export function foldChapters(
@@ -374,21 +415,32 @@ export function foldChapters(
 	patchsets: readonly Pick<PatchsetRecord, "number" | "revision">[],
 ): Map<string, PatchsetChapters> {
 	const revisions = new Set(patchsets.map((p) => p.revision));
-	const own = new Map<string, Map<string, ChaptersEvent>>();
+	const keyed = new Map<string, Keyed[]>();
 	for (const e of events) {
 		if (!isChaptersEvent(e) || !revisions.has(e.patchset)) continue;
-		let list = own.get(e.patchset);
+		let list = keyed.get(e.patchset);
 		if (!list) {
-			list = new Map();
-			own.set(e.patchset, list);
+			list = [];
+			keyed.set(e.patchset, list);
 		}
-		// A repeated id applies once.
-		if (!list.has(e.id)) list.set(e.id, e);
+		list.push({ e, json: JSON.stringify(e) });
+	}
+	// Sorted, then the first of each id applies (a repeat, once).
+	const own = new Map<string, ChaptersEvent[]>();
+	for (const [revision, list] of keyed) {
+		const seen = new Set<string>();
+		own.set(
+			revision,
+			list
+				.sort(byTsIdJson)
+				.filter(({ e }) => !seen.has(e.id) && seen.add(e.id) !== undefined)
+				.map(({ e }) => e),
+		);
 	}
 	const out = new Map<string, PatchsetChapters>();
 	let prev = null as { state: State | null; revision: string } | null;
 	for (const ps of [...patchsets].sort((a, b) => a.number - b.number)) {
-		const mine = [...(own.get(ps.revision)?.values() ?? [])].sort(byTsId);
+		const mine = own.get(ps.revision) ?? [];
 		let state: State | null = prev?.state ? startFrom(prev.state) : null;
 		// Only the first carry, only from the predecessor, only onto a split;
 		// wherever it sorts, it applies before the patch set's other events.
@@ -439,9 +491,11 @@ export interface SplitRead {
  * row of the diff, each once.
  */
 export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
-	const ids = new Set(raw.chapters.map((c) => c.id));
+	// A chapter id listed twice reads once: the first.
+	const ids = new Set<string>();
+	const tree = raw.chapters.filter((c) => !ids.has(c.id) && ids.add(c.id));
 	const parents = new Set(
-		raw.chapters.flatMap((c) => (c.parent !== null ? [c.parent] : [])),
+		tree.flatMap((c) => (c.parent !== null ? [c.parent] : [])),
 	);
 	const canHold = (id: string) => ids.has(id) && !parents.has(id);
 	// path → side → chapter → rows, cut to the diff.
@@ -492,7 +546,7 @@ export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
 	}
 	const holds = new Map<string, FileHold[]>();
 	let placed = 0;
-	for (const c of raw.chapters) {
+	for (const c of tree) {
 		if (!canHold(c.id)) continue;
 		const files: FileHold[] = [];
 		for (const [path, test] of order.get(c.id) ?? []) {
@@ -526,7 +580,7 @@ export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
 		});
 	}
 	return {
-		chapters: raw.chapters.map((c) => ({ ...c })),
+		chapters: tree.map((c) => ({ ...c })),
 		overview: raw.overview,
 		overviewBy: raw.overviewBy,
 		flow: raw.flow.map((s) =>

@@ -98,6 +98,20 @@ describe("chaptersProblem", () => {
 		).toMatch(/must be top level/);
 	});
 
+	it("quotes an untrusted id or parent, cut short", () => {
+		const evil = `x\n\u202e${"y".repeat(100_000)}`;
+		const parent = chaptersProblem({
+			chapters: [chapter(1, { parent: evil })],
+		});
+		expect(parent).toBe(
+			`chapter ${id(1)} under "x\\n\\u202e${"y".repeat(37)}", which is not in the list`,
+		);
+		const bad = chaptersProblem({ chapters: [chapter(1, { id: evil })] });
+		expect(bad).toBe(
+			`a chapter id that is not a lowercase ULID: "x\\n\\u202e${"y".repeat(37)}"`,
+		);
+	});
+
 	it("is null for a tree at every limit exactly", () => {
 		const chapters = Array.from({ length: CHAPTER_LIMITS.chapters }, (_, i) =>
 			chapter(i, {

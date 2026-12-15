@@ -281,6 +281,90 @@ describe("resolveEntries", () => {
 		]);
 	});
 
+	it("two entries of one file: test if either says so", () => {
+		expect(
+			one([
+				{ path: "c.ts", new: [[1, 1]], test: true },
+				{ path: "c.ts", new: [[2, 2]] },
+			]).holds,
+		).toEqual([
+			{ chapter: A, files: [{ path: "c.ts", new: [[1, 3]], test: true }] },
+		]);
+	});
+
+	it("a test that is not a boolean is a bad entry", () => {
+		const r = one([
+			{ path: "c.ts", whole: true, test: "yes" } as unknown as FileEntry,
+		]);
+		expect(r.holds).toEqual([]);
+		expect(r.unmatched.map((u) => u.why)).toEqual(["bad-entry"]);
+	});
+
+	it("rest on the old side leaves the call's other entries and the held rows", () => {
+		const r = resolveEntries(
+			[
+				{ chapter: A, files: [{ path: "a.ts", rest: true }] },
+				{ chapter: B, files: [{ path: "a.ts", old: [[12, 12]] }] },
+			],
+			rows,
+			new Map([
+				[
+					"a.ts",
+					{
+						old: [] as LineRanges,
+						new: [
+							[10, 20],
+							[30, 35],
+						] as LineRanges,
+					},
+				],
+			]),
+		);
+		expect(r.holds).toEqual([
+			{ chapter: A, files: [{ path: "a.ts", old: [[13, 14]] }] },
+			{ chapter: B, files: [{ path: "a.ts", old: [[12, 13]] }] },
+		]);
+		const held = resolveEntries(
+			[{ chapter: A, files: [{ path: "a.ts", rest: true }] }],
+			rows,
+			new Map([
+				["a.ts", { old: [[12, 13]] as LineRanges, new: [] as LineRanges }],
+			]),
+		);
+		expect(held.holds).toEqual([
+			{
+				chapter: A,
+				files: [
+					{
+						path: "a.ts",
+						old: [[13, 14]],
+						new: [
+							[10, 20],
+							[30, 35],
+						],
+					},
+				],
+			},
+		]);
+	});
+
+	it("1,000 runs are one hold, 2,000 two, 2,001 three", () => {
+		const runs = (n: number): LineRanges =>
+			Array.from({ length: n }, (_, i) => [2 * i + 1, 2 * i + 2]);
+		for (const [n, holds] of [
+			[1000, 1],
+			[2000, 2],
+			[2001, 3],
+		] as const) {
+			expect(packHold("p", { old: [], new: runs(n) }, false)).toHaveLength(
+				holds,
+			);
+			expect(packHold("p", { old: runs(n), new: [] }, false)).toHaveLength(
+				holds,
+			);
+		}
+	});
+
 	it("a side of 1,001 runs is packed into two holds of the path", () => {
 		const runs: LineRanges = Array.from({ length: 1001 }, (_, i) => [
 			2 * i + 1,
@@ -350,5 +434,9 @@ describe("fileLines", () => {
 			whole: true,
 			lines: 0,
 		});
+		// The new side whole but not the old: not whole.
+		expect(
+			fileLines("a.ts", { old: [[12, 14]], new: [[10, 20]] }, all),
+		).toEqual({ path: "a.ts", old: [[12, 13]], new: [[10, 19]], lines: 12 });
 	});
 });

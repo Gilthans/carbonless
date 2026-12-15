@@ -691,3 +691,427 @@ describe("readSplit", () => {
 		expect(r.unplaced).toContainEqual({ path: "b.ts", new: [[2, 3]] });
 	});
 });
+
+describe("foldChapters: the rules the review settled (CAR-536)", () => {
+	const at = (e: CrbEvent, eid: string, ts: number) =>
+		({ ...e, id: eid, ts }) as CrbEvent;
+	const E1 = "01jg0000000000000000000001";
+	const E2 = "01jg0000000000000000000002";
+
+	it("same ts: the larger id applies last, in either read order", () => {
+		const s0 = set([]);
+		const to1 = at(
+			placed([{ chapter: id(1), files: [{ path: "b.ts", new: [[1, 2]] }] }]),
+			E2,
+			5_000_000,
+		);
+		const to2 = at(
+			placed([{ chapter: id(2), files: [{ path: "b.ts", new: [[1, 2]] }] }]),
+			E1,
+			5_000_000,
+		);
+		for (const list of [
+			[s0, to1, to2],
+			[s0, to2, to1],
+		]) {
+			expect(holdsOf(split1(list))).toEqual({
+				[id(1)]: [{ path: "b.ts", new: [[1, 2]] }],
+			});
+		}
+	});
+
+	it("two different events with one id: the same result in either order", () => {
+		const s0 = set([]);
+		const text = ev("chapter-text", { chapter: id(1), title: "T" }, "human");
+		const other = set([], [chapter(5)]);
+		for (const ts of [s0.ts, s0.ts + 1]) {
+			const a = at(other, s0.id, ts);
+			expect(fold([s0, a, text])).toEqual(fold([a, s0, text]));
+		}
+		// At one ts the JSON decides; at a lower ts, that event is kept.
+		const low = at(other, s0.id, s0.ts - 1);
+		const kept = fold([s0, low, text]).get(PS1)?.split;
+		expect(kept?.chapters.map((c) => c.id)).toEqual([id(5)]);
+	});
+
+	it("a text keeps the patch set it was written on", () => {
+		const out = fold([
+			set([]),
+			ev("chapter-text", { chapter: id(1), title: "On 1" }, "human"),
+			ev(
+				"chapter-text",
+				{ chapter: id(2), title: "On 2", patchset: PS2 },
+				"human",
+			),
+		]);
+		const two = out.get(PS2)?.split;
+		expect(two?.chapters[0]?.titleBy.patchset).toBe(1);
+		expect(two?.chapters[1]?.titleBy.patchset).toBe(2);
+		expect(two?.setBy.patchset).toBe(1);
+	});
+
+	it("who wrote the overview, an intro, and a kept chapter's texts", () => {
+		const s = split1([
+			set([]),
+			ev("chapter-text", { chapter: "overview", overview: "O" }, "human"),
+			ev("chapter-text", { chapter: id(2), intro: "I" }, "human"),
+			ev("chapters-arranged", {
+				chapters: [{ id: id(2) }, { id: id(1), title: "New 1" }],
+			}),
+		]);
+		expect(s.overview).toBe("O");
+		expect(s.overviewBy.by).toBe("human");
+		expect(s.flowBy.by).toBe("ai");
+		const [two, one] = s.chapters;
+		expect(two?.introBy.by).toBe("human");
+		expect(two?.titleBy.by).toBe("ai");
+		expect(two?.titleBy.ts).toBe(s.setBy.ts);
+		expect(one?.titleBy.ts).toBeGreaterThan(s.setBy.ts);
+		expect(one?.introBy.ts).toBe(s.setBy.ts);
+	});
+
+	it("closed and housekeeping: from a set, and off when an arrange leaves them off", () => {
+		const s = split1([
+			set(
+				[],
+				[chapter(1, { closed: true }), chapter(2, { housekeeping: true })],
+			),
+		]);
+		expect(s.chapters.map((c) => [c.closed, c.housekeeping])).toEqual([
+			[true, false],
+			[false, true],
+		]);
+		const t = split1([
+			set(
+				[],
+				[chapter(1, { closed: true }), chapter(2, { housekeeping: true })],
+			),
+			ev("chapters-arranged", { chapters: [{ id: id(1) }, { id: id(2) }] }),
+		]);
+		expect(t.chapters.map((c) => [c.closed, c.housekeeping])).toEqual([
+			[false, false],
+			[false, false],
+		]);
+	});
+
+	it("a deleted chapter's rows don't come back with its id", () => {
+		const s = split1([
+			set([{ chapter: id(2), files: [{ path: "b.ts", new: [[1, 4]] }] }]),
+			ev("chapters-arranged", { chapters: [{ id: id(1) }] }),
+			ev("chapters-arranged", {
+				chapters: [{ id: id(1) }, { id: id(2), title: "Again" }],
+			}),
+		]);
+		expect(s.holds).toEqual([]);
+	});
+
+	it("an event of another type with the set's id doesn't hide the set", () => {
+		const s0 = set([]);
+		const marks = {
+			...newEvent("line-marks", "dan", {
+				patchset: PS1,
+				files: [
+					{ path: "a.ts", marks: [{ state: "reviewed", new: [[10, 11]] }] },
+				],
+			}),
+			id: s0.id,
+			ts: s0.ts - 1,
+		} as CrbEvent;
+		expect(fold([marks, s0]).get(PS1)?.split?.chapters).toHaveLength(2);
+	});
+
+	describe("a chapter that has subchapters holds no rows", () => {
+		const tree = [chapter(1), chapter(2, { parent: id(1) }), chapter(3)];
+		// Made in the order they apply (each event's ts is the next).
+		const start = () =>
+			set(
+				[{ chapter: id(3), files: [{ path: "a.ts", new: [[10, 20]] }] }],
+				tree,
+			);
+		const flat = () =>
+			ev("chapters-arranged", {
+				chapters: [{ id: id(1) }, { id: id(3) }],
+			});
+
+		it("a placement to it moves nothing and is no correction, nor after the subchapters go", () => {
+			const s = split1([
+				start(),
+				placed([
+					{ chapter: id(1), files: [{ path: "a.ts", new: [[10, 15]] }] },
+				]),
+				flat(),
+			]);
+			expect(holdsOf(s)).toEqual({
+				[id(3)]: [{ path: "a.ts", new: [[10, 20]] }],
+			});
+			// The arrange by the ai is none; the placement moved nothing.
+			expect(s.corrections).toBe(0);
+		});
+
+		it("nor a set's holds", () => {
+			const s = split1([
+				set(
+					[
+						{ chapter: id(1), files: [{ path: "b.ts", new: [[1, 4]] }] },
+						{ chapter: id(2), files: [{ path: "a.ts", new: [[10, 11]] }] },
+					],
+					tree,
+				),
+				flat(),
+			]);
+			expect(holdsOf(s)).toEqual({});
+		});
+
+		it("nor a carry's", () => {
+			const out = fold([
+				start(),
+				ev("chapters-carried", {
+					patchset: PS2,
+					from: PS1,
+					holds: [{ chapter: id(1), files: [{ path: "b.ts", new: [[1, 4]] }] }],
+				}),
+				ev(
+					"chapters-arranged",
+					{ chapters: [{ id: id(1) }, { id: id(3) }], patchset: PS2 },
+					"ai",
+				),
+			]);
+			expect(out.get(PS2)?.split?.holds).toEqual([]);
+		});
+	});
+
+	it("a human placement counts as a correction only when a move applied", () => {
+		const unknown = [
+			set([]),
+			placed([{ chapter: id(9), files: [{ path: "b.ts", new: [[1, 2]] }] }]),
+		];
+		expect(split1(unknown).corrections).toBe(0);
+		const none = [
+			set([]),
+			placed([{ chapter: null, files: [{ path: "b.ts", new: [[1, 2]] }] }]),
+		];
+		expect(split1(none).corrections).toBe(1);
+		const mixed = [
+			set([]),
+			placed([
+				{ chapter: id(9), files: [{ path: "b.ts", new: [[1, 2]] }] },
+				{ chapter: id(2), files: [{ path: "b.ts", new: [[2, 3]] }] },
+			]),
+		];
+		expect(split1(mixed).corrections).toBe(1);
+	});
+
+	describe("the test mark sticks while the chapter holds rows of the file", () => {
+		const start = set([
+			{
+				chapter: id(1),
+				files: [{ path: "a.test.ts", new: [[1, 40]], test: true }],
+			},
+		]);
+		const testOf = (s: RawSplit, chapter: string) =>
+			holdsOf(s)[chapter]?.find((f) => f.path === "a.test.ts")?.test === true;
+
+		it("a placement without test keeps it", () => {
+			const s = split1([
+				start,
+				placed([
+					{ chapter: id(1), files: [{ path: "a.test.ts", new: [[40, 41]] }] },
+				]),
+			]);
+			expect(holdsOf(s)[id(1)]).toEqual([
+				{ path: "a.test.ts", new: [[1, 41]], test: true },
+			]);
+		});
+
+		it("a file that left the chapter comes back without it", () => {
+			const aways: { chapter: string | null; files: FileHold[] }[][] = [
+				// moved to another chapter, to none, or held by none (contested)
+				[{ chapter: id(2), files: [{ path: "a.test.ts", new: [[1, 40]] }] }],
+				[{ chapter: null, files: [{ path: "a.test.ts", new: [[1, 40]] }] }],
+				[
+					{ chapter: id(1), files: [{ path: "a.test.ts", new: [[1, 40]] }] },
+					{ chapter: id(2), files: [{ path: "a.test.ts", new: [[1, 40]] }] },
+				],
+			];
+			for (const away of aways) {
+				const s = split1([
+					start,
+					placed(away),
+					placed([
+						{ chapter: id(1), files: [{ path: "a.test.ts", new: [[5, 6]] }] },
+					]),
+				]);
+				expect(testOf(s, id(1))).toBe(false);
+			}
+		});
+
+		it("a file that keeps a row keeps it", () => {
+			const s = split1([
+				start,
+				placed([
+					{ chapter: id(2), files: [{ path: "a.test.ts", new: [[1, 39]] }] },
+				]),
+			]);
+			expect(testOf(s, id(1))).toBe(true);
+		});
+
+		it("rows moved to another chapter take it only when that event says so, or that chapter's part has it", () => {
+			const move = (test: boolean) =>
+				placed([
+					{
+						chapter: id(2),
+						files: [
+							{ path: "a.test.ts", new: [[1, 5]], ...(test ? { test } : {}) },
+						],
+					},
+				]);
+			expect(testOf(split1([start, move(false)]), id(2))).toBe(false);
+			expect(testOf(split1([start, move(true)]), id(2))).toBe(true);
+			const marked = split1([
+				set([
+					{
+						chapter: id(1),
+						files: [{ path: "a.test.ts", new: [[1, 40]], test: true }],
+					},
+					{
+						chapter: id(2),
+						files: [{ path: "a.test.ts", new: [[40, 41]], test: true }],
+					},
+				]),
+				move(false),
+			]);
+			expect(testOf(marked, id(2))).toBe(true);
+		});
+
+		it("one hold of a repeated path with test marks the file (fold and read)", () => {
+			const s = split1([
+				set([
+					{
+						chapter: id(1),
+						files: [
+							{ path: "b.ts", new: [[1, 2]] },
+							{ path: "b.ts", new: [[2, 3]], test: true },
+						],
+					},
+				]),
+			]);
+			expect(holdsOf(s)[id(1)]).toEqual([
+				{ path: "b.ts", new: [[1, 3]], test: true },
+			]);
+			const forged: RawSplit = {
+				...s,
+				holds: [
+					{
+						chapter: id(1),
+						files: [
+							{ path: "b.ts", new: [[1, 2]], test: true },
+							{ path: "b.ts", new: [[2, 3]] },
+						],
+					},
+				],
+			};
+			expect(readSplit(forged, rows).holds.get(id(1))).toEqual([
+				{ path: "b.ts", new: [[1, 3]], test: true },
+			]);
+		});
+
+		it("a carry starts from its own holds", () => {
+			const out = fold([
+				start,
+				ev("chapters-carried", {
+					patchset: PS2,
+					from: PS1,
+					holds: [
+						{ chapter: id(1), files: [{ path: "a.test.ts", new: [[1, 9]] }] },
+					],
+				}),
+			]);
+			expect(out.get(PS2)?.split?.holds).toEqual([
+				{ chapter: id(1), files: [{ path: "a.test.ts", new: [[1, 9]] }] },
+			]);
+		});
+	});
+});
+
+describe("readSplit on a forged split", () => {
+	const base = (): RawSplit => split1([set([])]);
+
+	it("a hold of a chapter the tree lacks leaves its rows unplaced", () => {
+		const r = readSplit(
+			{
+				...base(),
+				holds: [{ chapter: id(9), files: [{ path: "b.ts", new: [[1, 4]] }] }],
+			},
+			rows,
+		);
+		expect(r.holds.has(id(9))).toBe(false);
+		expect(r.unplaced).toContainEqual({ path: "b.ts", new: [[1, 4]] });
+		expect(r.placed).toBe(0);
+	});
+
+	it("a path twice in one chapter's files is one file", () => {
+		const r = readSplit(
+			{
+				...base(),
+				holds: [
+					{
+						chapter: id(1),
+						files: [
+							{ path: "b.ts", new: [[1, 2]] },
+							{ path: "a.ts", new: [[10, 11]] },
+							{ path: "b.ts", new: [[3, 4]] },
+						],
+					},
+				],
+			},
+			rows,
+		);
+		expect(r.holds.get(id(1))).toEqual([
+			{
+				path: "b.ts",
+				new: [
+					[1, 2],
+					[3, 4],
+				],
+			},
+			{ path: "a.ts", new: [[10, 11]] },
+		]);
+	});
+
+	it("a chapter with no rows has an empty entry", () => {
+		const r = readSplit(base(), rows);
+		expect(r.holds.get(id(1))).toEqual([]);
+		expect(r.holds.get(id(2))).toEqual([]);
+	});
+
+	it("a chapter id listed twice reads once", () => {
+		const one = base();
+		const r = readSplit(
+			{
+				...one,
+				chapters: [
+					...one.chapters,
+					{ ...(one.chapters[0] as ChapterState), title: "Again" },
+				],
+				holds: [
+					{
+						chapter: id(1),
+						files: [
+							{ path: "c.bin", old: [[0, 1]] },
+							{ path: "b.ts", new: [[1, 2]] },
+						],
+					},
+				],
+			},
+			rows,
+		);
+		expect(r.chapters.map((c) => [c.id, c.title])).toEqual([
+			[id(1), "Chapter 1"],
+			[id(2), "Chapter 2"],
+		]);
+		expect(r.placed).toBe(1);
+		expect(r.placed + r.unplaced.reduce((n, f) => n + lineCount(f), 0)).toBe(
+			r.total,
+		);
+	});
+});

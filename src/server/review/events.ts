@@ -955,15 +955,21 @@ export function newEvent<T extends CrbEventType>(
 
 /** Throws unless the event follows the write rules and readers would keep it. */
 /**
- * The longest `line-marks`, `marks-carried`, `cluster-layout` or
- * `layout-carried` event a writer writes (JSON bytes).
+ * The longest `line-marks`, `marks-carried`, `cluster-layout`,
+ * `layout-carried` or chapters event (CAR-34) a writer writes (JSON
+ * bytes).
  */
-const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+export const MAX_EVENT_BYTES = 4 * 1024 * 1024;
 const SIZE_CAPPED = new Set<CrbEvent["type"]>([
 	"line-marks",
 	"marks-carried",
 	"cluster-layout",
 	"layout-carried",
+	"chapters-set",
+	"chapter-text",
+	"chapters-arranged",
+	"rows-placed",
+	"chapters-carried",
 ]);
 
 export function validateForWrite(e: CrbEvent): void {
@@ -2444,10 +2450,13 @@ function parseHoldFiles(raw: unknown): FileHold[] | null {
 	return out;
 }
 
-/** `[{chapter, files}]`, `chapter` a lowercase ULID (or null where `allowNull`). */
+/**
+ * `[{chapter, files}]`, `chapter` a lowercase ULID. A move (`"move"`)
+ * may name null (to none) and names at least one file.
+ */
 function parseGroups(
 	raw: unknown,
-	allowNull: boolean,
+	kind: "hold" | "move",
 ): { chapter: string | null; files: FileHold[] }[] | null {
 	if (!Array.isArray(raw)) return null;
 	const out: { chapter: string | null; files: FileHold[] }[] = [];
@@ -2455,13 +2464,13 @@ function parseGroups(
 		if (!isObj(g)) return null;
 		const { chapter } = g;
 		if (
-			!(chapter === null && allowNull) &&
+			!(chapter === null && kind === "move") &&
 			(typeof chapter !== "string" || !LOWER_ULID.test(chapter))
 		) {
 			return null;
 		}
 		const files = parseHoldFiles(g.files);
-		if (!files) return null;
+		if (!files || (kind === "move" && files.length === 0)) return null;
 		out.push({ chapter, files });
 	}
 	return out;
@@ -2482,7 +2491,7 @@ function parseChaptersEvent(
 	if (!isStr(patchset)) return null;
 	if (raw.type === "chapters-carried") {
 		if (base.by !== "auto" || !isStr(raw.from)) return null;
-		const holds = parseGroups(raw.holds, false) as ChapterHolds[] | null;
+		const holds = parseGroups(raw.holds, "hold") as ChapterHolds[] | null;
 		if (!holds || chaptersProblem({ ranges: holdRanges(holds) })) return null;
 		return {
 			...base,
@@ -2506,7 +2515,7 @@ function parseChaptersEvent(
 			const chapters = parseChapterList(raw.chapters, "required") as
 				| ChapterEntry[]
 				| null;
-			const holds = parseGroups(raw.holds, false) as ChapterHolds[] | null;
+			const holds = parseGroups(raw.holds, "hold") as ChapterHolds[] | null;
 			if (typeof overview !== "string" || !flow || !chapters || !holds) {
 				return null;
 			}
@@ -2587,7 +2596,7 @@ function parseChaptersEvent(
 			};
 		}
 		case "rows-placed": {
-			const moves = parseGroups(raw.moves, true);
+			const moves = parseGroups(raw.moves, "move");
 			if (!moves || moves.length === 0) return null;
 			if (chaptersProblem({ ranges: holdRanges(moves) })) return null;
 			return { ...base, by, type: "rows-placed", patchset, moves, ...agent };

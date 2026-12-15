@@ -4,6 +4,7 @@ import {
 	type CrbEvent,
 	isActivity,
 	isChaptersEvent,
+	MAX_EVENT_BYTES,
 	newEvent,
 	parseEventLines,
 	serializeCommitMessage,
@@ -351,6 +352,55 @@ describe("chapters events", () => {
 			}
 		});
 
+		it("each rule of the parser on its own", () => {
+			const hold = { chapter: null, files: [{ path: "a", new: [[1, 2]] }] };
+			// A set's or a carry's hold never names null.
+			dropped({ ...set(), holds: [hold] });
+			dropped({ ...carried(), holds: [hold] });
+			// closed and housekeeping are true or absent.
+			dropped({
+				...set(),
+				chapters: [{ id: id(1), title: "T", intro: "", closed: { a: 1 } }],
+			});
+			dropped({
+				...set(),
+				chapters: [{ id: id(1), title: "T", intro: "", housekeeping: "yes" }],
+			});
+			// Texts are strings.
+			dropped({ ...set(), overview: 3 });
+			dropped({ ...set(), overview: { a: 1 } });
+			const overview = { ...text(), chapter: "overview", title: undefined };
+			dropped({ ...overview, overview: 3 });
+			dropped({ ...text(), intro: 3 });
+			// A chapter-text's overview and flow have the set's limits.
+			expect(read({ ...overview, overview: "o".repeat(3000) })).toHaveLength(1);
+			dropped({ ...overview, overview: "o".repeat(3001) });
+			dropped({
+				...overview,
+				flow: Array.from({ length: 31 }, () => ({ step: "s" })),
+			});
+			dropped({ ...overview, flow: [{ step: "s".repeat(121) }] });
+			// "overview" takes no title or intro, and needs a text.
+			dropped({ ...overview, overview: "O", title: "T" });
+			dropped({ ...overview, overview: "O", intro: "I" });
+			dropped(overview);
+			// A mark key on a flow step, or on a hold or move group itself.
+			dropped({ ...set(), flow: [{ step: "s", state: "reviewed" }] });
+			dropped({ ...set(), holds: [{ ...set().holds[0], reviewed: true }] });
+			dropped({ ...placed(), moves: [{ ...placed().moves[0], lines: 1 }] });
+			// A rows-placed moves something: one move at least, each with a file.
+			dropped({ ...placed(), moves: [] });
+			dropped({ ...placed(), moves: [{ chapter: id(1), files: [] }] });
+			dropped({
+				...placed(),
+				moves: [{ chapter: null, files: [] }, placed().moves[0]],
+			});
+			// A set's or a carry's hold with no files stays (a chapter emptied).
+			expect(
+				read({ ...set(), holds: [{ chapter: id(1), files: [] }] }),
+			).toHaveLength(1);
+		});
+
 		it("a chapters-set with no chapters but texts or holds", () => {
 			const empty = { ...set(), chapters: [], flow: [], holds: [] };
 			expect(read({ ...empty, overview: "" })).toHaveLength(1);
@@ -394,6 +444,49 @@ describe("chapters events", () => {
 			expect(() =>
 				validateForWrite({ ...set(), overview: "o".repeat(3001) } as CrbEvent),
 			).toThrow("an overview of 3,001 characters: at most 3,000");
+		});
+
+		it("refuses a rows-placed move with no files", () => {
+			expect(() =>
+				validateForWrite({
+					...placed(),
+					moves: [{ chapter: id(1), files: [] }],
+				} as CrbEvent),
+			).toThrow("Refusing to write an invalid rows-placed event");
+		});
+
+		it("refuses each type over the size cap, by name, and writes one at it", () => {
+			// A path long enough to bring the JSON to the cap exactly; no
+			// chapters limit counts a path's length.
+			const at = (e: ChaptersEvent, extra: number): CrbEvent => {
+				const withPath = (path: string) =>
+					JSON.parse(
+						JSON.stringify(e).replace('"src/a.ts"', JSON.stringify(path)),
+					) as CrbEvent;
+				const size = Buffer.byteLength(JSON.stringify(withPath("")));
+				return withPath("p".repeat(MAX_EVENT_BYTES - size + extra));
+			};
+			for (const e of [set(), placed(), carried()]) {
+				expect(Buffer.byteLength(JSON.stringify(at(e, 0)))).toBe(
+					MAX_EVENT_BYTES,
+				);
+				expect(() => validateForWrite(at(e, 0))).not.toThrow();
+				expect(() => validateForWrite(at(e, 1))).toThrow(
+					`Refusing to write a ${e.type} event over its size cap`,
+				);
+				// Read back as written: the cap is the writer's, as for line-marks.
+				expect(read(at(e, 1))).toHaveLength(1);
+			}
+			// The other two carry no path: over the cap only through a chapter id run long.
+			for (const e of [text(), arranged()]) {
+				const huge = {
+					...e,
+					patchset: "p".repeat(MAX_EVENT_BYTES),
+				} as CrbEvent;
+				expect(() => validateForWrite(huge)).toThrow(
+					`Refusing to write a ${e.type} event over its size cap`,
+				);
+			}
 		});
 
 		it("refuses a mark field", () => {
