@@ -115,6 +115,7 @@ export function definitionDom(
 	t.innerHTML = `<div>${html}</div>`;
 	const root = t.content.firstElementChild as HTMLElement;
 	const doc = root.ownerDocument;
+	const namedLinks: [Element, CodeRef][] = [];
 	// A named link: its checked ref, never an address. A marker address
 	// the text wrote itself (no nonce it could know) is its text.
 	for (const a of named ? root.querySelectorAll("a[href]") : []) {
@@ -139,6 +140,7 @@ export function definitionDom(
 		link.setAttribute(FILE_REF, JSON.stringify(ref));
 		link.append(...a.childNodes);
 		a.replaceWith(link);
+		namedLinks.push([link, ref]);
 	}
 	// Raw HTML images the sanitizer kept (https): their alt text too.
 	for (const img of root.querySelectorAll("img")) {
@@ -151,6 +153,16 @@ export function definitionDom(
 		strong.append(...h.childNodes);
 		p.append(strong);
 		h.replaceWith(p);
+	}
+	if (named) {
+		// A named link with no text (an empty label, an image's, a nested
+		// link the parser closed it before): the checked target is its text.
+		for (const [link, ref] of namedLinks) {
+			if (!link.textContent?.trim()) {
+				link.replaceChildren(doc.createTextNode(refText(ref)));
+			}
+		}
+		scrubMarkers(root, named);
 	}
 	// A link the sanitizer took the href from (relative, unsafe): its text.
 	// (A named link has none either: its ref is all it carries.)
@@ -175,6 +187,49 @@ export function definitionDom(
 		);
 	}
 	return root;
+}
+
+/** A checked ref as text: `path:line` or `path:start-end`. */
+const refText = (ref: CodeRef): string =>
+	ref.start === undefined
+		? ref.path
+		: ref.end !== undefined && ref.end > ref.start
+			? `${ref.path}:${ref.start}-${ref.end}`
+			: `${ref.path}:${ref.start}`;
+
+/**
+ * What is left of this render's marker addresses anywhere in the output
+ * (text a raw `<textarea>` held, an attribute), as the ref's own
+ * `path:line`: no placeholder survives the render.
+ */
+function scrubMarkers(
+	root: HTMLElement,
+	named: { nonce: string; refs: CodeRef[] },
+): void {
+	const marker = new RegExp(
+		`https?://${MARK_HOST.replace(/\./g, "\\.")}/${named.nonce}/([0-9]+)`,
+		"gi",
+	);
+	const swap = (s: string) =>
+		s.replace(marker, (_, at: string) => {
+			const ref = named.refs[Number(at)];
+			return ref ? refText(ref) : "";
+		});
+	const walker = root.ownerDocument.createTreeWalker(
+		root,
+		NodeFilter.SHOW_TEXT,
+	);
+	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+		const text = n as Text;
+		if (text.data.includes(named.nonce)) text.data = swap(text.data);
+	}
+	for (const el of root.querySelectorAll("*")) {
+		for (const attr of [...el.attributes]) {
+			if (attr.value.includes(named.nonce)) {
+				el.setAttribute(attr.name, swap(attr.value));
+			}
+		}
+	}
 }
 
 /** The few entities a definition's text plausibly holds, and numeric ones. */

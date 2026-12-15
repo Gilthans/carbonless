@@ -5,6 +5,9 @@ import { type CodeRef, codeLinkSearch } from "../agent/codeLinks";
 import { useCodeLinkRouter } from "../agent/useCodeLinkRouter";
 import { definitionDom, definitionLine, FILE_REF } from "./definition";
 
+/** A commit id: the only `commit` a file link carries. */
+const OID = /^[0-9a-f]{40}$/;
+
 /**
  * A definition as the card and the panel show it (CAR-335, Markdown since
  * CAR-357): definitionDom's sanitized Markdown, drawn as React elements
@@ -50,7 +53,10 @@ export function GlossaryText(props: {
 			if (named && ref.end !== undefined && ref.end > search.line) {
 				search = { ...search, end: ref.end };
 			}
-			if (commit) search = { ...search, moved: true, commit };
+			// Only a commit id: anything else is ignored.
+			if (commit && OID.test(commit)) {
+				search = { ...search, moved: true, commit };
+			}
 		}
 		const href = search ? links.href(search) : "";
 		if (!search || !href) return children;

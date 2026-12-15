@@ -157,9 +157,13 @@ describe("ChapterText", () => {
 		expect(screen.queryByTestId("glossary-agent-mark")).toBeNull();
 		cleanup();
 		show(ai("text"), OLD_HEAD);
-		expect(
-			(await screen.findByTestId("chapter-text-patchset")).textContent,
-		).toBe("PS 1");
+		const chip = await screen.findByTestId("chapter-text-patchset");
+		expect(chip.textContent).toBe("PS 1");
+		// Named, and focusable for its tooltip (keyboard and touch).
+		expect(screen.getByRole("img", { name: "Written on patch set 1" })).toBe(
+			chip,
+		);
+		expect(chip.tabIndex).toBe(0);
 	});
 
 	it("untrusted text: nothing runs, no address or attribute of it survives", async () => {
@@ -172,6 +176,21 @@ describe("ChapterText", () => {
 					'<div title="t" class="fixed inset-0" id="x">styled</div>',
 					`[<b onmouseover="alert(6)">bold</b>](${FILE}:2) [![pic](${FILE}:1)](${FILE}:3)`,
 					"[a](https://crb-ref.invalid/00/0)",
+					// Raw-text containers: none may show the placeholder address.
+					...[
+						"textarea",
+						"title",
+						"style",
+						"script",
+						"xmp",
+						"noscript",
+						"iframe",
+						"noembed",
+						"noframes",
+						"select",
+					].map((tag) => `<${tag}>[in ${tag}](${FILE}:4)</${tag}>`),
+					`<!-- [in a comment](${FILE}:4) -->`,
+					`<plaintext>[in plaintext](${FILE}:4)`,
 				].join("\n\n"),
 			),
 		);
@@ -182,12 +201,17 @@ describe("ChapterText", () => {
 		);
 		// Only the page's own icons carry a style.
 		expect(container.querySelectorAll("[style]:not(svg)")).toHaveLength(0);
-		// Only the checked links: the two named ones, with the router's hrefs.
-		expect(fileLinks().map((l) => l.getAttribute("href"))).toEqual([
+		// Only checked links: the named ones, with the router's hrefs (a
+		// container the parser reads as markup may hold one to line 4).
+		const hrefs = fileLinks().map((l) => l.getAttribute("href"));
+		expect(hrefs.slice(0, 2)).toEqual([
 			"/r/RV1/files?path=src%2Fa.ts&line=2&side=RIGHT",
 			"/r/RV1/files?path=src%2Fa.ts&line=3&side=RIGHT",
 		]);
-		expect(container.querySelectorAll("a").length).toBe(2);
+		for (const href of hrefs.slice(2)) {
+			expect(href).toBe("/r/RV1/files?path=src%2Fa.ts&line=4&side=RIGHT");
+		}
+		expect(container.querySelectorAll("a").length).toBe(hrefs.length);
 	});
 
 	it("a title-like line and bidi characters stay inside the text, isolated from the page's words", async () => {

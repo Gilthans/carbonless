@@ -62,10 +62,7 @@ export interface FlowStep {
 	chapter?: string;
 }
 
-/**
- * A text of a split as the page reads it, and who wrote it on which patch set.
- * @public
- */
+/** A text of a split as the page reads it, and who wrote it on which patch set. */
 export interface TextOf {
 	text: string;
 	by: "human" | "ai";

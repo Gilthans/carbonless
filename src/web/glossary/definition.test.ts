@@ -223,11 +223,40 @@ describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
 		expect(dom.querySelector(`a[${FILE_REF}]`)?.textContent).toBe("x‮");
 	});
 
+	it("a named link with no text of its own reads as its checked target", () => {
+		expect(
+			refs(
+				[
+					"[](src/a.ts:3)",
+					"[   ](src/a.ts:4-6)",
+					"[![](https://e.example/i.png)](src/a.ts:5)",
+					'[<a href="https://e.example">in</a>](src/a.ts:7)',
+				].join(" "),
+			).map(([text, ref]) => [text, ref]),
+		).toEqual([
+			["src/a.ts:3", { path: "src/a.ts", start: 3, end: 3 }],
+			["src/a.ts:4-6", { path: "src/a.ts", start: 4, end: 6 }],
+			["src/a.ts:5", { path: "src/a.ts", start: 5, end: 5 }],
+			["src/a.ts:7", { path: "src/a.ts", start: 7, end: 7 }],
+		]);
+	});
+
+	it("no placeholder address survives, even as text a raw textarea held", () => {
+		const dom = named("foo <textarea>[x](src/a.ts:1)</textarea> bar");
+		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
+		expect(dom.textContent).toContain("src/a.ts:1");
+	});
+
 	it("a glossary definition renders as it does without the option", () => {
 		const text =
 			"[foldBook](src/a.ts:12), `src/a.ts:3` and [ext](https://example.com)";
 		const today = definitionDom(text, PATHS);
-		expect(today.innerHTML).toBe(definitionDom(text, PATHS, {}).innerHTML);
+		// As the glossary rendered it before named links (the commit before
+		// chapters' text).
+		const before =
+			'<p>foldBook, <a data-crb-ref="{&quot;path&quot;:&quot;src/a.ts&quot;,&quot;start&quot;:3,&quot;end&quot;:3}"><code>src/a.ts:3</code></a> and <a href="https://example.com/" target="_blank" rel="noreferrer noopener">ext</a></p>\n';
+		expect(today.innerHTML).toBe(before);
+		expect(definitionDom(text, PATHS, {}).innerHTML).toBe(before);
 		expect(
 			[...today.querySelectorAll(`a[${FILE_REF}]`)].map((a) => a.textContent),
 		).toEqual(["src/a.ts:3"]);

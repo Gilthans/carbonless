@@ -13,6 +13,7 @@ import { openGlossary } from "../glossary/drawerStore";
 import { AgentMark } from "../glossary/GlossaryCard";
 import { GlossaryText } from "../glossary/GlossaryText";
 import { useGlossaryIndex } from "../glossary/useGlossaryIndex";
+import { Tooltip } from "../Tooltip";
 
 const OID = /^[0-9a-f]{40}$/;
 
@@ -46,11 +47,32 @@ export function ChapterText(props: {
 			{(text.by === "ai" || commit) && (
 				<span className="flex shrink-0 items-center gap-1 text-xs text-muted">
 					{text.by === "ai" && <AgentMark small />}
-					{commit && (
-						<span data-testid="chapter-text-patchset">PS {text.patchset}</span>
-					)}
+					{commit && <PatchSetChip patchset={text.patchset} />}
 				</span>
 			)}
 		</div>
+	);
+}
+
+/** "PS n": the patch set a text was written on, when it is not the one shown. */
+function PatchSetChip(props: { patchset: number }) {
+	const tip = `Written on patch set ${props.patchset}`;
+	return (
+		<Tooltip content={tip} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={tip}
+					data-testid="chapter-text-patchset"
+					// Focusable so keyboard and touch users get the tip.
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					className="inline-flex rounded-full focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					PS {props.patchset}
+				</span>
+			)}
+		</Tooltip>
 	);
 }
