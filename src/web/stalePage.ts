@@ -42,7 +42,7 @@ export function ownPageEntry(doc: Document = document): string | null {
 const RELOADED = "crb:stale-reload";
 
 /** The server build this tab reloaded for; null: none, or unreadable. */
-export function reloadedFor(): string | null {
+function reloadedFor(): string | null {
 	try {
 		return window.sessionStorage.getItem(RELOADED);
 	} catch {
