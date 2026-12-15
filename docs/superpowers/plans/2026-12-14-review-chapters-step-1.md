@@ -48,7 +48,7 @@
 | File | Responsibility |
 |---|---|
 | `src/shared/chapters.ts` | `CHAPTER_LIMITS`, the stored shapes (`ChapterEntry`, `FileHold`, `ChapterHolds`, `FlowStep`), `chaptersProblem` |
-| `src/server/chapters/rows.ts` | A diff's changed rows per file, in the diff's order |
+| `src/shared/chapterRows.ts` | A diff's changed rows per file, in the diff's order, and the linear range helpers. Shared: step 2's page computes the same rows in the browser |
 | `src/server/chapters/fold.ts` | The fold per patch set, and the read rules against a diff |
 | `src/server/chapters/entries.ts` | The tools' file entries to rows; inclusive ranges; packing |
 | `src/server/chapters/store.ts` | The chapters ref: read, append, revision |
@@ -102,7 +102,7 @@ export type ChaptersEvent = ChaptersSetEvent | ChapterTextEvent | ChaptersArrang
 export const isChaptersEvent: (e: CrbEvent) => e is ChaptersEvent;
 ```
 
-Tree rules that `chaptersProblem` and the parser share: ids are unique lowercase ULIDs; at most 100 entries; a `parent` names another entry of the same list that has no parent itself (two levels); `housekeeping` is on at most one entry, which has no parent. A title, where given, is 1 to 120 characters. `ranges` is the event's total of `old` and `new` ranges. A `chapters-set` with no chapters has an empty `overview`, `flow` and `holds` (it removes the split).
+Tree rules that `chaptersProblem` and the parser share: ids are unique lowercase ULIDs; at most 100 entries; a `parent` names another entry of the same list that has no parent itself (two levels); `housekeeping` is on at most one entry, which has no parent. A title, where given, is 1 to 120 characters. `ranges` is the event's total of `old` and `new` ranges. A `chapters-set` with no chapters has an empty `overview`, `flow` and `holds` (it removes the split). A `rows-placed` has at least one move, and each move at least one file. The five types are size-capped like their neighbours (`SIZE_CAPPED`): the limits alone don't bound an event's bytes, since a path has no limit (a set at every limit with 200-character paths measured 4.9 MB).
 
 - [ ] **Step 1: Write the failing tests.** `chapters.test.ts`: `chaptersProblem` names each limit with what was sent ("101 chapters: at most 100", "a title of 121 characters: at most 120", an empty title, an intro of 2,001, an overview of 3,001, 31 flow steps, a step of 121, 20,001 ranges), a third level, an unknown parent, a repeated id, two housekeeping chapters, a housekeeping subchapter; null for a tree at every limit exactly. `events.chapters.test.ts`, each through `parseEventLines(serializeCommitMessage("s", [e]))`:
   - each of the five types round-trips unchanged (an `ai` one with its `agent`, `rows-placed` with a `chapter: null` move, a hold with `test: true`, a path that repeats in one chapter's files);
@@ -116,15 +116,15 @@ Tree rules that `chaptersProblem` and the parser share: ids are unique lowercase
 ### Task 2: The fold and the read rules
 
 **Files:**
-- Create: `src/server/chapters/rows.ts`, `src/server/chapters/fold.ts`
-- Test: `src/server/chapters/fold.test.ts`, `src/server/chapters/fold.property.test.ts`
+- Create: `src/shared/chapterRows.ts`, `src/server/chapters/fold.ts`
+- Test: `src/shared/chapterRows.test.ts`, `src/server/chapters/fold.test.ts`, `src/server/chapters/fold.property.test.ts`
 
 **Interfaces:**
-- Consumes: Task 1's types; `clusterLines` (`src/server/review/lineMarks.ts`); `Cluster` (`src/shared/types.ts`); `PatchsetRecord` (`src/server/review/fold.ts`).
+- Consumes: Task 1's types; `clusterLines` (moved to shared with the rows, so nothing the page imports reaches a `node:` module; `src/server/review/lineMarks.ts` imports it from there); `Cluster` (`src/shared/types.ts`); `PatchsetRecord` (`src/server/review/fold.ts`).
 - Produces:
 
 ```ts
-// rows.ts
+// src/shared/chapterRows.ts
 export type Side = "old" | "new";
 export interface FileRows {
 	/** The file's rows in the diff's order: its clusters in order, each cluster's old-side lines ascending, then its new-side lines. */
@@ -177,13 +177,15 @@ export interface SplitRead {
 export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead;
 ```
 
-The fold, per patch set in number order (spec "Fold"): patch set 1 starts with no split; a later one starts with its predecessor's ending `chapters`, texts, `setBy` and `corrections`, and no holds; then its own events apply by `(ts, id)`, a repeated id once. Events that are not chapters events, or whose `patchset` the review doesn't have, are skipped.
+The fold, per patch set in number order (spec "Fold"): patch set 1 starts with no split; a later one starts with its predecessor's ending `chapters`, texts, `setBy` and `corrections`, and no holds; then its own events apply by `(ts, id, JSON)`, as the progress fold's do, and the first of each id after that sort is the one kept (so two different events that share an id fold the same in any read order). Events that are not chapters events, or whose `patchset` the review doesn't have, are skipped, before ids are compared: a mark event that carries a chapters event's id can't take its place. The same holds the other way: the progress fold (`orderEvents`) drops chapters events before it keys by id, so one forged into the progress ref with a real event's id can't shadow a reset or a `patchset-started`.
 - `chapters-carried`: only the patch set's first, only with `from` equal to the predecessor's snapshot id, only when the patch set has a split to start from: it sets the holds. Wherever it sorts among the patch set's events, it applies before them.
 - `chapters-set` replaces everything and sets `corrections` to 0; with no chapters it removes the split (null).
-- `chapter-text`, `chapters-arranged`, `rows-placed` on no split are skipped. A human one that applies adds 1 to `corrections`.
+- `chapter-text`, `chapters-arranged`, `rows-placed` on no split are skipped. A human one that applies adds 1 to `corrections` (a `rows-placed` applies when one of its moves is not skipped).
 - `chapter-text` sets the fields it carries and their `TextBy`; one for a chapter the split doesn't have is skipped.
 - `chapters-arranged` sets the tree to its list; an entry with an id the split doesn't have is a new chapter when it has a title (its `intro` defaults to ""), otherwise the whole event is skipped. A chapter left out is deleted with its holds.
-- `rows-placed` gives each row it names to its chapter (`null`: to none), the latest winning; a move to a chapter the split doesn't have is skipped.
+- `rows-placed` gives each row it names to its chapter (`null`: to none), the latest winning; a move to a chapter the split doesn't have, or to one that has subchapters, is skipped (its rows stay where they were).
+- **A chapter that has subchapters holds no rows.** A claim for one is skipped in a set's and a carry's holds too, and an arrange that gives a chapter subchapters drops what it held, so no rows come back to it when the subchapters go.
+- **The test mark is sticky while held.** A file's part in a chapter is test code once an event places rows of that file there with `test: true` (any hold of that path for that chapter in the event), and stays so while the chapter holds a row of the file: a later placement without `test` keeps it. When the chapter holds no row of the file any more, the mark is gone, and a later placement there starts from its own `test`. A `chapters-set` and a `chapters-carried` start from their own holds.
 - In one `chapters-set`, `chapters-carried` or `rows-placed`, a row named for two chapters is held by none (in `rows-placed` it also loses the chapter it had).
 - A flow step's `chapter` that the split doesn't have is kept as stored; `readSplit` drops the link.
 
@@ -192,7 +194,7 @@ The fold, per patch set in number order (spec "Fold"): patch set 1 starts with n
 - [ ] **Step 1: Write the failing tests.** `fold.test.ts`, with literal `DiffRows` and events (no git), one test per rule above, named for it: "patch set 1 starts with no split"; "a set stores the tree, the texts and the holds"; "a set replaces everything"; "a set with no chapters removes the split"; "a text sets only what it carries, and who wrote it"; "an arrange sets the tree, and a chapter left out loses its rows"; "an arrange naming an unknown chapter without a title is skipped"; "a placement moves rows, the latest winning"; "a placement to null takes rows out"; "a row one event gives to two chapters is held by none"; "a file keeps the place it first had; a new file goes last"; "a path that repeats in one chapter is one file" (two holds of 1,000 and 1 ranges read as one file of 1,001); "events apply by (ts, id) in any read order"; "an event for a patch set the review lacks is skipped"; "patch set 2 starts with patch set 1's tree and texts and its carried holds"; "a second chapters-carried is skipped"; "a chapters-carried from another patch set is skipped"; "chapters events but no chapters-carried: no row placed at the start"; "no chapters event at all: the tree with own 0"; "housekeeping is last among the top level"; "corrections count the reviewer's events since the set, across patch sets". `readSplit`: "a row that is no changed row is dropped", "a path the diff lacks is dropped", "rows of a chapter with subchapters are held by none", "held and unplaced rows are every row once", "a file-level row is a row and counts no line", "a flow step keeps its text and loses a link to a chapter that is gone". `diffRows`: "a cluster's removed lines come before its added lines", "a file-level change is old-side line 0".
 - [ ] **Step 2: Write the property test** (`fold.property.test.ts`, fast-check, in the style of `src/shared/layout.property.test.ts` but over generated `DiffRows`, no git): events are generated valid, then some are mutated (a forged `by`, rows outside the diff, a row in two chapters, an unknown chapter or patch set, a deleted parent, `line-marks` and `cluster-state` events mixed in, shuffled order, repeated ids). For every patch set with a split: every held row is a changed row; no row is in two chapters; every holder exists and has no subchapters; held and unplaced are disjoint and their union is every changed row; `foldChapters` and `readSplit` never throw.
 - [ ] **Step 3: Run them.** Expected: FAIL (no such module).
-- [ ] **Step 4: Implement** `rows.ts` and `fold.ts`. Holds are kept per path and side as range sets by chapter (`subtract`, `union` of `lineRanges.ts`).
+- [ ] **Step 4: Implement** `chapterRows.ts` and `fold.ts`. Holds are kept per path and side as range sets by chapter (`subtract`, `union` of `lineRanges.ts`).
 - [ ] **Step 5: Run the tests again,** then `pnpm flake-check src/server/chapters/fold.property.test.ts --runs 5`, then `pnpm verify:fast`. Expected: PASS.
 - [ ] **Step 6: Commit** ("Chapters: the fold and the read rules (CAR-536, CAR-36)").
 
@@ -311,7 +313,7 @@ Behaviour (spec "The agent (MCP)" and "Writing"):
 - **Head.** The review's head is the session's snapshot: the newest patch set, or the PR's head before the first. Every write compares `input.head` with its commit first and throws `ChaptersHeadError` naming the head it is now. `newer` is true when the PR has a head past it that is no patch set yet (the `review` tool's `prHead.newer`).
 - **Numbers.** A top-level chapter's number is its place among the top level without the housekeeping chapter ("1", "2"); a subchapter's is "1.2"; the housekeeping chapter and its subchapters have none. In `SetChaptersInput.flow` a step's `chapter` is such a number; everywhere else it is an id.
 - **`set`:** mints a lowercase ULID per chapter; resolves entries (Task 3); a chapter that has both subchapters and `files` is a fault, and so is a flow step that names a number the call doesn't have. Faults (`twice`, `unmatched`, `limits` from `chaptersProblem` on the cleaned texts) refuse it with `ChaptersRefusedError`, unless `dryRun`, which answers the check with `stored: false`. On a head that has a split it is refused without `replace: true`, saying "This replaces N chapters and M of the reviewer's corrections". Lines in no chapter are accepted and listed in `unplaced`.
-- **`place`:** each move's chapter must exist and have no subchapters; `null` moves rows to Unplaced; `rest` leaves rows a chapter holds. The check describes the split after the move. With no split it is refused.
+- **`place`:** each move's chapter must exist and have no subchapters; `null` moves rows to Unplaced; `rest` leaves rows a chapter holds. The check describes the split after the move. With no split it is refused. An entry whose rows put the event over a limit (a `whole` or `rest` on a file of more than 20,000 runs) is refused with a message that says how to go on: place the file by line ranges, in several calls.
 - **`editText`:** with an id, `title` and `intro`; with `"overview"`, `overview` and `flow` (each step's `chapter` an existing id). Nothing to change, or a field of the other form, is a refusal.
 - **`arrange`:** an item with an `id` is an existing chapter; one without is new and needs a `title`. Every existing chapter is in the list or in `delete`, else it is refused naming the ones in neither. Deleting a chapter, or giving one subchapters, sends its rows to Unplaced.
 - **Starting the patch set.** A write that stores (not a dry run, not refused) first makes the head a patch set when it is none, as an agent's layout edit does (`Session.#writeOn`), and its check says `started: true`. A refused or dry write starts nothing.
@@ -329,7 +331,7 @@ Behaviour (spec "The agent (MCP)" and "Writing"):
   - "a path with a space, a leading dash and non-ASCII letters is matched as text";
   - "no chapters as of a cutoff, as another viewer, or in an earlier review" (`session.chapters` is null);
   - "sync neither pushes nor fetches the chapters ref" (the ref matches none of sync's push or fetch patterns, and a sync after a split leaves the remote without it);
-  - "chapters change no mark and no progress": the review's progress and every cluster's state are equal before and after a set, a place and an arrange, and stay equal with forged events in place: a `line-marks` and a `cluster-state` event appended to the chapters ref, and a `chapters-set` appended to the progress ref;
+  - "chapters change no mark and no progress": the review's progress and every cluster's state are equal before and after a set, a place and an arrange, and stay equal with forged events in place: a `line-marks` and a `cluster-state` event appended to the chapters ref, and a `chapters-set` appended to the progress ref that carries the id of the reviewer's latest reset, and one with the id of the newest `patchset-started` (a fresh id proves nothing: the fold dedupes by id);
   - "the chapters' and Unplaced's lines, reviewed and crossed off add up to the progress read's" (after marking some lines and crossing off a cluster);
   - "after a restart the split reads the same" (a new `Session` on the same clone).
 - [ ] **Step 2: Run them.** Expected: FAIL.
@@ -377,10 +379,11 @@ The rule, exactly (it is the rule that was measured; do not widen it):
 - A `test` mark stays with the file in its chapter.
 
 The wiring:
-- **`carried()`:** the session calls it, awaited, after it adopts a patch set it started (`#adopt`'s callers in `#writeOn` and `#startHook`). It appends one `chapters-carried` by `auto` with `carryHolds` of the predecessor's `readSplit`, the maps from the predecessor to the new snapshot, and both snapshots' `diffRows`; with no interdiff, with empty holds. With no split in the predecessor it writes nothing (no ref appears). Inside `append`'s build it writes nothing when the patch set has a chapters event by then. A failure is logged with `console.warn` and never fails the write that started the patch set.
+- **`carried()`:** the session calls it, awaited, after it adopts a patch set it started (`#adopt`'s callers in `#writeOn` and `#startHook`). It appends one `chapters-carried` by `auto` with `carryHolds` of the predecessor's `readSplit`, the maps from the predecessor to the new snapshot, and both snapshots' `diffRows`; with no interdiff, with empty holds. The holds go through `packHold` (a side of more than 1,000 runs becomes several holds of the path). With no split in the predecessor it writes nothing (no ref appears). Inside `append`'s build it writes nothing when the patch set has a chapters event by then. A failure is logged with `console.warn` and never fails the write that started the patch set.
 - **`read`:** when the head's patch set has no chapters event and its predecessor has a split, it answers the same carry, computed, with `computed: true`, and writes nothing. It chains through consecutive patch sets that have none.
 - **A write** on such a patch set stores the owed `chapters-carried` first, in the same commit, before its own event (`set` replaces everything, so it stores none).
 - A start that misses the call (another machine's, a crash between the two writes, a preset's) is covered by the last two.
+- **A carry that doesn't fit one event** (over 20,000 ranges or the byte cap: a split built by several events can hold more than one event may) stores what fits, chapter by chapter in reading order and file by file, and leaves the rest unplaced. One pure function cuts it (`fitCarry`, beside `carryHolds`), and `read`'s computed carry goes through the same one, so a computed carry and the stored one are always equal and no write is left owing a carry that can never be stored.
 - A viewed head that is no patch set yet (the page's, from step 2) will use the same computed carry. The tools never read one, so this step builds no read of it.
 
 - [ ] **Step 1: Write the failing tests.** `carry.test.ts` (literal rows and `MapHunk`s): "a kept row keeps its chapter"; "a kept row keeps it when lines above shift it"; "a removed line is kept through the base map, and never when the base map is none"; "new rows between two kept rows of a chapter join it"; "between, 175 lines apart"; "between kept rows of two chapters: none"; "below a file's last kept row, all its kept rows in one chapter: none" (and above its first); "beside a kept row no chapter holds: none"; "between two kept rows of a closed-view chapter: none" (and of a subchapter whose parent is closed); "kept rows of a closed-view chapter keep it"; "a new file: none"; "a renamed file keeps its chapter under the new path"; "the file-level row is kept when both sides have it"; "between is read in the diff's order: a cluster's removed rows before its added rows"; "no interdiff: nothing is placed"; "the test mark stays". `review.test.ts`:
@@ -389,6 +392,7 @@ The wiring:
   - "a patch set with no chapters event reads the computed carry, and the read writes nothing" (patch set 2 started through `ReviewService.ensurePatchset` directly; the ref's tip is the same after `read`; `computed` is true);
   - "the first write on it stores the carry first" (a `place` then: the ref gains `chapters-carried` and `rows-placed`, in that order, in one commit);
   - "a carry that fails doesn't fail the mark" (a `ChaptersStore` whose `append` throws);
+  - "a carried side of more than 1,000 runs is packed into several holds"; "a carry over the event's limit stores what fits and leaves the rest unplaced, and the computed read equals the stored one" (`fitCarry` on literal holds, no git);
   - "texts keep who wrote them and on which patch set" (a title written on patch set 1 reads `patchset: 1` on patch set 2).
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement** `carry.ts`, then the wiring.
