@@ -1,8 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { FileHold, PageChapter } from "../../shared/chapters";
-import { fromIndexes, size } from "../../shared/lineRanges";
-import { changeFor, sinceMarkRest, toggleChange } from "../../shared/pieces";
+import { contains, fromIndexes, size, union } from "../../shared/lineRanges";
+import {
+	changeFor,
+	marksOf,
+	sinceMarkRest,
+	toggleChange,
+} from "../../shared/pieces";
 import { reviewProgress } from "../../shared/progress";
 import type {
 	ClusterView,
@@ -13,7 +18,7 @@ import type {
 } from "../../shared/types";
 import { overlayReview, type PendingChange } from "../files/stateSync";
 import { pageSections, type SplitModel, splitModel, UNPLACED } from "./model";
-import { chapter, file, fileLevel, lines, split } from "./modelFixture";
+import { chapter, file, fileLevel, ID, lines, split } from "./modelFixture";
 
 /**
  * The invariant on the page (spec, "The invariant, and how it is
@@ -102,11 +107,40 @@ const filesArb = fc
 		}),
 	);
 
-/** Ranges as a forged event might carry them: any order, overlapping, out of range. */
+/**
+ * Ranges as a forged event might carry them: any order, overlapping, out
+ * of range, and some no range at all (fractional, reversed, huge).
+ */
 const rangesArb = fc.array(
-	fc
-		.tuple(fc.integer({ min: -2, max: 40 }), fc.integer({ min: 0, max: 12 }))
-		.map(([s, n]): [number, number] => [s, s + n]),
+	fc.oneof(
+		{
+			weight: 8,
+			arbitrary: fc
+				.tuple(
+					fc.integer({ min: -2, max: 40 }),
+					fc.integer({ min: 0, max: 12 }),
+				)
+				.map(([s, n]): [number, number] => [s, s + n]),
+		},
+		{
+			weight: 1,
+			arbitrary: fc
+				.integer({ min: 0, max: 40 })
+				.map((s): [number, number] => [s + 0.5, s + 2]),
+		},
+		{
+			weight: 1,
+			arbitrary: fc
+				.integer({ min: 1, max: 40 })
+				.map((s): [number, number] => [s + 3, s]),
+		},
+		{
+			weight: 1,
+			arbitrary: fc
+				.integer({ min: 0, max: 40 })
+				.map((s): [number, number] => [s, 2 ** 53 + 2]),
+		},
+	),
 	{ maxLength: 4 },
 );
 
@@ -128,6 +162,7 @@ const splitArb = fc
 			files: leafArb,
 			subs: fc.array(leafArb, { maxLength: 2 }),
 			housekeeping: fc.boolean(),
+			repeat: fc.constantFrom(false, false, false, true),
 		}),
 		{ maxLength: 4 },
 	)
@@ -135,8 +170,10 @@ const splitArb = fc
 		let n = 0;
 		let housekept = false;
 		const chapters = specs.map((s): PageChapter => {
-			const id = `ch${n++}`;
-			const subs = s.subs.map((files) => chapter(`ch${n++}`, files));
+			// A repeated id: the first chapter's again.
+			const id = s.repeat && n > 0 ? ID("ch0") : ID(`ch${n}`);
+			n++;
+			const subs = s.subs.map((files) => chapter(ID(`ch${n++}`), files));
 			const hk = s.housekeeping && !housekept;
 			housekept ||= hk;
 			return chapter(id, s.files, {
@@ -181,10 +218,39 @@ function owners(m: SplitModel): Map<string, string[]> {
 
 const RUNS = { numRuns: 300, seed: 537 };
 
+/** How often the generators drew each forged shape (each has a floor). */
+function forged(
+	sp: { chapters: PageChapter[] },
+	drawn: Record<string, number>,
+): void {
+	const all = sp.chapters.flatMap((c) => [c, ...(c.chapters ?? [])]);
+	const ranges = all.flatMap((c) =>
+		c.files.flatMap((h) => [...(h.old ?? []), ...(h.new ?? [])]),
+	);
+	const count = (key: string, hit: boolean) => {
+		if (hit) drawn[key] = (drawn[key] ?? 0) + 1;
+	};
+	count(
+		"fractional",
+		ranges.some(([a, b]) => !Number.isInteger(a) || !Number.isInteger(b)),
+	);
+	count(
+		"reversed",
+		ranges.some(([a, b]) => a > b),
+	);
+	count(
+		"huge",
+		ranges.some(([, b]) => b > Number.MAX_SAFE_INTEGER),
+	);
+	count("repeated id", new Set(all.map((c) => c.id)).size < all.length);
+}
+
 describe("chapters model: every changed line in exactly one part", () => {
 	it("whatever the split holds", () => {
+		const drawn: Record<string, number> = {};
 		fc.assert(
 			fc.property(filesArb, splitArb, (files, sp) => {
+				forged(sp, drawn);
 				const m = splitModel(sp, files);
 				const seen = owners(m);
 				let expected = 0;
@@ -229,6 +295,37 @@ describe("chapters model: every changed line in exactly one part", () => {
 				// Nothing names a chapter outside the split but Unplaced.
 				for (const p of sections(m).flatMap((s) => s.parts)) {
 					expect(m.pageOf(p.chapter)).toBeDefined();
+				}
+			}),
+			RUNS,
+		);
+		// Each forged shape was drawn often enough to matter.
+		for (const key of ["fractional", "reversed", "huge", "repeated id"]) {
+			expect(drawn[key] ?? 0, key).toBeGreaterThanOrEqual(20);
+		}
+	});
+
+	it("a part is done exactly when every line it owns is marked and its file-level clusters are", () => {
+		fc.assert(
+			fc.property(filesArb, splitArb, (files, sp) => {
+				const m = splitModel(sp, files);
+				const byKey = new Map(
+					files.flatMap((f) => f.clusters.map((c) => [c.key, c] as const)),
+				);
+				for (const part of sections(m).flatMap((s) => s.parts)) {
+					const marked =
+						part.pieces.every((p) => {
+							const { reviewed, crossed } = marksOf(
+								byKey.get(p.key) as ClusterView,
+							);
+							return contains(union(reviewed, crossed), p.owns);
+						}) &&
+						part.whole.every(
+							(k) => (byKey.get(k) as ClusterView).state !== "unreviewed",
+						);
+					expect(part.counted.done, `${part.chapter} of ${part.index}`).toBe(
+						marked,
+					);
 				}
 			}),
 			RUNS,

@@ -17,14 +17,10 @@ import { diffRows, meet, minus, type Side } from "../../shared/chapterRows";
 import type { FileHold, PageChapter, SplitPage } from "../../shared/chapters";
 import { clusterLines } from "../../shared/clusterLines";
 import { type LineRanges, normalize, size } from "../../shared/lineRanges";
-import { marksOf, pieceState } from "../../shared/pieces";
+import { marksOf, viewOfLines } from "../../shared/pieces";
 import { fileFlags, reviewProgress } from "../../shared/progress";
-import type {
-	ClusterState,
-	ClusterView,
-	FileView,
-	Progress,
-} from "../../shared/types";
+import type { ClusterView, FileView, Progress } from "../../shared/types";
+import { fileLeft } from "../files/fileFinish";
 
 export const UNPLACED = "unplaced";
 
@@ -139,14 +135,18 @@ interface FilePlacement {
 
 const OUT = -1;
 
+/** A chapter id as the address takes it (address.ts: a lowercase ULID). */
+const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
+
 const indexes = new WeakMap<SplitPage, SplitIndex>();
 
 function indexOf(split: SplitPage): SplitIndex {
 	const hit = indexes.get(split);
 	if (hit) return hit;
-	const seen = new Set<string>([UNPLACED]);
+	const seen = new Set<string>();
+	// Only an id the address can name holds rows: a lowercase ULID, once.
 	const fresh = (c: PageChapter) => {
-		if (seen.has(c.id)) return false;
+		if (!LOWER_ULID.test(c.id) || seen.has(c.id)) return false;
 		seen.add(c.id);
 		return true;
 	};
@@ -275,37 +275,31 @@ function reindex(marks: LineRanges, owns: LineRanges): LineRanges {
 }
 
 /**
- * A piece as a cluster to count. Its state is the piece's (pieceState);
- * on a reviewed cluster with lines crossed off it stays reviewed, those
- * lines crossed off in it, unless every line of it is.
+ * A piece as a cluster to count, its state read from the marks on its own
+ * lines alone (viewOfLines, as a layout's unit made of part of a cluster
+ * is): unreviewed while one of its lines is unmarked, crossed off when all
+ * are crossed off, else reviewed with its crossed lines. Never from the
+ * cluster's state or pieceState on the whole piece: a part whose lines
+ * are all marked is done whatever another chapter's lines of the cluster
+ * are.
  */
 function pieceView(c: ClusterView, owns: LineRanges): ClusterView {
-	const n = size(owns);
 	const { reviewed, crossed } = marksOf(c);
-	const r = reindex(meet(reviewed, owns), owns);
-	const x = reindex(meet(crossed, owns), owns);
-	let state: ClusterState;
-	if (c.state === "reviewed")
-		state = size(x) === n ? "crossed-off" : "reviewed";
-	else if (c.state === "crossed-off") state = "crossed-off";
-	else state = pieceState(c, owns);
-	return {
+	const shape = {
 		key: c.key,
-		kind: "lines",
+		kind: "lines" as const,
 		oldStart: 0,
 		oldCount: 0,
 		newStart: 0,
 		newCount: 0,
 		removed: [],
 		added: [],
-		lines: n,
-		state,
-		...(c.whitespaceOnly ? { whitespaceOnly: true } : {}),
-		...(state === "unreviewed" && r.length > 0 ? { reviewedLines: r } : {}),
-		...((state === "unreviewed" || state === "reviewed") && x.length > 0
-			? { crossedLines: x }
-			: {}),
+		lines: size(owns),
+		...(c.whitespaceOnly ? { whitespaceOnly: true as const } : {}),
 	};
+	const r = reindex(meet(reviewed, owns), owns);
+	const x = reindex(meet(crossed, owns), owns);
+	return viewOfLines(shape, r, x) ?? { ...shape, state: "unreviewed" };
 }
 
 function placeFile(index: SplitIndex, file: FileView): FilePlacement {
@@ -519,25 +513,29 @@ export function pageSections(model: SplitModel, page: string): Section[] {
 	return model.chapters.find((c) => c.chapter.id === page)?.sections ?? [];
 }
 
-/** Something on the page is not reviewed or crossed off. */
-const left = (p: Progress): boolean =>
-	p.clusters.reviewed + p.clusters.crossedOff < p.clusters.total;
-
-/** The next page with something left after `page`, in the strip's order, wrapping, Unplaced included; undefined when nothing is left in the PR. */
+/**
+ * The next page with something left after `page`, in the strip's order,
+ * wrapping, Unplaced included; undefined when nothing is left in the PR.
+ * `left` says whether a part has something left: by default `fileLeft` of
+ * its counted clusters; the page passes its own with "Ignore whitespace"
+ * on, as `nextFile`'s caller does (CAR-218).
+ */
 export function nextUnread(
 	model: SplitModel,
 	page: string,
+	left: (part: FilePart) => boolean = (part) => fileLeft(part.counted.clusters),
 ): string | undefined {
-	const order: { id: string; progress: Progress }[] = [
-		...model.chapters.map((c) => ({ id: c.chapter.id, progress: c.progress })),
-		...(model.unplaced
-			? [{ id: UNPLACED, progress: model.unplaced.progress }]
-			: []),
+	const order: { id: string; parts: FilePart[] }[] = [
+		...model.chapters.map((c) => ({
+			id: c.chapter.id,
+			parts: c.sections.flatMap((s) => s.parts),
+		})),
+		...(model.unplaced ? [{ id: UNPLACED, parts: model.unplaced.parts }] : []),
 	];
 	const from = order.findIndex((o) => o.id === page);
 	for (let k = 1; k <= order.length; k++) {
 		const o = order[(from + k) % order.length] as (typeof order)[number];
-		if (left(o.progress)) return o.id;
+		if (o.parts.some(left)) return o.id;
 	}
 	return undefined;
 }

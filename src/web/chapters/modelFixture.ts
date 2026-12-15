@@ -69,6 +69,9 @@ export function file(
 	};
 }
 
+/** A chapter id from a short tag (lowercase ULID letters): the tag, padded to 26. */
+export const ID = (tag: string): string => tag.toLowerCase().padEnd(26, "0");
+
 export function chapter(
 	id: string,
 	files: FileHold[],
