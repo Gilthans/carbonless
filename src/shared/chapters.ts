@@ -104,6 +104,14 @@ export interface SplitPage {
 
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
+/**
+ * A chapter id: a string that is a lowercase ULID (26 Crockford
+ * characters). The store refuses any other, the page places none other,
+ * and the address names only these.
+ */
+export const isChapterId = (value: unknown): value is string =>
+	typeof value === "string" && LOWER_ULID.test(value);
+
 const n = (count: number): string => count.toLocaleString("en-US");
 
 /**
@@ -160,7 +168,7 @@ export function chaptersProblem(input: {
 		}
 		const byId = new Map<string, (typeof chapters)[number]>();
 		for (const c of chapters) {
-			if (!LOWER_ULID.test(c.id)) {
+			if (!isChapterId(c.id)) {
 				return `a chapter id that is not a lowercase ULID: ${quoted(c.id)}`;
 			}
 			if (byId.has(c.id)) return `the chapter id ${c.id} twice`;

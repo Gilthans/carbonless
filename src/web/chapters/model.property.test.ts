@@ -1,6 +1,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import type { FileHold, PageChapter } from "../../shared/chapters";
+import {
+	type FileHold,
+	isChapterId,
+	type PageChapter,
+} from "../../shared/chapters";
 import { contains, fromIndexes, size, union } from "../../shared/lineRanges";
 import {
 	changeFor,
@@ -160,9 +164,16 @@ const splitArb = fc
 	.array(
 		fc.record({
 			files: leafArb,
-			subs: fc.array(leafArb, { maxLength: 2 }),
+			subs: fc.array(
+				fc.record({
+					files: leafArb,
+					bad: fc.constantFrom(false, false, false, true),
+				}),
+				{ maxLength: 2 },
+			),
 			housekeeping: fc.boolean(),
 			repeat: fc.constantFrom(false, false, false, true),
+			bad: fc.constantFrom(false, false, false, false, false, true),
 		}),
 		{ maxLength: 4 },
 	)
@@ -170,13 +181,16 @@ const splitArb = fc
 		let n = 0;
 		let housekept = false;
 		const chapters = specs.map((s): PageChapter => {
-			// A repeated id: the first chapter's again.
+			// A repeated id: the first chapter's again; a bad one: upper case.
 			const id = s.repeat && n > 0 ? ID("ch0") : ID(`ch${n}`);
 			n++;
-			const subs = s.subs.map((files) => chapter(ID(`ch${n++}`), files));
+			const subs = s.subs.map((sub) => {
+				const sid = ID(`ch${n++}`);
+				return chapter(sub.bad ? sid.toUpperCase() : sid, sub.files);
+			});
 			const hk = s.housekeeping && !housekept;
 			housekept ||= hk;
-			return chapter(id, s.files, {
+			return chapter(s.bad ? id.toUpperCase() : id, s.files, {
 				...(subs.length > 0 ? { chapters: subs } : {}),
 				...(hk ? { housekeeping: true } : {}),
 			});
@@ -243,6 +257,14 @@ function forged(
 		ranges.some(([, b]) => b > Number.MAX_SAFE_INTEGER),
 	);
 	count("repeated id", new Set(all.map((c) => c.id)).size < all.length);
+	count(
+		"bad top-level id",
+		sp.chapters.some((c) => !isChapterId(c.id)),
+	);
+	count(
+		"bad subchapter id",
+		sp.chapters.some((c) => (c.chapters ?? []).some((d) => !isChapterId(d.id))),
+	);
 }
 
 describe("chapters model: every changed line in exactly one part", () => {
@@ -300,7 +322,14 @@ describe("chapters model: every changed line in exactly one part", () => {
 			RUNS,
 		);
 		// Each forged shape was drawn often enough to matter.
-		for (const key of ["fractional", "reversed", "huge", "repeated id"]) {
+		for (const key of [
+			"fractional",
+			"reversed",
+			"huge",
+			"repeated id",
+			"bad top-level id",
+			"bad subchapter id",
+		]) {
 			expect(drawn[key] ?? 0, key).toBeGreaterThanOrEqual(20);
 		}
 	});

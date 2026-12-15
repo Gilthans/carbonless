@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAPTER_LIMITS, chaptersProblem } from "./chapters";
+import { CHAPTER_LIMITS, chaptersProblem, isChapterId } from "./chapters";
 
 /** A lowercase ULID per number. */
 const id = (i: number) => `01jf00000000000000000${String(i).padStart(5, "0")}`;
@@ -137,5 +137,26 @@ describe("chaptersProblem", () => {
 				ranges: CHAPTER_LIMITS.ranges,
 			}),
 		).toBe(null);
+	});
+});
+
+describe("isChapterId", () => {
+	it("is a string that is a lowercase ULID, nothing more", () => {
+		expect(isChapterId(id(1))).toBe(true);
+		for (const bad of [
+			id(1).toUpperCase(),
+			id(1).slice(1),
+			`${id(1)}0`,
+			`${id(1)}\n`,
+			`01jf0000000000000000000ilo`,
+			[id(1)],
+			1,
+			null,
+		]) {
+			expect(isChapterId(bad), String(bad)).toBe(false);
+		}
+		expect(
+			chaptersProblem({ chapters: [chapter(1, { id: [id(1)] })] }),
+		).toMatch(/not a lowercase ULID/);
 	});
 });

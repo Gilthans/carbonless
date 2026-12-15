@@ -14,7 +14,12 @@
  */
 
 import { diffRows, meet, minus, type Side } from "../../shared/chapterRows";
-import type { FileHold, PageChapter, SplitPage } from "../../shared/chapters";
+import {
+	type FileHold,
+	isChapterId,
+	type PageChapter,
+	type SplitPage,
+} from "../../shared/chapters";
 import { clusterLines } from "../../shared/clusterLines";
 import { type LineRanges, normalize, size } from "../../shared/lineRanges";
 import { marksOf, viewOfLines } from "../../shared/pieces";
@@ -135,18 +140,16 @@ interface FilePlacement {
 
 const OUT = -1;
 
-/** A chapter id as the address takes it (address.ts: a lowercase ULID). */
-const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
-
 const indexes = new WeakMap<SplitPage, SplitIndex>();
 
 function indexOf(split: SplitPage): SplitIndex {
 	const hit = indexes.get(split);
 	if (hit) return hit;
 	const seen = new Set<string>();
-	// Only an id the address can name holds rows: a lowercase ULID, once.
+	// Only a chapter id holds rows (a string that is a lowercase ULID, as
+	// the address takes it, landing.ts), and only the first time.
 	const fresh = (c: PageChapter) => {
-		if (!LOWER_ULID.test(c.id) || seen.has(c.id)) return false;
+		if (!isChapterId(c.id) || seen.has(c.id)) return false;
 		seen.add(c.id);
 		return true;
 	};

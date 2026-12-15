@@ -579,6 +579,46 @@ describe("splitModel: what a split can't do", () => {
 	});
 });
 
+describe("splitModel: the chapter id rule", () => {
+	it("a subchapter with a bad id under a good parent holds nothing; the parent keeps its own rows", () => {
+		const m = splitModel(
+			split([
+				chapter(A, [{ path: "src/a.ts", old: [[10, 12]] }], {
+					chapters: [chapter("Sub-1", [{ path: "src/a.ts", new: [[10, 13]] }])],
+				}),
+				chapter(B, [{ path: "src/a.ts", new: [[10, 11]] }]),
+			]),
+			[a()],
+		);
+		expect(m.chapters.map((c) => c.sections.map((s) => s.id))).toEqual([
+			[A],
+			[B],
+		]);
+		expect(partOf(m.partsOf(0), A)?.lines).toBe(2);
+		expect(partOf(m.partsOf(0), B)?.lines).toBe(1);
+		expect(partOf(m.partsOf(0), UNPLACED)?.lines).toBe(4);
+		expect(m.pageOf("Sub-1")).toBeUndefined();
+	});
+
+	for (const [what, id] of [
+		["upper case", A.toUpperCase()],
+		["25 characters", A.slice(0, 25)],
+		["27 characters", `${A}z`],
+		["a good id and more", `${A}/x`],
+		["a good id and a line break", `${A}\n`],
+		["no string (an array holding a good id)", [A] as unknown as string],
+	] as const) {
+		it(`${what} is no chapter id`, () => {
+			const m = splitModel(
+				split([chapter(id, [{ path: "src/a.ts", old: [[10, 12]] }])]),
+				[a()],
+			);
+			expect(m.chapters).toEqual([]);
+			expect(partOf(m.partsOf(0), UNPLACED)?.lines).toBe(7);
+		});
+	}
+});
+
 describe("nextUnread", () => {
 	const bDone = () =>
 		file(1, "src/b.ts", [
@@ -608,6 +648,28 @@ describe("nextUnread", () => {
 		expect(nextUnread(m, C)).toBe(UNPLACED);
 		expect(nextUnread(m, UNPLACED)).toBe(A);
 		expect(nextUnread(m, "nope")).toBe(A);
+	});
+
+	it("reads every section of a page: a subchapter's open part makes its page the next", () => {
+		const sp = () =>
+			split([
+				chapter(A, [{ path: "src/a.ts", old: [[10, 12]] }], {
+					chapters: [chapter(A1, [{ path: "src/a.ts", new: [[10, 13]] }])],
+				}),
+				chapter(B, [{ path: "src/a.ts", new: [[31, 33]] }]),
+			]);
+		// A's own rows (c1's removed lines) and B's (c2) reviewed; A1's open.
+		const m = splitModel(sp(), [
+			a({ reviewedLines: [[0, 2]] }, { state: "reviewed" }),
+		]);
+		expect(m.unplaced).toBeNull();
+		expect(pageSections(m, A).map((s) => s.id)).toEqual([A, A1]);
+		expect(nextUnread(m, B)).toBe(A);
+		expect(nextUnread(m, A)).toBe(A);
+		const done = splitModel(sp(), [
+			a({ state: "reviewed" }, { state: "reviewed" }),
+		]);
+		expect(nextUnread(done, B)).toBeUndefined();
 	});
 
 	it("takes what counts as left: a whitespace-only cluster is left by default, not with a left that drops it", () => {
