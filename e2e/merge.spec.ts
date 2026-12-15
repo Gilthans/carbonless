@@ -781,3 +781,41 @@ test("resolving the last open conversation shows the block without a reload; unr
 	release(p.scenarioPath, "mergeFacts");
 	await expect(bar(page)).toHaveCount(0);
 });
+
+test("a review reopening (closed as idle, or crb restarted): the block's next read answers while the open waits (CAR-546)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(s.url);
+	await expect(mergeButton(page)).toBeVisible();
+	// The server closes every session, as a restart would: the page's next
+	// read reopens the review. Its PR read is held, so the open waits.
+	await sharedCrb.reset();
+	p.editScenario((sc) => {
+		(sc.prs[p.number]?.view as Record<string, unknown>).mergeStateStatus =
+			"BLOCKED";
+		sc.hold = ["prView"];
+	});
+	// The review's own read of itself waits for the open.
+	const opened = page.evaluate(() =>
+		fetch(`${location.pathname.replace(/^\/r\//, "/api/r/")}/session`).then(
+			(r) => r.status,
+		),
+	);
+	let open = false;
+	void opened.then(() => {
+		open = true;
+	});
+	// The block's own pace (5 minutes): its read answers, the open still held.
+	await page.clock.fastForward(300_000);
+	await expect(bar(page)).toHaveCount(0);
+	expect(open).toBe(false);
+	release(p.scenarioPath, "prView");
+	expect(await opened).toBe(200);
+	await expect(page.getByTestId("header-title-row")).toBeVisible();
+});

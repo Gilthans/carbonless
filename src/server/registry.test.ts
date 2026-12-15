@@ -8,7 +8,7 @@ import {
 	vi,
 } from "vitest";
 import { acpLog, releaseAcp, useFakeAcp } from "../../test/fake-acp/scenario";
-import { prView } from "../../test/fake-gh/scenario";
+import { prView, release } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { setServerMcp } from "./agent/host";
@@ -288,6 +288,50 @@ describe("SessionRegistry", () => {
 		} finally {
 			release();
 		}
+	});
+
+	it("a reopening review's merge and verdict facts and glossary answer while its open is held (CAR-546)", async () => {
+		const before = registry();
+		const { id } = await before.open({ pr: pr.arg });
+		await before.closeAll();
+		const view = prView({ headRefOid: pr.head(), baseRefName: "main" });
+		pr.scenario({ prs: { 12: { view } }, hold: ["prView"] });
+		const after = registry();
+		const opening = after.reopening(id);
+		expect(opening).toBeDefined();
+		let opened = false;
+		void opening?.session.then(() => {
+			opened = true;
+		});
+		const reads = await opening?.reads;
+		expect(reads).toBeTruthy();
+		const [merge, verdict, glossary] = await Promise.all([
+			reads?.merge(),
+			reads?.verdict(),
+			reads?.glossary(),
+		]);
+		// GitHub's answers, while the open still waits for its PR read.
+		expect(merge?.error).toBeUndefined();
+		expect(verdict?.yourVerdict).toBeNull();
+		expect(glossary).toBeTruthy();
+		expect(opened).toBe(false);
+		expect(pr.ghLog()).not.toMatch(/^pr view .*headRefOid/m);
+		release(process.env.CRB_FAKE_GH ?? "", "prView");
+		const session = await opening?.session;
+		expect(session?.id).toBe(id);
+		// Open: the session answers from now on.
+		expect(after.reopening(id)).toBeUndefined();
+	});
+
+	it("an as-of review's reads wait for its open (CAR-546)", async () => {
+		const before = registry();
+		const asOf = parseAsOf(new Date(Date.now() + 60_000).toISOString());
+		const { id } = await before.open({ pr: pr.arg, asOf });
+		await before.closeAll();
+		const after = registry();
+		const opening = after.reopening(id);
+		expect(await opening?.reads).toBeNull();
+		await opening?.session;
 	});
 
 	it("an unknown id is an UnknownReviewError", async () => {

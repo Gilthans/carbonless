@@ -2,7 +2,13 @@ import { join, shared } from "./activity.js";
 import { GitError } from "./git.js";
 import { cacheDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { findReviewById, rememberReviewClone } from "./review/reviews.js";
+import { ReopenReads } from "./reopenReads.js";
+import { RefStore } from "./review/refStore.js";
+import {
+	findReviewById,
+	ReviewService,
+	rememberReviewClone,
+} from "./review/reviews.js";
 import { Session, SessionClosedError } from "./session.js";
 import { ViewerCache } from "./viewerCache.js";
 
@@ -73,6 +79,13 @@ export class SessionRegistry {
 	readonly #idOf = new Map<string, string>();
 	/** Opens by id under way. */
 	readonly #reopening = new Map<string, Promise<Session>>();
+	/**
+	 * The reads each open by id answers before its session is in (CAR-546),
+	 * once its review is found; null for a review they don't serve.
+	 */
+	readonly #reopenReads = new Map<string, Promise<ReopenReads | null>>();
+	/** Every ReopenReads with reads still out: a reset and closeAll stop them. */
+	readonly #liveReads = new Set<ReopenReads>();
 	readonly #timer: NodeJS.Timeout;
 	#closed = false;
 	/**
@@ -262,7 +275,12 @@ export class SessionRegistry {
 		const pending = this.#reopening.get(id);
 		if (pending) return join(pending);
 		const generation = this.#generation;
-		const run = shared(async () => {
+		let offer: (reads: ReopenReads | null) => void = () => {};
+		let ended = false;
+		const reads = new Promise<ReopenReads | null>((resolve) => {
+			offer = resolve;
+		});
+		const reopen = async () => {
 			await this.#afterClose(id);
 			const found = await findReviewById(cacheDir(), id);
 			if (!found) throw new UnknownReviewError(`No review ${id}`);
@@ -271,6 +289,15 @@ export class SessionRegistry {
 				throw new SessionClosedError("The server was reset");
 			}
 			const { pr, head, asOf } = found.review;
+			// Beside the open, never in its way.
+			void this.#readsFor(id, found.repoDir, pr, head, asOf).then(
+				(r) => {
+					// Too late: the session answers already.
+					if (r && ended) this.#liveReads.delete(r);
+					offer(ended ? null : r);
+				},
+				() => offer(null),
+			);
 			const { session } = await this.open({
 				pr: `${pr.owner}/${pr.repo}#${pr.number}`,
 				...(head ? { head: { kind: "sha", prefix: head } } : {}),
@@ -291,13 +318,81 @@ export class SessionRegistry {
 				);
 			}
 			return session;
+		};
+		const run = shared(async () => {
+			try {
+				return await reopen();
+			} finally {
+				// The session answers from here on (or the open failed).
+				ended = true;
+				offer(null);
+				if (this.#reopenReads.get(id) === reads) this.#reopenReads.delete(id);
+				// Kept for a reset only while a read of theirs is still out.
+				void reads.then((r) => r?.idle().then(() => this.#liveReads.delete(r)));
+			}
 		});
 		this.#reopening.set(id, run);
+		this.#reopenReads.set(id, reads);
 		const forget = () => {
 			if (this.#reopening.get(id) === run) this.#reopening.delete(id);
 		};
 		run.then(forget, forget);
 		return join(run);
+	}
+
+	/**
+	 * The reads review `id`'s open answers before its session is in
+	 * (ReopenReads): only a review that writes, as its own reviewer (not as
+	 * of a cutoff, not pinned) and still its PR's review (no Reset to
+	 * preset moved it on). Null for any other.
+	 */
+	async #readsFor(
+		id: string,
+		repoDir: string,
+		pr: { owner: string; repo: string; number: number },
+		head: string | undefined,
+		asOf: string | undefined,
+	): Promise<ReopenReads | null> {
+		if (head || asOf) return null;
+		const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+		const current = await new ReviewService(new RefStore(repoDir))
+			.findReview(ref)
+			.catch(() => null);
+		if (current !== id) return null;
+		const viewer = this.viewers.me().then((v) => v.slug);
+		// Its failure is a read's to answer with, never unhandled.
+		viewer.catch(() => {});
+		const made = new ReopenReads(ref, repoDir, id, viewer);
+		this.#liveReads.add(made);
+		return made;
+	}
+
+	/**
+	 * What a request for review `id` gets while its session isn't in yet:
+	 * the open (started now if it isn't under way) and its ReopenReads,
+	 * resolving once the review is found (null when they don't serve it).
+	 * Undefined when the review is open: the session answers.
+	 */
+	reopening(
+		id: string,
+	):
+		| { session: Promise<Session>; reads: Promise<ReopenReads | null> }
+		| undefined {
+		if (this.peek(id)) return undefined;
+		const session = this.get(id);
+		const reads = this.#reopenReads.get(id);
+		if (!reads) return undefined;
+		// The caller may answer from the reads alone: the open's failure is
+		// the next request's to see.
+		session.catch(() => {});
+		return { session, reads };
+	}
+
+	/** Stops every ReopenReads' reads; resolves once none runs. */
+	#stopReads(): Promise<void> {
+		const all = [...this.#liveReads];
+		this.#liveReads.clear();
+		return Promise.all(all.map((r) => r.close())).then(() => {});
 	}
 
 	/**
@@ -392,6 +487,11 @@ export class SessionRegistry {
 		this.#idOf.clear();
 		this.#opening.clear();
 		this.#reopening.clear();
+		this.#reopenReads.clear();
+		// Their GitHub reads stop: waited for as a close is.
+		const reads = this.#stopReads();
+		this.#closing.set(reads, "reopen reads");
+		void reads.then(() => this.#closing.delete(reads));
 		// Not awaited here: the loop below waits for #closing, up to the deadline.
 		for (const e of all) void this.#closeLater(e.session);
 		for (const run of opens.keys()) {
@@ -433,7 +533,10 @@ export class SessionRegistry {
 		await Promise.allSettled(opening);
 		const all = [...this.#open.values()];
 		this.#open.clear();
-		await Promise.all(all.map((e) => e.session.close()));
+		await Promise.all([
+			...all.map((e) => e.session.close()),
+			this.#stopReads(),
+		]);
 		await Promise.allSettled([...this.#closing.keys()]);
 	}
 }

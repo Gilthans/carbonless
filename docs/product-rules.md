@@ -63,9 +63,18 @@ such commits took 10.7 s one by one on a real PR).
 Opening a review fetches the PR's refs beside `gh pr view`, against the base
 it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
-(CAR-416). Opens of one repo's PRs at once share fetches: those asked while
-one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+(CAR-416). Opens of one repo's PRs at once share fetches, and none queues
+behind another (CAR-546): those asked together, or before the running
+fetch's git starts, go in one; one asked later joins a running fetch that
+has its refs (fetching again of its own if that one missed a newer head),
+else starts the next fetch at once, beside it, under the same repo lock
+hold (it leaves out a base branch the running one brings, and waits for
+that one too). Each waiting open's trace has its wait, `crb: fetch wait`,
+linked to the `crb: fetch pr` that served it. A review reopening (crb
+restarted, or the review closed as idle) answers the reads that need
+nothing of its open while the open runs: the merge block's facts, the
+Final Verdict's GitHub facts (what changed since your verdict still needs
+the open's patch sets) and the glossary (`src/server/reopenReads.ts`). Fetches get gh's token once (`gh auth token`, read
 again after a refused fetch, and beside a fetch once 10 minutes old, never
 before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per

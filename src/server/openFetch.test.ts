@@ -28,13 +28,17 @@ import {
 	fetchPr,
 	forgetFetchHistory,
 	noteReview,
+	pendingPrAsks,
 	prefetchPr,
 	queuedPrAsks,
+	runningPrFetches,
+	withRepoLock,
 } from "./clone";
 import { clearSnapshotCaches } from "./diff/snapshot";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
 import { ghRunning, type PrMeta } from "./gh";
 import { Session } from "./session";
+import { createTracer, type Tracer } from "./trace";
 
 /*
  * CAR-416: opening a review fetches beside GitHub's lookup, sends only the
@@ -51,6 +55,8 @@ const calls = vi.hoisted(() => ({
 	}[],
 	gate: null as Promise<void> | null,
 	gated: null as (() => void) | null,
+	/** The gate holds a fetch once its git has run (its answer), not before. */
+	after: false,
 	/** Fetches fail like this (without running) while it is set. */
 	failFetch: null as ((env?: Record<string, string>) => string | null) | null,
 }));
@@ -69,9 +75,16 @@ vi.mock("./git", async (original) => {
 				...(opts?.env ? { env: opts.env } : {}),
 				...(opts?.signal ? { signal: opts.signal } : {}),
 			});
-			if (args.includes("fetch") && calls.gate) {
+			if (args.includes("fetch") && calls.gate && !calls.after) {
 				calls.gated?.();
 				await calls.gate;
+			}
+			if (args.includes("fetch") && calls.gate && calls.after) {
+				const gate = calls.gate;
+				const ran = await f(repo, args, ...rest);
+				calls.gated?.();
+				await gate;
+				return ran;
 			}
 			const failure = args.includes("fetch")
 				? calls.failFetch?.(opts?.env)
@@ -143,6 +156,7 @@ beforeEach(() => {
 	calls.log.length = 0;
 	calls.gate = null;
 	calls.gated = null;
+	calls.after = false;
 	calls.failFetch = null;
 	resetFetchAuth();
 });
@@ -230,7 +244,7 @@ describe("fetches of a clone", () => {
 		}
 	});
 
-	it("4 PRs fetched at once while a fetch runs: 2 fetches, not 4", async () => {
+	it("4 PRs fetched while a fetch runs: the next fetch starts at once, beside it (CAR-546)", async () => {
 		const heads = [1, 2, 3, 4].map((n) => pushPr(n));
 		const held = holdFetches();
 		const first = fetchPr(clone, meta(1, heads[0] ?? ""));
@@ -238,15 +252,169 @@ describe("fetches of a clone", () => {
 		const rest = [2, 3, 4].map((n) =>
 			fetchPr(clone, meta(n, heads[n - 1] ?? "")),
 		);
-		// The others' asks are in before the first fetch ends.
-		await expect.poll(() => queuedPrAsks(clone)).toBe(3);
+		// Their fetch's git starts while the first's is still held: no
+		// wait for it to end (before CAR-546, they queued behind it).
+		await expect.poll(() => fetches().length).toBe(2);
+		expect(runningPrFetches(clone)).toBe(2);
 		held.release();
 		const all = await Promise.all([first, ...rest]);
 		expect(all.map((f) => f.head)).toEqual(heads);
 		expect(fetches()).toHaveLength(2);
-		// The second fetches the three PRs' refs together.
+		// The second fetches the three PRs' heads together; their base comes
+		// with the first (two gits never update one ref).
 		const second = fetches()[1]?.args ?? [];
 		for (const n of [2, 3, 4]) expect(second).toContain(`refs/pull/${n}/head`);
+		expect(second).not.toContain("+refs/heads/main:refs/remotes/origin/main");
+	});
+
+	it("PRs asked together, or before the fetch's git starts: one fetch for all (CAR-546)", async () => {
+		const heads = [1, 2, 3].map((n) => pushPr(n));
+		// The repo lock held elsewhere: the fetch waits for it, its git not
+		// started, so later asks still go in it.
+		let letGo = () => {};
+		const holding = new Promise<void>((r) => {
+			letGo = r;
+		});
+		let entered = () => {};
+		const inside = new Promise<void>((r) => {
+			entered = r;
+		});
+		const lock = withRepoLock(clone, async () => {
+			entered();
+			await holding;
+		});
+		await inside;
+		const together = [1, 2].map((n) =>
+			fetchPr(clone, meta(n, heads[n - 1] ?? "")),
+		);
+		await expect.poll(() => runningPrFetches(clone)).toBe(1);
+		const later = fetchPr(clone, meta(3, heads[2] ?? ""));
+		await expect.poll(() => queuedPrAsks(clone)).toBe(3);
+		letGo();
+		await lock;
+		const all = await Promise.all([...together, later]);
+		expect(all.map((f) => f.head)).toEqual(heads);
+		expect(fetches()).toHaveLength(1);
+		for (const n of [1, 2, 3]) {
+			expect(fetches()[0]?.args).toContain(`refs/pull/${n}/head`);
+		}
+	});
+
+	it("an ask for a running fetch's refs joins it; one whose head that fetch missed fetches again (CAR-546)", async () => {
+		const head = pushPr(1);
+		const held = holdFetches();
+		const first = fetchPr(clone, meta(1, head));
+		await held.waiting;
+		const same = fetchPr(clone, meta(1, head));
+		// It joins: no second git while the first runs.
+		await expect.poll(() => pendingPrAsks(clone)).toBe(2);
+		expect(runningPrFetches(clone)).toBe(1);
+		expect(fetches()).toHaveLength(1);
+		held.release();
+		await expect(Promise.all([first, same])).resolves.toMatchObject([
+			{ head },
+			{ head },
+		]);
+		expect(fetches()).toHaveLength(1);
+
+		// A push after the running fetch started: the joined ask lacks the
+		// new head, and fetches it with a fetch of its own.
+		calls.log.length = 0;
+		// Held once its git has fetched: what it brought is fixed.
+		calls.after = true;
+		const h2 = holdFetches();
+		const again = fetchPr(clone, meta(1, head));
+		await h2.waiting;
+		const moved = pushPr(1, "pushed while a fetch ran");
+		const late = fetchPr(clone, meta(1, moved));
+		await expect.poll(() => pendingPrAsks(clone)).toBe(2);
+		expect(fetches()).toHaveLength(1);
+		h2.release();
+		await again;
+		await expect(late).resolves.toMatchObject({ head: moved });
+		expect(fetches()).toHaveLength(2);
+	});
+
+	it("an ask whose base a running fetch brings waits for that fetch too (CAR-546)", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		const h0 = holdFetches();
+		const first = fetchPr(clone, meta(1, heads[0] ?? ""));
+		await h0.waiting;
+		// Later fetches run ungated; the first stays held.
+		calls.gate = null;
+		let answered = false;
+		const second = fetchPr(clone, meta(2, heads[1] ?? "")).then((r) => {
+			answered = true;
+			return r;
+		});
+		// Its own fetch (PR 2's head only) ends; the first still runs.
+		await expect.poll(() => fetches().length).toBe(2);
+		await expect.poll(() => runningPrFetches(clone)).toBe(1);
+		expect(fetches()[1]?.args).not.toContain(
+			"+refs/heads/main:refs/remotes/origin/main",
+		);
+		expect(answered).toBe(false);
+		h0.open();
+		await expect(Promise.all([first, second])).resolves.toMatchObject([
+			{ head: heads[0] },
+			{ head: heads[1] },
+		]);
+	});
+
+	it("each waiting open's trace has its wait, linked to the fetch that served it (CAR-546)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-fetch-wait-"));
+		const KEY = Symbol.for("carbonless.tracer");
+		const g = globalThis as { [KEY]?: Tracer };
+		const saved = g[KEY];
+		const traced = createTracer({
+			dir,
+			service: "fetch-wait",
+			flushOnExit: false,
+			flushAfterMs: 0,
+		});
+		g[KEY] = traced;
+		try {
+			const head = pushPr(1);
+			const held = holdFetches();
+			const a = traced.start("open a", {}, { parent: null });
+			const b = traced.start("open b", {}, { parent: null });
+			const first = traced.run(a, () => fetchPr(clone, meta(1, head)));
+			await held.waiting;
+			const joined = traced.run(b, () => fetchPr(clone, meta(1, head)));
+			await expect.poll(() => pendingPrAsks(clone)).toBe(2);
+			held.release();
+			await Promise.all([first, joined]);
+			a.end();
+			b.end();
+			traced.flush();
+			const spans = readdirSync(dir).flatMap((f) =>
+				readFileSync(join(dir, f), "utf8")
+					.trim()
+					.split("\n")
+					.flatMap(
+						(line) =>
+							JSON.parse(line).resourceSpans[0].scopeSpans[0].spans as {
+								name: string;
+								traceId: string;
+								spanId: string;
+								links?: { traceId: string; spanId: string }[];
+							}[],
+					),
+			);
+			const fetch = spans.filter((s) => s.name === "crb: fetch pr");
+			expect(fetch).toHaveLength(1);
+			// The fetch runs in the trace of the open that started it.
+			expect(fetch[0]?.traceId).toBe(a.context?.traceId);
+			const waitB = spans.find(
+				(s) => s.name === "crb: fetch wait" && s.traceId === b.context?.traceId,
+			);
+			expect(waitB?.links).toEqual([
+				{ traceId: fetch[0]?.traceId, spanId: fetch[0]?.spanId },
+			]);
+		} finally {
+			g[KEY] = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("one PR's missing base branch fails it alone, not the others sharing its fetch", async () => {
@@ -259,7 +427,8 @@ describe("fetches of a clone", () => {
 			() => null,
 			(error: Error) => error,
 		);
-		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		// Their shared fetch starts beside the held one.
+		await expect.poll(() => fetches().length).toBe(2);
 		held.release();
 		await first;
 		await expect(good).resolves.toMatchObject({ head: heads[0] });
@@ -423,13 +592,11 @@ describe("fetches of a clone", () => {
 			(error: Error) => error,
 		);
 		const b = fetchPr(clone, meta(2, heads[1] ?? ""));
-		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
-		const h1 = holdFetches();
-		h0.open();
-		await h1.waiting;
+		// Their shared fetch's git started, beside the first's.
+		await expect.poll(() => fetches().length).toBe(2);
 		stop.abort();
 		expect((await a)?.message).toBe("git was stopped");
-		h1.release();
+		h0.release();
 		await first;
 		await expect(b).resolves.toMatchObject({ head: heads[1] });
 		expect(fetches()).toHaveLength(2);
@@ -450,16 +617,13 @@ describe("fetches of a clone", () => {
 				(error: Error) => error,
 			),
 		);
-		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
-		const h1 = holdFetches();
-		h0.open();
-		await h1.waiting;
+		await expect.poll(() => fetches().length).toBe(2);
 		stop.abort();
 		for (const e of await Promise.all(asked)) {
 			expect(e?.message).toBe("git was stopped");
 		}
 		expect(fetches()[1]?.signal?.aborted).toBe(true);
-		h1.release();
+		h0.release();
 		await first;
 		await expect(
 			fetchPr(clone, meta(1, heads[0] ?? "")),
@@ -472,26 +636,23 @@ describe("fetches of a clone", () => {
 		const first = fetchPr(clone, meta(9, pushPr(9)));
 		await h0.waiting;
 		const stop = new AbortController();
+		// PR 1's ask first: its own fetch is the first of the retry. Both
+		// asked in one turn: one shared fetch.
 		const a = fetchPr(clone, meta(1, heads[0] ?? ""), {
 			signal: stop.signal,
 		}).then(
 			() => null,
 			(error: Error) => error,
 		);
-		// PR 1's ask first: its own fetch is the first of the retry.
-		await expect.poll(() => queuedPrAsks(clone)).toBe(1);
 		const b = fetchPr(clone, meta(2, heads[1] ?? "", "gone")).then(
 			() => null,
 			(error: Error) => error,
 		);
-		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
-		// The shared fetch (it fails on the missing branch)…
-		const h1 = holdFetches();
-		h0.open();
-		await h1.waiting;
+		// The shared fetch (it fails on the missing branch) beside the first…
+		await expect.poll(() => fetches().length).toBe(2);
 		// …then PR 1's own, held.
 		const h2 = holdFetches();
-		h1.open();
+		h0.open();
 		await h2.waiting;
 		stop.abort();
 		expect((await a)?.message).toBe("git was stopped");

@@ -148,6 +148,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "./registry.js";
+import type { ReopenReads } from "./reopenReads.js";
 import { parseMoveBody } from "./rereview/moveBody.js";
 import {
 	DeadMoveError,
@@ -293,6 +294,21 @@ const MULTIPART_SLACK = 64 * 1024;
 /** An error answered with `status` (Fastify's own 4xx path). */
 const httpError = (status: number, message: string): Error =>
 	Object.assign(new Error(message), { statusCode: status });
+
+/**
+ * A review read served while its review reopens (CAR-546): the
+ * ReopenReads, and the open for what needs it after all.
+ */
+const reopenings = new WeakMap<
+	FastifyRequest,
+	{ reads: ReopenReads; session: Promise<Session> }
+>();
+
+/**
+ * A review route that answers a reopening review's request from its
+ * ReopenReads (registry.reopening) instead of waiting for the open.
+ */
+const REOPEN_READ = { config: { reopen: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -1056,6 +1072,19 @@ export async function buildApp(
 			review.addHook<{ Params: { id: string } }>(
 				"preHandler",
 				async (request) => {
+					// A read that needs nothing of a reopening review's open
+					// answers without waiting for it (CAR-546).
+					const { reopen } = request.routeOptions.config as {
+						reopen?: boolean;
+					};
+					const opening = reopen
+						? registry.reopening(request.params.id)
+						: undefined;
+					const reads = opening ? await opening.reads : null;
+					if (opening && reads) {
+						reopenings.set(request, { reads, session: opening.session });
+						return;
+					}
 					sessions.set(request, await registry.get(request.params.id));
 					// The page is open: a spawned agent's idle clock restarts.
 					registry.pageSeen(request.params.id);
@@ -1480,12 +1509,22 @@ export async function buildApp(
 			// What blocks the merge (read only when asked); `maxAge` as for the overview.
 			review.get<{ Querystring: { maxAge?: string } }>(
 				"/verdict",
-				(request) => {
+				REOPEN_READ,
+				async (request) => {
 					const { maxAge } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const opening = reopenings.get(request);
+					if (opening) {
+						// GitHub's facts now; what changed since your verdict
+						// needs the open's patch sets.
+						const facts = await opening.reads.verdict();
+						return facts.yourVerdict
+							? (await opening.session).withSince(facts)
+							: { ...facts, since: null };
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
@@ -1514,8 +1553,15 @@ export async function buildApp(
 			// The merge banner (CAR-454): what GitHub would let the viewer do
 			// now, one write on their click, and their choices on this repo.
 			// `fresh=1`: a new read (the first click's check), never a shared one.
-			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
-				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			review.get<{ Querystring: { fresh?: string } }>(
+				"/merge",
+				REOPEN_READ,
+				(request) => {
+					const fresh = request.query.fresh === "1";
+					const opening = reopenings.get(request);
+					if (opening) return opening.reads.merge(fresh);
+					return sessionOf(request).mergeFacts(fresh);
+				},
 			);
 			review.post("/merge", (request) => {
 				const problem = mergeRequestProblem(request.body);
@@ -1753,7 +1799,11 @@ export async function buildApp(
 			);
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			// Books (CAR-377): This review plus the user's books it uses.
-			review.get("/glossary", (request) => glossaryOf(request).read());
+			review.get("/glossary", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.glossary();
+				return glossaryOf(request).read();
+			});
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
