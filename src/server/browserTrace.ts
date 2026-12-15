@@ -355,7 +355,9 @@ export function registerBrowserTrace(
 	traced: Tracer,
 	opts: { now?: () => number; budget?: Budgets; clocks?: PageClocks } = {},
 ): void {
-	const now = opts.now ?? Date.now;
+	// The tracer's clock, not Date.now(): the page's spans land beside the
+	// server's request spans, which it times (CAR-548).
+	const now = opts.now ?? (() => traced.now());
 	const budget = opts.budget ?? new Budgets();
 	const clocks = opts.clocks ?? new PageClocks();
 	app.addHook("onRequest", async (request) => {

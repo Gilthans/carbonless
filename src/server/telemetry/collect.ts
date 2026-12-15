@@ -1,11 +1,20 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { arch, hostname, platform, release } from "node:os";
+import { arch, freemem, hostname, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
 import type { CrbConfig } from "../config.js";
 import { runGit } from "../git.js";
 import { cacheDir, stateDir } from "../paths.js";
+import { REMOVED, scrubText } from "../scrub.js";
 import { readLiveServerState } from "../serverState.js";
 import { BUILD } from "../version.js";
+
+export { scrubText };
+
+/** A config key whose value is a secret, whatever it holds. */
+const SECRET_NAME = /key|token|secret|passw|credential|auth|cookie|session/i;
+
+/** An option naming a secret, its value apart (`--token`, `-api-key`). */
+const SECRET_OPTION = /^-{1,2}[\w-]*(?:key|token|secret|passw)[\w-]*$/i;
 
 /*
  * What the telemetry mailbox sends (docs/telemetry-mailbox.md): the trace
@@ -14,46 +23,6 @@ import { BUILD } from "../version.js";
  * authenticates leaves: the access key, tokens, anything named like a
  * secret, URLs' userinfo.
  */
-
-const REMOVED = "[removed]";
-
-/** A config key whose value is a secret, whatever it holds. */
-const SECRET_NAME = /key|token|secret|passw|credential|auth|cookie|session/i;
-
-/** An option naming a secret, its value apart (`--token`, `-api-key`). */
-const SECRET_OPTION = /^-{1,2}[\w-]*(?:key|token|secret|passw)[\w-]*$/i;
-
-/** Text that is a secret wherever it appears. */
-const SECRET_TEXT: [RegExp, string][] = [
-	// scheme://user:pass@host → scheme://[removed]@host
-	[/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@"'<>]+@/gi, `$1${REMOVED}@`],
-	// crb's links carry the access key as ?key=…
-	[/([?&](?:key|token|access_token)=)[^&\s"'<>]+/gi, `$1${REMOVED}`],
-	// GitHub tokens (classic, fine-grained, app), common API keys.
-	[/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, REMOVED],
-	[/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, REMOVED],
-	[/\bsk-[A-Za-z0-9_-]{20,}\b/g, REMOVED],
-	[/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, REMOVED],
-	[/\b(Bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, `$1 ${REMOVED}`],
-	// A command-line option carrying one: --api-key=…, -token …, --password x
-	[
-		/(-{1,2}[\w-]*(?:key|token|secret|passw)[\w-]*)(=|[ \t]+)[^\s"'\\]+/gi,
-		`$1$2${REMOVED}`,
-	],
-];
-
-/**
- * `text` with every secret replaced: the literal `secrets` (the access
- * key) and anything shaped like a credential.
- */
-export function scrubText(text: string, secrets: readonly string[]): string {
-	let out = text;
-	for (const s of secrets) {
-		if (s.length >= 8) out = out.split(s).join(REMOVED);
-	}
-	for (const [pattern, to] of SECRET_TEXT) out = out.replace(pattern, to);
-	return out;
-}
 
 /**
  * A JSON value with secrets removed: a key named like a secret loses its
@@ -196,6 +165,12 @@ async function cloneStates(): Promise<CloneState[]> {
 	return out;
 }
 
+/** This process's memory, as state.json and its history record it. */
+function processMemory(): { rssBytes: number; heapUsedBytes: number } {
+	const m = process.memoryUsage();
+	return { rssBytes: m.rss, heapUsedBytes: m.heapUsed };
+}
+
 export interface StateOptions {
 	config: CrbConfig;
 	traceDir: string | null;
@@ -218,7 +193,18 @@ export async function collectState(opts: StateOptions): Promise<unknown> {
 		at: opts.now.toISOString(),
 		by: opts.by,
 		crb: { version: BUILD.version, commit: BUILD.commit },
-		os: { platform: platform(), arch: arch(), release: release() },
+		os: {
+			platform: platform(),
+			arch: arch(),
+			release: release(),
+			// The machine's memory (CAR-548): whether it ran short, beside
+			// crb's own below. Free is what the OS calls available (Linux's
+			// MemAvailable, Windows' available physical memory); Windows'
+			// commit charge isn't in Node's os module (it would take a
+			// spawned PowerShell, itself memory a short machine lacks).
+			freeMemBytes: freemem(),
+			totalMemBytes: totalmem(),
+		},
 		// Which machine and install pushed it: two crbs sharing a device
 		// name, or a reinstall, read apart.
 		machine: { hostname: hostname(), stateDir: stateDir() },
@@ -239,7 +225,13 @@ export async function collectState(opts: StateOptions): Promise<unknown> {
 					publicUrl: server.publicUrl ?? null,
 				}
 			: null,
-		process: { pid: process.pid, uptimeSeconds: Math.round(process.uptime()) },
+		// The process that collected it: crb serve's timer (`by: "serve"`),
+		// else `crb telemetry send`. Its memory: resident set and V8 heap.
+		process: {
+			pid: process.pid,
+			uptimeSeconds: Math.round(process.uptime()),
+			...processMemory(),
+		},
 		config: opts.config,
 		traces: opts.traceDir
 			? { dir: opts.traceDir, bytes: await sizeOnDisk(opts.traceDir) }

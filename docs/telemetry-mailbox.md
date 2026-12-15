@@ -29,14 +29,20 @@ Under `devices/<device>/` on the branch `device/<device>`:
   `serve.log`, so no line is sent twice (and `serve.log` keeps what only it
   catches, like a crash's last words).
 - `state.json`: crb's version and commit, OS and arch, node and git
-  versions, the server's pid and uptime, the config, the trace directory's
-  size, and for each clone in crb's cache: owner/repo, its objects' size
+  versions, the server's pid and uptime, memory (the pushing process's
+  `process.rssBytes` and `heapUsedBytes`: crb serve's on its timer, the
+  CLI's on `crb telemetry send`; the machine's `os.freeMemBytes`, what the
+  OS calls available, and `totalMemBytes`; Windows' commit charge isn't
+  recorded, Node has no cheap way to read it), the config, the trace
+  directory's size, and for each clone in crb's cache: owner/repo, its objects' size
   (null when git couldn't measure it) and `git count-objects -v`, refs
   under `refs/crb/` and reviews. All read
   through git, never git's own files (CAR-326), so there's no "last fetch"
   time (git has no command for it).
-- `state-history.jsonl`: a short line per push (version, uptime, trace and
-  clone sizes), the last 7 days.
+- `state-history.jsonl`: a short line per push (version, uptime, memory:
+  `rssBytes`, `heapUsedBytes`, `freeMemBytes`; trace and clone sizes), the
+  last 7 days. Written before the push, so pushes that fail (a machine
+  out of memory) still leave their lines for the next one that lands.
 
 Repo names, paths and hosts stay (it's your private repo). What
 authenticates never leaves: the access key (also scrubbed from logs and

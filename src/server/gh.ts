@@ -9,6 +9,7 @@ import { headAsOf } from "./asOf.js";
 import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
 import { mapOverview } from "./overview.js";
 import { type HeadSpec, needsCommentPages, pickHead } from "./pinnedHead.js";
+import { errorLine } from "./scrub.js";
 import { slugify } from "./slug.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, traceparent, tracer } from "./trace.js";
@@ -203,12 +204,17 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		});
 		child.on("close", (code) => {
 			endStep();
-			span?.end({ exit: code ?? -1 });
+			const stderr = Buffer.concat(err).toString("utf8").trim();
+			span?.end(
+				code === 0
+					? { exit: 0 }
+					: { exit: code ?? -1, stderr: errorLine(stderr) },
+			);
 			done();
 			resolve({
 				code,
 				stdout: Buffer.concat(out).toString("utf8"),
-				stderr: Buffer.concat(err).toString("utf8").trim(),
+				stderr,
 			});
 		});
 	});

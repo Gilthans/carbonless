@@ -8,6 +8,7 @@ import {
 	GitSlots,
 	type SlotStats,
 } from "./gitSlots.js";
+import { errorLine } from "./scrub.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
 import {
@@ -604,7 +605,11 @@ function startGit(
 	});
 	child.on("close", (code) => {
 		endStep();
-		span?.end({ exit: code ?? -1 });
+		span?.end(
+			code === 0
+				? { exit: 0 }
+				: { exit: code ?? -1, stderr: errorLine(Buffer.concat(err)) },
+		);
 		clearTimeout(timer);
 		opts.signal?.removeEventListener("abort", onAbort);
 		if (timedOut) {
@@ -650,8 +655,10 @@ export function spawnGitStream(
 		if (ended) return;
 		ended = true;
 		endStep();
-		if (error === undefined) span?.end({ exit: exit ?? -1 });
-		else span?.end(undefined, error);
+		if (error !== undefined) span?.end(undefined, error);
+		else if (exit === 0) span?.end({ exit });
+		else
+			span?.end({ exit: exit ?? -1, stderr: errorLine(Buffer.concat(stderr)) });
 	};
 	noteSpawn("git", args, name);
 	const child = spawn("git", ["-C", repoPath, ...args], {
