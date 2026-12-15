@@ -105,6 +105,7 @@ import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
+import { ChaptersCarryError } from "./chapters/types.js";
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
@@ -676,6 +677,9 @@ export async function buildApp(
 		if (error instanceof DeadMoveError || error instanceof MoveCapError) {
 			return send(409, error.message);
 		}
+		// One sentence; the engine's error (a path, git's text) stays in
+		// the server's log. Never `{ split: null }`, which reads as no split.
+		if (error instanceof ChaptersCarryError) return send(500, error.message);
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
 		}
@@ -1109,6 +1113,27 @@ export async function buildApp(
 						return sessionOf(request).viewHead(oidParam("head", head));
 					}
 					return sessionOf(request).review();
+				},
+			);
+			// The reviewer's split of what a review read shows (CAR-537),
+			// addressed as /review is: `{ split: null }` with none, and where
+			// there are no chapters (as of a cutoff, as someone else, an
+			// earlier review). Texts go as stored: the page renders them safe.
+			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
+				"/chapters",
+				async (request) => {
+					const { patchset, head } = request.query;
+					if (patchset !== undefined && head !== undefined) {
+						throw new BadRequestError("patchset and head can't be combined");
+					}
+					const target =
+						patchset !== undefined
+							? { patchset: patchsetParam(patchset) }
+							: head !== undefined
+								? { head: oidParam("head", head) }
+								: undefined;
+					const chapters = sessionOf(request).chapters;
+					return { split: chapters ? await chapters.page(target) : null };
 				},
 			);
 			// The engine's answer for patch set `from` to patch set `to` (its

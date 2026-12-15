@@ -4208,10 +4208,13 @@ describe("AgentHost with a session joined through MCP", () => {
 			const before = await host.status();
 			expect(before.answering?.thread).toBe(x.id);
 			expect(before.splitting).toBeUndefined();
+			// The review's answer reads it alone, the same.
+			expect(host.splitting()).toBe(false);
 			host.noteChaptersCall(token);
 			const during = await host.status();
 			expect(during.answering?.thread).toBe(x.id);
 			expect(during.splitting).toBe(true);
+			expect(host.splitting()).toBe(true);
 			// An invited session's call: the spawned agent's runner isn't told.
 			expect(runner.chaptersTurn).not.toHaveBeenCalled();
 			host.noteChaptersCall(token);
@@ -4224,6 +4227,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			const after = await host.status();
 			expect(after.answering).toBeUndefined();
 			expect(after.splitting).toBeUndefined();
+			expect(host.splitting()).toBe(false);
 		});
 
 		it("a spawned agent's chapters call marks its runner's turn, and the status says splitting while it answers", async () => {
@@ -4243,6 +4247,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				answering: { thread: x.id },
 				splitting: true,
 			});
+			expect(host.splitting()).toBe(true);
 			// The runner no longer says it answers (its hand-out ended): none.
 			runner.status = base;
 			expect((await host.status()).splitting).toBeUndefined();
@@ -4290,6 +4295,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				answering: { thread: x.id },
 				splitting: true,
 			});
+			expect(host.splitting()).toBe(true);
 		});
 
 		it("a message added to the held thread keeps it", async () => {

@@ -1231,6 +1231,23 @@ export class AgentHost {
 		this.#chapters = handed;
 	}
 
+	/**
+	 * `splitting` as the status says it now, read without the rest of the
+	 * status (which reads the config and the threads ref, and can start
+	 * the agent): for the review's answer (CAR-537). The status answers the
+	 * hand-out while a spawned agent holds it, or an invited session that
+	 * isn't away.
+	 */
+	splitting(): boolean {
+		const mark = this.#chapters;
+		if (!mark) return false;
+		const handed = this.join.handedOut();
+		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
+			return false;
+		}
+		return this.join.isSpawned() || this.join.view().presence !== "away";
+	}
+
 	/** The status with `splitting` while the marked hand-out is still the one answered. */
 	#withSplitting(s: AgentStatus): AgentStatus {
 		const mark = this.#chapters;

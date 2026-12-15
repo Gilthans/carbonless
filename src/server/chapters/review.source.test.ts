@@ -25,6 +25,7 @@ import {
 import type { PatchsetRecord } from "../review/fold.js";
 import { RefStore } from "../review/refStore.js";
 import { packHold } from "./entries.js";
+import { foldChapters } from "./fold.js";
 import {
 	ChaptersBehindError,
 	ChaptersCarryError,
@@ -33,6 +34,13 @@ import {
 	ReviewChapters,
 } from "./review.js";
 import { ChaptersStore } from "./store.js";
+
+// The fold as is, its calls counted (a page read and the review's has()
+// fold once between them).
+vi.mock("./fold.js", async (original) => {
+	const fold = await original<typeof import("./fold.js")>();
+	return { ...fold, foldChapters: vi.fn(fold.foldChapters) };
+});
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -127,7 +135,10 @@ function fake(input: {
 		start: vi.fn(async () => false),
 		rows: vi.fn(async (r: PatchsetRecord) => diffRows(view(r.revision).files)),
 		maps: vi.fn(
-			async (_from: PatchsetRecord, to: PatchsetRecord) =>
+			async (
+				_from: PatchsetRecord,
+				to: PatchsetRecord,
+			): Promise<Record<string, LayoutMap> | null> =>
 				Object.fromEntries(
 					view(to.revision).files.map((f): [string, LayoutMap] => [
 						f.path,
@@ -135,6 +146,13 @@ function fake(input: {
 					]),
 				) as Record<string, LayoutMap>,
 		),
+		viewed: vi.fn(async (oid: string) => {
+			const revision = Object.keys(input.views).find(
+				(r) => commitOf(r) === oid,
+			);
+			if (!revision) throw new Error(`no head ${oid}`);
+			return { revision, commit: oid };
+		}),
 	} satisfies ChaptersSource;
 	return { source, state, ch: new ReviewChapters(source) };
 }
@@ -1213,5 +1231,230 @@ describe("a carry chained over patch sets with no chapters event", () => {
 		const error = await f.ch.read().catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(ChaptersCarryError);
 		expect((error as ChaptersCarryError).patchset).toBe(3);
+	});
+});
+
+describe("the page's read", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+
+	it("with no ref: one read of the tip, nothing else, for has() and the page", async () => {
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		const read = vi.spyOn(store, "read");
+		expect(await ch.info()).toEqual({ rev: "", split: false });
+		expect(await ch.info({ head: commitOf(R1) })).toEqual({
+			rev: "",
+			split: false,
+		});
+		expect(await ch.page()).toBeNull();
+		expect(read).toHaveBeenCalledTimes(3);
+		for (const fn of [
+			source.view,
+			source.patchsets,
+			source.rows,
+			source.maps,
+			source.viewed,
+		]) {
+			expect(fn).not.toHaveBeenCalled();
+		}
+		expect(vi.mocked(foldChapters)).not.toHaveBeenCalled();
+		expect(await store.revision()).toBe("");
+	});
+
+	it("has() reads no diff and computes no carry; a page read after it folds nothing again", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }]));
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		vi.mocked(foldChapters).mockClear();
+		expect(await ch.has()).toBe(true);
+		// A viewed head that is no patch set yet: the latest's split carries.
+		expect(await ch.has({ head: commitOf(R2) })).toBe(true);
+		expect(source.rows).not.toHaveBeenCalled();
+		expect(source.maps).not.toHaveBeenCalled();
+		expect(source.view).not.toHaveBeenCalled();
+		vi.mocked(foldChapters).mockClear();
+		expect(await ch.has()).toBe(true);
+		const page = await ch.page();
+		expect(vi.mocked(foldChapters)).toHaveBeenCalledTimes(1);
+		expect(page?.chapters.map((c) => c.files)).toEqual([
+			[{ path: "a.ts", new: runs(3) }],
+		]);
+	});
+
+	it("a viewed head with no interdiff: the tree and the texts, no row held", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		source.maps.mockImplementation(async () => null);
+		const tip = await store.revision();
+		const page = await ch.page({ head: commitOf(R2) });
+		expect(page).toMatchObject({ revision: R2, patchset: null, madeOn: 1 });
+		expect(page?.chapters.map((c) => [c.number, c.title, c.files])).toEqual([
+			["1", "Chapter 1", []],
+			["2", "Chapter 2", []],
+		]);
+		expect(await store.revision()).toBe(tip);
+		expect(source.start).not.toHaveBeenCalled();
+	});
+
+	it("a carry that can't be computed fails the page read, naming the head's patch set, never null", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }]));
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		source.maps.mockRejectedValue(new Error("fatal: bad object /x/y"));
+		const error = await ch
+			.page({ head: commitOf(R2) })
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersCarryError);
+		expect((error as Error).message).toBe(
+			"The split can't be carried to patch set 2.",
+		);
+		// has() computes no carry: it can't fail on it.
+		expect(await ch.has({ head: commitOf(R2) })).toBe(true);
+	});
+
+	it("texts come back as stored, however they read", async () => {
+		const forged = {
+			title: "<img src=x onerror=alert(1)>\nTwo",
+			intro: "[x](javascript:alert(1)) \u202eevil",
+		};
+		await write(
+			newEvent(
+				"chapters-set",
+				"dan",
+				{
+					patchset: R1,
+					overview: "<script>alert(1)</script>",
+					flow: [{ step: "\u202estep" }],
+					chapters: [{ id: C, ...forged }],
+					holds: [],
+				},
+				"human",
+			) as ChaptersEvent,
+		);
+		const { ch } = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		const page = await ch.page();
+		expect(page?.overview.text).toBe("<script>alert(1)</script>");
+		expect(page?.flow).toEqual([{ step: "\u202estep" }]);
+		expect(page?.chapters[0]).toMatchObject({
+			title: forged.title,
+			intro: { text: forged.intro },
+		});
+	});
+});
+
+describe("a head that is no patch set yet: one chain for reads and writes", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+	/** Patch set 1: C holds a.ts (lines 1, 3, 5), D nothing; the head R2 is no patch set yet. */
+	async function unstarted() {
+		const records = [record(1, R1)];
+		const f = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records,
+			head: R2,
+		});
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		// As the session does: the start makes it patch set 2, then carried().
+		f.source.start.mockImplementation(async () => {
+			records.push(record(2, R2));
+			await f.ch.carried();
+			return true;
+		});
+		const types = async () =>
+			(await store.events()).map((e) => `${e.type} ${e.by}`);
+		return { ...f, records, types, head: commitOf(R2) };
+	}
+	const lineToNone = (head: string, dryRun = false) => ({
+		head,
+		moves: [
+			{ chapter: null, files: [{ path: "a.ts", new: [[1, 1]] as LineRanges }] },
+		],
+		...(dryRun ? { dryRun } : {}),
+	});
+
+	it("a place of a held line to none is stored, and its dry run says it would be", async () => {
+		const { ch, source, head, types, records } = await unstarted();
+		const dry = await ch.place(lineToNone(head, true), ai);
+		expect(dry).toMatchObject({ stored: false, faults: [] });
+		expect(source.start).not.toHaveBeenCalled();
+		const real = await ch.place(lineToNone(head), ai);
+		expect(real).toMatchObject({ stored: true, faults: [], started: true });
+		expect(records.map((r) => r.number)).toEqual([1, 2]);
+		expect(await types()).toEqual([
+			"chapters-set human",
+			"chapters-carried auto",
+			"rows-placed ai",
+		]);
+		expect((await ch.page())?.chapters[0]?.files).toEqual([
+			{
+				path: "a.ts",
+				new: [
+					[3, 4],
+					[5, 6],
+				],
+			},
+		]);
+	});
+
+	it("a place where the carry puts the rows is refused as no change, dry or not, and starts nothing", async () => {
+		const { ch, source, head, types } = await unstarted();
+		const whole = { chapter: C, files: [{ path: "a.ts", whole: true }] };
+		const dry = await ch.place({ head, moves: [whole], dryRun: true }, ai);
+		expect(dry.stored).toBe(false);
+		expect(dry.faults).toContain("Nothing to change");
+		const error = await ch
+			.place({ head, moves: [whole] }, ai)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect((error as Error).message).toMatch(/Nothing to change/);
+		expect(source.start).not.toHaveBeenCalled();
+		expect(await types()).toEqual(["chapters-set human"]);
+	});
+
+	it("the rest of a file the carry holds whole: refused, dry or not, and starts nothing", async () => {
+		const { ch, source, head, types } = await unstarted();
+		const rest = { chapter: D, files: [{ path: "a.ts", rest: true }] };
+		const dry = await ch.place({ head, moves: [rest], dryRun: true }, ai);
+		expect(dry.stored).toBe(false);
+		expect(dry.unmatched.length + dry.faults.length).toBeGreaterThan(0);
+		const error = await ch
+			.place({ head, moves: [rest] }, ai)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersRefusedError);
+		expect(source.start).not.toHaveBeenCalled();
+		expect(await types()).toEqual(["chapters-set human"]);
+	});
+
+	it("with the predecessor's rows unreadable, the dry run fails as the call does, naming patch set 2, and nothing starts", async () => {
+		const { ch, source, head, types } = await unstarted();
+		source.rows.mockRejectedValue(new Error("fatal: bad object"));
+		const move = { chapter: D, files: [{ path: "b.ts", whole: true }] };
+		for (const dryRun of [true, false]) {
+			const error = await ch
+				.place({ head, moves: [move], dryRun }, ai)
+				.catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(ChaptersCarryError);
+			expect((error as Error).message).toBe(
+				"The split can't be carried to patch set 2.",
+			);
+		}
+		expect(source.start).not.toHaveBeenCalled();
+		expect(await types()).toEqual(["chapters-set human"]);
 	});
 });

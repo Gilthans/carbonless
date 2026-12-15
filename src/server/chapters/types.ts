@@ -236,13 +236,24 @@ export interface ChaptersSource {
 		from: PatchsetRecord,
 		to: PatchsetRecord,
 	): Promise<Readonly<Record<string, LayoutMap>> | null>;
+	/**
+	 * A viewed head's snapshot (the page's `?head=`), against the base
+	 * branch as it stands: its id and commit. Kept, so `rows` and `maps`
+	 * read it by a record with its id (a stand-in when it is no patch set).
+	 */
+	viewed(oid: string): Promise<{ revision: string; commit: string }>;
 }
 
-/** What a write is built against: read before the store, checked again inside it. */
-export interface Context {
+/**
+ * What a page read is of: an earlier patch set (as it was when it ended),
+ * or a viewed head (a patch set's, or one that is none yet). None: the
+ * review's head.
+ */
+export type ChaptersTarget = { patchset: number } | { head: string };
+
+/** What a split is read against: a snapshot, its rows and the patch sets its fold runs over. */
+export interface SplitContext {
 	head: ChaptersHead;
-	view: ReviewView;
-	newer: boolean;
 	rows: DiffRows;
 	/** The patch sets, the head included (as the next one when it is none yet). */
 	records: PatchsetRecord[];
@@ -258,6 +269,12 @@ export interface Context {
 	};
 	/** The chapters fold of `events` over `records` (cached for the ref's tip). */
 	fold(events: readonly CrbEvent[]): ReturnType<typeof foldChapters>;
+}
+
+/** What a write is built against: read before the store, checked again inside it. */
+export interface Context extends SplitContext {
+	view: ReviewView;
+	newer: boolean;
 }
 
 /** One write: the events it stores and its check, or a refusal (thrown). */

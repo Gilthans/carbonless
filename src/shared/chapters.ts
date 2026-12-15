@@ -102,6 +102,17 @@ export interface SplitPage {
 	corrections: number;
 }
 
+/**
+ * On the review's answer (CAR-537): whether the snapshot it shows has a
+ * split, so the page knows whether to ask for it. `rev` is the chapters
+ * ref's tip ("" with no ref); `splitting`, the agent status's.
+ */
+export interface ReviewChaptersInfo {
+	rev: string;
+	split: boolean;
+	splitting?: true;
+}
+
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /**
