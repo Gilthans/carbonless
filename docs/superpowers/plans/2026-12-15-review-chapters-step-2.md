@@ -55,7 +55,7 @@ Found while planning, each a call of the builder's unless marked:
 
 ## Review Focus
 
-1. **One file on two cards of a page** (a file cut between two subchapters): opening one doesn't open the other; a landing, a find step and a thread jump open the card that shows the line; "Mark remaining" on one marks its lines only; finishing one moves to the other when it is next. Tests: Tasks 3, 8, 10, 11.
+1. **One file on two cards of a page** (a file cut between two subchapters): opening one doesn't open the other; a landing, a find step and a thread jump open the card that shows the line; "Mark remaining" on one marks its lines only; finishing one moves to the other when it is next. Tests: Tasks 6, 8, 10, 11.
 2. **The split changes while the reviewer reads** (the agent grows it, or replaces it): card ids hold (they come from the section's chapter id and the file, not from a position), the open card stays open, the line being read doesn't move, a chapter that is gone opens All with the hint. Tests: Tasks 5, 6, 10.
 3. **Two parts of one cluster marked in quick succession** (two cards, or a box then "Mark remaining"): pending marks are kept per cluster key and a later one replaces an earlier one, so each change must be built from the overlaid state. Neither mark is lost. Test: Task 8.
 4. **A large split** (117 files, 40 chapters, 20,000 ranges): the model is built once per split and review data, a row's chapter is found by binary search, and a mark doesn't rebuild every chapter's parts. A CPU-time ratio test (4x the input against four runs of the quarter). Test: Task 3.
@@ -68,7 +68,9 @@ Found while planning, each a call of the builder's unless marked:
 | `src/web/files/cards.ts` (new) | `CardId`: which card of the page |
 | `src/shared/chapters.ts` (step 1, extended) | `SplitPage`, `PageChapter`, `TextOf`, `ReviewChaptersInfo` |
 | `src/server/chapters/review.ts` (step 1, extended) | `ReviewChapters.page()` |
-| `src/web/chapters/model.ts` (new) | parts, sections, counts, cards: pure |
+| `src/shared/chapterRows.ts` (step 1) | a diff's rows, and linear range helpers: one reading for the server and the page |
+| `src/web/chapters/model.ts` (new) | parts, sections, counts: pure |
+| `src/web/chapters/pageCards.ts` (new) | a page's cards, from the model's sections |
 | `src/web/chapters/ChapterText.tsx` (new) | an intro or the overview, rendered |
 | `src/web/chapters/api.ts`, `useChapters.ts` (new) | the read, and the page's chapters state |
 | `src/web/chapters/Strip.tsx`, `ChapterChip.tsx`, `ChapterList.tsx`, `ChapterCard.tsx`, `ChapterFoot.tsx`, `ChapterOutline.tsx`, `FileChapterChips.tsx` (new) | the pieces, from props alone |
@@ -189,10 +191,9 @@ class ReviewChapters {
 
 **Files:**
 - Create: `src/web/chapters/model.ts`, `model.test.ts`, `model.property.test.ts`
-- Move: step 1's row helpers to `src/shared/chapterRows.ts` (`diffRows`, `lineCount`, `minus`, `meet`, with the `clusterLines` they read), so the page and the server share one reading of a diff's rows. Imports change; nothing else does.
 
 **Interfaces:**
-- Consumes: `SplitPage`, `PageChapter`, `FileHold` (`src/shared/chapters.ts`); `diffRows`, `minus`, `meet` (moved, above); `FileView`, `ClusterView`, `Progress` (`src/shared/types.ts`); `LineRanges` helpers; `marksOf`, `pieceState` (`src/shared/pieces.ts`); `reviewProgress`, `fileFlags` (`src/shared/progress.ts`); `CardId`, `PageCards` (Task 1).
+- Consumes: `SplitPage`, `PageChapter`, `FileHold` (`src/shared/chapters.ts`); `diffRows`, `minus`, `meet` (`src/shared/chapterRows.ts`, step 1); `FileView`, `ClusterView`, `Progress` (`src/shared/types.ts`); `LineRanges` helpers; `marksOf`, `pieceState` (`src/shared/pieces.ts`); `reviewProgress`, `fileFlags` (`src/shared/progress.ts`).
 - Produces:
 ```ts
 export const UNPLACED = "unplaced";
@@ -230,16 +231,13 @@ export interface SplitModel {
 	partsOf(index: number): FilePart[];
 }
 export function splitModel(split: SplitPage, files: readonly FileView[]): SplitModel;
-/** The page's cards: All (page null) is one per file; a chapter's page one per part, section by section. */
-export interface PageCard { id: CardId; index: number; section: string | null; part: FilePart | null }
-export function pageCards(model: SplitModel, page: string | null, files: readonly FileView[]): { cards: PageCard[] } & PageCards;
-/** The first card with something left, or undefined. */
-export function firstUnread(cards: readonly PageCard[], files: readonly FileView[]): PageCard | undefined;
+/** The sections of a page (a top-level chapter's id, or UNPLACED), in order; empty for an id that is no page. */
+export function pageSections(model: SplitModel, page: string): Section[];
 /** The next page with something left after `page`, in the strip's order, wrapping, Unplaced included; undefined when nothing is left in the PR. */
 export function nextUnread(model: SplitModel, page: string): string | undefined;
 ```
 - `FilePart.counted` is the file as the part counts it, as the since view's `unitsFile` (`src/web/files/since.ts`) is for its units, with no layout. It has one cluster per piece: `key` the cluster's, `kind: "lines"`, `lines: size(owns)`, `state: pieceState(cluster, owns)`, and on an unreviewed one `reviewedLines` and `crossedLines` (the cluster's marks within `owns`, re-indexed to the piece), `whitespaceOnly` as the cluster's; then the file-level clusters named in `whole`, as they are; `done`, `reviewed`, `crossedOff` by `fileFlags`.
-- A card's id on a chapter's page is `` `${section id}:${file index}` ``; on All `fileCard(index)`.
+- A section's id is its chapter's id, or `UNPLACED`. (The page's cards are built from sections in Task 6, once `cards.ts` is on master.)
 
 **Requirements:**
 - **Unplaced is computed here:** every changed row of `files` that no hold names, per file. A file-level row no hold names is Unplaced's.
@@ -247,7 +245,7 @@ export function nextUnread(model: SplitModel, page: string): string | undefined;
 - `pageOf`, `chapterOf` and `partsOf` are lookups, not scans: a row's chapter by binary search over the file's ranges.
 - A subchapter's parts never appear on another chapter's page. The housekeeping chapter is last.
 
-- [ ] **Step 1:** `model.test.ts`: a file whole in one chapter is one entire part whose `counted` equals the file's own counts; a cluster cut between two chapters gives two pieces whose lines add up, each with its own state; a partly marked cluster's marks land in the right piece, re-indexed; a file-level cluster goes with the part that holds old line 0, else to Unplaced; a row in no hold is in Unplaced; a row in two holds is the first's and counted once; a hold for a path not in the diff changes nothing; `others` lists the file's other chapters in order; a chapter with its own rows and subchapters has its own section first; `pageOf` of a subchapter is its parent; `pageCards` of a page with one file in two sections has two cards with different ids, and `cardFor(index, side, line)` picks by the line; `firstUnread` skips finished parts; `nextUnread` wraps, includes Unplaced, and is undefined when all is reviewed; a whitespace-only cluster's part is whitespace-only.
+- [ ] **Step 1:** `model.test.ts`: a file whole in one chapter is one entire part whose `counted` equals the file's own counts; a cluster cut between two chapters gives two pieces whose lines add up, each with its own state; a partly marked cluster's marks land in the right piece, re-indexed; a file-level cluster goes with the part that holds old line 0, else to Unplaced; a row in no hold is in Unplaced; a row in two holds is the first's and counted once; a hold for a path not in the diff changes nothing; `others` lists the file's other chapters in order; a chapter with its own rows and subchapters has its own section first; `pageOf` of a subchapter is its parent; `pageSections` of a page with one file in two subchapters has that file's two parts, one per section; `nextUnread` wraps, includes Unplaced, and is undefined when all is reviewed; a whitespace-only cluster's part is whitespace-only.
 - [ ] **Step 2:** `model.property.test.ts` (fast-check, in the style of `src/shared/layout.property.test.ts`): for random files, clusters, marks and holds (overlapping, out of range, unknown paths included), (a) every changed line of every file is in exactly one part; (b) the sections' `lines` counts add up to `reviewProgress(files).lines`, total, reviewed and crossed off; (c) marking every piece of every part reviewed (`toggleChange(cluster, piece.owns)` applied in turn) leaves every cluster reviewed and nothing else changed.
 - [ ] **Step 3:** A CPU-time ratio test (`test/cpu.ts`): `splitModel` on 4x the files and ranges against four runs of the quarter.
 - [ ] **Step 4:** Implement. `pnpm lint`, `pnpm typecheck`, the tests, `pnpm flake-check` on the property and CPU tests.
@@ -312,11 +310,11 @@ export function useChapters(view: { target: ReviewTarget; data: ReviewView | und
 
 ## PR 3: a chapter's page
 
-### Task 6: The address
+### Task 6: The address, and the page's cards
 
 **Files:**
 - Modify: `src/web/files/landing.ts` (`FilesSearch.chapter`, `parseFilesSearch`), `src/web/files/address.ts` (`withAddress`), `src/web/files/FilesPage.tsx` (the kept chapter, the two address writers)
-- Create: `src/web/chapters/usePage.ts`, `usePage.test.tsx`
+- Create: `src/web/chapters/usePage.ts`, `usePage.test.tsx`, `src/web/chapters/pageCards.ts`, `pageCards.test.ts`
 - Test: `src/web/files/landing.test.ts`, `address.test.ts`
 
 **Interfaces:**
@@ -331,6 +329,14 @@ export interface PageChoice {
 	go(page: string | null, opts?: { section?: string; landing?: Address }): void;   // a history entry
 }
 export function usePage(chapters: ChaptersState, active: boolean): PageChoice;
+
+// pageCards.ts
+/** A card of the page: a file on All, a part on a chapter's page. */
+export interface PageCard { id: CardId; index: number; section: string | null; part: FilePart | null }
+/** The page's cards in order: All (page null) is one per file, `fileCard(index)`; a chapter's page is one per part, section by section, `` `${section id}:${file index}` ``. */
+export function pageCards(model: SplitModel | null, page: string | null, files: readonly FileView[]): { cards: PageCard[] } & PageCards;
+/** The first card with something left, or undefined. */
+export function firstUnread(cards: readonly PageCard[], files: readonly FileView[]): PageCard | undefined;
 ```
 
 **Requirements (spec "Addresses and links"):**
@@ -341,7 +347,9 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice;
 - While the chapters state is `loading`, a named chapter is neither gone nor All: the page waits (the strip's skeleton shows).
 - With the switch off, or in a view with no chapters, `chapter` stays in the address and the page is All.
 
-- [ ] **Step 1:** Tests: the parse keeps a ULID and `unplaced` and drops anything else (`../x`, an uppercase id, an empty string, a number); `withAddress` keeps `chapter`; `usePage`: each rule above, with a split given as a model.
+- A card's id comes from its section and its file, never from a position, so it holds while a split grows (Review Focus 2). `cardFor(index, side, line)` answers the card whose part holds that row, the file's first card with no line, and undefined when the page shows nothing of the file. On All, and with no model, the cards are `ONE_CARD_PER_FILE`'s.
+
+- [ ] **Step 1:** Tests: the parse keeps a ULID and `unplaced` and drops anything else (`../x`, an uppercase id, an empty string, a number); `withAddress` keeps `chapter`; `usePage`: each rule above, with a split given as a model; `pageCards`: All is one card per file; a page with one file in two sections has two cards with different ids, and `cardFor` picks by the line; a context line's card is the file's first; the ids are the same after a chapter is added before the page's; `firstUnread` skips finished parts.
 - [ ] **Step 2:** Implement.
 - [ ] **Step 3:** `pnpm lint`, `pnpm typecheck`, the tests.
 - [ ] **Step 4:** Commit: `Chapters: a chapter's page has its own address (CAR-537)`.
