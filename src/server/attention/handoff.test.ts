@@ -335,7 +335,7 @@ describe("keepRequest", () => {
 	it("a failure is logged, never thrown", async () => {
 		fx = createHomeFixture({
 			repos: { "acme/api": { prs: [pr([])] } },
-			failNext: { op: "pull", status: 502 },
+			failNext: { op: "pull", status: 502, times: 2 },
 		});
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
 		await expect(keepRequest(ref, "bob")).resolves.toBeUndefined();
@@ -732,7 +732,7 @@ describe("passTurn, through the fake gh", () => {
 		fx = createHomeFixture({
 			user: { login: "bob" },
 			repos: { "acme/api": { prs: [pr(["bob"])] } },
-			failNext: { op: "pull", status: 502 },
+			failNext: { op: "pull", status: 502, times: 2 },
 		});
 		const answer = await passTurn(homeOf(), ref, {
 			viewer: "bob",
