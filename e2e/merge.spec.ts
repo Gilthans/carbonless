@@ -795,8 +795,20 @@ test("a review reopening (closed as idle, or crb restarted): the block's next re
 	const p = await pr(ready());
 	const s = await startCrb();
 	await installClock(page);
+	// The page's requests out now: the reset below waits for none of them
+	// (one the reset's close cut off would fail, as across a restart).
+	let out = 0;
+	page.on("request", () => {
+		out++;
+	});
+	for (const done of ["requestfinished", "requestfailed"] as const) {
+		page.on(done, () => {
+			out--;
+		});
+	}
 	await page.goto(s.url);
 	await expect(mergeButton(page)).toBeVisible();
+	await expect.poll(() => out).toBe(0);
 	// The server closes every session, as a restart would: the page's next
 	// read reopens the review. Its PR read is held, so the open waits.
 	await sharedCrb.reset();
