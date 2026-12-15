@@ -710,7 +710,9 @@ export class AgentHost {
 		// an outside session joined here.
 		if (!this.#runsSpawned()) return;
 		// An answer in progress still lands: it ends at the turn's end, or
-		// at the latest after idleTurnMs (a turn that never ends).
+		// at the latest after idleTurnMs (a turn that never ends, or a
+		// chapters turn that outlasts it: it is ended then; what it stored
+		// stays, and the question waits again).
 		if (this.join.inTurn()) {
 			this.#idleDue = true;
 			this.#pageTimer = setTimeout(() => {
@@ -1139,6 +1141,8 @@ export class AgentHost {
 	/**
 	 * Whether `secret` is the joined session's token (after a restart's
 	 * restore), or a replaced spawned agent's in its grace (reply only).
+	 * It counts as the session's tool call (it moves the turn's or the busy
+	 * timer): the token tools' check only, never a plain check.
 	 */
 	async sessionAllowed(secret: string): Promise<boolean> {
 		await this.#restored;
@@ -1154,18 +1158,22 @@ export class AgentHost {
 	}
 
 	/**
-	 * The hand-out whose turn made a chapters call (in memory only: a
-	 * restart forgets it until the next chapters call).
+	 * The hand-out whose turn made a chapters call, while it is still held
+	 * (in memory only: a restart forgets it, and so does an invited
+	 * session's hand-out, so its chapters calls mark nothing until `next`
+	 * hands the question back).
 	 */
 	#chapters: { thread: string; asked: string | undefined } | null = null;
 
 	/**
 	 * A chapters call by the session that holds a question: marks its turn
 	 * (the status says `splitting`; the spawned agent's limit counts from
-	 * its last crb call). With nothing held it marks nothing. Call it only
-	 * after the live token checked out.
+	 * its last crb call). Only for the live joined token, checked here in
+	 * the same tick: a replaced agent's grace token, a wrong one, or a
+	 * session holding nothing marks nothing.
 	 */
-	noteChaptersCall(): void {
+	noteChaptersCall(secret: string): void {
+		if (!this.join.check(secret)) return;
 		const handed = this.join.handedOut();
 		if (!handed) return;
 		if (this.join.isSpawned()) this.runner.chaptersTurn();
@@ -1423,16 +1431,26 @@ export class AgentHost {
 			(handed &&
 				threads.find((t) => t.id === handed.thread && isOpenToAgent(t))) ||
 			threads.find((t) => isAgentQuestion(t) && !skipped.has(t.id));
-		if (!thread) return null;
+		if (!thread) {
+			// A question delivered before is gone: it no longer keeps the
+			// session answering.
+			this.join.nextFoundNone();
+			return null;
+		}
 		// The read took a while: the session may have left meanwhile.
 		if (!this.join.check(secret)) throw new SessionTokenError();
 		const joined = this.join.view().joined;
 		if (!joined) throw new SessionTokenError();
 		const asked = thread.messages.findLast((m) => m.by === "human")?.id;
-		// A new hand-out starts unmarked (the same one again keeps its mark).
+		// The thread the session still holds keeps its mark (the same
+		// question, or a newer `asked` the reviewer added); a hand-out that
+		// starts after the last one ended, or for another session, starts
+		// unmarked.
 		const held = this.join.handedOut();
-		if (held?.thread !== thread.id || held.asked !== asked)
-			this.#chapters = null;
+		if (held?.thread !== thread.id) this.#chapters = null;
+		else if (this.#chapters?.thread === thread.id) {
+			this.#chapters = { thread: thread.id, asked };
+		}
 		this.join.handOut(thread.id, asked);
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();

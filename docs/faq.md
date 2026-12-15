@@ -612,7 +612,9 @@ How it differs from a joined session:
 - **Leaving.** Its `detach`, Detach, or Disconnect ends it: the process
   stops, the spawn flag clears, its checkout goes. So does closing every
   page of the review: after 30 minutes with no page open (its own tool
-  calls don't count), between two answers, never in the middle of one.
+  calls don't count), between two answers. An answer still going 30
+  minutes later (a long chapters split) is ended then: what it stored
+  stays, and the question waits again.
 - **The chip** says it was spawned, not joined.
 
 The agent runs with the server's environment minus variables that look
@@ -792,7 +794,7 @@ a `carbonless:` line too, saying to call `attach` again.
 **Presence.** While the watcher is connected the chip is green
 (listening). Once it has delivered a question the chip is yellow
 (answering) until the session replies or runs the watch again; with
-neither for 10 minutes it turns away. Any other drop turns the chip yellow
+neither, and no call to crb's tools, for 10 minutes it turns away. Any other drop turns the chip yellow
 (reconnecting) at once, then away after 60 s. Away (yellow, with since
 when) is still joined: questions asked meanwhile wait and go out when the
 watcher reconnects with the same token. A question it was handed shows

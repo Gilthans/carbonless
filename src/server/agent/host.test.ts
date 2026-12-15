@@ -4199,13 +4199,13 @@ describe("AgentHost with a session joined through MCP", () => {
 			const before = await host.status();
 			expect(before.answering?.thread).toBe(x.id);
 			expect(before.splitting).toBeUndefined();
-			host.noteChaptersCall();
+			host.noteChaptersCall(token);
 			const during = await host.status();
 			expect(during.answering?.thread).toBe(x.id);
 			expect(during.splitting).toBe(true);
 			// An invited session's call: the spawned agent's runner isn't told.
 			expect(runner.chaptersTurn).not.toHaveBeenCalled();
-			host.noteChaptersCall();
+			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
 			await host.sessionReply(token, {
 				thread: x.id,
@@ -4228,7 +4228,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				answering: { thread: x.id, text: "", activity: [] },
 			});
 			expect((await host.status()).splitting).toBeUndefined();
-			host.noteChaptersCall();
+			host.noteChaptersCall(spawned);
 			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
 			expect(await host.status()).toMatchObject({
 				answering: { thread: x.id },
@@ -4241,7 +4241,7 @@ describe("AgentHost with a session joined through MCP", () => {
 
 		it("a chapters call with no question held marks nothing", async () => {
 			const token = await approve();
-			host.noteChaptersCall();
+			host.noteChaptersCall(token);
 			expect(runner.chaptersTurn).not.toHaveBeenCalled();
 			expect((await host.status()).splitting).toBeUndefined();
 			const x = await host.open({ clientId: "c1", text: "Why?", span });
@@ -4255,7 +4255,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
 			const first = await host.sessionNext(token);
-			host.noteChaptersCall();
+			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
 			await host.sessionReply(token, {
 				thread: x.id,
@@ -4271,32 +4271,141 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(s.splitting).toBeUndefined();
 		});
 
+		it("`next` again on the held question keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id },
+				splitting: true,
+			});
+		});
+
+		it("a message added to the held thread keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const second = await host.sessionNext(token);
+			expect(second?.thread).toBe(x.id);
+			expect(second?.replyTo).not.toBe(first?.replyTo);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id, asked: second?.replyTo },
+				splitting: true,
+			});
+		});
+
+		it("a message added to a spawned agent's held thread keeps it, on the host and the runner alike", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const base = runner.status;
+			runner.status = async () => ({
+				...(await base()),
+				state: "busy",
+				answering: { thread: x.id, text: "", activity: [] },
+			});
+			host.noteChaptersCall(spawned);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			// The runner is told the same thread again: it keeps its hand and
+			// its chapters turn (runner-turn.test.ts pins that side).
+			expect(runner.handed).toHaveBeenLastCalledWith(x.id);
+			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect((await host.status()).splitting).toBe(true);
+			runner.status = base;
+		});
+
 		it("a question handed back and handed out again starts without it", async () => {
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
 			await host.sessionNext(token);
-			host.noteChaptersCall();
+			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
+			// No status read between the release and the next hand-out.
 			host.join.release(x.id);
-			expect((await host.status()).splitting).toBeUndefined();
-			expect((await host.sessionNext(token))?.thread).toBe(x.id);
-			expect((await host.status()).splitting).toBeUndefined();
-		});
-
-		it("after a restart the status has no splitting, and the next chapters call sets it again", async () => {
-			const x = await host.open({ clientId: "c1", text: "Split it?", span });
-			const token = await approve();
-			await host.sessionNext(token);
-			host.noteChaptersCall();
-			expect((await host.status()).splitting).toBe(true);
-			await host.close();
-			host = make();
-			expect((await host.status()).splitting).toBeUndefined();
 			expect((await host.sessionNext(token))?.thread).toBe(x.id);
 			const s = await host.status();
 			expect(s.answering?.thread).toBe(x.id);
 			expect(s.splitting).toBeUndefined();
-			host.noteChaptersCall();
+		});
+
+		it("a session that replaces the one that marked it starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const first = await approve();
+			const q1 = await host.sessionNext(first);
+			host.noteChaptersCall(first);
+			expect((await host.status()).splitting).toBe(true);
+			// Another session is approved; no status read until it holds the
+			// same question (same thread, same asked).
+			const second = await approve();
+			const q2 = await host.sessionNext(second);
+			expect(q2?.thread).toBe(x.id);
+			expect(q2?.replyTo).toBe(q1?.replyTo);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("a grace token's chapters call marks nothing for the new session's question", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			host.noteChaptersCall(spawned);
+			host.noteChaptersCall("nope");
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The live token's call marks it.
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a delivered question gone before `next`: the session's tool calls don't keep it answering", async () => {
+			await clocked();
+			const token = await approve();
+			const lease = host.join.watcher(token);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			// Nothing waits by the time the session calls next.
+			expect(await host.sessionNext(token)).toBeNull();
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect((await host.status()).state).toBe("busy");
+			clock += 1;
+			expect((await host.status()).state).toBe("away");
+		});
+
+		it("after a restart an invited session's chapters calls mark nothing until `next` hands the question back", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.close();
+			host = make();
+			expect((await host.status()).splitting).toBeUndefined();
+			// Its hand-out didn't survive the restart: a chapters call before
+			// its next marks nothing, and it doesn't read as answering.
+			host.noteChaptersCall(token);
+			const early = await host.status();
+			expect(early.splitting).toBeUndefined();
+			expect(early.answering).toBeUndefined();
+			expect(early.state).not.toBe("busy");
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
 		});
 	});

@@ -133,7 +133,7 @@ export interface RunnerDeps {
 	port: number;
 	facts: RunnerFacts;
 	now?: () => number;
-	/** A turn's limit, from its start, restarted when `next` hands out a new thread. */
+	/** A turn's limit, from its start, restarted when `next` hands out a new thread, and in a chapters turn by each crb tool call. */
 	turnMs?: number;
 	/** The kickoff turn's limit (default turnMs). */
 	kickoffMs?: number;
@@ -422,8 +422,9 @@ export class AgentRunner {
 	#dry = 0;
 	/**
 	 * The time limit (AGENT_TURN_MS): from a turn's start, restarted when
-	 * `next` hands out a new thread. Past it the turn is cancelled, and
-	 * the process closed if it ignores that.
+	 * `next` hands out a new thread, and in a chapters turn by each crb
+	 * tool call (touched()). Past it the turn is cancelled, and the
+	 * process closed if it ignores that.
 	 */
 	#deadline: ReturnType<typeof setTimeout> | null = null;
 	/** When the held question's limit runs out (ms): a hold reminder keeps it. */

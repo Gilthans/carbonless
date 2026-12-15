@@ -506,19 +506,56 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
 	});
 
-	it("a call with no question held, or after the question failed, arms nothing", async () => {
+	it("a call with no question held arms nothing", async () => {
 		const agent = scripted([]);
 		start(agent, () => AGENT, { turnMs: MS });
 		await settle();
 		expect(broker.attached()).toBe(true);
 		await runner.settled();
-		// Between turns, nothing handed out.
+		// Between turns, nothing handed out: no timer is added.
+		const timers = vi.getTimerCount();
 		runner.chaptersTurn();
 		runner.touched();
+		expect(vi.getTimerCount()).toBe(timers);
 		await tick(MS * 3);
 		expect(stored).not.toHaveBeenCalled();
 		expect(agent.cancel).not.toHaveBeenCalled();
 		expect((await runner.status()).state).toBe("ready");
+	});
+
+	it("a call after the question failed arms nothing", async () => {
+		await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		await tick(MS);
+		expect(stored).toHaveBeenCalledTimes(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
+		await settle();
+		expect(broker.handedOut()).toBeNull();
+		// The failed question's late calls: no timer, no second failure.
+		const timers = vi.getTimerCount();
+		runner.chaptersTurn();
+		runner.touched();
+		expect(vi.getTimerCount()).toBe(timers);
+		expect(runner.pastLimit("t1")).toBe(false);
+		await tick(MS * 3);
+		expect(stored).toHaveBeenCalledTimes(1);
+	});
+
+	it("a message added to the held thread keeps the chapters turn", async () => {
+		await holding();
+		await tick(100);
+		runner.chaptersTurn();
+		// The reviewer adds m2 to t1: next hands the same thread again.
+		await tick(800);
+		broker.handOut("t1", "m2");
+		runner.handed("t1");
+		// Still a chapters turn: a call moves the limit past the hand-out's.
+		runner.touched();
+		await tick(999);
+		expect(stored).not.toHaveBeenCalled();
+		await tick(1);
+		expect(stored).toHaveBeenCalledWith("t1", cut("m2"));
 	});
 
 	it("a call once the limit has passed doesn't revive the question: its failure is on its way", async () => {

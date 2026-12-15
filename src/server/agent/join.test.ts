@@ -1238,8 +1238,8 @@ describe("JoinBroker: tool calls keep a busy session busy (CAR-536)", () => {
 			b.toolCalled();
 			expect(b.view().presence).toBe("busy");
 		}
-		// 36 minutes in, 9 after its last call.
-		await tick(MIN - 1);
+		// 36 minutes in, at its last call: busy until a whole window after it.
+		await tick(JOIN.busyMs - 1);
 		expect(b.view().presence).toBe("busy");
 		expect(left).toEqual([]);
 	});
@@ -1256,6 +1256,25 @@ describe("JoinBroker: tool calls keep a busy session busy (CAR-536)", () => {
 		await tick(JOIN.busyMs - 1);
 		expect(b.view().presence).toBe("busy");
 		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a delivered question that `next` no longer returns: tool calls don't keep the session answering", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const lease = b.watcher(token) as WatchLease;
+		b.wake();
+		await lease.deliver;
+		lease.close();
+		// The question went before the session's next: it found none.
+		b.nextFoundNone();
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		// Away at busyMs after the watcher closed, as with no calls at all.
+		expect(b.view().presence).toBe("away");
+		b.toolCalled();
 		expect(b.view().presence).toBe("away");
 	});
 
@@ -1300,7 +1319,7 @@ describe("JoinBroker: tool calls keep a busy session busy (CAR-536)", () => {
 		expect(b.view().presence).toBe("away");
 	});
 
-	it("with a watcher open, or for a spawned agent, a tool call changes nothing", async () => {
+	it("with a watcher open a tool call changes nothing: the window runs from the watcher's close", async () => {
 		const { b, tick } = clocked();
 		const token = await joined(b);
 		const lease = b.watcher(token) as WatchLease;

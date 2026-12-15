@@ -492,7 +492,7 @@ export const JOIN = {
 	keepAliveMs: 15_000,
 	/** No watcher this long (and nothing handed out): reconnecting turns to away. */
 	graceMs: 60_000,
-	/** A thread handed out (or a question delivered) with no reply and no watcher this long: busy turns to away. */
+	/** A thread handed out (or a question delivered) with no reply, no watcher and no crb tool call this long: busy turns to away. */
 	busyMs: 600_000,
 	/** No contact at all (no watcher, no tool call) this long: the join ends as lost, its token revoked. */
 	idleMs: 7 * 24 * 60 * 60_000,
