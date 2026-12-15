@@ -77,6 +77,8 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
+import { ReviewChapters } from "./chapters/review.js";
+import { ChaptersStore } from "./chapters/store.js";
 import {
 	ensureClone,
 	ensureCommit,
@@ -597,6 +599,12 @@ export class Session {
 						viewer,
 					)
 				: null;
+		// The reviewer's split into chapters (CAR-34): none where there is no
+		// glossary (as of a cutoff, as someone else, an earlier review).
+		this.#chapters =
+			this.writes() === "on"
+				? this.#makeChapters(repo, reviewId, viewer)
+				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
 	}
@@ -606,6 +614,60 @@ export class Session {
 
 	get glossary(): ReviewGlossary | null {
 		return this.#glossary;
+	}
+
+	/** The reviewer's chapters; none where there is no glossary. */
+	readonly #chapters: ReviewChapters | null;
+
+	get chapters(): ReviewChapters | null {
+		return this.#chapters;
+	}
+
+	#makeChapters(
+		repo: string,
+		reviewId: string,
+		viewer: string,
+	): ReviewChapters {
+		return new ReviewChapters({
+			store: new ChaptersStore(new RefStore(repo), reviewId, viewer),
+			slug: viewer,
+			head: () => ({
+				revision: this.#snapshot.revision,
+				commit: this.#snapshot.head,
+				patchset:
+					this.#patchsets.find((p) => p.revision === this.#snapshot.revision)
+						?.number ?? null,
+			}),
+			view: async () => {
+				const [{ head, view }, { prHead }] = await Promise.all([
+					this.coverage(),
+					this.agentPatchsets(),
+				]);
+				return { commit: head, view, newer: prHead.newer };
+			},
+			patchsets: async () => (await this.#progress()).patchsets,
+			start: (revision) => this.#startChapters(revision),
+		});
+	}
+
+	/**
+	 * Makes the snapshot `revision` a patch set when it is none, as a first
+	 * mark does (#writeOn): a chapters write that stores starts it (CAR-34).
+	 * True when this call started it.
+	 */
+	async #startChapters(revision: string): Promise<boolean> {
+		let started = false;
+		await this.#writeOn(revision, async (snapshot, start) => {
+			if (!start) return this.#progress();
+			started = true;
+			return this.reviews.ensurePatchset(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				start,
+			);
+		});
+		return started;
 	}
 
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
