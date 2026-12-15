@@ -5,6 +5,7 @@ import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import type { ReviewView, StateChange } from "../../shared/types";
 import { buildSnapshot } from "../diff/snapshot";
+import { compactReview } from "../review/compact";
 import { type CrbEvent, newEvent } from "../review/events";
 import { RefStore } from "../review/refStore";
 import { ReviewService } from "../review/reviews";
@@ -1598,5 +1599,61 @@ describe("the carry", () => {
 		expect(c?.titleBy).toMatchObject({ by: "human", patchset: 1 });
 		expect(c?.introBy).toMatchObject({ by: "ai", agent, patchset: 1 });
 		expect(read.split?.patchset).toBe(1);
+	});
+});
+
+describe("compaction", () => {
+	it("compacting the review leaves the split as it reads, and the next write lands after it", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const [one] = (await ch.read()).split?.chapters ?? [];
+		await ch.place(
+			{
+				head: pr.head(),
+				moves: [
+					{ chapter: one?.id ?? "", files: [{ path: "bin.dat", whole: true }] },
+				],
+			},
+			ai,
+		);
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		const added = view.files.find((f) => f.path === "added.txt");
+		await s.setStates(view.revision, [
+			{ key: added?.clusters[0]?.key ?? "", state: "reviewed" },
+		]);
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+		const before = await ch.read();
+		const ref = chaptersRefOf(s) ?? "";
+		const result = await compactReview(
+			new RefStore(repoOf(s)),
+			s.id,
+			slugOf(s),
+		);
+		expect(result.compacted.map((c) => c.ref)).toContain(ref);
+		expect(git(repoOf(s), "rev-list", "--count", ref)).toBe("1");
+		expect(await ch.read()).toEqual(before);
+		// The next write lands, stamped after the compacted events.
+		await ch.editText(
+			{ head: next, chapter: one?.id ?? "", title: "After" },
+			human,
+		);
+		const events = await new RefStore(repoOf(s)).readEvents(ref);
+		const marker = events.find((e) => e.type === "compacted");
+		const last = events.at(-1);
+		expect(last?.type).toBe("chapter-text");
+		expect(last?.ts).toBeGreaterThan(marker?.ts ?? Number.POSITIVE_INFINITY);
+		expect(Math.max(...events.slice(0, -1).map((e) => e.ts))).toBeLessThan(
+			last?.ts ?? 0,
+		);
+		const read = await ch.read();
+		expect(read.split?.chapters[0]).toMatchObject({
+			title: "After",
+			titleBy: { by: "human", patchset: 2 },
+		});
+		expect(read.split?.chapters.map((c) => c.files)).toEqual(
+			before.split?.chapters.map((c) => c.files),
+		);
 	});
 });
