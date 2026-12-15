@@ -8,7 +8,7 @@
 
 **Tech Stack:** as the repo: React, TanStack Query and Router, Tailwind tokens, Fastify, Vitest (with fast-check), Playwright.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-review-chapters-design.md` ("What the reviewer sees", "Server and page", "Tests"). Mockups: `docs/superpowers/specs/2026-12-14-review-chapters-mockups.html` (sections 1 to 8), and Find's bar on a chapter's page (drawn 2026-12-15; its three calls are listed below).
+**Spec:** `docs/superpowers/specs/2026-12-14-review-chapters-design.md` ("What the reviewer sees", "Server and page", "Tests"). Mockups: `docs/superpowers/specs/2026-12-14-review-chapters-mockups.html` (sections 1 to 8), and `docs/superpowers/specs/2026-12-15-review-chapters-find-mockup.html` (Find's bar on a chapter's page; its three calls are listed below).
 
 **Builds on:** step 1 (`docs/superpowers/plans/2026-12-14-review-chapters-step-1.md`, CAR-536): the store, `ReviewChapters`, the tools, `AgentStatus.chaptersRev` and `splitting`. Code survey for this step: the coordinator's `code-survey-3.md` (each brief carries the part it needs).
 
@@ -85,7 +85,7 @@ Found while planning, each a call of the builder's unless marked:
 
 **Files:**
 - Create: `src/web/files/cards.ts`, `src/web/files/cards.test.ts`
-- Modify: `src/web/files/FilesPage.tsx` (every piece of state and every function that says which card: `open`, `keyOf`, `openIndex`, `current`, `useCurrentFile`, `toggleFile`, `openOnly`, `openAlone`, `select`, `finished`, `movedOn`, `awaitingFinish`, the landing effect, `stepFind`, `jumpTo`, the prefetch order, `openPath`, `goneOpen`), `src/web/files/FileDiff.tsx` (`FileDiff` and `GoneFile`: `id`, a `data-card` attribute), `src/web/files/scrollAnchor.ts`, `src/web/files/find/hitSeen.ts`, `src/web/files/viewBar.ts`, `src/web/files/fileFinish.ts` (`nextFile`)
+- Modify: `src/web/files/FilesPage.tsx` (every piece of state and every function that says which card: `open`, `keyOf`, `openIndex`, `current`, `useCurrentFile`, `toggleFile`, `openOnly`, `openAlone`, `select`, `finished`, `movedOn`, `awaitingFinish`, the landing effect, `stepFind`, `jumpTo`, the prefetch order, `openPath`, `goneOpen`), `src/web/files/FileDiff.tsx` (`FileDiff` and `GoneFile`: `id`, a `data-card` attribute), `src/web/files/scrollAnchor.ts`, `src/web/files/find/hitSeen.ts`, `src/web/files/viewBar.ts`
 - Test: the existing unit and e2e suites, unchanged
 
 **Interfaces:**
@@ -527,7 +527,7 @@ export function partBody(hunks: readonly Pick<DisplayHunk, "lines">[], runs: (in
 - `useFind` takes `shows?: (hit: HitPos) => boolean` (the page's cards show this hit) and searches every file of the comparison on a chapter's page; `Find.count` counts the hits the page shows, and `Find.elsewhere: number` the rest.
 - `FindBar` props: `elsewhere?: number`, `onElsewhere?: () => void`.
 
-**Requirements (the Find mockup):**
+**Requirements** (`docs/superpowers/specs/2026-12-15-review-chapters-find-mockup.html`):
 - On a chapter's page the count is the page's hits, and a button beside it says how many more the rest of the PR has: "+9 elsewhere" with All's icon; on a phone "+9". Its tooltip and accessible name: "9 more in the rest of the PR · search All".
 - Here plus elsewhere is what All reports. A hit in a line an elsewhere row stands for is elsewhere. A hit in a context line is on the page when a card draws it.
 - The press opens All with the search kept, on the hit you were on; with no hit on the page, on All's first. With no hit on the page, Enter does the same.
@@ -543,7 +543,7 @@ export function partBody(hunks: readonly Pick<DisplayHunk, "lines">[], runs: (in
 
 **Files:**
 - Create: `e2e/chapters-invariant.spec.ts`
-- Modify: `docs/product-rules.md`, the spec (its "Not drawn yet" for Find), `scripts/verify-fast.mjs`
+- Modify: `docs/product-rules.md`, `scripts/verify-fast.mjs`
 
 **Requirements:**
 - **Forged events** (the recipe of `e2e/cluster-layout.spec.ts`, `crbServer: "own"`): commit chapters events by hand into the chapters ref: a row in two chapters, rows outside the diff, an unknown chapter, a subchapter of a subchapter, a title over the limit, an `ai` event with no agent, a `chapters-carried` by a human, an event for another patch set, garbage. With the switch on, every changed line git reports is a row on All and is on exactly one page (a chapter's or Unplaced), nothing reads reviewed, and the server's `progress.lines` is unchanged. With the switch off the page is the same as with no ref.

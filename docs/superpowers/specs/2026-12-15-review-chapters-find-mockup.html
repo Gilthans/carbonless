@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Chapters Find Mockup</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap">
+<style>
+:root {
+	--canvas:#0b0d16; --surface:#12141f; --raised:#191c2b; --band:#161927; --overlay:#23263a; --pressed:#2c3048;
+	--line:#262a3d; --line-strong:#72789d; --edge:#363a54;
+	--ink:#f4f1ec; --ink-soft:#d0cde2; --muted:#a0a2c6; --faint:#9396b9; --label:#a397f7;
+	--accent:#8fa6ff; --link:#a9b9ff; --ok:#4ad894; --ok-fill:#2fbf78; --bad:#ff6f8c; --warn:#f5b625; --done:#b9a2ff; --crossed:#8b66f5;
+	--unrev:#6f7497; --ok-wash:#16342c;
+	--code:#0e1019; --code-ink:#e6e3f2; --add:#0f2b22; --add-gutter:#153a2d; --add-ink:#74e8ac; --add-done:#121c1b;
+	--hunk:#151936; --hunk-ink:#a7b0e8;
+	--agent:#0f3534; --agent-edge:#1f7a76; --agent-ink:#5fd6cf;
+	--cta-from:#6a3fe0; --cta-to:#c0177a;
+	--kw:#c4a7ff; --str:#f0c27a; --cmt:#7f84a8;
+	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--sans: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 15px/1.5 var(--sans);
+	padding-block: 28px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.doc { max-width: 1160px; margin: 0 auto; }
+.doc > h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; text-wrap: balance; }
+.doc > h2 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--label); margin: 52px 0 10px; font-weight: 700; }
+.doc > p, .doc > ul, .doc > ol { max-width: 72ch; color: var(--ink-soft); margin: 0 0 12px; }
+.doc > p.lead { color: var(--muted); }
+.doc > ul { padding-left: 20px; }
+.doc > ul li { margin: 4px 0; }
+.doc b { color: var(--ink); }
+.doc code { font-family: var(--mono); font-size: .88em; background: var(--raised); padding: 1px 5px; border-radius: 4px; }
+.one { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; margin: 18px 0; max-width: 72ch; font-size: 17px; color: var(--ink); }
+.pick { display: grid; gap: 10px; max-width: 900px; margin: 12px 0; }
+.pick > div { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 10px 14px; }
+.pick b.q { display: block; margin-bottom: 2px; }
+.pick span.mine { color: var(--ok); font-weight: 700; }
+.pick p { margin: 2px 0 0; color: var(--ink-soft); font-size: 14px; }
+.scroll { overflow-x: auto; padding-bottom: 6px; }
+.frames { display: flex; gap: 24px; align-items: flex-start; }
+.frames.wrap { flex-wrap: wrap; }
+.frame { border: 1px solid var(--edge); border-radius: 10px; background: var(--canvas); overflow: hidden; flex: none; position: relative; }
+.frame.desk { width: 960px; }
+.frame.phone { width: 360px; }
+.cap { display: flex; gap: 8px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 12px; color: var(--muted); }
+.cap b { color: var(--ink); font-size: 13px; }
+.note { font-size: 12px; color: var(--muted); padding: 8px 12px; border-top: 1px solid var(--line); background: var(--raised); }
+.app { font: 13px/1.45 var(--sans); position: relative; background-color: var(--canvas);
+	background-image: radial-gradient(circle, #1b1e2e 1.2px, transparent 1.6px); background-size: 20px 20px; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.grow { flex: 1; min-width: 0; }
+.g { text-decoration: underline dashed var(--muted); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.plus { color: var(--ok); }
+.minus { color: var(--bad); }
+.no { font: 600 11px var(--mono); color: var(--label); flex: none; }
+.ib { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted); flex: none; }
+.ib.sm { width: 24px; height: 24px; }
+.appbar { display: flex; align-items: center; gap: 4px; padding: 0 10px; height: 44px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.logo { width: 22px; height: 22px; border-radius: 50%; background: conic-gradient(from 40deg, #ee1f91, #f17d25, #f5b625, #06c5c0, #733bf6, #ee1f91); margin-right: 8px; flex: none; position: relative; }
+.logo::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--surface); }
+.tab { padding: 0 10px; height: 44px; display: inline-flex; align-items: center; color: var(--muted); font-weight: 600; position: relative; white-space: nowrap; }
+.tab.on { color: var(--ink); }
+.tab.on::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 5px; height: 3px; border-radius: 2px; background: linear-gradient(90deg, #ee1f91, #f17d25, #f5b625, #06c5c0, #733bf6); }
+.tpill { margin-left: 12px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--canvas); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tpill .num { color: var(--muted); font-weight: 400; }
+.chip-agent { width: 30px; height: 30px; border-radius: 50%; border: 1px dashed var(--edge); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; }
+.page { padding: 14px 16px 18px; }
+.phone .page { padding: 10px 10px 16px; }
+.phone .appbar { padding: 0 6px; }
+.phone .tab { padding: 0 6px; }
+.phone .logo { margin-right: 4px; }
+.m { display: block; height: 3px; border-radius: 2px; background: var(--unrev); overflow: hidden; }
+.m > b { display: block; height: 100%; background: var(--ok-fill); }
+.pbar { display: flex; align-items: center; gap: 12px; padding: 12px 2px 10px; border-bottom: 1px solid var(--line); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 7px; padding: 2px; background: var(--surface); flex: none; }
+.seg span { padding: 3px 9px; border-radius: 5px; font-size: 11px; font-weight: 600; color: var(--ink-soft); }
+.seg span.on { background: var(--accent); color: #0b0d16; }
+.pct { font-size: 16px; flex: none; }
+.picado { display: flex; gap: 2px; flex: 1; min-width: 40px; border-top: 1px solid var(--line-strong); padding-top: 0; }
+.picado i { flex: 1; height: 11px; background: var(--unrev); opacity: .55; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 68%, 0 100%); }
+.picado i.on { background: var(--ok-fill); opacity: 1; }
+.picado.sm { flex: none; width: 150px; }
+.picado.sm i { height: 7px; }
+.ptxt { color: var(--muted); font: 12px var(--mono); flex: none; }
+.phone .pbar { gap: 8px; }
+.phone .seg span { padding: 3px 6px; }
+.phone .picado.sm { width: 84px; }
+.cols { display: flex; gap: 14px; align-items: flex-start; margin-top: 12px; }
+.main { flex: 1; min-width: 0; display: grid; gap: 10px; }
+.phone .main { margin-top: 10px; }
+.tree { width: 270px; flex: none; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 4px; font-size: 12px; }
+.tree .tabs { display: flex; align-items: center; gap: 2px; padding: 2px 2px 4px; }
+.tb { display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 7px; border-radius: 6px; color: var(--muted); }
+.tb.on { border: 1px solid var(--line-strong); color: var(--ink); }
+.tb small { font: 11px var(--mono); }
+.tr { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px; border-radius: 5px; white-space: nowrap; }
+.tr .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tr.sub { margin-top: 4px; background: var(--raised); color: var(--ink); font-weight: 600; }
+.tr.file { padding-left: 18px; font-family: var(--mono); color: var(--ink-soft); }
+.tr.file.cur { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--band); }
+.tr .nums { font: 11px var(--mono); flex: none; }
+.tr .m { width: 38px; flex: none; }
+.tr .chev { width: 12px; height: 12px; color: var(--muted); }
+.tr .tg { width: 12px; height: 12px; color: var(--muted); }
+.st { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--unrev); flex: none; }
+.st.part { border-color: var(--warn); }
+.st.full { border-color: var(--ok); background: var(--ok); }
+.kind { width: 12px; height: 12px; }
+.kind.add { color: var(--ok); }
+.kind.mod { color: var(--warn); }
+section.file { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.fh { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; background: var(--raised); }
+.fh .chev { color: var(--muted); width: 14px; height: 14px; }
+.fh .path { font: 13px var(--mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fh .path .dir { color: var(--muted); }
+.fh .path b { font-weight: 600; }
+.cnt { font: 12px var(--mono); display: inline-flex; gap: 6px; align-items: center; flex: none; white-space: nowrap; }
+.cnt .cl { color: var(--muted); display: inline-flex; align-items: center; gap: 2px; }
+.cnt .cl .i { width: 12px; height: 12px; }
+.act { width: 30px; height: 30px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex: none; border: 1.5px solid; }
+.act.so { border-color: var(--crossed); color: var(--done); }
+.act.ck { border-color: var(--ok-fill); color: var(--ok); }
+.prog { display: grid; justify-items: end; gap: 3px; font: 11px var(--mono); color: var(--muted); flex: none; }
+.tag { display: inline-flex; align-items: center; gap: 3px; font: 11px var(--mono); color: var(--muted); flex: none; }
+.tag .i { width: 13px; height: 13px; }
+.fh.ph { display: grid; gap: 2px; padding: 6px 8px; }
+.fh.ph .r1, .fh.ph .r2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fh.ph .r1 .path { flex: 1; }
+.diff { overflow-x: auto; background: var(--code); border-top: 1px solid var(--line); }
+table.d { border-collapse: collapse; width: 100%; font: 12px/21px var(--mono); color: var(--code-ink); }
+table.d td { padding: 0 8px; white-space: pre; }
+table.d td.bx { width: 50px; padding: 0 4px 0 6px; border-left: 3px solid var(--unrev); white-space: nowrap; }
+table.d td.n { width: 44px; text-align: right; color: var(--faint); padding: 0 6px; }
+table.d td.sg { width: 14px; padding: 0 2px; color: var(--add-ink); }
+tr.add td { background: var(--add); }
+tr.add td.n, tr.add td.bx { background: var(--add-gutter); }
+tr.add.first td { box-shadow: inset 0 1px 0 rgba(11,13,22,.45); }
+tr.hunk td { background: var(--hunk); color: var(--hunk-ink); }
+tr.hunk td.bx { border-left-color: var(--hunk); }
+.cb { display: inline-flex; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 3px; vertical-align: -3px; margin-right: 6px; align-items: center; justify-content: center; }
+.cb.on { background: var(--ok-fill); border-color: var(--ok-fill); color: #0b0d16; }
+.cb .i { width: 10px; height: 10px; stroke-width: 2.4; }
+td.bx .so { color: var(--done); }
+td.bx .so .i { width: 11px; height: 11px; vertical-align: -1px; }
+.kw { color: var(--kw); }
+.str { color: var(--str); }
+.phone table.d td.bx { width: 40px; }
+.phone table.d td.n { width: 30px; }
+.chcard { border: 1px solid var(--agent-edge); border-radius: 8px; background: var(--surface); overflow: hidden; box-shadow: inset 3px 0 0 var(--agent-ink); }
+.chcard header { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 8px 0 12px; background: var(--raised); }
+.chcard header .chev { color: var(--muted); width: 14px; height: 14px; }
+.chcard .no { font-size: 13px; }
+.chcard .ct { font-weight: 700; font-size: 15px; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chcard.sub .ct { font-size: 14px; }
+.chcard.sub { margin-top: 6px; }
+.chcard header > .i:not(.chev) { color: var(--label); }
+.cb-body { display: flex; gap: 10px; padding: 10px 6px 10px 12px; align-items: flex-start; border-top: 1px solid var(--line); }
+.cb-body .by { color: var(--agent-ink); display: inline-flex; padding-top: 3px; }
+.cb-body .tx { flex: 1; min-width: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.5; }
+.cb-body p { margin: 0; max-width: 78ch; }
+.chcard header.ph { display: grid; gap: 4px; padding: 8px 8px 8px 12px; }
+.chcard header.ph .r1, .chcard header.ph .r2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chcard header.ph .ct { white-space: normal; }
+.sm { font-size: 12px; margin: 4px 0 8px; }
+code.c { font-family: var(--mono); background: var(--overlay); padding: 0 4px; border-radius: 4px; }
+.phone .cb-body { padding: 8px 4px 8px 10px; gap: 8px; }
+.phone .cb-body .tx { font-size: 13.5px; }
+.frames { flex-wrap: wrap; }
+.cb-body > .ib { margin-top: -5px; }
+.pchip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px 0 8px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--label); flex: none; }
+.pchip .i { width: 14px; height: 14px; }
+.pchip .car { width: 10px; height: 10px; color: var(--muted); }
+.pchip .no { font-size: 12px; color: var(--ink); }
+.fh .chev.tri { width: 12px; height: 12px; }
+.phone .pbar { flex-wrap: nowrap; }
+.phone .pct { font-size: 15px; }
+.pstack { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.pstack .pl { display: flex; align-items: baseline; gap: 8px; }
+.pstack .picado { flex: none; }
+.tpill { display: inline-flex; gap: 6px; max-width: 46%; }
+.tpill .tx { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pchip { height: 30px; min-width: 0; max-width: 330px; flex: 0 1 auto; }
+.pchip .pt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--ink); font-weight: 600; font-size: 12.5px; }
+.phone .pchip { flex: none; }
+tr.ctx td { color: var(--muted); background: var(--code); }
+tr.ctx td.bx { border-left-color: transparent; }
+.chcard .cb-body code { font-family: var(--mono); font-size: .88em; background: var(--overlay); padding: 1px 5px; border-radius: 4px; }
+.frame > .note { position: relative; }
+:root { --del: #2b1420; --del-gutter: #3a1a2a; --del-ink: #ff9db3; }
+p.lead a { color: var(--link); }
+.findbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.findbar .fbox { flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); padding-left: 12px; font-size: 14px; }
+.findbar .fbox .ft { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); }
+.findbar .aa { width: 40px; height: 38px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); font-weight: 600; flex: none; }
+.findbar .fcount { min-width: 10ch; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 14px; flex: none; padding-right: 4px; }
+.findbar .felse { height: 40px; padding: 0 10px; border-radius: 6px; color: var(--link); display: inline-flex; gap: 5px; align-items: center; font-weight: 600; font-size: 14px; white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
+.findbar .felse .i { width: 15px; height: 15px; }
+.findbar .felse.only { background: var(--overlay); color: var(--ink); }
+.findbar .ib.off { opacity: .4; }
+.findbar .fgap { width: 16px; flex: none; }
+.findbar.ph { flex-wrap: wrap; }
+.findbar.ph .fbox { flex-basis: 100%; }
+.findbar.ph .fcount { min-width: 5ch; text-align: left; padding-left: 4px; }
+.findbar.ph .felse { margin-right: auto; padding: 0 8px; }
+.hit { background: #101c8e; border-radius: 2px; }
+.hit.cur { background: #f17d25; color: var(--canvas); }
+.stack { display: grid; gap: 14px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="check" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+<symbol id="slash" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8 11.8 4.2"/></symbol>
+<symbol id="right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+<symbol id="down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+<symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></symbol>
+<symbol id="sync" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 0 1-9.6 3.7M2.5 8a5.5 5.5 0 0 1 9.6-3.7"/><path d="M12.5 1.8v2.7H9.8M3.5 14.2v-2.7h2.7"/></symbol>
+<symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+<symbol id="spark" viewBox="0 0 16 16"><path d="M8 1.5c.5 3.4 3.1 6 6.5 6.5-3.4.5-6 3.1-6.5 6.5-.5-3.4-3.1-6-6.5-6.5 3.4-.5 6-3.1 6.5-6.5Z"/></symbol>
+<symbol id="book" viewBox="0 0 16 16"><path d="M8 3.5C6.8 2.6 5 2.3 2 2.5v10c3-.2 4.8.1 6 1 1.2-.9 3-1.2 6-1v-10c-3-.2-4.8.1-6 1ZM8 3.5v10"/></symbol>
+<symbol id="files" viewBox="0 0 16 16"><path d="M5.5 4.5v-2h5l3 3v6h-2.5"/><path d="M2.5 4.5h5l3 3v6h-8z"/></symbol>
+<symbol id="folder" viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.5 1.8h7.3v7.9h-13z"/></symbol>
+<symbol id="comment" viewBox="0 0 16 16"><path d="M2 2.5h12v8H8l-3 3v-3H2z"/></symbol>
+<symbol id="stack" viewBox="0 0 16 16"><path d="m8 2 6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/></symbol>
+<symbol id="beaker" viewBox="0 0 16 16"><path d="M6 1.5h4M6.5 1.5v4.2L2.8 13a1 1 0 0 0 .9 1.5h8.6a1 1 0 0 0 .9-1.5L9.5 5.7V1.5M4.6 10h6.8"/></symbol>
+<symbol id="pencil" viewBox="0 0 16 16"><path d="m10.5 2.5 3 3-8 8-3.5.5.5-3.5zM9 4l3 3"/></symbol>
+<symbol id="add" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M8 5v6M5 8h6"/></symbol>
+<symbol id="mod" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/></symbol>
+<symbol id="fold" viewBox="0 0 16 16"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3M2 8h12"/></symbol>
+<symbol id="unfold" viewBox="0 0 16 16"><path d="M5 5 8 2l3 3M5 11l3 3 3-3M2 8h12"/></symbol>
+<symbol id="trir" viewBox="0 0 16 16"><path d="M5.5 3.5 11.5 8l-6 4.5z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="trid" viewBox="0 0 16 16"><path d="M3.5 5.5h9L8 11.5z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="up" viewBox="0 0 16 16"><path d="M3.5 10 8 5.5 12.5 10"/></symbol><symbol id="x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+</svg>
+<div class="doc">
+<h1>Find on a chapter's page</h1>
+<p class="lead">Chapters in the review page (CAR-34) · the mockup step 2 still lacked · 15 December</p>
+<p class="one">Find searches the page you are on, and says how many more hits the rest of the PR has.</p>
+<h2>1 · On a chapter's page</h2>
+<div class="scroll"><div class="frames"><div class="frame desk" style=""><div class="cap"><b>Find on chapter 3</b> 3 hits on this page · 9 in the rest of the PR</div><div class="app"><div class="findbar"><span class="fbox"><span class="ft">UnknownBookError</span><span class="aa">Aa</span></span><span
+class="fcount">2 of 3</span><span class="felse" title="9 more in the rest of the PR · search All"><svg class="i"><use href="#files"/></svg>+9 elsewhere<svg class="i"><use href="#right"/></svg></span><span class="fgap"></span><span class="ib"><svg class="i"><use href="#up"/></svg></span><span class="ib"><svg
+class="i"><use href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span class="tpill"><span class="tx">Glossary books: your terms in books, used in any review (CAR-377)</span> <span
+class="num">#360</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div
+class="page"><div class="pbar"><span class="pchip" title="Routes and agent tools · the bar counts this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span class="no">3</span><span class="pt">Routes and agent tools</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span
+class="on">Lines</span><span class="">Files</span></span><b class="pct">40%</b><span class="picado "><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i
+class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">302 / 754 lines reviewed</span></div><div class="cols"><aside class="tree"><div class="tabs"><span class="tb on"><svg class="i"><use href="#folder"/></svg></span><span
+class="tb"><svg class="i"><use href="#comment"/></svg><small>0</small></span><span class="grow"></span><span class="ib sm"><svg class="i"><use href="#fold"/></svg></span><span class="ib sm"><svg class="i"><use href="#unfold"/></svg></span></div><div class="tr sub"><svg class="i chev"><use href="#down"/></svg><span
+class="no">3.1</span><span class="nm">Routes</span><span class="nums"><span class="plus">+401</span> <span class=minus>−10</span></span><span class="m "><b style="width:73%"></b></span></div><div class="tr file"><span class="st full"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">app.ts</span><span
+class="nums"><span class="plus">+189</span> <span class=minus>−6</span></span><span class="m "><b style="width:100%"></b></span></div><div class="tr file"><span class="st full"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">session.ts</span><span class="nums"><span class="plus">+11</span> <span
+class=minus>−3</span></span><span class="m "><b style="width:100%"></b></span></div><div class="tr file"><span class="st part"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">routes.test.ts</span><svg class="i tg"><use href="#beaker"/></svg><span class="nums"><span class="plus">+201</span> <span
+class=minus>−1</span></span><span class="m "><b style="width:48%"></b></span></div><div class="tr sub"><svg class="i chev"><use href="#down"/></svg><span class="no">3.2</span><span class="nm">Agent tools</span><span class="nums"><span class="plus">+333</span> <span class=minus>−10</span></span><span class="m "><b
+style="width:0%"></b></span></div><div class="tr file cur"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">server.ts</span><span class="nums"><span class="plus">+183</span> <span class=minus>−8</span></span><span class="m "><b style="width:0%"></b></span></div><div
+class="tr file"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">runner.ts</span><span class="nums"><span class="plus">+6</span> <span class=minus>−1</span></span><span class="m "><b style="width:0%"></b></span></div><div class="tr file"><span class="st"></span><svg
+class="i kind mod"><use href="#mod"/></svg><span class="nm">agent.ts</span><span class="nums"><span class="plus">+1</span> <span class=minus>−1</span></span><span class="m "><b style="width:0%"></b></span></div><div class="tr file"><span class="st"></span><svg class="i kind add"><use href="#add"/></svg><span
+class="nm">routes.test.ts</span><svg class="i tg"><use href="#beaker"/></svg><span class="nums"><span class="plus">+143</span></span><span class="m "><b style="width:0%"></b></span></div></aside><div class="main"><section class="chcard sub"><header><svg class="i chev"><use href="#down"/></svg><span class="no">3.2</span><span
+class="ct">Agent tools</span><span class="grow"></span><span class="cnt"><span class="plus">+333</span> <span class="minus">−10</span></span><span class="tag" title="42% of these lines are tests"><svg class="i"><use href="#beaker"/></svg>42%</span><span class="prog"><span>0 / 343 lines</span><span class="picado sm"><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header><div class="cb-body"><span class="by" title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>The agent gets the same five moves as the panel: list, create, file, unfile and use a <span
+class="g">book</span>. Each tool answers with what the route would, and refuses the same things.</p></div><span class="ib" title="Edit"><svg class="i"><use href="#pencil"/></svg></span></div></section><section class="file"><header class="fh"><svg class="i chev tri"><use href="#trid"/></svg><span class="st"></span><svg
+class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/server/mcp/</span><b>server.ts</b></span><span class="grow"></span><span class="cnt"><span class="plus">+183</span> <span class="minus">−8</span> <span class="cl">9<svg class="i"><use href="#stack"/></svg></span></span><span
+class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 191 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i></span></span></header><div class="diff"><table class="d"><tr class="hunk"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c">@@ -186,6 +197,12 @@ async function run(body: () =&gt; Promise&lt;unknown&gt;): Promise&lt;CallToolResult&gt; {</td></tr><tr class="ctx"><td
+class="bx"></td><td class="n">197</td><td class="sg"></td><td class="c">    <span class="kw">if</span> (error instanceof UnknownGlossaryEntryError) {</td></tr><tr class="ctx"><td class="bx"></td><td class="n">198</td><td class="sg"></td><td class="c">      <span class="kw">return</span> fail(<span class="str">&quot;unknown-entry&quot;</span>, error.message);</td></tr><tr
+class="ctx"><td class="bx"></td><td class="n">199</td><td class="sg"></td><td class="c">    }</td></tr><tr class="add first"><td class="bx"><span class="cb"></span><span class="so"><svg class="i"><use href="#slash"/></svg></span></td><td class="n">200</td><td class="sg">+</td><td class="c">    <span class="kw">if</span> (error instanceof <span
+class="hit cur">UnknownBookError</span>) {</td></tr><tr class="add"><td class="bx"></td><td class="n">201</td><td class="sg">+</td><td class="c">      <span class="kw">return</span> fail(<span class="str">&quot;no-book&quot;</span>, error.message);</td></tr><tr class="add"><td class="bx"></td><td class="n">202</td><td
+class="sg">+</td><td class="c">    }</td></tr><tr class="add"><td class="bx"></td><td class="n">203</td><td class="sg">+</td><td class="c">    <span class="kw">if</span> (error instanceof BooksUnavailableError) {</td></tr><tr class="add"><td class="bx"></td><td class="n">204</td><td class="sg">+</td><td
+class="c">      <span class="kw">return</span> fail(<span class="str">&quot;books-unavailable&quot;</span>, error.message);</td></tr><tr class="add"><td class="bx"></td><td class="n">205</td><td class="sg">+</td><td class="c">    }</td></tr><tr class="ctx"><td class="bx"></td><td class="n">206</td><td
+class="sg"></td><td class="c">    <span class="kw">if</span> (error instanceof UnknownReviewError) {</td></tr><tr class="ctx"><td class="bx"></td><td class="n">207</td><td class="sg"></td><td class="c">      <span class="kw">return</span> fail(<span class="str">&quot;unknown-review&quot;</span>, error.message);</td></tr><tr
+class="ctx"><td class="bx"></td><td class="n">208</td><td class="sg"></td><td class="c">    }</td></tr></table></div></section><section class="file"><header class="fh"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span
+class="dir">src/server/agent/</span><b>runner.ts</b></span><span class="grow"></span><span class="cnt"><span class="plus">+6</span> <span class="minus">−1</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span
+class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 7 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header></section><section class="file"><header
+class="fh"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/shared/</span><b>agent.ts</b></span><span class="grow"></span><span class="cnt"><span class="plus">+1</span> <span class="minus">−1</span> <span
+class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 2 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header></section></div></div></div></div><div class="note">The count is the page you are on, as today. Beside it, the hits this page doesn't show: one press continues on All.</div></div><div class="frame phone"
+style=""><div class="cap"><b>Phone</b> the number alone, with All's icon</div><div class="app"><div class="findbar ph"><span class="fbox"><span class="ft">UnknownBookError</span><span class="aa">Aa</span></span><span class="fcount">2/3</span><span class="felse" title="9 more in the rest of the PR · search All"><svg
+class="i"><use href="#files"/></svg>+9<svg class="i"><use href="#right"/></svg></span><span class="fgap"></span><span class="ib"><svg class="i"><use href="#up"/></svg></span><span class="ib"><svg class="i"><use href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div><div
+class="page"><div class="pbar"><span class="pchip" title="Routes and agent tools · the bar counts this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span class="no">3</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><span
+class="pstack"><span class="pl"><b class="pct">40%</b><span class="ptxt">302 / 754</span></span><span class="picado "><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></div><div class="main"><section class="file"><header class="fh ph"><div class="r1"><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">…/</span><b>server.ts</b></span><span
+class="cnt"><span class="plus">+183</span> <span class="minus">−8</span> <span class="cl">9<svg class="i"><use href="#stack"/></svg></span></span></div><div class="r2"><svg class="i chev tri"><use href="#trid"/></svg><span class="st"></span><span class="grow"></span><span class="act so"><svg class="i"><use
+href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 191</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></div></header><div
+class="diff"><table class="d"><tr class="hunk"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c">@@ -186,6 +197,12 @@</td></tr><tr class="ctx"><td class="bx"></td><td class="n">199</td><td class="sg"></td><td class="c">    }</td></tr><tr class="add first"><td class="bx"><span class="cb"></span><span
+class="so"><svg class="i"><use href="#slash"/></svg></span></td><td class="n">200</td><td class="sg">+</td><td class="c">    <span class="kw">if</span> (error instanceof <span class="hit cur">UnknownBookError</span>) {</td></tr><tr class="add"><td class="bx"></td><td class="n">201</td><td class="sg">+</td><td
+class="c">      <span class="kw">return</span> fail(<span class="str">&quot;no-book&quot;</span>, error.message);</td></tr><tr class="add"><td class="bx"></td><td class="n">202</td><td class="sg">+</td><td class="c">    }</td></tr><tr class="add"><td class="bx"></td><td class="n">203</td><td class="sg">+</td><td
+class="c">    <span class="kw">if</span> (error instanceof BooksUnavailableError) {</td></tr><tr class="add"><td class="bx"></td><td class="n">204</td><td class="sg">+</td><td class="c">      <span class="kw">return</span> fail(<span class="str">&quot;books-unavailable&quot;</span>, error.message);</td></tr></table></div></section><section
+class="file"><header class="fh ph"><div class="r1"><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">…/</span><b>runner.ts</b></span><span class="cnt"><span class="plus">+6</span> <span class="minus">−1</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span></div><div
+class="r2"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><span class="grow"></span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 7</span><span class="picado sm"><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></div></header></section></div></div></div></div></div></div>
+<h2>2 · The other states</h2>
+<div class="scroll"><div class="frames wrap stack"><div class="frame desk" style=""><div class="cap"><b>Nothing on this page</b> 14 hits in the rest of the PR</div><div class="app"><div class="findbar"><span class="fbox"><span class="ft">foldBook</span><span class="aa">Aa</span></span><span class="fcount">0 of 0</span><span
+class="felse only" title="14 more in the rest of the PR · search All"><svg class="i"><use href="#files"/></svg>+14 elsewhere<svg class="i"><use href="#right"/></svg></span><span class="fgap"></span><span class="ib off"><svg class="i"><use href="#up"/></svg></span><span class="ib off"><svg class="i"><use
+href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span class="tpill"><span class="tx">Glossary books: your terms in books, used in any review (CAR-377)</span> <span
+class="num">#360</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div
+class="page"><div class="pbar"><span class="pchip" title="Routes and agent tools · the bar counts this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span class="no">3</span><span class="pt">Routes and agent tools</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span
+class="on">Lines</span><span class="">Files</span></span><b class="pct">40%</b><span class="picado "><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i
+class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">302 / 754 lines reviewed</span></div></div></div><div class="note">With nothing to step through here, Enter does what the button does.</div></div><div
+class="frame desk" style=""><div class="cap"><b>After the press: All</b> the same hit, now 8 of 12</div><div class="app"><div class="findbar"><span class="fbox"><span class="ft">UnknownBookError</span><span class="aa">Aa</span></span><span class="fcount">8 of 12</span><span class="fgap"></span><span class="ib"><svg
+class="i"><use href="#up"/></svg></span><span class="ib"><svg class="i"><use href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span
+class="tpill"><span class="tx">Glossary books: your terms in books, used in any review (CAR-377)</span> <span class="num">#360</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span
+class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="pbar"><span class="pchip" title="All · the bar counts the whole PR · all chapters"><svg class="i"><use href="#book"/></svg><span class="pt">All</span><svg
+class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><b class="pct">31%</b><span class="picado "><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i
+class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">3024 / 9766 lines reviewed</span></div></div></div><div class="note">All opens on the hit you were on. Enter moves on through the whole PR.</div></div><div
+class="frame desk" style=""><div class="cap"><b>Every hit is on this page</b> today's bar, unchanged</div><div class="app"><div class="findbar"><span class="fbox"><span class="ft">tokenGlossary</span><span class="aa">Aa</span></span><span class="fcount">1 of 4</span><span class="fgap"></span><span class="ib"><svg
+class="i"><use href="#up"/></svg></span><span class="ib"><svg class="i"><use href="#down"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span
+class="tpill"><span class="tx">Glossary books: your terms in books, used in any review (CAR-377)</span> <span class="num">#360</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span
+class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="pbar"><span class="pchip" title="Routes and agent tools · the bar counts this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span
+class="no">3</span><span class="pt">Routes and agent tools</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><b class="pct">40%</b><span class="picado "><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i
+class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i
+class="on"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">302 / 754 lines reviewed</span></div></div></div></div></div></div>
+<h2>What it does</h2>
+<ul><li><b>Here plus elsewhere is the PR.</b> "Elsewhere" is every hit All would show that this page doesn't: other chapters, Unplaced, and in a cut file the lines that belong to another chapter. Find never reports fewer hits than the PR has.</li><li><b>The press opens All with the search kept.</b> All opens on the hit you were on, renumbered. With no hit on the page, it opens on All's first.</li><li><b>While files are still being searched,</b> the spinner shows as today and the number grows. It never shows +0: with nothing found yet, there is no button.</li><li><b>On All, or with no chapters,</b> the bar is today's.</li><li><b>A phone</b> shows the number with All's icon. The tooltip and the accessible name say it whole: "9 more in the rest of the PR · search All".</li></ul>
+<h2>Calls made here</h2>
+<div class="pick"><div><b class="q">What does the press land on?</b><span class="mine">The hit you were on.</span><p>The other choice is the first hit elsewhere. That jumps the page, and the next Enter would skip hits between here and there.</p></div><div><b class="q">With nothing on this page, what does Enter do?</b><span
+class="mine">Continues on All.</span><p>The other choice is nothing, with only the button to press. A reader who types a term and presses Enter would then see "0 of 0" and stop.</p></div><div><b class="q">The words</b><span class="mine">"+9 elsewhere"</span><p>"+9 in All" reads as a total. The icon is All's, from the strip.</p></div></div>
+</div>
+<script>document.querySelectorAll('svg.i').forEach(function (s) { s.setAttribute('aria-hidden', 'true'); });</script>
+</body>
+</html>

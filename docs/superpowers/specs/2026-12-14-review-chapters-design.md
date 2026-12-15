@@ -262,7 +262,7 @@ The chapter's page in the since view and the emptied chapter are not drawn yet. 
 - **The page keeps `chapter` as it keeps the comparison:** its own address writes carry it, and coming back to the Files tab returns to the chapter you left. A chapter keeps its id across patch sets, so switching patch sets keeps you in it.
 - **A chapter that is gone** (deleted, or replaced by a new split) opens All, with a hint that says so.
 - **A link to a line** (a check, a thread, a code reference in a reply, the agent's `open`, a glossary "Used in") opens on the page you are on when it shows that line. Otherwise it opens All, where the line's chip names its chapter. "Used in" searches the whole PR, as today.
-- **Find** searches the page you are on, and its bar says how many more hits the rest of the PR has. That count continues the search on All. Find never reports fewer hits than the PR has. Not drawn yet.
+- **Find** searches the page you are on, and its bar says how many more hits the rest of the PR has. That count continues the search on All. Find never reports fewer hits than the PR has. Drawn after the design was approved (`2026-12-15-review-chapters-find-mockup.html`): the count reads "+9 elsewhere", its press opens All on the hit you were on, and with no hit on the page Enter continues on All. Those three are the builder's calls.
 - **The Threads tab** lists every thread, as today. A thread on a line the page doesn't show opens All.
 
 ## The agent (MCP)
@@ -433,7 +433,7 @@ Each step is one or more PRs, with a ticket under CAR-34. The plan cuts them.
 
 - **The switch** ("Chapters", in Settings) is per browser and off by default until step 6. While it is off, nothing of chapters shows. The tools are there for agents either way, as the layout tools are with Advanced Features off. Unlike a layout, a split doesn't show while the switch is off: nothing of it changes what All shows, so the invariant doesn't depend on the switch. It shows once the switch is on.
 - **Gaps, named:** after step 2 a split can't be corrected by hand (principle 1): the reviewer can ask the agent to change it, or ignore it on All. Before step 3 the since view has no chapters (principle 9): the strip's place there says "Chapters: full diff only", and a chapter's link opens the full diff. From patch set 2 on, the since view is what Files changed opens on, so this gap is in the way after the first push.
-- **Mockups still to draw,** each before its step: Find's count of hits elsewhere (step 2); a chapter's page in the since view and the emptied chapter (step 3); correcting by hand (step 5).
+- **Mockups still to draw,** each before its step: a chapter's page in the since view and the emptied chapter (step 3); correcting by hand (step 5). Find's count of hits elsewhere (step 2) is drawn.
 
 ## Tests
 
