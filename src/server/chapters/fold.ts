@@ -153,26 +153,32 @@ function holders(chapters: readonly ChapterState[]): Set<string> {
 
 /**
  * Gives each claimed row to its chapter (`""`: to none), the event's
- * order irrelevant; a row claimed for two is held by none (and loses the
- * chapter it had). A claim for a chapter that can't hold rows (not in
- * the tree, or with subchapters) is skipped: its rows stay where they
- * were. The test mark: a file's part in a chapter is test code once an
+ * order irrelevant. Only the groups that are read count: a group for
+ * none (`null`) or for a chapter that can hold rows. A group for a
+ * chapter that can't (not in the tree, or with subchapters) is not read:
+ * it gives no row, takes no row from the chapter that holds it, sets no
+ * test mark and doesn't count for "named for two". A row that groups
+ * that are read name for two is held by none (and loses the chapter it
+ * had). The test mark: a file's part in a chapter is test code once an
  * event places rows of it there with `test`, and stays so while the
- * chapter holds a row of the file. Returns whether a group named a
- * chapter that can hold rows, or none (`null`).
+ * chapter holds a row of the file. Returns whether a group was read.
  */
 function place(
 	state: State,
 	groups: readonly { chapter: string | null; files: readonly FileHold[] }[],
 ): boolean {
 	const can = holders(state.chapters);
-	const claims = claimsOf(groups);
+	const read = groups.filter((g) => g.chapter === null || can.has(g.chapter));
+	if (read.length === 0) return false;
+	const claims = claimsOf(read);
 	for (const [path, sides] of claims.rows) {
 		let held = state.rows.get(path);
 		if (!held) {
 			held = { old: new Map(), new: new Map() };
 			state.rows.set(path, held);
 		}
+		// The chapters whose part of the file this event can change.
+		const parts = new Set([...held.old.keys(), ...held.new.keys()]);
 		for (const side of SIDES) {
 			const byKey = sides[side];
 			if (byKey.size === 0) continue;
@@ -188,11 +194,11 @@ function place(
 			};
 			take(twice);
 			for (const [key, r] of byKey) {
-				if (key !== NONE && !can.has(key)) continue;
 				const rows = minus(r, twice);
 				if (rows.length === 0) continue;
 				take(rows);
 				if (key === NONE) continue;
+				parts.add(key);
 				const had = holding.get(key);
 				holding.set(key, had ? union(had, rows) : rows);
 				let files = state.files.get(key);
@@ -205,12 +211,13 @@ function place(
 			}
 		}
 		// A chapter that holds no row of the file any more loses its mark.
-		for (const [ch, files] of state.files) {
-			if (files.get(path) !== true) continue;
+		for (const ch of parts) {
+			const files = state.files.get(ch);
+			if (files?.get(path) !== true) continue;
 			if (!held.old.has(ch) && !held.new.has(ch)) files.set(path, false);
 		}
 	}
-	return groups.some((g) => g.chapter === null || can.has(g.chapter));
+	return true;
 }
 
 /** Takes every row a chapter holds away from it. */
@@ -383,8 +390,9 @@ function apply(
 		}
 		case "rows-placed":
 			if (!state) return null;
-			// A placement that names no chapter that can hold rows changes
-			// nothing, and is no correction.
+			// A placement none of whose moves is read (none names null or a
+			// chapter that can hold rows) changes nothing, and is no
+			// correction.
 			if (!place(state, e.moves)) return state;
 			break;
 	}
@@ -486,7 +494,8 @@ export interface SplitRead {
 /**
  * A split checked against a diff's changed rows: a hold is cut to them (a
  * path the diff lacks is dropped), a chapter that has subchapters or isn't
- * in the tree holds none, a row two chapters claim is held by neither, and
+ * in the tree holds none (its hold is not read: it takes no row from
+ * another chapter's), a row two chapters claim is held by neither, and
  * every other row is Unplaced. Held and unplaced rows together are every
  * row of the diff, each once.
  */
@@ -500,7 +509,8 @@ export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
 	const canHold = (id: string) => ids.has(id) && !parents.has(id);
 	// path → side → chapter → rows, cut to the diff.
 	const claims = new Map<string, Record<Side, Map<string, LineRanges>>>();
-	const order = new Map<string, Map<string, boolean>>();
+	/** chapter → its files in order of first hold → the rows of its holds with `test`. */
+	const order = new Map<string, Map<string, Record<Side, LineRanges>>>();
 	for (const h of raw.holds) {
 		if (!canHold(h.chapter)) continue;
 		for (const f of h.files) {
@@ -511,21 +521,26 @@ export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
 				sides = { old: new Map(), new: new Map() };
 				claims.set(f.path, sides);
 			}
-			let any = false;
+			const cuts: Record<Side, LineRanges> = { old: [], new: [] };
 			for (const side of SIDES) {
 				const cut = meet(normalize(f[side] ?? []), file[side]);
 				if (cut.length === 0) continue;
-				any = true;
+				cuts[side] = cut;
 				const had = sides[side].get(h.chapter);
 				sides[side].set(h.chapter, had ? union(had, cut) : cut);
 			}
-			if (!any) continue;
+			if (cuts.old.length === 0 && cuts.new.length === 0) continue;
 			let files = order.get(h.chapter);
 			if (!files) {
 				files = new Map();
 				order.set(h.chapter, files);
 			}
-			files.set(f.path, (files.get(f.path) ?? false) || f.test === true);
+			const marked = files.get(f.path) ?? { old: [], new: [] };
+			if (f.test === true) {
+				for (const side of SIDES)
+					marked[side] = union(marked[side], cuts[side]);
+			}
+			files.set(f.path, marked);
 		}
 	}
 	// A row two chapters claim is held by neither.
@@ -549,11 +564,16 @@ export function readSplit(raw: RawSplit, rows: DiffRows): SplitRead {
 	for (const c of tree) {
 		if (!canHold(c.id)) continue;
 		const files: FileHold[] = [];
-		for (const [path, test] of order.get(c.id) ?? []) {
+		for (const [path, marked] of order.get(c.id) ?? []) {
 			const sides = claims.get(path);
 			const old = sides?.old.get(c.id);
 			const fresh = sides?.new.get(c.id);
 			if (!old && !fresh) continue;
+			// Test code only through a hold with `test` that gives the
+			// chapter a row it keeps, as in the fold.
+			const test =
+				meet(marked.old, old ?? []).length > 0 ||
+				meet(marked.new, fresh ?? []).length > 0;
 			const hold: FileHold = {
 				path,
 				...(old ? { old } : {}),

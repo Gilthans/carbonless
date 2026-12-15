@@ -67,12 +67,13 @@ const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 const n = (count: number): string => count.toLocaleString("en-US");
 
 /**
- * Untrusted text in a message: its first 40 characters, quoted, control
- * and bidirectional characters escaped.
+ * Untrusted text in a message: its first 40 characters, quoted; control
+ * characters (C0 by JSON, DEL and C1 here), zero-width and bidirectional
+ * characters and the byte-order mark escaped.
  */
 const quoted = (text: string): string =>
 	JSON.stringify(text.slice(0, 40)).replace(
-		/[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+		/[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g,
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 

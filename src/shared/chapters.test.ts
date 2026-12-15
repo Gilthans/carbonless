@@ -110,6 +110,11 @@ describe("chaptersProblem", () => {
 		expect(bad).toBe(
 			`a chapter id that is not a lowercase ULID: "x\\n\\u202e${"y".repeat(37)}"`,
 		);
+		// DEL and C1 (U+009B: a one-character CSI), zero-width characters, the BOM.
+		const hidden = "\u007f\u009b\u200b\u200c\u200d\ufeff";
+		expect(chaptersProblem({ chapters: [chapter(1, { id: hidden })] })).toBe(
+			'a chapter id that is not a lowercase ULID: "\\u007f\\u009b\\u200b\\u200c\\u200d\\ufeff"',
+		);
 	});
 
 	it("is null for a tree at every limit exactly", () => {

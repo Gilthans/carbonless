@@ -60,6 +60,8 @@ interface ModelSplit {
 	rowsTo: Map<Row, string>;
 	/** `chapter|path` whose part is test code. */
 	test: Set<string>;
+	/** `chapter|path` marks dropped with their chapter (for the reach counters only). */
+	lost: Set<string>;
 }
 
 export interface ModelPatchset {
@@ -79,18 +81,27 @@ function leaves(chapters: readonly ModelChapter[]): Set<string> {
 	return new Set(chapters.filter((c) => !parents.has(c.id)).map((c) => c.id));
 }
 
-function dropChapter(s: ModelSplit, chapter: string) {
+/** A row's path: everything before its side and line. */
+const pathOf = (row: Row): string =>
+	row.slice(0, row.lastIndexOf("|", row.lastIndexOf("|") - 1));
+
+/** Takes a chapter's rows and marks (deleted, or given subchapters). */
+function dropChapter(s: ModelSplit, chapter: string, seen: Seen) {
 	for (const [row, ch] of [...s.rowsTo])
 		if (ch === chapter) s.rowsTo.delete(row);
-	for (const key of [...s.test]) {
-		if (key.startsWith(`${chapter}|`)) s.test.delete(key);
+	for (const part of [...s.test]) {
+		if (part.slice(0, part.indexOf("|")) !== chapter) continue;
+		s.test.delete(part);
+		s.lost.add(part);
+		hit(seen, "a mark dropped with its chapter");
 	}
 }
 
 /**
- * One event's groups, row by row: a row one event claims for two keys is
- * held by none; a claim for a chapter that can't hold rows is skipped.
- * Returns whether a group named null or a chapter that can hold rows.
+ * One event's groups, row by row. Only the groups for null or a chapter
+ * that can hold rows are read; the rest change nothing. A row the groups
+ * read name for two keys is held by none. Returns whether a group was
+ * read.
  */
 function place(
 	s: ModelSplit,
@@ -98,9 +109,14 @@ function place(
 	seen: Seen,
 ): boolean {
 	const can = leaves(s.chapters);
+	const read = groups.filter((g) => g.chapter === null || can.has(g.chapter));
+	if (read.length < groups.length) {
+		hit(seen, "a group for a chapter that can't hold rows");
+	}
+	if (read.length === 0) return false;
 	const claims = new Map<Row, Set<string>>();
 	const marked = new Set<string>();
-	for (const g of groups) {
+	for (const g of read) {
 		const key = g.chapter ?? "";
 		for (const f of g.files as readonly (Sides & { test?: true })[]) {
 			if (f.test) marked.add(`${key}|${f.path}`);
@@ -115,8 +131,7 @@ function place(
 	const gained = new Set<string>();
 	const touched = new Set<string>();
 	for (const [row, keys] of claims) {
-		const path = row.slice(0, row.lastIndexOf("|", row.lastIndexOf("|") - 1));
-		touched.add(path);
+		touched.add(pathOf(row));
 		if (keys.size > 1) {
 			s.rowsTo.delete(row);
 			hit(seen, "a row one event claims twice");
@@ -127,16 +142,21 @@ function place(
 			s.rowsTo.delete(row);
 			continue;
 		}
-		if (!can.has(key)) {
-			hit(seen, "a claim for a chapter that can't hold rows");
-			continue;
-		}
 		s.rowsTo.set(row, key);
-		gained.add(`${key}|${path}`);
+		gained.add(`${key}|${pathOf(row)}`);
 	}
 	// The test mark: set by this event's test, kept while held.
 	for (const part of gained) {
 		if (marked.has(part) || before.has(part)) s.test.add(part);
+		if (!marked.has(part) && before.has(part)) {
+			hit(seen, "a mark kept by a placement without test");
+		}
+		if (!marked.has(part) && s.lost.has(part)) {
+			hit(
+				seen,
+				"a chapter back after losing its mark, given rows without test",
+			);
+		}
 	}
 	for (const part of [...s.test]) {
 		const sep = part.indexOf("|");
@@ -144,11 +164,14 @@ function place(
 		const path = part.slice(sep + 1);
 		if (!touched.has(path)) continue;
 		const holds = [...s.rowsTo].some(
-			([row, ch]) => ch === chapter && row.startsWith(`${path}|`),
+			([row, ch]) => ch === chapter && pathOf(row) === path,
 		);
-		if (!holds) s.test.delete(part);
+		if (!holds) {
+			s.test.delete(part);
+			hit(seen, "a mark dropped because an event took the rows");
+		}
 	}
-	return groups.some((g) => g.chapter === null || can.has(g.chapter));
+	return true;
 }
 
 function step(
@@ -175,6 +198,7 @@ function step(
 				corrections: 0,
 				rowsTo: new Map(),
 				test: new Set(),
+				lost: new Set(),
 			};
 			// A set starts the count again: it is no correction itself.
 			place(next, e.holds, seen);
@@ -211,7 +235,16 @@ function step(
 			}));
 			const can = leaves(next);
 			for (const c of s.chapters) {
-				if (!can.has(c.id)) dropChapter(s, c.id);
+				if (can.has(c.id)) continue;
+				const nested = next.some((x) => x.id === c.id);
+				const heldRows = [...s.rowsTo.values()].includes(c.id);
+				if (nested && heldRows) {
+					hit(
+						seen,
+						"an arrange takes the rows of a chapter it gives subchapters",
+					);
+				}
+				dropChapter(s, c.id, seen);
 			}
 			s.chapters = next;
 			hit(seen, "an arrange applied");
@@ -219,7 +252,10 @@ function step(
 		}
 		case "rows-placed":
 			if (!s) return null;
-			if (!place(s, e.moves, seen)) return s;
+			if (!place(s, e.moves, seen)) {
+				hit(seen, "a placement with every move skipped");
+				return s;
+			}
 			break;
 	}
 	if (s && e.by === "human") s.corrections++;
@@ -227,7 +263,10 @@ function step(
 }
 
 /** By `(ts, id, JSON)`, then the first of each id. */
-function ordered(events: readonly ChaptersEvent[]): ChaptersEvent[] {
+function ordered(
+	events: readonly ChaptersEvent[],
+	seen: Seen,
+): ChaptersEvent[] {
 	const json = (e: ChaptersEvent) => JSON.stringify(e);
 	const sorted = [...events].sort(
 		(a, b) =>
@@ -235,6 +274,14 @@ function ordered(events: readonly ChaptersEvent[]): ChaptersEvent[] {
 			(a.id < b.id ? -1 : a.id > b.id ? 1 : 0) ||
 			(json(a) < json(b) ? -1 : json(a) > json(b) ? 1 : 0),
 	);
+	const byId = new Map<string, string>();
+	for (const e of events) {
+		const had = byId.get(e.id);
+		if (had !== undefined && had !== json(e)) {
+			hit(seen, "two different events with one id");
+		}
+		byId.set(e.id, json(e));
+	}
 	const ids = new Set<string>();
 	return sorted.filter((e) => !ids.has(e.id) && ids.add(e.id));
 }
@@ -261,6 +308,7 @@ export function modelFold(
 				(e): e is ChaptersEvent =>
 					CHAPTERS.has(e.type) && (e as ChaptersEvent).patchset === ps.revision,
 			),
+			seen,
 		);
 		let split: ModelSplit | null = prev?.split
 			? {
@@ -270,6 +318,7 @@ export function modelFold(
 					corrections: prev.split.corrections,
 					rowsTo: new Map(),
 					test: new Set(),
+					lost: new Set(),
 				}
 			: null;
 		const carry = mine.find((e) => e.type === "chapters-carried");

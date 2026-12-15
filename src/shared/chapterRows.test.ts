@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { builtinModules } from "node:module";
+import { dirname, join, relative } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { diffRows, lineCount, meet, minus } from "./chapterRows";
@@ -157,17 +158,30 @@ describe("minus, meet and lineCount", () => {
 
 describe("chapterRows' imports", () => {
 	it("reach no node: module and nothing under src/server (the page imports it)", () => {
+		const builtin = new Set(builtinModules);
+		const server = join(import.meta.dirname, "..", "server");
 		const seen = new Set<string>();
 		const visit = (file: string) => {
 			if (seen.has(file)) return;
 			seen.add(file);
 			const text = readFileSync(file, "utf8");
+			// `import … from`, `export … from` and a bare `import "…"`; not
+			// `import type` / `export type`, which leave nothing at run time.
 			for (const [, spec] of text.matchAll(
-				/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)";/gms,
+				/^(?:import|export)\s+(?!type\b)(?:[^;]*?from\s+)?"([^"]+)";/gms,
 			)) {
-				expect(spec, file).not.toMatch(/^node:|\/server\//);
-				if (spec?.startsWith(".")) {
-					visit(join(dirname(file), (spec as string).replace(/\.js$/, ".ts")));
+				const name = spec as string;
+				expect(name.startsWith("node:"), `${file}: ${name}`).toBe(false);
+				expect(builtin.has(name), `${file}: ${name}`).toBe(false);
+				if (name.startsWith(".")) {
+					const target = join(dirname(file), name.replace(/\.js$/, ".ts"));
+					expect(
+						relative(server, target).startsWith(".."),
+						`${file}: ${name}`,
+					).toBe(true);
+					visit(target);
+				} else {
+					expect(name.includes("/server/"), `${file}: ${name}`).toBe(false);
 				}
 			}
 		};

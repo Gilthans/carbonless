@@ -2320,8 +2320,25 @@ function chaptersMarkKey(raw: Obj): string | null {
 	return null;
 }
 
+/**
+ * The latest `ts` a chapters event may carry: the largest time a ULID holds
+ * (2^48 - 1 ms). Past it the next event's id couldn't encode its time, so
+ * every later chapters write would fail; and a time past what a Date holds
+ * would make every read that formats it throw.
+ */
+export const MAX_CHAPTERS_TS = 2 ** 48 - 1;
+
+/** A chapters event's `ts`: an integer from 0 to MAX_CHAPTERS_TS. */
+const isChaptersTs = (ts: unknown): boolean =>
+	Number.isInteger(ts) &&
+	(ts as number) >= 0 &&
+	(ts as number) <= MAX_CHAPTERS_TS;
+
 /** Why a chapters event can't be written, worded as validateForWrite's; null when it can. */
 function chaptersWriteProblem(e: ChaptersEvent): string | null {
+	if (!isChaptersTs(e.ts)) {
+		return `${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`;
+	}
 	const mark = chaptersMarkKey(e as unknown as Obj);
 	if (mark) return `chapters events never carry a mark (${mark})`;
 	if (e.type === "chapters-carried") {
@@ -2478,7 +2495,7 @@ function parseGroups(
 
 /**
  * A chapters event (CAR-34), or null: a clean copy of the fields it
- * knows. Dropped: a mark field anywhere, a limit or tree rule broken
+ * knows. Dropped: a `ts` past MAX_CHAPTERS_TS, a mark field anywhere, a limit or tree rule broken
  * (chaptersProblem), a `chapters-carried` not by auto or any other by
  * auto, an agent's without its agent.
  */
@@ -2486,6 +2503,7 @@ function parseChaptersEvent(
 	raw: Obj,
 	base: Omit<EventBase, "details"> & { details?: Record<string, unknown> },
 ): ChaptersEvent | null {
+	if (!isChaptersTs(base.ts)) return null;
 	if (chaptersMarkKey(raw)) return null;
 	const { patchset } = raw;
 	if (!isStr(patchset)) return null;

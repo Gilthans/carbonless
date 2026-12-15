@@ -120,7 +120,8 @@ const holdOf = (h: HoldSpec, group: number) => ({
 /** A group's chapter: mostly a chapter of the tree in force (`pick`), else any of the pool, or null. */
 interface GroupSpec {
 	pick: number;
-	from: "tree" | "pool" | "none";
+	/** `stranger`: a chapter no tree has. */
+	from: "tree" | "pool" | "none" | "stranger";
 	files: HoldSpec[];
 }
 const groupArb = (nullable: boolean): fc.Arbitrary<GroupSpec> =>
@@ -130,66 +131,68 @@ const groupArb = (nullable: boolean): fc.Arbitrary<GroupSpec> =>
 			{ weight: 8, arbitrary: fc.constant("tree" as const) },
 			{ weight: 1, arbitrary: fc.constant("pool" as const) },
 			{ weight: nullable ? 2 : 0, arbitrary: fc.constant("none" as const) },
-		),
+		) as fc.Arbitrary<GroupSpec["from"]>,
 		files: fc.array(holdArb, { minLength: 1, maxLength: 2 }),
 	});
 
 /** A valid tree over the pool: unique ids, parents earlier top-level chapters, one housekeeping chapter at most. */
-const treeArb = fc
-	.uniqueArray(fc.integer({ min: 0, max: POOL - 1 }), {
-		minLength: 2,
-		maxLength: 4,
-	})
-	.chain((ids) =>
-		fc
-			.tuple(
-				...ids.map(() =>
-					fc.record({
-						sub: fc.oneof(
-							{ weight: 3, arbitrary: fc.constant(false) },
-							{ weight: 1, arbitrary: fc.constant(true) },
-						),
-						pick: fc.nat(3),
-						closed: fc.boolean(),
-						house: fc.nat(5),
-						title: fc.constantFrom("T", "U"),
-						intro: fc.constantFrom("", "I"),
-						keep: fc.boolean(),
-					}),
-				),
-			)
-			.map((specs) => {
-				const out: {
-					id: string;
-					parent?: string;
-					title: string;
-					intro: string;
-					keep: boolean;
-					closed?: true;
-					housekeeping?: true;
-				}[] = [];
-				let house = false;
-				specs.forEach((s, i) => {
-					const tops = out.filter((c) => c.parent === undefined);
-					const parent =
-						s.sub && tops.length > 0
-							? tops[s.pick % tops.length]?.id
-							: undefined;
-					const hk = parent === undefined && s.house === 0 && !house;
-					if (hk) house = true;
-					out.push({
-						id: cid(ids[i] as number),
-						...(parent ? { parent } : {}),
-						title: s.title,
-						intro: s.intro,
-						keep: s.keep,
-						...(s.closed ? { closed: true as const } : {}),
-						...(hk ? { housekeeping: true as const } : {}),
+/** `nest`: one chapter in that many (after the first) is a subchapter. */
+const treeArbOf = (nest: number) =>
+	fc
+		.uniqueArray(fc.integer({ min: 0, max: POOL - 1 }), {
+			minLength: 2,
+			maxLength: 4,
+		})
+		.chain((ids) =>
+			fc
+				.tuple(
+					...ids.map(() =>
+						fc.record({
+							sub: fc.oneof(
+								{ weight: nest - 1, arbitrary: fc.constant(false) },
+								{ weight: 1, arbitrary: fc.constant(true) },
+							),
+							pick: fc.nat(3),
+							closed: fc.boolean(),
+							house: fc.nat(5),
+							title: fc.constantFrom("T", "U"),
+							intro: fc.constantFrom("", "I"),
+							keep: fc.boolean(),
+						}),
+					),
+				)
+				.map((specs) => {
+					const out: {
+						id: string;
+						parent?: string;
+						title: string;
+						intro: string;
+						keep: boolean;
+						closed?: true;
+						housekeeping?: true;
+					}[] = [];
+					let house = false;
+					specs.forEach((s, i) => {
+						const tops = out.filter((c) => c.parent === undefined);
+						const parent =
+							s.sub && tops.length > 0
+								? tops[s.pick % tops.length]?.id
+								: undefined;
+						const hk = parent === undefined && s.house === 0 && !house;
+						if (hk) house = true;
+						out.push({
+							id: cid(ids[i] as number),
+							...(parent ? { parent } : {}),
+							title: s.title,
+							intro: s.intro,
+							keep: s.keep,
+							...(s.closed ? { closed: true as const } : {}),
+							...(hk ? { housekeeping: true as const } : {}),
+						});
 					});
-				});
-				return out;
-			}),
-	);
+					return out;
+				}),
+		);
 
 const linkArb = fc.oneof(
 	fc.record({ step: fc.constant("s") }),
@@ -211,7 +214,11 @@ type Payload =
 	| { type: "chapters-arranged"; chapters: { id: string; parent?: string }[] }
 	| { type: "rows-placed"; moves: GroupSpec[] }
 	| { type: "chapters-carried"; fromPrev: boolean; holds: GroupSpec[] }
-	| { type: "line-marks" };
+	| { type: "line-marks" }
+	/** Three events: an arrange that deletes a chapter, one that brings it back, a placement into it without `test`. */
+	| { type: "comeback"; pick: number; path: number }
+	/** An arrange that nests one top-level chapter under another. */
+	| { type: "nest"; pick: number; under: number };
 
 const payloadArb: fc.Arbitrary<Payload> = fc.oneof(
 	{
@@ -220,7 +227,7 @@ const payloadArb: fc.Arbitrary<Payload> = fc.oneof(
 			type: fc.constant("chapters-set" as const),
 			overview: fc.constantFrom("", "O"),
 			flow: fc.array(linkArb, { maxLength: 2 }),
-			chapters: treeArb.map((l) => l.map(({ keep: _, ...c }) => c)),
+			chapters: treeArbOf(4).map((l) => l.map(({ keep: _, ...c }) => c)),
 			holds: fc.array(groupArb(false), { maxLength: 4 }),
 		}),
 	},
@@ -259,7 +266,8 @@ const payloadArb: fc.Arbitrary<Payload> = fc.oneof(
 		arbitrary: fc.record({
 			type: fc.constant("chapters-arranged" as const),
 			// A kept chapter mostly carries no texts; a new one without a title skips the event.
-			chapters: treeArb.map((l) =>
+			// Nesting often, so a chapter that holds rows is given subchapters.
+			chapters: treeArbOf(2).map((l) =>
 				l.map(({ keep, title, intro, ...c }) =>
 					keep ? { ...c, title, intro } : c,
 				),
@@ -284,12 +292,44 @@ const payloadArb: fc.Arbitrary<Payload> = fc.oneof(
 			holds: fc.array(groupArb(false), { maxLength: 3 }),
 		}),
 	},
+	// A placement whose every move is for a chapter no tree has.
+	{
+		weight: 1,
+		arbitrary: fc.record({
+			type: fc.constant("rows-placed" as const),
+			moves: fc.array(
+				groupArb(false).map((g) => ({ ...g, from: "stranger" as const })),
+				{ minLength: 1, maxLength: 2 },
+			),
+		}),
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			type: fc.constant("comeback" as const),
+			pick: fc.nat(),
+			path: fc.nat(),
+		}),
+	},
+	{
+		weight: 2,
+		arbitrary: fc.record({
+			type: fc.constant("nest" as const),
+			pick: fc.nat(),
+			under: fc.nat(),
+		}),
+	},
 	// Another type in the ref: the fold reads past it.
 	{ weight: 1, arbitrary: fc.constant({ type: "line-marks" as const }) },
 );
 
 const eventArb = fc.record({
 	payload: payloadArb,
+	// Now and then the id of an earlier event, with other content.
+	sameId: fc.oneof(
+		{ weight: 9, arbitrary: fc.constant(null) },
+		{ weight: 1, arbitrary: fc.nat() },
+	),
 	ts: fc.nat(6),
 	human: fc.boolean(),
 	ps: fc.constantFrom(0, 0, 0, 1, 1, 1, 2, 2),
@@ -309,17 +349,21 @@ function build(specs: readonly EventSpec[]): object[] {
 	const order = specs
 		.map((s, i) => ({ s, i }))
 		.sort((a, b) => a.s.ps - b.s.ps || tsOf(a.s) - tsOf(b.s));
-	/** The chapters of the tree in force that can hold rows. */
+	/** The chapters of the tree in force that can hold rows, and the whole tree. */
 	let tree: string[] = [];
+	type Entry = { id: string; parent?: string; housekeeping?: true };
+	let full: Entry[] = [];
 	const leavesOf = (list: readonly { id: string; parent?: string }[]) =>
 		list.filter((c) => !list.some((x) => x.parent === c.id)).map((c) => c.id);
-	const out: object[] = new Array(specs.length);
+	const out: object[][] = new Array(specs.length);
 	const chapterOf = (g: GroupSpec) =>
 		g.from === "none"
 			? null
-			: g.from === "pool" || tree.length === 0
-				? cid(g.pick % POOL)
-				: (tree[g.pick % tree.length] as string);
+			: g.from === "stranger"
+				? cid(POOL + (g.pick % 2))
+				: g.from === "pool" || tree.length === 0
+					? cid(g.pick % POOL)
+					: (tree[g.pick % tree.length] as string);
 	const groups = (list: readonly GroupSpec[]) =>
 		list.map((g, i) => ({
 			chapter: chapterOf(g),
@@ -335,7 +379,7 @@ function build(specs: readonly EventSpec[]): object[] {
 					: "ai";
 		const base = {
 			v: 1,
-			id: eid(i),
+			id: s.sameId !== null && i > 0 ? eid(s.sameId % i) : eid(i),
 			// Sets mostly come first, so the other events act on a split.
 			ts: tsOf(s),
 			by,
@@ -345,7 +389,69 @@ function build(specs: readonly EventSpec[]): object[] {
 		};
 		let payload: object;
 		switch (p.type) {
+			case "comeback":
+			case "nest": {
+				const tops = full.filter((c) => c.parent === undefined);
+				const free = tops.filter(
+					(c) => !c.housekeeping && !full.some((x) => x.parent === c.id),
+				);
+				const shape = (list: Entry[]) =>
+					list.map(({ id, parent, housekeeping }) => ({
+						id,
+						...(parent ? { parent } : {}),
+						...(housekeeping ? { housekeeping } : {}),
+					}));
+				const arranged = (k: number, chapters: object[]) => ({
+					...base,
+					id: eid(1000 + 3 * i + k),
+					type: "chapters-arranged",
+					chapters,
+				});
+				if (p.type === "nest") {
+					const child = free[p.pick % Math.max(free.length, 1)];
+					const parents = tops.filter((c) => c.id !== child?.id);
+					const parent = parents[p.under % Math.max(parents.length, 1)];
+					if (!child || !parent) {
+						out[i] = [];
+						continue;
+					}
+					full = full.map((c) =>
+						c.id === child.id ? { ...c, parent: parent.id } : c,
+					);
+					tree = leavesOf(full);
+					out[i] = [arranged(0, shape(full))];
+					continue;
+				}
+				const gone = tree.length > 0 ? tree[p.pick % tree.length] : undefined;
+				if (!gone) {
+					out[i] = [];
+					continue;
+				}
+				const path = PATHS[p.path % PATHS.length] as string;
+				out[i] = [
+					arranged(0, shape(full.filter((c) => c.id !== gone))),
+					arranged(
+						1,
+						shape(full).map((c) =>
+							c.id === gone ? { ...c, title: "Back" } : c,
+						),
+					),
+					{
+						...base,
+						id: eid(1000 + 3 * i + 2),
+						type: "rows-placed",
+						moves: [
+							{
+								chapter: gone,
+								files: [{ path, old: [[0, 20]], new: [[1, 20]] }],
+							},
+						],
+					},
+				];
+				continue;
+			}
 			case "chapters-set":
+				full = p.chapters;
 				tree = leavesOf(p.chapters);
 				payload = { ...p, holds: groups(p.holds) };
 				break;
@@ -358,8 +464,14 @@ function build(specs: readonly EventSpec[]): object[] {
 			case "chapters-arranged":
 				payload = p;
 				// Skipped when a new chapter has no title: the tree stays.
-				if (p.chapters.every((c) => "title" in c || tree.includes(c.id)))
+				if (
+					p.chapters.every(
+						(c) => "title" in c || full.some((x) => x.id === c.id),
+					)
+				) {
+					full = p.chapters;
 					tree = leavesOf(p.chapters);
+				}
 				break;
 			case "rows-placed":
 				payload = { type: p.type, moves: groups(p.moves) };
@@ -380,9 +492,9 @@ function build(specs: readonly EventSpec[]): object[] {
 				};
 				break;
 		}
-		out[i] = { ...base, ...payload };
+		out[i] = [{ ...base, ...payload }];
 	}
-	return out;
+	return out.flat();
 }
 
 const scenarioArb = fc.record({
@@ -411,6 +523,15 @@ function scrambled<T>(
 	}
 	return out;
 }
+
+/** The rows `files` list, a row listed twice counted twice. */
+const listed = (files: readonly { old?: LineRanges; new?: LineRanges }[]) =>
+	files.reduce(
+		(n, f) =>
+			n +
+			[...(f.old ?? []), ...(f.new ?? [])].reduce((m, [s, e]) => m + e - s, 0),
+		0,
+	);
 
 const sorted = <T>(it: Iterable<T>) =>
 	[...it].map((x) => JSON.stringify(x)).sort();
@@ -488,6 +609,7 @@ describe("chapters fold and read (property)", () => {
 					}
 					expect(sorted(held)).toEqual(sorted(m.held));
 					const unplaced = rowsOf(read.unplaced);
+					expect(listed(read.unplaced)).toBe(unplaced.size);
 					expect(sorted(unplaced)).toEqual(sorted(m.unplaced));
 					// The invariant, on plain sets: held and unplaced are every row, each once.
 					for (const row of rows) {
@@ -510,16 +632,24 @@ describe("chapters fold and read (property)", () => {
 						count("splits with a held file-level row");
 				});
 			}),
-			{ numRuns: 800, seed: 536 },
+			{ numRuns: 1600, seed: 536 },
 		);
+		// About half of what seed 536 reaches (printed with CRB_PRINT_REACHED=1).
 		const floors: [string, number][] = [
-			["splits", 300],
-			["splits with placed rows", 120],
-			["splits with rows in two or more chapters", 20],
-			["splits with every row placed", 15],
-			["splits with a held file-level row", 20],
-			["a carry applied", 20],
-			["a carry applied that sorts after another event", 10],
+			["splits", 400],
+			["splits with placed rows", 180],
+			["splits with rows in two or more chapters", 30],
+			["splits with every row placed", 35],
+			["splits with a held file-level row", 90],
+			["a carry applied", 30],
+			["a carry applied that sorts after another event", 20],
+			["two different events with one id", 45],
+			["a mark kept by a placement without test", 10],
+			["a mark dropped because an event took the rows", 20],
+			["a mark dropped with its chapter", 50],
+			["a chapter back after losing its mark, given rows without test", 10],
+			["an arrange takes the rows of a chapter it gives subchapters", 18],
+			["a placement with every move skipped", 30],
 		];
 		if (process.env.CRB_PRINT_REACHED) console.log(JSON.stringify([...seen]));
 		for (const [what, floor] of floors) {
@@ -628,6 +758,7 @@ describe("chapters fold and read (property)", () => {
 				}
 				expect(sorted(held)).toEqual(sorted(want));
 				const unplaced = rowsOf(read.unplaced);
+				expect(listed(read.unplaced)).toBe(unplaced.size);
 				for (const row of rows)
 					expect(held.has(row) !== unplaced.has(row)).toBe(true);
 				expect(held.size + unplaced.size).toBe(rows.size);

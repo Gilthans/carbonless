@@ -4,6 +4,7 @@ import {
 	type CrbEvent,
 	isActivity,
 	isChaptersEvent,
+	MAX_CHAPTERS_TS,
 	MAX_EVENT_BYTES,
 	newEvent,
 	parseEventLines,
@@ -477,7 +478,19 @@ describe("chapters events", () => {
 				// Read back as written: the cap is the writer's, as for line-marks.
 				expect(read(at(e, 1))).toHaveLength(1);
 			}
-			// The other two carry no path: over the cap only through a chapter id run long.
+			// The cap is in bytes: 3-byte characters under it counted in
+			// characters and over it in bytes are refused.
+			const wide = JSON.parse(
+				JSON.stringify(set()).replace(
+					'"src/a.ts"',
+					JSON.stringify("\u20ac".repeat(MAX_EVENT_BYTES / 2)),
+				),
+			) as CrbEvent;
+			expect(JSON.stringify(wide).length).toBeLessThan(MAX_EVENT_BYTES);
+			expect(() => validateForWrite(wide)).toThrow(
+				"Refusing to write a chapters-set event over its size cap",
+			);
+			// The other two carry no path: over the cap here through a patchset run long.
 			for (const e of [text(), arranged()]) {
 				const huge = {
 					...e,
@@ -504,6 +517,32 @@ describe("chapters events", () => {
 					],
 				} as unknown as CrbEvent),
 			).toThrow("chapters events never carry a mark (lines)");
+		});
+	});
+
+	describe("ts: an integer from 0 to the largest time a ULID holds", () => {
+		it("is 2^48 - 1 ms", () => {
+			expect(MAX_CHAPTERS_TS).toBe(281474976710655);
+		});
+
+		it("reads and writes each type at the ceiling", () => {
+			for (const e of all()) {
+				const top = { ...e, ts: MAX_CHAPTERS_TS } as CrbEvent;
+				expect(back(top), e.type).toMatchObject({ ts: MAX_CHAPTERS_TS });
+				expect(() => validateForWrite(top), e.type).not.toThrow();
+			}
+		});
+
+		it("drops each type past the ceiling, below 0 or fractional, and refuses to write it", () => {
+			for (const e of all()) {
+				for (const ts of [MAX_CHAPTERS_TS + 1, -1, 1.5]) {
+					const bad = { ...e, ts } as CrbEvent;
+					expect(read(bad), `${e.type} at ${ts}`).toEqual([]);
+					expect(() => validateForWrite(bad), `${e.type} at ${ts}`).toThrow(
+						`${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`,
+					);
+				}
+			}
 		});
 	});
 });
