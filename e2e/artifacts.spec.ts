@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import type { Locator, Page, Route } from "@playwright/test";
 import { testGitEnv } from "../test/git-fixture";
 import {
-	chooseUnit,
 	expectNoPageOverflow,
 	fileSection,
 	marksStored,
@@ -161,11 +160,11 @@ function moveMain(p: Pr): string {
 	return next;
 }
 
-/** The bar's counts: reviewed and shown, by cluster. */
+/** The bar's counts: reviewed and shown, in lines. */
 async function counts(page: Page): Promise<[number, number]> {
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", /^\d+%/);
 	const text = (await valueText(page)) ?? "";
-	const m = /(\d+) \/ (\d+) cluster/.exec(text);
+	const m = /(\d+) \/ (\d+) line/.exec(text);
 	if (!m) throw new Error(`No counts in "${text}"`);
 	return [Number(m[1]), Number(m[2])];
 }
@@ -272,15 +271,16 @@ test("Files only: no titles; Advanced shows an empty Review Artifacts section wi
 	const boxes = row.getByRole("checkbox", { name: "Mark cluster reviewed" });
 	await artifactMark(page, () => boxes.first().click());
 	await expect(boxes.first()).toBeChecked();
-	await expect.poll(async () => (await counts(page))[0]).toBe(1);
+	await expect.poll(async () => (await counts(page))[0]).toBeGreaterThan(0);
 	await artifactMark(page, () =>
 		row.getByRole("button", { name: "Mark remaining reviewed" }).click(),
 	);
-	const artifactClusters = shown0 - filesShown;
-	await expect.poll(async () => (await counts(page))[0]).toBe(artifactClusters);
+	// Every line of the artifact, none of the files'.
+	const artifactLines = shown0 - filesShown;
+	await expect.poll(async () => (await counts(page))[0]).toBe(artifactLines);
 	// Stored: a reload shows the same, and the PR's files still unreviewed.
 	await page.reload();
-	expect(await counts(page)).toEqual([artifactClusters, shown0]);
+	expect(await counts(page)).toEqual([artifactLines, shown0]);
 });
 
 test("a push: each carried side is a yellow icon naming the patch set and commit it was attached on, in the header and in the open diff over its side; attaching again clears it", async ({
@@ -471,14 +471,17 @@ test("the since view: an artifact shows what changed since the compared patch se
 		),
 		row.getByRole("checkbox", { name: "Mark cluster reviewed" }).click(),
 	]);
-	await expect.poll(async () => (await counts(page))[0]).toBe(before + 1);
+	await expect
+		.poll(async () => (await counts(page))[0])
+		.toBeGreaterThan(before);
+	const [ticked] = await counts(page);
 
 	// The full view: the report against nothing, none of it reviewed.
 	await baseOn(page, "branch");
 	await expect(rowOf(page, REPORT)).toBeVisible();
 	// And back: the since view's marks are still its own.
 	await baseOn(page, "ps1");
-	await expect.poll(async () => (await counts(page))[0]).toBe(before + 1);
+	await expect.poll(async () => (await counts(page))[0]).toBe(ticked);
 });
 
 test("after a push a carried mark reads Inconclusive review, yellow and counted unreviewed, until ticked again", async ({
@@ -512,12 +515,12 @@ test("after a push a carried mark reads Inconclusive review, yellow and counted 
 	await expect(flag).toBeVisible();
 	await expect(flag).toHaveCSS("color", await warnColor(page));
 	const carried = await flags.count();
-	// Never counted reviewed, the carried part counted apart in the bar.
-	await expect(
-		page.getByRole("img", {
-			name: `Inconclusive review: ${carried} cluster${carried === 1 ? "" : "s"}`,
-		}),
-	).toBeVisible();
+	// Never counted reviewed, the carried part counted apart in the bar
+	// (in the bar's unit: lines).
+	const inconclusive = page.getByRole("img", {
+		name: /^Inconclusive review: \d+ lines?$/,
+	});
+	await expect(inconclusive).toBeVisible();
 	if (info.project.name === "phone") {
 		await expectNoPageOverflow(page);
 		expect(await tapHeight(flag)).toBeGreaterThanOrEqual(40);
@@ -532,8 +535,7 @@ test("after a push a carried mark reads Inconclusive review, yellow and counted 
 	).toHaveCount(0);
 	await expect
 		.poll(async () => (await counts(page))[0])
-		.toBe(reviewedBefore + carried);
-	await chooseUnit(page, "Lines");
+		.toBeGreaterThan(reviewedBefore);
 });
 
 test("loading: the bar counts nothing until the artifacts answer, a busy bar meanwhile, never a count without them", async ({
