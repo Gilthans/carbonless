@@ -84,6 +84,13 @@ import {
 	useAgentPlacing,
 } from "../agent/placeable";
 import { contextQuery, hunksQuery, overviewQuery, sessionQuery } from "../api";
+import { type FilePart, UNPLACED } from "../chapters/model";
+import {
+	type PartRun,
+	partBody,
+	partRuns,
+	type RunStart,
+} from "../chapters/partRuns";
 import {
 	CodeLine,
 	type FindMark,
@@ -159,6 +166,7 @@ import {
 	usePicks,
 	useSplitPreview,
 } from "./linePicks";
+import { partMark } from "./partMark";
 import { type Marker, pieceMark } from "./pieceMark";
 import {
 	cellsOf,
@@ -2992,6 +3000,19 @@ export function DiffBody(props: {
 	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
 	 */
 	sinceAnswer?: "pending" | "failed";
+	/**
+	 * A card that shows one chapter's part of the file (CAR-537): only the
+	 * part's lines are drawn, each run with a box of its own (partRuns.ts);
+	 * every other changed line is counted in a row that names its chapter.
+	 * The full diff only; no custom layout is drawn with it.
+	 */
+	part?: FilePart;
+	/** With `part`: a changed row's chapter (the model's chapterOf for this file). */
+	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
+	/** With `part`: a chapter's number and title, for the rows that name it. */
+	chapterLabel?: (chapter: string) => { number?: string; title: string };
+	/** With `part`: a row that names a chapter opens it at its first line there. */
+	onChapter?: (chapter: string, first: RunStart) => void;
 }) {
 	const { file, revision, find, linesHidden } = props;
 	// Markdown's Rendered view in the since view reads these same hunks:
@@ -3071,7 +3092,9 @@ export function DiffBody(props: {
 	// layout cluster, drawn over the hunks' runs (layoutRuns.ts). Null under
 	// the default layout, which draws as it always did.
 	const views =
-		props.from === undefined && props.onMark ? layoutViews(file) : null;
+		props.from === undefined && props.onMark && !props.part
+			? layoutViews(file)
+			: null;
 	const lineLayout = useMemo(() => (views ? layoutOf(views) : null), [views]);
 	const onMark = props.onMark;
 	const layoutDraw = useMemo(() => {
@@ -3086,6 +3109,49 @@ export function DiffBody(props: {
 				onMark(layoutChanges(lv, action)),
 		};
 	}, [lineLayout, hunks.data, onMark]);
+	// A card that shows a part (CAR-537): each hunk's runs, and which hunks
+	// are drawn; computed once per hunks and part, never without a part.
+	const part = props.part;
+	const chapterOf = props.chapterOf;
+	// Not again on a mark: the runs read the clusters' lines, not their
+	// marks, so they follow the clusters' keys (their lines), not the view.
+	const clusterKeys = file.clusters.map((c) => c.key).join("\n");
+	const clustersNow = useRef(file.clusters);
+	clustersNow.current = file.clusters;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `clusterKeys` stands for the clusters' lines (read through the ref).
+	const partDraw = useMemo(() => {
+		const list = hunks.data?.hunks;
+		if (!part || !list || props.from !== undefined) return null;
+		const of = chapterOf ?? (() => undefined);
+		const cs = clustersNow.current;
+		const runs = list.map((h) => partRuns(h, cs, part, of));
+		return {
+			runs,
+			body: partBody(list, (i) => runs[i] ?? new Map()),
+		};
+	}, [part, chapterOf, hunks.data, clusterKeys, props.from]);
+	const partMarkOf = (here: { key: string; owns: LineRanges }) => {
+		const whole = clusters.get(here.key);
+		return whole
+			? partMark(whole, here.owns, {
+					onMark: props.onMark,
+					onToggle: props.onToggle,
+					onCrossOff: props.onCrossOff,
+				})
+			: undefined;
+	};
+	const chapterRow = (
+		key: string,
+		where: { chapter: string; lines: number; first: RunStart }[],
+	) => (
+		<ElsewhereRows
+			key={key}
+			where={where}
+			columns={columns}
+			label={props.chapterLabel}
+			onChapter={props.onChapter}
+		/>
+	);
 	const idBase = useId();
 	const noteIds = new Map(
 		file.clusters.map((c, i) => [c.key, `${idBase}-note-${i}`]),
@@ -3103,7 +3169,12 @@ export function DiffBody(props: {
 			: read.data?.fileLevelShown !== true);
 	const fileClusters = fileLevelHidden
 		? []
-		: file.clusters.filter((c) => c.kind === "file");
+		: file.clusters.filter(
+				(c) =>
+					c.kind === "file" &&
+					// A card that shows a part: only the part's file-level change.
+					(!props.part || props.part.whole.includes(c.key)),
+			);
 	// The since view's file-level pieces (a mode or binary put back since,
 	// CAR-297): the hunks' own; with the lines hidden in Image view, which
 	// reads no hunks, the answer's (the same pieces, CAR-343).
@@ -4117,7 +4188,7 @@ export function DiffBody(props: {
 			</tbody>
 		);
 	});
-	const hunkRows = hunks.data?.hunks.map((hunk, index) => (
+	const hunkRow = (hunk: DisplayHunk, index: number) => (
 		<Fragment key={hunkHeader(hunk)}>
 			{gapRows(gapAt(index), takeLead)}
 			<HunkRows
@@ -4135,6 +4206,9 @@ export function DiffBody(props: {
 				readOnly={props.readOnly}
 				pieces={pieces}
 				markOf={markOf}
+				part={partDraw?.runs[index]}
+				partMark={partMarkOf}
+				awayRow={(run, key) => chapterRow(key, [run])}
 				from={props.from}
 				noteId={noteId}
 				landed={landed}
@@ -4161,7 +4235,25 @@ export function DiffBody(props: {
 				}
 			/>
 		</Fragment>
-	));
+	);
+	const hunkList0 = hunks.data?.hunks;
+	// A card that shows a part: a stretch of hunks with nothing here is one
+	// row; the hidden-lines rows between its hunks aren't drawn (context
+	// never expands across a hunk that isn't), those before and after are.
+	const hunkRows = partDraw
+		? partDraw.body.map((item) => {
+				if (item.kind === "hunk") {
+					const hunk = hunkList0?.[item.index];
+					return hunk ? hunkRow(hunk, item.index) : null;
+				}
+				return (
+					<Fragment key={`stretch${item.from}`}>
+						{gapRows(gapAt(item.from), takeLead)}
+						{chapterRow(`stretch-row${item.from}`, item.where)}
+					</Fragment>
+				);
+			})
+		: hunkList0?.map(hunkRow);
 	const tailRows =
 		hunks.data && gapRows(gapAt(hunks.data.hunks.length), takeLead);
 	// Nothing to show it on (no rows, or they failed to load): a row of its own.
@@ -5125,6 +5217,18 @@ function HunkRows(props: {
 	) => { cluster: ClusterView; marker: Marker } | undefined;
 	/** The since view's compared patch set. */
 	from?: number;
+	/** A card that shows a part (CAR-537): the hunk's runs by their first line (partRuns). */
+	part?: ReadonlyMap<DiffLine, PartRun> | null;
+	/** A part's here run as a box of its own. */
+	partMark?: (here: {
+		key: string;
+		owns: LineRanges;
+	}) => { cluster: ClusterView; marker: Marker } | undefined;
+	/** A part's elsewhere run: its one row. */
+	awayRow?: (
+		run: Extract<PartRun, { kind: "elsewhere" }>,
+		key: string,
+	) => ReactNode;
 	noteId: (cluster: ClusterView) => string | undefined;
 	landed: Landed | null;
 	landingLine: LineRef | null;
@@ -5182,7 +5286,8 @@ function HunkRows(props: {
 	const tableState = useContext(TableContext);
 	const pairRows = tableState !== null;
 	const keyTable = tableState?.status === "ready" ? tableState.table : null;
-	const lineLayout = sincePieces ? undefined : props.layout?.of;
+	const partRunsOf = sincePieces ? undefined : props.part;
+	const lineLayout = sincePieces || partRunsOf ? undefined : props.layout?.of;
 	const shownAbove = props.layout?.before;
 	const {
 		runs: hunkRuns,
@@ -5197,8 +5302,10 @@ function HunkRows(props: {
 				sincePieces,
 				lineLayout ? { of: lineLayout, before: shownAbove } : undefined,
 				pairRows ? { parsed: keyTable } : undefined,
+				partRunsOf,
 			),
 		[
+			partRunsOf,
 			hunk,
 			ignoreWhitespace,
 			view,
@@ -5319,7 +5426,15 @@ function HunkRows(props: {
 				</tbody>
 			) : null}
 			{tableState?.status !== "pending" &&
-				hunkRuns.map((run) => {
+				hunkRuns.map((run, at) => {
+					// A part's lines elsewhere: one row, none of its lines.
+					if (run.away) {
+						const away = run.away;
+						return props.awayRow?.(
+							away,
+							`away:${at}:${away.first.side}${away.first.line}`,
+						);
+					}
 					const first = run.lines[0];
 					const runKey = `${run.key ?? ""}:${oldKeyOf(first)}:${first?.newNo}`;
 					const whole =
@@ -5328,7 +5443,13 @@ function HunkRows(props: {
 					// one that owns no line of this snapshot on its own lines.
 					const piece =
 						props.pieces && first ? props.pieces.get(first) : undefined;
-					const marked = piece ? props.markOf?.(piece) : undefined;
+					// A part's run: a box of its own lines (partMark).
+					const here = run.here;
+					const marked = piece
+						? props.markOf?.(piece)
+						: here
+							? props.partMark?.(here)
+							: undefined;
 					// A layout cluster's segment (CAR-240): its box on its first,
 					// marking its lines alone (layoutChanges), the rail on the rest.
 					const lv = run.layout;
@@ -5343,7 +5464,7 @@ function HunkRows(props: {
 					const heads = !lv || run.first;
 					const cluster: ClusterView | undefined = lv
 						? lv.view
-						: props.pieces
+						: props.pieces || here
 							? marked?.cluster
 							: whole;
 					const entry =
@@ -5362,7 +5483,7 @@ function HunkRows(props: {
 					// Marked one piece at a time (full diff): each line its own state.
 					// A layout segment's lines: each its own, from its own cluster.
 					const lineState = (line: DiffLine | undefined) =>
-						lv
+						lv || here
 							? whole && line
 								? lineReviewedState(whole, line)
 								: state
@@ -5631,6 +5752,63 @@ function HunkRows(props: {
 					);
 				})}
 		</>
+	);
+}
+
+/** "12 lines in 2 ›": a part's lines elsewhere, what the row says. */
+function elsewhereText(
+	where: { chapter: string; lines: number },
+	label?: (chapter: string) => { number?: string; title: string },
+): { text: string; name: string } {
+	const n = `${where.lines} ${where.lines === 1 ? "line" : "lines"}`;
+	if (where.chapter === UNPLACED) {
+		return { text: `${n} unplaced`, name: `${n} unplaced` };
+	}
+	const l = label?.(where.chapter);
+	const short = l?.number ?? l?.title ?? "another chapter";
+	const name = l
+		? `${n} in chapter ${[l.number, l.title].filter(Boolean).join(", ")}`
+		: `${n} in another chapter`;
+	return { text: `${n} in ${short}`, name };
+}
+
+/**
+ * A card that shows a part (CAR-537): one row per chapter that holds lines
+ * here which the card doesn't draw (an elsewhere run, or a stretch of
+ * hunks), spanning the columns in unified and side by side. Each is a
+ * button that opens that chapter at its first line; Unplaced's in the
+ * warning colour. A chapter's title is an agent's text: a text node.
+ */
+function ElsewhereRows(props: {
+	where: { chapter: string; lines: number; first: RunStart }[];
+	columns: number;
+	label?: (chapter: string) => { number?: string; title: string };
+	onChapter?: (chapter: string, first: RunStart) => void;
+}) {
+	return (
+		<tbody data-testid="part-elsewhere" className="select-none">
+			{props.where.map((w) => {
+				const { text, name } = elsewhereText(w, props.label);
+				const unplaced = w.chapter === UNPLACED;
+				return (
+					<tr key={w.chapter} data-chapter={w.chapter}>
+						<td colSpan={props.columns} className="bg-hunk p-0">
+							<button
+								type="button"
+								aria-label={name}
+								title={name}
+								onClick={() => props.onChapter?.(w.chapter, w.first)}
+								className={`flex min-h-8 w-full items-center gap-1 px-2 text-left font-sans text-xs hover:underline pointer-coarse:min-h-10 ${unplaced ? "text-warn" : "text-muted"}`}
+							>
+								{unplaced && <AlertIcon size={12} aria-hidden />}
+								<span>{text}</span>
+								<span aria-hidden>›</span>
+							</button>
+						</td>
+					</tr>
+				);
+			})}
+		</tbody>
 	);
 }
 

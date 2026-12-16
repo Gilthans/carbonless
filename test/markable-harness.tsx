@@ -11,6 +11,7 @@ import type {
 	ReviewView,
 	StateChange,
 } from "../src/shared/types";
+import type { FilePart } from "../src/web/chapters/model";
 import { DiffBody } from "../src/web/files/DiffBody";
 import type { KindEntry } from "../src/web/files/since";
 import { overlayReview, type PendingChange } from "../src/web/files/stateSync";
@@ -59,6 +60,9 @@ export function MarkableDiff(props: {
 	from?: number;
 	kinds?: Map<string, KindEntry>;
 	readOnly?: boolean;
+	/** A card that shows a chapter's part of the file (CAR-537). */
+	part?: FilePart;
+	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 }) {
 	const [, bump] = useState(0);
 	const files = [fileView(props.path, props.clusters, props.layout)];
@@ -89,6 +93,8 @@ export function MarkableDiff(props: {
 			kinds={props.kinds}
 			readOnly={props.readOnly}
 			sinceMarks={view.sinceMarks}
+			part={props.part}
+			chapterOf={props.chapterOf}
 			onToggle={(c, piece) => save(toggleChange(c, piece))}
 			onCrossOff={(c, piece) => save(crossOffChange(c, piece))}
 			onMark={(changes) => {

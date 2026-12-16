@@ -289,7 +289,7 @@ function reindex(marks: LineRanges, owns: LineRanges): LineRanges {
  * are all marked is done whatever another chapter's lines of the cluster
  * are.
  */
-function pieceView(c: ClusterView, owns: LineRanges): ClusterView {
+export function pieceView(c: ClusterView, owns: LineRanges): ClusterView {
 	const { reviewed, crossed } = marksOf(c);
 	const shape = {
 		key: c.key,

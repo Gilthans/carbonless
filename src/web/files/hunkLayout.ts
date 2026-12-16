@@ -2,6 +2,7 @@ import type { HunkItems } from "../../shared/hunkPairs";
 import type { LayoutView } from "../../shared/layoutMarks";
 import type { SincePiece } from "../../shared/pieces";
 import type { DiffLine, DisplayHunk } from "../../shared/types";
+import type { PartRun } from "../chapters/partRuns";
 import { type GroupSpan, groupSpans } from "./groupSpans";
 import {
 	isSegment,
@@ -48,6 +49,10 @@ interface LaidRun {
 	layout?: LayoutView;
 	/** The layout cluster's first segment in the file: it has the box, the rest the rail. */
 	first?: boolean;
+	/** A card that shows a part (CAR-537): the lines of the part this run's box marks. */
+	here?: Extract<PartRun, { kind: "here" }>;
+	/** A card that shows a part: lines elsewhere, one row and no line (`lines` and `rows` empty). */
+	away?: Extract<PartRun, { kind: "elsewhere" }>;
 }
 
 /** A hunk as drawn: its runs, its pairs and groups, and each group line's span. */
@@ -75,7 +80,9 @@ export function hunkLayout(
 	pieces?: ReadonlyMap<DiffLine, SincePiece> | null,
 	layout?: { of: LayoutOf; before?: Iterable<string> },
 	table?: { parsed: CsvTable | null },
+	part?: ReadonlyMap<DiffLine, PartRun> | null,
 ): HunkLayout {
+	if (part) return partLayout(lines, ignoreWhitespace, view, part, table);
 	const starts = pieces
 		? new Set(lines.filter((l) => pieces.has(l)))
 		: undefined;
@@ -103,6 +110,89 @@ export function hunkLayout(
 		items: shown.items,
 		// Each split or joined line's place in its group as shown (its
 		// bracket piece) and the group's label (CAR-130); none in Table.
+		groups: table ? NO_GROUPS : groupSpans(shown.items, view),
+	};
+}
+
+/**
+ * A hunk on a card that shows a part (CAR-537, partRuns.ts): the lines of
+ * its "here" runs and its context drawn, each here run a run of its own
+ * (its box marks its own lines); each "elsewhere" run one row (`away`)
+ * where its lines were, none of them drawn. No custom layout, no since
+ * pieces: a part's boxes are its runs. Every changed line is in a here run
+ * or an away row (partRuns); an away row whose place the view can't find
+ * goes at the hunk's end, never away.
+ */
+function partLayout(
+	lines: DiffLine[],
+	ignoreWhitespace: boolean,
+	view: "unified" | "side-by-side",
+	part: ReadonlyMap<DiffLine, PartRun>,
+	table?: { parsed: CsvTable | null },
+): HunkLayout {
+	const kept: DiffLine[] = [];
+	const starts = new Set<DiffLine>();
+	const hereOf = new Map<DiffLine, Extract<PartRun, { kind: "here" }>>();
+	/** Each away row, by the drawn line it goes before (null: the hunk's end). */
+	const aways: {
+		run: Extract<PartRun, { kind: "elsewhere" }>;
+		before: DiffLine | null;
+	}[] = [];
+	let open: PartRun | undefined;
+	let waiting: (typeof aways)[number][] = [];
+	for (const line of lines) {
+		if (line.kind === "context") open = undefined;
+		else open = part.get(line) ?? open;
+		if (open?.kind === "elsewhere" && line.kind !== "context") {
+			if (part.get(line) === open) {
+				const away = { run: open, before: null };
+				aways.push(away);
+				waiting.push(away);
+			}
+			continue;
+		}
+		if (waiting.length > 0) {
+			for (const w of waiting) w.before = line;
+			waiting = [];
+			starts.add(line);
+		}
+		if (open?.kind === "here" && line.kind !== "context") {
+			hereOf.set(line, open);
+			if (part.get(line) === open) starts.add(line);
+		}
+		kept.push(line);
+	}
+	const shown = hunkView(kept, ignoreWhitespace, starts);
+	const sided = view === "side-by-side" || table;
+	const byFirst = new Map<DiffLine, (typeof aways)[number][]>();
+	for (const a of aways) {
+		if (!a.before) continue;
+		byFirst.set(a.before, [...(byFirst.get(a.before) ?? []), a]);
+	}
+	const placed = new Set<(typeof aways)[number]>();
+	const awayRun = (a: (typeof aways)[number]): LaidRun => {
+		placed.add(a);
+		return { lines: [], rows: [], side: sided ? [] : null, away: a.run };
+	};
+	const runs: LaidRun[] = [];
+	for (const run of shown.runs) {
+		const first = run.lines[0];
+		for (const a of (first && byFirst.get(first)) ?? []) runs.push(awayRun(a));
+		const here = run.lines.map((l) => hereOf.get(l)).find(Boolean);
+		runs.push({
+			...run,
+			...(here ? { here } : {}),
+			side: sided
+				? ((table?.parsed &&
+						keyedRows(run.rows, table.parsed, shown.partners)) ??
+					layoutRows(run.rows, shown.partners))
+				: null,
+		});
+	}
+	for (const a of aways) if (!placed.has(a)) runs.push(awayRun(a));
+	return {
+		runs,
+		items: shown.items,
 		groups: table ? NO_GROUPS : groupSpans(shown.items, view),
 	};
 }
