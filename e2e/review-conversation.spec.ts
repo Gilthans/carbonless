@@ -802,7 +802,14 @@ test("at 700px a toast ends left of the overlaid drawer", async ({
 	const s = await agentCrb({
 		scenario: { agent: AGENT, answers: [{ text: "ok" }] },
 	});
+	// The page's first head check answers from crb's open (HEAD_REUSE_MS),
+	// the head before the push: spent before it, or the reload's check gets
+	// it and the next one is minutes away (CAR-551).
+	const checked = page.waitForResponse(
+		(r) => new URL(r.url()).pathname.endsWith("/head") && r.ok(),
+	);
 	await page.goto(s.url);
+	await checked;
 	// New commits: the head toast (bottom left).
 	p.moveHead({ message: "more", files: { [CALC]: "export const v1 = 1;\n" } });
 	await page.reload();
