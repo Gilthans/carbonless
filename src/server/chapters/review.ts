@@ -487,6 +487,7 @@ export class ReviewChapters {
 				lines: { placed: 0, total: 0 },
 				unplaced: [],
 				twice: [],
+				contested: { lines: 0, files: 0 },
 				unmatched: [],
 				faults: [],
 				...(started ? { started: true as const } : {}),

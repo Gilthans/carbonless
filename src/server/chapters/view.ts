@@ -2,7 +2,9 @@
  * What a split reads as: the view `read` answers and the check a write
  * answers, from the head's folded events, its rows and its marks.
  */
+import type { AgentIdentity } from "../../shared/agent.js";
 import { lineCount } from "../../shared/chapterRows.js";
+import { cleanIdentityText } from "../agent/join.js";
 import type { CrbEvent } from "../review/events.js";
 import { add, countRows, markedRows, ZERO } from "./counts.js";
 import { type FileLines, fileLines } from "./entries.js";
@@ -47,9 +49,26 @@ export function chapterNumbers(
 	return out;
 }
 
+/**
+ * A stored agent identity as a view carries it: each text as a join
+ * stores it (`cleanIdentityText`). The ref is read as untrusted: an event
+ * written to it by hand may hold any name.
+ */
+function identityView(a: AgentIdentity): AgentIdentity {
+	const text = (v: unknown) =>
+		cleanIdentityText(typeof v === "string" ? v : "");
+	const machine = text(a.machine);
+	return {
+		name: text(a.name),
+		version: text(a.version),
+		...(a.via === "acp" || a.via === "mcp" ? { via: a.via } : {}),
+		...(machine ? { machine } : {}),
+	};
+}
+
 const authorView = (t: TextBy): TextAuthorView => ({
 	by: t.by,
-	...(t.agent ? { agent: t.agent } : {}),
+	...(t.agent ? { agent: identityView(t.agent) } : {}),
 	patchset: t.patchset,
 	at: new Date(t.ts).toISOString(),
 });
@@ -145,7 +164,7 @@ export function viewOf(
 		head,
 		split: {
 			by: raw.setBy.by,
-			...(raw.setBy.agent ? { agent: raw.setBy.agent } : {}),
+			...(raw.setBy.agent ? { agent: identityView(raw.setBy.agent) } : {}),
 			patchset: raw.setBy.patchset,
 			at: new Date(raw.setBy.ts).toISOString(),
 			overview: read.overview,
@@ -215,6 +234,7 @@ export function checkOf(
 		lines: { placed: read?.placed ?? 0, total: read?.total ?? total },
 		unplaced,
 		twice: faults.twice,
+		contested: faults.contested,
 		unmatched: faults.unmatched,
 		faults: faults.faults,
 	};

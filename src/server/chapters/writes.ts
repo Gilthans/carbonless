@@ -55,12 +55,18 @@ const quoted = (text: unknown): string =>
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
-const hasFault = (f: Faults) =>
-	f.twice.length + f.unmatched.length + f.faults.length > 0;
+const NONE = { lines: 0, files: 0 } as const;
 
+const hasFault = (f: Faults) =>
+	f.twice.length + f.contested.files + f.unmatched.length + f.faults.length > 0;
+
+/** How many faults of each kind a refusal's message words; the check carries them all. */
+const MESSAGE_LISTED = 10;
+
+/** Every fault in a sentence each, the first MESSAGE_LISTED of each kind, then how many more: bounded whatever the call. */
 function faultMessage(f: Faults): string {
 	const parts: string[] = [];
-	for (const t of f.twice) {
+	for (const t of f.twice.slice(0, MESSAGE_LISTED)) {
 		const where = [
 			t.old ? `old ${t.old.map(([a, b]) => `${a}-${b}`).join(", ")}` : "",
 			t.new ? `new ${t.new.map(([a, b]) => `${a}-${b}`).join(", ")}` : "",
@@ -71,10 +77,15 @@ function faultMessage(f: Faults): string {
 		parts.push(
 			`lines given to two chapters (${t.chapters
 				.map((c) => c ?? "none")
-				.join(" and ")}): ${quoted(t.path)} ${where}`,
+				.join(" and ")}): ${quoted(t.path)} ${cut(where)}`,
 		);
 	}
-	for (const u of f.unmatched) {
+	if (f.twice.length > MESSAGE_LISTED) {
+		parts.push(
+			`… and more: ${n(f.contested.lines)} ${f.contested.lines === 1 ? "line" : "lines"} in ${n(f.contested.files)} ${f.contested.files === 1 ? "file" : "files"} are given to two chapters in all`,
+		);
+	}
+	for (const u of f.unmatched.slice(0, MESSAGE_LISTED)) {
 		const path =
 			typeof u.entry === "object" && u.entry !== null
 				? (u.entry as { path?: unknown }).path
@@ -83,9 +94,20 @@ function faultMessage(f: Faults): string {
 			`an entry that matches nothing (${u.why}): ${quoted(path ?? "")}`,
 		);
 	}
-	parts.push(...f.faults);
+	const entries = f.unmatched.length - MESSAGE_LISTED;
+	if (entries > 0) {
+		parts.push(
+			`… and ${n(entries)} more ${entries === 1 ? "entry" : "entries"}`,
+		);
+	}
+	parts.push(...f.faults.slice(0, MESSAGE_LISTED).map(cut));
+	const more = f.faults.length - MESSAGE_LISTED;
+	if (more > 0) parts.push(`… and ${n(more)} more`);
 	return `Refused: ${parts.join("; ")}`;
 }
+
+/** A sentence's first 300 characters: a twice item's ranges, or a fault, never grows the message unbounded. */
+const cut = (s: string): string => (s.length > 300 ? `${s.slice(0, 299)}…` : s);
 
 const isBool = (v: unknown) => v === undefined || typeof v === "boolean";
 
@@ -377,11 +399,31 @@ export function planSet(
 			"a set with no chapters removes the split: send no overview and no flow with it",
 		);
 	}
+	// Over the chapter limit the call is refused for that: its entries are
+	// never resolved (their cost grows with them).
+	const over = entries.length > CHAPTER_LIMITS.chapters;
+	/** A chapter as the call's faults name it: its number in the call (its id is stored nowhere when refused). */
+	const label = (id: string | null) =>
+		id === null ? null : (labels.get(id) ?? id);
 	return (ctx, events, by) => {
-		const resolved = resolveEntries(asks, ctx.rows);
+		const resolved = over
+			? {
+					holds: [],
+					twice: [],
+					contested: NONE,
+					unmatched: [],
+				}
+			: resolveEntries(asks, ctx.rows);
 		const faults: Faults = {
-			twice: resolved.twice,
-			unmatched: resolved.unmatched,
+			twice: resolved.twice.map((t) => ({
+				...t,
+				chapters: [label(t.chapters[0]), label(t.chapters[1])],
+			})),
+			contested: resolved.contested,
+			unmatched: resolved.unmatched.map((u) => ({
+				...u,
+				chapter: label(u.chapter),
+			})),
 			faults: [...problems],
 		};
 		const holds: ChapterHolds[] = resolved.holds.map((h) => ({
@@ -474,7 +516,12 @@ export function buildPlace(
 			"Refused: the head has no split; store one with set_chapters first",
 		);
 	}
-	const faults: Faults = { twice: [], unmatched: [], faults: [] };
+	const faults: Faults = {
+		twice: [],
+		contested: NONE,
+		unmatched: [],
+		faults: [],
+	};
 	const moves = Array.isArray(input?.moves) ? input.moves : [];
 	if (!Array.isArray(input?.moves) || moves.length === 0) {
 		faults.faults.push("no moves");
@@ -518,6 +565,7 @@ export function buildPlace(
 	}
 	const resolved = resolveEntries(asks, ctx.rows, held);
 	faults.twice.push(...resolved.twice);
+	faults.contested = resolved.contested;
 	faults.unmatched.push(...resolved.unmatched);
 	const placed = resolved.holds.filter((h) => h.files.length > 0);
 	if (placed.length === 0 && !hasFault(faults)) {
@@ -665,7 +713,7 @@ export function buildText(
 		ctx,
 		events,
 		[event],
-		{ twice: [], unmatched: [], faults: problems },
+		{ twice: [], contested: NONE, unmatched: [], faults: problems },
 		"crb: chapter text",
 		true,
 	);
@@ -805,7 +853,7 @@ export function buildArrange(
 		ctx,
 		events,
 		[event],
-		{ twice: [], unmatched: [], faults: problems },
+		{ twice: [], contested: NONE, unmatched: [], faults: problems },
 		"crb: chapters arranged",
 		true,
 	);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bestCpuRatio, repeat } from "../../../test/cpu";
 import type { DiffRows, FileRows } from "../../shared/chapterRows";
 import { type LineRanges, MAX_RANGES } from "../../shared/lineRanges";
 import {
@@ -6,6 +7,7 @@ import {
 	fileLines,
 	packHold,
 	resolveEntries,
+	TWICE_LISTED,
 	type Twice,
 	type Unmatched,
 } from "./entries";
@@ -63,6 +65,7 @@ describe("resolveEntries", () => {
 				},
 			],
 			twice: [],
+			contested: { lines: 0, files: 0 },
 			unmatched: [],
 		});
 	});
@@ -112,6 +115,7 @@ describe("resolveEntries", () => {
 		expect(one([entry])).toEqual({
 			holds: [],
 			twice: [],
+			contested: { lines: 0, files: 0 },
 			unmatched: [
 				{ chapter: A, entry, why: "no-changed-line" } satisfies Unmatched,
 			],
@@ -438,5 +442,199 @@ describe("fileLines", () => {
 		expect(
 			fileLines("a.ts", { old: [[12, 14]], new: [[10, 20]] }, all),
 		).toEqual({ path: "a.ts", old: [[12, 13]], new: [[10, 19]], lines: 12 });
+	});
+});
+
+describe("rows two chapters take", () => {
+	const C = "01jf0000000000000000000003";
+	const D = "01jf0000000000000000000004";
+
+	it("are counted exactly: three chapters on the same rows, a partial overlap, the file-level row, two rests", () => {
+		const r = resolveEntries(
+			[
+				{
+					chapter: A,
+					files: [
+						{ path: "a.ts", new: [[10, 14]] },
+						{ path: "b.bin", whole: true },
+						{ path: "c.ts", rest: true },
+					],
+				},
+				{
+					chapter: B,
+					files: [
+						{ path: "a.ts", new: [[10, 14]] },
+						{ path: "c.ts", rest: true },
+					],
+				},
+				{
+					chapter: C,
+					files: [
+						{ path: "a.ts", new: [[12, 19]] },
+						{ path: "b.bin", whole: true },
+					],
+				},
+			],
+			rows,
+		);
+		// a.ts new 10-14 (5 lines, three chapters on 12-14); b.bin's
+		// file-level row (no line, its file counts); c.ts 1-3 (two rests).
+		expect(r.contested).toEqual({ lines: 5 + 3, files: 3 });
+		expect(r.twice).toEqual([
+			{ path: "a.ts", new: [[10, 14]], chapters: [A, B] },
+			{ path: "a.ts", new: [[12, 14]], chapters: [A, C] },
+			{ path: "a.ts", new: [[12, 14]], chapters: [B, C] },
+			{ path: "b.bin", fileChange: true, chapters: [A, C] },
+			{ path: "c.ts", new: [[1, 3]], chapters: [A, B] },
+		]);
+		// C keeps 15-19 only; nobody holds a contested row.
+		expect(r.holds).toEqual([
+			{ chapter: C, files: [{ path: "a.ts", new: [[15, 20]] }] },
+		]);
+	});
+
+	it("list the first TWICE_LISTED pairs and count them all", () => {
+		const files = 101;
+		const many: DiffRows = new Map(
+			Array.from({ length: files }, (_, i) => [
+				`f${String(i).padStart(3, "0")}.ts`,
+				file([], [[1, 3]]),
+			]),
+		);
+		const all = [...many.keys()].map((path) => ({ path, whole: true }));
+		const r = resolveEntries(
+			[
+				{ chapter: A, files: all },
+				{ chapter: B, files: all },
+			],
+			many,
+		);
+		expect(r.twice).toHaveLength(TWICE_LISTED);
+		expect(TWICE_LISTED).toBe(100);
+		expect(r.twice.at(-1)?.path).toBe("f099.ts");
+		expect(r.contested).toEqual({ lines: 2 * files, files });
+		expect(r.holds).toEqual([]);
+		// Three chapters: three pairs a file, so the list ends inside a file.
+		const three = resolveEntries(
+			[
+				{ chapter: A, files: all },
+				{ chapter: B, files: all },
+				{ chapter: C, files: all },
+			],
+			many,
+		);
+		expect(three.twice).toHaveLength(TWICE_LISTED);
+		expect(three.twice.at(-1)).toMatchObject({
+			path: "f033.ts",
+			chapters: [A, B],
+		});
+		expect(three.contested).toEqual({ lines: 2 * files, files });
+	});
+
+	it("with room for one more, a file whose two sides each have a pair lists one", () => {
+		const f = new Map(
+			Array.from({ length: TWICE_LISTED - 1 }, (_, i) => [
+				`f${String(i).padStart(3, "0")}.ts`,
+				file([], [[1, 3]]),
+			]),
+		);
+		f.set("g.ts", file([[1, 2]], [[1, 2]]));
+		const all = [...f.keys()]
+			.filter((p) => p !== "g.ts")
+			.map((path) => ({ path, whole: true }));
+		const r = resolveEntries(
+			[
+				{
+					chapter: A,
+					files: [...all, { path: "g.ts", old: [[1, 1]], new: [[1, 1]] }],
+				},
+				{ chapter: B, files: [...all, { path: "g.ts", old: [[1, 1]] }] },
+				{ chapter: C, files: [{ path: "g.ts", new: [[1, 1]] }] },
+			],
+			f,
+		);
+		expect(r.twice).toHaveLength(TWICE_LISTED);
+		expect(r.twice.at(-1)).toEqual({
+			path: "g.ts",
+			old: [[1, 1]],
+			chapters: [A, B],
+		});
+		expect(r.contested).toEqual({ lines: 2 * 99 + 2, files: 100 });
+	});
+
+	it("a pair shares no row with a third chapter on the same file: not listed", () => {
+		const r = resolveEntries(
+			[
+				{ chapter: A, files: [{ path: "a.ts", new: [[10, 10]] }] },
+				{ chapter: B, files: [{ path: "a.ts", new: [[11, 11]] }] },
+				{ chapter: C, files: [{ path: "a.ts", new: [[11, 11]] }] },
+				{ chapter: D, files: [{ path: "a.ts", new: [[10, 10]] }] },
+			],
+			rows,
+		);
+		expect(r.twice).toEqual([
+			{ path: "a.ts", new: [[10, 10]], chapters: [A, D] },
+			{ path: "a.ts", new: [[11, 11]], chapters: [B, C] },
+		]);
+		expect(r.contested).toEqual({ lines: 2, files: 1 });
+	});
+
+	describe("cost", () => {
+		const ids = (k: number) =>
+			Array.from({ length: k }, (_, i) => `01jf${String(i).padStart(22, "0")}`);
+		const diff = (lines: number): DiffRows =>
+			new Map(
+				Array.from({ length: 200 }, (_, i) => [
+					`f${i}.ts`,
+					file([], [[1, lines + 1]]),
+				]),
+			);
+
+		it("grows with the entries, not with pairs of chapters: every chapter takes the same files whole", () => {
+			const rowsOf = diff(3);
+			const paths = [...rowsOf.keys()];
+			const run = (k: number) => {
+				const asks = ids(k).map((chapter) => ({
+					chapter,
+					files: paths.map((path) => ({ path, whole: true })),
+				}));
+				return () => {
+					resolveEntries(asks, rowsOf);
+				};
+			};
+			const { ratio } = bestCpuRatio(run(100), repeat(4, run(25)));
+			expect(ratio).toBeLessThan(2);
+		});
+
+		it("lists without scanning every pair of a contested file: each chapter its own line, two sharing one", () => {
+			const run = (k: number) => {
+				const rowsOf = diff(k);
+				const paths = [...rowsOf.keys()];
+				// Chapter i takes line i + 1 of each file; the last takes line 1 too.
+				const asks = ids(k).map((chapter, i) => ({
+					chapter,
+					files: paths.map((path) => ({
+						path,
+						new: [[i + 1, i + 1]] as [number, number][],
+					})),
+				}));
+				const last = asks[k - 1];
+				if (last) {
+					last.files = paths.map((path) => ({
+						path,
+						new: [
+							[1, 1],
+							[k, k],
+						] as [number, number][],
+					}));
+				}
+				return () => {
+					const r = resolveEntries(asks, rowsOf);
+					if (r.contested.files !== 200) throw new Error("not contested");
+				};
+			};
+			const { ratio } = bestCpuRatio(run(100), repeat(4, run(25)));
+			expect(ratio).toBeLessThan(2);
+		});
 	});
 });

@@ -30,7 +30,11 @@ export interface FileEntry {
 	test?: boolean;
 }
 
-/** Rows two asks of one call take: reported once per pair, held by neither. */
+/**
+ * Rows two asks of one call take, for one pair of chapters and one file:
+ * held by neither. A list to read, at most TWICE_LISTED items; `contested`
+ * is the measure.
+ */
 export interface Twice {
 	path: string;
 	old?: [number, number][];
@@ -46,11 +50,21 @@ export interface Unmatched {
 	why: "bad-entry" | "not-in-diff" | "no-changed-line";
 }
 
+/** How many rows two asks take, exactly: `lines` as progress counts them, `files` with any such row. */
+export interface Contested {
+	lines: number;
+	files: number;
+}
+
 export interface Resolved {
 	holds: { chapter: string | null; files: FileHold[] }[];
 	twice: Twice[];
+	contested: Contested;
 	unmatched: Unmatched[];
 }
+
+/** The most `twice` items a call answers. */
+export const TWICE_LISTED = 100;
 
 interface Sides {
 	old: LineRanges;
@@ -177,15 +191,26 @@ export function resolveEntries(
 		}
 	}
 	// `rest`: after every other entry, what none of them takes (nor a chapter holds).
-	const takenByPath = new Map<string, Sides>();
+	// Only for the files a rest names; each side normalized once, not
+	// merged chapter by chapter (quadratic in the chapters on one file).
+	const restPaths = new Set(rests.map((r) => r.entry.path));
+	const takenLists = new Map<
+		string,
+		{ old: [number, number][]; new: [number, number][] }
+	>();
 	for (const files of groups.values()) {
 		for (const [path, f] of files) {
-			const had = takenByPath.get(path) ?? { old: [], new: [] };
-			takenByPath.set(path, {
-				old: union(had.old, f.rows.old),
-				new: union(had.new, f.rows.new),
-			});
+			if (!restPaths.has(path)) continue;
+			const had = takenLists.get(path) ?? { old: [], new: [] };
+			takenLists.set(path, had);
+			for (const side of SIDES) {
+				for (const r of f.rows[side]) had[side].push([r[0], r[1]]);
+			}
 		}
+	}
+	const takenByPath = new Map<string, Sides>();
+	for (const [path, t] of takenLists) {
+		takenByPath.set(path, { old: normalize(t.old), new: normalize(t.new) });
 	}
 	for (const { chapter, entry, file } of rests) {
 		const taken = takenByPath.get(entry.path);
@@ -200,39 +225,57 @@ export function resolveEntries(
 		}
 		add(chapter, entry.path, rest, entry.test === true);
 	}
-	// Rows two chapters take: reported per pair, held by neither.
+	// Rows two chapters take, file by file in the diff's order: held by
+	// neither. One sweep per file over the asks that take it; pairs are
+	// listed only while the list has room, and only pairs that share rows.
+	const keys = [...groups.keys()];
+	const byPath = new Map<string, { k: number; rows: Sides }[]>();
+	for (const [k, chapter] of keys.entries()) {
+		for (const [path, f] of groups.get(chapter) ?? []) {
+			const list = byPath.get(path) ?? [];
+			list.push({ k, rows: f.rows });
+			byPath.set(path, list);
+		}
+	}
 	const twice: Twice[] = [];
 	const contested = new Map<string, Sides>();
-	const keys = [...groups.keys()];
-	for (let i = 0; i < keys.length; i++) {
-		for (let j = i + 1; j < keys.length; j++) {
-			const a = groups.get(keys[i] as string | null);
-			const b = groups.get(keys[j] as string | null);
-			if (!a || !b) continue;
-			for (const [path, fa] of a) {
-				const fb = b.get(path);
-				if (!fb) continue;
-				const both: Sides = {
-					old: meet(fa.rows.old, fb.rows.old),
-					new: meet(fa.rows.new, fb.rows.new),
-				};
-				if (isEmpty(both)) continue;
-				const had = contested.get(path) ?? { old: [], new: [] };
-				contested.set(path, {
-					old: union(had.old, both.old),
-					new: union(had.new, both.new),
-				});
-				const old = minus(both.old, FILE_LEVEL);
-				twice.push({
-					path,
-					...(old.length > 0 ? { old: inclusive(old) } : {}),
-					...(both.new.length > 0 ? { new: inclusive(both.new) } : {}),
-					...(meet(both.old, FILE_LEVEL).length > 0
-						? { fileChange: true as const }
-						: {}),
-					chapters: [keys[i] ?? null, keys[j] ?? null],
-				});
-			}
+	const counted: Contested = { lines: 0, files: 0 };
+	for (const path of rows.keys()) {
+		const takers = byPath.get(path);
+		if (!takers || takers.length < 2) continue;
+		const room = TWICE_LISTED - twice.length;
+		const pairs = new Set<number>();
+		const lost: Sides = { old: [], new: [] };
+		for (const side of SIDES) {
+			lost[side] = sweep(
+				takers.map((t) => ({ k: t.k, ranges: t.rows[side] })),
+				room,
+				keys.length,
+				pairs,
+			);
+		}
+		if (isEmpty(lost)) continue;
+		contested.set(path, lost);
+		counted.files++;
+		counted.lines += lineCount(lost);
+		if (room <= 0) continue;
+		const rowsOf = new Map(takers.map((t) => [t.k, t.rows]));
+		for (const key of [...pairs].sort((x, y) => x - y).slice(0, room)) {
+			const i = Math.floor(key / keys.length);
+			const j = key % keys.length;
+			const a = rowsOf.get(i) as Sides;
+			const b = rowsOf.get(j) as Sides;
+			const both: Sides = { old: meet(a.old, b.old), new: meet(a.new, b.new) };
+			const old = minus(both.old, FILE_LEVEL);
+			twice.push({
+				path,
+				...(old.length > 0 ? { old: inclusive(old) } : {}),
+				...(both.new.length > 0 ? { new: inclusive(both.new) } : {}),
+				...(meet(both.old, FILE_LEVEL).length > 0
+					? { fileChange: true as const }
+					: {}),
+				chapters: [keys[i] ?? null, keys[j] ?? null],
+			});
 		}
 	}
 	const holds: Resolved["holds"] = [];
@@ -247,7 +290,54 @@ export function resolveEntries(
 		}
 		if (out.length > 0) holds.push({ chapter, files: out });
 	}
-	return { holds, twice, unmatched };
+	return { holds, twice, contested: counted, unmatched };
+}
+
+/**
+ * One side of one file: the rows more than one taker takes (each taker's
+ * ranges normalized), in one sweep over their ends. While `room` > 0, the
+ * pairs of takers that share such rows go into `pairs` (as `i * n + j`,
+ * `i < j`), each segment's first `room` pairs in order only: the first
+ * `room` of all of them are among those.
+ */
+function sweep(
+	takers: readonly { k: number; ranges: LineRanges }[],
+	room: number,
+	n: number,
+	pairs: Set<number>,
+): LineRanges {
+	const ends: [number, number, number][] = [];
+	for (const t of takers) {
+		for (const [s, e] of t.ranges) ends.push([s, 1, t.k], [e, -1, t.k]);
+	}
+	// By line; at one line, an end before a start (ranges are half-open).
+	ends.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+	const out: [number, number][] = [];
+	const active = new Set<number>();
+	for (let i = 0; i < ends.length; ) {
+		const at = (ends[i] as [number, number, number])[0];
+		while (i < ends.length && (ends[i] as [number, number, number])[0] === at) {
+			const [, d, k] = ends[i] as [number, number, number];
+			if (d === 1) active.add(k);
+			else active.delete(k);
+			i++;
+		}
+		if (active.size < 2 || i >= ends.length) continue;
+		const next = (ends[i] as [number, number, number])[0];
+		const last = out.at(-1);
+		if (last && last[1] === at) last[1] = next;
+		else out.push([at, next]);
+		if (room <= 0) continue;
+		const ks = [...active].sort((x, y) => x - y);
+		let listed = 0;
+		for (let a = 0; a < ks.length && listed < room; a++) {
+			for (let b = a + 1; b < ks.length && listed < room; b++) {
+				pairs.add((ks[a] as number) * n + (ks[b] as number));
+				listed++;
+			}
+		}
+	}
+	return out;
 }
 
 /** A file's rows as a tool shows them: inclusive ranges (old-side line 0 left out), fileChange when line 0 is among them, whole when they are every row of the file. */

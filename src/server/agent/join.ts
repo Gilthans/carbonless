@@ -172,7 +172,10 @@ const nextUlid = monotonicFactory();
 
 const hashOf = (token: string): Buffer =>
 	createHash("sha256").update(token).digest();
-const clean = (s: string): string => oneLine(s, MAX_IDENTITY);
+/** An identity's text as a join stores it: one line, sanitised, at most MAX_IDENTITY code points. */
+export const cleanIdentityText = (s: string): string =>
+	oneLine(s, MAX_IDENTITY);
+const clean = cleanIdentityText;
 
 /**
  * `who` as every view shows it: one line each, sanitised, at most 80 code

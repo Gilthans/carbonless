@@ -6,7 +6,13 @@ import type { LayoutMap } from "../../shared/layout.js";
 import type { ReviewView } from "../../shared/types.js";
 import type { ChaptersEvent, CrbEvent } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
-import type { FileEntry, FileLines, Twice, Unmatched } from "./entries.js";
+import type {
+	Contested,
+	FileEntry,
+	FileLines,
+	Twice,
+	Unmatched,
+} from "./entries.js";
 import type { foldChapters } from "./fold.js";
 import type { ChaptersStore } from "./store.js";
 
@@ -44,7 +50,11 @@ export class ChaptersHeadError extends Error {
  */
 export class ChaptersCarryError extends Error {
 	override name = "ChaptersCarryError";
-	constructor(patchset: number, cause: unknown) {
+	constructor(
+		/** The patch set the split can't be carried to (the message's number). */
+		readonly patchset: number,
+		cause: unknown,
+	) {
 		super(`The split can't be carried to patch set ${patchset}.`, { cause });
 	}
 }
@@ -142,7 +152,10 @@ export interface ChaptersCheck {
 	chapters: { id: string; number?: string; title: string; lines: number }[];
 	lines: { placed: number; total: number };
 	unplaced: FileLines[];
+	/** Rows two chapters take, per pair and file: the first TWICE_LISTED. */
 	twice: Twice[];
+	/** Every row two chapters take, counted exactly. */
+	contested: Contested;
 	unmatched: Unmatched[];
 	/** Every other reason the call is refused, one sentence each: each broken limit, a chapter with files and subchapters, a chapter the split lacks, "send replace: true", "Nothing to change". */
 	faults: string[];
@@ -259,6 +272,7 @@ export interface Built {
 /** The faults of one write, collected. */
 export interface Faults {
 	twice: Twice[];
+	contested: Contested;
 	unmatched: Unmatched[];
 	faults: string[];
 }
