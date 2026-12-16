@@ -20,6 +20,7 @@ import {
 } from "./files-ui";
 import {
 	type Crb,
+	expandFile,
 	expect,
 	OWNER_REPO,
 	PR_NUMBER,
@@ -132,7 +133,8 @@ test("change / whitespace-only / change in one hunk is three clusters; Ignore wh
 	await expect(bar).toContainText("8 / 12 lines reviewed");
 	await expect(leftOut(page)).toHaveCount(0);
 	await expect(section.locator("header")).not.toHaveAttribute("data-finished");
-	if ((await section.locator("table").count()) === 0) await expand(page);
+	await expandFile(section);
+	await expect(section.locator("table")).toBeVisible();
 	await expect(boxes(section).nth(0)).toBeChecked();
 	await expect(boxes(section).nth(1)).not.toBeChecked();
 	await expect(boxes(section).nth(2)).toBeChecked();
@@ -811,12 +813,8 @@ const note = (two: string, seven: string) =>
 
 /** Opens a file's section, unless the move-on did (it may still be landing). */
 async function opened(section: Locator) {
-	const expandFile = section.getByRole("button", { name: "Expand file" });
-	// The move-on may still be landing: open it until it stays open.
-	await expect(async () => {
-		if (await expandFile.isVisible()) await expandFile.click();
-		await expect(section.locator("table")).toBeVisible({ timeout: 1_000 });
-	}).toPass();
+	await expandFile(section);
+	await expect(section.locator("table")).toBeVisible();
 }
 
 /**

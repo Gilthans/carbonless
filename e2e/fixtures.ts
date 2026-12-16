@@ -655,6 +655,41 @@ export function watchConsoleErrors(page: Page): ConsoleErrorWatch {
 }
 
 /**
+ * Opens a file's section unless it is open, and waits until it is open.
+ * The page opens files itself too (a landing on load or reload, a move-on
+ * after a mark finishes a file), possibly just after the section drew
+ * collapsed: an "Expand file" seen a moment ago can be "Collapse file" by
+ * the time a click comes, and a click on a button that went away waits out
+ * the test (CAR-567). So a click is bounded, and only one that didn't go
+ * through (its button gone) is followed by another look. At most one click
+ * goes through: the file then opens, or the test fails (a lost click, a
+ * file that closes itself), never hidden by a second click.
+ * `wait.timeout`: how long the section may take to draw and open (default
+ * 10 s).
+ */
+export async function expandFile(
+	section: Locator,
+	wait: { timeout?: number } = {},
+): Promise<void> {
+	const toggle = section
+		.getByRole("button", { name: /^(Expand|Collapse) file$/ })
+		.first();
+	await expect(toggle).toBeVisible(wait);
+	let clicked = false;
+	await expect(async () => {
+		if (clicked) return;
+		const open = await toggle.getAttribute("aria-expanded", { timeout: 1_000 });
+		if (open === "true") return;
+		// Times out when the page opened the file itself: look again.
+		await section
+			.getByRole("button", { name: "Expand file", exact: true })
+			.click({ timeout: 1_000 });
+		clicked = true;
+	}).toPass({ timeout: wait.timeout ?? 10_000 });
+	await expect(toggle).toHaveAttribute("aria-expanded", "true", wait);
+}
+
+/**
  * Loading never looks empty (design principle 8), on a page: while the
  * answer is held (the fake gh's `hold`), `loading` is visible and none of
  * `empty` (nor `result`) is; once `release()` lets it go (`release(path,
@@ -722,19 +757,13 @@ export async function expectEveryUnitMarkable(
 				)
 				.first(),
 		);
-		// A mark that finished the file closed it (the page moved on): open
-		// it again to read its units.
-		const expandFile = scope.getByRole("button", { name: "Expand file" });
-		if (await expandFile.isVisible()) {
-			// Its rows are new: collectUnits finds them again (states()).
-			// The move-on may still be landing: open it until it stays open.
-			await expect(async () => {
-				if (await expandFile.isVisible()) await expandFile.click();
-				await expect(
-					scope.locator('input[type="checkbox"]').first(),
-				).toBeVisible({ timeout: 1_000 });
-			}).toPass();
-		}
+		// A mark that finished the file closes it (the page moves on), in
+		// the since view only once its saves are stored: wait for them
+		// (files-ui's marksStored), then open it again to read its units.
+		// Its rows are new: collectUnits finds them again (states()).
+		await expect(scope.page().getByTestId("sync-notices")).toHaveCount(0);
+		await expandFile(scope);
+		await expect(scope.locator('input[type="checkbox"]').first()).toBeVisible();
 		await expect
 			.poll(async () =>
 				isolationProblems(i, before, await states(), want).join("\n"),
