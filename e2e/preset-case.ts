@@ -160,18 +160,23 @@ export async function firstClusterBox(page: Page): Promise<Locator> {
 	const expand = page.getByRole("button", { name: "Expand file" }).first();
 	await expect(box.or(expand)).toBeVisible({ timeout: 30_000 });
 	// One file, chosen in one look at the page: the one with the first box,
-	// else the first collapsed one. Only that file is opened (expandFile:
-	// the page may open it itself meanwhile, CAR-567), never another.
+	// else the first open one (its box on the way), else the first collapsed
+	// one. Only that file is opened (expandFile: the page may open it itself
+	// meanwhile, CAR-567), never another. An open file counts: the Expand
+	// seen above may have become Collapse, its diff still loading, by this
+	// look (a reload's landing, CAR-570).
 	const path = await page.evaluate(() => {
 		const section = (el: Element | null) =>
 			el?.closest("section[aria-label]")?.getAttribute("aria-label") ?? null;
 		return (
 			section(
 				document.querySelector('input[aria-label="Mark cluster reviewed"]'),
-			) ?? section(document.querySelector('button[aria-label="Expand file"]'))
+			) ??
+			section(document.querySelector('button[aria-label="Collapse file"]')) ??
+			section(document.querySelector('button[aria-label="Expand file"]'))
 		);
 	});
-	if (!path) throw new Error("no file with a cluster box or Expand file");
+	if (!path) throw new Error("no file with a cluster box or a file toggle");
 	const file = page.getByRole("region", { name: path, exact: true });
 	await expandFile(file);
 	const own = file
