@@ -22,6 +22,7 @@ import {
 	type AgentSkills,
 	type AgentStatus,
 	type AgentThread,
+	type AgentThreadsRead,
 	type OpenAgentThreadRequest,
 } from "../../shared/agent";
 import { MCP_HARNESSES, type McpHarness } from "../../shared/agentHarnesses";
@@ -273,7 +274,7 @@ export const rejoinLine = (origin: string, id: string): string =>
 /** The review's agent threads; refetched when the status moves (useAgentSync). */
 export const agentThreadsQuery = queryOptions({
 	queryKey: AGENT_THREADS_KEY,
-	queryFn: () => review<{ threads: AgentThread[] }>("agent/threads"),
+	queryFn: () => review<AgentThreadsRead>("agent/threads"),
 	staleTime: Number.POSITIVE_INFINITY,
 	// A review with no agent (--viewer, --as-of) answers 404: no threads.
 	retry: false,

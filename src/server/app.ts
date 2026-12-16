@@ -1501,9 +1501,7 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", async (request) => ({
-				threads: await agentOf(request).threads(),
-			}));
+			review.get("/agent/threads", (request) => agentOf(request).threadsRead());
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(

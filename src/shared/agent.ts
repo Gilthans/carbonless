@@ -284,6 +284,16 @@ export function isOpenToAgent(
 	);
 }
 
+/**
+ * GET /agent/threads: the threads, and the revision they were read at
+ * (AgentStatus.threadsRev's). The page reads them again while the status
+ * names another (useAgentSync). Absent on data the page wrote itself.
+ */
+export interface AgentThreadsRead {
+	threads: AgentThread[];
+	revision?: string;
+}
+
 export interface AgentStatus {
 	state: AgentState;
 	configured: boolean;

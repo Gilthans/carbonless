@@ -1196,6 +1196,108 @@ describe("the agent chip", () => {
 		);
 		expect(invalidate).toHaveBeenCalledTimes(1);
 	});
+
+	it("threads read before a reply the first status already counts: read again, once (CAR-552)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		const threadsRead = () =>
+			invalidate.mock.calls.filter(
+				([f]) =>
+					JSON.stringify(f?.queryKey) ===
+					JSON.stringify(agentThreadsQuery.queryKey),
+			).length;
+		// The page read the threads (the question waiting), then the agent
+		// replied, then the first status came: nothing in it moves later.
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [],
+			revision: "1.question",
+		});
+		client.setQueryData(
+			agentStatusQuery.queryKey,
+			status({ threadsRev: "2.reply" }),
+		);
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify(status({ threadsRev: "2.reply" }))),
+			),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		await waitFor(() => expect(threadsRead()).toBe(1));
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: agentThreadsQuery.queryKey,
+			exact: true,
+		});
+		// The routine poll before the read lands: not again.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ threadsRev: "2.reply" }),
+			),
+		);
+		// The read at the status's revision: in step, nothing more.
+		await act(async () =>
+			client.setQueryData(agentThreadsQuery.queryKey, {
+				threads: [],
+				revision: "2.reply",
+			}),
+		);
+		// Threads the page wrote itself (no revision): nothing either.
+		await act(async () =>
+			client.setQueryData(agentThreadsQuery.queryKey, { threads: [] }),
+		);
+		expect(threadsRead()).toBe(1);
+	});
+
+	it("threads read at the first status's revision: not read again", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [],
+			revision: "1.a",
+		});
+		client.setQueryData(
+			agentStatusQuery.queryKey,
+			status({ threadsRev: "1.a" }),
+		);
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () => new Response(JSON.stringify(status({ threadsRev: "1.a" }))),
+			),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ threadsRev: "1.a" }),
+			),
+		);
+		expect(screen.getByTestId("agent-chip")).toBeInTheDocument();
+		expect(invalidate).not.toHaveBeenCalledWith({
+			queryKey: agentThreadsQuery.queryKey,
+			exact: true,
+		});
+	});
 });
 
 describe("the status poll", () => {

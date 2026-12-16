@@ -781,6 +781,26 @@ describe("AgentHost with a session joined through MCP", () => {
 		ghThread = ghFacts(resolved);
 	};
 
+	it("threadsRead: the threads with the ref's revision (the runner's threadsRev), moving with a reply (CAR-552)", async () => {
+		listGh(false);
+		const x = await host.open({ clientId: "c0", text: "Why?", span });
+		const asked = await host.threadsRead();
+		expect(asked.threads.map((t) => t.id)).toEqual([x.id]);
+		expect(asked.threads[0]?.waiting).toBe(true);
+		expect(asked.revision).toMatch(/^[0-9a-f]{40}$/);
+		const token = await approve();
+		const first = await host.sessionNext(token);
+		await host.sessionReply(token, {
+			thread: x.id,
+			replyTo: first?.replyTo as string,
+			text: "Because.",
+		});
+		const answered = await host.threadsRead();
+		expect(answered.threads[0]?.waiting).toBe(false);
+		expect(answered.revision).not.toBe(asked.revision);
+		expect(answered.threads).toEqual(await host.threads());
+	});
+
 	describe("the review conversation", () => {
 		const review: AgentAnchor = { subject: "review" };
 
