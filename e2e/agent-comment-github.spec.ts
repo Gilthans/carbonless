@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
+import { releaseAcp } from "../test/fake-acp/scenario";
 import { release } from "../test/fake-gh/scenario";
 import {
 	ask,
@@ -251,6 +252,68 @@ test("Comment on a whole file's conversation: posted on the file, the conversati
 	await expect(
 		(await openConversation(thread)).getByTestId("agent-message-human"),
 	).toHaveText(["Is this file needed?"]);
+});
+
+/** The agent threads as the API reads them (not the page's copy). */
+async function apiThreads(url: string): Promise<{ waiting: boolean }[]> {
+	const u = new URL(url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
+	const key = u.searchParams.get("key");
+	const res = await fetch(
+		`${u.origin}/api/r/${id}/agent/threads${key ? `?${new URLSearchParams({ key })}` : ""}`,
+	);
+	return ((await res.json()) as { threads: { waiting: boolean }[] }).threads;
+}
+
+test("A reply stored after the page read the threads, before its first status read: the answer shows (CAR-552)", async ({
+	page,
+	pr,
+	agentCrb,
+	acpScenario,
+}) => {
+	// The order the CI flake hit, forced: the page reads the question
+	// waiting, the agent replies, and only then the first status lands,
+	// naming the reply's revision. Nothing in the status moves after.
+	test.slow();
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: AGENT,
+			answers: [{ text: "Fine as a whole." }],
+			hold: ["initialize"],
+		},
+	});
+	await holdSeen(page);
+	let releaseStatus = () => {};
+	const statusHeld = new Promise<void>((r) => {
+		releaseStatus = r;
+	});
+	await page.route(/\/api\/r\/[^/]+\/agent(\?.*)?$/, async (route) => {
+		await statusHeld;
+		await route.continue();
+	});
+	await askOnFile(
+		s.url,
+		CALC,
+		p.repo.shas.at(-1) ?? "",
+		"Is this file needed?",
+	);
+	const section = await openFile(page, s.url, CALC);
+	await section
+		.getByRole("button", { name: /agent thread.* on this file/ })
+		.click();
+	const card = section
+		.getByTestId("agent-thread")
+		.filter({ hasText: "Is this file needed?" });
+	await expect(card.getByTestId("agent-waiting")).toBeVisible();
+	releaseAcp(acpScenario, "initialize");
+	await expect
+		.poll(async () => (await apiThreads(s.url)).map((t) => t.waiting))
+		.toEqual([false]);
+	releaseStatus();
+	await expect(card.getByTestId("agent-message-ai")).toHaveText(
+		"Fine as a whole.",
+	);
 });
 
 /**

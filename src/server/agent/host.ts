@@ -14,6 +14,7 @@ import {
 	type AgentSpanAnchor,
 	type AgentStatus,
 	type AgentThread,
+	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
 	COMMENT_POSTS,
@@ -901,6 +902,16 @@ export class AgentHost {
 	async threads(): Promise<AgentThread[]> {
 		const folds = await this.#joined(await this.store.read());
 		return Promise.all(folds.map((t) => this.#view(t)));
+	}
+
+	/** threads(), with the revision they were read at (the status's `threadsRev`). */
+	async threadsRead(): Promise<AgentThreadsRead> {
+		const read = await this.store.readWithRevision();
+		const folds = await this.#joined(read.threads);
+		return {
+			threads: await Promise.all(folds.map((t) => this.#view(t))),
+			revision: read.revision,
+		};
 	}
 
 	/**

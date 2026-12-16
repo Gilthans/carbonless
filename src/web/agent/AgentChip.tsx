@@ -103,31 +103,65 @@ export function agentTip(
  * Keeps the agent threads in step with the status: whenever its state
  * (or when it last changed), the thread being answered or the waiting count
  * moves, the threads are read again (a reply landed, a question was taken
- * up).
+ * up). So are threads read at another revision than the status names
+ * (CAR-552): the first status is no change, so a reply stored between
+ * the page's first threads read and its first status read would
+ * otherwise wait for the status to move again, which may be never.
  */
 function useAgentSync(
 	client: QueryClient,
 	status: AgentStatus | undefined,
 ): void {
+	// The revision the threads on the page were read at (absent before
+	// the first read, and once the page wrote them itself).
+	const readRev = useQuery({
+		...agentThreadsQuery,
+		enabled: false,
+		select: (d) => d.revision,
+	}).data;
 	// `since` moves on every state change: a turn that began and ended
 	// between two polls still shows. `threadsRev` moves on every stored
 	// write: on a server showing `elsewhere`, the holder's turns move
 	// nothing else (a question it took and answered between two polls,
 	// or two answers folded into one render, leaves `waiting` as it was).
-	const key = status
-		? `${status.state}|${status.since}|${status.answering?.thread ?? ""}|${status.waiting}|${status.threadsRev ?? ""}`
-		: "";
-	const last = useRef(key);
+	const turn = status
+		? `${status.state}|${status.since}|${status.answering?.thread ?? ""}|${status.waiting}`
+		: undefined;
+	const statusRev = status?.threadsRev;
+	const last = useRef<{ turn: string; rev: string | undefined }>(undefined);
+	// The (status, read) revision pair already read again for: once per
+	// mismatch, forgotten once the two agree (a mismatch that comes back
+	// reads again).
+	const behind = useRef("");
 	useEffect(() => {
-		if (!key || key === last.current) return;
-		const first = last.current === "";
-		last.current = key;
-		if (first) return;
+		let read = false;
+		if (turn !== undefined) {
+			const was = last.current;
+			last.current = { turn, rev: statusRev };
+			if (was && turn !== was.turn) read = true;
+			// A new revision, unless the threads were already read at it
+			// (a read that landed newer than the status it followed).
+			else if (
+				was &&
+				statusRev !== was.rev &&
+				(statusRev === undefined || statusRev !== readRev)
+			) {
+				read = true;
+			}
+		}
+		if (statusRev !== undefined && readRev !== undefined) {
+			if (statusRev === readRev) behind.current = "";
+			else if (`${statusRev}|${readRev}` !== behind.current) {
+				behind.current = `${statusRev}|${readRev}`;
+				read = true;
+			}
+		}
+		if (!read) return;
 		void client.invalidateQueries({
 			queryKey: agentThreadsQuery.queryKey,
 			exact: true,
 		});
-	}, [key, client]);
+	}, [turn, statusRev, readRev, client]);
 	// The glossary's revision (CAR-335): the agent's define or forget, or a
 	// write from another tab, reads the glossary again.
 	const glossaryRev = status?.glossaryRev;
