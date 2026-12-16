@@ -55,7 +55,7 @@ export function ChapterChip(props: {
 					data-chapter-chip
 					data-testid="chapter-chip"
 					onClick={props.onOpen}
-					className={`flex ${CHIP_HEIGHT} max-w-64 min-w-0 shrink items-center gap-1 rounded-lg border border-agent-edge bg-agent px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-w-10 pointer-coarse:text-base`}
+					className={`flex ${CHIP_HEIGHT} max-w-64 min-w-0 shrink sm:max-w-[min(16rem,20vw)] items-center gap-1 rounded-lg border border-agent-edge bg-agent px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-w-10 pointer-coarse:text-base`}
 				>
 					{page === UNPLACED ? (
 						<AlertIcon size={14} aria-hidden className="shrink-0 text-warn" />

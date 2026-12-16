@@ -81,7 +81,9 @@ describe("Strip", () => {
 		const strip = screen.getByTestId("chapter-strip");
 		expect(strip).toHaveTextContent("Chapters:full diff only");
 		await userEvent.click(
-			screen.getByRole("button", { name: "Chapters: open the full diff" }),
+			screen.getByRole("button", {
+				name: "Chapters: full diff only, open the full diff",
+			}),
 		);
 		expect(onFullDiff).toHaveBeenCalledOnce();
 	});
@@ -127,6 +129,16 @@ describe("Strip", () => {
 		expect(unplaced).toHaveAccessibleName("Unplaced, 0% reviewed");
 		expect(unplaced).toHaveAttribute("data-warn", "true");
 		expect(unplaced.textContent).not.toMatch(/\d/);
+	});
+
+	it("a read Unplaced keeps the warning colour and gets the tick", () => {
+		show(ready({ reviewed: ["n1", "x1"] }));
+		const unplaced = screen.getByTestId("chapter-strip-unplaced");
+		expect(unplaced).toHaveAccessibleName("Unplaced, 3 lines, reviewed");
+		expect(unplaced).toHaveAttribute("data-done", "true");
+		expect(unplaced).toHaveAttribute("data-warn", "true");
+		expect(unplaced).toHaveClass("text-warn");
+		expect(unplaced.querySelector(".text-ok")).not.toBeNull();
 	});
 
 	it("a finished chapter is a tick and its number; the current one shows its whole title", () => {

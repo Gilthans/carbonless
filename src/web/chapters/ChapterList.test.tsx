@@ -7,6 +7,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChapterList } from "./ChapterList";
 import { UNPLACED } from "./model";
@@ -42,6 +43,29 @@ function show(
 		</div>,
 	);
 	return { onPage, onClose };
+}
+
+/** A page that opens the list from a button and unmounts it on close, as the bar does. */
+function Opener() {
+	const [open, setOpen] = useState(false);
+	return (
+		<div>
+			<button type="button">Elsewhere</button>
+			<button type="button" data-chapter-chip onClick={() => setOpen(true)}>
+				Chip
+			</button>
+			{open && (
+				<ChapterList
+					model={piecesModel()}
+					page={CH1}
+					here={null}
+					unit="lines"
+					onPage={() => {}}
+					onClose={() => setOpen(false)}
+				/>
+			)}
+		</div>
+	);
 }
 
 describe("ChapterList", () => {
@@ -132,5 +156,46 @@ describe("ChapterList", () => {
 		expect(
 			screen.getByRole("button", { name: "1 <img src=x>Routes, 0% reviewed" }),
 		).toHaveTextContent("<img src=x>Routes");
+	});
+
+	it("gives focus back to what opened it on Escape, and after a pick", async () => {
+		render(<Opener />);
+		const chip = screen.getByRole("button", { name: "Chip" });
+		await userEvent.click(chip);
+		const list = screen.getByRole("dialog", { name: "Chapters" });
+		expect(list).toContainElement(document.activeElement as HTMLElement);
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByTestId("chapter-list")).toBeNull();
+		expect(chip).toHaveFocus();
+		await userEvent.click(chip);
+		await userEvent.click(
+			screen.getByRole("button", { name: /^2 Panel/ }) as HTMLElement,
+		);
+		expect(screen.queryByTestId("chapter-list")).toBeNull();
+		expect(chip).toHaveFocus();
+	});
+
+	it("the popover closes when focus moves outside it", async () => {
+		const { onClose } = show(CH1);
+		const list = screen.getByRole("dialog", { name: "Chapters" });
+		fireEvent.focusIn(within(list).getAllByRole("button")[1] as Element);
+		expect(onClose).not.toHaveBeenCalled();
+		fireEvent.focusIn(screen.getByRole("button", { name: "Elsewhere" }));
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("the popover has no visible heading: the dialog is named by its label", () => {
+		show(CH1);
+		const list = screen.getByRole("dialog", { name: "Chapters" });
+		expect(within(list).queryByRole("heading")).toBeNull();
+		expect(list).not.toHaveTextContent(/^Chapters/);
+	});
+
+	it("a read Unplaced keeps the warning colour and gets the tick", () => {
+		show(null, null, piecesModel({ reviewed: ["n1", "x1"] }));
+		const row = screen.getByRole("button", { name: /^Unplaced/ });
+		expect(row).toHaveAccessibleName("Unplaced, 3 lines, reviewed");
+		expect(row).toHaveClass("text-warn");
+		expect(row.querySelector(".text-ok")).not.toBeNull();
 	});
 });

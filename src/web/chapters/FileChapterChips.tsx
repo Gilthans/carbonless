@@ -12,7 +12,7 @@ import type { Unit } from "../files/unit";
 import { ScissorsIcon } from "../ScissorsIcon";
 import { Tooltip } from "../Tooltip";
 import { type FilePart, type SplitModel, UNPLACED } from "./model";
-import { chapterName, count, findChapter, progressWords } from "./names";
+import { chapterName, count, findChapter, progressWords, warns } from "./names";
 
 const CHIP =
 	"inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full border px-1.5 text-[11px] leading-none whitespace-nowrap hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10";
@@ -39,7 +39,7 @@ export function FileChapterChips(props: {
 		if (id !== UNPLACED && !chapter) return null;
 		const name = chapterName(chapter);
 		const words = progressWords(progressOf(model, id), unit);
-		const warn = id === UNPLACED;
+		const warn = warns(id);
 		return (
 			<Tooltip key={id} content={tip} describe={false}>
 				{(trigger) => (
@@ -91,13 +91,21 @@ export function FileChapterChips(props: {
 						data-testid="file-chapter-cut"
 						className="inline-flex items-center gap-1 text-muted"
 					>
-						<span
-							role="img"
-							aria-label="Cut: the rest of this file is in"
-							className="inline-flex"
-						>
-							<ScissorsIcon />
-						</span>
+						<Tooltip content={restIn(model, part)} describe={false}>
+							{(trigger) => (
+								<span
+									{...trigger}
+									role="img"
+									aria-label={`Cut: ${restIn(model, part)}`}
+									data-testid="file-chapter-scissors"
+									// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+									tabIndex={0}
+									className="inline-flex rounded-sm focus-visible:outline-2 focus-visible:outline-accent"
+								>
+									<ScissorsIcon />
+								</span>
+							)}
+						</Tooltip>
 						{part.others.map((o) =>
 							chip(
 								o.chapter,
@@ -125,6 +133,21 @@ export function FileChapterChips(props: {
 			)}
 		</span>
 	);
+}
+
+/** The scissors' words (mockups): "The rest of this file is in 2.1", or "in 2 and Unplaced". */
+function restIn(model: SplitModel, part: Pick<FilePart, "others">): string {
+	const labels = part.others.map((o) => {
+		if (o.chapter === UNPLACED) return "Unplaced";
+		const chapter = findChapter(model, o.chapter);
+		return chapter ? (chapter.number ?? chapter.title) : null;
+	});
+	const named = labels.filter((l): l is string => l !== null);
+	const list =
+		named.length > 1
+			? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`
+			: (named[0] ?? "another chapter");
+	return `The rest of this file is in ${list}`;
 }
 
 /** A chapter's progress: a top chapter's, a subchapter's section's, Unplaced's. */

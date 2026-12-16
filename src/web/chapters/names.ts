@@ -53,6 +53,14 @@ export function chapterName(chapter: PageChapter | null): string {
 	return chapter.number ? `${chapter.number} ${chapter.title}` : chapter.title;
 }
 
+/**
+ * Unplaced is drawn in the warning colour whenever the model has it (spec:
+ * "in the warning colour, only when it is not empty"; an empty Unplaced is
+ * no page at all), read or not: read, it also gets the tick, like any
+ * chapter. One rule for the strip, the list, the file chips and the card.
+ */
+export const warns = (id: string): boolean => id === UNPLACED;
+
 /** The chapter of an id anywhere in the split (top level or a subchapter). */
 export function findChapter(
 	model: SplitModel,

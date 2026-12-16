@@ -28,7 +28,7 @@ export interface PageCard {
 }
 
 /** A part's card id: its section's id and its file's index. */
-const partCard = (section: string, index: number): CardId =>
+export const partCard = (section: string, index: number): CardId =>
 	`${section}:${index}` as CardId;
 
 /** A hunk's extent on both sides, as the diff numbers its lines. */

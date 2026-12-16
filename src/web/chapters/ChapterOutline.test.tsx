@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOVER_DELAY_MS } from "../Tooltip";
 import { ChapterOutline } from "./ChapterOutline";
 import { pageSections } from "./model";
-import { pageCards } from "./pageCards";
+import { pageCards, partCard } from "./pageCards";
 import { CH1, CH2, piecesFiles, piecesModel } from "./piecesFixture";
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+});
 
 describe("ChapterOutline", () => {
 	it("lists the page's sections and their files in reading order, each with its lines here, a test's flask and a cut file's scissors", () => {
@@ -21,7 +32,10 @@ describe("ChapterOutline", () => {
 			/>,
 		);
 		const sections = screen.getAllByTestId("chapter-outline-section");
-		expect(sections.map((s) => s.textContent)).toEqual(["1Routes", "1.1Tools"]);
+		expect(sections.map((s) => s.getAttribute("aria-label"))).toEqual([
+			"1 Routes, 0% reviewed",
+			"1.1 Tools, reviewed",
+		]);
 		expect(
 			screen
 				.getAllByTestId("chapter-outline-file")
@@ -70,4 +84,124 @@ describe("ChapterOutline", () => {
 			).getByText("<img src=x>"),
 		).toBeInTheDocument();
 	});
+
+	it("a file's row: its kind of change, its name and its +added −removed in this chapter; a section's row its own +/−", () => {
+		const model = piecesModel();
+		render(
+			<ChapterOutline
+				sections={pageSections(model, CH2)}
+				current={undefined}
+				unit="lines"
+				onPick={() => {}}
+			/>,
+		);
+		const [api, ui] = screen.getAllByTestId("chapter-outline-file");
+		// src/api.ts in chapter 2: its k2 piece, 2 removed and 3 added.
+		expect(
+			within(api as HTMLElement).getByTestId("change-kind"),
+		).toHaveAttribute("data-kind", "modified");
+		expect(
+			within(api as HTMLElement).getByTestId("change-count"),
+		).toHaveTextContent("+3 −2");
+		expect(api).toHaveTextContent("api.ts");
+		expect(
+			within(ui as HTMLElement).getByTestId("change-count"),
+		).toHaveTextContent("+6 −0");
+		const [section] = screen.getAllByTestId("chapter-outline-section");
+		expect(
+			within(section as HTMLElement).getByTestId("change-count"),
+		).toHaveTextContent("+9 −2");
+	});
+
+	it("a section's chevron folds its files and unfolds them; folding marks nothing", async () => {
+		const model = piecesModel();
+		const onPick = vi.fn();
+		render(
+			<ChapterOutline
+				sections={pageSections(model, CH1)}
+				current={undefined}
+				unit="lines"
+				onPick={onPick}
+			/>,
+		);
+		const [routes, tools] = screen.getAllByTestId("chapter-outline-section");
+		expect(routes).toHaveAttribute("aria-expanded", "true");
+		expect(screen.getAllByTestId("chapter-outline-file")).toHaveLength(2);
+		await userEvent.click(routes as HTMLElement);
+		expect(routes).toHaveAttribute("aria-expanded", "false");
+		expect(tools).toHaveAttribute("aria-expanded", "true");
+		expect(
+			screen
+				.getAllByTestId("chapter-outline-file")
+				.map((b) => b.getAttribute("aria-label")),
+		).toEqual(["src/api.test.ts, 4 lines here, a test, 0% reviewed"]);
+		await userEvent.click(routes as HTMLElement);
+		expect(screen.getAllByTestId("chapter-outline-file")).toHaveLength(2);
+		expect(onPick).not.toHaveBeenCalled();
+	});
+
+	it("the fold is kept as the tree keeps a folder's: remembered under its key", async () => {
+		const model = piecesModel();
+		const key = "crb:folds:test/outline#1:chapters";
+		localStorage.removeItem(key);
+		const outline = () => (
+			<ChapterOutline
+				sections={pageSections(model, CH1)}
+				current={undefined}
+				unit="lines"
+				onPick={() => {}}
+				foldKey={key}
+			/>
+		);
+		render(outline());
+		await userEvent.click(
+			screen.getAllByTestId("chapter-outline-section")[0] as HTMLElement,
+		);
+		cleanup();
+		render(outline());
+		expect(screen.getAllByTestId("chapter-outline-section")[0]).toHaveAttribute(
+			"aria-expanded",
+			"false",
+		);
+		localStorage.removeItem(key);
+	});
+
+	it("the flask and the scissors in a row have tooltips", () => {
+		vi.useFakeTimers();
+		const model = piecesModel();
+		render(
+			<ChapterOutline
+				sections={pageSections(model, CH1)}
+				current={undefined}
+				unit="lines"
+				onPick={() => {}}
+			/>,
+		);
+		fireEvent.mouseEnter(screen.getByRole("img", { name: "A test" }));
+		act(() => vi.advanceTimersByTime(HOVER_DELAY_MS * 2));
+		expect(shownTip()).toHaveTextContent("A test");
+		fireEvent.mouseLeave(screen.getByRole("img", { name: "A test" }));
+		act(() => vi.advanceTimersByTime(HOVER_DELAY_MS * 2));
+		const cut = screen.getByRole("img", { name: /^Cut/ });
+		fireEvent.mouseEnter(cut);
+		act(() => vi.advanceTimersByTime(HOVER_DELAY_MS * 2));
+		expect(shownTip()).toHaveTextContent(
+			"Cut: the rest of this file is in another chapter",
+		);
+	});
+
+	it("uses pageCards' own card ids", () => {
+		const model = piecesModel();
+		const ids = pageCards(model, CH1, piecesFiles()).cards.map((c) => c.id);
+		const sections = pageSections(model, CH1);
+		expect(
+			sections.flatMap((s) => s.parts.map((p) => partCard(s.id, p.index))),
+		).toEqual(ids);
+	});
 });
+
+/** The tooltip on show (each trigger keeps its own, hidden until shown). */
+const shownTip = () =>
+	screen
+		.getAllByRole("tooltip", { hidden: true })
+		.find((t) => !t.hasAttribute("hidden"));

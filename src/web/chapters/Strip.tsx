@@ -34,6 +34,7 @@ import {
 	pageItems,
 	placedWords,
 	progressWords,
+	warns,
 } from "./names";
 import type { ChaptersState } from "./useChapters";
 
@@ -133,7 +134,7 @@ export function Strip(props: {
 				<button
 					type="button"
 					onClick={props.onFullDiff}
-					aria-label="Chapters: open the full diff"
+					aria-label="Chapters: full diff only, open the full diff"
 					className="flex h-10 shrink-0 items-center rounded-md px-1 text-sm text-link underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
 				>
 					full diff only
@@ -226,7 +227,7 @@ function PageButton(props: {
 	const done = finished(item.progress);
 	const words = progressWords(item.progress, unit);
 	const unplaced = item.id === UNPLACED;
-	const warn = unplaced && clustersLeft(item.progress) > 0;
+	const warn = warns(item.id);
 	const name = unplaced
 		? `Unplaced, ${item.lines > 0 ? `${count(item.lines)} ${item.lines === 1 ? "line" : "lines"}, ` : ""}${words}`
 		: `${chapterName(chapter)}, ${words}`;

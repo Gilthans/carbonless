@@ -20,13 +20,13 @@ import { meet } from "../../shared/chapterRows";
 import type { PageChapter } from "../../shared/chapters";
 import { size } from "../../shared/lineRanges";
 import type { FileView, Progress } from "../../shared/types";
-import { Meter } from "../files/ProgressBar";
+import { HiddenLeft, hiddenLeftNote, Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, type Unit, unitWord } from "../files/unit";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { ChapterText } from "./ChapterText";
-import type { FilePart } from "./model";
-import { chapterName, count, progressWords } from "./names";
+import { type FilePart, UNPLACED } from "./model";
+import { chapterName, count, progressWords, warns } from "./names";
 
 /** What a card counts of its parts. */
 export interface CardSize {
@@ -94,6 +94,10 @@ export function ChapterCard(props: {
 	const words = progressWords(progress, unit);
 	const counts = pageCounts(progress, unit);
 	const shown = counts.total - counts.crossedOff;
+	// Never "0 / 0": nothing in it says "nothing to read"; changes left
+	// that weigh no lines (a rename) get the bar's own sign and words.
+	const hidden = hiddenLeftNote(progress, unit);
+	const warn = warns(chapter ? chapter.id : UNPLACED);
 	const tests = sz.lines > 0 ? Math.round((sz.testLines / sz.lines) * 100) : 0;
 	const intro = chapter?.intro;
 	const text = intro
@@ -123,10 +127,10 @@ export function ChapterCard(props: {
 						<ChevronDownIcon aria-hidden />
 					)}
 				</button>
-				<Heading className="flex min-w-0 flex-1 items-center gap-2 font-semibold">
-					{!chapter && (
-						<AlertIcon size={14} aria-hidden className="text-warn" />
-					)}
+				<Heading
+					className={`flex min-w-0 flex-1 items-center gap-2 font-semibold ${warn ? "text-warn" : ""}`}
+				>
+					{!chapter && <AlertIcon size={14} aria-hidden />}
 					{chapter?.housekeeping && <ToolsIcon size={14} aria-hidden />}
 					{chapter?.number && (
 						<span className="shrink-0 tabular-nums">{chapter.number}</span>
@@ -162,8 +166,11 @@ export function ChapterCard(props: {
 					aria-valuetext={words}
 					className="flex w-32 shrink-0 flex-col justify-center gap-1 pr-2 text-xs text-muted tabular-nums"
 				>
-					<span>
-						{count(counts.reviewed)} / {count(shown)} {unitWord(unit, shown)}
+					<span data-testid="chapter-card-count" className="flex items-center">
+						{progress.clusters.total === 0 || shown === 0
+							? (hidden ?? words)
+							: `${count(counts.reviewed)} / ${count(shown)} ${unitWord(unit, shown)}`}
+						{hidden !== null && <HiddenLeft label={hidden} />}
 					</span>
 					<Meter
 						counts={counts}
@@ -206,11 +213,18 @@ function Intro(props: {
 	const box = useRef<HTMLDivElement>(null);
 	const [long, setLong] = useState(false);
 	const [open, setOpen] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: measured again when the text or the clamp changes.
+	// Measured again when the text or the clamp changes, and whenever the
+	// box's width does (a phone rotated, a window resized).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the text is what is measured.
 	useLayoutEffect(() => {
 		const el = box.current;
 		if (!el || !props.clamp) return setLong(false);
-		setLong(el.scrollHeight > el.clientHeight + 1);
+		const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
 	}, [props.clamp, props.text.text]);
 	const clamped = props.clamp && !open;
 	return (

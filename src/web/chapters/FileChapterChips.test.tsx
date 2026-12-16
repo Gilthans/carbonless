@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileChapterChips } from "./FileChapterChips";
@@ -34,6 +34,23 @@ describe("FileChapterChips", () => {
 		await userEvent.click(chip);
 		expect(onPage).toHaveBeenCalledWith(CH2, undefined);
 		expect(screen.queryByTestId("file-chapter-test")).toBeNull();
+	});
+
+	it("the scissors have the mockup's tooltip: where the rest of the file is", () => {
+		const model = piecesModel();
+		render(
+			<FileChapterChips
+				index={0}
+				part={partOf(model, 0, CH1)}
+				model={model}
+				onPage={() => {}}
+			/>,
+		);
+		const scissors = screen.getByRole("img", {
+			name: "Cut: The rest of this file is in 2",
+		});
+		act(() => scissors.focus());
+		expect(shownTip()).toHaveTextContent("The rest of this file is in 2");
 	});
 
 	it("on a chapter's page, a test whole in it: the flask, no scissors", () => {
@@ -111,3 +128,9 @@ describe("FileChapterChips", () => {
 		);
 	});
 });
+
+/** The tooltip on show (each trigger keeps its own, hidden until shown). */
+const shownTip = () =>
+	screen
+		.getAllByRole("tooltip", { hidden: true })
+		.find((t) => !t.hasAttribute("hidden"));

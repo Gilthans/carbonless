@@ -8,11 +8,12 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PageChapter } from "../../shared/chapters";
+import { countedProgress } from "../../shared/progress";
 import type { ReviewView } from "../../shared/types";
 import { reviewQuery } from "../api";
 import { parseFilesSearch } from "../files/landing";
@@ -238,6 +239,106 @@ describe("ChapterCard", () => {
 		expect(screen.getByTestId("chapter-card-intro")).not.toHaveClass(
 			"line-clamp-3",
 		);
+	});
+
+	it("a card holding a rename alone never reads 0 / 0: the bar's sign and words for a change that weighs no lines", async () => {
+		const model = piecesModel({ hold: "all" });
+		await show({
+			chapter: null,
+			size: cardSize(model.unplaced?.parts ?? [], piecesFiles()),
+			progress: model.unplaced?.progress ?? model.all,
+		});
+		const bar = screen.getByRole("progressbar");
+		expect(bar).not.toHaveTextContent("0 / 0");
+		expect(screen.getByTestId("chapter-card-count")).toHaveTextContent(
+			/^1 file left$/,
+		);
+		expect(within(bar).getByTestId("hidden-left")).toHaveAccessibleName(
+			"1 file left",
+		);
+	});
+
+	it("an empty card says nothing to read, with no sign", async () => {
+		const model = piecesModel();
+		const hk = model.chapters[2];
+		if (!hk?.chapter.housekeeping) throw new Error("no Housekeeping");
+		await show({
+			chapter: hk.chapter,
+			size: cardSize([], piecesFiles()),
+			progress: hk.progress,
+		});
+		const bar = screen.getByRole("progressbar");
+		expect(bar).not.toHaveTextContent("0 / 0");
+		expect(screen.getByTestId("chapter-card-count")).toHaveTextContent(
+			/^nothing to read$/,
+		);
+		expect(within(bar).queryByTestId("hidden-left")).toBeNull();
+	});
+
+	it("a whitespace-only chapter with Ignore whitespace on says nothing to read", async () => {
+		const model = piecesModel();
+		const ch2 = model.chapters[1];
+		if (!ch2) throw new Error("no chapter 2");
+		const parts = ch2.sections.flatMap((s) => s.parts);
+		const { progress } = countedProgress(
+			parts.map((p) => ({
+				...p.counted,
+				clusters: p.counted.clusters.map((c) => ({
+					...c,
+					whitespaceOnly: true as const,
+				})),
+			})),
+		);
+		await show({
+			chapter: ch2.chapter,
+			size: cardSize(parts, piecesFiles()),
+			progress,
+		});
+		expect(screen.getByRole("progressbar")).not.toHaveTextContent("0 / 0");
+		expect(screen.getByTestId("chapter-card-count")).toHaveTextContent(
+			/^nothing to read$/,
+		);
+	});
+
+	it("Unplaced's name is in the warning colour, read or not", async () => {
+		const model = piecesModel({ reviewed: ["n1", "x1"] });
+		expect(model.unplaced).not.toBeNull();
+		await show({
+			chapter: null,
+			size: cardSize(model.unplaced?.parts ?? [], piecesFiles()),
+			progress: model.unplaced?.progress ?? model.all,
+		});
+		expect(screen.getByRole("heading")).toHaveClass("text-warn");
+	});
+
+	it("on a phone, the clamp is measured again when the box's width changes", async () => {
+		phone();
+		let resized: (() => void) | undefined;
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(callback: () => void) {
+					resized = callback;
+				}
+				observe() {}
+				disconnect() {}
+			},
+		);
+		const height = vi
+			.spyOn(HTMLElement.prototype, "scrollHeight", "get")
+			.mockReturnValue(60);
+		vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
+		await show();
+		expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+		// Turned to portrait: the same text now overflows its three lines.
+		height.mockReturnValue(200);
+		act(() => resized?.());
+		expect(
+			screen.getByRole("button", { name: "Show all" }),
+		).toBeInTheDocument();
+		height.mockReturnValue(60);
+		act(() => resized?.());
+		expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
 	});
 
 	it("firstParagraph keeps the text up to the first blank line", () => {

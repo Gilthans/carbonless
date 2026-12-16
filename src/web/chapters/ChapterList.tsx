@@ -12,7 +12,7 @@ import {
 	FileDirectoryIcon,
 	ToolsIcon,
 } from "@primer/octicons-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Progress } from "../../shared/types";
 import { Meter } from "../files/ProgressBar";
 import {
@@ -30,6 +30,7 @@ import {
 	finished,
 	pageItems,
 	progressWords,
+	warns,
 } from "./names";
 
 const ROW =
@@ -50,9 +51,20 @@ export function ChapterList(props: {
 	const phone = !useMedia(NOT_PHONE);
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
-	const titleId = useId();
 	const close = useRef(props.onClose);
 	close.current = props.onClose;
+
+	// What had focus when it opened (the chip or the strip's list button)
+	// gets it back when it closes, however it closes (as Settings does).
+	useEffect(() => {
+		const opener =
+			document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+		return () => {
+			if (opener?.isConnected) opener.focus();
+		};
+	}, []);
 
 	useEffect(() => {
 		const d = dialog.current;
@@ -60,15 +72,18 @@ export function ChapterList(props: {
 		if (phone && typeof d.showModal === "function") d.showModal();
 		else if (typeof d.show === "function") d.show();
 		else d.setAttribute("open", "");
-		d.querySelector<HTMLElement>("[aria-current=page], button")?.focus();
+		(
+			d.querySelector<HTMLElement>("[aria-current=page]") ??
+			d.querySelector<HTMLElement>("ul button")
+		)?.focus();
 		return () => {
 			if (d.open && typeof d.close === "function") d.close();
 		};
 	}, [phone]);
 
-	// The popover closes on a click outside it (but on the chip, which
-	// toggles it itself) and on Escape from anywhere. The sheet is modal:
-	// its own Escape, backdrop and Close.
+	// The popover closes on a click or focus outside it (but on the chip,
+	// which toggles it itself) and on Escape from anywhere. The sheet is
+	// modal: its own Escape, backdrop and Close.
 	useEffect(() => {
 		if (phone) return;
 		const outside = (event: Event) => {
@@ -83,9 +98,11 @@ export function ChapterList(props: {
 			close.current();
 		};
 		document.addEventListener("pointerdown", outside);
+		document.addEventListener("focusin", outside);
 		document.addEventListener("keydown", onEscape);
 		return () => {
 			document.removeEventListener("pointerdown", outside);
+			document.removeEventListener("focusin", outside);
 			document.removeEventListener("keydown", onEscape);
 		};
 	}, [phone]);
@@ -104,7 +121,7 @@ export function ChapterList(props: {
 				dialog.current = el;
 				setLayer(el);
 			}}
-			aria-labelledby={titleId}
+			aria-label="Chapters"
 			aria-modal={phone || undefined}
 			data-testid="chapter-list"
 			data-layout={phone ? "sheet" : "popover"}
@@ -128,23 +145,21 @@ export function ChapterList(props: {
 					: "absolute top-full left-0 z-40 m-0 mt-1 max-h-[70vh] w-80 overflow-y-auto rounded-lg border border-edge bg-surface p-0 text-ink shadow-float"
 			}
 		>
-			<div className="flex items-center justify-between border-b border-line py-1 pr-1 pl-4">
-				<h2
-					id={titleId}
-					className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
-				>
-					Chapters
-				</h2>
-				{phone && (
+			{/* No heading (mockups 407 and 410): the dialog is named by its
+			    label. The sheet has the mockup's grab handle; its Close is
+			    there for the keyboard and screen readers, seen on focus. */}
+			{phone && (
+				<div className="relative flex justify-center pt-2">
+					<span aria-hidden className="h-1 w-10 rounded-full bg-line-strong" />
 					<button
 						type="button"
 						onClick={props.onClose}
-						className="h-10 rounded-md px-3 text-sm font-medium hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						className="sr-only rounded-md bg-surface px-3 text-sm font-medium focus:not-sr-only focus:absolute focus:top-1 focus:right-1 focus:h-10 focus-visible:outline-2 focus-visible:outline-accent"
 					>
 						Close
 					</button>
-				)}
-			</div>
+				</div>
+			)}
 			<TooltipLayer.Provider value={layer}>
 				<ul className={phone ? "px-2 pt-2 pb-6" : "p-2"}>
 					<li>
@@ -174,7 +189,7 @@ export function ChapterList(props: {
 									progress={item.progress}
 									unit={unit}
 									onClick={() => pick(item.id)}
-									warn={unplaced && clustersLeft(item.progress) > 0}
+									warn={warns(item.id)}
 									percent={page === item.id}
 									lead={
 										done ? (

@@ -55,6 +55,9 @@ export interface FilePart {
 	 */
 	counted: FileView;
 	lines: number;
+	/** Of `lines`: added and removed (a piece owns a cluster's removed lines first). */
+	added: number;
+	removed: number;
 	test?: true;
 	/** The part is every changed row of the file. */
 	entire: boolean;
@@ -394,6 +397,8 @@ function placeFile(index: SplitIndex, file: FileView): FilePlacement {
 			whole: b.whole,
 			counted: { ...plain, clusters, ...fileFlags(clusters) },
 			lines: b.added + b.removed,
+			added: b.added,
+			removed: b.removed,
 			...(tests.has(owner) ? { test: true as const } : {}),
 			entire: owners.length === 1,
 			others: owners

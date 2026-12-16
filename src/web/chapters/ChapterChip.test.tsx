@@ -109,6 +109,36 @@ describe("ProgressBar's lead", () => {
 		);
 	});
 
+	it("a long title gives way before the bar wraps: the chip truncates and caps its width, and its group may shrink", () => {
+		render(
+			<ProgressBar
+				progress={progress}
+				unit="lines"
+				onUnitChange={() => {}}
+				lead={
+					<ChapterChip
+						model={piecesModel({
+							ch1: { title: "A very long title ".repeat(8) },
+						})}
+						page={CH1}
+						onOpen={() => {}}
+					/>
+				}
+			/>,
+		);
+		// The measured check (one row at 640 to 800 px) is Task 10's e2e.
+		const group = screen.getByTestId("progress-bar-picker");
+		expect(group).toHaveClass("shrink", "min-w-0");
+		expect(group).not.toHaveClass("shrink-0");
+		const chip = screen.getByTestId("chapter-chip");
+		// On a phone the bar has its own row: only from sm up does the chip share it.
+		expect(chip).toHaveClass("shrink", "min-w-0", "sm:max-w-[min(16rem,20vw)]");
+		expect(screen.getByTestId("chapter-chip-title")).toHaveClass(
+			"truncate",
+			"min-w-0",
+		);
+	});
+
 	it("without a lead, the group is the picker alone", () => {
 		render(
 			<ProgressBar progress={progress} unit="lines" onUnitChange={() => {}} />,
