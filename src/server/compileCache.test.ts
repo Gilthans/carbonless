@@ -13,6 +13,7 @@ import { constants, createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ofPairs } from "../../test/cpu";
 import {
 	adoptBuildFolder,
 	compileCacheDir,
@@ -81,25 +82,43 @@ describe("the compile cache across an update", () => {
 
 	/**
 	 * A start as cli.ts makes it: the cache on in `dir`, then a build's
-	 * modules (`app`, which loads the dependencies). Its CPU µs from the
-	 * cache on to the modules loaded, and the cache's status.
+	 * modules (`app`, which loads the dependencies). Its main thread's CPU
+	 * µs from the cache on to the modules loaded (where Node compiles a
+	 * module, or takes its code from the cache), and the cache's status.
+	 * Traced, it also says which modules' code Node took from the cache and
+	 * which it compiled (Node's own log of it, NODE_DEBUG_NATIVE=
+	 * COMPILE_CACHE; its writing costs CPU, so a measured start isn't).
 	 */
-	const start = (dir: string, app: string) => {
+	const start = (dir: string, app: string, traced = false) => {
 		const script = [
 			'const m = require("node:module");',
 			"const r = m.enableCompileCache(process.argv[1]);",
-			"const before = process.cpuUsage();",
+			"const before = process.threadCpuUsage();",
 			"require(process.argv[2]);",
-			"const cpu = process.cpuUsage(before);",
+			"const cpu = process.threadCpuUsage(before);",
 			"m.flushCompileCache();",
 			"process.stdout.write(JSON.stringify({ status: r.status, cpu: cpu.user + cpu.system }));",
 		].join("\n");
 		const run = spawnSync(process.execPath, ["-e", script, dir, app], {
 			encoding: "utf8",
-			env: { ...process.env, NODE_COMPILE_CACHE: "" },
+			env: {
+				...process.env,
+				NODE_COMPILE_CACHE: "",
+				NODE_DEBUG_NATIVE: traced ? "COMPILE_CACHE" : "",
+			},
 		});
 		expect(run.status, run.stderr).toBe(0);
-		return JSON.parse(run.stdout) as { status: number; cpu: number };
+		const hits: string[] = [];
+		const misses: string[] = [];
+		for (const [, file, verdict] of run.stderr.matchAll(
+			/V8 code cache for CommonJS (.+) was ([a-z ]+)/g,
+		))
+			(verdict === "accepted" ? hits : misses).push(file as string);
+		return {
+			...(JSON.parse(run.stdout) as { status: number; cpu: number }),
+			hits,
+			misses,
+		};
 	};
 
 	/** A build of crb at `root`: its own module, loading the dependencies. */
@@ -138,46 +157,75 @@ describe("the compile cache across an update", () => {
 			const before = build(join(root, "pkg", "0.6.0"), "0.6.0");
 			const after = build(join(root, "pkg", "0.7.0"), "0.7.0");
 
-			expect(start(dir, before).status).toBe(
-				constants.compileCacheStatus.ENABLED,
-			);
+			const last = start(dir, before, true);
+			expect(last.status).toBe(constants.compileCacheStatus.ENABLED);
+			expect(last.hits).toEqual([]);
 			const kept = entriesOf(dir);
 			// The dependencies' modules, compiled by the build before.
 			expect(kept.size).toBeGreaterThan(deps.length);
+			expect(last.misses.length).toBe(kept.size);
 
-			// The update: the new build's first start.
-			expect(start(dir, after).status).toBe(
-				constants.compileCacheStatus.ENABLED,
-			);
+			// The update: the new build's first start. Node took every
+			// module's code from the cache but the new build's own.
+			const first = start(dir, after, true);
+			expect(first.status).toBe(constants.compileCacheStatus.ENABLED);
+			expect(first.misses).toEqual([after]);
+			expect(first.hits.length).toBe(kept.size - 1);
+			expect(first.hits).not.toContain(before);
+			for (const dep of deps) expect(first.hits).toContain(dep);
 			const now = entriesOf(dir);
 			// Every entry it found it used as it was (Node rewrites one it
 			// rejected or compiled anew), and it added only its own module.
 			for (const [name, stamp] of kept) expect(now.get(name)).toBe(stamp);
 			expect(now.size).toBe(kept.size + 1);
 
-			// CPU: that first start against a cold one (an empty cache), the
-			// best of a few each, in turn so they see the same load.
-			let warm = Number.POSITIVE_INFINITY;
-			let cold = Number.POSITIVE_INFINITY;
-			for (let round = 0; round < 5; round++) {
+			// CPU: that first start against a cold one (an empty cache), in
+			// pairs back to back, in alternating order, so the two see the
+			// same load; the ratio as test/cpu.ts takes it (the lesser of
+			// the pairs' median and best over best). The cache saves the
+			// compiling, not the rest of a start (resolving and reading
+			// files, running the modules' top level), so it reads 0.6-0.7
+			// on the dev machine and ~0.8 on CI's Windows runners, where
+			// that rest costs more. A folder per build (the layout before)
+			// starts cold: ~1.
+			//
+			// The main thread's CPU, not the process's: on Windows a
+			// process's CPU is counted in 15.6 ms ticks per thread, and the
+			// background threads (GC, the platform's workers) add ticks
+			// that have nothing to do with the cache. The main thread's own
+			// count is in the same ticks (GetThreadTimes): this removes the
+			// other threads' ticks, not the grain. A side of ~13 ticks, ±1,
+			// still reads ±7% each time, so 0.85 stays too tight for
+			// Windows' ~0.79 however the pairs are taken. Over 30 pairs on a
+			// Windows runner (CAR-545) the process's pairs read 0.55-1.33
+			// (the old best-of-5 check failed 0.85 at 0.86-1.14), the main
+			// thread's 0.67-0.94, median 0.79. Resampling those 30, 9 pairs
+			// against 0.9 fail in 0.003% of runs (against 0.85, 0.3%); this
+			// check, run 20 times on a Windows runner beside two other test
+			// files, read 0.69-0.84, median 0.77.
+			const pairs: [number, number][] = [];
+			for (let round = 0; round < 9; round++) {
 				const shared = join(root, `round-${round}`, "shared");
+				const cold = join(root, `round-${round}`, "cold");
 				start(shared, before);
-				warm = Math.min(warm, start(shared, after).cpu);
-				cold = Math.min(
-					cold,
-					start(join(root, `round-${round}`, "cold"), after).cpu,
-				);
+				if (round % 2 === 0) {
+					const w = start(shared, after).cpu;
+					pairs.push([w, start(cold, after).cpu]);
+				} else {
+					const c = start(cold, after).cpu;
+					pairs.push([start(shared, after).cpu, c]);
+				}
 			}
-			// Measured 0.67-0.73 on the dev machine (V8 still compiles the
-			// functions it runs, lazily); a folder per build (the layout
-			// before) starts cold: ~1.
-			expect(warm / cold, `warm ${warm} µs, cold ${cold} µs`).toBeLessThan(
-				0.85,
-			);
+			const { ratio, best, ref } = ofPairs(pairs);
+			expect(
+				ratio,
+				`warm ${best} µs, cold ${ref} µs (best); pairs ${JSON.stringify(pairs)}`,
+			).toBeLessThan(0.9);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	}, 60_000);
+		// 29 starts: ~1 s a round (three starts) on a Windows runner.
+	}, 120_000);
 
 	it("never runs a changed module's old code (npm updates in place)", () => {
 		const root = mkdtempSync(join(tmpdir(), "crb-compile-update-"));
