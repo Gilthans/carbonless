@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
 import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
+import { CHAPTERS_KEY } from "../chapters/api";
 import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
@@ -139,6 +140,23 @@ function useAgentSync(
 		if (first) return;
 		void client.invalidateQueries({ queryKey: GLOSSARY_KEY, exact: true });
 	}, [glossaryRev, client]);
+	// The chapters ref's tip (CAR-537): the agent's chapters writes, or a
+	// write from another tab, read the split again. Its first value is not
+	// a change. A read already on its way (the key moved with the tip) is
+	// kept, not cancelled.
+	const chaptersRev = status?.chaptersRev;
+	const lastChapters = useRef(chaptersRev);
+	useEffect(() => {
+		if (chaptersRev === undefined || chaptersRev === lastChapters.current)
+			return;
+		const first = lastChapters.current === undefined;
+		lastChapters.current = chaptersRev;
+		if (first) return;
+		void client.invalidateQueries(
+			{ queryKey: CHAPTERS_KEY },
+			{ cancelRefetch: false },
+		);
+	}, [chaptersRev, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

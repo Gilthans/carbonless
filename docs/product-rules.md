@@ -644,6 +644,10 @@ spec), and nothing wider:
 Wider rules ("the file's kept lines are all in one chapter", "the
 nearest kept line's chapter") were measured wrong, so none is applied.
 
+A pushed head the reviewer hasn't started yet reads the same carry,
+computed and not stored, so the split never looks gone after a push; a
+carry that can't be computed is an error, never "no split".
+
 ## Verify against a real PR, not only fixtures
 
 Synthetic fixtures prove behaviour; a real PR proves the assumptions about the

@@ -4201,6 +4201,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 
 		it("the status says splitting from the turn's first chapters call until its reply", async () => {
+			await clocked();
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
 			const q = await host.sessionNext(token);
@@ -4208,22 +4209,38 @@ describe("AgentHost with a session joined through MCP", () => {
 			const before = await host.status();
 			expect(before.answering?.thread).toBe(x.id);
 			expect(before.splitting).toBeUndefined();
+			// The review's answer reads it alone, the same.
+			expect(host.splitting()).toBe(false);
 			host.noteChaptersCall(token);
 			const during = await host.status();
 			expect(during.answering?.thread).toBe(x.id);
 			expect(during.splitting).toBe(true);
+			expect(host.splitting()).toBe(true);
 			// An invited session's call: the spawned agent's runner isn't told.
 			expect(runner.chaptersTurn).not.toHaveBeenCalled();
 			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			// Away (no call for a busy window): the status answers nothing,
+			// and neither does splitting(); back, both say it again.
+			clock += JOIN.busyMs;
+			const away = await host.status();
+			expect(away.state).toBe("away");
+			expect(away.splitting).toBeUndefined();
+			expect(host.splitting()).toBe(false);
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect(host.splitting()).toBe(true);
 			expect((await host.status()).splitting).toBe(true);
 			await host.sessionReply(token, {
 				thread: x.id,
 				replyTo: q?.replyTo as string,
 				text: "Split.",
 			});
+			// A stale mark, before any status read clears it.
+			expect(host.splitting()).toBe(false);
 			const after = await host.status();
 			expect(after.answering).toBeUndefined();
 			expect(after.splitting).toBeUndefined();
+			expect(host.splitting()).toBe(false);
 		});
 
 		it("a spawned agent's chapters call marks its runner's turn, and the status says splitting while it answers", async () => {
@@ -4243,6 +4260,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				answering: { thread: x.id },
 				splitting: true,
 			});
+			expect(host.splitting()).toBe(true);
 			// The runner no longer says it answers (its hand-out ended): none.
 			runner.status = base;
 			expect((await host.status()).splitting).toBeUndefined();
@@ -4290,6 +4308,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				answering: { thread: x.id },
 				splitting: true,
 			});
+			expect(host.splitting()).toBe(true);
 		});
 
 		it("a message added to the held thread keeps it", async () => {

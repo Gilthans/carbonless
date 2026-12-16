@@ -1231,17 +1231,44 @@ export class AgentHost {
 		this.#chapters = handed;
 	}
 
-	/** The status with `splitting` while the marked hand-out is still the one answered. */
-	#withSplitting(s: AgentStatus): AgentStatus {
+	/**
+	 * The marked hand-out's thread while it is still the one held; "stale"
+	 * when the mark outlived it (answered, handed back or failed); null
+	 * with no mark. The one rule `splitting()` and the status share.
+	 */
+	#marked(): string | "stale" | null {
 		const mark = this.#chapters;
-		if (!mark) return s;
+		if (!mark) return null;
 		const handed = this.join.handedOut();
 		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
-			// Answered, handed back or failed: the mark goes with it.
+			return "stale";
+		}
+		return mark.thread;
+	}
+
+	/**
+	 * `splitting` as the status says it now, read without the rest of the
+	 * status (which reads the config and the threads ref, and can start
+	 * the agent), and clearing nothing: for the review's answer (CAR-537).
+	 * The status answers the hand-out while a spawned agent holds it, or
+	 * an invited session that isn't away.
+	 */
+	splitting(): boolean {
+		const thread = this.#marked();
+		if (thread === null || thread === "stale") return false;
+		return this.join.isSpawned() || this.join.view().presence !== "away";
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const thread = this.#marked();
+		if (thread === "stale") {
+			// The mark goes with the hand-out.
 			this.#chapters = null;
 			return s;
 		}
-		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
+		if (thread === null) return s;
+		return s.answering?.thread === thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
