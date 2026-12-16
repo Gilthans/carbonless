@@ -97,22 +97,6 @@ function echoUnmatched(u: Unmatched) {
 
 const cleanTwice = (t: Twice): Twice => ({ ...t, path: cleanPath(t.path) });
 
-/** The lines and files two chapters of a call take, exact (the store's `contested`). */
-function contestedOf(check: ChaptersCheck): { lines: number; files: number } {
-	const given = (check as { contested?: { lines: number; files: number } })
-		.contested;
-	if (given) return given;
-	// Until the store counts them: from the pairs it lists.
-	let lines = 0;
-	for (const t of check.twice) {
-		for (const r of [...(t.old ?? []), ...(t.new ?? [])]) {
-			lines += r[1] - r[0] + 1;
-		}
-		if (t.fileChange) lines += 1;
-	}
-	return { lines, files: new Set(check.twice.map((t) => t.path)).size };
-}
-
 /**
  * A check as every writer answers it: no `started` (the host's), each
  * list cut to its first LIST_CUT, every count exact. The split is
@@ -136,7 +120,7 @@ interface CheckAnswer {
 }
 
 function checkAnswer(check: ChaptersCheck): CheckAnswer {
-	const contested = contestedOf(check);
+	const { contested } = check;
 	return {
 		stored: check.stored,
 		chapters: check.chapters.map((c) => ({
@@ -243,10 +227,7 @@ export function behindRefusal(error: ChaptersBehindError): string {
 
 /** A split that can't be carried to the head: what the agent can do. */
 export function carryRefusal(error: ChaptersCarryError): string {
-	const n = /patch set (\d+)/.exec(error.message)?.[1];
-	return `The split can't be carried to ${
-		n === undefined ? "this patch set" : `patch set ${n}`
-	}, so it can't be read or changed here. set_chapters with replace: true stores a new one.`;
+	return `The split can't be carried to patch set ${error.patchset}, so it can't be read or changed here. set_chapters with replace: true stores a new one.`;
 }
 
 const plural = (n: number, one: string, many: string): string =>
@@ -263,7 +244,7 @@ export function chaptersRefusal(error: ChaptersRefusedError): string {
 	if (!check) return plain(error.message);
 	const { twice, unmatched, faults, counts } = checkAnswer(check);
 	const parts: string[] = [];
-	if (counts.twiceLines > 0 || counts.twiceFiles > 0 || twice.length > 0) {
+	if (counts.twiceFiles > 0) {
 		parts.push(
 			`${plural(counts.twiceLines, "line", "lines")} in ${plural(
 				counts.twiceFiles,
