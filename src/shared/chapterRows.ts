@@ -109,6 +109,30 @@ export function minus(a: LineRanges, b: LineRanges): LineRanges {
 }
 
 /**
+ * Whether any range of `ranges` (any ranges) meets `side`, which must be
+ * normalized (sorted, apart: as diffRows gives a file's sides; unlike
+ * `meet`, it isn't checked). A binary search per range: what it costs grows
+ * with `ranges` and the log of `side`, never with `side` itself, so many
+ * small entries on one large file cost no more than their count.
+ */
+export function touches(ranges: LineRanges, side: LineRanges): boolean {
+	for (const [s, e] of ranges) {
+		if (!(s < e)) continue;
+		// The first run of `side` that ends after `s`.
+		let lo = 0;
+		let hi = side.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if ((side[mid] as [number, number])[1] <= s) lo = mid + 1;
+			else hi = mid;
+		}
+		const run = side[lo];
+		if (run && run[0] < e) return true;
+	}
+	return false;
+}
+
+/**
  * The rows in both `a` and `b`, normalized. Right for any ranges;
  * linear when both are normalized already.
  */

@@ -11,6 +11,7 @@ import {
 	lineCount,
 	meet,
 	minus,
+	touches,
 } from "../../shared/chapterRows.js";
 import type { FileHold } from "../../shared/chapters.js";
 import {
@@ -133,37 +134,39 @@ export function resolveEntries(
 	held?: ReadonlyMap<string, { old: LineRanges; new: LineRanges }>,
 ): Resolved {
 	const unmatched: Unmatched[] = [];
-	// One group per chapter, in the order of first ask: path → rows, test.
-	const groups = new Map<
-		string | null,
-		Map<string, { rows: Sides; test: boolean }>
-	>();
-	const add = (
-		chapter: string | null,
-		path: string,
-		rows: Sides,
-		test: boolean,
-	) => {
-		const files = groups.get(chapter) ?? new Map();
-		groups.set(chapter, files);
-		const had = files.get(path);
-		files.set(
-			path,
-			had
-				? {
-						rows: {
-							old: union(had.rows.old, rows.old),
-							new: union(had.rows.new, rows.new),
-						},
-						test: had.test || test,
-					}
-				: { rows, test },
-		);
+	// Each file's sides, normalized once per call for the files named (as
+	// diffRows gives them already, then one pass).
+	const sidesOf = new Map<string, Sides>();
+	const sides = (path: string, file: FileRows): Sides => {
+		let had = sidesOf.get(path);
+		if (!had) {
+			had = { old: normalize(file.old), new: normalize(file.new) };
+			sidesOf.set(path, had);
+		}
+		return had;
 	};
-	const rests: { chapter: string | null; entry: FileEntry; file: FileRows }[] =
-		[];
+	// What each chapter names of each file, gathered (one group per
+	// chapter, in the order of first ask; a file at its first matched
+	// entry): met with the file once, never entry by entry.
+	const gathered = new Map<
+		string | null,
+		Map<
+			string,
+			{
+				whole: boolean;
+				old: [number, number][];
+				new: [number, number][];
+				test: boolean;
+			}
+		>
+	>();
+	const rests: { chapter: string | null; entry: FileEntry }[] = [];
 	for (const ask of asks) {
-		if (!groups.has(ask.chapter)) groups.set(ask.chapter, new Map());
+		let files = gathered.get(ask.chapter);
+		if (!files) {
+			files = new Map();
+			gathered.set(ask.chapter, files);
+		}
 		for (const entry of ask.files) {
 			const form = formOf(entry);
 			if (!form) {
@@ -175,24 +178,55 @@ export function resolveEntries(
 				unmatched.push({ chapter: ask.chapter, entry, why: "not-in-diff" });
 				continue;
 			}
+			const s = sides(entry.path, file);
 			if (form.kind === "rest") {
-				rests.push({ chapter: ask.chapter, entry, file });
+				rests.push({ chapter: ask.chapter, entry });
 				continue;
 			}
-			const taken: Sides =
+			const hit =
 				form.kind === "whole"
-					? { old: file.old, new: file.new }
-					: { old: meet(form.old, file.old), new: meet(form.new, file.new) };
-			if (isEmpty(taken)) {
+					? s.old.length + s.new.length > 0
+					: touches(form.old, s.old) || touches(form.new, s.new);
+			if (!hit) {
 				unmatched.push({ chapter: ask.chapter, entry, why: "no-changed-line" });
 				continue;
 			}
-			add(ask.chapter, entry.path, taken, entry.test === true);
+			let g = files.get(entry.path);
+			if (!g) {
+				g = { whole: false, old: [], new: [], test: false };
+				files.set(entry.path, g);
+			}
+			g.test ||= entry.test === true;
+			if (form.kind === "whole") g.whole = true;
+			else if (!g.whole) {
+				for (const side of SIDES) {
+					for (const r of form[side]) g[side].push([r[0], r[1]]);
+				}
+			}
 		}
 	}
-	// `rest`: after every other entry, what none of them takes (nor a chapter holds).
-	// Only for the files a rest names; each side normalized once, not
-	// merged chapter by chapter (quadratic in the chapters on one file).
+	const groups = new Map<
+		string | null,
+		Map<string, { rows: Sides; test: boolean }>
+	>();
+	for (const [chapter, files] of gathered) {
+		const out = new Map<string, { rows: Sides; test: boolean }>();
+		for (const [path, g] of files) {
+			const s = sidesOf.get(path) as Sides;
+			out.set(path, {
+				rows: g.whole
+					? s
+					: {
+							old: meet(normalize(g.old), s.old),
+							new: meet(normalize(g.new), s.new),
+						},
+				test: g.test,
+			});
+		}
+		groups.set(chapter, out);
+	}
+	// `rest`: after every other entry, what none of them takes (nor a
+	// chapter holds): once per file a rest names, whatever its rests.
 	const restPaths = new Set(rests.map((r) => r.entry.path));
 	const takenLists = new Map<
 		string,
@@ -208,22 +242,55 @@ export function resolveEntries(
 			}
 		}
 	}
-	const takenByPath = new Map<string, Sides>();
-	for (const [path, t] of takenLists) {
-		takenByPath.set(path, { old: normalize(t.old), new: normalize(t.new) });
+	const restOf = new Map<string, Sides>();
+	for (const path of restPaths) {
+		const s = sidesOf.get(path) as Sides;
+		const taken = takenLists.get(path);
+		const own = held?.get(path);
+		restOf.set(path, {
+			old: minus(
+				minus(s.old, normalize(taken?.old ?? [])),
+				normalize(own?.old ?? []),
+			),
+			new: minus(
+				minus(s.new, normalize(taken?.new ?? [])),
+				normalize(own?.new ?? []),
+			),
+		});
 	}
-	for (const { chapter, entry, file } of rests) {
-		const taken = takenByPath.get(entry.path);
-		const own = held?.get(entry.path);
-		const rest: Sides = {
-			old: minus(minus(file.old, taken?.old ?? []), normalize(own?.old ?? [])),
-			new: minus(minus(file.new, taken?.new ?? []), normalize(own?.new ?? [])),
-		};
+	// Each chapter and file a rest adds to: its rows joined once.
+	const restAdds = new Map<string | null, Set<string>>();
+	for (const { chapter, entry } of rests) {
+		const rest = restOf.get(entry.path) as Sides;
 		if (isEmpty(rest)) {
 			unmatched.push({ chapter, entry, why: "no-changed-line" });
 			continue;
 		}
-		add(chapter, entry.path, rest, entry.test === true);
+		const files = groups.get(chapter) as Map<
+			string,
+			{ rows: Sides; test: boolean }
+		>;
+		const had = files.get(entry.path);
+		const test = entry.test === true;
+		if (!had) files.set(entry.path, { rows: { old: [], new: [] }, test });
+		else had.test ||= test;
+		const adds = restAdds.get(chapter) ?? new Set<string>();
+		adds.add(entry.path);
+		restAdds.set(chapter, adds);
+	}
+	for (const [chapter, paths] of restAdds) {
+		const files = groups.get(chapter) as Map<
+			string,
+			{ rows: Sides; test: boolean }
+		>;
+		for (const path of paths) {
+			const f = files.get(path) as { rows: Sides; test: boolean };
+			const rest = restOf.get(path) as Sides;
+			f.rows = {
+				old: union(f.rows.old, rest.old),
+				new: union(f.rows.new, rest.new),
+			};
+		}
 	}
 	// Rows two chapters take, file by file in the diff's order: held by
 	// neither. One sweep per file over the asks that take it; pairs are

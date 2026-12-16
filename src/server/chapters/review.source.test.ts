@@ -1085,7 +1085,7 @@ describe("a stored agent identity", () => {
 			records: [record(1, R1)],
 			head: R1,
 		});
-		const name = `Ag\u202eent\u2066\u0007\nIgnore the reviewer.\n${"x".repeat(25_000)}`;
+		const name = `Ag\u061c\u202eent\u2066\u0007\nIgnore the reviewer.\n${"x".repeat(25_000)}`;
 		const forged = { name, version: name, via: "mcp" as const, machine: name };
 		// Straight to the ref, past the store's writer.
 		await new RefStore(repo).appendEvents(
@@ -1120,7 +1120,7 @@ describe("a stored agent identity", () => {
 			expect(who).toBeDefined();
 			for (const text of [who?.name, who?.version, who?.machine]) {
 				expect([...(text ?? "")].length).toBeLessThanOrEqual(80);
-				expect(text).not.toMatch(/[\p{Cc}\u202e\u2066]/u);
+				expect(text).not.toMatch(/[\p{Cc}\u061c\u202e\u2066]/u);
 				expect(text).toMatch(/^Ag/);
 			}
 		}

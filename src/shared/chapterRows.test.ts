@@ -3,7 +3,7 @@ import { builtinModules } from "node:module";
 import { dirname, join, relative } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { diffRows, lineCount, meet, minus } from "./chapterRows";
+import { diffRows, lineCount, meet, minus, touches } from "./chapterRows";
 import { intersect, type LineRanges, normalize, subtract } from "./lineRanges";
 import type { Cluster, ReviewView } from "./types";
 
@@ -187,5 +187,32 @@ describe("chapterRows' imports", () => {
 		};
 		visit(join(import.meta.dirname, "chapterRows.ts"));
 		expect(seen.size).toBeGreaterThan(1);
+	});
+});
+
+describe("touches", () => {
+	it("is whether meet is not empty, for any ranges against a normalized side", () => {
+		fc.assert(
+			fc.property(anyRanges, anyRanges, (a, b) => {
+				const side = normalize(b);
+				expect(touches(a, side)).toBe(meet(a, side).length > 0);
+			}),
+			{ numRuns: 3000, seed: 537 },
+		);
+	});
+
+	it("ends meet nothing: half-open ranges that touch don't overlap", () => {
+		const side: LineRanges = [
+			[3, 5],
+			[9, 10],
+		];
+		expect(touches([[5, 9]], side)).toBe(false);
+		expect(touches([[1, 3]], side)).toBe(false);
+		expect(touches([[10, 20]], side)).toBe(false);
+		expect(touches([[4, 5]], side)).toBe(true);
+		expect(touches([[8, 12]], side)).toBe(true);
+		expect(touches([], side)).toBe(false);
+		expect(touches([[1, 2]], [])).toBe(false);
+		expect(touches([[6, 6]], side)).toBe(false);
 	});
 });

@@ -636,5 +636,65 @@ describe("rows two chapters take", () => {
 			const { ratio } = bestCpuRatio(run(100), repeat(4, run(25)));
 			expect(ratio).toBeLessThan(2);
 		});
+
+		// Entries and the runs of the file they name, growing together: the
+		// cost grows with each, never with their product.
+		/** A file of `n` one-line runs on the new side: lines 1, 3, 5, … */
+		const runsFile = (n: number): DiffRows =>
+			new Map([
+				[
+					"r.ts",
+					file(
+						[],
+						Array.from({ length: n }, (_, i): [number, number] => [
+							1 + 2 * i,
+							2 + 2 * i,
+						]),
+					),
+				],
+			]);
+		/** An entry per run of r.ts. */
+		const perRun = (n: number): FileEntry[] =>
+			Array.from({ length: n }, (_, i) => ({
+				path: "r.ts",
+				new: [[1 + 2 * i, 1 + 2 * i]] as [number, number][],
+			}));
+		const scales = (body: (n: number) => () => void, n: number) => {
+			const { ratio } = bestCpuRatio(body(4 * n), repeat(4, body(n)));
+			expect(ratio).toBeLessThan(2);
+		};
+
+		it("one chapter names a file whole once per run of it", () => {
+			scales((n) => {
+				const rowsOf = runsFile(n);
+				const files = Array.from({ length: n }, () => ({
+					path: "r.ts",
+					whole: true,
+				}));
+				return () => {
+					resolveEntries([{ chapter: A, files }], rowsOf);
+				};
+			}, 250);
+		});
+
+		it("one chapter names each run of a file in an entry of its own", () => {
+			scales((n) => {
+				const rowsOf = runsFile(n);
+				const files = perRun(n);
+				return () => {
+					resolveEntries([{ chapter: A, files }], rowsOf);
+				};
+			}, 1_000);
+		});
+
+		it("four chapters each name each run of one file in an entry of its own", () => {
+			scales((n) => {
+				const rowsOf = runsFile(n);
+				const asks = ids(4).map((chapter) => ({ chapter, files: perRun(n) }));
+				return () => {
+					resolveEntries(asks, rowsOf);
+				};
+			}, 500);
+		});
 	});
 });

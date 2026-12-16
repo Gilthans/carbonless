@@ -55,8 +55,10 @@ export function chapterNumbers(
  * written to it by hand may hold any name.
  */
 function identityView(a: AgentIdentity): AgentIdentity {
+	// The join's cleaner keeps the Arabic letter mark (U+061C); an identity
+	// read from the ref carries no direction character at all.
 	const text = (v: unknown) =>
-		cleanIdentityText(typeof v === "string" ? v : "");
+		cleanIdentityText(typeof v === "string" ? v.replace(/\u061c/g, "") : "");
 	const machine = text(a.machine);
 	return {
 		name: text(a.name),
