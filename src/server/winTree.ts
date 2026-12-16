@@ -582,6 +582,20 @@ export class TreeWatch {
 	}
 }
 
+/** The timer functions runBounded's bound runs on. */
+export interface BoundTimers {
+	setTimeout: (fn: () => void, ms: number) => unknown;
+	clearTimeout: (timer: unknown) => void;
+}
+
+/** The real timers, as this module loaded (before any test fakes them). */
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+const REAL_TIMERS: BoundTimers = {
+	setTimeout: (fn, ms) => realSetTimeout(fn, ms),
+	clearTimeout: (t) => realClearTimeout(t as ReturnType<typeof setTimeout>),
+};
+
 /**
  * Runs a command to its end, or kills it after `timeoutMs` and says so
  * (naming `what`, a sweep by default). Resolves either way: `ok` when it
@@ -594,6 +608,13 @@ export function runBounded(
 	args: string[],
 	options: {
 		timeoutMs: number;
+		/**
+		 * Its timeout's clock: the real one, taken at load, by default. A
+		 * test's fake setTimeout (vi.useFakeTimers after import) then never
+		 * cuts a real look short as it jumps a crb timer that started the
+		 * kill (CAR-447); a test of the bound itself passes the fake one.
+		 */
+		timers?: BoundTimers;
 		detached?: boolean;
 		capture?: boolean;
 		what?: string;
@@ -623,17 +644,18 @@ export function runBounded(
 		proc.stdout?.on("data", (d: Buffer) => {
 			out += d.toString();
 		});
-		const timer = setTimeout(() => {
+		const timers = options.timers ?? REAL_TIMERS;
+		const timer = timers.setTimeout(() => {
 			log(`crb: ${what} was cut short after ${options.timeoutMs} ms`);
 			proc.kill();
 			resolve({ ok: false, out });
 		}, options.timeoutMs);
 		proc.once("error", () => {
-			clearTimeout(timer);
+			timers.clearTimeout(timer);
 			resolve({ ok: false, out });
 		});
 		proc.once("close", (code) => {
-			clearTimeout(timer);
+			timers.clearTimeout(timer);
 			resolve({ ok: code === 0, out });
 		});
 	});
