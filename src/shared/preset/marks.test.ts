@@ -99,9 +99,19 @@ describe("resolveMark", () => {
 			).map((c) => [c.key, c.state, c.reason]),
 		).toEqual([
 			["c1", "crossed-off", "generated"],
-			["c3", "crossed-off", "generated"],
+			// Its reviewed line stays reviewed, the rest crossed off (R21,
+			// CAR-557): by lines, which take no reason.
+			["c3", "unreviewed", undefined],
 			["d1", "crossed-off", "generated"],
 		]);
+		expect(
+			changes(resolveMark(v, { do: "cross-remaining", file: "a.ts" }))[1],
+		).toEqual({
+			key: "c3",
+			state: "unreviewed",
+			reviewedLines: [[0, 1]],
+			crossedLines: [[1, 2]],
+		});
 	});
 
 	it("marks a whole cluster named by one of its lines", () => {
