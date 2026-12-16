@@ -5,7 +5,7 @@ import {
 	createRereviewHistory,
 	type RereviewHistory,
 } from "../../../test/rereview-fixture";
-import { buildInterdiff, type Interdiff } from "./interdiff";
+import { buildInterdiff, type Interdiff, interdiffHeadings } from "./interdiff";
 import { detectShape, type Endpoints } from "./shape";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -224,6 +224,7 @@ describe("the interdiff's headings (CAR-559)", () => {
 			r,
 		);
 		if (d.status !== "available") throw new Error("unavailable");
+		await interdiffHeadings(d);
 		const file = d.files.find((f) => f.path === "a.py");
 		// Two hunks: the def line (2, no line above it to name), and x8 (line 11,
 		// shown from line 8): `def labour`, which only the new side has.

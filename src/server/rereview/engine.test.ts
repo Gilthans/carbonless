@@ -35,6 +35,7 @@ import {
 	type Traced,
 	traceRereview,
 } from "./engine";
+import { interdiffHeadings } from "./interdiff";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -581,6 +582,8 @@ describe("the engine", () => {
 			"new.txt": ["carried:1"],
 		});
 		const k30 = keyOf(r, "a.txt", 30);
+		// The headings may come after the trace's short wait: taken whole here.
+		await interdiffHeadings(traced.interdiff);
 		const hunks = interdiffFileHunks(traced, r, answer, 0);
 		expect(hunks.newLineCount).toBe(40);
 		expect(hunks.hunks).toEqual([

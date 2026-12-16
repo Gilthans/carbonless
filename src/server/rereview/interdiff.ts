@@ -11,7 +11,6 @@ import {
 	fileText,
 	markdownTooLarge,
 	readBlobs,
-	within,
 } from "../diff/snapshot.js";
 import { checkOid, type Endpoints, type Shape } from "./shape.js";
 
@@ -57,24 +56,31 @@ const isZeroOid = (oid: string) => /^0+$/.test(oid);
 const EMPTY = Buffer.alloc(0);
 
 /**
- * How long the interdiff waits for its headings once its clusters are in.
- * The heading run starts first, beside them, so it's normally done by
- * then; a slow or stuck one never holds the since view up for more (it
- * comes without headings: they are a reading aid).
+ * Each built interdiff's heading runs (CAR-559): resolve once their
+ * headings are written into its files (`InterdiffFile.headings`), or once
+ * they failed (none written); never reject. The interdiff never waits on
+ * them: the trace takes them at its end (engine.ts, traceRereview).
  */
-const HEADING_WAIT_MS = 2000;
+const headingRuns = new WeakMap<Interdiff, Promise<void>>();
+
+/** When `interdiff`'s headings are in its files (at once for one built without). */
+export function interdiffHeadings(interdiff: Interdiff): Promise<void> {
+	return headingRuns.get(interdiff) ?? Promise.resolve();
+}
 
 /**
  * The files changed from `old` to `fresh` (commits or trees), with their
  * clusters and both sides' lines, as the snapshot builds them; `paths`
- * limits the diff to those paths.
+ * limits the diff to those paths. `headings` resolves once the files'
+ * headings are written into them (none on a failed run); never waited for.
  */
 async function diffFiles(
 	repo: string,
 	old: string,
 	fresh: string,
 	paths: string[] = [],
-): Promise<InterdiffFile[]> {
+	signal?: AbortSignal,
+): Promise<{ files: InterdiffFile[]; headings: Promise<void> }> {
 	const changed = await listChangedFiles(repo, old, fresh, paths);
 	// One run for every file's headings, beside the clusters' (no run per hunk).
 	const headingRun: Promise<GitHunkHeading[][] | null> = buildNewSideHeadings(
@@ -83,6 +89,7 @@ async function diffFiles(
 		fresh,
 		changed,
 		paths,
+		signal,
 	).catch(() => null);
 	const isText = (f: ChangedFile) => !f.binary && !f.submodule;
 	const blobs = await readBlobs(
@@ -104,13 +111,8 @@ async function diffFiles(
 		texts.map((t) => t?.encoding),
 		paths,
 	);
-	const headings = await within(headingRun, HEADING_WAIT_MS);
-	return changed.map((f, i) => {
+	const files: InterdiffFile[] = changed.map((f, i) => {
 		const text = texts[i];
-		const byStart =
-			text && headings
-				? decodedHeadings(headings[i] ?? [], text.encoding)
-				: undefined;
 		return {
 			path: f.path,
 			...(f.oldPath === undefined ? {} : { oldPath: f.oldPath }),
@@ -126,9 +128,18 @@ async function diffFiles(
 			...(text && markdownTooLarge(f, bytesOf(f.oldOid), bytesOf(f.newOid))
 				? { markdownSkipped: "size" as const }
 				: {}),
-			...(byStart && byStart.size > 0 ? { headings: [...byStart] } : {}),
 		};
 	});
+	const headings = headingRun.then((runs) => {
+		if (!runs) return;
+		files.forEach((file, i) => {
+			const text = texts[i];
+			if (!text) return;
+			const byStart = decodedHeadings(runs[i] ?? [], text.encoding);
+			if (byStart.size > 0) file.headings = [...byStart];
+		});
+	});
+	return { files, headings };
 }
 
 /**
@@ -157,20 +168,29 @@ export async function buildInterdiff(
 	const head = checkOid(r.head);
 	const base = checkOid(r.mergeBase);
 	if (signal?.aborted) throw new Error("git was stopped");
-	const files = await diffFiles(repo, virtualHead, head);
+	const { files, headings } = await diffFiles(
+		repo,
+		virtualHead,
+		head,
+		[],
+		signal,
+	);
 	if (shape.conflicts.length === 0) {
-		return { status: "available", virtualHead, files };
+		const interdiff: Interdiff = { status: "available", virtualHead, files };
+		headingRuns.set(interdiff, headings);
+		return interdiff;
 	}
 	// A conflicted file: the virtual rebase holds git's markers for it, so
 	// the diff to the new head would show them. The author's resolution
 	// against the new base is what there is to read.
 	const conflicted = new Set(shape.conflicts);
 	// Each path as itself: a `[`, `*` or `?` in a name is not a glob.
-	const resolved = await diffFiles(
+	const { files: resolved, headings: resolvedHeadings } = await diffFiles(
 		repo,
 		base,
 		head,
 		[...conflicted].map((path) => `:(literal)${path}`),
+		signal,
 	);
 	for (const f of resolved) {
 		f.conflict = true;
@@ -180,5 +200,14 @@ export async function buildInterdiff(
 	const clean = files.filter(
 		(f) => !conflicted.has(f.path) && !(f.oldPath && conflicted.has(f.oldPath)),
 	);
-	return { status: "available", virtualHead, files: [...clean, ...resolved] };
+	const interdiff: Interdiff = {
+		status: "available",
+		virtualHead,
+		files: [...clean, ...resolved],
+	};
+	headingRuns.set(
+		interdiff,
+		Promise.all([headings, resolvedHeadings]).then(() => {}),
+	);
+	return interdiff;
 }

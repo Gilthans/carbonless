@@ -2822,6 +2822,7 @@ export class Session {
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
+				let done: Traced | undefined;
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
@@ -2829,8 +2830,16 @@ export class Session {
 						earlier,
 						this.#targetOf(target),
 						this.#stop.signal,
+						{
+							// Headings that came after the answer (CAR-559): kept
+							// again, with them, for the next restart.
+							onLateHeadings: () => {
+								if (done) this.#cache.setInBackground(key, done);
+							},
+						},
 					),
 				);
+				done = traced;
 				// A cache that can't be written costs the next restart a
 				// computation, never the answer, which doesn't wait on it.
 				this.#cache.setInBackground(key, traced);

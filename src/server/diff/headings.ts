@@ -156,7 +156,7 @@ export function buildAllHeadings(
 	head: string,
 	files: HeadingFile[],
 ): Promise<GitHunkHeading[][]> {
-	return headingsRun(repo, base, head, head, files, []);
+	return headingsRun(repo, base, head, head, files, [], undefined);
 }
 
 /**
@@ -167,6 +167,7 @@ export function buildAllHeadings(
  * old starts are the new starts of `old`..`fresh`'s. `files` are as
  * `old`..`fresh` lists them (by index); `paths` limits the run as the
  * caller's diff is limited. Attributes as buildAllHeadings', at `fresh`.
+ * `signal` stops the run (an aborted trace).
  */
 export function buildNewSideHeadings(
 	repo: string,
@@ -174,6 +175,7 @@ export function buildNewSideHeadings(
 	fresh: string,
 	files: HeadingFile[],
 	paths: string[] = [],
+	signal?: AbortSignal,
 ): Promise<GitHunkHeading[][]> {
 	return headingsRun(
 		repo,
@@ -187,6 +189,7 @@ export function buildNewSideHeadings(
 			...(f.oldPath === undefined ? {} : { oldPath: f.path }),
 		})),
 		paths,
+		signal,
 	);
 }
 
@@ -197,6 +200,7 @@ async function headingsRun(
 	attrHead: string,
 	files: HeadingFile[],
 	paths: string[],
+	signal: AbortSignal | undefined,
 ): Promise<GitHunkHeading[][]> {
 	const attributes = await funcnameAttributesFile();
 	const run = (withAttrSource: boolean) =>
@@ -213,7 +217,7 @@ async function headingsRun(
 				"--",
 				...paths,
 			],
-			{ timeoutMs: HEADING_RUN_TIMEOUT_MS },
+			{ timeoutMs: HEADING_RUN_TIMEOUT_MS, ...(signal ? { signal } : {}) },
 		);
 	let patch: Buffer;
 	try {
