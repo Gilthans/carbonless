@@ -59,9 +59,9 @@ const rows = (from: number, lines: string[], side: DiffSide = "RIGHT") =>
 	Object.fromEntries(lines.map((t, i) => [`${side}:${from + i}`, t]));
 
 describe("tracePosition", () => {
-	it("exports TRACER_VERSION 6 from the index", () => {
-		expect(TRACER_VERSION).toBe(6);
-		expect(tracer.TRACER_VERSION).toBe(6);
+	it("exports TRACER_VERSION 7 from the index", () => {
+		expect(TRACER_VERSION).toBe(7);
+		expect(tracer.TRACER_VERSION).toBe(7);
 		expect(tracer.createLineMapper).toBe(createLineMapper);
 		expect(tracer.tracePosition).toBe(tracePosition);
 	});

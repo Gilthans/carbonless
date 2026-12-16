@@ -568,6 +568,14 @@ export const test = base.extend<
 
 	expectConsoleError: [
 		async ({ page }, use) => {
+			// The fake gh's avatars (test/fake-gh/scenario.ts) are on a host
+			// that doesn't resolve: every page gets a plain disc for them (a
+			// test's own route wins). Routing turns off the browser's HTTP
+			// cache (Playwright), so every test's page loads without it: a
+			// test of browser caching needs a page of its own, unrouted.
+			await page.route("https://avatars.example/**", (route) =>
+				route.fulfill({ contentType: "image/svg+xml", body: AVATAR_SVG }),
+			);
 			const watch = watchConsoleErrors(page);
 			await use(watch.expect);
 			expect(watch.unexpected(), "unexpected browser console errors").toEqual(
@@ -577,6 +585,10 @@ export const test = base.extend<
 		{ auto: true },
 	],
 });
+
+/** A plain disc: what every fake avatar shows. */
+const AVATAR_SVG =
+	'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><circle cx="1" cy="1" r="1" fill="#5f6a8a"/></svg>';
 
 /**
  * After a CLI client on the shared server: the server.json it read must be
@@ -740,6 +752,10 @@ export async function expectEveryUnitMarkable(
 		} else if (now === "mixed") {
 			// Partly reviewed: the box marks the whole unit, then unmarks it.
 			await use(u.index, "box", "reviewed");
+			await use(u.index, "box", "unreviewed");
+		} else if (now === "partly-crossed") {
+			// Partly crossed off: the box crosses off the rest, then undoes it.
+			await use(u.index, "box", "crossed-off");
 			await use(u.index, "box", "unreviewed");
 		} else if (now === "crossed-off") {
 			await use(u.index, "box", "unreviewed");

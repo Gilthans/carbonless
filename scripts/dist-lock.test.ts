@@ -54,6 +54,7 @@ beforeEach(() => {
 	for (const f of [
 		"e2e.mjs",
 		"e2e-args.mjs",
+		"e2e-shards.mjs",
 		"dist-lock.mjs",
 		"queue.mjs",
 		"queue-config.mjs",

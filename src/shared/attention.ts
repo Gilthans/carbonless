@@ -5,6 +5,8 @@
  * Spec: docs/superpowers/specs/2026-11-12-attention-set-design.md.
  */
 
+import type { Person } from "./home.js";
+
 /** Why a holder holds the set. */
 export type AttentionKind =
 	| "requested"
@@ -48,6 +50,17 @@ export interface PrAttention {
 	reviewers: { login: string; opinion: Opinion; team?: true }[];
 	state: "OPEN" | "MERGED" | "CLOSED";
 	draft: boolean;
+	/**
+	 * Answered from old details while the PR is read again (CAR-463,
+	 * `GET /api/attention/…`); `?fresh=1` waits for that read.
+	 */
+	refreshing?: true;
+	/**
+	 * Everyone the PR's facts list with their GitHub avatar (the author,
+	 * requested reviewers and teams, reviewers, other actors), by lowercased
+	 * login (teams by `org/slug`): what the page draws them with (CAR-529).
+	 */
+	people?: Record<string, Person>;
 }
 
 /**

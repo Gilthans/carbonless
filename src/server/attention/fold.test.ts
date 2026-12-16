@@ -590,3 +590,16 @@ describe("foldAttention: rules", () => {
 		expect(a.holders.map((h) => h.kind)).toEqual(["rerequested"]);
 	});
 });
+
+describe("foldAttention: avatars (CAR-529)", () => {
+	it("carries the people's GitHub avatars, by lowercased login", () => {
+		const a = foldAttention(
+			facts({
+				requested: ["alice"],
+				requestEvents: [{ who: "alice", by: "ann", at: t(1) }],
+			}),
+		);
+		expect(a.people?.ann?.avatarUrl).toMatch(/^https:\/\//);
+		expect(a.people?.alice?.avatarUrl).toMatch(/^https:\/\//);
+	});
+});

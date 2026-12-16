@@ -6,7 +6,7 @@ apart and how the rate is tracked.
 
 ## A verdict for every failure
 
-Each test job in `ci.yml` (`checks`, `windows-agent`, each `e2e (n/4)`
+Each test job in `ci.yml` (`checks`, `windows-agent`, each `e2e (n/6)`
 shard) ends with "Label failures flaky or consistent"
 (`scripts/test-outcomes.mjs`). When the tests step failed, it reruns only
 the failed tests once, at the same commit (Vitest: the failed files;

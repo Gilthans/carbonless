@@ -65,10 +65,20 @@ it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
 (CAR-416). Opens of one repo's PRs at once share fetches: those asked while
 one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, kept 10
-minutes) as a header for the remote's host, rather than through the
+N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+again after a refused fetch, and beside a fetch once 10 minutes old, never
+before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
 fetch of a private repo (~1 s on Linux).
+Nothing on the open waits for the fetch that doesn't need it (CAR-459):
+GitHub's part of the page's first read (overview, threads' summaries,
+timeline) starts beside the fetch, and the page's first read within 10 s
+takes it over (`EARLY_READ_MS`; a later one, or a fresh one, reads anew);
+a started review's patch set, its snapshot and marks are read beside the
+fetch too (its commits are in the clone already). After the fetch come only
+the PR head's merge base and its commits over the patch set (one
+`rev-list`); the head and the base's tip are read through the shared
+cat-file, and a plain base branch name is checked without git.
 
 Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
 Windows (more under load) against a few ms on Linux, so a page that runs 50
@@ -138,6 +148,20 @@ list's query. Nothing Home reads from GitHub depends
 on the teams: each answer folds its rows with the list as it is then, so a
 changed list shows on the repo's next answer and an unchanged one costs
 nothing more.
+
+Home's reads take the viewer's login the same way (CAR-462): the last one
+read, kept in `$XDG_CACHE_HOME/carbonless/home/viewer.json` too, answers
+at once while one older than 10 minutes (or kept from before a restart)
+is read again in the background; a switched gh account shows on the
+answer after that read. Only a first read (nothing kept, another GitHub
+host's, or gh found logged out since) is waited for. What writes in the
+viewer's name (a review's open, an annotation) still waits for a current
+login (a hand-off too). The page asks the repos it showed last (kept in
+the browser) at once, just after the view (at most five), and the server reads at
+most six repos from GitHub at a time, a Refresh or Retry going before
+the timed reads waiting. Each repo's answer names the login its rows
+were folded for: one other than the view's has the page ask for the view
+again at once, as does a Pass to… refused as built for someone else.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
@@ -278,6 +302,13 @@ touched is reworked or new, and unreviewed. A carry is stored as a
 `carried` event when the reviewer first acts on the new patch set, and a
 carried event that doesn't check out (an unknown patch set, a source that
 isn't reviewed) is ignored, leaving the cluster unreviewed (principle 2).
+
+A cluster that carries only part of its marks (it grew, or lost lines),
+or one marked a piece at a time in the since view, shows partly marked
+the way it was marked (CAR-513): cross-offs alone read **partly crossed
+off** (a crossed mixed box, "Cross off the
+rest"), and its box crosses off the rest, never reviews it; with any line
+reviewed it reads partly reviewed, and its box reviews it whole.
 
 ## Interdiffs are first-class
 
@@ -600,6 +631,18 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+**A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
+"A merged PR should still be viewable, with a big banner (like the merge
+one)"). Its review opens from Home (every row links to its review, never
+to GitHub) and from `crb <pr>`, started or not: a started one on its patch
+set, an unstarted one on the PR as it ended (against GitHub's
+`baseRefOid`, `docs/git-methodology.md`). Marks and replies work as on an
+open PR; the verdict is off (it no longer counts). A big banner at the top of every page of the
+review, styled like the merge block and in the page (it pushes the page
+down, never covers the header), says Merged, by whom and when, or Closed
+and when, from GitHub's PR state; none while open or as of a cutoff
+(`src/web/merge/EndedBanner.tsx`).
+
 Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
@@ -614,9 +657,20 @@ head branch (`deleteRef`), each on one press of its button
   blocked, behind or unknown: no banner; while GitHub still computes
   (`mergeable` UNKNOWN) the page asks again every 5 s, six times at most.
   It is read on load, on Refresh, every 5 minutes and on focus (the head
-  check's pace), never as of a cutoff or as `--viewer` someone else; a
+  check's pace), and again once GitHub takes a write that can change it
+  (CAR-526; the owner, 2026-12-14: "After resolving a comment, should
+  refresh the merge check so the panel would appear if this was the last
+  comment to resolve"): a resolve or unresolve from anywhere, a new
+  thread, a thread deleted with its last comment (a base requiring
+  conversations resolved), and a verdict. Not a reply or an edit, which
+  leave it as it was. The facts on screen stay while it is read again.
+  One read is enough: GitHub answers the new merge state on the first read
+  after the write (a base requiring conversation resolution, 2026-12-14:
+  CLEAN about 0.5 s after the resolve answered, BLOCKED as soon after an
+  unresolve or a new thread, never a stale state or UNKNOWN in between).
+  Never as of a cutoff or as `--viewer` someone else; a
   failed read shows nothing. Pages of the review asking at once share
-  one GitHub read; once the PR is closed, or merged with nothing
+  one GitHub read, but never one that started before such a write; once the PR is closed, or merged with nothing
   left to delete, the page stops asking (a reopened PR shows again on
   Refresh or a reload). It is PR-level, so the since view has it too.
   A block inside the page, never a bar at the top (the owner, 2026-12-07:
@@ -1061,8 +1115,11 @@ head branch (`deleteRef`), each on one press of its button
   fails is logged once; the write stays shown. A thread whose comments no kept read has yet is
   re-read first, as before. A new thread needs one read more (GitHub's
   comment doesn't name its thread, and GraphQL's thread-making mutation
-  would join a pending review): the PR's newest threads, summary and
-  comments in the same answer.
+  would join a pending review, and can't take an earlier commit): where
+  the PR's newest threads are and what the viewer may do on them, no
+  comments; the new one's comment is GitHub's answer to the post (CAR-464).
+  A resend that finds it posted reads the newest threads' comments too
+  (replies may have come).
 - **One thread, one write at a time.** Replies, resolving, edits and
   deletes on one thread run in the order asked, never at once.
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh
@@ -1105,6 +1162,23 @@ head branch (`deleteRef`), each on one press of its button
   as another viewer, merged or closed, none.
 - **Tests write only to the fake gh.** Real writes happen only on the
   owner's scratch PR (see `CLAUDE.md`).
+
+## Progress is counted in lines and files, never clusters
+
+Owner 2026-12-14 (CAR-532): "Let's remove the number of clusters from
+where it appears - it's not an interesting data point. Progress by
+clusters should be removed as well. Lines and files should be the only
+metric." The unit picker offers Lines and Files; a `clusters` choice kept
+from before reads as Lines. No count of clusters is shown anywhere (the
+tree's change counts, file headers, the since chips, the patch set
+graph's cards, the verdict's since line, Overview, Home). Where a count of
+clusters carried something lines can't (changes without changed lines,
+like a rename or a mode change, left unreviewed after every line is),
+it is said in files ("2 files left" beside a warning sign, a file's
+"not done"), and Home, Overview and the verdict's meter count files
+then, so nothing unreviewed looks done (principle 2). A comparison's
+"N to read" in lines never reads 0 while such a change is to read: the
+files holding them are counted instead.
 
 ## A file is crossed off only when all of it is
 
@@ -1189,10 +1263,10 @@ whitespace-only against the base, stays open. A file is
 nothing else when all its since units are whitespace-only (not its
 snapshot clusters), and its header then counts them all, with no `~`,
 while the bar, its "to read" and the move-on leave it out (the full
-diff's bar and move-on do too). The `~` counts a cluster's units as
-one and each unit without a cluster on its own. Home doesn't: it never
+diff's bar and move-on do too). The `~` shows whenever any was left
+out, with no number (CAR-532: no cluster counts). Home doesn't: it never
 reads a review's view settings (owner 2026-11-16: "Home shouldn't probe
-for specific review settings"), so it counts every cluster.
+for specific review settings"), so it counts every changed line.
 
 The view still pairs whitespace-equal lines as quiet `~` rows
 (`src/web/files/whitespace.ts`), over the whole display hunk, context

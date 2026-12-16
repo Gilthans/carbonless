@@ -45,6 +45,18 @@ class FakeGhExit extends Error {
 const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
 const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
 
+/**
+ * The PR's mergeStateStatus as a read says it: BLOCKED while its base
+ * requires conversation resolution (`mergeRepo.requiresConversationResolution`)
+ * and one of its threads is open, else the view's own (or `fallback`).
+ */
+function mergeStateOf(s, pr, fallback) {
+	const open =
+		s.mergeRepo?.requiresConversationResolution === true &&
+		(pr.graphql?.reviewThreads ?? []).some((t) => !t.isResolved);
+	return open ? "BLOCKED" : (pr.view?.mergeStateStatus ?? fallback);
+}
+
 export async function fakeGh(io) {
 	try {
 		await call(io);
@@ -357,7 +369,7 @@ async function call(io) {
 			body,
 			body_text: rendered(body),
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 		};
 	}
@@ -494,7 +506,11 @@ async function call(io) {
 					...anchor,
 					diff_hunk: opener.diffHunk ?? "",
 					body: (j === 0 ? (t.first?.nodes?.[0]?.body ?? c.body) : c.body) ?? c.bodyText ?? "",
-					user: { login: c.author?.login ?? "", avatar_url: c.author?.avatarUrl ?? "" },
+					user: {
+						login: c.author?.login ?? "",
+						type: c.author?.__typename === "Bot" ? "Bot" : "User",
+						avatar_url: c.author?.avatarUrl ?? "",
+					},
 					created_at: c.createdAt,
 					...(j ? { in_reply_to_id: openerId } : {}),
 					...(s.restEdits?.[c.id] ?? {}),
@@ -825,7 +841,7 @@ async function call(io) {
 			body: req.body,
 			body_text: text.bodyText,
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 			updated_at: now,
 		});
@@ -1703,7 +1719,7 @@ async function call(io) {
 								state,
 								isDraft: v.isDraft ?? false,
 								mergeable: v.mergeable ?? "UNKNOWN",
-								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_BANNER_MERGE_STATE,
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
 								headRefOid: v.headRefOid,
 								isMergeQueueEnabled: r.mergeQueue === true,
 								isInMergeQueue: v.isInMergeQueue === true,
@@ -1770,13 +1786,13 @@ async function call(io) {
 				const log = (w) => {
 					s.mergeWrites = [...(s.mergeWrites ?? []), { number: Number(n), ...w }];
 				};
-				const ready = () =>
-					v.mergeable === "MERGEABLE" && ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(v.mergeStateStatus);
+				const state = mergeStateOf(s, pr, undefined);
+				const ready = () => v.mergeable === "MERGEABLE" && ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(state);
 				if (mergeOp === "PrMerge" || mergeOp === "PrEnqueue") {
 					if (f.head !== v.headRefOid) {
 						gqlFail("UNPROCESSABLE", "Head branch was modified. Review and try the merge again.");
 					}
-					const queueReady = mergeOp === "PrEnqueue" && v.mergeable === "MERGEABLE" && v.mergeStateStatus === "BEHIND";
+					const queueReady = mergeOp === "PrEnqueue" && v.mergeable === "MERGEABLE" && state === "BEHIND";
 					if ((v.state ?? "OPEN") !== "OPEN" || !(ready() || queueReady)) {
 						gqlFail("UNPROCESSABLE", "Pull Request is not mergeable");
 					}
@@ -1836,7 +1852,7 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
-								mergeStateStatus: v.mergeStateStatus ?? DEFAULT_VERDICT_MERGE_STATE,
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_VERDICT_MERGE_STATE),
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",

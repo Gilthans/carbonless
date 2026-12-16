@@ -33,6 +33,7 @@ import { CODE_CELL, cellLine, inHunk } from "./codeSpan";
 import { contextRanges } from "./contextRanges";
 import type { DiffThreads } from "./DiffBody";
 import { GoneFile } from "./FileDiff";
+import type { Landing } from "./landing";
 import { setPicks } from "./linePicks";
 import { SelectionBar } from "./SelectionBar";
 import { FILE_NOT_IN_PR, registerSelectionAction } from "./selectionActions";
@@ -197,6 +198,7 @@ function setup(
 		agentThreads?: AgentThread[];
 		agentPlacing?: AgentPlacing;
 		moved?: ReadonlyMap<string, unknown>;
+		landing?: Landing;
 	} = {},
 ) {
 	vi.stubGlobal(
@@ -258,6 +260,7 @@ function setup(
 							expanded
 							threads={diffThreads}
 							headSure
+							landing={more.landing}
 						/>
 						<SelectionBar
 							files={[]}
@@ -471,5 +474,30 @@ describe("a gone file's rows (CAR-256)", () => {
 		expect(place).toHaveAccessibleDescription(NOT_IN_FULL_DIFF);
 		await user.click(place);
 		expect(moves.move).not.toHaveBeenCalled();
+	});
+});
+
+describe("a link landing in a gone file (CAR-515)", () => {
+	it("lands on its line's row and picks it", async () => {
+		vi.stubGlobal("scrollTo", vi.fn());
+		setup([], undefined, {
+			landing: {
+				path: PATH,
+				line: 2,
+				side: "RIGHT",
+				moved: true,
+				commit: PS1,
+				index: INDEX,
+				seq: 1,
+			},
+		});
+		await screen.findByText("ps1 own");
+		await vi.waitFor(() =>
+			expect(row("LEFT", 2)).toHaveAttribute("data-landed"),
+		);
+		await vi.waitFor(() =>
+			expect(row("LEFT", 2)).toHaveAttribute("data-picked", "true"),
+		);
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
 	});
 });

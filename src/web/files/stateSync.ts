@@ -147,6 +147,8 @@ export function waitReason(error: unknown): string {
  */
 export class StateSync {
 	readonly #deps: SyncDeps;
+	/** Disposed (disposeStateSyncs): no send, no timer, ever again. */
+	#disposed = false;
 	readonly #pending = new Map<string, PendingChange>();
 	readonly #rejected = new Map<string, PendingChange>();
 	#probes: Probe[] = [];
@@ -168,6 +170,20 @@ export class StateSync {
 	constructor(deps: SyncDeps) {
 		this.#deps = deps;
 		this.#state = this.#build();
+		live.add(this);
+	}
+
+	/**
+	 * Stops it for good: its timers cleared, nothing sent or scheduled
+	 * again, even by a request still out when it answers.
+	 */
+	dispose() {
+		this.#disposed = true;
+		if (this.#retryTimer !== undefined) clearTimeout(this.#retryTimer);
+		this.#retryTimer = undefined;
+		if (this.#delayTimer !== undefined) clearTimeout(this.#delayTimer);
+		this.#delayTimer = undefined;
+		live.delete(this);
 	}
 
 	/**
@@ -268,7 +284,9 @@ export class StateSync {
 	}
 
 	#pump() {
-		if (this.#sending || this.#retryTimer !== undefined) return;
+		if (this.#disposed || this.#sending || this.#retryTimer !== undefined) {
+			return;
+		}
 		const batch = this.#next();
 		if (!batch) return;
 		this.#sending = true;
@@ -339,6 +357,7 @@ export class StateSync {
 			return;
 		}
 		if (isTransient(error)) {
+			if (this.#disposed) return;
 			const wait =
 				RETRY_DELAYS_MS[Math.min(this.#attempt, RETRY_DELAYS_MS.length - 1)];
 			this.#attempt++;
@@ -463,7 +482,7 @@ export class StateSync {
 		if (oldest < Number.POSITIVE_INFINITY) {
 			const left = oldest + DELAYED_MS - Date.now();
 			if (left <= 0) delayed = true;
-			else {
+			else if (!this.#disposed) {
 				this.#delayTimer = setTimeout(() => {
 					this.#delayTimer = undefined;
 					this.#changed();
@@ -489,6 +508,19 @@ export class StateSync {
 			stale: this.#stale,
 		};
 	}
+}
+
+/** Every StateSync not yet disposed. */
+const live = new Set<StateSync>();
+
+/**
+ * Disposes every StateSync (StateSync.dispose). Tests call it after each
+ * test (test/setup.ts): a sync whose query client the test dropped would
+ * otherwise keep retrying on its own timer, into a later test's fetch
+ * (CAR-501).
+ */
+export function disposeStateSyncs(): void {
+	for (const sync of [...live]) sync.dispose();
 }
 
 const STATE_WORDS: Record<StateChange["state"], string> = {

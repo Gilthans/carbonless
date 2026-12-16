@@ -3500,15 +3500,13 @@ describe("API", () => {
 					},
 				},
 			});
-			// Asked another way than the open review was: read anew.
+			// Asked another way than the open review was: read anew. Merged,
+			// it opens all the same (CAR-527).
 			const merged = await post("/api/reviews", {
 				pr: "https://github.com/acme/widget/pull/12",
 			});
-			expect(merged.statusCode, merged.body).toBe(409);
-			expect(merged.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(merged.statusCode, merged.body).toBe(200);
+			expect(merged.json().id).toBe(id);
 		});
 
 		it("serves two reviews on one app, each by its id", async () => {
@@ -3533,7 +3531,7 @@ describe("API", () => {
 			expect(theirs.pinnedHead).toBe(pr.head());
 		});
 
-		it("a review its PR now refuses, reopened by id, is a 409 saying why", async () => {
+		it("a review whose PR merged since, reopened by id, opens with its ended state (CAR-527)", async () => {
 			await app.close();
 			await registry.closeAll();
 			pr.scenario({
@@ -3554,11 +3552,8 @@ describe("API", () => {
 			if (!address || typeof address === "string") throw new Error("no port");
 			host = `127.0.0.1:${address.port}`;
 			const res = await inject(r("/api/session"));
-			expect(res.statusCode).toBe(409);
-			expect(res.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.json().ended).toMatchObject({ state: "MERGED" });
 		});
 
 		it("refuses what another site's page sets off: /pr/..., /api/reviews and a review's writes", async () => {
@@ -5641,10 +5636,15 @@ describe("tree route (CAR-268)", () => {
 
 describe("blob route streams (CAR-189)", () => {
 	const SIZE = 4_000_000;
+	// Binary to git, as a real PNG is (its IHDR length starts with NULs):
+	// filled with text bytes, git diffed the images as text, and the
+	// session's background headings run (snapshot.ts) read all of them
+	// into one ~30 MB buffer, sometimes while a test below measured
+	// buffers (CAR-522).
 	const sized = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-			Buffer.alloc(n - 8, 9),
+			Buffer.alloc(n - 8, 0),
 		]);
 	const big = sized(SIZE);
 	// Well past what the socket buffers (loopback autotunes to ~6 MB) can

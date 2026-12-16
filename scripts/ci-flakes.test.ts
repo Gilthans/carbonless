@@ -11,6 +11,7 @@ import {
 	parseSince,
 	type Run,
 	render,
+	slugOf,
 	term,
 	transient,
 	unzipFile,
@@ -714,5 +715,13 @@ describe("collecting runs", () => {
 			"2026-11-01T00:00:00.000Z",
 		);
 		expect(() => parseSince("soon", now)).toThrow();
+	});
+});
+
+describe("slugOf", () => {
+	it("reads a shard job's number whatever the shard count", () => {
+		expect(slugOf("e2e (2/4)")).toBe("e2e-2");
+		expect(slugOf("e2e (5/6)")).toBe("e2e-5");
+		expect(slugOf("checks")).toBe("checks");
 	});
 });

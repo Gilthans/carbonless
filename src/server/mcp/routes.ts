@@ -358,7 +358,7 @@ export function joinableDeps(
 			if (own) return own.session.info().viewer;
 			const known = home?.knownViewer();
 			if (known) return slugify(known);
-			const login = home ? await home.viewerLogin() : "";
+			const login = home ? await home.viewerLoginForRead() : "";
 			return login ? slugify(login) : null;
 		},
 		// Listed without coverage; counted only for the rows it answers.

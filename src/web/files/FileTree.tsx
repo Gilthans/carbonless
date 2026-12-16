@@ -42,16 +42,15 @@ import type { Eyes } from "./since";
 import {
 	ChangeCount,
 	type Changes,
-	clusterCount,
 	crossOffReasons,
 	fileProgress,
 	lineCount,
-	StatusIcon,
 } from "./status";
 import { bubbleLabel, waitingLabel, waitsOnYou } from "./ThreadBubble";
 import {
 	countedFile,
 	countedFolder,
+	crossedOffLines,
 	describeFileProgress,
 	describeFolderProgress,
 	fileUnitProgress,
@@ -276,15 +275,16 @@ const STATE_TEXT = {
 
 /**
  * A file's progress for its legend, without what its status line says:
- * none for "done" or "crossed off", "2 crossed off" for a done file with
- * some crossed off.
+ * none for "done" or "crossed off", "2 lines crossed off" for a done file
+ * with some crossed off.
  */
 function legendProgress(
 	p: ReturnType<typeof fileUnitProgress>,
 	numbers: string,
 ): string | null {
 	if (p.status === "done" && p.partlyCrossedOff > 0)
-		return `${p.partlyCrossedOff} crossed off`;
+		return crossedOffLines(p.partlyCrossedOff);
+	if (p.status === "done" && p.partlyCrossed) return "some crossed off";
 	return numbers === "done" || numbers === "crossed off" ? null : numbers;
 }
 
@@ -332,7 +332,7 @@ function TipProgressLines(props: {
 	return (
 		<>
 			<TipLine kind="changes" icon={<ChangeCount file={props.changes} />}>
-				{capital(lineCount(props.changes))} · {clusterCount(props.changes)}
+				{capital(lineCount(props.changes))}
 			</TipLine>
 			{props.progress !== null && (
 				<TipLine
@@ -357,7 +357,7 @@ const indent = (depth: number) => ({
 });
 
 /**
- * One file: status, name, change count and a mini progress bar like the
+ * One file: name, change count and a mini progress bar like the
  * page's (same cap: never full while a cluster is left). The exact numbers end
  * the row's accessible name and show in a tooltip on hover and keyboard focus.
  */
@@ -414,7 +414,7 @@ function FileItem(props: {
 							pathText={file.oldPath ? "" : file.path}
 						/>
 						<TipLines>
-							<TipLine kind="status" icon={<StatusIcon file={file} />}>
+							<TipLine kind="status">
 								{STATE_TEXT[fileProgress(file)]}
 								{file.crossedOff &&
 									crossOffReasons(file).length > 0 &&
@@ -485,7 +485,6 @@ function FileItem(props: {
 									: "text-ink-soft"
 						}`}
 					>
-						<StatusIcon file={file} />
 						{eyes && (
 							<span
 								data-testid="tree-eyes"

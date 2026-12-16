@@ -337,13 +337,28 @@ describe("usedInPlaces", () => {
 	});
 
 	it("the since view's gone files are searched and marked gone", () => {
-		const hunks = new Map([[5, hunksOf([del(2, "old Entity")], 2)]]);
+		const hunks = new Map([
+			[
+				5,
+				hunksOf(
+					[
+						{ ...del(2, "old Entity"), baseNo: null, psNo: 2 },
+						ctx(3, 2, "an Entity kept"),
+					],
+					2,
+				),
+			],
+		]);
 		const found = search([file(5)], hunks, "entity", {
 			since: true,
 			gone: new Set([5]),
 		});
 		expect(found[0]).toMatchObject({ index: 5, gone: true });
-		expect(found[0]?.places).toHaveLength(1);
+		// Each carries its line, as any file's (CAR-515).
+		expect(found[0]?.places.map((p) => p.target)).toEqual([
+			{ side: "RIGHT", line: 2, earlier: true },
+			{ side: "RIGHT", line: 2 },
+		]);
 	});
 
 	it("groups by file in the order given (the tree's), leaving out files without a place, binaries and submodules", () => {
@@ -388,17 +403,35 @@ describe("placeSearch", () => {
 		});
 		expect(placeSearch(f, earlier, undefined)).toBeNull();
 	});
-	it("no target: no link; a gone file: the file, no line", () => {
+	it("no target: no link", () => {
 		expect(placeSearch(f, { target: null }, undefined)).toBeNull();
+	});
+	it("a gone file's place carries its line, as any file's (CAR-515); one no landing reaches opens the file", () => {
+		const g = { ...f, gone: true as const };
+		const head = "a".repeat(40);
+		expect(
+			placeSearch(g, { target: { side: "RIGHT", line: 4 } }, head),
+		).toEqual({ path: f.path, line: 4, side: "RIGHT" });
 		expect(
 			placeSearch(
-				{ ...f, gone: true },
-				{ target: { side: "LEFT", line: 1 } },
+				g,
+				{ target: { side: "RIGHT", line: 3, earlier: true } },
+				head,
+			),
+		).toEqual({
+			path: f.path,
+			line: 3,
+			side: "RIGHT",
+			moved: true,
+			commit: head,
+		});
+		expect(placeSearch(g, { target: null }, head)).toEqual({ path: f.path });
+		expect(
+			placeSearch(
+				g,
+				{ target: { side: "RIGHT", line: 3, earlier: true } },
 				undefined,
 			),
-		).toEqual({ path: f.path });
-		expect(
-			placeSearch({ ...f, gone: true }, { target: null }, undefined),
 		).toEqual({ path: f.path });
 	});
 });

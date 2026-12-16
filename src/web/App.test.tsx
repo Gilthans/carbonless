@@ -440,18 +440,18 @@ describe("App", () => {
 		);
 	});
 
-	it("a review its PR now refuses says why, with the way Home", async () => {
+	it("a review the server refuses says why, with the way Home", async () => {
 		renderApp({
 			"/api/session": {
 				status: 409,
 				body: {
-					error: "PR acme/widget#12 is already merged; nothing to review",
+					error: "PR acme/widget#12 not found on GitHub",
 					code: "refused",
 				},
 			},
 		});
 		expect(await screen.findByTestId("not-found")).toHaveTextContent(
-			"PR acme/widget#12 is already merged; nothing to review",
+			"PR acme/widget#12 not found on GitHub",
 		);
 		expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
 			"href",
@@ -1053,7 +1053,7 @@ describe("OverviewPage", () => {
 			you: true,
 		};
 		// The Review files button shows progress once the review data is in.
-		const reviewLoaded = () => screen.findByText(/clusters ·/);
+		const reviewLoaded = () => screen.findByText(/lines ·/);
 		const line = async () => {
 			const who = await screen.findByRole("region", { name: "Who's on it" });
 			const p = who.querySelector("p");
@@ -1255,6 +1255,27 @@ describe("OverviewPage", () => {
 				.getAllByRole("listitem")
 				.map((li) => li.textContent),
 		).toEqual(["Conflicts unknown", "No checks"]);
+	});
+
+	it("shows no conflicts chip on a merged or closed PR (GitHub's state)", async () => {
+		for (const [state, mergeable] of [
+			["MERGED", "UNKNOWN"],
+			["MERGED", "MERGEABLE"],
+			["CLOSED", "UNKNOWN"],
+			["CLOSED", "CONFLICTING"],
+		] as const) {
+			renderApp({
+				"/api/overview": ok({ ...overview, state, mergeable, checks: [] }),
+			});
+			const ready = await screen.findByRole("region", { name: "Is it ready" });
+			expect(
+				within(within(ready).getByRole("list", { name: "Readiness" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+				`${state} ${mergeable}`,
+			).toEqual(["No checks"]);
+			cleanup();
+		}
 	});
 
 	it("explains a chip in a tooltip on focus", async () => {
@@ -2351,7 +2372,7 @@ describe("OverviewPage", () => {
 		expect(screen.queryByTestId("as-of")).toBeNull();
 	});
 
-	it("while review progress loads, the Review files button spins, never 0 clusters", async () => {
+	it("while review progress loads, the Review files button spins, never 0 lines", async () => {
 		const progress = heldJson();
 		renderApp({ "/api/review": { status: 200, body: progress.response } });
 		const link = await screen.findByRole("link", { name: /Review files/ });
@@ -2359,18 +2380,38 @@ describe("OverviewPage", () => {
 			loading: () =>
 				screen.queryByRole("status", { name: "Loading review progress" }),
 			empty: [
-				() => within(link).queryByText(/clusters/),
+				() => within(link).queryByText(/lines/),
 				() => screen.queryByText("Loading progress…"),
 			],
 			release: () => progress.release(review),
-			result: () => within(link).queryByText("2 / 5 clusters · 40%"),
+			result: () => within(link).queryByText("10 / 38 lines · 26%"),
 		});
+	});
+
+	it("counts files on the Review files button while every line is reviewed but a rename is left: never 100% (CAR-532)", async () => {
+		renderApp({
+			"/api/review": {
+				status: 200,
+				body: {
+					...review,
+					progress: {
+						clusters: counts(2, 1, 0),
+						lines: counts(5, 5, 0),
+						files: { ...counts(2, 1, 0), done: 1 },
+					},
+				},
+			},
+		});
+		const link = await screen.findByRole("link", { name: /Review files/ });
+		expect(
+			await within(link).findByText("1 / 2 files · 50%"),
+		).toBeInTheDocument();
 	});
 
 	it("shows review progress on the Review files button", async () => {
 		renderApp();
 		const link = await screen.findByRole("link", { name: /Review files/ });
-		expect(await within(link).findByText(/2 \/ 5/)).toBeInTheDocument();
+		expect(await within(link).findByText(/10 \/ 38/)).toBeInTheDocument();
 		expect(link).toHaveAttribute("href", `/r/${ID}/files`);
 	});
 });

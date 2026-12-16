@@ -44,8 +44,8 @@ function kindTip(
 
 /**
  * What happened to a cluster, or a file, since the compared patch set:
- * "reworked", "new", "carried", "gone", "conflict" (a count before the word
- * on a file header: "4 carried"). Icon-first: the color says it, the
+ * "reworked", "new", "carried", "gone", "conflict" (a count of lines
+ * before the word: "4 carried"; never a count of clusters, CAR-532). Icon-first: the color says it, the
  * tooltip explains it.
  */
 export function KindChip(props: {

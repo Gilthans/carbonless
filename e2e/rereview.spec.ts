@@ -254,13 +254,13 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	// until then, never 0).
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 reworked" })).toBeVisible();
-	await expect(chips(coreS).filter({ hasText: "1 carried" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 new" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(chips(coreS).filter({ hasText: "reworked" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "carried" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "new" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	// The since view's bar counts its pieces: the reworked and the new one.
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
 	await expectNoPageOverflow(page);
 	// On the narrowest phone the chips take a row of their own: the path
 	// keeps its width (principle 5).
@@ -340,7 +340,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	expect(after).not.toBe(refs);
 	expect(after).toContain("/patchsets/2 ");
 	expect(after).toContain("/patchsets/2-base ");
-	await expect(progress(page)).toContainText("3 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 7 lines reviewed");
 	// The base is on the branch: a plain full diff of PS2, no comparison
 	// to count what is to read. The address names PS2 now.
 	await expect(toRead(page)).toHaveCount(0);
@@ -353,10 +353,10 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(boxes(coreS).first()).toBeChecked();
 	await boxes(coreS).last().click();
 	await expect(boxes(coreS).last()).not.toBeChecked();
-	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 7 lines reviewed");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await reloadClosed(page);
-	await expect(progress(page)).toContainText("2 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("4 / 7 lines reviewed");
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison target" }),
 	).toBeVisible();
@@ -369,7 +369,7 @@ test("View lands on the since view: the reworked and new clusters with their chi
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(1);
 	await expect(boxes(coreS)).not.toBeChecked();
@@ -390,7 +390,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await pushed(page, s, p);
 	await toast(page).getByRole("button", { name: "View" }).click();
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(utilS).filter({ hasText: "1 new" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "new" })).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	// Nothing left to read in util.ts: it closes (the page moves on).
 	await boxes(utilS).click();
@@ -402,7 +402,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	// The since view counts its two pieces; the new one is marked.
-	await expect(progress(page)).toContainText("1 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("1 / 3 lines reviewed");
 	// util.ts's first cluster carried into PS2: mark it by hand too (untick,
 	// tick), so PS2 holds the reviewer's own state for it.
 	await page.keyboard.press("Control+Shift+[");
@@ -416,7 +416,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 		utilS.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
-	await expect(progress(page)).toContainText("3 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 7 lines reviewed");
 	const refs = reviewRefs(s, p);
 
 	// Push 3 undoes util.ts's first cluster: gone since PS2.
@@ -427,8 +427,8 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await expect(
 		node(page, "ps2").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 gone" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "gone" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	const goneBlock = utilS.locator("tbody[data-gone]");
 	await expect(goneBlock).toHaveCount(1);
@@ -450,8 +450,8 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	// The since view counts its pieces: the gone one, to read. core.ts's
 	// reworked cluster, never reviewed in PS2 and unchanged since, is the
 	// full diff's (CAR-444).
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
+	await expect(toRead(page)).toHaveText(/2 to read/);
 	expect(reviewRefs(s, p)).toBe(refs);
 	await expectNoPageOverflow(page);
 
@@ -465,7 +465,7 @@ test("a gone cluster is a red block with its chip, markable on its own (reverted
 	await expect(page).toHaveURL(/ps=1/);
 	const note = page.getByTestId("read-only-note");
 	await expect(note).toContainText("PS1 · as reviewed · read-only");
-	await expect(progress(page)).toContainText("3 / 3 clusters reviewed");
+	await expect(progress(page)).toContainText("6 / 6 lines reviewed");
 	const coreS = fileSection(page, "src/core.ts");
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(2);
@@ -515,7 +515,7 @@ test("a file left unreviewed at PS1 and untouched since: a muted dot in the sinc
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
 	const utilS = fileSection(page, "src/util.ts");
 	const utilRow = (tree: Locator) =>
 		tree.getByRole("button", { name: /util\.ts/ });
@@ -571,7 +571,7 @@ test("the since view's move-on skips a file left unreviewed at PS1 and untouched
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
-	await expect(toRead(page)).toHaveText(/1 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
 	await coreS.getByRole("button", { name: "Expand file" }).click();
@@ -646,9 +646,9 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await toast(page).getByRole("button", { name: "View" }).click();
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 reworked" })).toBeVisible();
-	await expect(chips(utilS).filter({ hasText: "1 carried" })).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(chips(coreS).filter({ hasText: "reworked" })).toBeVisible();
+	await expect(chips(utilS).filter({ hasText: "carried" })).toBeVisible();
+	await expect(toRead(page)).toHaveText(/2 to read/);
 	await withTree(page, async (tree) => {
 		await expect(
 			tree.getByRole("button", { name: /core\.ts/ }).getByTestId("tree-eyes"),
@@ -670,7 +670,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(coreS).toBeVisible();
 	// The hidden file hides no piece: its only cluster is carried, not in
 	// the since view; the bar counts the since view's one piece.
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
 	// Unticking a carried mark makes the file need eyes again: marking
 	// starts PS2 first, then the file is back.
 	await withTree(page, async () => {
@@ -679,7 +679,7 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(utilS).toBeVisible();
 	await utilS.getByRole("button", { name: "Expand file" }).click();
 	await expect(utilS.getByTestId("since-empty")).toHaveText(
-		"Nothing to read since PS1 · 1 carried",
+		"Nothing to read since PS1",
 	);
 	await page.keyboard.press("Control+Shift+[");
 	await expect(boxes(utilS)).toHaveCount(1);
@@ -697,10 +697,10 @@ test("the tree's dots say which files need eyes; the needs-eyes filter hides ful
 	await expect(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
-	await expect(toRead(page)).toHaveText(/1 to read/);
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(toRead(page)).toHaveText(/2 to read/);
+	await expect(progress(page)).toContainText("0 / 2 lines reviewed");
 	await expect(utilS.getByTestId("since-empty")).toHaveText(
-		"Nothing to read since PS1 · 0 carried",
+		"Nothing to read since PS1",
 	);
 	await expect(utilS.getByText(/only in the full diff/)).toHaveCount(0);
 });
@@ -778,6 +778,239 @@ test("the since view's bar keeps its height from counting to counted (the meter'
 	);
 });
 
+/** Forty lines, all changed by the PR and all reworked by the push: long counts. */
+const LONG = "src/long.ts";
+const longLines = (tag: string) =>
+	Array.from({ length: 40 }, (_, i) => `const v${i} = "${tag}";`);
+const longFixture: PrOptions = {
+	base: { [LONG]: text(longLines("base")) },
+	files: [{ message: "PR change", files: { [LONG]: text(longLines("pr")) } }],
+};
+const longRework = {
+	message: "rework all",
+	files: { [LONG]: text(longLines("reworked")) },
+};
+
+/**
+ * Five-digit counts with Ignore whitespace's `~`: two 6000-line files the
+ * PR changes whole and the push reworks; the push also changes a file's
+ * whitespace only. With one of them reviewed in the since view it reads
+ * "12000 / 24000 ~ · 12000 to read": too long for a 360px line unless the
+ * phone shows it compact.
+ */
+const BIG_A = "src/big-a.ts";
+const BIG_B = "src/big-b.ts";
+const WS = "src/ws.ts";
+const bigLines = (tag: string) =>
+	Array.from({ length: 6000 }, (_, i) => `const v${i} = "${tag}";`);
+const bigFixture: PrOptions = {
+	base: {
+		[BIG_A]: text(bigLines("base")),
+		[BIG_B]: text(bigLines("base")),
+		[WS]: text(["function f() {", "  return 1;", "}"]),
+	},
+	files: [
+		{
+			message: "PR change",
+			files: { [BIG_A]: text(bigLines("pr")), [BIG_B]: text(bigLines("pr")) },
+		},
+	],
+};
+const bigRework = {
+	message: "rework all, reindent ws",
+	files: {
+		[BIG_A]: text(bigLines("reworked")),
+		[BIG_B]: text(bigLines("reworked")),
+		// Whitespace only: left out of the counts once it's ignored.
+		[WS]: text(["function f() {", "    return 1;", "}"]),
+	},
+};
+
+for (const view of ["since", "full"] as const) {
+	test(`the bar's counts landing move nothing below it, however long they read (${view === "since" ? "since view" : "full diff"}; CAR-523)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		// The narrowest phone the app supports (principle 5).
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const p = await pr(longFixture);
+		const s = await startCrb();
+		await openFiles(page, s.url, "Lines");
+		const section = fileSection(page, LONG);
+		await fileActionButton(section, "Mark remaining reviewed").click();
+		await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+		p.moveHead(longRework);
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		let asked = 0;
+		let passed = 0;
+		// Held from the reload on: the head's card asks too, and an answer
+		// the server already has would come with the head's view.
+		await page.route(REREVIEW, async (route) => {
+			asked++;
+			try {
+				await held;
+				await route.continue();
+			} finally {
+				passed++;
+			}
+		});
+		await page.reload();
+		await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+		await toast(page).getByRole("button", { name: "View" }).click();
+		await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+		const bar = progress(page);
+		if (view === "full") {
+			await page.keyboard.press("Control+Shift+[");
+			await expect(
+				node(page, "branch").getByRole("button", { name: "comparison base" }),
+			).toBeVisible();
+			// The full diff's counts, the comparison's "to read" spinning.
+			await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
+			await expect(
+				toRead(page).getByRole("status", {
+					name: "Counting what is to read",
+				}),
+			).toBeVisible();
+		} else {
+			await expect(bar).toHaveAttribute("aria-busy", "true");
+			await expect(bar.getByTestId("meter-skeleton")).toBeVisible();
+		}
+		await expect.poll(() => asked).toBeGreaterThan(0);
+		await page.evaluate(() => window.scrollTo(0, 0));
+		const pageBar = page.locator("[data-page-bar]");
+		const below = section.locator(":scope > header");
+		const boxOf = async (el: Locator) => {
+			const b = await el.boundingBox();
+			if (!b) throw new Error("not rendered");
+			return b;
+		};
+		const barBefore = await boxOf(pageBar);
+		const belowBefore = await boxOf(below);
+		release();
+		await expect.poll(() => passed).toBe(asked);
+		await page.unroute(REREVIEW);
+		await expect(bar).toHaveAttribute(
+			"aria-valuetext",
+			/, \d+ to read$/,
+			GIT_WAIT,
+		);
+		await expect(toRead(page)).toHaveText(/\d+ to read/);
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+		const barAfter = await boxOf(pageBar);
+		const belowAfter = await boxOf(below);
+		expect(barAfter.height - barBefore.height, "the bar's height").toBe(0);
+		expect(belowAfter.y - belowBefore.y, "the file below the bar").toBe(0);
+	});
+}
+
+test("the bar's counts landing move nothing below it, however long they read (since view, five digits with Ignore whitespace's ~; CAR-523)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.setTimeout(60_000); // a 24000-line diff, marked twice and counted
+	// The narrowest phone the app supports (principle 5).
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const p = await pr(bigFixture);
+	const s = await startCrb();
+	await openFiles(page, s.url, "Lines");
+	const section = fileSection(page, BIG_A);
+	for (const path of [BIG_A, BIG_B]) {
+		await fileActionButton(
+			fileSection(page, path),
+			"Mark remaining reviewed",
+		).click();
+		await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	}
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuenow",
+		"100",
+		GIT_WAIT,
+	);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await ignoreWhitespace(page, true);
+	p.moveHead(bigRework);
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
+	// One reworked file reviewed here: the counts have a reviewed part.
+	await fileActionButton(section, "Mark remaining reviewed").click();
+	const bar = progress(page);
+	await expect(bar).toHaveAttribute(
+		"aria-valuetext",
+		/12000 \/ 24000 lines reviewed, 12000 to read$/,
+		GIT_WAIT,
+	);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let asked = 0;
+	let passed = 0;
+	await page.route(REREVIEW, async (route) => {
+		asked++;
+		try {
+			await held;
+			await route.continue();
+		} finally {
+			passed++;
+		}
+	});
+	await page.reload();
+	await expect(bar).toHaveAttribute("aria-busy", "true", GIT_WAIT);
+	await expect(bar.getByTestId("meter-skeleton")).toBeVisible();
+	await expect.poll(() => asked).toBeGreaterThan(0);
+	await page.evaluate(() => window.scrollTo(0, 0));
+	const pageBar = page.locator("[data-page-bar]");
+	const below = section.locator(":scope > header");
+	const boxOf = async (el: Locator) => {
+		const b = await el.boundingBox();
+		if (!b) throw new Error("not rendered");
+		return b;
+	};
+	const barBefore = await boxOf(pageBar);
+	const belowBefore = await boxOf(below);
+	release();
+	await expect.poll(() => passed).toBe(asked);
+	await page.unroute(REREVIEW);
+	await expect(bar).toHaveAttribute(
+		"aria-valuetext",
+		/12000 \/ 24000 lines reviewed, 12000 to read$/,
+		GIT_WAIT,
+	);
+	await expect(bar.getByTestId("ws-left-out")).toBeVisible();
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	const barAfter = await boxOf(pageBar);
+	const belowAfter = await boxOf(below);
+	expect(barAfter.height - barBefore.height, "the bar's height").toBe(0);
+	expect(belowAfter.y - belowBefore.y, "the file below the bar").toBe(0);
+	await expectNoPageOverflow(page);
+	// A phone's line has room only for compact counts; the exact ones are a
+	// tap away. Wider screens show them as they are.
+	if (isMobile) {
+		await expect(bar).toContainText("12k / 24k");
+		await expect(toRead(page)).toHaveText("· 12k to read");
+		await toRead(page).locator("[data-compact]").tap();
+		await expect(
+			page
+				.locator("[role=tooltip]:not([hidden])")
+				.filter({ hasText: "12000 to read" }),
+		).toBeVisible();
+	} else {
+		await expect(bar).toContainText("12000 / 24000 lines reviewed");
+		await expect(toRead(page)).toHaveText("· 12000 to read");
+	}
+});
+
 test("an empty since view says so once the engine has answered, with a spinner until then", async ({
 	page,
 	pr,
@@ -803,6 +1036,8 @@ test("an empty since view says so once the engine has answered, with a spinner u
 		}
 	});
 	await toast(page).getByRole("button", { name: "View" }).click();
+	const pageBar = page.locator("[data-page-bar]");
+	let heldHeight = 0;
 	await expectLoadingThen({
 		...GIT_WAIT,
 		loading: toRead(page).getByRole("status", {
@@ -819,6 +1054,7 @@ test("an empty since view says so once the engine has answered, with a spinner u
 			await expect
 				.poll(() => asked, { message: "the hold saw the rereview call" })
 				.toBeGreaterThan(0);
+			heldHeight = (await pageBar.boundingBox())?.height ?? 0;
 			release();
 			// Unrouted mid-flight, the call would be let through by unroute and
 			// continue() would throw: let the held calls go first.
@@ -827,8 +1063,10 @@ test("an empty since view says so once the engine has answered, with a spinner u
 		},
 		result: page.getByTestId("since-empty-all"),
 	});
+	// The empty answer moves nothing below the bar either (CAR-523).
+	expect((await pageBar.boundingBox())?.height).toBe(heldHeight);
 	await expect(page.getByTestId("since-empty-all")).toHaveText(
-		"Nothing to read since PS1 · 3 carried",
+		"Nothing to read since PS1",
 	);
 	// The since view's own empty state, never the full diff's numbers.
 	await expect(progress(page)).toHaveText("Nothing to read");
@@ -1299,7 +1537,7 @@ test("the head connector's card spins in its to-read slot until the engine answe
 			await expect.poll(() => passed).toBe(asked);
 			await page.unroute(REREVIEW);
 		},
-		result: card(page).getByText("1 new commit · 2 files, 2 clusters to read"),
+		result: card(page).getByText("1 new commit · 2 files to read"),
 	});
 	await expect(conn).toHaveAttribute("data-tone", "warn");
 });
@@ -2877,7 +3115,7 @@ test("the verdict tab says what changed since your approval, with the patch set'
 		GIT_WAIT,
 	);
 	await expect(card.getByTestId("verdict-since")).toHaveText(
-		"Since then: 1 commit · 2 files · 1 reworked, 1 new cluster",
+		"Since then: 1 commit · 2 files",
 	);
 	// No patch set on the head yet: no meter; the verdict would start it.
 	await expect(card.getByTestId("verdict-since-meter")).toHaveCount(0);
@@ -2921,11 +3159,12 @@ test("the verdict tab says what changed since your approval, with the patch set'
 	expect(reviewRefs(s, p)).toContain("/patchsets/2 ");
 	await page.getByRole("link", { name: "Final Verdict" }).click();
 	await expect(card.getByTestId("verdict-since-meter")).toHaveText(
-		/\d+ \/ \d+ on PS2/,
+		/\d+ \/ \d+ (lines?|files?) on PS2/,
 		GIT_WAIT,
 	);
+	// No cluster counts (CAR-532): commits and files.
 	await expect(card.getByTestId("verdict-since")).toContainText(
-		"1 reworked, 1 new cluster",
+		"1 commit · 2 files",
 	);
 
 	await approve.click();
@@ -3003,16 +3242,11 @@ test("a push that only re-indents: the verdict's since line counts it with Ignor
 	);
 	const card = verdictCard(page);
 	const since = card.getByTestId("verdict-since");
-	await expect(since).toHaveText(
-		"Since then: 1 commit · 1 file · 1 new cluster",
-		GIT_WAIT,
-	);
+	await expect(since).toHaveText("Since then: 1 commit · 1 file", GIT_WAIT);
 	await ignoreWhitespace(page, true);
 	await expect(since).toHaveText("Since then: 1 commit");
 	await ignoreWhitespace(page, false);
-	await expect(since).toHaveText(
-		"Since then: 1 commit · 1 file · 1 new cluster",
-	);
+	await expect(since).toHaveText("Since then: 1 commit · 1 file");
 });
 
 test("a new thread on the viewed head starts PS2 and the page follows: the PS2 dot, up to date, PS1 read-only", async ({
@@ -3106,7 +3340,7 @@ test("the since line spins while the engine computes, never says nothing or 0, t
 		result: card.locator('[data-testid="verdict-since"][data-state="changed"]'),
 	});
 	await expect(card.getByTestId("verdict-since")).toHaveText(
-		"Since then: 1 commit · 2 files · 1 reworked, 1 new cluster",
+		"Since then: 1 commit · 2 files",
 	);
 });
 
@@ -3178,7 +3412,7 @@ async function piecesSince(
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	const since = fileSection(page, PIECES);
-	await expect(toRead(page)).toHaveText(/5 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/14 to read/, GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	// Three pieces of the block, the removal inside the merged cluster, the revert.
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
@@ -3290,7 +3524,7 @@ test("a removal-only piece inside a cluster is markable, chipped removed, and ma
 	// Ticking the removal piece marks the merged cluster: reviewed in the full diff.
 	await all.nth(3).click();
 	await expect(all.nth(3)).toBeChecked();
-	await expect(toRead(page)).toHaveText(/4 to read/);
+	await expect(toRead(page)).toHaveText(/8 to read/);
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await toFullDiff(page);
 	const full = fileSection(page, PIECES);
@@ -3303,10 +3537,10 @@ test("a removal-only piece inside a cluster is markable, chipped removed, and ma
 	await toSince(page);
 	await all.nth(4).click();
 	await expect(all.nth(4)).toBeChecked();
-	await expect(toRead(page)).toHaveText(/3 to read/);
+	await expect(toRead(page)).toHaveText(/6 to read/);
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await reloadClosed(page);
-	await expect(toRead(page)).toHaveText(/3 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/6 to read/, GIT_WAIT);
 	await since.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(since)).toHaveCount(5, GIT_WAIT);
 	await expect(boxes(since).nth(4)).toBeChecked();
@@ -3324,12 +3558,12 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	const since = await piecesSince(page, s, p);
 	const all = boxes(since);
 	// Five pieces: the block's three, the merged cluster's removal, the revert.
-	await expect(progress(page)).toContainText("0 / 5 clusters reviewed");
-	await expect(toRead(page)).toHaveText(/5 to read/);
+	await expect(progress(page)).toContainText("0 / 14 lines reviewed");
+	await expect(toRead(page)).toHaveText(/14 to read/);
 	const fileMeter = since.getByRole("progressbar", { name: "File progress" });
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
-		/0 of 5 clusters reviewed/,
+		/0 of 14 lines reviewed/,
 	);
 	const connectorSays = async (text: string) => {
 		const conn = page.getByTestId("ps-conn-ps2");
@@ -3342,26 +3576,26 @@ test("the since view counts its pieces: marking a reverted piece, then a piece o
 	await all.nth(4).click();
 	await expect(all.nth(4)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("1 / 5 clusters reviewed");
-	await expect(toRead(page)).toHaveText(/4 to read/);
+	await expect(progress(page)).toContainText("2 / 14 lines reviewed");
+	await expect(toRead(page)).toHaveText(/12 to read/);
 	await expect(fileMeter).toHaveAttribute(
 		"aria-valuetext",
-		/1 of 5 clusters reviewed/,
+		/2 of 14 lines reviewed/,
 	);
-	await connectorSays("1 file, 4 clusters to read");
+	await connectorSays("1 file to read");
 
 	// One piece of the three-piece cluster.
 	await all.nth(0).click();
 	await expect(all.nth(0)).toBeChecked();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 5 clusters reviewed");
-	await expect(toRead(page)).toHaveText(/3 to read/);
-	await connectorSays("1 file, 3 clusters to read");
+	await expect(progress(page)).toContainText("4 / 14 lines reviewed");
+	await expect(toRead(page)).toHaveText(/10 to read/);
+	await connectorSays("1 file to read");
 
-	// The full diff counts the snapshot's clusters: two, none reviewed, the
-	// block's mixed.
+	// The full diff counts the snapshot's lines: the block's partly
+	// reviewed, its box mixed.
 	await toFullDiff(page);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText("14 / 17 lines reviewed");
 	const full = fileSection(page, PIECES);
 	await expect(boxes(full).first()).toHaveAttribute("aria-checked", "mixed");
 	await expectNoPageOverflow(page);
@@ -3652,8 +3886,8 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	).toBeVisible();
 	const extra = fileSection(page, "src/extra.ts");
 	await expect(extra).toHaveAttribute("data-gone-file", "src/extra.ts");
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
-	await expect(toRead(page)).toHaveText(/1 to read/);
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
+	await expect(toRead(page)).toHaveText(/3 to read/);
 	await expectNoPageOverflow(page);
 
 	// ✓ on the closed header: every piece reviewed, the counts move.
@@ -3663,7 +3897,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	await review.click();
 	await expect(fileActionButton(extra, "Unmark reviewed")).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("1 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("3 / 3 lines reviewed");
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await extra.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(extra)).toHaveCount(1, GIT_WAIT);
@@ -3672,7 +3906,7 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 	// Reset, then ⊘: every piece crossed off.
 	await resetFile(page, extra, "Unmark reviewed");
 	await expect(boxes(extra)).not.toBeChecked();
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
 	const cross = fileActionButton(extra, "Cross off file");
 	await clicksReady(page, cross);
 	await cross.click();
@@ -3737,8 +3971,8 @@ test("a file undone since the last review shows no chip for a zero count: none f
 	const done = fileSection(page, "done.txt");
 	await expect(notes).toHaveAttribute("data-gone-file", "notes.txt", GIT_WAIT);
 	await expect(done).toHaveAttribute("data-gone-file", "done.txt");
-	// The reviewed edit undone: "1 gone".
-	await expect(chips(done)).toHaveText(["1 gone"]);
+	// The reviewed edit undone: "gone", no count of clusters (CAR-532).
+	await expect(chips(done)).toHaveText(["gone"]);
 	// The full diff's header splash, here too (principle 9; CAR-388): its
 	// band across the header, the text over both.
 	await expect(done.locator("header").getByTestId("splash")).toHaveAttribute(
@@ -3781,7 +4015,7 @@ test("in the since view, marking a file's last cluster keeps it open while a rev
 	).toBeVisible();
 	const coreS = fileSection(page, "src/core.ts");
 	const utilS = fileSection(page, "src/util.ts");
-	await expect(chips(coreS).filter({ hasText: "1 gone" })).toBeVisible();
+	await expect(chips(coreS).filter({ hasText: "gone" })).toBeVisible();
 	await expand(page, "src/core.ts");
 	const gone = coreS.locator("tbody[data-gone]");
 	await expect(gone).toHaveCount(1);
@@ -3874,7 +4108,7 @@ async function moveOnSince(page: Page, s: Crb, p: Pr) {
 		"data-gone-file",
 		"src/extra.ts",
 	);
-	await expect(toRead(page)).toHaveText(/3 to read/);
+	await expect(toRead(page)).toHaveText(/7 to read/);
 }
 
 /** A file a move-on opened: its lines in, it takes marks. */
@@ -4036,8 +4270,8 @@ async function grownSince(
 	).toBeVisible();
 	// Two pieces; the blank, unchanged since PS1, carried its mark there:
 	// nothing else to read.
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/5 to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText("0 / 5 lines reviewed");
 	const since = await expand(page, GROWN);
 	await expect(boxes(since)).toHaveCount(2, GIT_WAIT);
 	return since;
@@ -4074,7 +4308,7 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 
 	// The full diff: the grown cluster reviewed whole, never mixed.
 	await toFullDiff(page);
@@ -4093,8 +4327,8 @@ test("a cluster grown since PS1 around a line reviewed then: the line carries re
 	// the lines that replaced them, CAR-429); the blank, unchanged since
 	// PS1, is the full diff's alone (CAR-444).
 	await toSince(page);
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 2 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/[1-9]\d* to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText(/\b0 \/ [1-9]\d* lines reviewed/);
 });
 
 test("ticking the shown pieces of a grown cluster keeps the blank's carry: the full diff still says 1 carried, done or not (CAR-333)", async ({
@@ -4118,7 +4352,7 @@ test("ticking the shown pieces of a grown cluster keeps the blank's carry: the f
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	// The last unread line ticked: reviewed, and the blank still carried.
 	await toFullDiff(page);
 	await full.getByRole("button", { name: "Expand file" }).click();
@@ -4145,7 +4379,7 @@ test("the since view's Mark remaining reviewed marks only what it shows: the bla
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	await toFullDiff(page);
 	const full = fileSection(page, GROWN);
 	await full.getByRole("button", { name: "Expand file" }).click();
@@ -4205,10 +4439,10 @@ test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking th
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	await expect(
 		since.getByRole("progressbar", { name: "File progress" }),
-	).toContainText("2 / 2 clusters");
+	).toHaveAttribute("aria-valuetext", /^done\b/);
 	await toFullDiff(page);
 	const full = fileSection(page, GROWN);
 	// Closed in the since view, so closed here: open it.
@@ -4221,6 +4455,64 @@ test("a line crossed off in PS1 stays crossed off in a grown cluster: ticking th
 	await expect(
 		full.locator('[data-testid="diff-line"][data-new-no="4"]'),
 	).toHaveAttribute("data-reviewed", "true");
+});
+
+test("a cluster crossed off in PS1 and carried in part shows partly crossed off in the full diff; its box crosses off the rest, never reviews (CAR-513)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const since = await grownSince(page, pr, startCrb, "cross");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	// The blank carried its cross-off; the rest is new: partly crossed off.
+	const rest = full.getByRole("checkbox", { name: "Cross off the rest" });
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	await expect(boxes(full)).toHaveCount(0);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	await rest.hover();
+	await expect(page.getByRole("tooltip")).toHaveText(
+		/^Partly crossed off: 1 of \d+ lines$/,
+	);
+	await rest.click();
+	// Crossed off whole, which finishes the file: it closes.
+	await expect(full.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	// Every cluster crossed off, none reviewed.
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/crossed off, 0 reviewed/,
+	);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	const undo = full.getByRole("checkbox", { name: "Undo cross-off" });
+	await expect(undo).toHaveCount(1);
+	for (const row of await full
+		.locator('[data-testid="diff-line"]:not([data-kind="context"])')
+		.all()) {
+		await expect(row).toHaveAttribute("data-crossed", "true");
+		await expect(row).not.toHaveAttribute("data-reviewed");
+	}
+	// A reload reads the same from the stored marks.
+	await reloadClosed(page);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(undo).toHaveCount(1, GIT_WAIT);
+	// The since view: the constant's piece crossed off with it; the edited
+	// lines' piece also shows PS1's lines they replace, the since view's
+	// own (CAR-429), so it stays to read there. Nothing reads reviewed.
+	await toSince(page);
+	// Open as the full diff left it, or closed: open it.
+	const toggle = since.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	await expect(toggle).toBeVisible();
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await expect(
+		since.getByRole("checkbox", { name: "Undo cross-off" }),
+	).toHaveCount(1);
+	await expect(boxes(since)).toHaveCount(1);
+	await expect(since.getByRole("checkbox", { checked: true })).toHaveCount(0);
 });
 
 /**
@@ -4291,8 +4583,8 @@ test("the since view shows only what changed since PS1: a line left unreviewed t
 		node(page, "ps1").getByRole("button", { name: "comparison base" }),
 	).toBeVisible();
 	// The engine's answer is in: only PS2's own changes to read.
-	await expect(toRead(page)).toHaveText(/4 to read/, GIT_WAIT);
-	await expect(progress(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(toRead(page)).toHaveText(/6 to read/, GIT_WAIT);
+	await expect(progress(page)).toContainText("0 / 6 lines reviewed");
 	const since = await expand(page, RESULT);
 	await expect(
 		since.locator('[data-testid="diff-line"][data-new-no="9"]'),
@@ -4538,7 +4830,7 @@ test("the first tick on the viewed head starts PS2 of that snapshot: the since v
 		since.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	await expect(progress(page)).toContainText("2 / 2 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 });
 
 test("the first tick on the viewed head starts PS2 of that snapshot: a thread traced from PS1 stays on its line while PS2's placements are read, so no row moves under the pointer (CAR-208)", async ({
@@ -5369,7 +5661,13 @@ test("a mode change reverted since the last review is gone with its label, to re
 	const run = fileSection(page, "bin/run.sh");
 	await expect(run).toHaveAttribute("data-gone-file", "bin/run.sh", GIT_WAIT);
 	await expect(toRead(page)).toHaveText(/1 to read/);
-	await expect(progress(page)).toContainText("0 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
+	// No lines to count, yet never finished: 0%, and the sign says what is
+	// left (principle 2, CAR-532).
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "0");
+	await expect(
+		page.locator("[data-page-bar]").getByTestId("hidden-left"),
+	).toHaveAccessibleName("1 file left");
 	await expect(page.getByTestId("since-empty-all")).toHaveCount(0);
 	await run.getByRole("button", { name: "Expand file" }).click();
 	const level = run.getByTestId("since-file-level");
@@ -5641,8 +5939,11 @@ test("a file back to the base's version since PS1 (gone from the full diff): its
 			.getByTestId("agent-not-in-comparison")
 			.filter({ hasText: "Why was this here?" }),
 	).toBeVisible(GIT_WAIT);
+	// The address named the gone file open (CAR-515): the reload opens it.
 	const again = fileSection(page, BACK);
-	await again.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		again.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
 	const ownAgain = again.locator(
 		'tr[data-testid="diff-line"][data-kind="del"][data-old-no="3"]',
 	);
@@ -5708,7 +6009,7 @@ test("marks carried into PS2 carry on to PS3: the block PS1 reviewed and PS2 edi
 	await page.reload();
 	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
 	await toast(page).getByRole("button", { name: "View" }).click();
-	await expect(toRead(page)).toHaveText(/2 to read/, GIT_WAIT);
+	await expect(toRead(page)).toHaveText(/4 to read/, GIT_WAIT);
 	await coreS.getByRole("button", { name: "Expand file" }).click();
 	await expect(boxes(coreS)).toHaveCount(2, GIT_WAIT);
 	await boxes(coreS).nth(0).click();
@@ -5766,4 +6067,128 @@ test("marks carried into PS2 carry on to PS3: the block PS1 reviewed and PS2 edi
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
 	await page.reload();
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+});
+
+/*
+ * A gone file's number is its place after the comparison's files
+ * (target.files.length + i), so another base numbers them otherwise:
+ * the gone file open isn't carried to whichever gone file takes its
+ * number there (CAR-515).
+ */
+const GONE_A = "src/a-gone.ts";
+const GONE_B = "src/b-gone.ts";
+const KEEP = "src/keep.ts";
+const goneLines = Array.from({ length: 6 }, (_, i) => `line ${i + 1}`);
+
+/**
+ * PS1 changes A and B, PS2 puts A back and changes B again, PS3 puts B
+ * back; all marked. Shown at the head since PS1: A and B gone (numbers 1,
+ * 2); since PS2, B alone (number 1).
+ */
+async function goneAB(
+	page: Page,
+	pr: (o: PrOptions) => Promise<Pr>,
+	startCrb: () => Promise<Crb>,
+) {
+	const base = {
+		[KEEP]: text(goneLines),
+		[GONE_A]: text(goneLines),
+		[GONE_B]: text(goneLines),
+	};
+	const p = await pr({
+		base,
+		files: [
+			{
+				message: "ps1",
+				files: {
+					[KEEP]: edit(goneLines, { 2: "keep 2 changed" }),
+					[GONE_A]: edit(goneLines, { 3: "a 3 changed" }),
+					[GONE_B]: edit(goneLines, { 3: "b 3 changed" }),
+				},
+			},
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	for (const path of [GONE_A, GONE_B, KEEP]) {
+		const button = fileActionButton(
+			fileSection(page, path),
+			"Mark remaining reviewed",
+		);
+		await clicksReady(page, button);
+		await button.click();
+		await expect(
+			fileActionButton(fileSection(page, path), "Unmark reviewed"),
+		).toBeVisible();
+	}
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS2: A back to the base; B changed again, and marked.
+	p.moveHead({
+		message: "ps2",
+		files: {
+			[GONE_A]: text(goneLines),
+			[GONE_B]: edit(goneLines, { 3: "b 3 changed again" }),
+		},
+	});
+	await startNext(page, 2, GONE_B);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS3: B back to the base. Since PS1, A and B are gone (numbers 1, 2);
+	// since PS2, B alone (number 1).
+	p.moveHead({ message: "ps3", files: { [GONE_B]: text(goneLines) } });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await baseOn(page, "ps1", "[");
+}
+
+test("another base doesn't open the gone file that takes the open one's number (CAR-515)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// Three patch sets marked and four comparisons, each waiting on the
+	// engine's git work: past the default timeout on a loaded machine.
+	test.slow();
+	await goneAB(page, pr, startCrb);
+	const a = fileSection(page, GONE_A);
+	await expect(a).toHaveAttribute("data-gone-file", GONE_A, GIT_WAIT);
+	await expect(fileSection(page, GONE_B)).toHaveAttribute(
+		"data-gone-file",
+		GONE_B,
+	);
+	await a.getByRole("button", { name: "Expand file" }).click();
+	await expect(a.getByRole("button", { name: "Collapse file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_A);
+
+	await baseOn(page, "ps2", "]");
+	const b = fileSection(page, GONE_B);
+	await expect(b).toHaveAttribute("data-gone-file", GONE_B, GIT_WAIT);
+	await expect(fileSection(page, GONE_A)).toHaveCount(0);
+	await expect(b.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") !== GONE_B);
+});
+
+test("another base keeps the open gone file open at its new number (CAR-515)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// As above: three patch sets marked and four comparisons.
+	test.slow();
+	await goneAB(page, pr, startCrb);
+	const b = fileSection(page, GONE_B);
+	await expect(b).toHaveAttribute("data-gone-file", GONE_B, GIT_WAIT);
+	await b.getByRole("button", { name: "Expand file" }).click();
+	await expect(b.getByRole("button", { name: "Collapse file" })).toBeVisible();
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_B);
+
+	// Since PS2, B is number 1 (it was 2): still the one open.
+	await baseOn(page, "ps2", "]");
+	await expect(fileSection(page, GONE_A)).toHaveCount(0, GIT_WAIT);
+	const bAgain = fileSection(page, GONE_B);
+	await expect(
+		bAgain.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(bAgain.getByTestId("diff-line").first()).toBeVisible(GIT_WAIT);
+	await expect(page).toHaveURL((u) => u.searchParams.get("path") === GONE_B);
 });

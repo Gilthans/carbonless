@@ -533,7 +533,7 @@ test("after a push a carried mark reads Inconclusive review, yellow and counted 
 	await expect
 		.poll(async () => (await counts(page))[0])
 		.toBe(reviewedBefore + carried);
-	await chooseUnit(page, "Clusters");
+	await chooseUnit(page, "Lines");
 });
 
 test("loading: the bar counts nothing until the artifacts answer, a busy bar meanwhile, never a count without them", async ({

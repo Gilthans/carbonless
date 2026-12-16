@@ -26,10 +26,10 @@ const toRead = (files: number, clusters: number, gone = 0) => ({
 describe("connectorLine", () => {
 	it("appended commits: the count, then what there is to read", () => {
 		expect(connectorLine(shape(), toRead(2, 5))).toBe(
-			"3 new commits · 2 files, 5 clusters to read",
+			"3 new commits · 2 files to read",
 		);
 		expect(connectorLine(shape({ commits: 1 }), toRead(1, 1))).toBe(
-			"1 new commit · 1 file, 1 cluster to read",
+			"1 new commit · 1 file to read",
 		);
 		expect(connectorLine(shape(), toRead(0, 0))).toBe(
 			"3 new commits · nothing new",
@@ -48,9 +48,9 @@ describe("connectorLine", () => {
 				shape({ code: "S4b", conflicts: ["a.ts", "b.ts"] }),
 				toRead(2, 4),
 			),
-		).toBe("Rebased, 2 files had conflicts · 2 files, 4 clusters to read");
+		).toBe("Rebased, 2 files had conflicts · 2 files to read");
 		expect(connectorLine(shape({ code: "S4c" }), toRead(1, 2))).toBe(
-			"Rebased · 1 file, 2 clusters to read",
+			"Rebased · 1 file to read",
 		);
 	});
 	it("a base merged in, a squash", () => {
@@ -59,20 +59,20 @@ describe("connectorLine", () => {
 		);
 		expect(
 			connectorLine(shape({ code: "S3", conflicts: ["x"] }), toRead(1, 3)),
-		).toBe("Base merged in, 1 file had conflicts · 1 file, 3 clusters to read");
+		).toBe("Base merged in, 1 file had conflicts · 1 file to read");
 		expect(connectorLine(shape({ code: "S5" }), toRead(0, 0))).toBe(
 			"Squashed, nothing new",
 		);
 		expect(connectorLine(shape({ code: "S5" }), toRead(1, 1))).toBe(
-			"Squashed · 1 file, 1 cluster to read",
+			"Squashed · 1 file to read",
 		);
 	});
 	it("the head moved back: the reviewed clusters gone", () => {
 		expect(connectorLine(shape({ code: "S6" }), toRead(0, 0, 4))).toBe(
-			"Head moved back: 4 reviewed clusters gone",
+			"Head moved back: reviewed code gone",
 		);
 		expect(connectorLine(shape({ code: "S6" }), toRead(0, 0, 1))).toBe(
-			"Head moved back: 1 reviewed cluster gone",
+			"Head moved back: reviewed code gone",
 		);
 		expect(connectorLine(shape({ code: "S6" }), toRead(0, 0, 0))).toBe(
 			"Head moved back, nothing gone",
@@ -81,7 +81,7 @@ describe("connectorLine", () => {
 	});
 	it("retargeted, to the new base branch when known", () => {
 		expect(connectorLine(shape({ code: "S7" }), toRead(1, 2), "main")).toBe(
-			"Retargeted to main · 1 file, 2 clusters to read",
+			"Retargeted to main · 1 file to read",
 		);
 		expect(connectorLine(shape({ code: "S7" }), null)).toBe("Retargeted");
 	});
@@ -91,7 +91,7 @@ describe("connectorLine", () => {
 				shape({ code: "S4c", virtualRebase: "unrelated", virtualHead: null }),
 				toRead(9, 41),
 			),
-		).toBe("Rebased, no interdiff · 9 files, 41 clusters to read");
+		).toBe("Rebased, no interdiff · 9 files to read");
 	});
 });
 
@@ -128,7 +128,7 @@ describe("toReadCounts (CAR-247)", () => {
 	it("leaves whitespace-only clusters, and a file of nothing else, out when on", () => {
 		expect(toReadCounts(toReadWs, true)).toEqual({ files: 1, clusters: 1 });
 		expect(connectorLine(shape(), toReadCounts(toReadWs, true))).toBe(
-			"3 new commits · 1 file, 1 cluster to read",
+			"3 new commits · 1 file to read",
 		);
 	});
 	it("reads nothing new when every cluster is whitespace-only", () => {

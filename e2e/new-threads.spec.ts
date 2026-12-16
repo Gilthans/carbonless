@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
-import type { Scenario } from "../test/fake-gh/scenario";
+import { release, type Scenario } from "../test/fake-gh/scenario";
 import { expectNoPageOverflow, fileSection, openFiles } from "./files-ui";
 import { expect, type Pr, type PrOptions, test } from "./fixtures";
 
@@ -201,6 +201,39 @@ test("select a span and comment: it posts, and the span is painted after a reloa
 		)
 		.toBe("name.trim()");
 	await expect(row(again, "RIGHT", 3)).toHaveAttribute("data-commented", "");
+});
+
+test("a comment on its way shows the viewer's GitHub avatar, not their initial (CAR-529)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const avatar = "https://avatars.example/Octo_Cat";
+	p.editScenario((sc) => {
+		sc.user = { login: "Octo_Cat", avatarUrl: avatar };
+	});
+	const s = await startCrb();
+	const section = await openFile(page, s.url, GREET);
+	await selectText(page, GREET, 3, 16, 27);
+	await bar(page).getByRole("button", { name: "Comment" }).click();
+	const composer = section.getByTestId("new-thread");
+	const box = composer.getByRole("textbox", { name: "Comment" });
+	await box.fill("Whose face is this?");
+	// Held at GitHub: the comment shows as sending, under its author.
+	p.editScenario((sc) => {
+		sc.hold = ["comment"];
+	});
+	await box.press("Control+Enter");
+	const sending = composer.getByTestId("new-thread-sending");
+	await expect(sending.getByTestId("avatar")).toHaveAttribute("src", avatar);
+	await expect(sending.getByTestId("avatar-fallback")).toHaveCount(0);
+	release(p.scenarioPath, "comment");
+	await expect(
+		section
+			.getByTestId("files-thread")
+			.filter({ hasText: "Whose face is this?" }),
+	).toBeVisible();
 });
 
 test("pick lines by their numbers and comment on them", async ({

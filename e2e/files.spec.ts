@@ -18,7 +18,9 @@ import {
 	resetFile,
 	sideBySide,
 	splashOffenders,
+	tapHeight,
 	treeNumbers,
+	unitPicker,
 	withTree,
 } from "./files-ui";
 import {
@@ -29,6 +31,18 @@ import {
 	reviewPage,
 	test,
 } from "./fixtures";
+
+/** No per-file progress icon (CAR-533), in a tree row or a file header. */
+async function expectNoProgressIcon(where: Locator) {
+	for (const name of ["not started", "partly done", "done", "crossed off"]) {
+		await expect(where.getByRole("img", { name, exact: true })).toHaveCount(0);
+	}
+	// Nor the header's decorative glyph (hovered for the summary; the
+	// header's actions draw their own ⊘ and ✓).
+	await expect(
+		where.locator("span.cursor-help[aria-hidden]", { hasText: /^[○◐✓⊘]$/ }),
+	).toHaveCount(0);
+}
 
 const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
@@ -95,41 +109,62 @@ test("checking a cluster updates file and overall progress", async ({
 	await expect(boxes).toHaveCount(2);
 	await boxes.first().click();
 	await expect(boxes.first()).toBeChecked();
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
-	await expect(bar).toContainText("1 / 4 clusters reviewed");
-	await expect(fileProgress(section)).toContainText("1 / 2 clusters");
-	await withTree(page, (tree) =>
-		expect(treeNumbers(tree, /core\.ts/)).toHaveText(
-			"1 of 2 clusters reviewed",
-		),
-	);
-
-	// Every count follows the unit.
-	await chooseUnit(page, "Lines");
-	await expect(bar).toContainText("3 / 7 lines reviewed");
+	// The first cluster: line 5 became two, three changed lines of seven.
 	await expect(bar).toHaveAttribute("aria-valuenow", "42");
+	await expect(bar).toContainText("3 / 7 lines reviewed");
 	await expect(fileProgress(section)).toContainText("3 / 5 lines");
 	await withTree(page, (tree) =>
 		expect(treeNumbers(tree, /core\.ts/)).toHaveText("3 of 5 lines reviewed"),
 	);
+	// No cluster count anywhere (CAR-532).
+	await expect(bar).not.toContainText("cluster");
+	await expect(fileProgress(section)).not.toContainText("cluster");
+
+	// Every count follows the unit.
 	await chooseUnit(page, "Files");
 	await expect(bar).toContainText("0 / 3 files reviewed");
 	await expect(fileProgress(section)).toContainText("0 / 1");
-	await chooseUnit(page, "Clusters");
+	await chooseUnit(page, "Lines");
 
 	// Undo, and the state survives a reload.
 	await boxes.first().click();
 	await expect(bar).toHaveAttribute("aria-valuenow", "0");
 	await boxes.last().click();
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(bar).toHaveAttribute("aria-valuenow", "28");
 	// Shown at once, stored after: reloading sooner leaves it unsaved.
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	await chooseUnit(page, "Files");
 	await page.reload();
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect(progress(page)).toContainText("0 / 3 files reviewed");
 	// The unit is remembered.
-	await expect(
-		page.getByRole("radio", { name: "Clusters", exact: true }),
-	).toBeChecked();
+	await expect(unitPicker(page)).toHaveValue("files");
+	await chooseUnit(page, "Lines");
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "28");
+});
+
+test("a Clusters unit kept from before opens on Lines; the picker offers Lines and Files only (CAR-532)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	await page.addInitScript(() => {
+		try {
+			localStorage.setItem("crb.files.unit", "clusters");
+		} catch {
+			// No storage: the default is lines anyway.
+		}
+	});
+	await page.goto(reviewPage(s.url, "files"));
+	const bar = progress(page);
+	await expect(bar).toContainText("0 / 7 lines reviewed");
+	await expect(unitPicker(page)).toHaveValue("lines");
+	await expect(unitPicker(page).getByRole("option")).toHaveText([
+		"Lines",
+		"Files",
+	]);
+	await expect(bar).not.toContainText("cluster");
 });
 
 test("the page meter is a row of flags that follows the counts", async ({
@@ -162,14 +197,14 @@ test("the page meter is a row of flags that follows the counts", async ({
 		.getByRole("checkbox", { name: "Mark cluster reviewed" })
 		.first()
 		.click();
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
-	// A quarter, rounded to nearest (a half down), at least one green; the
-	// rest to do. The count follows the meter's width, so the expected row
-	// is worked out from each read.
+	await expect(bar).toHaveAttribute("aria-valuenow", "42");
+	// Three lines of seven, rounded to nearest (a half down), at least one
+	// green; the rest to do. The count follows the meter's width, so the
+	// expected row is worked out from each read.
 	await expect
 		.poll(async () => {
 			const f = await meterFlags(page);
-			const green = Math.max(1, Math.ceil(f.length / 4 - 0.5));
+			const green = Math.max(1, Math.ceil((f.length * 3) / 7 - 0.5));
 			return (
 				f.length >= 3 &&
 				f.every((kind, i) => kind === (i < green ? "reviewed" : "todo"))
@@ -179,7 +214,7 @@ test("the page meter is a row of flags that follows the counts", async ({
 
 	// Crossing off the rest of the file: its cluster is a hatched flag at the end.
 	await fileAction(section, "Cross off file");
-	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	await expect(bar).toContainText("3 / 5 lines reviewed");
 	await expect
 		.poll(async () => {
 			const f = await meterFlags(page);
@@ -232,12 +267,12 @@ test("the page meter fills flag by flag after a mark, the value at once", async 
 		.first();
 	await expect(box).toBeVisible();
 	const n = (await meterFlags(page)).length;
-	const green = Math.max(1, Math.ceil(n / 4 - 0.5));
+	const green = Math.max(1, Math.ceil((n * 3) / 7 - 0.5));
 	// Only the test moves the page's clock from here.
 	await page.clock.pauseAt(Date.now() + 1_000);
 	await box.click();
 	// The value is there at once; the flags have only begun.
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(bar).toHaveAttribute("aria-valuenow", "42");
 	expect(await greenNow(page)).toBe(1);
 	// Midway (two steps): some filled, not all.
 	await page.clock.runFor(100);
@@ -264,17 +299,18 @@ test("the page meter shows its state at once on load and with reduced motion", a
 		name: "Mark cluster reviewed",
 	});
 	await boxes.first().click();
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(bar).toHaveAttribute("aria-valuenow", "42");
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// Three lines of seven.
 	const quarter = Math.max(
 		1,
-		Math.ceil((await meterFlags(page)).length / 4 - 0.5),
+		Math.ceil(((await meterFlags(page)).length * 3) / 7 - 0.5),
 	);
 	await expect.poll(() => greenNow(page)).toBe(quarter);
 
 	// Load: straight to the stored state, no steps on the way.
 	await page.reload();
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", "25");
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "42");
 	await expect.poll(() => greenNow(page)).toBe(quarter);
 	expect(await greenSeen(page)).toEqual([quarter]);
 
@@ -283,10 +319,11 @@ test("the page meter shows its state at once on load and with reduced motion", a
 	const expandAgain = section.getByRole("button", { name: "Expand file" });
 	if (await expandAgain.isVisible()) await expandAgain.click();
 	await boxes.last().click();
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", "50");
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "71");
+	// Five lines of seven.
 	const half = Math.max(
 		1,
-		Math.ceil((await meterFlags(page)).length / 2 - 0.5),
+		Math.ceil(((await meterFlags(page)).length * 5) / 7 - 0.5),
 	);
 	await expect.poll(() => greenNow(page)).toBe(half);
 	expect(await greenSeen(page)).toEqual([quarter, half]);
@@ -305,15 +342,15 @@ test("cross off a file without a reason", async ({ page, pr, startCrb }) => {
 	await withTree(page, async (tree) => {
 		const entry = tree.getByRole("button", { name: /new\.md/ });
 		await expect(entry.locator("s")).toHaveText("new.md");
-		await expect(entry.getByRole("img", { name: "crossed off" })).toBeVisible();
+		// No progress icon (CAR-533): the strike and the tag say it.
+		await expectNoProgressIcon(entry);
 	});
 	await expect(page.getByText(/Crossed off, not reviewed/)).toHaveCount(0);
 	const bar = progress(page);
 	await expect(bar).toHaveAttribute("aria-valuenow", "0");
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 7 lines reviewed");
 	await chooseUnit(page, "Files");
 	await expect(bar).toContainText("0 / 2 files reviewed");
-	await chooseUnit(page, "Clusters");
 
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(
@@ -335,22 +372,24 @@ test("crossing off keeps reviewed clusters, and undoing leaves clusters unreview
 		.getByRole("checkbox", { name: "Mark cluster reviewed" })
 		.first()
 		.click();
-	await expect(bar).toContainText("1 / 4 clusters reviewed");
+	await expect(bar).toContainText("3 / 7 lines reviewed");
 
 	// The cluster already read stays reviewed; only the other is crossed off.
 	await fileAction(section, "Cross off file");
 	await expect(fileProgress(section)).toHaveAttribute(
 		"aria-valuetext",
-		/^done · 3 lines added, 2 deleted · 2 clusters · 1 of 1 cluster reviewed, 1 crossed off$/,
+		/^done · 3 lines added, 2 deleted · 3 of 3 lines reviewed, 2 crossed off$/,
 	);
-	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	await expect(bar).toContainText("3 / 5 lines reviewed");
 	// In files, a done file with a reviewed cluster counts as reviewed; only
 	// one crossed off all through counts as crossed off.
 	await chooseUnit(page, "Files");
 	await expect(bar).toContainText("1 / 3 files reviewed");
 	await expect(bar).toHaveAttribute("aria-valuenow", "33");
-	await expect(fileProgress(section)).toContainText("done · 1 crossed off");
-	await chooseUnit(page, "Clusters");
+	await expect(fileProgress(section)).toContainText(
+		"done · 2 lines crossed off",
+	);
+	await chooseUnit(page, "Lines");
 
 	// Crossing off finished the file, so it closed; open it to undo a cluster.
 	await expect(section.getByTestId("diff-line")).toHaveCount(0);
@@ -359,7 +398,7 @@ test("crossing off keeps reviewed clusters, and undoing leaves clusters unreview
 	const undoBox = section.getByRole("checkbox", { name: "Undo cross-off" });
 	await expect(undoBox).toHaveAccessibleDescription("Crossed off");
 	await undoBox.click();
-	await expect(bar).toContainText("1 / 4 clusters reviewed");
+	await expect(bar).toContainText("3 / 7 lines reviewed");
 	await expect(section.getByText("Crossed off")).toHaveCount(0);
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }).last(),
@@ -372,7 +411,7 @@ test("crossing off keeps reviewed clusters, and undoing leaves clusters unreview
 		"false",
 	);
 	await fileAction(section, "Cross off file");
-	await expect(bar).toContainText("1 / 3 clusters reviewed");
+	await expect(bar).toContainText("3 / 5 lines reviewed");
 	const undo = fileActionButton(section, "Undo cross-off");
 	await expect(undo).toHaveAttribute("aria-pressed", "true");
 	await expect(fileActionButton(section, "Cross off file")).toHaveCount(0);
@@ -383,8 +422,8 @@ test("crossing off keeps reviewed clusters, and undoing leaves clusters unreview
 	);
 	await undoFileCrossOff(page, section);
 	// Only the crossed-off cluster went back to unreviewed.
-	await expect(bar).toContainText("1 / 4 clusters reviewed");
-	await expect(bar).toHaveAttribute("aria-valuenow", "25");
+	await expect(bar).toContainText("3 / 7 lines reviewed");
+	await expect(bar).toHaveAttribute("aria-valuenow", "42");
 	await expect(fileActionButton(section, "Undo cross-off")).toHaveCount(0);
 	await expect(fileActionButton(section, "Cross off file")).toHaveAttribute(
 		"aria-pressed",
@@ -416,13 +455,13 @@ test("cross off a single cluster, and undo it", async ({
 	await expect(controls).toHaveCount(2);
 	await controls.last().click();
 	await expect(controls.last()).toHaveAttribute("aria-pressed", "true");
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 5 lines reviewed");
 	await expect(section.getByText("Crossed off", { exact: true })).toBeVisible();
-	await expect(fileProgress(section)).toContainText("0 / 1 cluster");
+	await expect(fileProgress(section)).toContainText("0 / 3 lines");
 
 	await controls.last().click();
 	await expect(controls.last()).toHaveAttribute("aria-pressed", "false");
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 7 lines reviewed");
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toHaveCount(2);
@@ -434,7 +473,7 @@ test("mark remaining reviewed", async ({ page, pr, startCrb }) => {
 	await openFiles(page, s.url);
 	const section = fileSection(page, "src/core.ts");
 	await fileAction(section, "Mark remaining reviewed");
-	await expect(fileProgress(section)).toContainText("2 / 2 clusters");
+	await expect(fileProgress(section)).toContainText("5 / 5 lines");
 	// All reviewed: nothing to cross off or undo; the mark resets instead.
 	await expect(fileActionButton(section, "Cross off file")).toBeDisabled();
 	await expect(fileActionButton(section, "Undo cross-off")).toHaveCount(0);
@@ -442,11 +481,14 @@ test("mark remaining reviewed", async ({ page, pr, startCrb }) => {
 	await withTree(page, async (tree) => {
 		const entry = tree.getByRole("button", { name: /core\.ts/ });
 		await expect(treeNumbers(tree, /core\.ts/)).toHaveText(
-			"2 of 2 clusters reviewed",
+			"5 of 5 lines reviewed",
 		);
-		await expect(entry.getByRole("img", { name: "done" })).toBeVisible();
+		// No progress icon (CAR-533): the row's green tint and meter say it.
+		await expect(entry).toHaveAttribute("data-finished", "true");
+		await expectNoProgressIcon(entry);
 	});
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", "50");
+	await expectNoProgressIcon(section.locator("header"));
+	await expect(progress(page)).toHaveAttribute("aria-valuenow", "71");
 	await chooseUnit(page, "Files");
 	await expect(fileProgress(section)).toContainText("done");
 	await expect(progress(page)).toContainText("1 / 3 files reviewed");
@@ -468,7 +510,7 @@ test("finished files get a green header and tree row, gone on undo", async ({
 	const unfinished = await bg(header("src/util.ts"));
 	await fileAction(fileSection(page, "src/core.ts"), "Mark remaining reviewed");
 	await expect(fileProgress(fileSection(page, "src/core.ts"))).toContainText(
-		"2 / 2 clusters",
+		"5 / 5 lines",
 	);
 	const finished = await bg(header("src/core.ts"));
 	expect(finished).not.toBe(unfinished);
@@ -535,7 +577,7 @@ test("marking the rest reviewed or crossing it off closes the file", async ({
 	await openFiles(page, s.url);
 	const bar = progress(page);
 	for (const [path, action, done] of [
-		["src/core.ts", "Mark remaining reviewed", "2 / 2 clusters"],
+		["src/core.ts", "Mark remaining reviewed", "5 / 5 lines"],
 		["src/util.ts", "Cross off file", "crossed off"],
 	] as const) {
 		// util.ts opens by itself: core.ts finished just above it.
@@ -551,7 +593,11 @@ test("marking the rest reviewed or crossing it off closes the file", async ({
 		).toBeVisible();
 		await expect(section.getByTestId("diff-line")).toHaveCount(0);
 	}
-	await expect(bar).toContainText("2 / 3 clusters reviewed");
+	await expect(bar).toContainText("5 / 5 lines reviewed");
+	// The rename is still left: the bar's sign says so (principle 2).
+	await expect(bar.getByTestId("hidden-left")).toHaveAccessibleName(
+		"1 file left",
+	);
 
 	// Undoing the cross-off of an open file leaves it open.
 	const util = await expand(page, "src/util.ts");
@@ -561,7 +607,7 @@ test("marking the rest reviewed or crossing it off closes the file", async ({
 	// Marking its last cluster by hand finishes it too: it closes (the last
 	// file: nothing opens after it).
 	await util.getByRole("checkbox", { name: "Mark cluster reviewed" }).click();
-	await expect(fileProgress(util)).toContainText("1 / 1 cluster");
+	await expect(fileProgress(util)).toContainText("2 / 2 lines");
 	await expect(util.getByRole("button", { name: "Expand file" })).toBeVisible();
 	await expect(util.getByTestId("diff-line")).toHaveCount(0);
 });
@@ -583,7 +629,7 @@ test("a file closes at once on marking it all, and reopens if the save fails", a
 		await fileAction(other, "Mark remaining reviewed");
 		await expect(fileActionButton(other, "Unmark reviewed")).toBeVisible();
 	}
-	await expect(progress(page)).toContainText("3 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("5 / 7 lines reviewed");
 	// Saves fail for good (not a transient error), once the test lets them.
 	const held: (() => void)[] = [];
 	// Only the first write waits; the parts it's split into answer at once.
@@ -611,7 +657,7 @@ test("a file closes at once on marking it all, and reopens if the save fails", a
 	await expect(
 		section.getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
-	await expect(progress(page)).toContainText("4 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("7 / 7 lines reviewed");
 	await expect.poll(() => held.length).toBe(1);
 	held.shift()?.();
 	// The failure reopens it, the error in view, the change kept.
@@ -621,7 +667,7 @@ test("a file closes at once on marking it all, and reopens if the save fails", a
 		section.getByRole("button", { name: "Collapse file" }),
 	).toBeVisible();
 	await expect(section.getByTestId("diff-line").first()).toBeVisible();
-	await expect(progress(page)).toContainText("4 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("7 / 7 lines reviewed");
 	await page.unroute("**/api/r/*/review/states");
 	await failed.getByRole("button", { name: "Retry saving" }).click();
 	await expect(failed).toBeHidden();
@@ -629,7 +675,7 @@ test("a file closes at once on marking it all, and reopens if the save fails", a
 	await resetFile(page, section, "Unmark reviewed");
 	const core = fileSection(page, "src/core.ts");
 	await resetFile(page, core, "Unmark reviewed");
-	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 7 lines reviewed");
 
 	// Opening another file before the failure: that file stays open, and
 	// this one stays closed.
@@ -706,7 +752,7 @@ test("a click right as Undo cross-off swaps in doesn't undo", async ({
 		() => new Promise((done) => requestAnimationFrame(() => done(null))),
 	);
 	await expect(undo).toBeVisible();
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 5 lines reviewed");
 	// Once the guard (UNDO_ARM_MS, 500 ms) is over, a click asks and a second
 	// one undoes. Waited for in real time: the faked clock slows this page by
 	// more than the guard lasts (measured, CAR-132).
@@ -714,11 +760,11 @@ test("a click right as Undo cross-off swaps in doesn't undo", async ({
 	await undo.click();
 	const armed = section.locator("button[data-armed]");
 	await expect(armed).toBeVisible();
-	await expect(bar).toContainText("0 / 3 clusters reviewed");
+	await expect(bar).toContainText("0 / 5 lines reviewed");
 	await clicksReady(page, armed);
 	await armed.click();
 	await expect(fileActionButton(section, "Cross off file")).toBeEnabled();
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 7 lines reviewed");
 });
 
 test("file actions are outlined icon buttons with tooltips", async ({
@@ -852,7 +898,7 @@ test("a folded folder keeps its progress, unfolds for its file, and stays folded
 	const docs = (tree: Locator) => tree.locator('button[data-folder="docs"]');
 	await withTree(page, async (tree) => {
 		await expect(treeNumbers(tree, /^src/)).toHaveText(
-			"0 / 3 clusters · 2 files left",
+			"0 / 7 lines · 2 files left",
 		);
 		await src(tree).click();
 		await expect(src(tree)).toHaveAttribute("aria-expanded", "false");
@@ -860,7 +906,7 @@ test("a folded folder keeps its progress, unfolds for its file, and stays folded
 		await expect(tree.getByRole("button", { name: /util\.ts/ })).toHaveCount(0);
 		// Its numbers and meter stay, unfinished.
 		await expect(treeNumbers(tree, /^src/)).toHaveText(
-			"0 / 3 clusters · 2 files left",
+			"0 / 7 lines · 2 files left",
 		);
 		await expect(src(tree).getByTestId("tree-meter")).toBeVisible();
 		await expect(src(tree)).not.toHaveAttribute("data-finished");
@@ -870,7 +916,7 @@ test("a folded folder keeps its progress, unfolds for its file, and stays folded
 	// Folding changes no progress.
 	await expect(progress(page)).toHaveAttribute(
 		"aria-valuetext",
-		/0 \/ 4 clusters reviewed/,
+		/0 \/ 7 lines reviewed/,
 	);
 	// A plain reload: it lands on the file read, and keeps the folds.
 	await page.reload();
@@ -913,7 +959,7 @@ test("a write from a tab on an old snapshot reloads it", async ({
 	await other.goto(s.url);
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 5",
+		"0 / 8",
 	);
 
 	await box.click();
@@ -921,7 +967,7 @@ test("a write from a tab on an old snapshot reloads it", async ({
 		page.getByText("The review moved to a new snapshot; reloaded."),
 	).toBeVisible();
 	await withTree(page, (tree) => expect(tree).toContainText("b.txt"));
-	await expect(progress(page)).toContainText("0 / 5 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 8 lines reviewed");
 });
 
 test("one file is open at a time", async ({ page, pr, startCrb }) => {
@@ -1015,51 +1061,56 @@ test("switching the unit keeps the line being read in place", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(unitSwitchFixture);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
+	// A thumb-sized picker on a phone (principle 5).
+	if (isMobile)
+		expect(await tapHeight(unitPicker(page))).toBeGreaterThanOrEqual(40);
 	const top = await readMiddleOfLongFile(page);
 	const before = await top();
-	for (const unit of ["Clusters", "Lines", "Files", "Clusters"] as const) {
+	for (const unit of ["Files", "Lines", "Files"] as const) {
 		await chooseUnit(page, unit);
 		expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 	}
 	// From the keyboard too: arrows move between the units.
-	await page.keyboard.press("ArrowLeft");
-	await expect(page.getByRole("radio", { name: "Lines" })).toBeChecked();
+	await unitPicker(page).focus();
+	await page.keyboard.press("ArrowUp");
+	await expect(unitPicker(page)).toHaveValue("lines");
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 
-test("switching the unit keeps the line in place when the bar's height changes", async ({
+test("switching the unit keeps the line in place and the bar its height", async ({
 	page,
 	pr,
 	startCrb,
 }) => {
 	await pr(unitSwitchFixture);
 	const s = await startCrb();
-	await openFiles(page, s.url, "Clusters");
+	await openFiles(page, s.url, "Files");
 	// Like Safari, which has no CSS scroll anchoring: the page must keep the
 	// line in place itself.
 	await page.addStyleTag({ content: "* { overflow-anchor: none; }" });
 	await fileAction(fileSection(page, "b/long.ts"), "Mark remaining reviewed");
-	await expect(progress(page)).toContainText("15 / 16 clusters");
+	await expect(progress(page)).toContainText("1 / 2 files reviewed");
 	const top = await readMiddleOfLongFile(page);
 	const before = await top();
 	const barHeight = async () =>
 		(await page.locator("[data-page-bar]").boundingBox())?.height ?? 0;
-	const clustersBar = await barHeight();
-	// In lines only the rename is left, and the bar says so on a line of its own.
+	const filesBar = await barHeight();
+	// In lines only the rename is left, and the bar says so, in files, with
+	// a sign in its line: it never grows (CAR-523, CAR-532).
 	await chooseUnit(page, "Lines");
-	await expect(
-		page.getByText("1 cluster without changed lines left"),
-	).toBeVisible();
-	expect(await barHeight()).toBeGreaterThan(clustersBar);
+	const hiddenLeft = page.getByRole("img", {
+		name: "1 file left",
+	});
+	await expect(hiddenLeft).toBeVisible();
+	expect(await barHeight()).toBe(filesBar);
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
-	await chooseUnit(page, "Clusters");
-	await expect(
-		page.getByText("1 cluster without changed lines left"),
-	).toHaveCount(0);
+	await chooseUnit(page, "Files");
+	await expect(hiddenLeft).toHaveCount(0);
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 
@@ -1263,7 +1314,7 @@ test("a finished file resets after asking, each button its own kind", async ({
 	const bar = progress(page);
 	const section = fileSection(page, "src/core.ts");
 	await fileAction(section, "Mark remaining reviewed");
-	await expect(bar).toContainText("2 / 4 clusters reviewed");
+	await expect(bar).toContainText("5 / 7 lines reviewed");
 	const unmark = fileActionButton(section, "Unmark reviewed");
 	await expect(unmark).toHaveAttribute("aria-pressed", "true");
 	await expect(fileActionButton(section, "Cross off file")).toBeDisabled();
@@ -1282,7 +1333,7 @@ test("a finished file resets after asking, each button its own kind", async ({
 	await page.keyboard.press("Escape");
 	await expect(armed).toHaveCount(0);
 	await expect(unmark).toBeVisible();
-	await expect(bar).toContainText("2 / 4 clusters reviewed");
+	await expect(bar).toContainText("5 / 7 lines reviewed");
 	// A press elsewhere drops it too.
 	await clicksReady(page, unmark);
 	await unmark.click();
@@ -1292,14 +1343,14 @@ test("a finished file resets after asking, each button its own kind", async ({
 
 	// Asked and answered: every reviewed cluster back to unreviewed, saved.
 	await resetFile(page, section, "Unmark reviewed");
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 7 lines reviewed");
 	await expect(
 		fileActionButton(section, "Mark remaining reviewed"),
 	).toBeEnabled();
 	// Shown at once, stored after: reloading sooner leaves it unsaved.
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	await page.reload();
-	await expect(progress(page)).toContainText("0 / 4 clusters reviewed");
+	await expect(progress(page)).toContainText("0 / 7 lines reviewed");
 
 	// Finished by both kinds: each button resets only its own.
 	const core = await expand(page, "src/core.ts");
@@ -1308,10 +1359,10 @@ test("a finished file resets after asking, each button its own kind", async ({
 		.first()
 		.click();
 	await core.getByRole("button", { name: "Cross off cluster" }).last().click();
-	await expect(progress(page)).toContainText("1 / 3 clusters reviewed");
+	await expect(progress(page)).toContainText("3 / 5 lines reviewed");
 	await resetFile(page, core, "Undo cross-off");
-	await expect(progress(page)).toContainText("1 / 4 clusters reviewed");
-	await expect(fileProgress(core)).toContainText("1 / 2 clusters");
+	await expect(progress(page)).toContainText("3 / 7 lines reviewed");
+	await expect(fileProgress(core)).toContainText("3 / 5 lines");
 });
 
 /**
@@ -1366,7 +1417,7 @@ test("marking a file's last cluster opens the next file with something left", as
 	// into place with its header at the top and the focus on its toggle.
 	await box.click();
 	await expect(one.getByTestId("diff-line")).toHaveCount(0);
-	await expect(fileProgress(one)).toContainText("1 / 1 cluster");
+	await expect(fileProgress(one)).toContainText("20 / 20 lines");
 	const two = fileSection(page, "a/two.ts");
 	await expect(two.getByTestId("diff-line").first()).toBeVisible();
 	await expect(
@@ -1445,7 +1496,7 @@ test("a move-on skips files with nothing left, and after the last the verdict ri
 		0,
 	);
 	await expect(page.getByTestId("verdict-card-files")).toBeInViewport();
-	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 clusters reviewed/);
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
 	await expect
 		.poll(() => arrivals(page))
 		.toEqual(["b/long.ts", "files-verdict"]);
@@ -1658,13 +1709,18 @@ for (const [where, control] of [
 		// long the move-on took, which the guard doesn't count).
 		expect(second.hit, `${second.seen} after ${second.after} ms`).toBe(true);
 		// This file is reviewed and closed; the next one is open, untouched.
-		await expect(fileProgress(section)).toContainText("1 / 1 cluster");
+		await expect(fileProgress(section)).toHaveAttribute(
+			"aria-valuetext",
+			/^done\b/,
+		);
 		const next = fileSection(page, nextPath);
-		await expect(fileProgress(next)).toContainText("0 / 1 cluster");
+		await expect(fileProgress(next)).toHaveText(/^(0 \/ \d+|not done)/);
 		await expect(
 			next.getByRole("button", { name: "Collapse file" }),
 		).toBeVisible();
-		await expect(progress(page)).toContainText(/\b1 \/ \d+ clusters reviewed/);
+		await expect(progress(page)).toContainText(
+			/\b[1-9]\d* \/ \d+ lines reviewed/,
+		);
 	});
 }
 
@@ -1702,7 +1758,10 @@ test("a double click that finishes the last file doesn't send a verdict", async 
 		true,
 	);
 	expect(second.hit, `${second.seen} after ${second.after} ms`).toBe(true);
-	await expect(fileProgress(section)).toContainText("1 / 1 cluster");
+	await expect(fileProgress(section)).toHaveAttribute(
+		"aria-valuetext",
+		/^done\b/,
+	);
 	// A press shows at once as sending ("your-verdict"); none did, and the
 	// fake gh has no review.
 	await clicksReady(page, card);
@@ -1745,7 +1804,7 @@ test("tree rows and headers keep change counts in every unit; progress follows i
 			"2 of 2 lines reviewed",
 		);
 		// A rename has no lines: the bar is not full while it's unreviewed.
-		await expect(treeNumbers(tree, /new\.md/)).toHaveText("1 cluster left");
+		await expect(treeNumbers(tree, /new\.md/)).toHaveText("not done");
 		await expect(core).toContainText("+3 −2");
 		await expect(core).not.toContainText("/");
 		// Bars line up at the right edge.
@@ -1763,7 +1822,7 @@ test("tree rows and headers keep change counts in every unit; progress follows i
 	const header = fileSection(page, "src/core.ts").locator("header");
 	const headerCount = header.getByTestId("change-count");
 	const headerBar = fileProgress(fileSection(page, "src/core.ts"));
-	await expect(headerCount).toHaveText("+3 −22");
+	await expect(headerCount).toHaveText("+3 −2");
 	await expect(headerCount).toBeInViewport();
 	await expect(headerBar).toContainText("0 / 5 lines");
 	// It fits a phone's header without overflowing it.
@@ -1771,36 +1830,32 @@ test("tree rows and headers keep change counts in every unit; progress follows i
 		await header.evaluate((el) => el.scrollWidth - el.clientWidth),
 	).toBeLessThanOrEqual(0);
 
-	// Only progress follows the unit: the change counts stay.
-	await chooseUnit(page, "Clusters");
+	// Decorative in the header: the progress summary carries the names, and
+	// no cluster count anywhere (CAR-532).
+	await expect(headerBar).toHaveAttribute(
+		"aria-valuetext",
+		"not started · 3 lines added, 2 deleted · 0 of 5 lines reviewed",
+	);
 	await withTree(page, async (tree) => {
 		const core = tree.getByRole("button", { name: /core\.ts/ });
 		await expect(
 			core.getByRole("img", { name: "3 lines added, 2 deleted" }),
 		).toHaveText("+3 −2");
-		const count = core.getByRole("img", { name: "2 clusters" });
-		await expect(count).toHaveText("2");
-		await expect(count).not.toHaveAttribute("title");
-		await expect(treeNumbers(tree, /core\.ts/)).toHaveText(
-			"0 of 2 clusters reviewed",
-		);
+		await expect(core.getByRole("img", { name: /cluster/ })).toHaveCount(0);
 	});
-	// Decorative in the header: the progress summary carries the names.
-	await expect(headerCount).toHaveText("+3 −22");
-	await expect(headerCount).toBeInViewport();
-	await expect(headerBar).toHaveAttribute(
-		"aria-valuetext",
-		"not started · 3 lines added, 2 deleted · 2 clusters · 0 of 2 clusters reviewed",
-	);
+
+	// Only progress follows the unit: the change counts stay.
 
 	await chooseUnit(page, "Files");
 	await withTree(page, async (tree) => {
 		const core = tree.getByRole("button", { name: /core\.ts/ });
 		await expect(core).toContainText("+3 −2");
-		await expect(core.getByRole("img", { name: "2 clusters" })).toBeVisible();
+		await expect(
+			core.getByRole("img", { name: "3 lines added, 2 deleted" }),
+		).toBeVisible();
 		await expect(treeNumbers(tree, /util\.ts/)).toHaveText("done");
 	});
-	await expect(headerCount).toHaveText("+3 −22");
+	await expect(headerCount).toHaveText("+3 −2");
 });
 
 const many = Array.from({ length: 200 }, (_, i) => `many ${i + 1}`);
@@ -1965,8 +2020,8 @@ test("a tree row's tooltip: the name as a title, then one line per indicator", a
 		await expect(lines).toHaveText([
 			"Unreviewed",
 			"Modified",
-			"1 line added, 1 deleted · 1 cluster",
-			"0 of 1 cluster reviewed",
+			"1 line added, 1 deleted",
+			"0 of 2 lines reviewed",
 		]);
 		// Inside the page, however narrow.
 		const box = await tip.boundingBox();
@@ -1992,7 +2047,7 @@ test("a tree row's tooltip: the name as a title, then one line per indicator", a
 		await open(tree.locator('[data-folder="src"]'));
 		await expect(tip.locator("[data-tooltip-title]")).toHaveText("src");
 		await expect(tip.locator('[data-tooltip-line="progress"]')).toHaveText(
-			/^0 \/ \d+ clusters · 2 files left$/,
+			/^0 \/ \d+ lines · 2 files left$/,
 		);
 		if (shots && !isMobile) {
 			await page.screenshot({

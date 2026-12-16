@@ -14,7 +14,7 @@ import { hostname } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { PRESET_NAME } from "../shared/preset/marker.js";
 import { Activity, beginStep, phase, runIn, waitOn } from "./activity.js";
-import { readObject } from "./catFile.js";
+import { readObject, readRef } from "./catFile.js";
 import { GhError } from "./errors.js";
 import { fetchAuthEnv, forgetFetchToken } from "./fetchAuth.js";
 import type { PrMeta } from "./gh.js";
@@ -617,9 +617,13 @@ async function fetchOrigin(
 	return run({});
 }
 
-/** git's words for a login GitHub refused (the header's token). */
+/**
+ * git's words for a login GitHub refused (the header's token), or a
+ * private repo it hid from that token's account (another gh login since:
+ * GitHub answers "not found" rather than 401).
+ */
 const AUTH_FAILED =
-	/Authentication failed for|Invalid username or token|could not read (Username|Password)|terminal prompts disabled|The requested URL returned error: 40[13]\b/i;
+	/Authentication failed for|Invalid username or token|could not read (Username|Password)|terminal prompts disabled|The requested URL returned error: 40[13]\b|repository '[^'\n]*' not found/i;
 
 /** git's warning for a negotiation tip that matches no ref. */
 const TIP_WARNING =
@@ -787,6 +791,13 @@ async function defaultBranch(path: string): Promise<string | null> {
  * branch's current tip; it is fetched by OID too when the clone lacks it (a
  * force-push dropped it from the PR).
  *
+ * A merged or closed PR (GitHub's `state`, never ancestry) compares against
+ * GitHub's `baseRefOid` (`meta.baseOid`: the base as of the PR's last
+ * update, kept once it's merged or closed) in place of the base branch's
+ * tip, which a merge commit or a rebase-and-merge would have moved past the
+ * PR's changes (CAR-527); merge-base gives the PR's own fork point either
+ * way. The tip still when GitHub gave none, or it can't be had.
+ *
  * The refs' fetch is shared (fetchPrRefs): fetchPrs of one clone made
  * while another's fetch runs share the next one, under one repo lock hold.
  * A `prefetched` fetch against the same base stands in for it when it
@@ -819,9 +830,11 @@ export async function fetchPr(
 		throw new GhError(`gh returned an invalid base branch name: ${base}`);
 	}
 	const baseRef = `refs/remotes/origin/${base}`;
+	// Through the clone's shared cat-file, no process of its own (CAR-459):
+	// after a fetch, git rereads its packs for an object it hadn't.
 	const present = () =>
-		runGit(path, ["cat-file", "-e", `${head}^{commit}`]).then(
-			() => true,
+		readObject(path, head, signal).then(
+			(o) => o?.type === "commit",
 			() => false,
 		);
 	const early =
@@ -840,7 +853,8 @@ export async function fetchPr(
 			tips: prTips(path, meta.number, review),
 		});
 	if (!early) await refs();
-	if (!(await present())) {
+	let have = await present();
+	if (!have) {
 		if (asOf || pinned) {
 			// By OID (one batch with other asks: ensureCommit, within its
 			// FETCH_COMMIT_TIMEOUT_MS). Never throws: a stop reads as one.
@@ -850,8 +864,9 @@ export async function fetchPr(
 			// The head moved after the early fetch started: once more.
 			await refs();
 		}
+		have = await present();
 	}
-	if (!(await present())) {
+	if (!have) {
 		throw new GhError(
 			pinned
 				? `Commit ${head} could not be fetched from GitHub`
@@ -860,9 +875,13 @@ export async function fetchPr(
 					: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
 		);
 	}
-	const baseTip = asOf
-		? await baseTipAt(path, baseRef, asOf)
-		: (await runGit(path, ["rev-parse", "--verify", baseRef])).trim();
+	const frozen =
+		!asOf && meta.state !== "OPEN" && meta.baseOid
+			? await frozenBase(path, meta.baseOid, signal)
+			: null;
+	const baseTip =
+		frozen ??
+		(asOf ? await baseTipAt(path, baseRef, asOf) : await refTip(path, baseRef));
 	const mergeBase = (
 		await runGit(path, ["merge-base", baseTip, head], {
 			allowFailure: true,
@@ -873,6 +892,26 @@ export async function fetchPr(
 	}
 	noteHead(path, meta.number, head);
 	return { baseTip, head, mergeBase };
+}
+
+/**
+ * A merged or closed PR's `baseRefOid` (`baseOid`), when the clone has it
+ * (it normally does: the base branch's history holds it) or it can be
+ * fetched by OID; null otherwise.
+ */
+async function frozenBase(
+	path: string,
+	oid: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const has = () =>
+		runGit(path, ["cat-file", "-e", `${oid}^{commit}`]).then(
+			() => true,
+			() => false,
+		);
+	if (await has()) return oid;
+	await ensureCommit(path, oid, signal);
+	return (await has()) ? oid : null;
 }
 
 /**
@@ -1380,13 +1419,51 @@ async function baseTipAt(
 	return tip;
 }
 
+/**
+ * The commit full ref name `ref` points at, through the clone's shared
+ * cat-file (readRef: no process of its own) when its name is plain, else
+ * `rev-parse --verify`. Throws when there is no such ref.
+ */
+async function refTip(path: string, ref: string): Promise<string> {
+	const read = await readRef(path, ref).then(
+		(o) => (o?.type === "commit" ? o.oid : undefined),
+		() => undefined,
+	);
+	if (read) return read;
+	return (await runGit(path, ["rev-parse", "--verify", ref])).trim();
+}
+
+/**
+ * A branch name `check-ref-format` takes for sure: components of plain
+ * characters, none starting with `.` or ending with `.` or `.lock`, no
+ * `..`. Names beyond it are asked of git.
+ */
+const PLAIN_BRANCH =
+	/^(?!.*\.\.)(?!.*\.(?:lock)?(?:\/|$))[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/;
+
+/** git's answers for names beyond PLAIN_BRANCH, by name (at most REF_FORMATS). */
+const refFormats = new Map<string, boolean>();
+const REF_FORMATS = 256;
+
+/**
+ * Whether `refs/heads/<base>` is a well-formed ref name. A plain name
+ * needs no git (CAR-459: a process on every open, before its fetch, on
+ * Windows ~0.1 s); any other is asked of `git check-ref-format` once.
+ */
 async function refFormatOk(path: string, base: string): Promise<boolean> {
-	try {
-		await runGit(path, ["check-ref-format", `refs/heads/${base}`]);
-		return true;
-	} catch {
-		return false;
-	}
+	if (PLAIN_BRANCH.test(base)) return true;
+	const known = refFormats.get(base);
+	if (known !== undefined) return known;
+	const ok = await runGit(path, [
+		"check-ref-format",
+		`refs/heads/${base}`,
+	]).then(
+		() => true,
+		() => false,
+	);
+	if (refFormats.size >= REF_FORMATS) refFormats.clear();
+	refFormats.set(base, ok);
+	return ok;
 }
 
 // ---- preset branches (CAR-334) ---------------------------------------------

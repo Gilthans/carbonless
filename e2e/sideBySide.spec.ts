@@ -223,7 +223,7 @@ test("Side by side lays clusters out as pairs in place, wraps long lines, and ke
 	// (the next file opened); open it again.
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(checkbox).toBeChecked();
-	await expect(progress(page)).toContainText("1 / 6 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b5 \/ \d+ lines reviewed/);
 	await expect(pairRows.nth(0)).toHaveAttribute("data-reviewed", "true");
 	await expect(codeCells(pairRows.nth(0)).nth(0)).toHaveClass(/bg-del-done/);
 	await expect(codeCells(pairRows.nth(0)).nth(1)).toHaveClass(/bg-add-done/);
@@ -263,7 +263,7 @@ test("Side by side lays clusters out as pairs in place, wraps long lines, and ke
 	await expect(rows(section)).toHaveCount(3 + 5 + 3);
 	await expect(threadRow).toHaveCount(1);
 	await expect(threadRow).toBeVisible();
-	await expect(progress(page)).toContainText("1 / 6 clusters reviewed");
+	await expect(progress(page)).toContainText(/\b5 \/ \d+ lines reviewed/);
 	await sideBySide(page, true);
 	await expect(table(section, "side-by-side")).toBeVisible();
 	await expect(threadRow).toHaveCount(1);

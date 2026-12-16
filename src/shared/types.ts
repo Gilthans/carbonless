@@ -1417,8 +1417,20 @@ export interface SessionInfo {
 		title: string;
 		url: string;
 	};
+	/**
+	 * The PR is merged or closed (GitHub's state, never history; as of a
+	 * cutoff it's open): when (`at`) and, merged, by whom (`by`), each null
+	 * when GitHub didn't say (CAR-527). Null while open.
+	 */
+	ended?: {
+		state: "MERGED" | "CLOSED";
+		at: string | null;
+		by: string | null;
+	} | null;
 	/** The reviewer's slug. */
 	viewer: string;
+	/** The reviewer's GitHub avatar (gh's login); "" when unknown. */
+	viewerAvatarUrl?: string;
 	/** Head of the snapshot being reviewed (the patch set's, once started). */
 	snapshotHead: string;
 	/**

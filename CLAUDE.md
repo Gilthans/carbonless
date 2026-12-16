@@ -102,7 +102,7 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   ~20 minutes after a queue, so it is rarely run locally: CI
   (`.github/workflows/ci.yml`, free on this public repo) runs the same
   checks on every PR (lint, typecheck, unit tests, a Windows subset, e2e
-  with the phone project in 4 shards, the pack smoke test), and is the full
+  with the phone project in 6 shards, the pack smoke test), and is the full
   suite's default. Run it locally only to reproduce a CI failure, or when
   asked. Everything else uses `pnpm verify:fast` (below): implementing,
   committing, fix rounds, reviews, and an implementer's "done".

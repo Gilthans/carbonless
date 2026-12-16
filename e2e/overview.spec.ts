@@ -750,7 +750,7 @@ test("Review files opens the files tab, which survives a reload", async ({
 	const s = await startCrb();
 	await page.goto(s.url);
 	const review = page.getByRole("link", { name: /Review files/ });
-	await expect(review).toContainText("0 / 2");
+	await expect(review).toContainText("0 / 3 lines");
 	await review.click();
 	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expect(

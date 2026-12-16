@@ -129,13 +129,7 @@ import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
 import { useReviewSource } from "./source";
 import { isStale } from "./stateSync";
-import {
-	ChangeCount,
-	clusterCount,
-	fileProgress as fileStatus,
-	lineCount,
-	StatusIcon,
-} from "./status";
+import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
 import { ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
@@ -475,8 +469,9 @@ function PathScroller({
 }
 
 /**
- * The header's chips for a comparison: "1 reworked · 1 new · 4 carried",
- * "gone" and "conflict" when any (KindChip, each with its tooltip).
+ * The header's chips for a comparison: "reworked", "new", "carried",
+ * "gone" and "conflict" when any (KindChip, each with its tooltip). No
+ * counts: a count of clusters isn't shown (CAR-532).
  */
 function SinceChips(props: { info?: FileSince; since?: number }) {
 	const { info } = props;
@@ -485,24 +480,12 @@ function SinceChips(props: { info?: FileSince; since?: number }) {
 	return (
 		<>
 			{info.conflict && <KindChip kind="conflict" />}
-			{counts.reworked > 0 && (
-				<KindChip kind="reworked" count={counts.reworked} from={props.since} />
-			)}
-			{counts.new > 0 && (
-				<KindChip kind="new" count={counts.new} from={props.since} />
-			)}
-			{counts.gone > 0 && (
-				<KindChip kind="gone" count={counts.gone} from={props.since} />
-			)}
-			{counts.reverted > 0 && (
-				<KindChip kind="reverted" count={counts.reverted} from={props.since} />
-			)}
-			{counts.removed > 0 && (
-				<KindChip kind="removed" count={counts.removed} from={props.since} />
-			)}
-			{counts.carried > 0 && (
-				<KindChip kind="carried" count={counts.carried} from={props.since} />
-			)}
+			{counts.reworked > 0 && <KindChip kind="reworked" from={props.since} />}
+			{counts.new > 0 && <KindChip kind="new" from={props.since} />}
+			{counts.gone > 0 && <KindChip kind="gone" from={props.since} />}
+			{counts.reverted > 0 && <KindChip kind="reverted" from={props.since} />}
+			{counts.removed > 0 && <KindChip kind="removed" from={props.since} />}
+			{counts.carried > 0 && <KindChip kind="carried" from={props.since} />}
 		</>
 	);
 }
@@ -831,13 +814,9 @@ export function FileDiff(props: {
 	const hunkData = linesHidden ? null : (hunks.data ?? null);
 	// Opened by a move-on, its lines (or what shows instead) arrive under the
 	// pointer once read: just as unseen, so they restart the wait for marks.
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
-		expanded && !hunksPending,
-	);
+	const bodyIn = expanded && !hunksPending;
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	const { save: saveStates } = useSetStates();
-	// The header's status icon: where a finish blooms (FileBloom).
-	const statusEl = useRef<HTMLSpanElement>(null);
 	const save = (changes: StateChange[]) =>
 		saveStates(revision, file.path, changes);
 	// The file as its state reads (status, finished, closing): with "Ignore
@@ -1087,9 +1066,8 @@ export function FileDiff(props: {
 	const summary = [
 		sentence.startsWith(status) ? null : status,
 		lineCount(file),
-		clusterCount(file),
 		sentence,
-		leftOut > 0 ? whitespaceLeftOutLabel(leftOut) : null,
+		leftOut > 0 ? whitespaceLeftOutLabel() : null,
 		file.lfs ? LFS_LABEL : null,
 	]
 		.filter(Boolean)
@@ -1596,9 +1574,7 @@ export function FileDiff(props: {
 			data-no-threads={threadsOn ? undefined : ""}
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className={`overflow-clip rounded-lg border bg-surface ${
 				shown.done ? "border-ok-fill/50" : "border-line"
 			}`}
@@ -1644,7 +1620,7 @@ export function FileDiff(props: {
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
-				 * to toggle, status, path and counts, actions, progress.
+				 * to toggle, path and counts, actions, progress.
 				 */}
 				<Tooltip content={summary} describe={false}>
 					{(summaryTrigger) => (
@@ -1705,13 +1681,11 @@ export function FileDiff(props: {
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span ref={statusEl} className="flex shrink-0 @lg:order-2">
-								<StatusIcon file={shown} hover={summaryTrigger} />
-							</span>
+							{/* A finish blooms on the toggle (no status icon: CAR-533). */}
 							<FileBloom
 								done={shown.done}
 								path={file.path}
-								anchor={statusEl}
+								anchor={toggleButton}
 								view={`${props.since ?? "full"}|${ignoreWs}`}
 							/>
 							<div className="ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
@@ -2269,6 +2243,20 @@ function FileMarkActions(props: {
 }
 
 /**
+ * `data-marks-from`, for tests to wait on: when the file takes marks
+ * again, or "pending" while it's open with its body still on its way,
+ * since the body's arrival restarts the wait (useMarksWait). Never a time
+ * that has passed while a later one is still to come.
+ */
+function marksFrom(
+	until: number | undefined,
+	bodyPending: boolean,
+): string | undefined {
+	if (until === undefined) return undefined;
+	return bodyPending ? "pending" : String(Math.ceil(until));
+}
+
+/**
  * When a file opened by a move-on takes marks again: `until`, or later
  * once its lines (or what shows instead: `bodyIn`) arrive under the
  * pointer, just as unseen, restarting the wait (UNDO_ARM_MS from then).
@@ -2338,6 +2326,8 @@ export function GoneFile(props: {
 	threads?: DiffThreads;
 	/** The diff on screen is the viewed head's (FileDiff's). */
 	headSure?: boolean;
+	/** A link landing in this file (FilesPage): on its line, as any file's (CAR-515). */
+	landing?: Landing;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2363,6 +2353,7 @@ export function GoneFile(props: {
 		},
 		section: sectionEl,
 		find: props.find,
+		landing: props.landing,
 	});
 	const { renderer, viewSwitch } = view;
 	const markdown = renderer === "markdown";
@@ -2392,12 +2383,11 @@ export function GoneFile(props: {
 		),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
+	const bodyIn =
 		expanded &&
-			!hunks.isPending &&
-			!(markdown && documentLength > 0 && documentLines.isPending),
-	);
+		!hunks.isPending &&
+		!(markdown && documentLength > 0 && documentLines.isPending);
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	// Rendered places the file's threads itself, as FileDiff does: each
 	// under the block holding its line (the hunks and the document), a line
 	// only the compared patch set had on its removed block (CAR-256). Until
@@ -2539,6 +2529,7 @@ export function GoneFile(props: {
 				find={props.find}
 				threads={props.threads}
 				headSure={props.headSure}
+				landing={props.landing}
 				gone
 				linesHidden={linesHidden}
 				linesElsewhere={elsewhere}
@@ -2558,9 +2549,7 @@ export function GoneFile(props: {
 			data-renderer={renderer}
 			aria-label={props.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
 			{/* The full diff's header splash too (principle 9), same seed. */}
@@ -2593,7 +2582,7 @@ export function GoneFile(props: {
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
-				{/* No status icon here: a finish blooms on its toggle. */}
+				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
 					done={pieces.length > 0 && !left}
 					path={props.path}
@@ -2601,13 +2590,10 @@ export function GoneFile(props: {
 					view={`${props.since}`}
 				/>
 				<span data-testid="since-chips" className="flex items-center gap-1">
-					{/* A count of zero shows no chip, never "0 gone" (CAR-319). */}
+					{/* No count (CAR-532: it counts clusters); none at all for zero,
+					    never "0 gone" (CAR-319). */}
 					{props.info?.counts.gone !== 0 && (
-						<KindChip
-							kind="gone"
-							count={props.info?.counts.gone}
-							from={props.since}
-						/>
+						<KindChip kind="gone" from={props.since} />
 					)}
 				</span>
 				{pieces.length > 0 && (
@@ -2647,6 +2633,7 @@ export function GoneFile(props: {
 						placement={placement}
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
+						landing={props.landing}
 						gone
 					/>
 				) : renderer === "mermaid" ? (

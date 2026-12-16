@@ -83,10 +83,13 @@ unit in [remote-machine.md](remote-machine.md) sets it):
 
 crb serve's start is traced step by step, from the process's start
 (`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
-its attributes saying whether Node's compile cache was found warm
+its attributes saying what Node's compile cache held at the start
 (`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
-`compile_cache.entries`, the modules cached for this build and Node, 0 on a
-build's first start; `compile_cache.hit`), `node.version` and
+`compile_cache.entries`, the modules cached for this Node, 0 on a
+first start; `compile_cache.hit`, only "not empty": the cache is shared by
+every build, CAR-461, so it is true on nearly every start; the modules a
+start compiled are `startup: flush compile cache`'s entries less these),
+`node.version` and
 `os.platform`. Under it, a `startup: <step>` span per step, kept before the
 tracer exists (`src/server/startup.ts`) and written once it listens:
 
@@ -122,6 +125,36 @@ Linux). Each background start runs on its own: one that fails is logged
 every one that started, and none starts after it.
 `src/serveStartup.test.ts` (Linux and CI's Windows job) fails when one of
 them loads before crb says it listens.
+
+### Updates (CAR-460)
+
+After an update, the new crb writes one more trace once it listens:
+`crb update`, from the click (Update, or an auto-install) to the new crb
+listening. Its attributes: `update.from`, `update.to`, `update.how`
+(`service`: a service manager starts crb again; `helper`: the update
+helper does), `update.manager`, `update.auto`, `update.running` (the
+version that started), and `startup.trace_id`/`startup.span_id`, the new
+crb's `crb serve: listening` (also an OTLP link). The old crb and the
+helper keep their steps' times in `update-trace.json` and
+`update-trace-helper.json` in the state dir (`src/server/update/updateTrace.ts`);
+the new crb reads and removes both, and ignores a malformed one, one over
+64 KB, or one whose last time is over 10 minutes before its start. Its spans:
+
+| span | what |
+| --- | --- |
+| `update: install` | a service's install, run by the old crb while it serves |
+| `update: start helper` | starting the helper (no service) |
+| `update: grace` | the old crb still answering "restarting", so open pages see it (6 s) |
+| `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
+| `update: shutdown` | from the old crb's exit call to its process's exit hook, Node's compile-cache flush included |
+| `update: helper wait for crb` | the helper waiting for the old crb's process to end |
+| `update: helper install` | the helper's install (`install.exit_code`) |
+| `update: helper find install` | finding the new version's `cli.js` (`found`) |
+| `update: restart gap` | from the old process's exit hook to the new one's start: its last teardown (handles, the OS), then a service manager's restart (with its wrapper or shim and process creation), or the helper's install and spawn |
+| `update: new crb start` | the new crb's start to listening (its own startup trace has the steps) |
+
+The old build writes the steps, so an update shows them from the first
+update away from a build that has this.
 
 `crb serve: first request` spans from the process's start to the first
 traced request's answer (`request`, `status`), once per server, whoever
@@ -289,7 +322,7 @@ Global setup also points `NODE_COMPILE_CACHE` at one temp directory per
 run (removed at its end), so every crb of the run shares one compile
 cache, which the warm-up fills. Without it each test's own
 `XDG_CACHE_HOME` would leave crb's default cache
-(`$XDG_CACHE_HOME/carbonless/compile-cache/crb-<version>-<commit>`) empty
+(`$XDG_CACHE_HOME/carbonless/compile-cache/shared`) empty
 at every start;
 `e2e/fixtures.spec.ts` checks both paths.
 
@@ -459,6 +492,35 @@ the result. It refuses a run that looks filtered or partial (under 90% of
 the listed files, or many times below a third of the listed ones: a `-t`
 or flake-check run); `--force` writes it anyway. Keys use forward slashes
 on every OS.
+
+## E2e shards (CAR-524)
+
+CI's e2e runs in 6 shards (`pnpm test:e2e --shard=i/6`; 4 until CAR-524). Playwright's own
+`--shard` cuts the test list into runs of equal count, so the shard that
+got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
+takes the flag out and passes it as `$CRB_E2E_SHARD`; `playwright.config.ts`
+then gives each project only its spec files in that shard
+(`scripts/e2e-shards.mjs`): every (project, spec file) is a unit, weighed
+by its tests' summed time in a full CI run, and the units go longest first
+onto the least loaded shard. A unit the list doesn't know (a new spec)
+weighs the median one. Each unit runs in exactly one shard, and the tests
+within a shard are spread over its workers as before. On CI each shard
+runs the cores but one as workers (3 on the 4-core runner; Playwright's
+default was half the cores). A 4-core shard is close to CPU-bound at 2
+workers already: a test takes ~1.35x as long at 3, so the third worker adds
+~10%, and a fourth would add little. More shards is what scales.
+
+The list is `e2e/shard-durations.json`. Refresh it from a recent master
+run when specs were added or their times moved:
+
+```sh
+gh run download <run-id> -R Gilthans/carbonless -n test-traces-e2e -D /tmp/ci-traces
+pnpm test-profile /tmp/ci-traces --write-durations
+```
+
+It refuses a partial run (one shard, or no phone project) as for the unit
+list. A stale list only costs balance, never a test: every spec file runs
+in some shard whatever the list says.
 
 ## Mutation testing (CAR-263)
 

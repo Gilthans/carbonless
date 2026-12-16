@@ -1,7 +1,7 @@
 // pnpm test-profile [run|latest|<path>] [--compare <run|path>] [--top N] [--jaeger]
 // pnpm test-profile <server trace dir> [--since 1d] [--only <build>] [--top N] [--jaeger]
 // pnpm test-profile <server trace dir> [--since 1d] --compare-version <a> <b>
-// pnpm test-profile [unit run] --write-durations [--force]
+// pnpm test-profile [unit or e2e run] --write-durations [--force]
 //
 // Summarizes a test run's traces (docs/test-profiling.md). A run is named
 // by its directory under ~/.cache/carbonless/test-traces, "latest", or any
@@ -10,7 +10,9 @@
 // `gh run download <id> -n test-traces-e2e -D <dir>`. --jaeger loads it into
 // a local Jaeger (docker) and prints the link. --write-durations writes a
 // unit run's file durations into the list the Vitest sequencer starts
-// the slowest files by (scripts/test-profile/sequencer.mjs). A crb serve's
+// the slowest files by (scripts/test-profile/sequencer.mjs), or a whole
+// e2e run's (CI's merged test-traces-e2e) into the list CI's shards are
+// cut by (scripts/e2e-shards.mjs). A crb serve's
 // trace directory ($CRB_TRACE_DIR: no run.json, crb's files) is read as a
 // server: its slowest routes and gh/git calls, over `--since` (30m, 6h,
 // 1d, 2w or a date); it is never packed. Spans carry the build that wrote
@@ -27,7 +29,6 @@ import {
 	viewRun,
 } from "./load";
 import { resolveRun } from "./runs";
-import { DURATIONS_FILE } from "./sequencer.mjs";
 import {
 	formatServer,
 	formatServerCompare,
@@ -39,7 +40,7 @@ import {
 import { formatCompare, formatSummary, summarize } from "./summary";
 
 const USAGE =
-	"usage: pnpm test-profile [run|latest|<path>] [--compare <run|path>] [--top N] [--jaeger]\n       pnpm test-profile <server trace dir> [--since 1d] [--only <build>] [--top N] [--jaeger]\n       pnpm test-profile <server trace dir> [--since 1d] --compare-version <a> <b>\n       pnpm test-profile [unit run] --write-durations [--force]";
+	"usage: pnpm test-profile [run|latest|<path>] [--compare <run|path>] [--top N] [--jaeger]\n       pnpm test-profile <server trace dir> [--since 1d] [--only <build>] [--top N] [--jaeger]\n       pnpm test-profile <server trace dir> [--since 1d] --compare-version <a> <b>\n       pnpm test-profile [unit or e2e run] --write-durations [--force]";
 
 const load = (dir: string) => viewRun(dir);
 
@@ -238,8 +239,12 @@ async function main(argv: string[]): Promise<void> {
 		);
 	}
 	if (toDurations) {
-		const { count, changes } = writeDurations(process.cwd(), load(dir), force);
-		console.log(`⏳ ${count} files from ${found.name} → ${DURATIONS_FILE}`);
+		const { file, count, changes } = writeDurations(
+			process.cwd(),
+			load(dir),
+			force,
+		);
+		console.log(`⏳ ${count} files from ${found.name} → ${file}`);
 		if (changes) console.log(`biggest changes:\n${changes}`);
 		return;
 	}

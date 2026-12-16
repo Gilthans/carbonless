@@ -47,7 +47,7 @@ import {
 	type NewThreadItem,
 	targetOf,
 } from "./newThreads";
-import { Avatar } from "./people";
+import { ViewerAvatar } from "./people";
 import {
 	useThreadWriter,
 	useThreadWrites,
@@ -242,7 +242,7 @@ export function NewThread(props: {
 	const sendingComment = (
 		<div data-testid="new-thread-sending" className="min-w-0 space-y-1">
 			<div className="flex min-h-5 items-center gap-x-1.5 px-0.5 text-xs text-muted">
-				<Avatar login={viewer ?? "you"} url="" />
+				<ViewerAvatar />
 				<span className="font-semibold text-ink-soft">{viewer ?? "you"}</span>
 				<LabeledIcon icon={ClockIcon} label="Sending" className="text-warn" />
 			</div>
@@ -310,7 +310,7 @@ export function NewThread(props: {
 			{agent && (
 				// The thread's first comment being written: its author, as posted.
 				<div className="flex min-h-5 items-center gap-x-1.5 px-0.5 text-xs text-muted">
-					<Avatar login={viewer ?? "you"} url="" />
+					<ViewerAvatar />
 					<span className="font-semibold text-ink-soft">{viewer ?? "you"}</span>
 				</div>
 			)}

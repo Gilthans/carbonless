@@ -252,7 +252,7 @@ function setup(
 	f: FileView,
 	handler: Handler = () => ({ status: 404, body: {} }),
 	fileHunks: FileHunks | (() => Promise<Response>) = hunks,
-	unit: Unit = "clusters",
+	unit: Unit = "lines",
 	extra: Extra = {},
 ) {
 	const fetchMock = vi.fn(
@@ -371,7 +371,7 @@ describe("FileDiff", () => {
 			file([cluster("k1")], { path: "src/save.ts" }),
 			undefined,
 			undefined,
-			"clusters",
+			"lines",
 			{ pathFind: [{ from: 4, to: 8, current: true }] },
 		);
 		const path = screen.getByTestId("file-path");
@@ -384,7 +384,7 @@ describe("FileDiff", () => {
 		expect(screen.getByTestId("file-path")).toHaveTextContent("src/a.ts");
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 1 cluster");
+		).toHaveTextContent("0 / 2 lines");
 		expect(screen.queryByRole("checkbox")).toBeNull();
 		expect(paths()).toEqual([]);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -546,7 +546,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePieces: pieces },
 			);
 			await user.click(
@@ -570,7 +570,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePieces: [gonePiece] },
 			);
 			// Something is left: no reset, the marks mark it.
@@ -600,7 +600,7 @@ describe("FileDiff", () => {
 					f,
 					() => ({ status: 200, body: view(f) }),
 					hunks,
-					"clusters",
+					"lines",
 					{ since: 1, sincePieces: [gonePiece, ownPiece] },
 				);
 				await act(async () => {
@@ -625,7 +625,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{
 					since: 1,
 					sincePieces: [gonePiece, { ...ownPiece, owns: [[0, 1]] }],
@@ -653,7 +653,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePieces: [gonePiece], onFinished },
 			);
 			await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -680,7 +680,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{
 					since: 1,
 					sincePieces: [],
@@ -707,7 +707,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePending: true },
 			);
 			for (const name of ["Mark remaining reviewed", "Cross off file"]) {
@@ -742,7 +742,7 @@ describe("FileDiff", () => {
 					f,
 					() => ({ status: 200, body: view(f) }),
 					hunks,
-					"clusters",
+					"lines",
 					{ since, sincePending: true, carriesWait: "pending" },
 				);
 				await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -787,7 +787,7 @@ describe("FileDiff", () => {
 					f,
 					() => ({ status: 200, body: view(f) }),
 					hunks,
-					"clusters",
+					"lines",
 					{ since, sinceFailed: true, carriesWait: "failed" },
 				);
 				for (const name of ["Mark remaining reviewed", "Cross off file"]) {
@@ -837,7 +837,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ sincePending: true, carriesWait: "pending" },
 			);
 			const unmark = screen.getByRole("button", { name: "Unmark reviewed" });
@@ -876,7 +876,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePending: true },
 			);
 			expect(
@@ -891,7 +891,7 @@ describe("FileDiff", () => {
 
 		it("only lines no piece shows left: ✓ and ⊘ have nothing to do here, and never name what only the full diff has (CAR-333, CAR-444)", async () => {
 			const f = file([cluster("k3")]);
-			setup(f, () => ({ status: 200, body: view(f) }), hunks, "clusters", {
+			setup(f, () => ({ status: 200, body: view(f) }), hunks, "lines", {
 				since: 1,
 				sinceInterdiff: "available",
 				sincePieces: [],
@@ -909,7 +909,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ since: 1, sincePieces: [gonePiece] },
 			);
 			await act(async () => {
@@ -989,7 +989,7 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			sinceHunks,
-			"clusters",
+			"lines",
 			{ onFinished, since: 1, sincePieces: sinceHunks.pieces },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -1197,7 +1197,7 @@ describe("FileDiff", () => {
 		expect(progress).toHaveTextContent("3 / 8 lines");
 		expect(progress).toHaveAttribute(
 			"aria-valuetext",
-			"partly done · 1 line added, 1 deleted · 3 clusters · 3 of 8 lines reviewed, 2 crossed off",
+			"partly done · 1 line added, 1 deleted · 3 of 8 lines reviewed, 2 crossed off",
 		);
 		cleanup();
 		setup(f, undefined, hunks, "files");
@@ -1243,9 +1243,9 @@ describe("FileDiff", () => {
 				open: 3,
 			},
 		]);
-		setup(f, undefined, hunks, "clusters", { counted: units });
+		setup(f, undefined, hunks, "lines", { counted: units });
 		const progress = screen.getByRole("progressbar", { name: "File progress" });
-		expect(progress).toHaveTextContent("1 / 4");
+		expect(progress).toHaveTextContent("2 / 8 lines");
 		cleanup();
 		setup(f, undefined, hunks, "lines", { counted: units });
 		expect(
@@ -1253,7 +1253,7 @@ describe("FileDiff", () => {
 		).toHaveTextContent("2 / 8 lines");
 		cleanup();
 		// A fully carried file in the since view: nothing to read, no numbers.
-		setup(f, undefined, hunks, "clusters", {
+		setup(f, undefined, hunks, "lines", {
 			counted: unitsFile(f, []),
 		});
 		const empty = screen.getByRole("progressbar", { name: "File progress" });
@@ -1265,7 +1265,7 @@ describe("FileDiff", () => {
 		);
 		cleanup();
 		// The full diff: its one cluster.
-		setup(f, undefined, hunks, "clusters");
+		setup(f, undefined, hunks, "lines");
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
 		).toHaveTextContent("0 / 1");
@@ -1278,7 +1278,7 @@ describe("FileDiff", () => {
 		]);
 		setup(f, undefined, hunks, "lines");
 		const progress = screen.getByRole("progressbar", { name: "File progress" });
-		expect(progress).toHaveTextContent("3 / 3 lines · 1 cluster left");
+		expect(progress).toHaveTextContent("3 / 3 lines · not done");
 		expect(progress).toHaveAttribute("aria-valuenow", "99");
 		// Its flags keep one to do: the meter never looks full.
 		const flags = [...progress.querySelectorAll("[data-flag]")].map((f) =>
@@ -1298,7 +1298,7 @@ describe("FileDiff", () => {
 			"lines",
 		);
 		const progress = screen.getByRole("progressbar", { name: "File progress" });
-		expect(progress).toHaveTextContent("1 cluster left");
+		expect(progress).toHaveTextContent("not done");
 		expect(progress).not.toHaveTextContent("0 / 1");
 		expect(progress).toHaveAttribute("aria-valuenow", "0");
 	});
@@ -1310,10 +1310,10 @@ describe("FileDiff", () => {
 		]);
 		setup(f, undefined, hunks, "files");
 		const progress = screen.getByRole("progressbar", { name: "File progress" });
-		expect(progress).toHaveTextContent("done · 1 crossed off");
+		expect(progress).toHaveTextContent("done · 2 lines crossed off");
 		expect(progress).toHaveAttribute(
 			"aria-valuetext",
-			"1 line added, 1 deleted · 2 clusters · done · 1 crossed off",
+			"1 line added, 1 deleted · done · 2 lines crossed off",
 		);
 	});
 
@@ -1340,7 +1340,7 @@ describe("FileDiff", () => {
 		);
 		expect(open).toHaveLength(1);
 		expect(open[0]).toHaveTextContent(
-			"not started · 1 line added, 1 deleted · 1 cluster · 0 of 1 cluster reviewed",
+			"not started · 1 line added, 1 deleted · 0 of 2 lines reviewed",
 		);
 		await user.tab();
 		expect(document.body).toHaveFocus();
@@ -1728,22 +1728,18 @@ describe("FileDiff", () => {
 			screen.getByRole("progressbar", { name: "File progress" });
 		const shown: Record<string, string> = {
 			lines: "4 / 6 lines",
-			clusters: "1 / 2 clusters",
 			files: "0 / 1",
 		};
-		for (const unit of ["lines", "clusters", "files"] as const) {
+		for (const unit of ["lines", "files"] as const) {
 			setup(f, undefined, hunks, unit);
 			expect(header()).toHaveTextContent("+4 −2");
-			// The counts are decorative: the summary stop names them.
-			const clusters = [...header().querySelectorAll("[aria-hidden]")].find(
-				(el) => el.textContent === "2" && el.querySelector("svg"),
-			);
-			expect(clusters).toBeDefined();
-			expect(screen.queryByRole("img", { name: "2 clusters" })).toBeNull();
+			// No cluster count anywhere (CAR-532).
+			expect(header().textContent).not.toMatch(/cluster/);
 			expect(progress()).toHaveAttribute(
 				"aria-valuetext",
-				expect.stringContaining("4 lines added, 2 deleted · 2 clusters · "),
+				expect.stringContaining("4 lines added, 2 deleted · "),
 			);
+			expect(progress().getAttribute("aria-valuetext")).not.toMatch(/cluster/);
 			expect(progress()).toHaveTextContent(shown[unit] as string);
 			cleanup();
 		}
@@ -1761,7 +1757,7 @@ describe("FileDiff", () => {
 				<FileDiff
 					file={file([cluster("k1")])}
 					revision="r1"
-					unit="clusters"
+					unit="lines"
 					expanded={expanded}
 					onExpandedChange={onExpandedChange}
 				/>
@@ -1905,7 +1901,7 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			hunks,
-			"clusters",
+			"lines",
 			{ onFinished },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -1932,7 +1928,7 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			hunks,
-			"clusters",
+			"lines",
 			{ onFinished },
 		);
 		await user.click(
@@ -1949,7 +1945,7 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			hunks,
-			"clusters",
+			"lines",
 			{ onFinished },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -1973,7 +1969,7 @@ describe("FileDiff", () => {
 				f,
 				() => ({ status: 200, body: view(f) }),
 				hunks,
-				"clusters",
+				"lines",
 				{ onFinished },
 			);
 			const button = screen.getByRole("button", { name });
@@ -2078,7 +2074,7 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			hunks,
-			"clusters",
+			"lines",
 			{ ignoreMarksUntil: 1000 + UNDO_ARM_MS },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -2096,7 +2092,7 @@ describe("FileDiff", () => {
 		expect(posts()).toHaveLength(0);
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 2 clusters");
+		).toHaveTextContent("0 / 4 lines");
 		// Once it's over, a click marks.
 		tick();
 		await user.click(box);
@@ -2114,16 +2110,23 @@ describe("FileDiff", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			() => lines.response,
-			"clusters",
+			"lines",
 			{ ignoreMarksUntil: 1000 + UNDO_ARM_MS },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
 		// The page's wait is over before the lines are in.
 		tick(2 * UNDO_ARM_MS);
+		// Tests wait on data-marks-from: while the lines are on their way it
+		// never reads as a time already passed (CAR-518).
+		const section = screen.getByRole("region");
+		expect(section).toHaveAttribute("data-marks-from", "pending");
 		lines.release(hunks);
 		const box = await screen.findByRole("checkbox", {
 			name: "Mark cluster reviewed",
 		});
+		expect(
+			Number(section.getAttribute("data-marks-from")),
+		).toBeGreaterThanOrEqual(performance.now() + UNDO_ARM_MS - 1);
 		// They showed up under the pointer just now: not marked.
 		await user.click(box);
 		await user.click(
@@ -2152,17 +2155,22 @@ describe("FileDiff", () => {
 					? doc.response
 					: { status: 200, body: view(md) },
 			hunks,
-			"clusters",
+			"lines",
 			{ ignoreMarksUntil: 1000 + UNDO_ARM_MS },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
 		expect(shown()).toBe("markdown");
 		// The page's wait is over before the document is in.
 		tick(2 * UNDO_ARM_MS);
+		const section = screen.getByRole("region");
+		expect(section).toHaveAttribute("data-marks-from", "pending");
 		doc.release(unchanged);
 		const box = await screen.findByRole("checkbox", {
 			name: "Mark cluster reviewed",
 		});
+		expect(
+			Number(section.getAttribute("data-marks-from")),
+		).toBeGreaterThanOrEqual(performance.now() + UNDO_ARM_MS - 1);
 		// It showed up under the pointer just now: not marked.
 		await user.click(box);
 		expect(posts()).toHaveLength(0);
@@ -2222,7 +2230,7 @@ describe("FileDiff", () => {
 				<FileDiff
 					file={f}
 					revision="r1"
-					unit="clusters"
+					unit="lines"
 					expanded={expanded}
 					onExpandedChange={onExpandedChange}
 				/>
@@ -2267,7 +2275,7 @@ describe("FileDiff", () => {
 				<FileDiff
 					file={f}
 					revision="r1"
-					unit="clusters"
+					unit="lines"
 					expanded={expanded}
 					onExpandedChange={onExpandedChange}
 				/>
@@ -2312,7 +2320,7 @@ describe("FileDiff", () => {
 				<FileDiff
 					file={f}
 					revision="r1"
-					unit="clusters"
+					unit="lines"
 					expanded={expanded}
 					otherOpen={otherOpen}
 					onExpandedChange={onExpandedChange}
@@ -2630,16 +2638,16 @@ describe("FileDiff", () => {
 		// Its mark is stored, but with the switch on the header counts k2 alone.
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 1 cluster");
+		).toHaveTextContent("0 / 2 lines");
 		ignoreWhitespace.set(false);
 		await waitFor(() =>
 			expect(
 				screen.getByRole("progressbar", { name: "File progress" }),
-			).toHaveTextContent("1 / 2 clusters"),
+			).toHaveTextContent("2 / 4 lines"),
 		);
 	});
 
-	const LEFT_OUT = "1 whitespace-only cluster not counted";
+	const LEFT_OUT = "Whitespace-only changes not counted";
 
 	it("the header's `~` (CAR-184): a tap shows its tooltip and leaves a closed file closed; the header elsewhere still opens it", async () => {
 		ignoreWhitespace.set(true);
@@ -2681,7 +2689,7 @@ describe("FileDiff", () => {
 			cluster("k2", { newStart: 40, oldStart: 40, ...ws }),
 		]);
 		// Its units with the whitespace-only one left out: none.
-		setup(f, undefined, undefined, "clusters", {
+		setup(f, undefined, undefined, "lines", {
 			counted: unitsFile(f, []),
 			countedLeftOut: 1,
 			since: 1,
@@ -2704,7 +2712,7 @@ describe("FileDiff", () => {
 			}),
 			cluster("k2", { newStart: 40, oldStart: 40, ...ws }),
 		]);
-		setup(f, undefined, undefined, "clusters", {
+		setup(f, undefined, undefined, "lines", {
 			counted: unitsFile(f, [
 				{
 					index: 0,
@@ -2725,7 +2733,7 @@ describe("FileDiff", () => {
 		expect(within(header).queryByRole("img", { name: LEFT_OUT })).toBeNull();
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 1");
+		).toHaveTextContent("0 / 2 lines");
 	});
 });
 
@@ -2827,7 +2835,7 @@ describe("FileDiff: the since view's word on an agent thread whose line it has n
 			]),
 			undefined,
 			since,
-			"clusters",
+			"lines",
 			{ since: 1, router: true },
 		);
 		const left: AgentThread = {
@@ -2939,7 +2947,7 @@ describe("FileDiff: agent threads traced into the viewed head", () => {
 			file([cluster("k1")]),
 			undefined,
 			hunks,
-			"clusters",
+			"lines",
 			{ agentPlacements, router: true },
 		);
 		await act(async () => {
@@ -3036,7 +3044,7 @@ describe("FileDiff: agent threads traced into the viewed head", () => {
 			file([cluster("k1")]),
 			undefined,
 			hunks,
-			"clusters",
+			"lines",
 			{ agentPending: true },
 		);
 		await act(async () => {
@@ -3285,7 +3293,7 @@ describe("FileDiff: the renderer seam", () => {
 			...svgLineThread(head, "F1", "file"),
 			path: "img/logo.png",
 		} as DiffThreads["threads"][number];
-		const { user } = setup(png(), undefined, binaryHunks, "clusters", {
+		const { user } = setup(png(), undefined, binaryHunks, "lines", {
 			threads: { readId: "r", snapshotHead: head, threads: [t] },
 		});
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -3374,7 +3382,7 @@ describe("FileDiff: the renderer seam", () => {
 		// The header's action still counts the line cluster.
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 2 clusters");
+		).toHaveTextContent("0 / 2 lines");
 		// Text: the lines, read as today.
 		await pick(user, "Text");
 		expect(await screen.findByText(codeLine("new five"))).toBeInTheDocument();
@@ -3388,7 +3396,7 @@ describe("FileDiff: the renderer seam", () => {
 			file([cluster("k1")], { path: "img/icon.svg" }),
 			undefined,
 			undefined,
-			"clusters",
+			"lines",
 			{ threads: { readId: "r", snapshotHead: head, threads: [t] } },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -3433,7 +3441,7 @@ describe("FileDiff: the renderer seam", () => {
 					? { status: 200, body: unchanged }
 					: { status: 200, body: view(md) },
 			hunks,
-			"clusters",
+			"lines",
 			{
 				threads: {
 					readId: "r",
@@ -3468,7 +3476,7 @@ describe("FileDiff: the renderer seam", () => {
 				path: "img/icon.svg",
 			},
 		);
-		const { user, paths } = setup(svg, undefined, undefined, "clusters", {
+		const { user, paths } = setup(svg, undefined, undefined, "lines", {
 			since: 1,
 			sincePieces: [],
 		});
@@ -3498,7 +3506,7 @@ describe("FileDiff: the renderer seam", () => {
 			kind: "reverted",
 			file: "Mode changed 100755 → 100644",
 		};
-		const { user, paths } = setup(svg, undefined, undefined, "clusters", {
+		const { user, paths } = setup(svg, undefined, undefined, "lines", {
 			since: 1,
 			sincePieces: [mode],
 		});
@@ -3531,13 +3539,10 @@ describe("FileDiff: the renderer seam", () => {
 			kind: "reverted",
 			file: "Mode changed 100755 → 100644",
 		};
-		const { user, update, paths } = setup(
-			svg,
-			undefined,
-			undefined,
-			"clusters",
-			{ since: 1, sincePending: true },
-		);
+		const { user, update, paths } = setup(svg, undefined, undefined, "lines", {
+			since: 1,
+			sincePending: true,
+		});
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
 		const loading = await screen.findByTestId("since-notes-loading");
 		expect(loading).toHaveAttribute("aria-busy", "true");
@@ -3562,7 +3567,7 @@ describe("FileDiff: the renderer seam", () => {
 			file([cluster("k1")]),
 			undefined,
 			hunks,
-			"clusters",
+			"lines",
 			{
 				since: 1,
 				sincePending: true,
@@ -3587,7 +3592,7 @@ describe("FileDiff: the renderer seam", () => {
 			]),
 			undefined,
 			{ newLineCount: 3, hunks: [] },
-			"clusters",
+			"lines",
 			{ since: 1, sincePending: true },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -3608,7 +3613,7 @@ describe("FileDiff: the renderer seam", () => {
 			],
 			{ path: "img/icon.svg" },
 		);
-		const { user } = setup(svg, undefined, undefined, "clusters", {
+		const { user } = setup(svg, undefined, undefined, "lines", {
 			since: 1,
 			sinceFailed: true,
 		});
@@ -3653,7 +3658,7 @@ describe("FileDiff: the renderer seam", () => {
 			},
 			left: { units: 2, lines: 4 },
 		};
-		const { user, paths } = setup(svg, undefined, undefined, "clusters", {
+		const { user, paths } = setup(svg, undefined, undefined, "lines", {
 			since: 1,
 			sincePieces: [gone],
 			counted,
@@ -3662,7 +3667,7 @@ describe("FileDiff: the renderer seam", () => {
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("0 / 2");
+		).toHaveTextContent("0 / 4 lines");
 		// The header's action covers them: Mark remaining reviewed is live.
 		expect(
 			screen.getByRole("button", { name: "Mark remaining reviewed" }),
@@ -3778,7 +3783,7 @@ describe("FileDiff: review in the image view", () => {
 		// anything is open).
 		expect(
 			screen.getByRole("progressbar", { name: "File progress" }),
-		).toHaveTextContent("1 / 2 clusters");
+		).toHaveTextContent("2 / 4 lines");
 		expect(
 			screen.queryByRole("button", { name: "Unmark reviewed" }),
 		).toBeNull();
@@ -3840,7 +3845,7 @@ describe("FileDiff: review in the image view", () => {
 			f,
 			() => ({ status: 200, body: view(f) }),
 			hunks,
-			"clusters",
+			"lines",
 			{ since: 1, sincePieces: [gonePiece, ownPiece] },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -3977,7 +3982,7 @@ describe("FileDiff: review in the image view", () => {
 					? { status: 200, body: unchanged }
 					: { status: 200, body: view(md) },
 			hunks,
-			"clusters",
+			"lines",
 			{ threads: { readId: "r", snapshotHead: head, threads: [] } },
 		);
 		await act(async () => {
@@ -4107,7 +4112,7 @@ describe("FileDiff: review in the image view", () => {
 						? context
 						: { status: 200, body: view(md) },
 				hunks,
-				"clusters",
+				"lines",
 				{ threads: { readId: "r", snapshotHead: head, threads: [] } },
 			);
 		};
@@ -4154,7 +4159,7 @@ describe("FileDiff: review in the image view", () => {
 					? { status: 500, body: { error: "boom" } }
 					: { status: 200, body: view(md) },
 			hunks,
-			"clusters",
+			"lines",
 			{ threads: { readId: "r", snapshotHead: head, threads: [thread] } },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -4189,7 +4194,7 @@ describe("FileDiff: review in the image view", () => {
 		});
 		vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 		const head = "h".repeat(40);
-		const { user } = setup(svg([cluster("k1")]), undefined, hunks, "clusters", {
+		const { user } = setup(svg([cluster("k1")]), undefined, hunks, "lines", {
 			threads: {
 				readId: "r",
 				snapshotHead: head,
@@ -4249,7 +4254,7 @@ describe("FileDiff: review in the image view", () => {
 			svg([cluster("k1")]),
 			undefined,
 			hunks,
-			"clusters",
+			"lines",
 			{
 				find: stepped(5, 3),
 				landing: { path: SVG, line: 5, side: "RIGHT", index: 0, seq: 2 },
@@ -4278,7 +4283,7 @@ describe("FileDiff: review in the image view", () => {
 			svg([cluster("k1")]),
 			undefined,
 			hunks,
-			"clusters",
+			"lines",
 			{ since: 1, sincePieces: [] },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -4384,10 +4389,10 @@ describe("FileDiff: the Advanced setting's cluster layout controls (CAR-240)", (
 		expect(reset()).toBeNull();
 		cleanup();
 		// An earlier patch set, or a head whose diff isn't shown yet: none.
-		setup(split, undefined, undefined, "clusters", { readOnly: true });
+		setup(split, undefined, undefined, "lines", { readOnly: true });
 		expect(reset()).toBeNull();
 		cleanup();
-		setup(split, undefined, undefined, "clusters", { headSure: false });
+		setup(split, undefined, undefined, "lines", { headSure: false });
 		expect(reset()).toBeNull();
 	});
 
@@ -4488,7 +4493,7 @@ describe("FileDiff: the since view's file-level rows while the answer is out (CA
 			file([mode, cluster("k1")]),
 			undefined,
 			() => held.response,
-			"clusters",
+			"lines",
 			{ since: 1, sincePending: true },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -4513,7 +4518,7 @@ describe("FileDiff: the since view's file-level rows while the answer is out (CA
 			file([mode, cluster("k1")]),
 			undefined,
 			() => held.response,
-			"clusters",
+			"lines",
 			{ since: 1, sincePending: true },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));
@@ -4532,7 +4537,7 @@ describe("FileDiff: the since view's file-level rows while the answer is out (CA
 			file([mode, cluster("k1")]),
 			undefined,
 			{ ...hunks, fileLevelShown: true },
-			"clusters",
+			"lines",
 			{ since: 1, sinceInterdiff: "unavailable", sinceInfo: info(false) },
 		);
 		await userEvent.click(screen.getByRole("button", { name: "Expand file" }));
@@ -4556,7 +4561,7 @@ describe("FileDiff: the since view's file-level rows while the answer is out (CA
 			png,
 			undefined,
 			{ newLineCount: 0, hunks: [] },
-			"clusters",
+			"lines",
 			{ since: 1, sincePending: true, sincePieces: [] },
 		);
 		await user.click(screen.getByRole("button", { name: "Expand file" }));

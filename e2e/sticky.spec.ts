@@ -720,7 +720,7 @@ test("a long cluster's checkbox and cross-off stay below the file header", async
 	await expect((await box(line)).top).toBe(lineTop);
 	await expect(
 		section.getByRole("progressbar", { name: "File progress" }),
-	).toHaveAttribute("aria-valuetext", /1 of 2 clusters reviewed/);
+	).toHaveAttribute("aria-valuetext", /\b[1-9]\d* of \d+ lines reviewed/);
 	await checkbox.click();
 	await expect(checkbox).not.toBeChecked();
 
@@ -794,7 +794,7 @@ test("a long cluster's controls float over it side by side too", async ({
 	await expect((await box(line)).top).toBe(lineTop);
 	await expect(
 		section.getByRole("progressbar", { name: "File progress" }),
-	).toHaveAttribute("aria-valuetext", /1 of 2 clusters reviewed/);
+	).toHaveAttribute("aria-valuetext", /\b[1-9]\d* of \d+ lines reviewed/);
 	await expectNoPageOverflow(page);
 });
 
@@ -1047,7 +1047,8 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 		.getByRole("checkbox", { name: /cluster reviewed$/ })
 		.first()
 		.click();
-	await expect(progress(page)).toHaveAttribute("aria-valuenow", /^[1-9]/);
+	// a.ts's two lines of many: in lines the percent may still floor to 0.
+	await expect(progress(page)).toContainText(/\b2 \/ \d+ lines reviewed/);
 	p.moveHead({
 		message: "PS2",
 		files: {

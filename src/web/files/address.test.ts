@@ -8,7 +8,7 @@ import {
 	parseAddressSearch,
 	withAddress,
 } from "./address";
-import { parseFilesSearch } from "./landing";
+import { MAX_LINE, parseFilesSearch } from "./landing";
 import type { PickedLine, Picks } from "./linePicks";
 
 const at = (
@@ -54,6 +54,31 @@ describe("the address's search", () => {
 		expect(
 			parseFilesSearch({ path: "a", line: 2, end: "3", endSide: "LEFT" }),
 		).toEqual({ path: "a", line: 2, end: 3, endSide: "LEFT" });
+	});
+
+	it("a range on one side runs down, any length: a long pick survives a reload (CAR-126)", () => {
+		const at = (raw: Record<string, unknown>) =>
+			parseFilesSearch({ path: "a", line: "12", side: "RIGHT", ...raw });
+		expect(at({ end: "20" })).toMatchObject({ line: 12, end: 20 });
+		// Reversed, garbage, fractions, past any file: the first line alone.
+		for (const end of ["4", "x", "13.5", "1e3x", "", String(MAX_LINE + 1)]) {
+			expect(at({ end })).toEqual({ path: "a", line: 12, side: "RIGHT" });
+		}
+		expect(at({ end: "20012" })).toMatchObject({ end: 20012 });
+		// The same side named as endSide: still one side.
+		expect(at({ end: "4", endSide: "RIGHT" })).not.toHaveProperty("end");
+		// Across sides the numbers don't compare: kept.
+		expect(at({ end: "4", endSide: "LEFT" })).toMatchObject({
+			end: 4,
+			endSide: "LEFT",
+		});
+		// A line past any file's: no line, so no range.
+		expect(
+			parseFilesSearch({ path: "a", line: String(MAX_LINE + 1), end: "3" }),
+		).toEqual({ path: "a" });
+		expect(parseFilesSearch({ path: "a", line: "1e400" })).toEqual({
+			path: "a",
+		});
 	});
 
 	it("reads only the address part, and writes it in place of a landing's one-shots", () => {

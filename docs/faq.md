@@ -112,14 +112,14 @@ switch on or off: two changed lines, two re-indented ones and two more
 changed lines are three clusters. With the switch on, a whitespace-only
 cluster reads as one quiet `~` row you can review from, or expand, and
 progress leaves it out: tick the real changes and the bar reaches 100%,
-with a `~` beside the counts saying how many whitespace-only clusters it
-didn't count. File headers, the verdict and the since view count the
+with a `~` beside the counts saying whitespace-only changes weren't
+counted. File headers, the verdict and the since view count the
 same way, each with its `~` when it left one out; the file tree's rows
 count the same way too, without a `~`. Ticking one
 still records it. Turn the switch off and every cluster counts again, so
 any whitespace-only one you never looked at shows as unreviewed. Home
 doesn't follow the switch (it never reads a review's view settings): its
-coverage counts every cluster.
+coverage counts every changed line.
 
 The view's `~` rows match over the whole hunk, context lines included,
 because git often splits a re-indented block in two with an
@@ -153,14 +153,14 @@ into several, or several joined into one, reads as one group with a bracket
 in the gutter, and only the text that changed is marked (a pure split marks
 nothing; its lines are still changed and unreviewed).
 
-## Why does a review's cluster count differ from the hunk count?
+## Why are there more boxes to tick than git hunks?
 
-A cluster is a unit you tick, not a git hunk. By default each hunk is one
+A cluster (one box) is a unit you tick, not a git hunk. By default each hunk is one
 cluster, cut at its whitespace-only runs, so a long hunk can be several. You
 (Settings → Enable Advanced Features, then pick lines and the scissors) or
 your agent can also split a cluster into parts or merge adjacent ones, and those splits carry to the next patch set where
-their lines still match. Counts, Home and the page all count these
-clusters. Line totals never change: marks are per line, and every changed
+their lines still match. Progress is counted in lines and files only,
+never in clusters, so how they are cut never moves a count. Line totals never change: marks are per line, and every changed
 line is in exactly one cluster, however they are cut.
 
 ## Why doesn't Find in PR find a line I know is in the file?
@@ -185,9 +185,9 @@ stays on the same row.
 
 Home counts a started review's coverage in changed lines, the finest unit,
 so "37 / 120" never looks further along than the review is. When every
-changed line is reviewed but clusters without changed lines (a rename, a
-mode change) are left, it counts clusters instead, so it never reads as
-done early. The Files page's Lines / Clusters / Files choice is a setting
+changed line is reviewed but changes without changed lines (a rename, a
+mode change) are left, it counts files instead, so it never reads as
+done early. The Files page's Lines / Files choice is a setting
 of your browser, which the server that builds Home can't see, so the two
 can show different units for the same review.
 
@@ -409,7 +409,10 @@ clones and caches it can rebuild. A running `crb serve` prunes the
 rebuildable ones a few minutes after it starts, then daily
 (`src/server/diskCaches.ts`, CAR-338):
 
-- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `compile-cache/`: Node's compiled code, one folder every crb build
+  shares, so the first start after an update finds the dependencies it
+  kept compiled. Past 64 MB (dozens of updates), its entries go at once
+  and the next start compiles everything again.
 - `rereview/`: patch-set comparisons, one folder per engine version. A
   comparison not read for 30 days goes, or the least recently read while
   they pass 256 MB. A pruned comparison is computed again the next time
@@ -428,7 +431,7 @@ Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`)
   moved. A file not written for two weeks goes on the next write; a file
   still in use is marked so hourly (`started/`) and never goes.
 
-Each running `crb serve` marks its own build's `compile-cache/` folder and
+Each running `crb serve` marks its `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
 serve using it, so a branch instance and the main one sharing a cache keep
@@ -596,7 +599,8 @@ PR's head once, at Spawn, and never moves it.
 
 **How does the agent point at code?** Two ways. In an answer, a
 `path:line` or `path:start-end` of one of the PR's files becomes a link
-to Files changed. And while it answers you, it can open a conversation
+to Files changed, landing with that line or every line of the range
+highlighted (what the view shows of it). And while it answers you, it can open a conversation
 on the place itself (`open`): on lines, a text range or a whole changed
 file, at the head your question showed it, or on a GitHub thread (at the
 end of that thread's conversation, if it has one). Each starts with a Re

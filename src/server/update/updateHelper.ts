@@ -66,6 +66,11 @@ export interface HelperConfig {
 	log: string;
 	/** Where the outcome is written (UpdateResult), for the next crb. */
 	result: string;
+	/**
+	 * Where the helper's steps are written for the next crb's trace
+	 * (updateTrace.ts's HelperTrace, CAR-460); absent: not written.
+	 */
+	trace?: string;
 }
 
 /** What the helper leaves for the next crb. */
@@ -289,6 +294,24 @@ export function writeAtomic(
 	writeFileSync(file, text, { mode: PRIVATE });
 }
 
+/**
+ * Writes an update's trace file (CAR-460) as writeAtomic does, but never
+ * retries a busy rename: on Windows a scanner holding the file would make
+ * the update wait (RENAME_BACKOFF's sleeps) right where the trace measures
+ * it. A rename that fails writes in place at once; a torn file is ignored
+ * by the crb that reads it. `rename` and `sleep` are for tests.
+ */
+export function writeTraceFile(
+	file: string,
+	text: string,
+	deps: {
+		rename?: (from: string, to: string) => void;
+		sleep?: (ms: number) => void;
+	} = {},
+): void {
+	writeAtomic(file, text, { ...deps, windows: false });
+}
+
 /** serve.log for appending (0600), moved aside first past LOG_LIMIT. */
 function openServeLog(file: string): number {
 	try {
@@ -306,6 +329,34 @@ function openServeLog(file: string): number {
 }
 
 export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
+	const startedMs = Date.now();
+	// Its steps, for the next crb's update trace (updateTrace.ts).
+	const steps: {
+		name: string;
+		startMs: number;
+		endMs: number;
+		attrs?: Record<string, string | number | boolean>;
+		error?: string;
+	}[] = [];
+	const leaveTrace = () => {
+		if (!config.trace) return;
+		try {
+			writeTraceFile(
+				config.trace,
+				`${JSON.stringify({ to: config.version, steps })}\n`,
+			);
+		} catch {
+			// Only the trace is lost.
+		}
+	};
+	// One an earlier update left: never this one's.
+	if (config.trace) {
+		try {
+			rmSync(config.trace, { force: true });
+		} catch {
+			// Only the trace.
+		}
+	}
 	try {
 		appendFileSync(config.log, "", { mode: PRIVATE });
 		chmodSync(config.log, PRIVATE);
@@ -337,7 +388,14 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 		// Only a convenience.
 	}
 	stamp(`update to ${config.version}: waiting for crb (pid ${config.pid})`);
-	if (!(await waitExit(config.pid, config.waitMs))) {
+	const exited = await waitExit(config.pid, config.waitMs);
+	steps.push({
+		name: "wait for crb",
+		startMs: startedMs,
+		endMs: Date.now(),
+		...(exited ? {} : { error: "crb did not exit" }),
+	});
+	if (!exited) {
 		stamp("crb did not exit; nothing installed");
 		// It still runs: nothing to start again.
 		return finish({
@@ -349,8 +407,16 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 		});
 	}
 	stamp(`running ${config.display}`);
+	const installMs = Date.now();
 	const { code, output } = await runCommand(config.install, log);
 	stamp(`install exited with ${code}`);
+	steps.push({
+		name: "install",
+		startMs: installMs,
+		endMs: Date.now(),
+		attrs: { "install.exit_code": code },
+		...(code === 0 ? {} : { error: `install exited with ${code}` }),
+	});
 	const result = finish({
 		version: config.version,
 		ok: code === 0,
@@ -359,8 +425,18 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 		at: new Date().toISOString(),
 	});
 	const r = config.relaunch;
+	if (!r) leaveTrace();
 	if (r) {
+		const findMs = Date.now();
 		const found = code === 0 ? findInstalled(r, config.version) : null;
+		steps.push({
+			name: "find install",
+			startMs: findMs,
+			endMs: Date.now(),
+			attrs: { found: found !== null },
+		});
+		// Before the new crb starts: it reads the file once it listens.
+		leaveTrace();
 		if (code === 0 && !found)
 			stamp(`${config.version} not found; starting ${r.cli}`);
 		const cli = found ?? r.cli;

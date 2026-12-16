@@ -34,11 +34,9 @@ describe("review routes", () => {
 		expect(notFoundReason()).toBeNull();
 		const meta = document.createElement("meta");
 		meta.name = "crb-not-found";
-		meta.content = "PR acme/widget#3 is already merged; nothing to review";
+		meta.content = "PR acme/widget#3 not found on GitHub";
 		document.head.append(meta);
-		expect(notFoundReason()).toBe(
-			"PR acme/widget#3 is already merged; nothing to review",
-		);
+		expect(notFoundReason()).toBe("PR acme/widget#3 not found on GitHub");
 	});
 
 	const renderAt = (path: string) => {
@@ -56,11 +54,11 @@ describe("review routes", () => {
 	it("a /pr/... address the server couldn't open shows why, and Home", async () => {
 		const meta = document.createElement("meta");
 		meta.name = "crb-not-found";
-		meta.content = "PR acme/widget#3 is closed; reopen it on GitHub to review";
+		meta.content = "gh is not logged in. Run: gh auth login";
 		document.head.append(meta);
 		renderAt("/pr/acme/widget/3");
 		expect(await screen.findByTestId("not-found")).toHaveTextContent(
-			"PR acme/widget#3 is closed; reopen it on GitHub to review",
+			"gh is not logged in. Run: gh auth login",
 		);
 		// In the PR's frame (its logo) and under the reason.
 		for (const home of screen.getAllByRole("link", { name: "Home" })) {

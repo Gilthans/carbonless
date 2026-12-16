@@ -22,8 +22,9 @@ export interface OpenRequest {
 export class UnknownReviewError extends Error {}
 
 /**
- * A review that can't be opened: its PR merged or closed with nothing
- * started, no such PR, gh not logged in (HTTP 409, with why).
+ * A review that can't be opened: no such PR, gh not logged in, an earlier
+ * review with nothing started (HTTP 409, with why). A merged or closed PR
+ * is never one (CAR-527).
  */
 export class RefusedReviewError extends Error {}
 
