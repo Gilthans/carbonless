@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readRequests, type Span, spansOf } from "../scripts/test-profile/load";
 import { tracer } from "../src/server/trace";
+import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
+import { fakeDelay } from "../test/sleep";
 import { testSpanContext } from "../test/trace-run";
 import {
 	CrbExitError,
@@ -502,6 +504,54 @@ test.describe("the shared crb serve", () => {
 			true,
 			"wrote config on the shared server: its teardown must fail it",
 		);
+	});
+
+	// CAR-562: a test that ends on a click whose save is still on its way
+	// (on a stalled runner, past the reset's own 5 s) isn't a leak. Its
+	// last reply is held by the fake gh until well after the body ends:
+	// without the teardown's wait for the page's writes, the reset finds
+	// it running and fails the test.
+	test("a test whose last save lands after its body ends passes", async ({
+		page,
+		pr,
+		startCrb,
+	}) => {
+		const p = await pr({
+			files: [{ message: "PR change", files: { "new.txt": "new\n" } }],
+		});
+		const head = p.repo.shas.at(-1) ?? "";
+		p.editScenario((s) => {
+			const graph = s.prs[p.number]?.graphql;
+			if (!graph) throw new Error("no PR in the scenario");
+			graph.reviewThreads = [
+				reviewThread({ path: "new.txt", line: 1, subjectType: "LINE" }, [
+					threadComment({
+						login: "rev1",
+						text: "Why new?",
+						commit: head,
+						diffHunk: "@@ -0,0 +1 @@\n+new",
+					}),
+				]),
+			];
+			s.hold = ["reply"];
+		});
+		const crb = await startCrb();
+		await page.goto(crb.url);
+		const card = page
+			.getByRole("region", { name: "Human reviews" })
+			.getByTestId("thread")
+			.filter({ hasText: "new.txt" });
+		await card.getByTestId("thread-more").click();
+		const box = card.getByRole("textbox", { name: "Reply" });
+		await box.fill("Late save");
+		await box.press("Control+Enter");
+		await expect(card.getByTestId("thread-comment-sending")).toBeVisible();
+		// GitHub answers late: past the reset's own settle window (5 s,
+		// from the body's end at the earliest), within the teardown's wait
+		// for the page's writes (WRITES_SETTLE_MS, 10 s).
+		void fakeDelay(6_000)
+			.then(() => release(p.scenarioPath, "reply"))
+			.catch(() => {});
 	});
 
 	test.describe("a server that dies", () => {
