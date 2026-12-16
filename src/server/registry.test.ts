@@ -13,11 +13,7 @@ import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { setServerMcp } from "./agent/host";
 import { parseAsOf } from "./asOf";
-import {
-	RefusedReviewError,
-	SessionRegistry,
-	UnknownReviewError,
-} from "./registry";
+import { SessionRegistry, UnknownReviewError } from "./registry";
 import { HEAD_REUSE_MS } from "./session";
 
 // The reopens' lookups of a review by id, in order.
@@ -249,7 +245,7 @@ describe("SessionRegistry", () => {
 		expect(reopened.info().asOf).toBe(asOf);
 	});
 
-	it("by id, a review its PR now refuses (merged, nothing started) is a RefusedReviewError saying why", async () => {
+	it("by id, a review whose PR merged since (nothing started) opens again (CAR-527)", async () => {
 		const before = registry();
 		const { id } = await before.open({ pr: pr.arg });
 		await before.closeAll();
@@ -263,11 +259,8 @@ describe("SessionRegistry", () => {
 				},
 			},
 		});
-		const get = registry().get(id);
-		await expect(get).rejects.toBeInstanceOf(RefusedReviewError);
-		await expect(get).rejects.toThrow(
-			"PR acme/widget#12 is already merged; nothing to review",
-		);
+		const got = await registry().get(id);
+		expect(got.info().ended).toMatchObject({ state: "MERGED" });
 	});
 
 	it("get answers at once while an idle session is still closing", async () => {
@@ -407,7 +400,7 @@ describe("SessionRegistry", () => {
 		expect(b.session.closed).toBe(true);
 	});
 
-	it("a refused open (merged, nothing started) rejects and keeps nothing", async () => {
+	it("opens a merged PR with nothing started (CAR-527)", async () => {
 		pr.scenario({
 			prs: {
 				12: {
@@ -419,6 +412,7 @@ describe("SessionRegistry", () => {
 			},
 		});
 		const r = registry();
-		await expect(r.open({ pr: pr.arg })).rejects.toThrow(/already merged/);
+		const { session } = await r.open({ pr: pr.arg });
+		expect(session.info().ended).toMatchObject({ state: "MERGED" });
 	});
 });

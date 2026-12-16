@@ -15,6 +15,7 @@ import {
 	keptCarry,
 	lineIndex,
 	lineRuns,
+	partlyCrossed,
 	partlyMarked,
 	pieceRanges,
 	pieceState,
@@ -236,6 +237,88 @@ describe("pieces of a cluster", () => {
 			key: k,
 			state: "unreviewed",
 		});
+	});
+
+	it("a partly crossed-off cluster (a cross-off carried in part, CAR-513): its box crosses off the rest, never reviews", () => {
+		const k = cluster.key;
+		// PS1 crossed off; PS2 grew it: two lines carried crossed off.
+		const carried = view({
+			crossedLines: [[3, 5]],
+			linesCarried: { from: 1, lines: [[3, 5]] },
+		});
+		expect(partlyMarked(carried)).toBe(true);
+		expect(partlyCrossed(carried)).toBe(true);
+		expect(reviewedCount(carried)).toBe(0);
+		// The whole box: crossed off whole, the carried lines yours.
+		expect(toggleChange(carried)).toEqual({ key: k, state: "crossed-off" });
+		// The same for cross-offs made one piece at a time.
+		expect(toggleChange(view({ crossedLines: [[7, 10]] }))).toEqual({
+			key: k,
+			state: "crossed-off",
+		});
+		// Undone from there to unreviewed, as any cross-off.
+		expect(toggleChange(view({ state: "crossed-off" }))).toEqual({
+			key: k,
+			state: "unreviewed",
+		});
+		// Not partly crossed off: any reviewed line, or nothing marked.
+		expect(partlyCrossed(view({ reviewedLines: [[0, 1]] }))).toBe(false);
+		expect(
+			partlyCrossed(view({ reviewedLines: [[0, 1]], crossedLines: [[3, 5]] })),
+		).toBe(false);
+		expect(partlyCrossed(view())).toBe(false);
+		expect(partlyCrossed(view({ state: "crossed-off" }))).toBe(false);
+	});
+
+	it("the since view of a partly carried cross-off: each shown piece marks only its lines, the carried cross-offs stay crossed off (CAR-513)", () => {
+		const k = cluster.key;
+		const carried = view({
+			crossedLines: [[3, 5]],
+			linesCarried: { from: 1, lines: [[3, 5]] },
+		});
+		// The shown pieces own the lines new since PS1, not the carried ones.
+		const a: LineRanges = [[0, 3]];
+		const b: LineRanges = [[5, 12]];
+		expect(pieceState(carried, a)).toBe("unreviewed");
+		expect(toggleChange(carried, a)).toEqual({
+			key: k,
+			state: "unreviewed",
+			reviewedLines: a,
+			crossedLines: [[3, 5]],
+		});
+		// Crossing one off: partly crossed off, the carry kept.
+		expect(crossOffChange(carried, b)).toEqual({
+			key: k,
+			state: "unreviewed",
+			crossedLines: [[3, 12]],
+		});
+		// Mark remaining crossed off: every shown line, the carry kept as
+		// lines (it stays the engine's, CAR-333).
+		expect(
+			sinceMarkRest(
+				[carried],
+				[
+					{ key: k, owns: a },
+					{ key: k, owns: b },
+				],
+				"crossed-off",
+			),
+		).toEqual([{ key: k, state: "unreviewed", crossedLines: [[0, 12]] }]);
+	});
+
+	it("a cluster partly reviewed and partly crossed off reads partly reviewed: its box reviews it whole (CAR-513, CAR-333)", () => {
+		const k = cluster.key;
+		const mixed = view({ reviewedLines: [[0, 3]], crossedLines: [[3, 5]] });
+		expect(partlyMarked(mixed)).toBe(true);
+		expect(partlyCrossed(mixed)).toBe(false);
+		expect(toggleChange(mixed)).toEqual({ key: k, state: "reviewed" });
+		// Carried that way too: the same, every line the reviewer's own.
+		const carried = view({
+			reviewedLines: [[0, 3]],
+			crossedLines: [[3, 5]],
+			linesCarried: { from: 1, lines: [[0, 5]] },
+		});
+		expect(toggleChange(carried)).toEqual({ key: k, state: "reviewed" });
 	});
 
 	it("a piece's box undoes its own cross-off only; its cross-off toggle crosses off its lines only", () => {

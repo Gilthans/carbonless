@@ -13,10 +13,15 @@ history.
 - **Merged or closed** comes from GitHub's PR `state`, not from ancestry. A
   squash or rebase-and-merge leaves the PR head outside the base, so "head is
   reachable from the base" misses them.
-  - `MERGED` / `CLOSED` and the reviewer has no patch set: `crb` refuses with
-    "PR o/r#n is already merged; nothing to review" (or "PR o/r#n is closed;
-    reopen it on GitHub to review"), and creates no review. Reopening a closed
-    PR on GitHub is the way to review it again.
+  - `MERGED` / `CLOSED` and the reviewer has no patch set: the review opens
+    (CAR-527) on the PR as it ended: `merge-base(baseRefOid, head) → head`,
+    GitHub's `baseRefOid` being the base as of the PR's last update (kept
+    once it's merged or closed; not the base at the merge, which later
+    merges may have moved), so the merge base is the PR's own fork point
+    and a merge commit or rebase-and-merge that moved the base past the
+    PR's changes never empties it (the base branch's tip only when
+    GitHub gives no `baseRefOid`, or the clone can't have it). A banner
+    over every page says Merged (by whom, when) or Closed (when).
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
   - A running session with no patch set keeps its snapshot on refresh once the
     PR is merged or closed (a merge commit would otherwise empty it).
@@ -181,7 +186,9 @@ Every permutation proves:
     the rebase; PS1's own line 30), `merge-base-in-conflict` two based
     (the conflicted file's own base lines), none elsewhere;
   - once landed: a running unstarted session keeps its snapshot on refresh;
-    a new open refuses when merged, still shows the PR when open;
+    a new open, merged or not, shows the PR's own changes of the updated
+    stage (merged: against `baseRefOid`) and says merged only
+    when GitHub does;
   - a review started at the opened stage stays pinned through the update and
     the landing, survives `reflog expire` + `gc --prune=now`, and keeps its
     progress;
@@ -220,8 +227,8 @@ Every permutation proves:
     commit as a later commit run; a landing shows the merge alone (GitHub's
     close at the same moment is left out), whatever the landing method.
 - `e2e/methodology.spec.ts` (Playwright, desktop and phone, 28 each): the
-  updated PR's Files page lists only the PR's files; once landed `crb`
-  refuses exactly when merged.
+  updated PR's Files page lists only the PR's files; once landed it still
+  does, under the Merged banner exactly when GitHub says merged.
 
 The shapes the engine tells apart on throwaway repos outside the matrix
 (`src/server/rereview/shape.test.ts`, `interdiff.test.ts`,

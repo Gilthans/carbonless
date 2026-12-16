@@ -368,3 +368,111 @@ describe("a gone file lands a link on its line (CAR-515)", () => {
 		expect(landedRow()).toBeNull();
 	});
 });
+
+/** Every landed row, as `n3` (its new line) or `o5` (a removed row's old line). */
+const landedRows = () =>
+	[
+		...document.querySelectorAll<HTMLElement>(
+			'tr[data-testid="diff-line"][data-landed]',
+		),
+	].map((r) =>
+		r.dataset.newNo === undefined
+			? `o${r.dataset.oldNo}`
+			: `n${r.dataset.newNo}`,
+	);
+
+describe("a range's landing highlights every row of it (CAR-126)", () => {
+	const at = (
+		line: number,
+		end: number,
+		side: "LEFT" | "RIGHT" = "RIGHT",
+	): Landing => ({ path: PATH, line, end, side, index: 0, seq: 1 });
+
+	it("RIGHT 2–4: its rows and the removed row between, nothing outside", async () => {
+		renderSince(at(2, 4));
+		await screen.findByText("new four");
+		await vi.waitFor(() =>
+			expect(landedRows()).toEqual(["n2", "o5", "n3", "n4"]),
+		);
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("a LEFT (base) range lands from the row its first line shows on", async () => {
+		renderSince(at(2, 3, "LEFT"));
+		await screen.findByText("new four");
+		// Base 2 is head line 2, base 3 the removed row old 5.
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n2", "o5"]));
+	});
+
+	it("partly past the view: what is shown of it, no hint", async () => {
+		renderSince(at(3, 9));
+		await screen.findByText("new four");
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n3", "n4"]));
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("its first line not shown: from the first one that is", async () => {
+		const later: FileHunks = {
+			newLineCount: 9,
+			hunks: [
+				{
+					oldStart: 7,
+					oldCount: 2,
+					newStart: 7,
+					newCount: 3,
+					lines: [
+						line("context", 7, 7, "seven"),
+						line("add", undefined, 8, "eight", { clusterKey: "k1" }),
+						line("context", 8, 9, "nine"),
+					],
+				},
+			],
+			pieces: [],
+		};
+		renderSince(at(5, 8), { file, hunks: later });
+		await screen.findByText("eight");
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n7", "n8"]));
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("wholly outside the view: the hint, as for its first line", async () => {
+		renderSince(at(10, 12));
+		await screen.findByText("new four");
+		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
+			"Line 10 isn't in this view",
+		);
+		expect(landedRows()).toEqual([]);
+	});
+
+	/** How many row searches (`tr[data-…-no=…]`) the DOM is asked for. */
+	function countRowSearches() {
+		const real = Element.prototype.querySelector;
+		const calls = { n: 0 };
+		vi.spyOn(Element.prototype, "querySelector").mockImplementation(function (
+			this: Element,
+			sel: string,
+		) {
+			if (sel.startsWith("tr[data-")) calls.n++;
+			return real.call(this, sel);
+		});
+		return calls;
+	}
+
+	it("a long range looks its lines up in the view's rows, never searches the DOM line by line", async () => {
+		const searches = countRowSearches();
+		renderSince(at(10, 100_010));
+		await screen.findByText("new four");
+		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
+			"Line 10 isn't in this view",
+		);
+		expect(landedRows()).toEqual([]);
+		cleanup();
+		renderSince({ ...at(3, 100_000), seq: 2 });
+		await screen.findByText("new four");
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n3", "n4"]));
+		// A few per landing, however long the range (a search per line was
+		// 100,000 of them).
+		expect(searches.n).toBeLessThan(100);
+		vi.restoreAllMocks();
+	});
+});

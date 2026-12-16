@@ -422,9 +422,10 @@ test("a closed file's header opens it; the file bubble sits in the middle of the
 		.locator("td")
 		.first()
 		.evaluate((td) => {
-			const text = [...td.childNodes].find(
-				(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.includes("@@"),
-			);
+			// The label's text, inside its sticky span (CAR-384).
+			const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+			let text: Node | null = walk.nextNode();
+			while (text && !text.textContent?.includes("@@")) text = walk.nextNode();
 			if (!text) return Number.NaN;
 			const range = document.createRange();
 			range.selectNodeContents(text);

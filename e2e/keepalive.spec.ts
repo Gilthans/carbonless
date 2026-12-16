@@ -6,6 +6,7 @@ import {
 	progress,
 	tapFilesButton,
 	tapHeight,
+	unitPicker,
 } from "./files-ui";
 import { expect, type Pr, type PrOptions, test } from "./fixtures";
 
@@ -169,7 +170,7 @@ async function filesState(page: Page) {
 	return {
 		lines: await section.getByTestId("diff-line").count(),
 		expanded: await page.getByRole("button", { name: "Collapse file" }).count(),
-		unit: await page.getByRole("radio", { name: "Files" }).isChecked(),
+		unit: await unitPicker(page).inputValue(),
 		loaded: await section
 			.getByTestId("diff-line")
 			.filter({ hasText: /long 160$/ })
@@ -215,7 +216,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	const filesY = await scrollY(page);
 	expect(filesY).toBeGreaterThan(1000);
 	const files = await filesState(page);
-	expect(files).toMatchObject({ expanded: 1, unit: true, sheet: false });
+	expect(files).toMatchObject({ expanded: 1, unit: "files", sheet: false });
 	await shot(page, "keepalive-files-left", project);
 	// Keyboard focus on the sticky tabs doesn't move the page either.
 	await tabLink(page, "Overview").focus();

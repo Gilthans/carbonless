@@ -65,10 +65,20 @@ it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
 (CAR-416). Opens of one repo's PRs at once share fetches: those asked while
 one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, kept 10
-minutes) as a header for the remote's host, rather than through the
+N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+again after a refused fetch, and beside a fetch once 10 minutes old, never
+before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
 fetch of a private repo (~1 s on Linux).
+Nothing on the open waits for the fetch that doesn't need it (CAR-459):
+GitHub's part of the page's first read (overview, threads' summaries,
+timeline) starts beside the fetch, and the page's first read within 10 s
+takes it over (`EARLY_READ_MS`; a later one, or a fresh one, reads anew);
+a started review's patch set, its snapshot and marks are read beside the
+fetch too (its commits are in the clone already). After the fetch come only
+the PR head's merge base and its commits over the patch set (one
+`rev-list`); the head and the base's tip are read through the shared
+cat-file, and a plain base branch name is checked without git.
 
 Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
 Windows (more under load) against a few ms on Linux, so a page that runs 50
@@ -138,6 +148,20 @@ list's query. Nothing Home reads from GitHub depends
 on the teams: each answer folds its rows with the list as it is then, so a
 changed list shows on the repo's next answer and an unchanged one costs
 nothing more.
+
+Home's reads take the viewer's login the same way (CAR-462): the last one
+read, kept in `$XDG_CACHE_HOME/carbonless/home/viewer.json` too, answers
+at once while one older than 10 minutes (or kept from before a restart)
+is read again in the background; a switched gh account shows on the
+answer after that read. Only a first read (nothing kept, another GitHub
+host's, or gh found logged out since) is waited for. What writes in the
+viewer's name (a review's open, an annotation) still waits for a current
+login (a hand-off too). The page asks the repos it showed last (kept in
+the browser) at once, just after the view (at most five), and the server reads at
+most six repos from GitHub at a time, a Refresh or Retry going before
+the timed reads waiting. Each repo's answer names the login its rows
+were folded for: one other than the view's has the page ask for the view
+again at once, as does a Pass to… refused as built for someone else.
 
 A repo's first open waits on crb's clone of it (`gh repo clone --bare`: 27 s
 of a 29 s open on a large repo), which no later open pays. The owner,
@@ -278,6 +302,13 @@ touched is reworked or new, and unreviewed. A carry is stored as a
 `carried` event when the reviewer first acts on the new patch set, and a
 carried event that doesn't check out (an unknown patch set, a source that
 isn't reviewed) is ignored, leaving the cluster unreviewed (principle 2).
+
+A cluster that carries only part of its marks (it grew, or lost lines),
+or one marked a piece at a time in the since view, shows partly marked
+the way it was marked (CAR-513): cross-offs alone read **partly crossed
+off** (a crossed mixed box, "Cross off the
+rest"), and its box crosses off the rest, never reviews it; with any line
+reviewed it reads partly reviewed, and its box reviews it whole.
 
 ## Interdiffs are first-class
 
@@ -600,6 +631,18 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+**A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
+"A merged PR should still be viewable, with a big banner (like the merge
+one)"). Its review opens from Home (every row links to its review, never
+to GitHub) and from `crb <pr>`, started or not: a started one on its patch
+set, an unstarted one on the PR as it ended (against GitHub's
+`baseRefOid`, `docs/git-methodology.md`). Marks and replies work as on an
+open PR; the verdict is off (it no longer counts). A big banner at the top of every page of the
+review, styled like the merge block and in the page (it pushes the page
+down, never covers the header), says Merged, by whom and when, or Closed
+and when, from GitHub's PR state; none while open or as of a cutoff
+(`src/web/merge/EndedBanner.tsx`).
+
 Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its

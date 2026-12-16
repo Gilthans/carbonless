@@ -171,6 +171,14 @@ export const partlyMarked = (cluster: ClusterView): boolean =>
 	((cluster.reviewedLines?.length ?? 0) > 0 ||
 		(cluster.crossedLines?.length ?? 0) > 0);
 
+/**
+ * Partly marked with cross-offs alone (a crossed-off cluster partly
+ * carried to a new patch set, CAR-513, or pieces crossed off one at a
+ * time): partly crossed off, and its box crosses off the rest.
+ */
+export const partlyCrossed = (cluster: ClusterView): boolean =>
+	partlyMarked(cluster) && (cluster.reviewedLines?.length ?? 0) === 0;
+
 /** A piece's state: reviewed or crossed off when every line it owns is, else unreviewed. */
 export function pieceState(
 	cluster: ClusterView,
@@ -239,18 +247,22 @@ export function changeFor(
 
 /**
  * The checkbox's change: the whole cluster without a piece (reviewed from
- * unreviewed or mixed, unreviewed from reviewed, a crossed-off one undone
- * to unreviewed); with one, that piece's lines alone (reviewed from
- * unreviewed, unreviewed from reviewed or crossed off), the rest as they are.
+ * unreviewed, unreviewed from reviewed, a crossed-off one undone to
+ * unreviewed); a partly marked one completes the way its box shows it
+ * (CAR-513): crossed off from partly crossed off (partlyCrossed), else
+ * reviewed, every line the reviewer's own (CAR-333). With a piece, that piece's lines alone (reviewed from unreviewed,
+ * unreviewed from reviewed or crossed off), the rest as they are.
  */
 export function toggleChange(
 	cluster: ClusterView,
 	piece?: LineRanges,
 ): StateChange {
 	if (!piece) {
+		const key = cluster.key;
+		if (cluster.state !== "unreviewed") return { key, state: "unreviewed" };
 		return {
-			key: cluster.key,
-			state: cluster.state === "unreviewed" ? "reviewed" : "unreviewed",
+			key,
+			state: partlyCrossed(cluster) ? "crossed-off" : "reviewed",
 		};
 	}
 	const { reviewed, crossed } = marksOf(cluster);

@@ -18,7 +18,9 @@ import {
 	resetFile,
 	sideBySide,
 	splashOffenders,
+	tapHeight,
 	treeNumbers,
+	unitPicker,
 	withTree,
 } from "./files-ui";
 import {
@@ -29,6 +31,18 @@ import {
 	reviewPage,
 	test,
 } from "./fixtures";
+
+/** No per-file progress icon (CAR-533), in a tree row or a file header. */
+async function expectNoProgressIcon(where: Locator) {
+	for (const name of ["not started", "partly done", "done", "crossed off"]) {
+		await expect(where.getByRole("img", { name, exact: true })).toHaveCount(0);
+	}
+	// Nor the header's decorative glyph (hovered for the summary; the
+	// header's actions draw their own ⊘ and ✓).
+	await expect(
+		where.locator("span.cursor-help[aria-hidden]", { hasText: /^[○◐✓⊘]$/ }),
+	).toHaveCount(0);
+}
 
 const core = Array.from({ length: 78 }, (_, i) => `core ${i + 1}`);
 const util = Array.from({ length: 10 }, (_, i) => `util ${i + 1}`);
@@ -123,9 +137,7 @@ test("checking a cluster updates file and overall progress", async ({
 	await page.reload();
 	await expect(progress(page)).toContainText("0 / 3 files reviewed");
 	// The unit is remembered.
-	await expect(
-		page.getByRole("radio", { name: "Files", exact: true }),
-	).toBeChecked();
+	await expect(unitPicker(page)).toHaveValue("files");
 	await chooseUnit(page, "Lines");
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "28");
 });
@@ -147,15 +159,11 @@ test("a Clusters unit kept from before opens on Lines; the picker offers Lines a
 	await page.goto(reviewPage(s.url, "files"));
 	const bar = progress(page);
 	await expect(bar).toContainText("0 / 7 lines reviewed");
-	await expect(
-		page.getByRole("radio", { name: "Lines", exact: true }),
-	).toBeChecked();
-	await expect(
-		page.getByRole("group", { name: "Count progress in" }).getByRole("radio"),
-	).toHaveCount(2);
-	await expect(
-		page.getByRole("radio", { name: "Clusters", exact: true }),
-	).toHaveCount(0);
+	await expect(unitPicker(page)).toHaveValue("lines");
+	await expect(unitPicker(page).getByRole("option")).toHaveText([
+		"Lines",
+		"Files",
+	]);
 	await expect(bar).not.toContainText("cluster");
 });
 
@@ -334,7 +342,8 @@ test("cross off a file without a reason", async ({ page, pr, startCrb }) => {
 	await withTree(page, async (tree) => {
 		const entry = tree.getByRole("button", { name: /new\.md/ });
 		await expect(entry.locator("s")).toHaveText("new.md");
-		await expect(entry.getByRole("img", { name: "crossed off" })).toBeVisible();
+		// No progress icon (CAR-533): the strike and the tag say it.
+		await expectNoProgressIcon(entry);
 	});
 	await expect(page.getByText(/Crossed off, not reviewed/)).toHaveCount(0);
 	const bar = progress(page);
@@ -474,8 +483,11 @@ test("mark remaining reviewed", async ({ page, pr, startCrb }) => {
 		await expect(treeNumbers(tree, /core\.ts/)).toHaveText(
 			"5 of 5 lines reviewed",
 		);
-		await expect(entry.getByRole("img", { name: "done" })).toBeVisible();
+		// No progress icon (CAR-533): the row's green tint and meter say it.
+		await expect(entry).toHaveAttribute("data-finished", "true");
+		await expectNoProgressIcon(entry);
 	});
+	await expectNoProgressIcon(section.locator("header"));
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "71");
 	await chooseUnit(page, "Files");
 	await expect(fileProgress(section)).toContainText("done");
@@ -1049,10 +1061,14 @@ test("switching the unit keeps the line being read in place", async ({
 	page,
 	pr,
 	startCrb,
+	isMobile,
 }) => {
 	await pr(unitSwitchFixture);
 	const s = await startCrb();
 	await openFiles(page, s.url, "Lines");
+	// A thumb-sized picker on a phone (principle 5).
+	if (isMobile)
+		expect(await tapHeight(unitPicker(page))).toBeGreaterThanOrEqual(40);
 	const top = await readMiddleOfLongFile(page);
 	const before = await top();
 	for (const unit of ["Files", "Lines", "Files"] as const) {
@@ -1060,8 +1076,9 @@ test("switching the unit keeps the line being read in place", async ({
 		expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 	}
 	// From the keyboard too: arrows move between the units.
-	await page.keyboard.press("ArrowLeft");
-	await expect(page.getByRole("radio", { name: "Lines" })).toBeChecked();
+	await unitPicker(page).focus();
+	await page.keyboard.press("ArrowUp");
+	await expect(unitPicker(page)).toHaveValue("lines");
 	expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 

@@ -66,6 +66,10 @@ import {
 	revalidateOverviewQuery,
 	sessionQuery,
 } from "../api";
+import {
+	useArtifactsCounted,
+	withArtifacts,
+} from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
 import { FiligreeLabel } from "../brand/Filigree";
 import { type FilesSearch, threadTarget } from "../files/landing";
@@ -409,10 +413,23 @@ function ReviewFilesButton() {
 	// As the Files page's bar counts: "Ignore whitespace" on leaves
 	// whitespace-only clusters out, and the `~` says how many.
 	const ignoreWs = ignoreWhitespace.use();
+	// With the review's artifacts (CAR-438): the count Files changed's one
+	// bar shows, never the PR's files alone.
+	const artifacts = useArtifactsCounted(ignoreWs);
 	const counted = useMemo(
-		() => (ignoreWs && data ? countedProgress(data.files) : null),
-		[ignoreWs, data],
+		() =>
+			data
+				? withArtifacts(
+						ignoreWs
+							? countedProgress(data.files)
+							: { progress: data.progress, leftOut: 0 },
+						artifacts.counted,
+					)
+				: null,
+		[ignoreWs, data, artifacts.counted],
 	);
+	// Shown once both are in: never a count without the artifacts.
+	const shown = artifacts.pending || artifacts.error ? null : counted;
 	return (
 		<div className="flex flex-col items-center gap-3">
 			<div className="flex items-center gap-1">
@@ -422,18 +439,21 @@ function ReviewFilesButton() {
 					className="cta inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-ink transition-[filter] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
 				>
 					Review files
-					{data && (
+					{shown && (
 						<span className="rounded-full bg-canvas/35 px-2 text-xs tabular-nums">
-							{progressText(counted?.progress ?? data.progress)}
+							{progressText(shown.progress)}
 						</span>
 					)}
 				</Link>
-				{(counted?.leftOut ?? 0) > 0 && (
-					<WhitespaceLeftOut count={counted?.leftOut ?? 0} />
+				{(shown?.leftOut ?? 0) > 0 && (
+					<WhitespaceLeftOut count={shown?.leftOut ?? 0} />
 				)}
 			</div>
-			{review.isPending && <Spinner label="Loading review progress" />}
+			{(review.isPending || artifacts.pending) && (
+				<Spinner label="Loading review progress" />
+			)}
 			{review.isError && <ErrorMessage error={review.error} onCanvas />}
+			{artifacts.error && <ErrorMessage error={artifacts.error} onCanvas />}
 		</div>
 	);
 }
@@ -923,8 +943,8 @@ function IsItReady({
 }
 
 /**
- * One row of chips: draft, conflicts and a CI summary. A CI chip opens the
- * list of checks, failing first.
+ * One row of chips: draft, conflicts (open PRs only) and a CI summary. A CI
+ * chip opens the list of checks, failing first.
  */
 function Checks({ pr }: { pr: PrOverview }) {
 	const [open, setOpen] = useState(false);
@@ -1016,9 +1036,12 @@ function Checks({ pr }: { pr: PrOverview }) {
 							</Chip>
 						</li>
 					)}
-					<li>
-						<ConflictsChip pr={pr} />
-					</li>
+					{/* Merged or closed (GitHub's state): nothing left to conflict. */}
+					{pr.state === "OPEN" && (
+						<li>
+							<ConflictsChip pr={pr} />
+						</li>
+					)}
 					{ci.map((chip, i) => (
 						// Fixed order: failing, pending, passing.
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.

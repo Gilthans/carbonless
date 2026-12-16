@@ -753,6 +753,10 @@ export async function expectEveryUnitMarkable(
 			// Partly reviewed: the box marks the whole unit, then unmarks it.
 			await use(u.index, "box", "reviewed");
 			await use(u.index, "box", "unreviewed");
+		} else if (now === "partly-crossed") {
+			// Partly crossed off: the box crosses off the rest, then undoes it.
+			await use(u.index, "box", "crossed-off");
+			await use(u.index, "box", "unreviewed");
 		} else if (now === "crossed-off") {
 			await use(u.index, "box", "unreviewed");
 			await use(u.index, "cross", "crossed-off");

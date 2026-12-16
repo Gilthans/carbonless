@@ -194,7 +194,7 @@ const MINI = 60;
 /**
  * The small bloom: when the reviewer's own mark finishes the file (`done`
  * turns true), a small marigold with five loose petals opens over
- * `anchor` (the header's status icon) and fades in FILE_BLOOM_MS. Several
+ * `anchor` (the header's expand toggle) and fades in FILE_BLOOM_MS. Several
  * files finishing at once open one after another (bloomDelay). Decoration
  * only: a fixed overlay that takes no pointer and no layout, skipped with
  * reduced motion.

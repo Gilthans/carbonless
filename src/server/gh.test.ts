@@ -353,6 +353,49 @@ describe("runGh with a fake gh", () => {
 		expect(log()).toContain("body");
 	});
 
+	it("reads when a merged or closed PR ended, and who merged it (CAR-527)", async () => {
+		const view = {
+			number: 12,
+			title: "t",
+			url: "https://github.com/acme/widget/pull/12",
+			baseRefName: "main",
+			headRefName: "f",
+			headRefOid: "abc",
+			closedAt: "2026-12-01T10:00:05Z",
+		};
+		const read = async (more: Record<string, unknown>) => {
+			setEnv({ FAKE_VIEW: JSON.stringify({ ...view, ...more }) });
+			const { endedAt, mergedBy } = await fetchPrMeta(ref);
+			return { endedAt, mergedBy };
+		};
+		expect(
+			await read({
+				state: "MERGED",
+				mergedAt: "2026-12-01T10:00:00Z",
+				mergedBy: { login: "maintainer" },
+			}),
+		).toEqual({ endedAt: "2026-12-01T10:00:00Z", mergedBy: "maintainer" });
+		expect(log()).toContain("mergedAt,mergedBy,closedAt");
+		// Closed: when it closed; nobody merged it.
+		expect(await read({ state: "CLOSED", mergedBy: { login: "x" } })).toEqual({
+			endedAt: "2026-12-01T10:00:05Z",
+			mergedBy: undefined,
+		});
+		// Open: none, whatever GitHub says.
+		expect(
+			await read({ state: "OPEN", mergedAt: "2026-12-01T10:00:00Z" }),
+		).toEqual({ endedAt: undefined, mergedBy: undefined });
+		// Neither given, or not a date: none.
+		expect(
+			await read({
+				state: "MERGED",
+				mergedAt: "soon",
+				closedAt: null,
+				mergedBy: null,
+			}),
+		).toEqual({ endedAt: undefined, mergedBy: undefined });
+	});
+
 	it("rejects a PR url with an unsafe owner", async () => {
 		setEnv({
 			FAKE_VIEW: JSON.stringify({

@@ -265,6 +265,12 @@ test("one click arms and doesn't merge; the arm lapses; two clicks merge; Delete
 	await expect(vis(page, "merge-branch")).toHaveText("feature/cache");
 	await expect(mergeButton(page)).toHaveCount(0);
 	await expect(page.getByText("Merged", { exact: true }).first()).toBeVisible();
+	// A merged PR can't conflict: no conflicts chip (CAR-531).
+	const readiness = page
+		.getByRole("region", { name: "Is it ready" })
+		.getByRole("list", { name: "Readiness" });
+	await expect(readiness).toBeVisible();
+	await expect(readiness).not.toContainText("onflicts");
 	// Past the guard, one click deletes it (the ignored one wrote nothing:
 	// the branch would be gone, and its bar with it).
 	await page.clock.fastForward(MERGE_CLICK_GUARD_MS);

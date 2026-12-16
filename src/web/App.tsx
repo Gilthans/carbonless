@@ -47,6 +47,7 @@ import {
 	useGlossaryDrawerPush,
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
+import { EndedBanner } from "./merge/EndedBanner";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -826,6 +827,8 @@ export function App() {
 						// A phone's find bar, in the header's place, meets the page.
 						className={`mx-auto px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
 					>
+						{/* A merged or closed PR's banner: in the page, pushing it down (CAR-527). */}
+						<EndedBanner className="mb-4 sm:mb-6" />
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
 								{/* Glossary terms underline in every page's code (CAR-335). */}

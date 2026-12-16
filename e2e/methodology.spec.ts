@@ -5,7 +5,7 @@ import {
 	type Stage,
 } from "../test/methodology-fixture";
 import { fileSection, openFiles } from "./files-ui";
-import { CrbExitError, expect, OWNER_REPO, PR_NUMBER, test } from "./fixtures";
+import { expect, OWNER_REPO, PR_NUMBER, test } from "./fixtures";
 
 // Its own crb serve: stages restart it, so the next open reads GitHub afresh.
 test.use({ crbServer: "own" });
@@ -13,7 +13,7 @@ test.use({ crbServer: "own" });
 /**
  * The git-methodology matrix end to end (docs/git-methodology.md): the
  * updated PR shows only its own files whatever the history shape, and once
- * landed crb refuses it exactly when GitHub says merged.
+ * landed still does, under the Merged banner exactly when GitHub says merged.
  */
 for (const m of METHODOLOGIES) {
 	test(`git methodology ${m.name}: only the PR's own files; merged per GitHub`, async ({
@@ -50,21 +50,20 @@ for (const m of METHODOLOGIES) {
 			await crb.stop();
 
 			stage("landed");
+			// Merged or not, it opens on the PR's own files (CAR-527), under the
+			// Merged banner exactly when GitHub says merged.
+			const again = await startCrb();
+			await expectPrFiles(again.url);
+			const banner = page
+				.getByTestId("pr-ended-banner")
+				.filter({ visible: true });
 			if (m.landing === "open") {
-				const again = await startCrb();
-				await expectPrFiles(again.url);
-				await page.goto("about:blank");
-				await again.stop();
+				await expect(banner).toHaveCount(0);
 			} else {
-				const exit = await startCrb().then(
-					() => null,
-					(e: unknown) => e,
-				);
-				expect(exit).toBeInstanceOf(CrbExitError);
-				expect((exit as CrbExitError).output).toContain(
-					`PR ${OWNER_REPO}#${PR_NUMBER} is already merged; nothing to review`,
-				);
+				await expect(banner).toHaveAttribute("data-state", "MERGED");
 			}
+			await page.goto("about:blank");
+			await again.stop();
 		} finally {
 			repo.cleanup();
 		}

@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClusterState, FileView, ReviewThread } from "../../shared/types";
+import { advanced } from "../viewSettings";
 import { FileTree } from "./FileTree";
 
 function file(
@@ -52,6 +53,13 @@ const bar = (row: HTMLElement) =>
 /** The exact numbers, as they end the row's accessible name. */
 const numbers = (row: HTMLElement) =>
 	row.querySelector('[data-testid="tree-numbers"]')?.textContent;
+/** No per-file progress icon (CAR-533): none named for a state, no glyph. */
+const expectNoProgressIcon = (row: HTMLElement) => {
+	for (const name of ["not started", "partly done", "done", "crossed off"]) {
+		expect(within(row).queryByRole("img", { name })).toBeNull();
+	}
+	expect(row.textContent).not.toMatch(/[○◐✓⊘]/);
+};
 /** A meter part's width in percent. */
 const part = (meter: HTMLElement, name: string) =>
 	Number.parseFloat(
@@ -296,17 +304,13 @@ describe("FileTree", () => {
 		const one = within(tree).getByRole("button", { name: /one\.ts/ });
 		expect(numbers(one)).toBe("2 of 4 lines reviewed");
 		expect(one).not.toHaveTextContent("1 / 2");
-		expect(
-			within(one).getByRole("img", { name: "partly done" }),
-		).toBeInTheDocument();
-		expect(
-			within(within(tree).getByRole("button", { name: /two\.ts/ })).getByRole(
-				"img",
-				{
-					name: "done",
-				},
-			),
-		).toBeInTheDocument();
+		// No progress icon (CAR-533): the row's tint and meter carry it.
+		const two = within(tree).getByRole("button", { name: /two\.ts/ });
+		expectNoProgressIcon(one);
+		expectNoProgressIcon(two);
+		expect(one).not.toHaveAttribute("data-finished");
+		expect(two).toHaveAttribute("data-finished", "true");
+		expect(numbers(two)).toBe("2 of 2 lines reviewed");
 		expect(within(tree).getByRole("button", { name: /b\.ts/ })).toHaveAttribute(
 			"aria-current",
 			"true",
@@ -325,9 +329,7 @@ describe("FileTree", () => {
 		const gen = screen.getByRole("button", { name: /api\.g\.cs/ });
 		expect(within(gen).getByText("api.g.cs").closest("s")).not.toBeNull();
 		expect(gen).toHaveTextContent("generated");
-		expect(
-			within(gen).getByRole("img", { name: "crossed off" }),
-		).toBeInTheDocument();
+		expectNoProgressIcon(gen);
 	});
 
 	it("shows progress as a mini bar with the exact numbers on hover and focus", () => {
@@ -590,12 +592,12 @@ describe("tooltip legend", () => {
 				["progress", "2 of 4 lines reviewed"],
 			],
 		});
-		// Each line's icon is the row's own: the status glyph, the yellow
-		// dot, the agent dot, the counts and the meter.
+		// Each line's icon is the row's own: the yellow dot, the agent dot,
+		// the counts and the meter. The row draws no status icon (CAR-533),
+		// so the status line has none.
 		const icon = (kind: string) =>
 			tip.querySelector(`[data-tooltip-icon="${kind}"]`) as HTMLElement;
-		expect(icon("status").textContent).toBe("◐");
-		expect(icon("status").innerHTML).toContain("text-warn");
+		expect(icon("status")).toBeEmptyDOMElement();
 		expect(icon("threads").innerHTML).toContain("bg-warn");
 		expect(icon("agent-threads").innerHTML).toContain("bg-agent-ink");
 		expect(icon("changes").textContent).toContain("+3 −1");
@@ -608,7 +610,7 @@ describe("tooltip legend", () => {
 		expect(tip.querySelector("[data-testid=tree-threads]")).toBeNull();
 		// The row's accessible name is unchanged: the tooltip adds nothing to it.
 		expect(row).toHaveAccessibleName(
-			"partly doneModifiedbusy.ts1 comment in this file, your turn1 agent thread in this file, 1 waiting3 lines added, 1 deleted2 of 4 lines reviewed, in view",
+			"Modifiedbusy.ts1 comment in this file, your turn1 agent thread in this file, 1 waiting3 lines added, 1 deleted2 of 4 lines reviewed, in view",
 		);
 	});
 
@@ -1708,5 +1710,86 @@ describe("FileTree: a custom cluster layout (CAR-240)", () => {
 		const folderRow = within(folder).getAllByRole("button")[0] as HTMLElement;
 		expect(labels(folderRow).some((l) => l?.includes("cluster"))).toBe(false);
 		expect(numbers(folderRow)).toMatch(/^0 \/ \d+ lines · 2 files left$/);
+	});
+});
+
+describe("FileTree's Review Artifacts section (CAR-438)", () => {
+	afterEach(() => {
+		cleanup();
+		advanced.set(false);
+	});
+	const art = (i: number, path: string, states: ClusterState[]) =>
+		file(1_000_000 + i, `Review Artifacts/${path}`, states);
+	const tree = (artifacts: {
+		files: FileView[];
+		pending?: boolean;
+		failed?: string | null;
+	}) =>
+		render(
+			<FileTree
+				files={files}
+				unit="lines"
+				current={null}
+				onSelect={() => {}}
+				artifacts={{ pending: false, failed: null, ...artifacts }}
+			/>,
+		);
+
+	it("lists a title first, the artifacts as their own folders, then the Files title, then the PR's files", () => {
+		tree({ files: [art(0, "perf/report.md", ["unreviewed"])] });
+		const title = screen.getByTestId("tree-artifacts-title");
+		expect(title.textContent).toContain("Review Artifacts");
+		const divider = screen.getByTestId("tree-files-divider");
+		expect(divider.textContent).toContain("Files");
+		// The artifact's own folder ("perf") and file, no pseudo-folder row.
+		const section = screen.getByTestId("tree-artifacts");
+		expect(
+			within(section)
+				.getAllByTestId("tree-name")
+				.map((n) => n.textContent),
+		).toEqual(["perf", "report.md"]);
+		expect(
+			screen.queryByRole("button", { name: /^Review Artifacts/ }),
+		).toBeNull();
+		// Before the divider in document order; the PR's files after it.
+		expect(
+			title.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		const first = screen
+			.getAllByTestId("tree-name")
+			.find((n) => n.textContent?.includes("one.ts"));
+		expect(
+			divider.compareDocumentPosition(first as Node) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		// No Upload in the tree: it is the list's.
+		expect(
+			screen.queryByRole("button", { name: "Upload Review Artifact" }),
+		).toBeNull();
+	});
+
+	it("while they load: a busy row under the title, never no artifacts", () => {
+		tree({ files: [], pending: true });
+		const section = screen.getByTestId("tree-artifacts");
+		expect(
+			within(section).getByLabelText("Loading review artifacts"),
+		).toBeTruthy();
+		expect(screen.getByTestId("tree-artifacts-title").textContent).toContain(
+			"Review Artifacts",
+		);
+	});
+
+	it("without artifacts and Advanced off: no titles, the tree as ever", () => {
+		tree({ files: [] });
+		expect(screen.queryByTestId("tree-artifacts")).toBeNull();
+		expect(screen.queryByTestId("tree-artifacts-title")).toBeNull();
+		expect(screen.queryByTestId("tree-files-divider")).toBeNull();
+	});
+
+	it("without artifacts and Advanced on: the empty section, titled", () => {
+		advanced.set(true);
+		tree({ files: [] });
+		expect(screen.getByTestId("tree-artifacts-title")).toBeTruthy();
+		expect(screen.getByTestId("tree-files-divider")).toBeTruthy();
 	});
 });

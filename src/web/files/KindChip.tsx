@@ -1,3 +1,4 @@
+import { QuestionIcon } from "@primer/octicons-react";
 import type { ClusterKind } from "../../shared/types";
 import { Tooltip } from "../Tooltip";
 
@@ -73,6 +74,52 @@ export function KindChip(props: {
 				>
 					{text}
 				</span>
+			)}
+		</Tooltip>
+	);
+}
+
+/** Why a read-only page's inconclusive chip doesn't mark. */
+const INCONCLUSIVE_READ_ONLY = "Read-only: marks are locked here";
+
+/**
+ * Review artifacts' carried mark (CAR-438, owner 2026-12-07): yellow,
+ * "Inconclusive review", counted unreviewed until the reviewer marks the
+ * cluster again; a click marks it reviewed, as its box does. As a chip on
+ * the cluster, where Files shows "carried"; 40px on touch.
+ */
+export function InconclusiveChip(props: {
+	onReview: () => void;
+	readOnly?: boolean;
+	/** How many of the cluster's lines (none: the whole cluster). */
+	lines?: number;
+}) {
+	return (
+		<Tooltip
+			content={
+				props.readOnly
+					? INCONCLUSIVE_READ_ONLY
+					: "Carried from another version: click to mark reviewed"
+			}
+		>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					data-testid="kind-chip"
+					data-kind="inconclusive"
+					aria-label="Inconclusive review"
+					aria-disabled={props.readOnly || undefined}
+					onClick={() => {
+						if (!props.readOnly) props.onReview();
+					}}
+					className="relative inline-flex h-5 items-center gap-1 rounded-full border border-warn px-2 font-sans text-[11px] leading-none whitespace-nowrap text-warn select-none hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-3 pointer-coarse:after:content-['']"
+				>
+					<QuestionIcon size={12} aria-hidden />
+					{props.lines === undefined
+						? "inconclusive"
+						: `${props.lines} inconclusive`}
+				</button>
 			)}
 		</Tooltip>
 	);

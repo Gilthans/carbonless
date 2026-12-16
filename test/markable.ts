@@ -19,8 +19,16 @@
  * microtask loop no timeout can end.
  */
 
-/** "mixed": partly reviewed (an indeterminate box that isn't a cross-off). */
-export type UnitState = "reviewed" | "crossed-off" | "mixed" | "unreviewed";
+/**
+ * "mixed": partly reviewed (an indeterminate box that isn't a cross-off);
+ * "partly-crossed": partly crossed off (its box crosses off the rest).
+ */
+export type UnitState =
+	| "reviewed"
+	| "crossed-off"
+	| "mixed"
+	| "partly-crossed"
+	| "unreviewed";
 
 export interface UnitReport {
 	/** Its place among the units, top down. */
@@ -42,7 +50,7 @@ export interface UnitReport {
 	bodies: number[];
 	/** What it shows: its first changed line's code, else its text. */
 	label: string;
-	/** Reviewed checkboxes ("Mark cluster reviewed" / "Undo cross-off"). */
+	/** Reviewed checkboxes ("Mark cluster reviewed" / "Undo cross-off" / "Cross off the rest"). */
 	boxes: number;
 	/** Cross-off buttons. */
 	crosses: number;
@@ -60,7 +68,7 @@ export interface UnitReport {
 /** The diff's units under `root`, top down. Reads the DOM, never writes it. */
 export function collectUnits(root: Element): UnitReport[] {
 	const BOX =
-		'input[type="checkbox"][aria-label="Mark cluster reviewed"], input[type="checkbox"][aria-label="Undo cross-off"]';
+		'input[type="checkbox"][aria-label="Mark cluster reviewed"], input[type="checkbox"][aria-label="Undo cross-off"], input[type="checkbox"][aria-label="Cross off the rest"]';
 	const CROSS = 'button[aria-label="Cross off cluster"]';
 	const CHANGED =
 		'tr[data-testid="diff-line"]:not([data-kind="context"]), tr[data-testid="ws-cluster"]';
@@ -112,11 +120,14 @@ export function collectUnits(root: Element): UnitReport[] {
 			state: box
 				? box.getAttribute("aria-label") === "Undo cross-off"
 					? "crossed-off"
-					: box.checked
-						? "reviewed"
-						: box.indeterminate || box.getAttribute("aria-checked") === "mixed"
-							? "mixed"
-							: "unreviewed"
+					: box.getAttribute("aria-label") === "Cross off the rest"
+						? "partly-crossed"
+						: box.checked
+							? "reviewed"
+							: box.indeterminate ||
+									box.getAttribute("aria-checked") === "mixed"
+								? "mixed"
+								: "unreviewed"
 				: null,
 			gone: body.hasAttribute("data-gone"),
 		};

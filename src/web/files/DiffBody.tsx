@@ -135,11 +135,11 @@ import {
 } from "./GroupBracket";
 import { EXPAND_STEP, fileGaps, type Gap, gapState } from "./gaps";
 import type { GroupSpan } from "./groupSpans";
-import { Labelled, labelReserve } from "./HunkHeading";
+import { Labelled } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
 import { hunkLayout, piecesByFirstLine } from "./hunkLayout";
-import { KindChip } from "./KindChip";
+import { InconclusiveChip, KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
 import {
 	gapsInside,
@@ -182,6 +182,7 @@ import { type CodeSpan, describeSpan } from "./selectionActions";
 import type { SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
 import { SinceNotes } from "./sinceNotes";
+import { useThreadsOn } from "./source";
 import { StackControls, useStickyControls } from "./stickyControls";
 import { BubbleSlot, ThreadBubble } from "./ThreadBubble";
 import { notHereText } from "./ThreadFate";
@@ -325,9 +326,15 @@ function LeadSlot(props: { lead: FileLead; centred: boolean }) {
 	);
 }
 
-/** A non-code row's text cell beside the file bubble: its padding and line. */
-const leadText = (lead: FileLead | undefined, centred: boolean, others = 0) =>
-	`${bubblePad(others + (lead && !centred ? (lead.count ?? 1) : 0))} ${lead && centred ? LEAD_LINE : ""}`;
+/**
+ * A non-code row's text cell beside the file bubble: its padding and line.
+ * No room kept for the bubbles at its end (bubblePad): its label keeps
+ * clear of them itself (Labelled), and with none kept, the bubbles sit at
+ * the visible right however far the diff scrolls. Kept, they'd rest that
+ * far in from the table's end, over the pinned label (CAR-384).
+ */
+const leadText = (lead: FileLead | undefined, centred: boolean) =>
+	`px-2 ${lead && centred ? LEAD_LINE : ""}`;
 
 /**
  * A file-level label ("Renamed from …", a mode change) and the file's
@@ -2528,10 +2535,39 @@ const kindRowShows = (props: {
 	carried?: ClusterView["carried"];
 	linesCarried?: ClusterView["linesCarried"];
 	sinceOnly?: string;
+	inconclusive?: Inconclusive;
 }) =>
 	kindOf(props.entry, props.carried) !== null ||
 	props.sinceOnly !== undefined ||
+	props.inconclusive !== undefined ||
 	(props.linesCarried ? size(props.linesCarried.lines) : 0) > 0;
+
+/**
+ * Review artifacts' carried mark on a cluster (ClusterView.inconclusiveLines):
+ * its chip marks the cluster reviewed (InconclusiveChip).
+ */
+interface Inconclusive {
+	onReview: () => void;
+	readOnly?: boolean;
+	/** Some of its lines only: how many. */
+	lines?: number;
+}
+
+/** A cluster's inconclusive chip, when it has carried lines (Review artifacts). */
+function inconclusiveOf(
+	cluster: ClusterView | undefined,
+	onToggle: ((c: ClusterView) => void) | undefined,
+	readOnly: boolean | undefined,
+): Inconclusive | undefined {
+	const lines = cluster?.inconclusiveLines;
+	if (!cluster || !lines || lines.length === 0 || !onToggle) return undefined;
+	const n = size(lines);
+	return {
+		onReview: () => onToggle(cluster),
+		readOnly,
+		...(cluster.kind === "lines" && n < cluster.lines ? { lines: n } : {}),
+	};
+}
 
 function KindRow(props: {
 	columns: number;
@@ -2544,6 +2580,8 @@ function KindRow(props: {
 	/** A piece that owns no line of this snapshot: reverted, or removed. */
 	sinceOnly?: "reverted" | "removed";
 	from?: number;
+	/** Review artifacts' carried mark: a yellow chip that marks it. */
+	inconclusive?: Inconclusive;
 }) {
 	const kind = kindOf(props.entry, props.carried);
 	const lines = props.linesCarried ? size(props.linesCarried.lines) : 0;
@@ -2551,11 +2589,23 @@ function KindRow(props: {
 	return (
 		<tr
 			data-testid="cluster-kind"
-			data-kind={kind ?? props.sinceOnly}
+			data-kind={
+				kind ?? props.sinceOnly ?? (props.inconclusive && "inconclusive")
+			}
+			data-inconclusive={props.inconclusive ? "" : undefined}
 			className="bg-band"
 		>
-			<Rail state={props.state} gone={props.gone} />
-			<td colSpan={props.columns - 1} className="px-2 py-0.5">
+			{props.inconclusive ? (
+				<td aria-hidden className="w-1 min-w-1 bg-warn p-0" />
+			) : (
+				<Rail state={props.state} gone={props.gone} />
+			)}
+			<td
+				colSpan={props.columns - 1}
+				// On touch, Inconclusive's chip is a button: its row leaves room
+				// for its 44px tap area, clear of the mark below (principle 5).
+				className={`px-2 py-0.5 ${props.inconclusive ? "pointer-coarse:py-5" : ""}`}
+			>
 				<span className="flex items-center gap-1">
 					{kind && (
 						<KindChip
@@ -2575,6 +2625,13 @@ function KindRow(props: {
 							count={lines}
 							testId="lines-carried"
 							tip={`${lines} line${lines === 1 ? "" : "s"} unchanged since PS${props.linesCarried?.from}: your marks carried over`}
+						/>
+					)}
+					{props.inconclusive && (
+						<InconclusiveChip
+							onReview={props.inconclusive.onReview}
+							readOnly={props.inconclusive.readOnly}
+							lines={props.inconclusive.lines}
 						/>
 					)}
 				</span>
@@ -3149,9 +3206,13 @@ export function DiffBody(props: {
 		() => newThreadItems(drafts, composerList),
 		[drafts, composerList],
 	);
-	const mineNew = allItems.filter(
-		(i) => i.span.path === file.path && i.span.subject === "line",
-	);
+	// A page without threads (source.tsx) draws none, nor any composer.
+	const threadsOn = useThreadsOn();
+	const mineNew = threadsOn
+		? allItems.filter(
+				(i) => i.span.path === file.path && i.span.subject === "line",
+			)
+		: [];
 	const onEarlier = (span: CodeSpan) =>
 		span.earlier === true &&
 		earlierHead !== undefined &&
@@ -3175,9 +3236,11 @@ export function DiffBody(props: {
 	const sessionNow = sessionData;
 	const sessionHead = sessionNow?.snapshotHead;
 	// FilesPage reads them (and the tree counts them); here, from the cache.
-	const agentThreads = useQuery({ ...agentThreadsQuery, enabled: false }).data
+	const agentRead = useQuery({ ...agentThreadsQuery, enabled: false }).data
 		?.threads;
-	const agentComposerList = useAgentComposers();
+	const agentThreads = threadsOn ? agentRead : undefined;
+	const agentComposersAll = useAgentComposers();
+	const agentComposerList = threadsOn ? agentComposersAll : [];
 	const agentHeadNow = snapshotHead ?? sessionHead;
 	// Each where the tracer put it in the viewed head (or where it was asked).
 	const agentPlacing = useAgentPlacing();
@@ -3796,7 +3859,7 @@ export function DiffBody(props: {
 					</td>
 					<td
 						colSpan={columns - 2}
-						className={`font-sans ${leadText(runLead, centred, bubbles)}`}
+						className={`font-sans ${leadText(runLead, centred)}`}
 					>
 						{runLead && centred && (
 							<FileBubbleSlot count={runLead.count}>
@@ -3852,7 +3915,12 @@ export function DiffBody(props: {
 							</BubbleSlot>
 						)}
 						{failed.length > 0 || short.length > 0 ? (
-							<span role="alert" className="text-bad">
+							// Sticky where the label would be, so a wide diff scrolled
+							// sideways keeps it and Retry in view (CAR-384).
+							<span
+								role="alert"
+								className="sticky left-[calc(var(--gutter)+0.5rem)] text-bad"
+							>
 								{failed[0]?.error?.message ?? "Lines didn't load"}{" "}
 								<button
 									type="button"
@@ -3874,13 +3942,13 @@ export function DiffBody(props: {
 									)
 								}
 								heading={heading}
-								reserve={labelReserve(
-									"var(--gutter) + 0.5rem",
-									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0),
-									runLead && centred
-										? { count: runLead.count ?? 1 }
-										: undefined,
-								)}
+								left="var(--gutter) + 0.5rem"
+								bubbles={
+									bubbles + (runLead && !centred ? (runLead.count ?? 1) : 0)
+								}
+								centred={
+									runLead && centred ? { count: runLead.count ?? 1 } : undefined
+								}
 							/>
 						) : null}
 					</td>
@@ -3958,8 +4026,20 @@ export function DiffBody(props: {
 	};
 	const clusterRows = fileClusters.map((cluster) => {
 		const lead = takeLead();
+		const inconclusive = inconclusiveOf(
+			cluster,
+			props.onToggle,
+			props.readOnly,
+		);
 		return (
 			<tbody key={cluster.key} className="group">
+				{inconclusive && (
+					<KindRow
+						columns={columns}
+						state={cluster.state}
+						inconclusive={inconclusive}
+					/>
+				)}
 				<tr className={cluster.state === "reviewed" ? "text-muted" : ""}>
 					<Rail state={cluster.state} />
 					<ControlsCell className="py-1">{checkbox(cluster)}</ControlsCell>
@@ -4029,6 +4109,8 @@ export function DiffBody(props: {
 				prose={prose}
 				tabWidth={file.tabWidth}
 				checkbox={checkbox}
+				onInconclusive={props.onToggle}
+				readOnly={props.readOnly}
 				pieces={pieces}
 				markOf={markOf}
 				from={props.from}
@@ -4611,15 +4693,23 @@ const LANDED_CLASS = {
 	fading: LANDED_ROW.fading,
 } as const;
 
-/** The landed-on line, by its number on one side, and how far along it is. */
+/**
+ * The landed-on lines (a range's every row, CAR-126), by their numbers on
+ * one side (`landedKey`), and how far along the highlight is.
+ */
 export interface Landed {
-	old: boolean;
-	line: number;
+	keys: ReadonlySet<string>;
 	phase: keyof typeof LANDED_CLASS;
 }
 
+/** A landed line's key: `o12` the old side's line 12, `n12` the new side's. */
+const landedKey = (at: { old: boolean; line: number }) =>
+	`${at.old ? "o" : "n"}${at.line}`;
+
 const landedPhase = (landed: Landed | null, line: RowLine) =>
-	landed && (landed.old ? line.oldNo : line.newNo) === landed.line
+	landed &&
+	((line.oldNo !== undefined && landed.keys.has(`o${line.oldNo}`)) ||
+		(line.newNo !== undefined && landed.keys.has(`n${line.newNo}`)))
 		? landed.phase
 		: undefined;
 
@@ -4696,29 +4786,108 @@ function landingCell(root: Element, at: LineRef) {
 	return cell ? cellLine(cell) : null;
 }
 
+/** The view's rows by their numbers, each side's (a context row is in both). */
+interface RowIndex {
+	old: Map<number, Element>;
+	new: Map<number, Element>;
+}
+
+/** Collects `root`'s rows once, so a range's lines are looked up, never searched. */
+function rowIndex(root: Element): RowIndex {
+	const index: RowIndex = { old: new Map(), new: new Map() };
+	for (const row of root.querySelectorAll("tr[data-old-no], tr[data-new-no]")) {
+		const o = Number(row.getAttribute("data-old-no") ?? Number.NaN);
+		const n = Number(row.getAttribute("data-new-no") ?? Number.NaN);
+		if (Number.isInteger(o) && !index.old.has(o)) index.old.set(o, row);
+		if (Number.isInteger(n) && !index.new.has(n)) index.new.set(n, row);
+	}
+	return index;
+}
+
+/**
+ * How many of a since-view base range's lines are looked up (each goes
+ * through the base-to-view mapping, so a range is walked line by line);
+ * past it, a range's end no row shows falls back to its first line. Other
+ * ranges scan the rows the view has instead, whatever their length.
+ */
+const SINCE_RANGE_WALK = 10_000;
+
+/**
+ * The first (or last) line of a landing's range on one side, after its
+ * first line, that a row of the view shows (CAR-126: a range partly
+ * outside the view goes from or to what is shown of it); null for a
+ * single line, a range across sides, or none shown.
+ */
+function shownRow(
+	index: RowIndex,
+	landing: Landing,
+	from: "first" | "last",
+	left: SinceLeft | undefined,
+): { at: LineRef; row: Element } | null {
+	const side = landing.side ?? "RIGHT";
+	const { line, end } = landing;
+	if (
+		line === undefined ||
+		end === undefined ||
+		end <= line ||
+		(landing.endSide ?? side) !== side
+	) {
+		return null;
+	}
+	if (side === "RIGHT" || !left) {
+		// Numbers as the view's: the rows it has, whatever the range's length.
+		const old = side === "LEFT";
+		let best: number | null = null;
+		for (const n of (old ? index.old : index.new).keys()) {
+			if (n <= line || n > end) continue;
+			if (best === null || (from === "first" ? n < best : n > best)) best = n;
+		}
+		const row =
+			best === null ? undefined : (old ? index.old : index.new).get(best);
+		return best === null || !row ? null : { at: { old, line: best }, row };
+	}
+	const steps = Math.min(end - line, SINCE_RANGE_WALK);
+	for (let i = 1; i <= steps; i++) {
+		const n = from === "first" ? line + i : end - i + 1;
+		const at = landingRow(side, n, left);
+		const row = at && (at.old ? index.old : index.new).get(at.line);
+		if (at && row) return { at, row };
+	}
+	return null;
+}
+
 /**
  * Picks a landing's line, through its `end` when it names a range (an end
- * no row shows: the line alone), as a link's pick (`quiet`).
+ * no row shows: through the range's last line one does, else the line
+ * alone), as a link's pick (`quiet`). Returns the picked lines, by
+ * landedKey (the line alone when nothing could be picked).
  */
 function repick(
 	root: Element,
+	index: RowIndex,
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
-) {
+): Set<string> {
+	const alone = new Set([landedKey(at)]);
 	const from = landingCell(root, at);
-	if (!from) return;
+	if (!from) return alone;
+	const endSide = landing.endSide ?? landing.side ?? "RIGHT";
 	const endAt =
 		landing.end === undefined
 			? null
-			: landingRow(
-					landing.endSide ?? landing.side ?? "RIGHT",
-					landing.end,
-					left,
-				);
-	const to = (endAt && landingCell(root, endAt)) ?? from;
+			: (landingRow(endSide, landing.end, left) ?? null);
+	const shownEnd =
+		endAt && landingCell(root, endAt)
+			? endAt
+			: shownRow(index, landing, "last", left)?.at;
+	const to = (shownEnd && landingCell(root, shownEnd)) ?? from;
 	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
-	if (picks) setPicks({ ...picks, quiet: true });
+	if (!picks) return alone;
+	setPicks({ ...picks, quiet: true });
+	return new Set(
+		picks.lines.map((l) => landedKey({ old: l.side === "LEFT", line: l.line })),
+	);
 }
 
 /**
@@ -4767,15 +4936,23 @@ function useLanding(
 		// a LEFT (base) line is where its thread shows (landingRow).
 		// A moved line: only on the since view's removed row of a line its
 		// compared patch set alone had, numbered on that commit (earlierRow).
-		const at =
+		let at =
 			landing.line === undefined
 				? null
 				: landing.moved
 					? earlierRow(landing, earlyNow.current)
 					: landingRow(side, landing.line, leftNow.current);
-		const row =
+		let row =
 			at &&
 			el.querySelector(`tr[data-${at.old ? "old" : "new"}-no="${at.line}"]`);
+		// A range whose first line no row shows: from its first line one
+		// does (CAR-126), as what is shown of it is highlighted.
+		// The view's rows, read once for a range's lines (shownRow).
+		const index = rowIndex(el);
+		if ((!row || !at) && !landing.moved) {
+			const shown = shownRow(index, landing, "first", leftNow.current);
+			if (shown) ({ at, row } = shown);
+		}
 		if (!row || !at) {
 			// A line no row of the since view shows: the full diff may.
 			const since = leftNow.current !== undefined;
@@ -4826,14 +5003,15 @@ function useLanding(
 		// line found on its row (earlierRow: the compared patch set's own
 		// line, as a gone file's mostly are, CAR-515) is picked alone: its
 		// range's end isn't numbered for this view.
-		repick(
+		// The landed tint covers the picked lines: a range's every row.
+		const keys = repick(
 			el,
+			index,
 			at,
 			landing.moved ? { ...landing, end: undefined } : landing,
 			leftNow.current,
 		);
-		const { old, line } = at;
-		setLanded({ old, line, phase: "on" });
+		setLanded({ keys, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
 		// line's first paint often comes with heavy work (the highlighter's
 		// first load), and a highlight that faded while the page was busy
@@ -4842,7 +5020,7 @@ function useLanding(
 		let end: number | undefined;
 		const start = () => {
 			fade = window.setTimeout(
-				() => setLanded({ old, line, phase: "fading" }),
+				() => setLanded({ keys, phase: "fading" }),
 				LANDED_MS,
 			);
 			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);
@@ -4915,6 +5093,9 @@ function HunkRows(props: {
 	prose: boolean;
 	tabWidth?: number;
 	checkbox: (cluster: ClusterView, marker?: Marker) => ReactNode;
+	/** Review artifacts: an inconclusive cluster's chip marks it reviewed. */
+	onInconclusive?: (cluster: ClusterView) => void;
+	readOnly?: boolean;
 	/** The since view's pieces, by their run's first line; null in the full diff. */
 	pieces?: ReadonlyMap<DiffLine, SincePiece> | null;
 	markOf?: (
@@ -5076,11 +5257,9 @@ function HunkRows(props: {
 						<Labelled
 							label={hunkHeader(hunk)}
 							heading={props.heading}
-							reserve={labelReserve(
-								"0.5rem",
-								lead && !centred ? (lead.count ?? 1) : 0,
-								lead && centred ? { count: lead.count ?? 1 } : undefined,
-							)}
+							left="0.5rem"
+							bubbles={lead && !centred ? (lead.count ?? 1) : 0}
+							centred={lead && centred ? { count: lead.count ?? 1 } : undefined}
 						/>
 					</td>
 				</tr>
@@ -5183,6 +5362,14 @@ function HunkRows(props: {
 								// view never shows them.
 								linesCarried: props.pieces ? undefined : cluster?.linesCarried,
 								sinceOnly,
+								// Review artifacts' carried mark (the full view's clusters).
+								inconclusive: props.pieces
+									? undefined
+									: inconclusiveOf(
+											cluster,
+											props.onInconclusive,
+											props.readOnly,
+										),
 							}
 						: {};
 					const kindRow = (

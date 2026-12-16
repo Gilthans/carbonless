@@ -257,6 +257,27 @@ describe("layoutChanges", () => {
 		});
 	});
 
+	it("a partly crossed-off layout cluster's box crosses off the rest of its lines, never reviews (CAR-513)", () => {
+		const snap = snapshot();
+		const [a, b] = snap as [Cluster, Cluster];
+		// A crossed off whole, B's line 0 crossed off: A and B joined, only
+		// cross-offs among the layout cluster's marks.
+		const clusters: ClusterView[] = [
+			{ ...a, state: "crossed-off" },
+			{ ...b, state: "unreviewed", crossedLines: [[0, 1]] },
+		];
+		const lv = layoutViews(fileOf(clusters, mergeAB(snap)))?.find(
+			(x) => x.parts.length === 2,
+		);
+		expect(lv?.view.state).toBe("unreviewed");
+		expect(lv?.view.reviewedLines).toBeUndefined();
+		const changes = layoutChanges(lv as NonNullable<typeof lv>, "toggle");
+		expect(changes).toEqual([
+			{ key: "A", state: "crossed-off" },
+			{ key: "B", state: "crossed-off" },
+		]);
+	});
+
 	it("untick a reviewed layout cluster unmarks only its lines", () => {
 		const snap = snapshot();
 		const [a, b] = snap as [Cluster, Cluster];

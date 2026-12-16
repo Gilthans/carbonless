@@ -79,7 +79,6 @@ export interface HomeRow {
 	hidden: "snoozed" | null;
 	woke: { at: string; by: "activity" | "time" } | null;
 	reviews: RowReview[]; // started reviews, newest activity first; [] when none
-	openable: boolean; // false: merged/closed with no started review → link to GitHub
 }
 export interface HomeSection {
 	id: SectionId;
@@ -124,6 +123,12 @@ export interface RepoHome {
 	 * (an older answer): false.
 	 */
 	refreshing?: boolean;
+	/**
+	 * The login its rows were folded for (CAR-462): one other than the
+	 * view's (a gh account switch the view hasn't caught up with) has the
+	 * page ask for the view again. "" while none is known.
+	 */
+	viewer?: string;
 }
 export type AnnotationOp =
 	| { op: "snooze"; until: string; wakeOnActivity: boolean }

@@ -17,12 +17,15 @@ import {
 	fetchThreadSummaries,
 	fetchTimeline,
 	NODE_ID,
+	type OverviewFields,
 	type PrRef,
+	type TimelineRead,
 } from "./gh.js";
 import { limiter } from "./limiter.js";
 import { mapComments, mapThreads, openerOf, withContent } from "./overview.js";
 import type { DiffBase, ThreadCodeSource } from "./threadCode.js";
 import { buildTimeline } from "./timeline.js";
+import { tracer } from "./trace.js";
 
 /** What a read reads from, and where its thread code comes from. */
 export interface ReadSources {
@@ -35,6 +38,86 @@ export interface ReadSources {
 	code: ThreadCodeSource;
 	/** The thread code's diff base, once known (a Refresh moves the snapshot). */
 	base: () => Promise<DiffBase>;
+	/** GitHub's part, read already while the review opened (startEarlyRead). */
+	early?: EarlyRead;
+}
+
+/**
+ * GitHub's part of a review's first read (the overview, the threads'
+ * summaries, the timeline), started while the review opens (CAR-459):
+ * none of it needs the clone, so it runs beside the PR's fetch rather
+ * than after the open, when the page asks. The first OverviewRead takes
+ * it over (ReadSources.early).
+ */
+export interface EarlyRead {
+	ref: PrRef;
+	viewer: string;
+	/** When it started (Date.now()). */
+	started: number;
+	/** The overview, with when it came in. */
+	overview: Promise<{ fields: OverviewFields; at: number }>;
+	summaries: Promise<unknown[]>;
+	timeline: Promise<TimelineRead>;
+	/** Whether a part failed already: a read then reads GitHub anew. */
+	failed: () => boolean;
+	/** Stops its gh calls. */
+	abort: () => void;
+	/** Once every part has come in or failed: none of its gh calls runs. */
+	settled: Promise<void>;
+	/**
+	 * Its parts' Activities, the read's that takes it over: its calls are
+	 * never the open's step (they run beside it, under these).
+	 */
+	parts: WorkParts<ReadPart>;
+}
+
+/** Starts GitHub's part of a read of `ref` as `viewer` (EarlyRead). */
+export function startEarlyRead(ref: PrRef, viewer: string): EarlyRead {
+	// A trace of its own (opt-in, $CRB_TRACE_DIR): its calls outlive the
+	// open, and never read as the open's time.
+	const traced = tracer();
+	if (!traced.enabled) return earlyRead(ref, viewer);
+	const span = traced.start("crb: early read", {}, { parent: null });
+	const read = traced.run(span, () => earlyRead(ref, viewer));
+	void read.settled.then(() => span.end());
+	return read;
+}
+
+function earlyRead(ref: PrRef, viewer: string): EarlyRead {
+	const stop = new AbortController();
+	const read = { signal: stop.signal };
+	const parts = new WorkParts<ReadPart>();
+	let failed = false;
+	const watch = <T>(p: Promise<T>): Promise<T> => {
+		p.catch(() => {
+			failed = true;
+		});
+		return p;
+	};
+	const overview = watch(
+		parts.run("overview", () =>
+			fetchOverview(ref, viewer, undefined, read).then((fields) => ({
+				fields,
+				at: Date.now(),
+			})),
+		),
+	);
+	const summaries = watch(
+		parts.run("summary", () => fetchThreadSummaries(ref, read)),
+	);
+	const timeline = watch(parts.run("timeline", () => fetchTimeline(ref, read)));
+	return {
+		ref: { owner: ref.owner, repo: ref.repo, number: ref.number },
+		viewer,
+		started: Date.now(),
+		overview,
+		summaries,
+		timeline,
+		settled: Promise.allSettled([overview, summaries, timeline]).then(() => {}),
+		failed: () => failed,
+		abort: () => stop.abort(),
+		parts,
+	};
 }
 
 /** The parts of a read that run side by side (OverviewRead.parts). */
@@ -84,7 +167,8 @@ let sequence = 0;
  */
 export class OverviewRead {
 	readonly id = `${Date.now().toString(36)}.${++sequence}`;
-	readonly started = Date.now();
+	/** When its reads of GitHub started (an early read's, when it has one). */
+	readonly started: number;
 	/** When the overview part came in; null while it is read. */
 	ended: number | null = null;
 	#overview: Promise<ReadOverview>;
@@ -153,37 +237,53 @@ export class OverviewRead {
 	 * Its parts' Activities (activity.ts): a request waiting on the
 	 * threads' code shows the code's step, never the timeline's call.
 	 */
-	readonly parts = new WorkParts<ReadPart>();
+	readonly parts: WorkParts<ReadPart>;
 
 	constructor(sources: ReadSources) {
 		this.#sources = sources;
 		this.#asOf = sources.asOf?.at;
 		this.#viewer = sources.viewer;
 		this.#writes = sources.writes === "on";
+		const { early } = sources;
+		this.started = early?.started ?? Date.now();
+		this.parts = early?.parts ?? new WorkParts<ReadPart>();
 		const read = { signal: this.#stop.signal };
+		if (early) {
+			this.#stop.signal.addEventListener("abort", () => early.abort(), {
+				once: true,
+			});
+		}
 		this.#overview = this.parts
 			.run("overview", () =>
-				fetchOverview(sources.ref, sources.viewer, sources.asOf, read),
+				early
+					? early.overview
+					: fetchOverview(sources.ref, sources.viewer, sources.asOf, read).then(
+							(fields) => ({ fields, at: Date.now() }),
+						),
 			)
-			.then((fields) => {
-				this.ended = Date.now();
+			.then(({ fields, at }) => {
+				this.ended = at;
 				return {
 					...fields,
 					writes: sources.writes,
 					readId: this.id,
-					fetchedAt: new Date(this.ended).toISOString(),
+					fetchedAt: new Date(at).toISOString(),
 				};
 			});
 		// The attention sets need the PR author: the overview is the faster read.
 		const summary = Promise.all([
-			this.parts.run("summary", () => fetchThreadSummaries(sources.ref, read)),
+			this.parts.run("summary", () =>
+				early ? early.summaries : fetchThreadSummaries(sources.ref, read),
+			),
 			this.overview,
 		]).then(([nodes, overview]) => {
 			this.#nodes = nodes;
 			this.#prAuthor = overview.author;
 		});
 		this.timeline = Promise.all([
-			this.parts.run("timeline", () => fetchTimeline(sources.ref, read)),
+			this.parts.run("timeline", () =>
+				early ? early.timeline : fetchTimeline(sources.ref, read),
+			),
 			// Without the threads, review comments just aren't tied to them.
 			summary.then(
 				() => true,

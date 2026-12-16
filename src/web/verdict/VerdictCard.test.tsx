@@ -25,6 +25,7 @@ import type {
 	VerdictRequest,
 	VerdictSince,
 } from "../../shared/types";
+import { response as artifactsResponse } from "../artifacts/fixture";
 import { createAppRouter } from "../router";
 import { ignoreWhitespace } from "../viewSettings";
 import { nothingToReread, sinceCounts, sinceLine } from "./VerdictCard";
@@ -261,6 +262,9 @@ function renderTab(
 					const answer = verdict();
 					return answer instanceof Promise ? answer : json(answer);
 				}
+				// The review's artifacts (CAR-438): none.
+				case "/api/artifacts":
+					return json(artifactsResponse());
 				default:
 					return new Response("{}", { status: 404 });
 			}

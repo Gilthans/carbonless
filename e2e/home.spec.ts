@@ -296,7 +296,7 @@ test("shows the sections from GitHub, and a started review with its coverage", a
 	await expect(closed.getByRole("img", { name: "Closed" })).toBeVisible();
 	await expect(
 		closed.getByRole("link", { name: /Ignore whitespace/ }),
-	).toHaveAttribute("href", "https://github.com/acme/api/pull/5");
+	).toHaveAttribute("href", "/pr/acme/api/5");
 	// The started review: its coverage beside the age, and a link to it.
 	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
 	await expect(
