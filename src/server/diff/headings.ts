@@ -150,25 +150,68 @@ export interface HeadingFile {
  * `.gitattributes` at `head` (git 2.40+), over FUNCNAME_ATTRIBUTES. A file git prints
  * no section for (or only a binary one) has none.
  */
-export async function buildAllHeadings(
+export function buildAllHeadings(
 	repo: string,
 	base: string,
 	head: string,
 	files: HeadingFile[],
+): Promise<GitHunkHeading[][]> {
+	return headingsRun(repo, base, head, head, files, []);
+}
+
+/**
+ * The since view's headings (CAR-559): each hunk's heading searched in
+ * the NEW side's file (`fresh`, what the reviewer reads), not the old one
+ * as `git diff old fresh` would. git searches its first file, so this is
+ * ONE whole-diff run the other way round (`fresh` to `old`): its hunks'
+ * old starts are the new starts of `old`..`fresh`'s. `files` are as
+ * `old`..`fresh` lists them (by index); `paths` limits the run as the
+ * caller's diff is limited. Attributes as buildAllHeadings', at `fresh`.
+ */
+export function buildNewSideHeadings(
+	repo: string,
+	old: string,
+	fresh: string,
+	files: HeadingFile[],
+	paths: string[] = [],
+): Promise<GitHunkHeading[][]> {
+	return headingsRun(
+		repo,
+		fresh,
+		old,
+		fresh,
+		// Reversed, a rename's sides swap.
+		files.map((f) => ({
+			...f,
+			path: f.oldPath ?? f.path,
+			...(f.oldPath === undefined ? {} : { oldPath: f.path }),
+		})),
+		paths,
+	);
+}
+
+async function headingsRun(
+	repo: string,
+	from: string,
+	to: string,
+	attrHead: string,
+	files: HeadingFile[],
+	paths: string[],
 ): Promise<GitHunkHeading[][]> {
 	const attributes = await funcnameAttributesFile();
 	const run = (withAttrSource: boolean) =>
 		runGitBuffer(
 			repo,
 			[
-				...(withAttrSource ? [`--attr-source=${head}`] : []),
+				...(withAttrSource ? [`--attr-source=${attrHead}`] : []),
 				"-c",
 				`core.attributesFile=${attributes}`,
 				...DIFF_ARGS,
 				"-U3",
-				base,
-				head,
+				from,
+				to,
 				"--",
+				...paths,
 			],
 			{ timeoutMs: HEADING_RUN_TIMEOUT_MS },
 		);
@@ -214,24 +257,52 @@ export function decodeHeading(raw: string, encoding: TextEncoding): string {
 }
 
 /**
+ * The non-empty headings of a file's `-U3` hunks as text, by start line
+ * (the old start of the run they came from).
+ */
+export function decodedHeadings(
+	gitHunks: GitHunkHeading[],
+	encoding: TextEncoding,
+): Map<number, string> {
+	const byStart = new Map<number, string>();
+	for (const g of gitHunks) {
+		if (g.oldCount === 0 || g.heading === "") continue;
+		const heading = decodeHeading(g.heading, encoding);
+		if (heading !== "") byStart.set(g.oldStart, heading);
+	}
+	return byStart;
+}
+
+/**
+ * Each display hunk with the heading of the git hunk that starts on the
+ * same line of `side` (the side git searched: the full diff's old one, the
+ * since view's new one). A display hunk no git hunk starts with (git
+ * aligned the file differently, or printed it as binary) gets none: no
+ * heading rather than one that may be wrong.
+ */
+export function headingsOn(
+	hunks: DisplayHunk[],
+	byStart: ReadonlyMap<number, string>,
+	side: "old" | "new",
+): DisplayHunk[] {
+	return hunks.map((hunk) => {
+		const [start, count] =
+			side === "old"
+				? [hunk.oldStart, hunk.oldCount]
+				: [hunk.newStart, hunk.newCount];
+		const heading = count > 0 ? byStart.get(start) : undefined;
+		return heading === undefined ? hunk : { ...hunk, heading };
+	});
+}
+
+/**
  * Each display hunk with git's heading for the `-U3` hunk that starts on
- * the same old line (the heading depends on nothing else). A display hunk
- * no git hunk starts with (git aligned the file differently, or printed it
- * as binary) gets none: no heading rather than one that may be wrong.
+ * the same old line (the heading depends on nothing else).
  */
 export function withHeadings(
 	hunks: DisplayHunk[],
 	gitHunks: GitHunkHeading[],
 	encoding: TextEncoding,
 ): DisplayHunk[] {
-	const byStart = new Map<number, string>();
-	for (const g of gitHunks) {
-		if (g.oldCount > 0 && g.heading !== "") byStart.set(g.oldStart, g.heading);
-	}
-	return hunks.map((hunk) => {
-		const raw = hunk.oldCount > 0 ? byStart.get(hunk.oldStart) : undefined;
-		if (raw === undefined) return hunk;
-		const heading = decodeHeading(raw, encoding);
-		return heading === "" ? hunk : { ...hunk, heading };
-	});
+	return headingsOn(hunks, decodedHeadings(gitHunks, encoding), "old");
 }

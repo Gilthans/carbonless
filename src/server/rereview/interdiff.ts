@@ -2,10 +2,16 @@ import type { Cluster, FileStatus } from "../../shared/types.js";
 import { buildAllClusters } from "../diff/clusters.js";
 import { type ChangedFile, listChangedFiles } from "../diff/files.js";
 import {
+	buildNewSideHeadings,
+	decodedHeadings,
+	type GitHunkHeading,
+} from "../diff/headings.js";
+import {
 	cutsMarkdown,
 	fileText,
 	markdownTooLarge,
 	readBlobs,
+	within,
 } from "../diff/snapshot.js";
 import { checkOid, type Endpoints, type Shape } from "./shape.js";
 
@@ -35,6 +41,12 @@ export interface InterdiffFile {
 	markdown?: true;
 	/** Over the size cap (snapshot.ts markdownTooLarge): Rendered is shown disabled. */
 	markdownSkipped?: "size";
+	/**
+	 * Its hunks' headings (git's function context, CAR-559) as `[new start,
+	 * heading]`: searched in the new side's file, for the `-U3` hunk that
+	 * starts on that new line. Absent when none (or the run gave up).
+	 */
+	headings?: [number, string][];
 }
 
 export type Interdiff =
@@ -43,6 +55,14 @@ export type Interdiff =
 
 const isZeroOid = (oid: string) => /^0+$/.test(oid);
 const EMPTY = Buffer.alloc(0);
+
+/**
+ * How long the interdiff waits for its headings once its clusters are in.
+ * The heading run starts first, beside them, so it's normally done by
+ * then; a slow or stuck one never holds the since view up for more (it
+ * comes without headings: they are a reading aid).
+ */
+const HEADING_WAIT_MS = 2000;
 
 /**
  * The files changed from `old` to `fresh` (commits or trees), with their
@@ -56,6 +76,14 @@ async function diffFiles(
 	paths: string[] = [],
 ): Promise<InterdiffFile[]> {
 	const changed = await listChangedFiles(repo, old, fresh, paths);
+	// One run for every file's headings, beside the clusters' (no run per hunk).
+	const headingRun: Promise<GitHunkHeading[][] | null> = buildNewSideHeadings(
+		repo,
+		old,
+		fresh,
+		changed,
+		paths,
+	).catch(() => null);
 	const isText = (f: ChangedFile) => !f.binary && !f.submodule;
 	const blobs = await readBlobs(
 		repo,
@@ -76,8 +104,13 @@ async function diffFiles(
 		texts.map((t) => t?.encoding),
 		paths,
 	);
+	const headings = await within(headingRun, HEADING_WAIT_MS);
 	return changed.map((f, i) => {
 		const text = texts[i];
+		const byStart =
+			text && headings
+				? decodedHeadings(headings[i] ?? [], text.encoding)
+				: undefined;
 		return {
 			path: f.path,
 			...(f.oldPath === undefined ? {} : { oldPath: f.oldPath }),
@@ -93,6 +126,7 @@ async function diffFiles(
 			...(text && markdownTooLarge(f, bytesOf(f.oldOid), bytesOf(f.newOid))
 				? { markdownSkipped: "size" as const }
 				: {}),
+			...(byStart && byStart.size > 0 ? { headings: [...byStart] } : {}),
 		};
 	});
 }

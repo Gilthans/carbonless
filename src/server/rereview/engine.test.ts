@@ -589,6 +589,8 @@ describe("the engine", () => {
 				oldCount: 7,
 				newStart: 27,
 				newCount: 7,
+				// git's function context, from the new side (CAR-559).
+				heading: "line 26",
 				lines: [
 					{ kind: "context", oldNo: 27, newNo: 27, text: "line 27" },
 					{ kind: "context", oldNo: 28, newNo: 28, text: "line 28" },

@@ -56,6 +56,7 @@ import type {
 import { matchDisplayHunk, whitespaceLines } from "../../shared/whitespace.js";
 import { buildAllClusters } from "../diff/clusters.js";
 import { listChangedFiles } from "../diff/files.js";
+import { headingsOn } from "../diff/headings.js";
 import { buildDisplayHunks, contextLines, inDiffHunks } from "../diff/hunks.js";
 import { type EffectiveMarks, effectiveMarksOf } from "../review/coverage.js";
 import type { LinesCarriedEntry } from "../review/events.js";
@@ -71,9 +72,10 @@ import { detectShape, type Shape } from "./shape.js";
 /**
  * Bumped when the engine's cached, state-free result could change for the
  * same inputs. 18: Traced holds both `earlier` (CAR-418) and `layoutMaps`
- * (CAR-240), which master and CAR-240 had each taken 17 for.
+ * (CAR-240), which master and CAR-240 had each taken 17 for. 19: the
+ * interdiff's files hold their headings (CAR-559).
  */
-const ENGINE_VERSION = 18;
+const ENGINE_VERSION = 19;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -1511,12 +1513,18 @@ function sinceFileHunks(
 	const clusters: Cluster[] = file.clusters
 		.filter((c) => c.kind === "lines")
 		.map((c, i) => ({ ...c, key: `${TEMP}${i}` }));
-	const built = buildDisplayHunks(
-		file.oldLines,
-		file.newLines,
-		clusters,
-		3,
-		file.noNewlineAtEnd,
+	// Each hunk headed by git's function context in the new side's file,
+	// as the full diff's are in its old side's (CAR-559).
+	const built = headingsOn(
+		buildDisplayHunks(
+			file.oldLines,
+			file.newLines,
+			clusters,
+			3,
+			file.noNewlineAtEnd,
+		),
+		new Map(file.headings ?? []),
+		"new",
 	);
 	// A Markdown file: each interdiff cluster's lines laid out block group
 	// by block group (cutRunsAtBlocks, while each run is still one interdiff

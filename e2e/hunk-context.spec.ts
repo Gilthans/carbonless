@@ -141,6 +141,67 @@ test("a hunk's function shows once: on the hidden row right above it, else on it
 	}
 });
 
+test("since view: a hunk's function shows as on the full diff, named by the new side", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await setup(pr);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = fileSection(page, APP);
+	await fileAction(section, "Mark remaining reviewed");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
+	// PS2 renames farewell (56) and changes a line in it (76): since PS1,
+	// hunks 53–59 (in greet) and 73–79, its function only the new side names.
+	const ADIEU = FAREWELL.replace("farewell", "adieu");
+	p.moveHead({
+		message: "PS2",
+		files: {
+			[APP]: text(
+				changed.map((l, i) =>
+					i + 1 === 56 ? `    ${ADIEU}` : i + 1 === 76 ? `${l}  # again` : l,
+				),
+			),
+		},
+	});
+	await page.reload();
+	// The head check's fetch and the new snapshot wait on git.
+	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
+		"data-state",
+		"head",
+		{ timeout: 30_000 },
+	);
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click();
+	await expect(
+		section
+			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
+			.first(),
+	).toBeVisible({ timeout: 30_000 });
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const headers = section.getByTestId("hunk-header");
+	// The since view's hunks wait on the engine's answer (git): as above.
+	await expect(headers).toHaveCount(2, { timeout: 30_000 });
+	// On the hidden row right above each hunk, as on the full diff.
+	await expect(
+		gapRow(section, "52 hidden lines").getByTestId("hunk-heading"),
+	).toHaveText("def greet(self, who):");
+	await expect(
+		gapRow(section, "13 hidden lines").getByTestId("hunk-heading"),
+	).toHaveText(ADIEU);
+	await expect(headers.getByTestId("hunk-heading")).toHaveCount(0);
+	// The gap loaded: the heading moves to the hunk's @@.
+	await gapRow(section, "13 hidden lines")
+		.getByRole("button", { name: "Load all 13 lines" })
+		.click();
+	await expect(line(section, 72)).toBeVisible();
+	await expect(headers.nth(1).getByTestId("hunk-heading")).toHaveText(ADIEU);
+	await expectNoPageOverflow(page);
+});
+
 test("a click anywhere on a hidden-lines row loads its lines", async ({
 	page,
 	pr,
