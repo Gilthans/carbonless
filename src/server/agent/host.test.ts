@@ -4201,6 +4201,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 
 		it("the status says splitting from the turn's first chapters call until its reply", async () => {
+			await clocked();
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
 			const q = await host.sessionNext(token);
@@ -4219,11 +4220,23 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(runner.chaptersTurn).not.toHaveBeenCalled();
 			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
+			// Away (no call for a busy window): the status answers nothing,
+			// and neither does splitting(); back, both say it again.
+			clock += JOIN.busyMs;
+			const away = await host.status();
+			expect(away.state).toBe("away");
+			expect(away.splitting).toBeUndefined();
+			expect(host.splitting()).toBe(false);
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect(host.splitting()).toBe(true);
+			expect((await host.status()).splitting).toBe(true);
 			await host.sessionReply(token, {
 				thread: x.id,
 				replyTo: q?.replyTo as string,
 				text: "Split.",
 			});
+			// A stale mark, before any status read clears it.
+			expect(host.splitting()).toBe(false);
 			const after = await host.status();
 			expect(after.answering).toBeUndefined();
 			expect(after.splitting).toBeUndefined();

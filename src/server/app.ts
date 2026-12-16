@@ -677,8 +677,9 @@ export async function buildApp(
 		if (error instanceof DeadMoveError || error instanceof MoveCapError) {
 			return send(409, error.message);
 		}
-		// One sentence; the engine's error (a path, git's text) stays in
-		// the server's log. Never `{ split: null }`, which reads as no split.
+		// One sentence; the engine's error (a path, git's text), its cause,
+		// goes to the failure log only (failureLine). Never `{ split: null }`,
+		// which reads as no split.
 		if (error instanceof ChaptersCarryError) return send(500, error.message);
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
@@ -1118,7 +1119,11 @@ export async function buildApp(
 			// The reviewer's split of what a review read shows (CAR-537),
 			// addressed as /review is: `{ split: null }` with none, and where
 			// there are no chapters (as of a cutoff, as someone else, an
-			// earlier review). Texts go as stored: the page renders them safe.
+			// earlier review). An unknown patch set is /review's 404 with or
+			// without a chapters ref; a head is resolved only when there is
+			// one (a review without a split pays no git process), so with no
+			// ref any well-formed head is `{ split: null }`. Texts go as
+			// stored: the page renders them safe.
 			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
 				"/chapters",
 				async (request) => {

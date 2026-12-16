@@ -8,7 +8,9 @@
  * It names the route's pattern (`/api/r/:id/placements`, never the URL and
  * its query), the review id, the status, the error's class and the first
  * line of its message, with URLs, `key=` values, GitHub tokens and the
- * access key itself cut out, and cut to MAX_MESSAGE characters.
+ * access key itself cut out, and cut to MAX_MESSAGE characters; for an
+ * error with a `cause`, one level of it the same way (its class and first
+ * line).
  */
 export function failureLine(failure: {
 	method: string;
@@ -28,7 +30,18 @@ export function failureLine(failure: {
 		typeof reviewId === "string" && REVIEW_ID.test(reviewId)
 			? ` review ${reviewId}`
 			: "";
-	return `crb: ${safeWord(method)} ${route ? redact(route, accessKey) : "?"} ${status} ${safeWord(kind)}${review}: ${redact(raw, accessKey)}`;
+	// One level of the error's cause (an error that keeps the engine's
+	// apart from its message), redacted and cut as the message is.
+	const cause = error instanceof Error ? error.cause : undefined;
+	const why =
+		cause === undefined
+			? ""
+			: ` (cause: ${safeWord(
+					cause instanceof Error
+						? cause.constructor.name || "Error"
+						: typeof cause,
+				)}: ${redact(cause instanceof Error ? cause.message : String(cause), accessKey)})`;
+	return `crb: ${safeWord(method)} ${route ? redact(route, accessKey) : "?"} ${status} ${safeWord(kind)}${review}: ${redact(raw, accessKey)}${why}`;
 }
 
 /** The most of an error's message a log line keeps. */

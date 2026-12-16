@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ChaptersCarryError } from "./chapters/types";
 import {
 	FAILURE_LOG_WINDOW_MS,
 	FailureLog,
@@ -31,6 +32,44 @@ describe("failureLine", () => {
 				error: new GhError("gh: HTTP 502"),
 			}),
 		).toBe("crb: POST ? 502 GhError: gh: HTTP 502");
+	});
+
+	it("adds one level of the error's cause: its class and first line", () => {
+		const error = new ChaptersCarryError(
+			2,
+			new GitError("fatal: bad object 0123abcd\nmore of git's text"),
+		);
+		expect(
+			failureLine({
+				method: "GET",
+				route: "/api/r/:id/chapters",
+				reviewId: "01abc",
+				status: 500,
+				error,
+			}),
+		).toBe(
+			"crb: GET /api/r/:id/chapters 500 ChaptersCarryError review 01abc: The split can't be carried to patch set 2. (cause: GitError: fatal: bad object 0123abcd)",
+		);
+	});
+
+	it("redacts and cuts the cause as it does the message", () => {
+		const cause = new Error(
+			`fetch https://x:ghp_abc123def456@example.com/r.git key=sekrit failed ${"y".repeat(400)}`,
+		);
+		const line = failureLine({
+			method: "GET",
+			route: "/api/r/:id/chapters",
+			reviewId: "01abc",
+			status: 500,
+			error: new Error("Outer.", { cause }),
+			accessKey: "sekrit",
+		});
+		expect(line).toMatch(
+			/\(cause: Error: fetch <url> key=<redacted> failed y+…\)$/,
+		);
+		expect(line).not.toMatch(/ghp_|sekrit|example\.com/);
+		const tail = line.slice(line.indexOf("(cause: Error: ") + 15, -1);
+		expect(tail.length).toBe(MAX_MESSAGE + 1);
 	});
 
 	it("never prints the access key, a URL, a token, or a review id that isn't one", () => {

@@ -251,6 +251,12 @@ export interface ChaptersSource {
  */
 export type ChaptersTarget = { patchset: number } | { head: string };
 
+/** A snapshot in hand: its id and its head commit. */
+export interface ChaptersAt {
+	revision: string;
+	commit: string;
+}
+
 /** What a split is read against: a snapshot, its rows and the patch sets its fold runs over. */
 export interface SplitContext {
 	head: ChaptersHead;

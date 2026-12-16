@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture.js";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture.js";
+import { countSpawns } from "../../test/spawn-count.js";
 import type { SplitPage } from "../shared/chapters.js";
 import type { ReviewView } from "../shared/types.js";
 import { buildApp } from "./app.js";
@@ -107,6 +108,22 @@ describe("GET /chapters", () => {
 		expect((await ok<ReviewView>("/review?patchset=1")).chapters).toEqual(
 			view.chapters,
 		);
+	});
+
+	it("with no chapters ref: an unknown patch set is /review's 404, and a head is never resolved", async () => {
+		expect((await call("/chapters?patchset=9")).statusCode).toBe(404);
+		expect((await call("/review?patchset=9")).statusCode).toBe(404);
+		// A commit the clone lacks: no process starts for it.
+		const spawns = countSpawns();
+		let res: Awaited<ReturnType<typeof call>>;
+		try {
+			res = await call(`/chapters?head=${"e".repeat(40)}`);
+		} finally {
+			spawns.stop();
+		}
+		expect(res.statusCode, res.body).toBe(200);
+		expect(res.json()).toEqual({ split: null });
+		expect(spawns.shapes).toEqual([]);
 	});
 
 	it("refuses an address that isn't one, before anything reaches git", async () => {

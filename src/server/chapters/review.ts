@@ -33,6 +33,7 @@ import { pageOf } from "./page.js";
 export type {
 	ArrangeChaptersInput,
 	ChapterInput,
+	ChaptersAt,
 	ChaptersAuthor,
 	ChaptersCheck,
 	ChaptersHead,
@@ -54,6 +55,7 @@ import type {
 	ArrangeChaptersInput,
 	ArrangeItem,
 	Built,
+	ChaptersAt,
 	ChaptersAuthor,
 	ChaptersCheck,
 	ChaptersHead,
@@ -319,53 +321,73 @@ export class ReviewChapters {
 	}
 
 	/**
-	 * The snapshot a page read is of, and the patch sets its fold runs
-	 * over: the review's head, an earlier patch set, or a viewed head (a
-	 * patch set's, or one that is none yet, as the next one). A RangeError
-	 * for a patch set the reviewer hasn't.
+	 * A patch set's snapshot, by number: a RangeError for one the reviewer
+	 * hasn't (the list is in memory: no process).
 	 */
-	async #target(
-		target?: ChaptersTarget,
-	): Promise<{ head: ChaptersHead; records: PatchsetRecord[] }> {
-		if (target && "patchset" in target) {
-			const patchsets = await this.source.patchsets();
-			const record = patchsets.find((p) => p.number === target.patchset);
-			if (!record) throw new RangeError(`No patch set ${target.patchset}`);
-			return {
-				head: {
-					revision: record.revision,
-					commit: record.head,
-					patchset: record.number,
-				},
-				records: patchsets,
-			};
-		}
-		const [at, patchsets] = await Promise.all([
-			target ? this.source.viewed(target.head) : this.source.head(),
-			this.source.patchsets(),
-		]);
-		return onRecords(patchsets, at.revision, at.commit);
+	async #patchsetAt(number: number): Promise<ChaptersAt> {
+		const record = (await this.source.patchsets()).find(
+			(p) => p.number === number,
+		);
+		if (!record) throw new RangeError(`No patch set ${number}`);
+		return { revision: record.revision, commit: record.head };
 	}
 
 	/**
-	 * The chapters ref's tip and whether `page(target)` would answer a
-	 * split, from one read of the tip: with no ref, nothing more is read;
-	 * else the fold (cached by tip), never a carry, never a diff.
+	 * The ref's events and the snapshot a read of `target` is of, with the
+	 * patch sets its fold runs over (a head that is no patch set yet as the
+	 * next one). The session's head is taken before any await; a patch set
+	 * is checked first, with or without a ref; a viewed head is resolved
+	 * only when there is a ref (a review without a split pays no process
+	 * for it). Null with no ref.
 	 */
-	async info(
-		target?: ChaptersTarget,
-	): Promise<{ rev: string; split: boolean }> {
+	async #readOf(target?: ChaptersTarget): Promise<{
+		events: CrbEvent[];
+		head: ChaptersHead;
+		records: PatchsetRecord[];
+	} | null> {
+		const now = target ? null : this.source.head();
+		const record =
+			target && "patchset" in target
+				? await this.#patchsetAt(target.patchset)
+				: null;
+		const events = await this.#events();
+		if (this.#tips.get(events) === "") return null;
+		const at =
+			now ??
+			record ??
+			(await this.source.viewed((target as { head: string }).head));
+		const patchsets = await this.source.patchsets();
+		return { events, ...onRecords(patchsets, at.revision, at.commit) };
+	}
+
+	/**
+	 * The chapters ref's tip and whether the snapshot `at` (the one a
+	 * review answer is built from; the session's head, taken now, without
+	 * it) has a split, from one read of the tip: with no ref, nothing more
+	 * is read; else the fold (cached by tip), never a carry, never a diff.
+	 * A head that is no patch set has one when the latest patch set has.
+	 */
+	async info(at?: ChaptersAt): Promise<{ rev: string; split: boolean }> {
+		const where = at ?? this.source.head();
 		const events = await this.#events();
 		const rev = this.#tips.get(events) ?? "";
 		if (rev === "") return { rev, split: false };
-		const { head, records } = await this.#target(target);
+		const patchsets = await this.source.patchsets();
+		const { head, records } = onRecords(
+			patchsets,
+			where.revision,
+			where.commit,
+		);
 		const split = this.#fold(events, records).get(head.revision)?.split;
 		return { rev, split: Boolean(split) };
 	}
 
 	/** Whether `page(target)` would answer a split. No diff is read. */
 	async has(target?: ChaptersTarget): Promise<boolean> {
-		return (await this.info(target)).split;
+		const read = await this.#readOf(target);
+		if (!read) return false;
+		const { events, head, records } = read;
+		return Boolean(this.#fold(events, records).get(head.revision)?.split);
 	}
 
 	/**
@@ -376,9 +398,9 @@ export class ReviewChapters {
 	 * can't be computed is ChaptersCarryError, never null.
 	 */
 	async page(target?: ChaptersTarget): Promise<SplitPage | null> {
-		const events = await this.#events();
-		if (this.#tips.get(events) === "") return null;
-		const { head, records } = await this.#target(target);
+		const read = await this.#readOf(target);
+		if (!read) return null;
+		const { events, head, records } = read;
 		const fold = (e: readonly CrbEvent[]) => this.#fold(e, records);
 		// No split there (none made, or removed): no diff is read.
 		if (!fold(events).get(head.revision)?.split) return null;

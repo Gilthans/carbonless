@@ -12,7 +12,7 @@ import {
 	createBareRepo,
 	GIT_TEST_TIMEOUTS,
 } from "../../../test/git-fixture.js";
-import { diffRows } from "../../shared/chapterRows.js";
+import { diffRows, lineCount } from "../../shared/chapterRows.js";
 import type { FileHold } from "../../shared/chapters.js";
 import type { LayoutMap } from "../../shared/layout.js";
 import type { LineRanges } from "../../shared/lineRanges.js";
@@ -1245,12 +1245,15 @@ describe("the page's read", () => {
 		});
 		const read = vi.spyOn(store, "read");
 		expect(await ch.info()).toEqual({ rev: "", split: false });
-		expect(await ch.info({ head: commitOf(R1) })).toEqual({
+		expect(await ch.info({ revision: R1, commit: commitOf(R1) })).toEqual({
 			rev: "",
 			split: false,
 		});
+		// A head is resolved only with a ref: any well-formed one is none.
+		expect(await ch.has({ head: "f".repeat(40) })).toBe(false);
+		expect(await ch.page({ head: "f".repeat(40) })).toBeNull();
 		expect(await ch.page()).toBeNull();
-		expect(read).toHaveBeenCalledTimes(3);
+		expect(read).toHaveBeenCalledTimes(5);
 		for (const fn of [
 			source.view,
 			source.patchsets,
@@ -1456,5 +1459,161 @@ describe("a head that is no patch set yet: one chain for reads and writes", () =
 		}
 		expect(source.start).not.toHaveBeenCalled();
 		expect(await types()).toEqual(["chapters-set human"]);
+	});
+});
+
+describe("the page's read, round 1", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+
+	it("an unknown patch set is refused with or without a ref", async () => {
+		const { ch } = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		for (const run of [
+			() => ch.page({ patchset: 9 }),
+			() => ch.has({ patchset: 9 }),
+		]) {
+			const error = await run().catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(RangeError);
+			expect((error as Error).message).toBe("No patch set 9");
+		}
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }]));
+		await expect(ch.page({ patchset: 9 })).rejects.toThrow("No patch set 9");
+		expect(await ch.page({ patchset: 1 })).not.toBeNull();
+	});
+
+	it("the review's head is taken when the read begins, not after the ref is read", async () => {
+		// The split is patch set 2's; the read begins on patch set 1.
+		await write(set(R2, [{ path: "a.ts", new: runs(3) }]));
+		const { state, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1), record(2, R2)],
+			head: R1,
+		});
+		const read = store.read.bind(store);
+		let release = () => {};
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		let waiting = 0;
+		let arrived = () => {};
+		const both = new Promise<void>((r) => {
+			arrived = r;
+		});
+		const spy = vi.spyOn(store, "read").mockImplementation(async () => {
+			if (++waiting === 2) arrived();
+			await gate;
+			return read();
+		});
+		try {
+			const info = ch.info();
+			const page = ch.page();
+			await both;
+			// The session moves on while the ref is read.
+			state.head = R2;
+			release();
+			expect(await info).toMatchObject({ split: false });
+			expect(await page).toBeNull();
+		} finally {
+			spy.mockRestore();
+		}
+		expect((await ch.info()).split).toBe(true);
+	});
+
+	it("with no split there, page() reads no diff", async () => {
+		// The split was made on patch set 2: patch set 1 has none.
+		await write(set(R2, [{ path: "a.ts", new: runs(3) }]));
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1), record(2, R2)],
+			head: R2,
+		});
+		expect(await ch.page({ patchset: 1 })).toBeNull();
+		expect(await ch.has({ patchset: 1 })).toBe(false);
+		expect(source.rows).not.toHaveBeenCalled();
+		expect(source.maps).not.toHaveBeenCalled();
+		expect(await ch.page()).not.toBeNull();
+	});
+
+	it("a started patch set whose carry was never stored: page() answers the carry, computed, and leaves the ref's tip", async () => {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }]));
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1), record(2, R2)],
+			head: R2,
+		});
+		const tip = await store.revision();
+		const page = await ch.page();
+		expect(page).toMatchObject({ revision: R2, patchset: 2 });
+		expect(page?.chapters[0]?.files).toEqual([{ path: "a.ts", new: runs(3) }]);
+		expect(await store.revision()).toBe(tip);
+		expect(source.start).not.toHaveBeenCalled();
+	});
+});
+
+describe("read() on a head that is no patch set yet", () => {
+	const files = { "a.ts": runs(3), "b.ts": runs(1) };
+	/** Patch set 1 split (C: a.ts); the session's head R2 is no patch set. */
+	async function unstarted() {
+		await write(set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]));
+		return fake({
+			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
+			records: [record(1, R1)],
+			head: R2,
+		});
+	}
+
+	it("answers what page() answers: the carry, computed, patch set null; nothing written", async () => {
+		const { source, ch } = await unstarted();
+		const tip = await store.revision();
+		const read = await ch.read();
+		const page = await ch.page();
+		expect(read.head).toEqual({ commit: commitOf(R2), patchset: null });
+		expect(read.split?.computed).toBe(true);
+		expect(page?.patchset).toBeNull();
+		const chapters = read.split?.chapters ?? [];
+		expect(chapters.map((c) => [c.id, c.number, c.title])).toEqual(
+			(page?.chapters ?? []).map((c) => [c.id, c.number, c.title]),
+		);
+		// The same rows: lines and paths per chapter.
+		expect(chapters.map((c) => [c.lines, c.files.map((f) => f.path)])).toEqual(
+			(page?.chapters ?? []).map((c) => [
+				c.files.reduce((m, h) => m + lineCount(h), 0),
+				c.files.map((h) => h.path),
+			]),
+		);
+		expect(chapters[0]?.lines).toBe(3);
+		expect(await store.revision()).toBe(tip);
+		expect(source.start).not.toHaveBeenCalled();
+	});
+
+	it("throws ChaptersCarryError as page() does when the carry can't be computed", async () => {
+		const { source, ch } = await unstarted();
+		source.maps.mockRejectedValue(new Error("fatal: bad object"));
+		for (const run of [() => ch.read(), () => ch.page()]) {
+			const error = await run().catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(ChaptersCarryError);
+			expect((error as Error).message).toBe(
+				"The split can't be carried to patch set 2.",
+			);
+		}
+	});
+
+	it("a first-review head with nothing before it: no split, and no carry read", async () => {
+		await write(set(R2, [{ path: "a.ts", new: runs(3) }]));
+		// Another session's events on a patch set this one doesn't list.
+		const { source, ch } = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [],
+			head: R1,
+		});
+		const tip = await store.revision();
+		expect((await ch.read()).split).toBeNull();
+		expect(await ch.page()).toBeNull();
+		expect(source.rows).not.toHaveBeenCalled();
+		expect(source.maps).not.toHaveBeenCalled();
+		expect(await store.revision()).toBe(tip);
 	});
 });

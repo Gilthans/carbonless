@@ -94,7 +94,8 @@ export function viewOf(
 		patchset: ctx.head.patchset,
 		...(ctx.newer ? { newer: true as const } : {}),
 	};
-	if (ctx.head.patchset === null) return { head, split: null };
+	// A head that is no patch set yet reads as the page reads it: the
+	// carry from the patch set before it, computed (none before it: none).
 	const split = splitOf(ctx, events);
 	if (!split) return { head, split: null };
 	const { raw, read } = split;

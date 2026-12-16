@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prView } from "../../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
+import { countSpawns } from "../../../test/spawn-count";
+import { orderedRows } from "../../shared/displayOrder";
 import type { ReviewView, StateChange } from "../../shared/types";
 import { buildSnapshot } from "../diff/snapshot";
 import { compactReview } from "../review/compact";
@@ -15,7 +17,7 @@ import {
 	ChaptersBehindError,
 	ChaptersHeadError,
 	ChaptersRefusedError,
-	type ReviewChapters,
+	ReviewChapters,
 } from "./review";
 import { ChaptersStore } from "./store";
 
@@ -2004,5 +2006,190 @@ describe("the page's read", () => {
 			ai,
 		);
 		expect((await s.review()).chapters?.split).toBe(false);
+	});
+});
+
+describe("the review's answers say whether their snapshot has a split", () => {
+	/** PS1 split in two; PS2 pushed with a new file, viewed, not yet a patch set. */
+	async function pushed() {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const first = pr.head();
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		return { s, ch, first, next, view };
+	}
+	const addedKey = (view: ReviewView) =>
+		view.files.find((f) => f.path === "added.txt")?.clusters[0]?.key ?? "";
+
+	it("a mark's and a layout edit's answers carry what the review read after them says", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const view = await s.review();
+		const key = view.files[0]?.clusters[0]?.key ?? "";
+		const marked = await s.setStates(view.revision, [
+			{ key, state: "reviewed" },
+		]);
+		expect(marked.chapters).toMatchObject({ split: true });
+		expect(marked.chapters).toEqual((await s.review()).chapters);
+		const file = s.snapshot().files.find((f) => f.path === "a.txt");
+		const row = file && orderedRows(file.clusters).rows[0];
+		if (!row) throw new Error("no a.txt row");
+		const edited = await s.editLayout(
+			view.revision,
+			"a.txt",
+			{ op: "split", from: row, to: row },
+			{ by: "human" },
+		);
+		expect(edited.chapters).toMatchObject({ split: true });
+		expect(edited.chapters).toEqual((await s.review()).chapters);
+	});
+
+	it("the mark that starts patch set 2 answers after the carry is stored: its rev is the next read's", async () => {
+		const { s, view } = await pushed();
+		const before = crbRefs(s)[chaptersRefOf(s) ?? ""];
+		const marked = await s.setStates(view.revision, [
+			{ key: addedKey(view), state: "reviewed" },
+		]);
+		expect(marked.patchset).toBe(2);
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+		const tip = crbRefs(s)[chaptersRefOf(s) ?? ""];
+		expect(tip).not.toBe(before);
+		expect(marked.chapters).toEqual({ rev: tip, split: true });
+		expect((await s.review()).chapters).toEqual(marked.chapters);
+	});
+
+	it("after a removal on patch set 2, each read says its own snapshot's", async () => {
+		const { s, ch, first, next, view } = await pushed();
+		await s.setStates(view.revision, [
+			{ key: addedKey(view), state: "reviewed" },
+		]);
+		await ch.set(
+			{ head: next, overview: "", flow: [], chapters: [], replace: true },
+			ai,
+		);
+		expect((await s.review()).chapters?.split).toBe(false);
+		expect((await s.reviewAt(1)).chapters?.split).toBe(true);
+		expect((await s.reviewAt(2)).chapters?.split).toBe(false);
+		expect((await s.viewHead(first)).chapters?.split).toBe(true);
+		expect((await s.viewHead(next)).chapters?.split).toBe(false);
+	});
+
+	it("a review read that a start and a removal pass answers the snapshot it began on", async () => {
+		const { s, ch, next, view } = await pushed();
+		// The first read of the ref (the review read's) waits until let go.
+		const read = ChaptersStore.prototype.read;
+		let arrived = () => {};
+		const reached = new Promise<void>((r) => {
+			arrived = r;
+		});
+		let release = () => {};
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		let calls = 0;
+		const spy = vi
+			.spyOn(ChaptersStore.prototype, "read")
+			.mockImplementation(function (this: ChaptersStore) {
+				calls++;
+				if (calls === 1) {
+					arrived();
+					return gate.then(() => read.call(this));
+				}
+				return read.call(this);
+			});
+		try {
+			const pending = s.review();
+			await reached;
+			await s.setStates(view.revision, [
+				{ key: addedKey(view), state: "reviewed" },
+			]);
+			await ch.set(
+				{ head: next, overview: "", flow: [], chapters: [], replace: true },
+				ai,
+			);
+			release();
+			const answer = await pending;
+			expect(answer.patchset).toBe(1);
+			expect(answer.chapters?.split).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+		expect((await s.review()).chapters?.split).toBe(false);
+	});
+
+	it("says the agent is splitting while its turn is a chapters turn", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const agent = s.agent;
+		if (!agent) throw new Error("no agent");
+		expect((await s.review()).chapters?.splitting).toBeUndefined();
+		const splitting = vi.spyOn(agent, "splitting").mockReturnValue(true);
+		try {
+			expect((await s.review()).chapters).toMatchObject({
+				split: true,
+				splitting: true,
+			});
+			expect((await s.reviewAt(1)).chapters?.splitting).toBe(true);
+		} finally {
+			splitting.mockRestore();
+		}
+	});
+
+	it("viewHead runs the processes it runs without a chapters ref", async () => {
+		const { s, ch } = await open();
+		const head = pr.head();
+		const count = async (run: () => Promise<unknown>) => {
+			const spawns = countSpawns();
+			try {
+				await run();
+			} finally {
+				spawns.stop();
+			}
+			return spawns.shapes;
+		};
+		await s.viewHead(head);
+		const without = await count(() => s.viewHead(head));
+		await setTwo(ch, head);
+		// The first read after a write reads the ref's new events once.
+		await s.viewHead(head);
+		expect(await count(() => s.viewHead(head))).toEqual(without);
+		expect(without).toEqual(["git merge-base"]);
+		// A pushed head, warm: the same one process.
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		await s.viewHead(next);
+		expect(await count(() => s.viewHead(next))).toEqual(without);
+	});
+
+	it("a write's answer on a review with no chapters ref runs no process for it", async () => {
+		const { s } = await open();
+		const view = await s.review();
+		const key = view.files[0]?.clusters[0]?.key ?? "";
+		const mark = (state: "reviewed" | "unreviewed") => async () => {
+			const spawns = countSpawns();
+			try {
+				await s.setStates(view.revision, [{ key, state }]);
+			} finally {
+				spawns.stop();
+			}
+			return spawns.shapes;
+		};
+		// Patch set 1 started; then two marks, the second with the chapters
+		// read stubbed out: the same processes.
+		await mark("reviewed")();
+		const withInfo = await mark("unreviewed")();
+		const info = vi
+			.spyOn(ReviewChapters.prototype, "info")
+			.mockResolvedValue({ rev: "", split: false });
+		let without: string[];
+		try {
+			without = await mark("reviewed")();
+		} finally {
+			info.mockRestore();
+		}
+		expect(withInfo).toEqual(without);
+		expect(chaptersRefOf(s)).toBeUndefined();
 	});
 });
