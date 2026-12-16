@@ -1,4 +1,4 @@
-import type { BrowserContext, Page, Request } from "@playwright/test";
+import type { BrowserContext, Frame, Page, Request } from "@playwright/test";
 
 /**
  * How long a shared test's teardown waits for its pages' writes to crb to
@@ -19,10 +19,10 @@ function isWrite(request: Request): boolean {
 	}
 }
 
-/** The page a request came from, or null (a service worker's). */
-function pageOf(request: Request): Page | null {
+/** The frame a request came from, or null (a service worker's). */
+function frameOf(request: Request): Frame | null {
 	try {
-		return request.frame().page();
+		return request.frame();
 	} catch {
 		return null;
 	}
@@ -40,20 +40,32 @@ export interface OpenWrites {
 
 /**
  * Tracks `context`'s writes to crb from now on: each is open from its
- * request until it finishes or fails, or its page closes.
+ * request until it finishes or fails, its frame loads a new document (a
+ * reload: the new one never gets the answer, and Playwright may report
+ * neither end) or its page closes.
  */
 export function trackWrites(context: BrowserContext): OpenWrites {
 	const open = new Set<Request>();
 	const done = (request: Request) => {
 		open.delete(request);
 	};
-	const watchClose = (page: Page) =>
-		page.once("close", () => {
-			for (const request of open) if (pageOf(request) === page) done(request);
-		});
-	for (const page of context.pages()) watchClose(page);
-	context.on("page", watchClose);
+	const dropWhere = (gone: (frame: Frame) => boolean) => {
+		for (const request of open) {
+			const frame = frameOf(request);
+			if (frame && gone(frame)) done(request);
+		}
+	};
+	const watch = (page: Page) =>
+		page.once("close", () => dropWhere((frame) => frame.page() === page));
+	for (const page of context.pages()) watch(page);
+	context.on("page", watch);
 	context.on("request", (request) => {
+		// A new document (not a same-document pushState, which sends no
+		// request): the old one's writes go with it.
+		if (request.isNavigationRequest()) {
+			const navigating = frameOf(request);
+			if (navigating) dropWhere((frame) => frame === navigating);
+		}
 		if (isWrite(request)) open.add(request);
 	});
 	context.on("requestfinished", done);
