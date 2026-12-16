@@ -875,6 +875,25 @@ head branch (`deleteRef`), each on one press of its button
   reviewer's own boxes open in Write. Sending works from either mode and
   posts the same text. No toggle on an empty box or in Ask agent (its text
   never reaches GitHub). The mode isn't saved.
+- **Resolve is one click away wherever a review thread shows** (the
+  owner, 2026-12-14: "All comment threads should have "Resolve" just 1
+  click away"; CAR-525), Unresolve on a resolved one: never expanding,
+  opening a menu or going to the thread first. Overview's closed card
+  has it on its Show more row; a closed bubble of one thread (a diff
+  line, a hidden-lines row, file comments, a rendered Markdown block) has
+  it as an icon just before the bubble (just below it in a Markdown
+  gutter), hidden while the bubble is open (the thread's own shows) or
+  while the page doesn't write, its box kept invisible in its place, so
+  opening the bubble never moves or rewraps the line (a session the
+  server reads without writes sends no `viewerCan`, so no box is kept
+  there); an
+  unplaced or gone-file thread has it on its closed row and on a resolved
+  one's quiet line; each People row of the Threads tab has it at its end;
+  an open thread and its agent conversation have it beside the reply box.
+  A bubble of several threads has none of its own: each thread's shows
+  once it opens. Always the shared `ResolveButton` (GitHub's
+  `viewerCanResolve`/`viewerCanUnresolve`, the write queue); agent-only
+  threads have no Resolve.
 - **Resolve in Files changed closes the thread to its bubble** (the owner,
   2026-11-09), on the press. Once none of the bubble's threads shows, it
   closes and takes the focus (a bubble above the view comes down to just

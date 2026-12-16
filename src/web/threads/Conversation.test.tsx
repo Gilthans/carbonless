@@ -724,6 +724,40 @@ describe("ResolveButton", () => {
 		expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
 	});
 
+	it("inline: the icon alone, named and 40px wide (40px tall on touch); it flips (CAR-525)", async () => {
+		writeAnswer = () => new Promise(() => {});
+		const { rerender } = renderWith(
+			<ResolveButton thread={thread()} inline />,
+			{
+				writes: "on",
+			},
+		);
+		const button = screen.getByRole("button", { name: "Resolve" });
+		expect(button).toHaveTextContent("");
+		expect(button.className).toContain("min-w-10");
+		expect(button.className).toContain("pointer-coarse:h-10");
+		await userEvent.click(button);
+		expect(writeCalls).toEqual([
+			{ path: "/api/threads/T1/resolved", body: { resolved: true } },
+		]);
+		rerender(
+			<QueryClientProvider client={clients.at(-1) as QueryClient}>
+				<ResolveButton thread={thread({ resolved: true })} inline />
+			</QueryClientProvider>,
+		);
+		expect(screen.getByRole("button", { name: "Unresolve" })).toBeVisible();
+	});
+
+	it("inline, is hidden where it can't (writes off, GitHub says no)", () => {
+		renderWith(<ResolveButton thread={thread()} inline />, { writes: "as-of" });
+		expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+		cleanup();
+		renderWith(<ResolveButton thread={thread(can(true, false))} inline />, {
+			writes: "on",
+		});
+		expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+	});
+
 	it("sits beside the reply box, a 40px button with its name in text", async () => {
 		serve({ T1: three });
 		renderWith(<Conversation readId="r1" thread={thread()} />, {
