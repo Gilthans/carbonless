@@ -16,6 +16,7 @@ import {
 	checkRuns,
 	escapeRegex,
 	planRuns,
+	playwrightLayout,
 	scanSpec,
 } from "./changed-tests.mjs";
 import { isFullRun } from "./queue-line.mjs";
@@ -188,6 +189,44 @@ describe("changedLines", () => {
 	});
 });
 
+/** The fixture repo's config below, as playwrightLayout reads it. */
+const FIXTURE_LAYOUT = {
+	rootDir: "e2e",
+	dirs: [
+		{ dir: "extension/e2e/", project: "extension" },
+		{ dir: "e2e/", project: null },
+	],
+};
+
+describe("playwrightLayout", () => {
+	vi.setConfig(GIT_TEST_TIMEOUTS);
+	const root = join(import.meta.dirname, "..");
+
+	// CAR-554: the real config's testDir became a constant, and reading its
+	// text broke `--changed`. This reads the repo's own config, whatever its
+	// shape.
+	it("reads the repo's real playwright.config.ts", () => {
+		expect(playwrightLayout(root)).toEqual(FIXTURE_LAYOUT);
+	});
+
+	it("--changed works against the real config", () => {
+		expect(() => changedTests({ cwd: root, base: "HEAD" })).not.toThrow();
+	});
+
+	it("a config Playwright can't load: fails loudly", () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-layout-test-"));
+		try {
+			writeFileSync(
+				join(dir, "playwright.config.ts"),
+				'throw new Error("broken config");\n',
+			);
+			expect(() => playwrightLayout(dir)).toThrow(/broken config/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("changedTests", () => {
 	vi.setConfig(GIT_TEST_TIMEOUTS);
 	let repo: GitFixture | undefined;
@@ -222,15 +261,17 @@ describe("changedTests", () => {
 					"e2e/y.spec.ts": spec({ other: "1;" }),
 					"extension/e2e/ext.spec.ts": spec({ ext: "1;" }),
 					// The shape of the real config: specs named from the top
-					// testDir, a project with its own.
+					// testDir (a constant, as there: CAR-554), a project with
+					// its own. Playwright loads it (no imports to resolve).
 					"playwright.config.ts": [
-						"export default defineConfig({",
-						'\ttestDir: "e2e",',
+						'const TEST_DIR = "e2e";',
+						"export default {",
+						"\ttestDir: TEST_DIR,",
 						"\tprojects: [",
 						'\t\t{ name: "chromium" },',
 						'\t\t{ name: "extension", testDir: "extension/e2e" },',
 						"\t],",
-						"});",
+						"};",
 					].join("\n"),
 					"src/app.ts": "1\n",
 				},
@@ -245,9 +286,21 @@ describe("changedTests", () => {
 	const titles = (tests: ChangedTest[]) =>
 		tests.map((t) => `${t.file} › ${t.title}`);
 	const changed = () =>
-		titles(changedTests({ cwd: repo?.path, base: "base", env: testGitEnv() }));
+		titles(changedTests({
+				cwd: repo?.path,
+				base: "base",
+				env: testGitEnv(),
+				layout: FIXTURE_LAYOUT,
+			}));
 	const write = (file: string, content: string) =>
 		writeFileSync(join(repo?.path ?? "", file), content);
+
+	it("the fixture's config, through Playwright: its layout", () => {
+		setup();
+		expect(playwrightLayout(repo?.path ?? "", testGitEnv())).toEqual(
+			FIXTURE_LAYOUT,
+		);
+	});
 
 	it("nothing changed: no tests", () => {
 		setup();
@@ -329,6 +382,7 @@ describe("changedTests", () => {
 			cwd: repo?.path,
 			base: "base",
 			env: testGitEnv(),
+			layout: FIXTURE_LAYOUT,
 			onWarn: (m) => warnings.push(m),
 		});
 		expect(warnings).toEqual([
@@ -371,6 +425,7 @@ describe("changedTests", () => {
 			cwd: repo?.path,
 			base: "base",
 			env: testGitEnv(),
+			layout: FIXTURE_LAYOUT,
 		});
 		expect(rest).toEqual([]);
 		expect(t).toMatchObject({
@@ -391,6 +446,7 @@ describe("changedTests", () => {
 			cwd: repo?.path,
 			base: "base",
 			env: testGitEnv(),
+			layout: FIXTURE_LAYOUT,
 		});
 		const all = Object.keys(base);
 		for (const t of tests) {
