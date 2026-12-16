@@ -1463,7 +1463,9 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 	it("in Table view, a move-on's marks wait a moment after its table arrives late (CAR-564)", async () => {
 		let clock = 1000;
 		vi.spyOn(performance, "now").mockImplementation(() => clock);
-		onTestFinished(() => vi.restoreAllMocks());
+		onTestFinished(() => {
+			vi.restoreAllMocks();
+		});
 		const posts: unknown[] = [];
 		const pieces: SincePiece[] = [
 			{ hunk: 0, line: 2, key: "g1", owns: null, old: [[3, 4]], new: [] },
