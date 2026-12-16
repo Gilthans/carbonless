@@ -32,8 +32,10 @@ import type {
 	ReviewView,
 	Snapshot,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
 import type { ReviewChapters } from "../chapters/review.js";
 import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
+import { GitError } from "../git.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
 import {
@@ -82,6 +84,12 @@ const codeOf = (q: SessionQuestion | null | undefined) =>
 
 // Every git call the host makes, to prove an unsafe anchor makes none.
 const gitCalls = vi.hoisted(() => [] as string[][]);
+// The guide as the host reads it, counted: a refused token never reads it.
+vi.mock("../chapters/guide.js", async (importOriginal) => {
+	const m = await importOriginal<typeof import("../chapters/guide.js")>();
+	return { ...m, chaptersGuide: vi.fn(m.chaptersGuide) };
+});
+
 vi.mock("../git.js", async (importOriginal) => {
 	const real = await importOriginal<typeof import("../git.js")>();
 	return {
@@ -4379,7 +4387,7 @@ describe("AgentHost with a session joined through MCP", () => {
 				unplaced: [],
 				twice: [],
 				unmatched: [],
-				limits: [],
+				faults: [],
 			}));
 			sessionExtra = {
 				chapters: {
@@ -4400,10 +4408,13 @@ describe("AgentHost with a session joined through MCP", () => {
 			const token = await approve();
 			expect((await host.sessionNext(token))?.thread).toBe(y.id);
 			expect(host.join.graceAllows(spawned)).toBe(true);
-			// Answered as today's tools answer a grace token: refused, nothing done.
+			// Answered as today's tools answer a grace token: refused, nothing
+			// done, the guide file never read.
+			const guideReads = vi.mocked(chaptersGuide).mock.calls.length;
 			await expect(host.sessionChaptersGuide(spawned)).rejects.toBeInstanceOf(
 				SessionTokenError,
 			);
+			expect(vi.mocked(chaptersGuide).mock.calls.length).toBe(guideReads);
 			await expect(
 				host.sessionSetChapters(spawned, {
 					head: "h",
@@ -4423,6 +4434,24 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).splitting).toBeUndefined();
 			await host.sessionChaptersGuide(token);
 			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("chaptersRev is left out while git can't read the ref, and any other failure fails the status (CAR-536)", async () => {
+			let fail: Error = new GitError("fatal: bad object in /home/someone/repo");
+			sessionExtra = {
+				chapters: {
+					revision: async () => {
+						throw fail;
+					},
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const s = await host.status();
+			expect(s).not.toHaveProperty("chaptersRev");
+			expect(s.state).toBeDefined();
+			fail = new Error("a bug");
+			await expect(host.status()).rejects.toThrow("a bug");
 		});
 
 		it("a session with no chapters answers unavailable, and marks nothing (CAR-536)", async () => {

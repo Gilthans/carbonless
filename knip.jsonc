@@ -81,6 +81,6 @@
 			]
 		}
 	},
-	// System tools the scripts run (flock: the test queue and dist lock; bwrap: the sweep's sandbox).
-	"ignoreBinaries": ["bwrap", "flock"]
+	// System tools the scripts run (flock: the test queue and dist lock; bwrap: the sweep's sandbox; mkfifo: the chapters guide's FIFO test).
+	"ignoreBinaries": ["bwrap", "flock", "mkfifo"]
 }

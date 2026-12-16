@@ -9,7 +9,10 @@ import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import type { AgentStatus, AgentThread } from "../../shared/agent";
 import { CHAPTERS_INSTRUCTION } from "../../shared/agent";
 import { buildApp } from "../app";
+import { chaptersGuide } from "../chapters/guide";
 import {
+	ChaptersBehindError,
+	ChaptersCarryError,
 	type ChaptersCheck,
 	ChaptersRefusedError,
 	ReviewChapters,
@@ -24,6 +27,16 @@ import { CHAPTERS_TOOLS, chaptersRefusal, LIST_CUT } from "./chaptersTools";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
+
+// The guide as crb reads it, counted (is it read before the token check?).
+vi.mock("../chapters/guide", async (importOriginal) => {
+	const m = await importOriginal<typeof import("../chapters/guide")>();
+	return { ...m, chaptersGuide: vi.fn(m.chaptersGuide) };
+});
+
+/** What the host answers for a failure that is no refusal. */
+const ONE_SENTENCE =
+	"The chapters couldn't be read or written just now: read chapters again before you go on";
 
 type Tool = { error: boolean; value: Record<string, unknown> };
 type Refusal = { error: string; message: string };
@@ -54,15 +67,32 @@ type View = {
 		lines: { placed: number; total: number };
 	};
 };
+type Unmatched = {
+	chapter: string | null;
+	path: string;
+	why: string;
+	whole?: true;
+	rest?: true;
+	old?: [number, number][];
+	oldRanges?: number;
+	new?: [number, number][];
+	newRanges?: number;
+};
 type Check = {
 	stored: boolean;
 	chapters: { id: string; number?: string; title: string; lines: number }[];
 	lines: { placed: number; total: number };
 	unplaced: FileOut[];
-	twice: unknown[];
-	unmatched: unknown[];
+	twice: { path: string }[];
+	unmatched: Unmatched[];
 	faults: string[];
-	counts: { twice: number; unmatched: number; faults: number };
+	counts: {
+		unplaced: number;
+		twiceLines: number;
+		twiceFiles: number;
+		unmatched: number;
+		faults: number;
+	};
 };
 
 /** The bidi, zero-width and control characters no answer may carry. */
@@ -90,8 +120,11 @@ describe("/mcp chapters tools (CAR-536)", () => {
 	let host: string;
 	let clients: Client[];
 
-	beforeEach(async () => {
-		pr = createPrFixture();
+	/** A review of a PR (more files in it with `extra`), served by a fresh app. */
+	const openReview = async (
+		extra: Parameters<typeof createPrFixture>[0] = {},
+	) => {
+		pr = createPrFixture(extra);
 		registry = new SessionRegistry();
 		({ id } = await registry.open({ pr: pr.arg }));
 		clients = [];
@@ -100,13 +133,23 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		const address = app.server.address();
 		if (!address || typeof address === "string") throw new Error("no port");
 		host = `127.0.0.1:${address.port}`;
-	});
-	afterEach(async () => {
-		vi.restoreAllMocks();
+	};
+	const closeReview = async () => {
 		await Promise.all(clients.map((c) => c.close().catch(() => {})));
 		await app.close();
 		await registry.closeAll();
 		await pr.cleanup();
+	};
+	/** The review of a PR with these files too, in place of beforeEach's. */
+	const reopen = async (files: Record<string, string>) => {
+		await closeReview();
+		await openReview({ pr: { files } });
+	};
+
+	beforeEach(() => openReview());
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await closeReview();
 	});
 
 	const api = (url: string, method = "GET", payload?: unknown) =>
@@ -141,6 +184,16 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		const r = await client.callTool({ name, arguments: args });
 		const [first] = r.content as { type: string; text: string }[];
 		return { error: r.isError === true, value: JSON.parse(first?.text ?? "") };
+	};
+	/** A tool call's answer as text (a schema error is no JSON). */
+	const raw = async (
+		client: Client,
+		name: string,
+		args: Record<string, unknown>,
+	): Promise<{ error: boolean; text: string }> => {
+		const r = await client.callTool({ name, arguments: args });
+		const [first] = r.content as { type: string; text: string }[];
+		return { error: r.isError === true, text: first?.text ?? "" };
 	};
 	/** attach, Approve in the page, attach again: the approved result. */
 	const attach = async (client: Client) => {
@@ -244,10 +297,15 @@ describe("/mcp chapters tools (CAR-536)", () => {
 			twice: [],
 			unmatched: [],
 			faults: [],
-			counts: { twice: 0, unmatched: 0, faults: 0 },
+			counts: {
+				unplaced: 1,
+				twiceLines: 0,
+				twiceFiles: 0,
+				unmatched: 0,
+				faults: 0,
+			},
 		});
 		expect(check).not.toHaveProperty("started");
-		expect(check).not.toHaveProperty("limits");
 		expect(check.chapters.map((c) => [c.number, c.title, c.lines])).toEqual([
 			["1", "The first edit", 2],
 			["2", "The rest", 2],
@@ -325,7 +383,9 @@ describe("/mcp chapters tools (CAR-536)", () => {
 			flow: [],
 		});
 		expect(two.error).toBe("chapters-refused");
-		expect(two.message).toContain("lines given to two chapters");
+		expect(two.message.split("\n")[0]).toBe(
+			"Refused: 1 line in 1 file given to more than one chapter.",
+		);
 		const none = await a.refused("set_chapters", {
 			...SPLIT(head),
 			chapters: [
@@ -434,43 +494,65 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		expect(check.chapters.map((c) => c.lines)).toEqual([2, 3]);
 	});
 
-	it("edit_chapter and arrange_chapters answer the split as it now is", async () => {
+	it("edit_chapter and arrange_chapters answer the split's outline, a new chapter's id in it", async () => {
 		const a = await joined();
 		const { chapters } = await setSplit(a);
 		const [c1, c2] = chapters.map((c) => c.id);
-		const edited = await a.ok<View>("edit_chapter", {
+		const edited = await a.ok<Check>("edit_chapter", {
 			head: pr.head(),
 			chapter: c2,
 			title: "Everything else",
 		});
-		expect(edited.split?.chapters.map((c) => c.title)).toEqual([
-			"The first edit",
-			"Everything else",
-		]);
-		const overview = await a.ok<View>("edit_chapter", {
+		// The check's shape, not the whole split: no intro, no files.
+		expect(edited).toEqual({
+			stored: true,
+			chapters: [
+				{ id: c1, number: "1", title: "The first edit", lines: 2 },
+				{ id: c2, number: "2", title: "Everything else", lines: 2 },
+			],
+			lines: { placed: 4, total: 5 },
+			unplaced: [{ path: "new.txt", whole: true, lines: 1 }],
+			twice: [],
+			unmatched: [],
+			faults: [],
+			counts: {
+				unplaced: 1,
+				twiceLines: 0,
+				twiceFiles: 0,
+				unmatched: 0,
+				faults: 0,
+			},
+		});
+		await a.ok<Check>("edit_chapter", {
 			head: pr.head(),
 			chapter: "overview",
 			overview: "Short.",
 			flow: [{ step: "Start", chapter: c2 }],
 		});
-		expect(overview.split?.overview).toBe("Short.");
-		expect(overview.split?.flow).toEqual([{ step: "Start", chapter: c2 }]);
-		const arranged = await a.ok<View>("arrange_chapters", {
+		const view = await a.ok<View>("chapters");
+		expect(view.split?.overview).toBe("Short.");
+		expect(view.split?.flow).toEqual([{ step: "Start", chapter: c2 }]);
+		const arranged = await a.ok<Check>("arrange_chapters", {
 			head: pr.head(),
-			chapters: [{ id: c2 }, { title: "New", intro: "Empty for now." }],
+			chapters: [
+				{ id: c2, chapters: [{ title: "Sub", intro: "" }] },
+				{ title: "New", intro: "Empty for now." },
+			],
 			delete: [c1],
 		});
-		expect(
-			arranged.split?.chapters.map((c) => [c.number, c.title, c.lines]),
-		).toEqual([
-			["1", "Everything else", 2],
+		expect(arranged.chapters.map((c) => [c.number, c.title, c.lines])).toEqual([
+			["1", "Everything else", 0],
+			["1.1", "Sub", 0],
 			["2", "New", 0],
 		]);
-		// The deleted chapter's lines are in no chapter now.
-		expect(arranged.split?.unplaced.map((f) => f.path)).toEqual([
-			"a.txt",
-			"new.txt",
-		]);
+		const ids = arranged.chapters.map((c) => c.id);
+		expect(ids[0]).toBe(c2);
+		for (const id of ids) expect(id).toMatch(/^[0-9a-z]{26}$/);
+		expect(new Set(ids).size).toBe(3);
+		// The deleted chapter's lines, and those of one that got subchapters, are in no chapter now.
+		expect(arranged.unplaced.map((f) => f.path)).toEqual(["a.txt", "new.txt"]);
+		expect(arranged.counts.unplaced).toBe(2);
+		expect(arranged.lines).toEqual({ placed: 0, total: 5 });
 	});
 
 	it("a write names the agent", async () => {
@@ -695,6 +777,401 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		expect(r.message).not.toMatch(/ENOENT|\/home/);
 		expect(warn).toHaveBeenCalled();
 	});
+
+	it("an unknown key is refused at every level, the top one and a third level of chapters included, and nothing is stored", async () => {
+		const a = await joined();
+		const head = pr.head();
+		const one = (chapter: Record<string, unknown>) => ({
+			...SPLIT(head),
+			chapters: [chapter],
+			flow: [],
+		});
+		const whole = [{ path: "a.txt", whole: true }];
+		const cases: [string, Record<string, unknown>, string][] = [
+			["set_chapters", { ...SPLIT(head), dryrun: true }, "dryrun"],
+			[
+				"set_chapters",
+				one({
+					title: "A",
+					intro: "",
+					chapters: [
+						{
+							title: "B",
+							intro: "",
+							chapters: [{ title: "C", intro: "", files: whole }],
+						},
+					],
+				}),
+				"chapters",
+			],
+			[
+				"set_chapters",
+				one({ title: "A", intro: "", reviewed: true, files: whole }),
+				"reviewed",
+			],
+			[
+				"set_chapters",
+				one({
+					title: "A",
+					intro: "",
+					files: [{ path: "a.txt", whole: true, lines: 3 }],
+				}),
+				"lines",
+			],
+			[
+				"set_chapters",
+				{ ...SPLIT(head), flow: [{ step: "x", chapter: "1", why: "?" }] },
+				"why",
+			],
+			["place_lines", { head, moves: [], dryrun: true }, "dryrun"],
+			[
+				"place_lines",
+				{ head, moves: [{ chapter: "x", files: [], titel: "y" }] },
+				"titel",
+			],
+			[
+				"edit_chapter",
+				{ head, chapter: "overview", overview: "x", titel: "y" },
+				"titel",
+			],
+			[
+				"arrange_chapters",
+				{
+					head,
+					chapters: [
+						{
+							title: "A",
+							chapters: [{ title: "B", chapters: [{ title: "C" }] }],
+						},
+					],
+				},
+				"chapters",
+			],
+			["arrange_chapters", { head, chapters: [], remove: ["x"] }, "remove"],
+			["chapters_guide", { extra: 1 }, "extra"],
+			["chapters", { extra: 1 }, "extra"],
+		];
+		for (const [name, args, key] of cases) {
+			const r = await raw(a.client, name, { token: a.token, ...args });
+			expect(r.error, name).toBe(true);
+			expect(r.text, `${name}: ${key}`).toMatch(
+				/^MCP error -32602: Input validation error: /,
+			);
+			expect(r.text, `${name}: ${key}`).toContain(`Unrecognized key: "${key}"`);
+		}
+		expect(await stored()).toEqual([]);
+		expect((await a.ok<View>("chapters")).head.patchset).toBeNull();
+	});
+
+	it("an unmatched entry of 10,000 ranges answers under 8 KB, in a refusal and in a dry run", async () => {
+		const a = await joined();
+		const ranges = Array.from({ length: 10_000 }, (_, i) => [
+			i * 10 + 1,
+			i * 10 + 2,
+		]);
+		const args = {
+			...SPLIT(pr.head()),
+			chapters: [
+				{
+					title: "A",
+					intro: "",
+					files: [
+						{
+							path: "nope\u202e\u0007.ts",
+							old: ranges,
+							new: ranges.slice(0, 2),
+						},
+						{ path: `${"p".repeat(300)}.ts`, rest: true },
+					],
+				},
+			],
+			flow: [],
+		};
+		const echo = [
+			{
+				path: "nope\\u202e\\u0007.ts",
+				why: "not-in-diff",
+				old: [
+					[1, 2],
+					[11, 12],
+					[21, 22],
+				],
+				oldRanges: 10_000,
+				new: [
+					[1, 2],
+					[11, 12],
+				],
+				newRanges: 2,
+			},
+			{ path: "p".repeat(200), why: "not-in-diff", rest: true },
+		];
+		const refused = await raw(a.client, "set_chapters", {
+			token: a.token,
+			...args,
+		});
+		expect(refused.error).toBe(true);
+		expect(refused.text.length).toBeLessThan(8 * 1024);
+		const { message } = JSON.parse(refused.text) as Refusal;
+		const [line, json] = message.split("\n");
+		expect(line).toBe("Refused: 2 entries that match nothing.");
+		const lists = JSON.parse(json as string) as Check;
+		expect(lists.unmatched).toMatchObject(echo);
+		expect(lists.unmatched[0]).not.toHaveProperty("whole");
+		const dry = await raw(a.client, "set_chapters", {
+			token: a.token,
+			...args,
+			dryRun: true,
+		});
+		expect(dry.error).toBe(false);
+		expect(dry.text.length).toBeLessThan(8 * 1024);
+		expect((JSON.parse(dry.text) as Check).unmatched).toMatchObject(echo);
+		expect(await stored()).toEqual([]);
+	});
+
+	it("2,000 entries of the wrong shape answer under 4 KB, naming the first issues and how many more", async () => {
+		const a = await joined();
+		const wrong = Array.from({ length: 2000 }, (_, i) => i);
+		const set = await raw(a.client, "set_chapters", {
+			token: a.token,
+			...SPLIT(pr.head()),
+			chapters: [{ title: "A", intro: "", files: wrong }],
+			flow: [],
+		});
+		// And a tool that is not a chapters tool (its list takes 1,000).
+		const skills = await raw(a.client, "skills", {
+			token: a.token,
+			skills: wrong.slice(0, 1000),
+		});
+		for (const [name, r, more] of [
+			["set_chapters", set, "1,980"],
+			["skills", skills, "980"],
+		] as const) {
+			expect(r.error, name).toBe(true);
+			expect(r.text.length, name).toBeLessThan(4096);
+			const lines = r.text.split("\n");
+			expect(lines, name).toHaveLength(21);
+			expect(lines[0]).toMatch(
+				new RegExp(
+					`^MCP error -32602: Input validation error: Invalid arguments for tool ${name}: `,
+				),
+			);
+			expect(lines[1]).toMatch(/\[1\]/);
+			expect(lines[20]).toBe(`…and ${more} more`);
+		}
+	});
+
+	it("a check lists the first 50 unplaced files and counts them all", async () => {
+		await reopen(
+			Object.fromEntries(
+				Array.from({ length: 60 }, (_, i) => [
+					`f${String(i).padStart(2, "0")}.txt`,
+					"x\n",
+				]),
+			),
+		);
+		const a = await joined();
+		const check = await setSplit(a);
+		expect(check.unplaced).toHaveLength(LIST_CUT);
+		expect(check.counts.unplaced).toBe(61);
+		expect(check.unplaced[0]?.path).toBe("f00.txt");
+		const { chapters } = check;
+		const placed = await a.ok<Check>("place_lines", {
+			head: pr.head(),
+			moves: [
+				{ chapter: chapters[1]?.id, files: [{ path: "f00.txt", whole: true }] },
+			],
+		});
+		expect(placed.unplaced).toHaveLength(LIST_CUT);
+		expect(placed.counts.unplaced).toBe(60);
+		const edited = await a.ok<Check>("edit_chapter", {
+			head: pr.head(),
+			chapter: chapters[0]?.id,
+			title: "Renamed",
+		});
+		expect(edited.unplaced).toHaveLength(LIST_CUT);
+		expect(edited.counts.unplaced).toBe(60);
+	});
+
+	it("a behind session, a carry that can't be computed, a set with no chapters and a write that changes nothing each answer their sentence", async () => {
+		const a = await joined();
+		const head = pr.head();
+		vi.spyOn(ReviewChapters.prototype, "set").mockRejectedValueOnce(
+			new ChaptersBehindError(1, 2),
+		);
+		expect(await a.refused("set_chapters", SPLIT(head))).toEqual({
+			error: "chapters-refused",
+			message:
+				"This review shows patch set 1, which is read-only now: patch set 2 is the latest. Its chapters can't change until the reviewer reloads the review: tell them so.",
+		});
+		vi.spyOn(ReviewChapters.prototype, "read").mockRejectedValueOnce(
+			new ChaptersCarryError(2, new Error("ENOENT: '/home/someone/x'")),
+		);
+		expect(await a.refused("chapters", {})).toEqual({
+			error: "chapters-refused",
+			message:
+				"The split can't be carried to patch set 2, so it can't be read or changed here. set_chapters with replace: true stores a new one.",
+		});
+		const { chapters } = await setSplit(a);
+		const same = await a.refused("edit_chapter", {
+			head,
+			chapter: chapters[0]?.id,
+			title: "The first edit",
+		});
+		expect(same.error).toBe("chapters-refused");
+		expect(same.message).toContain("Nothing to change");
+		const removed = await a.ok<Check>("set_chapters", {
+			head,
+			overview: "",
+			flow: [],
+			chapters: [],
+			replace: true,
+		});
+		expect(removed.stored).toBe(true);
+		expect(removed.chapters).toEqual([]);
+		expect((await a.ok<View>("chapters")).split).toBeNull();
+	});
+
+	it("a hostile path in the diff comes back cleaned in every list, and an entry's own path escaped", async () => {
+		const hostile = "src/hid\u202eden\u200b\u2066.ts";
+		const shown = "src/hidden.ts";
+		await reopen({ [hostile]: "x\n" });
+		const a = await joined();
+		const head = pr.head();
+		const texts: string[] = [];
+		const keep = async (name: string, args: Record<string, unknown>) => {
+			const r = await raw(a.client, name, { token: a.token, ...args });
+			texts.push(r.text);
+			return JSON.parse(r.text);
+		};
+		// Unplaced, in a check.
+		const check = (await keep("set_chapters", SPLIT(head))) as Check;
+		expect(check.unplaced.map((f) => f.path)).toContain(shown);
+		const [c1] = check.chapters.map((c) => c.id);
+		// Unplaced, in the view.
+		const before = (await keep("chapters", {})) as View;
+		expect(before.split?.unplaced.map((f) => f.path)).toContain(shown);
+		// Twice, in a refusal (two chapters take the file).
+		const two = (await keep("set_chapters", {
+			...SPLIT(head),
+			replace: true,
+			chapters: [
+				{ title: "A", intro: "", files: [{ path: hostile, whole: true }] },
+				{ title: "B", intro: "", files: [{ path: hostile, whole: true }] },
+			],
+			flow: [],
+		})) as Refusal;
+		const lists = JSON.parse(two.message.split("\n")[1] as string) as Check;
+		expect(lists.twice.map((t) => t.path)).toEqual([shown]);
+		// A chapter's files, in the view.
+		await keep("place_lines", {
+			head,
+			moves: [{ chapter: c1, files: [{ path: hostile, whole: true }] }],
+		});
+		const after = (await keep("chapters", {})) as View;
+		expect(after.split?.chapters[0]?.files.map((f) => f.path)).toContain(shown);
+		// The agent's own path, escaped: it shows why it matched nothing.
+		const dry = (await keep("set_chapters", {
+			...SPLIT(head),
+			replace: true,
+			dryRun: true,
+			chapters: [
+				{
+					title: "A",
+					intro: "",
+					files: [{ path: "x\u202e\u0000\\.ts", whole: true }],
+				},
+			],
+			flow: [],
+		})) as Check;
+		expect(dry.unmatched[0]?.path).toBe("x\\u202e\\u0000\\\\.ts");
+		for (const text of texts) expect(HIDDEN(text)).toEqual([]);
+	});
+
+	it("a file whose name holds a stripped character stays unplaced when named as shown", async () => {
+		await reopen({ "src/zero\u200bwidth.ts": "x\n" });
+		const a = await joined();
+		const check = await a.ok<Check>("set_chapters", {
+			...SPLIT(pr.head()),
+			chapters: [
+				{
+					title: "A",
+					intro: "",
+					files: [{ path: "src/zerowidth.ts", whole: true }],
+				},
+			],
+			flow: [],
+			dryRun: true,
+		});
+		expect(check.unmatched).toMatchObject([
+			{ path: "src/zerowidth.ts", why: "not-in-diff" },
+		]);
+		expect(check.unplaced.map((f) => f.path)).toContain("src/zerowidth.ts");
+		expect(check.lines.placed).toBe(0);
+	});
+
+	it("a call that started the patch set and then failed still moves layoutRev, once", async () => {
+		const a = await joined();
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		vi.spyOn(ChaptersStore.prototype, "append").mockRejectedValueOnce(
+			new Error("git: cannot lock ref"),
+		);
+		const failed = await a.refused("set_chapters", SPLIT(pr.head()));
+		expect(failed).toEqual({ error: "unavailable", message: ONE_SENTENCE });
+		expect(await stored()).toEqual([]);
+		expect((await a.ok<View>("chapters")).head.patchset).toBe(1);
+		expect((await status()).layoutRev).toBe("1");
+		// The retry stores; the patch set was there: no second move.
+		expect((await setSplit(a)).stored).toBe(true);
+		expect((await status()).layoutRev).toBe("1");
+	});
+
+	it("every writer answers a failure in one sentence, with no path and no system text", async () => {
+		const a = await joined();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const head = pr.head();
+		const { chapters } = await setSplit(a);
+		const id1 = chapters[0]?.id;
+		const oops = () =>
+			new Error("ENOENT: no such file, open '/home/someone/.cache/x'");
+		vi.mocked(chaptersGuide).mockRejectedValueOnce(oops());
+		expect(await a.refused("chapters_guide", {})).toEqual({
+			error: "unavailable",
+			message: ONE_SENTENCE,
+		});
+		for (const [method, name, args] of [
+			["set", "set_chapters", { ...SPLIT(head), replace: true }],
+			[
+				"place",
+				"place_lines",
+				{
+					head,
+					moves: [{ chapter: id1, files: [{ path: "new.txt", whole: true }] }],
+				},
+			],
+			["editText", "edit_chapter", { head, chapter: id1, title: "X" }],
+			["arrange", "arrange_chapters", { head, chapters: [{ id: id1 }] }],
+		] as const) {
+			vi.spyOn(ReviewChapters.prototype, method).mockRejectedValueOnce(oops());
+			expect(await a.refused(name, args), name).toEqual({
+				error: "unavailable",
+				message: ONE_SENTENCE,
+			});
+		}
+		expect(warn).toHaveBeenCalledTimes(5);
+	});
+
+	it("the token is checked before the guide file is read", async () => {
+		const a = await joined();
+		const reads = () => vi.mocked(chaptersGuide).mock.calls.length;
+		const before = reads();
+		const r = await call(a.client, "chapters_guide", {
+			token: `${id}.${"A".repeat(43)}`,
+		});
+		expect(r.value.error).toBe("unknown-token");
+		expect(reads()).toBe(before);
+		await a.ok("chapters_guide");
+		expect(reads()).toBe(before + 1);
+	});
 });
 
 describe("a chapters refusal's message (CAR-536)", () => {
@@ -705,47 +1182,93 @@ describe("a chapters refusal's message (CAR-536)", () => {
 		unplaced: [],
 		twice: [],
 		unmatched: [],
-		limits: [],
+		faults: [],
 		...over,
 	});
-
-	it("names every fault, then the lists as compact JSON with their counts", () => {
-		const message = chaptersRefusal(
-			new ChaptersRefusedError(
-				"Refused: a title of 121 characters: at most 120",
-				check({ limits: ["a title of 121 characters: at most 120"] }),
-			),
+	const refusal = (over: Partial<ChaptersCheck>) =>
+		chaptersRefusal(
+			new ChaptersRefusedError("Refused: the store's own wording", check(over)),
 		);
-		const [head, json] = message.split("\n");
-		expect(head).toBe("Refused: a title of 121 characters: at most 120");
+	const twice = (path: string, n: number) => ({
+		path,
+		new: [[1, n]] as [number, number][],
+		chapters: ["1", "2"] as [string, string],
+	});
+	const unmatched = (path: string) => ({
+		chapter: "1",
+		entry: { path, whole: true },
+		why: "not-in-diff" as const,
+	});
+
+	it("is one line of counts, then the lists as compact JSON: no fault worded twice", () => {
+		const message = refusal({
+			faults: ["a title of 121 characters: at most 120"],
+		});
+		const [line, json, ...rest] = message.split("\n");
+		expect(line).toBe("Refused: 1 fault.");
+		expect(rest).toEqual([]);
+		expect(message.match(/121 characters/g)).toHaveLength(1);
 		expect(JSON.parse(json as string)).toEqual({
 			twice: [],
 			unmatched: [],
 			faults: ["a title of 121 characters: at most 120"],
-			counts: { twice: 0, unmatched: 0, faults: 1 },
+			counts: {
+				unplaced: 0,
+				twiceLines: 0,
+				twiceFiles: 0,
+				unmatched: 0,
+				faults: 1,
+			},
 		});
 	});
 
-	it("cuts each list to its first 50 and gives the full counts", () => {
-		const unmatched = Array.from({ length: 120 }, (_, i) => ({
-			chapter: "01k9e6m2q8x4v7c3n5b0h1j2zz",
-			entry: { path: `f${i}.ts`, whole: true },
-			why: "not-in-diff" as const,
-		}));
-		const message = chaptersRefusal(
-			new ChaptersRefusedError(
-				`Refused: ${"an entry that matches nothing; ".repeat(120)}`,
-				check({ unmatched, limits: ["no moves"] }),
-			),
+	it("reads right for one and for many, and for faults alone", () => {
+		const line = (over: Partial<ChaptersCheck>) => refusal(over).split("\n")[0];
+		expect(
+			line({
+				twice: [twice("a.ts", 1)],
+				unmatched: [unmatched("x")],
+				faults: ["one"],
+			}),
+		).toBe(
+			"Refused: 1 line in 1 file given to more than one chapter; 1 entry that matches nothing; 1 other fault.",
 		);
-		const [head, json] = message.split("\n");
-		expect(head).toBe(
-			`Refused: 120 entries that match nothing; 1 other faults; the first ${LIST_CUT} of each below`,
+		expect(
+			line({
+				twice: [twice("a.ts", 10), twice("b.ts", 2)],
+				unmatched: [unmatched("x"), unmatched("y")],
+				faults: ["one", "two"],
+			}),
+		).toBe(
+			"Refused: 12 lines in 2 files given to more than one chapter; 2 entries that match nothing; 2 other faults.",
+		);
+		expect(line({ faults: ["one", "two"] })).toBe("Refused: 2 faults.");
+		expect(line({ unmatched: [unmatched("x")] })).toBe(
+			"Refused: 1 entry that matches nothing.",
+		);
+	});
+
+	it("cuts each list to its first 50 and gives the full counts", () => {
+		const message = refusal({
+			twice: Array.from({ length: 70 }, (_, i) => twice(`t${i}.ts`, 1)),
+			unmatched: Array.from({ length: 120 }, (_, i) => unmatched(`f${i}.ts`)),
+			faults: Array.from({ length: 60 }, (_, i) => `fault ${i}`),
+		});
+		const [line, json] = message.split("\n");
+		expect(line).toBe(
+			"Refused: 70 lines in 70 files given to more than one chapter; 120 entries that match nothing; 60 other faults.",
 		);
 		const lists = JSON.parse(json as string);
+		expect(lists.twice).toHaveLength(LIST_CUT);
 		expect(lists.unmatched).toHaveLength(LIST_CUT);
-		expect(lists.unmatched[49].entry.path).toBe("f49.ts");
-		expect(lists.counts).toEqual({ twice: 0, unmatched: 120, faults: 1 });
+		expect(lists.faults).toHaveLength(LIST_CUT);
+		expect(lists.unmatched[49]).toEqual({
+			chapter: "1",
+			path: "f49.ts",
+			why: "not-in-diff",
+			whole: true,
+		});
+		expect(lists.counts).toMatchObject({ unmatched: 120, faults: 60 });
 	});
 
 	it("a refusal with no check is its message alone", () => {

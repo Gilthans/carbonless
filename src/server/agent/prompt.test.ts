@@ -120,13 +120,12 @@ describe("the preamble and anchors", () => {
 		])
 			expect(REVIEW_PREAMBLE).toContain(tool);
 		expect(REVIEW_PREAMBLE).not.toContain("or change the review");
+		// The rule, then the instruction; no sentence lists the parts an
+		// agent changes (one that did left out the cluster layout).
 		expect(REVIEW_PREAMBLE).toContain(
-			"never mark anything reviewed or resolve a thread",
+			`Never push to any remote or write to GitHub, and never mark anything reviewed or resolve a thread. ${CHAPTERS_INSTRUCTION}`,
 		);
-		expect(REVIEW_PREAMBLE).toContain(
-			"The glossary and the chapters are the only parts of the review you change, with carbonless's tools, when the reviewer asks.",
-		);
-		expect(REVIEW_PREAMBLE).toContain(CHAPTERS_INSTRUCTION);
+		expect(REVIEW_PREAMBLE).not.toContain("the only parts of the review");
 	});
 
 	it("the spawned intro carries CHAPTERS_INSTRUCTION and names the six tools (CAR-536)", () => {

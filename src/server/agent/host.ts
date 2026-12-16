@@ -61,6 +61,7 @@ import type {
 import { chaptersGuide } from "../chapters/guide.js";
 import {
 	type ArrangeChaptersInput,
+	ChaptersCarryError,
 	type ChaptersCheck,
 	ChaptersHeadError,
 	ChaptersRefusedError,
@@ -647,14 +648,17 @@ export type AgentGithub = Pick<
 
 /**
  * The errors a chapters tool answers as they are (the MCP maps each to its
- * code); anything else becomes one sentence (AgentHost #chaptersCall).
- * PLACE FOR THE CARRY'S ERROR (CAR-536 store fix round): the class for a
- * split that can't be carried to the head's patch set joins this list,
- * and server.ts maps it as ChaptersRefusedError (its message, never its
- * `cause`).
+ * code; ChaptersBehindError is a ChaptersRefusedError); anything else
+ * becomes one sentence (AgentHost #chaptersCall).
  */
 const CHAPTERS_ANSWERS: readonly (abstract new (...args: never[]) => Error)[] =
-	[ChaptersHeadError, ChaptersRefusedError, SessionTokenError, CoverageError];
+	[
+		ChaptersHeadError,
+		ChaptersRefusedError,
+		ChaptersCarryError,
+		SessionTokenError,
+		CoverageError,
+	];
 
 /**
  * A review's agent as its Session owns it: the ACP runner, the join broker
@@ -2155,7 +2159,10 @@ export class AgentHost {
 		);
 	}
 
-	/** Successful layout writes through the MCP (`layoutRev` on the status). */
+	/**
+	 * Layout writes through the MCP, and chapters writes that started the
+	 * head's patch set (`layoutRev` on the status).
+	 */
 	#layoutRev = 0;
 
 	/**
@@ -2180,9 +2187,12 @@ export class AgentHost {
 	/**
 	 * A chapters call's own refusals as they are; anything else (git, a
 	 * read that failed) as one sentence, never the system's text or a
-	 * local path. The cause is logged.
+	 * local path. The cause is logged. A write (`write`) that started the
+	 * head's patch set moves `layoutRev` once, whether it then stored,
+	 * was refused or failed: an open page reads the patch sets again.
 	 */
-	async #chaptersCall<T>(fn: () => Promise<T>): Promise<T> {
+	async #chaptersCall<T>(fn: () => Promise<T>, write = false): Promise<T> {
+		const before = write ? this.github.patchsets().length : 0;
 		try {
 			return await fn();
 		} catch (error) {
@@ -2191,6 +2201,8 @@ export class AgentHost {
 			throw new CoverageError(
 				"The chapters couldn't be read or written just now: read chapters again before you go on",
 			);
+		} finally {
+			if (write && this.github.patchsets().length > before) this.#layoutRev++;
 		}
 	}
 
@@ -2209,9 +2221,8 @@ export class AgentHost {
 	}
 
 	/**
-	 * `set_chapters`, by the joined agent. A write that started the head's
-	 * patch set bumps `layoutRev`, so an open page reads the review and its
-	 * patch sets again; `started` is the host's, never the agent's.
+	 * `set_chapters`, by the joined agent. `started` is the store's, never
+	 * the agent's (#chaptersCall moves `layoutRev`).
 	 */
 	async sessionSetChapters(
 		secret: string,
@@ -2219,10 +2230,10 @@ export class AgentHost {
 	): Promise<ChaptersCheck> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
-		const { started, ...check } = await this.#chaptersCall(() =>
-			chapters.set(input, { kind: "ai", agent }),
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.set(input, { kind: "ai", agent }),
+			true,
 		);
-		if (started) this.#layoutRev++;
 		return check;
 	}
 
@@ -2233,34 +2244,36 @@ export class AgentHost {
 	): Promise<ChaptersCheck> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
-		const { started, ...check } = await this.#chaptersCall(() =>
-			chapters.place(input, { kind: "ai", agent }),
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.place(input, { kind: "ai", agent }),
+			true,
 		);
-		if (started) this.#layoutRev++;
 		return check;
 	}
 
-	/** `edit_chapter`, by the joined agent: the split as it now is. */
+	/** `edit_chapter`, by the joined agent: the split as it now is (the tool answers its outline). */
 	async sessionEditChapter(
 		secret: string,
 		input: EditChapterInput,
 	): Promise<ChaptersView> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
-		return this.#chaptersCall(() =>
-			chapters.editText(input, { kind: "ai", agent }),
+		return this.#chaptersCall(
+			() => chapters.editText(input, { kind: "ai", agent }),
+			true,
 		);
 	}
 
-	/** `arrange_chapters`, by the joined agent: the split as it now is. */
+	/** `arrange_chapters`, by the joined agent: the split as it now is (the tool answers its outline). */
 	async sessionArrangeChapters(
 		secret: string,
 		input: ArrangeChaptersInput,
 	): Promise<ChaptersView> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
-		return this.#chaptersCall(() =>
-			chapters.arrange(input, { kind: "ai", agent }),
+		return this.#chaptersCall(
+			() => chapters.arrange(input, { kind: "ai", agent }),
+			true,
 		);
 	}
 

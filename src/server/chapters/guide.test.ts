@@ -1,14 +1,23 @@
+import { execFileSync } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chaptersGuide, GUIDE_FILE, GUIDE_MAX_BYTES } from "./guide.js";
+import {
+	chaptersGuide,
+	defaultReader,
+	GUIDE_FILE,
+	GUIDE_MAX_BYTES,
+} from "./guide.js";
 
 const DEFAULT = readFileSync(new URL("./guide.md", import.meta.url), "utf8");
 
@@ -80,6 +89,75 @@ describe("chaptersGuide (CAR-536)", () => {
 		expect(got.note).toBe("chapters-guide.md is empty");
 		write(" \n\t\n");
 		expect((await chaptersGuide()).note).toBe("chapters-guide.md is empty");
+	});
+
+	it("a file of no visible character is empty", async () => {
+		write(" \u00a0\u200b\u2060\ufeff\n");
+		const got = await chaptersGuide();
+		expect(got).toMatchObject({ guide: DEFAULT, source: "default" });
+		expect(got.note).toBe("chapters-guide.md is empty");
+	});
+
+	it("the limit is in bytes: multi-byte characters up to it are the reviewer's, one byte more is not", async () => {
+		write("\u00e9".repeat(GUIDE_MAX_BYTES / 2));
+		expect((await chaptersGuide()).source).toBe("own");
+		write("\u{1f600}".repeat(GUIDE_MAX_BYTES / 4));
+		expect((await chaptersGuide()).source).toBe("own");
+		write(`${"\u{1f600}".repeat(GUIDE_MAX_BYTES / 4)}a`);
+		expect((await chaptersGuide()).note).toBe(
+			"chapters-guide.md is over 64 KiB",
+		);
+	});
+
+	it("a file of 3 GB is over 64 KiB at once, never read", async () => {
+		write("");
+		truncateSync(own(), 3 * 1024 ** 3);
+		const got = await chaptersGuide();
+		expect(got).toMatchObject({ guide: DEFAULT, source: "default" });
+		expect(got.note).toBe("chapters-guide.md is over 64 KiB");
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"a FIFO at that path: the default and the reason at once",
+		async () => {
+			mkdirSync(join(dir, "carbonless"), { recursive: true });
+			execFileSync("mkfifo", [own()]);
+			// Read whole, it never answered: no writer ever opens it here.
+			const got = await chaptersGuide();
+			expect(got).toMatchObject({ guide: DEFAULT, source: "default" });
+			expect(got.note).toBe("chapters-guide.md couldn't be read");
+			private_(got.note);
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"a link is followed; a dangling one couldn't be read",
+		async () => {
+			mkdirSync(join(dir, "carbonless"), { recursive: true });
+			const target = join(dir, "dotfiles-guide.md");
+			writeFileSync(target, "# Linked\n");
+			symlinkSync(target, own());
+			expect(await chaptersGuide()).toEqual({
+				guide: "# Linked\n",
+				source: "own",
+			});
+			rmSync(target);
+			const got = await chaptersGuide();
+			expect(got).toMatchObject({ guide: DEFAULT, source: "default" });
+			expect(got.note).toBe("chapters-guide.md couldn't be read");
+			private_(got.note);
+		},
+	);
+
+	it("a failed read of the default isn't kept", async () => {
+		const path = join(dir, "default.md");
+		const read = defaultReader(pathToFileURL(path));
+		await expect(read()).rejects.toThrow();
+		writeFileSync(path, "# Review chapters\n");
+		expect(await read()).toBe("# Review chapters\n");
+		// A good read is kept: once per process.
+		rmSync(path);
+		expect(await read()).toBe("# Review chapters\n");
 	});
 
 	it("a file that is not UTF-8: the default and the reason", async () => {
