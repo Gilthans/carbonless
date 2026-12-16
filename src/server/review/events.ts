@@ -2418,10 +2418,12 @@ function chaptersMarkKey(raw: Obj): string | null {
 
 /**
  * The latest `ts` a chapters event may carry: 2^47 ms, well inside what a
- * ULID holds (2^48 - 1). A write stamps after the latest event (`stampAfter`),
- * so an event at the ceiling still leaves every later id room to encode its
- * time; and a time past what a Date holds would make every read that
- * formats it throw.
+ * ULID holds (2^48 - 1) and what a Date holds. So an id stamped after an
+ * event at the ceiling still encodes, and no read that formats a date can
+ * throw. An event at the ceiling is the last its ref takes: a write stamps
+ * after the latest event (`stampAfter`), past the ceiling, so every later
+ * chapters write is refused; reads go on. Only a hand-written event gets
+ * there (the store stamps from the clock).
  */
 export const MAX_CHAPTERS_TS = 2 ** 47;
 

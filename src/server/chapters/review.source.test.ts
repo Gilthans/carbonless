@@ -856,7 +856,7 @@ describe("a fault names its chapter", () => {
 });
 
 describe("a chapters event stamped at the ceiling", () => {
-	it("leaves room for the carry after it, and for every later event", async () => {
+	it("a read of the next patch set computes its carry, and an id stamped after it still encodes", async () => {
 		const files = { "a.ts": runs(3), "b.ts": runs(1) };
 		const f = fake({
 			views: { [R1]: viewOf(R1, files), [R2]: viewOf(R2, files) },
@@ -876,6 +876,57 @@ describe("a chapters event stamped at the ceiling", () => {
 		expect(read.split?.chapters[0]?.files.map((x) => x.path)).toEqual(["a.ts"]);
 		const mark = newEvent("line-marks", "dan", { patchset: R2, files: [] });
 		expect(mark.id).toMatch(/^[0-9a-z]{26}$/);
+	});
+
+	it("is the last event its ref takes: every later write is refused, the read goes on", async () => {
+		const files = { "a.ts": runs(3), "b.ts": runs(1) };
+		const f = fake({
+			views: { [R1]: viewOf(R1, files) },
+			records: [record(1, R1)],
+			head: R1,
+		});
+		const e = set(R1, [{ path: "a.ts", new: runs(3) }], [C, D]);
+		await new RefStore(repo).appendEvents(
+			`refs/crb/reviews/${REVIEW}/reviewers/dan/chapters`,
+			"forged",
+			[{ ...e, ts: MAX_CHAPTERS_TS }],
+			"dan",
+		);
+		const tip = await store.revision();
+		const head = commitOf(R1);
+		const refused = (p: Promise<unknown>) =>
+			p.then(
+				() => {
+					throw new Error("not refused");
+				},
+				(error: unknown) => error,
+			);
+		const text = await refused(
+			f.ch.editText({ head, chapter: C, title: "Later" }, ai),
+		);
+		expect(text).toBeInstanceOf(ChaptersRefusedError);
+		expect((text as Error).message).toContain(
+			`chapter-text events need a ts from 0 to ${MAX_CHAPTERS_TS}`,
+		);
+		const placed = await refused(
+			f.ch.place(
+				{
+					head,
+					moves: [{ chapter: D, files: [{ path: "b.ts", whole: true }] }],
+				},
+				ai,
+			),
+		);
+		expect(placed).toBeInstanceOf(ChaptersRefusedError);
+		expect((placed as Error).message).toContain(
+			`rows-placed events need a ts from 0 to ${MAX_CHAPTERS_TS}`,
+		);
+		expect(await store.revision()).toBe(tip);
+		const read = await f.ch.read();
+		expect(read.split?.chapters.map((c) => c.title)).toEqual([
+			"Chapter 1",
+			"Chapter 2",
+		]);
 	});
 });
 
@@ -1073,5 +1124,94 @@ describe("a stored agent identity", () => {
 				expect(text).toMatch(/^Ag/);
 			}
 		}
+	});
+});
+
+describe("a carry chained over patch sets with no chapters event", () => {
+	const R3 = "3".repeat(64);
+	const L = (...lines: number[]): LineRanges =>
+		lines.map((l): [number, number] => [l, l + 1]);
+	// 1: C holds a.ts 1 and 5, D holds c.ts 1; b.ts 1 is Unplaced.
+	// 2: a.ts 3 is new, between two of C's rows. 3: b.ts 2 is new, beside
+	// the Unplaced b.ts 1.
+	const views = {
+		[R1]: viewOf(R1, { "a.ts": L(1, 5), "b.ts": L(1), "c.ts": L(1) }),
+		[R2]: viewOf(R2, { "a.ts": L(1, 3, 5), "b.ts": L(1), "c.ts": L(1) }),
+		[R3]: viewOf(R3, { "a.ts": L(1, 3, 5), "b.ts": L(1, 2), "c.ts": L(1) }),
+	};
+	async function bare() {
+		const f = fake({
+			views,
+			records: [record(1, R1), record(2, R2), record(3, R3)],
+			head: R3,
+		});
+		await write(
+			newEvent(
+				"chapters-set",
+				"dan",
+				{
+					patchset: R1,
+					overview: "",
+					flow: [],
+					chapters: [
+						{ id: C, title: "One", intro: "" },
+						{ id: D, title: "Two", intro: "" },
+					],
+					holds: [
+						{ chapter: C, files: [{ path: "a.ts", new: L(1, 5) }] },
+						{ chapter: D, files: [{ path: "c.ts", new: L(1) }] },
+					],
+				},
+				"human",
+			) as ChaptersEvent,
+		);
+		return f;
+	}
+	const lines = (files: { path: string; new?: unknown; whole?: boolean }[]) =>
+		files.map((x) => `${x.path}:${x.whole ? "whole" : JSON.stringify(x.new)}`);
+
+	it("a read of 3 answers the carry of the carry, and writes nothing", async () => {
+		const { ch } = await bare();
+		const tip = await store.revision();
+		const read = await ch.read();
+		expect(read.head.patchset).toBe(3);
+		expect(read.split?.computed).toBe(true);
+		const [one, two] = read.split?.chapters ?? [];
+		expect(lines(one?.files ?? [])).toEqual(["a.ts:whole"]);
+		expect(lines(two?.files ?? [])).toEqual(["c.ts:whole"]);
+		expect(lines(read.split?.unplaced ?? [])).toEqual(["b.ts:whole"]);
+		expect(await store.revision()).toBe(tip);
+	});
+
+	it("the next write on 3 stores 3's carry first, never 2's", async () => {
+		const { ch } = await bare();
+		await ch.editText({ head: commitOf(R3), chapter: C, title: "Uno" }, ai);
+		const stored = (await store.events()).map(
+			(e) =>
+				`${e.type} ps${(e as { patchset?: string }).patchset?.[0]}${
+					e.type === "chapters-carried"
+						? ` from ${(e as { from: string }).from[0]}`
+						: ""
+				}`,
+		);
+		expect(stored).toEqual([
+			"chapters-set ps1",
+			"chapters-carried ps3 from 2",
+			"chapter-text ps3",
+		]);
+		const read = await ch.read();
+		expect(read.split?.computed).toBeFalsy();
+		expect(lines(read.split?.chapters[0]?.files ?? [])).toEqual(["a.ts:whole"]);
+	});
+
+	it("a middle link that can't be computed fails the read, naming the head's patch set", async () => {
+		const f = await bare();
+		f.source.maps.mockImplementation(async (_from, to) => {
+			if (to.revision === R2) throw new Error("fatal: the trace failed");
+			return {};
+		});
+		const error = await f.ch.read().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ChaptersCarryError);
+		expect((error as ChaptersCarryError).patchset).toBe(3);
 	});
 });
