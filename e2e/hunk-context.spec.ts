@@ -543,5 +543,91 @@ test("since view: scrolled sideways, a hidden-lines row keeps its label in view"
 	await expectNoPageOverflow(page);
 });
 
+// CAR-558: only line 34 changes, so the diff opens on the hidden lines
+// 1–30, headed by the component. Beside the centred file bubble the name
+// had no room at 360px: on a phone the bubble takes a row of its own above.
+test("on a phone, the first row's hidden lines show their function name, the file bubble on a row above", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "the phone's 360px: the desktop has room");
+	const p = await pr({
+		base: { [PAGE]: text(pageBase) },
+		files: [
+			{
+				message: "Touch the wide line",
+				files: {
+					[PAGE]: text(
+						pageBase.map((l, i) => (i + 1 === 34 ? `${l} // changed` : l)),
+					),
+				},
+			},
+		],
+	});
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((s) => {
+		const graph = s.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: PAGE, line: 20, subjectType: "LINE" }, [
+				threadComment({ login: "rev1", text: "First row", commit: head }),
+			]),
+		];
+	});
+	const s = await startCrb();
+	await page.setViewportSize({ width: 360, height: 780 });
+	await openFiles(page, s.url);
+	const section = fileSection(page, PAGE);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const gap = section.getByTestId("gap-row").first();
+	await expect(gap).toContainText("30 hidden lines");
+	const label = gap.getByText("30 hidden lines");
+	const heading = gap.getByTestId("hunk-heading");
+	// The whole name is its text, so its accessible name; cut on screen.
+	await expect(heading).toHaveText(NAME);
+	await expect(heading).toBeVisible();
+	const fileBubble = section.getByRole("button", { name: "Comment on file" });
+	const bubble = gap.getByRole("button", { name: /^1 comment on hidden line/ });
+	await expect(fileBubble).toBeVisible();
+	await expect(bubble).toBeVisible();
+	await gap.evaluate((el) => el.scrollIntoView({ block: "center" }));
+	const box = async (el: Locator) => {
+		const b = await el.boundingBox();
+		if (!b) throw new Error("not shown");
+		return b;
+	};
+	const h = await box(heading);
+	// Room for part of the name, cut with an ellipsis (55px here with the
+	// row's comment and Resolve bubbles beside it; 0 before CAR-558).
+	expect(h.width).toBeGreaterThan(40);
+	expect(await heading.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+		true,
+	);
+	// On the label's line: the row doesn't grow.
+	const l = await box(label);
+	expect(Math.abs(h.y - l.y)).toBeLessThan(l.height);
+	const arrows = await box(gap.locator("td").first());
+	const r = await box(gap);
+	expect(r.height).toBeLessThanOrEqual(arrows.height + 1);
+	// The file bubble above the row, still centred on the diff.
+	const f = await box(fileBubble);
+	expect(f.y + f.height).toBeLessThanOrEqual(r.y + 1);
+	const view = await box(diffScroller(section));
+	expect(Math.abs(f.x + f.width / 2 - (view.x + view.width / 2))).toBeLessThan(
+		4,
+	);
+	// Clear of the arrows on its left and of the row's bubble.
+	expect(l.x).toBeGreaterThanOrEqual(arrows.x + arrows.width);
+	for (const b of [await box(fileBubble), await box(bubble)]) {
+		const apart = h.x + h.width <= b.x || b.x + b.width <= h.x;
+		expect(apart).toBe(true);
+	}
+	expect(await tapHeight(fileBubble)).toBeGreaterThanOrEqual(40);
+	expect(await tapHeight(bubble)).toBeGreaterThanOrEqual(40);
+	await expectNoPageOverflow(page);
+});
+
 const diffScroller = (section: Locator) =>
 	section.locator("div.overflow-x-auto:has(table)");
