@@ -14,8 +14,9 @@ import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import type { AttentionKind } from "../shared/attention";
 import { type NewThreadRequest, SAME_AS_BASE } from "../shared/types";
+import { AgentHost } from "./agent/host";
 import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
-import { GhError, WriteRefusedError } from "./errors";
+import { GhError, LandedRefusedError, WriteRefusedError } from "./errors";
 import { postThread } from "./gh";
 import { newThreadProblem, placeOf, postedBody } from "./newThreads";
 import { mapThreads } from "./overview";
@@ -775,6 +776,53 @@ describe("new threads", () => {
 		});
 	}
 
+	it("a force-push moved the post and removing it failed: refused, yet its id is in doubt, so a first press again finds it on GitHub and posts nothing (CAR-550)", async () => {
+		const review = await session.review();
+		const key = review.files[0]?.clusters[0]?.key ?? "";
+		await session.setStates(review.revision, [{ key, state: "reviewed" }]);
+		const path = process.env.CRB_FAKE_GH ?? "";
+		tweak({ hold: ["comment"], failNext: { op: "delete", status: 500 } });
+		const req = request({ line: 2 });
+		const out = session.startThread(req).then(
+			() => null,
+			(e: unknown) => e,
+		);
+		await vi.waitFor(() => expect(posts()).toHaveLength(1), {
+			timeout: 10_000,
+		});
+		forcePush();
+		release(path, "comment");
+		const error = await out;
+		expect(error).toBeInstanceOf(LandedRefusedError);
+		expect((error as Error).message).toMatch(/removing it failed/);
+		const from = pr.ghLog().length;
+		const second = await session.startThread({ ...req, retry: false });
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		// Answered with the comment GitHub has, where it landed.
+		expect(second.thread.id).toBe("T12-1");
+		expect(second.comments.comments[0]?.body).toBe("Why not a map?");
+		expect(posts()).toHaveLength(1);
+	});
+
+	it("an agent block's posted record that can't be read: looked for on GitHub all the same, then posted once (CAR-550)", async () => {
+		expect(session.agent).not.toBeNull();
+		const read = vi
+			.spyOn(AgentHost.prototype, "postedBlock")
+			.mockRejectedValue(new Error("the agent ref can't be read"));
+		try {
+			const from = pr.ghLog().length;
+			const { thread } = await session.startThread(
+				request({ clientId: "ag.t1.m1.0" }),
+			);
+			expect(read).toHaveBeenCalledWith("t1", "m1", 0);
+			expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+			expect(thread.id).toBe("T12-1");
+			expect(posts()).toHaveLength(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it("an earlier patch set's commit a force-push dropped from the PR: refused before GitHub, which would silently put it on the head (CAR-233)", async () => {
 		const review = await session.review();
 		const key = review.files[0]?.clusters[0]?.key ?? "";
@@ -1015,6 +1063,18 @@ describe("new threads", () => {
 		expect(again.url).toEqual(expect.any(String));
 		expect(posts()).toHaveLength(1);
 		expect(stored()).toHaveLength(2);
+	});
+
+	it("a post left in doubt, then the same client id's first press (another device's, no retry): looked for on GitHub first, answered as it is, never posted twice (CAR-550)", async () => {
+		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
+		const req = request();
+		await expect(session.startThread(req)).rejects.toBeInstanceOf(GhError);
+		expect(posts()).toHaveLength(1);
+		const from = pr.ghLog().length;
+		const again = await session.startThread({ ...req, retry: false });
+		expect(again.thread.id).toBe("T12-1");
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		expect(posts()).toHaveLength(1);
 	});
 
 	it("a lost answer, then the head moves: the retry still returns the thread, not stale, and posts nothing", async () => {

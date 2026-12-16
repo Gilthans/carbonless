@@ -10,6 +10,7 @@ import type { ReviewThread } from "../../shared/types";
 import { plural } from "../overview/parts";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { mayToggle, ResolveButton } from "../threads/ResolveButton";
 
 /** A thread waits on the viewer: their turn, and not resolved. */
 export const waitsOnYou = (t: ReviewThread) => t.yourTurn && !t.resolved;
@@ -47,6 +48,28 @@ export function bubbleLabel(
 }
 
 /**
+ * The one thread a closed bubble offers Resolve (or Unresolve) for, beside
+ * it (CAR-525: one click, without opening it first); none for a bubble of
+ * several threads, which each have theirs once opened.
+ */
+function bubbleResolveOf(
+	threads: readonly ReviewThread[],
+): ReviewThread | null {
+	const [only] = threads;
+	return threads.length === 1 && only && mayToggle(only) ? only : null;
+}
+
+/**
+ * The bubble slots (48px each) a bubble takes in its row: two with the
+ * Resolve beside it. Kept while it's open (Resolve hidden), so opening it
+ * moves no code.
+ */
+export const bubbleSlotsOf = (
+	threads: readonly ReviewThread[],
+	resolve = true,
+): number => (resolve && bubbleResolveOf(threads) ? 2 : 1);
+
+/**
  * The threads on one line (or a gap, or a file's header), icon first: the
  * comment glyph and count, muted with a check once every thread is
  * resolved, a yellow dot when one waits on the viewer, and a yellow alert
@@ -55,6 +78,9 @@ export function bubbleLabel(
  * in its BubbleSlot. `file`: the file's own bubble (file comments, and lines
  * the diff can't show), with a file mark; with no threads it is an outline
  * (dashed, no count) that starts a file comment, named `label`.
+ * `resolve`: closed, a bubble of one thread has its Resolve (Unresolve)
+ * just before it (bubbleResolveOf); opened, the thread's own shows and
+ * this one's box stays, invisible, so nothing beside it moves.
  */
 export function ThreadBubble(props: {
 	threads: ReviewThread[];
@@ -76,6 +102,10 @@ export function ThreadBubble(props: {
 	/** Take focus once shown (then `onFocused`). */
 	focus?: boolean;
 	onFocused?: () => void;
+	/** Its one thread's Resolve beside it while closed. */
+	resolve?: boolean;
+	/** That Resolve after it (a column, where the bubble keeps the top). */
+	resolveAfter?: boolean;
 }) {
 	const { threads } = props;
 	const loading = props.loading === true;
@@ -96,7 +126,18 @@ export function ThreadBubble(props: {
 	const resolved =
 		threads.length > 0 && !loading && threads.every((t) => t.resolved);
 	const yourTurn = threads.some(waitsOnYou);
-	return (
+	// Its room is kept whenever it is due (bubbleSlotsOf), shown or not:
+	// the bubbles' float keeps its width, so a wrapped line never rewraps.
+	const resolveThread = props.resolve ? bubbleResolveOf(threads) : null;
+	const resolveEl = resolveThread && (
+		<ResolveButton
+			thread={resolveThread}
+			inline
+			keepRoom
+			hidden={props.open || loading}
+		/>
+	);
+	const bubble = (
 		// Toggling closes its tip, so a tap doesn't leave it over the thread.
 		<Tooltip content={label} describe={false} dismissKey={props.open}>
 			{(trigger) => (
@@ -159,6 +200,15 @@ export function ThreadBubble(props: {
 				</button>
 			)}
 		</Tooltip>
+	);
+	// One shape whether or not Resolve shows: the bubble is never remounted
+	// (it keeps its focus when Resolve closes it to itself).
+	return (
+		<>
+			{!props.resolveAfter && resolveEl}
+			{bubble}
+			{props.resolveAfter && resolveEl}
+		</>
 	);
 }
 

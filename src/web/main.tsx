@@ -10,6 +10,7 @@ import { persistHome, reloadedHome, renderAfter } from "./home/homePersist";
 import { installRequestIds } from "./loadingStep";
 import { newQueryClient } from "./queryClient";
 import { createAppRouter } from "./router";
+import { installStalePageGuard } from "./stalePage";
 import { installBrowserTrace } from "./trace/install";
 import "./index.css";
 
@@ -18,6 +19,8 @@ if (!root) throw new Error("Missing #root element");
 
 // Every API request carries an id: a slow load can ask what it waits on.
 installRequestIds();
+// An answer from a server of another build is never read: the page reloads.
+installStalePageGuard();
 const queryClient = newQueryClient();
 // Shown again, a poll that missed a tick while hidden reads at once (CAR-421).
 installHiddenPolling(queryClient);

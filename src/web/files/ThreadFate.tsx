@@ -60,6 +60,8 @@ import {
 } from "../threads/Conversation";
 import { MoreToggle, useReplyCount } from "../threads/MoreToggle";
 import { Avatar, usePerson } from "../threads/people";
+import { canToggle, ResolveButton } from "../threads/ResolveButton";
+import { useWritesOn } from "../threads/threadWrites";
 import { useShownError } from "../useShownError";
 import { FullDiffLink } from "./FullDiffLink";
 import { type ThreadFocus, useFocusCard } from "./threadFocus";
@@ -622,6 +624,7 @@ export function UnplacedRow(props: {
 				}
 				failure={<MoveFailureLine thread={ref} />}
 				original={original}
+				resolve={<ResolveButton thread={thread} inline />}
 			>
 				<UnplacedReplies
 					thread={thread}
@@ -659,6 +662,8 @@ export function UnplacedShell(props: {
 	original?: { old: OldLines; ps: number | null; path: string };
 	/** A move refused, under the header. */
 	failure?: ReactNode;
+	/** A review thread's Unresolve, beside its quiet line while collapsed (CAR-525). */
+	resolve?: ReactNode;
 	testId?: string;
 	/** Whether it can serve a request yet (useFocusCard's `ready`). */
 	ready?: (focus: ThreadFocus) => boolean;
@@ -690,7 +695,7 @@ export function UnplacedShell(props: {
 				data-fate={props.fate ?? "unknown"}
 				data-thread={thread.id}
 				data-resolved="true"
-				className="min-w-0"
+				className="flex min-w-0 items-center gap-1"
 			>
 				{/* As the open row: the sentence truncates on its line, who wrote
 				    it never shrinks, and the path has a line of its own, so two
@@ -704,7 +709,7 @@ export function UnplacedShell(props: {
 							aria-label={`Resolved thread by ${props.who}: ${sentence}${props.path ? ` · ${props.path}` : ""}. Expand`}
 							data-testid="unplaced-collapsed"
 							onClick={() => setExpanded(true)}
-							className="flex min-h-10 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+							className="flex min-h-10 w-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
 						>
 							<CheckCircleIcon size={14} aria-hidden className="shrink-0" />
 							<span className="flex min-w-0 flex-1 flex-col">
@@ -735,6 +740,8 @@ export function UnplacedShell(props: {
 						</button>
 					)}
 				</Tooltip>
+				{/* One click from the quiet line, never expanding it first. */}
+				{props.resolve}
 			</li>
 		);
 	}
@@ -829,6 +836,7 @@ function UnplacedReplies({
 	const repliesId = useId();
 	const replies = useReplyCount(thread, readId);
 	const canAct = useCanAct(thread);
+	const resolvable = canToggle(thread, useWritesOn());
 	const readable = thread.unavailable === undefined && thread.id !== "";
 	const actions = (open || asking) && readable;
 	const more = readable && (replies.n > 0 || canAct);
@@ -849,7 +857,17 @@ function UnplacedReplies({
 			{actions && <ThreadActions thread={thread} />}
 			{more ? (
 				// The agent's handle at the row's right end while the actions row is closed.
-				<CentredWithHandle handle={!actions}>
+				// Resolve there too, one click from the closed row (CAR-525); the
+				// actions row has its own once open.
+				<CentredWithHandle
+					handle={!actions}
+					columns={resolvable}
+					end={
+						!actions && resolvable ? (
+							<ResolveButton thread={thread} compact />
+						) : undefined
+					}
+				>
 					<MoreToggle
 						open={open}
 						onClick={() => setOpen((o) => !o)}

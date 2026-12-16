@@ -100,6 +100,11 @@ const E2E_MAP = [
 		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
 		["rendered-selection"],
 	],
+	// A page of another build than its server's reloads (CAR-544).
+	[
+		/^src\/web\/stalePage\.ts$|^src\/shared\/pageBuild\.ts$/,
+		["home", "update"],
+	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
 	// stays unmapped: every page.

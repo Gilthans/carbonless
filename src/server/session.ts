@@ -1,8 +1,9 @@
 import { Readable } from "node:stream";
-import type {
-	AgentPlacementsAnswer,
-	AgentView,
-	AgentViewTarget,
+import {
+	type AgentPlacementsAnswer,
+	type AgentView,
+	type AgentViewTarget,
+	agentCommentOf,
 } from "../shared/agent.js";
 import type {
 	ArtifactsResponse,
@@ -131,7 +132,6 @@ import { WriteRefusedError } from "./errors.js";
 import {
 	fetchHeadAsOf,
 	fetchMergeBase,
-	fetchMergeRead,
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
@@ -169,12 +169,7 @@ export const STREAM_MIN_BYTES = 1024 * 1024;
 
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
-import {
-	mergeFactsOf,
-	noMerge,
-	readMergePrefs,
-	saveMergePrefs,
-} from "./merge.js";
+import { noMerge, saveMergePrefs } from "./merge.js";
 import {
 	findThread,
 	type NewThreadTarget,
@@ -188,6 +183,7 @@ import {
 } from "./overviewRead.js";
 import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
+import { type MergeIds, readMergeFacts } from "./reopenReads.js";
 import {
 	BackgroundCounts,
 	type CountAnswer,
@@ -3466,8 +3462,16 @@ export class Session {
 	 * `facts` with what changed since the reviewer's verdict (sinceTarget,
 	 * sinceOf): the engine's answer from the verdict's patch set to the
 	 * head a verdict goes on now, asked now (pending while it computes,
-	 * never waited for; a failure says so).
+	 * never waited for; a failure says so). Public for a reopening
+	 * review's own read of the facts (reopenReads.ts, CAR-546).
 	 */
+	withSince(facts: VerdictFacts): Promise<VerdictFacts> {
+		if (this.closed) {
+			return Promise.reject(new SessionClosedError("The session is closed"));
+		}
+		return this.#withSince(facts);
+	}
+
 	async #withSince(facts: VerdictFacts): Promise<VerdictFacts> {
 		const target = sinceTarget({
 			verdict: facts.yourVerdict,
@@ -3624,31 +3628,22 @@ export class Session {
 
 	async #readMergeFacts(): Promise<MergeFacts> {
 		if (this.writes() !== "on") return noMerge();
-		const ref = this.#ref();
-		try {
-			const [repository, prefs] = await Promise.all([
-				fetchMergeRead(ref, { signal: this.#stop.signal }),
-				readMergePrefs(this.viewer, ref.owner, ref.repo),
-			]);
-			const pr = repository.pullRequest as Record<string, unknown>;
-			const headRef = pr.headRef as Record<string, unknown> | null;
-			this.#mergeIds = {
-				pr: typeof pr.id === "string" ? pr.id : "",
-				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,
-			};
-			return mergeFactsOf(repository, prefs);
-		} catch (error) {
-			if (error instanceof SessionClosedError) throw error;
-			return noMerge(
-				error instanceof Error && error.message
-					? error.message
-					: "GitHub couldn't be read",
-			);
-		}
+		// The same read a reopening review answers with (reopenReads.ts).
+		const { facts, ids } = await readMergeFacts(
+			this.#ref(),
+			this.viewer,
+			this.#stop.signal,
+		).catch((error: unknown) => {
+			throw this.closed
+				? new SessionClosedError("The session is closed")
+				: error;
+		});
+		if (ids) this.#mergeIds = ids;
+		return facts;
 	}
 
 	/** The PR's node id and its head branch's, from the last merge read. */
-	#mergeIds: { pr: string; headRef: string | null } | null = null;
+	#mergeIds: MergeIds | null = null;
 
 	/** Remembers the viewer's merge choices on this repo (merge.ts). */
 	async setMergePrefs(prefs: MergePrefs): Promise<void> {
@@ -4011,6 +4006,15 @@ export class Session {
 			},
 			startPatchset: this.#startHook(snapshot),
 			started: (clientId) => this.#started.get(clientId),
+			recorded: async (clientId) => {
+				const block = agentCommentOf(clientId);
+				if (!block || !this.#agent) return false;
+				return this.#agent.postedBlock(
+					block.thread,
+					block.message,
+					block.block,
+				);
+			},
 			rememberStarted: (clientId, record) =>
 				this.#started.set(clientId, record),
 			add: (id, nodes, seq, startedAt) => {

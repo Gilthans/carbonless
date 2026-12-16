@@ -1844,12 +1844,29 @@ test("a block's comment goes on its last cluster's changed lines and its thread 
 	if (await expand.isVisible()) await expand.click();
 	const bubble = block(again, "second").getByTestId("thread-bubble");
 	await expect(bubble).toBeVisible(GIT_WAIT);
+	// One click from its closed bubble: the Resolve just below it (CAR-525).
+	await expect(
+		block(again, "second").getByRole("button", { name: "Resolve" }),
+	).toBeVisible();
+	// Where the bubble sits in its block's row (a scroll moves both).
+	const inRow = () =>
+		bubble.evaluate((el) => {
+			const b = el.getBoundingClientRect();
+			const r = (
+				el.closest("[data-row]") as HTMLElement
+			).getBoundingClientRect();
+			return { x: b.x - r.x, y: b.y - r.y, w: b.width, h: b.height };
+		});
+	const closedBox = await inRow();
 	await bubble.click();
 	await expect(
 		block(again, "second")
 			.getByTestId("files-thread")
 			.filter({ hasText: "Why these three?" }),
 	).toBeVisible();
+	// Opened, that Resolve's box stays (the thread's own shows): the bubble
+	// never jumps from under the pointer.
+	expect(await inRow()).toEqual(closedBox);
 	await shot(again, `markdown-comment-${isMobile ? "phone" : "desktop"}`);
 	// Resolve closes it down to its bubble, as in the line view; opened
 	// again, it shows resolved.

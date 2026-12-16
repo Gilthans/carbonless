@@ -36,6 +36,7 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types";
+import { STALE_PAGE_CODE, STALE_PAGE_STATUS } from "./stalePage";
 
 /**
  * A failed API call: the HTTP status, the server's `error` message and, for
@@ -58,6 +59,19 @@ export class ApiError extends Error {
 	) {
 		super(message);
 		this.name = "ApiError";
+	}
+}
+
+/**
+ * A read answered by a server of another build than this page's (CAR-544,
+ * stalePage.ts): never its answer. The page reloads; meanwhile what it
+ * shows stays (no handler takes it for a refusal, a gone read or a stale
+ * snapshot: its status is no other answer's).
+ */
+export class StalePageError extends ApiError {
+	constructor(message: string) {
+		super(STALE_PAGE_STATUS, message);
+		this.name = "StalePageError";
 	}
 }
 
@@ -138,6 +152,14 @@ export async function fetchJson<T>(
 	}
 	const body: unknown = await response.json().catch(() => null);
 	if (!response.ok) {
+		if (
+			response.status === STALE_PAGE_STATUS &&
+			(body as { code?: unknown } | null)?.code === STALE_PAGE_CODE
+		) {
+			throw new StalePageError(
+				String((body as { error?: unknown }).error ?? "Reload this page"),
+			);
+		}
 		const { error, keys, code, url, current } = (body ?? {}) as {
 			error?: unknown;
 			keys?: unknown;

@@ -2084,6 +2084,24 @@ describe("MarkdownView: Resolve and the agent's threads, as in the line view", (
 		expect(within(row).getByTestId("files-thread")).toBeInTheDocument();
 	});
 
+	it("a block's one thread resolves from beside its closed bubble in one click (CAR-525)", async () => {
+		show(docFixture(OLD, NEW, EDITS), {
+			threads: [lineThread("t1", "RIGHT", 7)],
+		});
+		const fetch = vi.mocked(globalThis.fetch);
+		const root = await doc();
+		const row = rowOf(root, "k2") as HTMLElement;
+		await userEvent.click(within(row).getByRole("button", { name: "Resolve" }));
+		const posts = fetch.mock.calls.filter(
+			([, init]) => init?.method === "POST",
+		);
+		expect(posts.map(([url, init]) => [String(url), init?.body])).toEqual([
+			["/api/threads/t1/resolved", JSON.stringify({ resolved: true })],
+		]);
+		// Never opened for it.
+		expect(within(row).queryByTestId("files-thread")).toBeNull();
+	});
+
 	it("an agent thread on a line shows under its block with its own bubble, once; in a fold, on the fold's row", async () => {
 		show(docFixture(OLD, NEW, EDITS), {
 			agentThreads: [agentThread(7), agentThread(17)],

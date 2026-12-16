@@ -59,15 +59,21 @@ function boxOf(el: Element): { top: number; bottom: number } {
 }
 
 /**
- * Selectors for `el` that survive a remount, by its file and line numbers:
+ * Selectors for `el` that survive a remount, by its card (`data-card`; a
+ * section without one, by its file) and line numbers:
  * the exact numbers first, then the old number alone, then the new number
  * alone. The fallbacks find the row again across a change of layout: a
  * unified del row `old=5` is the side-by-side pair row `old=5,new=5`, and
  * that pair row is the unified del row again.
  */
 export function selectorsOf(el: Element): string[] {
-	const file = el.closest("[data-file-index]")?.getAttribute("data-file-index");
-	const fileSel = `[data-file-index="${file}"]`;
+	const section = el.closest("[data-file-index]");
+	// By its card: two cards of one file both carry its index (CAR-537).
+	const card = section?.getAttribute("data-card") ?? null;
+	const fileSel =
+		card !== null
+			? `[data-card="${CSS.escape(card)}"]`
+			: `[data-file-index="${section?.getAttribute("data-file-index")}"]`;
 	if (el.matches("[data-file-index]")) return [fileSel];
 	const old = el.getAttribute("data-old-no");
 	const nu = el.getAttribute("data-new-no");
