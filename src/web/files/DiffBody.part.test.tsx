@@ -171,6 +171,10 @@ function setup(
 		part?: FilePart | null;
 		clusters?: ClusterView[];
 		file?: Partial<FileView>;
+		/** The since view (from patch set `from`). */
+		from?: number;
+		/** No `onMark` (the page's toggles only). */
+		noMark?: boolean;
 	} = {},
 ) {
 	const asked: [number, number][] = [];
@@ -189,7 +193,9 @@ function setup(
 			}
 			const body =
 				url.pathname === "/api/files/0/hunks"
-					? HUNKS
+					? opts.from === undefined
+						? HUNKS
+						: { ...HUNKS, fileLevelShown: true }
 					: url.pathname === "/api/comments"
 						? { threads: [] }
 						: {};
@@ -211,7 +217,8 @@ function setup(
 				revision="r1"
 				onToggle={onToggle}
 				onCrossOff={onCrossOff}
-				onMark={onMark}
+				onMark={opts.noMark ? undefined : onMark}
+				from={opts.from}
 				part={part}
 				chapterOf={chapterOf}
 				chapterLabel={chapterLabel}
@@ -219,7 +226,7 @@ function setup(
 			/>
 		</QueryClientProvider>,
 	);
-	return { onToggle, onMark, onChapter, asked };
+	return { onToggle, onCrossOff, onMark, onChapter, asked };
 }
 
 const newRows = () =>
@@ -403,6 +410,44 @@ describe("DiffBody with a part", () => {
 		await ready();
 		expect(document.querySelector("tbody[data-layout]")).toBeNull();
 		expect(boxes()).toHaveLength(4);
+	});
+
+	it("the since view never reads a part: part and from draw what from draws", async () => {
+		const withRename = [fileLevel("f1"), ...CLUSTERS];
+		const drawn = () => ({
+			rows: Array.from(
+				document.querySelectorAll<HTMLElement>('[data-testid="diff-line"]'),
+			).map((r) => `${r.dataset.kind}:${r.dataset.oldNo}:${r.dataset.newNo}`),
+			renamed: screen.queryAllByText("Renamed").length,
+			boxes: screen.queryAllByRole("checkbox").length,
+			elsewhere: document.querySelectorAll('[data-testid="part-elsewhere"]')
+				.length,
+		});
+		setup({ clusters: withRename, part: null, from: 1 });
+		await ready();
+		await waitFor(() => expect(screen.getByText("Renamed")).toBeTruthy());
+		const alone = drawn();
+		expect(alone.rows.length).toBeGreaterThan(0);
+		cleanup();
+		setup({ clusters: withRename, from: 1 });
+		await ready();
+		await waitFor(() => expect(drawn().rows).toEqual(alone.rows));
+		expect(drawn()).toEqual(alone);
+		expect(alone.elsewhere).toBe(0);
+		expect(alone.renamed).toBe(1);
+	});
+
+	it("with a part and no onMark, a run has no box and nothing is called", async () => {
+		// Unified (the side-by-side test before this one leaves its rows paired).
+		sideBySide.set(false);
+		const { onToggle, onCrossOff } = setup({ noMark: true });
+		await ready();
+		expect(newRows().sort()).toEqual(
+			["-2", "-3", "10", "2", "3", "67", "8"].sort(),
+		);
+		expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+		expect(onToggle).not.toHaveBeenCalled();
+		expect(onCrossOff).not.toHaveBeenCalled();
 	});
 
 	it("without a part, every line is drawn and nothing names a chapter", async () => {

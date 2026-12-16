@@ -3091,8 +3091,12 @@ export function DiffBody(props: {
 	// The full diff under a custom cluster layout (CAR-240): a box per
 	// layout cluster, drawn over the hunks' runs (layoutRuns.ts). Null under
 	// the default layout, which draws as it always did.
+	// A card that shows a part (CAR-537): never in the since view, which
+	// draws the whole file (every line, every file-level change).
+	const part = props.from === undefined ? props.part : undefined;
+	const chapterOf = part ? props.chapterOf : undefined;
 	const views =
-		props.from === undefined && props.onMark && !props.part
+		props.from === undefined && props.onMark && !part
 			? layoutViews(file)
 			: null;
 	const lineLayout = useMemo(() => (views ? layoutOf(views) : null), [views]);
@@ -3111,8 +3115,6 @@ export function DiffBody(props: {
 	}, [lineLayout, hunks.data, onMark]);
 	// A card that shows a part (CAR-537): each hunk's runs, and which hunks
 	// are drawn; computed once per hunks and part, never without a part.
-	const part = props.part;
-	const chapterOf = props.chapterOf;
 	// Not again on a mark: the runs read the clusters' lines, not their
 	// marks, so they follow the clusters' keys (their lines), not the view.
 	const clusterKeys = file.clusters.map((c) => c.key).join("\n");
@@ -3121,7 +3123,7 @@ export function DiffBody(props: {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `clusterKeys` stands for the clusters' lines (read through the ref).
 	const partDraw = useMemo(() => {
 		const list = hunks.data?.hunks;
-		if (!part || !list || props.from !== undefined) return null;
+		if (!part || !list) return null;
 		const of = chapterOf ?? (() => undefined);
 		const cs = clustersNow.current;
 		const runs = list.map((h) => partRuns(h, cs, part, of));
@@ -3129,16 +3131,11 @@ export function DiffBody(props: {
 			runs,
 			body: partBody(list, (i) => runs[i] ?? new Map()),
 		};
-	}, [part, chapterOf, hunks.data, clusterKeys, props.from]);
+	}, [part, chapterOf, hunks.data, clusterKeys]);
+	// Marks only through onMark: without it a here run has no box.
 	const partMarkOf = (here: { key: string; owns: LineRanges }) => {
 		const whole = clusters.get(here.key);
-		return whole
-			? partMark(whole, here.owns, {
-					onMark: props.onMark,
-					onToggle: props.onToggle,
-					onCrossOff: props.onCrossOff,
-				})
-			: undefined;
+		return whole && onMark ? partMark(whole, here.owns, onMark) : undefined;
 	};
 	const chapterRow = (
 		key: string,
@@ -3148,8 +3145,8 @@ export function DiffBody(props: {
 			key={key}
 			where={where}
 			columns={columns}
-			label={props.chapterLabel}
-			onChapter={props.onChapter}
+			label={part ? props.chapterLabel : undefined}
+			onChapter={part ? props.onChapter : undefined}
 		/>
 	);
 	const idBase = useId();
@@ -3173,7 +3170,7 @@ export function DiffBody(props: {
 				(c) =>
 					c.kind === "file" &&
 					// A card that shows a part: only the part's file-level change.
-					(!props.part || props.part.whole.includes(c.key)),
+					(!part || part.whole.includes(c.key)),
 			);
 	// The since view's file-level pieces (a mode or binary put back since,
 	// CAR-297): the hunks' own; with the lines hidden in Image view, which

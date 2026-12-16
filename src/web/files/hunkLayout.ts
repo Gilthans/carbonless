@@ -120,8 +120,10 @@ export function hunkLayout(
  * (its box marks its own lines); each "elsewhere" run one row (`away`)
  * where its lines were, none of them drawn. No custom layout, no since
  * pieces: a part's boxes are its runs. Every changed line is in a here run
- * or an away row (partRuns); an away row whose place the view can't find
- * goes at the hunk's end, never away.
+ * or an away row (partRuns). An away row goes before the first kept line
+ * that followed its lines, cutting a context run there when the context
+ * before and after its lines merged into one; one whose place the view
+ * can't find goes at the hunk's end, never away.
  */
 function partLayout(
 	lines: DiffLine[],
@@ -175,7 +177,7 @@ function partLayout(
 		return { lines: [], rows: [], side: sided ? [] : null, away: a.run };
 	};
 	const runs: LaidRun[] = [];
-	for (const run of shown.runs) {
+	for (const run of shown.runs.flatMap((r) => cutBefore(r, byFirst))) {
 		const first = run.lines[0];
 		for (const a of (first && byFirst.get(first)) ?? []) runs.push(awayRun(a));
 		const here = run.lines.map((l) => hereOf.get(l)).find(Boolean);
@@ -195,4 +197,38 @@ function partLayout(
 		items: shown.items,
 		groups: table ? NO_GROUPS : groupSpans(shown.items, view),
 	};
+}
+
+/**
+ * A context run cut before each of its lines an away row goes before
+ * (other than its first), so the row is drawn between the two stretches.
+ * A context run's rows are one per line; runs() cuts only changed runs at
+ * its starts, and its default stays as it is (shared code).
+ */
+function cutBefore(
+	run: ViewRun,
+	byFirst: ReadonlyMap<DiffLine, unknown>,
+): ViewRun[] {
+	if (
+		run.lines.length < 2 ||
+		run.rows.length !== run.lines.length ||
+		run.lines.some((l) => l.kind !== "context")
+	) {
+		return [run];
+	}
+	const out: ViewRun[] = [];
+	let from = 0;
+	run.lines.forEach((line, i) => {
+		if (i === 0 || !byFirst.has(line)) return;
+		const row = run.rows[i];
+		if (row?.kind !== "line" || row.line !== line) return;
+		out.push({
+			lines: run.lines.slice(from, i),
+			rows: run.rows.slice(from, i),
+		});
+		from = i;
+	});
+	if (from === 0) return [run];
+	out.push({ lines: run.lines.slice(from), rows: run.rows.slice(from) });
+	return out;
 }

@@ -12,6 +12,7 @@
  * lines.
  */
 
+import { union } from "../../shared/lineRanges";
 import { lineIndex } from "../../shared/pieces";
 import type { ClusterView, DiffLine, DisplayHunk } from "../../shared/types";
 import { type FilePart, type PartPiece, UNPLACED } from "./model";
@@ -82,7 +83,10 @@ export function partRuns(
 	const byKey = new Map<string, ClusterView>();
 	for (const c of clusters) byKey.set(c.key, c);
 	const owned = new Map<string, PartPiece["owns"]>();
-	for (const p of part.pieces) owned.set(p.key, p.owns);
+	for (const p of part.pieces) {
+		// Two pieces of one key own the union of their lines.
+		owned.set(p.key, union(owned.get(p.key) ?? [], p.owns));
+	}
 	const out = new Map<DiffLine, PartRun>();
 	let open: PartRun | null = null;
 	let ownsOf: number[] = [];

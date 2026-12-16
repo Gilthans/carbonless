@@ -62,6 +62,19 @@ describe("partRuns", () => {
 		expect(runs.get(hunkK.lines[1] as DiffLine)).toBeDefined();
 	});
 
+	it("two pieces of one key own the union of their lines", () => {
+		const runs = partRuns(
+			hunkK,
+			[k],
+			part([
+				{ key: "k", owns: [[0, 2]] },
+				{ key: "k", owns: [[2, 5]] },
+			]),
+			() => "A",
+		);
+		expect(runsOf(runs)).toEqual([{ kind: "here", key: "k", owns: [[0, 5]] }]);
+	});
+
 	it("a cluster cut in the middle gives here, elsewhere, here", () => {
 		const runs = partRuns(
 			hunkK,

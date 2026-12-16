@@ -82,6 +82,79 @@ describe("hunkLayout with a part", () => {
 		});
 	}
 
+	// Clusters b (new 2), c (new 4): b here, c in chapter 2; and d (new
+	// 1-2), e (new 5-6) for the hunk's first and last lines.
+	const shapeOf = (laid: ReturnType<typeof hunkLayout>) =>
+		laid.runs.map((r) =>
+			r.away
+				? `away:${r.away.chapter}:${r.away.lines}`
+				: r.here
+					? `here:${r.lines.map((l) => l.newNo).join(",")}`
+					: `ctx:${r.lines.map((l) => l.newNo).join(",")}`,
+		);
+	const owning = (...keys: string[]) =>
+		({
+			chapter: "A",
+			pieces: keys.map((key) => ({ key, owns: [[0, 2]] })),
+			whole: [],
+		}) as unknown as FilePart;
+	const layOut = (
+		h: DiffLine[],
+		p: FilePart,
+		view: "unified" | "side-by-side",
+	) =>
+		shapeOf(
+			hunkLayout(
+				h,
+				false,
+				view,
+				null,
+				undefined,
+				undefined,
+				partRuns(
+					{ lines: h },
+					[
+						lines("b", 1, 0, 2, 1),
+						lines("c", 1, 0, 4, 1),
+						lines("d", 1, 0, 1, 2),
+						lines("e", 1, 0, 5, 2),
+					],
+					p,
+					() => "ch2",
+				),
+			),
+		);
+	for (const view of ["unified", "side-by-side"] as const) {
+		it(`${view}: an away row between two context lines sits between them`, () => {
+			const h = [ctx(1), add(2, "b"), ctx(3), add(4, "c"), ctx(5), ctx(6)];
+			expect(layOut(h, owning("b"), view)).toEqual([
+				"ctx:1",
+				"here:2",
+				"ctx:3",
+				"away:ch2:1",
+				"ctx:5,6",
+			]);
+		});
+		it(`${view}: an away row of the hunk's first lines is drawn first`, () => {
+			const h = [add(1, "d"), add(2, "d"), ctx(3), add(4, "c"), ctx(5)];
+			expect(layOut(h, owning("c"), view)).toEqual([
+				"away:ch2:2",
+				"ctx:3",
+				"here:4",
+				"ctx:5",
+			]);
+		});
+		it(`${view}: an away row of the hunk's last lines is drawn last`, () => {
+			const h = [ctx(1), add(2, "b"), ctx(3), ctx(4), add(5, "e"), add(6, "e")];
+			expect(layOut(h, owning("b"), view)).toEqual([
+				"ctx:1",
+				"here:2",
+				"ctx:3,4",
+				"away:ch2:2",
+			]);
+		});
+	}
+
 	it("without a part, the layout is the one it always was", () => {
 		expect(
 			hunkLayout(hunk, false, "unified", null, undefined, undefined, undefined),

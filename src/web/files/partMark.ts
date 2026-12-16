@@ -46,30 +46,21 @@ function partChange(
 }
 
 /**
- * The box of a here run: its view and its controls. Through `onMark` (the
- * change built here); without it, the page's toggle with the run's lines
- * as a piece (toggleChange, crossOffChange).
+ * The box of a here run: its view and its controls, through `onMark` (the
+ * change built here) only. The page's toggle would branch on the whole
+ * run's state and un-cross a crossed line, so a body with a part and no
+ * `onMark` draws no box (DiffBody).
  */
 export function partMark(
 	whole: ClusterView,
 	owns: LineRanges,
-	ctx: {
-		onMark?: (changes: StateChange[]) => void;
-		onToggle: (cluster: ClusterView, piece?: LineRanges) => void;
-		onCrossOff: (cluster: ClusterView, piece?: LineRanges) => void;
-	},
+	onMark: (changes: StateChange[]) => void,
 ): { cluster: ClusterView; marker: Marker } {
-	const { onMark } = ctx;
 	return {
 		cluster: partView(whole, owns),
-		marker: onMark
-			? {
-					toggle: () => onMark([partChange(whole, owns, "toggle")]),
-					crossOff: () => onMark([partChange(whole, owns, "crossOff")]),
-				}
-			: {
-					toggle: () => ctx.onToggle(whole, owns),
-					crossOff: () => ctx.onCrossOff(whole, owns),
-				},
+		marker: {
+			toggle: () => onMark([partChange(whole, owns, "toggle")]),
+			crossOff: () => onMark([partChange(whole, owns, "crossOff")]),
+		},
 	};
 }
