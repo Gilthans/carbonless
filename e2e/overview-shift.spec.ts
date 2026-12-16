@@ -129,11 +129,13 @@ const height = async (l: Locator) =>
 	Math.round((await l.boundingBox())?.height ?? -1);
 
 /**
- * The shifts recorded so far stay under the bound; the failure says what
- * moved, by phase.
+ * The shifts recorded so far (only `phase`'s, if named) stay under the
+ * bound; the failure says what moved, by phase.
  */
-async function expectSteady(page: Page) {
-	const shifts = await layoutShifts(page);
+async function expectSteady(page: Page, phase?: string) {
+	const all = await layoutShifts(page);
+	// One phase's own shifts only, when named.
+	const shifts = phase ? all.filter((x) => x.phase === phase) : all;
 	const { total, byPhase } = shiftTotals(shifts);
 	test.info().annotations.push({
 		type: "layout shift",
@@ -379,5 +381,7 @@ test("on a re-review, a rewritten thread's fate line arrives without moving the 
 	await expect(humans.getByTestId("placement-fate-line")).toContainText(
 		"Line rewritten since PS1",
 	);
-	await expectSteady(page);
+	// What the fates' arrival moves (the threads, not held here, land
+	// when they will before it).
+	await expectSteady(page, "placements");
 });
