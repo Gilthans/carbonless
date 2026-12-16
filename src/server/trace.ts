@@ -45,6 +45,8 @@ export interface Span {
 	readonly context: SpanContext | null;
 	/** Adds attributes before it ends. */
 	set(attrs: Attrs): void;
+	/** Relates it to a span of another trace (an OTLP link) before it ends. */
+	link(context: SpanContext | null): void;
 	/** Ends it (once; later calls do nothing). `error` marks it failed. */
 	end(attrs?: Attrs, error?: string): void;
 }
@@ -265,6 +267,7 @@ const utcDay = (ms: number) =>
 const NOOP_SPAN: Span = {
 	context: null,
 	set() {},
+	link() {},
 	end() {},
 };
 
@@ -549,11 +552,22 @@ export function createTracer(opts: TracerOptions): Tracer {
 			};
 			const startMs = startOpts.startMs ?? spanNow();
 			let all: Attrs | undefined = attrs;
+			const links: SpanContext[] = [];
 			let done = false;
 			return {
 				context,
 				set(more) {
 					all = { ...all, ...more };
+				},
+				link(other) {
+					if (
+						other &&
+						!links.some(
+							(l) => l.traceId === other.traceId && l.spanId === other.spanId,
+						)
+					) {
+						links.push(other);
+					}
 				},
 				end(more, error) {
 					if (done) return;
@@ -567,6 +581,7 @@ export function createTracer(opts: TracerOptions): Tracer {
 						attrs: more ? { ...all, ...more } : all,
 						error,
 						kind: startOpts.kind,
+						...(links.length ? { links } : {}),
 					});
 				},
 			};
