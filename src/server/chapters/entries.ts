@@ -117,6 +117,13 @@ function formOf(entry: FileEntry): Form | null {
 	return { kind: "ranges", old, new: fresh };
 }
 
+/** A chapter's part of a file in one call: its rows, test flag and the index of its first entry that takes a row. */
+interface Group {
+	rows: Sides;
+	test: boolean;
+	at: number;
+}
+
 const isEmpty = (s: Sides) => s.old.length === 0 && s.new.length === 0;
 
 /** Half-open rows as a tool shows them: inclusive, line 0 left out. */
@@ -147,7 +154,8 @@ export function resolveEntries(
 	};
 	// What each chapter names of each file, gathered (one group per
 	// chapter, in the order of first ask; a file at its first matched
-	// entry): met with the file once, never entry by entry.
+	// entry, `at` its index in the call): met with the file once, never
+	// entry by entry.
 	const gathered = new Map<
 		string | null,
 		Map<
@@ -157,10 +165,12 @@ export function resolveEntries(
 				old: [number, number][];
 				new: [number, number][];
 				test: boolean;
+				at: number;
 			}
 		>
 	>();
-	const rests: { chapter: string | null; entry: FileEntry }[] = [];
+	const rests: { chapter: string | null; entry: FileEntry; at: number }[] = [];
+	let at = -1;
 	for (const ask of asks) {
 		let files = gathered.get(ask.chapter);
 		if (!files) {
@@ -168,6 +178,7 @@ export function resolveEntries(
 			gathered.set(ask.chapter, files);
 		}
 		for (const entry of ask.files) {
+			at++;
 			const form = formOf(entry);
 			if (!form) {
 				unmatched.push({ chapter: ask.chapter, entry, why: "bad-entry" });
@@ -180,7 +191,7 @@ export function resolveEntries(
 			}
 			const s = sides(entry.path, file);
 			if (form.kind === "rest") {
-				rests.push({ chapter: ask.chapter, entry });
+				rests.push({ chapter: ask.chapter, entry, at });
 				continue;
 			}
 			const hit =
@@ -193,7 +204,7 @@ export function resolveEntries(
 			}
 			let g = files.get(entry.path);
 			if (!g) {
-				g = { whole: false, old: [], new: [], test: false };
+				g = { whole: false, old: [], new: [], test: false, at };
 				files.set(entry.path, g);
 			}
 			g.test ||= entry.test === true;
@@ -205,12 +216,9 @@ export function resolveEntries(
 			}
 		}
 	}
-	const groups = new Map<
-		string | null,
-		Map<string, { rows: Sides; test: boolean }>
-	>();
+	const groups = new Map<string | null, Map<string, Group>>();
 	for (const [chapter, files] of gathered) {
-		const out = new Map<string, { rows: Sides; test: boolean }>();
+		const out = new Map<string, Group>();
 		for (const [path, g] of files) {
 			const s = sidesOf.get(path) as Sides;
 			out.set(path, {
@@ -221,6 +229,7 @@ export function resolveEntries(
 							new: meet(normalize(g.new), s.new),
 						},
 				test: g.test,
+				at: g.at,
 			});
 		}
 		groups.set(chapter, out);
@@ -260,37 +269,37 @@ export function resolveEntries(
 	}
 	// Each chapter and file a rest adds to: its rows joined once.
 	const restAdds = new Map<string | null, Set<string>>();
-	for (const { chapter, entry } of rests) {
+	for (const { chapter, entry, at } of rests) {
 		const rest = restOf.get(entry.path) as Sides;
 		if (isEmpty(rest)) {
 			unmatched.push({ chapter, entry, why: "no-changed-line" });
 			continue;
 		}
-		const files = groups.get(chapter) as Map<
-			string,
-			{ rows: Sides; test: boolean }
-		>;
+		const files = groups.get(chapter) as Map<string, Group>;
 		const had = files.get(entry.path);
 		const test = entry.test === true;
-		if (!had) files.set(entry.path, { rows: { old: [], new: [] }, test });
-		else had.test ||= test;
+		if (!had) files.set(entry.path, { rows: { old: [], new: [] }, test, at });
+		else {
+			had.test ||= test;
+			had.at = Math.min(had.at, at);
+		}
 		const adds = restAdds.get(chapter) ?? new Set<string>();
 		adds.add(entry.path);
 		restAdds.set(chapter, adds);
 	}
 	for (const [chapter, paths] of restAdds) {
-		const files = groups.get(chapter) as Map<
-			string,
-			{ rows: Sides; test: boolean }
-		>;
+		const files = groups.get(chapter) as Map<string, Group>;
 		for (const path of paths) {
-			const f = files.get(path) as { rows: Sides; test: boolean };
+			const f = files.get(path) as Group;
 			const rest = restOf.get(path) as Sides;
 			f.rows = {
 				old: union(f.rows.old, rest.old),
 				new: union(f.rows.new, rest.new),
 			};
 		}
+		// A file a rest names keeps the place of its first entry that takes
+		// a row: the chapter's files in that order.
+		groups.set(chapter, new Map([...files].sort((x, y) => x[1].at - y[1].at)));
 	}
 	// Rows two chapters take, file by file in the diff's order: held by
 	// neither. One sweep per file over the asks that take it; pairs are

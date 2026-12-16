@@ -184,6 +184,71 @@ describe("resolveEntries", () => {
 		expect(r.twice).toEqual([]);
 	});
 
+	it("a file named by rest keeps its place among the chapter's files", () => {
+		const paths = (r: ReturnType<typeof one>) =>
+			r.holds.map((h) => [h.chapter, h.files.map((f) => f.path)]);
+		// Rest in the middle.
+		expect(
+			paths(
+				one([
+					{ path: "a.ts", whole: true },
+					{ path: "b.bin", rest: true },
+					{ path: "c.ts", whole: true },
+				]),
+			),
+		).toEqual([[A, ["a.ts", "b.bin", "c.ts"]]]);
+		// Rest first, its test after.
+		expect(
+			paths(
+				one([
+					{ path: "c.ts", rest: true },
+					{ path: "a.ts", whole: true, test: true },
+				]),
+			),
+		).toEqual([[A, ["c.ts", "a.ts"]]]);
+		// Rest first, then ranges of the same path: the rest's place.
+		const r = one([
+			{ path: "a.ts", rest: true },
+			{ path: "c.ts", whole: true },
+			{ path: "a.ts", new: [[10, 12]] },
+		]);
+		expect(paths(r)).toEqual([[A, ["a.ts", "c.ts"]]]);
+		expect(r.holds[0]?.files[0]).toEqual({
+			path: "a.ts",
+			old: [[12, 14]],
+			new: [
+				[10, 20],
+				[30, 35],
+			],
+		});
+	});
+
+	it("a rest that takes nothing leaves no place", () => {
+		const r = resolveEntries(
+			[
+				{
+					chapter: A,
+					files: [
+						{ path: "c.ts", rest: true },
+						{ path: "a.ts", whole: true },
+					],
+				},
+				{ chapter: B, files: [{ path: "c.ts", rest: true }] },
+			],
+			rows,
+			new Map([["c.ts", { old: [], new: [[1, 4]] as LineRanges }]]),
+		);
+		expect(r.holds.map((h) => [h.chapter, h.files.map((f) => f.path)])).toEqual(
+			[[A, ["a.ts"]]],
+		);
+		expect(r.unmatched.map((u) => [u.chapter, u.why])).toEqual([
+			[A, "no-changed-line"],
+			[B, "no-changed-line"],
+		]);
+		expect(r.twice).toEqual([]);
+		expect(r.contested).toEqual({ lines: 0, files: 0 });
+	});
+
 	it("with held rows, rest leaves them", () => {
 		const held = new Map([
 			[

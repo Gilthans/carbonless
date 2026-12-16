@@ -170,12 +170,17 @@ function brute(
 		string | null,
 		Map<string, { rows: Set<string>; test: boolean }>
 	>();
+	// chapter|path → the call's index of its first entry that takes a row.
+	const first = new Map<string, number>();
 	const take = (
 		c: string | null,
 		path: string,
 		set: Set<string>,
 		test: boolean,
+		at: number,
 	) => {
+		const k = `${c}|${path}`;
+		first.set(k, Math.min(first.get(k) ?? at, at));
 		const files = takes.get(c) ?? new Map();
 		takes.set(c, files);
 		const had = files.get(path) ?? { rows: new Set<string>(), test: false };
@@ -194,10 +199,12 @@ function brute(
 				x[0] >= 1 &&
 				x[1] >= x[0],
 		);
-	const rests: { chapter: string | null; entry: FileEntry }[] = [];
+	const rests: { chapter: string | null; entry: FileEntry; at: number }[] = [];
+	let at = -1;
 	for (const ask of asks) {
 		if (!chapters.includes(ask.chapter)) chapters.push(ask.chapter);
 		for (const entry of ask.files) {
+			at++;
 			const e = entry as unknown as Record<string, unknown>;
 			const ranged = e.old !== undefined || e.new !== undefined;
 			const forms = [e.whole === true, e.rest === true, ranged].filter(Boolean);
@@ -228,7 +235,7 @@ function brute(
 				continue;
 			}
 			if (entry.rest) {
-				rests.push({ chapter: ask.chapter, entry });
+				rests.push({ chapter: ask.chapter, entry, at });
 				continue;
 			}
 			const got = new Set<string>();
@@ -246,7 +253,7 @@ function brute(
 				unmatched.push({ chapter: ask.chapter, entry, why: "no-changed-line" });
 				continue;
 			}
-			take(ask.chapter, entry.path, got, entry.test === true);
+			take(ask.chapter, entry.path, got, entry.test === true, at);
 		}
 	}
 	// rest: the file's rows no other entry takes, nor a chapter holds.
@@ -258,7 +265,7 @@ function brute(
 			takenBefore.set(path, s);
 		}
 	}
-	for (const { chapter, entry } of rests) {
+	for (const { chapter, entry, at } of rests) {
 		const own = held?.get(entry.path);
 		const got = new Set<string>();
 		for (const k of lines.get(entry.path) ?? []) {
@@ -272,7 +279,7 @@ function brute(
 			unmatched.push({ chapter, entry, why: "no-changed-line" });
 			continue;
 		}
-		take(chapter, entry.path, got, entry.test === true);
+		take(chapter, entry.path, got, entry.test === true, at);
 	}
 	// Each row: how many chapters take it.
 	const order = chapters.filter((c) => takes.has(c));
@@ -324,13 +331,34 @@ function brute(
 			}
 		}
 	}
+	// Each chapter's paths with a row, by their first taking entry.
+	const paths = order
+		.map((c): [string | null, string[]] => [
+			c,
+			[...(takes.get(c)?.keys() ?? [])]
+				.filter((path) => holds.has(`${c}|${path}`))
+				.sort(
+					(a, b) =>
+						(first.get(`${c}|${a}`) as number) -
+						(first.get(`${c}|${b}`) as number),
+				),
+		])
+		.filter(([, ps]) => ps.length > 0);
 	return {
 		holds,
+		paths,
 		contested: { lines: contestedLines, files: contestedFiles },
 		unmatched,
 		twice: twice.slice(0, TWICE_LISTED),
 	};
 }
+
+/** resolveEntries' holds as each chapter's paths, in order. */
+const pathsOf = (r: ReturnType<typeof resolveEntries>) =>
+	r.holds.map((h): [string | null, string[]] => [
+		h.chapter,
+		[...new Set(h.files.map((f) => f.path))],
+	]);
 
 /** resolveEntries' holds as rows per chapter and path. */
 function holdsOf(r: ReturnType<typeof resolveEntries>) {
@@ -364,6 +392,7 @@ describe("resolveEntries against a row-by-row brute force", () => {
 			const want = brute(asks, rows, lines, held);
 			const where = `seed ${seed}`;
 			expect(holdsOf(got), where).toEqual(want.holds);
+			expect(pathsOf(got), where).toEqual(want.paths);
 			expect(got.contested, where).toEqual(want.contested);
 			expect(got.unmatched, where).toEqual(want.unmatched);
 			expect(got.twice, where).toEqual(want.twice);

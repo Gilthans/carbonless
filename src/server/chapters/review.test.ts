@@ -602,6 +602,35 @@ describe("ReviewChapters", () => {
 		expect(check.lines.placed).toBe(5);
 	});
 
+	it("a chapter's files read back in the order sent, a rest among them", async () => {
+		const { ch } = await open();
+		await ch.set(
+			{
+				head: pr.head(),
+				overview: "One part.",
+				flow: [],
+				chapters: [
+					{
+						title: "All",
+						intro: "Every file.",
+						files: [
+							{ path: "new.txt", whole: true },
+							{ path: "bin.dat", rest: true },
+							{ path: "a.txt", whole: true },
+						],
+					},
+				],
+			},
+			ai,
+		);
+		const split = (await ch.read()).split;
+		expect(split?.chapters[0]?.files.map((f) => f.path)).toEqual([
+			"new.txt",
+			"bin.dat",
+			"a.txt",
+		]);
+	});
+
 	it("a binary file is unplaced until whole or rest takes it, though placed equals the total", async () => {
 		const { ch } = await open();
 		const check = await setTwo(ch, pr.head());
