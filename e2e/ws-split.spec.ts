@@ -813,8 +813,18 @@ const note = (two: string, seven: string) =>
 
 /** Opens a file's section, unless the move-on did (it may still be landing). */
 async function opened(section: Locator) {
-	await expandFile(section);
-	await expect(section.locator("table")).toBeVisible();
+	const expandButton = section.getByRole("button", {
+		name: "Expand file",
+		exact: true,
+	});
+	// The move-on may still be landing: open it until it stays open. Each
+	// click bounded: one on a button that went away (the page opened the
+	// file itself) mustn't wait out the test (CAR-567).
+	await expect(async () => {
+		if (await expandButton.isVisible())
+			await expandButton.click({ timeout: 1_000 });
+		await expect(section.locator("table")).toBeVisible({ timeout: 1_000 });
+	}).toPass();
 }
 
 /**

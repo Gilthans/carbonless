@@ -1048,6 +1048,9 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 		.click();
 	// a.ts's two lines of many: in lines the percent may still floor to 0.
 	await expect(progress(page)).toContainText(/\b2 \/ \d+ lines reviewed/);
+	// Finishing a.ts moved on to the deep file and the address followed: the
+	// reload below lands there and opens it.
+	await expect(page).toHaveURL(/[?&]path=src%2Fjump\.ts/);
 	p.moveHead({
 		message: "PS2",
 		files: {
@@ -1062,9 +1065,11 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 		{ timeout: 30_000 },
 	);
 	const deep = fileSection(page, JUMP);
-	// Finishing a.ts moved on to this file and the address followed: the
-	// reload lands here, opening it, maybe just after it drew closed.
-	await expandFile(deep);
+	// The landing opens it, maybe just after it drew closed. No click: the
+	// landing's opening is what this waits for (CAR-567).
+	await expect(
+		deep.getByRole("button", { name: "Collapse file", exact: true }),
+	).toBeVisible();
 	await deep
 		.getByTestId("diff-line")
 		.filter({ hasText: /long 280 changed$/ })

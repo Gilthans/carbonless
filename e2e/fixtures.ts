@@ -655,14 +655,17 @@ export function watchConsoleErrors(page: Page): ConsoleErrorWatch {
 }
 
 /**
- * Opens a file's section unless it is open, and waits until it stays open.
+ * Opens a file's section unless it is open, and waits until it is open.
  * The page opens files itself too (a landing on load or reload, a move-on
  * after a mark finishes a file), possibly just after the section drew
  * collapsed: an "Expand file" seen a moment ago can be "Collapse file" by
  * the time a click comes, and a click on a button that went away waits out
- * the test (CAR-567). So this never acts on a one-off look: it clicks only
- * while the section is closed, each try bounded, until it is open.
- * `wait.timeout`: how long the section may take to draw (default 10 s).
+ * the test (CAR-567). So a click is bounded, and only one that didn't go
+ * through (its button gone) is followed by another look. At most one click
+ * goes through: the file then opens, or the test fails (a lost click, a
+ * file that closes itself), never hidden by a second click.
+ * `wait.timeout`: how long the section may take to draw and open (default
+ * 10 s).
  */
 export async function expandFile(
 	section: Locator,
@@ -672,17 +675,18 @@ export async function expandFile(
 		.getByRole("button", { name: /^(Expand|Collapse) file$/ })
 		.first();
 	await expect(toggle).toBeVisible(wait);
+	let clicked = false;
 	await expect(async () => {
+		if (clicked) return;
 		const open = await toggle.getAttribute("aria-expanded", { timeout: 1_000 });
-		if (open !== "true") {
-			await section
-				.getByRole("button", { name: "Expand file" })
-				.click({ timeout: 1_000 });
-		}
-		await expect(toggle).toHaveAttribute("aria-expanded", "true", {
-			timeout: 1_000,
-		});
+		if (open === "true") return;
+		// Times out when the page opened the file itself: look again.
+		await section
+			.getByRole("button", { name: "Expand file", exact: true })
+			.click({ timeout: 1_000 });
+		clicked = true;
 	}).toPass({ timeout: wait.timeout ?? 10_000 });
+	await expect(toggle).toHaveAttribute("aria-expanded", "true", wait);
 }
 
 /**
@@ -755,9 +759,23 @@ export async function expectEveryUnitMarkable(
 		);
 		// A mark that finished the file closed it (the page moved on): open
 		// it again to read its units.
-		// Its rows are new: collectUnits finds them again (states()).
-		await expandFile(scope);
-		await expect(scope.locator('input[type="checkbox"]').first()).toBeVisible();
+		const expandButton = scope.getByRole("button", {
+			name: "Expand file",
+			exact: true,
+		});
+		if (await expandButton.isVisible()) {
+			// Its rows are new: collectUnits finds them again (states()).
+			// The move-on may still be landing: open it until it stays open.
+			// Each click bounded: one on a button that went away (the page
+			// opened the file itself) mustn't wait out the test (CAR-567).
+			await expect(async () => {
+				if (await expandButton.isVisible())
+					await expandButton.click({ timeout: 1_000 });
+				await expect(
+					scope.locator('input[type="checkbox"]').first(),
+				).toBeVisible({ timeout: 1_000 });
+			}).toPass();
+		}
 		await expect
 			.poll(async () =>
 				isolationProblems(i, before, await states(), want).join("\n"),
