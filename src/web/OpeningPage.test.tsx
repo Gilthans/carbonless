@@ -196,7 +196,8 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 				answers++;
 				if (answers === 1) {
 					return json(502, {
-						error: "GitHub didn't send the PR within 5 min; try again",
+						error:
+							"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
 					});
 				}
 				await held;
@@ -209,7 +210,7 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		vi.stubGlobal("fetch", fetch);
 		const router = renderAt("/pr/acme/widget/7");
 		expect(await screen.findByRole("alert")).toHaveTextContent(
-			"GitHub didn't send the PR within 5 min; try again",
+			"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
 		);
 		expect(screen.queryByTestId("opening-busy")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));

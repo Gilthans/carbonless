@@ -810,13 +810,16 @@ describe("App", () => {
 				},
 				get body() {
 					return failed
-						? { error: "GitHub didn't send the PR within 5 min; try again" }
+						? {
+								error:
+									"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
+							}
 						: session.response;
 				},
 			},
 		});
 		expect(await screen.findByRole("alert")).toHaveTextContent(
-			"GitHub didn't send the PR within 5 min; try again",
+			"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
 		);
 		// The pages mounting meanwhile don't ask again: only Retry does.
 		await filesPageLoaded();
@@ -835,7 +838,7 @@ describe("App", () => {
 		const kept = screen.getByTestId("header-error").firstElementChild;
 		expect(kept).toHaveClass("invisible");
 		expect(kept).toHaveAttribute("aria-hidden", "true");
-		expect(kept).toHaveTextContent("GitHub didn't send the PR");
+		expect(kept).toHaveTextContent("GitHub stopped sending the PR");
 		await expectLoadingThen({
 			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
 			empty: [
