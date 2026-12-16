@@ -72,6 +72,52 @@ describe("failureLine", () => {
 		expect(tail.length).toBe(MAX_MESSAGE + 1);
 	});
 
+	it("cuts the access key standing alone in a cause", () => {
+		const line = failureLine({
+			method: "GET",
+			route: "/api/r/:id/chapters",
+			reviewId: "01abc",
+			status: 500,
+			error: new Error("Outer.", { cause: new Error("no ref sekrit here") }),
+			accessKey: "sekrit",
+		});
+		expect(line).toMatch(/\(cause: Error: no ref <key> here\)$/);
+		expect(line).not.toContain("sekrit");
+	});
+
+	it("never throws: a cause or an error it can't read prints unreadable", () => {
+		const noProto = Object.create(null);
+		const throwsToString = {
+			toString() {
+				throw new Error("no");
+			},
+		};
+		const throwsMessage = new Error("x");
+		Object.defineProperty(throwsMessage, "message", {
+			get() {
+				throw new Error("no");
+			},
+		});
+		const numberMessage = new Error("x");
+		Object.defineProperty(numberMessage, "message", { value: 42 });
+		const line = (error: unknown) =>
+			failureLine({
+				method: "GET",
+				route: "/api/r/:id/chapters",
+				reviewId: "01abc",
+				status: 500,
+				error,
+			});
+		for (const bad of [noProto, throwsToString, throwsMessage, numberMessage]) {
+			expect(line(new Error("Outer.", { cause: bad }))).toBe(
+				"crb: GET /api/r/:id/chapters 500 Error review 01abc: Outer. (cause: unreadable)",
+			);
+			expect(line(bad)).toBe(
+				"crb: GET /api/r/:id/chapters 500 unreadable review 01abc",
+			);
+		}
+	});
+
 	it("never prints the access key, a URL, a token, or a review id that isn't one", () => {
 		const line = failureLine({
 			method: "GET",
