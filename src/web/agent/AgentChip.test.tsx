@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	QueryClient,
+	QueryClientProvider,
+	useQuery,
+} from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
@@ -24,6 +28,7 @@ import {
 	reviewQuery,
 	sessionQuery,
 } from "../api";
+import { CHAPTERS_KEY } from "../chapters/api";
 import { ShortcutsProvider } from "../shortcuts";
 import {
 	AgentChip,
@@ -89,6 +94,14 @@ afterEach(() => {
 	closeReviewDrawer();
 	resetSetupReturnFocus();
 });
+
+/** What the chip's status read holds, as rendered in the same batch as the chip. */
+function SeenRev() {
+	const s = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	return (
+		<p data-testid="seen-rev">{`${s?.chaptersRev ?? ""} ${s?.waiting ?? ""}`}</p>
+	);
+}
 
 function DrawerState() {
 	return (
@@ -1148,6 +1161,61 @@ describe("the agent chip", () => {
 		);
 		await waitFor(() => expect(reviewRead()).toBe(2));
 		expect(chip).toBeInTheDocument();
+	});
+
+	it("a new chaptersRev reads the split again, its first value not (CAR-537)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		// No chapters ref readable yet.
+		client.setQueryData(agentStatusQuery.queryKey, status());
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		// The chip's own poll never answers: only the test's answers land
+		// (an answer without chaptersRev would hide the first value).
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+				<SeenRev />
+			</QueryClientProvider>,
+		);
+		const chaptersRead = () =>
+			invalidate.mock.calls.filter(
+				([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(CHAPTERS_KEY),
+			);
+		// The first value, then the same one again: nothing.
+		// Each answer is waited for: the query's notices are batched, so
+		// two quick answers could reach the chip as one.
+		for (let i = 0; i < 2; i++) {
+			await act(async () =>
+				client.setQueryData(
+					agentStatusQuery.queryKey,
+					status({ chaptersRev: "a", waiting: i }),
+				),
+			);
+			await waitFor(() =>
+				expect(screen.getByTestId("seen-rev")).toHaveTextContent(`a ${i}`),
+			);
+		}
+		expect(chaptersRead()).toHaveLength(0);
+		// A move: once, keeping a read already on its way.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ chaptersRev: "b" }),
+			),
+		);
+		await waitFor(() => expect(chaptersRead()).toHaveLength(1));
+		expect(chaptersRead()[0]).toEqual([
+			{ queryKey: CHAPTERS_KEY },
+			{ cancelRefetch: false },
+		]);
 	});
 
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {

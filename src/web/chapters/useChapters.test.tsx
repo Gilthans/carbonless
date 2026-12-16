@@ -11,6 +11,7 @@ import type { ReviewView } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
 import type { ReviewTarget } from "../api";
 import { chaptersOn } from "../viewSettings";
+import { chaptersQuery } from "./api";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { type ChaptersState, useChapters } from "./useChapters";
 
@@ -38,10 +39,13 @@ const withRevision = (s: SplitPage, revision: string): SplitPage => ({
 	revision,
 });
 
+/** Every state the hook answered, render by render. */
+let seen: ChaptersState["kind"][];
 let calls: { url: string; release: (body: unknown, status?: number) => void }[];
 
 beforeEach(() => {
 	calls = [];
+	seen = [];
 	vi.stubGlobal(
 		"fetch",
 		vi.fn((url: string) => {
@@ -71,10 +75,17 @@ function setup(first: Props, client = new QueryClient()) {
 	const wrapper = (p: { children: ReactNode }) => (
 		<QueryClientProvider client={client}>{p.children}</QueryClientProvider>
 	);
-	const hook = renderHook((props: Props) => useChapters(props), {
-		initialProps: first,
-		wrapper,
-	});
+	const hook = renderHook(
+		(props: Props) => {
+			const state = useChapters(props);
+			seen.push(state.kind);
+			return state;
+		},
+		{
+			initialProps: first,
+			wrapper,
+		},
+	);
 	return { ...hook, client };
 }
 
@@ -259,15 +270,109 @@ describe("useChapters", () => {
 	});
 
 	it("a split of another revision than the review's is loading", async () => {
-		const { result } = setup({
+		const { result, client } = setup({
 			target: current,
 			data: review({ rev: "a", split: true }),
 			since: false,
 		});
 		await waitFor(() => expect(calls).toHaveLength(1));
 		act(() => calls[0]?.release({ split: withRevision(SPLIT, "r0") }));
+		// The answer has landed: the split is in hand, and still not drawn.
+		await waitFor(() =>
+			expect(
+				client.getQueryData(chaptersQuery(current, "a", "r1").queryKey),
+			).toBeDefined(),
+		);
 		await act(async () => {});
 		expect(result.current).toEqual({ kind: "loading", splitting: false });
+		expect(seen).not.toContain("ready");
+	});
+
+	it("a review whose revision moves under the same target and tip asks again, and ends ready", async () => {
+		const { result, rerender } = setup({
+			target: current,
+			data: review({ rev: "a", split: true }),
+			since: false,
+		});
+		await waitFor(() => expect(calls).toHaveLength(1));
+		act(() => calls[0]?.release({ split: SPLIT }));
+		await waitFor(() => expect(result.current.kind).toBe("ready"));
+		// A start of a patch set: a new snapshot, the chapters ref as it was.
+		rerender({
+			target: current,
+			data: review({ rev: "a", split: true }, "r2"),
+			since: false,
+		});
+		await waitFor(() => expect(calls).toHaveLength(2));
+		expect(result.current).toEqual({ kind: "loading", splitting: false });
+		act(() => calls[1]?.release({ split: withRevision(SPLIT, "r2") }));
+		await waitFor(() => expect(result.current.kind).toBe("ready"));
+		expect(
+			(result.current as Extract<ChaptersState, { kind: "ready" }>).model.split
+				.revision,
+		).toBe("r2");
+	});
+
+	it("a no-split answer kept while the next read is out is loading, not none", async () => {
+		const client = new QueryClient();
+		client.setQueryData(agentStatusQuery.queryKey, {
+			chaptersRev: "a",
+		} as AgentStatus);
+		const { result } = setup(
+			{
+				target: current,
+				data: review({ rev: "a", split: true }),
+				since: false,
+			},
+			client,
+		);
+		await waitFor(() => expect(calls).toHaveLength(1));
+		act(() => calls[0]?.release({ split: null }));
+		await waitFor(() =>
+			expect(result.current).toEqual({ kind: "none", splitting: false }),
+		);
+		// The agent splits: the old answer said none, the new one is on its way.
+		act(() => {
+			client.setQueryData(agentStatusQuery.queryKey, {
+				chaptersRev: "b",
+			} as AgentStatus);
+		});
+		await waitFor(() => expect(calls).toHaveLength(2));
+		expect(result.current).toEqual({ kind: "loading", splitting: false });
+		act(() => calls[1]?.release({ split: SPLIT }));
+		await waitFor(() => expect(result.current.kind).toBe("ready"));
+	});
+
+	it("a review that said no split at an older tip than the status's asks, loading while held, never none", async () => {
+		const client = new QueryClient();
+		client.setQueryData(agentStatusQuery.queryKey, {
+			chaptersRev: "a",
+		} as AgentStatus);
+		const { result } = setup(
+			{
+				target: current,
+				data: review({ rev: "", split: false }),
+				since: false,
+			},
+			client,
+		);
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(result.current).toEqual({ kind: "loading", splitting: false });
+		expect(seen).not.toContain("none");
+		act(() => calls[0]?.release({ split: SPLIT }));
+		await waitFor(() => expect(result.current.kind).toBe("ready"));
+		expect(calls).toHaveLength(1);
+		// The split is removed: the next answer says none.
+		act(() => {
+			client.setQueryData(agentStatusQuery.queryKey, {
+				chaptersRev: "b",
+			} as AgentStatus);
+		});
+		await waitFor(() => expect(calls).toHaveLength(2));
+		act(() => calls[1]?.release({ split: null }));
+		await waitFor(() =>
+			expect(result.current).toEqual({ kind: "none", splitting: false }),
+		);
 	});
 
 	it("the status's splitting wins over the review's", async () => {
