@@ -2,8 +2,8 @@
  * A cluster's changed lines by real line number (CAR-373,
  * docs/review-data-storage.md, "Line marks"): `old` lines in the patch
  * set's merge base, `new` lines in its head, a file-level change as
- * old-side line 0. Shared by the server's line marks and chapters, and
- * the page.
+ * old-side line 0. Shared by the server's line marks, the artifacts'
+ * marks and chapters.
  */
 import type { LineRanges } from "./lineRanges.js";
 import type { Cluster } from "./types.js";

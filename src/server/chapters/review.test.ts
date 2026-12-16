@@ -878,12 +878,15 @@ describe("ReviewChapters", () => {
 		await setTwo(ch, pr.head());
 		const ref = chaptersRefOf(s) ?? "";
 		// Sync (CAR-12) isn't built: its allow-list (docs/review-data-storage.md,
-		// "Sync with the remote") is meta, a reviewer's progress and patch set
-		// pins, and the lookup ref. The chapters ref matches none of them.
+		// "Sync with the remote") is meta, a reviewer's progress, patch set
+		// pins, artifacts and artifact pins, and the lookup ref. The chapters
+		// ref matches none of them.
 		const allowed = [
 			/^refs\/crb\/reviews\/[^/]+\/meta$/,
 			/^refs\/crb\/reviews\/[^/]+\/reviewers\/[^/]+\/progress$/,
 			/^refs\/crb\/reviews\/[^/]+\/reviewers\/[^/]+\/patchsets\/.+$/,
+			/^refs\/crb\/reviews\/[^/]+\/reviewers\/[^/]+\/artifacts$/,
+			/^refs\/crb\/reviews\/[^/]+\/reviewers\/[^/]+\/artifact-pins\/.+$/,
 			/^refs\/crb\/lookup\//,
 		];
 		expect(ref).toMatch(/\/reviewers\/[^/]+\/chapters$/);
@@ -1631,6 +1634,30 @@ describe("the carry", () => {
 		}
 		expect((await typesOf(s)).at(-1)).not.toBe("chapters-carried auto");
 		expect((await ch.read()).split?.computed).toBe(true);
+	});
+
+	it("a carry that fails logs one line, its cause's too", async () => {
+		const { s, view } = await pushed();
+		const append = vi
+			.spyOn(ChaptersStore.prototype, "append")
+			.mockRejectedValueOnce(
+				new Error("git failed\nfatal: one\nfatal: two", {
+					cause: new Error("stderr:\nline a\nline b"),
+				}),
+			);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await markOn(s, view);
+			const line = warn.mock.calls
+				.map((c) => String(c[0]))
+				.find((m) => m.includes("weren't carried"));
+			expect(line).toContain("git failed fatal: one fatal: two");
+			expect(line).toContain("stderr: line a line b");
+			expect(line).not.toMatch(/\n/);
+		} finally {
+			append.mockRestore();
+			warn.mockRestore();
+		}
 	});
 
 	it("texts keep who wrote them and on which patch set", async () => {

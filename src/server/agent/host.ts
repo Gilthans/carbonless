@@ -85,6 +85,7 @@ import {
 	attentionErrorText,
 	NO_HOME_ATTENTION,
 } from "../mcp/reviews.js";
+import { oneError } from "../oneError.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
@@ -3180,13 +3181,6 @@ function joinNotices(parts: (string | undefined)[]): string | undefined {
 }
 
 /** An error's message on one line, cut to 300 characters. */
-function oneError(error: unknown): string {
-	return String((error as Error)?.message ?? error)
-		.trim()
-		.replace(/\s+/g, " ")
-		.slice(0, 300);
-}
-
 /**
  * The host with its join broker on `dir` (`<agentsDir()>/<review-id>`):
  * the runner runs only while the broker's spawn flag is set and no session

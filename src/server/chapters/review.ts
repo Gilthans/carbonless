@@ -18,6 +18,7 @@
 import { diffRows } from "../../shared/chapterRows.js";
 import type { ChapterHolds } from "../../shared/chapters.js";
 import { stampAfter } from "../agent/store.js";
+import { oneError } from "../oneError.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,
@@ -152,10 +153,10 @@ export class ReviewChapters {
 		} catch (error) {
 			const cause =
 				error instanceof Error && error.cause !== undefined
-					? ` (${String(error.cause)})`
+					? ` (${oneError(error.cause)})`
 					: "";
 			console.warn(
-				`crb: the chapters weren't carried into the new patch set: ${String(error)}${cause}`,
+				`crb: the chapters weren't carried into the new patch set: ${oneError(error)}${cause}`,
 			);
 		}
 	}
