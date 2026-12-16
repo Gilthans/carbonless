@@ -757,25 +757,13 @@ export async function expectEveryUnitMarkable(
 				)
 				.first(),
 		);
-		// A mark that finished the file closed it (the page moved on): open
-		// it again to read its units.
-		const expandButton = scope.getByRole("button", {
-			name: "Expand file",
-			exact: true,
-		});
-		if (await expandButton.isVisible()) {
-			// Its rows are new: collectUnits finds them again (states()).
-			// The move-on may still be landing: open it until it stays open.
-			// Each click bounded: one on a button that went away (the page
-			// opened the file itself) mustn't wait out the test (CAR-567).
-			await expect(async () => {
-				if (await expandButton.isVisible())
-					await expandButton.click({ timeout: 1_000 });
-				await expect(
-					scope.locator('input[type="checkbox"]').first(),
-				).toBeVisible({ timeout: 1_000 });
-			}).toPass();
-		}
+		// A mark that finished the file closes it (the page moves on), in
+		// the since view only once its saves are stored: wait for them
+		// (files-ui's marksStored), then open it again to read its units.
+		// Its rows are new: collectUnits finds them again (states()).
+		await expect(scope.page().getByTestId("sync-notices")).toHaveCount(0);
+		await expandFile(scope);
+		await expect(scope.locator('input[type="checkbox"]').first()).toBeVisible();
 		await expect
 			.poll(async () =>
 				isolationProblems(i, before, await states(), want).join("\n"),
