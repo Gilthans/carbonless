@@ -994,14 +994,20 @@ test("agent and comment bubbles side by side on one line, each with its own coun
 	await expect(comment).toHaveAccessibleName(/^1 comment on line 3/);
 	await expect(agent).toHaveAccessibleName(/^2 agent threads on line 3/);
 	// Side by side and apart, inside the line's code cell, which keeps room
-	// for both at the line's end (on a phone the line scrolls under them,
+	// for all three at the line's end: the comment's Resolve, its bubble,
+	// the agent's bubble (CAR-525; on a phone the line scrolls under them,
 	// as under a comment bubble alone).
-	await expect(line.getByTestId("code")).toHaveClass(/\bpr-24\b/);
+	const resolve = line.getByRole("button", { name: "Resolve", exact: true });
+	await expect(resolve).toBeVisible();
+	await expect(line.getByTestId("code")).toHaveClass(/\bpr-36\b/);
+	const r = await resolve.boundingBox();
 	const c = await comment.boundingBox();
 	const a = await agent.boundingBox();
 	const cell = await line.getByTestId("code").boundingBox();
-	expect(c && a && cell).toBeTruthy();
-	if (c && a && cell) {
+	expect(r && c && a && cell).toBeTruthy();
+	if (r && c && a && cell) {
+		expect(r.x).toBeGreaterThanOrEqual(cell.x);
+		expect(r.x + r.width).toBeLessThanOrEqual(c.x + 1);
 		expect(c.x + c.width).toBeLessThanOrEqual(a.x + 1);
 		expect(a.x + a.width).toBeLessThanOrEqual(cell.x + cell.width + 1);
 		expect(c.x).toBeGreaterThanOrEqual(cell.x);
