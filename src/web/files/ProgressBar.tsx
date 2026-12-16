@@ -223,6 +223,11 @@ export function ProgressBar(props: {
 	/** At the row's end: what is still loading for the page (a Spinner). */
 	children?: ReactNode;
 	/**
+	 * Before the unit picker, in its group (the chapter chip, CAR-537): as
+	 * tall as the picker, so the bar's height is the same with it or not.
+	 */
+	lead?: ReactNode;
+	/**
 	 * In a comparison the engine answers: how much of the unit still needs
 	 * eyes ("5 to read"); null while it computes (a spinner in the slot).
 	 */
@@ -296,7 +301,11 @@ export function ProgressBar(props: {
 			className="sticky top-[var(--app-header,0px)] z-20 border-b border-line bg-canvas py-2"
 		>
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-y-2">
-				<div className="flex shrink-0 items-center gap-2">
+				<div
+					data-testid="progress-bar-picker"
+					className="flex min-w-0 shrink-0 items-center gap-2"
+				>
+					{props.lead}
 					<UnitPicker unit={unit} onChange={props.onUnitChange} />
 				</div>
 				{props.pending ? (

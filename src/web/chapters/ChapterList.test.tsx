@@ -1,0 +1,136 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChapterList } from "./ChapterList";
+import { UNPLACED } from "./model";
+import { CH1, CH2, piecesModel, SUB } from "./piecesFixture";
+import { phone } from "./testMedia";
+
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
+
+function show(
+	page: string | null,
+	here: string | null = null,
+	model = piecesModel(),
+) {
+	const onPage = vi.fn();
+	const onClose = vi.fn();
+	render(
+		<div>
+			<button type="button">Elsewhere</button>
+			<button type="button" data-chapter-chip>
+				Chip
+			</button>
+			<ChapterList
+				model={model}
+				page={page}
+				here={here}
+				unit="lines"
+				onPage={onPage}
+				onClose={onClose}
+			/>
+		</div>,
+	);
+	return { onPage, onClose };
+}
+
+describe("ChapterList", () => {
+	it("lists All, every chapter with its progress, Housekeeping and Unplaced", () => {
+		show(CH2);
+		const list = screen.getByTestId("chapter-list");
+		expect(
+			within(list)
+				.getAllByRole("button")
+				.map((b) => b.getAttribute("aria-label")),
+		).toEqual([
+			"All, 0% reviewed",
+			"1 Routes, 0% reviewed",
+			"2 Panel, 0% reviewed",
+			"Housekeeping, nothing to read",
+			"Unplaced, 3 lines, 0% reviewed",
+		]);
+		expect(
+			within(list).getByRole("button", { name: /^2 Panel/ }),
+		).toHaveAttribute("aria-current", "page");
+	});
+
+	it("shows the sections of the page shown, a dot on the one on screen; a section opens its page there", async () => {
+		const { onPage, onClose } = show(CH1, SUB);
+		const sections = screen.getByTestId("chapter-list-sections");
+		const sub = within(sections).getByRole("button", {
+			name: "1.1 Tools, 0% reviewed, on screen",
+		});
+		expect(within(sub).getByTestId("chapter-list-here")).toBeInTheDocument();
+		await userEvent.click(sub);
+		expect(onPage).toHaveBeenCalledWith(CH1, SUB);
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("a page with no subchapters lists no sections; another page's are not listed", () => {
+		show(CH2);
+		expect(screen.queryByTestId("chapter-list-sections")).toBeNull();
+		expect(screen.queryByRole("button", { name: /^1\.1/ })).toBeNull();
+	});
+
+	it("a pick opens the page and closes the list", async () => {
+		const { onPage, onClose } = show(CH1);
+		await userEvent.click(screen.getByRole("button", { name: /^Unplaced/ }));
+		expect(onPage).toHaveBeenCalledWith(UNPLACED, undefined);
+		expect(onClose).toHaveBeenCalledOnce();
+		await userEvent.click(screen.getByRole("button", { name: /^All,/ }));
+		expect(onPage).toHaveBeenLastCalledWith(null, undefined);
+	});
+
+	it("a finished chapter has a tick", () => {
+		show(null, null, piecesModel({ reviewed: ["k1", "t1"] }));
+		expect(
+			screen.getByRole("button", { name: "1 Routes, reviewed" }),
+		).toBeInTheDocument();
+	});
+
+	it("on desktop: a popover, closed by Escape and a click outside, not by the chip", () => {
+		const { onClose } = show(CH1);
+		const list = screen.getByRole("dialog", { name: "Chapters" });
+		expect(list).toHaveAttribute("data-layout", "popover");
+		expect(list).not.toHaveAttribute("aria-modal");
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Chip" }));
+		expect(onClose).not.toHaveBeenCalled();
+		fireEvent.pointerDown(within(list).getAllByRole("button")[0] as Element);
+		expect(onClose).not.toHaveBeenCalled();
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+		expect(onClose).toHaveBeenCalledOnce();
+		fireEvent.keyDown(document, { key: "Escape" });
+		expect(onClose).toHaveBeenCalledTimes(2);
+	});
+
+	it("on a phone: a bottom sheet, modal, with Close", async () => {
+		phone();
+		const { onClose } = show(CH1);
+		const sheet = screen.getByRole("dialog", { name: "Chapters" });
+		expect(sheet).toHaveAttribute("data-layout", "sheet");
+		expect(sheet).toHaveAttribute("aria-modal", "true");
+		// A click outside is the backdrop's business on a phone.
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+		expect(onClose).not.toHaveBeenCalled();
+		await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("a title holding HTML is text", () => {
+		show(null, null, piecesModel({ ch1: { title: "<img src=x>Routes" } }));
+		expect(screen.getByTestId("chapter-list").querySelector("img")).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "1 <img src=x>Routes, 0% reviewed" }),
+		).toHaveTextContent("<img src=x>Routes");
+	});
+});
