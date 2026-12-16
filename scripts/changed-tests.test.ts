@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +25,7 @@ import {
 	playwrightLayout,
 	scanSpec,
 } from "./changed-tests.mjs";
-import { isFullRun } from "./queue-line.mjs";
+import { isFullRun, joinLine, writeWorkers } from "./queue-line.mjs";
 
 /** Playwright's grep title for a test, as the runner builds it. */
 const grepTitle = (project: string, file: string, titles: string[]) =>
@@ -189,7 +195,12 @@ describe("changedLines", () => {
 	});
 });
 
-/** The fixture repo's config below, as playwrightLayout reads it. */
+/**
+ * The fixture repo's config below, as playwrightLayout reads it; the
+ * fixture mirrors the real config, so this is the real one's layout too.
+ * A project with a testDir of its own added to playwright.config.ts fails
+ * "reads the repo's real playwright.config.ts" by design: add it here.
+ */
 const FIXTURE_LAYOUT = {
 	rootDir: "e2e",
 	dirs: [
@@ -211,6 +222,44 @@ describe("playwrightLayout", () => {
 
 	it("--changed works against the real config", () => {
 		expect(() => changedTests({ cwd: root, base: "HEAD" })).not.toThrow();
+	});
+
+	it("leaves the queue's held run's ticket alone", () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-layout-queue-"));
+		const me = joinLine(dir, { full: false });
+		try {
+			writeWorkers(me.path, 99);
+			const before = readFileSync(me.path, "utf8");
+			playwrightLayout(root, {
+				...process.env,
+				CRB_QUEUE_HELD: "1",
+				CRB_QUEUE_MY_TICKET: me.path,
+			});
+			expect(readFileSync(me.path, "utf8")).toBe(before);
+		} finally {
+			me.leave();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("an inherited PLAYWRIGHT_JSON_OUTPUT_*: still reads, never writes there", () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-layout-json-"));
+		const file = join(dir, "report.json");
+		try {
+			writeFileSync(file, '{"vitest":"report"}');
+			expect(
+				playwrightLayout(root, {
+					...process.env,
+					PLAYWRIGHT_JSON_OUTPUT_FILE: file,
+					PLAYWRIGHT_JSON_OUTPUT_NAME: "named.json",
+					PLAYWRIGHT_JSON_OUTPUT_DIR: dir,
+				}),
+			).toEqual(FIXTURE_LAYOUT);
+			expect(readFileSync(file, "utf8")).toBe('{"vitest":"report"}');
+			expect(existsSync(join(dir, "named.json"))).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("a config Playwright can't load: fails loudly", () => {

@@ -49,13 +49,21 @@ export function playwrightLayout(root, env = process.env) {
 			cwd: root,
 			encoding: "utf8",
 			maxBuffer: 64 * 1024 * 1024,
-			// No trace run, no shard filter, no JSON file: just the config.
+			// No trace run, no shard filter, no JSON file: just the config,
+			// its report on stdout. Not the queue's held run either: loading
+			// the config would rewrite that run's ticket with its own worker
+			// count (queuedWorkers); --list never asks for the queue.
 			env: {
 				...env,
 				CRB_TEST_TRACES: "0",
 				CRB_E2E_SHARD: "",
 				CRB_TEST_JSON: "",
 				CRB_NO_PHONE: "",
+				CRB_QUEUE_HELD: "",
+				CRB_QUEUE_MY_TICKET: "",
+				PLAYWRIGHT_JSON_OUTPUT_FILE: "",
+				PLAYWRIGHT_JSON_OUTPUT_NAME: "",
+				PLAYWRIGHT_JSON_OUTPUT_DIR: "",
 			},
 		},
 	);
@@ -71,7 +79,11 @@ export function playwrightLayout(root, env = process.env) {
 		);
 	};
 	if (out.error) fail(out.error.message);
-	if (out.status !== 0 || !report?.config) fail(`exit ${out.status}`);
+	if (out.status !== 0) fail(`exit ${out.status}`);
+	if (!report?.config)
+		fail(
+			`no JSON report on stdout: ${JSON.stringify((out.stdout ?? "").slice(0, 200))}`,
+		);
 	if (report.errors?.length)
 		fail(report.errors.map((e) => e.message).join("\n"));
 	const rel = (abs) => relative(root, abs).split(sep).join("/");
