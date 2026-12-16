@@ -3846,8 +3846,11 @@ export function DiffBody(props: {
 					: undefined;
 			if (heading) headedOnGap.add(gap.index);
 			// On a phone, a heading needs the room: the file bubble takes a
-			// row of its own above (ownLead).
-			const own = lead0 && ownLead(centred, wide, heading);
+			// row of its own above (ownLead). By the hunk's heading, not the
+			// row's: kept through a partial load or a failed one, so the row
+			// never jumps under the finger, and the full load's code-first
+			// LeadRow takes its place at the same height.
+			const own = lead0 && ownLead(centred, wide, hunkAt(gap.index)?.heading);
 			if (lead0 && own) {
 				rows.push(
 					<LeadRow

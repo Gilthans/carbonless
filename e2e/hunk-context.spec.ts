@@ -551,6 +551,7 @@ test("on a phone, the first row's hidden lines show their function name, the fil
 	pr,
 	startCrb,
 	isMobile,
+	expectConsoleError,
 }) => {
 	test.skip(!isMobile, "the phone's 360px: the desktop has room");
 	const p = await pr({
@@ -631,6 +632,43 @@ test("on a phone, the first row's hidden lines show their function name, the fil
 	expect(await tapHeight(fileBubble)).toBeGreaterThanOrEqual(40);
 	expect(await tapHeight(bubble)).toBeGreaterThanOrEqual(40);
 	await expectNoPageOverflow(page);
+	// The file bubble's row stays through a failed load, a partial one and
+	// the last one: nothing under the finger moves (the table's top as the
+	// mark, so a page scroll doesn't count).
+	const table = section.locator("table").first();
+	const at = async (el: Locator) => (await box(el)).y - (await box(table)).y;
+	const [gapY, fileY] = [await at(gap), await at(fileBubble)];
+	const still = async () => {
+		expect(Math.abs((await at(fileBubble)) - fileY)).toBeLessThan(1);
+		const g = await box(gap);
+		expect(Math.abs((await at(gap)) - gapY)).toBeLessThan(1);
+		const b = await box(fileBubble);
+		expect(b.y + b.height).toBeLessThanOrEqual(g.y + 1);
+	};
+	expectConsoleError(/500/);
+	await page.route("**/files/*/context?*", (route) =>
+		route.fulfill({ status: 500, body: "nope" }),
+	);
+	await gap.getByRole("button", { name: "Load 20 lines above" }).tap();
+	const alert = gap.getByRole("alert");
+	await expect(alert).toBeVisible();
+	await still();
+	await page.unroute("**/files/*/context?*");
+	await alert.getByRole("button", { name: "Retry" }).tap();
+	await expect(line(section, 11)).toBeVisible();
+	await expect(gap).toContainText("10 hidden lines");
+	await still();
+	await gap
+		.getByRole("button", { name: /^Load / })
+		.first()
+		.tap();
+	await expect(line(section, 1)).toBeVisible();
+	await expect(section.getByTestId("gap-row")).toHaveCount(1);
+	expect(Math.abs((await at(fileBubble)) - fileY)).toBeLessThan(1);
+	const f2 = await box(fileBubble);
+	expect(f2.y + f2.height).toBeLessThanOrEqual(
+		(await box(line(section, 1))).y + 1,
+	);
 });
 
 const diffScroller = (section: Locator) =>
