@@ -801,11 +801,12 @@ test("a review reopening (closed as idle, or crb restarted): the block's next re
 	page.on("request", () => {
 		out++;
 	});
-	for (const done of ["requestfinished", "requestfailed"] as const) {
-		page.on(done, () => {
-			out--;
-		});
-	}
+	page.on("requestfinished", () => {
+		out--;
+	});
+	page.on("requestfailed", () => {
+		out--;
+	});
 	await page.goto(s.url);
 	await expect(mergeButton(page)).toBeVisible();
 	await expect.poll(() => out).toBe(0);
