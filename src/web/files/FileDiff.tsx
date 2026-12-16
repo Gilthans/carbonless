@@ -17,6 +17,7 @@ import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
+	markRest,
 	restLeft,
 	type SinceFileAction,
 	type SincePiece,
@@ -1015,7 +1016,7 @@ export function FileDiff(props: {
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => {
 		const changes = [
 			...(wholeMarks
-				? unreviewed.map((c) => ({ key: c.key, state }))
+				? markRest(unreviewed, state)
 				: [
 						...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
 						...levelSince.map((c) => ({ key: c.key, state })),

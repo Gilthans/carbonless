@@ -17,6 +17,7 @@ import {
 } from "../lineRanges.js";
 import {
 	changeFor,
+	markRest,
 	marksOf,
 	type SincePiece,
 	sinceFileChange,
@@ -193,7 +194,7 @@ export function resolveSinceMark(
 			const state = target as "reviewed" | "crossed-off";
 			const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
 			if (interdiff === "unavailable") {
-				return { changes: unreviewed.map((c) => ({ key: c.key, state })) };
+				return { changes: markRest(unreviewed, state) };
 			}
 			const keys = new Set(file.clusters.map((c) => c.key));
 			const rest = sinceFileChange(
