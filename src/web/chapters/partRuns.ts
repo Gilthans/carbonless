@@ -195,3 +195,85 @@ export function partBody(
 	});
 	return out;
 }
+
+/** What a card that shows a part draws, for its threads (CAR-537). */
+export interface PartShown {
+	/** Whether the card has a row of this line (GitHub's side and number): false only for a changed line elsewhere, or a line of a hunk in a stretch. */
+	line(side: "LEFT" | "RIGHT", line: number): boolean;
+	/** Whether the card draws hidden-lines row `index` (gaps.ts: the one above hunk `index`): not between two hunks of one stretch. */
+	gap(index: number): boolean;
+}
+
+/**
+ * Which rows a card that shows a part draws (`partBody`'s items and each
+ * hunk's `partRuns`): a thread shows on it when its line has a row there.
+ * Fail open, so no thread is absent from all of a file's cards: only a
+ * line the card is known not to draw reads false. A changed line in an
+ * elsewhere run is drawn on the card whose part owns it; a hunk in a
+ * stretch, on a card that holds one of its lines; a gap inside a stretch,
+ * on the card that draws the hunk above it.
+ */
+export function partShown(
+	hunks: readonly Pick<DisplayHunk, "lines">[],
+	runs: (index: number) => Map<DiffLine, PartRun>,
+	body: readonly BodyItem[],
+): PartShown {
+	const hidden = new Set<string>();
+	const hiddenGaps = new Set<number>();
+	const hide = (line: DiffLine, all: boolean) => {
+		if (line.oldNo !== undefined && (all || line.kind === "del")) {
+			hidden.add(`LEFT:${line.oldNo}`);
+		}
+		if (line.newNo !== undefined && (all || line.kind === "add")) {
+			hidden.add(`RIGHT:${line.newNo}`);
+		}
+	};
+	for (const item of body) {
+		if (item.kind === "stretch") {
+			for (let i = item.from; i <= item.to; i++) {
+				for (const line of hunks[i]?.lines ?? []) hide(line, true);
+				if (i > item.from) hiddenGaps.add(i);
+			}
+			continue;
+		}
+		const map = runs(item.index);
+		let run: PartRun | undefined;
+		for (const line of hunks[item.index]?.lines ?? []) {
+			if (line.kind === "context") {
+				run = undefined;
+				continue;
+			}
+			run = map.get(line) ?? run;
+			if (run?.kind === "elsewhere") hide(line, false);
+		}
+	}
+	return {
+		line: (side, line) => !hidden.has(`${side}:${line}`),
+		gap: (index) => !hiddenGaps.has(index),
+	};
+}
+
+/**
+ * Before the hunks are in: whether a thread on this line may show on the
+ * card. False only for a changed line of the file (a line cluster's, by
+ * `lineIndex`) that the part doesn't own; a line no cluster changes may
+ * be a context row of a hunk the card draws, so it counts here until the
+ * hunks say (partShown).
+ */
+export function partMayShow(
+	clusters: readonly ClusterView[],
+	part: Pick<FilePart, "pieces">,
+	side: "LEFT" | "RIGHT",
+	line: number,
+): boolean {
+	const at =
+		side === "LEFT"
+			? { kind: "del" as const, oldNo: line }
+			: { kind: "add" as const, newNo: line };
+	for (const c of clusters) {
+		const index = lineIndex(c, at);
+		if (index === undefined) continue;
+		return part.pieces.some((p) => p.key === c.key && inRanges(p.owns, index));
+	}
+	return true;
+}

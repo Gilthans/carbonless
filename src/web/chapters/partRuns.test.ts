@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ClusterView, DiffLine } from "../../shared/types";
 import { type FilePart, UNPLACED } from "./model";
 import { lines } from "./modelFixture";
-import { type PartRun, partBody, partRuns } from "./partRuns";
+import {
+	type PartRun,
+	partBody,
+	partMayShow,
+	partRuns,
+	partShown,
+} from "./partRuns";
 
 const ctx = (n: number): DiffLine => ({
 	kind: "context",
@@ -238,5 +244,76 @@ describe("partBody", () => {
 				],
 			},
 		]);
+	});
+});
+
+describe("partShown and partMayShow: which rows a card has, for its threads", () => {
+	// Hunk 0: x (new 2-3) with context 1 and 4; hunk 1: y (new 10-11);
+	// hunk 2: z (new 20); hunk 3: w (new 30). Gaps above hunks 1, 2, 3.
+	const x = lines("x", 0, 0, 2, 2);
+	const y = lines("y", 0, 0, 10, 2);
+	const z = lines("z", 0, 0, 20, 1);
+	const w = lines("w", 0, 0, 30, 1);
+	const hunks = [
+		{ lines: [ctx(1), add(2, "x"), add(3, "x"), ctx(4)] },
+		{ lines: [ctx(9), add(10, "y"), add(11, "y")] },
+		{ lines: [add(20, "z"), ctx(21)] },
+		{ lines: [add(30, "w")] },
+	];
+	const clusters: ClusterView[] = [x, y, z, w];
+	// This card: line 2 of x, and w. Line 3, y and z are another chapter's.
+	const p = part([
+		{ key: "x", owns: [[0, 1]] },
+		{ key: "w", owns: [[0, 1]] },
+	]);
+	const shownOf = (fp: FilePart) => {
+		const runs = hunks.map((h) => partRuns(h, clusters, fp, () => "B"));
+		return partShown(
+			hunks,
+			(i) => runs[i] ?? new Map(),
+			partBody(hunks, (i) => runs[i] ?? new Map()),
+		);
+	};
+
+	it("a drawn hunk: its own lines and context have rows, a line elsewhere has none", () => {
+		const s = shownOf(p);
+		expect(s.line("RIGHT", 2)).toBe(true);
+		expect(s.line("RIGHT", 1)).toBe(true);
+		expect(s.line("LEFT", 4)).toBe(true);
+		expect(s.line("RIGHT", 3)).toBe(false);
+		expect(s.line("RIGHT", 30)).toBe(true);
+	});
+
+	it("a stretch: none of its lines, context included, and no gap between its hunks", () => {
+		const s = shownOf(p);
+		for (const n of [9, 10, 11, 20, 21]) expect(s.line("RIGHT", n)).toBe(false);
+		expect(s.gap(1)).toBe(true);
+		expect(s.gap(2)).toBe(false);
+		expect(s.gap(3)).toBe(true);
+	});
+
+	it("each line and gap is on at least one of the file's cards", () => {
+		const other = part([
+			{ key: "x", owns: [[1, 2]] },
+			{ key: "y", owns: [[0, 2]] },
+			{ key: "z", owns: [[0, 1]] },
+		]);
+		const cards = [shownOf(p), shownOf(other)];
+		for (const h of hunks)
+			for (const l of h.lines) {
+				const n = l.newNo as number;
+				expect(cards.some((c) => c.line("RIGHT", n))).toBe(true);
+			}
+		for (const g of [0, 1, 2, 3, 4])
+			expect(cards.some((c) => c.gap(g))).toBe(true);
+	});
+
+	it("before the hunks: a changed line another part owns may not show; one owned, or no changed line, may", () => {
+		expect(partMayShow(clusters, p, "RIGHT", 2)).toBe(true);
+		expect(partMayShow(clusters, p, "RIGHT", 3)).toBe(false);
+		expect(partMayShow(clusters, p, "RIGHT", 10)).toBe(false);
+		expect(partMayShow(clusters, p, "RIGHT", 30)).toBe(true);
+		expect(partMayShow(clusters, p, "RIGHT", 5)).toBe(true);
+		expect(partMayShow(clusters, p, "LEFT", 2)).toBe(true);
 	});
 });
