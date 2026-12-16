@@ -621,7 +621,11 @@ test("on a phone, the first row's hidden lines show their function name, the fil
 	// Clear of the arrows on its left and of the row's bubble.
 	expect(l.x).toBeGreaterThanOrEqual(arrows.x + arrows.width);
 	for (const b of [await box(fileBubble), await box(bubble)]) {
-		const apart = h.x + h.width <= b.x || b.x + b.width <= h.x;
+		const apart =
+			h.x + h.width <= b.x ||
+			b.x + b.width <= h.x ||
+			h.y + h.height <= b.y ||
+			b.y + b.height <= h.y;
 		expect(apart).toBe(true);
 	}
 	expect(await tapHeight(fileBubble)).toBeGreaterThanOrEqual(40);
