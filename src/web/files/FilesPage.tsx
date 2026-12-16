@@ -1478,6 +1478,9 @@ export function FilesPage() {
 		fromOutside: boolean;
 	} | null>(null);
 	const [pendingSeq, setPendingSeq] = useState(0);
+	// The file the navigation waiting to land names (its path), if any: the
+	// comments are read in its order meanwhile (CAR-566).
+	const [pendingPath, setPendingPath] = useState<string | undefined>();
 	// The navigation last landed (pendingSeq's): the address sync starts there.
 	const [landed, setLanded] = useState(0);
 	// Back or Forward onto one of the page's own entries (FilesAddress).
@@ -1501,12 +1504,14 @@ export function FilesPage() {
 		seen.current = navigation;
 		setSeenNav(navigation);
 		if (navigation === "own" && !first) return;
+		const search = parseFilesSearch(parseSearch(at.searchStr));
 		landingNext.current = {
-			search: parseFilesSearch(parseSearch(at.searchStr)),
+			search,
 			// A reload or Back onto the page's own entry: no unfolding the
 			// tree (the reader's folds stay); only a link from outside.
 			fromOutside: navigation !== "own",
 		};
+		setPendingPath(search.path);
 		setPendingSeq((n) => n + 1);
 	}, [navigation, router, id]);
 	useEffect(
@@ -1780,22 +1785,33 @@ export function FilesPage() {
 		data?.revision,
 	);
 	const queryClient = useQueryClient();
+	// A link's file, before it lands (it waits on the artifacts, the router):
+	// its comments are read first already (CAR-566).
+	const landingPath = landed === pendingSeq ? undefined : pendingPath;
+	const prefetchOpen = useMemo(() => {
+		const linked =
+			landingPath === undefined
+				? undefined
+				: landingFile(files, { path: landingPath });
+		const index = linked?.index ?? openIndex;
+		if (index === null) return null;
+		const at = files.findIndex((f) => f.index === index);
+		return at === -1 ? null : at;
+	}, [files, landingPath, openIndex]);
 	const prefetch = useMemo(
 		() =>
 			data && threads
 				? filesPrefetchOrder(
 						files,
 						threads.threads,
-						openIndex === null
-							? null
-							: files.findIndex((f) => f.index === openIndex),
+						prefetchOpen,
 						(f) =>
 							queryClient.getQueryData(
 								hunksQuery(data.revision, f.index).queryKey,
 							) ?? null,
 					)
 				: [],
-		[data, files, threads, openIndex, queryClient],
+		[data, files, threads, prefetchOpen, queryClient],
 	);
 	usePrefetchComments(threads?.readId, prefetch);
 
