@@ -1749,6 +1749,21 @@ export interface OwnedPiece {
 }
 
 /**
+ * A part's pieces as it really owns them (CAR-537): one per line cluster
+ * (pieces of one key joined), in the pieces' order, read fail closed (ownedLines). Every use of a
+ * split's pieces on a card goes through this, never the pieces as sent.
+ */
+export function ownedPieces(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+): OwnedPiece[] {
+	return ownedLines(clusters, pieces).map(({ cluster, owns }) => ({
+		key: cluster.key,
+		owns,
+	}));
+}
+
+/**
  * A part's own lines of each line cluster, read fail closed: a piece of
  * no cluster, or of a file-level one, owns nothing, and a range past the
  * cluster's lines owns none of them. Pieces of one key own their union.

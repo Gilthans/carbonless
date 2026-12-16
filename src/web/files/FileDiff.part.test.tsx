@@ -7,16 +7,10 @@
  * invented.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-	act,
-	cleanup,
-	render,
-	screen,
-	waitFor,
-	within,
-} from "@testing-library/react";
+import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentThread } from "../../shared/agent";
 import type { LineRanges } from "../../shared/lineRanges";
 import type {
 	ClusterView,
@@ -26,11 +20,13 @@ import type {
 	ReviewView,
 	StateChange,
 } from "../../shared/types";
+import { agentThreadsQuery } from "../agent/api";
 import { AgentPlacingProvider } from "../agent/placeable";
 import { hunksQuery, reviewQuery } from "../api";
 import { type FilePart, UNPLACED } from "../chapters/model";
 import { resetShowInvisibles, setShowInvisibles } from "../code/Invisibles";
 import { UNDO_ARM_MS } from "../confirmArm";
+import { ignoreWhitespace } from "../viewSettings";
 import type { CardId } from "./cards";
 import type { DiffThreads } from "./DiffBody";
 import { FileDiff } from "./FileDiff";
@@ -307,6 +303,7 @@ describe("FileDiff with a part (CAR-537)", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		localStorage.clear();
+		ignoreWhitespace.reset();
 		resetShowInvisibles();
 		cleanup();
 		vi.unstubAllGlobals();
@@ -394,10 +391,12 @@ describe("FileDiff with a part (CAR-537)", () => {
 	});
 
 	it("no reset while a line of the part is left, though the rest of the file is marked", () => {
+		// The other half reviewed (the cluster is mixed), this half one line left.
 		setup(
 			fileOf([
 				cut({ reviewedLines: [[1, 4]] }),
 				level("f", { state: "reviewed" }),
+				level("g", { state: "reviewed" }),
 			]),
 			[{ card: "A", part: A }],
 		);
@@ -433,20 +432,197 @@ describe("FileDiff with a part (CAR-537)", () => {
 
 	it("a mark that leaves a line of the part unreviewed doesn't close it", async () => {
 		const onFinished = vi.fn();
-		// A holds the removed half and "f": the box leaves "f".
-		const { posts, user } = setup(fileOf([cut(), level("f"), level("g")]), [
-			{ card: "A", part: A, onFinished },
-		]);
+		// The other half reviewed (the cluster is mixed), this half one line
+		// left; the box marks A's file-level change "f", leaving that line.
+		const { posts, user } = setup(
+			fileOf([
+				cut({ reviewedLines: [[1, 4]] }),
+				level("f"),
+				level("g", { state: "reviewed" }),
+			]),
+			[{ card: "A", part: A, onFinished }],
+		);
 		await user.click(inCard("A").getByRole("button", { name: "Expand file" }));
 		await inCard("A").findAllByRole("checkbox");
 		const box = inCard("A")
 			.getAllByRole("checkbox", { name: "Mark cluster reviewed" })
-			.find((b) => b.closest("[data-file-level]") === null);
+			.find((b) => {
+				// The file-level row's box: its nearest row naming "Renamed", no line.
+				let e = b.parentElement;
+				while (e && !e.textContent?.includes("Renamed")) e = e.parentElement;
+				return e !== null && !e.textContent?.includes("new 5");
+			});
 		expect(box).toBeDefined();
 		tick();
 		await user.click(box as HTMLElement);
-		await waitFor(() => expect(posts()).toHaveLength(1));
+		await waitFor(() =>
+			expect(posts()).toEqual([[{ key: "f", state: "reviewed" }]]),
+		);
 		expect(onFinished).not.toHaveBeenCalled();
+	});
+
+	it("forged pieces: Mark remaining writes nothing to another part's file-level change, nor past the cluster's lines", async () => {
+		const forged = partOf(
+			"A",
+			[
+				{ key: "cut", owns: [[2, 10]] },
+				{ key: "g", owns: [[0, 1]] },
+			],
+			["f"],
+		);
+		const { posts, user } = setup(fileOf([cut(), level("f"), level("g")]), [
+			{ card: "A", part: forged },
+		]);
+		await user.click(
+			inCard("A").getByRole("button", { name: "Mark remaining reviewed" }),
+		);
+		await waitFor(() =>
+			expect(posts()[0]).toEqual([
+				{ key: "cut", state: "unreviewed", reviewedLines: [[2, 4]] },
+				{ key: "f", state: "reviewed" },
+			]),
+		);
+	});
+
+	it("forged pieces: cross off the rest stays on the part's own lines", async () => {
+		const forged = partOf("A", [
+			{ key: "cut", owns: [[0, 9]] },
+			{ key: "g", owns: [[0, 1]] },
+		]);
+		const { posts, user } = setup(
+			fileOf([cut({ reviewedLines: [[0, 1]] }), level("g")]),
+			[{ card: "A", part: forged }],
+		);
+		await user.click(inCard("A").getByRole("button", { name: /^Cross off/ }));
+		await waitFor(() =>
+			expect(posts()[0]).toEqual([
+				{
+					key: "cut",
+					state: "unreviewed",
+					reviewedLines: [[0, 1]],
+					crossedLines: [[1, 4]],
+				},
+			]),
+		);
+	});
+
+	it("forged pieces: a range past the cluster, an empty piece and a piece of no cluster leave a finished part finished, its reset on its own lines", async () => {
+		const z = lines("z", { old: 30, removed: 0, new: 30, added: 1 });
+		const forged = partOf("A", [
+			{ key: "cut", owns: [[2, 10]] },
+			{ key: "z", owns: [] },
+			{ key: "nope", owns: [[0, 3]] },
+		]);
+		const { posts, user } = setup(
+			fileOf([cut({ reviewedLines: [[2, 4]] }), z]),
+			[{ card: "A", part: forged }],
+		);
+		expect(meter("A")).toHaveTextContent("2 / 2 lines");
+		expect(
+			cardEl("A").querySelector("header[data-finished]"),
+		).toBeInTheDocument();
+		expect(
+			inCard("A").queryByRole("button", { name: "Mark remaining reviewed" }),
+		).toBeNull();
+		const undo = inCard("A").getByRole("button", { name: "Unmark reviewed" });
+		await user.click(undo);
+		tick();
+		await user.click(undo);
+		await waitFor(() =>
+			expect(posts()[0]).toEqual([{ key: "cut", state: "unreviewed" }]),
+		);
+	});
+
+	it("a forged piece past the cluster's lines: the last box finishes the header with the card", async () => {
+		const onFinished = vi.fn();
+		const forged = partOf("A", [{ key: "cut", owns: [[0, 9]] }]);
+		const { posts, user } = setup(fileOf([cut({ reviewedLines: [[1, 4]] })]), [
+			{ card: "A", part: forged, onFinished },
+		]);
+		await user.click(inCard("A").getByRole("button", { name: "Expand file" }));
+		const box = await inCard("A").findByRole("checkbox", {
+			name: /cluster reviewed/,
+		});
+		tick();
+		await user.click(box);
+		expect(onFinished).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		expect(JSON.stringify(posts()[0])).not.toMatch(/9/);
+		await waitFor(() =>
+			expect(
+				cardEl("A").querySelector("header[data-finished]"),
+			).toBeInTheDocument(),
+		);
+	});
+
+	it("the header's +X -Y counts the part's lines, as its hover says", () => {
+		const mine = {
+			...partOf("A", [{ key: "cut", owns: [[0, 2]] }]),
+			added: 0,
+			removed: 2,
+		};
+		setup(fileOf([cut()], { additions: 40, deletions: 10 }), [
+			{ card: "A", part: mine },
+		]);
+		const count = inCard("A").getByTestId("change-count");
+		expect(count).toHaveTextContent("+0");
+		expect(count).toHaveTextContent("2");
+		expect(count).not.toHaveTextContent("40");
+		expect(count).not.toHaveTextContent("10");
+	});
+
+	it("with Ignore whitespace on, the card closes by what its header counts", async () => {
+		const ws = lines(
+			"ws",
+			{ old: 10, removed: 1, new: 10, added: 1 },
+			{ whitespaceOnly: true },
+		);
+		const wsHunks: FileHunks = {
+			newLineCount: 20,
+			hunks: [
+				...cutHunks.hunks,
+				{
+					oldStart: 9,
+					oldCount: 3,
+					newStart: 9,
+					newCount: 3,
+					lines: [ctx(9, 9), del(10, "ws"), add(10, "ws"), ctx(11, 11)],
+				},
+			],
+		};
+		const mine = partOf("A", [
+			{ key: "cut", owns: [[0, 2]] },
+			{ key: "ws", owns: [[0, 2]] },
+		]);
+		const run = async (ignore: boolean) => {
+			ignoreWhitespace.set(ignore);
+			const onFinished = vi.fn();
+			const { posts, user } = setup(
+				fileOf([cut(), ws]),
+				[{ card: "A", part: mine, onFinished }],
+				{},
+				{ hunks: wsHunks },
+			);
+			await user.click(
+				inCard("A").getByRole("button", { name: "Expand file" }),
+			);
+			const boxes = await inCard("A").findAllByRole("checkbox", {
+				name: "Mark cluster reviewed",
+			});
+			tick();
+			await user.click(boxes[0] as HTMLElement);
+			await waitFor(() =>
+				expect(posts()[0]).toEqual([
+					{ key: "cut", state: "unreviewed", reviewedLines: [[0, 2]] },
+				]),
+			);
+			const closed = onFinished.mock.calls.length;
+			cleanup();
+			vi.unstubAllGlobals();
+			return closed;
+		};
+		expect(await run(true)).toBe(1);
+		expect(await run(false)).toBe(0);
 	});
 
 	it("two quick marks on the two halves of one cluster store both", async () => {
@@ -532,6 +708,7 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		localStorage.clear();
+		ignoreWhitespace.reset();
 		resetShowInvisibles();
 		cleanup();
 		vi.unstubAllGlobals();
@@ -672,8 +849,15 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		expect(headerCount("B")).toBe(4);
 	});
 
-	it("open, a thread shows on the card whose part owns its line; a context line's on both cards that draw it; a file thread on all", async () => {
-		const { user } = show();
+	it("open, a thread shows on the card whose part owns its line; a context line's and the gap's on each card that draws them; a file thread on all; each card's closed count is what it shows open", async () => {
+		const { queryClient, user } = show();
+		await act(async () => {
+			queryClient.setQueryData(hunksQuery("r1", 0).queryKey, threeHunks);
+		});
+		await waitFor(() => expect(headerCount("U")).toBe(3));
+		const closed = Object.fromEntries(
+			["A", "B", "U"].map((card) => [card, headerCount(card)]),
+		);
 		for (const card of ["A", "B", "U"]) {
 			await user.click(
 				inCard(card).getByRole("button", { name: "Expand file" }),
@@ -690,11 +874,87 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		expect(onLine("A", 4)).toBe(true);
 		expect(onLine("B", 4)).toBe(true);
 		expect(onLine("U", 4)).toBe(false);
-		// The file thread: on every card.
+		// The gap between the hunks: every card draws it, so on each.
+		const inGap = (card: string) =>
+			inCard(card).queryByRole("button", {
+				name: /^1 comment on hidden lines? /,
+			}) !== null;
 		for (const card of ["A", "B", "U"]) {
-			expect(
-				inCard(card).getByRole("button", { name: /^1 comment on this file/ }),
-			).toBeInTheDocument();
+			expect(inGap(card)).toBe(true);
 		}
+		// The file thread: on every card.
+		const fileThread = (card: string) =>
+			inCard(card).queryByRole("button", {
+				name: /^1 comment on this file/,
+			}) !== null;
+		for (const card of ["A", "B", "U"]) {
+			expect(fileThread(card)).toBe(true);
+		}
+		// Each card's closed count equals the threads it shows open.
+		for (const card of ["A", "B", "U"]) {
+			const shown =
+				(fileThread(card) ? 1 : 0) +
+				(inGap(card) ? 1 : 0) +
+				[4, 5, 21].filter((n) => onLine(card, n)).length;
+			expect(shown).toBe(closed[card]);
+		}
+	});
+
+	it("before the hunks are in, a thread anchored on another commit counts on every card", async () => {
+		const earlier = "e".repeat(40);
+		const outdated = {
+			...thread("TO", 5),
+			outdated: true,
+			commit: earlier,
+		} as DiffThreads["threads"][number];
+		const conversation: AgentThread = {
+			id: "AO",
+			anchor: {
+				subject: "line",
+				path: "src/a.ts",
+				commit: earlier,
+				side: "RIGHT",
+				line: 5,
+				startSide: "RIGHT",
+				startLine: 5,
+			},
+			openedBy: "human",
+			at: "2026-01-01T00:00:00Z",
+			messages: [
+				{ id: "m1", by: "human", at: "2026-01-01T00:00:00Z", text: "Why?" },
+			],
+			resolved: false,
+			waiting: false,
+			unread: false,
+		};
+		const { queryClient } = setup(
+			fileOf([c1, c2, c3]),
+			[
+				{ card: "A", part: PA },
+				{ card: "B", part: PB },
+				{ card: "U", part: PU },
+			],
+			{
+				threads: { ...threads, threads: [...threads.threads, outdated] },
+				chapterOf,
+			},
+			{ hunks: threeHunks },
+		);
+		await act(async () => {
+			queryClient.setQueryData(agentThreadsQuery.queryKey, {
+				threads: [conversation],
+			});
+		});
+		// Line 5 is B's on the viewed head, not where these were made.
+		for (const card of ["A", "B", "U"]) {
+			await waitFor(() =>
+				expect(inCard(card).getByTestId("agent-bubble")).toHaveAccessibleName(
+					"1 agent thread in this file",
+				),
+			);
+		}
+		// The review thread counts as it does without a part (one more than the head's).
+		expect(headerCount("A")).toBe(3 + (headerCount("B") - 4));
+		expect(headerCount("U")).toBe(headerCount("B"));
 	});
 });

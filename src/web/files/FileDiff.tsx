@@ -17,6 +17,7 @@ import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
+	ownedPieces,
 	partFinishes,
 	partReset,
 	restLeft,
@@ -745,7 +746,23 @@ export function FileDiff(props: {
 	const card = props.card ?? fileCard(file.index);
 	// A card that shows a part (CAR-537): never in the since view, which
 	// shows the whole file as it does without one.
-	const part = props.since === undefined ? props.part : undefined;
+	// Its pieces as the part really owns them (ownedPieces: fail closed
+	// against a wrong or forged split): everything the card does with the
+	// part reads these, never the pieces as sent. Not again on a mark: the
+	// keys stand for the clusters' lines.
+	const sentPart = props.since === undefined ? props.part : undefined;
+	const partClusterKeys = file.clusters.map((c) => c.key).join("\n");
+	const partClusters = useRef(file.clusters);
+	partClusters.current = file.clusters;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `partClusterKeys` stands for the clusters' lines (read through the ref).
+	const part = useMemo<FilePart | undefined>(
+		() =>
+			sentPart && {
+				...sentPart,
+				pieces: ownedPieces(partClusters.current, sentPart.pieces),
+			},
+		[sentPart, partClusterKeys],
+	);
 	// The part as a file to count, read from the clusters shown (the
 	// pending marks overlaid): each piece's state from its own lines alone
 	// (pieceView, as the model's `counted`), then the file-level clusters
@@ -868,9 +885,6 @@ export function FileDiff(props: {
 	// A card that shows a part (CAR-537): which rows it draws, for its
 	// threads, once the hunks are in (DiffBody draws the same). Not again
 	// on a mark: the runs read the clusters' lines, not their marks.
-	const partClusterKeys = file.clusters.map((c) => c.key).join("\n");
-	const partClusters = useRef(file.clusters);
-	partClusters.current = file.clusters;
 	const partHunks = part ? hunkData?.hunks : undefined;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `partClusterKeys` stands for the clusters' lines (read through the ref).
 	const partSeen = useMemo<PartShown | null>(() => {
@@ -948,11 +962,12 @@ export function FileDiff(props: {
 		// does (CAR-218): it never closes while a counted unit is unmarked.
 		// A card that shows a part closes when the mark finishes the part
 		// (its own lines, read from the clusters shown), not the file.
+		// With "Ignore whitespace" on, as its header counts it (byClusters):
+		// whitespace-only pieces left don't keep it open, as without a part.
 		const closing =
 			expanded &&
 			(part
-				? partLeftNow() &&
-					partFinishes(file.clusters, part.pieces, part.whole, changes)
+				? partCloses(changes)
 				: (props.unitsFinish?.(changes) ??
 					finishes(shown.clusters, changes, sinceOnly)));
 		if (closing) {
@@ -1011,6 +1026,16 @@ export function FileDiff(props: {
 	const partLeftNow = () =>
 		part !== undefined &&
 		!partFinishes(file.clusters, part.pieces, part.whole, []);
+	const partCloses = (changes: StateChange[]) => {
+		if (!part) return false;
+		const counted = new Set(byClusters.clusters.map((c) => c.key));
+		const pieces = part.pieces.filter((p) => counted.has(p.key));
+		const whole = part.whole.filter((k) => counted.has(k));
+		return (
+			!partFinishes(file.clusters, pieces, whole, []) &&
+			partFinishes(file.clusters, pieces, whole, changes)
+		);
+	};
 	// In the since view the file's pieces that own no line of its clusters
 	// (gone, reverted, removed) are its too: the header's actions mark and
 	// reset them with the clusters (CAR-155), on the file's since mark.
@@ -1414,6 +1439,10 @@ export function FileDiff(props: {
 				return true;
 			}
 			if (t.subject === "file" || !t.anchor) return true;
+			// Anchored on another commit (outdated, or an agent conversation
+			// asked on an earlier one): its line number isn't the viewed
+			// head's, so it counts on every card until the hunks place it.
+			if (t.commit !== snapshotHead) return true;
 			return partMayShow(file.clusters, part, t.anchor.side, t.anchor.line);
 		});
 	};
@@ -1788,7 +1817,14 @@ export function FileDiff(props: {
 									</span>
 								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
-								<ChangeCount file={file} hover={summaryTrigger} />
+								<ChangeCount
+									file={
+										part
+											? { additions: part.added, deletions: part.removed }
+											: file
+									}
+									hover={summaryTrigger}
+								/>
 							</div>
 							{/* What happened since the compared patch set; a spinner
 							    while the engine computes (never no chips that read as
