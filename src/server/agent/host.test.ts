@@ -32,7 +32,10 @@ import type {
 	ReviewView,
 	Snapshot,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
+import type { ReviewChapters } from "../chapters/review.js";
 import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
+import { GitError } from "../git.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
 import {
@@ -81,6 +84,12 @@ const codeOf = (q: SessionQuestion | null | undefined) =>
 
 // Every git call the host makes, to prove an unsafe anchor makes none.
 const gitCalls = vi.hoisted(() => [] as string[][]);
+// The guide as the host reads it, counted: a refused token never reads it.
+vi.mock("../chapters/guide.js", async (importOriginal) => {
+	const m = await importOriginal<typeof import("../chapters/guide.js")>();
+	return { ...m, chaptersGuide: vi.fn(m.chaptersGuide) };
+});
+
 vi.mock("../git.js", async (importOriginal) => {
 	const real = await importOriginal<typeof import("../git.js")>();
 	return {
@@ -509,6 +518,8 @@ describe("AgentHost with a session joined through MCP", () => {
 		stop: ReturnType<typeof vi.fn<(ms: number) => Promise<void>>>;
 		detach: ReturnType<typeof vi.fn<() => Promise<void>>>;
 		holdsAgent: ReturnType<typeof vi.fn<() => boolean>>;
+		touched: ReturnType<typeof vi.fn<() => void>>;
+		chaptersTurn: ReturnType<typeof vi.fn<() => void>>;
 	};
 	/** The runner's gate: true while the ACP buddy must stay off. */
 	let acpOff: () => boolean;
@@ -686,6 +697,8 @@ describe("AgentHost with a session joined through MCP", () => {
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
 			pastLimit: vi.fn(() => false),
+			touched: vi.fn<() => void>(),
+			chaptersTurn: vi.fn<() => void>(),
 			skills: () => undefined,
 		};
 		acpSeen = undefined;
@@ -4150,6 +4163,407 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 			expect(t.waiting).toBe(false);
 			expect(host.join.handedOut()).toBeNull();
+		});
+	});
+
+	describe("tool calls and the timers, chapters calls and the status (CAR-536)", () => {
+		let clock: number;
+		/** The host on a clock `clock` (real timers: only the presence reads it). */
+		const clocked = async () => {
+			await host.close();
+			clock = Date.parse("2026-12-15T10:00:00.000Z");
+			host = make(() => clock);
+		};
+		/** A spawned agent admitted and attached: its token. */
+		const spawnedToken = async (): Promise<string> => {
+			const secret = "S".repeat(43);
+			const { request } = host.join.admit(
+				{ name: "fake-acp", machine: "devbox", harness: "1.0.0" },
+				secret,
+			);
+			const o = await host.join.outcome(request, 0, secret);
+			return (o as { token: string }).token;
+		};
+
+		it("a tool call with the joined token restarts the busy window; a replaced agent's grace token doesn't", async () => {
+			await clocked();
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			// The spawned agent's call moves the runner's limit, not the join's window.
+			const toolCalled = vi.spyOn(host.join, "toolCalled");
+			expect(await host.sessionAllowed(spawned)).toBe(true);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect(toolCalled).not.toHaveBeenCalled();
+			// Approve replaces it: its token lives on only in its grace.
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect((await host.status()).state).toBe("busy");
+			clock += 20_000;
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			expect(await host.sessionAllowed(spawned)).toBe(true);
+			expect(await host.sessionAllowed("nope")).toBe(false);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect(toolCalled).not.toHaveBeenCalled();
+			// Its window still runs from the hand-out.
+			clock += JOIN.busyMs - 20_000;
+			expect((await host.status()).state).toBe("away");
+			// The joined session's call: busy again, for a whole window.
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect(toolCalled).toHaveBeenCalledTimes(1);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect((await host.status()).state).toBe("busy");
+			clock += JOIN.busyMs - 1;
+			expect((await host.status()).state).toBe("busy");
+			clock += 1;
+			expect((await host.status()).state).toBe("away");
+		});
+
+		it("the status says splitting from the turn's first chapters call until its reply", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			const before = await host.status();
+			expect(before.answering?.thread).toBe(x.id);
+			expect(before.splitting).toBeUndefined();
+			host.noteChaptersCall(token);
+			const during = await host.status();
+			expect(during.answering?.thread).toBe(x.id);
+			expect(during.splitting).toBe(true);
+			// An invited session's call: the spawned agent's runner isn't told.
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Split.",
+			});
+			const after = await host.status();
+			expect(after.answering).toBeUndefined();
+			expect(after.splitting).toBeUndefined();
+		});
+
+		it("a spawned agent's chapters call marks its runner's turn, and the status says splitting while it answers", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const base = runner.status;
+			runner.status = async () => ({
+				...(await base()),
+				state: "busy",
+				answering: { thread: x.id, text: "", activity: [] },
+			});
+			expect((await host.status()).splitting).toBeUndefined();
+			host.noteChaptersCall(spawned);
+			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id },
+				splitting: true,
+			});
+			// The runner no longer says it answers (its hand-out ended): none.
+			runner.status = base;
+			expect((await host.status()).splitting).toBeUndefined();
+		});
+
+		it("a chapters call with no question held marks nothing", async () => {
+			const token = await approve();
+			host.noteChaptersCall(token);
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect((await host.status()).splitting).toBeUndefined();
+			const x = await host.open({ clientId: "c1", text: "Why?", span });
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("the next question on the same thread starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: first?.replyTo as string,
+				text: "Split.",
+			});
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const second = await host.sessionNext(token);
+			expect(second?.thread).toBe(x.id);
+			expect(second?.replyTo).not.toBe(first?.replyTo);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("`next` again on the held question keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id },
+				splitting: true,
+			});
+		});
+
+		it("a message added to the held thread keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const second = await host.sessionNext(token);
+			expect(second?.thread).toBe(x.id);
+			expect(second?.replyTo).not.toBe(first?.replyTo);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id, asked: second?.replyTo },
+				splitting: true,
+			});
+		});
+
+		it("a message added to a spawned agent's held thread keeps it, on the host and the runner alike", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const base = runner.status;
+			runner.status = async () => ({
+				...(await base()),
+				state: "busy",
+				answering: { thread: x.id, text: "", activity: [] },
+			});
+			host.noteChaptersCall(spawned);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			// The runner is told the same thread again: it keeps its hand and
+			// its chapters turn (runner-turn.test.ts pins that side).
+			expect(runner.handed).toHaveBeenLastCalledWith(x.id);
+			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect((await host.status()).splitting).toBe(true);
+			runner.status = base;
+		});
+
+		it("a question handed back and handed out again starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			// No status read between the release and the next hand-out.
+			host.join.release(x.id);
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("a session that replaces the one that marked it starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const first = await approve();
+			const q1 = await host.sessionNext(first);
+			host.noteChaptersCall(first);
+			expect((await host.status()).splitting).toBe(true);
+			// Another session is approved; no status read until it holds the
+			// same question (same thread, same asked).
+			const second = await approve();
+			const q2 = await host.sessionNext(second);
+			expect(q2?.thread).toBe(x.id);
+			expect(q2?.replyTo).toBe(q1?.replyTo);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("a grace token's chapters call marks nothing for the new session's question", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			host.noteChaptersCall(spawned);
+			host.noteChaptersCall("nope");
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The live token's call marks it.
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a replaced agent's chapters call with its grace token marks nothing for the new agent's question (CAR-536)", async () => {
+			const reads: string[] = [];
+			const set = vi.fn(async () => ({
+				stored: true,
+				chapters: [],
+				lines: { placed: 0, total: 0 },
+				unplaced: [],
+				twice: [],
+				unmatched: [],
+				faults: [],
+			}));
+			sessionExtra = {
+				chapters: {
+					read: async () => {
+						reads.push("read");
+						return { head: { commit: "h", patchset: null }, split: null };
+					},
+					set,
+					revision: async () => "",
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			// Answered as today's tools answer a grace token: refused, nothing
+			// done, the guide file never read.
+			const guideReads = vi.mocked(chaptersGuide).mock.calls.length;
+			await expect(host.sessionChaptersGuide(spawned)).rejects.toBeInstanceOf(
+				SessionTokenError,
+			);
+			expect(vi.mocked(chaptersGuide).mock.calls.length).toBe(guideReads);
+			await expect(
+				host.sessionSetChapters(spawned, {
+					head: "h",
+					overview: "",
+					flow: [],
+					chapters: [],
+				}),
+			).rejects.toBeInstanceOf(SessionTokenError);
+			expect(set).not.toHaveBeenCalled();
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The read alone marks nothing; the live agent's guide call does.
+			await host.sessionChapters(token);
+			expect(reads).toEqual(["read"]);
+			expect((await host.status()).splitting).toBeUndefined();
+			await host.sessionChaptersGuide(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("chaptersRev is left out while git can't read the ref, and any other failure fails the status (CAR-536)", async () => {
+			let fail: Error = new GitError("fatal: bad object in /home/someone/repo");
+			sessionExtra = {
+				chapters: {
+					revision: async () => {
+						throw fail;
+					},
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const s = await host.status();
+			expect(s).not.toHaveProperty("chaptersRev");
+			expect(s.state).toBeDefined();
+			fail = new Error("a bug");
+			await expect(host.status()).rejects.toThrow("a bug");
+		});
+
+		it("a session with no chapters answers unavailable, and marks nothing (CAR-536)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			await expect(host.sessionChapters(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			await expect(host.sessionChaptersGuide(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			expect((await host.status()).splitting).toBeUndefined();
+			expect((await host.status()).chaptersRev).toBeUndefined();
+		});
+
+		it("a delivered question gone before `next`: the session's tool calls don't keep it answering", async () => {
+			await clocked();
+			const token = await approve();
+			const lease = host.join.watcher(token);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			// Nothing waits by the time the session calls next.
+			expect(await host.sessionNext(token)).toBeNull();
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect((await host.status()).state).toBe("busy");
+			clock += 1;
+			expect((await host.status()).state).toBe("away");
+		});
+
+		it("a replaced session's `next` that finds none leaves the new session's delivery alone", async () => {
+			await clocked();
+			const first = await approve();
+			// Its next is held in the read.
+			let reached = () => {};
+			const inRead = new Promise<void>((r) => {
+				reached = r;
+			});
+			let release = () => {};
+			const hold = new Promise<void>((r) => {
+				release = r;
+			});
+			vi.spyOn(store, "read").mockImplementationOnce(async () => {
+				reached();
+				await hold;
+				return [];
+			});
+			let done = false;
+			const next = host.sessionNext(first).finally(() => {
+				done = true;
+			});
+			await inRead;
+			// Another session replaces it; its watcher delivers and closes.
+			const second = await approve();
+			const lease = host.join.watcher(second);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			expect(done).toBe(false);
+			release();
+			expect(await next).toBeNull();
+			// The new session's delivery still counts for its tool calls.
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(second)).toBe(true);
+			clock += 1;
+			expect((await host.status()).state).toBe("busy");
+		});
+
+		it("after a restart an invited session's chapters calls mark nothing until `next` hands the question back", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.close();
+			host = make();
+			expect((await host.status()).splitting).toBeUndefined();
+			// Its hand-out didn't survive the restart: a chapters call before
+			// its next marks nothing, and it doesn't read as answering.
+			host.noteChaptersCall(token);
+			const early = await host.status();
+			expect(early.splitting).toBeUndefined();
+			expect(early.answering).toBeUndefined();
+			expect(early.state).not.toBe("busy");
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
 		});
 	});
 });

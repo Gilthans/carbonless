@@ -155,8 +155,11 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 		// CAR-373 moved the fold (patch sets now from foldLegacy over the
 		// events that aren't old marks): the same summary, no bump. CAR-443
 		// added foldProgress's verdicts and its unchecked set (marks only,
-		// never the patch set chosen): no bump.
-		sources: "33481427677d66ee80d9f01c4bda81174f644214c1eea527f913eee39e9e43da",
+		// never the patch set chosen): no bump. CAR-536's chapters events
+		// (dropped as unknown before) neither reach the progress fold
+		// (orderEvents drops them) nor count as activity: the same summary,
+		// no bump.
+		sources: "c3a3f898ea8090a07446fbdad4931c484c14d144f7f9e5faabe99f201b1c08d9",
 	};
 
 	it("what summary reads hasn't changed since SUMMARY_VERSION was set", () => {
@@ -183,6 +186,9 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 			fn(started, "progressSummary"),
 			fn(reviews, "reviewCreated"),
 			fn(events, "isActivity"),
+			// What isActivity and orderEvents leave out (CAR-536).
+			slice(events, "const CHAPTERS_TYPES", ";\n"),
+			slice(events, "export const isChaptersEvent", ";\n"),
 			fn(events, "parseEventLines"),
 			// parseEvent's common checks and the two events summary reads.
 			slice(events, "function parseEvent(", "switch (raw.type)"),
