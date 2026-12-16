@@ -9,8 +9,20 @@ import { orderedRows, rowKey } from "../../shared/displayOrder";
 import { editLayout, fileLayout, type StoredLayout } from "../../shared/layout";
 import { size } from "../../shared/lineRanges";
 import { markdownBlocks } from "../../shared/markdownBlocks";
-import { lineRuns, type SincePiece } from "../../shared/pieces";
-import type { DiffLine, FileHunks, Snapshot } from "../../shared/types";
+import {
+	lineRuns,
+	type SincePiece,
+	sincePieceChanges,
+	sinceUnits,
+} from "../../shared/pieces";
+import { sinceProgress } from "../../shared/rereview/sinceProgress";
+import type {
+	ClusterView,
+	DiffLine,
+	FileHunks,
+	SinceMark,
+	Snapshot,
+} from "../../shared/types";
 import { matchDisplayHunk, SPLIT_CELLS } from "../../shared/whitespace";
 import { hunkView } from "../../web/files/whitespace";
 import { buildSnapshot, MARKDOWN_CUT_MAX_BYTES } from "../diff/snapshot";
@@ -550,6 +562,133 @@ describe("a Markdown file's since view: pieces cut at its blocks (CAR-167)", () 
 		expect(entry?.markdownBlocks).toBeUndefined();
 		expect(hunks.markdownBlocks).toBeUndefined();
 		expect(shown).toEqual([["-- one", "-- two", "+- one!", "+- two!"]]);
+	});
+});
+
+describe("a Markdown file's since view counts its changed paragraphs' lines, as the same text as .txt does (CAR-556)", () => {
+	// Every third paragraph edited by PS1, all of it reviewed there; PS2
+	// edits those paragraphs again. The since view's units are what every
+	// count reads (progress bar, file header, tree row: sinceUnits), in
+	// Rendered and Text alike: each paragraph's old and new line.
+	const paras = (edit: string) =>
+		Array.from({ length: 12 }, (_, i) =>
+			edit && i % 3 === 0 ? `Para ${i + 1} ${edit}.` : `Para ${i + 1} stays.`,
+		);
+	const doc = (edit: string) => `# Long\n\n${paras(edit).join("\n\n")}\n`;
+	let r: GitFixture;
+	let a: Snapshot;
+	let b: Snapshot;
+	beforeAll(async () => {
+		r = createGitFixture([
+			{ message: "base", files: { "d.md": doc(""), "d.txt": doc("") } },
+			{
+				message: "ps1",
+				files: { "d.md": doc("edited"), "d.txt": doc("edited") },
+			},
+			{
+				message: "ps2",
+				files: { "d.md": doc("edited again"), "d.txt": doc("edited again") },
+			},
+		]);
+		const [b0, h1, h2] = r.shas as [string, string, string];
+		a = await buildSnapshot(r.path, b0, h1);
+		b = await buildSnapshot(r.path, b0, h2);
+	});
+	afterAll(() => r.cleanup());
+
+	async function answerOf() {
+		const states = new Map<string, StateEntry>();
+		for (const f of a.files) {
+			for (const c of f.clusters) states.set(c.key, { state: "reviewed" });
+		}
+		const since: SincePatchset = {
+			number: 1,
+			revision: a.revision,
+			mergeBase: a.base,
+			head: a.head,
+			startedAt: 0,
+			since: null,
+			shape: null,
+			baseBranch: "main",
+			interdiff: null,
+			snapshot: a,
+			states,
+			layouts: new Map(),
+		};
+		const target = { ...b, baseBranch: "main" };
+		const traced = await traceRereview(r.path, since, [], target);
+		return answerRereview(traced, since, [], target).answer;
+	}
+
+	it("each paragraph changed since is two lines to read in the .md, as in the .txt; marking one's block moves the lines", async () => {
+		const answer = await answerOf();
+		const md = answer.files.find((f) => f.path === "d.md");
+		const txt = answer.files.find((f) => f.path === "d.txt");
+		expect(md?.markdownBlocks).toBe(true);
+		expect(txt?.markdownBlocks).toBeUndefined();
+		// The head's clusters, none marked on it yet.
+		const views = new Map<number, ClusterView[]>(
+			b.files.map((f, i) => [
+				i,
+				f.clusters.map((c) => ({ ...c, state: "unreviewed" as const })),
+			]),
+		);
+		const linesOf = (
+			file: typeof md,
+			marks: SinceMark[] | undefined = undefined,
+		) =>
+			sinceProgress(
+				sinceUnits(
+					file ? [file] : [],
+					answer.from,
+					(i) => views.get(i) ?? [],
+					marks,
+				),
+			).lines;
+		// Four paragraphs, each its old line and its new one.
+		expect(linesOf(md)).toEqual({ total: 8, reviewed: 0, crossedOff: 0 });
+		expect(linesOf(txt)).toEqual(linesOf(md));
+
+		// A tick on the first paragraph's block: the piece's own line on its
+		// cluster, the compared patch set's line on the file's since mark.
+		const piece = md?.pieces?.[0] as SincePiece;
+		const index = md?.index as number;
+		const cluster = views
+			.get(index)
+			?.find((c) => c.key === piece.key) as ClusterView;
+		const changes = sincePieceChanges(
+			cluster,
+			piece,
+			undefined,
+			answer.from,
+			"d.md",
+		);
+		const marks: SinceMark[] = [];
+		for (const ch of changes) {
+			if (ch.sinceMark) {
+				marks.push(ch.sinceMark);
+				continue;
+			}
+			views.set(
+				index,
+				(views.get(index) ?? []).map((c) =>
+					c.key === ch.key
+						? {
+								...c,
+								state: ch.state,
+								...(ch.reviewedLines
+									? { reviewedLines: ch.reviewedLines }
+									: {}),
+							}
+						: c,
+				),
+			);
+		}
+		expect(linesOf(md, marks)).toEqual({
+			total: 8,
+			reviewed: 2,
+			crossedOff: 0,
+		});
 	});
 });
 
