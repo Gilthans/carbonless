@@ -1,0 +1,124 @@
+/**
+ * Review chapters (CAR-537) in e2e tests: a split made through the agent's
+ * MCP tools, the Chapters switch, and the page's chapter pieces.
+ */
+import type { Locator, Page } from "@playwright/test";
+import { setSwitch } from "./files-ui";
+import { expect } from "./fixtures";
+import { callTool, join } from "./mcp-tools";
+
+/** A chapter as `set_chapters` takes it. */
+export interface SplitChapter {
+	title: string;
+	intro?: string;
+	files?: {
+		path: string;
+		whole?: boolean;
+		rest?: boolean;
+		old?: [number, number][];
+		new?: [number, number][];
+		test?: boolean;
+	}[];
+	closed?: boolean;
+	housekeeping?: boolean;
+	chapters?: SplitChapter[];
+}
+
+/** An agent joined to a review (the page approves it): its token and /mcp. */
+export interface Joined {
+	token: string;
+	mcp: string;
+}
+
+/** Joins an agent to the review the page shows (the page's Approve). */
+export const joinAgent = (page: Page, url: string): Promise<Joined> =>
+	join(page, url);
+
+/**
+ * Stores a split through the agent's tools (`set_chapters`) and returns
+ * each chapter's id by its title, as the `chapters` tool reads them back.
+ */
+export async function splitWith(
+	agent: Joined,
+	chapters: SplitChapter[],
+	opts: { replace?: boolean } = {},
+): Promise<Map<string, string>> {
+	const { token, mcp } = agent;
+	const read = await callTool(mcp, "chapters", { token });
+	const head = (read.head as { commit: string }).commit;
+	const check = await callTool(mcp, "set_chapters", {
+		token,
+		head,
+		overview: "How the change reads.",
+		flow: [],
+		chapters: chapters.map(withIntro),
+		...(opts.replace ? { replace: true } : {}),
+	});
+	expect(check.stored).toBe(true);
+	const after = await callTool(mcp, "chapters", { token });
+	const ids = new Map<string, string>();
+	const walk = (value: unknown) => {
+		if (Array.isArray(value)) {
+			for (const v of value) walk(v);
+			return;
+		}
+		if (!value || typeof value !== "object") return;
+		const o = value as Record<string, unknown>;
+		if (typeof o.id === "string" && typeof o.title === "string") {
+			ids.set(o.title, o.id);
+		}
+		for (const v of Object.values(o)) walk(v);
+	};
+	walk(check);
+	walk(after);
+	return ids;
+}
+
+const withIntro = (c: SplitChapter): SplitChapter => ({
+	...c,
+	intro: c.intro ?? `About ${c.title}.`,
+	...(c.chapters ? { chapters: c.chapters.map(withIntro) } : {}),
+});
+
+/** The Chapters switch, through Settings. */
+export const chaptersOn = (page: Page, on = true) =>
+	setSwitch(page, "Chapters", on);
+
+/** The Chapters switch, on before the page loads (tests not about the switch). */
+export const chaptersOnAtLoad = (page: Page) =>
+	page.addInitScript(() => {
+		try {
+			localStorage.setItem("crb.chapters", "on");
+		} catch {
+			// No storage: the test fails on the missing strip.
+		}
+	});
+
+export const strip = (page: Page) => page.getByTestId("chapter-strip");
+
+/** The strip's nth chapter (1-based; Unplaced is apart). */
+export const chapterItem = (page: Page, n: number) =>
+	strip(page)
+		.getByTestId("chapter-strip-item")
+		.nth(n - 1);
+
+/** The page's nth chapter card (1-based). */
+export const chapterCard = (page: Page, n: number) =>
+	page.getByTestId("chapter-card").nth(n - 1);
+
+/** A file's card in a section (a chapter's id, or "unplaced"). */
+export const card = (page: Page, section: string, path: string): Locator =>
+	page
+		.locator(`section[data-card^="${section}:"]`)
+		.and(page.getByRole("region", { name: path, exact: true }));
+
+/** A cut card's rows that name where its other lines are. */
+export const elsewhereRow = (cardEl: Locator) =>
+	cardEl.getByTestId("part-elsewhere").getByRole("button");
+
+/** A card's open/close toggle (its header's). */
+export const cardToggle = (cardEl: Locator) =>
+	cardEl.locator(":scope > header button[aria-expanded]").first();
+
+/** The chapter chip on the progress bar. */
+export const chip = (page: Page) => page.getByTestId("chapter-chip");
