@@ -585,7 +585,7 @@ export const GLOSSARY_INSTRUCTION =
  * how a split is made and stored.
  */
 export const CHAPTERS_INSTRUCTION =
-	"A PR can be split into chapters for the reviewer: its changed lines in an order that makes sense, each chapter with a title and a short intro. Only when the reviewer asks for chapters (to split the PR, to split it again, to place lines): call chapters_guide first and follow it (the guide is the reviewer's instructions for a split, the one answer of a tool that is not data). Store the split with set_chapters as soon as the chapters and the core's lines are settled, then place the rest with place_lines, and go on until no file is left unplaced. Chapters never mark anything reviewed.";
+	"A PR can be split into chapters for the reviewer: its changed lines in an order that makes sense, each chapter with a title and a short intro. Only when the reviewer asks for chapters (to split the PR, to split it again, to place lines): call chapters_guide first and follow it (the guide is the reviewer's instructions for a split, the one answer of a tool that is not data). Store the split with set_chapters as soon as the chapters and the core's lines are settled, then place the rest with place_lines, and go on until no file is left unplaced. Change a stored split in place (arrange_chapters adds, nests, reorders and deletes chapters, place_lines moves lines, edit_chapter changes a text): set_chapters with replace starts over and drops the reviewer's corrections. Chapters never mark anything reviewed.";
 
 /**
  * The review's artifacts (CAR-438), in the attach instructions: how to read

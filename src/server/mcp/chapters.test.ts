@@ -505,6 +505,28 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		expect(check.chapters.map((c) => c.lines)).toEqual([2, 3]);
 	});
 
+	it("arrange_chapters changes a kept chapter's title and intro, and the same text changes nothing", async () => {
+		const a = await joined();
+		const { chapters } = await setSplit(a);
+		const [c1, c2] = chapters.map((c) => c.id);
+		const arranged = await a.ok<Check>("arrange_chapters", {
+			head: pr.head(),
+			chapters: [
+				{ id: c2, title: "Read this first", intro: "Now first." },
+				{ id: c1, title: "The first edit" },
+			],
+		});
+		expect(arranged.chapters.map((c) => [c.id, c.title])).toEqual([
+			[c2, "Read this first"],
+			[c1, "The first edit"],
+		]);
+		const view = await a.ok<View>("chapters");
+		expect(view.split?.chapters.map((c) => [c.id, c.title, c.intro])).toEqual([
+			[c2, "Read this first", "Now first."],
+			[c1, "The first edit", "Line 2 of `a.txt:2`."],
+		]);
+	});
+
 	it("edit_chapter and arrange_chapters answer the split's outline, a new chapter's id in it", async () => {
 		const a = await joined();
 		const { chapters } = await setSplit(a);
@@ -674,6 +696,23 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		for (const name of ["chapters_guide", "chapters"] as const) {
 			expect(described.get(name)).toBe(CHAPTERS_TOOLS[name]);
 		}
+		// What the real-agent trial asked for: the line numbers named, a
+		// kept chapter's texts, and how to change a split in place.
+		const set = described.get("set_chapters") ?? "";
+		expect(set).toContain(
+			"(the file's own line numbers, both ends included: new in the file at the head, old in the file at the merge base, the numbers diff's hunk headers count from;",
+		);
+		expect(set).not.toContain("as diff shows them");
+		expect(set).toContain(
+			"gives every chapter a new id (to change a stored split, use place_lines, edit_chapter and arrange_chapters)",
+		);
+		const arrange = described.get("arrange_chapters") ?? "";
+		expect(arrange).toContain(
+			"each {id, title?, intro?, closed?, housekeeping?, chapters?: its subchapters}; a title or intro on a chapter you keep changes that text; an item with no id is a new chapter",
+		);
+		expect(CHAPTERS_INSTRUCTION).toContain(
+			"Change a stored split in place (arrange_chapters adds, nests, reorders and deletes chapters, place_lines moves lines, edit_chapter changes a text): set_chapters with replace starts over and drops the reviewer's corrections. Chapters never mark anything reviewed.",
+		);
 	});
 
 	it("both attach instructions carry CHAPTERS_INSTRUCTION", async () => {
