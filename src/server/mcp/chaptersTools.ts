@@ -25,6 +25,8 @@ import type {
 export const LIST_CUT = 50;
 /** How many of a side's ranges an unmatched entry's echo carries. */
 const RANGES_ECHOED = 3;
+/** How many of a side's ranges an unplaced row of a check carries: lines still to place, which an agent uses. */
+const RANGES_LEFT = 20;
 /** How many characters of an unmatched entry's path its echo carries. */
 const PATH_ECHOED = 200;
 
@@ -65,9 +67,9 @@ function escapedText(text: string): string {
 	});
 }
 
-/** An entry's side as sent: its first ranges and how many. */
+/** An entry's or a row's side: its first ranges and how many; none for a side with no range. */
 function side(name: "old" | "new", ranges: unknown): Record<string, unknown> {
-	if (!Array.isArray(ranges)) return {};
+	if (!Array.isArray(ranges) || ranges.length === 0) return {};
 	return {
 		[name]: ranges.slice(0, RANGES_ECHOED),
 		[`${name}Ranges`]: ranges.length,
@@ -95,19 +97,61 @@ function echoUnmatched(u: Unmatched) {
 	};
 }
 
-const cleanTwice = (t: Twice): Twice => ({ ...t, path: cleanPath(t.path) });
+/**
+ * A row two chapters take, echoed cut as an unmatched entry is: the store
+ * lists every range both take, and one file of 2,000 changed runs named
+ * whole in 11 chapters answered 2.3 MB. The counts say how many lines.
+ */
+const echoTwice = (t: Twice) => ({
+	path: cleanPath(t.path),
+	chapters: t.chapters,
+	...(t.fileChange ? { fileChange: true as const } : {}),
+	...side("old", t.old),
+	...side("new", t.new),
+});
+
+/** A side of an unplaced row: its first RANGES_LEFT ranges, with its count only when cut. */
+function leftSide(
+	name: "old" | "new",
+	ranges: [number, number][] | undefined,
+): Record<string, unknown> {
+	if (!ranges) return {};
+	return ranges.length > RANGES_LEFT
+		? {
+				[name]: ranges.slice(0, RANGES_LEFT),
+				[`${name}Ranges`]: ranges.length,
+			}
+		: { [name]: ranges };
+}
+
+/**
+ * An unplaced row of a check: a file placed in part carries the ranges it
+ * has left, so a file of thousands of runs left is cut (24 KB a call
+ * otherwise). `lines`, `whole` and `fileChange` stay as they are.
+ */
+function unplacedRow(f: FileLines) {
+	const { old, new: added, ...rest } = f;
+	return {
+		...rest,
+		path: cleanPath(f.path),
+		...leftSide("old", old),
+		...leftSide("new", added),
+	};
+}
 
 /**
  * A check as every writer answers it: no `started` (the host's), each
- * list cut to its first LIST_CUT, every count exact. The split is
- * complete when `counts.unplaced` is 0.
+ * list cut to its first LIST_CUT, every count exact, and each row cut
+ * (an unmatched entry and a twice row to a few ranges, an unplaced row
+ * to RANGES_LEFT a side), so every writer's answer is bounded whatever
+ * the PR. The split is complete when `counts.unplaced` is 0.
  */
 interface CheckAnswer {
 	stored: boolean;
 	chapters: { id: string; number?: string; title: string; lines: number }[];
 	lines: { placed: number; total: number };
-	unplaced: FileLines[];
-	twice: Twice[];
+	unplaced: ReturnType<typeof unplacedRow>[];
+	twice: ReturnType<typeof echoTwice>[];
 	unmatched: ReturnType<typeof echoUnmatched>[];
 	faults: string[];
 	counts: {
@@ -130,8 +174,8 @@ function checkAnswer(check: ChaptersCheck): CheckAnswer {
 			lines: c.lines,
 		})),
 		lines: { placed: check.lines.placed, total: check.lines.total },
-		unplaced: cut(check.unplaced).map(cleanFile),
-		twice: cut(check.twice).map(cleanTwice),
+		unplaced: cut(check.unplaced).map(unplacedRow),
+		twice: cut(check.twice).map(echoTwice),
 		unmatched: cut(check.unmatched).map(echoUnmatched),
 		faults: cut(check.faults).map(plain),
 		counts: {
@@ -174,7 +218,7 @@ function outlineAnswer(view: ChaptersView): CheckAnswer {
 			placed: split?.lines.placed ?? 0,
 			total: split?.lines.total ?? 0,
 		},
-		unplaced: cut(unplaced).map(cleanFile),
+		unplaced: cut(unplaced).map(unplacedRow),
 		twice: [],
 		unmatched: [],
 		faults: [],
@@ -245,12 +289,12 @@ export function chaptersRefusal(error: ChaptersRefusedError): string {
 	const { twice, unmatched, faults, counts } = checkAnswer(check);
 	const parts: string[] = [];
 	if (counts.twiceFiles > 0) {
+		const files = plural(counts.twiceFiles, "file", "files");
+		// File-level rows alone (a binary file, a mode): no line to count.
 		parts.push(
-			`${plural(counts.twiceLines, "line", "lines")} in ${plural(
-				counts.twiceFiles,
-				"file",
-				"files",
-			)} given to more than one chapter`,
+			counts.twiceLines > 0
+				? `${plural(counts.twiceLines, "line", "lines")} in ${files} given to more than one chapter`
+				: `${files} given to more than one chapter`,
 		);
 	}
 	if (counts.unmatched > 0) {

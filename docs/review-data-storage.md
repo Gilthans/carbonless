@@ -1834,9 +1834,13 @@ events stamped after the tip's:
 reviewer asks and never mark anything; none writes a mark. Each takes a
 strict object: an unknown key is refused, never ignored. A schema error,
 for every crb tool, names its first 20 issues and how many more. The four
-writers' answers are bounded: a list (unplaced files, `twice`, unmatched
-entries, faults) carries its first 50 with exact counts beside it, and an
-unmatched entry is echoed cut (a few ranges, a capped path), never whole.
+writers' answers are bounded whatever the PR: a list (unplaced files,
+`twice`, unmatched entries, faults) carries its first 50 with exact counts
+beside it, and each row is cut too. An unmatched entry and a `twice` row
+carry the first 3 ranges of a side with the side's count (an entry's path
+capped), never the whole; an unplaced row carries the first 20 ranges of
+a side, with the count when that side was cut (`chapters` answers every
+range).
 `edit_chapter` and `arrange_chapters` answer the split's outline;
 `chapters` gives the whole split. `chapters` reads the review's head only
 (its latest patch set once it has one) and says `head.newer` when the PR
