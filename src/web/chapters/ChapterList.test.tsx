@@ -137,6 +137,16 @@ describe("ChapterList", () => {
 		expect(onClose).toHaveBeenCalledTimes(2);
 	});
 
+	it("on desktop the popover is 26rem wide at most (never wider than the viewport), and a title wraps to two lines rather than truncating at one", () => {
+		show(CH1);
+		const list = screen.getByRole("dialog", { name: "Chapters" });
+		expect(list).toHaveClass("w-[min(26rem,calc(100vw-2rem))]");
+		for (const title of screen.getAllByTestId("chapter-list-title")) {
+			expect(title).toHaveClass("line-clamp-2");
+			expect(title).not.toHaveClass("truncate");
+		}
+	});
+
 	it("on a phone: a bottom sheet, modal, with Close", async () => {
 		phone();
 		const { onClose } = show(CH1);

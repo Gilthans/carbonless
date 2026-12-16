@@ -4,6 +4,7 @@ import type { ClusterView, FileView } from "../../shared/types";
 import {
 	type FilePart,
 	nextUnread,
+	pageParts,
 	pageSections,
 	splitModel,
 	UNPLACED,
@@ -337,6 +338,28 @@ describe("splitModel", () => {
 		expect(m.chapters[0]?.progress.files.total).toBe(2);
 		expect(pageSections(m, A1)).toEqual([]);
 		expect(pageSections(m, UNPLACED)).toEqual([]);
+	});
+
+	it("a page's parts are every section's: a chapter whose lines are all in subchapters still has them (its top card's size)", () => {
+		const m = splitModel(
+			split([
+				chapter(A, [], {
+					chapters: [
+						chapter(A1, [{ path: "src/a.ts", new: [[10, 13]] }]),
+						chapter(A2, [
+							{ path: "src/a.ts", old: [[10, 12]], new: [[31, 33]] },
+						]),
+					],
+				}),
+			]),
+			[a()],
+		);
+		const parts = pageParts(m, A);
+		expect(parts.map((p) => p.chapter)).toEqual([A1, A2]);
+		expect(parts.reduce((n, p) => n + p.lines, 0)).toBe(
+			m.chapters[0]?.progress.lines.total,
+		);
+		expect(pageParts(m, A1)).toEqual([]);
 	});
 
 	it("a subchapter's parts never show on another chapter's page; housekeeping is last", () => {

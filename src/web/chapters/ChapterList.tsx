@@ -1,7 +1,8 @@
 /**
  * The chapter list (CAR-537, spec "The chip", mockups section 2): All,
  * every chapter with its progress, and the sections of the page shown, a
- * dot on the one on screen. A popover under the chip on desktop, a bottom
+ * dot on the one on screen. A popover under what opened it (the chip or
+ * the strip's list button; its parent places it) on desktop, a bottom
  * sheet on a phone (the pattern of Settings.tsx). Mounted while open:
  * Escape, a click outside (the backdrop on a phone) or a pick closes it.
  */
@@ -62,7 +63,7 @@ export function ChapterList(props: {
 				? document.activeElement
 				: null;
 		return () => {
-			if (opener?.isConnected) opener.focus();
+			if (opener?.isConnected) opener.focus({ preventScroll: true });
 		};
 	}, []);
 
@@ -75,7 +76,7 @@ export function ChapterList(props: {
 		(
 			d.querySelector<HTMLElement>("[aria-current=page]") ??
 			d.querySelector<HTMLElement>("ul button")
-		)?.focus();
+		)?.focus({ preventScroll: true });
 		return () => {
 			if (d.open && typeof d.close === "function") d.close();
 		};
@@ -142,7 +143,7 @@ export function ChapterList(props: {
 			className={
 				phone
 					? "m-0 mt-auto max-h-[85dvh] w-full max-w-none overflow-y-auto rounded-t-2xl border-t border-edge bg-surface p-0 text-ink shadow-sheet backdrop:bg-canvas/70 backdrop:backdrop-blur-[2px]"
-					: "absolute top-full left-0 z-40 m-0 mt-1 max-h-[70vh] w-80 overflow-y-auto rounded-lg border border-edge bg-surface p-0 text-ink shadow-float"
+					: "absolute top-full left-0 z-40 m-0 mt-1 max-h-[70vh] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-edge bg-surface p-0 text-ink shadow-float"
 			}
 		>
 			{/* No heading (mockups 407 and 410): the dialog is named by its
@@ -267,7 +268,12 @@ function Row(props: {
 					{props.number}
 				</span>
 			)}
-			<span className="min-w-0 flex-1 truncate">{props.children}</span>
+			<span
+				data-testid="chapter-list-title"
+				className="line-clamp-2 min-w-0 flex-1 break-words"
+			>
+				{props.children}
+			</span>
 			{props.percent && (
 				<span className="shrink-0 text-xs text-muted tabular-nums">
 					{pagePercent(props.progress, props.unit)}%

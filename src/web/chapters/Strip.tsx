@@ -44,7 +44,7 @@ const ROW =
 	"flex h-12 min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain py-1";
 
 const ITEM =
-	"flex h-10 min-w-10 shrink-0 flex-col justify-center gap-1 rounded-md px-2 text-sm text-ink-soft hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:bg-overlay aria-[current=page]:text-ink";
+	"flex h-10 min-w-10 shrink-0 flex-col justify-center gap-1 rounded-md px-2 text-sm hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:bg-overlay";
 
 export function Strip(props: {
 	state: ChaptersState;
@@ -286,18 +286,21 @@ function Item(props: {
 	children: ReactNode;
 }) {
 	return (
-		<Tooltip content={props.tip} describe={false}>
+		// The current item shows its whole title: no tip repeating it (the
+		// one open when it became current closes).
+		<Tooltip content={props.tip} describe={false} dismissKey={props.current}>
 			{(trigger) => (
 				<button
 					type="button"
-					{...trigger}
+					{...(props.current ? {} : trigger)}
 					aria-label={props.name}
 					aria-current={props.current ? "page" : undefined}
 					data-testid={props.testId}
 					data-done={props.done || undefined}
 					data-warn={props.warn || undefined}
 					onClick={props.onClick}
-					className={`${ITEM} ${props.warn ? "text-warn" : ""} ${props.current ? "" : "max-w-56"}`}
+					// Unplaced keeps the warning colour, current or not.
+					className={`${ITEM} ${props.warn ? "text-warn" : props.current ? "text-ink" : "text-ink-soft"} ${props.current ? "" : "max-w-56"}`}
 				>
 					{props.children}
 					<Meter

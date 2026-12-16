@@ -16,11 +16,14 @@ import {
 } from "./chapters-ui";
 import {
 	clicksReady,
+	expectNoPageOverflow,
 	fileAction,
 	fileSection,
 	marksReady,
 	marksStored,
 	progress,
+	unitPicker,
+	withTree,
 } from "./files-ui";
 import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
@@ -352,6 +355,13 @@ test.describe("on crb's own serve", () => {
 		const second = id(ids, "Second");
 		await open(`chapter=${core}`);
 		await expect(page.getByTestId("chapter-card")).toHaveCount(3);
+		// The top card counts the whole chapter, its subchapters' lines too.
+		await expect(chapterCard(page, 1)).toContainText("+2");
+		await expect(chapterCard(page, 1)).toContainText("−2");
+		await expect(
+			chapterCard(page, 1).getByTestId("chapter-card-count"),
+		).toHaveText("0 / 4 lines");
+		await expect(chapterCard(page, 2)).toContainText("+1");
 		expect(await pageCards(page)).toEqual([
 			`${first}:src/a.ts`,
 			`${second}:src/a.ts`,
@@ -363,6 +373,43 @@ test.describe("on crb's own serve", () => {
 		await cardToggle(two).click();
 		await expect(cardToggle(two)).toHaveAttribute("aria-expanded", "true");
 		await expect(cardToggle(one)).toHaveAttribute("aria-expanded", "false");
+		// The address names the file; a reload opens the file's first card.
+		await expect(page).toHaveURL(/[?&]path=src%2Fa\.ts/);
+		await page.reload();
+		await expect(cardToggle(one)).toHaveAttribute("aria-expanded", "true");
+		await expect(cardToggle(two)).toHaveAttribute("aria-expanded", "false");
+	});
+
+	test("on a chapter's page the open card names its file in the address and the tree, a reload reopens it, and one card is open at a time", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO);
+		const core = id(ids, "Core");
+		await open(`chapter=${core}`);
+		const b = card(page, core, "src/b.ts");
+		const a = card(page, core, "src/a.ts");
+		const opened = page.locator(
+			'section[data-card] > header button[aria-expanded="true"]',
+		);
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "true");
+		await expect(page).toHaveURL(/[?&]path=src%2Fb\.ts/);
+		await cardToggle(a).click();
+		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "false");
+		await expect(opened).toHaveCount(1);
+		await expect(page).toHaveURL(/[?&]path=src%2Fa\.ts/);
+		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+		await withTree(page, async (tree) => {
+			await expect(
+				tree.getByRole("button", { name: /\ba\.ts\b.*\bopened\b/ }),
+			).toBeVisible();
+		});
+		await page.reload();
+		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "false");
+		await expect(opened).toHaveCount(1);
 	});
 
 	test("finishing a chapter's last file shows the foot; Next opens the next unread chapter on its first unread file; with nothing left it opens Final Verdict", async ({
@@ -532,14 +579,20 @@ test.describe("on crb's own serve", () => {
 		const without: number[] = [];
 		for (const w of widths) without.push(await sized(w));
 		await chaptersOn(page);
+		// All with the chip (and "to read" when a patch set was read
+		// before: it needs a push, G2's tests).
+		await expect(chip(page)).toHaveAccessibleName(/^All, /);
+		const allWithChip: number[] = [];
+		for (const w of widths) allWithChip.push(await sized(w));
 		await chapterItem(page, 1).click();
 		await expect(page).toHaveURL(new RegExp(`chapter=${id(ids, long)}`));
 		await expect(chip(page)).toBeVisible();
 		const withChip: number[] = [];
 		for (const w of widths) withChip.push(await sized(w));
 		console.log(
-			`bar heights (${test.info().project.name}) at ${widths.join(", ")} px: without ${without.join(", ")}, with ${withChip.join(", ")}`,
+			`bar heights (${test.info().project.name}) at ${widths.join(", ")} px: without ${without.join(", ")}, All with the chip ${allWithChip.join(", ")}, with ${withChip.join(", ")}`,
 		);
+		expect(allWithChip).toEqual(without);
 		expect(withChip).toEqual(without);
 	});
 
@@ -575,5 +628,160 @@ test.describe("on crb's own serve", () => {
 				() => (window as unknown as { __xss?: number }).__xss,
 			),
 		).toBeUndefined();
+	});
+
+	test("with the switch off the address's chapter is never written back: leave for Overview and come back, the page is All", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO, {
+			off: true,
+		});
+		await open(`chapter=${id(ids, "Core")}`);
+		await expect(fileSection(page, "src/a.ts")).toBeVisible();
+		await lines13(page);
+		await page.getByRole("link", { name: "Overview" }).first().click();
+		await expect(page).not.toHaveURL(/\/files/);
+		const written: string[] = [];
+		page.on("framenavigated", (frame) => {
+			if (frame === page.mainFrame()) written.push(frame.url());
+		});
+		await page.getByRole("link", { name: "Files changed" }).first().click();
+		await expect(page).toHaveURL(/\/files/);
+		await expect(fileSection(page, "src/a.ts")).toBeVisible();
+		await lines13(page);
+		await expect(strip(page)).toHaveCount(0);
+		expect(written.filter((u) => /[?&]chapter=/.test(u))).toEqual([]);
+	});
+
+	test("nothing on the bar moves when the split lands or the page changes: the unit picker keeps its place", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const long = "A chapter title of about sixty characters, to fill the chip";
+		const { open } = await withSplit({ page, pr, agentCrb }, [
+			{ ...(TWO[0] as SplitChapter), title: long },
+			TWO[1] as SplitChapter,
+		]);
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		await page.route(isChaptersRead, async (route) => {
+			await held;
+			await route.continue();
+		});
+		const left = async () => (await unitPicker(page).boundingBox())?.x;
+		await open("", false);
+		await expect(page.getByTestId("chapter-chip-loading")).toBeVisible();
+		const lefts = [await left()];
+		release();
+		await expect(chip(page)).toHaveAccessibleName(/^All, /);
+		lefts.push(await left());
+		await chapterItem(page, 2).click();
+		await expect(chip(page)).toHaveAccessibleName(/^2 Rest, /);
+		lefts.push(await left());
+		await chapterItem(page, 1).click();
+		await expect(chip(page)).toHaveAccessibleName(/^1 A chapter title/);
+		lefts.push(await left());
+		console.log(
+			`picker left (${test.info().project.name}): skeleton, All, short, long: ${lefts.join(", ")}`,
+		);
+		expect(lefts[0]).toBeDefined();
+		expect(lefts).toEqual(lefts.map(() => lefts[0]));
+	});
+
+	test("the chapter list opens under what opened it, inside the viewport, without scrolling the page; Escape gives focus back", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(
+			test.info().project.name === "phone",
+			"a phone's list is the bottom sheet",
+		);
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO);
+		await open(`chapter=${id(ids, "Core")}`);
+		await expect(chip(page)).toHaveAccessibleName(/^1 Core, /);
+		const list = page.getByTestId("chapter-list");
+		const opener = strip(page).getByRole("button", {
+			name: "All chapters",
+			exact: true,
+		});
+		for (const from of [chip(page), opener]) {
+			const scrollY = await page.evaluate(() => window.scrollY);
+			await from.click();
+			await expect(list).toBeVisible();
+			const at = await from.boundingBox();
+			const box = await list.boundingBox();
+			const view = page.viewportSize();
+			if (!at || !box || !view) throw new Error("no box");
+			console.log(
+				`list (${await from.getAttribute("aria-label")}): opener ${JSON.stringify(at)}, list ${JSON.stringify(box)}`,
+			);
+			expect(Math.abs(box.y - (at.y + at.height))).toBeLessThanOrEqual(8);
+			expect(Math.abs(box.x - at.x)).toBeLessThanOrEqual(8);
+			expect(box.x).toBeGreaterThanOrEqual(0);
+			expect(box.y).toBeGreaterThanOrEqual(0);
+			expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+			expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+			expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+			await page.keyboard.press("Escape");
+			await expect(list).toHaveCount(0);
+			await expect(from).toBeFocused();
+		}
+	});
+
+	test("on a phone a chapter card's title has its own row: a short one is one line, a long one at most three and wider than half the card", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(
+			test.info().project.name !== "phone",
+			"the phone's layout of the card",
+		);
+		const long = "Fifty-two characters of a title, wrapped by its word"; // 52
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, [
+			{
+				title: long,
+				chapters: [
+					{ title: "Web app", files: [A3] },
+					{ title: "Second", files: [A15] },
+				],
+			},
+			{
+				title: "Rest",
+				files: [whole("src/b.ts"), whole("src/c.ts"), whole("src/d.ts")],
+			},
+		]);
+		expect(long).toHaveLength(52);
+		await page.setViewportSize({ width: 360, height: 740 });
+		await open(`chapter=${id(ids, long)}`);
+		await expect(page.getByTestId("chapter-card")).toHaveCount(3);
+		const titleBox = (n: number) =>
+			chapterCard(page, n)
+				.getByTestId("chapter-card-title")
+				.evaluate((el) => {
+					const r = el.getBoundingClientRect();
+					const card = el.closest("section")?.getBoundingClientRect();
+					const line = Number.parseFloat(getComputedStyle(el).lineHeight);
+					return {
+						lines: Math.round(r.height / line),
+						width: r.width,
+						card: card?.width ?? 0,
+					};
+				});
+		const top = await titleBox(1);
+		const web = await titleBox(2);
+		console.log(
+			`card titles at ${page.viewportSize()?.width} px: ${JSON.stringify({ top, web })}`,
+		);
+		expect(web.lines).toBe(1);
+		expect(top.lines).toBeLessThanOrEqual(3);
+		expect(top.width).toBeGreaterThan(top.card / 2);
+		await expectNoPageOverflow(page);
 	});
 });

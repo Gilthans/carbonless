@@ -127,8 +127,11 @@ export function ChapterCard(props: {
 						<ChevronDownIcon aria-hidden />
 					)}
 				</button>
+				{/* On a phone the title takes the first row after the fold
+				    control (wrapping between words), the counts and the
+				    progress the second; desktop keeps one row. */}
 				<Heading
-					className={`flex min-w-0 flex-1 items-center gap-2 font-semibold ${warn ? "text-warn" : ""}`}
+					className={`flex min-w-0 flex-1 items-center gap-2 font-semibold ${phone ? "basis-[calc(100%-3rem)]" : ""} ${warn ? "text-warn" : ""}`}
 				>
 					{!chapter && <AlertIcon size={14} aria-hidden />}
 					{chapter?.housekeeping && <ToolsIcon size={14} aria-hidden />}
@@ -147,7 +150,9 @@ export function ChapterCard(props: {
 						</Icon>
 					)}
 				</Heading>
-				<span className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
+				<span
+					className={`flex shrink-0 items-center gap-2 text-xs tabular-nums ${phone ? "pl-12" : ""}`}
+				>
 					<span className="text-add-ink">+{count(sz.added)}</span>
 					<span className="text-del-ink">−{count(sz.removed)}</span>
 					{sz.testLines > 0 && (
@@ -164,7 +169,7 @@ export function ChapterCard(props: {
 					role="progressbar"
 					aria-label={`${name} progress`}
 					aria-valuetext={words}
-					className="flex w-32 shrink-0 flex-col justify-center gap-1 pr-2 text-xs text-muted tabular-nums"
+					className={`flex shrink-0 flex-col justify-center gap-1 pr-2 text-xs text-muted tabular-nums ${phone ? "min-w-32 flex-1" : "w-32"}`}
 				>
 					<span data-testid="chapter-card-count" className="flex items-center">
 						{progress.clusters.total === 0 || shown === 0

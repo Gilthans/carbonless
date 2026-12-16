@@ -522,6 +522,14 @@ export function pageSections(model: SplitModel, page: string): Section[] {
 }
 
 /**
+ * Every part a page shows, its subchapters' too: what its top card
+ * counts (its size, as its progress), whether or not the chapter has
+ * rows of its own.
+ */
+export const pageParts = (model: SplitModel, page: string): FilePart[] =>
+	pageSections(model, page).flatMap((s) => s.parts);
+
+/**
  * The next page with something left after `page`, in the strip's order,
  * wrapping, Unplaced included; undefined when nothing is left in the PR.
  * `left` says whether a part has something left: by default `fileLeft` of

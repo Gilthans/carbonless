@@ -109,7 +109,7 @@ describe("ProgressBar's lead", () => {
 		);
 	});
 
-	it("a long title gives way before the bar wraps: the chip truncates and caps its width, and its group may shrink", () => {
+	it("a long title gives way before the bar wraps: the chip fills its slot of one width per breakpoint and truncates, and its group may shrink", () => {
 		render(
 			<ProgressBar
 				progress={progress}
@@ -131,8 +131,14 @@ describe("ProgressBar's lead", () => {
 		expect(group).toHaveClass("shrink", "min-w-0");
 		expect(group).not.toHaveClass("shrink-0");
 		const chip = screen.getByTestId("chapter-chip");
-		// On a phone the bar has its own row: only from sm up does the chip share it.
-		expect(chip).toHaveClass("shrink", "min-w-0", "sm:max-w-[min(16rem,20vw)]");
+		// One slot width per breakpoint (the number's on a phone, the cap
+		// from sm up), whatever the title: nothing on the bar moves.
+		expect(chip.parentElement).toHaveClass(
+			"w-20",
+			"shrink-0",
+			"sm:w-[min(16rem,20vw)]",
+		);
+		expect(chip).toHaveClass("w-full", "min-w-0");
 		expect(screen.getByTestId("chapter-chip-title")).toHaveClass(
 			"truncate",
 			"min-w-0",

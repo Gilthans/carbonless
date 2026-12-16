@@ -56,7 +56,7 @@ import {
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
-import { CHIP_HEIGHT, ChapterChip } from "../chapters/ChapterChip";
+import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
 import { ChapterList } from "../chapters/ChapterList";
 import { FileChapterChips } from "../chapters/FileChapterChips";
@@ -64,6 +64,7 @@ import {
 	type FilePart,
 	nextUnread,
 	pageSections,
+	pageParts as partsOfPage,
 	UNPLACED,
 } from "../chapters/model";
 import { findChapter } from "../chapters/names";
@@ -1038,8 +1039,15 @@ export function FilesPage() {
 	/** The card `key` names, when it is still the one keyOf names. */
 	const cardOfKey = (key: string | null): CardId | null => {
 		if (!data || key === null) return null;
-		const card = key.slice(key.lastIndexOf(":") + 1) as CardId;
-		return keyOf(card) === key ? card : null;
+		// A card's id may hold a colon (a part's `<section>:<file>`): take
+		// what follows the snapshot's own prefix, never the last colon.
+		for (const revision of [data.revision, artRevision]) {
+			const prefix = `${revision}:`;
+			if (revision === undefined || !key.startsWith(prefix)) continue;
+			const card = key.slice(prefix.length) as CardId;
+			if (keyOf(card) === key) return card;
+		}
+		return null;
 	};
 	const latest = session?.patchsets.at(-1)?.number ?? null;
 	// An earlier patch set opens as reviewed: its marks are locked.
@@ -1081,7 +1089,8 @@ export function FilesPage() {
 		data,
 		since: sinceView.since !== null,
 	});
-	const choice = usePage(chapters, active);
+	// With the switch off the address's chapter is neither read nor written.
+	const choice = usePage(chapters, active && chapters.kind !== "off");
 	const model = chapters.kind === "ready" ? chapters.model : null;
 	// A chapter named while its split is on its way: the page waits (a
 	// skeleton), never All's files nor an empty page (principle 8).
@@ -1882,7 +1891,9 @@ export function FilesPage() {
 		const target = shownCards
 			? arrivalCard(shownCards, data?.files ?? [], left, startsFoldedOf)
 			: null;
-		requestAnimationFrame(() => {
+		let ran = false;
+		const frame = requestAnimationFrame(() => {
+			ran = true;
 			const strip = document.querySelector('[data-testid="chapter-strip"]');
 			const stripShown =
 				strip !== null && strip.getBoundingClientRect().bottom > appHeader;
@@ -1895,6 +1906,13 @@ export function FilesPage() {
 			if (target.first) openOnly(target.card);
 			else openAlone(target.card, false);
 		});
+		// Another page (or none) before the frame: it never runs for this
+		// one, which counts as not arrived at.
+		return () => {
+			if (ran) return;
+			cancelAnimationFrame(frame);
+			if (arrivedAt.current === pageKey) arrivedAt.current = was;
+		};
 	}, [active, pageKey]);
 	const openPath =
 		data && openIndex !== null
@@ -2725,8 +2743,11 @@ export function FilesPage() {
 		() => (model && page !== null ? pageProgress(model, page, ignoreWs) : null),
 		[model, page, ignoreWs],
 	);
-	const [listOpen, setListOpen] = useState(false);
-	const openList = useCallback(() => setListOpen(true), []);
+	// The chapter list opens under what opened it: the chip, or the strip's
+	// list button (the foot's All chapters opens it under the chip).
+	const [listOpen, setListOpen] = useState<"chip" | "strip" | null>(null);
+	const openList = useCallback(() => setListOpen("chip"), []);
+	const openStripList = useCallback(() => setListOpen("strip"), []);
 	const { go } = choice;
 	const goChapter = useCallback(
 		(to: string, section?: string) => go(to, section ? { section } : {}),
@@ -2882,7 +2903,18 @@ export function FilesPage() {
 		);
 	};
 	const sections = model && page !== null ? pageSections(model, page) : [];
-	const pageParts = sections.flatMap((s) => s.parts);
+	// The top card counts the whole page (its size, as its progress).
+	const pageParts = model && page !== null ? partsOfPage(model, page) : [];
+	const chapterList = model && (
+		<ChapterList
+			model={model}
+			page={page}
+			here={here}
+			unit={unit}
+			onPage={(to, section) => go(to, section ? { section } : {})}
+			onClose={() => setListOpen(null)}
+		/>
+	);
 	const pageBody = pageWaits ? (
 		<section
 			aria-label="Loading the chapter"
@@ -2904,7 +2936,7 @@ export function FilesPage() {
 				? null
 				: chapterSection(
 						page,
-						[],
+						pageParts,
 						pageCount?.progress ?? reviewProgress([]),
 						false,
 					)}
@@ -2997,16 +3029,19 @@ export function FilesPage() {
 												</FindFloat>
 											)}
 											{/* Chapters (CAR-537): between the graph and the bar, scrolling away with the graph. */}
-											<Strip
-												state={chapters}
-												page={page}
-												unit={unit}
-												onPage={(to) => choice.go(to)}
-												onList={openList}
-												onFullDiff={() =>
-													pickedComparison.setBase({ kind: "branch" })
-												}
-											/>
+											<div className="relative">
+												<Strip
+													state={chapters}
+													page={page}
+													unit={unit}
+													onPage={(to) => choice.go(to)}
+													onList={openStripList}
+													onFullDiff={() =>
+														pickedComparison.setBase({ kind: "branch" })
+													}
+												/>
+												{listOpen === "strip" && chapterList}
+											</div>
 											<ProgressBar
 												ref={bar}
 												progress={
@@ -3037,14 +3072,16 @@ export function FilesPage() {
 															page={page}
 															onOpen={openList}
 															unit={unit}
-														/>
+														>
+															{listOpen === "chip" && chapterList}
+														</ChapterChip>
 													) : chapters.kind === "loading" ? (
 														<span
 															role="status"
 															aria-busy="true"
 															aria-label="Loading chapters"
 															data-testid="chapter-chip-loading"
-															className={`flex ${CHIP_HEIGHT} w-20 shrink-0 items-center`}
+															className={`flex ${CHIP_HEIGHT} ${CHIP_SLOT} items-center`}
 														>
 															<SkeletonBar className="h-3 w-full" />
 														</span>
@@ -3386,18 +3423,6 @@ export function FilesPage() {
 											)}
 											{active && <MoveBar />}
 											<LayoutToast />
-											{listOpen && model && (
-												<ChapterList
-													model={model}
-													page={page}
-													here={here}
-													unit={unit}
-													onPage={(to, section) =>
-														go(to, section ? { section } : {})
-													}
-													onClose={() => setListOpen(false)}
-												/>
-											)}
 											<FilesAddress
 												active={active}
 												landed={landed}

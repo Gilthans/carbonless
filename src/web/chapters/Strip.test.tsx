@@ -141,6 +141,45 @@ describe("Strip", () => {
 		expect(unplaced.querySelector(".text-ok")).not.toBeNull();
 	});
 
+	it("Unplaced keeps the warning colour as the current item", () => {
+		show(ready(), UNPLACED);
+		const unplaced = screen.getByTestId("chapter-strip-unplaced");
+		expect(unplaced).toHaveAttribute("aria-current", "page");
+		expect(unplaced).toHaveClass("text-warn");
+		expect(unplaced).not.toHaveClass("text-ink");
+		expect(unplaced).not.toHaveClass("text-ink-soft");
+	});
+
+	it("the current item, its whole title shown, has no tip; one open when it became current closes", async () => {
+		const user = userEvent.setup();
+		const view = show(ready(), null);
+		const item = () => screen.getByRole("button", { name: /^2 Panel/ });
+		// Focused from the keyboard, as a click focuses it: the tip shows.
+		for (let i = 0; i < 10 && document.activeElement !== item(); i++)
+			await user.tab();
+		expect(item()).toHaveFocus();
+		// The tip repeats the name, so it is aria-hidden: found by its role's attribute.
+		const tip = () => document.querySelector('[role="tooltip"]:not([hidden])');
+		expect(tip()).toHaveTextContent("Panel");
+		view.rerender(
+			<Strip
+				state={ready()}
+				page={CH2}
+				unit="lines"
+				onPage={view.onPage}
+				onList={view.onList}
+				onFullDiff={view.onFullDiff}
+			/>,
+		);
+		expect(tip()).toBeNull();
+		await user.unhover(item());
+		await user.hover(item());
+		await user.tab();
+		await user.tab({ shift: true });
+		expect(item()).toHaveFocus();
+		expect(tip()).toBeNull();
+	});
+
 	it("a finished chapter is a tick and its number; the current one shows its whole title", () => {
 		show(ready({ reviewed: ["k1", "t1"] }), CH2);
 		const done = screen.getByRole("button", { name: "1 Routes, reviewed" });

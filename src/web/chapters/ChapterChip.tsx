@@ -5,6 +5,7 @@
  * unit picker's, so the bar's height never changes for it.
  */
 import { AlertIcon, BookIcon, TriangleDownIcon } from "@primer/octicons-react";
+import type { ReactNode } from "react";
 import type { Progress } from "../../shared/types";
 import type { Unit } from "../files/unit";
 import { Tooltip } from "../Tooltip";
@@ -15,6 +16,13 @@ import { chapterName, progressWords } from "./names";
 /** The picker's own height (ProgressBar's UnitPicker): the chip adds none. */
 export const CHIP_HEIGHT = "h-7 pointer-coarse:h-10";
 
+/**
+ * The chip's slot, one width per breakpoint (the number's on a phone, the
+ * chip's cap on desktop): the chip fills it, as its skeleton does, so
+ * nothing on the bar moves when the split lands or the page changes.
+ */
+export const CHIP_SLOT = "w-20 shrink-0 sm:w-[min(16rem,20vw)]";
+
 export function ChapterChip(props: {
 	model: SplitModel;
 	/** A top-level chapter's id, UNPLACED, or null for All. */
@@ -22,6 +30,8 @@ export function ChapterChip(props: {
 	onOpen: () => void;
 	/** The bar's unit, for the chip's accessible name (lines by default). */
 	unit?: Unit;
+	/** Drawn under the chip (the chapter list it opened). */
+	children?: ReactNode;
 }) {
 	const { model, page } = props;
 	const phone = !useMedia(NOT_PHONE);
@@ -45,41 +55,51 @@ export function ChapterChip(props: {
 	const label = `${name}, ${progressWords(progress, unit)} · all chapters`;
 	const tip = `${name} · the bar counts this · all chapters`;
 	return (
-		<Tooltip content={tip} describe={false}>
-			{(trigger) => (
-				<button
-					type="button"
-					{...trigger}
-					aria-label={label}
-					aria-haspopup="dialog"
-					data-chapter-chip
-					data-testid="chapter-chip"
-					onClick={props.onOpen}
-					className={`flex ${CHIP_HEIGHT} max-w-64 min-w-0 shrink sm:max-w-[min(16rem,20vw)] items-center gap-1 rounded-lg border border-agent-edge bg-agent px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-w-10 pointer-coarse:text-base`}
-				>
-					{page === UNPLACED ? (
-						<AlertIcon size={14} aria-hidden className="shrink-0 text-warn" />
-					) : (
-						<BookIcon
+		<span className={`relative flex ${CHIP_SLOT}`}>
+			<Tooltip content={tip} describe={false}>
+				{(trigger) => (
+					<button
+						type="button"
+						{...trigger}
+						aria-label={label}
+						aria-haspopup="dialog"
+						data-chapter-chip
+						data-testid="chapter-chip"
+						onClick={props.onOpen}
+						className={`flex ${CHIP_HEIGHT} w-full min-w-0 items-center gap-1 rounded-lg border border-agent-edge bg-agent px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-w-10 pointer-coarse:text-base`}
+					>
+						{page === UNPLACED ? (
+							<AlertIcon size={14} aria-hidden className="shrink-0 text-warn" />
+						) : (
+							<BookIcon
+								size={14}
+								aria-hidden
+								className="shrink-0 text-agent-ink"
+							/>
+						)}
+						{chapter?.number && (
+							<span className="shrink-0 font-semibold tabular-nums">
+								{chapter.number}
+							</span>
+						)}
+						{!(phone && chapter?.number) && (
+							<span
+								data-testid="chapter-chip-title"
+								className="min-w-0 truncate"
+							>
+								{chapter ? chapter.title : name}
+							</span>
+						)}
+						<TriangleDownIcon
 							size={14}
 							aria-hidden
-							className="shrink-0 text-agent-ink"
+							className="ml-auto shrink-0"
 						/>
-					)}
-					{chapter?.number && (
-						<span className="shrink-0 font-semibold tabular-nums">
-							{chapter.number}
-						</span>
-					)}
-					{!(phone && chapter?.number) && (
-						<span data-testid="chapter-chip-title" className="min-w-0 truncate">
-							{chapter ? chapter.title : name}
-						</span>
-					)}
-					<TriangleDownIcon size={14} aria-hidden className="shrink-0" />
-				</button>
-			)}
-		</Tooltip>
+					</button>
+				)}
+			</Tooltip>
+			{props.children}
+		</span>
 	);
 }
 
