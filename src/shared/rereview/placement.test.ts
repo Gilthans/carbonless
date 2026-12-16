@@ -2355,6 +2355,53 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 		});
 	}
 
+	it("an edit in another hunk of the block settles a tie for the run inside it (CAR-563)", () => {
+		// f2's `value16a`, `value17a` and `t.Parallel()` move up within
+		// f2, `value19a` edited in a hunk of its own; a new g1002 holds a
+		// copy of the same three lines. Before CAR-563 the two runs tied
+		// (ambiguous: all three `rewritten`). The edit at home counts
+		// against the copy's run only (its image isn't the edit), so the
+		// run inside f2 wins and the threads are placed: the check is not
+		// one-way past `carries` (trace.ts `editedInBlock`). From the
+		// review's differential hunt over the move draws (seed 42).
+		const draw: MoveDraw = {
+			functions: [
+				[-1, 1, 0, -1],
+				[-1, 0, -1],
+				[-1, -1, -1, -1, 0, -1],
+				[-1, -1, -1, -1, -1],
+				[-1, -1, 1, 0, -1],
+				[-1, 4, 1],
+			],
+			edits: [16, 44],
+			sizes: [1, 1, 0],
+			dropNeighbour: [true, true, false],
+			deleted: [1],
+			move: { fn: 2, at: 2, k: 3, to: 2 },
+			drop: null,
+			decoys: ["second-block"],
+			slots: [7, 4, 1, 1],
+		};
+		expect({
+			17: placedIn(draw, 17),
+			18: placedIn(draw, 18),
+			19: placedIn(draw, 19),
+		}).toEqual({
+			17: "changed 9 moved",
+			18: "changed 10 moved",
+			19: "changed 11 moved",
+		});
+		const saved = { ...TUNING };
+		try {
+			for (const nudge of [{}, ...nudges]) {
+				Object.assign(TUNING, saved, nudge);
+				check(draw);
+			}
+		} finally {
+			Object.assign(TUNING, saved);
+		}
+	});
+
 	for (const nudge of nudges) {
 		it(`with ${JSON.stringify(nudge)}`, () => {
 			const saved = { ...TUNING };
@@ -2715,6 +2762,69 @@ describe("an edit out of order in its hunk reads as the same edit in order (CAR-
 			`edits out of order, 160 functions: ${best} µs against ${ref} µs for four of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
+	});
+
+	it("a moved function eight times as long costs about eight of the eighth (CAR-563)", () => {
+		// A function moved whole below another: four threads on it, each
+		// move search asking, for every line of its run, whether the line
+		// stayed edited in another hunk of its block. Each block is read
+		// once per diff (trace.ts `Blocks`): read once per line of every
+		// run, 320 lines cost about twice eight of 40 (measured: 1.7-2.1x,
+		// against 0.6-0.9x memoized).
+		const file = (n: number) => {
+			const body = Array.from(
+				{ length: n },
+				(_, i) => `\tvalue${i} := compute${i}(input${i}, option${i})`,
+			);
+			const fn = ["func moved() {", ...body, "}", ""];
+			const old = ["package p", "", ...fn, ...G("g")];
+			const now = ["package p", "", ...G("g"), ...fn];
+			const hunks = [
+				h(3, fn.length, 2, 0),
+				h(old.length, 0, now.length - fn.length + 1, fn.length),
+			];
+			const threads = [0, 1, 2, 3].map((q) => 4 + Math.floor((q * n) / 4));
+			return { old, now, hunks, threads };
+		};
+		const small = file(40);
+		// Below `g`: every line as many down as `g` is long.
+		const shift = G("g").length;
+		expect(
+			placements(small.old, small.now, small.hunks, small.threads),
+		).toEqual(
+			Object.fromEntries(
+				small.threads.map((l) => [l, `changed ${l + shift} moved`]),
+			),
+		);
+		const run = (x: ReturnType<typeof file>) => () => {
+			const bd = createLineMapper(x.hunks);
+			const oldLineText = (p: { line: number }) => x.old[p.line - 1] ?? null;
+			const newLineText = (p: { line: number }) => x.now[p.line - 1] ?? null;
+			for (const line of x.threads) {
+				placeThread(
+					input({
+						anchor: at(line),
+						diffs: {
+							ac: IDENTITY,
+							bd,
+							cd: IDENTITY,
+							oldLineText,
+							newLineCount: { LEFT: x.now.length, RIGHT: x.now.length },
+						},
+						newLineText,
+					}),
+					() => x.now.length,
+				);
+			}
+		};
+		const big = file(320);
+		const { best, ref, ratio } = bestCpuRatio(run(big), () => {
+			for (let i = 0; i < 8; i++) run(small)();
+		});
+		console.info(
+			`a moved function of 320 lines: ${best} µs against ${ref} µs for eight of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
+		);
+		expect(ratio).toBeLessThan(1.5);
 	});
 });
 

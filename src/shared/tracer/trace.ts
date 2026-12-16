@@ -229,6 +229,8 @@ interface Memo {
 	/** Each hunk's index in `bd.hunks`. */
 	index?: Map<MapHunk, number>;
 	partners: Map<number, Partner>;
+	/** `editedInBlock`'s per-line and per-block answers (made when first needed). */
+	blocks?: Blocks;
 }
 
 /** A run of joined hunks: its first and last index, its pairing, its texts. */
@@ -1043,70 +1045,205 @@ function editedOutOfOrder(
 const BLOCK_MAX_LINES = 400;
 const BLOCK_MAX_HUNKS = 40;
 
+/** An added line `editedInBlock` may read as an edited version. */
+interface BlockAdd {
+	line: number;
+	hunk: MapHunk;
+	region: Exclude<Region, "unknown">;
+	j: number;
+}
+
 /**
- * The innermost block old line `line` sits in, by indentation alone: the
- * nearest line above it with a word and less indent (its opener, `func
- * f() {`, `def f():`, `if x {`), down to the line before the next line
- * with a word at the opener's indent or less (a `}` has no word, so a
- * closer stays in), trailing blank lines left out. null: the line is at
- * the left margin (no block), the block is longer than BLOCK_MAX_LINES, or
- * a text can't be read. Braces aren't read, so a language without them
- * (Python, YAML) reads the same; a file whose blocks aren't indented has
- * none, and keeps the check before CAR-563.
+ * Per `bd` mapper, `editedInBlock`'s work, so a thread on a long function
+ * reads each block once, not once per line of every run (CAR-563).
  */
-function blockAround(
+interface Blocks {
+	/** Old line (with a word) to its block's opener; null: no block. */
+	opener: Map<number, number | null>;
+	/** Opener to its block's last line; null: longer than BLOCK_MAX_LINES. */
+	end: Map<number, number | null>;
+	/** `${opener}:${indent}` to the block's added lines at that indent. */
+	adds: Map<string, BlockAdd[] | null>;
+	/** Old line to the added lines in other hunks of its block alike to it. */
+	alike: Map<number, number[]>;
+}
+
+function blocksOf(diffs: TraceDiffs): Blocks {
+	const memo = memoOf(diffs);
+	memo.blocks ??= {
+		opener: new Map(),
+		end: new Map(),
+		adds: new Map(),
+		alike: new Map(),
+	};
+	return memo.blocks;
+}
+
+/**
+ * The opener of old line `line`'s innermost block, by indentation alone:
+ * the nearest line above it with a word and less indent (`func f() {`,
+ * `def f():`, `if x {`). null: the line is at the left margin, the opener
+ * is more than BLOCK_MAX_LINES above, or a text can't be read. A line
+ * with a word at the left margin inside a block (a C preprocessor line, an
+ * unindented comment) ends the block there: a smaller block, read as
+ * before CAR-563. Siblings passed on the way (lines with a word at the
+ * same indent) share the opener: each is walked past once.
+ */
+function openerOf(
 	line: number,
+	depth: number,
 	diffs: TraceDiffs,
-): { open: number; end: number } | null {
-	const own = read(diffs.oldLineText, line);
-	if (own === null) return null;
-	const depth = indentOf(own);
-	if (depth === 0) return null;
-	let open = -1;
-	for (let n = line - 1; n >= 1 && line - n <= BLOCK_MAX_LINES; n--) {
+	b: Blocks,
+): number | null {
+	const known = b.opener.get(line);
+	if (known !== undefined) return known;
+	const siblings: number[] = [];
+	let open: number | null = null;
+	let capped = false;
+	for (let n = line - 1; ; n--) {
+		if (n < 1) break;
+		if (line - n > BLOCK_MAX_LINES) {
+			capped = true;
+			break;
+		}
 		const t = read(diffs.oldLineText, n);
-		if (t === null) return null;
-		if (HAS_WORD.test(t) && indentOf(t) < depth) {
+		if (t === null) break;
+		if (!HAS_WORD.test(t)) continue;
+		const d = indentOf(t);
+		if (d < depth) {
 			open = n;
 			break;
 		}
+		if (d !== depth) continue;
+		const sibling = b.opener.get(n);
+		if (sibling !== undefined) {
+			// A sibling's opener past the cap from here: none for this line.
+			open =
+				sibling !== null && line - sibling > BLOCK_MAX_LINES ? null : sibling;
+			capped = sibling !== null && open === null;
+			break;
+		}
+		siblings.push(n);
 	}
-	if (open === -1) return null;
-	const top = indentOf(read(diffs.oldLineText, open) as string);
-	let end = -1;
-	for (let n = line + 1; n - open <= BLOCK_MAX_LINES; n++) {
+	b.opener.set(line, open);
+	// Capped, a sibling nearer the opener may still reach it: left to walk.
+	if (!capped) for (const s of siblings) b.opener.set(s, open);
+	return open;
+}
+
+/**
+ * The last line of the block opened at old line `open`: the line before
+ * the next line with a word at the opener's indent or less (a `}` has no
+ * word, so a closer stays in), trailing blank lines left out. null: the
+ * block is longer than BLOCK_MAX_LINES. Braces aren't read, so a language
+ * without them (Python, YAML) reads the same.
+ */
+function endOf(open: number, diffs: TraceDiffs, b: Blocks): number | null {
+	const known = b.end.get(open);
+	if (known !== undefined) return known;
+	const top = indentOf(read(diffs.oldLineText, open) ?? "");
+	let end: number | null = null;
+	for (let n = open + 1; n - open <= BLOCK_MAX_LINES; n++) {
 		const t = read(diffs.oldLineText, n);
 		// The file's end.
-		if (t === null) {
-			end = n - 1;
-			break;
-		}
-		if (HAS_WORD.test(t) && indentOf(t) <= top) {
+		if (t === null || (HAS_WORD.test(t) && indentOf(t) <= top)) {
 			end = n - 1;
 			break;
 		}
 	}
-	if (end === -1) return null;
-	while (end > line && (read(diffs.oldLineText, end) ?? "").trim() === "") {
+	while (end !== null && end > open) {
+		if ((read(diffs.oldLineText, end) ?? "").trim() !== "") break;
 		end--;
 	}
-	return { open, end };
+	b.end.set(open, end);
+	return end;
+}
+
+/**
+ * The added lines at `indent` in the hunks starting inside the block from
+ * `open` to `end` (an insertion after its opener up to its last line),
+ * that no removed line pairs with in their hunk's pairings. null: more
+ * than BLOCK_MAX_HUNKS hunks (nothing read).
+ */
+function blockAdds(
+	open: number,
+	end: number,
+	indent: number,
+	diffs: TraceDiffs,
+	b: Blocks,
+): BlockAdd[] | null {
+	const key = `${open}:${indent}`;
+	const known = b.adds.get(key);
+	if (known !== undefined) return known;
+	const all = diffs.bd.hunks;
+	const starts = (h: MapHunk) =>
+		h.oldCount > 0
+			? h.oldStart > open && h.oldStart <= end
+			: h.oldStart >= open && h.oldStart <= end;
+	// The first hunk starting inside: hunks are in order.
+	let lo = 0;
+	let hi = all.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if ((all[mid] as MapHunk).oldStart < open) lo = mid + 1;
+		else hi = mid;
+	}
+	const inside: MapHunk[] = [];
+	for (let k = lo; k < all.length; k++) {
+		const h = all[k] as MapHunk;
+		if (h.oldStart > end) break;
+		if (starts(h)) inside.push(h);
+	}
+	let out: BlockAdd[] | null = null;
+	if (inside.length <= BLOCK_MAX_HUNKS) {
+		out = [];
+		for (const h of inside) {
+			const regions = regionsOf(h, diffs);
+			const region = regions[0];
+			if (!region || region === "unknown") continue;
+			const paired = (n: number) =>
+				regions.some((r) => {
+					if (r === "unknown") return false;
+					r.pairedNew ??= new Set(
+						[...r.partner.values()].map((j) => r.newLines[j] as number),
+					);
+					return r.pairedNew.has(n);
+				});
+			for (let j = 0; j < region.adds.length; j++) {
+				const n = region.newLines[j] as number;
+				if (indentOf(region.adds[j] as string) !== indent || paired(n)) {
+					continue;
+				}
+				out.push({ line: n, hunk: h, region, j });
+			}
+		}
+	}
+	b.adds.set(key, out);
+	return out;
 }
 
 /**
  * Whether old line `line`, removed by `hunk`, has an edited version in
- * another hunk of its block (`blockAround`) other than `image`: an added
- * line at the line's own indent (in the block itself, not a block nested
- * in it: a field moved out of a class isn't kept by a like parameter
- * added to one of its methods), at least PAIR_MIN_SIMILARITY alike, that
- * no removed line pairs with in that hunk's pairings. The
- * `editedOutOfOrder` check for a line moved within its function past kept
- * lines, so git put its edited version in a hunk of its own (CAR-563).
+ * another hunk of its innermost block (`openerOf`, `endOf`) other than
+ * `image`: an added line at the line's own indent (in the block itself,
+ * not a block nested in it: a field moved out of a class isn't kept by a
+ * like parameter added to one of its methods), at least
+ * PAIR_MIN_SIMILARITY alike, that no removed line pairs with in that
+ * hunk's pairings (`blockAdds`). The `editedOutOfOrder` check for a line
+ * moved within its function past kept lines, so git put its edited
+ * version in a hunk of its own (CAR-563). Found once per line (`Blocks`).
  *
  * For moved.ts's `stays` only, and there only against a move (an image,
- * never -1): it can only leave a run without the line, so a copy elsewhere
- * no longer carries its neighbour away. It never places a line, nor
- * lets a pure deletion's run carry fewer lines.
+ * never -1): it never lets a pure deletion's run carry fewer lines. In
+ * `carries` it only leaves a run without the line, so fewer runs carry: a
+ * copy elsewhere no longer carries its neighbour away. Not one-way past
+ * that: the run it drops is the one away from the edit (the run whose
+ * image is the edit keeps the line), so where that run tied with one
+ * inside the block (`bestRun`'s "ambiguous", a move claiming a partner, a
+ * contest), the one inside the block now wins and the thread is placed
+ * on it. Measured on the move property's draws (CAR-563 review): about 7
+ * threads newly placed per 1,000 draws and 2 newly unplaced, none on a
+ * wrong line in 40,000.
  */
 function editedInBlock(
 	hunk: MapHunk,
@@ -1114,51 +1251,38 @@ function editedInBlock(
 	image: number,
 	diffs: TraceDiffs,
 ): boolean {
+	const b = blocksOf(diffs);
+	let alike = b.alike.get(line);
+	if (alike === undefined) {
+		alike = findAlikeInBlock(hunk, line, diffs, b);
+		b.alike.set(line, alike);
+	}
+	return alike.some((n) => n !== image);
+}
+
+function findAlikeInBlock(
+	hunk: MapHunk,
+	line: number,
+	diffs: TraceDiffs,
+	b: Blocks,
+): number[] {
 	const own = read(diffs.oldLineText, line);
-	if (own === null || !HAS_WORD.test(own)) return false;
-	const block = blockAround(line, diffs);
-	if (block === null) return false;
-	const { open, end } = block;
+	if (own === null || !HAS_WORD.test(own)) return [];
 	const indent = indentOf(own);
-	const all = diffs.bd.hunks;
-	const memo = memoOf(diffs);
-	memo.index ??= new Map(all.map((h, i) => [h, i]));
-	const i = memo.index.get(hunk) ?? all.indexOf(hunk);
-	// The hunks starting inside the block (an insertion after its opener
-	// up to its last line), nearest first in each direction.
-	const inside: MapHunk[] = [];
-	const starts = (h: MapHunk) =>
-		h.oldCount > 0
-			? h.oldStart > open && h.oldStart <= end
-			: h.oldStart >= open && h.oldStart <= end;
-	for (let k = i - 1; k >= 0 && starts(all[k] as MapHunk); k--) {
-		inside.push(all[k] as MapHunk);
+	if (indent === 0) return [];
+	const open = openerOf(line, indent, diffs, b);
+	if (open === null) return [];
+	const end = endOf(open, diffs, b);
+	if (end === null || end < line) return [];
+	const adds = blockAdds(open, end, indent, diffs, b);
+	if (adds === null) return [];
+	const out: number[] = [];
+	for (const a of adds) {
+		if (a.hunk === hunk) continue;
+		a.region.scorer ??= similarityTo(a.region.adds);
+		if (a.region.scorer(own, a.j) >= PAIR_MIN_SIMILARITY) out.push(a.line);
 	}
-	for (let k = i + 1; k < all.length && starts(all[k] as MapHunk); k++) {
-		inside.push(all[k] as MapHunk);
-	}
-	if (inside.length > BLOCK_MAX_HUNKS) return false;
-	for (const h of inside) {
-		const regions = regionsOf(h, diffs);
-		const region = regions[0];
-		if (!region || region === "unknown") continue;
-		const paired = (n: number) =>
-			regions.some((r) => {
-				if (r === "unknown") return false;
-				r.pairedNew ??= new Set(
-					[...r.partner.values()].map((j) => r.newLines[j] as number),
-				);
-				return r.pairedNew.has(n);
-			});
-		for (let j = 0; j < region.adds.length; j++) {
-			const n = region.newLines[j] as number;
-			const text = region.adds[j] as string;
-			if (n === image || indentOf(text) !== indent || paired(n)) continue;
-			region.scorer ??= similarityTo(region.adds);
-			if (region.scorer(own, j) >= PAIR_MIN_SIMILARITY) return true;
-		}
-	}
-	return false;
+	return out;
 }
 
 /**
