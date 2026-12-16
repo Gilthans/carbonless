@@ -121,6 +121,7 @@ import {
 	type Landing,
 	landingFile,
 	landingTarget,
+	MISSING_HINT_MS,
 	parseFilesSearch,
 	sinceWaiting as sinceWaits,
 } from "./landing";
@@ -700,8 +701,8 @@ async function arrive(el: HTMLElement): Promise<void> {
 	delete el.dataset.arriving;
 }
 
-/** How long "<path> isn't in this diff" stays. */
-export const MISSING_HINT_MS = 8000;
+/** How long "<path> isn't in this diff" stays (landing.ts, which the chapters' "gone" shares). */
+export { MISSING_HINT_MS };
 
 /** The same target object while its value is the same (memos keyed on it hold). */
 function useStableTo(to: RereviewTo | null): RereviewTo | null {

@@ -51,12 +51,12 @@ export const sameAddress = (a: Address, b: Address) =>
 
 /**
  * The search with `address` in place of any landing: the comparison
- * (`ps`, `head`, `from`) kept, one-shot params (a conversation, a thread,
- * `moved`) dropped.
+ * (`ps`, `head`, `from`) and the page (`chapter`) kept, one-shot params (a
+ * conversation, a thread, `moved`) dropped.
  */
 export function withAddress(prev: FilesSearch, address: Address): FilesSearch {
-	const { ps, head, from } = prev;
-	return { ps, head, from, ...address };
+	const { ps, head, from, chapter } = prev;
+	return { ps, head, from, chapter, ...address };
 }
 
 /**

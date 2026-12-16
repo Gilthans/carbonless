@@ -1,0 +1,183 @@
+/**
+ * Which page Files changed shows (CAR-537, spec "Addresses and links"):
+ * `chapter=<id>` in the address, a top-level chapter's page (a
+ * subchapter's id opens its chapter's page at that section), `unplaced`,
+ * or none: All. The address is input anyone can craft: only what
+ * `parseFilesSearch` keeps is read here.
+ *
+ * The page keeps `chapter` as it keeps the comparison (useComparison):
+ * the last one named while the page showed is written back when the page
+ * shows again from another tab. While the split is on its way a named
+ * chapter is neither All nor gone (principle 8); `gone` only once a ready
+ * split lacks it, and then the address drops it and the hint stays
+ * MISSING_HINT_MS. With the switch off, in the since view or with no
+ * split, the address keeps `chapter` and the page is All.
+ */
+import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type Address, ownState, withAddress } from "../files/address";
+import {
+	type FilesSearch,
+	MISSING_HINT_MS,
+	parseFilesSearch,
+} from "../files/landing";
+import { useReviewId } from "../reviewId";
+import { UNPLACED } from "./model";
+import type { ChaptersState } from "./useChapters";
+
+/** The page Files changed shows: null is All. */
+export interface PageChoice {
+	/** A top-level chapter's id, UNPLACED, or null. */
+	page: string | null;
+	/** The subchapter the address named, to scroll to. */
+	section: string | null;
+	/** The address named a chapter the split doesn't have: All, with the hint. */
+	gone: boolean;
+	/** Another page, as a history entry (Back and Forward move between pages). */
+	go(page: string | null, opts?: { section?: string; landing?: Address }): void;
+}
+
+/**
+ * `active`: the page shows (usePageActive). While it doesn't, the address
+ * is another tab's and is neither read nor written.
+ */
+export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
+	const inAddress = useSearch({
+		strict: false,
+		select: (raw) =>
+			parseFilesSearch(raw as Record<string, unknown>).chapter ?? null,
+	});
+	const navigate = useNavigate();
+	const router = useRouter();
+	const id = useReviewId();
+	// The chapter named while the page last showed.
+	const kept = useRef<string | null>(inAddress);
+	// Written back on showing again, until the address names it.
+	const [restoring, setRestoring] = useState<string | null>(null);
+	const wasActive = useRef(active);
+	const [hint, setHint] = useState(false);
+
+	const onFiles = useCallback(() => {
+		const at = router.latestLocation;
+		return at.pathname.replace(/\/$/, "") === `/r/${id}/files`;
+	}, [router, id]);
+
+	useEffect(() => {
+		const was = wasActive.current;
+		wasActive.current = active;
+		if (!active) {
+			setRestoring(null);
+			return;
+		}
+		if (!was && inAddress === null && kept.current !== null) {
+			// Back on the page from another tab: its address names the
+			// chapter left again.
+			if (!onFiles()) return;
+			const chapter = kept.current;
+			setRestoring(chapter);
+			void navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search: (prev: FilesSearch) => ({ ...prev, chapter }),
+				replace: true,
+				resetScroll: false,
+				state: ownState(),
+			});
+			return;
+		}
+		if (restoring !== null) {
+			if (inAddress === null) return;
+			setRestoring(null);
+		}
+		kept.current = inAddress;
+	}, [active, inAddress, restoring, navigate, id, onFiles]);
+
+	const named = active ? (inAddress ?? restoring) : kept.current;
+	const resolved = resolve(named, chapters);
+
+	// A chapter that is gone: All, the hint, and the address drops it.
+	useEffect(() => {
+		if (!active || !resolved.gone || !onFiles()) return;
+		setHint(true);
+		kept.current = null;
+		setRestoring(null);
+		void navigate({
+			to: "/r/$id/files",
+			params: { id },
+			search: (prev: FilesSearch) => {
+				const { chapter: _gone, ...rest } = prev;
+				return rest;
+			},
+			replace: true,
+			resetScroll: false,
+			state: ownState(),
+		});
+	}, [active, resolved.gone, navigate, id, onFiles]);
+
+	// The hint goes after a while, or when the page is left.
+	useEffect(() => {
+		if (!hint) return;
+		if (!active) {
+			setHint(false);
+			return;
+		}
+		const timer = window.setTimeout(() => setHint(false), MISSING_HINT_MS);
+		return () => window.clearTimeout(timer);
+	}, [hint, active]);
+
+	const go = useCallback(
+		(
+			page: string | null,
+			opts: { section?: string; landing?: Address } = {},
+		) => {
+			const chapter = opts.section ?? page ?? undefined;
+			kept.current = chapter ?? null;
+			setRestoring(null);
+			setHint(false);
+			void navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search: (prev: FilesSearch) => ({
+					...withAddress(prev, opts.landing ?? {}),
+					chapter,
+				}),
+				resetScroll: false,
+				// A landing is a link to land on (FilesPage); without one the
+				// page's own move.
+				...(opts.landing ? {} : { state: ownState() }),
+			});
+		},
+		[navigate, id],
+	);
+
+	return {
+		page: resolved.page,
+		section: resolved.section,
+		gone: resolved.gone || hint,
+		go,
+	};
+}
+
+/**
+ * The page a named chapter opens. While the split is on its way, the
+ * name as given (neither All nor gone: the page waits); with no split to
+ * read it by (off, none, since, failed), All.
+ */
+function resolve(
+	named: string | null,
+	chapters: ChaptersState,
+): { page: string | null; section: string | null; gone: boolean } {
+	if (named === null) return ALL;
+	if (chapters.kind === "loading") {
+		return { page: named, section: null, gone: false };
+	}
+	if (chapters.kind !== "ready") return ALL;
+	const { model } = chapters;
+	const page = model.pageOf(named);
+	if (page === undefined || (page === UNPLACED && model.unplaced === null)) {
+		return { page: null, section: null, gone: true };
+	}
+	return { page, section: page === named ? null : named, gone: false };
+}
+
+const ALL = { page: null, section: null, gone: false };
