@@ -171,6 +171,9 @@ function place(
 	const read = groups.filter((g) => g.chapter === null || can.has(g.chapter));
 	if (read.length === 0) return false;
 	const claims = claimsOf(read);
+	// Files a chapter gains in this event, with their marks: added after
+	// the walk, in the order the chapter's own groups list them.
+	const gained = new Map<string, Map<string, boolean>>();
 	for (const [path, sides] of claims.rows) {
 		let held = state.rows.get(path);
 		if (!held) {
@@ -201,13 +204,18 @@ function place(
 				parts.add(key);
 				const had = holding.get(key);
 				holding.set(key, had ? union(had, rows) : rows);
-				let files = state.files.get(key);
-				if (!files) {
-					files = new Map();
-					state.files.set(key, files);
-				}
 				const marked = claims.test.get(key)?.get(path) === true;
-				files.set(path, marked || files.get(path) === true);
+				const files = state.files.get(key);
+				if (files?.has(path)) {
+					files.set(path, marked || files.get(path) === true);
+				} else {
+					let mine = gained.get(key);
+					if (!mine) {
+						mine = new Map();
+						gained.set(key, mine);
+					}
+					mine.set(path, marked);
+				}
 			}
 		}
 		// A chapter that holds no row of the file any more loses its mark.
@@ -215,6 +223,21 @@ function place(
 			const files = state.files.get(ch);
 			if (files?.get(path) !== true) continue;
 			if (!held.old.has(ch) && !held.new.has(ch)) files.set(path, false);
+		}
+	}
+	for (const g of read) {
+		const mine = g.chapter === null ? undefined : gained.get(g.chapter);
+		if (!mine) continue;
+		let files = state.files.get(g.chapter as string);
+		for (const f of g.files) {
+			const marked = mine.get(f.path);
+			if (marked === undefined) continue;
+			if (!files) {
+				files = new Map();
+				state.files.set(g.chapter as string, files);
+			}
+			files.set(f.path, marked);
+			mine.delete(f.path);
 		}
 	}
 	return true;

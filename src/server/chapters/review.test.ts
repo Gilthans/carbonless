@@ -631,6 +631,41 @@ describe("ReviewChapters", () => {
 		]);
 	});
 
+	it("a file cut between two chapters keeps its place in each", async () => {
+		const { ch } = await open();
+		await ch.set(
+			{
+				head: pr.head(),
+				overview: "Two parts.",
+				flow: [],
+				chapters: [
+					{
+						title: "First",
+						intro: "Line 2.",
+						files: [
+							{ path: "a.txt", old: [[1, 10]], new: [[1, 10]] },
+							{ path: "bin.dat", whole: true },
+						],
+					},
+					{
+						title: "Second",
+						intro: "The new file, then line 26.",
+						files: [
+							{ path: "new.txt", whole: true },
+							{ path: "a.txt", rest: true },
+						],
+					},
+				],
+			},
+			ai,
+		);
+		const split = (await ch.read()).split;
+		expect(split?.chapters.map((c) => c.files.map((f) => f.path))).toEqual([
+			["a.txt", "bin.dat"],
+			["new.txt", "a.txt"],
+		]);
+	});
+
 	it("a binary file is unplaced until whole or rest takes it, though placed equals the total", async () => {
 		const { ch } = await open();
 		const check = await setTwo(ch, pr.head());
@@ -1425,6 +1460,43 @@ describe("the carry", () => {
 			"added.txt",
 			"bin.dat",
 		]);
+	});
+
+	it("the carry keeps each chapter's order, a cut file second in the later chapter", async () => {
+		const { s, ch } = await open();
+		await ch.set(
+			{
+				head: pr.head(),
+				overview: "Two parts.",
+				flow: [],
+				chapters: [
+					{
+						title: "First",
+						intro: "Line 2.",
+						files: [{ path: "a.txt", old: [[1, 10]], new: [[1, 10]] }],
+					},
+					{
+						title: "Second",
+						intro: "The new file, then line 26.",
+						files: [
+							{ path: "new.txt", whole: true },
+							{ path: "a.txt", rest: true },
+						],
+					},
+				],
+			},
+			ai,
+		);
+		const order = async () =>
+			((await ch.read()).split?.chapters ?? []).map((c) =>
+				c.files.map((f) => f.path),
+			);
+		expect(await order()).toEqual([["a.txt"], ["new.txt", "a.txt"]]);
+		const next = pr.moveHead({ "added.txt": "added\n" });
+		await s.checkHead();
+		await markOn(s, await s.viewHead(next));
+		expect((await typesOf(s)).at(-1)).toBe("chapters-carried auto");
+		expect(await order()).toEqual([["a.txt"], ["new.txt", "a.txt"]]);
 	});
 
 	it("a write on the earlier patch set's commit is refused, naming patch set 2", async () => {

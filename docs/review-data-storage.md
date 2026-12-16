@@ -1755,8 +1755,9 @@ in patch set order:
   event gives the chapter rows of the file with `test`, and stays so
   while the chapter holds a row of the file. It goes when the chapter
   holds none.
-- A chapter lists its files in the order they first appeared; a file new
-  to it goes last. Every text keeps who wrote it last (`human` or `ai`
+- A chapter lists its files in the order they first appeared in it: a
+  file new to it goes last, in the order its event lists that chapter's
+  files. Every text keeps who wrote it last (`human` or `ai`
   with the agent), on which patch set, and when. The reviewer's events
   that apply since the latest set, earlier patch sets' included, are its
   corrections; a set starts the count at 0, the reviewer's own too. A set

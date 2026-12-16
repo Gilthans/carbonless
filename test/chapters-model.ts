@@ -62,6 +62,20 @@ interface ModelSplit {
 	test: Set<string>;
 	/** `chapter|path` marks dropped with their chapter (for the reach counters only). */
 	lost: Set<string>;
+	/** Each chapter's paths in the order it first gained rows of them: by event, then by first mention in that chapter's groups of the event. */
+	order: Map<string, string[]>;
+}
+
+/** Each chapter's paths that hold a row, in the chapter's order. */
+export function modelFileOrder(s: ModelSplit): Map<string, string[]> {
+	const held = new Set<string>();
+	for (const [row, ch] of s.rowsTo) held.add(`${ch}|${pathOf(row)}`);
+	const out = new Map<string, string[]>();
+	for (const [ch, paths] of s.order) {
+		const kept = paths.filter((p) => held.has(`${ch}|${p}`));
+		if (kept.length > 0) out.set(ch, kept);
+	}
+	return out;
 }
 
 export interface ModelPatchset {
@@ -89,6 +103,7 @@ const pathOf = (row: Row): string =>
 function dropChapter(s: ModelSplit, chapter: string, seen: Seen) {
 	for (const [row, ch] of [...s.rowsTo])
 		if (ch === chapter) s.rowsTo.delete(row);
+	s.order.delete(chapter);
 	for (const part of [...s.test]) {
 		if (part.slice(0, part.indexOf("|")) !== chapter) continue;
 		s.test.delete(part);
@@ -145,6 +160,17 @@ function place(
 		s.rowsTo.set(row, key);
 		gained.add(`${key}|${pathOf(row)}`);
 	}
+	// The chapter's new paths, after the ones it had, in its groups' order.
+	for (const g of read) {
+		if (g.chapter === null) continue;
+		const list = s.order.get(g.chapter) ?? [];
+		s.order.set(g.chapter, list);
+		for (const f of g.files) {
+			if (gained.has(`${g.chapter}|${f.path}`) && !list.includes(f.path)) {
+				list.push(f.path);
+			}
+		}
+	}
 	// The test mark: set by this event's test, kept while held.
 	for (const part of gained) {
 		if (marked.has(part) || before.has(part)) s.test.add(part);
@@ -199,6 +225,7 @@ function step(
 				rowsTo: new Map(),
 				test: new Set(),
 				lost: new Set(),
+				order: new Map(),
 			};
 			// A set starts the count again: it is no correction itself.
 			place(next, e.holds, seen);
@@ -319,6 +346,7 @@ export function modelFold(
 					rowsTo: new Map(),
 					test: new Set(),
 					lost: new Set(),
+					order: new Map(),
 				}
 			: null;
 		const carry = mine.find((e) => e.type === "chapters-carried");

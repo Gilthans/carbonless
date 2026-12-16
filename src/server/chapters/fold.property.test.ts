@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	isFileLevel,
 	type ModelChapter,
+	modelFileOrder,
 	modelFold,
 	modelRead,
 	type Row,
@@ -589,6 +590,15 @@ describe("chapters fold and read (property)", () => {
 						}
 					}
 					expect(sorted(rowsTo)).toEqual(sorted(model.rowsTo));
+					// Each chapter's files in the chapter's own order.
+					expect(
+						new Map(
+							split.holds.map((h) => [
+								h.chapter,
+								[...new Set(h.files.map((f) => f.path))],
+							]),
+						),
+					).toEqual(modelFileOrder(model));
 					expect(sorted(test)).toEqual(sorted(model.test));
 					// The read against this patch set's diff.
 					const diff = diffs[index] as DiffRows;

@@ -328,6 +328,83 @@ describe("foldChapters", () => {
 		]);
 	});
 
+	describe("a file in two chapters: each chapter keeps its own order", () => {
+		const pathsOf = (
+			holds: readonly { chapter: string; files: FileHold[] }[],
+		) =>
+			Object.fromEntries(
+				holds.map((h) => [h.chapter, h.files.map((f) => f.path)]),
+			);
+		const cut = [
+			{
+				chapter: id(1),
+				files: [
+					{ path: "a.ts", new: [[10, 12]] as LineRanges },
+					{ path: "b.ts", new: [[1, 2]] as LineRanges },
+				],
+			},
+			{
+				chapter: id(2),
+				files: [
+					{ path: "c.bin", old: [[0, 1]] as LineRanges },
+					{ path: "a.ts", new: [[15, 17]] as LineRanges },
+				],
+			},
+		];
+
+		it("through a set", () => {
+			expect(pathsOf(split1([set(cut)]).holds)).toEqual({
+				[id(1)]: ["a.ts", "b.ts"],
+				[id(2)]: ["c.bin", "a.ts"],
+			});
+		});
+
+		it("through a placement: after the files the chapter held", () => {
+			const s = split1([
+				set([
+					{ chapter: id(1), files: [{ path: "b.ts", new: [[3, 4]] }] },
+					{ chapter: id(2), files: [{ path: "b.ts", new: [[2, 3]] }] },
+				]),
+				placed(cut),
+			]);
+			expect(pathsOf(s.holds)).toEqual({
+				[id(1)]: ["b.ts", "a.ts"],
+				[id(2)]: ["b.ts", "c.bin", "a.ts"],
+			});
+		});
+
+		it("through a carry", () => {
+			const out = fold([
+				set([{ chapter: id(1), files: [{ path: "b.ts", new: [[1, 4]] }] }]),
+				ev("chapters-carried", { patchset: PS2, from: PS1, holds: cut }),
+			]);
+			expect(pathsOf(out.get(PS2)?.split?.holds ?? [])).toEqual({
+				[id(1)]: ["a.ts", "b.ts"],
+				[id(2)]: ["c.bin", "a.ts"],
+			});
+		});
+
+		it("two groups for one chapter: first mention across its groups", () => {
+			const s = split1([
+				set([
+					{ chapter: id(1), files: [{ path: "a.ts", new: [[10, 12]] }] },
+					{ chapter: id(2), files: [{ path: "b.ts", new: [[1, 2]] }] },
+					{
+						chapter: id(2),
+						files: [
+							{ path: "a.ts", new: [[15, 17]] },
+							{ path: "b.ts", new: [[2, 3]] },
+						],
+					},
+				]),
+			]);
+			expect(pathsOf(s.holds)).toEqual({
+				[id(1)]: ["a.ts"],
+				[id(2)]: ["b.ts", "a.ts"],
+			});
+		});
+	});
+
 	it("a path that repeats in one chapter is one file", () => {
 		const runs = (from: number, count: number): LineRanges =>
 			Array.from({ length: count }, (_, i) => [from + 2 * i, from + 2 * i + 1]);
