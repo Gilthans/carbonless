@@ -821,10 +821,19 @@ head branch (`deleteRef`), each on one press of its button
   line keeps its lines, not its columns; lines gone leave the button off,
   saying why), or a reply to its GitHub thread. Nothing marks it as the
   agent's: once posted it is the reviewer's comment. It goes through the
-  same REST paths as the reviewer's own (escaped tags, the marker), always
-  as a retry under the block's own client id
-  (`ag.<conversation>.<message>.<block>`), so GitHub is checked first and
-  it never posts twice, across reloads and devices. Once a press is out, its
+  same REST paths as the reviewer's own (escaped tags, the marker), under
+  the block's own client id (`ag.<conversation>.<message>.<block>`). A
+  first press lists none of the PR's comments (CAR-550); crb checks GitHub
+  for the id first (never posting it twice) when the press is a resend (a
+  press the browser kept from an earlier try: a failure, a reload, a
+  restart), when its own attempt under that id was left in doubt, or when
+  the block's posted record is in the agent ref (another device's press,
+  a page older than the record, after a restart too); one crb already
+  posted it for is answered as it is. Not covered: the post lands, its
+  record isn't written, crb restarts (or the review's session closes,
+  after 30 minutes idle), and a device that kept nothing
+  presses before the pressing page writes the record. A reply always goes
+  as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for
   exactly what may have landed. Posted shows only after GitHub's answer, and
   is kept in the agent ref (`agent-comment-posted`); until that record is
@@ -834,7 +843,7 @@ head branch (`deleteRef`), each on one press of its button
   on the review's head). Where the box can't post at all (its lines gone
   or untraced), crb looks for the press on GitHub instead, never posting:
   found, it is Posted; GitHub having none when asked, the box is as before
-  the press (a later press still looks first, so never twice; CAR-502).
+  the press (CAR-502).
   The agent has no tool to post; a refusal is never retried by itself.
   **A posted comment ties the conversation to its thread** (the owner,
   2026-11-22: "I'd like it to be tied together, instead of just another

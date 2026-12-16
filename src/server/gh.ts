@@ -6,7 +6,12 @@ import {
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
-import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
+import {
+	GhError,
+	LandedRefusedError,
+	UnresolvedError,
+	WriteRefusedError,
+} from "./errors.js";
 import { mapOverview } from "./overview.js";
 import { type HeadSpec, needsCommentPages, pickHead } from "./pinnedHead.js";
 import { errorLine } from "./scrub.js";
@@ -2106,7 +2111,7 @@ export async function postThread(
 		try {
 			await deleteComment(ref, posted.restId);
 		} catch {
-			throw new WriteRefusedError(
+			throw new LandedRefusedError(
 				"GitHub put it on the PR's new head (a force-push), on another line, and removing it failed: delete it on GitHub",
 				"invalid",
 			);
