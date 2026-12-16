@@ -286,12 +286,14 @@ describe("changedTests", () => {
 	const titles = (tests: ChangedTest[]) =>
 		tests.map((t) => `${t.file} › ${t.title}`);
 	const changed = () =>
-		titles(changedTests({
+		titles(
+			changedTests({
 				cwd: repo?.path,
 				base: "base",
 				env: testGitEnv(),
 				layout: FIXTURE_LAYOUT,
-			}));
+			}),
+		);
 	const write = (file: string, content: string) =>
 		writeFileSync(join(repo?.path ?? "", file), content);
 
