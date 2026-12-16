@@ -10,7 +10,7 @@ import {
 	sideBySide,
 	tapHeight,
 } from "./files-ui";
-import { expect, type PrOptions, test } from "./fixtures";
+import { expandFile, expect, type PrOptions, test } from "./fixtures";
 
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 const short = Array.from({ length: 12 }, (_, i) => `short ${i + 1}`);
@@ -915,8 +915,7 @@ test("a mark that shortens the page never moves the header's buttons under the f
 	const older = page.getByTestId("verdict-older");
 	await expect(older).toBeVisible();
 	const section = fileSection(page, JUMP);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	const mark = section
 		.getByRole("checkbox", { name: /cluster reviewed$/ })
 		.first();
@@ -1063,8 +1062,9 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 		{ timeout: 30_000 },
 	);
 	const deep = fileSection(page, JUMP);
-	const expand = deep.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	// Finishing a.ts moved on to this file and the address followed: the
+	// reload lands here, opening it, maybe just after it drew closed.
+	await expandFile(deep);
 	await deep
 		.getByTestId("diff-line")
 		.filter({ hasText: /long 280 changed$/ })

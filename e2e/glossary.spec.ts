@@ -12,7 +12,7 @@ import {
 	tapHeight,
 	tapWidth,
 } from "./files-ui";
-import { installClock, type PrOptions } from "./fixtures";
+import { expandFile, installClock, type PrOptions } from "./fixtures";
 
 /*
  * The reviewer's personal glossary (CAR-335,
@@ -125,11 +125,8 @@ async function openWorker(page: Page, url: string) {
 
 /** The file's section with its lines shown: opened when it came collapsed. */
 async function expanded(section: Locator, wait = {}) {
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const line = section.getByTestId("diff-line").first();
-	// Collapsed or open: known only once the section has drawn one of them.
-	await expect(expand.or(line).first()).toBeVisible(wait);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, wait);
 	await expect(line).toBeVisible(wait);
 	return section;
 }
@@ -928,10 +925,8 @@ async function openDoc(page: Page, url: string, wait = {}) {
 
 async function renderedDoc(page: Page, wait = {}) {
 	const section = fileSection(page, DOC);
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const doc = section.getByTestId("md-doc");
-	await expect(expand.or(doc).first()).toBeVisible(wait);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, wait);
 	await expect(doc).toBeVisible(wait);
 	return section;
 }

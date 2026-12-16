@@ -159,7 +159,11 @@ export async function firstClusterBox(page: Page): Promise<Locator> {
 		.first();
 	const expand = page.getByRole("button", { name: "Expand file" }).first();
 	await expect(box.or(expand)).toBeVisible({ timeout: 30_000 });
-	if (!(await box.isVisible())) await expand.click();
-	await expect(box).toBeVisible();
+	// The page may open the file itself meanwhile (CAR-567): never click on
+	// a one-off look, each try bounded.
+	await expect(async () => {
+		if (!(await box.isVisible())) await expand.click({ timeout: 1_000 });
+		await expect(box).toBeVisible({ timeout: 1_000 });
+	}).toPass({ timeout: 10_000 });
 	return box;
 }

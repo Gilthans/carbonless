@@ -655,6 +655,37 @@ export function watchConsoleErrors(page: Page): ConsoleErrorWatch {
 }
 
 /**
+ * Opens a file's section unless it is open, and waits until it stays open.
+ * The page opens files itself too (a landing on load or reload, a move-on
+ * after a mark finishes a file), possibly just after the section drew
+ * collapsed: an "Expand file" seen a moment ago can be "Collapse file" by
+ * the time a click comes, and a click on a button that went away waits out
+ * the test (CAR-567). So this never acts on a one-off look: it clicks only
+ * while the section is closed, each try bounded, until it is open.
+ * `wait.timeout`: how long the section may take to draw (default 10 s).
+ */
+export async function expandFile(
+	section: Locator,
+	wait: { timeout?: number } = {},
+): Promise<void> {
+	const toggle = section
+		.getByRole("button", { name: /^(Expand|Collapse) file$/ })
+		.first();
+	await expect(toggle).toBeVisible(wait);
+	await expect(async () => {
+		const open = await toggle.getAttribute("aria-expanded", { timeout: 1_000 });
+		if (open !== "true") {
+			await section
+				.getByRole("button", { name: "Expand file" })
+				.click({ timeout: 1_000 });
+		}
+		await expect(toggle).toHaveAttribute("aria-expanded", "true", {
+			timeout: 1_000,
+		});
+	}).toPass({ timeout: wait.timeout ?? 10_000 });
+}
+
+/**
  * Loading never looks empty (design principle 8), on a page: while the
  * answer is held (the fake gh's `hold`), `loading` is visible and none of
  * `empty` (nor `result`) is; once `release()` lets it go (`release(path,
@@ -724,17 +755,9 @@ export async function expectEveryUnitMarkable(
 		);
 		// A mark that finished the file closed it (the page moved on): open
 		// it again to read its units.
-		const expandFile = scope.getByRole("button", { name: "Expand file" });
-		if (await expandFile.isVisible()) {
-			// Its rows are new: collectUnits finds them again (states()).
-			// The move-on may still be landing: open it until it stays open.
-			await expect(async () => {
-				if (await expandFile.isVisible()) await expandFile.click();
-				await expect(
-					scope.locator('input[type="checkbox"]').first(),
-				).toBeVisible({ timeout: 1_000 });
-			}).toPass();
-		}
+		// Its rows are new: collectUnits finds them again (states()).
+		await expandFile(scope);
+		await expect(scope.locator('input[type="checkbox"]').first()).toBeVisible();
 		await expect
 			.poll(async () =>
 				isolationProblems(i, before, await states(), want).join("\n"),

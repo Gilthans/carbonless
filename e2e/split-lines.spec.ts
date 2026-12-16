@@ -10,6 +10,7 @@ import {
 	sideBySide,
 } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	expectEveryUnitMarkable,
 	installClock,
@@ -168,15 +169,7 @@ const marked = (scope: Locator, side: "LEFT" | "RIGHT") =>
 		);
 
 async function expand(section: Locator) {
-	// The file's toggle first (a page still loading has neither), then open it.
-	const toggle = section
-		.getByRole("button", {
-			name: /^(Expand|Collapse) file$/,
-		})
-		.first();
-	await expect(toggle).toBeVisible();
-	if ((await toggle.getAttribute("aria-label")) === "Expand file")
-		await toggle.click();
+	await expandFile(section);
 	await expect(
 		section.locator('tr[data-testid="diff-line"]').first(),
 	).toBeVisible();
