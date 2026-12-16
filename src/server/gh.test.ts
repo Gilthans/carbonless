@@ -268,7 +268,7 @@ describe("runGh with a fake gh", () => {
 			FAKE_PRVIEW_ERR: "error connecting to api.github.com\nsecond line",
 		});
 		await expect(fetchPrMeta(ref)).rejects.toThrow(
-			new GhError("error connecting to api.github.com"),
+			new GhError("GitHub is unreachable (error connecting to api.github.com)"),
 		);
 	});
 
@@ -294,10 +294,18 @@ describe("runGh with a fake gh", () => {
 	});
 
 	it("passes any other failure through as gh's first stderr line", async () => {
+		setEnv({ FAKE_PRVIEW_ERR: "HTTP 418: I'm a teapot\nmore detail" });
+		await expect(fetchPrMeta(ref)).rejects.toThrow(
+			new GhError("HTTP 418: I'm a teapot"),
+		);
+	});
+
+	it("names a 5xx that a retry didn't fix as GitHub unavailable (CAR-547)", async () => {
 		setEnv({ FAKE_PRVIEW_ERR: "HTTP 502: Bad Gateway\nmore detail" });
 		await expect(fetchPrMeta(ref)).rejects.toThrow(
-			new GhError("HTTP 502: Bad Gateway"),
+			new GhError("GitHub is unavailable (HTTP 502)"),
 		);
+		expect(log().match(/^pr view/gm)).toHaveLength(2);
 	});
 
 	it("takes canonical owner/repo from the PR url", async () => {
