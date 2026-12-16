@@ -6,7 +6,7 @@
  * names no card here anew). It only arranges the model's parts: every
  * part of the page is on exactly one card (principle 2).
  */
-import type { FileView } from "../../shared/types";
+import type { DisplayHunk, FileView } from "../../shared/types";
 import {
 	type CardId,
 	fileCard,
@@ -31,15 +31,31 @@ export interface PageCard {
 const partCard = (section: string, index: number): CardId =>
 	`${section}:${index}` as CardId;
 
+/** A hunk's extent on both sides, as the diff numbers its lines. */
+export type HunkSpan = Pick<
+	DisplayHunk,
+	"oldStart" | "oldCount" | "newStart" | "newCount"
+>;
+
 /**
  * The page's cards in order: All (page null) is one per file,
  * `fileCard(index)`; a chapter's page is one per part, section by
  * section, `` `${section id}:${file index}` ``.
+ *
+ * On a chapter's page `cardFor` answers the card that shows the line: a
+ * changed row, its part's card (undefined when another page holds it);
+ * no line, the file's first card; any other line, the first card in
+ * reading order whose part has a changed row in the hunk that holds the
+ * line, undefined when none has (the page folds that hunk away) or when
+ * no hunk holds it. `hunksOf` gives a file's hunks; while a file's are
+ * unknown, such a line answers the file's first card. A file the page
+ * shows nothing of answers undefined.
  */
 export function pageCards(
 	model: SplitModel | null,
 	page: string | null,
 	files: readonly FileView[],
+	hunksOf?: (index: number) => readonly HunkSpan[] | undefined,
 ): { cards: PageCard[] } & PageCards {
 	if (!model || page === null) {
 		return {
@@ -79,22 +95,48 @@ export function pageCards(
 				side === "LEFT" ? "old" : "new",
 				line,
 			);
-			// A context line (no changed row): the file's first card.
-			if (owner === undefined) return first.id;
-			// A changed row another page holds: none here.
-			return list.find((c) => c.part?.chapter === owner)?.id;
+			// A changed row: its part's card, none when another page holds it.
+			if (owner !== undefined) {
+				return list.find((c) => c.part?.chapter === owner)?.id;
+			}
+			const hunks = hunksOf?.(index);
+			if (!hunks) return first.id;
+			const old = side === "LEFT";
+			const hunk = hunks.find((h) => {
+				const start = old ? h.oldStart : h.newStart;
+				const count = old ? h.oldCount : h.newCount;
+				return line >= start && line < start + count;
+			});
+			if (!hunk) return undefined;
+			const owners = new Set<string>();
+			for (const [s, start, count] of [
+				["old", hunk.oldStart, hunk.oldCount],
+				["new", hunk.newStart, hunk.newCount],
+			] as const) {
+				for (let n = start; n < start + count; n++) {
+					const o = model.chapterOf(index, s, n);
+					if (o !== undefined) owners.add(o);
+				}
+			}
+			return list.find((c) => c.part && owners.has(c.part.chapter))?.id;
 		},
 		fileOf: (card) => byId.get(card)?.index,
 	};
 }
 
-/** The first card with something left, or undefined. */
+/**
+ * The first card with something left, or undefined. `left` says whether
+ * a part has something left, as `nextUnread`'s (model.ts) does: by
+ * default `fileLeft` of its counted clusters; the page passes its own
+ * with "Ignore whitespace" on. A file on All is left by its clusters.
+ */
 export function firstUnread(
 	cards: readonly PageCard[],
 	files: readonly FileView[],
+	left: (part: FilePart) => boolean = (part) => fileLeft(part.counted.clusters),
 ): PageCard | undefined {
 	return cards.find((c) => {
-		if (c.part) return fileLeft(c.part.counted.clusters);
+		if (c.part) return left(c.part);
 		const file = files.find((f) => f.index === c.index);
 		return file !== undefined && fileLeft(file.clusters);
 	});

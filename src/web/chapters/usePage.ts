@@ -22,7 +22,7 @@ import {
 	parseFilesSearch,
 } from "../files/landing";
 import { useReviewId } from "../reviewId";
-import { UNPLACED } from "./model";
+import { type SplitModel, UNPLACED } from "./model";
 import type { ChaptersState } from "./useChapters";
 
 /** The page Files changed shows: null is All. */
@@ -93,7 +93,12 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	}, [active, inAddress, restoring, navigate, id, onFiles]);
 
 	const named = active ? (inAddress ?? restoring) : kept.current;
-	const resolved = resolve(named, chapters);
+	// The last ready split: while the next is on its way (a patch-set
+	// switch, a push) a name it resolved keeps that page and section, so
+	// the page neither resets nor scrolls twice.
+	const lastReady = useRef<SplitModel | null>(null);
+	if (chapters.kind === "ready") lastReady.current = chapters.model;
+	const resolved = resolve(named, chapters, lastReady.current);
 
 	// A chapter that is gone: All, the hint, and the address drops it.
 	useEffect(() => {
@@ -113,6 +118,13 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 			state: ownState(),
 		});
 	}, [active, resolved.gone, navigate, id, onFiles]);
+
+	// The hint is about All: once the address names a chapter that is
+	// there (Back, a link), it goes, and doesn't come back with All.
+	const showing = named !== null && !resolved.gone;
+	useEffect(() => {
+		if (showing) setHint(false);
+	}, [showing]);
 
 	// The hint goes after a while, or when the page is left.
 	useEffect(() => {
@@ -134,6 +146,11 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 			kept.current = chapter ?? null;
 			setRestoring(null);
 			setHint(false);
+			// The page already shown: no history entry.
+			const now = parseFilesSearch(
+				router.latestLocation.search as Record<string, unknown>,
+			).chapter;
+			if (!opts.landing && now === chapter && onFiles()) return;
 			void navigate({
 				to: "/r/$id/files",
 				params: { id },
@@ -147,36 +164,46 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 				...(opts.landing ? {} : { state: ownState() }),
 			});
 		},
-		[navigate, id],
+		[navigate, id, router, onFiles],
 	);
 
 	return {
 		page: resolved.page,
 		section: resolved.section,
-		gone: resolved.gone || hint,
+		gone: resolved.gone || (hint && named === null),
 		go,
 	};
 }
 
 /**
- * The page a named chapter opens. While the split is on its way, the
- * name as given (neither All nor gone: the page waits); with no split to
- * read it by (off, none, since, failed), All.
+ * The page a named chapter opens. While the split is on its way, what the
+ * last ready split resolved it to, else the name as given (neither All nor
+ * gone: the page waits); with no split to read it by (off, none, since,
+ * failed), All. Unplaced is always a page (with nothing unplaced it has
+ * no cards); gone is only a chapter id the ready split lacks.
  */
 function resolve(
 	named: string | null,
 	chapters: ChaptersState,
+	lastReady: SplitModel | null,
 ): { page: string | null; section: string | null; gone: boolean } {
 	if (named === null) return ALL;
 	if (chapters.kind === "loading") {
-		return { page: named, section: null, gone: false };
+		const before = lastReady && byModel(named, lastReady);
+		return before && !before.gone
+			? before
+			: { page: named, section: null, gone: false };
 	}
 	if (chapters.kind !== "ready") return ALL;
-	const { model } = chapters;
-	const page = model.pageOf(named);
-	if (page === undefined || (page === UNPLACED && model.unplaced === null)) {
-		return { page: null, section: null, gone: true };
-	}
+	return byModel(named, chapters.model);
+}
+
+function byModel(
+	named: string,
+	model: SplitModel,
+): { page: string | null; section: string | null; gone: boolean } {
+	const page = named === UNPLACED ? UNPLACED : model.pageOf(named);
+	if (page === undefined) return { page: null, section: null, gone: true };
 	return { page, section: page === named ? null : named, gone: false };
 }
 

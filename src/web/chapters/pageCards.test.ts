@@ -72,10 +72,46 @@ describe("pageCards", () => {
 		expect(page.cardFor(1, "RIGHT", 5)).toBeUndefined();
 	});
 
-	it("a context line's card is the file's first", () => {
+	it("while a file's hunks are unknown, a context line's card is the file's first", () => {
 		const page = pageCards(model(), A, files());
 		expect(page.cardFor(0, "RIGHT", 20)).toBe(`${A1}:0`);
 		expect(page.cardFor(0, "LEFT", 1)).toBe(`${A1}:0`);
+	});
+
+	// src/a.ts's hunks: c1 with context (old 7-14, new 7-15), c2 with
+	// context (old 28-33, new 28-35).
+	const HUNKS = [
+		{ oldStart: 7, oldCount: 8, newStart: 7, newCount: 9 },
+		{ oldStart: 28, oldCount: 6, newStart: 28, newCount: 8 },
+	];
+	const hunksOf = (index: number) => (index === 0 ? HUNKS : undefined);
+
+	it("a context line answers the card whose rows its hunk holds; a line in no hunk, none", () => {
+		const page = pageCards(model(), A, files(), hunksOf);
+		// Beside the second card's rows.
+		expect(page.cardFor(0, "RIGHT", 29)).toBe(`${A2}:0`);
+		expect(page.cardFor(0, "LEFT", 29)).toBe(`${A2}:0`);
+		// Beside the first's.
+		expect(page.cardFor(0, "RIGHT", 8)).toBe(`${A1}:0`);
+		// Outside every hunk.
+		expect(page.cardFor(0, "RIGHT", 20)).toBeUndefined();
+		expect(page.cardFor(0, "LEFT", 1)).toBeUndefined();
+		// Changed rows and no line: as before.
+		expect(page.cardFor(0, "RIGHT", 31)).toBe(`${A2}:0`);
+		expect(page.cardFor(0)).toBe(`${A1}:0`);
+	});
+
+	it("a context line in a hunk only another page's rows are in answers none (the page folds that hunk)", () => {
+		const m = splitModel(
+			split([
+				chapter(A1, [{ path: "src/a.ts", old: [[10, 12]], new: [[10, 13]] }]),
+				chapter(A2, [{ path: "src/a.ts", new: [[31, 33]] }]),
+			]),
+			files(),
+		);
+		const page = pageCards(m, A1, files(), hunksOf);
+		expect(page.cardFor(0, "RIGHT", 29)).toBeUndefined();
+		expect(page.cardFor(0, "RIGHT", 8)).toBe(`${A1}:0`);
 	});
 
 	it("Unplaced's page has its own cards, named by UNPLACED", () => {
@@ -115,6 +151,14 @@ describe("pageCards", () => {
 		const all = files().flatMap((f) => m.partsOf(f.index));
 		expect(new Set(seen)).toEqual(new Set(all));
 		expect(seen).toHaveLength(all.length);
+	});
+
+	it("firstUnread takes the page's own `left`, as nextUnread does", () => {
+		const page = pageCards(model(), A, files());
+		expect(firstUnread(page.cards, files())?.id).toBe(`${A1}:0`);
+		expect(
+			firstUnread(page.cards, files(), (part) => part.chapter !== A1)?.id,
+		).toBe(`${A2}:0`);
 	});
 
 	it("firstUnread skips finished parts", () => {

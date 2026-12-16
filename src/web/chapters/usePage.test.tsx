@@ -14,6 +14,7 @@ import { parseFilesSearch } from "../files/landing";
 import { parseSearch, stringifySearch } from "../search";
 import { splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
+import { pageCards } from "./pageCards";
 import type { ChaptersState } from "./useChapters";
 import { type PageChoice, usePage } from "./usePage";
 
@@ -66,9 +67,18 @@ function set(next: Partial<typeof props>) {
 }
 
 let choice: PageChoice;
+let onRender: (() => void) | null = null;
+/** Calls `f` after every render of the probe, until stopped. */
+function watch(f: () => void) {
+	onRender = f;
+	return () => {
+		onRender = null;
+	};
+}
 function Probe() {
 	const p = useSyncExternalStore(store.subscribe, store.get);
 	choice = usePage(p.chapters, p.active);
+	onRender?.();
 	return null;
 }
 
@@ -168,7 +178,7 @@ describe("usePage", () => {
 		expect(page()).toEqual({ page: null, section: null, gone: false });
 	});
 
-	it("Unplaced with nothing left in it is gone", async () => {
+	it("Unplaced with nothing unplaced is still Unplaced's page, never gone; the address keeps it", async () => {
 		const all = chapter(B, [
 			{
 				path: "src/a.ts",
@@ -185,8 +195,69 @@ describe("usePage", () => {
 			`/r/RV1/files?chapter=${UNPLACED}`,
 			ready([all]),
 		);
+		const model = splitModel(split([all]), FILES);
+		expect(model.unplaced).toBeNull();
+		expect(page()).toEqual({ page: UNPLACED, section: null, gone: false });
+		expect(chapterIn(router)).toBe(UNPLACED);
+		expect(pageCards(model, UNPLACED, FILES).cards).toEqual([]);
+	});
+
+	it("a pass through loading keeps a resolved subchapter's page and section (no reset, no second scroll)", async () => {
+		const router = await setup(`/r/RV1/files?chapter=${A1}`, ready());
+		act(() => choice.go(A, { section: A2 }));
+		await settle();
+		const seen: {
+			page: string | null;
+			section: string | null;
+			gone: boolean;
+		}[] = [];
+		const stop = watch(() => seen.push(page()));
+		set({ chapters: LOADING });
+		await settle();
+		set({ chapters: ready() });
+		await settle();
+		stop();
+		expect(chapterIn(router)).toBe(A2);
+		expect(seen.length).toBeGreaterThan(0);
+		for (const s of seen) {
+			expect(s).toEqual({ page: A, section: A2, gone: false });
+		}
+	});
+
+	it("the gone hint ends once the address names a chapter that is there, and doesn't come back with All", async () => {
+		const router = await setup(`/r/RV1/files?chapter=${A}`, LOADING);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		set({ chapters: ready([chapterB]) });
+		await settle();
 		expect(choice.gone).toBe(true);
-		expect(chapterIn(router)).toBeUndefined();
+		act(() => vi.advanceTimersByTime(1_000));
+		await act(() =>
+			router.navigate({
+				to: "/r/$id/files",
+				params: { id: "RV1" },
+				search: { chapter: B },
+			}),
+		);
+		expect(page()).toEqual({ page: B, section: null, gone: false });
+		await act(() =>
+			router.navigate({
+				to: "/r/$id/files",
+				params: { id: "RV1" },
+				search: {},
+			}),
+		);
+		expect(page()).toEqual({ page: null, section: null, gone: false });
+	});
+
+	it("going to the page already shown adds no history entry", async () => {
+		const router = await setup(`/r/RV1/files?chapter=${A}`, ready());
+		const before = router.history.length;
+		act(() => choice.go(A));
+		await settle();
+		expect(router.history.length).toBe(before);
+		act(() => choice.go(B));
+		await settle();
+		expect(router.history.length).toBe(before + 1);
 	});
 
 	it("with the switch off, no split, or the since view, the address keeps chapter and the page is All", async () => {
