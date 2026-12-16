@@ -118,11 +118,14 @@ export type SincePatchset = PatchsetRecord & {
 const HEADING_WAIT_MS = 500;
 
 export interface TraceOptions {
+	/** false: no heading run at all (a caller that never shows hunks). */
+	headings?: boolean;
 	/** The longest wait for the interdiff's headings after the trace. */
 	headingWaitMs?: number;
 	/**
-	 * Called once headings that missed the wait are in the returned
-	 * result's files: to keep it again (the disk cache), with them.
+	 * Called once headings that missed the wait are written into the
+	 * returned result's files (never when none were: a failed or aborted
+	 * run): to keep it again (the disk cache), with them.
 	 */
 	onLateHeadings?: () => void;
 }
@@ -496,7 +499,9 @@ export async function traceRereview(
 		baseBranch: target.baseBranch,
 	};
 	const shape = await detectShape(repo, from, to, signal);
-	const interdiff = await buildInterdiff(repo, shape, from, to, signal);
+	const interdiff = await buildInterdiff(repo, shape, from, to, signal, {
+		headings: options.headings !== false,
+	});
 	const lineKeys: Traced["lineKeys"] = {
 		old: {},
 		new: {},
@@ -815,12 +820,19 @@ export async function traceRereview(
 	// The headings' run (CAR-559) went on beside all of the above: taken
 	// here, off the trace's path, for a short wait at most. A later one
 	// still lands in this result's files, for the reads after it.
-	const headings = interdiffHeadings(interdiff).then(() => true);
+	if (options.headings === false) return result;
+	const headings = interdiffHeadings(interdiff).then((written) => ({
+		written,
+	}));
 	const named = await within(
 		headings,
 		options.headingWaitMs ?? HEADING_WAIT_MS,
 	);
-	if (!named) void headings.then(() => options.onLateHeadings?.());
+	if (named === null) {
+		void headings.then(({ written }) => {
+			if (written) options.onLateHeadings?.();
+		});
+	}
 	return result;
 }
 

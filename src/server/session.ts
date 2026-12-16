@@ -2833,8 +2833,11 @@ export class Session {
 						{
 							// Headings that came after the answer (CAR-559): kept
 							// again, with them, for the next restart.
+							// Never after close: its writes are settled by then.
 							onLateHeadings: () => {
-								if (done) this.#cache.setInBackground(key, done);
+								if (done && !this.#stop.signal.aborted) {
+									this.#cache.setInBackground(key, done);
+								}
 							},
 						},
 					),

@@ -57,40 +57,45 @@ const EMPTY = Buffer.alloc(0);
 
 /**
  * Each built interdiff's heading runs (CAR-559): resolve once their
- * headings are written into its files (`InterdiffFile.headings`), or once
- * they failed (none written); never reject. The interdiff never waits on
- * them: the trace takes them at its end (engine.ts, traceRereview).
+ * headings are written into its files (`InterdiffFile.headings`), true
+ * when any were, false when none (a failed or aborted run, or nothing to
+ * name); never reject. The interdiff never waits on them: the trace takes
+ * them at its end (engine.ts, traceRereview).
  */
-const headingRuns = new WeakMap<Interdiff, Promise<void>>();
+const headingRuns = new WeakMap<Interdiff, Promise<boolean>>();
 
-/** When `interdiff`'s headings are in its files (at once for one built without). */
-export function interdiffHeadings(interdiff: Interdiff): Promise<void> {
-	return headingRuns.get(interdiff) ?? Promise.resolve();
+/**
+ * When `interdiff`'s headings are in its files, and whether any were
+ * written (at once, false, for one built without).
+ */
+export function interdiffHeadings(interdiff: Interdiff): Promise<boolean> {
+	return headingRuns.get(interdiff) ?? Promise.resolve(false);
 }
+
+const NO_HEADINGS: Promise<boolean> = Promise.resolve(false);
 
 /**
  * The files changed from `old` to `fresh` (commits or trees), with their
  * clusters and both sides' lines, as the snapshot builds them; `paths`
  * limits the diff to those paths. `headings` resolves once the files'
- * headings are written into them (none on a failed run); never waited for.
+ * headings are written into them, true when any were (interdiffHeadings);
+ * never waited for. `named: false` starts no heading run.
  */
 async function diffFiles(
 	repo: string,
 	old: string,
 	fresh: string,
-	paths: string[] = [],
-	signal?: AbortSignal,
-): Promise<{ files: InterdiffFile[]; headings: Promise<void> }> {
+	paths: string[],
+	signal: AbortSignal | undefined,
+	named: boolean,
+): Promise<{ files: InterdiffFile[]; headings: Promise<boolean> }> {
 	const changed = await listChangedFiles(repo, old, fresh, paths);
 	// One run for every file's headings, beside the clusters' (no run per hunk).
-	const headingRun: Promise<GitHunkHeading[][] | null> = buildNewSideHeadings(
-		repo,
-		old,
-		fresh,
-		changed,
-		paths,
-		signal,
-	).catch(() => null);
+	const headingRun: Promise<GitHunkHeading[][] | null> = named
+		? buildNewSideHeadings(repo, old, fresh, changed, paths, signal).catch(
+				() => null,
+			)
+		: Promise.resolve(null);
 	const isText = (f: ChangedFile) => !f.binary && !f.submodule;
 	const blobs = await readBlobs(
 		repo,
@@ -130,15 +135,22 @@ async function diffFiles(
 				: {}),
 		};
 	});
-	const headings = headingRun.then((runs) => {
-		if (!runs) return;
-		files.forEach((file, i) => {
-			const text = texts[i];
-			if (!text) return;
-			const byStart = decodedHeadings(runs[i] ?? [], text.encoding);
-			if (byStart.size > 0) file.headings = [...byStart];
-		});
-	});
+	const headings = named
+		? headingRun.then((runs) => {
+				// Aborted (a closing session): nothing written after it.
+				if (!runs || signal?.aborted) return false;
+				let written = false;
+				files.forEach((file, i) => {
+					const text = texts[i];
+					if (!text) return;
+					const byStart = decodedHeadings(runs[i] ?? [], text.encoding);
+					if (byStart.size === 0) return;
+					file.headings = [...byStart];
+					written = true;
+				});
+				return written;
+			})
+		: NO_HEADINGS;
 	return { files, headings };
 }
 
@@ -149,6 +161,7 @@ async function diffFiles(
  * is `diff(H1, H2)`). A file the virtual rebase could not merge is listed
  * as its full diff from `B2` with `conflict: true`, and nothing more: no
  * conflict markers. Unavailable when no virtual rebase could be built.
+ * `headings: false` (a caller that never shows hunks) starts no heading run.
  */
 export async function buildInterdiff(
 	repo: string,
@@ -156,7 +169,9 @@ export async function buildInterdiff(
 	ps: Endpoints,
 	r: Endpoints,
 	signal?: AbortSignal,
+	options: { headings?: boolean } = {},
 ): Promise<Interdiff> {
+	const named = options.headings !== false;
 	if (
 		(shape.virtualRebase !== "ok" && shape.virtualRebase !== "conflict") ||
 		shape.virtualHead === null
@@ -174,6 +189,7 @@ export async function buildInterdiff(
 		head,
 		[],
 		signal,
+		named,
 	);
 	if (shape.conflicts.length === 0) {
 		const interdiff: Interdiff = { status: "available", virtualHead, files };
@@ -191,6 +207,7 @@ export async function buildInterdiff(
 		head,
 		[...conflicted].map((path) => `:(literal)${path}`),
 		signal,
+		named,
 	);
 	for (const f of resolved) {
 		f.conflict = true;
@@ -207,7 +224,7 @@ export async function buildInterdiff(
 	};
 	headingRuns.set(
 		interdiff,
-		Promise.all([headings, resolvedHeadings]).then(() => {}),
+		Promise.all([headings, resolvedHeadings]).then(([a, b]) => a || b),
 	);
 	return interdiff;
 }

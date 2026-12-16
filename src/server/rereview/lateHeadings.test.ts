@@ -138,3 +138,50 @@ describe("the since view's headings", () => {
 		expect(run).toHaveBeenCalled();
 	});
 });
+
+describe("an aborted trace's heading run", () => {
+	it("gets the trace's signal; aborted while held: no headings, no late hook", async () => {
+		const release = held();
+		const ps = since(await buildSnapshot(fixture.path, base, ps1));
+		const r = await buildSnapshot(fixture.path, base, ps2);
+		const target: TargetSnapshot = { ...r, baseBranch: "main" };
+		const stop = new AbortController();
+		const late = vi.fn();
+		const traced = await traceRereview(
+			fixture.path,
+			ps,
+			[],
+			target,
+			stop.signal,
+			{
+				headingWaitMs: 0,
+				onLateHeadings: late,
+			},
+		);
+		// The signal reaches the git run.
+		expect(run.mock.calls.at(-1)?.[5]).toBe(stop.signal);
+		stop.abort();
+		release();
+		expect(await interdiffHeadings(traced.interdiff)).toBe(false);
+		const { answer } = answerRereview(traced, ps, [], target);
+		expect(
+			interdiffFileHunks(traced, r, answer, 0).hunks.map((h) => h.heading),
+		).toEqual([undefined, undefined]);
+		expect(late).not.toHaveBeenCalled();
+	});
+
+	it("a caller that never shows hunks starts no heading run", async () => {
+		run.mockClear();
+		const ps = since(await buildSnapshot(fixture.path, base, ps1));
+		const r = await buildSnapshot(fixture.path, base, ps2);
+		await traceRereview(
+			fixture.path,
+			ps,
+			[],
+			{ ...r, baseBranch: "main" },
+			undefined,
+			{ headings: false },
+		);
+		expect(run).not.toHaveBeenCalled();
+	});
+});

@@ -185,6 +185,8 @@ async function apply(
 			earlier,
 			target(to),
 			ctx.signal,
+			// Applying shows no hunks: no heading run (CAR-559).
+			{ headings: false },
 		);
 		return { traced, ...answerRereview(traced, ps, earlier, target(to)) };
 	};
