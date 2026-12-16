@@ -586,6 +586,64 @@ forged-layout e2e and the MCP test that checks no mark changes.
   clusters (each its own box and rail, the seam where two touch), with no
   divider or control of its own; authorship is data, never shown.
 
+## A split can't hide a change
+
+An agent can split a review into chapters (CAR-34): an order to read the
+PR in, each chapter holding some of its changed lines. The owner, on the
+prototype (2026-12-09): "Working in this order would've been a godsend."
+A split is an order, never a filter.
+
+**Every changed line of the comparison is held by exactly one chapter or
+is Unplaced, unreviewed until a human marks it, whatever split is
+stored.**
+
+- **Rows come from git.** A chapter names rows (file, side, line). A row
+  that is not a changed row of the patch set is dropped on read, so no
+  line can be invented.
+- **Unplaced is computed, never stored:** the diff's rows minus the rows
+  a chapter holds. The latest placement of a row wins; a row one event
+  gives to two chapters is held by neither.
+- **A split holds no state.** A chapters event can't carry a mark
+  (refused on write, dropped on read), no chapters tool writes one, and
+  every reviewed count comes from the line marks. The review's progress is the
+  same with or without the chapters ref.
+- **A bad event can't take a row out of the review.** A row no chapter
+  validly holds is Unplaced. A missing or corrupt event leaves its rows
+  where the events before it put them. A forged one can do no more than a
+  real one: move a row between chapters and Unplaced, never out of the
+  review.
+  A chapters event forged into another ref is dropped there before its
+  id is compared, so it can't take a real event's place.
+
+Tests that try to break it: the fold's property test
+(`src/server/chapters/fold.property.test.ts`: any stored events, forged
+ones included, partition the rows), the progress fold's test of
+chapters events forged into the progress ref, and "chapters change no
+mark and no progress" (`src/server/chapters/review.test.ts`: every
+write, marks forged into the chapters ref, a carry). Storage:
+`docs/review-data-storage.md`, "Chapters ref". The split shows from a
+later step, behind the Chapters switch.
+
+## After a push nothing is guessed
+
+When a patch set starts after a push, a split is carried by one rule, as it
+was measured on real pushes and splits ("After a push" in the chapters
+spec), and nothing wider:
+
+- **A line the push left alone keeps its chapter** (the interdiff's line
+  maps carry it onto a changed line of the new patch set).
+- **A new line joins a chapter only between two such lines of it**: the
+  nearest kept lines before and after it in the file are both that
+  chapter's. Never a chapter in the closed view (a chapter flagged
+  `closed`: edits that all follow one pattern the agent checked): its
+  line says what was checked, and a line that came later was not, so the
+  closed view never gains a line by itself.
+- **The rest waits in Unplaced**: a new file, a new function at a
+  chapter's edge, a line between two chapters' lines.
+
+Wider rules ("the file's kept lines are all in one chapter", "the
+nearest kept line's chapter") were measured wrong, so none is applied.
+
 ## Verify against a real PR, not only fixtures
 
 Synthetic fixtures prove behaviour; a real PR proves the assumptions about the
@@ -1684,7 +1742,9 @@ conversation, a thread conversation, an Ask agent box on a selection, in
 the since view too) lists the conversation's agent's own skills (CAR-251).
 The skills live in the agent and run with its own skill mechanism: crb
 never stores, rewrites or expands a skill's text, and has no skill store
-of its own.
+of its own. The chapters guide (CAR-34), which an agent reads before it
+splits a review, is crb's instructions for its own tools, like the
+glossary's, and is not a skill: crb still stores, expands and runs none.
 
 The list comes from the agent: a spawned agent's ACP
 `available_commands_update` (read whenever it arrives, between turns
