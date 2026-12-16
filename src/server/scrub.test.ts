@@ -95,6 +95,51 @@ describe("scrubText's gaps closed (reviews of CAR-548 and CAR-447)", () => {
 	});
 
 	it.each([
+		// Round 2: a prefixed name, quoted values, headers, `@` in a password.
+		["client_secret=abc", "client_secret=[removed]"],
+		["export GITHUB_TOKEN=abc123xyz", "export GITHUB_TOKEN=[removed]"],
+		[
+			"aws_secret_access_key = wJalr/K7MDENG",
+			"aws_secret_access_key = [removed]",
+		],
+		["token='abc def' next", "token=[removed] next"],
+		['password="a b" next', "password=[removed] next"],
+		["{'token': 'abc'}", "{'token': '[removed]'}"],
+		["x-api-key: abc123", "x-api-key: [removed]"],
+		["X-GitHub-Token: abcdef", "X-GitHub-Token: [removed]"],
+		[
+			"fetch https://user:p@ss@github.com/o/r",
+			"fetch https://[removed]@github.com/o/r",
+		],
+	])("%s", (input, out) => {
+		expect(scrubText(input, [])).toBe(out);
+		expect(errorLine(input)).toBe(out);
+	});
+
+	it("an error line is scrubbed whole before it is split or cut", () => {
+		// A `\r` inside a URL's credentials: the line ends before the host.
+		expect(errorLine("fatal: https://u:s3cretpw\r@host/x")).toBe(
+			"fatal: https://[removed]",
+		);
+		// A value on the next line.
+		expect(errorLine("fatal: password:\nhunter2")).toBe("fatal: password:");
+		expect(errorLine("noise\nerror: password:\n  hunter2")).toBe(
+			"error: password:",
+		);
+		// A host:port at a line's end stays.
+		expect(
+			errorLine("fatal: unable to connect to https://github.com:443"),
+		).toBe("fatal: unable to connect to https://github.com:443");
+		// BoundedText cut a URL's credentials off from their host.
+		const t = new BoundedText(32);
+		t.push(Buffer.from(`fatal: https://user:hunter2hunter2@host/\n`));
+		for (let i = 0; i < 40; i++) t.push(Buffer.from("warning: w\n"));
+		const line = errorLine(t.text());
+		expect(line).toBe("fatal: https://[removed]");
+		expect(line).not.toContain("hunter");
+	});
+
+	it.each([
 		[
 			"open http://h/r/x#key=s3cr3tk3y now",
 			"open http://h/r/x#key=[removed] now",
@@ -129,6 +174,13 @@ describe("scrubText's gaps closed (reviews of CAR-548 and CAR-447)", () => {
 			"error: authentication required",
 			'{"key":"service.name","value":{"stringValue":"crb"}}',
 			"at 12:30 the token expired",
+			// Refs, refspecs and paths that hold a secret's name (round 2).
+			"fatal: invalid refspec 'car-12-auth:car-12-auth'",
+			"error: refspec refs/heads/fix-token:refs/heads/fix-token",
+			"fatal: src/token=1.ts not found",
+			"error: src/auth/token.ts: does not exist in index",
+			"fatal: 'main:src/auth.ts' is outside repository",
+			"error: tokenizer failed at line 3",
 		]) {
 			expect(scrubText(text, [])).toBe(text);
 		}
@@ -180,6 +232,32 @@ describe("BoundedText", () => {
 		expect(text).not.toContain("noise 50");
 		expect(Buffer.byteLength(text)).toBeLessThan(32 * 2 + 8);
 		expect(errorLine(text)).toBe("fatal: late cause");
+	});
+
+	it("keeps a line the cut falls exactly at the start of", () => {
+		const t = new BoundedText(32);
+		t.push(Buffer.from("head".padEnd(32, "-")));
+		t.push(Buffer.from(`${"x".repeat(31)}\n`));
+		t.push(Buffer.from("fatal: exactly at start of tail\n"));
+		expect(t.text().endsWith("\n…\nfatal: exactly at start of tail\n")).toBe(
+			true,
+		);
+	});
+
+	it("keeps a tail of one long line, cut", () => {
+		const t = new BoundedText(16);
+		t.push(Buffer.from("h".repeat(16)));
+		t.push(Buffer.from(`${"z".repeat(40)}`));
+		expect(t.text()).toBe(`${"h".repeat(16)}\n…\n${"z".repeat(16)}`);
+	});
+
+	it("never ends the head, or starts the tail, in half a character", () => {
+		const t = new BoundedText(6);
+		t.push(Buffer.from("aaaaaé")); // é is 2 bytes: the 6th byte is half
+		t.push(Buffer.from(`${"é".repeat(20)}\nlast\n`));
+		const text = t.text();
+		expect(text).not.toContain("\uFFFD");
+		expect(text.startsWith("aaaaa\n…\n")).toBe(true);
 	});
 
 	it("keeps a character split across chunks whole", () => {

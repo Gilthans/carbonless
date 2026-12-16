@@ -49,8 +49,11 @@ authenticates never leaves: the access key (also scrubbed from logs and
 traces), anything named like a key, token, secret, password, credential,
 auth, cookie or session, an agent's `env` values, a command-line option's
 value named so (`--api-key=…`, `--token …`), a value after such a name in
-text (`password: x`, `secret=y`, a JSON `"token":"…"`), URLs' userinfo
-(with or without a scheme: `user:secret@host`), Authorization, Bearer and
+text (`password: x`, `client_secret=y`, `GITHUB_TOKEN=z`, quoted or not;
+a JSON or Python `"token":"…"`; never inside a path, ref or branch name
+like `car-12-auth:car-12-auth` or `src/token=1.ts`), URLs' userinfo
+(with or without a scheme: `user:secret@host`; up to the last `@` before
+the host), Authorization, Bearer and
 Basic values, and GitHub and GitLab tokens or API keys wherever they
 appear (one list, `src/server/scrub.ts`, also used for spans' error
 lines). The key is scrubbed as its current
