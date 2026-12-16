@@ -147,6 +147,20 @@ const E2E_MAP = [
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary", "glossary-books"],
 	],
+	// Review artifacts (CAR-438): the store, the carry rule, the synthetic
+	// snapshot and its marks, the shared types and the agent's tools; the
+	// spec is its own. Artifacts are files of Files changed (a pseudo-folder
+	// first in its tree, one progress bar): its page, tree, file, body,
+	// chips, marks and selection bar, and the session's revision routes
+	// that serve them, run the spec too.
+	[
+		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
+		["artifacts"],
+	],
+	[
+		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
+		["artifacts"],
+	],
 	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
 	[
 		/^src\/web\/glossary\/(?!.*\.test\.tsx?$)|^e2e\/glossary-books\.spec\.ts$/,
@@ -310,7 +324,7 @@ const E2E_MAP = [
 		["refused-writes"],
 	],
 	[
-		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
+		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites|PatchsetGraph)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
 		["verdict"],
 	],
 	// The verdict and the since view follow Ignore whitespace (CAR-184).

@@ -127,6 +127,7 @@ import {
 import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
+import { useReviewSource } from "./source";
 import { isStale } from "./stateSync";
 import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
 import { ThreadBubble } from "./ThreadBubble";
@@ -700,8 +701,22 @@ export function FileDiff(props: {
 	ignoreMarksUntil?: number;
 	/** The review's files: a Markdown file's relative images load from them. */
 	files?: readonly ImageFile[];
+	/**
+	 * Small icons the header adds beside the path (a review artifact's:
+	 * who attached it, "Possibly outdated"; ArtifactIcons).
+	 */
+	extra?: ReactNode;
+	/**
+	 * What a review artifact adds above its open diff (the outdated
+	 * warnings, ArtifactOutdatedNotes): told whether the diff is side by side.
+	 */
+	notes?: (sideBySide: boolean) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
+	// Whose file it is: its section's id, and whether threads exist at all
+	// (source.tsx: off, none show and none can start).
+	const source = useReviewSource();
+	const threadsOn = source.threads;
 	// The Advanced setting's reset (CAR-240; its split is the selection
 	// bar's, which also merges what it spans): on the
 	// latest patch set's diff once it is the viewed head's, for a file with
@@ -1179,10 +1194,12 @@ export function FileDiff(props: {
 	const composers = useComposers();
 	const fileItems = useMemo(
 		() =>
-			newThreadItems(drafts, composers).filter(
-				(i) => i.span.subject === "file" && i.span.path === file.path,
-			),
-		[drafts, composers, file.path],
+			threadsOn
+				? newThreadItems(drafts, composers).filter(
+						(i) => i.span.subject === "file" && i.span.path === file.path,
+					)
+				: [],
+		[drafts, composers, file.path, threadsOn],
 	);
 	// One carrying an agent conversation whose card is on screen: drawn in
 	// that card (pendingThread.ts), not again here.
@@ -1220,8 +1237,9 @@ export function FileDiff(props: {
 	// The reviewer's agent threads on the file (FilesPage reads them): those
 	// on the whole file, and lines the diff can't show, beside the file's
 	// comment threads with their own bubble; and Ask agent on the file.
-	const agentAll = useQuery({ ...agentThreadsQuery, enabled: false }).data
+	const agentRead = useQuery({ ...agentThreadsQuery, enabled: false }).data
 		?.threads;
+	const agentAll = threadsOn ? agentRead : undefined;
 	// Each where the tracer put it in the viewed head (as GitHub's threads
 	// are), else where it was asked.
 	const agentPlacing = useAgentPlacing();
@@ -1344,7 +1362,7 @@ export function FileDiff(props: {
 		() => setAgentOpen(true),
 	);
 	const agentFileItems = useAgentComposers().filter(
-		(c) => c.span.subject === "file" && c.span.path === file.path,
+		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
 	);
 	const agentComposers = agentFileItems.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
@@ -1515,7 +1533,7 @@ export function FileDiff(props: {
 	const body = (linesHidden?: true) => (
 		<TableContext.Provider value={table.state}>
 			<DiffBody
-				lead={lead}
+				lead={threadsOn ? lead : undefined}
 				file={file}
 				revision={revision}
 				// Hidden while the answer is on its way, too (CAR-503).
@@ -1552,6 +1570,8 @@ export function FileDiff(props: {
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
 			data-path={file.path}
+			// No threads in it (a review artifact): the selection bar offers none.
+			data-no-threads={threadsOn ? undefined : ""}
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
 			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
@@ -1618,6 +1638,14 @@ export function FileDiff(props: {
 									}
 								/>
 								{file.lfs && <LfsIcon />}
+								{props.extra && (
+									<span
+										data-testid="file-extra"
+										className="flex shrink-0 items-center"
+									>
+										{props.extra}
+									</span>
+								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
 								<ChangeCount file={file} hover={summaryTrigger} />
 							</div>
@@ -1734,6 +1762,7 @@ export function FileDiff(props: {
 				// Closed: a file comment being written stays in sight.
 				<div className="border-b border-line bg-canvas p-2">{newItems}</div>
 			)}
+			{expanded && props.notes?.(sideBySideOn)}
 			{expanded && props.threads && (
 				<WaitingThreads waiting={filePlacement?.waiting ?? []} />
 			)}

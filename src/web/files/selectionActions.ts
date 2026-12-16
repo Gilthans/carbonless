@@ -187,6 +187,16 @@ export const COMMENT_ACTION: SelectionAction = {
 	start: (span) => openComposer(span),
 };
 
+/**
+ * The actions that start a thread (a GitHub comment, an agent
+ * conversation): never offered where threads are off (source.tsx).
+ */
+const THREAD_ACTIONS: ReadonlySet<string> = new Set(["comment", "ask-agent"]);
+
+/** Whether `action` may show on a page with threads `on` or off. */
+export const actionAllowed = (action: SelectionAction, on: boolean) =>
+	on || !THREAD_ACTIONS.has(action.id);
+
 /** The registered actions: a new array on each change (a store's snapshot). */
 let registry: readonly SelectionAction[] = [COMMENT_ACTION];
 const listeners = new Set<() => void>();

@@ -199,6 +199,8 @@ describe("/mcp", () => {
 		const client = await connect();
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([
+			"artifact",
+			"artifacts",
 			"attach",
 			"books",
 			"clusters",

@@ -29,6 +29,7 @@ import type { AgentThread } from "../../shared/agent";
 import type { FileView, ReviewView } from "../../shared/types";
 import { agentThreadsQuery } from "../agent/api";
 import { overviewQuery } from "../api";
+import { response as artifactsResponse } from "../artifacts/fixture";
 import { parseSearch, stringifySearch } from "../search";
 import { ShortcutsProvider } from "../shortcuts";
 import { AppHeaderHeight } from "../sticky";
@@ -132,7 +133,12 @@ function renderPage(
 		async (input: RequestInfo | URL, init?: RequestInit) => {
 			const path = new URL(String(input), "http://test").pathname;
 			const respond = responses[path];
-			const result = respond ? respond(init) : { status: 404, body: {} };
+			// The review's artifacts (CAR-438): none unless a test says.
+			const result = respond
+				? respond(init)
+				: path === "/api/artifacts"
+					? { status: 200, body: artifactsResponse() }
+					: { status: 404, body: {} };
 			// Held (test/loading.ts): answered when the test lets it go.
 			if (result instanceof Promise) return result;
 			return new Response(JSON.stringify(result.body), {

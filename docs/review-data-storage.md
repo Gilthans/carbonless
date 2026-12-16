@@ -109,6 +109,8 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>   head of patch 
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge base of patch set n
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts       files attached to the review (commits carry a tree of blobs)
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>   PR commit an artifact is attached to
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
 refs/crb/inbox/<reviewer>                                         one per reviewer per repo: Home's annotations
 ```
@@ -1378,6 +1380,140 @@ patch set's read-only view reads and writes it (it is not review state).
   It is read when a review opens and when it changes, and compacted with
   the rest of the review once its PR is over ("Compaction").
 
+## Artifacts ref
+
+Files attached to a review (CAR-438, spec
+`docs/superpowers/specs/2026-12-04-review-artifacts-design.md`): screenshots,
+metrics, reports, each attached to a PR commit (a head or a base) by the
+reviewer or their agent (MCP `artifact`, `artifacts`). One ref per reviewer
+per review, written by `src/server/artifacts/store.ts`:
+
+```
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>
+```
+
+**A departure from GitDB 6.** Every other event ref keeps the tree empty and
+the data in the message. This one's commits carry a tree, because the content
+is large: the bytes of a version are the blob at `<version-id>/<path>` (the
+version id is the attach event's lowercase ULID; the path is the attached path,
+safe segments only, at most 200 characters). Reasons: the blobs stay
+reachable and fetchable with the ref, an unchanged file is stored once by
+git's object store, and a pack deltifies a file's versions. The events
+themselves stay in the message, as everywhere. GitDB 6 names this case under
+"Reconsider when" (a single event carries large content).
+
+| Type | By | Payload |
+|---|---|---|
+| `artifact-attached` | human or ai | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required) |
+| `artifact-removed` | human or ai | `version` (the id of an `artifact-attached`); ai: `agent` |
+
+- **Fold:** events deduplicated by id and sorted by (ts, id). An attach counts
+  only when the ref's tip tree holds that blob, with that size, at
+  `<id>/<path>`: a missing or mismatched file drops the version (it is never
+  invented). A removed version stays in the history.
+- **Limits** (`ARTIFACT_LIMITS`, `src/shared/artifacts.ts`): path 200
+  characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
+  (summed over one artifacts ref's attaches, so a review with several
+  attachers can hold more). A removed version still counts toward it: its
+  blob stays in the tip tree (a remove adds no file and drops none), and
+  compaction keeps that tree. A media type from the extension's allow-list
+  only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
+  must match it. Refused on write, never truncated.
+- **Pins:** the commit an artifact is attached to is pinned by
+  `artifact-pins/<commit>`, written with the attach (`RefStore.appendBuilt`
+  `pins`), so it survives a force-push and `git gc`, as a patch set's pins do
+  (never compacted, never in `EVENT_REF`).
+- **Compaction** keeps the trees: the artifacts ref compacts to one root
+  commit holding every event line and the tip's tree, so no blob is lost
+  ("Compaction").
+- **Marks** on artifact lines are `line-marks` events in the reviewer's own
+  progress ref, under the fixed snapshot id `artifacts` (never a patch set's
+  64-hex revision, so the Files fold, patch-set numbering and old crbs ignore
+  them). A file path in such an event names a version pair:
+  `<before version id or ->..<after version id or ->/<attached path>`. Versions
+  are immutable, so a mark always names fixed content; a new version gives a
+  new key that starts unmarked until a carry fills it.
+- **The since view's marks** (principle 9; Files changed's since view on patch set *n*) are
+  `line-marks` events under a second fixed snapshot id, `artifacts-since`.
+  The since view's files are version pairs too, one per path and side: the
+  version shown at the reviewer's patch set *n* (resolved on its snapshot
+  from the versions attached before their next patch set started, carrying
+  only from their earlier patch sets and those versions' commits) against
+  the one shown now. Kept apart from the full
+  view's marks, as Files keeps its since-only pieces' `since-lines-state`
+  apart: neither id's marks
+  count, carry or show in the other view, even where both views show the
+  same pair (an artifact added since *n*, with no base side). One id serves
+  every *n*: a pair names its content, so the same two versions are the same
+  lines from any patch set. Carries, checks and the fail-closed rules are the
+  full view's, within that id. A side the same at both ends is listed as
+  unchanged with nothing to read, and never counted as a file.
+- **Clusters are Files' own** (CAR-438, artifacts are files of Files
+  changed's page): an artifact pair's diff is cut as a PR file's is, at whitespace-only
+  runs and, for Markdown under the size cap, at its blocks (`cutClusters`),
+  and its cluster keys are Files' `clusterKeys` of the pair key. Marks made
+  before this cut (unreleased, PR #388's branch only) name keys no cluster
+  has any more and read unreviewed: the safe direction, nothing migrated.
+- **Carries of marks are computed at read time**, never stored: the content
+  alone decides them (the same rules as Files: same change of the same
+  attached path, or lines the blob diff leaves alone; an untick stops the
+  walk; a carried mark never feeds another), each verified by its content
+  hash. Two accepted deviations from Files: **no rename rule** (the attached
+  path is the artifact's identity; another path is another artifact and
+  nothing carries to it, the safe direction), and **carries are not stored**
+  (no `marks-carried` event, no write on view, no race). Both fail closed
+  (principle 2): a mark that can't be shown to apply stays unreviewed.
+  A carry that applies is still never a mark (the owner, 2026-12-07: "any
+  carried over artifact should have this state, until marked as reviewed
+  again"): every carried line, reviewed or crossed off at its source, reads
+  **Inconclusive review** (`ClusterView.inconclusiveLines`, yellow), counts
+  unreviewed in Files changed's progress and apart in `ArtifactsView.inconclusive`,
+  and a carry needs no new state in storage. The reviewer's mark on it, whole
+  or by lines, writes their own mark over the carry (`artifactWrite` writes
+  against their own marks alone). Files' carries are unchanged.
+- **Carry-forward of the files themselves** ("Possibly outdated") is also read
+  time: a side with no version on the current commit shows the newest version
+  from an earlier head or base of the review, badged.
+- **Privacy and sync:** the artifacts ref and its pins are shared (an
+  allow-list entry in "Sync with the remote"; the glossary stays excluded).
+  Until sync is built every version reads "not shared".
+- **Size**, measured 2026-12-07 (a scratch script driving `ArtifactStore` on a
+  bare repo; this machine, loaded): 10 attachments of a distinct 50 KiB text
+  file (log-like lines), then 3 versions of a 200 KiB text file with a line
+  changed each time: 13 commits, one pin ref (one commit), 1.07 MiB of payload.
+
+  | Measure | Value |
+  |---|---|
+  | Raw objects (sum of `git cat-file -s`, 67 objects) | 1,112 KiB |
+  | Loose size (`count-objects`, 4 KiB blocks) | 620 KiB |
+  | Packed size (`git gc --aggressive`) | 199 KiB |
+  | Cold `read()` of the 13 versions | 11 ms wall |
+
+  The packed figure is for compressible text; an image or already-compressed
+  file stores at its own size. Three versions of one file cost one blob each
+  before `gc` and a delta after.
+
+  **Against the target.** The "about 50 KiB per typical review" target
+  (Constraints) covers review *state*: events, marks, pins. This is a
+  departure for artifacts, named as one: the payload is the reviewer's own
+  content, so it is bounded by the 25 MiB per-reviewer-per-review limit, not by
+  that target (199 KiB packed above is about 4x it). What the format itself
+  adds is small, measured the same way (`git gc`, packed `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | Fixed cost of an attachment, no payload (10 one-byte files: 31 objects, 2 refs) | 4 KiB packed, about 0.4 KiB each (132 KiB loose, 4 KiB blocks) |
+  | A typical review: two 60 KiB PNGs (incompressible) and a 2 KiB report | 122 KiB packed for 122 KiB of payload: the payload, plus almost nothing |
+  | A review with no artifacts | no ref, no object: reading an empty store writes nothing (no write on view) |
+
+  Method (a scratch script, not kept): a bare repo from `createBareRepo`, a
+  `RefStore` and an `ArtifactStore` for one review and slug, one commit to pin;
+  `attach` each file, `git count-objects -v` (loose), `git gc --prune=now`,
+  `git count-objects -v` again (`size-pack`), `git for-each-ref refs/crb`
+  before and after. Re-run it when the format changes.
+  Nothing here is on a path of everyday git: the objects hang off the review's
+  own refs only (principle 3).
 ## Books
 
 Glossary books (CAR-377, spec
@@ -1924,7 +2060,8 @@ compare-and-swap, no push. The format below stays ready for sync.
   A per-repo setting turns sync off. *(Builder's call on where it lives.)*
 - **Fetch only what's open.** For a review the reviewer opens, fetch its
   `meta` and the reviewer's own shared refs (an allow-list:
-  `reviewers/<reviewer>/progress` and `reviewers/<reviewer>/patchsets/*`;
+  `reviewers/<reviewer>/progress`, `reviewers/<reviewer>/patchsets/*`,
+  `reviewers/<reviewer>/artifacts` and `reviewers/<reviewer>/artifact-pins/*`;
   never `agent/`, `glossary` or any private ref added later), plus the single
   `refs/crb/lookup/<source>/<key-hash>` lookup ref. Never fetch `refs/crb/*` as a whole:
   with 100k reviews that made a fetch with nothing new take 2 s instead of 8 ms.
@@ -1944,7 +2081,9 @@ compare-and-swap, no push. The format below stays ready for sync.
   are kept through ancestry and local ones are added on top. No merge commits
   are needed.
 - **Push** only meta and the reviewer's own allow-listed refs (`progress`,
-  `patchsets/*`), with `--atomic`. A ref not on the list (the agent
+  `patchsets/*`, `artifacts`, `artifact-pins/*`), with `--atomic`. The
+  artifacts ref's commits carry blobs, so a push sends them; a reviewer
+  without push access keeps theirs local ("not shared"). A ref not on the list (the agent
   threads, the glossary, anything private added later) stays local by
   default.
   Regular pushes are plain fast-forwards. Only compaction pushes with
@@ -1955,7 +2094,7 @@ compare-and-swap, no push. The format below stays ready for sync.
 Built 2026-11-27 (CAR-13). Once GitHub says a review's PR is merged or closed
 (its state, never history's shape: principle 7), crb rewrites each of the
 review's event refs that holds more than one commit (`meta`, and each
-reviewer's `progress`, `agent/threads` and `glossary`; never a patch set's pins, never
+reviewer's `progress`, `agent/threads`, `glossary` and `artifacts`; never a patch set's pins, never
 the lookup ref) to a single root commit holding every event line of its
 history (`src/server/review/compact.ts`). The old commits become
 unreachable, so a later prune can drop them.
