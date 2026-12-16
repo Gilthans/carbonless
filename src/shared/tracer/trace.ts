@@ -52,9 +52,10 @@ import {
  * a copy of the hunk's other lines can carry those; a range split by a move
  * whose part crossed collapses onto the part's last line (CAR-431). 7: and
  * so when its hunk is cut off by a boundary (its partner "unknown"): it no
- * longer helps a copy carry its neighbour away (CAR-522).
+ * longer helps a copy carry its neighbour away (CAR-522). 8: and so when
+ * its edited version is in another hunk of its block (CAR-563).
  */
-export const TRACER_VERSION = 7;
+export const TRACER_VERSION = 8;
 
 export interface Position {
 	side: DiffSide;
@@ -511,7 +512,11 @@ function findPartner(hunk: MapHunk, line: number, diffs: TraceDiffs): Partner {
 			// with a run; still among the lines a pure deletion's run must
 			// carry (-1).
 			if (p === "unknown" && image === -1) return false;
-			return editedOutOfOrder(h, n, image, diffs);
+			if (editedOutOfOrder(h, n, image, diffs)) return true;
+			// An edited version in another hunk of its block, too, counts
+			// against a move only (CAR-563): never among the lines a pure
+			// deletion's run no longer needs.
+			return image !== -1 && editedInBlock(h, n, image, diffs);
 		},
 	};
 	let local = localPartner(hunk, line, diffs);
@@ -1025,6 +1030,133 @@ function editedOutOfOrder(
 		const n = own.newLines[j] as number;
 		if (n === image || paired(n)) continue;
 		if (scoreIn(own, k, j) >= PAIR_MIN_SIMILARITY) return true;
+	}
+	return false;
+}
+
+/**
+ * Most old lines a block (`blockAround`) may span, and most hunks in it
+ * `editedInBlock` reads: past either, nothing is read (the check before
+ * CAR-563), so a file-long block (a YAML document under one key) costs no
+ * more than a function does.
+ */
+const BLOCK_MAX_LINES = 400;
+const BLOCK_MAX_HUNKS = 40;
+
+/**
+ * The innermost block old line `line` sits in, by indentation alone: the
+ * nearest line above it with a word and less indent (its opener, `func
+ * f() {`, `def f():`, `if x {`), down to the line before the next line
+ * with a word at the opener's indent or less (a `}` has no word, so a
+ * closer stays in), trailing blank lines left out. null: the line is at
+ * the left margin (no block), the block is longer than BLOCK_MAX_LINES, or
+ * a text can't be read. Braces aren't read, so a language without them
+ * (Python, YAML) reads the same; a file whose blocks aren't indented has
+ * none, and keeps the check before CAR-563.
+ */
+function blockAround(
+	line: number,
+	diffs: TraceDiffs,
+): { open: number; end: number } | null {
+	const own = read(diffs.oldLineText, line);
+	if (own === null) return null;
+	const depth = indentOf(own);
+	if (depth === 0) return null;
+	let open = -1;
+	for (let n = line - 1; n >= 1 && line - n <= BLOCK_MAX_LINES; n--) {
+		const t = read(diffs.oldLineText, n);
+		if (t === null) return null;
+		if (HAS_WORD.test(t) && indentOf(t) < depth) {
+			open = n;
+			break;
+		}
+	}
+	if (open === -1) return null;
+	const top = indentOf(read(diffs.oldLineText, open) as string);
+	let end = -1;
+	for (let n = line + 1; n - open <= BLOCK_MAX_LINES; n++) {
+		const t = read(diffs.oldLineText, n);
+		// The file's end.
+		if (t === null) {
+			end = n - 1;
+			break;
+		}
+		if (HAS_WORD.test(t) && indentOf(t) <= top) {
+			end = n - 1;
+			break;
+		}
+	}
+	if (end === -1) return null;
+	while (end > line && (read(diffs.oldLineText, end) ?? "").trim() === "") {
+		end--;
+	}
+	return { open, end };
+}
+
+/**
+ * Whether old line `line`, removed by `hunk`, has an edited version in
+ * another hunk of its block (`blockAround`) other than `image`: an added
+ * line at the line's own indent (in the block itself, not a block nested
+ * in it: a field moved out of a class isn't kept by a like parameter
+ * added to one of its methods), at least PAIR_MIN_SIMILARITY alike, that
+ * no removed line pairs with in that hunk's pairings. The
+ * `editedOutOfOrder` check for a line moved within its function past kept
+ * lines, so git put its edited version in a hunk of its own (CAR-563).
+ *
+ * For moved.ts's `stays` only, and there only against a move (an image,
+ * never -1): it can only leave a run without the line, so a copy elsewhere
+ * no longer carries its neighbour away. It never places a line, nor
+ * lets a pure deletion's run carry fewer lines.
+ */
+function editedInBlock(
+	hunk: MapHunk,
+	line: number,
+	image: number,
+	diffs: TraceDiffs,
+): boolean {
+	const own = read(diffs.oldLineText, line);
+	if (own === null || !HAS_WORD.test(own)) return false;
+	const block = blockAround(line, diffs);
+	if (block === null) return false;
+	const { open, end } = block;
+	const indent = indentOf(own);
+	const all = diffs.bd.hunks;
+	const memo = memoOf(diffs);
+	memo.index ??= new Map(all.map((h, i) => [h, i]));
+	const i = memo.index.get(hunk) ?? all.indexOf(hunk);
+	// The hunks starting inside the block (an insertion after its opener
+	// up to its last line), nearest first in each direction.
+	const inside: MapHunk[] = [];
+	const starts = (h: MapHunk) =>
+		h.oldCount > 0
+			? h.oldStart > open && h.oldStart <= end
+			: h.oldStart >= open && h.oldStart <= end;
+	for (let k = i - 1; k >= 0 && starts(all[k] as MapHunk); k--) {
+		inside.push(all[k] as MapHunk);
+	}
+	for (let k = i + 1; k < all.length && starts(all[k] as MapHunk); k++) {
+		inside.push(all[k] as MapHunk);
+	}
+	if (inside.length > BLOCK_MAX_HUNKS) return false;
+	for (const h of inside) {
+		const regions = regionsOf(h, diffs);
+		const region = regions[0];
+		if (!region || region === "unknown") continue;
+		const paired = (n: number) =>
+			regions.some((r) => {
+				if (r === "unknown") return false;
+				r.pairedNew ??= new Set(
+					[...r.partner.values()].map((j) => r.newLines[j] as number),
+				);
+				return r.pairedNew.has(n);
+			});
+		for (let j = 0; j < region.adds.length; j++) {
+			const n = region.newLines[j] as number;
+			const text = region.adds[j] as string;
+			if (n === image || indentOf(text) !== indent || paired(n)) continue;
+			region.scorer ??= similarityTo(region.adds);
+			if (region.scorer(own, j) >= PAIR_MIN_SIMILARITY) return true;
+		}
 	}
 	return false;
 }

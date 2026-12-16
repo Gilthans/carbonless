@@ -2548,6 +2548,98 @@ describe("an edit out of order in its hunk reads as the same edit in order (CAR-
 		expect(placements(old, inOrder, hunks, [3, 4])).toEqual(want);
 	});
 
+	it("an edit in another hunk of the line's function keeps its deleted neighbour home (CAR-563)", () => {
+		// TestSync's `snapshot` line moved down past two kept lines and was
+		// edited (its own hunk); `checksum` beside it deleted. A new
+		// function above holds a copy of both, `snapshot` edited otherwise.
+		// The edit at home says `snapshot` stayed, so the copy carries only
+		// `checksum`: one line, no move. The thread stays unplaced.
+		const fn = (name: string, body: string[]) => [
+			`func ${name}(t *testing.T) {`,
+			...body.map((l) => `\t${l}`),
+			"}",
+			"",
+		];
+		const open = fn("TestOpen", [
+			"t.Parallel()",
+			"ctx := context.Background()",
+			"conn := dialServer(ctx, address)",
+			"require.NoError(t, conn.Ping())",
+		]);
+		const close = fn("TestClose", [
+			"t.Parallel()",
+			"session := startSession(conn, userName)",
+			"require.NoError(t, session.Close())",
+		]);
+		const load = (args: string) =>
+			fn("TestLoad", [
+				"defer cancel()",
+				"t.Parallel()",
+				`account := openAccount(${args})`,
+			]);
+		const rest = [
+			...fn("TestRetry", [
+				"t.Parallel()",
+				"attempts := retryPolicy(maxTries, backoff)",
+				"require.Equal(t, 3, attempts)",
+			]),
+			...fn("TestQuota", [
+				"t.Parallel()",
+				"usage := measureQuota(tenant, window)",
+				"require.Less(t, usage, limit)",
+			]),
+		];
+		const old = [
+			"package svc",
+			"",
+			...open,
+			...close,
+			...load("ledger, ownerID"),
+			...fn("TestSync", [
+				"snapshot := takeSnapshot(volume, region)",
+				"checksum := hashContents(snapshot, sha256)",
+				"replica := copyToReplica(snapshot, target)",
+				"verified := verifyReplica(replica, checksum)",
+				"report := buildReport(verified, started)",
+			]),
+			...rest,
+		];
+		const now = [
+			"package svc",
+			"",
+			...open,
+			...fn("TestSyncAgain", [
+				"snapshot := takeSnapshot(volume, otherRegion)",
+				"checksum := hashContents(snapshot, sha256)",
+				"report := buildReport(verified, started)",
+			]),
+			...close,
+			...load("ledger, ownerID, strict"),
+			...fn("TestSync", [
+				"replica := copyToReplica(snapshot, target)",
+				"verified := verifyReplica(replica, checksum)",
+				"snapshot := takeSnapshot(volume, zone)",
+				"report := buildReport(verified, started)",
+			]),
+			...rest,
+		];
+		// git diff --diff-algorithm=myers -U0's hunks.
+		const hunks = [
+			h(9, 0, 10, 6),
+			h(19, 1, 25, 1),
+			h(23, 2, 28, 0),
+			h(26, 0, 31, 1),
+		];
+		expect(placements(old, now, hunks, [19, 23, 24, 25, 26, 27])).toEqual({
+			19: "changed 25",
+			23: "rewritten",
+			24: "rewritten",
+			25: "placed 29",
+			26: "placed 30",
+			27: "placed 32",
+		});
+	});
+
 	it("four times the functions cost about four of the quarter", () => {
 		// Every function: an edit out of order behind a block moved up, its
 		// neighbour deleted, and a copy of both far below; a thread on each
