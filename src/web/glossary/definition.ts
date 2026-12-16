@@ -222,7 +222,7 @@ function scrubMarkers(
 	named: { nonce: string; refs: CodeRef[] },
 ): void {
 	const marker = new RegExp(
-		`https?://${MARK_HOST.replace(/\./g, "\\.")}/${named.nonce}/([0-9]+)`,
+		`https?://${MARK_HOST.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}/${named.nonce}/([0-9]+)`,
 		"gi",
 	);
 	const swap = (s: string) =>
