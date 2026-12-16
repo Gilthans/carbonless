@@ -100,7 +100,8 @@ neutral punctuation next to it without any override.
 ## Hunk headers and hidden-lines rows
 
 A hunk's heading is the function or class git's funcname rules find above
-it, as GitHub shows it (`src/server/diff/headings.ts`), in `muted`
+it, as GitHub shows it (`src/server/diff/headings.ts`; in the since view,
+found in the new side's file, what the reviewer reads), in `muted`
 monospace, cut with an ellipsis at the diff's visible width (the whole text
 in a tooltip when cut; on touch, it scrolls sideways inside itself, with no
 scrollbar: a drag shows the rest and loads nothing, a tap is a tap on its
