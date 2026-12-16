@@ -643,6 +643,14 @@ down, never covers the header), says Merged, by whom and when, or Closed
 and when, from GitHub's PR state; none while open or as of a cutoff
 (`src/web/merge/EndedBanner.tsx`).
 
+Home links every PR into carbonless, whatever its state (CAR-544; the
+owner, 2026-12-15: "I want to be able to see the review inside
+carbonless, not in github"): rows, sub-rows and the open box's results
+open `/r/<id>` or the PR's `/pr/...` path, never GitHub. A merged or
+closed row keeps its Merged or Closed sign. A page never reads answers
+from a server of another build: it reloads, or offers Reload while
+something is unsaved (`docs/faq.md`, "Why did a tab reload by itself").
+
 Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its

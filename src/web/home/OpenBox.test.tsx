@@ -315,6 +315,27 @@ describe("OpenBox", () => {
 		expect(option).toHaveAttribute("href", "/pr/acme/a%3Fb%23c/1");
 	});
 
+	it("a merged or closed PR's result opens it here too, never on GitHub (CAR-544)", async () => {
+		setup(() => ({
+			...emptySearch,
+			prs: [
+				pr("acme/api", 7, "Gone in", { state: "MERGED" }),
+				pr("acme/api", 8, "Dropped", { state: "CLOSED" }),
+			],
+		}));
+		await userEvent.type(box(), "go");
+		const options = within(
+			await screen.findByRole("group", { name: "Pull requests" }),
+		).getAllByRole("option");
+		expect(options.map((o) => o.getAttribute("href"))).toEqual([
+			"/pr/acme/api/7",
+			"/pr/acme/api/8",
+		]);
+		for (const o of options) expect(o).not.toHaveAttribute("target");
+		expect(fireEvent.click(options[1] as HTMLElement)).toBe(false);
+		expect(goTo).toHaveBeenLastCalledWith("/pr/acme/api/8");
+	});
+
 	it("the Open result of a typed owner/repo#n is a link too", async () => {
 		setup(mixed);
 		await userEvent.type(box(), "other/thing#3");

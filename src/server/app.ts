@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 // Its types (reply.sendFile); the plugin itself loads only with a web root.
 import type {} from "@fastify/static";
@@ -46,6 +46,7 @@ import {
 	mergeRequestProblem,
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -595,6 +596,26 @@ export async function buildApp(
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
 	});
+	// The page build this server serves, on every authorized API answer
+	// (CAR-544): a page of another build reloads rather than misread them.
+	// The index.html it serves now (read per request, as the page is): a
+	// dist rebuilt under a running server names its new page, so a page
+	// loaded from it is never refused, and an older one reloads into it.
+	if (options.webRoot) {
+		const entry = servedPageEntry(options.webRoot);
+		app.addHook("onSend", async (request, reply, payload) => {
+			const status = reply.statusCode;
+			if (
+				/^\/api(\/|\?|$)/.test(request.url) &&
+				status !== 401 &&
+				status !== 403
+			) {
+				const served = await entry();
+				if (served !== null) reply.header(PAGE_BUILD_HEADER, served);
+			}
+			return payload;
+		});
+	}
 	registerHostCheck(app, {
 		loopback: options.loopback ?? options.accessKey === null,
 		publicUrl: options.publicUrl,
@@ -2069,6 +2090,32 @@ export async function buildApp(
 	}
 
 	return app;
+}
+
+/**
+ * The entry of the page `webRoot` serves now (pageEntryOf); null without
+ * one. Read again only when its index.html changed (its mtime and size).
+ */
+function servedPageEntry(webRoot: string): () => Promise<string | null> {
+	const file = join(webRoot, "index.html");
+	let known: { stamp: string; entry: string | null } | null = null;
+	return async () => {
+		// One open file: its stat and its text are the same file's.
+		let handle: FileHandle | undefined;
+		try {
+			handle = await open(file, "r");
+			const { mtimeMs, size } = await handle.stat();
+			const stamp = `${mtimeMs} ${size}`;
+			if (known?.stamp !== stamp) {
+				known = { stamp, entry: pageEntryOf(await handle.readFile("utf8")) };
+			}
+			return known.entry;
+		} catch {
+			return null;
+		} finally {
+			await handle?.close().catch(() => {});
+		}
+	};
 }
 
 /** `/api/r/<id>`, before a review route's own path. */
