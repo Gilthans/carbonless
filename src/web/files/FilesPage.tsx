@@ -1340,10 +1340,14 @@ export function FilesPage() {
 	// read where it is on screen: the anchor is taken while rendering the
 	// change (the old rows are still laid out), and found again once the
 	// strip's row is in or out.
+	// A ready strip by its split too (`at`, when it was made): a replaced
+	// split that newly cuts the open file adds chips above the line read.
 	const stripKey =
 		chapters.kind === "off" || (chapters.kind === "none" && !chapters.splitting)
 			? ""
-			: chapters.kind;
+			: chapters.kind === "ready"
+				? `ready:${chapters.model.split.at}`
+				: chapters.kind;
 	const stripWas = useRef(stripKey);
 	const stripAnchor = useRef<ScrollAnchor | null>(null);
 	if (stripWas.current !== stripKey) {
@@ -1375,7 +1379,8 @@ export function FilesPage() {
 		const root = diffs.current;
 		viewAnchor.current =
 			root && active && was !== "" && viewKey !== "" && window.scrollY > 0
-				? (focusedAnchor(root) ?? captureAnchor(root, appHeader + pageSticky))
+				? (focusedAnchor(root, appHeader + pageSticky) ??
+					captureAnchor(root, appHeader + pageSticky))
 				: null;
 	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under a chapter's page changes.

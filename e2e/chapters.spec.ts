@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { AGENT_POLL_MS } from "../src/shared/agent";
-import { expect, test } from "./agent-ui";
+import { expect, selectText, test } from "./agent-ui";
 import {
 	card,
 	cardToggle,
@@ -1096,6 +1096,108 @@ test.describe("on crb's own serve", () => {
 		expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 	});
 
+	test("a split that lands or is replaced while a comment is being typed in a file on All keeps the file's rows: the focused box and the composer stay, and the typing goes on", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name === "phone", "a keyboard's focus");
+		await installClock(page);
+		await pr(fixture);
+		const s = await agentCrb({ spawn: false });
+		await chaptersOnAtLoad(page);
+		await page.goto(reviewPage(s.url, "files"));
+		await expect(progress(page)).toBeVisible();
+		const agent = await joinAgent(page, s.url);
+		await expect(strip(page)).toHaveCount(0);
+		const a = fileSection(page, "src/a.ts");
+		await cardToggle(a).click();
+		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
+		// The focus on line 3's cluster box, tagged.
+		const box = a
+			.getByRole("checkbox", { name: "Mark cluster reviewed" })
+			.first();
+		await box.focus();
+		await box.evaluate((el: HTMLElement) => {
+			el.dataset.probe = "1";
+		});
+		// A new comment on line 15, half typed, tagged.
+		await selectText(page, "src/a.ts", 15, 0, 5);
+		await page
+			.getByTestId("selection-bar")
+			.getByRole("button", { name: "Comment" })
+			.click();
+		const text = a
+			.getByTestId("new-thread")
+			.getByRole("textbox", { name: "Comment" });
+		await expect(text).toBeFocused();
+		await page.keyboard.type("Why does");
+		await text.evaluate((el: HTMLElement) => {
+			el.dataset.probe = "2";
+		});
+		const runChips = a.getByTestId("chapter-run-chip");
+		const kept = (typed: string) =>
+			page
+				.evaluate(() => {
+					const active = document.activeElement as HTMLTextAreaElement | null;
+					return {
+						box:
+							document.querySelector('[data-probe="1"]')?.isConnected ?? false,
+						composer:
+							document.querySelector('[data-probe="2"]')?.isConnected ?? false,
+						focus: active?.dataset.probe ?? active?.tagName ?? "none",
+						value: active?.value,
+					};
+				})
+				.then((got) =>
+					expect(got).toEqual({
+						box: true,
+						composer: true,
+						focus: "2",
+						value: typed,
+					}),
+				);
+		const landed = async (title: RegExp) => {
+			await expect(async () => {
+				await page.clock.fastForward(AGENT_POLL_MS);
+				await expect(chapterItem(page, 1)).toHaveAccessibleName(title, {
+					timeout: 2_000,
+				});
+			}).toPass();
+			await expect(runChips).toHaveCount(2);
+		};
+
+		// The split lands: a.ts's line 3 in Core, line 15 in Rest.
+		await splitWith(agent, TWO);
+		await landed(/^1 Core,/);
+		await expect(runChips.first()).toHaveAccessibleName("Chapter 1, Core");
+		await kept("Why does");
+		await page.keyboard.type(" alpha");
+		await kept("Why does alpha");
+
+		// Replaced by one that cuts a.ts the other way round.
+		await splitWith(
+			agent,
+			[
+				{ title: "Late", files: [A15, whole("src/b.ts")] },
+				{
+					title: "Early",
+					files: [
+						{ path: "src/a.ts", rest: true },
+						whole("src/c.ts"),
+						whole("src/d.ts"),
+					],
+				},
+			],
+			{ replace: true },
+		);
+		await landed(/^1 Late,/);
+		await expect(runChips.first()).toHaveAccessibleName("Chapter 2, Early");
+		await kept("Why does alpha");
+		await page.keyboard.type(" change?");
+		await kept("Why does alpha change?");
+	});
+
 	test("Back and Forward move between the pages visited, each with its cards and counts; a split replaced under a chapter's page opens All with the hint", async ({
 		page,
 		pr,
@@ -1253,6 +1355,71 @@ test.describe("on crb's own serve", () => {
 		expect(await cut()).toBe(false);
 	});
 
+	test("on a phone a run's chip with a long title stays on screen, at least 40 px, when the code scrolls sideways", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name !== "phone", "the phone's width");
+		await page.setViewportSize({ width: 360, height: 740 });
+		const W = lines(20, "wide");
+		const wide = W.map((l, i) => (i === 2 ? `${l} ${"x".repeat(300)}` : l));
+		const { open } = await withSplit(
+			{ page, pr, agentCrb },
+			[
+				{
+					title: LONG60,
+					files: [{ path: "src/w.ts", old: [[3, 3]], new: [[3, 3]] }],
+				},
+				{ title: "Rest", files: [{ path: "src/w.ts", rest: true }] },
+			],
+			{
+				repo: {
+					base: { "src/w.ts": text(W) },
+					files: [
+						{
+							message: "a long line and a short one",
+							files: { "src/w.ts": edit(wide, [15]) },
+						},
+					],
+				},
+			},
+		);
+		await open();
+		const w = fileSection(page, "src/w.ts");
+		await cardToggle(w).click();
+		await expect(cardToggle(w)).toHaveAttribute("aria-expanded", "true");
+		const first = w.getByTestId("chapter-run-chip").first();
+		await expect(first).toHaveAccessibleName(`Chapter 1, ${LONG60}`);
+		const inside = async (what: string) => {
+			const box = await first.boundingBox();
+			console.log(`run chip ${what}: ${JSON.stringify(box)}`);
+			expect(box).not.toBeNull();
+			if (!box) return;
+			expect(box.x).toBeGreaterThanOrEqual(0);
+			expect(box.x + box.width).toBeLessThanOrEqual(360);
+			expect(box.width).toBeGreaterThanOrEqual(40);
+			expect(box.height).toBeGreaterThanOrEqual(40);
+		};
+		await inside("at rest");
+		await expectNoPageOverflow(page);
+		// The code scrolled sideways: the chip stays on screen.
+		const scrolled = await first.evaluate((el) => {
+			for (let p = el.parentElement; p; p = p.parentElement) {
+				const x = getComputedStyle(p).overflowX;
+				if ((x === "auto" || x === "scroll") && p.scrollWidth > p.clientWidth) {
+					p.scrollLeft = 200;
+					return p.scrollLeft;
+				}
+			}
+			return 0;
+		});
+		expect(scrolled).toBeGreaterThan(100);
+		await inside("scrolled");
+		await expect(first).toBeInViewport();
+		await expectNoPageOverflow(page);
+	});
+
 	test("on a phone the Files sheet holds the chapter's outline, a pick opens that card and closes the sheet; every tap target is at least 40 px", async ({
 		page,
 		pr,
@@ -1326,6 +1493,13 @@ test.describe("on crb's own serve", () => {
 		const foot = page.getByTestId("chapter-foot");
 		await foot.scrollIntoViewIfNeeded();
 		await measure("foot button", foot.getByRole("button"));
+		// All: a cut file's run chips.
+		await open();
+		const allA = fileSection(page, "src/a.ts");
+		await cardToggle(allA).click();
+		await expect(cardToggle(allA)).toHaveAttribute("aria-expanded", "true");
+		await expect(allA.getByTestId("chapter-run-chip").first()).toBeVisible();
+		await measure("run chip", allA.getByTestId("chapter-run-chip"));
 		console.log(`tap targets under 40 px: ${JSON.stringify(small)}`);
 		expect(small).toEqual([]);
 	});

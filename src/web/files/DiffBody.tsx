@@ -5412,24 +5412,23 @@ function HunkRows(props: {
 		line.kind === "context" ? inside?.get(line)?.view.state : undefined;
 	const headerRail = props.layout?.above;
 	// A cut file on All (CAR-537): its chapter's chips above a cluster's
-	// first run in this hunk, once.
+	// first run in this hunk, once. The chips are a sibling of the run's
+	// own element (flatMap), never a wrapper: the run keeps its key and
+	// type at its level, so a split landing, replaced or removed while the
+	// file is open adds or drops the chips alone and never remounts the
+	// cluster's rows (a box's focus, a comment being typed).
 	const chipped = new Set<string>();
 	const withChip =
 		(draw: (run: LaidRun, at: number) => ReactNode) =>
-		(run: LaidRun, at: number) => {
+		(run: LaidRun, at: number): ReactNode[] => {
 			const el = draw(run, at);
 			const key = run.away ? undefined : run.key;
-			if (key === undefined || !props.runChip || chipped.has(key)) return el;
+			if (key === undefined || !props.runChip || chipped.has(key)) return [el];
 			chipped.add(key);
 			const chip = props.runChip(key);
-			return chip ? (
-				<Fragment key={`chip:${at}:${key}`}>
-					{chip}
-					{el}
-				</Fragment>
-			) : (
-				el
-			);
+			return chip
+				? [<Fragment key={`chip:${key}`}>{chip}</Fragment>, el]
+				: [el];
 		};
 	return (
 		<>
@@ -5489,7 +5488,7 @@ function HunkRows(props: {
 				</tbody>
 			) : null}
 			{tableState?.status !== "pending" &&
-				hunkRuns.map(
+				hunkRuns.flatMap(
 					withChip((run, at) => {
 						// A part's lines elsewhere: one row, none of its lines.
 						if (run.away) {
@@ -5897,7 +5896,11 @@ function RunChips(props: {
 		<tbody data-testid="chapter-run-chips" className="select-none">
 			<tr>
 				<td colSpan={props.columns} className="bg-hunk px-2 py-0.5">
-					<span className="flex flex-wrap items-center gap-1">
+					{/* Sticky at the diff's left edge and no wider than its visible
+					    width (`--diff-w`, as Labelled): long lines scrolled sideways
+					    never carry the chips off screen, and a long title truncates
+					    at the screen's edge. */}
+					<span className="sticky left-2 flex w-fit max-w-[calc(var(--diff-w,100vw)-1rem)] flex-wrap items-center gap-1">
 						{props.where.map((w) => {
 							const unplaced = w.chapter === UNPLACED;
 							const l = unplaced ? undefined : props.label?.(w.chapter);
@@ -5917,7 +5920,7 @@ function RunChips(props: {
 									aria-label={name}
 									title={name}
 									onClick={() => props.onChapter?.(w.chapter, w.first)}
-									className={`flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border px-2 font-sans text-xs hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 ${unplaced ? "border-warn text-warn" : "border-line text-muted"}`}
+									className={`flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border px-2 font-sans text-xs hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10 ${unplaced ? "border-warn text-warn" : "border-line text-muted"}`}
 								>
 									{unplaced ? (
 										<AlertIcon size={12} aria-hidden />

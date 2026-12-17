@@ -108,9 +108,15 @@ export function captureAnchor(
 /**
  * The row the reader is working on: the first diff row of the box (or
  * row) that holds the focus, as a mark leaves it (CAR-537); null when the
- * focus is outside `root` or on no row.
+ * focus is outside `root` or on no row, or when that row's top isn't on
+ * screen, between `line` (the sticky stack's bottom) and the viewport's
+ * bottom: the reader has scrolled away from it, and what they see is the
+ * anchor then (`captureAnchor`).
  */
-export function focusedAnchor(root: ParentNode & Node): ScrollAnchor | null {
+export function focusedAnchor(
+	root: ParentNode & Node,
+	line: number,
+): ScrollAnchor | null {
 	const f = document.activeElement;
 	if (!f || f === document.body || !root.contains(f)) return null;
 	const el =
@@ -118,7 +124,9 @@ export function focusedAnchor(root: ParentNode & Node): ScrollAnchor | null {
 		f.closest("tbody")?.querySelector("[data-testid=diff-line]") ??
 		null;
 	if (!el?.closest("[data-file-index]")) return null;
-	return { el, selectors: selectorsOf(el), top: boxOf(el).top };
+	const top = boxOf(el).top;
+	if (top < line || top >= window.innerHeight) return null;
+	return { el, selectors: selectorsOf(el), top };
 }
 
 /** Scrolls so the anchor is back at its viewport top; no-op if it's gone. */

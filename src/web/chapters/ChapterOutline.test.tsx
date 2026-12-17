@@ -85,6 +85,29 @@ describe("ChapterOutline", () => {
 		).toBeInTheDocument();
 	});
 
+	it("a title holding HTML is text in a section's row that picks the section: no element from it, its characters in the name", () => {
+		for (const title of ["<b>x</b>", "<img src=x onerror=alert(1)>"]) {
+			const model = piecesModel({ ch1: { title } });
+			const { container, unmount } = render(
+				<ChapterOutline
+					sections={pageSections(model, CH1)}
+					current={undefined}
+					unit="lines"
+					onPick={() => {}}
+					folds={{ folded: () => false, toggle: () => {} }}
+					onSection={() => {}}
+				/>,
+			);
+			expect(container.querySelector("b, img")).toBeNull();
+			const row = screen.getAllByTestId(
+				"chapter-outline-section",
+			)[0] as HTMLElement;
+			expect(row.getAttribute("aria-label")).toContain(title);
+			expect(within(row).getByText(title)).toBeInTheDocument();
+			unmount();
+		}
+	});
+
 	it("a file's row: its kind of change, its name and its +added −removed in this chapter; a section's row its own +/−", () => {
 		const model = piecesModel();
 		render(

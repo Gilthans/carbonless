@@ -457,3 +457,129 @@ describe("DiffBody with a part", () => {
 		expect(document.querySelector('[data-testid="part-elsewhere"]')).toBeNull();
 	});
 });
+
+/**
+ * All with a split (CAR-537): a cut file's run chips. `chapterOf` comes,
+ * changes and goes as a split lands, is replaced or is removed.
+ */
+describe("DiffBody's run chips on All", () => {
+	type ChapterOf = (side: "old" | "new", n: number) => string | undefined;
+	function renderAll(of: ChapterOf | undefined, label = chapterLabel) {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = new URL(String(input), "http://test");
+				if (url.pathname === "/api/files/0/context") {
+					const from = Number(url.searchParams.get("newFrom"));
+					const to = Number(url.searchParams.get("newTo"));
+					const ctxs = Array.from({ length: to - from + 1 }, (_, k) =>
+						ctx(from + k - 3, from + k),
+					);
+					return new Response(JSON.stringify(ctxs), { status: 200 });
+				}
+				const body =
+					url.pathname === "/api/files/0/hunks"
+						? HUNKS
+						: url.pathname === "/api/comments"
+							? { threads: [] }
+							: {};
+				return new Response(JSON.stringify(body), { status: 200 });
+			}),
+		);
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const ui = (o: ChapterOf | undefined) => (
+			<QueryClientProvider client={client}>
+				<DiffBody
+					file={fileOf(CLUSTERS)}
+					revision="r1"
+					onToggle={vi.fn()}
+					onCrossOff={vi.fn()}
+					onMark={vi.fn()}
+					chapterOf={o}
+					chapterLabel={label}
+					onChapter={vi.fn()}
+				/>
+			</QueryClientProvider>
+		);
+		const r = render(ui(of));
+		return { rerender: (o: ChapterOf | undefined) => r.rerender(ui(o)) };
+	}
+	const tbodyOf = (n: number) =>
+		document
+			.querySelector(`[data-testid="diff-line"][data-new-no="${n}"]`)
+			?.closest("tbody") ?? null;
+	/** The run chips right above line `n`'s tbody, by name. */
+	const chipsAbove = (n: number) => {
+		const prev = tbodyOf(n)?.previousElementSibling;
+		return prev?.getAttribute("data-testid") === "chapter-run-chips"
+			? Array.from(prev.querySelectorAll("button")).map(
+					(b) => b.getAttribute("aria-label") ?? "",
+				)
+			: [];
+	};
+	// Cluster c (new 31-32) is in chapter 2 under `chapterOf`; under this
+	// one, everything but d is in chapter 1: c's chip goes.
+	const oneChapter: ChapterOf = (side, n) =>
+		side === "new" && n === 46 ? undefined : "ch1";
+
+	it("a cluster's rows stay the same nodes while its chips come, change and go", async () => {
+		sideBySide.set(false);
+		const { rerender } = renderAll(undefined);
+		await ready();
+		const c = tbodyOf(31);
+		const a = tbodyOf(2);
+		expect(c).not.toBeNull();
+		expect(chipsAbove(31)).toEqual([]);
+		rerender(chapterOf);
+		await waitFor(() =>
+			expect(chipsAbove(31)).toEqual(["Chapter 2, <b>Storage</b>"]),
+		);
+		expect(tbodyOf(31)).toBe(c);
+		expect(tbodyOf(2)).toBe(a);
+		rerender(oneChapter);
+		await waitFor(() => expect(chipsAbove(31)).toEqual([]));
+		expect(chipsAbove(2)).toEqual(["Chapter 1, Routes"]);
+		expect(tbodyOf(31)).toBe(c);
+		expect(tbodyOf(2)).toBe(a);
+		rerender(undefined);
+		await waitFor(() =>
+			expect(
+				document.querySelector('[data-testid="chapter-run-chips"]'),
+			).toBeNull(),
+		);
+		expect(tbodyOf(31)).toBe(c);
+		expect(tbodyOf(2)).toBe(a);
+	});
+
+	it("a chapter's title is text in a run's chip: no element from it, its characters in the name", async () => {
+		const IMG = "<img src=x onerror=alert(1)>";
+		renderAll(chapterOf, (id) =>
+			id === "ch2"
+				? { number: "2", title: TITLE }
+				: { number: "1", title: IMG },
+		);
+		await waitFor(() =>
+			expect(screen.getAllByTestId("chapter-run-chip").length).toBeGreaterThan(
+				1,
+			),
+		);
+		const chips = document.querySelectorAll(
+			'[data-testid="chapter-run-chips"]',
+		);
+		for (const el of chips) {
+			expect(el.querySelector("b, img")).toBeNull();
+		}
+		const names = screen
+			.getAllByTestId("chapter-run-chip")
+			.map((b) => b.getAttribute("aria-label"));
+		expect(names).toContain(`Chapter 2, ${TITLE}`);
+		expect(names).toContain(`Chapter 1, ${IMG}`);
+		expect(
+			screen.getAllByRole("button", { name: `Chapter 2, ${TITLE}` }),
+		).not.toHaveLength(0);
+		expect(screen.getAllByText(TITLE).length).toBeGreaterThan(0);
+		expect(screen.getAllByText(IMG).length).toBeGreaterThan(0);
+	});
+});

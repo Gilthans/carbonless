@@ -28,6 +28,7 @@ import {
 	marksReady,
 	marksStored,
 	progress,
+	underStack,
 } from "./files-ui";
 import { installClock, reviewPage } from "./fixtures";
 import type { Pr } from "./pr-setup";
@@ -520,7 +521,7 @@ test.describe("on crb's own serve", () => {
 		await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
 	});
 
-	test("a split that lands while a cut file is open on All keeps the line being read where it is, with the chips above it", async ({
+	test("a split that lands or is replaced while a cut file is open on All keeps the line being read where it is, with the chips above it", async ({
 		page,
 		pr,
 		agentCrb,
@@ -583,6 +584,53 @@ test.describe("on crb's own serve", () => {
 		const after = await topOf();
 		console.log(`cut file: line top before ${before}, after ${after}`);
 		expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+
+		// Replaced by one that cuts the file at every cluster: chips come
+		// above the line read (70), now the first row under the bar (what
+		// the anchor keeps), and above the clusters before it.
+		// Room below the file to scroll it that far; the body anchors on its
+		// own too once padded: off, as the root is.
+		await page.evaluate(() => {
+			document.body.style.paddingBottom = "100vh";
+			document.body.style.overflowAnchor = "none";
+		});
+		await underStack(line);
+		const read = await topOf();
+		await splitWith(
+			agent,
+			[
+				{
+					title: "Odd",
+					files: [
+						{
+							path: "src/long.ts",
+							old: [
+								[10, 10],
+								[50, 50],
+							],
+							new: [
+								[10, 10],
+								[50, 50],
+							],
+						},
+					],
+				},
+				{ title: "Even", files: [{ path: "src/long.ts", rest: true }] },
+			],
+			{ replace: true },
+		);
+		await expect(async () => {
+			await page.clock.fastForward(AGENT_POLL_MS);
+			await expect(chapterItem(page, 1)).toHaveAccessibleName(/^1 Odd,/, {
+				timeout: 2_000,
+			});
+		}).toPass();
+		await expect(runChips(long)).toHaveCount(4);
+		const replaced = await topOf();
+		console.log(
+			`cut file, replaced: line top before ${read}, after ${replaced}`,
+		);
+		expect(Math.abs(replaced - read)).toBeLessThanOrEqual(2);
 	});
 
 	test("threads on a chapter's page: a thread shows in its chapter's card of a cut file and not in the other's; a new comment there is posted for that file and line", async ({

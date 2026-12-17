@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	captureAnchor,
 	firstBelow,
+	focusedAnchor,
 	restoreAnchor,
 	selectorsOf,
 } from "./scrollAnchor";
@@ -346,5 +347,45 @@ describe("by card (data-card, as the page draws its sections)", () => {
 			}
 			expect([...root.querySelectorAll(selectors[0] as string)]).toEqual([el]);
 		}
+	});
+});
+
+describe("focusedAnchor", () => {
+	afterEach(() => {
+		document.body.innerHTML = "";
+		vi.unstubAllGlobals();
+	});
+
+	/** File 1's rows at `rows`, the focus on a box in row 3's tbody. */
+	function focused(rows: number[]) {
+		vi.stubGlobal("innerHeight", 800);
+		const root = page({ files: [-900, -400], rows });
+		const box = document.createElement("input");
+		box.type = "checkbox";
+		root.querySelectorAll("tr")[2]?.append(box);
+		box.focus();
+		return root;
+	}
+
+	it("follows the focused row while its top is on screen, under the sticky stack", () => {
+		const anchor = focusedAnchor(focused([90, 110, 130]), 100);
+		expect(anchor?.el.getAttribute("data-new-no")).toBe("3");
+		expect(anchor?.top).toBe(130);
+	});
+
+	it("is null when the focused row is under the sticky stack, above the screen or below it", () => {
+		expect(focusedAnchor(focused([40, 60, 80]), 100)).toBeNull();
+		document.body.innerHTML = "";
+		expect(focusedAnchor(focused([-500, -480, -460]), 100)).toBeNull();
+		document.body.innerHTML = "";
+		expect(focusedAnchor(focused([1200, 1220, 1240]), 100)).toBeNull();
+		document.body.innerHTML = "";
+		expect(focusedAnchor(focused([760, 780, 800]), 100)).toBeNull();
+	});
+
+	it("is null with the focus outside the diffs", () => {
+		const root = focused([90, 110, 130]);
+		(document.activeElement as HTMLElement).blur();
+		expect(focusedAnchor(root, 100)).toBeNull();
 	});
 });
