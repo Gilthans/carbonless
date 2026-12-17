@@ -1,3 +1,4 @@
+import { isChapterId } from "../../shared/chapters";
 import type { FileView, ReviewThread, SessionInfo } from "../../shared/types";
 import type { SinceEarlier, SinceLeft } from "./threadPlacement";
 
@@ -33,7 +34,16 @@ export interface FilesSearch {
 	message?: string;
 	/** A review thread whose card opens on arrival (its GitHub id; CAR-255). */
 	thread?: string;
+	/**
+	 * The page Files changed shows (CAR-537): a chapter's id (a lowercase
+	 * ULID; a subchapter's opens its chapter's page there) or `unplaced`.
+	 * None: All.
+	 */
+	chapter?: string;
 }
+
+/** How long a hint about a link that named what isn't there stays ("<path> isn't in this diff", "That chapter is gone"). */
+export const MISSING_HINT_MS = 8000;
 
 const OID = /^[0-9a-f]{40}$/;
 /** An agent thread or message id (a lowercase ULID). */
@@ -93,6 +103,10 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	}
 	if (typeof raw.thread === "string" && THREAD_ID.test(raw.thread)) {
 		out.thread = raw.thread;
+	}
+	// Unplaced's page, as the chapters model names it (model.ts UNPLACED).
+	if (raw.chapter === "unplaced" || isChapterId(raw.chapter)) {
+		out.chapter = raw.chapter;
 	}
 	return out;
 }

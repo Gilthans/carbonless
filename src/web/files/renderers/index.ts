@@ -36,6 +36,11 @@ export type RendererFile = Pick<
 	 * image body): Image is never offered; Rendered still is, by its flag.
 	 */
 	linesOnly?: true;
+	/**
+	 * A card that shows one chapter's part of the file, not all of it
+	 * (CAR-537): its lines only, as text, whatever else could show it.
+	 */
+	partOnly?: true;
 };
 
 export interface Renderer {
@@ -142,7 +147,7 @@ export const RENDERERS: readonly Renderer[] = [
  */
 export function rendererChoices(file: RendererFile): RendererId[] {
 	const plain: RendererId = file.binary ? "binary" : "text";
-	if (file.lfs || file.submodule) return [plain];
+	if (file.partOnly || file.lfs || file.submodule) return [plain];
 	if (renderable(file)) return ["markdown", "text"];
 	if (diagram(file)) return ["mermaid", "text"];
 	if (tableable(file)) return ["table", "text"];
@@ -161,6 +166,7 @@ export function resolveRenderer(
 	pick: RendererId | undefined,
 ): RendererId {
 	if (pick !== undefined && rendererChoices(file).includes(pick)) return pick;
+	if (file.partOnly) return file.binary ? "binary" : "text";
 	return (
 		RENDERERS.find((r) => r.claims(file))?.id ??
 		(file.binary ? "binary" : "text")

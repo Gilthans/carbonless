@@ -15,8 +15,10 @@ import {
 	keptCarry,
 	lineIndex,
 	lineRuns,
+	partFinishes,
 	partlyCrossed,
 	partlyMarked,
+	partReset,
 	pieceRanges,
 	pieceState,
 	reviewedCount,
@@ -1818,5 +1820,187 @@ describe("the since view's pieces cut at the cluster layout (CAR-240)", () => {
 			),
 			{ numRuns: 500 },
 		);
+	});
+});
+
+describe("a part of a file (CAR-537): partReset and partFinishes", () => {
+	// A cluster of four lines (0-1 removed, 2-3 added), cut in two: this
+	// part owns 0-1, another chapter's part 2-3.
+	const cut = (over: Partial<ClusterView> = {}): ClusterView => ({
+		key: "c",
+		kind: "lines",
+		oldStart: 1,
+		oldCount: 2,
+		newStart: 1,
+		newCount: 2,
+		removed: ["a", "b"],
+		added: ["c", "d"],
+		lines: 4,
+		state: "unreviewed",
+		...over,
+	});
+	const level = (over: Partial<ClusterView> = {}): ClusterView => ({
+		key: "f",
+		kind: "file",
+		label: "Renamed",
+		oldStart: 0,
+		oldCount: 0,
+		newStart: 0,
+		newCount: 0,
+		removed: [],
+		added: [],
+		lines: 0,
+		state: "unreviewed",
+		...over,
+	});
+	const mine = [{ key: "c", owns: [[0, 2]] as LineRanges }];
+
+	it("a cluster cut in two: the reset leaves the other half as it is", () => {
+		const both = cut({ state: "reviewed" });
+		expect(partReset([both], mine, [], "reviewed")).toEqual([
+			{ key: "c", state: "unreviewed", reviewedLines: [[2, 4]] },
+		]);
+		const half = cut({ reviewedLines: [[0, 2]] });
+		expect(partReset([half], mine, [], "reviewed")).toEqual([
+			{ key: "c", state: "unreviewed" },
+		]);
+		// Crossed lines stay crossed on a reviewed reset, and the other way.
+		const mixed = cut({ reviewedLines: [[0, 1]], crossedLines: [[1, 3]] });
+		expect(partReset([mixed], mine, [], "reviewed")).toEqual([
+			{ key: "c", state: "unreviewed", crossedLines: [[1, 3]] },
+		]);
+		expect(partReset([mixed], mine, [], "crossed-off")).toEqual([
+			{
+				key: "c",
+				state: "unreviewed",
+				reviewedLines: [[0, 1]],
+				crossedLines: [[2, 3]],
+			},
+		]);
+	});
+
+	it("resets the file-level clusters named, and only those", () => {
+		const cs = [
+			cut({ reviewedLines: [[0, 2]] }),
+			level({ state: "reviewed" }),
+			level({ key: "g", state: "reviewed" }),
+		];
+		expect(partReset(cs, mine, ["f"], "reviewed")).toEqual([
+			{ key: "c", state: "unreviewed" },
+			{ key: "f", state: "unreviewed" },
+		]);
+		// Nothing of its kind: nothing to reset.
+		expect(partReset(cs, mine, ["f"], "crossed-off")).toEqual([]);
+	});
+
+	it("resets nothing while a line of the part is left, whatever the rest of the cluster is", () => {
+		const cs = [cut({ reviewedLines: [[1, 4]] })];
+		expect(partReset(cs, mine, [], "reviewed")).toEqual([]);
+		const lvl = [cut({ reviewedLines: [[0, 2]] }), level()];
+		expect(partReset(lvl, mine, ["f"], "reviewed")).toEqual([]);
+	});
+
+	it("finishes on the part's own lines: the other half unmarked doesn't hold it back", () => {
+		const cs = [cut()];
+		expect(partFinishes(cs, mine, [], [])).toBe(false);
+		expect(
+			partFinishes(
+				cs,
+				mine,
+				[],
+				[{ key: "c", state: "unreviewed", reviewedLines: [[0, 2]] }],
+			),
+		).toBe(true);
+		// One line of the part left: not finished.
+		expect(
+			partFinishes(
+				cs,
+				mine,
+				[],
+				[
+					{
+						key: "c",
+						state: "unreviewed",
+						reviewedLines: [
+							[0, 1],
+							[2, 4],
+						],
+					},
+				],
+			),
+		).toBe(false);
+		// Crossed off counts as done; the last change of a key wins.
+		expect(
+			partFinishes(
+				cs,
+				mine,
+				[],
+				[
+					{ key: "c", state: "unreviewed", reviewedLines: [[0, 2]] },
+					{ key: "c", state: "unreviewed", crossedLines: [[0, 1]] },
+				],
+			),
+		).toBe(false);
+		expect(
+			partFinishes(cs, mine, [], [{ key: "c", state: "crossed-off" }]),
+		).toBe(true);
+	});
+
+	it("a pending half-mark plus this one finishes: each read from the clusters as they are", () => {
+		// The pending mark on line 0 is already on the (overlaid) cluster.
+		const pending = cut({ reviewedLines: [[0, 1]] });
+		expect(partFinishes([pending], mine, [], [])).toBe(false);
+		const change = toggleChange(pending, [[1, 2]]);
+		expect(partFinishes([pending], mine, [], [change])).toBe(true);
+	});
+
+	it("waits for the file-level clusters named, not for others", () => {
+		const cs = [cut({ reviewedLines: [[0, 2]] }), level(), level({ key: "g" })];
+		expect(partFinishes(cs, mine, ["f"], [])).toBe(false);
+		expect(
+			partFinishes(cs, mine, ["f"], [{ key: "f", state: "reviewed" }]),
+		).toBe(true);
+		expect(partFinishes(cs, mine, [], [])).toBe(true);
+	});
+
+	describe("forged input", () => {
+		it("a piece whose ranges run past its cluster: nothing past its lines is needed or reset", () => {
+			const past = [{ key: "c", owns: [[2, 9]] as LineRanges }];
+			const cs = [cut({ reviewedLines: [[2, 4]] })];
+			expect(partFinishes(cs, past, [], [])).toBe(true);
+			expect(partReset(cs, past, [], "reviewed")).toEqual([
+				{ key: "c", state: "unreviewed" },
+			]);
+			const reset = partReset(
+				[cut({ state: "reviewed" })],
+				past,
+				[],
+				"reviewed",
+			);
+			expect(reset).toEqual([
+				{ key: "c", state: "unreviewed", reviewedLines: [[0, 2]] },
+			]);
+		});
+
+		it("a key of no cluster: ignored", () => {
+			const ghost = [{ key: "nope", owns: [[0, 2]] as LineRanges }];
+			const cs = [cut({ state: "reviewed" })];
+			expect(partReset(cs, ghost, ["nope"], "reviewed")).toEqual([]);
+			expect(partFinishes(cs, ghost, ["nope"], [])).toBe(true);
+			expect(partFinishes([cut()], [...ghost, ...mine], [], [])).toBe(false);
+		});
+
+		it("a file-level key named as a piece, or a line cluster named as whole: no whole mark of a line cluster", () => {
+			const cs = [cut({ state: "reviewed" }), level({ state: "reviewed" })];
+			expect(
+				partReset(cs, [{ key: "f", owns: [[0, 1]] }], ["c"], "reviewed"),
+			).toEqual([]);
+		});
+
+		it("an empty part is finished and resets nothing", () => {
+			const cs = [cut(), level()];
+			expect(partFinishes(cs, [], [], [])).toBe(true);
+			expect(partReset(cs, [], [], "reviewed")).toEqual([]);
+		});
 	});
 });

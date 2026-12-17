@@ -552,6 +552,11 @@ export function SelectionBar(props: {
 	/** The since view: a removed line is named by its base line (splitEdit). */
 	since?: boolean;
 	/**
+	 * A chapter's page is shown (CAR-537): it draws no custom cluster
+	 * layout, so it offers no Split cluster.
+	 */
+	chapterPage?: boolean;
+	/**
 	 * The since view: the compared patch set's head, where a span of lines
 	 * only it had goes (CAR-233).
 	 */
@@ -830,6 +835,7 @@ export function SelectionBar(props: {
 			props.revision &&
 			!props.readOnly &&
 			props.headSure !== false &&
+			!props.chapterPage &&
 			file &&
 			!props.gonePaths?.has(file.path) &&
 			file.clusters.some((c) => c.kind === "lines"),

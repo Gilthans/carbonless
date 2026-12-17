@@ -9,6 +9,7 @@ import type {
 	ArtifactsResponse,
 	ArtifactVersion,
 } from "../shared/artifacts.js";
+import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
 import {
@@ -104,6 +105,8 @@ import {
 	keepAfterComment,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
+import { ReviewChapters } from "./chapters/review.js";
+import { ChaptersStore } from "./chapters/store.js";
 import {
 	ensureClone,
 	ensureCommit,
@@ -644,6 +647,12 @@ export class Session {
 						viewer,
 					)
 				: null;
+		// The reviewer's split into chapters (CAR-34): none where there is no
+		// glossary (as of a cutoff, as someone else, an earlier review).
+		this.#chapters =
+			this.writes() === "on"
+				? this.#makeChapters(repo, reviewId, viewer)
+				: null;
 		// The reviewer's artifacts (CAR-438), attached by them or their agent:
 		// none where there is no glossary either.
 		this.#artifactStore =
@@ -668,6 +677,73 @@ export class Session {
 		return this.#glossary;
 	}
 
+	/** The reviewer's chapters; none where there is no glossary. */
+	readonly #chapters: ReviewChapters | null;
+
+	get chapters(): ReviewChapters | null {
+		return this.#chapters;
+	}
+
+	#makeChapters(
+		repo: string,
+		reviewId: string,
+		viewer: string,
+	): ReviewChapters {
+		return new ReviewChapters({
+			store: new ChaptersStore(new RefStore(repo), reviewId, viewer),
+			slug: viewer,
+			head: () => ({
+				revision: this.#snapshot.revision,
+				commit: this.#snapshot.head,
+				patchset:
+					this.#patchsets.find((p) => p.revision === this.#snapshot.revision)
+						?.number ?? null,
+			}),
+			view: async () => {
+				const [{ head, view }, { prHead }] = await Promise.all([
+					this.coverage(),
+					this.agentPatchsets(),
+				]);
+				return { commit: head, view, newer: prHead.newer };
+			},
+			patchsets: async () => (await this.#progress()).patchsets,
+			start: (revision) => this.#startChapters(revision),
+			rows: async (record) => diffRows((await this.#snapshotOf(record)).files),
+			// The engine's trace alone (cached per pair): no marks are needed.
+			maps: async (from, to) => {
+				const traced = await this.#traced(from, await this.#snapshotOf(to));
+				return traced.interdiff.status === "available"
+					? traced.layoutMaps
+					: null;
+			},
+			// Kept (#snapshots), so rows and maps find it by its id.
+			viewed: async (oid) => {
+				const snapshot = await this.#headSnapshot(oid);
+				return { revision: snapshot.revision, commit: snapshot.head };
+			},
+		});
+	}
+
+	/**
+	 * Makes the snapshot `revision` a patch set when it is none, as a first
+	 * mark does (#writeOn): a chapters write that stores starts it (CAR-34).
+	 * True when this call started it.
+	 */
+	async #startChapters(revision: string): Promise<boolean> {
+		let started = false;
+		await this.#writeOn(revision, async (snapshot, start) => {
+			if (!start) return this.#progress();
+			started = true;
+			return this.reviews.ensurePatchset(
+				this.reviewId,
+				this.viewer,
+				snapshot,
+				start,
+			);
+		});
+		return started;
+	}
+
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
 	readonly #agent: AgentHost | null;
 	/** The reviewer's agent threads ref's store (the agent host's too). */
@@ -681,6 +757,7 @@ export class Session {
 		return reviewAgentHost({
 			store: this.#threadStore,
 			...(this.#glossary ? { glossary: this.#glossary } : {}),
+			...(this.#chapters ? { chapters: this.#chapters } : {}),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,
@@ -2054,7 +2131,9 @@ export class Session {
 	async viewHead(oid: string): Promise<ReviewView> {
 		const snapshot = await this.#headSnapshot(oid);
 		const progress = await this.#progress([snapshot.revision]);
-		const view = buildReviewView(snapshot, progress);
+		// A head that is no patch set: whether the latest has a split,
+		// which the carry then gives it.
+		const view = await this.#answer(snapshot, progress);
 		const since = progress.patchset;
 		if (view.patchset !== null || !since) return view;
 		const job = this.#jobs.get(`${since.revision}:${snapshot.revision}`);
@@ -3086,6 +3165,7 @@ export class Session {
 						start,
 					);
 					this.#adopt(snapshot, progress);
+					await this.#chapters?.carried();
 				} catch (error) {
 					if (error instanceof StaleSnapshotError) {
 						throw new WriteRefusedError(error.message, "stale");
@@ -4029,12 +4109,37 @@ export class Session {
 
 	async review(): Promise<ReviewView> {
 		const snapshot = this.#snapshot;
-		const view = buildReviewView(
+		const view = await this.#answer(
 			snapshot,
-			await this.#progress([snapshot.revision]),
+			this.#progress([snapshot.revision]),
 		);
 		if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 		return view;
+	}
+
+	/**
+	 * A ReviewView as every answer of one gives it: the three reads and the
+	 * two writes the page keeps as its review (CAR-537). `chapters` says
+	 * whether `snapshot` (the one the view is built from) has a split, and
+	 * whether the agent is splitting, read together; absent only where the
+	 * session has no chapters. With no chapters ref: one read of its tip.
+	 */
+	async #answer(
+		snapshot: Snapshot,
+		progress: ProgressState | Promise<ProgressState>,
+	): Promise<ReviewView> {
+		const chapters = this.#chapters;
+		const [state, info] = await Promise.all([
+			progress,
+			chapters?.info({ revision: snapshot.revision, commit: snapshot.head }),
+		]);
+		const view = buildReviewView(snapshot, state);
+		if (!info) return view;
+		const splitting = this.#agent?.splitting() === true;
+		return {
+			...view,
+			chapters: { ...info, ...(splitting ? { splitting: true } : {}) },
+		};
 	}
 
 	/**
@@ -4127,7 +4232,7 @@ export class Session {
 		);
 		if (!record) throw new RangeError(`No patch set ${patchset}`);
 		const snapshot = await this.#snapshotOf(record);
-		return buildReviewView(snapshot, await this.#progress([snapshot.revision]));
+		return this.#answer(snapshot, this.#progress([snapshot.revision]));
 	}
 
 	/** The patch set's snapshot: the current one, a kept one, or rebuilt. */
@@ -4264,8 +4369,15 @@ export class Session {
 					? undefined
 					: await this.#startFor(snapshot, before);
 				const progress = this.#noted(await write(snapshot, start));
-				if (!known) this.#adopt(snapshot, progress);
-				const view = buildReviewView(snapshot, progress);
+				if (!known) {
+					this.#adopt(snapshot, progress);
+					// The split's carry into the patch set just started (CAR-34):
+					// never fails the write.
+					await this.#chapters?.carried();
+				}
+				// After the carry (stored above): the answer says what the
+				// review read after it says.
+				const view = await this.#answer(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 				return view;
 			} catch (error) {
@@ -4284,6 +4396,7 @@ export class Session {
 						progress.patchsets.some((p) => p.revision === snapshot.revision)
 					) {
 						this.#adopt(snapshot, progress);
+						await this.#chapters?.carried();
 					}
 				}
 				throw error;

@@ -85,6 +85,31 @@ describe("parseFilesSearch", () => {
 		}
 	});
 
+	it("keeps a chapter's page, a lowercase ULID or unplaced, and drops anything else (CAR-537)", () => {
+		const id = "01jf3k8z9q2w7v5x4c6b8n0m1p";
+		expect(parseFilesSearch({ chapter: id })).toEqual({ chapter: id });
+		expect(parseFilesSearch({ chapter: "unplaced" })).toEqual({
+			chapter: "unplaced",
+		});
+		for (const bad of [
+			"../x",
+			id.toUpperCase(),
+			"",
+			7,
+			26,
+			"Unplaced",
+			`${id}z`,
+			`${id.slice(0, 25)}u`,
+			"<b>x</b>",
+			["unplaced"],
+			null,
+		]) {
+			expect(parseFilesSearch({ path: "a.ts", chapter: bad })).toEqual({
+				path: "a.ts",
+			});
+		}
+	});
+
 	it("reads the comparison: a patch set, a head commit id, a from patch set or the branch", () => {
 		const oid = "a".repeat(40);
 		expect(parseFilesSearch({ ps: "2", from: "1" })).toEqual({

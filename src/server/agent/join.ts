@@ -172,7 +172,10 @@ const nextUlid = monotonicFactory();
 
 const hashOf = (token: string): Buffer =>
 	createHash("sha256").update(token).digest();
-const clean = (s: string): string => oneLine(s, MAX_IDENTITY);
+/** An identity's text as a join stores it: one line, sanitised, at most MAX_IDENTITY code points. */
+export const cleanIdentityText = (s: string): string =>
+	oneLine(s, MAX_IDENTITY);
+const clean = cleanIdentityText;
 
 /**
  * `who` as every view shows it: one line each, sanitised, at most 80 code
@@ -209,6 +212,12 @@ export class JoinBroker {
 	#lease: Lease | null = null;
 	/** The last lease delivered a question and closed: busy, not reconnecting. */
 	#woken = false;
+	/**
+	 * A `next` since that delivery answered none (the question went):
+	 * the delivery no longer counts for toolCalled(). The presence ignores
+	 * it, as before.
+	 */
+	#wokenStale = false;
 	#handed: { thread: string; asked: string | undefined } | null = null;
 	/**
 	 * No watcher: an approved join never collected leaves as `lost` when it
@@ -216,7 +225,7 @@ export class JoinBroker {
 	 * contact at all.
 	 */
 	#absence: ReturnType<typeof setTimeout> | null = null;
-	/** Since when no watcher (ms): the grace (reconnecting) or busy window runs from it, then away. */
+	/** Since when no watcher, or the last crb tool call while a question is held (ms): the grace (reconnecting) or busy window runs from it, then away. */
 	#absentSince = 0;
 	/** When joined.json last got the last contact (ms). */
 	#seenWritten = 0;
@@ -701,6 +710,24 @@ export class JoinBroker {
 		this.#arm();
 	}
 
+	/**
+	 * The joined session called a crb tool: with a question handed out, or
+	 * delivered and not since answered "none" by `next`, and no watcher,
+	 * the busy window starts again. With nothing held it changes nothing
+	 * (the reconnecting grace keeps running).
+	 */
+	toolCalled(): void {
+		const j = this.#joined;
+		if (!j || j.spawned || this.#closed || this.#lease) return;
+		if (!this.#handed && !(this.#woken && !this.#wokenStale)) return;
+		this.#arm();
+	}
+
+	/** The session's `next` found no question: a delivery before it is stale for toolCalled(). */
+	nextFoundNone(): void {
+		if (this.#woken) this.#wokenStale = true;
+	}
+
 	handedOut(): { thread: string; asked: string | undefined } | null {
 		return this.#handed ? { ...this.#handed } : null;
 	}
@@ -762,7 +789,10 @@ export class JoinBroker {
 				if (this.#lease !== lease) return;
 				this.#lease = null;
 				this.#contact(true);
-				if (lease.delivered) this.#woken = true;
+				if (lease.delivered) {
+					this.#woken = true;
+					this.#wokenStale = false;
+				}
 				this.#arm();
 			},
 		};

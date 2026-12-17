@@ -19,6 +19,14 @@ import {
 	isArtifactPath,
 } from "../../shared/artifacts.js";
 import {
+	type ChapterEntry,
+	type ChapterHolds,
+	chaptersProblem,
+	type FileHold,
+	type FlowStep,
+	OVERVIEW,
+} from "../../shared/chapters.js";
+import {
 	BOOK_LIMITS,
 	GLOSSARY_LIMITS,
 	glossaryProblem,
@@ -667,6 +675,83 @@ export type GlossaryBookEvent = (
 	| GlossaryBookRemovedEvent
 ) & { by: "human" | "ai" };
 
+/**
+ * Review chapters (CAR-34), in the private ref
+ * `refs/crb/reviews/<id>/reviewers/<reviewer>/chapters`: never pushed.
+ * Each names its patch set (the snapshot id, as `line-marks` does) and
+ * rows only: a chapters event never carries a mark (a `state`, `lines` or
+ * `reviewed` key drops it). An agent's names its agent. See
+ * docs/review-data-storage.md ("Chapters ref").
+ */
+interface ChaptersSetEvent extends EventBase {
+	type: "chapters-set";
+	patchset: string;
+	overview: string;
+	flow: FlowStep[];
+	chapters: ChapterEntry[];
+	holds: ChapterHolds[];
+	agent?: AgentIdentity;
+}
+
+interface ChapterTextEvent extends EventBase {
+	type: "chapter-text";
+	patchset: string;
+	/** A chapter id: `title`, `intro`; OVERVIEW: `overview`, `flow`. */
+	chapter: string;
+	title?: string;
+	intro?: string;
+	overview?: string;
+	flow?: FlowStep[];
+	agent?: AgentIdentity;
+}
+
+interface ChaptersArrangedEvent extends EventBase {
+	type: "chapters-arranged";
+	patchset: string;
+	/** The whole tree in its new order; a chapter left out is deleted. */
+	chapters: (Omit<ChapterEntry, "title" | "intro"> & {
+		title?: string;
+		intro?: string;
+	})[];
+	agent?: AgentIdentity;
+}
+
+interface RowsPlacedEvent extends EventBase {
+	type: "rows-placed";
+	patchset: string;
+	/** `chapter: null`: to no chapter (Unplaced). */
+	moves: { chapter: string | null; files: FileHold[] }[];
+	agent?: AgentIdentity;
+}
+
+interface ChaptersCarriedEvent extends EventBase {
+	type: "chapters-carried";
+	patchset: string;
+	/** The predecessor's snapshot id. */
+	from: string;
+	holds: ChapterHolds[];
+}
+
+export type ChaptersEvent =
+	| ((
+			| ChaptersSetEvent
+			| ChapterTextEvent
+			| ChaptersArrangedEvent
+			| RowsPlacedEvent
+	  ) & { by: "human" | "ai" })
+	| (ChaptersCarriedEvent & { by: "auto" });
+
+const CHAPTERS_TYPES: ReadonlySet<string> = new Set<ChaptersEvent["type"]>([
+	"chapters-set",
+	"chapter-text",
+	"chapters-arranged",
+	"rows-placed",
+	"chapters-carried",
+]);
+
+export const isChaptersEvent = (e: CrbEvent): e is ChaptersEvent =>
+	CHAPTERS_TYPES.has(e.type);
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent
@@ -690,7 +775,8 @@ export type CrbEvent =
 	| GlossaryEvent
 	| ArtifactEvent
 	| BookEvent
-	| GlossaryBookEvent;
+	| GlossaryBookEvent
+	| ChaptersEvent;
 
 export type CrbEventType = CrbEvent["type"];
 export type EventOf<T extends CrbEventType> = Extract<CrbEvent, { type: T }>;
@@ -879,6 +965,9 @@ export function isLowerUlid(value: string): boolean {
 
 const nextUlid = monotonicFactory();
 
+/** The largest time a ULID encodes (48 bits of milliseconds). */
+const MAX_ULID_TIME = 2 ** 48 - 1;
+
 export function newEvent<T extends CrbEventType>(
 	type: T,
 	actor: string,
@@ -892,6 +981,13 @@ export function newEvent<T extends CrbEventType>(
 	 */
 	details?: Record<string, unknown>,
 ): EventOf<T> {
+	// Before the factory sees it: a time it can't encode would stay its
+	// latest, and every later id, of any type, would fail to encode.
+	if (!Number.isInteger(ts) || ts < 0 || ts > MAX_ULID_TIME) {
+		throw new Error(
+			`An event's time must be an integer from 0 to ${MAX_ULID_TIME} ms, not ${ts}`,
+		);
+	}
 	const own = (payload as { details?: Record<string, unknown> }).details;
 	return {
 		v: 1,
@@ -907,15 +1003,21 @@ export function newEvent<T extends CrbEventType>(
 
 /** Throws unless the event follows the write rules and readers would keep it. */
 /**
- * The longest `line-marks`, `marks-carried`, `cluster-layout` or
- * `layout-carried` event a writer writes (JSON bytes).
+ * The longest `line-marks`, `marks-carried`, `cluster-layout`,
+ * `layout-carried` or chapters event (CAR-34) a writer writes (JSON
+ * bytes).
  */
-const MAX_EVENT_BYTES = 4 * 1024 * 1024;
+export const MAX_EVENT_BYTES = 4 * 1024 * 1024;
 const SIZE_CAPPED = new Set<CrbEvent["type"]>([
 	"line-marks",
 	"marks-carried",
 	"cluster-layout",
 	"layout-carried",
+	"chapters-set",
+	"chapter-text",
+	"chapters-arranged",
+	"rows-placed",
+	"chapters-carried",
 ]);
 
 export function validateForWrite(e: CrbEvent): void {
@@ -990,6 +1092,10 @@ export function validateForWrite(e: CrbEvent): void {
 	) {
 		throw new Error(`${e.type} events must be written by a human`);
 	}
+	if (isChaptersEvent(e)) {
+		const problem = chaptersWriteProblem(e);
+		if (problem) throw new Error(problem);
+	}
 	if (parseEvent(JSON.parse(JSON.stringify(e))) === null) {
 		throw new Error(`Refusing to write an invalid ${e.type} event`);
 	}
@@ -1007,11 +1113,14 @@ export function serializeCommitMessage(
 /**
  * Whether an event is something someone did (a mark, a start, a message):
  * false for crb's own bookkeeping (compaction's `compacted` marker), whose
- * `ts` is when crb wrote it. Every "last acted" or "latest activity" reads
+ * `ts` is when crb wrote it, and for a chapters event (a split is no
+ * progress). Every "last acted" or "latest activity" reads
  * only these.
  */
 export function isActivity(e: CrbEvent): boolean {
-	return e.type !== "compacted";
+	// A chapters event is the agent's prose about the code, in its own ref:
+	// one forged into another ref must not read as the reviewer's activity.
+	return e.type !== "compacted" && !isChaptersEvent(e);
 }
 
 /**
@@ -1634,6 +1743,12 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			return base.by === "auto"
 				? null
 				: parseBookEvent(raw, { ...base, by: base.by });
+		case "chapters-set":
+		case "chapter-text":
+		case "chapters-arranged":
+		case "rows-placed":
+		case "chapters-carried":
+			return parseChaptersEvent(raw, base);
 		default:
 			return null;
 	}
@@ -2264,6 +2379,344 @@ function parseGlossaryEvent(
 				entry,
 				...(base.by === "ai" && extras.agent ? { agent: extras.agent } : {}),
 			};
+		}
+		default:
+			return null;
+	}
+}
+
+const MARK_KEYS = ["state", "lines", "reviewed"] as const;
+
+/** The first mark key on an object, or null. */
+const markKeyOf = (o: unknown): string | null =>
+	isObj(o) ? (MARK_KEYS.find((k) => k in o) ?? null) : null;
+
+/**
+ * The first mark key anywhere a chapters event has objects: the event,
+ * its chapters, flow steps, holds, moves and file entries (never
+ * `details` or `agent`, which aren't the event's data); null when none.
+ */
+function chaptersMarkKey(raw: Obj): string | null {
+	const top = markKeyOf(raw);
+	if (top) return top;
+	const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+	for (const item of [...list(raw.chapters), ...list(raw.flow)]) {
+		const k = markKeyOf(item);
+		if (k) return k;
+	}
+	for (const group of [...list(raw.holds), ...list(raw.moves)]) {
+		const k = markKeyOf(group);
+		if (k) return k;
+		if (!isObj(group)) continue;
+		for (const file of list(group.files)) {
+			const f = markKeyOf(file);
+			if (f) return f;
+		}
+	}
+	return null;
+}
+
+/**
+ * The latest `ts` a chapters event may carry: 2^47 ms, well inside what a
+ * ULID holds (2^48 - 1) and what a Date holds. So an id stamped after an
+ * event at the ceiling still encodes, and no read that formats a date can
+ * throw. An event at the ceiling is the last its ref takes: a write stamps
+ * after the latest event (`stampAfter`), past the ceiling, so every later
+ * chapters write is refused; reads go on. Only a hand-written event gets
+ * there (the store stamps from the clock).
+ */
+export const MAX_CHAPTERS_TS = 2 ** 47;
+
+/** A chapters event's `ts`: an integer from 0 to MAX_CHAPTERS_TS. */
+const isChaptersTs = (ts: unknown): boolean =>
+	Number.isInteger(ts) &&
+	(ts as number) >= 0 &&
+	(ts as number) <= MAX_CHAPTERS_TS;
+
+/** Why a chapters event can't be written, worded as validateForWrite's; null when it can. */
+function chaptersWriteProblem(e: ChaptersEvent): string | null {
+	if (!isChaptersTs(e.ts)) {
+		return `${e.type} events need a ts from 0 to ${MAX_CHAPTERS_TS}`;
+	}
+	const mark = chaptersMarkKey(e as unknown as Obj);
+	if (mark) return `chapters events never carry a mark (${mark})`;
+	if (e.type === "chapters-carried") {
+		if (e.by !== "auto") {
+			return "chapters-carried events must be written by auto (the engine)";
+		}
+	} else if (e.by !== "human" && e.by !== "ai") {
+		return `${e.type} events must be written by a human or ai`;
+	} else if (e.by === "ai" && !e.agent) {
+		return `${e.type} events by ai must name their agent`;
+	}
+	const problem = (() => {
+		switch (e.type) {
+			case "chapters-set":
+				return chaptersProblem({
+					chapters: e.chapters,
+					overview: e.overview,
+					flow: e.flow,
+					ranges: holdRanges(e.holds),
+				});
+			case "chapter-text":
+				return chaptersProblem({
+					...(e.chapter === OVERVIEW
+						? { overview: e.overview, flow: e.flow }
+						: {
+								chapters: [{ id: e.chapter, title: e.title, intro: e.intro }],
+							}),
+				});
+			case "chapters-arranged":
+				return chaptersProblem({ chapters: e.chapters });
+			case "rows-placed":
+				return chaptersProblem({ ranges: holdRanges(e.moves) });
+			case "chapters-carried":
+				return chaptersProblem({ ranges: holdRanges(e.holds) });
+		}
+	})();
+	return problem ? `Refusing to write a ${e.type} event: ${problem}` : null;
+}
+
+/** The `old` and `new` ranges of every file of `groups`. */
+const holdRanges = (groups: readonly { files: readonly FileHold[] }[]) =>
+	groups.reduce(
+		(n, g) =>
+			n +
+			g.files.reduce(
+				(m, f) => m + (f.old?.length ?? 0) + (f.new?.length ?? 0),
+				0,
+			),
+		0,
+	);
+
+const isOptTrue = (v: unknown): v is true | undefined =>
+	v === undefined || v === true;
+
+/** A flow: `[{step, chapter?}]`, `chapter` a lowercase ULID; null when not. */
+function parseFlow(raw: unknown): FlowStep[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: FlowStep[] = [];
+	for (const s of raw) {
+		if (!isObj(s) || typeof s.step !== "string") return null;
+		const { chapter } = s;
+		if (
+			chapter !== undefined &&
+			(typeof chapter !== "string" || !LOWER_ULID.test(chapter))
+		) {
+			return null;
+		}
+		out.push({ step: s.step, ...(chapter !== undefined ? { chapter } : {}) });
+	}
+	return out;
+}
+
+/**
+ * A chapter list (tree rules and limits are chaptersProblem's, checked by
+ * the caller). `texts`: required (a set) or optional (an arrange).
+ */
+function parseChapterList(
+	raw: unknown,
+	texts: "required" | "optional",
+): ChaptersArrangedEvent["chapters"] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: ChaptersArrangedEvent["chapters"] = [];
+	for (const c of raw) {
+		if (!isObj(c) || typeof c.id !== "string") return null;
+		const { id, parent, title, intro, closed, housekeeping } = c;
+		if (parent !== undefined && typeof parent !== "string") return null;
+		for (const t of [title, intro]) {
+			if (typeof t === "string") continue;
+			if (texts === "required" || t !== undefined) return null;
+		}
+		if (!isOptTrue(closed) || !isOptTrue(housekeeping)) return null;
+		out.push({
+			id,
+			...(parent !== undefined ? { parent } : {}),
+			...(title !== undefined ? { title: title as string } : {}),
+			...(intro !== undefined ? { intro: intro as string } : {}),
+			...(closed ? { closed } : {}),
+			...(housekeeping ? { housekeeping } : {}),
+		});
+	}
+	return out;
+}
+
+/**
+ * File entries as stored: a path (as `line-marks` takes one), and at
+ * least one of `old` and `new`, each a non-empty set `parseRanges` takes
+ * (new-side lines from 1); `test` only true. Null when any is bad.
+ */
+function parseHoldFiles(raw: unknown): FileHold[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: FileHold[] = [];
+	for (const f of raw) {
+		if (!isObj(f) || !isStr(f.path) || !isOptTrue(f.test)) return null;
+		const hold: FileHold = { path: f.path };
+		for (const side of ["old", "new"] as const) {
+			if (f[side] === undefined) continue;
+			const ranges = parseRanges(f[side]);
+			if (!ranges || ranges.length === 0) return null;
+			if (side === "new" && (ranges[0] as [number, number])[0] < 1) return null;
+			hold[side] = ranges;
+		}
+		if (!hold.old && !hold.new) return null;
+		if (f.test) hold.test = true;
+		out.push(hold);
+	}
+	return out;
+}
+
+/**
+ * `[{chapter, files}]`, `chapter` a lowercase ULID. A move (`"move"`)
+ * may name null (to none) and names at least one file.
+ */
+function parseGroups(
+	raw: unknown,
+	kind: "hold" | "move",
+): { chapter: string | null; files: FileHold[] }[] | null {
+	if (!Array.isArray(raw)) return null;
+	const out: { chapter: string | null; files: FileHold[] }[] = [];
+	for (const g of raw) {
+		if (!isObj(g)) return null;
+		const { chapter } = g;
+		if (
+			!(chapter === null && kind === "move") &&
+			(typeof chapter !== "string" || !LOWER_ULID.test(chapter))
+		) {
+			return null;
+		}
+		const files = parseHoldFiles(g.files);
+		if (!files || (kind === "move" && files.length === 0)) return null;
+		out.push({ chapter, files });
+	}
+	return out;
+}
+
+/**
+ * A chapters event (CAR-34), or null: a clean copy of the fields it
+ * knows. Dropped: a `ts` past MAX_CHAPTERS_TS, a mark field anywhere, a limit or tree rule broken
+ * (chaptersProblem), a `chapters-carried` not by auto or any other by
+ * auto, an agent's without its agent.
+ */
+function parseChaptersEvent(
+	raw: Obj,
+	base: Omit<EventBase, "details"> & { details?: Record<string, unknown> },
+): ChaptersEvent | null {
+	if (!isChaptersTs(base.ts)) return null;
+	if (chaptersMarkKey(raw)) return null;
+	const { patchset } = raw;
+	if (!isStr(patchset)) return null;
+	if (raw.type === "chapters-carried") {
+		if (base.by !== "auto" || !isStr(raw.from)) return null;
+		const holds = parseGroups(raw.holds, "hold") as ChapterHolds[] | null;
+		if (!holds || chaptersProblem({ ranges: holdRanges(holds) })) return null;
+		return {
+			...base,
+			by: "auto",
+			type: "chapters-carried",
+			patchset,
+			from: raw.from,
+			holds,
+		};
+	}
+	if (base.by === "auto") return null;
+	const by = base.by;
+	const extras = parseExtras(raw);
+	if (!extras) return null;
+	if (by === "ai" && !extras.agent) return null;
+	const agent = by === "ai" && extras.agent ? { agent: extras.agent } : {};
+	switch (raw.type) {
+		case "chapters-set": {
+			const { overview } = raw;
+			const flow = parseFlow(raw.flow);
+			const chapters = parseChapterList(raw.chapters, "required") as
+				| ChapterEntry[]
+				| null;
+			const holds = parseGroups(raw.holds, "hold") as ChapterHolds[] | null;
+			if (typeof overview !== "string" || !flow || !chapters || !holds) {
+				return null;
+			}
+			if (
+				chaptersProblem({
+					chapters,
+					overview,
+					flow,
+					ranges: holdRanges(holds),
+				})
+			) {
+				return null;
+			}
+			// No chapters: the split is removed, and nothing else is said.
+			if (
+				chapters.length === 0 &&
+				(overview !== "" || flow.length > 0 || holds.length > 0)
+			) {
+				return null;
+			}
+			return {
+				...base,
+				by,
+				type: "chapters-set",
+				patchset,
+				overview,
+				flow,
+				chapters,
+				holds,
+				...agent,
+			};
+		}
+		case "chapter-text": {
+			const { chapter, title, intro, overview } = raw;
+			if (typeof chapter !== "string") return null;
+			const flow = raw.flow === undefined ? undefined : parseFlow(raw.flow);
+			if (flow === null) return null;
+			const out = { ...base, by, type: "chapter-text" as const, patchset };
+			if (chapter === OVERVIEW) {
+				if (title !== undefined || intro !== undefined) return null;
+				if (overview !== undefined && typeof overview !== "string") return null;
+				if (overview === undefined && flow === undefined) return null;
+				if (chaptersProblem({ overview, flow })) return null;
+				return {
+					...out,
+					chapter,
+					...(overview !== undefined ? { overview } : {}),
+					...(flow !== undefined ? { flow } : {}),
+					...agent,
+				};
+			}
+			if (!LOWER_ULID.test(chapter)) return null;
+			if (overview !== undefined || flow !== undefined) return null;
+			if (title !== undefined && typeof title !== "string") return null;
+			if (intro !== undefined && typeof intro !== "string") return null;
+			if (title === undefined && intro === undefined) return null;
+			if (chaptersProblem({ chapters: [{ id: chapter, title, intro }] })) {
+				return null;
+			}
+			return {
+				...out,
+				chapter,
+				...(title !== undefined ? { title } : {}),
+				...(intro !== undefined ? { intro } : {}),
+				...agent,
+			};
+		}
+		case "chapters-arranged": {
+			const chapters = parseChapterList(raw.chapters, "optional");
+			if (!chapters || chaptersProblem({ chapters })) return null;
+			return {
+				...base,
+				by,
+				type: "chapters-arranged",
+				patchset,
+				chapters,
+				...agent,
+			};
+		}
+		case "rows-placed": {
+			const moves = parseGroups(raw.moves, "move");
+			if (!moves || moves.length === 0) return null;
+			if (chaptersProblem({ ranges: holdRanges(moves) })) return null;
+			return { ...base, by, type: "rows-placed", patchset, moves, ...agent };
 		}
 		default:
 			return null;

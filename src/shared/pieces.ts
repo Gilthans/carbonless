@@ -1738,3 +1738,123 @@ export function sinceUnits(
 	}
 	return out;
 }
+
+/**
+ * One cluster's lines that a part of a file holds (CAR-537, the page's
+ * PartPiece): over the cluster's own line index.
+ */
+export interface OwnedPiece {
+	key: string;
+	owns: LineRanges;
+}
+
+/**
+ * A part's pieces as it really owns them (CAR-537): one per line cluster
+ * (pieces of one key joined), in the pieces' order, read fail closed (ownedLines). Every use of a
+ * split's pieces on a card goes through this, never the pieces as sent.
+ */
+export function ownedPieces(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+): OwnedPiece[] {
+	return ownedLines(clusters, pieces).map(({ cluster, owns }) => ({
+		key: cluster.key,
+		owns,
+	}));
+}
+
+/**
+ * A part's own lines of each line cluster, read fail closed: a piece of
+ * no cluster, or of a file-level one, owns nothing, and a range past the
+ * cluster's lines owns none of them. Pieces of one key own their union.
+ */
+function ownedLines(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+): { cluster: ClusterView; owns: LineRanges }[] {
+	const byKey = new Map(clusters.map((c) => [c.key, c]));
+	const out = new Map<string, { cluster: ClusterView; owns: LineRanges }>();
+	for (const p of pieces) {
+		const cluster = byKey.get(p.key);
+		if (cluster?.kind !== "lines") continue;
+		const owns = intersect(normalize(p.owns), all(cluster.lines));
+		const had = out.get(p.key);
+		out.set(p.key, { cluster, owns: union(had?.owns ?? [], owns) });
+	}
+	return [...out.values()].filter((o) => o.owns.length > 0);
+}
+
+/** The file-level clusters `whole` names (never a line cluster: a whole mark of one would mark lines of other parts). */
+const wholeOf = (clusters: readonly ClusterView[], whole: readonly string[]) =>
+	clusters.filter((c) => c.kind === "file" && whole.includes(c.key));
+
+/** The cluster as `change` leaves it (no change: as it is). */
+function afterChange(c: ClusterView, change: StateChange | undefined) {
+	if (!change) return c;
+	const { reviewedLines: _, crossedLines: __, ...rest } = c;
+	return {
+		...rest,
+		state: change.state,
+		...(change.reviewedLines ? { reviewedLines: change.reviewedLines } : {}),
+		...(change.crossedLines ? { crossedLines: change.crossedLines } : {}),
+	};
+}
+
+/** Whether a line of `owns` is neither reviewed nor crossed off: read from those lines alone, never the whole cluster's state. */
+const ownLeft = (c: ClusterView, owns: LineRanges) => {
+	const { reviewed, crossed } = marksOf(c);
+	return subtract(owns, union(reviewed, crossed)).length > 0;
+};
+
+/**
+ * Whether these changes leave nothing unreviewed on the lines the pieces
+ * own and in the file-level clusters named (CAR-537: a card that shows a
+ * part closes when it finishes the part, not the file). The last change
+ * of a key wins, as a save applies them. An empty part is finished.
+ */
+export function partFinishes(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+	whole: readonly string[],
+	changes: readonly StateChange[],
+): boolean {
+	const next = new Map(changes.map((c) => [c.key, c]));
+	for (const { cluster, owns } of ownedLines(clusters, pieces)) {
+		if (ownLeft(afterChange(cluster, next.get(cluster.key)), owns)) {
+			return false;
+		}
+	}
+	return wholeOf(clusters, whole).every(
+		(c) => afterChange(c, next.get(c.key)).state !== "unreviewed",
+	);
+}
+
+/**
+ * The reset of one kind of mark on the lines these pieces own, and on
+ * these file-level clusters: nothing else of a cluster changes. Empty
+ * while anything of the part is left (its button marks the rest instead),
+ * or nothing of it is marked `kind`.
+ */
+export function partReset(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+	whole: readonly string[],
+	kind: "reviewed" | "crossed-off",
+): StateChange[] {
+	if (!partFinishes(clusters, pieces, whole, [])) return [];
+	const out: StateChange[] = [];
+	for (const { cluster, owns } of ownedLines(clusters, pieces)) {
+		const { reviewed, crossed } = marksOf(cluster);
+		const marked = kind === "reviewed" ? reviewed : crossed;
+		if (intersect(marked, owns).length === 0) continue;
+		out.push(
+			kind === "reviewed"
+				? changeFor(cluster, subtract(reviewed, owns), crossed)
+				: changeFor(cluster, reviewed, subtract(crossed, owns)),
+		);
+	}
+	for (const c of wholeOf(clusters, whole)) {
+		if (c.state === kind) out.push({ key: c.key, state: "unreviewed" });
+	}
+	return out;
+}

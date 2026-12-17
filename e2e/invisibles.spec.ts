@@ -285,12 +285,17 @@ test("code shows invisible characters, and copying gives back the original", asy
 		await page.screenshot({ path: `${shots}/inv-${device}-off.png` });
 	}
 
-	// Remembered across a reload.
+	// Remembered across a reload. The page opens the file again and scrolls
+	// to it, and the header moves with that scroll: a click on the gear in
+	// that window can be lost, so Settings is opened until the switch shows.
 	await page.reload();
-	await expect(await hiddenChars(page)).toHaveAttribute(
-		"aria-checked",
-		"false",
-	);
+	await expect(async () => {
+		await expect(await hiddenChars(page)).toHaveAttribute(
+			"aria-checked",
+			"false",
+			{ timeout: 1000 },
+		);
+	}).toPass({ timeout: 10_000 });
 });
 
 test("h flips Show hidden characters from the keyboard; the switch reads it and shows the key", async ({

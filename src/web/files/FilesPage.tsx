@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
 	type CSSProperties,
+	Fragment,
 	type ReactNode,
 	type RefObject,
 	useCallback,
@@ -18,6 +19,8 @@ import { type AgentThread, isSpanThread } from "../../shared/agent";
 import { sinceMarkSides } from "../../shared/pieces";
 import { openedOn } from "../../shared/rereview/openedOn";
 import type {
+	FileView,
+	Progress,
 	ReviewThread,
 	ReviewView,
 	SessionInfo,
@@ -52,6 +55,32 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
+import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
+import { ChapterFoot } from "../chapters/ChapterFoot";
+import { ChapterList } from "../chapters/ChapterList";
+import { ChapterOutline } from "../chapters/ChapterOutline";
+import { FileChapterChips } from "../chapters/FileChapterChips";
+import {
+	type FilePart,
+	nextUnread,
+	pageSections,
+	pageParts as partsOfPage,
+	UNPLACED,
+} from "../chapters/model";
+import { findChapter } from "../chapters/names";
+import { pageCards } from "../chapters/pageCards";
+import {
+	afterFinish,
+	arrivalCard,
+	footNext,
+	pageProgress,
+	partLeft,
+} from "../chapters/pageView";
+import type { RunStart } from "../chapters/partRuns";
+import { Strip } from "../chapters/Strip";
+import { useChapters } from "../chapters/useChapters";
+import { usePage } from "../chapters/usePage";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
 import { MergeBlock } from "../merge/MergeBlock";
@@ -89,6 +118,12 @@ import {
 	withAddress,
 } from "./address";
 import {
+	type CardId,
+	cardDomId,
+	ONE_CARD_PER_FILE,
+	type PageCards,
+} from "./cards";
+import {
 	type Comparison,
 	useComparison,
 	useHeldPlacements,
@@ -103,6 +138,7 @@ import { fileLeft, nextFile } from "./fileFinish";
 import { treeOrder } from "./fileOrder";
 import { filesPrefetchOrder } from "./filesPrefetch";
 import { FindBar } from "./find/FindBar";
+import type { HitPos } from "./find/findInPr";
 import { findState, useFindFloatShown } from "./find/findState";
 import { hitSeen } from "./find/hitSeen";
 import { useFind } from "./find/useFind";
@@ -114,6 +150,7 @@ import {
 	type Landing,
 	landingFile,
 	landingTarget,
+	MISSING_HINT_MS,
 	parseFilesSearch,
 	sinceWaiting as sinceWaits,
 } from "./landing";
@@ -125,6 +162,7 @@ import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
 	captureAnchor,
+	focusedAnchor,
 	restoreAnchor,
 	type ScrollAnchor,
 } from "./scrollAnchor";
@@ -188,7 +226,11 @@ const NO_THREADS: ReviewThread[] = [];
 const NO_AGENT_THREADS: AgentThread[] = [];
 
 import { isArtifactIndex } from "../../shared/artifacts";
-import { addProgress, countedProgress } from "../../shared/progress";
+import {
+	addProgress,
+	countedProgress,
+	reviewProgress,
+} from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
 import {
 	ArtifactIcons,
@@ -206,6 +248,12 @@ import { ReviewSourceProvider } from "./source";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
+
+/** The card that shows a hit: its line's, or the file's first for a path. */
+const cardOfHit = (cards: PageCards, h: HitPos) =>
+	h.side === "path" || h.side === "oldPath"
+		? cards.cardFor(h.index)
+		: cards.cardFor(h.index, h.side, h.line);
 
 /**
  * The file tree on narrow screens: a modal sheet over the diffs, closed by
@@ -285,14 +333,35 @@ function FilesSheet(props: {
  * A new `top` alone (the sticky stack growing or shrinking: the find bar
  * opening or closing, a bar wrapping) holds the file in view until the page
  * next scrolls, which picks it afresh.
+ * What it reports of a section is `keyOf`'s: the page's, its card
+ * (`data-card`); without one, its file's index. A section it answers
+ * undefined for is skipped. `keyOf` is read when the observer is made, not
+ * as one of the effect's dependencies, so it must be the same function on
+ * every render: a stable, module-level one (a new one would go unseen
+ * until `sections`, the band or `active` change).
  */
 export function useCurrentFile(
 	container: RefObject<HTMLElement | null>,
 	sections: string,
 	top: number,
 	active: boolean,
-) {
-	const [current, setCurrent] = useState<number | null>(null);
+): readonly [number | null, (key: number | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf: (section: HTMLElement) => K | undefined,
+): readonly [K | null, (key: K | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf?: (section: HTMLElement) => K | undefined,
+): readonly [K | number | null, (key: K | number | null) => void] {
+	const read = keyOf ?? fileIndexOf;
+	const [current, setCurrent] = useState<K | number | null>(null);
 	// The visual viewport's pan (iOS's keyboard): the stack sits that lower.
 	const pan = visualTop.use();
 	const band = top + pan;
@@ -318,12 +387,17 @@ export function useCurrentFile(
 			was.sections === sections &&
 			was.pan === pan &&
 			was.top !== top;
-		const visible = new Set<number>();
+		const visible = new Set<K | number>();
 		// The first in the page's order (fileOrder), not the lowest index.
-		const firstVisible = () =>
-			[...root.querySelectorAll<HTMLElement>("[data-file-index]")]
-				.map((el) => Number(el.dataset.fileIndex))
-				.find((index) => visible.has(index));
+		const firstVisible = () => {
+			for (const el of root.querySelectorAll<HTMLElement>(
+				"[data-file-index]",
+			)) {
+				const key = read(el);
+				if (key !== undefined && visible.has(key)) return key;
+			}
+			return undefined;
+		};
 		heldAt.current = null;
 		const onScroll = () => {
 			if (heldAt.current === null || window.scrollY === heldAt.current) return;
@@ -335,9 +409,10 @@ export function useCurrentFile(
 		const observer = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
-					const index = Number((entry.target as HTMLElement).dataset.fileIndex);
-					if (entry.isIntersecting) visible.add(index);
-					else visible.delete(index);
+					const key = read(entry.target as HTMLElement);
+					if (key === undefined) continue;
+					if (entry.isIntersecting) visible.add(key);
+					else visible.delete(key);
 				}
 				const first = firstVisible();
 				// The first report (every file, as observing starts) after a
@@ -367,9 +442,9 @@ export function useCurrentFile(
 			heldAt.current = null;
 		};
 	}, [container, sections, band, active]);
-	const set = useCallback((index: number | null) => {
+	const set = useCallback((key: K | number | null) => {
 		heldAt.current = null;
-		setCurrent(index);
+		setCurrent(key);
 	}, []);
 	return [current, set] as const;
 }
@@ -620,8 +695,19 @@ function FilesSkeleton() {
 	);
 }
 
-const headerOf = (index: number) =>
-	document.querySelector<HTMLElement>(`#file-${index} > header`);
+/** A file section's index (`data-file-index`). */
+const fileIndexOf = (section: HTMLElement) => Number(section.dataset.fileIndex);
+
+/** A card's section's card (`data-card`); undefined on a section without one. */
+const cardOf = (section: HTMLElement): CardId | undefined => {
+	const card = section.dataset.card;
+	return card === undefined ? undefined : (card as CardId);
+};
+
+const sectionOf = (card: CardId) => document.getElementById(cardDomId(card));
+
+const headerOf = (card: CardId) =>
+	sectionOf(card)?.querySelector<HTMLElement>(":scope > header") ?? null;
 
 /** At most this long after a move-on, the file it opened takes marks again. */
 const MOVE_ON_MAX_MS = 10_000;
@@ -655,8 +741,8 @@ async function arrive(el: HTMLElement): Promise<void> {
 	delete el.dataset.arriving;
 }
 
-/** How long "<path> isn't in this diff" stays. */
-export const MISSING_HINT_MS = 8000;
+/** How long "<path> isn't in this diff" stays (landing.ts, which the chapters' "gone" shares). */
+export { MISSING_HINT_MS };
 
 /** The same target object while its value is the same (memos keyed on it hold). */
 function useStableTo(to: RereviewTo | null): RereviewTo | null {
@@ -951,15 +1037,26 @@ export function FilesPage() {
 	// review's, an artifact by the artifacts'. A new one of either closes
 	// only its own files (a mark starting a patch set renews the artifacts'
 	// alone, and must leave the PR's file open).
-	const keyOf = (index: number) =>
-		isArtifactIndex(index)
-			? `${artRevision}:${index}`
-			: `${data?.revision}:${index}`;
-	/** The file `key` names, when it is still the one keyOf names. */
-	const indexOfKey = (key: string | null) => {
+	// The page's cards (cards.ts): a file index becomes a card only
+	// through `cards.cardFor`, a card its file only through `cards.fileOf`.
+	const keyOf = (card: CardId) => {
+		const index = cards.fileOf(card);
+		return index !== undefined && isArtifactIndex(index)
+			? `${artRevision}:${card}`
+			: `${data?.revision}:${card}`;
+	};
+	/** The card `key` names, when it is still the one keyOf names. */
+	const cardOfKey = (key: string | null): CardId | null => {
 		if (!data || key === null) return null;
-		const index = Number(key.slice(key.lastIndexOf(":") + 1));
-		return keyOf(index) === key ? index : null;
+		// A card's id may hold a colon (a part's `<section>:<file>`): take
+		// what follows the snapshot's own prefix, never the last colon.
+		for (const revision of [data.revision, artRevision]) {
+			const prefix = `${revision}:`;
+			if (revision === undefined || !key.startsWith(prefix)) continue;
+			const card = key.slice(prefix.length) as CardId;
+			if (keyOf(card) === key) return card;
+		}
+		return null;
 	};
 	const latest = session?.patchsets.at(-1)?.number ?? null;
 	// An earlier patch set opens as reviewed: its marks are locked.
@@ -978,8 +1075,8 @@ export function FilesPage() {
 	// Bumped on each opening of a file (a pick, a link, its header): the
 	// tree reveals it.
 	const [reveal, setReveal] = useState(0);
-	// The file last opened, by snapshot and index: the tree marks it until
-	// another one is opened.
+	// The card last opened, by snapshot and card: the tree marks its file
+	// until another one is opened.
 	const [opened, setOpened] = useState<string | null>(null);
 	// The page's one order, the tree's (fileOrder): the diff list follows
 	// it, minus the fully carried files while "needs eyes" is on.
@@ -994,6 +1091,73 @@ export function FilesPage() {
 	// False while another page shows (kept mounted, hidden): measuring and
 	// tracking pause, root styles are given back, the sheet closes.
 	const active = usePageActive();
+	// Chapters (CAR-537): with the switch off, `chapters` is "off", `page`
+	// null, and every card is a file's (ONE_CARD_PER_FILE): today's page.
+	const chapters = useChapters({
+		target: comparison.target,
+		data,
+		since: sinceView.since !== null,
+	});
+	// With the switch off the address's chapter is neither read nor written.
+	const choice = usePage(chapters, active && chapters.kind !== "off");
+	const model = chapters.kind === "ready" ? chapters.model : null;
+	// A chapter named while its split is on its way: the page waits (a
+	// skeleton), never All's files nor an empty page (principle 8).
+	const pageWaits = choice.page !== null && model === null;
+	const page = model ? choice.page : null;
+	const hunksCache = useQueryClient();
+	const pageView = useMemo(
+		() =>
+			model && page !== null && data
+				? pageCards(
+						model,
+						page,
+						data.files,
+						(index) =>
+							hunksCache.getQueryData(hunksQuery(data.revision, index).queryKey)
+								?.hunks,
+					)
+				: null,
+		[model, page, data, hunksCache],
+	);
+	const cards: PageCards = pageView ?? ONE_CARD_PER_FILE;
+	// A section's fold, per page: as the chapter starts (a closed one
+	// folded) until the reviewer folds or unfolds it; not kept across a reload.
+	const [folds, setFolds] = useState<{
+		page: string | null;
+		over: ReadonlyMap<string, boolean>;
+	}>({ page: null, over: new Map() });
+	const startsFoldedOf = (section: string | null) =>
+		section !== null &&
+		section !== UNPLACED &&
+		model !== null &&
+		startsFolded(findChapter(model, section) ?? null);
+	const foldedOf = (section: string) =>
+		(folds.page === page ? folds.over.get(section) : undefined) ??
+		startsFoldedOf(section);
+	const foldSection = (section: string) =>
+		setFolds((f) => {
+			const over = new Map(f.page === page ? f.over : []);
+			over.set(section, !foldedOf(section));
+			return { page, over };
+		});
+	// The page's own rows: a section whose id is the page's.
+	const ownSection =
+		model && page !== null
+			? pageSections(model, page).some((s) => s.id === page)
+			: false;
+	/** A card's section hides its files: its own fold, or the top card's when the page has no rows of its own. */
+	const sectionHidden = (section: string | null) =>
+		section !== null &&
+		page !== null &&
+		(foldedOf(section) || (!ownSection && section !== page && foldedOf(page)));
+	// The cards the page draws and walks, in its order ("needs eyes" hides
+	// fully carried files, as on All).
+	const shownCards = useMemo(() => {
+		if (!pageView) return null;
+		const shown = new Set(files.map((f) => f.index));
+		return pageView.cards.filter((c) => shown.has(c.index));
+	}, [pageView, files]);
 	// Leaving the page (a hidden page keeps its scroll) or unmounting it.
 	useEffect(() => {
 		if (!active) stopMoveScroll();
@@ -1033,11 +1197,22 @@ export function FilesPage() {
 	const stackTop = useAppHeaderHeight();
 	const appHeader = stackTop + visualTop.use();
 	const barHeight = useHeight(() => bar.current, data !== undefined, !active);
+	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		data ? `${data.revision}:${data.files.length + artFiles.length}` : "",
+		data
+			? `${data.revision}:${data.files.length + artFiles.length}${
+					page === null
+						? ""
+						: `:${page}:${
+								(shownCards ?? []).filter((c) => !sectionHidden(c.section))
+									.length
+							}`
+				}`
+			: "",
 		stackTop + barHeight,
 		active,
+		cardOf,
 	);
 
 	// Back on this page: read the review again, so writes made elsewhere (another
@@ -1071,19 +1246,27 @@ export function FilesPage() {
 	// Stable: the floating button (FilesFab) re-renders on its own.
 	const openSheet = useCallback(() => setSheetOpen(true), []);
 
-	// One file open at a time, by snapshot and index: a new snapshot starts
-	// with every file closed.
+	// One card open at a time, by snapshot and card: a new snapshot starts
+	// with every card closed.
 	const [open, setOpen] = useState<string | null>(null);
-	/** A file opened: the tree marks it and unfolds its folders. */
-	const openInTree = (index: number) => {
-		setOpened(keyOf(index));
+	// Each card opened (a pick, a link, a Threads row, a move on) or
+	// closed by hand: a page's arrival whose frame comes after one opens
+	// nothing (the reader's pick, or the link, wins).
+	const pickSeq = useRef(0);
+	/** A card opened: the tree marks its file and unfolds its folders. */
+	const openInTree = (card: CardId) => {
+		setOpened(keyOf(card));
 		setReveal((n) => n + 1);
 	};
-	const openedIndex = indexOfKey(opened ?? null);
-	const openIndex = indexOfKey(open);
+	const openedCard = cardOfKey(opened ?? null);
+	const openedIndex =
+		openedCard === null ? null : (cards.fileOf(openedCard) ?? null);
+	const openCard = cardOfKey(open);
+	// The open card's file (the data's world: find, prefetch, the address).
+	const openIndex = openCard === null ? null : (cards.fileOf(openCard) ?? null);
 	const openHeader = useHeight(
-		() => (openIndex === null ? null : headerOf(openIndex)),
-		openIndex,
+		() => (openCard === null ? null : headerOf(openCard)),
+		openCard,
 		!active,
 	);
 	// Keyboard focus scrolling keeps focused controls clear of the sticky
@@ -1147,6 +1330,15 @@ export function FilesPage() {
 	}, [appHeader, pageSticky]);
 	const split = sideBySide.use();
 	const ignoreWs = ignoreWhitespace.use();
+	/** Whether a part has something left, as the bar counts (chapters). */
+	const left = useMemo(() => partLeft(ignoreWs), [ignoreWs]);
+	// A read-only view (an earlier patch set) marks nothing: its foot goes
+	// to the next page in the split's order, never to Final Verdict as if
+	// everything were read (CAR-537).
+	const footLeft = useMemo(
+		() => (readOnly ? () => true : left),
+		[readOnly, left],
+	);
 	const invisibles = showInvisibles.use();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each setting switch.
 	useLayoutEffect(() => {
@@ -1154,7 +1346,61 @@ export function FilesPage() {
 		settingAnchor.current = null;
 		if (a && diffs.current) restoreAnchor(a, diffs.current);
 	}, [split, ignoreWs, invisibles]);
-	/** The file just opened by a move-on, ignoring marks until `until`. */
+	// The chapters' strip coming or going above the diffs (the agent's
+	// first draft landing by the poll, a split removed) keeps the row being
+	// read where it is on screen: the anchor is taken while rendering the
+	// change (the old rows are still laid out), and found again once the
+	// strip's row is in or out.
+	// A ready strip by its split too (`at`, when it was made): a replaced
+	// split that newly cuts the open file adds chips above the line read.
+	const stripKey =
+		chapters.kind === "off" || (chapters.kind === "none" && !chapters.splitting)
+			? ""
+			: chapters.kind === "ready"
+				? `ready:${chapters.model.split.at}`
+				: chapters.kind;
+	const stripWas = useRef(stripKey);
+	const stripAnchor = useRef<ScrollAnchor | null>(null);
+	if (stripWas.current !== stripKey) {
+		stripWas.current = stripKey;
+		const root = diffs.current;
+		stripAnchor.current =
+			root && active && window.scrollY > 0
+				? captureAnchor(root, appHeader + pageSticky)
+				: null;
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the strip's row comes or goes.
+	useLayoutEffect(() => {
+		const a = stripAnchor.current;
+		stripAnchor.current = null;
+		if (a && diffs.current) restoreAnchor(a, diffs.current);
+	}, [stripKey]);
+	// On a chapter's page, the snapshot or the comparison changing under
+	// the reader (a tick on the head's view starts its patch set: the view
+	// becomes the patch set's, the head's "new" rows above go) keeps the
+	// row being worked on where it is: the focused box's row, else the
+	// first row under the bar (CAR-537).
+	const viewKey =
+		page !== null ? `${data?.revision ?? ""}|${sinceView.asked}` : "";
+	const viewWas = useRef(viewKey);
+	const viewAnchor = useRef<ScrollAnchor | null>(null);
+	if (viewWas.current !== viewKey) {
+		const was = viewWas.current;
+		viewWas.current = viewKey;
+		const root = diffs.current;
+		viewAnchor.current =
+			root && active && was !== "" && viewKey !== "" && window.scrollY > 0
+				? (focusedAnchor(root, appHeader + pageSticky) ??
+					captureAnchor(root, appHeader + pageSticky))
+				: null;
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under a chapter's page changes.
+	useLayoutEffect(() => {
+		const a = viewAnchor.current;
+		viewAnchor.current = null;
+		if (a && diffs.current) restoreAnchor(a, diffs.current);
+	}, [viewKey]);
+	/** The card just opened by a move-on (its key), ignoring marks until `until`. */
 	const [movedOn, setMovedOn] = useState<{
 		key: string;
 		until: number;
@@ -1168,20 +1414,21 @@ export function FilesPage() {
 	 */
 	const [awaitingFinish, setAwaitingFinish] = useState<{
 		key: string;
+		card: CardId;
 		index: number;
 		path: string;
 		since: number;
 		before: ReviewView;
 		changes: readonly StateChange[];
 	} | null>(null);
-	/** The header to keep where it was on screen as files open and close. */
-	const anchor = useRef<{ index: number; top: number } | null>(null);
-	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
-	const toggleFile = (index: number, expanded: boolean, auto = false) => {
+	/** The header to keep where it was on screen as cards open and close. */
+	const anchor = useRef<{ card: CardId; top: number } | null>(null);
+	const toggleFile = (card: CardId, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
 		// card is no longer where they are going, nor is a move on's scroll
 		// still under way (it would carry the header they used off, CAR-465).
 		if (!auto) {
+			pickSeq.current += 1;
 			threadFocus.cancel();
 			stopMoveScroll();
 		}
@@ -1191,14 +1438,14 @@ export function FilesPage() {
 		// Nor does a mark made before it close anything later.
 		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
-		const header = headerOf(index);
+		const header = headerOf(card);
 		anchor.current = header
-			? { index, top: header.getBoundingClientRect().top }
+			? { card, top: header.getBoundingClientRect().top }
 			: null;
-		setOpen(expanded ? keyOf(index) : null);
+		setOpen(expanded ? keyOf(card) : null);
 		// Opening a file from its header opens it in the tree too; a failed
 		// save reopening it (auto) isn't the reviewer opening it.
-		if (expanded && !auto) openInTree(index);
+		if (expanded && !auto) openInTree(card);
 	};
 	// Closing the file above, or the one being read, would move the header
 	// that was just used: scroll so it stays under the pointer.
@@ -1210,7 +1457,7 @@ export function FilesPage() {
 		// Afterwards, measured where the header lies in the flow (the section's
 		// top, inside its border): a header that just stuck reports where it's
 		// stuck, not where it is.
-		const section = sectionOf(a.index);
+		const section = sectionOf(a.card);
 		if (!section) return;
 		const natural = section.getBoundingClientRect().top + section.clientTop;
 		const delta = natural - a.top;
@@ -1229,47 +1476,48 @@ export function FilesPage() {
 	 * (its border under the bar's).
 	 */
 	/** Where the page scrolls to bring the file's header to the top. */
-	const topOf = (index: number): number | undefined => {
-		const section = document.getElementById(`file-${index}`);
+	const topOf = (card: CardId): number | undefined => {
+		const section = sectionOf(card);
 		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
 		return top - appHeader - barHeight + 1;
 	};
-	const scrollTo = (index: number) => {
-		const top = topOf(index);
+	const scrollTo = (card: CardId) => {
+		const top = topOf(card);
 		if (top !== undefined) window.scrollTo({ top });
 	};
 	/**
 	 * Opens the file alone, as a pick does, without scrolling: the tree marks
 	 * and reveals it (a find's step scrolls to its hit itself).
 	 */
-	const openOnly = (index: number) => {
+	const openOnly = (card: CardId) => {
+		pickSeq.current += 1;
 		// A mark made before it closes nothing later (awaitingFinish).
 		setAwaitingFinish(null);
-		setCurrent(index);
-		openInTree(index);
+		setCurrent(card);
+		openInTree(card);
 		anchor.current = null;
-		setOpen(keyOf(index));
+		setOpen(keyOf(card));
 	};
 	/**
 	 * Opens the file alone and brings its header to the top, once the other
 	 * files have closed; `focus`: its toggle takes the focus.
 	 */
 	const openAlone = (
-		index: number,
+		card: CardId,
 		focus: boolean,
 		shown?: () => unknown,
 		/** Scroll there smoothly (a move on), not at once (smoothScroll.ts). */
 		smooth = false,
 	) => {
-		openOnly(index);
+		openOnly(card);
 		// A newer open takes over from a move on's scroll still under way.
 		stopMoveScroll();
 		const move = smooth ? new AbortController() : null;
 		moveScroll.current = move;
 		requestAnimationFrame(async () => {
 			if (focus) {
-				headerOf(index)
+				headerOf(card)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
@@ -1277,14 +1525,12 @@ export function FilesPage() {
 				// The scroll and what follows (its rise) at once: one motion.
 				// Stopped before its first frame, it doesn't start.
 				const at = window.scrollY;
-				void scrollPageTo(
-					() => topOf(index) ?? at,
-					undefined,
-					move.signal,
-				).then(() => {
-					if (moveScroll.current === move) moveScroll.current = null;
-				});
-			} else scrollTo(index);
+				void scrollPageTo(() => topOf(card) ?? at, undefined, move.signal).then(
+					() => {
+						if (moveScroll.current === move) moveScroll.current = null;
+					},
+				);
+			} else scrollTo(card);
 			shown?.();
 		});
 	};
@@ -1294,18 +1540,41 @@ export function FilesPage() {
 			return;
 		}
 		setOpenOnArrival(null);
+		// On a chapter's page (also one waiting for the new comparison's
+		// split): a landing on the file, which waits for the split and opens
+		// the page's card that shows it, else All on it (a gone chapter:
+		// All with the hint).
+		if (choice.page !== null) {
+			landingNext.current = {
+				search: { path: openOnArrival.path },
+				fromOutside: false,
+			};
+			setPendingSeq((n) => n + 1);
+			return;
+		}
 		const file = landingFile(data.files, { path: openOnArrival.path });
-		if (file) openAlone(file.index, false);
+		const card = file ? cards.cardFor(file.index) : undefined;
+		if (card !== undefined) openAlone(card, false);
 	}, [openOnArrival, data]);
-	/** A file picked in the tree: open it alone and bring its header to the top. */
-	const select = (index: number) => {
+	/** A card picked (its file in the tree): open it alone and bring its header to the top. */
+	const select = (card: CardId) => {
 		threadFocus.cancel();
 		setMovedOn(null);
 		const fromSheet = sheetOpen;
 		if (fromSheet) setSheetOpen(false);
 		// After a sheet (once it has handed focus back to its button), the
 		// header takes the focus.
-		openAlone(index, fromSheet);
+		openAlone(card, fromSheet);
+	};
+	/** A file picked in the tree: its first card. */
+	const selectFile = (index: number) => {
+		const card = cards.cardFor(index);
+		if (card !== undefined) select(card);
+		else if (page !== null) {
+			// A file the chapter's page doesn't show: All, opened on it.
+			const path = data?.files.find((f) => f.index === index)?.path;
+			if (path !== undefined) choice.go(null, { landing: { path } });
+		}
 	};
 	/** The verdict a move-on brought into view ignores clicks until then. */
 	const [verdictGuard, setVerdictGuard] = useState<number | undefined>();
@@ -1316,16 +1585,34 @@ export function FilesPage() {
 	 * the page scrolls there smoothly (smoothScroll.ts).
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
-	const finished = (index: number) => {
+	const finished = (card: CardId) => {
+		// A chapter's page walks its own cards (pageView.ts): the next one
+		// with something left, the foot after the last, nothing after a
+		// card of a section that starts folded.
+		if (shownCards) {
+			const after = afterFinish(
+				shownCards,
+				card,
+				left,
+				startsFoldedOf,
+				sectionHidden,
+			);
+			if (after.kind === "open") moveOnTo(after.card);
+			else if (after.kind === "foot") toTheEnd(card, "files-chapter-foot");
+			else toggleFile(card, false);
+			return;
+		}
+		const index = cards.fileOf(card);
+		if (index === undefined) return;
 		// In the since view a file's since-only pieces are left in it too,
 		// and the gone files after the tree's (no clusters: all pieces) are
-		// files to move on to like any other.
+		// files to move on to like any other; only those the page shows.
 		// The artifacts first, as the tree shows them.
 		const candidates = [
 			...artFiles,
 			...files,
 			...gone.map((g) => ({ index: g.index, path: g.path, clusters: [] })),
-		];
+		].filter((f) => cards.cardFor(f.index) !== undefined);
 		const shownClusters = <C extends { whitespaceOnly?: true }>(
 			clusters: readonly C[],
 		) => (ignoreWs ? clusters.filter((c) => !c.whitespaceOnly) : clusters);
@@ -1366,40 +1653,53 @@ export function FilesPage() {
 						),
 		);
 		if (!next) {
-			// The verdict rises where the click landed: a double click's
-			// second click must not send a verdict (Approve posts at once).
-			const from = performance.now();
-			setVerdictGuard(from + MOVE_ON_MAX_MS);
-			const settle = () => {
-				const until = Math.min(
-					performance.now() + UNDO_ARM_MS,
-					from + MOVE_ON_MAX_MS,
-				);
-				setVerdictGuard((g) => (g === from + MOVE_ON_MAX_MS ? until : g));
-			};
-			toggleFile(index, false);
-			requestAnimationFrame(async () => {
-				const verdict = document.getElementById("files-verdict");
-				if (verdict) {
-					const top = verdict.getBoundingClientRect().top + window.scrollY;
-					window.scrollTo({ top: top - appHeader - barHeight - VERDICT_GAP });
-					await arrive(verdict);
-				}
-				settle();
-			});
+			toTheEnd(card, "files-verdict");
 			return;
 		}
+		const nextCard = cards.cardFor(next.index);
+		if (nextCard === undefined) return;
+		moveOnTo(nextCard);
+	};
+	/**
+	 * Nothing left: the card closes and what ends the page (the verdict, or
+	 * a chapter's foot) rises into view, ignoring clicks a moment.
+	 */
+	const toTheEnd = (card: CardId, endId: string) => {
+		// The verdict rises where the click landed: a double click's
+		// second click must not send a verdict (Approve posts at once).
+		const from = performance.now();
+		setVerdictGuard(from + MOVE_ON_MAX_MS);
+		const settle = () => {
+			const until = Math.min(
+				performance.now() + UNDO_ARM_MS,
+				from + MOVE_ON_MAX_MS,
+			);
+			setVerdictGuard((g) => (g === from + MOVE_ON_MAX_MS ? until : g));
+		};
+		toggleFile(card, false);
+		requestAnimationFrame(async () => {
+			const verdict = document.getElementById(endId);
+			if (verdict) {
+				const top = verdict.getBoundingClientRect().top + window.scrollY;
+				window.scrollTo({ top: top - appHeader - barHeight - VERDICT_GAP });
+				await arrive(verdict);
+			}
+			settle();
+		});
+	};
+	/** A move on: the next card opens at the top, rising into place. */
+	const moveOnTo = (nextCard: CardId) => {
 		// It opens where the click landed: a double click's second click must
 		// not mark it unseen. Its marks wait until a moment after it is in
 		// place, risen (a long file can take a while to close).
-		const key = keyOf(next.index);
+		const key = keyOf(nextCard);
 		setMovedOn({ key, until: performance.now() + MOVE_ON_MAX_MS });
 		// The page scrolls there smoothly (smoothScroll.ts) as it rises.
 		openAlone(
-			next.index,
+			nextCard,
 			true,
 			async () => {
-				const section = sectionOf(next.index);
+				const section = sectionOf(nextCard);
 				if (section) await arrive(section);
 				const until = performance.now() + UNDO_ARM_MS;
 				setMovedOn((m) => (m?.key === key ? { key, until } : m));
@@ -1444,7 +1744,8 @@ export function FilesPage() {
 		openGoneAt?.path !== goneOpen.path
 	) {
 		const now = gone.find((g) => g.path === goneOpen.path);
-		const key = now ? keyOf(now.index) : null;
+		const nowCard = now ? cards.cardFor(now.index) : undefined;
+		const key = nowCard === undefined ? null : keyOf(nowCard);
 		setOpen(key);
 		setGoneOpen({ key, path: now?.path });
 	}
@@ -1466,9 +1767,25 @@ export function FilesPage() {
 	const navigation = useRouterState({ select: latestNavigation });
 	const navigate = useNavigate();
 	const id = useReviewId();
-	const [landing, setLanding] = useState<Landing | null>(null);
+	// A link's landing, and the card that shows its line.
+	const [landing, setLanding] = useState<(Landing & { card?: CardId }) | null>(
+		null,
+	);
 	const landingSeq = useRef(0);
+	// The page (a chapter's id, "" for All) a landing just opened a card on:
+	// arriving there opens nothing more.
+	const landingTook = useRef<string | null>(null);
 	const landingClient = useQueryClient();
+	// The hunks a landing reads (its navigation, its query's key, the page
+	// it started on), and the file whose card shows that it waits.
+	const hunksWait = useRef<{
+		seq: number;
+		key: string;
+		page: string | null;
+		/** The chapter the address named then. */
+		named: string | undefined;
+	} | null>(null);
+	const [hunksFor, setHunksFor] = useState<number | null>(null);
 	// The navigation last seen on this route, and the one waiting to land
 	// (its search as it came): kept until the files are in, whatever the
 	// page writes meanwhile (a comparison's rewrite, say).
@@ -1531,6 +1848,29 @@ export function FilesPage() {
 		// Once the page shows (the artifacts in too): the tree it unfolds is there.
 		if (!active || !data || !artifacts.answered || landed === pendingSeq)
 			return;
+		// A chapter's page lands once its split is in: its cards say where.
+		if (pageWaits) return;
+		// The reader went to another page while the landing read the file's
+		// hunks: their page stands, the landing goes, its arrival runs. A
+		// page the split changed (the chapter gone: All) is no move of
+		// theirs: the landing lands there.
+		const waited = hunksWait.current;
+		const namedNow = parseFilesSearch(
+			router.latestLocation.search as Record<string, unknown>,
+		).chapter;
+		if (
+			waited &&
+			waited.seq === pendingSeq &&
+			waited.page !== page &&
+			namedNow !== waited.named &&
+			!(choice.gone && namedNow === undefined)
+		) {
+			hunksWait.current = null;
+			setHunksFor(null);
+			landingNext.current = null;
+			setLanded(pendingSeq);
+			return;
+		}
 		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
 			return;
 		}
@@ -1544,9 +1884,111 @@ export function FilesPage() {
 			? landingTarget(data.files, gone, search, sinceWaiting)
 			: {};
 		if (target.wait) return;
+		if (!search.path) {
+			hunksWait.current = null;
+			setHunksFor(null);
+			landingNext.current = null;
+			setLanded(pendingSeq);
+			return;
+		}
+		// On a chapter's page an unchanged line's card follows its hunk:
+		// the file's hunks first, then the landing (each landing asks once,
+		// and waits while a read is out: a failed read answers the file's
+		// first card). A file the page shows nothing of needs none.
+		if (
+			page !== null &&
+			target.file &&
+			!search.moved &&
+			search.line !== undefined &&
+			cards.cardFor(target.file.index) !== undefined &&
+			model?.chapterOf(
+				target.file.index,
+				search.side === "LEFT" ? "old" : "new",
+				search.line,
+			) === undefined
+		) {
+			const query = hunksQuery(data.revision, target.file.index);
+			const key = `${pendingSeq}:${JSON.stringify(query.queryKey)}`;
+			if (landingClient.getQueryData(query.queryKey) === undefined) {
+				if (hunksWait.current?.key !== key) {
+					hunksWait.current = {
+						seq: pendingSeq,
+						key,
+						page,
+						named: parseFilesSearch(
+							router.latestLocation.search as Record<string, unknown>,
+						).chapter,
+					};
+					setHunksFor(target.file.index);
+					const again = () => setResolvedTick((n) => n + 1);
+					landingClient.fetchQuery(query).then(again, again);
+					return;
+				}
+				if (landingClient.isFetching({ queryKey: query.queryKey }) > 0) {
+					return;
+				}
+			}
+		}
+		hunksWait.current = null;
+		setHunksFor(null);
+		// A since view's gone file (landingTarget): its body lands on the
+		// line as any file's does (CAR-515), or it opens at its top.
+		const { file, gone: goneFile } = target;
+		// The card that shows the line (the file's first without one); none:
+		// as a path not in this diff. A moved line's number counts on another
+		// commit, not this diff (landing.ts): the file's first card.
+		const landedIndex = file?.index ?? goneFile?.index;
+		const landedCard =
+			landedIndex === undefined
+				? undefined
+				: search.moved
+					? cards.cardFor(landedIndex)
+					: search.line === undefined
+						? // A file named with a section (the scissors chip): its
+							// first card there.
+							((choice.section !== null
+								? pageView?.cards.find(
+										(c) =>
+											c.section === choice.section && c.index === landedIndex,
+									)?.id
+								: undefined) ?? cards.cardFor(landedIndex))
+						: // No side: the new one, as All reads it.
+							cards.cardFor(landedIndex, search.side ?? "RIGHT", search.line);
 		landingNext.current = null;
 		setLanded(pendingSeq);
-		if (!search.path) return;
+		// The comparison stays in the address, and the file and line it
+		// landed on (a moved line's number isn't this diff's); one-shot
+		// params go.
+		// A gone file's too (CAR-515): its path, and its line when nameable.
+		const landedPath = file?.path ?? goneFile?.path;
+		const address: Address =
+			landedPath === undefined
+				? {}
+				: search.moved || search.line === undefined
+					? { path: landedPath }
+					: { ...addressOf(search), path: landedPath };
+		// A line the chapter's page doesn't show: All lands on it, in the
+		// link's place (Back returns to the page it left), a card it names
+		// with it.
+		if (page !== null && file && landedCard === undefined) {
+			choice.go(null, {
+				landing: {
+					...address,
+					...(search.thread ? { thread: search.thread } : {}),
+					...(search.conversation
+						? {
+								conversation: search.conversation,
+								...(search.message ? { message: search.message } : {}),
+							}
+						: {}),
+				},
+				replace: true,
+			});
+			// The page left arrives at nothing.
+			landingTook.current = arrivalKey;
+			return;
+		}
+		// Asked for once, on the page the landing stays on.
 		threadFocus.cancel();
 		stopMoveScroll();
 		// An agent conversation's link: its card opens once it shows.
@@ -1564,28 +2006,17 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		// A since view's gone file (landingTarget): its body lands on the
-		// line as any file's does (CAR-515), or it opens at its top.
-		const { file, gone: goneFile } = target;
+		// A landing wins over opening the page's first unread card.
+		landingTook.current = arrivalKey;
 		landingSeq.current += 1;
 		setLanding({
 			...search,
-			index: file?.index ?? goneFile?.index ?? null,
+			index: landedCard === undefined ? null : (landedIndex ?? null),
+			card: landedCard,
 			seq: landingSeq.current,
 		});
 		// The pick goes to the link's line once it shows (DiffBody), if any.
 		setPicks(null);
-		// The comparison stays in the address, and the file and line it
-		// landed on (a moved line's number isn't this diff's); one-shot
-		// params go.
-		// A gone file's too (CAR-515): its path, and its line when nameable.
-		const landedPath = file?.path ?? goneFile?.path;
-		const address: Address =
-			landedPath === undefined
-				? {}
-				: search.moved || search.line === undefined
-					? { path: landedPath }
-					: { ...addressOf(search), path: landedPath };
 		void navigate({
 			to: "/r/$id/files",
 			params: { id },
@@ -1594,20 +2025,22 @@ export function FilesPage() {
 			resetScroll: false,
 			state: ownState(),
 		});
+		if (landedCard === undefined) return;
 		if (goneFile) {
 			// With a line, its body scrolls there (DiffBody), as any file's.
-			if (search.line === undefined) openAlone(goneFile.index, false);
-			else openOnly(goneFile.index);
+			if (search.line === undefined) openAlone(landedCard, false);
+			else openOnly(landedCard);
 			return;
 		}
 		if (!file) return;
-		setCurrent(file.index);
+		pickSeq.current += 1;
+		setCurrent(landedCard);
 		// The tree marks and unfolds a link's file; a reload's or Back's
 		// leaves the tree as the reader had it (folds, the file in view).
-		if (fromOutside) openInTree(file.index);
+		if (fromOutside) openInTree(landedCard);
 		anchor.current = null;
 		setAwaitingFinish(null);
-		setOpen(keyOf(file.index));
+		setOpen(keyOf(landedCard));
 	}, [
 		active,
 		data,
@@ -1616,6 +2049,8 @@ export function FilesPage() {
 		resolvedTick,
 		gone,
 		sinceWaiting,
+		pageWaits,
+		pageView,
 	]);
 	// The address names the file the reader opened (the owner: "it should
 	// point at the currently open file"), never the one scrolled into; with
@@ -1623,6 +2058,85 @@ export function FilesPage() {
 	// An open gone file's path: while a new comparison's answer is on its
 	// way its number names nothing yet, and the address keeps its path (a
 	// reload then still opens it).
+	// Going to a page (CAR-537): the open card closes, the page's top
+	// comes into view under the bar (no scroll while the strip still
+	// shows), then its first unread card opens; when that is not the
+	// page's first card the view goes to it. A landing wins. All's first
+	// showing is today's: nothing opens.
+	const arrivedAt = useRef<string | null>(null);
+	const pageKey = pageWaits || !data ? null : (page ?? "");
+	// A subchapter's address arrives at its section (spec "Addresses and
+	// links"): the section's card under the bar, its first unread card open.
+	const arrivalSection = page !== null ? choice.section : null;
+	const arrivalKey =
+		pageKey === null || arrivalSection === null
+			? pageKey
+			: `${pageKey}#${arrivalSection}`;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per page shown, and once a landing waited for is done.
+	useEffect(() => {
+		if (!active || arrivalKey === null) return;
+		const was = arrivedAt.current;
+		if (was === arrivalKey) return;
+		const took = landingTook.current;
+		// A link still to land: the page arrives once it has (or was dropped).
+		if (took !== arrivalKey && landingNext.current?.search.path) return;
+		arrivedAt.current = arrivalKey;
+		landingTook.current = null;
+		if (was === null && arrivalKey === "") return;
+		if (took === arrivalKey) return;
+		threadFocus.cancel();
+		stopMoveScroll();
+		setMovedOn(null);
+		setAwaitingFinish(null);
+		anchor.current = null;
+		setOpen(null);
+		const section = arrivalSection;
+		const arriving =
+			shownCards && section !== null
+				? shownCards.filter((c) => c.section === section)
+				: shownCards;
+		const target = arriving
+			? arrivalCard(arriving, data?.files ?? [], left, startsFoldedOf)
+			: null;
+		const picks = pickSeq.current;
+		let ran = false;
+		const frame = requestAnimationFrame(() => {
+			ran = true;
+			// The reader opened or closed a card meanwhile (the outline, a
+			// header, the Files sheet): theirs stands, nothing moves.
+			if (pickSeq.current !== picks) return;
+			const strip = document.querySelector('[data-testid="chapter-strip"]');
+			const stripShown =
+				strip !== null && strip.getBoundingClientRect().bottom > appHeader;
+			const root = diffs.current;
+			const sectionEl =
+				section === null
+					? null
+					: document.querySelector(`[data-section="${CSS.escape(section)}"]`);
+			if (sectionEl) {
+				window.scrollTo({
+					top:
+						sectionEl.getBoundingClientRect().top +
+						window.scrollY -
+						appHeader -
+						barHeight,
+				});
+			} else if (!stripShown && root) {
+				const top = root.getBoundingClientRect().top + window.scrollY;
+				window.scrollTo({ top: top - appHeader - barHeight - VERDICT_GAP });
+			}
+			if (!target) return;
+			if (target.first) openOnly(target.card);
+			else openAlone(target.card, false);
+		});
+		// Another page (or none) before the frame: it never runs for this
+		// one, which counts as not arrived at.
+		return () => {
+			if (ran) return;
+			cancelAnimationFrame(frame);
+			if (arrivedAt.current === arrivalKey) arrivedAt.current = was;
+		};
+	}, [active, arrivalKey, landed]);
 	const openPath =
 		data && openIndex !== null
 			? (data.files.find((f) => f.index === openIndex)?.path ??
@@ -1664,10 +2178,31 @@ export function FilesPage() {
 		from: sinceView.since ?? undefined,
 		onStale: refetchReview,
 	});
+	// On a chapter's page Find searches the whole comparison and counts
+	// the hits the page's cards draw; the rest are elsewhere (CAR-537).
+	const findOnPage = useMemo(() => {
+		if (!pageView) return undefined;
+		const place = new Map(pageView.cards.map((c, i) => [c.id as string, i]));
+		return {
+			shows: (h: HitPos) => cardOfHit(pageView, h) !== undefined,
+			rank: (h: HitPos) => {
+				const card = cardOfHit(pageView, h);
+				return card === undefined
+					? Number.POSITIVE_INFINITY
+					: (place.get(card) ?? Number.POSITIVE_INFINITY);
+			},
+			placeOf: (card: CardId | null) =>
+				card === null ? null : (place.get(card) ?? null),
+		};
+	}, [pageView]);
 	const find = useFind({
 		revision: data?.revision,
+		shows: findOnPage?.shows,
+		rank: findOnPage?.rank,
 		files: findFiles,
 		openIndex,
+		// A file can be on two cards of a page: Find follows the open card.
+		openPlace: findOnPage?.placeOf(openCard),
 		active,
 		onStale: refetchReview,
 		// The since view searches what it shows: the interdiff.
@@ -1678,26 +2213,72 @@ export function FilesPage() {
 	// sees (painted current where they look, in the open file): on to the
 	// next. One in a closed file is gone to: its step opens the file.
 	const stepFind = (dir: 1 | -1) => {
+		// Nothing on this page, more elsewhere: the step continues on All.
+		if (find.count?.of === 0 && find.elsewhere > 0) {
+			findElsewhere();
+			return;
+		}
 		threadFocus.cancel();
 		stopMoveScroll();
-		const hit = find.step(
-			dir,
-			(h) => h.index === openIndex && hitSeen(h, appHeader + barHeight),
-		);
+		const hit = find.step(dir, (h) => {
+			const card = cardOfHit(cards, h);
+			return (
+				card !== undefined &&
+				card === openCard &&
+				hitSeen(h, appHeader + barHeight, card)
+			);
+		});
 		if (!hit) return;
-		const isOpen = openIndex === hit.index;
+		// The page's steps reach only hits its cards draw (useFind's `shows`).
+		const card = cardOfHit(cards, hit);
+		if (card === undefined) {
+			// The hits were listed at the last render; a file's hunks landing
+			// since can leave a context hit no card of this page answers for.
+			// On a chapter's page All shows it (the caret is on it already).
+			if (pageView) findElsewhere();
+			return;
+		}
+		// A hit in a folded section (a closed chapter starts folded) is the
+		// page's: its section unfolds, and the top card when that hides it.
+		const section = pageView?.cards.find((c) => c.id === card)?.section;
+		if (section != null && sectionHidden(section))
+			setFolds((f) => {
+				const over = new Map(f.page === page ? f.over : []);
+				over.set(section, false);
+				if (!ownSection && page !== null) over.set(page, false);
+				return { page, over };
+			});
+		const isOpen = openCard === card;
 		if (hit.side === "path" || hit.side === "oldPath") {
-			if (isOpen) scrollTo(hit.index);
-			else select(hit.index);
+			if (isOpen) scrollTo(card);
+			else select(card);
 			return;
 		}
 		if (!isOpen) {
 			// As a pick: no move-on's file any more, the phone's sheet closes.
 			setMovedOn(null);
-			openOnly(hit.index);
+			openOnly(card);
 			if (sheetOpen) setSheetOpen(false);
 		}
 		find.stepInto(hit.index);
+	};
+	// "+N elsewhere" (CAR-537): All, with the search kept, on the hit the
+	// caret is on, else All's first; one history entry (Back returns).
+	const findElsewhere = () => {
+		threadFocus.cancel();
+		stopMoveScroll();
+		const hit = find.toAll();
+		const path = hit && data?.files.find((f) => f.index === hit.index)?.path;
+		if (!hit || !path) {
+			choice.go(null);
+			return;
+		}
+		choice.go(null, {
+			landing:
+				hit.side === "path" || hit.side === "oldPath"
+					? { path }
+					: { path, line: hit.line, side: hit.side },
+		});
 	};
 	// On a phone the header is hidden while the bar is open: it shows
 	// again in this commit, so its button can take focus.
@@ -2055,11 +2636,32 @@ export function FilesPage() {
 		// line, a hidden run, the file bubble, the lists after the files)
 		// and scrolls in (threadFocus). "Needs eyes" lets the file show
 		// again when it hid the card's file.
-		const plan = focusPlan(row, focusWorld);
+		const plan = focusPlan(
+			row,
+			pageView ? { ...focusWorld, cardFor: pageView.cardFor } : focusWorld,
+		);
 		threadFocus.cancel();
 		stopMoveScroll();
+		// A line the chapter's page doesn't show: All opens at its card.
+		if (plan.all) {
+			const { id: focusId, conversation } = plan.request ?? row.focus;
+			choice.go(null, {
+				landing: {
+					path: row.path,
+					...(conversation
+						? { conversation }
+						: row.region === "people"
+							? { thread: focusId }
+							: { conversation: focusId }),
+				},
+			});
+			return;
+		}
 		if (plan.unhide) setEyesOnly(false);
-		if (plan.open !== null && plan.open !== openIndex) openOnly(plan.open);
+		// The card that shows its line (on All its file's).
+		const card =
+			plan.card ?? (plan.open === null ? undefined : cards.cardFor(plan.open));
+		if (card !== undefined && card !== openCard) openOnly(card);
 		if (plan.request) {
 			threadFocus.request({ ...plan.request, scope: comparisonKey });
 		}
@@ -2083,12 +2685,56 @@ export function FilesPage() {
 		when: () => sidebar.tab === "threads",
 		run: () => stepThreads(-1),
 	});
+	/** A section picked in the outline: its card comes into view, nothing unfolds. */
+	const toSection = (section: string) => {
+		threadFocus.cancel();
+		stopMoveScroll();
+		if (sheetOpen) setSheetOpen(false);
+		requestAnimationFrame(() => {
+			const el = document.querySelector(
+				`[data-section="${CSS.escape(section)}"]`,
+			);
+			if (!el) return;
+			window.scrollTo({
+				top:
+					el.getBoundingClientRect().top +
+					window.scrollY -
+					appHeader -
+					barHeight,
+			});
+		});
+	};
+	// A chapter's page: its outline in the folders' place (the left panel's
+	// Files tab and the phone's Files sheet); a skeleton while it waits.
+	const outline = pageWaits ? (
+		<div
+			role="status"
+			aria-busy="true"
+			aria-label="Loading the chapter's outline"
+			data-testid="chapter-outline-loading"
+			className="space-y-3 px-2 pt-2"
+		>
+			{["w-2/3", "w-1/2", "w-3/4", "w-2/5"].map((w) => (
+				<SkeletonBar key={w} className={`h-4 ${w}`} />
+			))}
+		</div>
+	) : model && page !== null ? (
+		<ChapterOutline
+			sections={pageSections(model, page)}
+			current={openCard ?? undefined}
+			unit={unit}
+			onPick={select}
+			folds={{ folded: foldedOf, toggle: foldSection }}
+			onSection={toSection}
+		/>
+	) : undefined;
 	const tree = data && (
 		<FileTree
+			outline={outline}
 			files={files}
 			unit={unit}
-			current={current}
-			onSelect={select}
+			current={current === null ? null : (cards.fileOf(current) ?? null)}
+			onSelect={selectFile}
 			threadsOf={(f) => threadsByPath.get(f.path) ?? NO_THREADS}
 			agentThreadsOf={(f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS}
 			agentUnreadOf={(f) => agentUnreadPaths.has(f.path)}
@@ -2180,7 +2826,7 @@ export function FilesPage() {
 		[units, ignoreWs],
 	);
 	/** The since view: whether marks finish a file, by its units (unitsFinish). */
-	const unitsFinishOf = (index: number, path: string) =>
+	const unitsFinishOf = (card: CardId, index: number, path: string) =>
 		sinceAnswer && data
 			? (changes: readonly StateChange[]) =>
 					unitsFinish(sinceAnswer, data, index, path, changes, ignoreWs)
@@ -2195,7 +2841,8 @@ export function FilesPage() {
 						setAwaitingFinish(
 							marksMore(data, changes)
 								? {
-										key: keyOf(index),
+										key: keyOf(card),
+										card,
 										index,
 										path,
 										since,
@@ -2310,7 +2957,7 @@ export function FilesPage() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: finished is this render's.
 	useEffect(() => {
 		if (!awaitingFinish || sinceView.pending) return;
-		const { key, index, path, before, changes } = awaitingFinish;
+		const { key, card, index, path, before, changes } = awaitingFinish;
 		const saving = [...pending.values()].some((p) => p.path === path);
 		if (
 			sinceAnswer &&
@@ -2334,10 +2981,10 @@ export function FilesPage() {
 			return;
 		}
 		// The clicked control is gone; keep focus in the header.
-		headerOf(index)
+		headerOf(card)
 			?.querySelector<HTMLElement>("button[aria-expanded]")
 			?.focus({ preventScroll: true });
-		finished(index);
+		finished(card);
 	}, [
 		awaitingFinish,
 		sinceView.pending,
@@ -2433,6 +3080,256 @@ export function FilesPage() {
 	);
 	// And the review conversation's drawer's, from any tab (kept while hidden).
 	usePublishSendView(sendView);
+	// Chapters (CAR-537): the bar counts the page shown.
+	const pageCount = useMemo(
+		() => (model && page !== null ? pageProgress(model, page, ignoreWs) : null),
+		[model, page, ignoreWs],
+	);
+	// The chapter list opens under what opened it: the chip, or the strip's
+	// list button (the foot's All chapters opens it under the chip).
+	const [listOpen, setListOpen] = useState<"chip" | "strip" | null>(null);
+	const openList = useCallback(() => setListOpen("chip"), []);
+	const openStripList = useCallback(() => setListOpen("strip"), []);
+	const { go } = choice;
+	// Given to each card as the model gives them: one function per file
+	// and model, never rebuilt per render.
+	const chapterFns = useMemo(() => {
+		const made = new Map<
+			number,
+			(side: "old" | "new", line: number) => string | undefined
+		>();
+		return (index: number) => {
+			let fn = made.get(index);
+			if (!fn) {
+				fn = (side, line) => model?.chapterOf(index, side, line);
+				made.set(index, fn);
+			}
+			return fn;
+		};
+	}, [model]);
+	const chapterLabel = useMemo(
+		() =>
+			model
+				? (chapter: string) => {
+						const c = findChapter(model, chapter);
+						if (!c) return { title: "Unplaced" };
+						return c.number
+							? { number: c.number, title: c.title }
+							: { title: c.title };
+					}
+				: undefined,
+		[model],
+	);
+	// A row that names a chapter (lines elsewhere, a run's chip): that
+	// chapter's page, landing on the run's first line in the file.
+	const onChapterOf = useMemo(() => {
+		const made = new Map<string, (chapter: string, first: RunStart) => void>();
+		return (path: string) => {
+			let fn = made.get(path);
+			if (!fn) {
+				fn = (chapter, first) => {
+					const to = model?.pageOf(chapter);
+					if (to === undefined) return;
+					go(to, {
+						...(to === chapter ? {} : { section: chapter }),
+						landing: { path, line: first.line, side: first.side },
+					});
+				};
+				made.set(path, fn);
+			}
+			return fn;
+		};
+	}, [model, go]);
+	// The section on screen, for the list's dot.
+	const here =
+		current === null
+			? null
+			: (pageView?.cards.find((c) => c.id === current)?.section ?? null);
+	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
+	const fileDiffOf = (file: FileView, card: CardId, part: FilePart | null) =>
+		data && (
+			<FileDiff
+				// A new snapshot can reuse an index for another file.
+				key={`${data.revision}:${card}`}
+				file={file}
+				card={card}
+				part={part ?? undefined}
+				// A part, or on All a file cut between chapters (its run chips).
+				chapterOf={
+					part || (model && model.partsOf(file.index).length > 1)
+						? chapterFns(file.index)
+						: undefined
+				}
+				chapterLabel={chapterLabel}
+				onChapter={onChapterOf(file.path)}
+				extra={
+					model ? (
+						<FileChapterChips
+							index={file.index}
+							part={part}
+							model={model}
+							// The scissors: that chapter's page, on the file's card.
+							onPage={(to, section) =>
+								go(to, {
+									...(section ? { section } : {}),
+									landing: { path: file.path },
+								})
+							}
+							unit={unit}
+						/>
+					) : undefined
+				}
+				revision={data.revision}
+				unit={unit}
+				files={data.files}
+				expanded={open === keyOf(card)}
+				onExpandedChange={(expanded, auto) => toggleFile(card, expanded, auto)}
+				onFinished={() => finished(card)}
+				unitsFinish={unitsFinishOf(card, file.index, file.path)}
+				ignoreMarksUntil={
+					movedOn?.key === keyOf(card) ? movedOn.until : undefined
+				}
+				otherOpen={openCard !== null && openCard !== card}
+				landing={landing?.card === card ? landing : undefined}
+				landingBusy={
+					hunksFor === file.index && cards.cardFor(file.index) === card
+				}
+				threads={threads}
+				threadsLoading={threadsLoading}
+				headSure={headSure}
+				since={since ?? undefined}
+				sinceInfo={sinceInfoOf(
+					file.index,
+					file.clusters.filter((c) => c.carried).length,
+				)}
+				sincePending={sinceView.pending}
+				carriesWait={carriesWait}
+				sinceFailed={sinceView.error !== null}
+				sinceInterdiff={sinceAnswer?.interdiff}
+				sinceMarks={data.sinceMarks}
+				sincePieces={piecesByFile.get(file.index)}
+				counted={
+					// The since view counts its units: none here is
+					// nothing to read, never the snapshot's numbers.
+					sinceAnswer
+						? unitsFile(file, unitsByFile.get(file.index)?.units ?? [])
+						: undefined
+				}
+				countedLeftOut={
+					sinceAnswer ? (unitsByFile.get(file.index)?.leftOut ?? 0) : undefined
+				}
+				readOnly={readOnly}
+				pathFind={find.pathOf(file.index)}
+				find={find.diffOf(file.index)}
+			/>
+		);
+	/** The head a split's text was written on, when that isn't the patch set shown. */
+	const textCommit = (patchset: number | undefined) =>
+		patchset === undefined || patchset === model?.split.patchset
+			? undefined
+			: session?.patchsets.find((p) => p.number === patchset)?.head;
+	/** A chapter's card, then its files unless its section is folded. */
+	const chapterSection = (
+		id: string,
+		parts: readonly FilePart[],
+		progress: Progress,
+		sub: boolean,
+	) => {
+		if (!model || !data || !shownCards) return null;
+		const chapter = id === UNPLACED ? null : (findChapter(model, id) ?? null);
+		const folded = foldedOf(id);
+		return (
+			<Fragment key={id}>
+				<ChapterCard
+					chapter={chapter}
+					size={cardSize(parts, data.files)}
+					progress={progress}
+					unit={unit}
+					folded={folded}
+					onFold={() => foldSection(id)}
+					commit={textCommit(chapter?.intro.patchset)}
+					sub={sub}
+					{...(chapter === null
+						? {
+								...(model.split.madeOn !== model.split.patchset
+									? { madeOn: model.split.madeOn }
+									: {}),
+								splitting: chapters.kind === "ready" && chapters.splitting,
+							}
+						: {})}
+				/>
+				{shownCards
+					.filter((c) => c.section === id && !sectionHidden(id))
+					.map((c) => {
+						const file = data.files.find((f) => f.index === c.index);
+						return file ? fileDiffOf(file, c.id, c.part) : null;
+					})}
+			</Fragment>
+		);
+	};
+	const sections = model && page !== null ? pageSections(model, page) : [];
+	// The top card counts the whole page (its size, as its progress).
+	const pageParts = model && page !== null ? partsOfPage(model, page) : [];
+	const chapterList = model && (
+		<ChapterList
+			model={model}
+			page={page}
+			here={here}
+			unit={unit}
+			onPage={(to, section) => go(to, section ? { section } : {})}
+			onClose={() => setListOpen(null)}
+		/>
+	);
+	const pageBody = pageWaits ? (
+		<section
+			aria-label="Loading the chapter"
+			aria-busy="true"
+			data-testid="chapter-page-loading"
+			className="space-y-3"
+		>
+			<Spinner label="Loading the chapter" />
+			{["w-1/2", "w-2/3", "w-1/3"].map((w) => (
+				<div key={w} className="rounded-lg border border-line p-3">
+					<SkeletonBar className={`h-4 ${w}`} />
+				</div>
+			))}
+		</section>
+	) : model && page !== null ? (
+		<>
+			{/* The page's own card: its own rows' section, or the chapter's card alone. */}
+			{sections.some((s) => s.id === page)
+				? null
+				: chapterSection(
+						page,
+						pageParts,
+						pageCount?.progress ?? reviewProgress([]),
+						false,
+					)}
+			{sections.map((s) =>
+				chapterSection(
+					s.id,
+					s.id === page ? pageParts : s.parts,
+					s.id === page
+						? (model.chapters.find((c) => c.chapter.id === page)?.progress ??
+								s.progress)
+						: s.progress,
+					s.id !== page,
+				),
+			)}
+			<div id="files-chapter-foot">
+				<ChapterFoot
+					next={footNext(model, nextUnread(model, page, footLeft), unit)}
+					onNext={() => {
+						const next = nextUnread(model, page, footLeft);
+						if (next !== undefined) go(next);
+						else void navigate({ to: "/r/$id/verdict", params: { id } });
+					}}
+					onList={openList}
+					ignoreClicksUntil={verdictGuard}
+				/>
+			</div>
+		</>
+	) : null;
 	return (
 		<PeopleProvider threads={allThreads}>
 			<PlacementProvider value={placementInfo}>
@@ -2479,12 +3376,20 @@ export function FilesPage() {
 												// FindSlot), pushing it down by its own height; sticks there
 												// (typing and stepping never move it), the stack under it.
 												// A phone's takes the header's place.
-												<FindFloat>
+												<FindFloat wide={choice.page !== null}>
 													<FindBar
 														term={find.state.term}
 														onTerm={findState.setTerm}
-														count={find.count}
-														searching={find.searching}
+														// A chapter's page whose split is on its way: the
+														// search hasn't run against the page (no "0 of 0").
+														count={
+															pageWaits && find.count
+																? { at: 0, of: 0 }
+																: find.count
+														}
+														searching={find.searching || pageWaits}
+														elsewhere={pageWaits ? 0 : find.elsewhere}
+														onElsewhere={findElsewhere}
 														failed={find.failed}
 														onRetry={find.retry}
 														onNext={() => stepFind(1)}
@@ -2496,16 +3401,68 @@ export function FilesPage() {
 													/>
 												</FindFloat>
 											)}
+											{/* Chapters (CAR-537): between the graph and the bar, scrolling away with the graph. */}
+											<div className="relative">
+												<Strip
+													state={chapters}
+													page={page}
+													unit={unit}
+													onPage={(to) => choice.go(to)}
+													onList={openStripList}
+													onFullDiff={() =>
+														pickedComparison.setBase({ kind: "branch" })
+													}
+												/>
+												{listOpen === "strip" && chapterList}
+											</div>
 											<ProgressBar
 												ref={bar}
-												progress={viewProgress ?? data.progress}
-												whitespaceLeftOut={whitespaceLeftOut}
-												pending={progressPending}
-												instead={progressInstead}
-												view={`${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}`}
+												progress={
+													pageCount?.progress ?? viewProgress ?? data.progress
+												}
+												whitespaceLeftOut={
+													pageCount
+														? ignoreWs
+															? pageCount.leftOut
+															: undefined
+														: whitespaceLeftOut
+												}
+												pending={progressPending || pageWaits}
+												instead={
+													pageCount
+														? pageCount.progress.clusters.total === 0
+															? "empty"
+															: undefined
+														: progressInstead
+												}
+												view={`${since ?? "full"}|${readOnlyOf ?? "latest"}|${ignoreWs}${
+													page === null ? "" : `|${page}`
+												}`}
+												lead={
+													model ? (
+														<ChapterChip
+															model={model}
+															page={page}
+															onOpen={openList}
+															unit={unit}
+														>
+															{listOpen === "chip" && chapterList}
+														</ChapterChip>
+													) : chapters.kind === "loading" ? (
+														<span
+															role="status"
+															aria-busy="true"
+															aria-label="Loading chapters"
+															data-testid="chapter-chip-loading"
+															className={`flex ${CHIP_HEIGHT} ${CHIP_SLOT} items-center`}
+														>
+															<SkeletonBar className="h-3 w-full" />
+														</span>
+													) : undefined
+												}
 												unit={unit}
 												onUnitChange={setUnit}
-												toRead={toRead}
+												toRead={pageCount ? undefined : toRead}
 												note={
 													earlierReview !== null ? (
 														<p
@@ -2621,6 +3578,19 @@ export function FilesPage() {
 													</span>
 												</p>
 											)}
+											{page === null && choice.gone && (
+												<p
+													role="status"
+													data-testid="chapter-gone-hint"
+													className="mt-3 flex items-center gap-2 rounded-md border border-line bg-band px-3 py-2 text-sm text-muted"
+												>
+													<InfoIcon
+														aria-hidden
+														className="shrink-0 text-accent"
+													/>
+													That chapter is gone
+												</p>
+											)}
 											{sinceView.error && (
 												<p
 													data-testid="since-failed"
@@ -2683,181 +3653,144 @@ export function FilesPage() {
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
-														{artSections && (
+														{page === null && !pageWaits ? (
 															<>
-																<h3
-																	data-testid="artifacts-heading"
-																	className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
-																>
-																	<FiligreeLabel label="Review Artifacts" />
-																</h3>
-																{advancedOn && artView?.writable && (
-																	<UploadButton />
+																{artSections && (
+																	<>
+																		<h3
+																			data-testid="artifacts-heading"
+																			className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																		>
+																			<FiligreeLabel label="Review Artifacts" />
+																		</h3>
+																		{advancedOn && artView?.writable && (
+																			<UploadButton />
+																		)}
+																		{artifacts.error && (
+																			<ErrorMessage error={artifacts.error} />
+																		)}
+																		{/* No threads on an artifact (source.tsx), its marks its own. */}
+																		<ReviewSourceProvider
+																			value={ARTIFACTS_SOURCE}
+																		>
+																			{artFiles.map((file) => {
+																				const card = cards.cardFor(file.index);
+																				if (card === undefined) return null;
+																				return (
+																					<FileDiff
+																						key={`${artView?.revision}:${card}`}
+																						file={file}
+																						card={card}
+																						revision={artView?.revision ?? ""}
+																						unit={unit}
+																						expanded={open === keyOf(card)}
+																						onExpandedChange={(
+																							expanded,
+																							auto,
+																						) =>
+																							toggleFile(card, expanded, auto)
+																						}
+																						onFinished={() => finished(card)}
+																						ignoreMarksUntil={
+																							movedOn?.key === keyOf(card)
+																								? movedOn.until
+																								: undefined
+																						}
+																						otherOpen={
+																							openCard !== null &&
+																							openCard !== card
+																						}
+																						readOnly={
+																							readOnly ||
+																							!artView?.writable ||
+																							file.artifact.unreadable
+																						}
+																						pathFind={find.pathOf(file.index)}
+																						find={find.diffOf(file.index)}
+																						extra={
+																							<ArtifactIcons file={file} />
+																						}
+																						notes={(sideBySide) => (
+																							<ArtifactOutdatedNotes
+																								file={file}
+																								sideBySide={sideBySide}
+																							/>
+																						)}
+																					/>
+																				);
+																			})}
+																		</ReviewSourceProvider>
+																		{files.length > 0 && (
+																			<h3
+																				data-testid="files-divider"
+																				className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																			>
+																				<FiligreeLabel label="Files" />
+																			</h3>
+																		)}
+																	</>
 																)}
-																{artifacts.error && (
-																	<ErrorMessage error={artifacts.error} />
-																)}
-																{/* No threads on an artifact (source.tsx), its marks its own. */}
-																<ReviewSourceProvider value={ARTIFACTS_SOURCE}>
-																	{artFiles.map((file) => (
-																		<FileDiff
-																			key={`${artView?.revision}:${file.index}`}
-																			file={file}
-																			revision={artView?.revision ?? ""}
-																			unit={unit}
-																			expanded={open === keyOf(file.index)}
-																			onExpandedChange={(expanded, auto) =>
-																				toggleFile(file.index, expanded, auto)
-																			}
-																			onFinished={() => finished(file.index)}
-																			ignoreMarksUntil={
-																				movedOn?.key === keyOf(file.index)
-																					? movedOn.until
+																{files.map((file) => {
+																	const card = cards.cardFor(file.index);
+																	if (card === undefined) return null;
+																	return fileDiffOf(file, card, null);
+																})}
+																{/* Files only the compared patch set had something reviewed in: their gone clusters. */}
+																{gone.map((file) => {
+																	const card = cards.cardFor(file.index);
+																	if (card === undefined) return null;
+																	return (
+																		<GoneFile
+																			key={`${data.revision}:gone:${card}`}
+																			index={file.index}
+																			card={card}
+																			landing={
+																				landing?.card === card
+																					? landing
 																					: undefined
 																			}
-																			otherOpen={
-																				openIndex !== null &&
-																				openIndex !== file.index
-																			}
-																			readOnly={
-																				readOnly ||
-																				!artView?.writable ||
-																				file.artifact.unreadable
+																			path={file.path}
+																			revision={data.revision}
+																			since={since as number}
+																			info={byFile?.get(file.index)}
+																			sinceMarks={data.sinceMarks}
+																			pieces={file.pieces}
+																			readOnly={readOnly}
+																			files={data.files}
+																			expanded={open === keyOf(card)}
+																			onExpandedChange={(expanded) =>
+																				toggleFile(card, expanded)
 																			}
 																			pathFind={find.pathOf(file.index)}
 																			find={find.diffOf(file.index)}
-																			extra={<ArtifactIcons file={file} />}
-																			notes={(sideBySide) => (
-																				<ArtifactOutdatedNotes
-																					file={file}
-																					sideBySide={sideBySide}
-																				/>
+																			onFinished={() => finished(card)}
+																			unitsFinish={unitsFinishOf(
+																				card,
+																				file.index,
+																				file.path,
 																			)}
+																			ignoreMarksUntil={
+																				movedOn?.key === keyOf(card)
+																					? movedOn.until
+																					: undefined
+																			}
+																			threads={threads}
+																			headSure={headSure}
 																		/>
-																	))}
-																</ReviewSourceProvider>
-																{files.length > 0 && (
-																	<h3
-																		data-testid="files-divider"
-																		className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
-																	>
-																		<FiligreeLabel label="Files" />
-																	</h3>
-																)}
+																	);
+																})}
+																{/* Threads whose file isn't in this comparison at all. */}
+																{notInComparison}
+																{/* After the last file: the verdict (the padding above keeps it clear of the Files button). */}
+																<FilesVerdict
+																	threads={allThreads}
+																	settled={firstOpenSettled}
+																	ignoreClicksUntil={verdictGuard}
+																/>
 															</>
+														) : (
+															pageBody
 														)}
-														{files.map((file) => (
-															<FileDiff
-																// A new snapshot can reuse an index for another file.
-																key={`${data.revision}:${file.index}`}
-																file={file}
-																revision={data.revision}
-																unit={unit}
-																files={data.files}
-																expanded={open === keyOf(file.index)}
-																onExpandedChange={(expanded, auto) =>
-																	toggleFile(file.index, expanded, auto)
-																}
-																onFinished={() => finished(file.index)}
-																unitsFinish={unitsFinishOf(
-																	file.index,
-																	file.path,
-																)}
-																ignoreMarksUntil={
-																	movedOn?.key === keyOf(file.index)
-																		? movedOn.until
-																		: undefined
-																}
-																otherOpen={
-																	openIndex !== null && openIndex !== file.index
-																}
-																landing={
-																	landing?.index === file.index
-																		? landing
-																		: undefined
-																}
-																threads={threads}
-																threadsLoading={threadsLoading}
-																headSure={headSure}
-																since={since ?? undefined}
-																sinceInfo={sinceInfoOf(
-																	file.index,
-																	file.clusters.filter((c) => c.carried).length,
-																)}
-																sincePending={sinceView.pending}
-																carriesWait={carriesWait}
-																sinceFailed={sinceView.error !== null}
-																sinceInterdiff={sinceAnswer?.interdiff}
-																sinceMarks={data.sinceMarks}
-																sincePieces={piecesByFile.get(file.index)}
-																counted={
-																	// The since view counts its units: none here is
-																	// nothing to read, never the snapshot's numbers.
-																	sinceAnswer
-																		? unitsFile(
-																				file,
-																				unitsByFile.get(file.index)?.units ??
-																					[],
-																			)
-																		: undefined
-																}
-																countedLeftOut={
-																	sinceAnswer
-																		? (unitsByFile.get(file.index)?.leftOut ??
-																			0)
-																		: undefined
-																}
-																readOnly={readOnly}
-																pathFind={find.pathOf(file.index)}
-																find={find.diffOf(file.index)}
-															/>
-														))}
-														{/* Files only the compared patch set had something reviewed in: their gone clusters. */}
-														{gone.map((file) => (
-															<GoneFile
-																key={`${data.revision}:gone:${file.index}`}
-																index={file.index}
-																landing={
-																	landing?.index === file.index
-																		? landing
-																		: undefined
-																}
-																path={file.path}
-																revision={data.revision}
-																since={since as number}
-																info={byFile?.get(file.index)}
-																sinceMarks={data.sinceMarks}
-																pieces={file.pieces}
-																readOnly={readOnly}
-																files={data.files}
-																expanded={open === keyOf(file.index)}
-																onExpandedChange={(expanded) =>
-																	toggleFile(file.index, expanded)
-																}
-																pathFind={find.pathOf(file.index)}
-																find={find.diffOf(file.index)}
-																onFinished={() => finished(file.index)}
-																unitsFinish={unitsFinishOf(
-																	file.index,
-																	file.path,
-																)}
-																ignoreMarksUntil={
-																	movedOn?.key === keyOf(file.index)
-																		? movedOn.until
-																		: undefined
-																}
-																threads={threads}
-																headSure={headSure}
-															/>
-														))}
-														{/* Threads whose file isn't in this comparison at all. */}
-														{notInComparison}
-														{/* After the last file: the verdict (the padding above keeps it clear of the Files button). */}
-														<FilesVerdict
-															threads={allThreads}
-															settled={firstOpenSettled}
-															ignoreClicksUntil={verdictGuard}
-														/>
 													</div>
 												</div>
 											)}
@@ -2880,6 +3813,7 @@ export function FilesPage() {
 												readOnly={readOnly}
 												revision={data.revision}
 												since={since !== null}
+												chapterPage={page !== null}
 												earlier={
 													since === null
 														? undefined
@@ -2919,7 +3853,14 @@ export function FilesPage() {
  * right on a wide screen. While it is mounted, a phone's app header leaves
  * the layout for it (findFloat).
  */
-function FindFloat({ children }: { children: ReactNode }) {
+function FindFloat({
+	children,
+	wide,
+}: {
+	children: ReactNode;
+	/** A chapter's page: room for "+N elsewhere" beside the box (CAR-537). */
+	wide?: boolean;
+}) {
 	useFindFloatShown();
 	const slot = useContext(FindSlot);
 	const strip = (
@@ -2928,7 +3869,11 @@ function FindFloat({ children }: { children: ReactNode }) {
 			className="border-b border-line bg-surface shadow-header"
 		>
 			<div className="mx-auto flex max-w-screen-2xl justify-end sm:px-6">
-				<div className="w-full sm:w-[28rem] sm:max-w-full">{children}</div>
+				<div
+					className={`w-full sm:max-w-full ${wide ? "sm:w-[38rem]" : "sm:w-[28rem]"}`}
+				>
+					{children}
+				</div>
 			</div>
 		</div>
 	);

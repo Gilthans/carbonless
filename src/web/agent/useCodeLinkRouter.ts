@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { reviewQuery, sessionQuery } from "../api";
+import { withShownChapter } from "../chapters/usePage";
 import type { FilesSearch } from "../files/landing";
 
 const NONE: readonly { number: number; head: string }[] = [];
@@ -33,7 +34,7 @@ export function useCodeLinkRouter() {
 				? router.buildLocation({
 						to: "/r/$id/files",
 						params: { id },
-						search,
+						search: withShownChapter(search, router.latestLocation),
 					} as never).href
 				: "",
 		[router, id],
@@ -44,7 +45,7 @@ export function useCodeLinkRouter() {
 			void router.navigate({
 				to: "/r/$id/files",
 				params: { id },
-				search,
+				search: withShownChapter(search, router.latestLocation),
 			} as never);
 		},
 		[router, id],

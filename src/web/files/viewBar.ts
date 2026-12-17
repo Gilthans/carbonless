@@ -6,8 +6,8 @@
  */
 export function viewBarOver(el: Element): HTMLElement | null {
 	const bar = el
-		// A file's section, or a since-view gone file's (CAR-269).
-		.closest("[data-file-index], [data-gone-file]")
+		// A card's section: a file's, or a since-view gone file's (CAR-269).
+		.closest("[data-card], [data-file-index], [data-gone-file]")
 		?.querySelector<HTMLElement>("[data-view-bar]");
 	return bar?.parentElement?.contains(el) ? bar : null;
 }

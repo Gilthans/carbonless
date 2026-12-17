@@ -19,6 +19,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { AgentMessage, AgentThread } from "../../shared/agent";
 import type { ThreadsView } from "../../shared/types";
 import { reviewQuery, sessionQuery } from "../api";
+import { withShownChapter } from "../chapters/usePage";
 import type { FilesSearch } from "../files/landing";
 import { threadFocus, usePendingFocus } from "../files/threadFocus";
 import type { OverviewSearch } from "../overview/threadLink";
@@ -269,7 +270,11 @@ export function useOpenConversation(): (
 			void router.navigate({
 				to: target.to,
 				params: { id },
-				search: target.search,
+				// A link from a chapter's page stays there when it shows the line.
+				search:
+					target.to === "/r/$id/files"
+						? withShownChapter(target.search, router.latestLocation)
+						: target.search,
 			} as never);
 			return true;
 		},
