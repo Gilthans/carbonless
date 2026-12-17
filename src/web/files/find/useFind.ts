@@ -37,6 +37,7 @@ import {
 	countsByFile,
 	findInPr,
 	type Hit,
+	type HitPos,
 	hitIndex,
 	keptCaret,
 	samePos,
@@ -61,6 +62,12 @@ export interface Find {
 	/** The caret: a step's, while its hit still exists (keptCaret: moved when only hidden), else caretAfterTyping's (unshown). Null with no hits. */
 	caret: Caret | null;
 	count: { at: number; of: number } | null;
+	/**
+	 * On a chapter's page (`shows`), the hits All shows that the page
+	 * doesn't (CAR-537): `count.of` plus this is All's count, always. 0
+	 * elsewhere.
+	 */
+	elsewhere: number;
 	searching: boolean;
 	failed: number;
 	retry: () => void;
@@ -70,6 +77,12 @@ export interface Find {
 	 * unshown caret's): a seen one is passed over, as if a step showed it.
 	 */
 	step: (dir: 1 | -1, seen?: (hit: Hit) => boolean) => Hit | null;
+	/**
+	 * Leaving a chapter's page for All (CAR-537): the caret becomes the
+	 * hit it is on, else All's first hit, shown, and stays there while All
+	 * opens that hit's file. Returns that hit, or null with none at all.
+	 */
+	toAll: () => Hit | null;
 	matchCase: boolean;
 	setMatchCase: (on: boolean) => void;
 	/** Per-file views, built once per hits/caret change. */
@@ -93,7 +106,7 @@ interface Stepped {
 }
 
 const NO_HITS: Hit[] = [];
-const NO_SEARCH = { all: NO_HITS, hits: NO_HITS };
+const NO_SEARCH = { all: NO_HITS, hits: NO_HITS, shown: NO_HITS, elsewhere: 0 };
 const NO_MARKS: readonly FindMark[] = [];
 const NO_LINES: readonly DiffLine[] = [];
 const IDLE: PrefetchSnapshot = { pending: 0, failed: [] };
@@ -149,8 +162,25 @@ export function useFind(opts: {
 	 * view is a revision of its own).
 	 */
 	artifactsRevision?: string;
+	/**
+	 * A chapter's page (CAR-537): whether a card of the page draws this
+	 * hit. The search still covers every file; the count and the steps take
+	 * the hits it shows, and `elsewhere` counts the rest.
+	 */
+	shows?: (hit: HitPos) => boolean;
+	/** With `shows`: the hit's card's place in the page's reading order. */
+	rank?: (hit: HitPos) => number;
 }): Find {
-	const { revision, files, openIndex, active, from, artifactsRevision } = opts;
+	const {
+		revision,
+		files,
+		openIndex,
+		active,
+		from,
+		artifactsRevision,
+		shows,
+		rank,
+	} = opts;
 	// Where each file's lines are read: the page's revision, or the artifacts'.
 	const routeOf = useCallback(
 		(index: number): HunksRoute | undefined =>
@@ -277,9 +307,25 @@ export function useFind(opts: {
 				from === undefined,
 				ignoreWs,
 			);
-			return { all, hits: shownHits(all, unified) };
+			const shown = shownHits(all, unified);
+			if (!shows) return { all, hits: shown, shown, elsewhere: 0 };
+			// The page's hits in its reading order (its cards', stable within
+			// a card); every other shown hit is elsewhere, counted once.
+			const here = shown.filter((h) => shows(h));
+			if (rank) {
+				const ranks = new Map(here.map((h) => [h, rank(h)]));
+				here.sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0));
+			}
+			return {
+				all,
+				hits: here,
+				shown,
+				elsewhere: shown.length - here.length,
+			};
 		};
 	}, [
+		shows,
+		rank,
 		searchOn,
 		matchCase,
 		ignoreWs,
@@ -297,7 +343,7 @@ export function useFind(opts: {
 		term: string;
 		result: ReturnType<typeof searchFor>;
 	} | null>(null);
-	const { all, hits } = useMemo(() => {
+	const { all, hits, shown, elsewhere } = useMemo(() => {
 		const kept = stepSearch.current;
 		if (kept?.searchFor === searchFor && kept.term === term) return kept.result;
 		return searchFor(term);
@@ -314,7 +360,15 @@ export function useFind(opts: {
 	const [typed, setTyped] = useState({ key: typingKey, openIndex });
 	if (typed.key !== typingKey) setTyped({ key: typingKey, openIndex });
 	const typedOpen = typed.key === typingKey ? typed.openIndex : openIndex;
-	const order = useMemo(() => files.map((f) => f.index), [files]);
+	// The files' order: the tree's, or a chapter's page's (its cards').
+	const order = useMemo(() => {
+		const indexes = files.map((f) => f.index);
+		if (!rank) return indexes;
+		const at = (index: number) =>
+			rank({ index, side: "path", line: 0, col: 0 });
+		const ranks = new Map(indexes.map((i) => [i, at(i)]));
+		return indexes.sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0));
+	}, [files, rank]);
 	// A step's caret whose hit the view stopped showing (a switch to unified
 	// with Ignore whitespace on) moves to the same row's shown hit, never back
 	// to the top (keptCaret).
@@ -348,33 +402,34 @@ export function useFind(opts: {
 	// Steps read the latest, also two in one frame. While the deferred
 	// search trails the typed term, a step searches the typed term itself
 	// (Enter right after typing goes to the typed term's hit).
-	const latest = useRef({ hits, caret, typingKey });
-	latest.current = { hits, caret, typingKey };
+	const latest = useRef({ hits, caret, typingKey, shown });
+	latest.current = { hits, caret, typingKey, shown };
 	const typedNow = useRef({ typedKey, typedTerm, searchFor, order, stepped });
 	typedNow.current = { typedKey, typedTerm, searchFor, order, stepped };
 	const openNow = useRef(openIndex);
 	openNow.current = openIndex;
+	// What a step reads: the latest, or, while the deferred search trails
+	// the typed term, the typed term's own search (its result is handed to
+	// the render that shows it).
+	const searchNow = useCallback(() => {
+		const now = latest.current;
+		const t = typedNow.current;
+		if (now.typingKey === t.typedKey) return now;
+		const result = t.searchFor(t.typedTerm);
+		stepSearch.current = { searchFor: t.searchFor, term: t.typedTerm, result };
+		const { all, hits, shown } = result;
+		const kept = t.stepped?.key === t.typedKey ? t.stepped : null;
+		const caret =
+			(kept?.caret ? keptCaret(all, hits, kept.caret) : null) ??
+			(kept?.opened !== undefined
+				? caretAfterOpen(hits, t.order, kept.opened)
+				: caretAfterTyping(hits, t.order, openNow.current));
+		// (A moved caret sticks once this step sets it.)
+		return { hits, caret, typingKey: t.typedKey, shown };
+	}, []);
 	const step = useCallback(
 		(dir: 1 | -1, seen?: (hit: Hit) => boolean): Hit | null => {
-			let now = latest.current;
-			const t = typedNow.current;
-			if (now.typingKey !== t.typedKey) {
-				const result = t.searchFor(t.typedTerm);
-				stepSearch.current = {
-					searchFor: t.searchFor,
-					term: t.typedTerm,
-					result,
-				};
-				const { all, hits } = result;
-				const kept = t.stepped?.key === t.typedKey ? t.stepped : null;
-				const caret =
-					(kept?.caret ? keptCaret(all, hits, kept.caret) : null) ??
-					(kept?.opened !== undefined
-						? caretAfterOpen(hits, t.order, kept.opened)
-						: caretAfterTyping(hits, t.order, openNow.current));
-				// (A moved caret sticks once this step sets it.)
-				now = { hits, caret, typingKey: t.typedKey };
-			}
+			const now = searchNow();
 			const caret = now.caret;
 			const at =
 				caret && !caret.shown && seen
@@ -396,8 +451,31 @@ export function useFind(opts: {
 			});
 			return now.hits.find((h) => samePos(h, next.pos)) ?? null;
 		},
-		[],
+		[searchNow],
 	);
+	const toAll = useCallback((): Hit | null => {
+		const now = searchNow();
+		const caret = now.caret;
+		const hit =
+			(caret && now.shown.find((h) => samePos(h, caret.pos))) ??
+			now.shown[0] ??
+			null;
+		if (!hit) return null;
+		const pos = {
+			index: hit.index,
+			side: hit.side,
+			line: hit.line,
+			col: hit.col,
+		};
+		latest.current = { ...now, caret: { pos, shown: true } };
+		// All opens the hit's file: that open keeps the caret (as a step's).
+		setStepped({
+			key: now.typingKey,
+			caret: { pos, shown: true },
+			opens: hit.index,
+		});
+		return hit;
+	}, [searchNow]);
 
 	// The step into a file's lines: a value never used before, and only for
 	// the file it was taken in while that file stays open, so a file opened
@@ -675,10 +753,12 @@ export function useFind(opts: {
 		hits,
 		caret,
 		count,
+		elsewhere: marking ? elsewhere : 0,
 		searching,
 		failed: marking ? failedFiles.length : 0,
 		retry,
 		step,
+		toAll,
 		matchCase,
 		setMatchCase: matchCaseSetting.set,
 		tree: views.tree,

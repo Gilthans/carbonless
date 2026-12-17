@@ -138,7 +138,7 @@ import { fileLeft, nextFile } from "./fileFinish";
 import { treeOrder } from "./fileOrder";
 import { filesPrefetchOrder } from "./filesPrefetch";
 import { FindBar } from "./find/FindBar";
-import type { Hit } from "./find/findInPr";
+import type { HitPos } from "./find/findInPr";
 import { findState, useFindFloatShown } from "./find/findState";
 import { hitSeen } from "./find/hitSeen";
 import { useFind } from "./find/useFind";
@@ -248,6 +248,12 @@ import { ReviewSourceProvider } from "./source";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
+
+/** The card that shows a hit: its line's, or the file's first for a path. */
+const cardOfHit = (cards: PageCards, h: HitPos) =>
+	h.side === "path" || h.side === "oldPath"
+		? cards.cardFor(h.index)
+		: cards.cardFor(h.index, h.side, h.line);
 
 /**
  * The file tree on narrow screens: a modal sheet over the diffs, closed by
@@ -2144,8 +2150,25 @@ export function FilesPage() {
 		from: sinceView.since ?? undefined,
 		onStale: refetchReview,
 	});
+	// On a chapter's page Find searches the whole comparison and counts
+	// the hits the page's cards draw; the rest are elsewhere (CAR-537).
+	const findOnPage = useMemo(() => {
+		if (!pageView) return undefined;
+		const place = new Map(pageView.cards.map((c, i) => [c.id as string, i]));
+		return {
+			shows: (h: HitPos) => cardOfHit(pageView, h) !== undefined,
+			rank: (h: HitPos) => {
+				const card = cardOfHit(pageView, h);
+				return card === undefined
+					? Number.POSITIVE_INFINITY
+					: (place.get(card) ?? Number.POSITIVE_INFINITY);
+			},
+		};
+	}, [pageView]);
 	const find = useFind({
 		revision: data?.revision,
+		shows: findOnPage?.shows,
+		rank: findOnPage?.rank,
 		files: findFiles,
 		openIndex,
 		active,
@@ -2158,15 +2181,15 @@ export function FilesPage() {
 	// sees (painted current where they look, in the open file): on to the
 	// next. One in a closed file is gone to: its step opens the file.
 	const stepFind = (dir: 1 | -1) => {
+		// Nothing on this page, more elsewhere: the step continues on All.
+		if (find.count?.of === 0 && find.elsewhere > 0) {
+			findElsewhere();
+			return;
+		}
 		threadFocus.cancel();
 		stopMoveScroll();
-		// The card that shows a hit: a line's, or the file's first for a path.
-		const cardOfHit = (h: Hit) =>
-			h.side === "path" || h.side === "oldPath"
-				? cards.cardFor(h.index)
-				: cards.cardFor(h.index, h.side, h.line);
 		const hit = find.step(dir, (h) => {
-			const card = cardOfHit(h);
+			const card = cardOfHit(cards, h);
 			return (
 				card !== undefined &&
 				card === openCard &&
@@ -2174,20 +2197,9 @@ export function FilesPage() {
 			);
 		});
 		if (!hit) return;
-		const card = cardOfHit(hit);
-		if (card === undefined) {
-			// A hit the chapter's page doesn't show: All opens at it.
-			const path = data?.files.find((f) => f.index === hit.index)?.path;
-			if (page !== null && path !== undefined) {
-				choice.go(null, {
-					landing:
-						hit.side === "path" || hit.side === "oldPath"
-							? { path }
-							: { path, line: hit.line, side: hit.side },
-				});
-			}
-			return;
-		}
+		// The page's steps reach only hits its cards draw (useFind's `shows`).
+		const card = cardOfHit(cards, hit);
+		if (card === undefined) return;
 		const isOpen = openCard === card;
 		if (hit.side === "path" || hit.side === "oldPath") {
 			if (isOpen) scrollTo(card);
@@ -2201,6 +2213,24 @@ export function FilesPage() {
 			if (sheetOpen) setSheetOpen(false);
 		}
 		find.stepInto(hit.index);
+	};
+	// "+N elsewhere" (CAR-537): All, with the search kept, on the hit the
+	// caret is on, else All's first; one history entry (Back returns).
+	const findElsewhere = () => {
+		threadFocus.cancel();
+		stopMoveScroll();
+		const hit = find.toAll();
+		const path = hit && data?.files.find((f) => f.index === hit.index)?.path;
+		if (!hit || !path) {
+			choice.go(null);
+			return;
+		}
+		choice.go(null, {
+			landing:
+				hit.side === "path" || hit.side === "oldPath"
+					? { path }
+					: { path, line: hit.line, side: hit.side },
+		});
 	};
 	// On a phone the header is hidden while the bar is open: it shows
 	// again in this commit, so its button can take focus.
@@ -3298,12 +3328,20 @@ export function FilesPage() {
 												// FindSlot), pushing it down by its own height; sticks there
 												// (typing and stepping never move it), the stack under it.
 												// A phone's takes the header's place.
-												<FindFloat>
+												<FindFloat wide={choice.page !== null}>
 													<FindBar
 														term={find.state.term}
 														onTerm={findState.setTerm}
-														count={find.count}
-														searching={find.searching}
+														// A chapter's page whose split is on its way: the
+														// search hasn't run against the page (no "0 of 0").
+														count={
+															pageWaits && find.count
+																? { at: 0, of: 0 }
+																: find.count
+														}
+														searching={find.searching || pageWaits}
+														elsewhere={pageWaits ? 0 : find.elsewhere}
+														onElsewhere={findElsewhere}
 														failed={find.failed}
 														onRetry={find.retry}
 														onNext={() => stepFind(1)}
@@ -3766,7 +3804,14 @@ export function FilesPage() {
  * right on a wide screen. While it is mounted, a phone's app header leaves
  * the layout for it (findFloat).
  */
-function FindFloat({ children }: { children: ReactNode }) {
+function FindFloat({
+	children,
+	wide,
+}: {
+	children: ReactNode;
+	/** A chapter's page: room for "+N elsewhere" beside the box (CAR-537). */
+	wide?: boolean;
+}) {
 	useFindFloatShown();
 	const slot = useContext(FindSlot);
 	const strip = (
@@ -3775,7 +3820,11 @@ function FindFloat({ children }: { children: ReactNode }) {
 			className="border-b border-line bg-surface shadow-header"
 		>
 			<div className="mx-auto flex max-w-screen-2xl justify-end sm:px-6">
-				<div className="w-full sm:w-[28rem] sm:max-w-full">{children}</div>
+				<div
+					className={`w-full sm:max-w-full ${wide ? "sm:w-[38rem]" : "sm:w-[28rem]"}`}
+				>
+					{children}
+				</div>
 			</div>
 		</div>
 	);
