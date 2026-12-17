@@ -309,10 +309,11 @@ the way it was marked (CAR-513): cross-offs alone read **partly crossed
 off** (a crossed mixed box, "Cross off the
 rest"), and its box crosses off the rest, never reviews it; with any line
 reviewed it reads partly reviewed, and its box reviews it whole. The
-file's "Mark remaining reviewed" and "Cross off file" mark only the
-lines left unmarked: a cross-off (carried or the reviewer's) stays
-crossed off, a reviewed line reviewed (CAR-557), and "Unmark reviewed"
-afterwards leaves the cross-offs as they were.
+file's "Mark remaining reviewed" reviews only the lines left unmarked:
+a cross-off (carried or the reviewer's) stays crossed off and a carry
+stays carried (CAR-557), and "Unmark reviewed" afterwards leaves the
+cross-offs as they were. "Cross off file" still crosses off each
+unreviewed cluster whole, which its "Undo cross-off" resets.
 
 ## Interdiffs are first-class
 

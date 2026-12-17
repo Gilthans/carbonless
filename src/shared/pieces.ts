@@ -308,27 +308,27 @@ export function sinceMarkRest(
 }
 
 /**
- * The header's "mark the rest" in the full diff (and a since view with no
- * interdiff, which shows every line): each unreviewed cluster's unmarked
- * lines marked `state`, what the reviewer already marked as it is (R21):
- * a cross-off, carried or by hand, stays crossed off, a reviewed line
- * reviewed (CAR-557), and a carry stays carried (keptCarry). An unmarked
- * cluster is marked whole.
+ * The header's "Mark remaining reviewed" in the full diff (and a since view
+ * with no interdiff, which shows every line): each unreviewed cluster's
+ * unmarked lines reviewed, what the reviewer already marked as it is: a
+ * cross-off, carried or by hand, stays crossed off (CAR-557), and a carry
+ * stays carried (keptCarry). An unmarked cluster is reviewed whole; one
+ * with nothing left unmarked, untouched.
  */
-export function markRest(
-	clusters: readonly ClusterView[],
-	state: "reviewed" | "crossed-off",
-): StateChange[] {
-	return clusters
-		.filter((c) => c.state === "unreviewed")
-		.map((c) => {
-			if (!partlyMarked(c)) return { key: c.key, state };
-			const { reviewed, crossed } = marksOf(c);
-			const open = subtract([[0, c.lines]], union(reviewed, crossed));
-			return state === "reviewed"
-				? changeFor(c, union(reviewed, open), crossed)
-				: changeFor(c, reviewed, union(crossed, open));
-		});
+export function markRest(clusters: readonly ClusterView[]): StateChange[] {
+	const out: StateChange[] = [];
+	for (const c of clusters) {
+		if (c.state !== "unreviewed") continue;
+		if (!partlyMarked(c)) {
+			out.push({ key: c.key, state: "reviewed" });
+			continue;
+		}
+		const { reviewed, crossed } = marksOf(c);
+		const open = subtract([[0, c.lines]], union(reviewed, crossed));
+		if (open.length === 0) continue;
+		out.push(changeFor(c, union(reviewed, open), crossed));
+	}
+	return out;
 }
 
 /**
