@@ -161,8 +161,7 @@ test.describe("on crb's own serve", () => {
 			page.locator(`[data-testid="chapter-card"][data-section="${web}"]`),
 		).toBeVisible();
 
-		// A subchapter's row opens its chapter's page, named by the
-		// subchapter (scrolling to its section is the Files page's: not yet).
+		// A subchapter's row opens its chapter's page at its section.
 		await overview();
 		await unfold(page, "2 Two");
 		const data = id(ids, "Data");
@@ -170,7 +169,7 @@ test.describe("on crb's own serve", () => {
 		await expect(page).toHaveURL(new RegExp(`chapter=${data}`));
 		await expect(
 			page.locator(`[data-testid="chapter-card"][data-section="${data}"]`),
-		).toBeVisible();
+		).toBeInViewport();
 
 		// Chapter 1 read: Continue with 2, which opens it.
 		const one = id(ids, "One");
@@ -238,12 +237,20 @@ test.describe("on crb's own serve", () => {
 		agentCrb,
 	}) => {
 		const { overview } = await withSplit({ page, pr, agentCrb }, null);
+		let reads = 0;
+		await page.route(isChaptersRead, (route) => {
+			reads++;
+			return route.continue();
+		});
 		await overview();
+		// The review's answer (Review files' count) is what says "no split":
+		// the section has decided once it is in, with no chapters read.
 		await reviewIn(page);
 		await expect(
 			page.getByRole("region", { name: "What it does" }),
 		).toBeVisible();
 		await expect(howTo(page)).toHaveCount(0);
+		expect(reads).toBe(0);
 	});
 
 	test("phone: a long title and step don't scroll the page sideways, the subchapters fold, the tap targets are 40px", async ({

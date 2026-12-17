@@ -1762,8 +1762,14 @@ export function FilesPage() {
 	// arriving there opens nothing more.
 	const landingTook = useRef<string | null>(null);
 	const landingClient = useQueryClient();
-	// The hunks a landing asked for (its query's key), once.
-	const hunksAsked = useRef<string | null>(null);
+	// The hunks a landing reads (its navigation, its query's key, the page
+	// it started on), and the file whose card shows that it waits.
+	const hunksWait = useRef<{
+		seq: number;
+		key: string;
+		page: string | null;
+	} | null>(null);
+	const [hunksFor, setHunksFor] = useState<number | null>(null);
 	// The navigation last seen on this route, and the one waiting to land
 	// (its search as it came): kept until the files are in, whatever the
 	// page writes meanwhile (a comparison's rewrite, say).
@@ -1828,6 +1834,16 @@ export function FilesPage() {
 			return;
 		// A chapter's page lands once its split is in: its cards say where.
 		if (pageWaits) return;
+		// The reader went to another page while the landing read the file's
+		// hunks: their page stands, the landing goes, its arrival runs.
+		const waited = hunksWait.current;
+		if (waited && waited.seq === pendingSeq && waited.page !== page) {
+			hunksWait.current = null;
+			setHunksFor(null);
+			landingNext.current = null;
+			setLanded(pendingSeq);
+			return;
+		}
 		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
 			return;
 		}
@@ -1842,18 +1858,22 @@ export function FilesPage() {
 			: {};
 		if (target.wait) return;
 		if (!search.path) {
+			hunksWait.current = null;
+			setHunksFor(null);
 			landingNext.current = null;
 			setLanded(pendingSeq);
 			return;
 		}
 		// On a chapter's page an unchanged line's card follows its hunk:
-		// the file's hunks first, then the landing (once asked: a failed
-		// read answers the file's first card).
+		// the file's hunks first, then the landing (each landing asks once,
+		// and waits while a read is out: a failed read answers the file's
+		// first card). A file the page shows nothing of needs none.
 		if (
 			page !== null &&
 			target.file &&
 			!search.moved &&
 			search.line !== undefined &&
+			cards.cardFor(target.file.index) !== undefined &&
 			model?.chapterOf(
 				target.file.index,
 				search.side === "LEFT" ? "old" : "new",
@@ -1861,35 +1881,22 @@ export function FilesPage() {
 			) === undefined
 		) {
 			const query = hunksQuery(data.revision, target.file.index);
-			const key = JSON.stringify(query.queryKey);
-			if (
-				landingClient.getQueryData(query.queryKey) === undefined &&
-				hunksAsked.current !== key
-			) {
-				hunksAsked.current = key;
-				const again = () => setResolvedTick((n) => n + 1);
-				landingClient.fetchQuery(query).then(again, again);
-				return;
+			const key = `${pendingSeq}:${JSON.stringify(query.queryKey)}`;
+			if (landingClient.getQueryData(query.queryKey) === undefined) {
+				if (hunksWait.current?.key !== key) {
+					hunksWait.current = { seq: pendingSeq, key, page };
+					setHunksFor(target.file.index);
+					const again = () => setResolvedTick((n) => n + 1);
+					landingClient.fetchQuery(query).then(again, again);
+					return;
+				}
+				if (landingClient.isFetching({ queryKey: query.queryKey }) > 0) {
+					return;
+				}
 			}
 		}
-		hunksAsked.current = null;
-		threadFocus.cancel();
-		stopMoveScroll();
-		// An agent conversation's link: its card opens once it shows.
-		if (search.conversation) {
-			// Its card: its review thread's for a conversation on one.
-			const asked = landingClient
-				.getQueryData(agentThreadsQuery.queryKey)
-				?.threads.find((t) => t.id === search.conversation);
-			const card =
-				asked?.anchor.subject === "thread" && !asked.orphaned
-					? asked.anchor.thread
-					: undefined;
-			requestConversationOpen(search.conversation, search.message, card);
-		} else if (search.thread) {
-			// A review thread's link (the since view's NotHereNote): its card opens.
-			threadFocus.request({ id: search.thread });
-		}
+		hunksWait.current = null;
+		setHunksFor(null);
 		// A since view's gone file (landingTarget): its body lands on the
 		// line as any file's does (CAR-515), or it opens at its top.
 		const { file, gone: goneFile } = target;
@@ -1902,7 +1909,17 @@ export function FilesPage() {
 				? undefined
 				: search.moved
 					? cards.cardFor(landedIndex)
-					: cards.cardFor(landedIndex, search.side, search.line);
+					: search.line === undefined
+						? // A file named with a section (the scissors chip): its
+							// first card there.
+							((choice.section !== null
+								? pageView?.cards.find(
+										(c) =>
+											c.section === choice.section && c.index === landedIndex,
+									)?.id
+								: undefined) ?? cards.cardFor(landedIndex))
+						: // No side: the new one, as All reads it.
+							cards.cardFor(landedIndex, search.side ?? "RIGHT", search.line);
 		landingNext.current = null;
 		setLanded(pendingSeq);
 		// The comparison stays in the address, and the file and line it
@@ -1933,10 +1950,30 @@ export function FilesPage() {
 				},
 				replace: true,
 			});
+			// The page left arrives at nothing.
+			landingTook.current = arrivalKey;
 			return;
 		}
+		// Asked for once, on the page the landing stays on.
+		threadFocus.cancel();
+		stopMoveScroll();
+		// An agent conversation's link: its card opens once it shows.
+		if (search.conversation) {
+			// Its card: its review thread's for a conversation on one.
+			const asked = landingClient
+				.getQueryData(agentThreadsQuery.queryKey)
+				?.threads.find((t) => t.id === search.conversation);
+			const card =
+				asked?.anchor.subject === "thread" && !asked.orphaned
+					? asked.anchor.thread
+					: undefined;
+			requestConversationOpen(search.conversation, search.message, card);
+		} else if (search.thread) {
+			// A review thread's link (the since view's NotHereNote): its card opens.
+			threadFocus.request({ id: search.thread });
+		}
 		// A landing wins over opening the page's first unread card.
-		landingTook.current = page ?? "";
+		landingTook.current = arrivalKey;
 		landingSeq.current += 1;
 		setLanding({
 			...search,
@@ -1994,24 +2031,38 @@ export function FilesPage() {
 	// showing is today's: nothing opens.
 	const arrivedAt = useRef<string | null>(null);
 	const pageKey = pageWaits || !data ? null : (page ?? "");
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per page shown.
+	// A subchapter's address arrives at its section (spec "Addresses and
+	// links"): the section's card under the bar, its first unread card open.
+	const arrivalSection = page !== null ? choice.section : null;
+	const arrivalKey =
+		pageKey === null || arrivalSection === null
+			? pageKey
+			: `${pageKey}#${arrivalSection}`;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per page shown, and once a landing waited for is done.
 	useEffect(() => {
-		if (!active || pageKey === null) return;
+		if (!active || arrivalKey === null) return;
 		const was = arrivedAt.current;
-		if (was === pageKey) return;
-		arrivedAt.current = pageKey;
+		if (was === arrivalKey) return;
 		const took = landingTook.current;
+		// A link still to land: the page arrives once it has (or was dropped).
+		if (took !== arrivalKey && landingNext.current?.search.path) return;
+		arrivedAt.current = arrivalKey;
 		landingTook.current = null;
-		if (was === null && pageKey === "") return;
-		if (took === pageKey || landingNext.current?.search.path) return;
+		if (was === null && arrivalKey === "") return;
+		if (took === arrivalKey) return;
 		threadFocus.cancel();
 		stopMoveScroll();
 		setMovedOn(null);
 		setAwaitingFinish(null);
 		anchor.current = null;
 		setOpen(null);
-		const target = shownCards
-			? arrivalCard(shownCards, data?.files ?? [], left, startsFoldedOf)
+		const section = arrivalSection;
+		const arriving =
+			shownCards && section !== null
+				? shownCards.filter((c) => c.section === section)
+				: shownCards;
+		const target = arriving
+			? arrivalCard(arriving, data?.files ?? [], left, startsFoldedOf)
 			: null;
 		const picks = pickSeq.current;
 		let ran = false;
@@ -2024,7 +2075,19 @@ export function FilesPage() {
 			const stripShown =
 				strip !== null && strip.getBoundingClientRect().bottom > appHeader;
 			const root = diffs.current;
-			if (!stripShown && root) {
+			const sectionEl =
+				section === null
+					? null
+					: document.querySelector(`[data-section="${CSS.escape(section)}"]`);
+			if (sectionEl) {
+				window.scrollTo({
+					top:
+						sectionEl.getBoundingClientRect().top +
+						window.scrollY -
+						appHeader -
+						barHeight,
+				});
+			} else if (!stripShown && root) {
 				const top = root.getBoundingClientRect().top + window.scrollY;
 				window.scrollTo({ top: top - appHeader - barHeight - VERDICT_GAP });
 			}
@@ -2037,9 +2100,9 @@ export function FilesPage() {
 		return () => {
 			if (ran) return;
 			cancelAnimationFrame(frame);
-			if (arrivedAt.current === pageKey) arrivedAt.current = was;
+			if (arrivedAt.current === arrivalKey) arrivedAt.current = was;
 		};
-	}, [active, pageKey]);
+	}, [active, arrivalKey, landed]);
 	const openPath =
 		data && openIndex !== null
 			? (data.files.find((f) => f.index === openIndex)?.path ??
@@ -3050,6 +3113,9 @@ export function FilesPage() {
 				}
 				otherOpen={openCard !== null && openCard !== card}
 				landing={landing?.card === card ? landing : undefined}
+				landingBusy={
+					hunksFor === file.index && cards.cardFor(file.index) === card
+				}
 				threads={threads}
 				threadsLoading={threadsLoading}
 				headSure={headSure}

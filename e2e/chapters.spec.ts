@@ -429,6 +429,69 @@ test.describe("on crb's own serve", () => {
 		await expect(cardToggle(two)).toHaveAttribute("aria-expanded", "false");
 	});
 
+	test("a subchapter's address and its row in the list open its chapter's page at its section, under the bar, with the section's first unread card open", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		// Web opens long.ts at the page's top: Data is far below it.
+		const { ids, open } = await withSplit(
+			{ page, pr, agentCrb },
+			[
+				{
+					title: "Core",
+					chapters: [
+						{ title: "Web", files: [whole("src/long.ts"), whole("src/b.ts")] },
+						{ title: "Data", files: [whole("src/c.ts"), A3] },
+					],
+				},
+				{
+					title: "Rest",
+					files: [{ path: "src/a.ts", rest: true }, whole("src/d.ts")],
+				},
+			],
+			{ repo: withLong },
+		);
+		const core = id(ids, "Core");
+		const web = id(ids, "Web");
+		const data = id(ids, "Data");
+		const section = page.locator(
+			`[data-testid="chapter-card"][data-section="${data}"]`,
+		);
+		const opened = page.locator(
+			'section[data-card] > header button[aria-expanded="true"]',
+		);
+		const atData = async () => {
+			await expect(section).toBeInViewport();
+			const bar = await progress(page).boundingBox();
+			const box = await section.boundingBox();
+			expect(box?.y ?? 0).toBeGreaterThanOrEqual(
+				(bar?.y ?? 0) + (bar?.height ?? 0) - 1,
+			);
+			await expect(cardToggle(card(page, data, "src/c.ts"))).toHaveAttribute(
+				"aria-expanded",
+				"true",
+			);
+			await expect(opened).toHaveCount(1);
+		};
+		await open(`chapter=${data}`);
+		await atData();
+		// The page's top: its first unread card, Data out of view.
+		await open(`chapter=${core}`);
+		await expect(cardToggle(card(page, web, "src/long.ts"))).toHaveAttribute(
+			"aria-expanded",
+			"true",
+		);
+		await expect(section).not.toBeInViewport();
+		await chip(page).click();
+		await page
+			.getByTestId("chapter-list-sections")
+			.getByRole("button", { name: /^1\.2 Data/ })
+			.click();
+		await expect(page).toHaveURL(new RegExp(`chapter=${data}`));
+		await atData();
+	});
+
 	test("on a chapter's page the open card names its file in the address and the tree, a reload reopens it, and one card is open at a time", async ({
 		page,
 		pr,

@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	chip as agentChip,
@@ -10,6 +10,8 @@ import {
 import {
 	card,
 	cardToggle,
+	chapterItem,
+	chaptersOn,
 	chaptersOnAtLoad,
 	elsewhereRow,
 	joinAgent,
@@ -162,6 +164,152 @@ test("the address alone: a line the chapter's page shows opens its card there; o
 	await open(`chapter=${core}&path=src/c.ts`);
 	await expect.poll(() => params(page).chapter).toBeUndefined();
 	await openAlone(page, fileSection(page, "src/c.ts"));
+	// No side: the new one, as All reads it. a.ts's line 30 is the second card's.
+	await open(`chapter=${core}&path=src/a.ts&line=30`);
+	const second = card(page, id("Second"), "src/a.ts");
+	await openAlone(page, second);
+	await picked(second, "RIGHT", 30);
+	expect(params(page).chapter).toBe(core);
+	// Another chapter's line, no side: All, in the link's own entry, so
+	// Back goes to the entry before it.
+	await open(`chapter=${core}&path=src/c.ts&line=2`);
+	await expect.poll(() => params(page).chapter).toBeUndefined();
+	await openAlone(page, fileSection(page, "src/c.ts"));
+	await page.goBack();
+	await expect.poll(() => params(page).path).toBe("src/a.ts");
+	expect(params(page).chapter).toBe(core);
+	await openAlone(page, second);
+});
+
+/** Holds every file's hunks read until `release`. */
+async function holdHunks(page: Page) {
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/api/r/*/files/*/hunks?**", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	return {
+		asked: () => held.length,
+		release: async () => {
+			holding = false;
+			for (const route of held.splice(0)) await route.continue();
+		},
+	};
+}
+
+test("a landing that reads its file's hunks: a page the reader picks meanwhile stands, its own first unread card opens, and Back returns to the first page", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb });
+	const core = id("Core");
+	const rest = id("Rest");
+	const hunks = await holdHunks(page);
+	// d.ts's line 4, unchanged: its hunk says which card.
+	await open(`chapter=${core}&path=src/d.ts&line=4&side=RIGHT`);
+	await expect.poll(hunks.asked).toBeGreaterThanOrEqual(1);
+	// Rest, the strip's second chapter (a phone shows its number only).
+	await chapterItem(page, 2).click();
+	await expect.poll(() => params(page).chapter).toBe(rest);
+	await hunks.release();
+	await openAlone(page, card(page, rest, "src/c.ts"));
+	expect(params(page).chapter).toBe(rest);
+	await page.goBack();
+	await expect.poll(() => params(page).chapter).toBe(core);
+});
+
+test("a code reference in an agent's reply on a chapter's page: a line the page shows stays there, the file's card busy in place while its hunks load; another chapter's opens All; with the switch off no link carries chapter", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { s, agent, id, open } = await withSplit({ page, pr, agentCrb });
+	const core = id("Core");
+	await askReviewByApi(s.url, "Where are the edits?");
+	const next = await callTool(agent.mcp, "next", { token: agent.token });
+	const cited = await callTool(agent.mcp, "open", {
+		token: agent.token,
+		text: "Here, b.",
+		key: "b",
+		code: { path: "src/b.ts", line: 5 },
+	});
+	await callTool(agent.mcp, "reply", {
+		token: agent.token,
+		thread: next.thread,
+		replyTo: next.replyTo,
+		text: `See src/d.ts:4 and src/c.ts:2, ${cited.cite}.`,
+	});
+	await open(`chapter=${core}`);
+	// The arrival opens the page's first unread card.
+	await openAlone(page, card(page, id("First"), "src/a.ts"));
+	const links = async () => {
+		if (isMobile || (await reviewDrawer(page).count()) === 0) {
+			await agentChip(page).click();
+		}
+		const all = reviewDrawer(page).getByTestId("agent-code-link");
+		await expect(all).toHaveCount(2);
+		return all;
+	};
+	const d = card(page, id("First"), "src/d.ts");
+	const hunks = await holdHunks(page);
+	const first = (await links()).first();
+	await expect(first).toHaveText("src/d.ts:4");
+	const before = await d.boundingBox();
+	await first.click();
+	await expect.poll(hunks.asked).toBeGreaterThanOrEqual(1);
+	await expect(d).toHaveAttribute("aria-busy", "true");
+	await expect(
+		d.getByRole("status", { name: "Finding the line" }),
+	).toBeAttached();
+	const busy = await d.boundingBox();
+	expect(busy?.height).toBe(before?.height);
+	if (!isMobile) expect(busy).toEqual(before);
+	await hunks.release();
+	await openAlone(page, d);
+	await picked(d, "RIGHT", 4);
+	await expect(d).not.toHaveAttribute("aria-busy", /./);
+	expect(params(page).chapter).toBe(core);
+	await (await links()).nth(1).click();
+	await expect.poll(() => params(page).chapter).toBeUndefined();
+	const c = fileSection(page, "src/c.ts");
+	await openAlone(page, c);
+	await picked(c, "RIGHT", 2);
+
+	// The switch off, the address still naming a chapter: links carry none.
+	await open(`chapter=${core}`);
+	await expect(strip(page)).toBeVisible();
+	await chaptersOn(page, false);
+	await expect(strip(page)).toHaveCount(0);
+	expect(params(page).chapter).toBe(core);
+	await links();
+	const hrefs = await reviewDrawer(page)
+		.locator(
+			'a[data-testid="agent-code-link"], a[data-testid="agent-conversation-link"]',
+		)
+		.evaluateAll((els) => els.map((el) => el.getAttribute("href") ?? ""));
+	expect(hrefs).toHaveLength(3);
+	for (const href of hrefs) {
+		expect(new URL(href, page.url()).searchParams.get("chapter")).toBeNull();
+	}
+});
+
+test("the scissors' chip on All for the second section of a file's page opens that section's card", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb });
+	const second = id("Second");
+	await open("");
+	const a = fileSection(page, "src/a.ts");
+	await a
+		.locator(`[data-testid="file-chapter-chip"][data-chapter="${second}"]`)
+		.click();
+	await expect.poll(() => params(page).chapter).toBe(second);
+	await openAlone(page, card(page, second, "src/a.ts"));
 });
 
 test("a file on two cards of one page: a link to a line of each opens the card that shows it, a context line too before its hunks were ever loaded", async ({
@@ -284,6 +432,10 @@ test("the Threads tab on a chapter's page: a thread on the page opens its card t
 	await expect(
 		c.getByTestId("files-thread").filter({ hasText: "On c" }),
 	).toBeVisible();
+	// Back: the chapter's page.
+	await page.goBack();
+	await expect.poll(() => params(page).chapter).toBe(core);
+	await expect(b).toBeVisible();
 });
 
 test("a lines-elsewhere row lands on the other chapter's page at the stretch's first line, that card open and not the first unread one; a run chip on All lands on its run's first line", async ({

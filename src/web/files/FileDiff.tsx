@@ -656,6 +656,11 @@ export function FileDiff(props: {
 	otherOpen?: boolean;
 	/** A thread link landing in this file (FilesPage). */
 	landing?: Landing;
+	/**
+	 * A link's landing waits for the file's hunks to know its card
+	 * (CAR-537): the card is busy, the toggle spins in place.
+	 */
+	landingBusy?: boolean;
 	/** The PR's review threads, placed on this file's diff. */
 	threads?: DiffThreads;
 	/** The threads are still on their way: the file's bubble spins. */
@@ -1737,6 +1742,7 @@ export function FileDiff(props: {
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
 			data-card={card}
 			data-file-index={file.index}
+			aria-busy={props.landingBusy || undefined}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
 			data-path={file.path}
@@ -1856,7 +1862,13 @@ export function FileDiff(props: {
 								}}
 								className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent @lg:order-1"
 							>
-								{expanded ? "▾" : "▸"}
+								{props.landingBusy ? (
+									<Spinner label="Finding the line" size={14} />
+								) : expanded ? (
+									"▾"
+								) : (
+									"▸"
+								)}
 							</button>
 							{/* A finish blooms on the toggle (no status icon: CAR-533). */}
 							<FileBloom

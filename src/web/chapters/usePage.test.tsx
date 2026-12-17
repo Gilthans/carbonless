@@ -16,7 +16,12 @@ import { splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { pageCards } from "./pageCards";
 import type { ChaptersState } from "./useChapters";
-import { type PageChoice, usePage } from "./usePage";
+import {
+	type PageChoice,
+	shownChapter,
+	usePage,
+	withShownChapter,
+} from "./usePage";
 
 afterEach(() => {
 	cleanup();
@@ -365,5 +370,62 @@ describe("usePage", () => {
 		);
 		expect(page()).toEqual({ page: A, section: null, gone: false });
 		expect(chapterIn(router)).toBe(A);
+	});
+});
+
+describe("shownChapter and withShownChapter", () => {
+	const at = (search: Record<string, unknown>, pathname = "/r/RV1/files") => ({
+		pathname,
+		search,
+	});
+	const BAD = '"]<img src=x onerror=alert(1)>';
+
+	it("is the chapter shown while the Files page's address names it; nothing elsewhere, for a bad one or none", () => {
+		expect(shownChapter(at({ chapter: A2 }), A2)).toBe(A2);
+		expect(shownChapter(at({ chapter: A2 }, "/r/RV1/files/"), A2)).toBe(A2);
+		expect(shownChapter(at({ chapter: A2 }, "/r/RV1/threads"), A2)).toBe(
+			undefined,
+		);
+		expect(shownChapter(at({ chapter: A2 }, "/r/RV1"), A2)).toBe(undefined);
+		expect(shownChapter(at({ chapter: BAD }), BAD)).toBe(undefined);
+		expect(shownChapter(at({}), A)).toBe(undefined);
+		expect(shownChapter(at({ search: "x" }), null)).toBe(undefined);
+		// The address names a chapter the page doesn't show (the switch off).
+		expect(shownChapter(at({ chapter: A }), null)).toBe(undefined);
+		expect(shownChapter(at({ chapter: A }), B)).toBe(undefined);
+	});
+
+	it("withShownChapter adds the shown chapter, and keeps one the search names", () => {
+		const here = at({ chapter: A });
+		expect(withShownChapter({ path: "src/a.ts" }, here, A)).toEqual({
+			path: "src/a.ts",
+			chapter: A,
+		});
+		expect(withShownChapter({ path: "src/a.ts", chapter: B }, here, A)).toEqual(
+			{ path: "src/a.ts", chapter: B },
+		);
+		expect(withShownChapter({ path: "src/a.ts" }, undefined, A)).toEqual({
+			path: "src/a.ts",
+		});
+		expect(withShownChapter({ path: "src/a.ts" }, here, null)).toEqual({
+			path: "src/a.ts",
+		});
+		expect(
+			withShownChapter({ path: "src/a.ts" }, at({ chapter: BAD }), BAD),
+		).toEqual({ path: "src/a.ts" });
+	});
+
+	it("usePage publishes the page shown: a section's id, none on All, with the switch off or while the page doesn't show", async () => {
+		const router = await setup(`/r/RV1/files?chapter=${A2}`, ready());
+		expect(shownChapter(router.state.location)).toBe(A2);
+		set({ active: false });
+		expect(shownChapter(router.state.location)).toBe(undefined);
+		cleanup();
+		// The switch off: the page isn't active for chapters (FilesPage).
+		const off = await setup(`/r/RV1/files?chapter=${A}`, ready(), false);
+		expect(shownChapter(off.state.location)).toBe(undefined);
+		cleanup();
+		const all = await setup("/r/RV1/files", ready());
+		expect(shownChapter(all.state.location)).toBe(undefined);
 	});
 });

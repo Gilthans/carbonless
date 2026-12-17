@@ -14,7 +14,13 @@
  * split, the address keeps `chapter` and the page is All.
  */
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { type Address, ownState, withAddress } from "../files/address";
 import {
 	type FilesSearch,
@@ -43,36 +49,68 @@ export interface PageChoice {
 }
 
 /** Where `go` lands, and how. */
-export interface GoOptions {
+interface GoOptions {
 	section?: string;
 	landing?: Landing;
 	replace?: boolean;
 }
 
 /** A link's place on the page it goes to: a line, and a card to open there. */
-export type Landing = Address &
+type Landing = Address &
 	Pick<FilesSearch, "thread" | "conversation" | "message">;
 
 /**
- * The chapter a link made now carries (spec "Addresses and links"): the
- * one the Files page's address names, when it shows. The landing then
- * stays on that page when one of its cards shows the line, else opens All.
+ * The chapter Files changed shows (a section's id, or its page's), null
+ * on All, with the switch off or while the page doesn't show. usePage
+ * publishes it: links read the page shown, never the address alone,
+ * which keeps a `chapter` the page ignores (the switch off).
  */
-export function shownChapter(at: {
-	pathname: string;
-	search: unknown;
-}): string | undefined {
+let shownNow: string | null = null;
+const shownListeners = new Set<() => void>();
+function publishShown(chapter: string | null) {
+	if (shownNow === chapter) return;
+	shownNow = chapter;
+	for (const l of shownListeners) l();
+}
+const subscribeShown = (l: () => void) => {
+	shownListeners.add(l);
+	return () => {
+		shownListeners.delete(l);
+	};
+};
+/** The chapter shown (shownNow), re-rendering as it changes. */
+export const useShownChapter = (): string | null =>
+	useSyncExternalStore(subscribeShown, () => shownNow);
+
+/**
+ * The chapter a link made now carries (spec "Addresses and links"): the
+ * one the Files page shows (`shown`), while its address names it. The
+ * landing then stays on that page when one of its cards shows the line,
+ * else opens All.
+ */
+export function shownChapter(
+	at: {
+		pathname: string;
+		search: unknown;
+	},
+	shown: string | null = shownNow,
+): string | undefined {
+	if (shown === null) return undefined;
 	if (!/^\/r\/[^/]+\/files\/?$/.test(at.pathname)) return undefined;
-	return parseFilesSearch((at.search ?? {}) as Record<string, unknown>).chapter;
+	const named = parseFilesSearch(
+		(at.search ?? {}) as Record<string, unknown>,
+	).chapter;
+	return named === shown ? named : undefined;
 }
 
 /** `search` with the shown chapter, unless it names one. */
 export const withShownChapter = <S extends FilesSearch>(
 	search: S,
 	at: { pathname: string; search: unknown } | undefined,
+	shown: string | null = shownNow,
 ): S => {
 	const chapter =
-		at && search.chapter === undefined ? shownChapter(at) : undefined;
+		at && search.chapter === undefined ? shownChapter(at, shown) : undefined;
 	return chapter === undefined ? search : { ...search, chapter };
 };
 
@@ -203,6 +241,13 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 		},
 		[navigate, id, router, onFiles],
 	);
+
+	// The chapter shown, for the links the page makes (shownChapter).
+	const shown = active ? (resolved.section ?? resolved.page) : null;
+	useEffect(() => {
+		publishShown(shown);
+		return () => publishShown(null);
+	}, [shown]);
 
 	return {
 		page: resolved.page,

@@ -1,7 +1,7 @@
 import { AlertIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
-import { shownChapter } from "../chapters/usePage";
+import { shownChapter, useShownChapter } from "../chapters/usePage";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { agentThreadsQuery } from "./api";
@@ -34,7 +34,10 @@ export function Citation(props: { thread: string }) {
 	const authorOf = useGithubAuthors();
 	const { id: review } = useParams({ strict: false }) as { id?: string };
 	// A link from a chapter's page stays there when it shows the line.
-	const chapter = useRouterState({ select: (s) => shownChapter(s.location) });
+	const shown = useShownChapter();
+	const chapter = useRouterState({
+		select: (s) => shownChapter(s.location, shown),
+	});
 	// Gone from the threads since (or never this review's): the token as text.
 	if (!thread || !review) return <>{`crb:c/${props.thread}`}</>;
 	const label = conversationLabel(thread, authorOf);
