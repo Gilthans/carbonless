@@ -41,7 +41,12 @@ export const joinAgent = (page: Page, url: string): Promise<Joined> =>
 export async function splitWith(
 	agent: Joined,
 	chapters: SplitChapter[],
-	opts: { replace?: boolean } = {},
+	opts: {
+		replace?: boolean;
+		/** The split's overview (Markdown) and flow (a step's chapter by its number, "1.2"). */
+		overview?: string;
+		flow?: { step: string; chapter?: string }[];
+	} = {},
 ): Promise<Map<string, string>> {
 	const { token, mcp } = agent;
 	const read = await callTool(mcp, "chapters", { token });
@@ -49,8 +54,8 @@ export async function splitWith(
 	const check = await callTool(mcp, "set_chapters", {
 		token,
 		head,
-		overview: "How the change reads.",
-		flow: [],
+		overview: opts.overview ?? "How the change reads.",
+		flow: opts.flow ?? [],
 		chapters: chapters.map(withIntro),
 		...(opts.replace ? { replace: true } : {}),
 	});

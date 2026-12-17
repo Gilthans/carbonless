@@ -72,6 +72,7 @@ import {
 } from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
 import { FiligreeLabel } from "../brand/Filigree";
+import { HowToRead } from "../chapters/HowToRead";
 import { type FilesSearch, threadTarget } from "../files/landing";
 import { WhitespaceLeftOut } from "../files/ProgressBar";
 import {
@@ -314,6 +315,8 @@ function OverviewContent({
 					{/* Ready to merge: above What it does (CAR-454). */}
 					<MergeBlock page="overview" />
 					<WhatItDoes pr={overview.data} threads={threads.view} />
+					{/* Chapters (CAR-537): nothing with the switch off. */}
+					<HowToRead />
 					<WhosOnIt pr={overview.data} threads={threads.view} />
 					<IsItReady
 						pr={overview.data}
