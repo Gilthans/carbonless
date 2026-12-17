@@ -17,6 +17,7 @@ import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
+	markRest,
 	restLeft,
 	type SinceFileAction,
 	type SincePiece,
@@ -1012,10 +1013,16 @@ export function FileDiff(props: {
 		!wholeMarks && props.sinceInfo?.fileLevelSince === true
 			? unreviewed.filter((c) => c.kind === "file")
 			: [];
+	// Mark remaining keeps every cross-off, carried or by hand (CAR-557);
+	// Cross off file crosses off each cluster whole, as Undo cross-off resets.
+	const wholeRest = (state: "reviewed" | "crossed-off"): StateChange[] =>
+		state === "reviewed"
+			? markRest(unreviewed)
+			: unreviewed.map((c) => ({ key: c.key, state }));
 	const markAll = (state: "reviewed" | "crossed-off"): StateChange[] => {
 		const changes = [
 			...(wholeMarks
-				? unreviewed.map((c) => ({ key: c.key, state }))
+				? wholeRest(state)
 				: [
 						...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
 						...levelSince.map((c) => ({ key: c.key, state })),

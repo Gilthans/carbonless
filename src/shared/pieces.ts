@@ -308,6 +308,30 @@ export function sinceMarkRest(
 }
 
 /**
+ * The header's "Mark remaining reviewed" in the full diff (and a since view
+ * with no interdiff, which shows every line): each unreviewed cluster's
+ * unmarked lines reviewed, what the reviewer already marked as it is: a
+ * cross-off, carried or by hand, stays crossed off (CAR-557), and a carry
+ * stays carried (keptCarry). An unmarked cluster is reviewed whole; one
+ * with nothing left unmarked, untouched.
+ */
+export function markRest(clusters: readonly ClusterView[]): StateChange[] {
+	const out: StateChange[] = [];
+	for (const c of clusters) {
+		if (c.state !== "unreviewed") continue;
+		if (!partlyMarked(c)) {
+			out.push({ key: c.key, state: "reviewed" });
+			continue;
+		}
+		const { reviewed, crossed } = marksOf(c);
+		const open = subtract([[0, c.lines]], union(reviewed, crossed));
+		if (open.length === 0) continue;
+		out.push(changeFor(c, union(reviewed, open), crossed));
+	}
+	return out;
+}
+
+/**
  * The cross-off toggle's change: the whole cluster without a piece; with
  * one, its lines crossed off, or back to unreviewed when they are.
  */

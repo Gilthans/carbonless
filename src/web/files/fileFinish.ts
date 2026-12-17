@@ -2,7 +2,13 @@ import { covers, type LineRanges, union } from "../../shared/lineRanges";
 import { sinceMarkKey, sinceOnlyState } from "../../shared/pieces";
 import type { ClusterState, SinceMark, StateChange } from "../../shared/types";
 
-type Cluster = { key: string; state: ClusterState; lines?: number };
+type Cluster = {
+	key: string;
+	state: ClusterState;
+	lines?: number;
+	/** A reviewed cluster's lines crossed off (ClusterView's). */
+	crossedLines?: LineRanges;
+};
 
 /**
  * A cluster's state once `change` applies: a mark of part of it that
@@ -81,8 +87,10 @@ export function finishes(
 
 /**
  * A finished file's reset: every cluster marked `kind` back to unreviewed,
- * the other kind left as it is. Empty while anything is unreviewed (the
- * button marks the rest instead) or nothing is marked `kind`.
+ * the other kind left as it is: a reviewed cluster's crossed-off lines
+ * stay crossed off (CAR-557), so unmarking reviewed undoes "Mark remaining
+ * reviewed" exactly. Empty while anything is unreviewed (the button marks
+ * the rest instead) or nothing is marked `kind`.
  */
 export function resetChanges(
 	clusters: readonly Cluster[],
@@ -91,7 +99,11 @@ export function resetChanges(
 	if (clusters.some((c) => c.state === "unreviewed")) return [];
 	return clusters
 		.filter((c) => c.state === kind)
-		.map((c) => ({ key: c.key, state: "unreviewed" }));
+		.map((c) =>
+			kind === "reviewed" && (c.crossedLines?.length ?? 0) > 0
+				? { key: c.key, state: "unreviewed", crossedLines: c.crossedLines }
+				: { key: c.key, state: "unreviewed" },
+		);
 }
 
 /**
