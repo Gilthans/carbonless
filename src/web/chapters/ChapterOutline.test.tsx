@@ -190,6 +190,44 @@ describe("ChapterOutline", () => {
 		);
 	});
 
+	it("with the page's folds: a section folds through them, its row picks the section, and folding marks nothing", async () => {
+		const model = piecesModel();
+		const [routes, tools] = pageSections(model, CH1);
+		const folded = new Set<string>([tools?.id ?? ""]);
+		const toggle = vi.fn();
+		const onSection = vi.fn();
+		const onPick = vi.fn();
+		render(
+			<ChapterOutline
+				sections={pageSections(model, CH1)}
+				current={undefined}
+				unit="lines"
+				onPick={onPick}
+				folds={{ folded: (s) => folded.has(s), toggle }}
+				onSection={onSection}
+			/>,
+		);
+		const folds = screen.getAllByTestId("chapter-outline-fold");
+		expect(folds.map((b) => b.getAttribute("aria-expanded"))).toEqual([
+			"true",
+			"false",
+		]);
+		expect(folds[1]).toHaveAccessibleName("Unfold 1.1 Tools");
+		// The folded section's files aren't listed.
+		expect(
+			screen
+				.getAllByTestId("chapter-outline-file")
+				.map((b) => b.getAttribute("aria-label")),
+		).toEqual([expect.stringMatching(/^src\/api\.ts, /)]);
+		await userEvent.click(folds[0] as HTMLElement);
+		expect(toggle).toHaveBeenCalledWith(routes?.id);
+		await userEvent.click(
+			screen.getAllByTestId("chapter-outline-section")[1] as HTMLElement,
+		);
+		expect(onSection).toHaveBeenCalledWith(tools?.id);
+		expect(onPick).not.toHaveBeenCalled();
+	});
+
 	it("uses pageCards' own card ids", () => {
 		const model = piecesModel();
 		const ids = pageCards(model, CH1, piecesFiles()).cards.map((c) => c.id);

@@ -3,7 +3,7 @@
  * MCP tools, the Chapters switch, and the page's chapter pieces.
  */
 import type { Locator, Page } from "@playwright/test";
-import { setSwitch } from "./files-ui";
+import { setSwitch, tapFilesButton } from "./files-ui";
 import { expect } from "./fixtures";
 import { callTool, join } from "./mcp-tools";
 
@@ -122,3 +122,48 @@ export const cardToggle = (cardEl: Locator) =>
 
 /** The chapter chip on the progress bar. */
 export const chip = (page: Page) => page.getByTestId("chapter-chip");
+
+/** A chapter page's outline: the left panel's Files tab, or the phone's Files sheet. */
+export const outline = (page: Page) => page.getByTestId("chapter-outline");
+
+/** A file's rows in the outline (a file cut between two sections has two). */
+export const outlineRow = (page: Page, path: string): Locator =>
+	outline(page)
+		.getByTestId("chapter-outline-file")
+		.and(page.locator(`[title="${path}"]`));
+
+/** A section's row in the outline (its name picks its card). */
+export const outlineSection = (page: Page, name: string): Locator =>
+	outline(page)
+		.getByTestId("chapter-outline-section")
+		.and(page.locator(`[title="${name}"]`));
+
+/** A section's fold control in the outline. */
+export const outlineFold = (page: Page, name: string): Locator =>
+	outline(page)
+		.getByTestId("chapter-outline-fold")
+		.and(
+			page.locator(
+				`[aria-label="Fold ${name}"], [aria-label="Unfold ${name}"]`,
+			),
+		);
+
+const narrowView = (page: Page) => (page.viewportSize()?.width ?? 1280) < 768;
+
+/**
+ * The outline, in the left panel or (on a phone) in the Files sheet, which
+ * `use` may close by a pick; else it is closed after.
+ */
+export async function withOutline(
+	page: Page,
+	use: (outline: Locator) => Promise<void>,
+) {
+	const sheet = page.getByRole("dialog", { name: "Files" });
+	if (narrowView(page)) await tapFilesButton(page);
+	await expect(outline(page)).toBeVisible();
+	await use(outline(page));
+	if (narrowView(page) && (await sheet.isVisible())) {
+		await sheet.getByRole("button", { name: "Close" }).click();
+		await expect(sheet).toBeHidden();
+	}
+}

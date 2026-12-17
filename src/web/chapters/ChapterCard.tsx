@@ -110,6 +110,7 @@ export function ChapterCard(props: {
 		<section
 			aria-label={name}
 			data-testid="chapter-card"
+			data-section={chapter ? chapter.id : UNPLACED}
 			data-folded={folded || undefined}
 			className="rounded-lg border border-agent-edge bg-surface"
 		>

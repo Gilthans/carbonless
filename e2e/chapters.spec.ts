@@ -1,4 +1,5 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { AGENT_POLL_MS } from "../src/shared/agent";
 import { expect, test } from "./agent-ui";
 import {
 	card,
@@ -10,9 +11,14 @@ import {
 	chip,
 	elsewhereRow,
 	joinAgent,
+	outline,
+	outlineFold,
+	outlineRow,
+	outlineSection,
 	type SplitChapter,
 	splitWith,
 	strip,
+	withOutline,
 } from "./chapters-ui";
 import {
 	clicksReady,
@@ -22,8 +28,8 @@ import {
 	marksReady,
 	marksStored,
 	progress,
+	tapFilesButton,
 	unitPicker,
-	withTree,
 } from "./files-ui";
 import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
@@ -83,6 +89,50 @@ const TWO: SplitChapter[] = [
 	},
 ];
 
+/** The fixture and a new file of 80 lines, long enough to scroll in. */
+const withLong = {
+	...fixture,
+	files: [
+		{
+			message: "edits, a new file and a long one",
+			files: {
+				...(fixture.files[0]?.files ?? {}),
+				"src/long.ts": text(lines(80, "long")),
+			},
+		},
+	],
+};
+
+/** Core, two subchapters: Web (b.ts, a.ts's line 3) and Data (c.ts, long.ts); Rest the rest. */
+const NESTED: SplitChapter[] = [
+	{
+		title: "Core",
+		chapters: [
+			{ title: "Web", files: [whole("src/b.ts"), A3] },
+			{ title: "Data", files: [whole("src/c.ts"), whole("src/long.ts")] },
+		],
+	},
+	{
+		title: "Rest",
+		files: [{ path: "src/a.ts", rest: true }, whole("src/d.ts")],
+	},
+];
+
+/** Sixty characters. */
+const LONG60 = "A chapter title of sixty characters, to fill a phone's strip";
+
+/** A long-titled chapter with a subchapter, Rest, and Unplaced (a.ts's line 15, d.ts). */
+const PHONE: SplitChapter[] = [
+	{
+		title: LONG60,
+		chapters: [
+			{ title: "Base", files: [whole("src/b.ts")] },
+			{ title: "Sub", files: [A3] },
+		],
+	},
+	{ title: "Rest", files: [whole("src/c.ts")] },
+];
+
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /**
@@ -92,10 +142,14 @@ type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	chapters: SplitChapter[],
-	opts: { off?: boolean; search?: string } = {},
+	opts: {
+		off?: boolean;
+		search?: string;
+		repo?: Parameters<Fixtures["pr"]>[0];
+	} = {},
 ) {
 	await installClock(page);
-	const p = await pr(fixture);
+	const p = await pr(opts.repo ?? fixture);
 	const s = await agentCrb({ spawn: false });
 	await page.goto(reviewPage(s.url, "files"));
 	await expect(progress(page)).toBeVisible();
@@ -401,10 +455,12 @@ test.describe("on crb's own serve", () => {
 		await expect(opened).toHaveCount(1);
 		await expect(page).toHaveURL(/[?&]path=src%2Fa\.ts/);
 		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
-		await withTree(page, async (tree) => {
-			await expect(
-				tree.getByRole("button", { name: /\ba\.ts\b.*\bopened\b/ }),
-			).toBeVisible();
+		// The outline (the folders' place on a chapter's page) marks it.
+		await withOutline(page, async () => {
+			await expect(outlineRow(page, "src/a.ts")).toHaveAttribute(
+				"aria-current",
+				"true",
+			);
 		});
 		await page.reload();
 		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
@@ -783,5 +839,494 @@ test.describe("on crb's own serve", () => {
 		expect(top.lines).toBeLessThanOrEqual(3);
 		expect(top.width).toBeGreaterThan(top.card / 2);
 		await expectNoPageOverflow(page);
+	});
+	test("on a chapter's page the left panel's Files tab is the chapter's outline: its sections and files in order, a pick opens the card, one fold state with the page; All has the folders", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(
+			test.info().project.name === "phone",
+			"the desktop's left panel (the phone's Files sheet has its own test)",
+		);
+		const { ids } = await withSplit({ page, pr, agentCrb }, NESTED, {
+			repo: withLong,
+		});
+		const web = id(ids, "Web");
+		const data = id(ids, "Data");
+		await expect(page.getByTestId("file-tree")).toBeVisible();
+		await expect(outline(page)).toHaveCount(0);
+
+		await chapterItem(page, 1).click();
+		await expect(outline(page)).toBeVisible();
+		await expect(page.getByTestId("file-tree")).toHaveCount(0);
+		const sections = outline(page).getByTestId("chapter-outline-section");
+		await expect(sections).toHaveCount(2);
+		expect(
+			await sections.evaluateAll((els) =>
+				els.map((el) => el.getAttribute("title")),
+			),
+		).toEqual(["1.1 Web", "1.2 Data"]);
+		expect(
+			await outline(page)
+				.getByTestId("chapter-outline-file")
+				.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label"))),
+		).toEqual([
+			expect.stringMatching(/^src\/b\.ts, 4 lines here, 0% reviewed$/),
+			expect.stringMatching(/^src\/a\.ts, 2 lines here, cut, 0% reviewed$/),
+			expect.stringMatching(/^src\/c\.ts, 3 lines here, 0% reviewed$/),
+			expect.stringMatching(/^src\/long\.ts, 80 lines here, 0% reviewed$/),
+		]);
+		// The open card's row is marked (the page opened its first unread).
+		await expect(cardToggle(card(page, web, "src/b.ts"))).toHaveAttribute(
+			"aria-expanded",
+			"true",
+		);
+		await expect(outlineRow(page, "src/b.ts")).toHaveAttribute(
+			"aria-current",
+			"true",
+		);
+
+		// A pick opens its card, alone, and marks its row.
+		await outlineRow(page, "src/long.ts").click();
+		const long = card(page, data, "src/long.ts");
+		await expect(cardToggle(long)).toHaveAttribute("aria-expanded", "true");
+		await expect(cardToggle(card(page, web, "src/b.ts"))).toHaveAttribute(
+			"aria-expanded",
+			"false",
+		);
+		await expect(outlineRow(page, "src/long.ts")).toHaveAttribute(
+			"aria-current",
+			"true",
+		);
+		await expect(outlineRow(page, "src/b.ts")).not.toHaveAttribute(
+			"aria-current",
+			"true",
+		);
+		await expect(long.locator(":scope > header")).toBeInViewport();
+
+		// A section's row brings its card into view and unfolds nothing.
+		const webCard = page.locator(
+			`[data-testid="chapter-card"][data-section="${web}"]`,
+		);
+		await expect(webCard).not.toBeInViewport();
+		await outlineSection(page, "1.1 Web").click();
+		await expect(webCard).toBeInViewport();
+		await expect(cardToggle(long)).toHaveAttribute("aria-expanded", "true");
+
+		// Folding in the outline folds the page's section, and the other way round.
+		await outlineFold(page, "1.1 Web").click();
+		await expect(webCard).toHaveAttribute("data-folded", "true");
+		await expect(card(page, web, "src/a.ts")).toHaveCount(0);
+		await expect(outlineRow(page, "src/a.ts")).toHaveCount(0);
+		await expect(outlineRow(page, "src/b.ts")).toHaveCount(0);
+		const dataCard = page.locator(
+			`[data-testid="chapter-card"][data-section="${data}"]`,
+		);
+		await dataCard
+			.locator(":scope > header button[aria-expanded]")
+			.first()
+			.click();
+		await expect(outlineFold(page, "1.2 Data")).toHaveAttribute(
+			"aria-expanded",
+			"false",
+		);
+		await expect(outlineRow(page, "src/c.ts")).toHaveCount(0);
+		await outlineFold(page, "1.1 Web").click();
+		await expect(webCard).not.toHaveAttribute("data-folded", "true");
+		await expect(outlineRow(page, "src/a.ts")).toHaveCount(1);
+		// Folding marked nothing.
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 89 lines/,
+		);
+
+		// The Threads tab is the Threads tab.
+		await page.getByRole("tab", { name: /^Threads/ }).click();
+		await expect(outline(page)).toHaveCount(0);
+		await expect(page.getByTestId("file-tree")).toHaveCount(0);
+		await page.getByRole("tab", { name: /^Files/ }).click();
+		await expect(outline(page)).toBeVisible();
+
+		// All: the folders again.
+		await strip(page).getByTestId("chapter-strip-all").click();
+		await expect(page.getByTestId("file-tree")).toBeVisible();
+		await expect(outline(page)).toHaveCount(0);
+	});
+
+	test("while the split is on its way with a chapter named, the left panel holds the outline's skeleton, never the folders' tree or an empty outline", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name === "phone", "the desktop's left panel");
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO);
+		const core = id(ids, "Core");
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		await page.route(isChaptersRead, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await open(`chapter=${core}`, false);
+		await expectLoadingThen({
+			loading: page.getByTestId("chapter-outline-loading"),
+			empty: [page.getByTestId("file-tree"), outline(page)],
+			release,
+			result: outline(page).getByTestId("chapter-outline-file"),
+		});
+		await expect(outline(page).getByTestId("chapter-outline-file")).toHaveCount(
+			2,
+		);
+	});
+
+	test("the closed view: the page opens nothing, its sections start folded; a file opens as usual, its own tick marks its part alone and opens nothing; the foot's Next works", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, [
+			{ title: "Core", files: [whole("src/a.ts"), whole("src/c.ts")] },
+			{
+				title: "Renames",
+				closed: true,
+				files: [whole("src/b.ts"), whole("src/d.ts")],
+			},
+		]);
+		const core = id(ids, "Core");
+		const renames = id(ids, "Renames");
+		await open(`chapter=${renames}`);
+		const top = chapterCard(page, 1);
+		await expect(top).toHaveAccessibleName(/Renames/);
+		await expect(top).toHaveAttribute("data-folded", "true");
+		await expect(top.getByTestId("chapter-card-closed")).toBeVisible();
+		await expect(page.locator("section[data-card]")).toHaveCount(0);
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 6 lines/,
+		);
+
+		// Unfolded: its files, none open.
+		await top.locator(":scope > header button[aria-expanded]").first().click();
+		const b = card(page, renames, "src/b.ts");
+		const d = card(page, renames, "src/d.ts");
+		await expect(b).toBeVisible();
+		await expect(d).toBeVisible();
+		const opened = page.locator(
+			'section[data-card] > header button[aria-expanded="true"]',
+		);
+		await expect(opened).toHaveCount(0);
+
+		// A file opens as usual; its tick marks its part, and nothing opens or moves.
+		await cardToggle(b).click();
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "true");
+		await marksReady(page, b);
+		const dTop = async () => (await d.boundingBox())?.y ?? Number.NaN;
+		await fileAction(b, "Mark remaining reviewed");
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b4 \/ 6 lines/,
+		);
+		await expect(top.getByTestId("chapter-card-count")).toContainText("4 / 6");
+		await expect(cardToggle(d)).toHaveAttribute("aria-expanded", "false");
+		const after = await dTop();
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "false");
+		expect(Math.abs((await dTop()) - after)).toBeLessThanOrEqual(2);
+		// d.ts's own tick, unopened: its part alone; nothing opens.
+		await fileAction(d, "Mark remaining reviewed");
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b6 \/ 6 lines/,
+		);
+		await expect(opened).toHaveCount(0);
+		await marksStored(page);
+		// Nothing in Core was marked.
+		await expect(chapterItem(page, 1)).toHaveAccessibleName(
+			"1 Core, 0% reviewed",
+		);
+
+		// The foot is there, and its Next goes on.
+		const foot = page.getByTestId("chapter-foot");
+		await foot.scrollIntoViewIfNeeded();
+		await expect(foot).toBeInViewport();
+		await clicksReady(page, foot);
+		await page.getByTestId("chapter-foot-next").click();
+		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+	});
+
+	test("a split that lands while a file is open on All keeps the line being read where it is", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		await installClock(page);
+		await pr(withLong);
+		const s = await agentCrb({ spawn: false });
+		await chaptersOnAtLoad(page);
+		await page.goto(reviewPage(s.url, "files"));
+		await expect(progress(page)).toBeVisible();
+		const agent = await joinAgent(page, s.url);
+		await expect(strip(page)).toHaveCount(0);
+		const long = fileSection(page, "src/long.ts");
+		await cardToggle(long).click();
+		await expect(cardToggle(long)).toHaveAttribute("aria-expanded", "true");
+		const line = long.getByText("long 40", { exact: true }).first();
+		await expect(line).toBeVisible();
+		await line.evaluate((el) =>
+			window.scrollBy(0, el.getBoundingClientRect().top - innerHeight / 2),
+		);
+		// As a browser without scroll anchoring of its own (Safari): the page's.
+		await page.evaluate(() => {
+			document.documentElement.style.overflowAnchor = "none";
+		});
+		const topOf = async () => (await line.boundingBox())?.y ?? Number.NaN;
+		const before = await topOf();
+		expect(before).toBeGreaterThan(100);
+		await splitWith(agent, [{ title: "Long", files: [whole("src/long.ts")] }]);
+		// The agent-status poll hears of it; the strip's row appears above.
+		await expect(async () => {
+			await page.clock.fastForward(AGENT_POLL_MS);
+			await expect(chapterItem(page, 1)).toBeAttached({ timeout: 2_000 });
+		}).toPass();
+		await expect(cardToggle(long)).toHaveAttribute("aria-expanded", "true");
+		const after = await topOf();
+		console.log(`line top before ${before}, after ${after}`);
+		expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+	});
+
+	test("Back and Forward move between the pages visited, each with its cards and counts; a split replaced under a chapter's page opens All with the hint", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { ids, agent } = await withSplit({ page, pr, agentCrb }, TWO);
+		const core = id(ids, "Core");
+		const rest = id(ids, "Rest");
+		await lines13(page);
+		await chapterItem(page, 1).click();
+		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 6 lines/,
+		);
+		await chapterItem(page, 2).click();
+		await expect(page).toHaveURL(new RegExp(`chapter=${rest}`));
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 7 lines/,
+		);
+
+		await page.goBack();
+		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+		await expect(chip(page)).toHaveAccessibleName(/^1 Core, /);
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 6 lines/,
+		);
+		await expect
+			.poll(() => pageCards(page))
+			.toEqual([`${core}:src/b.ts`, `${core}:src/a.ts`]);
+		// Two pages visited, two Backs: where it started.
+		await page.goBack();
+		await expect(page).not.toHaveURL(/chapter=/);
+		await lines13(page);
+		await expect(chip(page)).toHaveAccessibleName(/^All, /);
+		await expect(fileSection(page, "src/d.ts")).toBeVisible();
+		await page.goForward();
+		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+		await expect(chip(page)).toHaveAccessibleName(/^1 Core, /);
+		await expect(progress(page)).toHaveAttribute(
+			"aria-valuetext",
+			/\b0 \/ 6 lines/,
+		);
+
+		// The split replaced while Core's page shows: All, with the hint.
+		await splitWith(
+			agent,
+			[
+				{
+					title: "Other",
+					files: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"].map(whole),
+				},
+			],
+			{ replace: true },
+		);
+		await expect(async () => {
+			await page.clock.fastForward(AGENT_POLL_MS);
+			await expect(page.getByTestId("chapter-gone-hint")).toBeVisible({
+				timeout: 2_000,
+			});
+		}).toPass();
+		await expect(page).not.toHaveURL(/chapter=/);
+		await lines13(page);
+		await expect(chapterItem(page, 1)).toHaveAccessibleName(
+			"1 Other, 0% reviewed",
+		);
+	});
+	test("on a phone the strip scrolls inside itself and the page never sideways: All, a long-titled chapter with a subchapter, Unplaced, the list and the Files sheet", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name !== "phone", "the phone's layout");
+		await page.setViewportSize({ width: 360, height: 740 });
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, PHONE);
+		const first = id(ids, LONG60);
+		await expect(chapterItem(page, 2)).toBeVisible();
+		const scrolls = () =>
+			strip(page).evaluate((el) => el.scrollWidth > el.clientWidth);
+		await expectNoPageOverflow(page);
+		await open(`chapter=${first}`);
+		await expect(chapterCard(page, 2)).toBeVisible();
+		expect(await scrolls()).toBe(true);
+		await expectNoPageOverflow(page);
+		// The strip scrolls; the page doesn't.
+		await strip(page).evaluate((el) => {
+			el.scrollLeft = el.scrollWidth;
+		});
+		await expect
+			.poll(() => strip(page).evaluate((el) => el.scrollLeft))
+			.toBeGreaterThan(0);
+		expect(await page.evaluate(() => window.scrollX)).toBe(0);
+		await chip(page).click();
+		await expect(page.getByTestId("chapter-list")).toBeVisible();
+		await expectNoPageOverflow(page);
+		await page.keyboard.press("Escape");
+		await expect(page.getByTestId("chapter-list")).toHaveCount(0);
+		await withOutline(page, async () => {
+			await expectNoPageOverflow(page);
+		});
+		await open("chapter=unplaced");
+		await expect(chapterCard(page, 1)).toHaveAccessibleName(/Unplaced/);
+		await expectNoPageOverflow(page);
+	});
+
+	test("on a phone the chip never cuts its text: a chapter is its number, All its word, Unplaced its icon; it opens the list as a bottom sheet, which a pick, Escape and the backdrop close, giving focus back", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name !== "phone", "the phone's chip");
+		await page.setViewportSize({ width: 360, height: 740 });
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, PHONE);
+		const rest = id(ids, "Rest");
+		const cut = () =>
+			chip(page).evaluate((el) =>
+				[...el.querySelectorAll("span")].some(
+					(s) => s.scrollWidth > s.clientWidth + 1,
+				),
+			);
+		await expect(chip(page)).toHaveAccessibleName(/^All, .* · all chapters$/);
+		await expect(chip(page)).toHaveText("All");
+		expect(await cut()).toBe(false);
+
+		await chip(page).click();
+		const list = page.getByTestId("chapter-list");
+		await expect(list).toHaveAttribute("data-layout", "sheet");
+		await expectNoPageOverflow(page);
+		await page.keyboard.press("Escape");
+		await expect(list).toHaveCount(0);
+		await expect(chip(page)).toBeFocused();
+		await chip(page).click();
+		await expect(list).toBeVisible();
+		// The backdrop: above the sheet.
+		await page.mouse.click(180, 10);
+		await expect(list).toHaveCount(0);
+		await expect(chip(page)).toBeFocused();
+		await chip(page).click();
+		await list.getByRole("button", { name: /^2 Rest/ }).click();
+		await expect(page).toHaveURL(new RegExp(`chapter=${rest}`));
+		await expect(list).toHaveCount(0);
+		await expect(chip(page)).toHaveText("2");
+		await expect(chip(page)).toHaveAccessibleName(
+			/^2 Rest, .* · all chapters$/,
+		);
+		expect(await cut()).toBe(false);
+
+		await open("chapter=unplaced");
+		await expect(chip(page)).toHaveAccessibleName(
+			/^Unplaced, .* · all chapters$/,
+		);
+		await expect(chip(page)).toHaveText("");
+		expect(await cut()).toBe(false);
+	});
+
+	test("on a phone the Files sheet holds the chapter's outline, a pick opens that card and closes the sheet; every tap target is at least 40 px", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(test.info().project.name !== "phone", "the phone's sheets");
+		await page.setViewportSize({ width: 360, height: 740 });
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, PHONE);
+		const first = id(ids, LONG60);
+		const sub = id(ids, "Sub");
+		await open(`chapter=${first}`);
+		await expect(chapterCard(page, 2)).toBeVisible();
+		// The page has opened its first unread card (b.ts) first: a pick
+		// made before that frame would be overridden by it.
+		await expect(
+			cardToggle(card(page, id(ids, "Base"), "src/b.ts")),
+		).toHaveAttribute("aria-expanded", "true");
+		const small: string[] = [];
+		const measure = async (what: string, el: Locator) => {
+			const n = await el.count();
+			expect(n, what).toBeGreaterThan(0);
+			for (let i = 0; i < n; i++) {
+				const box = await el.nth(i).boundingBox();
+				if (!box || box.width < 40 || box.height < 40) {
+					small.push(`${what} #${i}: ${box?.width}×${box?.height}`);
+				}
+			}
+		};
+		await measure(
+			"strip item",
+			strip(page).getByTestId(/^chapter-strip-(item|all|unplaced)$/),
+		);
+		await measure(
+			"strip's list button",
+			strip(page).getByRole("button", { name: "All chapters" }),
+		);
+		await measure("chip", chip(page));
+		await measure(
+			"card's fold",
+			page
+				.getByTestId("chapter-card")
+				.locator(":scope > header button[aria-expanded]"),
+		);
+		await chip(page).click();
+		await measure(
+			"list row",
+			// Its Close is for the keyboard, 40 px tall once focused.
+			page
+				.getByTestId("chapter-list")
+				.getByRole("button")
+				.filter({ hasNotText: /^Close$/ }),
+		);
+		await page.keyboard.press("Escape");
+		await expect(page.getByTestId("chapter-list")).toHaveCount(0);
+
+		// The Files sheet: the outline; a pick opens that card and closes it.
+		await tapFilesButton(page);
+		const sheet = page.getByRole("dialog", { name: "Files" });
+		await expect(sheet.getByTestId("chapter-outline")).toBeVisible();
+		await expect(sheet.getByTestId("file-tree")).toHaveCount(0);
+		await measure(
+			"outline row",
+			outline(page).getByTestId(/^chapter-outline-(file|section|fold)$/),
+		);
+		await outlineRow(page, "src/a.ts").click();
+		await expect(sheet).toBeHidden();
+		const a = card(page, sub, "src/a.ts");
+		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
+		await expect(a.locator(":scope > header")).toBeInViewport();
+
+		const foot = page.getByTestId("chapter-foot");
+		await foot.scrollIntoViewIfNeeded();
+		await measure("foot button", foot.getByRole("button"));
+		console.log(`tap targets under 40 px: ${JSON.stringify(small)}`);
+		expect(small).toEqual([]);
 	});
 });

@@ -40,45 +40,87 @@ export function ChapterOutline(props: {
 	onPick: (card: CardId) => void;
 	/** Where the folded sections are remembered (as the tree's foldsKey); none: for this view only. */
 	foldKey?: string | null;
+	/**
+	 * The page's own fold state (Files changed's): a section folded on the
+	 * page is folded here, and the other way round. Without it, the
+	 * outline's own (`foldKey`).
+	 */
+	folds?: {
+		folded: (section: string) => boolean;
+		toggle: (section: string) => void;
+	};
+	/** A section's row picked: its card comes into view. Without it the row folds. */
+	onSection?: (section: string) => void;
 }) {
 	const { sections, unit } = props;
-	const folds = useFolds(props.foldKey ?? null, NO_FILES);
+	const own = useFolds(props.foldKey ?? null, NO_FILES);
+	const folds = props.folds ?? {
+		folded: (section: string) => own.folded.has(section),
+		toggle: own.toggle,
+	};
 	return (
 		<nav aria-label="Chapter outline" data-testid="chapter-outline">
 			{sections.map((s) => {
-				const folded = folds.folded.has(s.id);
+				const folded = folds.folded(s.id);
 				const Chevron = folded ? ChevronRightIcon : ChevronDownIcon;
 				const added = s.parts.reduce((t, p) => t + p.added, 0);
 				const removed = s.parts.reduce((t, p) => t + p.removed, 0);
+				const name = chapterName(s.chapter);
+				const pick = props.onSection;
+				const heading = (
+					<>
+						{s.chapter?.number && (
+							<span className="tabular-nums">{s.chapter.number}</span>
+						)}
+						<span className="min-w-0 flex-1 truncate">
+							{s.chapter ? s.chapter.title : "Unplaced"}
+						</span>
+						<ChangeCount file={{ additions: added, deletions: removed }} />
+						<Meter
+							counts={pageCounts(s.progress, unit)}
+							incomplete={clustersLeft(s.progress) > 0}
+							className="h-1 w-10 shrink-0"
+						/>
+					</>
+				);
 				return (
 					<div key={s.id} className="mb-2">
-						<button
-							type="button"
-							aria-expanded={!folded}
-							aria-label={`${chapterName(s.chapter)}, ${progressWords(s.progress, unit)}`}
-							onClick={() => folds.toggle(s.id)}
-							data-testid="chapter-outline-section"
-							title={chapterName(s.chapter)}
-							className="flex min-h-10 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-semibold text-label hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent pointer-fine:min-h-8"
-						>
-							<Chevron
-								size={16}
-								aria-hidden
-								className="w-4 shrink-0 text-faint"
-							/>
-							{s.chapter?.number && (
-								<span className="tabular-nums">{s.chapter.number}</span>
+						<div className="flex items-center rounded-md hover:bg-overlay">
+							<button
+								type="button"
+								aria-expanded={!folded}
+								aria-label={
+									pick
+										? `${folded ? "Unfold" : "Fold"} ${name}`
+										: `${name}, ${progressWords(s.progress, unit)}`
+								}
+								onClick={() => folds.toggle(s.id)}
+								data-testid={
+									pick ? "chapter-outline-fold" : "chapter-outline-section"
+								}
+								title={pick ? undefined : name}
+								className={`flex min-h-10 shrink-0 items-center rounded-md text-left focus-visible:outline-2 focus-visible:outline-accent pointer-fine:min-h-8 ${pick ? "w-10 justify-center pointer-fine:w-8" : "w-full gap-1.5 px-2 text-xs font-semibold text-label"}`}
+							>
+								<Chevron
+									size={16}
+									aria-hidden
+									className="w-4 shrink-0 text-faint"
+								/>
+								{!pick && heading}
+							</button>
+							{pick && (
+								<button
+									type="button"
+									aria-label={`${name}, ${progressWords(s.progress, unit)}`}
+									onClick={() => pick(s.id)}
+									data-testid="chapter-outline-section"
+									title={name}
+									className="flex min-h-10 min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 text-left text-xs font-semibold text-label focus-visible:outline-2 focus-visible:outline-accent pointer-fine:min-h-8"
+								>
+									{heading}
+								</button>
 							)}
-							<span className="min-w-0 flex-1 truncate">
-								{s.chapter ? s.chapter.title : "Unplaced"}
-							</span>
-							<ChangeCount file={{ additions: added, deletions: removed }} />
-							<Meter
-								counts={pageCounts(s.progress, unit)}
-								incomplete={clustersLeft(s.progress) > 0}
-								className="h-1 w-10 shrink-0"
-							/>
-						</button>
+						</div>
 						{!folded && (
 							<ul>
 								{s.parts.map((part) => {

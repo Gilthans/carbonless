@@ -1,7 +1,8 @@
 /**
  * The chip on the progress bar (CAR-537, spec "The chip", mockups section
- * 2): the number and title of the page the bar counts, or "All"; the
- * number alone on a phone. It opens the chapter list. Its height is the
+ * 2): the number and title of the page the bar counts, or "All"; on a
+ * phone the icon and the number alone (All its word, Unplaced and
+ * Housekeeping their icon), with the whole name as its accessible name. It opens the chapter list. Its height is the
  * unit picker's, so the bar's height never changes for it.
  */
 import { AlertIcon, BookIcon, TriangleDownIcon } from "@primer/octicons-react";
@@ -82,7 +83,8 @@ export function ChapterChip(props: {
 								{chapter.number}
 							</span>
 						)}
-						{!(phone && chapter?.number) && (
+						{/* A phone's slot holds the number alone: only All keeps its word, Unplaced and Housekeeping their icon. */}
+						{!(phone && name !== "All") && (
 							<span
 								data-testid="chapter-chip-title"
 								className="min-w-0 truncate"

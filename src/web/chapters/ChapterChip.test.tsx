@@ -46,6 +46,19 @@ describe("ChapterChip", () => {
 		expect(chip).toHaveAccessibleName("1 Routes, 0% reviewed · all chapters");
 	});
 
+	it("on a phone, All keeps its word and Unplaced is its icon alone, each with its whole name", () => {
+		phone();
+		const model = piecesModel();
+		const { rerender } = render(
+			<ChapterChip model={model} page={null} onOpen={() => {}} />,
+		);
+		const chip = () => screen.getByTestId("chapter-chip");
+		expect(chip()).toHaveTextContent(/^All$/);
+		rerender(<ChapterChip model={model} page={UNPLACED} onOpen={() => {}} />);
+		expect(chip()).toHaveTextContent(/^$/);
+		expect(chip()).toHaveAccessibleName(/^Unplaced, .* · all chapters$/);
+	});
+
 	it("a title holding HTML is text", () => {
 		const { container } = render(
 			<ChapterChip

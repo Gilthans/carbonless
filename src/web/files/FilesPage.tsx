@@ -59,6 +59,7 @@ import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
 import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
 import { ChapterList } from "../chapters/ChapterList";
+import { ChapterOutline } from "../chapters/ChapterOutline";
 import { FileChapterChips } from "../chapters/FileChapterChips";
 import {
 	type FilePart,
@@ -1326,6 +1327,31 @@ export function FilesPage() {
 		settingAnchor.current = null;
 		if (a && diffs.current) restoreAnchor(a, diffs.current);
 	}, [split, ignoreWs, invisibles]);
+	// The chapters' strip coming or going above the diffs (the agent's
+	// first draft landing by the poll, a split removed) keeps the row being
+	// read where it is on screen: the anchor is taken while rendering the
+	// change (the old rows are still laid out), and found again once the
+	// strip's row is in or out.
+	const stripKey =
+		chapters.kind === "off" || (chapters.kind === "none" && !chapters.splitting)
+			? ""
+			: chapters.kind;
+	const stripWas = useRef(stripKey);
+	const stripAnchor = useRef<ScrollAnchor | null>(null);
+	if (stripWas.current !== stripKey) {
+		stripWas.current = stripKey;
+		const root = diffs.current;
+		stripAnchor.current =
+			root && active && window.scrollY > 0
+				? captureAnchor(root, appHeader + pageSticky)
+				: null;
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the strip's row comes or goes.
+	useLayoutEffect(() => {
+		const a = stripAnchor.current;
+		stripAnchor.current = null;
+		if (a && diffs.current) restoreAnchor(a, diffs.current);
+	}, [stripKey]);
 	/** The card just opened by a move-on (its key), ignoring marks until `until`. */
 	const [movedOn, setMovedOn] = useState<{
 		key: string;
@@ -2387,8 +2413,52 @@ export function FilesPage() {
 		when: () => sidebar.tab === "threads",
 		run: () => stepThreads(-1),
 	});
+	/** A section picked in the outline: its card comes into view, nothing unfolds. */
+	const toSection = (section: string) => {
+		threadFocus.cancel();
+		stopMoveScroll();
+		if (sheetOpen) setSheetOpen(false);
+		requestAnimationFrame(() => {
+			const el = document.querySelector(
+				`[data-section="${CSS.escape(section)}"]`,
+			);
+			if (!el) return;
+			window.scrollTo({
+				top:
+					el.getBoundingClientRect().top +
+					window.scrollY -
+					appHeader -
+					barHeight,
+			});
+		});
+	};
+	// A chapter's page: its outline in the folders' place (the left panel's
+	// Files tab and the phone's Files sheet); a skeleton while it waits.
+	const outline = pageWaits ? (
+		<div
+			role="status"
+			aria-busy="true"
+			aria-label="Loading the chapter's outline"
+			data-testid="chapter-outline-loading"
+			className="space-y-3 px-2 pt-2"
+		>
+			{["w-2/3", "w-1/2", "w-3/4", "w-2/5"].map((w) => (
+				<SkeletonBar key={w} className={`h-4 ${w}`} />
+			))}
+		</div>
+	) : model && page !== null ? (
+		<ChapterOutline
+			sections={pageSections(model, page)}
+			current={openCard ?? undefined}
+			unit={unit}
+			onPick={select}
+			folds={{ folded: foldedOf, toggle: foldSection }}
+			onSection={toSection}
+		/>
+	) : undefined;
 	const tree = data && (
 		<FileTree
+			outline={outline}
 			files={files}
 			unit={unit}
 			current={current === null ? null : (cards.fileOf(current) ?? null)}
