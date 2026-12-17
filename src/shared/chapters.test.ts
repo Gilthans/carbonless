@@ -25,6 +25,18 @@ describe("chaptersProblem", () => {
 		expect(chaptersProblem({ chapters: [chapter(1, { title: "  " })] })).toBe(
 			"an empty title: 1 to 120 characters",
 		);
+		// Only bidi and zero-width characters: nothing shows, so empty.
+		expect(
+			chaptersProblem({
+				chapters: [chapter(1, { title: "\u202e\u200b\u2066 \u200f\u2069" })],
+			}),
+		).toBe("an empty title: 1 to 120 characters");
+		expect(chaptersProblem({ flow: [{ step: "\u200b\ufeff" }] })).toBe(
+			"an empty flow step: 1 to 120 characters",
+		);
+		expect(
+			chaptersProblem({ chapters: [chapter(1, { title: "\u202ea" })] }),
+		).toBeNull();
 		expect(
 			chaptersProblem({ chapters: [chapter(1, { intro: "i".repeat(2001) })] }),
 		).toBe("an intro of 2,001 characters: at most 2,000");

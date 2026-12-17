@@ -60,13 +60,14 @@ const E2E_MAP = [
 	],
 	// Review chapters' page (CAR-537): its pieces and their helpers.
 	[
-		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push|-links|-overview|-find)?\.(spec\.)?ts$/,
+		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push|-links|-overview|-find|-invariant)?\.(spec\.)?ts$/,
 		[
 			"chapters",
 			"chapters-push",
 			"chapters-links",
 			"chapters-overview",
 			"chapters-find",
+			"chapters-invariant",
 		],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts

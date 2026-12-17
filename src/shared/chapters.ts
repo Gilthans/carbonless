@@ -136,6 +136,10 @@ const quoted = (text: string): string =>
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
+/** Characters that draw nothing (beside what trim removes): DEL and C1 controls, zero-width, bidirectional, the byte-order mark. */
+const INVISIBLE =
+	/[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
 /** "a title of 121 characters: at most 120", or null. */
 function length(
 	what: string,
@@ -143,7 +147,8 @@ function length(
 	max: number,
 	min = 0,
 ): string | null {
-	if (min > 0 && text.trim().length === 0) {
+	// Only bidi, zero-width or control characters show nothing: empty.
+	if (min > 0 && text.replace(INVISIBLE, "").trim().length === 0) {
 		return `an empty ${what}: ${n(min)} to ${n(max)} characters`;
 	}
 	if (text.length > max) {

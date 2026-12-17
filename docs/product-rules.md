@@ -624,14 +624,62 @@ stored.**
   A chapters event forged into another ref is dropped there before its
   id is compared, so it can't take a real event's place.
 
+- **A split the page can't read hides nothing.** An event the server
+  can't read (not JSON, the wrong shape, over a limit, a broken tree
+  rule, an agent's with no agent, another patch set's) is dropped whole:
+  the page shows the split before it, or none. A read that fails leaves
+  All as it is, with Retry. The pages are built from git's rows, the
+  split only placing them: a row no page can show is on Unplaced.
+
 Tests that try to break it: the fold's property test
 (`src/server/chapters/fold.property.test.ts`: any stored events, forged
 ones included, partition the rows), the progress fold's test of
 chapters events forged into the progress ref, and "chapters change no
 mark and no progress" (`src/server/chapters/review.test.ts`: every
 write, marks forged into the chapters ref, a carry). Storage:
-`docs/review-data-storage.md`, "Chapters ref". The split shows from a
-later step, behind the Chapters switch.
+`docs/review-data-storage.md`, "Chapters ref". The split shows behind
+the Chapters switch (Settings, off by default). In the browser,
+`e2e/chapters-invariant.spec.ts` commits forged events into the
+chapters ref, walks All, every page the strip offers and Unplaced, and
+checks that each changed line git reports is on exactly one page, under
+a box, unreviewed, with the server's count unchanged; with the switch
+off the page is All as with no ref.
+
+## A chapter's page marks only what it shows
+
+A chapter's page shows part of the PR: some files whole, others cut,
+each cut card holding only the chapter's lines. Bulk marks cover what is
+on screen (the owner, 2026-11-29: they cover only the lines visible in
+the current view, never hidden ones).
+
+**A mark on a chapter's page marks the lines that page shows, never the
+lines another chapter holds.**
+
+- "Mark remaining reviewed" on a cut card marks the file's lines in this
+  chapter; the other chapter's lines of the file stay unreviewed on its
+  page, on All and in the server's review.
+- In the closed view a file's own tick marks its part alone, and opens
+  nothing.
+- A chapter holds no state: every page's count, the strip's and the
+  chip's come from the line marks.
+
+Tested: `e2e/chapters.spec.ts` ("a cut file: …", "the closed view: …")
+and `e2e/chapters-invariant.spec.ts` ("a mark on a chapter's page marks
+only what it shows").
+
+## Find never reports fewer hits than the PR has
+
+On a chapter's page Find counts the page's hits and, apart, the rest of
+the PR's ("+9 elsewhere"); the press opens All on the same hit.
+
+**On every page, the hits here plus the hits elsewhere are All's hits
+for the same words.** A hit in a line the page folds into a "lines
+elsewhere" row, or in a line no chapter holds, is counted elsewhere,
+never dropped; a split, valid or forged, can't lower the total.
+
+Tested: `e2e/chapters-find.spec.ts`, and every forged case of
+`e2e/chapters-invariant.spec.ts` (on each page here plus elsewhere
+equals All's count, which is every changed line holding the word).
 
 ## After a push nothing is guessed
 
