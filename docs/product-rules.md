@@ -626,9 +626,9 @@ stored.**
 
 - **A split the page can't read hides nothing.** An event the server
   can't read (not JSON, the wrong shape, over a limit, a broken tree
-  rule, an agent's with no agent, another patch set's) is dropped whole:
-  the page shows the split before it, or none. A read that fails leaves
-  All as it is, with Retry. The pages are built from git's rows, the
+  rule, an agent's with no agent, one for a patch set the review lacks)
+  is dropped whole: the page shows the split before it, or none. A read
+  that fails leaves All as it is, with Retry. The pages are built from git's rows, the
   split only placing them: a row no page can show is on Unplaced.
 
 Tests that try to break it: the fold's property test
@@ -675,7 +675,8 @@ the PR's ("+9 elsewhere"); the press opens All on the same hit.
 **On every page, the hits here plus the hits elsewhere are All's hits
 for the same words.** A hit in a line the page folds into a "lines
 elsewhere" row, or in a line no chapter holds, is counted elsewhere,
-never dropped; a split, valid or forged, can't lower the total.
+never dropped; a split, valid or forged, can't lower the total. A hit in
+a folded section is the page's: the step to it unfolds the section.
 
 Tested: `e2e/chapters-find.spec.ts`, and every forged case of
 `e2e/chapters-invariant.spec.ts` (on each page here plus elsewhere

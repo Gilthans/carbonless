@@ -50,39 +50,40 @@ const fixture = {
 	],
 };
 
-/** Core: a.ts's line 3 and b.ts. Rest: c.ts and a.ts's rest (line 30). */
-const SPLIT: SplitChapter[] = [
-	{
-		title: "Core",
-		files: [
-			{ path: "src/a.ts", old: [[3, 3]], new: [[3, 3]] },
-			{ path: "src/b.ts", whole: true },
-		],
-	},
-	{
-		title: "Rest",
-		files: [
-			{ path: "src/c.ts", whole: true },
-			{ path: "src/a.ts", rest: true },
-		],
-	},
-];
+/**
+ * Core: b.ts, then a.ts's line 3 (not the tree's order: the steps follow
+ * the cards'). Rest: c.ts and a.ts's rest (line 30).
+ */
+const CORE: SplitChapter = {
+	title: "Core",
+	files: [
+		{ path: "src/b.ts", whole: true },
+		{ path: "src/a.ts", old: [[3, 3]], new: [[3, 3]] },
+	],
+};
+const REST: SplitChapter = {
+	title: "Rest",
+	files: [
+		{ path: "src/c.ts", whole: true },
+		{ path: "src/a.ts", rest: true },
+	],
+};
+const SPLIT: SplitChapter[] = [CORE, REST];
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /** A PR on its own crb with the split stored, the switch on. */
-async function withSplit({
-	page,
-	pr,
-	agentCrb,
-}: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
+async function withSplit(
+	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	split: SplitChapter[] = SPLIT,
+) {
 	await installClock(page);
 	await pr(fixture);
 	const s = await agentCrb({ spawn: false });
 	await page.goto(reviewPage(s.url, "files"));
 	await expect(progress(page)).toBeVisible();
 	const agent = await joinAgent(page, s.url);
-	const ids = await splitWith(agent, SPLIT);
+	const ids = await splitWith(agent, split);
 	await chaptersOnAtLoad(page);
 	const id = (title: string) => {
 		const v = ids.get(title);
@@ -106,6 +107,12 @@ const spinner = (page: Page) =>
 	page.getByRole("status", { name: "Searching files…" });
 const elsewhere = (page: Page) => page.getByTestId("find-elsewhere");
 const currentRow = (page: Page) => page.locator("tr[data-find-current]");
+/** A section's chapter card, by its chapter's id. */
+const sectionCard = (page: Page, id: string) =>
+	page.locator(`[data-testid="chapter-card"][data-section="${id}"]`);
+/** A section's fold toggle (its card's header button). */
+const foldToggle = (page: Page, id: string) =>
+	sectionCard(page, id).locator(":scope > header button[aria-expanded]");
 /** The count as shown: one of its two forms is hidden by width. */
 const VISIBLE = { useInnerText: true } as const;
 const counted = (at: number, of: number) =>
@@ -154,32 +161,33 @@ test("on a chapter's page Find counts the page's hits and the rest's; steps stay
 	await expectCounts(page, 1, 2, 2);
 	if (!isMobile)
 		await expect(elsewhere(page)).toHaveText("+2 elsewhere", VISIBLE);
-	// Steps go through the page's hits, wrapping, and never leave it.
+	// Steps go through the page's hits in its cards' order (b.ts, then
+	// a.ts), wrapping, and never leave it.
 	await box(page).press("Enter");
 	await expect(count(page)).toHaveText(counted(1, 2), VISIBLE);
-	await expect(
-		card(page, core, "src/a.ts").locator("tr[data-find-current]"),
-	).toBeVisible();
-	await box(page).press("Enter");
-	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
-	await box(page).press("Enter");
-	await expect(count(page)).toHaveText(counted(1, 2), VISIBLE);
-	await box(page).press("Enter");
-	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
 	await expect(
 		card(page, core, "src/b.ts").locator("tr[data-find-current]"),
 	).toBeVisible();
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(1, 2), VISIBLE);
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
+	await expect(
+		card(page, core, "src/a.ts").locator("tr[data-find-current]"),
+	).toBeVisible();
 	expect(params(page).chapter).toBe(core);
-	// The press: All, on b.ts's hit, renumbered among All's four.
+	// The press: All, on a.ts's line 3, renumbered among All's four.
 	await elsewhere(page).click();
 	await expect.poll(() => params(page).chapter).toBeUndefined();
-	await expect(count(page)).toHaveText(counted(3, 4), VISIBLE);
+	await expect(count(page)).toHaveText(counted(1, 4), VISIBLE);
 	await expect(elsewhere(page)).toHaveCount(0);
 	await expect(box(page)).toHaveValue("needle");
 	await expect(
-		fileSection(page, "src/b.ts").locator("tr[data-find-current]"),
+		fileSection(page, "src/a.ts").locator("tr[data-find-current]"),
 	).toBeVisible();
-	await expect(currentRow(page)).toContainText("beta 5 needle");
+	await expect(currentRow(page)).toContainText("alpha 3 needle");
 	// Back: Core's page, the search as it was.
 	await page.goBack();
 	await expect.poll(() => params(page).chapter).toBe(core);
@@ -275,5 +283,112 @@ test("phone: the button reads +N, is at least 40 px, and nothing scrolls sideway
 	await expectNoPageOverflow(page);
 	await elsewhere(page).click();
 	await expect.poll(() => params(page).chapter).toBeUndefined();
+	// The caret was on Core's first hit, b.ts's: All's third.
+	await expect(count(page)).toHaveText(counted(3, 4), VISIBLE);
+});
+
+test("a closed chapter opens folded: its hit counts here, and Enter unfolds the section onto it", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb }, [
+		CORE,
+		{ ...REST, closed: true },
+	]);
+	const rest = id("Rest");
+	await open(`chapter=${rest}`);
+	await expect(sectionCard(page, rest)).toHaveAttribute("data-folded", "true");
+	await openBar(page, isMobile);
+	await search(page, "30 needle");
+	await expect(count(page)).toHaveText(counted(1, 1), VISIBLE);
+	await expect(elsewhere(page)).toHaveCount(0);
+	await box(page).press("Enter");
+	await expect(sectionCard(page, rest)).not.toHaveAttribute("data-folded");
+	const current = card(page, rest, "src/a.ts").locator("tr[data-find-current]");
+	await expect(current).toBeInViewport();
+	await expect(current).toContainText("alpha 30 needle");
+	expect(params(page).chapter).toBe(rest);
+});
+
+test("a step to a hit in a section the reader folded unfolds it, and the top card when it hides the page", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	// Top has no rows of its own: folding its card hides both subchapters.
+	const { id, open } = await withSplit({ page, pr, agentCrb }, [
+		{
+			title: "Top",
+			chapters: [
+				{ ...CORE, title: "Sub1" },
+				{ ...REST, title: "Sub2" },
+			],
+		},
+	]);
+	const top = id("Top");
+	const sub2 = id("Sub2");
+	await open(`chapter=${top}`);
+	await openBar(page, isMobile);
+	await search(page, "needle");
+	// b.ts's 5, a.ts's 3 (Sub1), c.ts's 2, a.ts's 30 (Sub2).
 	await expect(count(page)).toHaveText(counted(1, 4), VISIBLE);
+	await expect(elsewhere(page)).toHaveCount(0);
+	await box(page).press("Enter");
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(2, 4), VISIBLE);
+	// The reader folds Sub2, which holds the next hit.
+	await foldToggle(page, sub2).click();
+	await expect(sectionCard(page, sub2)).toHaveAttribute("data-folded", "true");
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(3, 4), VISIBLE);
+	await expect(sectionCard(page, sub2)).not.toHaveAttribute("data-folded");
+	const inC = card(page, sub2, "src/c.ts").locator("tr[data-find-current]");
+	await expect(inC).toBeInViewport();
+	// The top card folded: the page shows no files.
+	await foldToggle(page, top).click();
+	await expect(sectionCard(page, top)).toHaveAttribute("data-folded", "true");
+	await expect(card(page, sub2, "src/a.ts")).toHaveCount(0);
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(counted(4, 4), VISIBLE);
+	await expect(sectionCard(page, top)).not.toHaveAttribute("data-folded");
+	const inA = card(page, sub2, "src/a.ts").locator("tr[data-find-current]");
+	await expect(inA).toBeInViewport();
+	await expect(inA).toContainText("alpha 30 needle");
+	expect(params(page).chapter).toBe(top);
+});
+
+test("while the split is on its way, the bar shows its spinner and no count, then the page's", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb });
+	let release = () => {};
+	const gate = new Promise<void>((r) => {
+		release = r;
+	});
+	let held = 0;
+	await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, async (route) => {
+		held += 1;
+		await gate;
+		await route.continue().catch(() => {});
+	});
+	await open(`chapter=${id("Core")}`);
+	await expect.poll(() => held).toBeGreaterThan(0);
+	await openBar(page, isMobile);
+	await box(page).fill("needle");
+	await expect(spinner(page)).toBeVisible();
+	await expect(count(page)).not.toHaveText(/0 of 0|0\/0/, VISIBLE);
+	await expect(elsewhere(page)).toHaveCount(0);
+	release();
+	await expect(spinner(page)).toHaveCount(0);
+	await expectCounts(page, 1, 2, 2);
+	await expect(elsewhere(page)).toHaveText(
+		isMobile ? "+2" : "+2 elsewhere",
+		VISIBLE,
+	);
 });

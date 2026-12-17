@@ -79,7 +79,8 @@ export interface Find {
 	step: (dir: 1 | -1, seen?: (hit: Hit) => boolean) => Hit | null;
 	/**
 	 * Leaving a chapter's page for All (CAR-537): the caret becomes the
-	 * hit it is on, else All's first hit, shown, and stays there while All
+	 * hit it is on, else All's first hit in the diff's files (an artifact's
+	 * only when no other), shown, and stays there while All
 	 * opens that hit's file. Returns that hit, or null with none at all.
 	 */
 	toAll: () => Hit | null;
@@ -456,8 +457,11 @@ export function useFind(opts: {
 	const toAll = useCallback((): Hit | null => {
 		const now = searchNow();
 		const caret = now.caret;
+		// With the caret on none: All's first hit in the diff's files, which
+		// a landing can open (an artifact's can't be landed on), else its first.
 		const hit =
 			(caret && now.shown.find((h) => samePos(h, caret.pos))) ??
+			now.shown.find((h) => !isArtifactIndex(h.index)) ??
 			now.shown[0] ??
 			null;
 		if (!hit) return null;

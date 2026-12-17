@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { heldJson } from "../../../../test/loading";
 import { quietFor } from "../../../../test/sleep";
+import { ARTIFACT_INDEX_BASE } from "../../../shared/artifacts";
 import type { DiffLine, FileHunks, FileView } from "../../../shared/types";
 import { hunksQuery } from "../../api";
 import { newQueryClient } from "../../queryClient";
@@ -1427,5 +1428,21 @@ describe("useFind on a chapter's page (CAR-537)", () => {
 		rerender({ files: files(), openIndex: 1 });
 		expect(result.current.page.caret).toEqual({ pos: at(0, 2), shown: true });
 		expect(result.current.page.count).toEqual({ at: 1, of: 3 });
+	});
+
+	it("with no hit on the page, toAll passes over an artifact's hits (listed first) for the diff's first", () => {
+		const art = file(ARTIFACT_INDEX_BASE, [], ["save notes"]);
+		const { result } = renderPage({
+			files: [art, ...files()],
+			openIndex: null,
+			shows: () => false,
+		});
+		search("save");
+		expect(result.current.page.elsewhere).toBe(4);
+		let hit: Hit | null = null;
+		act(() => {
+			hit = result.current.page.toAll();
+		});
+		expect(hit).toMatchObject(at(0, 2));
 	});
 });

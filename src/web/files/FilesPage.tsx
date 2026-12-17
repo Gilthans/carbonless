@@ -2199,7 +2199,23 @@ export function FilesPage() {
 		if (!hit) return;
 		// The page's steps reach only hits its cards draw (useFind's `shows`).
 		const card = cardOfHit(cards, hit);
-		if (card === undefined) return;
+		if (card === undefined) {
+			// The hits were listed at the last render; a file's hunks landing
+			// since can leave a context hit no card of this page answers for.
+			// On a chapter's page All shows it (the caret is on it already).
+			if (pageView) findElsewhere();
+			return;
+		}
+		// A hit in a folded section (a closed chapter starts folded) is the
+		// page's: its section unfolds, and the top card when that hides it.
+		const section = pageView?.cards.find((c) => c.id === card)?.section;
+		if (section != null && sectionHidden(section))
+			setFolds((f) => {
+				const over = new Map(f.page === page ? f.over : []);
+				over.set(section, false);
+				if (!ownSection && page !== null) over.set(page, false);
+				return { page, over };
+			});
 		const isOpen = openCard === card;
 		if (hit.side === "path" || hit.side === "oldPath") {
 			if (isOpen) scrollTo(card);

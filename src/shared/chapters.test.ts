@@ -31,6 +31,14 @@ describe("chaptersProblem", () => {
 				chapters: [chapter(1, { title: "\u202e\u200b\u2066 \u200f\u2069" })],
 			}),
 		).toBe("an empty title: 1 to 120 characters");
+		// Fillers, a soft hyphen, a variation selector, a tag: still nothing.
+		expect(
+			chaptersProblem({
+				chapters: [
+					chapter(1, { title: "\u3164\u00ad\ufe0f\u115f\u180b\u{e0041}" }),
+				],
+			}),
+		).toBe("an empty title: 1 to 120 characters");
 		expect(chaptersProblem({ flow: [{ step: "\u200b\ufeff" }] })).toBe(
 			"an empty flow step: 1 to 120 characters",
 		);

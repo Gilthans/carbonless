@@ -136,9 +136,8 @@ const quoted = (text: string): string =>
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
-/** Characters that draw nothing (beside what trim removes): DEL and C1 controls, zero-width, bidirectional, the byte-order mark. */
-const INVISIBLE =
-	/[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/** Characters that draw nothing (beside what trim removes): Unicode's default-ignorable ones (zero-width, bidirectional, variation selectors, tags, fillers…) and controls. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
 
 /** "a title of 121 characters: at most 120", or null. */
 function length(

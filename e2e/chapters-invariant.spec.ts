@@ -332,6 +332,19 @@ function chaptersRef(p: Pr, served: { env: NodeJS.ProcessEnv }) {
 	return { set, commit, actor: set.actor as string };
 }
 
+/** A valid `rows-placed` by the agent: gone.ts into `chapter`. */
+const moveGone = (f: Forge, chapter: string): Json =>
+	newEvent(
+		"rows-placed",
+		f.actor,
+		{
+			patchset: f.set.patchset,
+			moves: [{ chapter, files: [WHOLE["src/gone.ts"]] }],
+			agent: f.set.agent,
+		} as never,
+		"ai",
+	) as unknown as Json;
+
 /** A fresh chapter id (a lowercase ULID). */
 const newId = () =>
 	(
@@ -431,9 +444,23 @@ const ALL_ROWS = [
 	"src/gone.ts o1",
 	"src/gone.ts o2",
 ];
+/** The forged cases the phone runs too (the rest are chromium's: the walk doesn't depend on width). */
+const ON_PHONE = new Set([
+	"a row named in two chapters",
+	"a chapter with both files and subchapters",
+	"garbage: not JSON, JSON of the wrong shape, a 1 MB title",
+]);
 /** The valid split, untouched: the forged event was dropped whole. */
 const KEPT = { strip: ["Core", "Rest"], unplaced: [] };
 
+/**
+ * Two forgeries are guarded where they can fail, not here (this PR has
+ * one patch set, so no page could show them): a `chapters-carried` event
+ * by a human (src/server/review/events.test.ts, "carried must be by auto:
+ * human and ai ones are dropped and refused") and an event for a patch
+ * set the review lacks (src/server/chapters/fold.test.ts, "an event for a
+ * patch set the review lacks is skipped").
+ */
 const CASES: ForgedCase[] = [
 	{
 		name: "a row named in two chapters",
@@ -593,32 +620,6 @@ const CASES: ForgedCase[] = [
 		...KEPT,
 	},
 	{
-		name: "a chapters-carried event by a human",
-		lines: (f) => {
-			const [h] = (f.set.holds as Json[]) ?? [];
-			return [
-				{
-					...(newEvent(
-						"chapters-carried",
-						f.actor,
-						{
-							patchset: f.set.patchset,
-							from: f.set.patchset,
-							holds: [{ ...h, files: Object.values(WHOLE) }],
-						} as never,
-						"human",
-					) as unknown as Json),
-				},
-			];
-		},
-		...KEPT,
-	},
-	{
-		name: "an event for a patch set that doesn't exist",
-		lines: (f) => [wouldWin(f, "Nowhere", { patchset: newId() })],
-		...KEPT,
-	},
-	{
 		name: "a split that names no row at all",
 		lines: (f) => [setEvent(f, [chapter(newId(), "Empty")], [])],
 		strip: ["Empty"],
@@ -692,12 +693,26 @@ async function walk(
 		await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
 		expect(params(page).chapter, `${id}: the page is gone`).toBe(id);
 		await nothingReviewed(page, id);
+		// Find as the reader first sees the page (a closed chapter folded),
+		// then once every section is unfolded: "needle" is on every changed
+		// row once, so here is the page's rows, and the rest elsewhere.
+		const first = await findCounts(page, isMobile);
+		await page.getByTestId("find-box").press("Escape");
+		await expect(page.getByRole("search", { name: "Find in PR" })).toBeHidden();
+		// Afresh, as the walk reads every page (on a phone the first card's
+		// toggle went unanswered once the bar had closed).
+		await open(`chapter=${id}`);
+		await expect(chapterCard(page, 1)).toBeVisible();
 		const { rows } = await pageRows(page, id);
 		byPage.set(id, rows.sort());
 		const found = await findCounts(page, isMobile);
-		expect(found.here + found.elsewhere, `${id}: Find's here + elsewhere`).toBe(
-			ROWS,
-		);
+		for (const [when, n] of [
+			["folded", first],
+			["unfolded", found],
+		] as const) {
+			expect(n.here, `${id}: Find's here (${when})`).toBe(rows.length);
+			expect(n.here + n.elsewhere, `${id}: Find's here + elsewhere`).toBe(ROWS);
+		}
 	}
 	// Every changed row on exactly one page: none missing, none twice.
 	expect([...byPage.values()].flat().sort()).toEqual(git);
@@ -708,6 +723,10 @@ async function walk(
 test.describe("a forged split can't hide a line", () => {
 	for (const c of CASES) {
 		test(`forged: ${c.name}`, async ({ page, pr, agentCrb, isMobile }) => {
+			test.skip(
+				test.info().project.name === "phone" && !ON_PHONE.has(c.name),
+				"the phone runs three forged cases: two in two chapters, files and subchapters, garbage",
+			);
 			test.slow();
 			const problems: string[] = [];
 			page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
@@ -721,9 +740,14 @@ test.describe("a forged split can't hide a line", () => {
 			});
 			const before = await serverLines();
 			expect(before).toMatchObject({ total: ROWS, reviewed: 0, crossedOff: 0 });
-			await splitWith(agent, VALID);
+			const valid = await splitWith(agent, VALID);
 			const ref = chaptersRef(p, s.served);
 			ref.commit(c.lines(ref));
+			// Where the forged event is dropped, a valid one of the agent's on
+			// top (gone.ts from Rest to Core) proves the commit was read: unread,
+			// gone.ts stays on Rest; a forged set wrongly kept has other ids.
+			const dropped = c.strip === KEPT.strip;
+			if (dropped) ref.commit([moveGone(ref, valid.get("Core") ?? "")]);
 			await chaptersOnAtLoad(page);
 			await open();
 			// The strip: a valid split (the kept one) and Unplaced when it holds rows.
@@ -738,7 +762,16 @@ test.describe("a forged split can't hide a line", () => {
 			await expect(
 				strip(page).getByTestId("chapter-strip-unplaced"),
 			).toHaveCount(c.unplaced.length > 0 ? 1 : 0);
-			const { byPage } = await walk(page, p, open, isMobile);
+			const { ids, byPage } = await walk(page, p, open, isMobile);
+			if (dropped) {
+				const [core = "", rest = ""] = ids;
+				expect(byPage.get(core), "Core after the sentinel").toContain(
+					"src/gone.ts o1",
+				);
+				expect(byPage.get(rest), "Rest after the sentinel").not.toContain(
+					"src/gone.ts o1",
+				);
+			}
 			expect(byPage.get("unplaced"), c.name).toEqual([...c.unplaced].sort());
 			expect(await serverLines(), "the server's count").toEqual(before);
 			await expect(page.getByTestId("header-error")).toHaveCount(0);
@@ -752,7 +785,7 @@ test.describe("a forged split can't hide a line", () => {
 		agentCrb,
 	}) => {
 		let reads = 0;
-		await page.route(/\/chapters$/, (route) => {
+		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
 			reads += 1;
 			return route.continue();
 		});
