@@ -339,6 +339,7 @@ test("the agent's open: a line of the chapter's page opens its card there; a lin
 	page,
 	pr,
 	agentCrb,
+	isMobile,
 }) => {
 	const { s, agent, id, open } = await withSplit({ page, pr, agentCrb });
 	const core = id("Core");
@@ -372,6 +373,12 @@ test("the agent's open: a line of the chapter's page opens its card there; a lin
 	await openAlone(page, b);
 	await picked(b, "RIGHT", 5);
 	expect(params(page).chapter).toBe(core);
+	// A phone's full-screen drawer gives way to the code a link leads to:
+	// the chip opens it again for the second citation.
+	if (isMobile) {
+		await expect(reviewDrawer(page)).toBeHidden();
+		await agentChip(page).click();
+	}
 	await cites.nth(1).click();
 	await expect.poll(() => params(page).chapter).toBeUndefined();
 	const c = fileSection(page, "src/c.ts");
