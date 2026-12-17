@@ -105,6 +105,22 @@ export function captureAnchor(
 	return { el, selectors: selectorsOf(el), top: boxOf(el).top };
 }
 
+/**
+ * The row the reader is working on: the first diff row of the box (or
+ * row) that holds the focus, as a mark leaves it (CAR-537); null when the
+ * focus is outside `root` or on no row.
+ */
+export function focusedAnchor(root: ParentNode & Node): ScrollAnchor | null {
+	const f = document.activeElement;
+	if (!f || f === document.body || !root.contains(f)) return null;
+	const el =
+		f.closest("[data-file-index] [data-testid=diff-line]") ??
+		f.closest("tbody")?.querySelector("[data-testid=diff-line]") ??
+		null;
+	if (!el?.closest("[data-file-index]")) return null;
+	return { el, selectors: selectorsOf(el), top: boxOf(el).top };
+}
+
 /** Scrolls so the anchor is back at its viewport top; no-op if it's gone. */
 export function restoreAnchor(anchor: ScrollAnchor, root: ParentNode): void {
 	let el: Element | null = anchor.el.isConnected ? anchor.el : null;

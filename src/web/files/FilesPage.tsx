@@ -161,6 +161,7 @@ import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
 	captureAnchor,
+	focusedAnchor,
 	restoreAnchor,
 	type ScrollAnchor,
 } from "./scrollAnchor";
@@ -1320,6 +1321,13 @@ export function FilesPage() {
 	const ignoreWs = ignoreWhitespace.use();
 	/** Whether a part has something left, as the bar counts (chapters). */
 	const left = useMemo(() => partLeft(ignoreWs), [ignoreWs]);
+	// A read-only view (an earlier patch set) marks nothing: its foot goes
+	// to the next page in the split's order, never to Final Verdict as if
+	// everything were read (CAR-537).
+	const footLeft = useMemo(
+		() => (readOnly ? () => true : left),
+		[readOnly, left],
+	);
 	const invisibles = showInvisibles.use();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each setting switch.
 	useLayoutEffect(() => {
@@ -1352,6 +1360,30 @@ export function FilesPage() {
 		stripAnchor.current = null;
 		if (a && diffs.current) restoreAnchor(a, diffs.current);
 	}, [stripKey]);
+	// On a chapter's page, the snapshot or the comparison changing under
+	// the reader (a tick on the head's view starts its patch set: the view
+	// becomes the patch set's, the head's "new" rows above go) keeps the
+	// row being worked on where it is: the focused box's row, else the
+	// first row under the bar (CAR-537).
+	const viewKey =
+		page !== null ? `${data?.revision ?? ""}|${sinceView.asked}` : "";
+	const viewWas = useRef(viewKey);
+	const viewAnchor = useRef<ScrollAnchor | null>(null);
+	if (viewWas.current !== viewKey) {
+		const was = viewWas.current;
+		viewWas.current = viewKey;
+		const root = diffs.current;
+		viewAnchor.current =
+			root && active && was !== "" && viewKey !== "" && window.scrollY > 0
+				? (focusedAnchor(root) ?? captureAnchor(root, appHeader + pageSticky))
+				: null;
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under a chapter's page changes.
+	useLayoutEffect(() => {
+		const a = viewAnchor.current;
+		viewAnchor.current = null;
+		if (a && diffs.current) restoreAnchor(a, diffs.current);
+	}, [viewKey]);
 	/** The card just opened by a move-on (its key), ignoring marks until `until`. */
 	const [movedOn, setMovedOn] = useState<{
 		key: string;
@@ -2873,9 +2905,14 @@ export function FilesPage() {
 				file={file}
 				card={card}
 				part={part ?? undefined}
-				chapterOf={part ? chapterFns(file.index) : undefined}
-				chapterLabel={part ? chapterLabel : undefined}
-				onChapter={part ? onChapter : undefined}
+				// A part, or on All a file cut between chapters (its run chips).
+				chapterOf={
+					part || (model && model.partsOf(file.index).length > 1)
+						? chapterFns(file.index)
+						: undefined
+				}
+				chapterLabel={chapterLabel}
+				onChapter={onChapter}
 				extra={
 					model ? (
 						<FileChapterChips
@@ -3023,9 +3060,9 @@ export function FilesPage() {
 			)}
 			<div id="files-chapter-foot">
 				<ChapterFoot
-					next={footNext(model, nextUnread(model, page, left), unit)}
+					next={footNext(model, nextUnread(model, page, footLeft), unit)}
 					onNext={() => {
-						const next = nextUnread(model, page, left);
+						const next = nextUnread(model, page, footLeft);
 						if (next !== undefined) go(next);
 						else void navigate({ to: "/r/$id/verdict", params: { id } });
 					}}

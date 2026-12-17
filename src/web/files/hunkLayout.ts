@@ -39,7 +39,7 @@ export function piecesByFirstLine(
 }
 
 /** One run of a hunk as drawn: its rows, and side by side their layout. */
-interface LaidRun {
+export interface LaidRun {
 	key?: string;
 	lines: DiffLine[];
 	rows: DiffRow[];

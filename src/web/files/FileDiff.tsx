@@ -635,11 +635,11 @@ export function FileDiff(props: {
 	 * is the whole file, as without it.
 	 */
 	part?: FilePart;
-	/** With `part`: a changed row's chapter (DiffBody's). */
+	/** With `part`, or on All for a cut file (its run chips): a changed row's chapter (DiffBody's). */
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
-	/** With `part`: a chapter's number and title (DiffBody's). */
+	/** With `chapterOf`: a chapter's number and title (DiffBody's). */
 	chapterLabel?: (chapter: string) => { number?: string; title: string };
-	/** With `part`: a row that names a chapter opens it (DiffBody's). */
+	/** With `chapterOf`: a row or chip that names a chapter opens it (DiffBody's). */
 	onChapter?: (chapter: string, first: RunStart) => void;
 	revision: string;
 	unit: Unit;
@@ -1709,9 +1709,9 @@ export function FileDiff(props: {
 				onCrossOff={crossOff}
 				onMark={mark}
 				part={part}
-				chapterOf={part ? props.chapterOf : undefined}
-				chapterLabel={part ? props.chapterLabel : undefined}
-				onChapter={part ? props.onChapter : undefined}
+				chapterOf={props.chapterOf}
+				chapterLabel={props.chapterLabel}
+				onChapter={props.onChapter}
 				landing={props.landing}
 				threads={props.threads}
 				headSure={props.headSure}
