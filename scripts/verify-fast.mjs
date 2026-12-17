@@ -60,8 +60,8 @@ const E2E_MAP = [
 	],
 	// Review chapters' page (CAR-537): its pieces and their helpers.
 	[
-		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push)?\.(spec\.)?ts$/,
-		["chapters", "chapters-push"],
+		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push|-links)?\.(spec\.)?ts$/,
+		["chapters", "chapters-push", "chapters-links"],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.

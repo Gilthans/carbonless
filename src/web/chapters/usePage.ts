@@ -33,9 +33,48 @@ export interface PageChoice {
 	section: string | null;
 	/** The address named a chapter the split doesn't have: All, with the hint. */
 	gone: boolean;
-	/** Another page, as a history entry (Back and Forward move between pages). */
-	go(page: string | null, opts?: { section?: string; landing?: Address }): void;
+	/**
+	 * Another page, as a history entry (Back and Forward move between
+	 * pages); `landing`: a link to land on there (a line, a thread);
+	 * `replace`: in place of the entry shown (a link the page it named
+	 * doesn't show goes on to All as one entry).
+	 */
+	go(page: string | null, opts?: GoOptions): void;
 }
+
+/** Where `go` lands, and how. */
+export interface GoOptions {
+	section?: string;
+	landing?: Landing;
+	replace?: boolean;
+}
+
+/** A link's place on the page it goes to: a line, and a card to open there. */
+export type Landing = Address &
+	Pick<FilesSearch, "thread" | "conversation" | "message">;
+
+/**
+ * The chapter a link made now carries (spec "Addresses and links"): the
+ * one the Files page's address names, when it shows. The landing then
+ * stays on that page when one of its cards shows the line, else opens All.
+ */
+export function shownChapter(at: {
+	pathname: string;
+	search: unknown;
+}): string | undefined {
+	if (!/^\/r\/[^/]+\/files\/?$/.test(at.pathname)) return undefined;
+	return parseFilesSearch((at.search ?? {}) as Record<string, unknown>).chapter;
+}
+
+/** `search` with the shown chapter, unless it names one. */
+export const withShownChapter = <S extends FilesSearch>(
+	search: S,
+	at: { pathname: string; search: unknown } | undefined,
+): S => {
+	const chapter =
+		at && search.chapter === undefined ? shownChapter(at) : undefined;
+	return chapter === undefined ? search : { ...search, chapter };
+};
 
 /**
  * `active`: the page shows (usePageActive). While it doesn't, the address
@@ -138,10 +177,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	}, [hint, active]);
 
 	const go = useCallback(
-		(
-			page: string | null,
-			opts: { section?: string; landing?: Address } = {},
-		) => {
+		(page: string | null, opts: GoOptions = {}) => {
 			const chapter = opts.section ?? page ?? undefined;
 			kept.current = chapter ?? null;
 			setRestoring(null);
@@ -159,6 +195,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 					chapter,
 				}),
 				resetScroll: false,
+				...(opts.replace ? { replace: true } : {}),
 				// A landing is a link to land on (FilesPage); without one the
 				// page's own move.
 				...(opts.landing ? {} : { state: ownState() }),

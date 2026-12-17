@@ -5,6 +5,7 @@ import {
 } from "../../shared/agent";
 import type { ReviewThread } from "../../shared/types";
 import type { AgentPlaceable } from "../agent/placeable";
+import type { CardId } from "./cards";
 
 /** Who spoke last in a conversation: a person on GitHub, or the reviewer or the agent. */
 export type LastSpeaker =
@@ -22,6 +23,8 @@ export interface PanelRow {
 	path: string;
 	/** Its line there; null on a file, or where no line is known. */
 	line: number | null;
+	/** That line's side, when known (a chapter's page asks which card shows it). */
+	side?: "LEFT" | "RIGHT";
 	/** Its last activity (ISO). */
 	at: string;
 	resolved: boolean;
@@ -124,6 +127,18 @@ const lineOf = (
 	anchor: { line: number } | null,
 ): number | null => (subject === "file" || !anchor ? null : anchor.line);
 
+/** A shown thread's place: its path, its last line and that line's side. */
+const placeAt = (
+	path: string,
+	subject: "line" | "file",
+	anchor: { line: number; side: "LEFT" | "RIGHT" } | null,
+): { path: string; line: number | null; side?: "LEFT" | "RIGHT" } => {
+	const line = lineOf(subject, anchor);
+	return line === null || !anchor
+		? { path, line }
+		: { path, line, side: anchor.side };
+};
+
 /**
  * Where a GitHub thread is: where it shows in the viewed snapshot
  * (`shown`, by id: shownThreads), else where it was made.
@@ -131,10 +146,12 @@ const lineOf = (
 function githubPlace(
 	t: ReviewThread,
 	shown: ReadonlyMap<string, ReviewThread>,
-): { path: string; line: number | null } {
+): { path: string; line: number | null; side?: "LEFT" | "RIGHT" } {
 	const s = shown.get(t.id);
-	if (s) return { path: s.path, line: lineOf(s.subject, s.anchor) };
-	return { path: t.path, line: t.line };
+	if (s) return placeAt(s.path, s.subject, s.anchor);
+	return t.line !== null && t.anchor
+		? { path: t.path, line: t.line, side: t.anchor.side }
+		: { path: t.path, line: t.line };
 }
 
 /** The PR's review threads as rows, every one (resolved too), unsorted. */
@@ -172,12 +189,16 @@ export function githubRows(
 }
 
 /** Where an agent thread was asked. */
-function askedPlace(t: SpanAgentThread): { path: string; line: number | null } {
+function askedPlace(t: SpanAgentThread): {
+	path: string;
+	line: number | null;
+	side?: "LEFT" | "RIGHT";
+} {
 	const a = t.anchor;
-	return {
-		path: a.path,
-		line: a.subject === "file" || a.line === undefined ? null : a.line,
-	};
+	if (a.subject === "file" || a.line === undefined) {
+		return { path: a.path, line: null };
+	}
+	return { path: a.path, line: a.line, side: a.side ?? "RIGHT" };
 }
 
 /**
@@ -203,7 +224,7 @@ export function agentRows(
 		const place = onGithub
 			? githubPlace(onGithub, new Map([[onGithub.id, onGithub]]))
 			: p
-				? { path: p.path, line: lineOf(p.subject, p.anchor) }
+				? placeAt(p.path, p.subject, p.anchor)
 				: askedPlace(t);
 		// On a GitHub thread: that thread's card, its conversation open.
 		const focus =
@@ -327,6 +348,16 @@ export interface FocusWorld {
 	agentAfter: ReadonlySet<string>;
 	/** The placements are still on their way: a card may yet show anywhere. */
 	pending: boolean;
+	/**
+	 * On a chapter's page (CAR-537): the card that shows a file's line (its
+	 * first card without one), undefined when the page shows none
+	 * (PageCards.cardFor). Absent on All: each file is its own card.
+	 */
+	cardFor?: (
+		index: number,
+		side?: "LEFT" | "RIGHT",
+		line?: number,
+	) => CardId | undefined;
 }
 
 /**
@@ -338,6 +369,13 @@ export interface FocusPlan {
 	open: number | null;
 	unhide: boolean;
 	request: PanelRow["focus"] | null;
+	/** On a chapter's page: the card that shows the row's line. */
+	card?: CardId;
+	/**
+	 * On a chapter's page that shows nothing of the row's line: All opens
+	 * at it (spec "Addresses and links"); nothing opens here.
+	 */
+	all?: true;
 }
 
 export function focusPlan(row: PanelRow, w: FocusWorld): FocusPlan {
@@ -347,7 +385,15 @@ export function focusPlan(row: PanelRow, w: FocusWorld): FocusPlan {
 	if (after.has(row.focus.id)) return { ...none, request: row.focus };
 	const file = w.fileOf(row.path);
 	if (file !== undefined) {
-		return { open: file, unhide: w.hidden(file), request: row.focus };
+		const plan = { open: file, unhide: w.hidden(file), request: row.focus };
+		if (!w.cardFor) return plan;
+		const card =
+			row.line === null
+				? w.cardFor(file)
+				: w.cardFor(file, row.side ?? "RIGHT", row.line);
+		return card === undefined
+			? { ...none, request: row.focus, all: true }
+			: { ...plan, card };
 	}
 	return w.pending ? { ...none, request: row.focus } : none;
 }

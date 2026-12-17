@@ -339,11 +339,6 @@ test.describe("on crb's own serve", () => {
 		await chapterItem(page, 1).click();
 		const a = card(page, core, "src/a.ts");
 		await expect(a.getByTestId("file-chapter-scissors")).toBeVisible();
-		// The page has opened its first unread card (b.ts) first.
-		await expect(cardToggle(card(page, core, "src/b.ts"))).toHaveAttribute(
-			"aria-expanded",
-			"true",
-		);
 		await cardToggle(a).click();
 		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
 		await expect(elsewhereRow(a)).toHaveAccessibleName(
@@ -1432,11 +1427,6 @@ test.describe("on crb's own serve", () => {
 		const sub = id(ids, "Sub");
 		await open(`chapter=${first}`);
 		await expect(chapterCard(page, 2)).toBeVisible();
-		// The page has opened its first unread card (b.ts) first: a pick
-		// made before that frame would be overridden by it.
-		await expect(
-			cardToggle(card(page, id(ids, "Base"), "src/b.ts")),
-		).toHaveAttribute("aria-expanded", "true");
 		const small: string[] = [];
 		const measure = async (what: string, el: Locator) => {
 			const n = await el.count();
