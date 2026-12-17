@@ -28,6 +28,7 @@ import {
 	marksReady,
 	marksStored,
 	progress,
+	setSwitch,
 	tapFilesButton,
 	unitPicker,
 } from "./files-ui";
@@ -379,6 +380,46 @@ test.describe("on crb's own serve", () => {
 		await expect(boxes).toHaveCount(2);
 		await expect(boxes.nth(0)).toBeChecked();
 		await expect(boxes.nth(1)).not.toBeChecked();
+	});
+
+	test("Advanced on: a selection on a chapter's page offers no Split cluster (the page draws no layout); the same one on All does", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.skip(
+			test.info().project.name === "phone",
+			"the bar's offer, not its layout",
+		);
+		const { ids } = await withSplit({ page, pr, agentCrb }, TWO);
+		await setSwitch(page, "Enable Advanced Features", true);
+		const bar = page.getByTestId("selection-bar");
+		const scissors = bar.getByRole("button", { name: "Split cluster" });
+		const number5 = (section: Locator) =>
+			section
+				.locator('tr[data-testid="diff-line"][data-new-no="5"]')
+				.getByTestId("new")
+				.first();
+		const pick5 = async (section: Locator) => {
+			await number5(section).click();
+			await expect(section.locator("tr[data-picked]")).toHaveCount(1);
+			await expect(bar.getByRole("button", { name: "Comment" })).toBeVisible();
+		};
+		await chapterItem(page, 1).click();
+		const b = card(page, id(ids, "Core"), "src/b.ts");
+		await cardToggle(b).click();
+		await pick5(b);
+		await expect(scissors).toHaveCount(0);
+		// A click on the line alone lets it go: All's pick starts afresh.
+		await number5(b).click();
+		await expect(b.locator("tr[data-picked]")).toHaveCount(0);
+		await strip(page).getByTestId("chapter-strip-all").click();
+		await expect(page).not.toHaveURL(/chapter=/);
+		const all = fileSection(page, "src/b.ts");
+		await cardToggle(all).click();
+		await expect(cardToggle(all)).toHaveAttribute("aria-expanded", "true");
+		await pick5(all);
+		await expect(scissors).toBeVisible();
 	});
 
 	test("one file in two subchapters of a page: two cards, opening one leaves the other closed", async ({

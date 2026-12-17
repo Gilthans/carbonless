@@ -83,6 +83,9 @@ export function pageCards(
 		if (list) list.push(c);
 		else byFile.set(c.index, [c]);
 	}
+	// A hunk's chapters, by file index and the hunk's extent: the first ask
+	// walks the hunk, later ones read this (rebuilt with the model).
+	const hunkOwners = new Map<string, Set<string>>();
 	return {
 		cards,
 		cardFor(index, side, line) {
@@ -108,17 +111,24 @@ export function pageCards(
 				return line >= start && line < start + count;
 			});
 			if (!hunk) return undefined;
-			const owners = new Set<string>();
-			for (const [s, start, count] of [
-				["old", hunk.oldStart, hunk.oldCount],
-				["new", hunk.newStart, hunk.newCount],
-			] as const) {
-				for (let n = start; n < start + count; n++) {
-					const o = model.chapterOf(index, s, n);
-					if (o !== undefined) owners.add(o);
+			// The chapters a hunk shows, walked once per hunk (Find asks
+			// this for every hit on an unchanged line, twice per search).
+			const key = `${index}:${hunk.oldStart},${hunk.oldCount}:${hunk.newStart},${hunk.newCount}`;
+			let owners = hunkOwners.get(key);
+			if (!owners) {
+				owners = new Set<string>();
+				for (const [s, start, count] of [
+					["old", hunk.oldStart, hunk.oldCount],
+					["new", hunk.newStart, hunk.newCount],
+				] as const) {
+					for (let n = start; n < start + count; n++) {
+						const o = model.chapterOf(index, s, n);
+						if (o !== undefined) owners.add(o);
+					}
 				}
+				hunkOwners.set(key, owners);
 			}
-			return list.find((c) => c.part && owners.has(c.part.chapter))?.id;
+			return list.find((c) => c.part && owners?.has(c.part.chapter))?.id;
 		},
 		fileOf: (card) => byId.get(card)?.index,
 	};

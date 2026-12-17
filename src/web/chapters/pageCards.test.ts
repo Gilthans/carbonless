@@ -114,6 +114,28 @@ describe("pageCards", () => {
 		expect(page.cardFor(0, "RIGHT", 8)).toBe(`${A1}:0`);
 	});
 
+	it("many asks on unchanged lines of one hunk walk the hunk once", () => {
+		const m = model();
+		let calls = 0;
+		const counted = {
+			...m,
+			chapterOf: (...args: Parameters<typeof m.chapterOf>) => {
+				calls++;
+				return m.chapterOf(...args);
+			},
+		};
+		const page = pageCards(counted, A, files(), hunksOf);
+		const hunk = HUNKS[1];
+		if (!hunk) throw new Error("no hunk");
+		const walk = hunk.oldCount + hunk.newCount;
+		for (let i = 0; i < 10; i++) {
+			expect(page.cardFor(0, "RIGHT", 29)).toBe(`${A2}:0`);
+			expect(page.cardFor(0, "LEFT", 28)).toBe(`${A2}:0`);
+		}
+		// Each ask asks for its own line once; the hunk is walked once.
+		expect(calls).toBe(20 + walk);
+	});
+
 	it("Unplaced's page has its own cards, named by UNPLACED", () => {
 		const page = pageCards(model(), UNPLACED, files());
 		expect(page.cards.map((c) => c.id)).toEqual([`${UNPLACED}:2`]);

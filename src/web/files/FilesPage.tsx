@@ -3813,6 +3813,7 @@ export function FilesPage() {
 												readOnly={readOnly}
 												revision={data.revision}
 												since={since !== null}
+												chapterPage={page !== null}
 												earlier={
 													since === null
 														? undefined

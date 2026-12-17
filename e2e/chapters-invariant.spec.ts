@@ -444,11 +444,14 @@ const ALL_ROWS = [
 	"src/gone.ts o1",
 	"src/gone.ts o2",
 ];
-/** The forged cases the phone runs too (the rest are chromium's: the walk doesn't depend on width). */
+/** The test of every case whose forged event is dropped, together. */
+const ALL_DROPPED =
+	"every event the server can't read, one after another, then a valid one";
+/** The forged tests the phone runs too (the rest are chromium's: the walk doesn't depend on width). */
 const ON_PHONE = new Set([
 	"a row named in two chapters",
 	"a chapter with both files and subchapters",
-	"garbage: not JSON, JSON of the wrong shape, a 1 MB title",
+	ALL_DROPPED,
 ]);
 /** The valid split, untouched: the forged event was dropped whole. */
 const KEPT = { strip: ["Core", "Rest"], unplaced: [] };
@@ -608,7 +611,7 @@ const CASES: ForgedCase[] = [
 	},
 	{
 		name: "a title of only bidi and zero-width characters",
-		lines: (f) => [wouldWin(f, "‮​⁦‏⁩‬")],
+		lines: (f) => [wouldWin(f, "\u202E\u200B\u2066\u200F\u2069\u202C")],
 		...KEPT,
 	},
 	{
@@ -729,64 +732,103 @@ async function walk(
 	return { ids, byPage };
 }
 
-test.describe("a forged split can't hide a line", () => {
-	for (const c of CASES) {
-		test(`forged: ${c.name}`, async ({ page, pr, agentCrb, isMobile }) => {
-			test.skip(
-				test.info().project.name === "phone" && !ON_PHONE.has(c.name),
-				"the phone runs three forged cases: two in two chapters, files and subchapters, garbage",
-			);
-			test.slow();
-			const problems: string[] = [];
-			page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
-			page.on("console", (m) => {
-				if (m.type() === "error") problems.push(`console: ${m.text()}`);
-			});
-			const { p, s, open, agent, serverLines } = await opened({
-				page,
-				pr,
-				agentCrb,
-			});
-			const before = await serverLines();
-			expect(before).toMatchObject({ total: ROWS, reviewed: 0, crossedOff: 0 });
-			const valid = await splitWith(agent, VALID);
-			const ref = chaptersRef(p, s.served);
-			ref.commit(c.lines(ref));
-			// Where the forged event is dropped, a valid one of the agent's on
-			// top (gone.ts from Rest to Core) proves the commit was read: unread,
-			// gone.ts stays on Rest; a forged set wrongly kept has other ids.
-			const dropped = c.strip === KEPT.strip;
-			if (dropped) ref.commit([moveGone(ref, valid.get("Core") ?? "")]);
-			await chaptersOnAtLoad(page);
-			await open();
-			// The strip: a valid split (the kept one) and Unplaced when it holds rows.
-			await expect(chapterItem(page, 1)).toBeVisible();
-			const names = await strip(page)
-				.getByTestId("chapter-strip-item")
-				.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-			expect(
-				names.map((n) => n?.replace(/, (0% reviewed|nothing to read)$/, "")),
-				c.name,
-			).toEqual(c.strip.map((t, i) => `${i + 1} ${t}`));
-			await expect(
-				strip(page).getByTestId("chapter-strip-unplaced"),
-			).toHaveCount(c.unplaced.length > 0 ? 1 : 0);
-			const { ids, byPage } = await walk(page, p, open, isMobile);
-			if (dropped) {
-				const [core = "", rest = ""] = ids;
-				expect(byPage.get(core), "Core after the sentinel").toContain(
-					"src/gone.ts o1",
-				);
-				expect(byPage.get(rest), "Rest after the sentinel").not.toContain(
-					"src/gone.ts o1",
-				);
-			}
-			expect(byPage.get("unplaced"), c.name).toEqual([...c.unplaced].sort());
-			expect(await serverLines(), "the server's count").toEqual(before);
-			await expect(page.getByTestId("header-error")).toHaveCount(0);
-			expect(problems, c.name).toEqual([]);
-		});
+/**
+ * Commits a forgery on top of the valid split, opens the page and walks
+ * it: the strip and Unplaced are `expected`'s. `dropped`: the forgery is
+ * dropped whole, and a valid event of the agent's on top (gone.ts from
+ * Rest to Core) proves the commits were read: unread, gone.ts stays on
+ * Rest; a forged set wrongly kept has other ids, and shows by its title.
+ */
+async function forged(
+	{
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}: Pick<Fixtures, "page" | "pr" | "agentCrb" | "isMobile">,
+	name: string,
+	forge: (ref: ReturnType<typeof chaptersRef>) => void,
+	expected: Pick<ForgedCase, "strip" | "unplaced">,
+	dropped: boolean,
+) {
+	test.skip(
+		test.info().project.name === "phone" && !ON_PHONE.has(name),
+		"the phone runs three forged tests: two in two chapters, files and subchapters, every dropped one",
+	);
+	test.slow();
+	const problems: string[] = [];
+	page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+	page.on("console", (m) => {
+		if (m.type() === "error") problems.push(`console: ${m.text()}`);
+	});
+	const { p, s, open, agent, serverLines } = await opened({
+		page,
+		pr,
+		agentCrb,
+	});
+	const before = await serverLines();
+	expect(before).toMatchObject({ total: ROWS, reviewed: 0, crossedOff: 0 });
+	const valid = await splitWith(agent, VALID);
+	const ref = chaptersRef(p, s.served);
+	forge(ref);
+	if (dropped) ref.commit([moveGone(ref, valid.get("Core") ?? "")]);
+	await chaptersOnAtLoad(page);
+	await open();
+	// The strip: a valid split (the kept one) and Unplaced when it holds
+	// rows. A forged set wrongly kept shows its title here.
+	await expect(chapterItem(page, 1)).toBeVisible();
+	const names = await strip(page)
+		.getByTestId("chapter-strip-item")
+		.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+	expect(
+		names.map((n) => n?.replace(/, (0% reviewed|nothing to read)$/, "")),
+		`${name}: the strip (a forged title here got through)`,
+	).toEqual(expected.strip.map((t, i) => `${i + 1} ${t}`));
+	await expect(strip(page).getByTestId("chapter-strip-unplaced")).toHaveCount(
+		expected.unplaced.length > 0 ? 1 : 0,
+	);
+	const { ids, byPage } = await walk(page, p, open, isMobile);
+	if (dropped) {
+		const [core = "", rest = ""] = ids;
+		expect(byPage.get(core), "Core after the sentinel").toContain(
+			"src/gone.ts o1",
+		);
+		expect(byPage.get(rest), "Rest after the sentinel").not.toContain(
+			"src/gone.ts o1",
+		);
 	}
+	expect(byPage.get("unplaced"), name).toEqual([...expected.unplaced].sort());
+	expect(await serverLines(), "the server's count").toEqual(before);
+	await expect(page.getByTestId("header-error")).toHaveCount(0);
+	expect(problems, name).toEqual([]);
+}
+
+test.describe("a forged split can't hide a line", () => {
+	// A forged split that is kept, each its own pages.
+	for (const c of CASES.filter((c) => c.strip !== KEPT.strip)) {
+		test(`forged: ${c.name}`, ({ page, pr, agentCrb, isMobile }) =>
+			forged(
+				{ page, pr, agentCrb, isMobile },
+				c.name,
+				(ref) => ref.commit(c.lines(ref)),
+				c,
+				false,
+			));
+	}
+	// The dropped ones all end on the valid split's pages: one walk, each
+	// forgery its own commit, in the table's order.
+	test(`forged: ${ALL_DROPPED}`, ({ page, pr, agentCrb, isMobile }) =>
+		forged(
+			{ page, pr, agentCrb, isMobile },
+			ALL_DROPPED,
+			(ref) => {
+				for (const c of CASES.filter((c) => c.strip === KEPT.strip)) {
+					ref.commit(c.lines(ref));
+				}
+			},
+			KEPT,
+			true,
+		));
 
 	test("with the switch off the page is the same as with no ref, and the chapters are never read", async ({
 		page,

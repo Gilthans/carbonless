@@ -756,7 +756,10 @@ export function FileDiff(props: {
 	// part reads these, never the pieces as sent. Not again on a mark: the
 	// keys stand for the clusters' lines.
 	const sentPart = props.since === undefined ? props.part : undefined;
-	const partClusterKeys = file.clusters.map((c) => c.key).join("\n");
+	// Only a card that shows a part pays for its clusters' keys.
+	const partClusterKeys = sentPart
+		? file.clusters.map((c) => c.key).join("\n")
+		: "";
 	const partClusters = useRef(file.clusters);
 	partClusters.current = file.clusters;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `partClusterKeys` stands for the clusters' lines (read through the ref).
