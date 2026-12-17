@@ -2,12 +2,21 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./agent-ui";
 import {
 	card,
+	cardToggle,
 	chaptersOnAtLoad,
 	joinAgent,
 	type SplitChapter,
 	splitWith,
 } from "./chapters-ui";
-import { expectNoPageOverflow, fileSection, progress } from "./files-ui";
+import {
+	clicksReady,
+	expectNoPageOverflow,
+	fileAction,
+	fileActionButton,
+	fileSection,
+	marksReady,
+	progress,
+} from "./files-ui";
 import { installClock, reviewPage } from "./fixtures";
 
 /**
@@ -76,9 +85,10 @@ type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	split: SplitChapter[] = SPLIT,
+	repo: Parameters<Fixtures["pr"]>[0] = fixture,
 ) {
 	await installClock(page);
-	await pr(fixture);
+	await pr(repo);
 	const s = await agentCrb({ spawn: false });
 	await page.goto(reviewPage(s.url, "files"));
 	await expect(progress(page)).toBeVisible();
@@ -391,4 +401,82 @@ test("while the split is on its way, the bar shows its spinner and no count, the
 		isMobile ? "+2" : "+2 elsewhere",
 		VISIBLE,
 	);
+});
+
+test("a file on two cards of a page: Mark remaining finishes the first, the second opens, and Enter goes to the second's hit, the first staying closed", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	// a.ts's lines 3, 5 and 7 are First's card, its lines 30 and 35
+	// Second's: both sections of Core's page.
+	const repo = {
+		base: { "src/a.ts": text(A), "src/b.ts": text(B) },
+		files: [
+			{
+				message: "needles",
+				files: {
+					"src/a.ts": edit(A, {
+						3: "alpha 3 needle",
+						5: "alpha 5 needle",
+						7: "alpha 7 needle",
+						30: "alpha 30 needle",
+						35: "alpha 35 needle",
+					}),
+					"src/b.ts": edit(B, { 5: "beta 5 v1" }),
+				},
+			},
+		],
+	};
+	const { id, open } = await withSplit(
+		{ page, pr, agentCrb },
+		[
+			{
+				title: "Core",
+				chapters: [
+					{
+						title: "First",
+						files: [{ path: "src/a.ts", old: [[3, 7]], new: [[3, 7]] }],
+					},
+					{ title: "Second", files: [{ path: "src/a.ts", rest: true }] },
+				],
+			},
+			{ title: "Rest", files: [{ path: "src/b.ts", whole: true }] },
+		],
+		repo,
+	);
+	await open(`chapter=${id("Core")}`);
+	const first = card(page, id("First"), "src/a.ts");
+	const second = card(page, id("Second"), "src/a.ts");
+	// The arrival opens the page's first unread card: First's.
+	await expect(cardToggle(first)).toHaveAttribute("aria-expanded", "true");
+	await openBar(page, isMobile);
+	await search(page, "needle");
+	await expect(count(page)).toHaveText(counted(1, 5), VISIBLE);
+	// On one of First's hits before its last (the step passes over one
+	// already in view).
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(/^[12]( of |\/)5$/, VISIBLE);
+	await expect(first.locator("tr[data-find-current]")).toContainText(
+		/alpha [35] needle/,
+	);
+	// First finishes: the page moves on to Second, the same file.
+	await marksReady(page, first);
+	const mark = fileActionButton(first, "Mark remaining reviewed");
+	await clicksReady(page, mark);
+	await fileAction(first, "Mark remaining reviewed");
+	await expect(cardToggle(second)).toHaveAttribute("aria-expanded", "true");
+	await expect(cardToggle(first)).toHaveAttribute("aria-expanded", "false");
+	// The caret is at Second's start: its first hit painted current.
+	await expect(second.locator("tr[data-find-current]")).toContainText(
+		"alpha 30 needle",
+	);
+	// Enter: a hit of Second's (past the one in view), never First's again.
+	await box(page).press("Enter");
+	await expect(count(page)).toHaveText(/^[45]( of |\/)5$/, VISIBLE);
+	await expect(second.locator("tr[data-find-current]")).toContainText(
+		/alpha 3[05] needle/,
+	);
+	await expect(cardToggle(first)).toHaveAttribute("aria-expanded", "false");
 });

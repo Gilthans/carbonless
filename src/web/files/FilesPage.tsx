@@ -1540,13 +1540,21 @@ export function FilesPage() {
 			return;
 		}
 		setOpenOnArrival(null);
+		// On a chapter's page (also one waiting for the new comparison's
+		// split): a landing on the file, which waits for the split and opens
+		// the page's card that shows it, else All on it (a gone chapter:
+		// All with the hint).
+		if (choice.page !== null) {
+			landingNext.current = {
+				search: { path: openOnArrival.path },
+				fromOutside: false,
+			};
+			setPendingSeq((n) => n + 1);
+			return;
+		}
 		const file = landingFile(data.files, { path: openOnArrival.path });
 		const card = file ? cards.cardFor(file.index) : undefined;
 		if (card !== undefined) openAlone(card, false);
-		// A file the chapter's page doesn't show: All, opened on it.
-		else if (file && page !== null) {
-			choice.go(null, { landing: { path: file.path }, replace: true });
-		}
 	}, [openOnArrival, data]);
 	/** A card picked (its file in the tree): open it alone and bring its header to the top. */
 	const select = (card: CardId) => {
@@ -1774,6 +1782,8 @@ export function FilesPage() {
 		seq: number;
 		key: string;
 		page: string | null;
+		/** The chapter the address named then. */
+		named: string | undefined;
 	} | null>(null);
 	const [hunksFor, setHunksFor] = useState<number | null>(null);
 	// The navigation last seen on this route, and the one waiting to land
@@ -1841,9 +1851,20 @@ export function FilesPage() {
 		// A chapter's page lands once its split is in: its cards say where.
 		if (pageWaits) return;
 		// The reader went to another page while the landing read the file's
-		// hunks: their page stands, the landing goes, its arrival runs.
+		// hunks: their page stands, the landing goes, its arrival runs. A
+		// page the split changed (the chapter gone: All) is no move of
+		// theirs: the landing lands there.
 		const waited = hunksWait.current;
-		if (waited && waited.seq === pendingSeq && waited.page !== page) {
+		const namedNow = parseFilesSearch(
+			router.latestLocation.search as Record<string, unknown>,
+		).chapter;
+		if (
+			waited &&
+			waited.seq === pendingSeq &&
+			waited.page !== page &&
+			namedNow !== waited.named &&
+			!(choice.gone && namedNow === undefined)
+		) {
 			hunksWait.current = null;
 			setHunksFor(null);
 			landingNext.current = null;
@@ -1890,7 +1911,14 @@ export function FilesPage() {
 			const key = `${pendingSeq}:${JSON.stringify(query.queryKey)}`;
 			if (landingClient.getQueryData(query.queryKey) === undefined) {
 				if (hunksWait.current?.key !== key) {
-					hunksWait.current = { seq: pendingSeq, key, page };
+					hunksWait.current = {
+						seq: pendingSeq,
+						key,
+						page,
+						named: parseFilesSearch(
+							router.latestLocation.search as Record<string, unknown>,
+						).chapter,
+					};
 					setHunksFor(target.file.index);
 					const again = () => setResolvedTick((n) => n + 1);
 					landingClient.fetchQuery(query).then(again, again);
@@ -2163,6 +2191,8 @@ export function FilesPage() {
 					? Number.POSITIVE_INFINITY
 					: (place.get(card) ?? Number.POSITIVE_INFINITY);
 			},
+			placeOf: (card: CardId | null) =>
+				card === null ? null : (place.get(card) ?? null),
 		};
 	}, [pageView]);
 	const find = useFind({
@@ -2171,6 +2201,8 @@ export function FilesPage() {
 		rank: findOnPage?.rank,
 		files: findFiles,
 		openIndex,
+		// A file can be on two cards of a page: Find follows the open card.
+		openPlace: findOnPage?.placeOf(openCard),
 		active,
 		onStale: refetchReview,
 		// The since view searches what it shows: the interdiff.

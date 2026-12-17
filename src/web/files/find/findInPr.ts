@@ -457,6 +457,17 @@ export interface Caret {
 	 * before that file's end instead (caretAfterOpen, CAR-298).
 	 */
 	opened?: number;
+	/**
+	 * On a chapter's page, where a file can be on two cards: the opened
+	 * card's place in the page's reading order (its hits' `rank`).
+	 */
+	openedAt?: number;
+}
+
+/** A chapter page's card opened (caretAfterOpen): its place, and each hit's. */
+export interface OpenedCard {
+	place: number;
+	rank: (hit: HitPos) => number;
 }
 
 const posOf = (h: Hit): HitPos => ({
@@ -493,14 +504,24 @@ export function caretAfterTyping(
  * The caret once the reviewer opens file `index` (CAR-298): at the file's
  * start, between hits. Unshown on the hit Next goes to (the file's first,
  * else the next file's, wrapping: caretAfterTyping's), and remembering the
- * file, so Previous goes to the last hit at or before its end. Null
- * without hits.
+ * file, so Previous goes to the last hit at or before its end. With
+ * `card` (a chapter's page, CAR-537) the same at that card's start, by
+ * `rank`, and Previous to that card's last hit. Null without hits.
  */
 export function caretAfterOpen(
 	hits: readonly Hit[],
 	order: readonly number[],
 	index: number,
+	card?: OpenedCard,
 ): Caret | null {
+	if (card) {
+		// The page's hits are in its reading order: the card's first, else
+		// the next card's, wrapping.
+		const hit = hits.find((h) => card.rank(h) >= card.place) ?? hits[0];
+		return hit
+			? { pos: posOf(hit), shown: false, opened: index, openedAt: card.place }
+			: null;
+	}
 	const next = caretAfterTyping(hits, order, index);
 	return next && { ...next, opened: index };
 }
@@ -519,6 +540,7 @@ export function stepCaret(
 	caret: Caret | null,
 	dir: 1 | -1,
 	seen = false,
+	rank?: (hit: HitPos) => number,
 ): Caret | null {
 	if (!caret || hits.length === 0) return null;
 	if (!caret.shown && caret.opened !== undefined) {
@@ -530,9 +552,15 @@ export function stepCaret(
 		});
 		if (dir === 1)
 			return seen && at >= 0 ? past(at) : { pos: caret.pos, shown: true };
+		// The opened card's hits on a chapter's page, else the file's.
+		const openedAt = caret.openedAt;
+		const inOpened =
+			openedAt !== undefined && rank
+				? (h: Hit) => rank(h) === openedAt
+				: (h: Hit) => h.index === caret.opened;
 		let last = -1;
 		for (let i = hits.length - 1; i >= 0; i--)
-			if ((hits[i] as Hit).index === caret.opened) {
+			if (inOpened(hits[i] as Hit)) {
 				last = i;
 				break;
 			}

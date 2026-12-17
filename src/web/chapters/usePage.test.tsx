@@ -358,6 +358,38 @@ describe("usePage", () => {
 		expect(chapterIn(router)).toBeUndefined();
 	});
 
+	it("the switch is not a tab: turned on again it shows the address's page, never a chapter a link dropped meanwhile", async () => {
+		// FilesPage's call: inactive while the switch is off.
+		const router = await setup(`/r/RV1/files?chapter=${A}&ps=2`, ready());
+		expect(choice.page).toBe(A);
+		set({ chapters: { kind: "off" }, active: false });
+		await settle();
+		// A link followed with the switch off: it carries no chapter.
+		await act(() =>
+			router.navigate({
+				to: "/r/$id/files",
+				params: { id: "RV1" },
+				search: { ps: 2 },
+			}),
+		);
+		set({ chapters: ready(), active: true });
+		await settle();
+		expect(chapterIn(router)).toBeUndefined();
+		expect(page()).toEqual({ page: null, section: null, gone: false });
+		// The address naming it while off: the switch on shows it.
+		set({ chapters: { kind: "off" }, active: false });
+		await act(() =>
+			router.navigate({
+				to: "/r/$id/files",
+				params: { id: "RV1" },
+				search: { ps: 2, chapter: A },
+			}),
+		);
+		set({ chapters: ready(), active: true });
+		await settle();
+		expect(page()).toEqual({ page: A, section: null, gone: false });
+	});
+
 	it("switching patch sets keeps the chapter (the comparison's write spreads the rest)", async () => {
 		const router = await setup(`/r/RV1/files?chapter=${A}&ps=1`, ready());
 		await act(() =>

@@ -139,9 +139,14 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 		return at.pathname.replace(/\/$/, "") === `/r/${id}/files`;
 	}, [router, id]);
 
+	// The switch is not a tab: turned off, the chapter left is forgotten,
+	// so turning it on again shows the page the address names (a link
+	// followed meanwhile may have dropped it), never the one left before.
+	const off = chapters.kind === "off";
 	useEffect(() => {
 		const was = wasActive.current;
 		wasActive.current = active;
+		if (off) kept.current = null;
 		if (!active) {
 			setRestoring(null);
 			return;
@@ -167,7 +172,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 			setRestoring(null);
 		}
 		kept.current = inAddress;
-	}, [active, inAddress, restoring, navigate, id, onFiles]);
+	}, [active, off, inAddress, restoring, navigate, id, onFiles]);
 
 	const named = active ? (inAddress ?? restoring) : kept.current;
 	// The last ready split: while the next is on its way (a patch-set

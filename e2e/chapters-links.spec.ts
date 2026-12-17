@@ -1,4 +1,5 @@
 import type { Locator, Page, Route } from "@playwright/test";
+import { AGENT_POLL_MS } from "../src/shared/agent";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	chip as agentChip,
@@ -218,6 +219,47 @@ test("a landing that reads its file's hunks: a page the reader picks meanwhile s
 	expect(params(page).chapter).toBe(rest);
 	await page.goBack();
 	await expect.poll(() => params(page).chapter).toBe(core);
+});
+
+test("a landing that reads its file's hunks while the split is replaced by one without its chapter: All, the hint, and the file's card open on the line", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { id, open, agent } = await withSplit({ page, pr, agentCrb });
+	const core = id("Core");
+	const hunks = await holdHunks(page);
+	// d.ts's line 4, unchanged: its hunk says which card.
+	await open(`chapter=${core}&path=src/d.ts&line=4&side=RIGHT`);
+	await expect.poll(hunks.asked).toBeGreaterThanOrEqual(1);
+	// The agent replaces the split: no Core any more.
+	await splitWith(
+		agent,
+		[
+			{
+				title: "Only",
+				files: [
+					whole("src/a.ts"),
+					whole("src/b.ts"),
+					whole("src/c.ts"),
+					whole("src/d.ts"),
+				],
+			},
+		],
+		{ replace: true },
+	);
+	await expect(async () => {
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(page.getByTestId("chapter-gone-hint")).toBeVisible({
+			timeout: 2_000,
+		});
+	}).toPass();
+	await expect.poll(() => params(page).chapter).toBeUndefined();
+	await hunks.release();
+	const d = fileSection(page, "src/d.ts");
+	await openAlone(page, d);
+	await picked(d, "RIGHT", 4);
+	expect(params(page)).toMatchObject({ path: "src/d.ts", line: "4" });
 });
 
 test("a code reference in an agent's reply on a chapter's page: a line the page shows stays there, the file's card busy in place while its hunks load; another chapter's opens All; with the switch off no link carries chapter", async ({

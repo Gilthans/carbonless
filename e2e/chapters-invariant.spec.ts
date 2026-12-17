@@ -693,16 +693,25 @@ async function walk(
 		await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
 		expect(params(page).chapter, `${id}: the page is gone`).toBe(id);
 		await nothingReviewed(page, id);
+		// The page arrives (a frame after it shows): its first unread card
+		// opens. The walk waits for it as a reader would, or its read of a
+		// toggle and then its tap race that open (on a phone the tap closed
+		// the card the arrival had just opened).
+		const unfolded =
+			(await page
+				.locator('[data-testid="chapter-card"][data-folded="true"]')
+				.count()) === 0;
+		if (unfolded && (await cards(page).count()) > 0)
+			await expect(
+				cards(page).locator(':scope > header button[aria-expanded="true"]'),
+				`${id}: the arrival opens a card`,
+			).toHaveCount(1);
 		// Find as the reader first sees the page (a closed chapter folded),
 		// then once every section is unfolded: "needle" is on every changed
 		// row once, so here is the page's rows, and the rest elsewhere.
 		const first = await findCounts(page, isMobile);
 		await page.getByTestId("find-box").press("Escape");
 		await expect(page.getByRole("search", { name: "Find in PR" })).toBeHidden();
-		// Afresh, as the walk reads every page (on a phone the first card's
-		// toggle went unanswered once the bar had closed).
-		await open(`chapter=${id}`);
-		await expect(chapterCard(page, 1)).toBeVisible();
 		const { rows } = await pageRows(page, id);
 		byPage.set(id, rows.sort());
 		const found = await findCounts(page, isMobile);

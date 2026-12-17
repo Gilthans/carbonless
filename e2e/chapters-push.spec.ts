@@ -6,7 +6,7 @@ import {
 	type Scenario,
 	threadComment,
 } from "../test/fake-gh/scenario";
-import { expect, test } from "./agent-ui";
+import { ask, expect, row, test } from "./agent-ui";
 import {
 	card,
 	cardToggle,
@@ -774,6 +774,143 @@ test.describe("on crb's own serve", () => {
 		if (!phone) expect(without).toEqual(widths.map(() => 45));
 		expect(allWith).toEqual(without);
 		expect(chapterWith).toEqual(without);
+	});
+
+	/**
+	 * A conversation asked on PS 1's a.ts line 3 (Core's), PS 1 started by
+	 * a mark, a push, and the head's full diff on screen with the split
+	 * carried to it; the split reads held from then on, so a version move
+	 * gets its files before its split.
+	 */
+	async function askedOnPs1(f: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
+		const { page } = f;
+		await installClock(page);
+		const p = await f.pr(fixture);
+		const s = await f.agentCrb({
+			scenario: {
+				agent: { name: "Fake Agent", version: "9.9.9" },
+				answers: [{ text: "It renames alpha 3." }],
+			},
+		});
+		await page.route(/\/agent\/threads\/[^/]+\/seen$/, () => {});
+		await page.goto(reviewPage(s.url, "files"));
+		await expect(progress(page)).toBeVisible(GIT_WAIT);
+		const a = fileSection(page, "src/a.ts");
+		await cardToggle(a).click();
+		const asked = await ask(page, a, 3, "Asked on PS1");
+		await expect(asked.getByTestId("agent-message-ai")).toHaveText(
+			"It renames alpha 3.",
+		);
+		const agent = await joinAgent(page, s.url);
+		const ids = await splitWith(agent, TWO);
+		await chaptersOnAtLoad(page);
+		// A mark starts PS 1.
+		await marksReady(page, a);
+		await boxes(a).first().click();
+		await marksStored(page);
+		const open = async (search = "") => {
+			await page.goto(reviewPage(s.url, "files", search));
+			await expect(progress(page)).toBeVisible(GIT_WAIT);
+		};
+		const head = await pushed(p, open);
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		const hold = () =>
+			page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, async (route) => {
+				await held;
+				await route.continue();
+			});
+		return { ids, agent, head, open, hold, release };
+	}
+
+	/** On `section`'s card of a.ts: the conversation's Comment on GitHub. */
+	async function commentFrom(page: Page, section: string) {
+		const a = card(page, section, "src/a.ts");
+		if ((await cardToggle(a).getAttribute("aria-expanded")) !== "true")
+			await cardToggle(a).click();
+		await expect(row(a, 3)).toBeVisible(GIT_WAIT);
+		await row(a, 3).getByTestId("agent-bubble").click();
+		const comment = a
+			.getByTestId("agent-thread")
+			.filter({ hasText: "Asked on PS1" })
+			.getByRole("button", { name: "Comment on GitHub" });
+		await expect(comment).not.toHaveAttribute("aria-disabled", "true");
+		await comment.click();
+	}
+
+	/** PS 1 on screen, its split held: the page waits, nothing opened. */
+	async function waitsForSplit(page: Page) {
+		await expect(page).toHaveURL(/[?&]ps=1(&|$)/);
+		await expect(page.getByTestId("chapter-page-loading")).toBeVisible();
+		await expect(page.locator("section[data-card]")).toHaveCount(0);
+		await expect(page.getByTestId("new-thread")).toHaveCount(0);
+	}
+
+	test("a comment on a conversation asked on PS 1, from a chapter's page of the head: PS 1's split comes after its files, then that chapter's card of the file opens with the composer", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.slow();
+		const { ids, head, open, hold, release } = await askedOnPs1({
+			page,
+			pr,
+			agentCrb,
+		});
+		const core = id(ids, "Core");
+		await open(`?head=${head}&from=branch&chapter=${core}`);
+		await expect(card(page, core, "src/a.ts")).toBeVisible(GIT_WAIT);
+		await hold();
+		await commentFrom(page, core);
+		await waitsForSplit(page);
+		expect(new URL(page.url()).searchParams.get("chapter")).toBe(core);
+		release();
+		const a = card(page, core, "src/a.ts");
+		await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
+		await expect(a.getByTestId("new-thread")).toContainText("line 3, new");
+		await expect(page.getByTestId("chapter-gone-hint")).toHaveCount(0);
+		expect(new URL(page.url()).searchParams.get("chapter")).toBe(core);
+	});
+
+	test("a comment on a conversation asked on PS 1, from a chapter's page of the head, PS 1's split replaced meanwhile without that chapter: All, the gone hint, the file open with the composer", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		test.slow();
+		const { ids, agent, head, open, hold, release } = await askedOnPs1({
+			page,
+			pr,
+			agentCrb,
+		});
+		const core = id(ids, "Core");
+		await open(`?head=${head}&from=branch&chapter=${core}`);
+		await expect(card(page, core, "src/a.ts")).toBeVisible(GIT_WAIT);
+		// The agent replaces PS 1's split under the page: new chapters, Core
+		// none of them (the head's page still shows the split it read).
+		await splitWith(
+			agent,
+			[
+				{ title: "Again", files: [whole("src/a.ts"), whole("src/b.ts")] },
+				{ title: "Others", files: [whole("src/c.ts"), whole("src/d.ts")] },
+			],
+			{ replace: true },
+		);
+		await hold();
+		await commentFrom(page, core);
+		await waitsForSplit(page);
+		release();
+		await expect(page.getByTestId("chapter-gone-hint")).toBeVisible();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("chapter"))
+			.toBeNull();
+		const a = fileSection(page, "src/a.ts");
+		await expect(a.getByTestId("new-thread")).toContainText("line 3, new");
+		await expect(
+			a.getByRole("button", { name: "Collapse file" }),
+		).toBeVisible();
 	});
 });
 

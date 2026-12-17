@@ -1446,3 +1446,100 @@ describe("useFind on a chapter's page (CAR-537)", () => {
 		expect(hit).toMatchObject(at(0, 2));
 	});
 });
+
+describe("useFind on a chapter's page with a file on two cards (CAR-537)", () => {
+	// File 0 is cut: its line 2 on card A (the page's first), its line 3
+	// on card B (the third); file 1's card is between them.
+	const files = () => [
+		file(0, [], ["save a", "save b"]),
+		file(1, [], ["save c"]),
+	];
+	const shows = () => true;
+	const rank = (h: HitPos) => (h.index === 1 ? 1 : h.line === 2 ? 0 : 2);
+	type Props = { openIndex: number | null; openPlace: number | null };
+	function renderCards(props: Props) {
+		const fs = files();
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+		return renderHook(
+			(p: Props) =>
+				useFind({
+					revision: "r1",
+					files: fs,
+					openIndex: p.openIndex,
+					openPlace: p.openPlace,
+					active: true,
+					shows,
+					rank,
+				}),
+			{ wrapper, initialProps: props },
+		);
+	}
+	const at = (index: number, line: number) => ({
+		index,
+		side: "RIGHT",
+		line,
+		col: 0,
+	});
+	const stepTo = (r: { current: ReturnType<typeof useFind> }, dir: 1 | -1) => {
+		let hit: Hit | null = null;
+		act(() => {
+			hit = r.current.step(dir);
+		});
+		return hit as Hit | null;
+	};
+
+	it("opening card B puts the caret before B's first hit, not the file's first (A's)", () => {
+		const { result, rerender } = renderCards({
+			openIndex: null,
+			openPlace: null,
+		});
+		search("save");
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toMatchObject({
+			pos: at(0, 3),
+			shown: false,
+		});
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+		// Previous from B's start: B's last hit, not past it.
+		rerender({ openIndex: 1, openPlace: 1 });
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(stepTo(result, -1)).toMatchObject(at(0, 3));
+	});
+
+	it("a move from card A to card B of the same file moves the caret to B's start", () => {
+		const { result, rerender } = renderCards({
+			openIndex: 0,
+			openPlace: 0,
+		});
+		search("save");
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
+		expect(result.current.caret).toMatchObject({ pos: at(0, 2), shown: true });
+		// A finishes (Mark remaining): the page moves on to B, the same file.
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toMatchObject({
+			pos: at(0, 3),
+			shown: false,
+		});
+		// Enter: B's hit, never A's again.
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+	});
+
+	it("a step's own open of a card keeps the caret on the hit it went to (no loop)", () => {
+		const { result, rerender } = renderCards({
+			openIndex: 0,
+			openPlace: 0,
+		});
+		search("save");
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
+		expect(stepTo(result, 1)).toMatchObject(at(1, 2));
+		rerender({ openIndex: 1, openPlace: 1 });
+		expect(result.current.caret).toEqual({ pos: at(1, 2), shown: true });
+		// Into B, the file of card A: the step's own open of B.
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toEqual({ pos: at(0, 3), shown: true });
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
+	});
+});

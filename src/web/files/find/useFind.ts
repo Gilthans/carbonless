@@ -40,6 +40,7 @@ import {
 	type HitPos,
 	hitIndex,
 	keptCaret,
+	type OpenedCard,
 	samePos,
 	shownHits,
 	stepCaret,
@@ -103,8 +104,18 @@ interface Stepped {
 	key: string;
 	caret: Caret | null;
 	opened?: number;
-	opens?: number;
+	/** The opened card's place, on a chapter's page (`openPlace`). */
+	openedAt?: number;
+	/** The open a step makes (openKey's form). */
+	opens?: string;
 }
+
+/** The card a caret's open names, on a chapter's page. */
+const cardAt = (
+	s: { openedAt?: number },
+	rank: ((hit: HitPos) => number) | undefined,
+): OpenedCard | undefined =>
+	s.openedAt !== undefined && rank ? { place: s.openedAt, rank } : undefined;
 
 const NO_HITS: Hit[] = [];
 const NO_SEARCH = { all: NO_HITS, hits: NO_HITS, shown: NO_HITS, elsewhere: 0 };
@@ -171,6 +182,12 @@ export function useFind(opts: {
 	shows?: (hit: HitPos) => boolean;
 	/** With `shows`: the hit's card's place in the page's reading order. */
 	rank?: (hit: HitPos) => number;
+	/**
+	 * With `rank`: the open card's place (null with none open). A file can
+	 * be on two cards: opening the other is an open, and the caret goes to
+	 * that card's start.
+	 */
+	openPlace?: number | null;
 }): Find {
 	const {
 		revision,
@@ -181,7 +198,15 @@ export function useFind(opts: {
 		artifactsRevision,
 		shows,
 		rank,
+		openPlace,
 	} = opts;
+	// What is open: a file, or on a chapter's page a card (a file's place).
+	const byCard = rank !== undefined && openPlace !== undefined;
+	const keyOf = (index: number, place: number | null | undefined) =>
+		byCard ? `${index}@${place ?? ""}` : `${index}`;
+	const openKey =
+		openIndex === null ? null : keyOf(openIndex, openPlace ?? null);
+	const openedAt = byCard && openPlace !== null ? openPlace : undefined;
 	// Where each file's lines are read: the page's revision, or the artifacts'.
 	const routeOf = useCallback(
 		(index: number): HunksRoute | undefined =>
@@ -380,35 +405,56 @@ export function useFind(opts: {
 			caret:
 				kept?.caret ??
 				(mine?.opened !== undefined
-					? caretAfterOpen(hits, order, mine.opened)
+					? caretAfterOpen(hits, order, mine.opened, cardAt(mine, rank))
 					: caretAfterTyping(hits, order, typedOpen)),
 			sticks: kept?.sticks === true,
 		};
-	}, [stepped, typingKey, all, hits, order, typedOpen]);
+	}, [stepped, typingKey, all, hits, order, typedOpen, rank]);
 	// A move onto the same row sticks (owner, 2026-11-10): back in side by
 	// side, or with Ignore whitespace off, the caret stays on that row's hit.
 	if (sticks && stepped) setStepped({ ...stepped, caret });
-	// A file opened: the caret moves to its start, unless a step opened the
-	// file it went into (no feedback loop).
-	const [lastOpen, setLastOpen] = useState(openIndex);
-	if (lastOpen !== openIndex) {
-		setLastOpen(openIndex);
+	// A file opened (on a chapter's page, a card): the caret moves to its
+	// start, unless a step opened the one it went into (no feedback loop).
+	const [lastOpen, setLastOpen] = useState(openKey);
+	if (lastOpen !== openKey) {
+		setLastOpen(openKey);
 		// (Whatever its key: a step may search the typed term while the
 		// deferred one trails.)
-		if (stepped?.opens !== undefined && stepped.opens === openIndex)
+		if (stepped?.opens !== undefined && stepped.opens === openKey)
 			setStepped({ ...stepped, opens: undefined });
 		else if (openIndex !== null && open)
-			setStepped({ key: typingKey, caret: null, opened: openIndex });
+			setStepped({
+				key: typingKey,
+				caret: null,
+				opened: openIndex,
+				...(openedAt !== undefined ? { openedAt } : {}),
+			});
 	}
 	// Steps read the latest, also two in one frame. While the deferred
 	// search trails the typed term, a step searches the typed term itself
 	// (Enter right after typing goes to the typed term's hit).
 	const latest = useRef({ hits, caret, typingKey, shown });
 	latest.current = { hits, caret, typingKey, shown };
-	const typedNow = useRef({ typedKey, typedTerm, searchFor, order, stepped });
-	typedNow.current = { typedKey, typedTerm, searchFor, order, stepped };
+	const typedNow = useRef({
+		typedKey,
+		typedTerm,
+		searchFor,
+		order,
+		stepped,
+		rank,
+	});
+	typedNow.current = { typedKey, typedTerm, searchFor, order, stepped, rank };
 	const openNow = useRef(openIndex);
 	openNow.current = openIndex;
+	// The open's key, and a hit's (the step's open, compared with it).
+	const openKeyNow = useRef({
+		openKey,
+		keyOfHit: (_: HitPos): string => "",
+	});
+	openKeyNow.current = {
+		openKey,
+		keyOfHit: (h: HitPos) => keyOf(h.index, rank?.(h)),
+	};
 	// What a step reads: the latest, or, while the deferred search trails
 	// the typed term, the typed term's own search (its result is handed to
 	// the render that shows it).
@@ -423,7 +469,7 @@ export function useFind(opts: {
 		const caret =
 			(kept?.caret ? keptCaret(all, hits, kept.caret) : null) ??
 			(kept?.opened !== undefined
-				? caretAfterOpen(hits, t.order, kept.opened)
+				? caretAfterOpen(hits, t.order, kept.opened, cardAt(kept, t.rank))
 				: caretAfterTyping(hits, t.order, openNow.current));
 		// (A moved caret sticks once this step sets it.)
 		return { hits, caret, typingKey: t.typedKey, shown };
@@ -441,14 +487,18 @@ export function useFind(opts: {
 				caret,
 				dir,
 				at !== undefined && seen?.(at) === true,
+				typedNow.current.rank,
 			);
 			if (!next) return null;
 			latest.current = { ...now, caret: next };
-			// Into another file: the page opens it, which isn't the reviewer's open.
+			// Into another file (another card): the page opens it, which isn't
+			// the reviewer's open.
+			const { openKey: nowOpen, keyOfHit } = openKeyNow.current;
+			const into = keyOfHit(next.pos);
 			setStepped({
 				key: now.typingKey,
 				caret: next,
-				opens: next.pos.index !== openNow.current ? next.pos.index : undefined,
+				opens: into !== nowOpen ? into : undefined,
 			});
 			return now.hits.find((h) => samePos(h, next.pos)) ?? null;
 		},
@@ -476,7 +526,8 @@ export function useFind(opts: {
 		setStepped({
 			key: now.typingKey,
 			caret: { pos, shown: true },
-			opens: hit.index,
+			// (All's open: a file's, keyed by its index.)
+			opens: String(hit.index),
 		});
 		return hit;
 	}, [searchNow]);
