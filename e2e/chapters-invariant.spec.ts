@@ -20,7 +20,7 @@ import {
 	withOutline,
 } from "./chapters-ui";
 import { fileAction, marksReady, marksStored, progress } from "./files-ui";
-import { type Pr, reviewPage } from "./fixtures";
+import { installClock, type Pr, reviewPage } from "./fixtures";
 
 /**
  * Review chapters (CAR-537), principle 2: whatever the chapters ref holds,
@@ -259,6 +259,9 @@ async function opened({
 	pr,
 	agentCrb,
 }: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
+	// The join moves the page's clock past the agent-status poll instead of
+	// waiting it out: 5 s of every test here before (CAR-537's flake-check).
+	await installClock(page);
 	const p = await pr(fixture);
 	const s = await agentCrb({ spawn: false });
 	const open = async (search = "") => {

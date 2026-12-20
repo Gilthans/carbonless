@@ -136,7 +136,9 @@ const picked = (el: Locator, side: "LEFT" | "RIGHT", n: number) =>
 		"true",
 	);
 
-test("the address alone: a line the chapter's page shows opens its card there; one it doesn't, or a file it doesn't show, opens All without chapter; a file alone opens its first card", async ({
+// The address alone, in three tests (each a few opens; one of all of
+// them ran past its limit on a loaded machine, CAR-537's flake-check).
+test("the address alone: a line the chapter's page shows opens its card there; one it doesn't opens All without chapter", async ({
 	page,
 	pr,
 	agentCrb,
@@ -158,14 +160,31 @@ test("the address alone: a line the chapter's page shows opens its card there; o
 		"aria-current",
 		/./,
 	);
-	// A file alone: its first card on the page, else All.
+});
+
+test("the address alone: a file alone opens its first card on the chapter's page; a file the page doesn't show opens All without chapter", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb });
+	const core = id("Core");
 	await open(`chapter=${core}&path=src/a.ts`);
 	await openAlone(page, card(page, id("First"), "src/a.ts"));
 	expect(params(page).chapter).toBe(core);
 	await open(`chapter=${core}&path=src/c.ts`);
 	await expect.poll(() => params(page).chapter).toBeUndefined();
 	await openAlone(page, fileSection(page, "src/c.ts"));
-	// No side: the new one, as All reads it. a.ts's line 30 is the second card's.
+});
+
+test("the address alone, no side: the new one, as All reads it; another chapter's line opens All in the link's own entry, and Back returns", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { id, open } = await withSplit({ page, pr, agentCrb });
+	const core = id("Core");
+	// a.ts's line 30 is the second card's.
 	await open(`chapter=${core}&path=src/a.ts&line=30`);
 	const second = card(page, id("Second"), "src/a.ts");
 	await openAlone(page, second);
@@ -262,12 +281,15 @@ test("a landing that reads its file's hunks while the split is replaced by one w
 	expect(params(page)).toMatchObject({ path: "src/d.ts", line: "4" });
 });
 
-test("a code reference in an agent's reply on a chapter's page: a line the page shows stays there, the file's card busy in place while its hunks load; another chapter's opens All; with the switch off no link carries chapter", async ({
-	page,
-	pr,
-	agentCrb,
-	isMobile,
-}) => {
+/**
+ * The split stored, an agent's reply citing d.ts:4 and c.ts:2 (both
+ * plain references) and b.ts:5 (a conversation link), and the chapter
+ * Core's page open; `links` opens the drawer and gives its two code links.
+ */
+async function withReply(
+	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	isMobile: boolean,
+) {
 	const { s, agent, id, open } = await withSplit({ page, pr, agentCrb });
 	const core = id("Core");
 	await askReviewByApi(s.url, "Where are the edits?");
@@ -285,8 +307,6 @@ test("a code reference in an agent's reply on a chapter's page: a line the page 
 		text: `See src/d.ts:4 and src/c.ts:2, ${cited.cite}.`,
 	});
 	await open(`chapter=${core}`);
-	// The arrival opens the page's first unread card.
-	await openAlone(page, card(page, id("First"), "src/a.ts"));
 	const links = async () => {
 		if (isMobile || (await reviewDrawer(page).count()) === 0) {
 			await agentChip(page).click();
@@ -295,6 +315,18 @@ test("a code reference in an agent's reply on a chapter's page: a line the page 
 		await expect(all).toHaveCount(2);
 		return all;
 	};
+	return { id, core, links };
+}
+
+test("a code reference in an agent's reply on a chapter's page: a line the page shows stays there, the file's card busy in place while its hunks load; another chapter's opens All", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { id, core, links } = await withReply({ page, pr, agentCrb }, isMobile);
+	// The arrival opens the page's first unread card.
+	await openAlone(page, card(page, id("First"), "src/a.ts"));
 	const d = card(page, id("First"), "src/d.ts");
 	const hunks = await holdHunks(page);
 	const first = (await links()).first();
@@ -319,9 +351,17 @@ test("a code reference in an agent's reply on a chapter's page: a line the page 
 	const c = fileSection(page, "src/c.ts");
 	await openAlone(page, c);
 	await picked(c, "RIGHT", 2);
+});
 
-	// The switch off, the address still naming a chapter: links carry none.
-	await open(`chapter=${core}`);
+// Its own test: with the part above, one test ran past its limit on a
+// loaded machine (CAR-537's flake-check).
+test("a code reference in an agent's reply: with the switch off, the address still naming a chapter, no link carries chapter", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { core, links } = await withReply({ page, pr, agentCrb }, isMobile);
 	await expect(strip(page)).toBeVisible();
 	await chaptersOn(page, false);
 	await expect(strip(page)).toHaveCount(0);

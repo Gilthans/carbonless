@@ -368,11 +368,16 @@ test.describe("on crb's own serve", () => {
 		await expect(chip(page)).toHaveCount(0);
 	});
 
-	test("an earlier patch set's full diff shows its split as it was; nothing there marks; its folds, list and foot work, the foot never pointing to Final Verdict", async ({
+	/**
+	 * PS 1 read whole, a tick on the pushed head starting PS 2, PS 2's own
+	 * split (other titles, c.ts moved), then PS 1's full diff opened on
+	 * Core's page; `writes` counts the page's writes from there.
+	 */
+	async function earlierPs({
 		page,
 		pr,
 		agentCrb,
-	}) => {
+	}: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
 		const { p, s, ids, agent, open } = await withSplit(
 			{ page, pr, agentCrb },
 			TWO,
@@ -411,6 +416,17 @@ test.describe("on crb's own serve", () => {
 		expect(before.progress.lines).toMatchObject({ total: 13, reviewed: 13 });
 		const writes = countWrites(page);
 		await open(`?ps=1&from=branch&chapter=${core}`);
+		return { s, ids, core, before, writes };
+	}
+
+	// PS 1's page in two tests (the same setup): as one it ran past its
+	// limit on a loaded machine (CAR-537's flake-check).
+	test("an earlier patch set's full diff shows its split as it was; nothing there marks", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { core, writes } = await earlierPs({ page, pr, agentCrb });
 		await expect(page.getByTestId("read-only-note")).toContainText("PS1");
 		await expect(chapterItem(page, 1)).toHaveAccessibleName("1 Core, reviewed");
 		await expect(chapterItem(page, 2)).toHaveAccessibleName("2 Rest, reviewed");
@@ -445,6 +461,18 @@ test.describe("on crb's own serve", () => {
 		await expect(cross).toBeDisabled();
 		await cross.click({ force: true });
 		await valuetext(page, /\b6 \/ 6 lines/);
+		expect(writes()).toBe(0);
+	});
+
+	test("an earlier patch set's full diff: its folds, list and foot work, the foot never pointing to Final Verdict; nothing is written and a reload shows it as it was", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { s, ids, before, writes } = await earlierPs({ page, pr, agentCrb });
+		const core = id(ids, "Core");
+		const b = card(page, core, "src/b.ts");
+		await expect(b).toBeVisible();
 		// The fold, the list and the foot work.
 		await chapterCard(page, 1)
 			.getByRole("button", { name: /^Fold / })
