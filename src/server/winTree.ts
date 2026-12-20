@@ -325,7 +325,7 @@ const traced = tracer();
  * handle and a later look swept what it left; `root-alone`, no look
  * answered at all (LATE_LOOKS more tried).
  */
-export type TreeKillFallback = "none" | "late-look" | "root-alone";
+type TreeKillFallback = "none" | "late-look" | "root-alone";
 
 /** What a Windows tree kill did (its span's attributes). */
 export interface TreeKillOutcome {
