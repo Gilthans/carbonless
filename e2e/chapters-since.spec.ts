@@ -667,3 +667,62 @@ test("finishing a since card moves on by the page's parts: once the page has not
 	await expect(cardToggle(e)).toHaveAttribute("aria-expanded", "false");
 	await expect(chapterItem(page, 1)).not.toHaveAttribute("data-done", "true");
 });
+
+// a.ts at PS 1: lines 3 and 15 change (two clusters); Core holds line 3,
+// Rest the rest. The push puts a.ts back: a gone file, a piece in each.
+const GONE_SPLIT: SplitChapter[] = [
+	{
+		title: "Core",
+		files: [
+			{ path: "src/a.ts", old: [[3, 3]], new: [[3, 3]] },
+			whole("src/b.ts"),
+		],
+	},
+	{
+		title: "Rest",
+		files: [
+			{ path: "src/a.ts", rest: true },
+			whole("src/c.ts"),
+			whole("src/d.ts"),
+		],
+	},
+];
+const PUT_BACK = { message: "put a back", files: { "src/a.ts": text(A) } };
+
+test("a gone file in two chapters: each page's card draws its own piece and a row for the other's; mark all on one leaves the other chapter unread", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, PUT_BACK, {
+		split: GONE_SPLIT,
+		read: ["src/a.ts"],
+		chapter: "Core",
+	});
+	const a = card(page, ids.get("Core") as string, "src/a.ts");
+	await expect(a).toBeVisible(GIT_WAIT);
+	await cardToggle(a).click();
+	await marksReady(page, a);
+	// Rest's piece behind its row (the lines put back are Unplaced's).
+	await expect(
+		elsewhereRow(a).filter({ hasText: /in 2/ }),
+	).toHaveAccessibleName(/^\d+ lines? in chapter 2, Rest$/);
+	await fileAction(a, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+	await expect(chapterItem(page, 2)).toHaveAccessibleName(
+		/^2 Rest, \d+ lines? to read$/,
+	);
+	// Rest's page: its piece unread, Core's behind a row.
+	await chapterItem(page, 2).click();
+	const rest = card(page, ids.get("Rest") as string, "src/a.ts");
+	await cardToggle(rest).click();
+	await marksReady(page, rest);
+	await expect(
+		elsewhereRow(rest).filter({ hasText: /in 1/ }),
+	).toHaveAccessibleName(/^\d+ lines? in chapter 1, Core$/);
+	await expect(
+		rest.getByRole("checkbox", { name: /Mark .*reviewed/ }).first(),
+	).not.toBeChecked();
+	await expect(fileActionButton(rest, "Mark remaining reviewed")).toBeEnabled();
+});

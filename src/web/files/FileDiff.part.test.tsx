@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentThread } from "../../shared/agent";
 import type { LineRanges } from "../../shared/lineRanges";
+import type { SincePiece } from "../../shared/pieces";
 import type {
 	ClusterView,
 	DiffLine,
@@ -24,6 +25,7 @@ import { agentThreadsQuery } from "../agent/api";
 import { AgentPlacingProvider } from "../agent/placeable";
 import { hunksQuery, reviewQuery } from "../api";
 import { type FilePart, UNPLACED } from "../chapters/model";
+import type { SincePart } from "../chapters/sinceModel";
 import { resetShowInvisibles, setShowInvisibles } from "../code/Invisibles";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { ignoreWhitespace } from "../viewSettings";
@@ -171,12 +173,21 @@ const label = (chapter: string) => ({ title: `Chapter ${chapter}` });
 interface Card {
 	card: string;
 	part?: FilePart;
+	/** A since page's card (CAR-538), with `extra.sinceParts`. */
+	sincePart?: SincePart;
+	/** With `sincePart`: its header's +n −m (FilesPage's sinceCountOf). */
+	sinceCount?: { additions: number; deletions: number };
 	onFinished?: () => void;
 }
 
 interface Extra {
 	threads?: DiffThreads;
 	since?: number;
+	/** Every since part of the file, and its since pieces (the answer's). */
+	sinceParts?: SincePart[];
+	sincePieces?: SincePiece[];
+	/** The since answer has the interdiff (default: unavailable). */
+	interdiff?: boolean;
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 }
 
@@ -201,8 +212,17 @@ function Cards({ cards, extra }: { cards: Card[]; extra: Extra }) {
 						threads={extra.threads}
 						since={extra.since}
 						sinceInterdiff={
-							extra.since === undefined ? undefined : "unavailable"
+							extra.since === undefined
+								? undefined
+								: extra.interdiff
+									? "available"
+									: "unavailable"
 						}
+						sincePart={c.sincePart}
+						sinceCount={c.sinceCount}
+						sinceParts={extra.sinceParts}
+						sinceAfter={extra.sinceParts && (() => extra.sinceParts ?? [])}
+						sincePieces={extra.sincePieces}
 					/>
 				))}
 			<SyncNotices />
@@ -898,6 +918,113 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 				[4, 5, 21].filter((n) => onLine(card, n)).length;
 			expect(shown).toBe(closed[card]);
 		}
+	});
+
+	it("a since page's cards (CAR-538): a thread shows on the card that draws its line, never behind another's fold row; each closed count is what it shows open; the header counts the part's lines", async () => {
+		const withBase = (l: DiffLine): DiffLine =>
+			l.kind === "del" && l.oldNo !== undefined ? { ...l, baseNo: l.oldNo } : l;
+		const sincePieces: SincePiece[] = [
+			{
+				hunk: 0,
+				line: 1,
+				key: "c1",
+				owns: [[0, 2]],
+				old: [[3, 4]],
+				new: [[3, 4]],
+			},
+			{
+				hunk: 0,
+				line: 4,
+				key: "c2",
+				owns: [[0, 2]],
+				old: [[5, 6]],
+				new: [[5, 6]],
+			},
+			{ hunk: 1, line: 1, key: "c3", owns: [[0, 1]], old: [], new: [[21, 22]] },
+		];
+		const sinceHunks: FileHunks = {
+			...threeHunks,
+			hunks: threeHunks.hunks.map((h) => ({
+				...h,
+				lines: h.lines.map(withBase),
+			})),
+			pieces: sincePieces,
+		};
+		const sincePart = (
+			chapter: string,
+			key: string,
+			owns: LineRanges,
+		): SincePart => ({
+			chapter,
+			index: 0,
+			path: "src/a.ts",
+			pieces: [{ key, owns }],
+			whole: [],
+			rests: [],
+			units: [
+				{
+					index: 0,
+					path: "src/a.ts",
+					kind: "reworked",
+					lines: 2,
+					state: "unreviewed",
+					open: 2,
+					cluster: key,
+				},
+			],
+		});
+		const SA = sincePart("A", "c1", [[0, 2]]);
+		const SB = sincePart("B", "c2", [[0, 2]]);
+		const SU = sincePart(UNPLACED, "c3", [[0, 1]]);
+		const sinceThreads: DiffThreads = {
+			...threads,
+			threads: [thread("TA", 3), thread("TB", 5), thread("TU", 21)],
+		};
+		const { queryClient, user } = setup(
+			fileOf([c1, c2, c3], { additions: 9, deletions: 9 }),
+			[
+				{
+					card: "A",
+					sincePart: SA,
+					sinceCount: { additions: 3, deletions: 4 },
+				},
+				{ card: "B", sincePart: SB },
+				{ card: "U", sincePart: SU },
+			],
+			{
+				threads: sinceThreads,
+				since: 1,
+				interdiff: true,
+				sinceParts: [SA, SB, SU],
+				sincePieces,
+			},
+			{ hunks: sinceHunks },
+		);
+		await act(async () => {
+			queryClient.setQueryData(hunksQuery("r1", 0, 1).queryKey, sinceHunks);
+		});
+		// A's header counts its part's lines, not the file's.
+		const count = inCard("A").getByTestId("change-count");
+		expect(count).toHaveTextContent("+3");
+		expect(count).toHaveTextContent("4");
+		expect(count).not.toHaveTextContent("9");
+		// Closed, once the hunks are in: each card counts its own thread.
+		await waitFor(() => expect(headerCount("U")).toBe(1));
+		expect(headerCount("A")).toBe(1);
+		expect(headerCount("B")).toBe(1);
+		for (const card of ["A", "B", "U"]) {
+			await user.click(
+				inCard(card).getByRole("button", { name: "Expand file" }),
+			);
+		}
+		await waitFor(() => expect(onLine("A", 3)).toBe(true));
+		await waitFor(() => expect(onLine("B", 5)).toBe(true));
+		await waitFor(() => expect(onLine("U", 21)).toBe(true));
+		expect(onLine("A", 5)).toBe(false);
+		expect(onLine("A", 21)).toBe(false);
+		expect(onLine("B", 3)).toBe(false);
+		expect(onLine("U", 3)).toBe(false);
+		expect(onLine("U", 5)).toBe(false);
 	});
 
 	it("before the hunks are in, a thread anchored on another commit counts on every card", async () => {

@@ -401,6 +401,30 @@ describe("Strip", () => {
 			expect(retry).toHaveBeenCalledOnce();
 		});
 
+		it("a failed compared split: a chapter with nothing new on what could be read says it couldn't be read, never nothing new", () => {
+			showSince(
+				sinceState(
+					{ [CH1]: { progress: prog(7) }, [UNPLACED]: { progress: prog(5) } },
+					{ comparedFailed: vi.fn() },
+				),
+			);
+			expect(names()).toEqual(
+				expect.arrayContaining([
+					"1 Routes, 7 lines to read",
+					"2 Panel, PS1's chapters couldn't be read",
+					"Housekeeping, PS1's chapters couldn't be read",
+					"Unplaced, 5 lines to read",
+				]),
+			);
+			expect(names().join()).not.toMatch(/nothing new/);
+			const ch2 = screen.getAllByTestId("chapter-strip-item")[1] as HTMLElement;
+			expect(ch2).not.toHaveAttribute("data-dim");
+			expect(ch2).not.toHaveAttribute("data-done");
+			expect(
+				within(ch2).getByTestId("chapter-strip-item-failed"),
+			).toBeInTheDocument();
+		});
+
 		it("Unplaced with nothing new is not in the strip", () => {
 			showSince(sinceState({ [CH1]: { progress: prog(2) } }));
 			expect(screen.queryByTestId("chapter-strip-unplaced")).toBeNull();

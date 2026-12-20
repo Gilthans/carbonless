@@ -75,6 +75,7 @@ import {
 	sincePartFinishes,
 	sincePartMarks,
 	sincePartReset,
+	sinceRuns,
 } from "../chapters/sinceRuns";
 import type { FindMark } from "../code/Invisibles";
 import { ARMED_TONE, UNDO_ARM_MS } from "../confirmArm";
@@ -653,6 +654,11 @@ export function FileDiff(props: {
 	sincePart?: SincePart;
 	sinceParts?: readonly SincePart[];
 	sinceAfter?: SincePartFile["after"];
+	/**
+	 * With `sincePart`: the header's +n −m, the part's (its chapter's
+	 * lines of the file, as step 2's card counts them), not the file's.
+	 */
+	sinceCount?: { additions: number; deletions: number };
 	/** With `part`, or on All for a cut file (its run chips): a changed row's chapter (DiffBody's). */
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 	/** With `chapterOf`: a chapter's number and title (DiffBody's). */
@@ -774,10 +780,15 @@ export function FileDiff(props: {
 	// part reads these, never the pieces as sent. Not again on a mark: the
 	// keys stand for the clusters' lines.
 	const sentPart = props.since === undefined ? props.part : undefined;
+	// A since page's card (CAR-538): the part it shows, with every part of
+	// the file and the placement again after marks.
+	const sinceSent =
+		props.since !== undefined && props.sinceAfter && props.sinceParts
+			? props.sincePart
+			: undefined;
 	// Only a card that shows a part pays for its clusters' keys.
-	const partClusterKeys = sentPart
-		? file.clusters.map((c) => c.key).join("\n")
-		: "";
+	const partClusterKeys =
+		sentPart || sinceSent ? file.clusters.map((c) => c.key).join("\n") : "";
 	const partClusters = useRef(file.clusters);
 	partClusters.current = file.clusters;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `partClusterKeys` stands for the clusters' lines (read through the ref).
@@ -920,6 +931,28 @@ export function FileDiff(props: {
 		const of = (i: number) => runs[i] ?? new Map();
 		return partShown(partHunks, of, partBody(partHunks, of));
 	}, [part, partHunks, partClusterKeys]);
+	// A since page's card: the rows it draws (sinceRuns, as DiffBody draws
+	// them), once the hunks are in and their pieces are the answer's (else
+	// DiffBody draws the whole file, and so every thread shows).
+	const sinceHunks =
+		sinceSent &&
+		hunkData &&
+		(hunkData.pieces?.length ?? 0) === (props.sincePieces?.length ?? 0)
+			? hunkData
+			: undefined;
+	const sinceAllParts = props.sinceParts;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `partClusterKeys` stands for the clusters' lines (read through the ref).
+	const sinceSeen = useMemo<PartShown | null>(() => {
+		if (!sinceSent || !sinceHunks || !sinceAllParts) return null;
+		const cs = partClusters.current;
+		const all = sinceHunks.pieces ?? [];
+		const list = sinceHunks.hunks;
+		const runs = list.map(
+			(h, i) => sinceRuns(h, i, cs, all, sinceAllParts, sinceSent.chapter).runs,
+		);
+		const of = (i: number) => runs[i] ?? new Map();
+		return partShown(list, of, partBody(list, of));
+	}, [sinceSent, sinceHunks, sinceAllParts, partClusterKeys]);
 	// Opened by a move-on, its lines (or what shows instead) arrive under the
 	// pointer once read: just as unseen, so they restart the wait for marks.
 	const bodyIn = expanded && !hunksPending;
@@ -1235,13 +1268,19 @@ export function FileDiff(props: {
 		save(changes).catch(() => {});
 	};
 	const path = displayPath(file);
+	// The header's +n −m: a card's part's, else the file's.
+	const headCount = part
+		? { additions: part.added, deletions: part.removed }
+		: sinceSent && props.sinceCount
+			? props.sinceCount
+			: file;
 	// One sentence for the header's status, counts and progress. The counts
 	// are the same in every unit; only the progress follows it.
 	const status = fileStatus(shown);
 	const sentence = describeFileProgress(props.counted ?? shown, props.unit);
 	const summary = [
 		sentence.startsWith(status) ? null : status,
-		lineCount(part ? { additions: part.added, deletions: part.removed } : file),
+		lineCount(headCount),
 		sentence,
 		leftOut > 0 ? whitespaceLeftOutLabel() : null,
 		file.lfs ? LFS_LABEL : null,
@@ -1477,19 +1516,21 @@ export function FileDiff(props: {
 		placed: FilePlacement<T> | null,
 		placements: Placements | null | undefined,
 	): T[] => {
-		if (!part || part.entire) return threads;
-		if (partSeen && placed && hunkData) {
+		const shownPart = part && !part.entire ? part : sinceSent;
+		if (!shownPart) return threads;
+		const seen = part ? partSeen : sinceSeen;
+		if (seen && placed && hunkData) {
 			// By id: a placement may hold a re-anchored copy of a thread.
 			const away = new Set<T | string>();
 			const hide = (t: T) => away.add(t.id ?? t);
 			for (const [key, list] of placed.end) {
 				const [side, n] = key.split(":");
-				if (!partSeen.line(side as "LEFT" | "RIGHT", Number(n))) {
+				if (!seen.line(side as "LEFT" | "RIGHT", Number(n))) {
 					for (const t of list) hide(t);
 				}
 			}
 			for (const [index, list] of placed.gaps) {
-				if (!partSeen.gap(index)) for (const t of list) hide(t);
+				if (!seen.gap(index)) for (const t of list) hide(t);
 			}
 			return threads.filter((t) => !away.has(t.id ?? t));
 		}
@@ -1503,13 +1544,19 @@ export function FileDiff(props: {
 			// asked on an earlier one): its line number isn't the viewed
 			// head's, so it counts on every card until the hunks place it.
 			if (t.commit !== snapshotHead) return true;
-			return partMayShow(file.clusters, part, t.anchor.side, t.anchor.line);
+			return partMayShow(
+				file.clusters,
+				shownPart,
+				t.anchor.side,
+				t.anchor.line,
+			);
 		});
 	};
 	const mineHere = partHere(mine, filePlacement, props.threads?.placements);
-	const agentHere = part
-		? partHere(agentMineP, agentPlaced, agentPlacements).map((p) => p.thread)
-		: agentMine;
+	const agentHere =
+		part || sinceSent
+			? partHere(agentMineP, agentPlaced, agentPlacements).map((p) => p.thread)
+			: agentMine;
 	// Resolved ones after the rest (shownAgentPlaceables' order), muted.
 	const agentFates = new Map(
 		(agentPlaced?.fates ?? []).map(
@@ -1880,14 +1927,7 @@ export function FileDiff(props: {
 									</span>
 								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
-								<ChangeCount
-									file={
-										part
-											? { additions: part.added, deletions: part.removed }
-											: file
-									}
-									hover={summaryTrigger}
-								/>
+								<ChangeCount file={headCount} hover={summaryTrigger} />
 							</div>
 							{/* What happened since the compared patch set; a spinner
 							    while the engine computes (never no chips that read as
@@ -2577,6 +2617,19 @@ export function GoneFile(props: {
 	headSure?: boolean;
 	/** A link landing in this file (FilesPage): on its line, as any file's (CAR-515). */
 	landing?: Landing;
+	/**
+	 * A chapter's since page (CAR-538): the card shows this part of the
+	 * file alone. It draws, marks, finishes and resets only the part's
+	 * pieces (`whole`: a gone file has no owning pieces); the rest fold
+	 * behind a row naming their chapter. With `sinceParts` (every part of
+	 * the file) and `sinceAfter` (FileDiff's).
+	 */
+	sincePart?: SincePart;
+	sinceParts?: readonly SincePart[];
+	sinceAfter?: SincePartFile["after"];
+	/** With a part: a fold row's chapter, and opening it (FileDiff's). */
+	chapterLabel?: (chapter: string) => { number?: string; title: string };
+	onChapter?: (chapter: string, first: RunStart) => void;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2730,23 +2783,68 @@ export function GoneFile(props: {
 		path: props.path,
 		pieces,
 	};
-	const change = (action: SinceFileAction) =>
-		sinceFileChange(props.sinceMarks, props.since, props.path, pieces, action);
-	const left = change("reviewed") !== null;
-	const unReview = left ? null : change("reset-reviewed");
-	const unCross = left ? null : change("reset-crossed-off");
+	// A chapter's since page: the part's pieces alone (sinceRuns), so a
+	// file cut over two chapters never marks the other's on this card.
+	const part =
+		props.sincePart && props.sinceParts && props.sinceAfter
+			? props.sincePart
+			: undefined;
+	const partFile: SincePartFile | undefined =
+		part && props.sinceParts && props.sinceAfter
+			? {
+					clusters: file.clusters,
+					pieces,
+					marks: props.sinceMarks,
+					since: props.since,
+					path: props.path,
+					interdiff: true,
+					parts: props.sinceParts,
+					after: props.sinceAfter,
+				}
+			: undefined;
+	const partShown = part ? part.whole.length : pieces.length;
+	const asList = (c: StateChange | null): StateChange[] => (c ? [c] : []);
+	const change = (action: SinceFileAction): StateChange[] =>
+		part && partFile
+			? action === "reviewed" || action === "crossed-off"
+				? sincePartMarks(partFile, part, action)
+				: sincePartReset(
+						partFile,
+						part,
+						action === "reset-reviewed" ? "reviewed" : "crossed-off",
+					)
+			: asList(
+					sinceFileChange(
+						props.sinceMarks,
+						props.since,
+						props.path,
+						pieces,
+						action,
+					),
+				);
+	const left =
+		part && partFile
+			? !sincePartFinishes(partFile, part, [])
+			: change("reviewed").length > 0;
+	const unReview = left ? [] : change("reset-reviewed");
+	const unCross = left ? [] : change("reset-crossed-off");
+	const finishedBy = (cs: readonly StateChange[]) =>
+		part && partFile
+			? left && sincePartFinishes(partFile, part, cs)
+			: (props.unitsFinish?.(cs) ?? finishes([], cs, only));
 	// A mark that leaves no piece unmarked finishes the open file, as on any
 	// file: it closes and the page moves on. Only a finished file closes.
-	const send = (c: StateChange | null) => {
-		if (!c || props.readOnly) return;
+	const sendAll = (cs: StateChange[]) => {
+		if (cs.length === 0 || props.readOnly) return;
 		if (performance.now() < (ignoreMarksUntil ?? 0)) return;
-		if (expanded && (props.unitsFinish?.([c]) ?? finishes([], [c], only))) {
+		if (expanded && finishedBy(cs)) {
 			toggleButton.current?.focus({ preventScroll: true });
 			if (props.onFinished) props.onFinished();
 			else setExpanded(false);
 		}
-		save(props.revision, props.path, [c]).catch(() => {});
+		save(props.revision, props.path, cs).catch(() => {});
 	};
+	const send = (c: StateChange | null) => sendAll(asList(c));
 	const sinceMark = (piece: SincePiece, cross: boolean) =>
 		send(
 			sinceToggleChange(
@@ -2783,6 +2881,11 @@ export function GoneFile(props: {
 				gone
 				linesHidden={linesHidden}
 				linesElsewhere={elsewhere}
+				sincePart={part}
+				sinceParts={part ? props.sinceParts : undefined}
+				sincePieces={part ? pieces : undefined}
+				chapterLabel={part ? props.chapterLabel : undefined}
+				onChapter={part ? props.onChapter : undefined}
 			/>
 		</TableContext.Provider>
 	);
@@ -2835,7 +2938,7 @@ export function GoneFile(props: {
 				/>
 				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
-					done={pieces.length > 0 && !left}
+					done={partShown > 0 && !left}
 					path={props.path}
 					anchor={toggleButton}
 					view={`${props.since}`}
@@ -2847,16 +2950,24 @@ export function GoneFile(props: {
 						<KindChip kind="gone" from={props.since} />
 					)}
 				</span>
-				{pieces.length > 0 && (
+				{partShown > 0 && (
 					<div className="ml-auto flex shrink-0 items-center gap-1.5">
 						<FileMarkActions
-							cross={{ undo: unCross !== null, none: !left && !unCross }}
-							review={{ undo: unReview !== null, none: !left && !unReview }}
+							cross={{
+								undo: unCross.length > 0,
+								none: !left && unCross.length === 0,
+							}}
+							review={{
+								undo: unReview.length > 0,
+								none: !left && unReview.length === 0,
+							}}
 							readOnly={props.readOnly}
 							idle={emptyTip("Nothing unreviewed")}
 							ignoreClicksUntil={ignoreMarksUntil}
-							onMark={(state) => send(change(state))}
-							onReset={(kind) => send(kind === "reviewed" ? unReview : unCross)}
+							onMark={(state) => sendAll(change(state))}
+							onReset={(kind) =>
+								sendAll(kind === "reviewed" ? unReview : unCross)
+							}
 						/>
 					</div>
 				)}

@@ -3279,6 +3279,17 @@ export function FilesPage() {
 		current === null
 			? null
 			: (pageView?.cards.find((c) => c.id === current)?.section ?? null);
+	/**
+	 * A since page's card's +n −m: its chapter's part of the file in the
+	 * viewed split (step 2's count); none (the file's) when it has none.
+	 */
+	const sinceCountOf = (index: number, sincePart: SincePart | undefined) => {
+		if (!sincePart || !sinceChapters) return undefined;
+		const p = sinceChapters.model
+			.partsOf(index)
+			.find((x) => x.chapter === sincePart.chapter);
+		return p ? { additions: p.added, deletions: p.removed } : undefined;
+	};
 	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
 	const fileDiffOf = (
 		file: FileView,
@@ -3303,6 +3314,7 @@ export function FilesPage() {
 								sinceChapters.since.partsAfter(file.index, clusters, marks)
 						: undefined
 				}
+				sinceCount={sinceCountOf(file.index, sincePart)}
 				// A part, or on All a file cut between chapters (its run chips).
 				chapterOf={
 					part || (model && model.partsOf(file.index).length > 1)
@@ -3382,7 +3394,11 @@ export function FilesPage() {
 			/>
 		);
 	/** A gone file's card (a file only the compared patch set had): on All, and on its chapter's since page. */
-	const goneFileOf = (file: (typeof gone)[number], card: CardId) =>
+	const goneFileOf = (
+		file: (typeof gone)[number],
+		card: CardId,
+		sincePart?: SincePart,
+	) =>
 		data && (
 			<GoneFile
 				key={`${data.revision}:gone:${card}`}
@@ -3408,6 +3424,18 @@ export function FilesPage() {
 				}
 				threads={threads}
 				headSure={headSure}
+				sincePart={sincePart}
+				sinceParts={
+					sincePart ? sinceChapters?.since.partsOf(file.index) : undefined
+				}
+				sinceAfter={
+					sincePart && sinceChapters
+						? (clusters, marks) =>
+								sinceChapters.since.partsAfter(file.index, clusters, marks)
+						: undefined
+				}
+				chapterLabel={sincePart ? chapterLabel : undefined}
+				onChapter={sincePart ? onChapterOf(file.path) : undefined}
 			/>
 		);
 	/** The head a split's text was written on, when that isn't the patch set shown. */
@@ -3612,7 +3640,7 @@ export function FilesPage() {
 							if (sinceFolded(section)) continue;
 							if (c.gone) {
 								const g = gone.find((x) => x.index === c.index);
-								if (g) rows.push(goneFileOf(g, c.id));
+								if (g) rows.push(goneFileOf(g, c.id, c.part));
 								continue;
 							}
 							const file = data.files.find((f) => f.index === c.index);

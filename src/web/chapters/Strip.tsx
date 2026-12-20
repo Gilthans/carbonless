@@ -212,7 +212,13 @@ export function Strip(props: {
 							<PageButton
 								key={item.id}
 								item={item}
-								look={sinceLook(item, since, sinceAt, props.unit)}
+								look={sinceLook(
+									item,
+									since,
+									sinceAt,
+									props.unit,
+									state.comparedFailed !== undefined,
+								)}
 								current={props.page === item.id}
 								phone={phone}
 								unit={props.unit}
@@ -266,6 +272,8 @@ interface Look {
 	count?: number;
 	/** The count in the warning colour: new lines to read. */
 	countNew?: boolean;
+	/** What it says rests on the compared split, which couldn't be read: an alert, never "nothing new". */
+	failed?: boolean;
 }
 
 /** An item of the full diff's strip. */
@@ -340,6 +348,7 @@ function sinceLook(
 	since: SinceModel,
 	at: { from: number; to: number },
 	unit: Unit,
+	comparedFailed = false,
 ): Look {
 	const left = leftOf(item.progress, unit);
 	const done = finished(item.progress);
@@ -366,6 +375,19 @@ function sinceLook(
 	}
 	// Nothing new, or only whitespace with Ignore whitespace on: nothing to read.
 	if (since.state(item.id) === "none" || item.progress.clusters.total === 0) {
+		// The compared split couldn't be read: its gone pieces may be this
+		// chapter's, so it never says "nothing new" on missing data.
+		if (comparedFailed) {
+			const failed = `PS${at.from}'s chapters couldn't be read`;
+			return {
+				name: `${name}, ${failed}`,
+				tip: `${name} · ${failed}`,
+				done: false,
+				dim: false,
+				struck: false,
+				failed: true,
+			};
+		}
 		const none = `nothing new since PS${at.from}`;
 		return {
 			name: `${name}, ${none}`,
@@ -445,9 +467,18 @@ function PageButton(props: {
 			done={done}
 			warn={warn}
 			dim={look.dim}
+			failed={look.failed}
 		>
 			<span className="flex min-w-0 items-center gap-1">
 				{done && <CheckIcon size={14} aria-hidden className="text-ok" />}
+				{look.failed && (
+					<AlertIcon
+						size={14}
+						aria-hidden
+						data-testid="chapter-strip-item-failed"
+						className="text-bad"
+					/>
+				)}
 				{unplaced && <AlertIcon size={14} aria-hidden />}
 				{chapter?.housekeeping && <ToolsIcon size={14} aria-hidden />}
 				{chapter?.number && (
@@ -486,6 +517,8 @@ function Item(props: {
 	warn?: boolean;
 	/** Nothing to read: dimmed, with no meter (never unfinished, never read). */
 	dim?: boolean;
+	/** Its state couldn't be read: no meter (never one reading empty). */
+	failed?: boolean;
 	children: ReactNode;
 }) {
 	return (
@@ -513,7 +546,7 @@ function Item(props: {
 					className={`${ITEM} ${props.warn ? "text-warn" : props.current ? "text-ink" : "text-ink-soft"} ${props.current ? "" : "max-w-56"} ${props.dim ? "opacity-50" : ""}`}
 				>
 					{props.children}
-					{props.dim ? (
+					{props.dim || props.failed ? (
 						<span aria-hidden className="h-1 w-full" />
 					) : (
 						<Meter
