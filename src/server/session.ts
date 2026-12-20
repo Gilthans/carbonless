@@ -5,9 +5,10 @@ import {
 	type AgentViewTarget,
 	agentCommentOf,
 } from "../shared/agent.js";
-import type {
-	ArtifactsResponse,
-	ArtifactVersion,
+import {
+	type ArtifactsResponse,
+	type ArtifactVersion,
+	originKey,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -79,6 +80,7 @@ import {
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
+import { GithubArtifactPull } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -4572,6 +4574,10 @@ export class Session {
 	 * Its progress is artifact lines only, never the Files numbers.
 	 */
 	async artifacts(since?: number): Promise<ArtifactsResponse> {
+		// GitHub's artifacts are read in the background (CAR-575), on the
+		// review's refresh cycle: this read answers with what is imported,
+		// and says whether a read is under way (the page asks again).
+		this.#githubPull()?.start();
 		return this.#artifactsResponse((await this.#artifactsState(since)).view);
 	}
 
@@ -4581,7 +4587,44 @@ export class Session {
 			attacher: this.viewer,
 			shared: false,
 			writable: this.#artifactStore !== null,
+			github: this.#githubPull()?.state ?? {
+				// As of a cutoff or as someone else nothing is read: what is
+				// imported shows, and nothing is pending.
+				state: "ok",
+				busy: false,
+				error: null,
+				url: null,
+				skipped: [],
+			},
 		};
+	}
+
+	#githubArtifacts: GithubArtifactPull | null = null;
+
+	/**
+	 * The review's pull of GitHub's PR artifacts (CAR-575): none where the
+	 * session writes no artifacts (as of a cutoff, as someone else).
+	 */
+	#githubPull(): GithubArtifactPull | null {
+		if (!this.#artifactStore) return null;
+		this.#githubArtifacts ??= new GithubArtifactPull({
+			ref: this.#ref(),
+			store: this.#artifactStore,
+			head: () => this.#snapshot.head,
+			hasCommit: (oid) =>
+				runGit(this.repo, ["cat-file", "-e", `${oid}^{commit}`]).then(
+					() => true,
+					() => false,
+				),
+			prUrl: () => this.#meta.url,
+			signal: this.#stop.signal,
+		});
+		return this.#githubArtifacts;
+	}
+
+	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
+	githubArtifactsIdle(): Promise<void> {
+		return this.#githubArtifacts?.idle() ?? Promise.resolve();
 	}
 
 	/**
@@ -4848,7 +4891,31 @@ export class Session {
 		const all = await Promise.all(
 			slugs.map((slug) => new ArtifactStore(refs, this.reviewId, slug).read()),
 		);
-		return all.flat();
+		// The viewer's own import of a GitHub version first: two reviewers
+		// importing the same (number, version) show it once.
+		const viewers = slugs.map((slug, i) => ({ slug, versions: all[i] ?? [] }));
+		viewers.sort(
+			(a, b) => Number(b.slug === this.viewer) - Number(a.slug === this.viewer),
+		);
+		const seen = new Set<string>();
+		const gone = this.#githubArtifacts?.removed;
+		const out: ArtifactVersion[] = [];
+		for (const { versions } of viewers) {
+			for (const v of versions) {
+				if (v.origin) {
+					const key = originKey(v.origin);
+					if (seen.has(key)) continue;
+					seen.add(key);
+					// Gone from GitHub: ours stays, marked.
+					if (gone?.has(v.origin.number)) {
+						out.push({ ...v, origin: { ...v.origin, removed: true } });
+						continue;
+					}
+				}
+				out.push(v);
+			}
+		}
+		return out;
 	}
 
 	/**
@@ -4911,6 +4978,10 @@ export class Session {
 			}),
 		);
 		this.#rereadOverview(moved);
+		// GitHub's artifacts too, whatever the waits (CAR-575): once the
+		// snapshot has moved, so a version with no commit lands on the new head.
+		const settled = () => this.#githubArtifacts?.start(true);
+		moved.then(settled, settled);
 		return join(moved);
 	}
 

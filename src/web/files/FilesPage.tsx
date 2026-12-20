@@ -203,6 +203,7 @@ import {
 	InconclusiveCount,
 } from "../artifacts/ArtifactIcons";
 import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
+import { GithubStatus, githubHasNews } from "../artifacts/GithubStatus";
 import { UploadButton } from "../artifacts/UploadButton";
 import {
 	artifactSectionsShown,
@@ -1032,6 +1033,7 @@ export function FilesPage() {
 		pending: false,
 		failed: artifacts.error !== null,
 		advanced: advancedOn,
+		github: githubHasNews(artifacts.github),
 	});
 	// What is open is named by its own snapshot: the PR's files by the
 	// review's, an artifact by the artifacts'. A new one of either closes
@@ -2259,8 +2261,10 @@ export function FilesPage() {
 				artifacts.answered
 					? {
 							files: artFiles,
-							pending: artifacts.pending && artifacts.had,
+							pending:
+								artifacts.pending && artifacts.had && !artifacts.importing,
 							failed: artifacts.error?.message ?? null,
+							github: artifacts.github,
 						}
 					: undefined
 			}
@@ -2860,6 +2864,7 @@ export function FilesPage() {
 																{artifacts.error && (
 																	<ErrorMessage error={artifacts.error} />
 																)}
+																<GithubStatus github={artifacts.github} />
 																{/* No threads on an artifact (source.tsx), its marks its own. */}
 																<ReviewSourceProvider value={ARTIFACTS_SOURCE}>
 																	{artFiles.map((file) => {
@@ -2892,7 +2897,12 @@ export function FilesPage() {
 																				}
 																				pathFind={find.pathOf(file.index)}
 																				find={find.diffOf(file.index)}
-																				extra={<ArtifactIcons file={file} />}
+																				extra={
+																					<ArtifactIcons
+																						file={file}
+																						githubUrl={artView?.github.url}
+																					/>
+																				}
 																				notes={(sideBySide) => (
 																					<ArtifactOutdatedNotes
 																						file={file}

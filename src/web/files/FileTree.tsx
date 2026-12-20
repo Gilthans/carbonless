@@ -11,10 +11,14 @@ import {
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
-import { isArtifactIndex } from "../../shared/artifacts";
+import {
+	type GithubArtifactsState,
+	isArtifactIndex,
+} from "../../shared/artifacts";
 import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
+import { GithubStatus, githubHasNews } from "../artifacts/GithubStatus";
 import {
 	ARTIFACTS_FOLDER,
 	artifactSectionsShown,
@@ -904,6 +908,8 @@ export interface TreeArtifacts {
 	pending: boolean;
 	/** They couldn't be read: said under the title, never none. */
 	failed: string | null;
+	/** GitHub's artifacts (CAR-575): the first read under way, failed, or left out. */
+	github?: GithubArtifactsState;
 }
 
 /**
@@ -940,6 +946,7 @@ function ArtifactsPart(props: {
 			pending: artifacts.pending,
 			failed: artifacts.failed !== null,
 			advanced: advancedOn,
+			github: githubHasNews(artifacts.github),
 		})
 	) {
 		return null;
@@ -972,6 +979,7 @@ function ArtifactsPart(props: {
 			) : top?.kind === "folder" ? (
 				<Children {...level} nodes={top.folder.children} />
 			) : null}
+			<GithubStatus github={artifacts.github} compact />
 			<SectionTitle label="Files" testId="tree-files-divider" />
 		</div>
 	);

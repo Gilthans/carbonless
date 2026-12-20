@@ -17,8 +17,21 @@ export const ARTIFACT_LIMITS = {
 	segmentLength: 100,
 	/** One file. */
 	fileBytes: 5 * 1024 * 1024,
-	/** Every version of every file of one reviewer's review, history included. */
+	/**
+	 * Every version of every file of one reviewer's review, history
+	 * included: what they and their agent attach (never imports).
+	 */
 	reviewBytes: 25 * 1024 * 1024,
+	/**
+	 * GitHub's artifacts imported into one reviewer's review (CAR-575),
+	 * history included. Counted apart from `reviewBytes`, so an import
+	 * never pushes the reviewer's own uploads out of their cap.
+	 */
+	importBytes: 10 * 1024 * 1024,
+	/** Artifacts imported from GitHub per review: the rest are listed as skipped. */
+	importArtifacts: 30,
+	/** Versions of one GitHub artifact imported: the newest ones. */
+	importVersions: 10,
 } as const;
 
 /**
@@ -121,12 +134,147 @@ export function isArtifactPath(path: unknown): path is string {
 		);
 }
 
+/** The types of artifact GitHub has (`generic` is Markdown). */
+export type GithubArtifactType = "generic" | "embedded_html";
+
+/**
+ * Where an imported version came from (CAR-575): one version of a PR
+ * artifact on GitHub. Stored with the attach event, so a pull never adds
+ * a version twice: (number, version) is its key. Everything in it is
+ * GitHub's, untrusted: shown as text, never trusted as a path or a link.
+ */
+export interface ArtifactOrigin {
+	source: "github";
+	/** The artifact's number on the PR: never reused, even after a delete. */
+	number: number;
+	/** Who made the artifact (with `name`, its identity on GitHub). */
+	creator: string;
+	/** The version's number on GitHub. */
+	version: number;
+	/** Who made that version. */
+	actor: string;
+	/** GitHub's time for that version (ISO). */
+	at: string;
+	/** The artifact's name on GitHub. */
+	name: string;
+	type: GithubArtifactType;
+	/**
+	 * The commit GitHub names for the version (null: none). GitHub never
+	 * checks it, so it is only a label: the version is attached to a commit
+	 * of this review, the head when it had no usable one.
+	 */
+	commit: string | null;
+	/** Set by the session, never stored: the artifact is gone from GitHub. */
+	removed?: true;
+}
+
+/** Limits on an origin's fields (parsed on read, checked on write). */
+export const ORIGIN_LIMITS = { login: 100, name: 231, time: 40 } as const;
+
+/**
+ * Whether `text` is a name that can be shown as it is: non-empty, within
+ * `max`, with no control or bidi character (an origin's creator, actor and
+ * name are GitHub's, untrusted).
+ */
+export const isSafeLabel = (text: unknown, max: number): text is string =>
+	typeof text === "string" &&
+	text.length > 0 &&
+	text.length <= max &&
+	!FORBIDDEN.test(text);
+
+/** Whether `v` is a well-formed origin (events.ts drops an attach with a bad one). */
+export function isArtifactOrigin(v: unknown): v is ArtifactOrigin {
+	if (typeof v !== "object" || v === null) return false;
+	const o = v as Record<string, unknown>;
+	const text = isSafeLabel;
+	const count = (x: unknown): x is number =>
+		typeof x === "number" && Number.isSafeInteger(x) && x > 0;
+	return (
+		o.source === "github" &&
+		count(o.number) &&
+		count(o.version) &&
+		text(o.creator, ORIGIN_LIMITS.login) &&
+		text(o.actor, ORIGIN_LIMITS.login) &&
+		text(o.name, ORIGIN_LIMITS.name) &&
+		text(o.at, ORIGIN_LIMITS.time) &&
+		(o.type === "generic" || o.type === "embedded_html") &&
+		(o.commit === null ||
+			(typeof o.commit === "string" &&
+				/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(o.commit)))
+	);
+}
+
+/** The key a pull dedupes imports by. */
+export const originKey = (o: Pick<ArtifactOrigin, "number" | "version">) =>
+	`${o.number}:${o.version}`;
+
+/**
+ * The path an imported GitHub artifact shows at: `github/<creator>/<name>`
+ * plus the extension its type reads by (`.md` for Markdown, which the
+ * Markdown renderer claims; `.html` for an HTML page, shown as source,
+ * never run). Always appended, so two names never share a path. Null for
+ * a name or creator that can't be a safe artifact path (isArtifactPath).
+ */
+export function githubArtifactPath(
+	creator: string,
+	name: string,
+	type: GithubArtifactType,
+): string | null {
+	const path = `github/${creator}/${name}${type === "generic" ? ".md" : ".html"}`;
+	// A `/` in a name would make folders GitHub never meant.
+	if (!creator || !name || creator.includes("/") || name.includes("/")) {
+		return null;
+	}
+	return isArtifactPath(path) ? path : null;
+}
+
+/**
+ * The media type an imported version is stored as. HTML is plain text:
+ * `isArtifactMediaType` leaves HTML out on purpose (it would run script),
+ * and `text/plain` is how it is shown, as source.
+ */
+export const githubMediaType = (type: GithubArtifactType): string =>
+	type === "generic" ? "text/markdown" : "text/plain";
+
+/** What GitHub's artifacts are doing for this review (GET /artifacts). */
+export interface GithubArtifactsState {
+	/**
+	 * `pending`: no answer yet this session (never read as "none");
+	 * `ok`; `unavailable`: GitHub has no artifacts for this PR or the
+	 * viewer (feature off, 404/403): nothing is wrong; `error`: the last
+	 * read failed (tried again on the next cycle).
+	 */
+	state: "pending" | "ok" | "unavailable" | "error";
+	/** A read is under way (after the first, quietly). */
+	busy: boolean;
+	/** Why the last read failed (`state` "error"); null otherwise. */
+	error: string | null;
+	/** The PR's artifacts page on GitHub. */
+	url: string | null;
+	/** Artifacts or versions left out, each with why: never silently dropped. */
+	skipped: GithubSkipped[];
+}
+
+export interface GithubSkipped {
+	/** The artifact's name on GitHub, its creator and number. */
+	name: string;
+	creator: string;
+	number: number;
+	/** Why, in a few words ("Over 5 MiB", "Name can't be a path"). */
+	reason: string;
+}
+
 /** One attached version of a file (the store folds these from its events). */
 export interface ArtifactVersion {
 	/** Lowercase ULID: the attach event's id. */
 	id: string;
-	/** Who attached it: the reviewer ("human") or their agent ("ai"). */
+	/**
+	 * Who attached it: the reviewer ("human"), their agent ("ai") or, for
+	 * an import from GitHub, "auto" (with `origin`).
+	 */
 	attacher: string;
+	/** Where it came from, for a version imported from GitHub. */
+	origin?: ArtifactOrigin;
 	/** The reviewer whose artifacts ref holds it (their slug): its attacher, or their agent's owner. */
 	reviewer: string;
 	/** The agent's name, when an agent attached it. */
@@ -141,7 +289,7 @@ export interface ArtifactVersion {
 	size: number;
 	/** ISO time of the attach. */
 	at: string;
-	/** Whether it has been shared (sync isn't built: always false). */
+	/** Whether it has been shared (sync isn't built: false; an import is on GitHub already). */
 	shared: boolean;
 }
 
@@ -262,6 +410,8 @@ export interface ArtifactsView {
 
 /** GET /artifacts: the artifacts view, who it attaches as, and whether it can write. */
 export interface ArtifactsResponse extends ArtifactsView {
+	/** GitHub's artifacts on the PR, imported (CAR-575). */
+	github: GithubArtifactsState;
 	/** The reviewer an upload attaches as (the viewer's slug). */
 	attacher: string;
 	/** Sync isn't built: nothing is shared yet. */

@@ -1,9 +1,12 @@
 import type { AgentIdentity } from "../../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
+	type ArtifactOrigin,
 	type ArtifactVersion,
+	artifactContentMatches,
 	isArtifactMediaType,
 	isArtifactPath,
+	originKey,
 } from "../../shared/artifacts.js";
 import { stampAfter } from "../agent/store.js";
 import { runGit } from "../git.js";
@@ -97,7 +100,8 @@ async function treeFiles(
  * by id and sorted by (ts, id). An attach is dropped unless its tree holds
  * the very blob it names at `<id>/<path>`, at the size it says and within
  * the per-file limit, and unless it keeps the review's total within the
- * review limit; a remove hides its version.
+ * review limit (an import, from GitHub, within its own, so it never
+ * takes room from what the reviewer attached); a remove hides its version.
  */
 function fold(
 	events: readonly CrbEvent[],
@@ -111,6 +115,7 @@ function fold(
 		.sort(byTime);
 	const live = new Map<string, ArtifactVersion>();
 	let total = 0;
+	let imported = 0;
 	for (const e of sorted) {
 		if (e.type === "artifact-removed") {
 			live.delete(e.version);
@@ -119,13 +124,19 @@ function fold(
 		const f = files.get(`${e.id}/${e.path}`);
 		if (!f || f.oid !== e.blob || f.size !== e.size) continue;
 		if (e.size > ARTIFACT_LIMITS.fileBytes) continue;
-		if (total + e.size > ARTIFACT_LIMITS.reviewBytes) continue;
-		total += e.size;
+		if (e.origin) {
+			if (imported + e.size > ARTIFACT_LIMITS.importBytes) continue;
+			imported += e.size;
+		} else {
+			if (total + e.size > ARTIFACT_LIMITS.reviewBytes) continue;
+			total += e.size;
+		}
 		live.set(e.id, {
 			id: e.id,
 			attacher: e.by,
 			reviewer,
 			...agentName(e),
+			...(e.origin ? { origin: e.origin } : {}),
 			commit: e.commit,
 			side: e.side,
 			path: e.path,
@@ -133,7 +144,8 @@ function fold(
 			mediaType: e.mediaType,
 			size: e.size,
 			at: new Date(e.ts).toISOString(),
-			shared: false,
+			// An import is on GitHub already; the rest isn't shared (no sync).
+			shared: e.origin !== undefined,
 		});
 	}
 	return [...live.values()];
@@ -141,6 +153,17 @@ function fold(
 
 /** Thrown out of a build: write nothing. */
 class Unchanged {}
+
+/** One version of a GitHub artifact to import (importVersions). */
+export interface ImportItem {
+	/** The path it shows at (githubArtifactPath). */
+	path: string;
+	content: Uint8Array;
+	mediaType: string;
+	/** A commit of this review's repository: the head when GitHub's isn't one. */
+	commit: string;
+	origin: ArtifactOrigin;
+}
 
 export class ArtifactStore {
 	readonly #ref: string;
@@ -213,8 +236,11 @@ export class ArtifactStore {
 			})
 		).trim();
 		return this.#write((events) => {
+			// Imports have a room of their own (ARTIFACT_LIMITS.importBytes).
 			const total = events
-				.filter((e): e is Attached => e.type === "artifact-attached")
+				.filter(
+					(e): e is Attached => e.type === "artifact-attached" && !e.origin,
+				)
 				.reduce((n, e) => n + e.size, 0);
 			if (total + content.byteLength > ARTIFACT_LIMITS.reviewBytes)
 				throw new ArtifactLimitError(
@@ -262,6 +288,167 @@ export class ArtifactStore {
 	}
 
 	/**
+	 * What this ref holds of GitHub's artifacts, removed versions too (a pull
+	 * never brings one back): their keys (originKey), their bytes against
+	 * ARTIFACT_LIMITS.importBytes, and each artifact's newest version time.
+	 */
+	async importState(): Promise<{
+		keys: Set<string>;
+		bytes: number;
+		newestAt: Map<number, string>;
+	}> {
+		const { events } = await this.store.readEventsAt(this.#ref);
+		const keys = new Set<string>();
+		const newestAt = new Map<number, string>();
+		let bytes = 0;
+		for (const e of events) {
+			if (e.type !== "artifact-attached" || !e.origin) continue;
+			if (keys.has(originKey(e.origin))) continue;
+			keys.add(originKey(e.origin));
+			bytes += e.size;
+			const was = newestAt.get(e.origin.number);
+			if (was === undefined || was < e.origin.at) {
+				newestAt.set(e.origin.number, e.origin.at);
+			}
+		}
+		return { keys, bytes, newestAt };
+	}
+
+	/**
+	 * Imports versions of GitHub's PR artifacts as one commit, oldest first
+	 * (each a new version of its path, as an attach is, with `origin`).
+	 * Idempotent: a version whose (number, version) the ref already holds,
+	 * or an earlier item of this call, is left out; the rest of the call is
+	 * written. Each item is checked as an attach is (path, type, size, a
+	 * commit the repository holds); one that isn't is returned in
+	 * `refused` with why and nothing else is affected. Over the import
+	 * limit (ARTIFACT_LIMITS.importBytes) an item is refused too.
+	 */
+	async importVersions(items: readonly ImportItem[]): Promise<{
+		added: ArtifactVersion[];
+		refused: { item: ImportItem; reason: string }[];
+	}> {
+		const refused: { item: ImportItem; reason: string }[] = [];
+		const checked: ImportItem[] = [];
+		for (const item of items) {
+			const problem = await this.#importProblem(item);
+			if (problem) refused.push({ item, reason: problem });
+			else checked.push(item);
+		}
+		if (checked.length === 0) return { added: [], refused };
+		const blobs = new Map<ImportItem, string>();
+		for (const item of checked) {
+			blobs.set(
+				item,
+				(
+					await runGit(this.store.repo, ["hash-object", "--stdin"], {
+						input: item.content,
+					})
+				).trim(),
+			);
+		}
+		let added: ArtifactVersion[] = [];
+		try {
+			added = await this.#write((events) => {
+				const have = new Set<string>();
+				let imported = 0;
+				for (const e of events) {
+					if (e.type !== "artifact-attached" || !e.origin) continue;
+					have.add(originKey(e.origin));
+					imported += e.size;
+				}
+				const out: Attached[] = [];
+				const files = new Map<string, Uint8Array>();
+				const pins = new Map<string, string>();
+				const versions: ArtifactVersion[] = [];
+				let ts = stampAfter(events);
+				for (const item of checked) {
+					const key = originKey(item.origin);
+					if (have.has(key)) continue;
+					if (
+						imported + item.content.byteLength >
+						ARTIFACT_LIMITS.importBytes
+					) {
+						refused.push({ item, reason: "Over the import limit" });
+						continue;
+					}
+					have.add(key);
+					imported += item.content.byteLength;
+					const event = newEvent(
+						"artifact-attached",
+						this.slug,
+						{
+							commit: item.commit,
+							side: "head" as const,
+							path: item.path,
+							blob: blobs.get(item) ?? "",
+							mediaType: item.mediaType,
+							size: item.content.byteLength,
+							origin: item.origin,
+						},
+						"auto",
+						ts,
+					) as Attached;
+					// Each event a millisecond after the last: the order of versions.
+					ts = event.ts + 1;
+					out.push(event);
+					files.set(`${event.id}/${item.path}`, item.content);
+					pins.set(
+						artifactPinRef(this.#reviewId, this.slug, item.commit),
+						item.commit,
+					);
+					versions.push({
+						id: event.id,
+						attacher: "auto",
+						origin: item.origin,
+						reviewer: this.slug,
+						commit: item.commit,
+						side: "head",
+						path: item.path,
+						blob: event.blob,
+						mediaType: item.mediaType,
+						size: item.content.byteLength,
+						at: new Date(event.ts).toISOString(),
+						shared: true,
+					});
+				}
+				if (out.length === 0) throw new Unchanged();
+				return {
+					summary: "crb: artifacts imported from GitHub",
+					events: out,
+					files,
+					pins,
+					result: versions,
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof Unchanged)) throw error;
+		}
+		return { added, refused };
+	}
+
+	/** Why an import item can't be written, or null (the checks of attach). */
+	async #importProblem(item: ImportItem): Promise<string | null> {
+		if (!isArtifactPath(item.path)) return "Name can't be a path";
+		if (!isArtifactMediaType(item.mediaType)) return "Type not allowed";
+		if (item.content.byteLength > ARTIFACT_LIMITS.fileBytes)
+			return "Over 5 MiB";
+		if (!artifactContentMatches(item.mediaType, item.content))
+			return "Not text";
+		if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.commit))
+			return "No commit";
+		const known = await runGit(this.store.repo, [
+			"cat-file",
+			"-e",
+			`${item.commit}^{commit}`,
+		]).then(
+			() => true,
+			() => false,
+		);
+		return known ? null : "Unknown commit";
+	}
+
+	/**
 	 * Hides a version; the event stays in history. UnknownArtifactVersionError
 	 * for an id never attached; one already removed writes nothing.
 	 */
@@ -302,7 +489,7 @@ export class ArtifactStore {
 	}
 
 	/** One write at a time in this process; on a moved ref each try builds again. */
-	#write<T extends ArtifactEvent>(
+	#write<T>(
 		build: (events: CrbEvent[]) => {
 			summary: string;
 			events: CrbEvent[];

@@ -5,6 +5,7 @@ import {
 	PersonIcon,
 	QuestionIcon,
 	SparkleFillIcon,
+	TrashIcon,
 } from "@primer/octicons-react";
 import type {
 	ArtifactFileView,
@@ -13,6 +14,7 @@ import type {
 } from "../../shared/artifacts";
 import { type Unit, unitWord } from "../files/unit";
 import { LabeledIcon } from "../overview/parts";
+import { GithubMark } from "./GithubStatus";
 
 /**
  * What a review artifact adds to Files changed's file header (CAR-438):
@@ -29,12 +31,32 @@ const short = (oid: string) => oid.slice(0, 7);
 
 /** A version's attacher by name: the reviewer or their agent. */
 function attacherName(v: ArtifactVersion): string {
+	if (v.origin) return `github:${v.origin.creator}:${v.origin.version}`;
 	if (v.attacher !== "ai") return v.reviewer;
 	return `${v.reviewer}'s agent${v.agent ? ` (${v.agent})` : ""}`;
 }
 
+/** The mark of a version imported from GitHub: its creator and version, a link to the PR's artifacts. */
+function originLabel(origin: NonNullable<ArtifactVersion["origin"]>): string {
+	const by = origin.actor === origin.creator ? "" : ` (by ${origin.actor})`;
+	return `From GitHub: ${origin.creator}, version ${origin.version}${by}`;
+}
+
 /** Who attached `version`: an icon, named in its tooltip. */
-function Attacher({ version }: { version: ArtifactVersion }) {
+function Attacher({
+	version,
+	githubUrl,
+}: {
+	version: ArtifactVersion;
+	githubUrl: string | null;
+}) {
+	if (version.origin) {
+		return (
+			<span data-testid="artifact-from-github" className="inline-flex">
+				<GithubMark label={originLabel(version.origin)} url={githubUrl} />
+			</span>
+		);
+	}
 	const label = `Attached by ${attacherName(version)}`;
 	return version.attacher === "ai" ? (
 		<LabeledIcon
@@ -206,7 +228,11 @@ export function ArtifactOutdatedNotes(props: {
 }
 
 /** A review artifact's icons in its file header (FileDiff's `extra`). */
-export function ArtifactIcons(props: { file: ArtifactFileView }) {
+export function ArtifactIcons(props: {
+	file: ArtifactFileView;
+	/** The PR's artifacts page on GitHub (ArtifactsResponse.github.url). */
+	githubUrl?: string | null;
+}) {
 	const { file } = props;
 	const { artifact } = file;
 	const { since } = artifact;
@@ -222,8 +248,21 @@ export function ArtifactIcons(props: { file: ArtifactFileView }) {
 			className="inline-flex items-center gap-2"
 		>
 			{attachers.map((v) => (
-				<Attacher key={attacherName(v)} version={v} />
+				<Attacher
+					key={attacherName(v)}
+					version={v}
+					githubUrl={props.githubUrl ?? null}
+				/>
 			))}
+			{sides.some(({ version }) => version.origin?.removed) && (
+				<span data-testid="artifact-removed-on-github" className="inline-flex">
+					<LabeledIcon
+						icon={TrashIcon}
+						label="Removed on GitHub"
+						className="text-warn"
+					/>
+				</span>
+			)}
 			{sides.map(
 				({ side, outdated }) =>
 					outdated && (

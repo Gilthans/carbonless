@@ -9,6 +9,7 @@
 // in the fake gh server (server.mjs: test/fake-gh/gh, a shell shim, forwards
 // each call there) or, without one, in a process of its own (cli.mjs).
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -1515,6 +1516,101 @@ async function call(io) {
 		const oids = await prCommits(n);
 		writeOut(oids.map((o) => `${o}\n`).join(""));
 		exit(0);
+	}
+
+	// REST: a PR's artifacts (CAR-575), as `gh api … -i` prints them (status
+	// line and headers, a blank line, the body; a 304, 403 and 404 exit 1
+	// with the answer on stdout, as gh does):
+	//   `api repos/<o>/<r>/pulls/<n>/artifacts?commit_oid=all&per_page=100
+	//      -i -H X-GitHub-Api-Version: 2026-03-10 [-H If-None-Match: <etag>]`
+	//   `api repos/<o>/<r>/pulls/<n>/artifacts/<number>?per_page=<k> -i -H …`
+	// from the PR's `artifacts` in the scenario (scenario.ts, FakeArtifacts).
+	const restArtifacts =
+		/^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/artifacts(?:\/(\d+))?(?:\?(.*))?$/.exec(args[1] ?? "");
+	if (restArtifacts && args[0] === "api" && !s.loggedOut) {
+		const [, n, number, query] = restArtifacts;
+		const params = new URLSearchParams(query ?? "");
+		if (number === undefined ? params.get("commit_oid") !== "all" || params.get("per_page") !== "100" : params.size !== 1 || !params.get("per_page")) unsupported();
+		let version = false;
+		let ifNoneMatch = null;
+		const flags = args.slice(2);
+		if (flags[0] !== "-i") unsupported();
+		for (let i = 1; i < flags.length; i += 2) {
+			if (flags[i] !== "-H") unsupported();
+			const [name, ...value] = (flags[i + 1] ?? "").split(": ");
+			if (name === "X-GitHub-Api-Version" && value.join(": ") === "2026-03-10") version = true;
+			else if (name === "If-None-Match") ifNoneMatch = value.join(": ");
+			else unsupported();
+		}
+		if (!version) unsupported();
+		const pr = s.prs[n];
+		if (!pr) httpFail(404, "Not Found");
+		const f = failNextFor("artifacts");
+		if (f) failAs(f);
+		await delay("artifacts", s.artifactsDelayMs);
+		const out = (status, text, etag, body) => {
+			const head = [`HTTP/2.0 ${status} ${text}`, "Content-Type: application/json; charset=utf-8", ...(etag ? [`Etag: ${etag}`] : [])];
+			writeOut(`${head.join("\r\n")}\r\n\r\n${body === undefined ? "" : `${JSON.stringify(body)}\n`}`);
+			if (status >= 300) fail(`gh: ${status === 304 ? "" : `${text} (`}HTTP ${status}${status === 304 ? "" : ")"}`);
+			exit(0);
+		};
+		const art = pr.artifacts ?? { items: [] };
+		if (art.unavailable) {
+			out(art.unavailable, HTTP_MESSAGES[art.unavailable] ?? "Not Found", null, { message: HTTP_MESSAGES[art.unavailable] ?? "Not Found", status: String(art.unavailable) });
+		}
+		const items = art.items.filter((a) => !a.deleted && a.versions.length > 0);
+		const user = (login) => ({ login, id: 1000 + login.length });
+		const latest = (a) => a.versions.at(-1);
+		const tag = (value) => `W/"${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}"`;
+		if (number === undefined) {
+			const body = items
+				.slice()
+				.sort((a, b) => a.number - b.number)
+				.map((a) => ({
+					id: 100000 + a.number,
+					number: a.number,
+					type: a.type,
+					name: a.name,
+					body: latest(a).body,
+					commit_oid: latest(a).commit_oid,
+					creator: user(a.creator),
+					updated_by_actor: user(latest(a).actor),
+					created_at: a.versions[0].created_at,
+					updated_at: latest(a).created_at,
+				}));
+			const etag = tag(body);
+			if (ifNoneMatch === etag) out(304, "Not Modified", etag);
+			out(200, "OK", etag, body);
+		}
+		const a = items.find((x) => x.number === Number(number));
+		if (!a) out(404, "Not Found", null, { message: "Not Found", status: "404" });
+		const per = Number(params.get("per_page"));
+		const newestFirst = a.versions.map((v, i) => ({ ...v, version: i + 1 })).reverse();
+		const shown = newestFirst.slice(0, per);
+		const body = {
+			artifact: {
+				id: 100000 + a.number,
+				number: a.number,
+				type: a.type,
+				name: a.name,
+				body: latest(a).body,
+				commit_oid: latest(a).commit_oid,
+				creator: user(a.creator),
+				updated_by_actor: user(latest(a).actor),
+				created_at: a.versions[0].created_at,
+				updated_at: latest(a).created_at,
+			},
+			versions: shown.map((v) => ({
+				version: v.version,
+				name: a.name,
+				body: v.body,
+				commit_oid: v.commit_oid,
+				actor: user(v.actor),
+				created_at: v.created_at,
+			})),
+			has_next_page: newestFirst.length > shown.length,
+		};
+		out(200, "OK", tag(body), body);
 	}
 
 	// REST: `api repos/<owner>/<repo>/pulls/<n>/comments --paginate --slurp`,

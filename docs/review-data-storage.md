@@ -1406,9 +1406,32 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 
 | Type | By | Payload |
 |---|---|---|
-| `artifact-attached` | human or ai | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required) |
+| `artifact-attached` | human, ai or auto | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required); auto (an import from GitHub, CAR-575): `origin` (required, and only then) |
 | `artifact-removed` | human or ai | `version` (the id of an `artifact-attached`); ai: `agent` |
 
+- **Imports from GitHub** (CAR-575, "GitHub artifacts (pull)" in the spec): the
+  PR's artifacts on GitHub are written into the viewer's own artifacts ref as
+  ordinary versions, by `auto` (the engine; an event from before this field
+  reads as nothing to an older crb, which does not take `auto` here), each with
+  an `origin` `{source: "github", number, creator, version, actor, at, name,
+  type, commit}`: the artifact's number on the PR (never reused), its creator,
+  the version's number, who made it, GitHub's time, the artifact's name and
+  type (`generic` or `embedded_html`), and the commit GitHub names (a label
+  only: GitHub never checks it). `(number, version)` is the idempotency key: a
+  pull imports a version once, however often it runs, and a version the
+  reviewer removed is never brought back. The path is
+  `github/<creator>/<name>` plus `.md` (`generic`) or `.html`
+  (`embedded_html`), side `head`, media type `text/markdown` or `text/plain`
+  (HTML is stored and shown as source text, never as HTML: the allow-list
+  leaves HTML out). The commit is GitHub's when the review's clone holds it,
+  else the head at the time (the version is as of when the review first saw
+  it). Origin text is GitHub's and untrusted: a creator, actor or name with a
+  control or bidi character, or one that cannot be a safe path, is dropped on
+  read and skipped on write. The ETag, what was seen and what was skipped are
+  the server's memory (in process), not review data; "Removed on GitHub" is
+  derived at read time (an imported number the PR's list no longer holds). Two
+  reviewers importing the same version show it once (read time, by
+  `(number, version)`).
 - **Fold:** events deduplicated by id and sorted by (ts, id). An attach counts
   only when the ref's tip tree holds that blob, with that size, at
   `<id>/<path>`: a missing or mismatched file drops the version (it is never
@@ -1416,7 +1439,9 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 - **Limits** (`ARTIFACT_LIMITS`, `src/shared/artifacts.ts`): path 200
   characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
   (summed over one artifacts ref's attaches, so a review with several
-  attachers can hold more). A removed version still counts toward it: its
+  attachers can hold more; imports from GitHub count apart, up to
+  `importBytes` 10 MiB, so they never take room from the reviewer's own
+  uploads). A removed version still counts toward it: its
   blob stays in the tip tree (a remove adds no file and drops none), and
   compaction keeps that tree. A media type from the extension's allow-list
   only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
@@ -1507,6 +1532,21 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   | Fixed cost of an attachment, no payload (10 one-byte files: 31 objects, 2 refs) | 4 KiB packed, about 0.4 KiB each (132 KiB loose, 4 KiB blocks) |
   | A typical review: two 60 KiB PNGs (incompressible) and a 2 KiB report | 122 KiB packed for 122 KiB of payload: the payload, plus almost nothing |
   | A review with no artifacts | no ref, no object: reading an empty store writes nothing (no write on view) |
+
+  **Imports from GitHub** (CAR-575), measured 2026-12-20 the same way (a scratch
+  script, `importVersions` on a bare repo, `git gc --prune=now`, `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | A typical PR: Copilot's 4.7 KB summary, a 1.5 KB and a 1.7 KB version of an assessment, a 30 KB CI report (4 versions, 38 KB of Markdown) | +5 KiB packed, one commit, the artifacts ref and one pin ref |
+  | A heavy one: three 1 MiB HTML pages of base64 images (incompressible) | +692 KiB packed: the payload, plus almost nothing |
+  | Fixed cost, no payload: 10 one-byte imports in one commit | 3 KiB packed, no ref of their own |
+  | Cold `read()` of 17 versions | 13 ms wall |
+
+  Imports are capped (`ARTIFACT_LIMITS`): 10 MiB per review, 30 artifacts, the
+  newest 10 versions of each, 5 MiB a file; what is over is listed as
+  skipped with why, never dropped silently. A review of a PR with no
+  artifacts on GitHub writes nothing (no ref, no object).
 
   Method (a scratch script, not kept): a bare repo from `createBareRepo`, a
   `RefStore` and an `ArtifactStore` for one review and slug, one commit to pin;

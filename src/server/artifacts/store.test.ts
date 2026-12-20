@@ -386,3 +386,214 @@ describe("ArtifactStore", () => {
 		});
 	});
 });
+
+describe("ArtifactStore imports from GitHub (CAR-575)", () => {
+	const origin = (number: number, version: number, over = {}) => ({
+		source: "github" as const,
+		number,
+		creator: "octo",
+		version,
+		actor: "octo",
+		at: `2026-12-15T10:0${version}:00Z`,
+		name: "Report",
+		type: "generic" as const,
+		commit: null,
+		...over,
+	});
+	const item = (
+		number: number,
+		version: number,
+		content = `v${version}\n`,
+		over: Record<string, unknown> = {},
+	) => ({
+		path: "github/octo/Report.md",
+		content: bytes(content),
+		mediaType: "text/markdown",
+		commit,
+		origin: origin(number, version),
+		...over,
+	});
+
+	it("writes versions by 'auto' with their origin, oldest first, as one commit, and reads them back shared", async () => {
+		const { added, refused } = await store.importVersions([
+			item(1, 1),
+			item(1, 2),
+		]);
+		expect(refused).toEqual([]);
+		expect(added.map((v) => v.origin?.version)).toEqual([1, 2]);
+		const read = await store.read();
+		expect(read).toEqual(added);
+		expect(read[0]).toMatchObject({
+			attacher: "auto",
+			side: "head",
+			shared: true,
+			reviewer: "dan",
+		});
+		// In order: the second is newer.
+		expect(Date.parse(read[1]?.at ?? "")).toBeGreaterThan(
+			Date.parse(read[0]?.at ?? ""),
+		);
+		// One commit for the pair, bytes in the tree like an attach's.
+		expect(git("rev-list", "--count", ref)).toBe("1");
+		expect(git("show", `${ref}:${read[1]?.id}/github/octo/Report.md`)).toBe(
+			"v2",
+		);
+		// The commit is pinned.
+		expect(git("rev-parse", artifactPinRef(REVIEW, "dan", commit))).toBe(
+			commit,
+		);
+	});
+
+	it("is idempotent by (number, version): a version is never added twice", async () => {
+		await store.importVersions([item(1, 1)]);
+		const again = await store.importVersions([item(1, 1), item(1, 2)]);
+		expect(again.added.map((v) => v.origin?.version)).toEqual([2]);
+		const none = await store.importVersions([item(1, 1), item(1, 2)]);
+		expect(none.added).toEqual([]);
+		expect((await store.read()).map((v) => v.origin?.version)).toEqual([1, 2]);
+		expect(git("rev-list", "--count", ref)).toBe("2");
+		// Duplicates inside one call too.
+		const dup = await store.importVersions([item(2, 1), item(2, 1)]);
+		expect(dup.added).toHaveLength(1);
+	});
+
+	it("a removed import is not brought back", async () => {
+		const { added } = await store.importVersions([item(1, 1)]);
+		await store.remove(added[0]?.id ?? "");
+		expect(await store.read()).toEqual([]);
+		const again = await store.importVersions([item(1, 1)]);
+		expect(again.added).toEqual([]);
+		expect((await store.importState()).keys).toEqual(new Set(["1:1"]));
+	});
+
+	it("reports its keys, bytes and each artifact's newest version time", async () => {
+		await store.importVersions([
+			item(1, 1, "aa"),
+			item(1, 2, "bbb"),
+			item(2, 1, "c"),
+		]);
+		const state = await store.importState();
+		expect(state.keys).toEqual(new Set(["1:1", "1:2", "2:1"]));
+		expect(state.bytes).toBe(6);
+		expect(state.newestAt.get(1)).toBe("2026-12-15T10:02:00Z");
+		expect(state.newestAt.get(2)).toBe("2026-12-15T10:01:00Z");
+	});
+
+	it("refuses an item the way an attach is refused, naming why, and writes the rest", async () => {
+		const { added, refused } = await store.importVersions([
+			item(1, 1, "ok\n"),
+			item(2, 1, "x", { path: "../evil.md" }),
+			item(3, 1, "x", { mediaType: "text/html" }),
+			item(4, 1, "x", { commit: "1".repeat(40) }),
+			item(5, 1, "a\u0000b"),
+			item(6, 1, "x", {
+				content: new Uint8Array(ARTIFACT_LIMITS.fileBytes + 1),
+			}),
+		]);
+		expect(added.map((v) => v.origin?.number)).toEqual([1]);
+		expect(refused.map((r) => [r.item.origin.number, r.reason])).toEqual([
+			[2, "Name can't be a path"],
+			[3, "Type not allowed"],
+			[4, "Unknown commit"],
+			[5, "Not text"],
+			[6, "Over 5 MiB"],
+		]);
+	});
+
+	it("imports have a room of their own: they never take the reviewer's, nor it theirs", async () => {
+		const big = new Uint8Array(ARTIFACT_LIMITS.fileBytes);
+		big.fill(97);
+		// Fill the import room.
+		let n = 0;
+		while ((n + 1) * big.length <= ARTIFACT_LIMITS.importBytes) {
+			n++;
+			const r = await store.importVersions([
+				item(n, 1, "", { content: big, origin: origin(n, 1) }),
+			]);
+			expect(r.refused).toEqual([]);
+		}
+		const over = await store.importVersions([
+			item(n + 1, 1, "", { content: big, origin: origin(n + 1, 1) }),
+		]);
+		expect(over.refused.map((r) => r.reason)).toEqual([
+			"Over the import limit",
+		]);
+		// The reviewer's whole review cap is still theirs.
+		for (let i = 0; i < ARTIFACT_LIMITS.reviewBytes / big.length; i++) {
+			await store.attach({
+				...text(`mine-${i}.txt`),
+				mediaType: "text/plain",
+				content: big,
+			});
+		}
+		const read = await store.read();
+		expect(read.filter((v) => !v.origin)).toHaveLength(
+			ARTIFACT_LIMITS.reviewBytes / big.length,
+		);
+		expect(read.filter((v) => v.origin)).toHaveLength(n);
+	});
+
+	describe("reading", () => {
+		/** An attach commit built by hand (no validateForWrite). */
+		const forge = async (
+			extra: Record<string, unknown>,
+			by: "auto" | "human",
+		) => {
+			const content = bytes("forged\n");
+			const gitIn = (input: string | Uint8Array, ...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: repo,
+					input: Buffer.from(input),
+					encoding: "utf8",
+					env: testGitEnv(),
+				}).trim();
+			const e = newEvent(
+				"artifact-attached",
+				"dan",
+				{
+					commit,
+					side: "head",
+					path: "github/x/Forged.md",
+					blob: "",
+					mediaType: "text/markdown",
+					size: content.byteLength,
+					...extra,
+				},
+				by,
+			);
+			const blob = gitIn(content, "hash-object", "-w", "--stdin");
+			const event = { ...e, blob };
+			const dir = gitIn(`100644 blob ${blob}\tForged.md\0`, "mktree", "-z");
+			const x = gitIn(`040000 tree ${dir}\tx\0`, "mktree", "-z");
+			const gh = gitIn(`040000 tree ${x}\tgithub\0`, "mktree", "-z");
+			const root = gitIn(`040000 tree ${gh}\t${e.id}\0`, "mktree", "-z");
+			const oid = await refs.commitMessage(
+				await refs.tip(ref),
+				serializeCommitMessage("raw", [event as never]),
+				"dan",
+				root,
+			);
+			await refs.transaction([
+				{ ref, newOid: oid, oldOid: await refs.tip(ref) },
+			]);
+		};
+		it("keeps a well-formed import (control)", async () => {
+			await forge({ origin: origin(9, 1) }, "auto");
+			expect((await store.read()).map((v) => v.origin?.number)).toEqual([9]);
+		});
+		it.each([
+			["an import by a human", { origin: origin(9, 1) }, "human"],
+			["an attach by auto with no origin", {}, "auto"],
+			[
+				"an origin with a bidi creator",
+				{ origin: origin(9, 1, { creator: "o\u202ec" }) },
+				"auto",
+			],
+			["an origin with a bad number", { origin: origin(0, 1) }, "auto"],
+			["an origin that is not an object", { origin: "github" }, "auto"],
+		] as const)("drops %s", async (_name, extra, by) => {
+			await forge(extra, by);
+			expect(await store.read()).toEqual([]);
+		});
+	});
+});

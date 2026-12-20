@@ -3,6 +3,7 @@ import { useMemo, useRef, useSyncExternalStore } from "react";
 import {
 	type ArtifactFileView,
 	type ArtifactsResponse,
+	type GithubArtifactsState,
 	inconclusiveOf,
 } from "../../shared/artifacts";
 import {
@@ -41,8 +42,13 @@ export function artifactSectionsShown(a: {
 	pending: boolean;
 	failed: boolean;
 	advanced: boolean;
+	/**
+	 * GitHub's artifacts have news (CAR-575): the first read under way, one
+	 * that failed, or one left out (githubHasNews).
+	 */
+	github?: boolean;
 }): boolean {
-	return a.count > 0 || a.pending || a.failed || a.advanced;
+	return a.count > 0 || a.pending || a.failed || a.advanced || !!a.github;
 }
 
 /** Files with something to read: the ones its progress counts. */
@@ -64,6 +70,13 @@ export interface ArtifactFiles {
 	/** The last answer had artifacts: a busy folder holds their place. */
 	had: boolean;
 	error: Error | null;
+	/** GitHub's artifacts' state (CAR-575); undefined until the view is in. */
+	github: GithubArtifactsState | undefined;
+	/**
+	 * GitHub's artifacts are being read for the first time (`pending`
+	 * includes it): what they hold isn't in yet, so no count is final.
+	 */
+	importing: boolean;
 }
 
 const NO_FILES: ArtifactFileView[] = [];
@@ -108,14 +121,19 @@ export function useArtifactFiles(
 			inconclusive: inconclusiveOf(counted),
 		};
 	}, [served, pending]);
+	const importing = served?.github.state === "pending";
 	return {
 		view,
 		files: view?.files ?? NO_FILES,
+		github: served?.github,
+		importing,
 		// No answer at all yet. A new view (the since view once a patch set
 		// starts) keeps the last one on screen meanwhile: the bar never
 		// blinks to a skeleton, and so never moves the page, on every mark
-		// that starts a patch set.
-		pending: query.isPending,
+		// that starts a patch set. GitHub's artifacts still being read for
+		// the first time count as not answered: a bar that reads complete
+		// before they are in could be wrong (principle 2).
+		pending: query.isPending || importing,
 		// A failure counts too, for good: a read asked again after it (a new
 		// reader's mount) is pending, never "not answered yet" (CAR-600).
 		answered: last.current !== null || failed.current,

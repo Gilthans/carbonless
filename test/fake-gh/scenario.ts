@@ -21,6 +21,30 @@ export function fakeGhEnv(): { PATH: string; CRB_FAKE_GH_SERVER: string } {
 	};
 }
 
+/**
+ * A PR's artifacts as GitHub holds them: each with its versions, oldest
+ * first (the list shows the newest; a GET shows all, newest first).
+ * `unavailable` answers every artifacts read with that status (the preview
+ * is off for the viewer, or no access). A test changes it between reads:
+ * a new version pushed on `versions`, `deleted: true` for a delete.
+ */
+export interface FakeArtifacts {
+	unavailable?: 403 | 404;
+	items: {
+		number: number;
+		creator: string;
+		name: string;
+		type: "generic" | "embedded_html";
+		deleted?: boolean;
+		versions: {
+			commit_oid: string | null;
+			body: string;
+			actor: string;
+			created_at: string;
+		}[];
+	}[];
+}
+
 /** What the fake `gh` (test/fake-gh/gh) answers, read from `$CRB_FAKE_GH`. */
 export interface Scenario {
 	/** Local repository that `gh repo clone` clones from. */
@@ -57,6 +81,8 @@ export interface Scenario {
 	deletedThreads?: string[];
 	/** Each page of the timeline answers this late. */
 	timelineDelayMs?: number;
+	/** The REST reads of a PR's artifacts answer this late (artifacts). */
+	artifactsDelayMs?: number;
 	/**
 	 * The timeline's count grows by the page's position on every page read
 	 * (as if items were added between the reads).
@@ -116,7 +142,8 @@ export interface Scenario {
 			| "reviews"
 			| "requested_reviewers"
 			| "pull"
-			| "merge";
+			| "merge"
+			| "artifacts";
 		status?: number;
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
@@ -373,6 +400,11 @@ export interface Scenario {
 			 * protected, the rule hidden (no admin access). All zero: an
 			 * unprotected branch.
 			 */
+			/**
+			 * The PR's artifacts on GitHub (REST `pulls/<n>/artifacts`, CAR-575);
+			 * absent: the feature is on and there are none (an empty list).
+			 */
+			artifacts?: FakeArtifacts;
 			rule?: {
 				approvals: number;
 				codeOwners: boolean;
@@ -714,6 +746,8 @@ export type HoldOp =
 	| "verdict"
 	| "dismiss"
 	| "requested_reviewers"
+	/** A PR's artifacts: the REST list and each artifact's versions (CAR-575). */
+	| "artifacts"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
 	| "pull"
 	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */
