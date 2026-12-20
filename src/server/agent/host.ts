@@ -3040,7 +3040,12 @@ async function sessionSpanTurn(
 				};
 			}
 			if ("text" in got) {
-				return { hunk: { text: got.text }, sinceNotice: undefined };
+				return {
+					hunk: { text: got.text },
+					sinceNotice: got.cut
+						? `The anchored range touches ${got.cut.of} hunks of the since view: \`hunk\` has the first ${got.cut.shown}; diff reads them all.`
+						: undefined,
+				};
 			}
 			return {
 				hunk: await fullHunk(),
@@ -3565,6 +3570,8 @@ function sinceOf(
 const MAX_ANCHORED = 256 * 1024;
 /** Lines of the hunk kept on each side of the anchor. */
 const HUNK_CONTEXT = 20;
+/** A since-view range's hunks are cut past this many lines (all together), said so. */
+const SINCE_HUNK_LINES = 400;
 
 /** What a Session hands its agent: its clone, its review and its live views. */
 export interface ReviewAgentSource {
@@ -4101,13 +4108,15 @@ interface SinceSide {
  *   one (a base line removed since) by its base number (`baseNo`), only
  *   when the anchor's LEFT lines are numbered in the head's merge base
  *   (`ask.leftBase`; null: not known, e.g. a view recorded before
- *   CAR-276);
+ *   CAR-276), and none found there is `unplaced`, never `unchanged` (a
+ *   base line the patch set replaced shows as its line, not the base's);
  * - on the earlier patch set's head (its RIGHT side), with no rebase
  *   between the two (one merge base) by the old number, which is that
  *   commit's; after one, only a line no base has (`psNo`, CAR-233) or a
  *   gone file's (`psKept`).
  * Anything else can't be placed (`unplaced`). A range on one side gives
- * every since hunk it touches; a range from one side to the other, the
+ * every since hunk it touches (past SINCE_HUNK_LINES, the first ones,
+ * `cut`); a range from one side to the other, the
  * hunk holding both ends, else `unplaced`. `unchanged` only when the
  * since view proves it (no row has the lines where it would show them);
  * `elsewhere` for an anchor on neither commit. Throws when the since view
@@ -4150,7 +4159,10 @@ export async function sinceAnchorHunk(
 			return {
 				numberOf: (l) =>
 					l.kind === "del" ? (l.baseNo ?? undefined) : undefined,
-				absent: "unchanged",
+				// No proof: a base line the patch set had already replaced, and
+				// the head replaced again, shows only as the patch set's line
+				// (`baseNo` null), so its absence says nothing.
+				absent: "unplaced",
 			};
 		}
 		// The earlier patch set's LEFT side is none of the since view's.
@@ -4171,14 +4183,22 @@ export async function sinceAnchorHunk(
 	const start = sideOf(anchor.startSide);
 	if (!end || !start) return { unplaced: true };
 	const file = await c.hunks(anchor.path, on);
-	if (!file) return on === "head" ? { unchanged: true } : { unplaced: true };
+	if (!file) {
+		// A head the since view has no file for at that path: none of it
+		// changed since. The earlier head's path may be one the head moved.
+		return on === "head" &&
+			end.absent === "unchanged" &&
+			start.absent === "unchanged"
+			? { unchanged: true }
+			: { unplaced: true };
+	}
 	const hunks = file.hunks.map((h) => inGitOrder(h.lines));
 	if (anchor.startSide === anchor.side) {
 		const touches = (l: DiffLine) => {
 			const no = end.numberOf(l);
 			return no !== undefined && no >= anchor.startLine && no <= anchor.line;
 		};
-		// Every since hunk the range touches.
+		// Every since hunk the range touches, up to SINCE_HUNK_LINES lines.
 		const texts = hunks
 			.filter((lines) => lines.some(touches))
 			.map((lines) =>
@@ -4188,7 +4208,22 @@ export async function sinceAnchorHunk(
 					lines.findLastIndex(touches),
 				),
 			);
-		if (texts.length > 0) return { text: texts.join("\n") };
+		if (texts.length > 0) {
+			const kept: string[] = [];
+			let size = 0;
+			for (const t of texts) {
+				const n = t.split("\n").length;
+				if (kept.length > 0 && size + n > SINCE_HUNK_LINES) break;
+				kept.push(t);
+				size += n;
+			}
+			return {
+				text: kept.join("\n"),
+				...(kept.length < texts.length
+					? { cut: { shown: kept.length, of: texts.length } }
+					: {}),
+			};
+		}
 		return end.absent === "unchanged"
 			? { unchanged: true }
 			: { unplaced: true };

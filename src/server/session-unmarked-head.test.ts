@@ -215,12 +215,15 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 					expect(env.notice).toContain(
 						`viewing ${h2}, which isn't a patch set yet`,
 					);
-					// Only base line 2 asked in the since view falls back, said so.
+					// Only base line 2 asked in the since view falls back, said
+					// so: PS1 replaced it and H2 replaced it again, so the since
+					// view can't place it (never "didn't change", CAR-590).
 					expect(
 						(env.notice ?? "").includes(
-							"The anchored lines didn't change since patch set 1",
+							"These lines can't be placed in the since view from patch set 1",
 						),
 					).toBe(since && side === "LEFT");
+					expect(env.notice ?? "").not.toContain("didn't change");
 					expect(q?.anchoredFile?.commit).toBe(side === "LEFT" ? m2 : h2);
 					// The since view's hunk for the added line (CAR-590); base
 					// line 2, which the since view doesn't show, the full diff's.
@@ -371,6 +374,8 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 			const { s, host, token, h1, h2, line2 } = await setUp(
 				how === "patchset" ? "push" : how,
 				(l) => {
+					// PS1 changed line 26: H2 changes it again.
+					l[25] = "line 26 again";
 					l.splice(27, 1);
 				},
 			);
@@ -410,9 +415,12 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 				" line 5",
 			];
 			const since28 = [
-				"@@ -25,6 +25,5 @@",
+				"@@ -23,8 +23,7 @@",
+				" line 23",
+				" line 24",
 				" line 25",
-				" line 26 changed",
+				"-line 26 changed",
+				"+line 26 again",
 				" line 27",
 				"-line 28",
 				" line 29",
@@ -500,29 +508,33 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 					text: "Because.",
 				});
 			}
-			// Base line 26, which patch set 1 changed and nothing changed
-			// since: the full diff's hunk, and the notice says so.
-			const unchanged = await host.open({
-				clientId: "since-unchanged",
+			// Base line 26, which PS1 changed and H2 changed again: the since
+			// view shows only PS1's line there, so it can't place base 26;
+			// the full diff's hunk, said neutrally, never "didn't change".
+			const again = await host.open({
+				clientId: "since-again",
 				text: "Why?",
 				span: line(h2, "LEFT", 26),
 				view,
 			});
 			const q = await host.sessionNext(token);
-			expect(q?.thread).toBe(unchanged.id);
-			expect(
-				(q?.envelope as { notice?: string } | undefined)?.notice,
-			).toContain("The anchored lines didn't change since patch set 1");
-			expect(q?.hunk).toContain("-line 26\n+line 26 changed");
+			expect(q?.thread).toBe(again.id);
+			const notice =
+				(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+			expect(notice).toContain(
+				"These lines can't be placed in the since view from patch set 1",
+			);
+			expect(notice).not.toContain("didn't change");
+			expect(q?.hunk).toContain("-line 26\n+line 26 again");
 			expect(q?.hunk).toContain("-line 28");
-			// The same line asked in the full view: the full diff's, no notice.
 			await host.sessionReply(token, {
-				thread: unchanged.id,
+				thread: again.id,
 				replyTo: q?.replyTo as string,
 				text: "Because.",
 			});
-			await host.message(unchanged.id, {
-				clientId: "since-unchanged-full",
+			// The same line asked in the full view: the full diff's, no notice.
+			await host.message(again.id, {
+				clientId: "since-again-full",
 				text: "And in the full view?",
 				view: { target: view.target, from: { branch: true } },
 			});
@@ -530,10 +542,94 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 			expect(full?.hunk).toBe(q?.hunk);
 			expect(
 				(full?.envelope as { notice?: string } | undefined)?.notice ?? "",
-			).not.toContain("didn't change since");
+			).not.toContain("since view");
+			await host.sessionReply(token, {
+				thread: again.id,
+				replyTo: full?.replyTo as string,
+				text: "Because.",
+			});
+			// A head line nothing changed (line 15): the since view proves it
+			// unchanged since, and says so (the full diff has no hunk there).
+			const kept = await host.open({
+				clientId: "since-kept",
+				text: "Why?",
+				span: line(h2, "RIGHT", 15),
+				view,
+			});
+			const k = await host.sessionNext(token);
+			expect(k?.thread).toBe(kept.id);
+			expect(
+				(k?.envelope as { notice?: string } | undefined)?.notice,
+			).toContain("The anchored lines didn't change since patch set 1");
+			expect(k?.hunk).toBeNull();
 			// Asking marked nothing and started no patch set.
 			expect(where(s)).toEqual(before);
 			await s.close();
 		});
+	});
+	it("CAR-590: a file renamed since patch set 1: an anchor on its old path at patch set 1 and on its new path at the head get the same since hunk; the new path at patch set 1 can't be placed", async () => {
+		const { s, host, token, h1, h2 } = await setUp("push");
+		// H3 renames a.txt (as H2 had it) to b.txt and changes line 10.
+		const text = numbered((l) => {
+			l[1] = "line 2 again";
+			l[9] = "line 10 renamed";
+			l[25] = "line 26 changed";
+		});
+		const h3 = pr.moveHead({ "a.txt": null, "b.txt": text });
+		expect(h3).not.toBe(h2);
+		await s.checkHead();
+		await s.viewHead(h3);
+		const view = { target: { head: h3 }, from: { patchset: 1 } };
+		const at = (path: string, commit: string) => ({
+			subject: "line" as const,
+			path,
+			commit,
+			side: "RIGHT" as const,
+			line: 2,
+			startSide: "RIGHT" as const,
+			startLine: 2,
+		});
+		const sinceLine2 = [
+			"@@ -1,5 +1,5 @@",
+			" line 1",
+			"-line 2 changed",
+			"+line 2 again",
+			" line 3",
+			" line 4",
+			" line 5",
+		];
+		const before = where(s);
+		const asks = [
+			{ span: at("a.txt", h1), hunk: sinceLine2 },
+			{ span: at("b.txt", h3), hunk: sinceLine2 },
+			{ span: at("b.txt", h1), hunk: null },
+		];
+		for (const [i, a] of asks.entries()) {
+			const x = await host.open({
+				clientId: `rename-${i}`,
+				text: "Why?",
+				span: a.span,
+				view,
+			});
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			const notice =
+				(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+			if (a.hunk) {
+				expect(q?.hunk?.split("\n"), `${i}`).toEqual(a.hunk);
+				expect(notice).not.toContain("full diff's");
+			} else {
+				expect(notice).toContain(
+					"These lines can't be placed in the since view from patch set 1",
+				);
+			}
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+		}
+		expect(where(s)).toEqual(before);
+		await s.close();
 	});
 });

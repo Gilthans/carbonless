@@ -652,24 +652,60 @@ describe("sinceAnchorHunk (CAR-590)", () => {
 		).toEqual({ elsewhere: true });
 	});
 
-	it("unchanged on the head where the since view shows none of the lines or not the file; a file it has no file for on the earlier head can't be placed", async () => {
+	it("a RIGHT line on the head the since view doesn't show is unchanged (proven); a LEFT one can't be placed, never unchanged", async () => {
 		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 5), ask)).toEqual({
 			unchanged: true,
 		});
+		// Base line 2, which PS1 replaced and the head replaced again: the
+		// since view shows only PS1's line (no base number), so its absence
+		// proves nothing.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 2), ask)).toEqual({
+			unplaced: true,
+		});
 		// Old line 9's own number isn't its base number: not that line.
 		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 9), ask)).toEqual({
-			unchanged: true,
+			unplaced: true,
 		});
-		const other = (commit: string) => ({
-			...line(commit, "RIGHT", 2),
+		const other = (commit: string, side: "LEFT" | "RIGHT" = "RIGHT") => ({
+			...line(commit, side, 2),
 			path: "b.txt",
 		});
+		// A file the since view hasn't: unchanged for a RIGHT line on the head.
 		expect(await sinceAnchorHunk(src(), other(H), ask)).toEqual({
 			unchanged: true,
+		});
+		expect(await sinceAnchorHunk(src(), other(H, "LEFT"), ask)).toEqual({
+			unplaced: true,
 		});
 		expect(await sinceAnchorHunk(src(), other(P), ask)).toEqual({
 			unplaced: true,
 		});
+	});
+
+	it("a wide range's hunks are cut past a size, and say how many", async () => {
+		// 30 since hunks of 21 lines: 630 lines in all.
+		const many: { lines: DiffLine[] }[] = Array.from(
+			{ length: 30 },
+			(_, h) => ({
+				lines: Array.from({ length: 21 }, (_, i): DiffLine => {
+					const no = h * 100 + i + 1;
+					return i === 10
+						? { kind: "add", newNo: no, text: `added ${no}` }
+						: { kind: "context", oldNo: no, newNo: no, text: `line ${no}` };
+				}),
+			}),
+		);
+		const wide = src({
+			hunks: async () => ({ hunks: many }) as FileHunks,
+		});
+		const got = await sinceAnchorHunk(wide, line(H, "RIGHT", 1, 5000), ask);
+		if (!("text" in got)) throw new Error("no text");
+		expect(got.cut).toEqual({ shown: 18, of: 30 });
+		expect(got.text.split("\n").length).toBeLessThanOrEqual(400);
+		expect(got.text).toContain("+added 11\n");
+		// Within the size: every hunk, no cut.
+		const two = await sinceAnchorHunk(wide, line(H, "RIGHT", 1, 150), ask);
+		expect(two).not.toHaveProperty("cut");
 	});
 
 	it("throws when the since view can't be read: no source, the engine failed", async () => {
@@ -2702,6 +2738,27 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(noticeOf(q)).toContain(
 				"What changed since patch set 1 can't be read now (the engine failed): `hunk` is the full diff's",
 			);
+		});
+
+		it("a wide range's cut hunks: the notice says how many it has", async () => {
+			sinceHunkOf = async () => ({ text: SINCE, cut: { shown: 18, of: 30 } });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(SINCE);
+			expect(noticeOf(q)).toContain(
+				"The anchored range touches 30 hunks of the since view: `hunk` has the first 18; diff reads them all.",
+			);
+		});
+
+		it("a mixed range on a head no patch set has reads that head's own merge base: for its LEFT end and the full hunk", async () => {
+			const X = "a1".repeat(20);
+			headBaseOf = { [E]: X };
+			sinceHunkOf = async (a, v) => {
+				calls.push([a, v]);
+				return { unplaced: true };
+			};
+			const { q } = await ask(sinceView, { ...lineSpan, startSide: "LEFT" });
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: X });
+			expect(noticeOf(q)).toContain(`the full diff's (${X}..${E})`);
 		});
 
 		it("lines that can't be placed in the since view: the full diff's hunk, and a neutral line says so (never that they didn't change)", async () => {

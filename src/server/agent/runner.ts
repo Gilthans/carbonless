@@ -46,7 +46,8 @@ import type { AgentThreadFold, AgentThreadStore } from "./store.js";
 
 /**
  * A since view's hunk around an anchor (RunnerFacts.sinceHunk, CAR-590):
- * its unified diff text; `unchanged` when the since view proves the
+ * its unified diff text (`cut`: a wide range's hunks, only the first
+ * `shown` of `of`); `unchanged` when the since view proves the
  * anchored lines didn't change since; `unplaced` when they can't be
  * placed in it (another merge base, a rebase, the earlier patch set's
  * LEFT side, a range whose ends share no hunk); `elsewhere` when the
@@ -54,7 +55,7 @@ import type { AgentThreadFold, AgentThreadStore } from "./store.js";
  * earlier patch set's head).
  */
 export type SinceHunk =
-	| { text: string }
+	| { text: string; cut?: { shown: number; of: number } }
 	| { unchanged: true }
 	| { unplaced: true }
 	| { elsewhere: true };
