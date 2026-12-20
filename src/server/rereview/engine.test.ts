@@ -29,11 +29,13 @@ import {
 	type EarlierPatchset,
 	interdiffBlobName,
 	interdiffFileHunks,
+	REREVIEW_CACHE_VERSION,
 	rereviewKey,
 	type SincePatchset,
 	type TargetSnapshot,
 	type Traced,
 	traceRereview,
+	wasOf,
 } from "./engine";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -376,7 +378,15 @@ describe("the engine", () => {
 				index: 2,
 				path: "extra.txt",
 				conflict: false,
-				clusters: [{ key: extraKey, kind: "gone", from: 1 }],
+				clusters: [
+					{
+						key: extraKey,
+						kind: "gone",
+						from: 1,
+						// Its rows in PS1's own diff (CAR-538).
+						was: { path: "extra.txt", old: [1, 1], new: [1, 2] },
+					},
+				],
 				// Its removal is a piece of its own, back to the base: to read.
 				pieces: [
 					{
@@ -1329,6 +1339,9 @@ describe("the engine", () => {
 		expect(rereviewKey(a, b)).not.toBe(rereviewKey(a, b, [c]));
 		expect(rereviewKey(a, b, [c])).toBe(rereviewKey(a, b, [c]));
 		expect(rereviewKey(a, b)).toContain(`${a}:${b}:`);
+		// The engine's version is in it: a cache entry of an older engine
+		// (before `was`, CAR-538) is never served as this one's.
+		expect(rereviewKey(a, b).endsWith(`:${REREVIEW_CACHE_VERSION}`)).toBe(true);
 	});
 
 	it("a path that looks like a glob is diffed literally", async () => {
@@ -2141,5 +2154,184 @@ describe("an added file cut at blank lines, in the since view (CAR-235)", () => 
 			"carried:1",
 		]);
 		expect(answer.toRead).toEqual({ files: 0, clusters: 0 });
+	});
+});
+
+describe("where a gone cluster was (CAR-538)", () => {
+	const C_LINES = Array.from({ length: 40 }, (_, i) => `c ${i + 1}`);
+	const cTxt = (changes: Record<number, string>) =>
+		`${C_LINES.map((l, i) => changes[i + 1] ?? l).join("\n")}\n`;
+	const TOP = "top 1\ntop 2\ntop 3\ntop 4\ntop 5\n";
+	let fx: ReturnType<typeof createGitFixture>;
+	let at: Record<string, string>;
+	beforeAll(() => {
+		fx = createGitFixture([
+			{ message: "base", files: { "a.txt": aTxt({}), "c.txt": cTxt({}) } },
+		]);
+		const git = (...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: fx.path,
+				encoding: "utf8",
+				stdio: "pipe",
+				env: testGitEnv(),
+			}).trim();
+		const commit = (
+			from: string,
+			message: string,
+			files: Record<string, string | null>,
+		) => {
+			git("checkout", "--quiet", "--detach", from);
+			for (const [name, content] of Object.entries(files)) {
+				if (content === null) git("rm", "-q", name);
+				else writeFileSync(join(fx.path, name), content);
+			}
+			git("add", "--all");
+			git("commit", "--quiet", "-m", message);
+			return git("rev-parse", "HEAD");
+		};
+		const b0 = fx.shas[0] as string;
+		const ps1 = {
+			"a.txt": aTxt({ 10: "ten", 30: "thirty" }),
+			"new.txt": "n1\nn2\n",
+			"c.txt": cTxt({ 2: "two", 30: "thirty" }),
+		};
+		const p1 = commit(b0, "PR", ps1);
+		// The push took back line 10: its cluster is gone.
+		const dropped = commit(p1, "PR: line 10 back", {
+			"a.txt": aTxt({ 30: "thirty" }),
+		});
+		// The base moved on (five lines on top), the PR rebased onto it and
+		// line 10 taken back: line 10 of PS1 is line 15 now.
+		const b1 = commit(b0, "base: top", { "a.txt": TOP + aTxt({}) });
+		const moved = commit(b1, "PR, rebased", {
+			"a.txt": TOP + aTxt({ 30: "thirty" }),
+			"new.txt": ps1["new.txt"],
+			"c.txt": ps1["c.txt"],
+		});
+		// a.txt renamed to b.txt, line 10 taken back.
+		const renamed = commit(p1, "PR: rename", {
+			"a.txt": null,
+			"b.txt": aTxt({ 30: "thirty" }),
+		});
+		// new.txt deleted since (back to the base), and c.txt deleted.
+		const deleted = commit(p1, "PR: drop new.txt and c.txt", {
+			"new.txt": null,
+			"c.txt": null,
+		});
+		at = { b0, b1, p1, dropped, moved, renamed, deleted };
+	});
+	afterAll(() => fx.cleanup());
+
+	const answerOf = async (base: string, head: string) => {
+		const ps1 = await buildSnapshot(fx.path, at.b0 as string, at.p1 as string);
+		const to = await buildSnapshot(fx.path, base, head);
+		const { answer } = await computeRereview(
+			fx.path,
+			since(1, ps1, marked(ps1)),
+			[],
+			targetOf(to),
+		);
+		return { ps1, answer };
+	};
+	/** `was` is on every gone cluster and on no other. */
+	const wasOnGoneOnly = (answer: RereviewAnswer) => {
+		for (const f of answer.files) {
+			for (const c of f.clusters) {
+				expect(c.was !== undefined, `${f.path} ${c.kind}`).toBe(
+					c.kind === "gone",
+				);
+			}
+		}
+	};
+	const gone = (answer: RereviewAnswer) =>
+		answer.files.flatMap((f) =>
+			f.clusters
+				.filter((c) => c.kind === "gone")
+				.map((c) => ({ at: f.path, key: c.key, was: c.was })),
+		);
+
+	it("a push takes back a whole cluster: `was` holds its rows in PS1's own diff; carried ones have none", async () => {
+		const { ps1, answer } = await answerOf(
+			at.b0 as string,
+			at.dropped as string,
+		);
+		expect(gone(answer)).toEqual([
+			{
+				at: "a.txt",
+				key: keyOf(ps1, "a.txt", 10),
+				was: { path: "a.txt", old: [10, 11], new: [10, 11] },
+			},
+		]);
+		expect(kinds(answer)["a.txt"]).toEqual(["carried:1", "gone:1"]);
+		wasOnGoneOnly(answer);
+	});
+
+	it("the base moved between the patch sets: still PS1's own numbers, not the new base's", async () => {
+		const { ps1, answer } = await answerOf(at.b1 as string, at.moved as string);
+		expect(gone(answer)).toEqual([
+			{
+				at: "a.txt",
+				key: keyOf(ps1, "a.txt", 10),
+				was: { path: "a.txt", old: [10, 11], new: [10, 11] },
+			},
+		]);
+		wasOnGoneOnly(answer);
+	});
+
+	it("a file renamed since: `was.path` is its PS1 path, under the file it became", async () => {
+		const { ps1, answer } = await answerOf(
+			at.b0 as string,
+			at.renamed as string,
+		);
+		expect(gone(answer)).toEqual([
+			{
+				at: "b.txt",
+				key: keyOf(ps1, "a.txt", 10),
+				was: { path: "a.txt", old: [10, 11], new: [10, 11] },
+			},
+		]);
+		wasOnGoneOnly(answer);
+	});
+
+	it("files deleted since: every gone cluster of them has `was`", async () => {
+		const { ps1, answer } = await answerOf(
+			at.b0 as string,
+			at.deleted as string,
+		);
+		const all = gone(answer);
+		expect(all.filter((g) => g.at === "new.txt")).toEqual([
+			{
+				at: "new.txt",
+				key: keyOf(ps1, "new.txt"),
+				was: { path: "new.txt", old: [1, 1], new: [1, 3] },
+			},
+		]);
+		for (const g of all) {
+			const source = ps1.files
+				.find((f) => f.path === g.was?.path)
+				?.clusters.find((c) => c.key === g.key);
+			expect(source, g.key).toBeDefined();
+		}
+		wasOnGoneOnly(answer);
+	});
+
+	it("a file-level cluster is old [0, 1], new empty", () => {
+		const level = {
+			key: "k",
+			kind: "file" as const,
+			label: "Mode changed",
+			oldStart: 0,
+			oldCount: 0,
+			newStart: 0,
+			newCount: 0,
+			removed: [],
+			added: [],
+			lines: 0,
+		};
+		expect(wasOf("x.sh", level)).toEqual({
+			path: "x.sh",
+			old: [0, 1],
+			new: [0, 0],
+		});
 	});
 });

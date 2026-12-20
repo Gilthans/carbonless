@@ -1,3 +1,4 @@
+import { clusterLines } from "../../shared/clusterLines.js";
 import { orderedRows, rowKey } from "../../shared/displayOrder.js";
 import {
 	applyLayout,
@@ -50,6 +51,7 @@ import type {
 	DiffLine,
 	FileHunks,
 	FileStatus,
+	GoneWas,
 	RereviewAnswer,
 	Snapshot,
 } from "../../shared/types.js";
@@ -71,9 +73,10 @@ import { detectShape, type Shape } from "./shape.js";
 /**
  * Bumped when the engine's cached, state-free result could change for the
  * same inputs. 18: Traced holds both `earlier` (CAR-418) and `layoutMaps`
- * (CAR-240), which master and CAR-240 had each taken 17 for.
+ * (CAR-240), which master and CAR-240 had each taken 17 for. 19: a gone
+ * cluster of the answer carries `was` (CAR-538).
  */
-const ENGINE_VERSION = 18;
+const ENGINE_VERSION = 19;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -813,6 +816,23 @@ function walkBack(
 }
 
 /**
+ * A gone cluster's rows in the compared patch set's own diff (GoneWas):
+ * half-open, as clusterLines numbers them; a side with no lines is the
+ * empty range before the line after git's start (git names the line
+ * before an empty side).
+ */
+export function wasOf(path: string, c: Cluster): GoneWas {
+	const lines = clusterLines(c);
+	const at = (start: number): [number, number] =>
+		c.kind === "file" ? [0, 0] : [start + 1, start + 1];
+	return {
+		path,
+		old: lines.old[0] ?? at(c.oldStart),
+		new: lines.new[0] ?? at(c.newStart),
+	};
+}
+
+/**
  * The answer and the patch set start the traced landings give under the
  * marks as they stand now: carries by the pure rule, every cluster of
  * the target by kind, gone clusters under their file (or, for a file only
@@ -855,11 +875,32 @@ export function answerRereview(
 		targetPathOf.set(file.path, file.path);
 		if (file.oldPath !== undefined) targetPathOf.set(file.oldPath, file.path);
 	}
+	// Each gone cluster's rows in the compared patch set's own diff (CAR-538):
+	// gone ones are always that patch set's (carryTraced), at their path there.
+	const sourceClusters = new Map<string, Map<string, Cluster>>();
+	const sourceOfGone = (path: string, key: string): Cluster | undefined => {
+		let byKey = sourceClusters.get(path);
+		if (!byKey) {
+			byKey = new Map(
+				(ps.snapshot.files.find((f) => f.path === path)?.clusters ?? []).map(
+					(c) => [c.key, c],
+				),
+			);
+			sourceClusters.set(path, byKey);
+		}
+		return byKey.get(key);
+	};
 	for (const g of gone) {
 		const path = targetPathOf.get(g.path) ?? g.path;
+		const source = sourceOfGone(g.path, g.fromKey);
 		goneByPath.set(path, [
 			...(goneByPath.get(path) ?? []),
-			{ key: g.fromKey, kind: "gone", from: g.from },
+			{
+				key: g.fromKey,
+				kind: "gone",
+				from: g.from,
+				...(source ? { was: wasOf(g.path, source) } : {}),
+			},
 		]);
 	}
 	// The since patch set's cluster layouts carried into the target's files

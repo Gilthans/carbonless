@@ -81,6 +81,12 @@ export interface PageChapter {
 	housekeeping?: true;
 	/** Its own rows by file, in reading order: half-open ranges, changed rows of this patch set only. */
 	files: FileHold[];
+	/**
+	 * A leaf that holds no row here and held one when the previous patch
+	 * set ended: the push emptied it (CAR-538). Never on PS1, a parent, or
+	 * a chapter written with no rows. Computed on read, never stored.
+	 */
+	emptied?: true;
 	/** Top level only. */
 	chapters?: PageChapter[];
 }
