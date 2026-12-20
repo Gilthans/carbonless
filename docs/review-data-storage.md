@@ -1790,9 +1790,16 @@ or corrupt event leaves its rows where the events before it put them:
   line, so a split is complete when no file is unplaced, not when two
   numbers are equal. Every reviewed count comes from the head's line
   marks: the split never feeds coverage.
+- **The page's shape** (`pageOf`, `src/server/chapters/page.ts`): the
+  read split as the page takes it, chapters in order with their numbers,
+  subchapters nested under their parent (a parent holds no file), each
+  file with its held rows and test mark, each text with who wrote it and
+  on which patch set, the flow and the corrections count. It carries no
+  Unplaced and no count: the page computes both from the diff it shows,
+  so a row the split lost still shows unreviewed.
 
 **Writing** (`ReviewChapters`, `src/server/chapters/review.ts`, one per
-session; the MCP tools call it, and the page's routes will use it). One write at a
+session; the MCP tools call it, and the page's read: below). One write at a
 time per store, each built on the tip it lands on (`RefStore.appendBuilt`),
 events stamped after the tip's:
 
@@ -1844,8 +1851,9 @@ a side, with the count when that side was cut (`chapters` answers every
 range).
 `edit_chapter` and `arrange_chapters` answer the split's outline;
 `chapters` gives the whole split. `chapters` reads the review's head only
-(its latest patch set once it has one) and says `head.newer` when the PR
-has a newer head the reviewer hasn't started. Every text and path in an
+(its latest patch set once it has one, else the computed carry: "The
+page's read") and says `head.newer` when the PR has a newer head the
+reviewer hasn't started. Every text and path in an
 answer is cleaned again of control, direction and zero-width characters:
 the ref and the PR's paths are read as untrusted. A path is matched as
 sent, so a file whose name holds such a character is named with it, not
@@ -1905,10 +1913,37 @@ appends it as one `chapters-carried` by `auto`, right after
   predecessor's rows or the line maps don't read) fails the read and
   every other write (`ChaptersCarryError`), and nothing is stored, never
   an empty carry. A carry that fails to store is logged; the next read
-  computes it. A newer head the reviewer hasn't started is not read in
-  this step: the tools read the review's head and answer `head.newer`.
-  The page's read of it, from a later step, will use the same computed
-  carry.
+  computes it.
+- **A head that is no patch set yet** (pushed, not yet started by a mark
+  or a write) reads the carry from the latest patch set, computed the
+  same way and with `patchset: null`; nothing is stored until a patch set
+  starts, and then its carry is the same one. A first review's head, with
+  nothing before it, has no split.
+
+**The page's read** (`ReviewChapters.page()`; `GET /api/r/:id/chapters`,
+addressed as `/review` is: `patchset=N`, `head=<oid>`, or the review's
+head). It answers `{ split }`, `pageOf`'s shape, or `null` when there is
+no split, and where there are no chapters (as of a cutoff, as someone
+else, an earlier review). It never writes. A patch set's split is what
+it was when that patch set ended; a viewed head that is no patch set
+answers the computed carry with `patchset: null` and stores nothing. A
+carry that can't be computed answers 500 with one sentence (its cause
+goes to the server's failure log only), never `split: null`, which would
+read as no split. An unknown patch set is refused as `/review` refuses
+it, with or without a chapters ref; with no ref no head is resolved and
+no git process runs. The tools' `chapters` read goes the same way on the
+session's head: on a head that is no patch set it answers what the page
+does (the carry with `head.patchset: null` and `split.computed`), or the
+same error.
+
+**What a review read says:** every `ReviewView` (the review, a patch
+set, a head, and each write's answer) carries `chapters`: `{ rev, split,
+splitting? }`, read for the snapshot that answer is about. `rev` is the
+ref's tip (`""` with none), `split` whether that snapshot has a split,
+`splitting` while the agent's turn is a chapters turn. With no chapters
+ref it is `{ rev: "", split: false }` at no git process. Its absence means
+the session has no chapters (as of a cutoff, as someone else, an earlier
+review).
 
 **Size,** measured 2026-12-16 (`src/server/chapters/size.test.ts`; git
 2.53, this machine, loaded; three runs). The shape of the largest split

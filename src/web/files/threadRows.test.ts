@@ -3,6 +3,7 @@ import type { AgentThread, SpanAgentThread } from "../../shared/agent";
 import type { ReviewThread } from "../../shared/types";
 import { agentPlaceable } from "../agent/placeable";
 import { conversation, reviewThread } from "../agent/threadAgentFixtures";
+import type { CardId } from "./cards";
 import { threadsCount } from "./ThreadsPanel";
 import {
 	agentBlurb,
@@ -565,6 +566,57 @@ describe("focusPlan", () => {
 		expect(focusPlan(gh, { ...nowhere, pending: true }).request).toEqual({
 			id: "RT1",
 		});
+	});
+
+	it("on a chapter's page: the card that shows the row's line, by its side; none on the page sends it to All", () => {
+		const asked: unknown[][] = [];
+		const onPage = world({
+			cardFor: (...args) => {
+				asked.push(args);
+				return args[2] === 9 ? ("ch:1" as CardId) : undefined;
+			},
+		});
+		// The span question on a.ts's line 9 (RIGHT): that card.
+		expect(focusPlan(onSpan, onPage)).toEqual({
+			open: 1,
+			unhide: false,
+			request: { id: "S1" },
+			card: "ch:1",
+		});
+		expect(asked.at(-1)).toEqual([1, "RIGHT", 9]);
+		// A line the page doesn't show: nothing opens here, All does.
+		const left = agentRows(
+			[
+				span({
+					anchor: {
+						subject: "line",
+						path: "src/a.ts",
+						commit: "c0",
+						side: "LEFT",
+						line: 4,
+						startSide: "LEFT",
+						startLine: 4,
+					},
+				}),
+			],
+			new Map(),
+			new Map(),
+		)[0] as PanelRow;
+		expect(left.side).toBe("LEFT");
+		expect(focusPlan(left, onPage)).toEqual({
+			open: null,
+			unhide: false,
+			request: { id: "S1" },
+			all: true,
+		});
+		expect(asked.at(-1)).toEqual([1, "LEFT", 4]);
+		// A row with no line: the file's first card.
+		focusPlan({ ...onSpan, line: null }, onPage);
+		expect(asked.at(-1)).toEqual([1]);
+		// Its card after the files: as on All.
+		expect(
+			focusPlan(onSpan, { ...onPage, agentAfter: new Set(["S1"]) }),
+		).toEqual({ open: null, unhide: false, request: { id: "S1" } });
 	});
 });
 

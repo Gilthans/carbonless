@@ -302,3 +302,22 @@ describe("mermaid (CAR-436)", () => {
 		});
 	});
 });
+
+describe("a card that shows one chapter's part of a file (CAR-537)", () => {
+	it("a cut Markdown file offers only Text; one that is entire offers Markdown", () => {
+		const md = f("a.md", { markdownBlocks: true });
+		expect(rendererChoices({ ...md, partOnly: true })).toEqual(["text"]);
+		expect(resolveRenderer({ ...md, partOnly: true }, undefined)).toBe("text");
+		expect(resolveRenderer({ ...md, partOnly: true }, "markdown")).toBe("text");
+		expect(rendererChoices(md)).toEqual(["markdown", "text"]);
+		expect(resolveRenderer(md, undefined)).toBe("markdown");
+	});
+	it("is checked before Mermaid, Table and Image", () => {
+		for (const path of ["a.mmd", "a.csv", "a.png"]) {
+			expect(rendererChoices(f(path, { partOnly: true }))).toEqual(["text"]);
+			expect(resolveRenderer(f(path, { partOnly: true }), undefined)).toBe(
+				"text",
+			);
+		}
+	});
+});

@@ -58,6 +58,18 @@ const E2E_MAP = [
 		/^src\/server\/chapters\/|^src\/server\/mcp\/chaptersTools\.ts$|^e2e\/chapters-agent\.spec\.ts$/,
 		["chapters-agent"],
 	],
+	// Review chapters' page (CAR-537): its pieces and their helpers.
+	[
+		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push|-links|-overview|-find|-invariant)?\.(spec\.)?ts$/,
+		[
+			"chapters",
+			"chapters-push",
+			"chapters-links",
+			"chapters-overview",
+			"chapters-find",
+			"chapters-invariant",
+		],
+	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -314,7 +326,7 @@ const E2E_MAP = [
 	],
 	[
 		/^src\/web\/files\/find\/|^src\/web\/code\/Invisibles\.tsx$|^src\/web\/App\.tsx$|^src\/server\/diff\/snapshot\.ts$/,
-		["find"],
+		["find", "chapters-find"],
 	],
 	// The app header's row (tabs, compact title, Find in PR, Refresh).
 	[
