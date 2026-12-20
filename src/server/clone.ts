@@ -64,8 +64,20 @@ const GITHUB_NAME = /^[A-Za-z0-9._-]+$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface LockOptions {
-	/** How long to wait for another holder before giving up. */
+	/**
+	 * How long to wait for another holder before giving up. A holder in
+	 * this process whose clone or PR fetch runs (repoWork) doesn't count
+	 * against it: the wait goes on while that work does, and gets this
+	 * long once it ends (CAR-596).
+	 */
 	timeoutMs?: number;
+	/**
+	 * The holder's work whose failure this waiter fails with too, rather
+	 * than doing the same again under the lock (CAR-596): a second open's
+	 * clone after the first one's clone failed, a PR fetch after another
+	 * fetch GitHub stalled on twice. Only a holder seen while waiting.
+	 */
+	adopt?: readonly RepoWorkKind[];
 	/** A lock whose mtime is older than this belongs to a hung or dead holder. */
 	staleMs?: number;
 	/** How often the holder refreshes the lock's mtime. */
@@ -145,6 +157,57 @@ async function removeIfUnchanged(lock: string, content: string) {
 /** This process's holder of each repo lock: what a waiter shows. */
 const lockHolders = new Map<string, Activity>();
 
+/**
+ * Git work under a repo lock that a waiter follows rather than times
+ * (CAR-596): a first clone (or an init-only repo's fill) and a PR fetch,
+ * each under CAR-447's stall watch, so one that runs is making progress
+ * or ends within its stall window.
+ */
+export type RepoWorkKind = "clone" | "fetch";
+
+/** This process's hold of a repo lock, as its waiters see it (CAR-596). */
+interface RepoHold {
+	/** The lock's content while it is this hold's. */
+	content: string;
+	/** Its watched clones and fetches running now. */
+	work: number;
+	/** The work that failed under it, for the waiters that adopt it. */
+	failure: { kind: RepoWorkKind; error: Error } | null;
+}
+
+/** This process's holds, by repo. */
+const repoHolds = new Map<string, RepoHold>();
+
+/**
+ * Runs `work` (a stall-watched clone or PR fetch, under `path`'s lock
+ * this process holds) as the hold's work: the lock's waiters wait while
+ * it runs, however long, and a waiter that adopts its kind fails with its
+ * failure instead of doing it again. Its failure: what `failed` makes of
+ * its result when given (a PR fetch answers its asks, never throws them),
+ * else its rejection.
+ */
+export async function repoWork<T>(
+	path: string,
+	kind: RepoWorkKind,
+	work: () => Promise<T>,
+	failed?: (result: T) => Error | null,
+): Promise<T> {
+	const hold = repoHolds.get(path);
+	if (!hold) return work();
+	hold.work++;
+	try {
+		const result = await work();
+		const error = failed?.(result);
+		if (error) hold.failure ??= { kind, error };
+		return result;
+	} catch (error) {
+		if (!failed) hold.failure ??= { kind, error: error as Error };
+		throw error;
+	} finally {
+		hold.work--;
+	}
+}
+
 /** The holders that give way to a waiter (LockOptions.onWaiter), by repo. */
 const yielders = new Map<string, () => void>();
 
@@ -173,10 +236,14 @@ export async function withRepoLock<T>(
 		...LOCK_DEFAULTS,
 		...options,
 	};
+	const adopt = options.adopt ?? [];
 	const lock = `${path}.lock`;
 	const mine = `${hostname()} ${process.pid} ${randomUUID()}\n`;
 	await mkdir(dirname(lock), { recursive: true });
-	const deadline = Date.now() + timeoutMs;
+	let deadline = Date.now() + timeoutMs;
+	// This process's holds it waited behind: one whose work it adopts
+	// failed, it fails so too.
+	const seen = new Set<RepoHold>();
 	// Waiting for another holder: what it does now, when it is this
 	// process's (activity.ts); another crb's reads as the lock's wait.
 	let endWait: (() => void) | null = null;
@@ -184,6 +251,10 @@ export async function withRepoLock<T>(
 	let refusals = 0;
 	try {
 		for (;;) {
+			for (const hold of seen) {
+				const failure = hold.failure;
+				if (failure && adopt.includes(failure.kind)) throw failure.error;
+			}
 			const created = await tryCreate(lock, mine);
 			if (created === true) break;
 			refusals = created === false ? 0 : refusals + 1;
@@ -212,6 +283,15 @@ export async function withRepoLock<T>(
 				await removeIfUnchanged(lock, content);
 				continue;
 			}
+			// This process's hold, while the lock is still its own (not
+			// removed as stale, nor taken by another crb since): its clone
+			// or fetch runs under a stall watch, so the wait follows it
+			// rather than a clock. A dead holder is another process's.
+			const hold = repoHolds.get(path);
+			if (hold && content === hold.content) {
+				seen.add(hold);
+				if (hold.work > 0) deadline = Date.now() + timeoutMs;
+			}
 			if (Date.now() >= deadline) {
 				// Refused at the deadline: said as such, not as a lock to
 				// delete (maintenance, which never waits, reads it as busy).
@@ -236,6 +316,8 @@ export async function withRepoLock<T>(
 	// waits on it, so it shows it too.
 	const holder = new Activity();
 	lockHolders.set(path, holder);
+	const hold: RepoHold = { content: mine, work: 0, failure: null };
+	repoHolds.set(path, hold);
 	lockUsed.set(path, Date.now());
 	const { onWaiter } = options;
 	if (onWaiter) yielders.set(path, onWaiter);
@@ -250,6 +332,7 @@ export async function withRepoLock<T>(
 		return await waitOn(runIn(holder, fn), () => holder);
 	} finally {
 		if (lockHolders.get(path) === holder) lockHolders.delete(path);
+		if (repoHolds.get(path) === hold) repoHolds.delete(path);
 		if (onWaiter && yielders.get(path) === onWaiter) yielders.delete(path);
 		lockUsed.set(path, Date.now());
 		clearInterval(heartbeat);
@@ -355,30 +438,36 @@ export async function ensureClone(
 	// Checked already: no lock, so an open never waits behind another's
 	// fetch here (CAR-416).
 	if (checkedClones.has(path) && (await exists(path))) return path;
-	await withRepoLock(path, async () => {
-		if (await exists(path)) {
-			// Clones made before auto gc was turned off.
-			await disableAutoGc(path);
-			if (await isInitOnly(path)) {
-				await asCloning(owner, repo, async () => {
-					onClone();
-					await fillInitOnly(owner, repo, path);
-				});
+	await withRepoLock(
+		path,
+		async () => {
+			if (await exists(path)) {
+				// Clones made before auto gc was turned off.
+				await disableAutoGc(path);
+				if (await isInitOnly(path)) {
+					await asCloning(owner, repo, async () => {
+						onClone();
+						await fillInitOnly(owner, repo, path);
+					});
+				}
+				checkedClones.add(path);
+				return;
 			}
-			checkedClones.add(path);
-			return;
-		}
-		// Clone next to the target and rename on success, so a crash mid-clone
-		// never leaves something at `path` that looks like a complete clone.
-		await asCloning(owner, repo, async () => {
-			onClone();
-			await cloneAside(owner, repo, path, async (partial) => {
-				await disableAutoGc(partial);
-				await rename(partial, path);
+			// Clone next to the target and rename on success, so a crash mid-clone
+			// never leaves something at `path` that looks like a complete clone.
+			await asCloning(owner, repo, async () => {
+				onClone();
+				await cloneAside(owner, repo, path, async (partial) => {
+					await disableAutoGc(partial);
+					await rename(partial, path);
+				});
 			});
-		});
-		checkedClones.add(path);
-	});
+			checkedClones.add(path);
+		},
+		// Another open's clone of it failed (GitHub stalled on it twice, a
+		// repo gh can't see): this one fails so too, not cloning again.
+		{ adopt: ["clone"] },
+	);
 	return path;
 }
 
@@ -503,14 +592,18 @@ async function cloneAside(
 		}
 	};
 	try {
-		await clone().catch((error) => {
-			if (!(error instanceof GhStalledError)) throw error;
-			return clone().catch((again) => {
-				throw again instanceof GhStalledError
-					? new FetchStallError("the repo")
-					: again;
-			});
-		});
+		// The lock's waiters (a second open of the repo) follow it, and
+		// fail with its failure (CAR-596).
+		await repoWork(path, "clone", () =>
+			clone().catch((error) => {
+				if (!(error instanceof GhStalledError)) throw error;
+				return clone().catch((again) => {
+					throw again instanceof GhStalledError
+						? new FetchStallError("the repo")
+						: again;
+				});
+			}),
+		);
 		await use(partial);
 	} finally {
 		await rm(partial, { recursive: true, force: true });
@@ -1397,7 +1490,13 @@ class PrFetchBatcher {
 					phase("crb: fetch pr", {}, async () => {
 						batch.span = tracer().current();
 						this.#fix(batch);
-						await answerPrBatch(this.path, batch);
+						// Its stall (twice) is the lock's next fetches' too.
+						await repoWork(
+							this.path,
+							"fetch",
+							() => answerPrBatch(this.path, batch),
+							() => batch.stalled,
+						);
 					}),
 				),
 			)

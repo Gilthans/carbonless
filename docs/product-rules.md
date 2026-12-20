@@ -70,7 +70,12 @@ has its refs (fetching again of its own if that one missed a newer head),
 else starts the next fetch at once, beside it, under the same repo lock
 hold (it leaves out a base branch the running one brings, and waits for
 that one too). Each waiting open's trace has its wait, `crb: fetch wait`,
-linked to the `crb: fetch pr` that served it. A review reopening (crb
+linked to the `crb: fetch pr` that served it. An open waiting for the repo
+lock behind this crb's first clone or PR fetch waits as long as that work
+runs (its stall watch ends it if GitHub stops sending), not the lock's
+120 s, which still bounds any other holder; a second open of a repo whose
+first clone failed fails with that clone's error rather than cloning again
+(CAR-596). A review reopening (crb
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
