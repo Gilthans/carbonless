@@ -215,11 +215,19 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 					expect(env.notice).toContain(
 						`viewing ${h2}, which isn't a patch set yet`,
 					);
+					// Only base line 2 asked in the since view falls back, said so.
+					expect(
+						(env.notice ?? "").includes(
+							"The anchored lines didn't change since patch set 1",
+						),
+					).toBe(since && side === "LEFT");
 					expect(q?.anchoredFile?.commit).toBe(side === "LEFT" ? m2 : h2);
+					// The since view's hunk for the added line (CAR-590); base
+					// line 2, which the since view doesn't show, the full diff's.
 					expect(q?.hunk?.split("\n")).toEqual([
 						"@@ -1,5 +1,5 @@",
 						" line 1",
-						"-line 2",
+						since && side === "RIGHT" ? "-line 2 changed" : "-line 2",
 						`+${line2}`,
 						" line 3",
 						" line 4",

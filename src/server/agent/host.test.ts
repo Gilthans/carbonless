@@ -2550,7 +2550,6 @@ describe("AgentHost with a session joined through MCP", () => {
 	describe("a question asked in the since view (CAR-590)", () => {
 		const E = "e".repeat(40);
 		const C = "c".repeat(40);
-		const D = "d".repeat(40);
 		const FULL = "@@ -1 +1 @@\n-a\n+b";
 		const SINCE = "@@ -2,1 +2,1 @@\n-ps1\n+again";
 		const lineSpan: AgentSpanAnchor = {
@@ -2562,15 +2561,13 @@ describe("AgentHost with a session joined through MCP", () => {
 			startSide: "RIGHT",
 			startLine: 2,
 		};
-		const sinceView: AgentView = {
+		const sinceView = {
 			target: { head: E },
 			from: { patchset: 1 },
-			left: D,
-			right: E,
-			base: C,
-		};
+		} as const;
 		let calls: [AgentAnchor, unknown][];
 		beforeEach(() => {
+			hostPatchsets = PATCHSETS;
 			calls = [];
 			sinceHunkOf = async (a, v) => {
 				calls.push([a, v]);
@@ -2579,7 +2576,10 @@ describe("AgentHost with a session joined through MCP", () => {
 		});
 		const noticeOf = (q: Awaited<ReturnType<AgentHost["sessionNext"]>>) =>
 			(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
-		const ask = async (view: AgentView, span: AgentSpanAnchor = lineSpan) => {
+		const ask = async (
+			view: Omit<AgentView, "left" | "right">,
+			span: AgentSpanAnchor = lineSpan,
+		) => {
 			const token = await approve();
 			const x = await host.open({ clientId: "s1", text: "Why?", span, view });
 			const q = await host.sessionNext(token);
@@ -2600,19 +2600,16 @@ describe("AgentHost with a session joined through MCP", () => {
 			await host.message(x.id, {
 				clientId: "s2",
 				text: "And?",
-				view: { ...sinceView, target: { patchset: 1 }, from: { patchset: 1 } },
+				view: sinceView,
 			});
 			const q2 = await host.sessionNext(token);
 			expect(q2?.hunk).toBe(SINCE);
-			expect(calls.at(-1)?.[1]).toEqual({ target: { patchset: 1 }, since: 1 });
+			expect(calls).toHaveLength(2);
+			expect(calls[1]).toEqual(calls[0]);
 		});
 
 		it("the full view: the full diff's hunk, the since view never read", async () => {
-			const { q } = await ask({
-				...sinceView,
-				from: { branch: true },
-				left: C,
-			});
+			const { q } = await ask({ target: { head: E }, from: { branch: true } });
 			expect(q?.hunk).toBe(FULL);
 			expect(calls).toEqual([]);
 			expect(noticeOf(q)).not.toContain("full diff's");
