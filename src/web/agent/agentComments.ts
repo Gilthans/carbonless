@@ -6,9 +6,13 @@
  * file at the snapshot's head, or a reply to its GitHub thread).
  *
  * Never twice: each block posts under one client id
- * (agentCommentClientId), the same on every device and after a reload,
- * always as a retry, so the server looks for it on GitHub before posting
- * (newThreads.ts by its marker, threadWrites.ts by its text). Once GitHub
+ * (agentCommentClientId), the same on every device and after a reload.
+ * A resend (a press kept as on its way from an earlier try: a failure, a
+ * reload, a restart) goes as a retry, so the server looks for it on
+ * GitHub before posting (newThreads.ts by its marker); a first press
+ * doesn't list the PR's comments (CAR-550): the server answers a client id
+ * it already posted, or left in doubt, as it is. A reply always goes as a
+ * retry (threadWrites.ts looks in its thread alone, by its text). Once GitHub
  * has it, `agent-comment-posted` is recorded (POST agent/threads/:tid/posted)
  * and the box shows Posted from then on; until that lands it shows Posted
  * for this page's life (`postedHere`). Nothing posts on its own but a
@@ -659,8 +663,9 @@ export async function recordPosted(
 
 /**
  * Posts block `block` of `message` (in conversation `thread`) to GitHub at
- * `place`, always as a retry under the block's client id, so it never
- * posts twice. The body is the box's text, unless a press is already on
+ * `place` under the block's client id, so it never posts twice: a reply
+ * always as a retry, a new thread as one only when a press is kept from
+ * an earlier try (CAR-550). The body is the box's text, unless a press is already on
  * its way or in doubt: then the body it was sent with, so a retry looks
  * for exactly what may have landed. Then records it (recordPosted); until
  * the record is in, the post is kept in the browser and shows Posted.
@@ -680,15 +685,18 @@ export async function postAgentComment(
 ): Promise<AgentPostedComment & { githubThread: string; recorded: boolean }> {
 	const { thread, message, block, place } = args;
 	const clientId = agentCommentClientId(thread.id, message.id, block);
-	const sending = args.resend ??
-		keptOf(clientId).sending ?? {
-			attemptedAt: new Date().toISOString(),
-			body: args.body,
-		};
+	const earlier = args.resend ?? keptOf(clientId).sending;
+	const sending = earlier ?? {
+		attemptedAt: new Date().toISOString(),
+		body: args.body,
+	};
 	const { body } = sending;
 	let github: AgentPostedRequest["github"];
 	let url: string | undefined;
 	let text: string | undefined;
+	// GitHub's answer came (a 2xx): whatever fails after it, the post is
+	// on GitHub, never refused (a body that isn't JSON, CAR-550).
+	let answered = false;
 	try {
 		if (place.kind === "reply") {
 			const known =
@@ -707,6 +715,7 @@ export async function postAgentComment(
 				clientId,
 				knownCommentIds: known,
 			});
+			answered = true;
 			try {
 				applyThreadUpdate(client, answer);
 			} catch {
@@ -726,8 +735,11 @@ export async function postAgentComment(
 				clientId,
 				body,
 				attemptedAt: sending.attemptedAt,
-				retry: true,
+				// A resend may have landed: the server looks first. A first
+				// press lists none of the PR's comments (CAR-550).
+				retry: earlier !== undefined,
 			});
+			answered = true;
 			try {
 				addThread(client, answer);
 			} catch {
@@ -744,7 +756,7 @@ export async function postAgentComment(
 		}
 	} catch (error) {
 		const e = error instanceof Error ? error : new Error(String(error));
-		const inDoubt = isTransient(error);
+		const inDoubt = answered || isTransient(error);
 		// Refused: not on GitHub, and never resent by itself.
 		if (!inDoubt) {
 			const { sending: _, ...rest } = keptOf(clientId);

@@ -346,6 +346,8 @@ async function history(state: unknown, now: Date): Promise<string> {
 	const s = state as {
 		crb?: unknown;
 		machine?: { hostname?: string };
+		os?: { freeMemBytes?: number };
+		process?: { rssBytes?: number; heapUsedBytes?: number };
 		server?: { uptimeSeconds?: number } | null;
 		traces?: { bytes?: number } | null;
 		clones?: {
@@ -360,6 +362,10 @@ async function history(state: unknown, now: Date): Promise<string> {
 		crb: s.crb,
 		hostname: s.machine?.hostname ?? null,
 		serverUptimeSeconds: s.server?.uptimeSeconds ?? null,
+		// Memory over time (CAR-548): the pusher's and the machine's free.
+		rssBytes: s.process?.rssBytes ?? null,
+		heapUsedBytes: s.process?.heapUsedBytes ?? null,
+		freeMemBytes: s.os?.freeMemBytes ?? null,
 		traceBytes: s.traces?.bytes ?? null,
 		clones: (s.clones ?? []).map((c) => ({
 			repo: c.repo,

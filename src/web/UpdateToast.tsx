@@ -27,6 +27,7 @@ import {
 	useOfferCheck,
 } from "./offerCheck";
 import { SpinnerIcon } from "./Spinner";
+import { onPageStale, reloadFor } from "./stalePage";
 import { ToastSlot } from "./Toasts";
 import { Tooltip } from "./Tooltip";
 import {
@@ -268,6 +269,40 @@ function Toast(props: {
 		},
 		[setPhase],
 	);
+	// An API answer came from another build than this page's (CAR-544): a
+	// tab left open across an update another tab (or auto-install) made,
+	// before this one's poll saw it. Reloads at once, for that build once
+	// (stalePage.ts reloadFor); with something unsaved, offers Reload and
+	// reloads by itself once it is saved (or cleared).
+	const typed = useTypedUnsent();
+	const [staleServer, setStaleServer] = useState<string | null>(null);
+	useEffect(() => onPageStale(setStaleServer), []);
+	const phaseNow = useRef(phase);
+	phaseNow.current = phase;
+	useEffect(() => {
+		// This page's own Update reloads by itself.
+		if (staleServer === null || phaseNow.current.kind === "updating") return;
+		// Nothing unsaved: reloads, unless it can't mark the reload (storage
+		// blocked), when it offers Reload as for unsaved work.
+		if (!unsaved && !typed && !typedFieldsDirty() && reloadFor(staleServer)) {
+			return;
+		}
+		if (phaseNow.current.kind === "back") return;
+		let live = true;
+		void fetchJson<{ version: string }>("/api/version", { cache: "no-store" })
+			.then(
+				(v) => v.version,
+				() => "",
+			)
+			.then((version) => {
+				if (live && phaseNow.current.kind !== "updating") {
+					setPhase({ kind: "back", version });
+				}
+			});
+		return () => {
+			live = false;
+		};
+	}, [staleServer, unsaved, typed, setPhase]);
 	const info = useQuery({
 		queryKey: UPDATE_KEY,
 		queryFn: fetchUpdate,
@@ -491,7 +526,13 @@ function Toast(props: {
 							className="shrink-0 text-ok"
 						/>
 						<span className="min-w-0 flex-1 truncate">
-							Updated to <b className="font-semibold">v{phase.version}</b>
+							{phase.version ? (
+								<>
+									Updated to <b className="font-semibold">v{phase.version}</b>
+								</>
+							) : (
+								"Updated"
+							)}
 						</span>
 						<Tooltip content="Load the new version" describe={false}>
 							{(trigger) => (

@@ -14,6 +14,7 @@ import {
 	type AgentSpanAnchor,
 	type AgentStatus,
 	type AgentThread,
+	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
 	COMMENT_POSTS,
@@ -961,6 +962,16 @@ export class AgentHost {
 		return Promise.all(folds.map((t) => this.#view(t)));
 	}
 
+	/** threads(), with the revision they were read at (the status's `threadsRev`). */
+	async threadsRead(): Promise<AgentThreadsRead> {
+		const read = await this.store.readWithRevision();
+		const folds = await this.#joined(read.threads);
+		return {
+			threads: await Promise.all(folds.map((t) => this.#view(t))),
+			revision: read.revision,
+		};
+	}
+
 	/**
 	 * Each span thread's id, anchor and when it was asked (what placement
 	 * reads): a live thread conversation goes where its GitHub thread goes,
@@ -1133,6 +1144,23 @@ export class AgentHost {
 	async posted(thread: string, req: AgentPostedRequest): Promise<AgentThread> {
 		const t = await this.store.posted(thread, req);
 		return this.#view(await this.#joinedOne(t));
+	}
+
+	/**
+	 * Whether block `block` of agent message `message` (conversation
+	 * `thread`) has its posted record in the agent ref: a press of it may
+	 * then be a second one (another device's, a page older than the
+	 * record), so the new-thread post looks on GitHub first (CAR-550).
+	 * Kept in git: it outlives a restart and a session's close.
+	 */
+	async postedBlock(
+		thread: string,
+		message: string,
+		block: number,
+	): Promise<boolean> {
+		const t = (await this.store.read()).find((x) => x.id === thread);
+		const m = t?.messages.find((x) => x.id === message);
+		return m?.posted?.some((p) => p.block === block) ?? false;
 	}
 
 	cancel(): Promise<void> {

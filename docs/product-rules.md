@@ -63,9 +63,18 @@ such commits took 10.7 s one by one on a real PR).
 Opening a review fetches the PR's refs beside `gh pr view`, against the base
 it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
-(CAR-416). Opens of one repo's PRs at once share fetches: those asked while
-one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+(CAR-416). Opens of one repo's PRs at once share fetches, and none queues
+behind another (CAR-546): those asked together, or before the running
+fetch's git starts, go in one; one asked later joins a running fetch that
+has its refs (fetching again of its own if that one missed a newer head),
+else starts the next fetch at once, beside it, under the same repo lock
+hold (it leaves out a base branch the running one brings, and waits for
+that one too). Each waiting open's trace has its wait, `crb: fetch wait`,
+linked to the `crb: fetch pr` that served it. A review reopening (crb
+restarted, or the review closed as idle) answers the reads that need
+nothing of its open while the open runs: the merge block's facts, the
+Final Verdict's GitHub facts (what changed since your verdict still needs
+the open's patch sets) and the glossary (`src/server/reopenReads.ts`). Fetches get gh's token once (`gh auth token`, read
 again after a refused fetch, and beside a fetch once 10 minutes old, never
 before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
@@ -705,6 +714,14 @@ down, never covers the header), says Merged, by whom and when, or Closed
 and when, from GitHub's PR state; none while open or as of a cutoff
 (`src/web/merge/EndedBanner.tsx`).
 
+Home links every PR into carbonless, whatever its state (CAR-544; the
+owner, 2026-12-15: "I want to be able to see the review inside
+carbonless, not in github"): rows, sub-rows and the open box's results
+open `/r/<id>` or the PR's `/pr/...` path, never GitHub. A merged or
+closed row keeps its Merged or Closed sign. A page never reads answers
+from a server of another build: it reloads, or offers Reload while
+something is unsaved (`docs/faq.md`, "Why did a tab reload by itself").
+
 Merging (CAR-454): the merge block merges the PR (GraphQL
 `mergePullRequest`), adds it to or removes it from its base's merge queue
 (`enqueuePullRequest`, `dequeuePullRequest`), and, once merged, deletes its
@@ -875,10 +892,19 @@ head branch (`deleteRef`), each on one press of its button
   line keeps its lines, not its columns; lines gone leave the button off,
   saying why), or a reply to its GitHub thread. Nothing marks it as the
   agent's: once posted it is the reviewer's comment. It goes through the
-  same REST paths as the reviewer's own (escaped tags, the marker), always
-  as a retry under the block's own client id
-  (`ag.<conversation>.<message>.<block>`), so GitHub is checked first and
-  it never posts twice, across reloads and devices. Once a press is out, its
+  same REST paths as the reviewer's own (escaped tags, the marker), under
+  the block's own client id (`ag.<conversation>.<message>.<block>`). A
+  first press lists none of the PR's comments (CAR-550); crb checks GitHub
+  for the id first (never posting it twice) when the press is a resend (a
+  press the browser kept from an earlier try: a failure, a reload, a
+  restart), when its own attempt under that id was left in doubt, or when
+  the block's posted record is in the agent ref (another device's press,
+  a page older than the record, after a restart too); one crb already
+  posted it for is answered as it is. Not covered: the post lands, its
+  record isn't written, crb restarts (or the review's session closes,
+  after 30 minutes idle), and a device that kept nothing
+  presses before the pressing page writes the record. A reply always goes
+  as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for
   exactly what may have landed. Posted shows only after GitHub's answer, and
   is kept in the agent ref (`agent-comment-posted`); until that record is
@@ -888,7 +914,7 @@ head branch (`deleteRef`), each on one press of its button
   on the review's head). Where the box can't post at all (its lines gone
   or untraced), crb looks for the press on GitHub instead, never posting:
   found, it is Posted; GitHub having none when asked, the box is as before
-  the press (a later press still looks first, so never twice; CAR-502).
+  the press (CAR-502).
   The agent has no tool to post; a refusal is never retried by itself.
   **A posted comment ties the conversation to its thread** (the owner,
   2026-11-22: "I'd like it to be tied together, instead of just another
@@ -929,6 +955,25 @@ head branch (`deleteRef`), each on one press of its button
   reviewer's own boxes open in Write. Sending works from either mode and
   posts the same text. No toggle on an empty box or in Ask agent (its text
   never reaches GitHub). The mode isn't saved.
+- **Resolve is one click away wherever a review thread shows** (the
+  owner, 2026-12-14: "All comment threads should have "Resolve" just 1
+  click away"; CAR-525), Unresolve on a resolved one: never expanding,
+  opening a menu or going to the thread first. Overview's closed card
+  has it on its Show more row; a closed bubble of one thread (a diff
+  line, a hidden-lines row, file comments, a rendered Markdown block) has
+  it as an icon just before the bubble (just below it in a Markdown
+  gutter), hidden while the bubble is open (the thread's own shows) or
+  while the page doesn't write, its box kept invisible in its place, so
+  opening the bubble never moves or rewraps the line (a session the
+  server reads without writes sends no `viewerCan`, so no box is kept
+  there); an
+  unplaced or gone-file thread has it on its closed row and on a resolved
+  one's quiet line; each People row of the Threads tab has it at its end;
+  an open thread and its agent conversation have it beside the reply box.
+  A bubble of several threads has none of its own: each thread's shows
+  once it opens. Always the shared `ResolveButton` (GitHub's
+  `viewerCanResolve`/`viewerCanUnresolve`, the write queue); agent-only
+  threads have no Resolve.
 - **Resolve in Files changed closes the thread to its bubble** (the owner,
   2026-11-09), on the press. Once none of the bubble's threads shows, it
   closes and takes the focus (a bubble above the view comes down to just

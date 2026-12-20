@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FileView } from "../../shared/types";
+import type { FileView, PrOverview } from "../../shared/types";
 import { conversation, reviewThread } from "../agent/threadAgentFixtures";
+import { overviewQuery } from "../api";
 import { FileTree, type SidebarTab, type ThreadsCount } from "./FileTree";
 import {
 	readSidebar,
@@ -54,10 +56,13 @@ function Panel(props: {
 	onJump?: (row: PanelRow) => void;
 	peopleError?: boolean;
 	current?: string | null;
+	/** The page's client (writes off unless a test sets them). */
+	client?: QueryClient;
 }) {
 	const [state, setState] = useState<SidebarState>(SIDEBAR_DEFAULT);
+	const [client] = useState(() => props.client ?? new QueryClient());
 	return (
-		<>
+		<QueryClientProvider client={client}>
 			<ShowResolvedToggle
 				on={state.showResolved}
 				onChange={(showResolved) => setState((s) => ({ ...s, showResolved }))}
@@ -72,7 +77,7 @@ function Panel(props: {
 				current={props.current}
 				onJump={props.onJump ?? (() => {})}
 			/>
-		</>
+		</QueryClientProvider>
 	);
 }
 
@@ -83,6 +88,71 @@ const rowNames = (name: string) =>
 		.map((r) => r.getAttribute("data-key"));
 
 describe("ThreadsPanel", () => {
+	it("each People row resolves its thread in one click, without going to it (CAR-525); AI rows have none", async () => {
+		const calls: { path: string; body: unknown }[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((input: string, init?: RequestInit) => {
+				const url = new URL(String(input), "http://crb");
+				if (url.pathname.startsWith("/api/threads/")) {
+					calls.push({
+						path: url.pathname,
+						body: JSON.parse(String(init?.body ?? "null")),
+					});
+				}
+				return new Promise(() => {});
+			}),
+		);
+		const client = new QueryClient();
+		client.setQueryData(overviewQuery.queryKey, {
+			readId: "r1",
+			writes: "on",
+			pendingReview: null,
+		} as unknown as PrOverview);
+		const may = { reply: true, resolve: true, unresolve: true };
+		const rows = githubRows(
+			[
+				reviewThread({ id: "open", viewerCan: may }),
+				reviewThread({ id: "done", resolved: true, viewerCan: may }),
+				reviewThread({
+					id: "theirs",
+					viewerCan: { reply: true, resolve: false, unresolve: false },
+				}),
+			],
+			new Map(),
+		);
+		const onJump = vi.fn();
+		const user = userEvent.setup();
+		render(<Panel people={rows} ai={ai} client={client} onJump={onJump} />);
+		const row = (key: string) =>
+			within(region("People"))
+				.getAllByTestId("threads-row")
+				.find((r) => r.dataset.key === key) as HTMLElement;
+		await user.click(
+			within(row("gh:open")).getByRole("button", { name: "Resolve" }),
+		);
+		expect(calls).toEqual([
+			{ path: "/api/threads/open/resolved", body: { resolved: true } },
+		]);
+		// The press resolves; it never goes to the thread.
+		expect(onJump).not.toHaveBeenCalled();
+		expect(
+			within(row("gh:theirs")).queryByRole("button", { name: "Resolve" }),
+		).toBeNull();
+		expect(
+			within(region("AI")).queryByRole("button", { name: /Resolve/ }),
+		).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Show resolved" }));
+		await user.click(
+			within(row("gh:done")).getByRole("button", { name: "Unresolve" }),
+		);
+		expect(calls.at(-1)).toEqual({
+			path: "/api/threads/done/resolved",
+			body: { resolved: false },
+		});
+		vi.unstubAllGlobals();
+	});
+
 	it("lists each region's conversations newest first, resolved ones hidden until the toggle", async () => {
 		const user = userEvent.setup();
 		render(<Panel people={people} ai={ai} />);

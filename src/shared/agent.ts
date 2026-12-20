@@ -200,6 +200,15 @@ export const agentCommentClientId = (
 	block: number,
 ): string => `ag.${thread}.${message}.${block}`;
 
+/** agentCommentClientId's parts, or undefined for any other client id. */
+export function agentCommentOf(
+	clientId: string,
+): { thread: string; message: string; block: number } | undefined {
+	const m = /^ag\.([^.]+)\.([^.]+)\.(\d+)$/.exec(clientId);
+	if (!m?.[1] || !m[2] || !m[3]) return undefined;
+	return { thread: m[1], message: m[2], block: Number(m[3]) };
+}
+
 /** `POST /agent/threads/:tid/posted`: a block the reviewer just posted. */
 export interface AgentPostedRequest {
 	message: string;
@@ -282,6 +291,16 @@ export function isOpenToAgent(
 		t.anchor.subject === "review" ||
 		!t.resolved
 	);
+}
+
+/**
+ * GET /agent/threads: the threads, and the revision they were read at
+ * (AgentStatus.threadsRev's). The page reads them again while the status
+ * names another (useAgentSync). Absent on data the page wrote itself.
+ */
+export interface AgentThreadsRead {
+	threads: AgentThread[];
+	revision?: string;
 }
 
 export interface AgentStatus {

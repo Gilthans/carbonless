@@ -62,7 +62,16 @@ const FORMS: [string, string[], string[] | "none"][] = [
 	],
 	[
 		"repo clone",
-		["repo", "clone", REPO, "/c/widget.git", "--", "--bare", "--quiet"],
+		[
+			"repo",
+			"clone",
+			REPO,
+			"/c/widget.git",
+			"--no-upstream",
+			"--",
+			"--bare",
+			"--progress",
+		],
 		[REPO],
 	],
 	["pr view", ["pr", "view", "7", "-R", REPO, "--json", "title"], [REPO]],

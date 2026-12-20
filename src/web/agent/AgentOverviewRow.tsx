@@ -77,7 +77,8 @@ export function AgentOverviewRow() {
 							aria-busy="true"
 							aria-label="Loading agent threads"
 							role="status"
-							className="flex"
+							// The counts' line height: they take its place unmoved.
+							className="flex h-5 items-center"
 						>
 							<SkeletonBar className="w-32" />
 						</span>

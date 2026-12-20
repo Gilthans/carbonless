@@ -276,15 +276,16 @@ with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
-## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+## Why did opening or refreshing a PR fail with "GitHub stopped sending the PR"?
 
 crb fetches the PR's head and base branch from GitHub when a review opens,
-on Refresh, and when it checks for a new head. That fetch usually takes a
-few seconds; one that runs 5 minutes is stopped (git and what it started),
-so a stalled GitHub never holds the review, or the repo's other reviews,
-until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
-limit counts from when git starts, not while it waits for another fetch of
-the same repo to finish.
+on Refresh, and when it checks for a new head, and clones a repo the first
+time one of its PRs opens. A fetch or clone that receives nothing for 30 s
+is stopped (git and what it started) and tried once more at once; only a
+second stall shows this error. A slow fetch that keeps receiving is never
+stopped, however long it takes. Nothing is lost: Retry (or Refresh)
+fetches again. The 30 s count from when git starts, not while it waits for
+another fetch of the same repo to finish.
 
 ## Why does crb show an update command instead of an Update button?
 
@@ -370,6 +371,24 @@ container a restart policy (`docker run --restart unless-stopped`, or
 installs the update and exits, and the container starts again. The
 update lives in the container's filesystem, so it lasts only as long as
 that container: rebuild the image to keep it.
+
+## Why did a tab reload by itself, or say "Updated" with a Reload button?
+
+crb was updated, or restarted on a new build, while the tab was open
+(another tab's Update, an auto-install, a branch instance rebuilt). The
+tab still runs the old page's code, which may misread the new server's
+answers. Before CAR-544, a Home tab left open across the update from
+0.7.0-rc.19 to rc.20 showed every row as "Closed, nothing to review
+here. Open on GitHub": rc.20 no longer sent a row field the old page
+read. Every API answer now names the page build its server serves
+(`x-crb-page`, `src/shared/pageBuild.ts`: the `index.html` it serves
+now, so a `dist` rebuilt under a running server names its new page).
+When it isn't the tab's own, the tab never reads that answer (a read
+fails as a `StalePageError`, `src/web/stalePage.ts`, which nothing takes
+for a refusal) and reloads at once, once for that build. With unsaved
+work it offers Reload instead, and reloads by itself once that work is
+saved or cleared. A write's answer still reaches the page, since the
+write is already done.
 
 ## How long does a browser keep the access key?
 

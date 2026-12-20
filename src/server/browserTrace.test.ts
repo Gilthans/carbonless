@@ -467,6 +467,60 @@ describe("POST /api/trace and the page's meta", () => {
 		);
 	});
 
+	it("moves the page's spans onto the tracer's clock, not the wall clock: a page ahead by N is shifted back by N, over hours", async () => {
+		vi.stubEnv("CRB_TRACE_BROWSER", "1");
+		// The server's span clock (the monotonic one, trace.ts) has parted
+		// from Date.now(): the page's spans go where its request spans are.
+		let serverNow = NOW;
+		const tracer = createTracer({
+			dir,
+			service: "crb",
+			flushOnExit: false,
+			spanClock: () => serverNow,
+		});
+		const { default: Fastify } = await import("fastify");
+		const app = Fastify();
+		registerBrowserTrace(app, tracer);
+		const doc = "d".repeat(32);
+		const post = (ahead: number, spanId: string) =>
+			app.inject({
+				method: "POST",
+				url: "/api/trace",
+				payload: {
+					doc,
+					sentAt: serverNow + ahead,
+					spans: [
+						span({
+							spanId,
+							startMs: serverNow + ahead - 100,
+							endMs: serverNow + ahead - 50,
+						}),
+					],
+				},
+			});
+		const startOf = (spanId: string) => {
+			tracer.flush();
+			const found = written().find((x) => x.spanId === spanId) as
+				| (Written & { startTimeUnixNano?: string })
+				| undefined;
+			return Number(BigInt(found?.startTimeUnixNano ?? "0") / 1_000_000n);
+		};
+		try {
+			expect((await post(1300, "1".repeat(16))).statusCode).toBe(200);
+			expect(startOf("1".repeat(16))).toBe(NOW - 100);
+			// Hours later the page has drifted further ahead…
+			serverNow += 3 * 60 * 60 * 1000;
+			expect((await post(2600, "2".repeat(16))).statusCode).toBe(200);
+			expect(startOf("2".repeat(16))).toBe(serverNow - 100);
+			// …and back, a minute after the last estimate (it holds that long).
+			serverNow += 61_000;
+			expect((await post(400, "3".repeat(16))).statusCode).toBe(200);
+			expect(startOf("3".repeat(16))).toBe(serverNow - 100);
+		} finally {
+			await app.close();
+		}
+	});
+
 	it("caps the spans a minute it keeps (429 past it)", async () => {
 		vi.stubEnv("CRB_TRACE_BROWSER", "1");
 		const tracer = createTracer({ dir, service: "crb", flushOnExit: false });

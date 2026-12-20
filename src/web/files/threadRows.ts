@@ -44,6 +44,8 @@ export interface PanelRow {
 	focus: { id: string; conversation?: string };
 	/** What it's about: the start of its first comment, as plain text. */
 	blurb: Blurb;
+	/** A People row's review thread: its Resolve on the row (CAR-525). */
+	thread?: ReviewThread;
 }
 
 /**
@@ -165,6 +167,7 @@ export function githubRows(
 		unread: false,
 		waiting: false,
 		...(opts.moved?.has(t.id) ? { moved: true } : {}),
+		thread: t,
 	}));
 }
 

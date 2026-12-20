@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 // Its types (reply.sendFile); the plugin itself loads only with a web root.
 import type {} from "@fastify/static";
@@ -46,6 +46,7 @@ import {
 	mergeRequestProblem,
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -148,6 +149,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "./registry.js";
+import type { ReopenReads } from "./reopenReads.js";
 import { parseMoveBody } from "./rereview/moveBody.js";
 import {
 	DeadMoveError,
@@ -293,6 +295,21 @@ const MULTIPART_SLACK = 64 * 1024;
 /** An error answered with `status` (Fastify's own 4xx path). */
 const httpError = (status: number, message: string): Error =>
 	Object.assign(new Error(message), { statusCode: status });
+
+/**
+ * A review read served while its review reopens (CAR-546): the
+ * ReopenReads, and the open for what needs it after all.
+ */
+const reopenings = new WeakMap<
+	FastifyRequest,
+	{ reads: ReopenReads; session: Promise<Session> }
+>();
+
+/**
+ * A review route that answers a reopening review's request from its
+ * ReopenReads (registry.reopening) instead of waiting for the open.
+ */
+const REOPEN_READ = { config: { reopen: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -596,6 +613,26 @@ export async function buildApp(
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
 	});
+	// The page build this server serves, on every authorized API answer
+	// (CAR-544): a page of another build reloads rather than misread them.
+	// The index.html it serves now (read per request, as the page is): a
+	// dist rebuilt under a running server names its new page, so a page
+	// loaded from it is never refused, and an older one reloads into it.
+	if (options.webRoot) {
+		const entry = servedPageEntry(options.webRoot);
+		app.addHook("onSend", async (request, reply, payload) => {
+			const status = reply.statusCode;
+			if (
+				/^\/api(\/|\?|$)/.test(request.url) &&
+				status !== 401 &&
+				status !== 403
+			) {
+				const served = await entry();
+				if (served !== null) reply.header(PAGE_BUILD_HEADER, served);
+			}
+			return payload;
+		});
+	}
 	registerHostCheck(app, {
 		loopback: options.loopback ?? options.accessKey === null,
 		publicUrl: options.publicUrl,
@@ -1040,6 +1077,21 @@ export async function buildApp(
 			review.addHook<{ Params: { id: string } }>(
 				"preHandler",
 				async (request) => {
+					// A read that needs nothing of a reopening review's open
+					// answers without waiting for it (CAR-546).
+					const { reopen } = request.routeOptions.config as {
+						reopen?: boolean;
+					};
+					const opening = reopen
+						? registry.reopening(request.params.id)
+						: undefined;
+					const reads = opening ? await opening.reads : null;
+					if (opening && reads) {
+						// No pageSeen: a review still opening has no agent yet
+						// (its open starts it), so no page clock to restart.
+						reopenings.set(request, { reads, session: opening.session });
+						return;
+					}
 					sessions.set(request, await registry.get(request.params.id));
 					// The page is open: a spawned agent's idle clock restarts.
 					registry.pageSeen(request.params.id);
@@ -1489,12 +1541,22 @@ export async function buildApp(
 			// What blocks the merge (read only when asked); `maxAge` as for the overview.
 			review.get<{ Querystring: { maxAge?: string } }>(
 				"/verdict",
-				(request) => {
+				REOPEN_READ,
+				async (request) => {
 					const { maxAge } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const opening = reopenings.get(request);
+					if (opening) {
+						// GitHub's facts now; what changed since your verdict
+						// needs the open's patch sets.
+						const facts = await opening.reads.verdict();
+						return facts.yourVerdict
+							? (await opening.session).withSince(facts)
+							: { ...facts, since: null };
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
@@ -1523,8 +1585,15 @@ export async function buildApp(
 			// The merge banner (CAR-454): what GitHub would let the viewer do
 			// now, one write on their click, and their choices on this repo.
 			// `fresh=1`: a new read (the first click's check), never a shared one.
-			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
-				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			review.get<{ Querystring: { fresh?: string } }>(
+				"/merge",
+				REOPEN_READ,
+				(request) => {
+					const fresh = request.query.fresh === "1";
+					const opening = reopenings.get(request);
+					if (opening) return opening.reads.merge(fresh);
+					return sessionOf(request).mergeFacts(fresh);
+				},
 			);
 			review.post("/merge", (request) => {
 				const problem = mergeRequestProblem(request.body);
@@ -1593,9 +1662,7 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", async (request) => ({
-				threads: await agentOf(request).threads(),
-			}));
+			review.get("/agent/threads", (request) => agentOf(request).threadsRead());
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(
@@ -1764,7 +1831,11 @@ export async function buildApp(
 			);
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			// Books (CAR-377): This review plus the user's books it uses.
-			review.get("/glossary", (request) => glossaryOf(request).read());
+			review.get("/glossary", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.glossary();
+				return glossaryOf(request).read();
+			});
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
@@ -2099,6 +2170,32 @@ export async function buildApp(
 	}
 
 	return app;
+}
+
+/**
+ * The entry of the page `webRoot` serves now (pageEntryOf); null without
+ * one. Read again only when its index.html changed (its mtime and size).
+ */
+function servedPageEntry(webRoot: string): () => Promise<string | null> {
+	const file = join(webRoot, "index.html");
+	let known: { stamp: string; entry: string | null } | null = null;
+	return async () => {
+		// One open file: its stat and its text are the same file's.
+		let handle: FileHandle | undefined;
+		try {
+			handle = await open(file, "r");
+			const { mtimeMs, size } = await handle.stat();
+			const stamp = `${mtimeMs} ${size}`;
+			if (known?.stamp !== stamp) {
+				known = { stamp, entry: pageEntryOf(await handle.readFile("utf8")) };
+			}
+			return known.entry;
+		} catch {
+			return null;
+		} finally {
+			await handle?.close().catch(() => {});
+		}
+	};
 }
 
 /** `/api/r/<id>`, before a review route's own path. */

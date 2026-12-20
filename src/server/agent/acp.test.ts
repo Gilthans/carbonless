@@ -11,6 +11,7 @@ import { ownerToken } from "../../../scripts/owner.mjs";
 import {
 	type AcpScenario,
 	acpLog,
+	acpPids,
 	FAKE_ACP_BIN,
 	releaseAcp,
 	writeAcpScenario,
@@ -95,11 +96,53 @@ beforeEach(() => {
 /** Every stop's sweep (onSweep): none runs on into the next test. */
 const sweeps: Promise<void>[] = [];
 const allSwept = () => Promise.all(sweeps.splice(0)).then(() => {});
+// Its own timeout: close, the sweeps and the 20 s wait below, with room
+// left for the wait's pid message (never a bare "Hook timed out").
 afterEach(async () => {
-	await Promise.all(agents.splice(0).map((a) => a.close()));
-	await allSwept();
-	rmSync(dir, { recursive: true, force: true });
-});
+	const pids = () => acpPids(logPath, join(dir, "check.log"));
+	// The first failure is the one reported: a pid left running, never
+	// the rm's EPERM it then causes.
+	let failure: unknown = null;
+	try {
+		await Promise.all(agents.splice(0).map((a) => a.close()));
+		await allSwept();
+		// Windows won't remove a directory a process still runs in, and a
+		// stop through the stand-in tree kill (a plain taskkill /t, its
+		// sweep "done" at once) doesn't wait for the agent's own processes
+		// to go (CAR-530: a layer, run in `dir`, still dying). Each one the
+		// fakes logged is waited for: one left running fails here by its pid.
+		await vi.waitFor(
+			() => {
+				for (const pid of pids())
+					expect(alive(pid), `fake agent process ${pid} alive`).toBe(false);
+			},
+			{ timeout: 20_000, interval: 50 },
+		);
+	} catch (error) {
+		failure = error;
+		// Nothing left running into the next test.
+		for (const pid of pids()) {
+			try {
+				process.kill(pid);
+			} catch {
+				// Gone.
+			}
+		}
+	}
+	// The rm retries a moment, for the handles Windows releases just after
+	// a process is gone.
+	try {
+		rmSync(dir, {
+			recursive: true,
+			force: true,
+			maxRetries: 10,
+			retryDelay: 100,
+		});
+	} catch (error) {
+		failure ??= error;
+	}
+	if (failure !== null) throw failure;
+}, 60_000);
 
 const scenario = (s: Partial<AcpScenario> = {}) => {
 	scenarioPath = writeAcpScenario(dir, {
