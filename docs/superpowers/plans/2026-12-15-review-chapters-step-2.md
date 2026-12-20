@@ -302,6 +302,7 @@ export function useChapters(view: { target: ReviewTarget; data: ReviewView | und
 - The read is keyed by the target and by a revision: the agent status's `chaptersRev` once the status has arrived, the review's `chapters.rev` before. `staleTime: Infinity`, no refetch on focus, as the glossary's.
 - `useAgentSync` gains a fourth effect: when `chaptersRev` moves, the chapters read is asked again. Its first value is not a change.
 - `splitting` is the status's once it has arrived, the review's before.
+- When the status's `chaptersRev` differs from the review's `chapters.rev`, the read is asked even though the review said `split: false` (a first split shows without the review being read again): `loading` while it is out, then `ready` or `none` as it answers.
 - With the switch off: no request, `{ kind: "off" }`.
 - The model is memoized on the split and on the review data's identity: a pending mark (the overlaid data) rebuilds counts, and a new split rebuilds the rest.
 - **A split is used only with review data of the same `revision`.** While they differ the state is `loading`. The read keeps its last answer while the next is on its way (`placeholderData`), so a head that becomes a patch set (the same snapshot, a new target) shows no skeleton.

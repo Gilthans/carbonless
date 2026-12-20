@@ -21,6 +21,7 @@ import type {
 	ChapterView,
 	Context,
 	Faults,
+	SplitContext,
 	TextAuthorView,
 } from "./types.js";
 
@@ -77,7 +78,7 @@ const authorView = (t: TextBy): TextAuthorView => ({
 
 /** The head's split as folded from `events`, checked against its rows; null for none. */
 export function splitOf(
-	ctx: Context,
+	ctx: SplitContext,
 	events: readonly CrbEvent[],
 ): { raw: RawSplit; read: SplitRead } | null {
 	const raw = ctx.fold(events).get(ctx.head.revision)?.split;
@@ -93,7 +94,8 @@ export function viewOf(
 		patchset: ctx.head.patchset,
 		...(ctx.newer ? { newer: true as const } : {}),
 	};
-	if (ctx.head.patchset === null) return { head, split: null };
+	// A head that is no patch set yet reads as the page reads it: the
+	// carry from the patch set before it, computed (none before it: none).
 	const split = splitOf(ctx, events);
 	if (!split) return { head, split: null };
 	const { raw, read } = split;

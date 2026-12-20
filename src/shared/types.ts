@@ -1,3 +1,4 @@
+import type { ReviewChaptersInfo } from "./chapters.js";
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
@@ -362,6 +363,8 @@ export interface ReviewView {
 	progress: Progress;
 	/** The patch set's marks on since-only pieces (never in `progress`). */
 	sinceMarks?: SinceMark[];
+	/** Whether this snapshot has a split (CAR-537); absent where there are no chapters (as of a cutoff, as someone else, an earlier review). */
+	chapters?: ReviewChaptersInfo;
 }
 
 export interface StateChange {
