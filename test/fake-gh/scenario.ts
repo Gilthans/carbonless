@@ -67,6 +67,26 @@ export interface Scenario {
 	/** Every GraphQL query containing this text fails (gh exits 1). */
 	failGraphql?: string;
 	/**
+	 * GitHub unavailable (a 5xx, as gh prints it) or unreachable (`network`):
+	 * calls whose args contain `match` (every
+	 * call but `gh auth token` without one) fail so, `times` of them (default
+	 * 1; then it is used up), or every one ("always"). `gh auth status`
+	 * (when matched) fails as gh's does then, without using it up: a 5xx
+	 * reads as an invalid token, the network as a timeout.
+	 */
+	unavailable?: {
+		match?: string;
+		times?: number | "always";
+		/** The HTTP status (default 504). */
+		status?: number;
+		/**
+		 * The network instead: true, DNS ("error connecting to"); "windows",
+		 * a reset as Go prints it there ("wsarecv: An existing connection was
+		 * forcibly closed by the remote host.").
+		 */
+		network?: boolean | "windows";
+	};
+	/**
 	 * The next write of this kind fails with this HTTP status (used up once
 	 * it has): a REST reply ("reply"), or resolving or unresolving
 	 * ("resolve"; 403 fails as GraphQL's FORBIDDEN). `afterWrite` stores the
