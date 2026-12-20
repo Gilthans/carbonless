@@ -19,6 +19,7 @@ import {
 	type AgentStatus,
 	type AgentStop,
 	type AgentView,
+	type AgentViewTarget,
 	CHAPTERS_INSTRUCTION,
 	GLOSSARY_INSTRUCTION,
 	isAgentQuestion,
@@ -44,6 +45,17 @@ import { skillList, skillsState } from "./skills.js";
 import type { AgentThreadFold, AgentThreadStore } from "./store.js";
 
 /**
+ * A since view's hunk around an anchor (RunnerFacts.sinceHunk, CAR-590):
+ * its unified diff text; `unchanged` when the since view shows none of
+ * the anchored lines; `elsewhere` when the anchor is on neither of the
+ * since view's commits (its head, or the earlier patch set's head).
+ */
+export type SinceHunk =
+	| { text: string }
+	| { unchanged: true }
+	| { elsewhere: true };
+
+/**
  * What the review offers its buddy's questions (`next`). None of it
  * writes to GitHub.
  */
@@ -61,6 +73,19 @@ export interface RunnerFacts {
 	 * read: never another comparison's code in its place (CAR-53).
 	 */
 	hunk(anchor: AgentAnchor, mergeBase: string | null): Promise<string | null>;
+	/**
+	 * The since view's hunk around a stored line anchor, for a question
+	 * asked in a since view (CAR-590): the hunk the page shows for it in
+	 * the interdiff from patch set `view.since` to `view.target`, with the
+	 * page's line numbers (sinceAnchorHunk). `unchanged` when that since
+	 * view shows none of the anchored lines; `elsewhere` when the anchor is
+	 * on neither of its commits. Throws when it can't be read. Absent: no
+	 * since view can be read here.
+	 */
+	sinceHunk?(
+		anchor: AgentAnchor,
+		view: { target: AgentViewTarget; since: number },
+	): Promise<SinceHunk>;
 	/**
 	 * `head`'s own merge base with the base branch (a checked OID): what a
 	 * viewed head no patch set has is diffed against, so what a LEFT

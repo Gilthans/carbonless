@@ -138,6 +138,7 @@ import {
 	AgentRunner,
 	type RunnerFacts,
 	type SelfMcp,
+	type SinceHunk,
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
@@ -2978,19 +2979,55 @@ async function sessionSpanTurn(
 		recordedBase(a, opened) ??
 		heads.get(a.commit) ??
 		null;
-	const [anchored, hunk] = await Promise.all([
-		facts.anchored(told).catch(() => null),
-		facts.hunk(a, base).then(
-			(text) => ({ text }),
-			(error: unknown) => ({ text: null, error: oneError(error) }),
-		),
-	]);
 	// The comparison the reviewer asked in (CAR-576): the view of their
 	// latest message, as diff, progress and file read it by default.
 	const asked = thread.messages.findLast((m) => m.by === "human")?.view;
 	const view = asked ? numberedView(asked, patchsets) : undefined;
+	const fullHunk = () =>
+		facts.hunk(a, base).then(
+			(text): { text: string | null; error?: string } => ({ text }),
+			(error: unknown) => ({ text: null, error: oneError(error) }),
+		);
+	const full = `${base ?? "its merge base"}..${a.commit || "an unknown commit"}`;
+	// Asked in a since view: that view's hunk (CAR-590, principle 9); the
+	// full diff's only when it has none there or can't be read, and then
+	// the notice says so.
+	const [anchored, { hunk, sinceNotice }] = await Promise.all([
+		facts.anchored(told).catch(() => null),
+		(async () => {
+			const since =
+				asked && "patchset" in asked.from ? asked.from.patchset : null;
+			if (!asked || since === null || a.subject !== "line") {
+				return { hunk: await fullHunk(), sinceNotice: undefined };
+			}
+			let got: SinceHunk;
+			try {
+				if (!facts.sinceHunk) {
+					throw new Error("only the full diff can be read here");
+				}
+				got = await facts.sinceHunk(a, { target: asked.target, since });
+			} catch (error) {
+				// Never fails the turn: the full diff's hunk, said so.
+				return {
+					hunk: await fullHunk(),
+					sinceNotice: `What changed since patch set ${since} can't be read now (${oneError(error)}): \`hunk\` is the full diff's (${full}) instead.`,
+				};
+			}
+			if ("text" in got) {
+				return { hunk: { text: got.text }, sinceNotice: undefined };
+			}
+			return {
+				hunk: await fullHunk(),
+				sinceNotice:
+					"unchanged" in got
+						? `The anchored lines didn't change since patch set ${since} (the since view the reviewer asked in shows none of them): \`hunk\` is the full diff's (${full}) instead.`
+						: `The question was asked in the since view of ${asked?.right}, which this conversation's anchor isn't on: \`hunk\` is the full diff's it was opened on (${full}).`,
+			};
+		})(),
+	]);
 	const notice = joinNotices([
 		unmarkedNotice(view),
+		sinceNotice,
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`
 			: undefined,
@@ -3791,6 +3828,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		}),
 		anchored: (anchor) => anchoredFile(src, anchor),
 		hunk: (anchor, mergeBase) => anchorHunk(src, anchor, mergeBase),
+		sinceHunk: (anchor, view) => sinceAnchorHunk(src, anchor, view),
 		headBase: async (head) => {
 			const s = src.snapshot();
 			if (head === s.head) return s.base;
@@ -3959,6 +3997,18 @@ export async function anchorHunk(
 		const from = anchor.startSide === anchor.side ? anchor.startLine : 1;
 		return no !== undefined && no >= from && no <= anchor.line;
 	};
+	return hunkAround(hunks, touches);
+}
+
+/**
+ * The first of `hunks` with a line `touches` picks, as unified diff text:
+ * HUNK_CONTEXT lines each side of the picked ones, numbered as the hunk's
+ * lines are (oldNo, newNo); null when no hunk has such a line.
+ */
+function hunkAround(
+	hunks: readonly { lines: DiffLine[] }[],
+	touches: (l: DiffLine) => boolean,
+): string | null {
 	const hunk = hunks.find((h) => h.lines.some(touches));
 	if (!hunk) return null;
 	// GitHub's order: a cut hunk's clusters each list removed-then-added.
@@ -3970,7 +4020,7 @@ export async function anchorHunk(
 		last + HUNK_CONTEXT + 1,
 	);
 	const start = (side: "LEFT" | "RIGHT") =>
-		lines.find((l) => numberOf(l, side) !== undefined)?.[
+		lines.find((l) => (side === "LEFT" ? l.oldNo : l.newNo) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
 	const count = (side: "LEFT" | "RIGHT") =>
@@ -3979,4 +4029,56 @@ export async function anchorHunk(
 	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
 	const signs = signsOf(lines);
 	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
+}
+
+/**
+ * The since view's hunk around a stored line anchor (CAR-590), for a
+ * question asked in it: the hunk the page shows for the anchor in the
+ * interdiff from patch set `view.since` to `view.target` (the `diff`
+ * read's since view, Session.agentDiff: the page's own hunks), with its
+ * numbers (old side in the earlier patch set rebased onto the head's
+ * base, new side in the head). The anchor's lines are found as the page
+ * names them: on the since view's head, a RIGHT line by its number there
+ * and a LEFT one (a base line removed since) by its base number
+ * (`baseNo`); on the earlier patch set's head, a line only it had (on
+ * its RIGHT side, CAR-233) by `psNo`. `unchanged` when the since view
+ * shows none of them, `elsewhere` for an anchor on neither commit.
+ * Throws when the since view can't be read (no `diff`, the engine
+ * failed, an unknown patch set): never another comparison's hunk.
+ */
+export async function sinceAnchorHunk(
+	src: Pick<ReviewAgentSource, "diff">,
+	anchor: AgentAnchor,
+	view: { target: AgentViewTarget; since: number },
+): Promise<SinceHunk> {
+	if (anchor.subject !== "line" || !isSafePath(anchor.path)) {
+		return { unchanged: true };
+	}
+	if (!src.diff) throw new Error("only the full diff can be read here");
+	const c = await src.diff({ view });
+	if (c.interdiff === "unavailable") {
+		throw new Error(
+			`crb couldn't build what changed since patch set ${view.since}`,
+		);
+	}
+	let numberOf: (l: DiffLine) => number | undefined;
+	if (anchor.commit === c.head) {
+		numberOf =
+			anchor.side === "RIGHT"
+				? (l) => (l.kind === "del" ? undefined : l.newNo)
+				: (l) => (l.kind === "del" ? (l.baseNo ?? undefined) : undefined);
+	} else if (anchor.commit === c.base && anchor.side === "RIGHT") {
+		numberOf = (l) => (l.kind === "del" ? l.psNo : l.psKept);
+	} else return { elsewhere: true };
+	const file = c.files.find(
+		(f) => f.path === anchor.path || f.oldPath === anchor.path,
+	);
+	if (!file) return { unchanged: true };
+	const { hunks } = await c.hunks(file.index);
+	const from = anchor.startSide === anchor.side ? anchor.startLine : 1;
+	const text = hunkAround(hunks, (l) => {
+		const no = numberOf(l);
+		return no !== undefined && no >= from && no <= anchor.line;
+	});
+	return text === null ? { unchanged: true } : { text };
 }

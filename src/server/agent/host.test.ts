@@ -28,7 +28,9 @@ import { sinceProgress } from "../../shared/rereview/sinceProgress.js";
 import type {
 	ClusterView,
 	CodeWindow,
+	DiffLine,
 	DisplayHunk,
+	FileHunks,
 	ReviewThread,
 	ReviewView,
 	Snapshot,
@@ -63,6 +65,7 @@ import {
 	type SessionProgressFile,
 	type SessionQuestion,
 	SessionTokenError,
+	sinceAnchorHunk,
 	ThreadUnavailableError,
 	TooManyOpenedError,
 	threadFacts,
@@ -73,7 +76,7 @@ import type {
 	PromptCodeEnvelope,
 	PromptPatchset,
 } from "./prompt.js";
-import { AgentDiffRequestError } from "./reads.js";
+import { type AgentDiff, AgentDiffRequestError } from "./reads.js";
 import type { RunnerFacts } from "./runner.js";
 import { AgentThreadStore } from "./store.js";
 
@@ -503,6 +506,129 @@ describe("anchorHunk on an earlier comparison: the page's diff (CAR-53)", () => 
 	});
 });
 
+describe("sinceAnchorHunk (CAR-590)", () => {
+	const H = "e".repeat(40);
+	const P = "d".repeat(40);
+	/** The since view of a.txt: PS1's line 2 changed again, base line 9 removed since, line 20 kept. */
+	const hunks: { lines: DiffLine[] }[] = [
+		{
+			lines: [
+				{ kind: "context", oldNo: 1, newNo: 1, text: "one" },
+				{ kind: "del", oldNo: 2, text: "ps1 two", baseNo: null, psNo: 2 },
+				{ kind: "add", newNo: 2, text: "two again" },
+				{ kind: "context", oldNo: 3, newNo: 3, text: "three" },
+			],
+		},
+		{
+			lines: [
+				{ kind: "context", oldNo: 8, newNo: 8, text: "eight" },
+				{ kind: "del", oldNo: 9, text: "nine", baseNo: 11 },
+				{ kind: "context", oldNo: 10, newNo: 9, text: "ten" },
+			],
+		},
+	];
+	const asked: unknown[] = [];
+	const src = (over: Partial<AgentDiff> = {}) => ({
+		diff: async (c: unknown) => {
+			asked.push(c);
+			return {
+				base: P,
+				head: H,
+				mergeBase: "c".repeat(40),
+				from: 1,
+				to: null,
+				interdiff: "available" as const,
+				files: [{ index: 0, path: "a.txt", changed: true, shown: true }],
+				hunks: async () => ({ hunks }) as FileHunks,
+				...over,
+			} as AgentDiff;
+		},
+	});
+	const line = (
+		commit: string,
+		side: "LEFT" | "RIGHT",
+		from: number,
+		to = from,
+		path = "a.txt",
+	): AgentAnchor => ({
+		subject: "line",
+		path,
+		commit,
+		side,
+		line: to,
+		startSide: side,
+		startLine: from,
+	});
+	const view = { target: { head: H }, since: 1 };
+
+	it("finds a RIGHT line by its head number, a LEFT one by its base number and a line only the patch set had by its number there, in the page's numbers", async () => {
+		const first = [
+			"@@ -1,3 +1,3 @@",
+			" one",
+			"-ps1 two",
+			"+two again",
+			" three",
+		];
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 2), view)).toEqual({
+			text: first.join("\n"),
+		});
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 2), view)).toEqual({
+			text: first.join("\n"),
+		});
+		// Base line 11 is the since view's old line 9.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 10, 11), view)).toEqual(
+			{
+				text: ["@@ -8,3 +8,2 @@", " eight", "-nine", " ten"].join("\n"),
+			},
+		);
+		expect(asked.at(-1)).toEqual({ view });
+	});
+
+	it("is unchanged for lines the since view doesn't show, a file it doesn't list and a file anchor; elsewhere for another commit", async () => {
+		// Old line 9's own number isn't its base number: not that line.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 9), view)).toEqual({
+			unchanged: true,
+		});
+		// A LEFT line 2 of the base: the since view removes none there.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 2), view)).toEqual({
+			unchanged: true,
+		});
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 5), view)).toEqual({
+			unchanged: true,
+		});
+		expect(
+			await sinceAnchorHunk(src(), line(H, "RIGHT", 2, 2, "b.txt"), view),
+		).toEqual({ unchanged: true });
+		expect(
+			await sinceAnchorHunk(
+				src(),
+				{ subject: "file", path: "a.txt", commit: H },
+				view,
+			),
+		).toEqual({ unchanged: true });
+		expect(
+			await sinceAnchorHunk(src(), line("f".repeat(40), "RIGHT", 2), view),
+		).toEqual({ elsewhere: true });
+		// The earlier patch set's LEFT side is none of the since view's.
+		expect(await sinceAnchorHunk(src(), line(P, "LEFT", 2), view)).toEqual({
+			elsewhere: true,
+		});
+	});
+
+	it("throws when the since view can't be read: no diff, the engine failed", async () => {
+		await expect(
+			sinceAnchorHunk({}, line(H, "RIGHT", 2), view),
+		).rejects.toThrow("only the full diff");
+		await expect(
+			sinceAnchorHunk(
+				src({ interdiff: "unavailable" }),
+				line(H, "RIGHT", 2),
+				view,
+			),
+		).rejects.toThrow("since patch set 1");
+	});
+});
+
 describe("AgentHost with a session joined through MCP", () => {
 	const WHO = {
 		name: "carbonless · main",
@@ -550,6 +676,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			return key in fileAt ? (fileAt[key] ?? null) : { text: "hello\n" };
 		},
 		hunk: async () => "@@ -1 +1 @@\n-a\n+b",
+		sinceHunk: (a, v) => sinceHunkOf(a, v),
 		headBase: async (h) => {
 			const b = headBaseOf[h];
 			if (b instanceof Error) throw b;
@@ -569,6 +696,8 @@ describe("AgentHost with a session joined through MCP", () => {
 	};
 	/** GitHub's newest head as the stub facts list it (unset: the PR's head). */
 	let current: string | undefined;
+	/** The since view's hunk as the stub facts read it (default: the full one's text). */
+	let sinceHunkOf: NonNullable<RunnerFacts["sinceHunk"]>;
 	/** Whether the stub session fetches GitHub's head (false: pinned, or not open). */
 	let fetchesHead: boolean;
 	/** The stub's missing-commit check fails while set. */
@@ -713,6 +842,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		gone = [];
 		missingAsked = [];
 		current = undefined;
+		sinceHunkOf = async () => ({ text: "@@ -1 +1 @@\n-a\n+b" });
 		fetchesHead = true;
 		missingFails = false;
 		patchsets = PATCHSETS;
@@ -2415,6 +2545,117 @@ describe("AgentHost with a session joined through MCP", () => {
 		const q2 = await host.sessionNext(token);
 		expect(codeOf(q2)?.view?.targetPatchset).toBe(1);
 		expect(codeOf(q2)?.notice ?? "").not.toContain("isn't a patch set yet");
+	});
+
+	describe("a question asked in the since view (CAR-590)", () => {
+		const E = "e".repeat(40);
+		const C = "c".repeat(40);
+		const D = "d".repeat(40);
+		const FULL = "@@ -1 +1 @@\n-a\n+b";
+		const SINCE = "@@ -2,1 +2,1 @@\n-ps1\n+again";
+		const lineSpan: AgentSpanAnchor = {
+			subject: "line",
+			path: "a.txt",
+			commit: E,
+			side: "RIGHT",
+			line: 2,
+			startSide: "RIGHT",
+			startLine: 2,
+		};
+		const sinceView: AgentView = {
+			target: { head: E },
+			from: { patchset: 1 },
+			left: D,
+			right: E,
+			base: C,
+		};
+		let calls: [AgentAnchor, unknown][];
+		beforeEach(() => {
+			calls = [];
+			sinceHunkOf = async (a, v) => {
+				calls.push([a, v]);
+				return { text: SINCE };
+			};
+		});
+		const noticeOf = (q: Awaited<ReturnType<AgentHost["sessionNext"]>>) =>
+			(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+		const ask = async (view: AgentView, span: AgentSpanAnchor = lineSpan) => {
+			const token = await approve();
+			const x = await host.open({ clientId: "s1", text: "Why?", span, view });
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			return { token, x, q };
+		};
+
+		it("the first turn and a follow-up get the since view's hunk, read for the stored anchor and the view's target and patch set", async () => {
+			const { token, x, q } = await ask(sinceView);
+			expect(q?.hunk).toBe(SINCE);
+			expect(noticeOf(q)).not.toContain("full diff's");
+			expect(calls).toEqual([[lineSpan, { target: { head: E }, since: 1 }]]);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+			await host.message(x.id, {
+				clientId: "s2",
+				text: "And?",
+				view: { ...sinceView, target: { patchset: 1 }, from: { patchset: 1 } },
+			});
+			const q2 = await host.sessionNext(token);
+			expect(q2?.hunk).toBe(SINCE);
+			expect(calls.at(-1)?.[1]).toEqual({ target: { patchset: 1 }, since: 1 });
+		});
+
+		it("the full view: the full diff's hunk, the since view never read", async () => {
+			const { q } = await ask({
+				...sinceView,
+				from: { branch: true },
+				left: C,
+			});
+			expect(q?.hunk).toBe(FULL);
+			expect(calls).toEqual([]);
+			expect(noticeOf(q)).not.toContain("full diff's");
+		});
+
+		it("lines unchanged since: the full diff's hunk, and one line says so", async () => {
+			sinceHunkOf = async () => ({ unchanged: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`The anchored lines didn't change since patch set 1 (the since view the reviewer asked in shows none of them): \`hunk\` is the full diff's (${C}..${E}) instead.`,
+			);
+		});
+
+		it("an anchor on neither of the since view's commits: the full diff's hunk it was opened on, said so", async () => {
+			sinceHunkOf = async () => ({ elsewhere: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`The question was asked in the since view of ${E}, which this conversation's anchor isn't on`,
+			);
+		});
+
+		it("the since view can't be read: the turn still goes out, with the full diff's hunk and the reason", async () => {
+			sinceHunkOf = async () => {
+				throw new Error("the engine failed");
+			};
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				"What changed since patch set 1 can't be read now (the engine failed): `hunk` is the full diff's",
+			);
+		});
+
+		it("a file anchor: no since view read, no notice", async () => {
+			const { q } = await ask(sinceView, {
+				subject: "file",
+				path: "a.txt",
+				commit: E,
+			});
+			expect(calls).toEqual([]);
+			expect(noticeOf(q)).not.toContain("full diff's");
+		});
 	});
 
 	it("an orphan (its GitHub thread gone) is a span thread: a marker in a reply is text, and once resolved it wakes and counts for no one", async () => {
