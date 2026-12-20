@@ -119,6 +119,8 @@ interface GhRun {
 	 * progress.
 	 */
 	stallMs?: number;
+	/** A read's second try (spawnRead): on its span. */
+	attempt?: number;
 }
 
 /** A gh call killed for making no progress for its `stallMs`. */
@@ -160,7 +162,10 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		const span = traced.enabled
 			? traced.start(
 					name,
-					{ args: argsSummary(args) },
+					{
+						args: argsSummary(args),
+						...(run.attempt ? { attempt: run.attempt } : {}),
+					},
 					{
 						kind: "client",
 					},
@@ -296,10 +301,28 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 			finished = true;
 			endStep();
 			const stderr = stderrText().trim();
+			// A failure a read retries says so on its span (spawnRead).
+			const t = code === 0 ? null : transientFailure(stderr);
 			span?.end(
 				code === 0
 					? { exit: 0, ...bytes() }
-					: { exit: code ?? -1, ...bytes(), stderr: firstErrorLine(stderr) },
+					: {
+							exit: code ?? -1,
+							...bytes(),
+							stderr: firstErrorLine(stderr),
+							...(t
+								? {
+										"gh.failure": t.kind,
+										...(t.kind === "unavailable"
+											? { "http.status": t.status }
+											: {}),
+									}
+								: {}),
+						},
+				// gh's line here, scrubbed (firstErrorLine); the reviewer's text is short.
+				t
+					? `${transientMessage(t)}: ${firstErrorLine(t.line) ?? ""}`
+					: undefined,
 			);
 			done();
 			resolve({
@@ -329,6 +352,150 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 /** What `gh` says when there is no usable login. */
 const LOGGED_OUT =
 	/not logged in|not logged into|gh auth login|no oauth token|authentication failed|bad credentials|token .*(invalid|expired)/i;
+
+/**
+ * GitHub answered with a 5xx, in gh's forms only (a line of stderr each):
+ * `gh api`'s "gh: HTTP 504" or "gh: <message> (HTTP 502)", other
+ * commands' "HTTP 504: 504 Gateway Timeout (<url>)", and `gh auth
+ * status`'s "- Error: HTTP 504: …" (under "The token … is invalid").
+ */
+const UNAVAILABLE = [
+	/^(?:gh: )?HTTP (5\d\d)\b/,
+	/\(HTTP (5\d\d)\)$/,
+	/^- Error: HTTP (5\d\d)\b/,
+];
+
+/**
+ * GitHub couldn't be reached: gh's "error connecting to <host>" (DNS), its
+ * "Timeout trying to log in" (`gh auth status`), and Go's net errors as
+ * they read on Linux and macOS ("read: connection reset by peer",
+ * "connect: connection timed out", a dropped answer's bare ": EOF") and on
+ * Windows, where Winsock's text follows "wsarecv:", "wsasend:" or
+ * "connectex:" ("An existing connection was forcibly closed by the remote
+ * host.", "…the connected party did not properly respond after a period of
+ * time…", "…the target machine actively refused it.").
+ */
+const UNREACHABLE =
+	/error connecting to |timeout trying to log in|i\/o timeout|connection timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|connection reset|forcibly closed by the remote host|broken pipe|connection refused|actively refused it|no route to host|network is unreachable|no such host|unexpected EOF|: EOF\.?$|\bwsarecv: |\bwsasend: |\bconnectex: |proxyconnect /i;
+
+/**
+ * A network failure's short cause for the reviewer (the whole line, with
+ * addresses, stays on the span): first match wins.
+ */
+const UNREACHABLE_REASONS: [RegExp, string][] = [
+	[/proxyconnect /i, "proxy failed"],
+	[
+		/timeout trying to log in|i\/o timeout|timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded/i,
+		"timed out",
+	],
+	[/connection reset|forcibly closed|broken pipe/i, "connection reset"],
+	[/refused/i, "connection refused"],
+	[/no route to host|network is unreachable/i, "network unreachable"],
+	[/error connecting to |no such host/i, "host not found"],
+	[/EOF\.?$/i, "connection closed"],
+];
+
+/** A failure a second try may not have: GitHub unavailable or unreachable. */
+export type Transient =
+	| { kind: "unavailable"; status: number; line: string }
+	| { kind: "unreachable"; reason: string; line: string };
+
+/** What gh's output says of GitHub's state, when it failed as a retry may fix. */
+export function transientFailure(text: string): Transient | null {
+	const lines = text.split("\n").map((l) => l.trim());
+	for (const line of lines) {
+		for (const re of UNAVAILABLE) {
+			const status = re.exec(line)?.[1];
+			if (status) return { kind: "unavailable", status: Number(status), line };
+		}
+	}
+	const line = lines.find((l) => UNREACHABLE.test(l));
+	if (line === undefined) return null;
+	// gh's own DNS line is short already: "error connecting to <host>".
+	const own = /^(?:gh: )?(error connecting to \S+)$/.exec(line)?.[1];
+	const reason =
+		own ??
+		UNREACHABLE_REASONS.find(([re]) => re.test(line))?.[1] ??
+		"no connection";
+	return { kind: "unreachable", reason, line };
+}
+
+/** The message of a read that failed as GitHub unavailable or unreachable. */
+function transientMessage(t: Transient): string {
+	return t.kind === "unavailable"
+		? `GitHub is unavailable (HTTP ${t.status})`
+		: `GitHub is unreachable (${t.reason})`;
+}
+
+/**
+ * Whether `gh auth status`'s answer says the login is missing or invalid:
+ * not when it couldn't ask GitHub (a 5xx, a network failure), which gh
+ * reports as an invalid token too.
+ */
+function authSaysLoggedOut(auth: GhResult): boolean {
+	const text = `${auth.stdout}\n${auth.stderr}`;
+	return LOGGED_OUT.test(text) && transientFailure(text) === null;
+}
+
+/**
+ * The pause before a read's one retry: `$CRB_GH_RETRY_MS` (tests shorten
+ * it), else about a second.
+ */
+function retryPauseMs(): number {
+	const raw = Number(process.env.CRB_GH_RETRY_MS);
+	return Number.isFinite(raw) && raw >= 0 ? raw : 1000;
+}
+
+/** Reads not retried: a clone (long, git's own messages), gh's local auth. */
+function retriable(args: readonly string[]): boolean {
+	return !(args[0] === "auth" || (args[0] === "repo" && args[1] === "clone"));
+}
+
+/**
+ * A read's gh run: one that fails as GitHub unavailable (a 5xx) or
+ * unreachable (the network) runs once more after a short pause. Each try
+ * is its own span (the failed one ends with its exit and `gh.failure`). Never
+ * for writes (runWrite): one may have landed.
+ */
+async function spawnRead(args: string[], run: GhRun): Promise<GhResult> {
+	const startMs = Date.now();
+	const first = await spawnGh(args, run);
+	if (first.code === 0 || !retriable(args)) return first;
+	const t = transientFailure(first.stderr);
+	if (!t) return first;
+	// Both tries together keep the one read's limit: what the first used,
+	// and the pause, come off the retry's; none left, no retry.
+	const pauseMs = retryPauseMs();
+	const limit = run.timeoutMs ?? 0;
+	const left = limit > 0 ? limit - (Date.now() - startMs) - pauseMs : 0;
+	if (limit > 0 && left <= 0) return first;
+	const what = run.what ?? `gh ${args.slice(0, 2).join(" ")}`;
+	await pause(pauseMs, run.signal, what);
+	return spawnGh(args, { ...run, timeoutMs: left, attempt: 2 });
+}
+
+/** Waits `ms`, failing as aborted if `signal` aborts meanwhile. */
+function pause(ms: number, signal: AbortSignal | undefined, what: string) {
+	return new Promise<void>((resolve, reject) => {
+		const aborted = () => new GhAbortedError(`Stopped reading ${what}`);
+		if (signal?.aborted) {
+			reject(aborted());
+			return;
+		}
+		const endStep = beginCall("gh retry wait");
+		const onAbort = () => {
+			clearTimeout(timer);
+			endStep();
+			reject(aborted());
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			endStep();
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
 
 /**
  * The line that names the problem: git (run by gh) prints progress first and
@@ -451,7 +618,7 @@ async function runGhNow(
 	// the logged-out check below starts later, when process.env (PATH, the
 	// account) may have changed, and must ask the gh the call was made with.
 	const env = { ...(opts.env ?? process.env) };
-	const result = await spawnGh(args, {
+	const result = await spawnRead(args, {
 		...opts,
 		env,
 		timeoutMs: opts.timeoutMs ?? GH_TIMEOUT_MS,
@@ -459,15 +626,18 @@ async function runGhNow(
 	if (result.code === 0) return result.stdout;
 	if (opts.partial?.(result.stdout)) return result.stdout;
 	if (LOGGED_OUT.test(result.stderr)) throw loggedOut();
-	const isAuthStatus = args[0] === "auth" && args[1] === "status";
-	if (!isAuthStatus) {
-		const host = env.GH_HOST || "github.com";
-		const auth = await spawnGh(
-			["auth", "status", "--active", "--hostname", host],
-			{ cwd: opts.cwd, env, signal: opts.signal },
-		);
-		if (auth.code !== 0 && LOGGED_OUT.test(auth.stderr)) throw loggedOut();
-	}
+	// GitHub unavailable or unreachable: no login check (gh's would fail the
+	// same way, and call the token invalid).
+	const t = transientFailure(result.stderr);
+	if (t) throw new GhError(transientMessage(t));
+	// Whether gh is logged in (a failed `gh auth status` itself asks again:
+	// one more local call, no branch on the call's args).
+	const host = env.GH_HOST || "github.com";
+	const auth = await spawnGh(
+		["auth", "status", "--active", "--hostname", host],
+		{ cwd: opts.cwd, env, signal: opts.signal },
+	);
+	if (auth.code !== 0 && authSaysLoggedOut(auth)) throw loggedOut();
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
@@ -1880,6 +2050,9 @@ async function runWriteNow(
 		special(answer) ?? writeRefusal(answer, `GitHub refused ${what}`);
 	if (refused) throw refused;
 	if (LOGGED_OUT.test(result.stderr)) throw new GhError(NOT_LOGGED_IN);
+	// Not retried: it may have landed. Named all the same.
+	const t = transientFailure(result.stderr);
+	if (t) throw new GhError(transientMessage(t));
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
@@ -2645,7 +2818,7 @@ async function restReadNow(
 	what: string,
 	read: ReadSignal & { env: NodeJS.ProcessEnv },
 ): Promise<RestAnswer> {
-	const result = await spawnGh(args, {
+	const result = await spawnRead(args, {
 		...read,
 		timeoutMs: GH_TIMEOUT_MS,
 		what,

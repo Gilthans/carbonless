@@ -223,6 +223,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | --- | --- |
 | `gh <cmd>` (`gh pr view`) | `GitHub: <cmd>` (`GitHub: pr view`) |
 | `gh api <path>` | `GitHub: api <path>`, any segment but crb's API words as `…` |
+| `gh retry wait` (a read's pause before its retry, CAR-547) | `Retrying GitHub…` |
 | `git <cmd>` | `git <cmd>` |
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
