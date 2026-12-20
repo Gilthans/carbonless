@@ -8,6 +8,7 @@ import {
 import type {
 	ArtifactsResponse,
 	ArtifactVersion,
+	GithubArtifactsState,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -4577,16 +4578,19 @@ export class Session {
 		// review's refresh cycle: this read answers with what is imported,
 		// and says whether a read is under way (the page asks again).
 		this.#githubPull()?.start();
-		return this.#artifactsResponse((await this.#artifactsState(since)).view);
+		// GitHub's state before the files: a pull that ends between the two
+		// then reads as busy (the page asks again), never as done with files
+		// that were read before its import.
+		const github = this.#githubState();
+		return this.#artifactsResponse(
+			(await this.#artifactsState(since)).view,
+			github,
+		);
 	}
 
-	#artifactsResponse(view: ArtifactsState["view"]): ArtifactsResponse {
-		return {
-			...view,
-			attacher: this.viewer,
-			shared: false,
-			writable: this.#artifactStore !== null,
-			github: this.#githubPull()?.state ?? {
+	#githubState(): GithubArtifactsState {
+		return (
+			this.#githubPull()?.state ?? {
 				// As of a cutoff or as someone else nothing is read: what is
 				// imported shows, and nothing is pending.
 				state: "ok",
@@ -4594,7 +4598,20 @@ export class Session {
 				error: null,
 				url: null,
 				skipped: [],
-			},
+			}
+		);
+	}
+
+	#artifactsResponse(
+		view: ArtifactsState["view"],
+		github: GithubArtifactsState,
+	): ArtifactsResponse {
+		return {
+			...view,
+			attacher: this.viewer,
+			shared: false,
+			writable: this.#artifactStore !== null,
+			github,
 		};
 	}
 
@@ -4641,11 +4658,14 @@ export class Session {
 	): Promise<ArtifactsResponse> {
 		if (!this.#artifactStore) return Promise.reject(new NoArtifactsError());
 		return this.#exclusive(async () => {
+			const github = this.#githubState();
 			const state = await this.#artifactsState(since);
 			if (state.view.revision !== revision) {
 				throw new StaleSnapshotError("The artifacts changed; reload them");
 			}
-			if (changes.length === 0) return this.#artifactsResponse(state.view);
+			if (changes.length === 0) {
+				return this.#artifactsResponse(state.view, github);
+			}
 			// Refused before anything is written (every bad change named).
 			artifactWrite(state.snapshot, state.marks, changes);
 			await this.reviews.recordArtifactMarks(
@@ -4663,7 +4683,10 @@ export class Session {
 					),
 				state.snapshot.marks,
 			);
-			return this.#artifactsResponse((await this.#artifactsState(since)).view);
+			return this.#artifactsResponse(
+				(await this.#artifactsState(since)).view,
+				github,
+			);
 		});
 	}
 
@@ -4932,6 +4955,9 @@ export class Session {
 			this.#rereadOverview();
 			return Promise.resolve(this.info());
 		}
+		// A pull of GitHub's artifacts follows the move (below): the page's next
+		// read of them already says busy, so it keeps asking until it ends.
+		this.#githubArtifacts?.expect();
 		// GitHub is read while the snapshot moves; its code once it has.
 		// Shared: the read's code waits on it, showing its step (activity.ts).
 		const moved = shared(() =>

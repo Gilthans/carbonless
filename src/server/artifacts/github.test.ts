@@ -582,6 +582,19 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 		expect(good.files).toHaveLength(1);
 	});
 
+	it("a Refresh's pull reads as busy from the moment it is asked for, so the page keeps asking until it ends", async () => {
+		onGithub({ items: [report()] });
+		await pulled();
+		const s = await session();
+		const refreshing = s.refresh();
+		// Asked at once, before the snapshot has moved and the pull started:
+		// idle here would let the page stop on the answer from before.
+		expect((await s.artifacts()).github.busy).toBe(true);
+		await refreshing;
+		await s.githubArtifactsIdle();
+		expect((await s.artifacts()).github.busy).toBe(false);
+	});
+
 	it("one artifact that can't be read doesn't stop the others, is listed, and is read again (I2)", async () => {
 		onGithub({
 			items: [

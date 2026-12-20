@@ -303,6 +303,8 @@ export class GithubArtifactPull {
 	#lastStart = Number.NEGATIVE_INFINITY;
 	#quietUntil = 0;
 	#again = false;
+	/** A forced pull is coming (expect): busy until it has run. */
+	#expected = false;
 	constructor(private readonly io: PullIo) {}
 
 	#now = () => (this.io.now ?? Date.now)();
@@ -311,7 +313,7 @@ export class GithubArtifactPull {
 		const url = this.io.prUrl();
 		return {
 			state: this.#state,
-			busy: this.#isRunning,
+			busy: this.#isRunning || this.#expected,
 			error: this.#state === "error" ? this.#error : null,
 			url: url ? url.replace(/\/+$/, "") : null,
 			skipped: this.#skipped,
@@ -324,12 +326,22 @@ export class GithubArtifactPull {
 	}
 
 	/**
+	 * Says a forced pull will start soon (a Refresh, once the snapshot has
+	 * moved): until then the state reads busy, so a page that asks in
+	 * between keeps asking instead of stopping on the answer from before.
+	 */
+	expect(): void {
+		if (!this.io.signal.aborted) this.#expected = true;
+	}
+
+	/**
 	 * Starts a pull unless one is running (it then reads once more after
 	 * it, with `force`), or the last was under MIN_PULL_GAP_MS ago, or
 	 * GitHub said there are none for this viewer a while ago. `force` (a
 	 * Refresh) ignores both waits.
 	 */
 	start(force = false): void {
+		if (force) this.#expected = false;
 		if (this.io.signal.aborted) return;
 		if (this.#isRunning) {
 			if (force) this.#again = true;
