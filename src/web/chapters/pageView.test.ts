@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SinceUnit } from "../../shared/pieces";
 import type { ClusterView } from "../../shared/types";
 import type { CardId } from "../files/cards";
 import { nextUnread, splitModel, UNPLACED } from "./model";
@@ -11,6 +12,8 @@ import {
 	footNext,
 	pageProgress,
 	partLeft,
+	sinceCardsShown,
+	sinceChapterLeftOut,
 } from "./pageView";
 
 const A = ID("a");
@@ -205,5 +208,32 @@ describe("pageView", () => {
 			words: "0% reviewed",
 		});
 		expect(footNext(model, undefined, "lines")).toBeNull();
+	});
+});
+
+describe("a since page's cards and bar note (CAR-538)", () => {
+	const card = (index: number, gone = false) => ({ index, gone });
+	it("follows the file list's filter: only the files it shows, and the gone files shown", () => {
+		const cards = [card(0), card(1), card(2), card(5, true), card(6, true)];
+		expect(
+			sinceCardsShown(cards, [{ index: 2 }, { index: 0 }], [{ index: 6 }]),
+		).toEqual([card(0), card(2), card(6, true)]);
+	});
+
+	it("the bar's whitespace note is the chapter's units alone, and only with Ignore whitespace on", () => {
+		const unit = (whitespaceOnly: boolean): SinceUnit => ({
+			index: 0,
+			path: "a",
+			kind: "reworked",
+			lines: 1,
+			state: "unreviewed",
+			open: 1,
+			cluster: whitespaceOnly ? "kw" : "kn",
+			...(whitespaceOnly ? { whitespaceOnly: true as const } : {}),
+		});
+		const chapter = [{ units: [unit(true), unit(false)] }];
+		expect(sinceChapterLeftOut(chapter, true)).toBe(1);
+		expect(sinceChapterLeftOut(chapter, false)).toBeUndefined();
+		expect(sinceChapterLeftOut([], true)).toBe(0);
 	});
 });

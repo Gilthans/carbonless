@@ -341,6 +341,33 @@ export function sinceRows(
 		}));
 }
 
+/**
+ * A subchapter's row in the since view's chapter list (CAR-538): its
+ * progress by the since model, and the strip's look for it (nothing new,
+ * emptied, failed), so a row never reads "nothing to read" on missing data.
+ */
+export function sinceSectionLook(
+	section: { id: string; chapter: PageItem["chapter"] },
+	since: SinceModel,
+	at: { from: number; to: number },
+	unit: Unit,
+	ignoreWs: boolean,
+	comparedFailed: boolean,
+): { progress: Progress; look: Look } {
+	const progress = since.progress(section.id, unit, ignoreWs);
+	const item: PageItem = {
+		id: section.id,
+		chapter: section.chapter,
+		progress,
+		lines: progress.lines.total,
+		model: null,
+	};
+	return {
+		progress,
+		look: sinceLook(item, since, at, unit, comparedFailed),
+	};
+}
+
 /** The since view's pages (CAR-538): the strip's chapters, with what is new in each. */
 function sinceItems(
 	model: SplitModel,

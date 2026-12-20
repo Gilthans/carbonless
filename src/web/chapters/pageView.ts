@@ -3,10 +3,13 @@
  * what the bar counts, what opens on arriving and after a finished card,
  * and what the foot names. The page (FilesPage) only wires them.
  */
+
+import type { SinceUnit } from "../../shared/pieces";
 import { countedProgress, reviewProgress } from "../../shared/progress";
 import type { FileView, Progress } from "../../shared/types";
 import type { CardId } from "../files/cards";
 import { fileLeft, nextFile } from "../files/fileFinish";
+import { countedUnits } from "../files/since";
 import type { Unit } from "../files/unit";
 import type { FootNext } from "./ChapterFoot";
 import { type FilePart, pageSections, type SplitModel } from "./model";
@@ -118,6 +121,41 @@ export function afterSinceFinish<C extends { id: CardId; section: string }>(
 		if (!folded(next.section) && left(next)) return next.id;
 	}
 	return undefined;
+}
+
+/**
+ * A since page's cards the page shows (CAR-538): those of the files the
+ * list shows (its "needs eyes" filter, as step 2's page follows it) and
+ * of the gone files shown, in the page's order.
+ */
+export function sinceCardsShown<C extends { index: number; gone: boolean }>(
+	cards: readonly C[],
+	files: readonly { index: number }[],
+	gone: readonly { index: number }[],
+): C[] {
+	const shown = new Set(files.map((f) => f.index));
+	const goneShown = new Set(gone.map((g) => g.index));
+	return cards.filter((c) =>
+		c.gone ? goneShown.has(c.index) : shown.has(c.index),
+	);
+}
+
+/**
+ * A since page's bar note (CAR-538): how many whitespace-only units its
+ * chapter leaves out with "Ignore whitespace" on, as its progress counts
+ * them (the chapter's units alone, never the whole view's); undefined
+ * with the switch off.
+ */
+export function sinceChapterLeftOut(
+	parts: readonly { units: readonly SinceUnit[] }[],
+	ignoreWs: boolean,
+): number | undefined {
+	return ignoreWs
+		? countedUnits(
+				parts.flatMap((p) => p.units),
+				true,
+			).leftOut
+		: undefined;
 }
 
 /**

@@ -21,17 +21,23 @@ import {
 	intersect,
 	type LineRanges,
 	normalize,
+	subtract,
 	union,
 } from "../../shared/lineRanges";
 import {
+	changeFor,
 	clustersAfter,
 	lineIndex,
-	partReset,
+	marksOf,
+	partUnmark,
+	pieceState,
 	type SincePiece,
 	settleSinceMark,
 	sinceFileChange,
 	sinceMarkKey,
 	sinceMarkRest,
+	sinceOnlyState,
+	sincePieceState,
 } from "../../shared/pieces";
 import type {
 	ClusterView,
@@ -40,6 +46,7 @@ import type {
 	SinceMark,
 	StateChange,
 } from "../../shared/types";
+import { countedUnits } from "../files/since";
 import { type PartPiece, UNPLACED } from "./model";
 import type { PartRun, RunStart } from "./partRuns";
 import type { SincePart } from "./sinceModel";
@@ -305,6 +312,8 @@ export interface SincePartFile {
 	path: string;
 	/** Whether the answer has the interdiff: without, the part's pieces are whole clusters' cuts. */
 	interdiff: boolean;
+	/** "Ignore whitespace" on: whitespace-only units don't count toward the finish (countedUnits). */
+	ignoreWs?: boolean;
 	/** The file's parts as the since model has them now (SinceModel.partsOf). */
 	parts: readonly SincePart[];
 	/** The file's parts placed again under other clusters and since marks (SinceModel.partsAfter). */
@@ -404,30 +413,137 @@ export function sincePartMarks(
 			.map((c) => ({ key: c.key, state })),
 		...(since ? [since] : []),
 	];
-	if (!file.interdiff) return changes;
-	return settleSinceMark(
-		file.clusters,
-		settled(file, part),
-		changes,
-		file.marks,
-		file.since,
-		file.path,
-		state,
+	const settledChanges = file.interdiff
+		? settleSinceMark(
+				file.clusters,
+				settled(file, part),
+				changes,
+				file.marks,
+				file.since,
+				file.path,
+				state,
+			)
+		: changes;
+	return unmixCuts(file, part, settledChanges, state);
+}
+
+/** Two sides' ranges, each side by `f`. */
+const sides = (
+	a: Sides,
+	b: Sides,
+	f: (x: LineRanges, y: LineRanges) => LineRanges,
+): Sides => ({ old: f(a.old, b.old), new: f(a.new, b.new) });
+
+/** Whether any line of `rest` is neither reviewed nor crossed off on the mark. */
+const restOpen = (mark: SinceMark, rest: Sides): boolean => {
+	const marked = sides(mark.reviewed, mark.crossed, union);
+	return (
+		subtract(normalize(rest.old), marked.old).length > 0 ||
+		subtract(normalize(rest.new), marked.new).length > 0
 	);
+};
+
+/**
+ * A piece cut over chapters that `changes` leave mixed: no line of it
+ * open, yet its shares marked two ways (one chapter's crossed off, the
+ * other's reviewed), so it reads unreviewed on every chapter's page and
+ * no mark of a card would change it (CAR-538). The card's share (its own
+ * lines of the piece, and the rest when it carries it) is brought to
+ * `state`, so the reviewer gets out from either page by making the
+ * shares agree. Another chapter's lines are never touched. Returns
+ * `changes` with those of the touched clusters and the since mark
+ * replaced.
+ */
+function unmixCuts(
+	file: SincePartFile,
+	part: SincePart,
+	changes: readonly StateChange[],
+	state: "reviewed" | "crossed-off",
+): StateChange[] {
+	const here = new Map<string, LineRanges>();
+	for (const x of shownPieces(file, part)) {
+		here.set(x.key, union(here.get(x.key) ?? [], normalize(x.owns)));
+	}
+	const key = sinceMarkKey(file.since, file.path);
+	const after = new Map(
+		clustersAfter(file.clusters, changes).map((c) => [c.key, c]),
+	);
+	let mark: SinceMark = [...changes].reverse().find((c) => c.key === key)
+		?.sinceMark ??
+		file.marks?.find((m) => m.since === file.since && m.path === file.path) ?? {
+			since: file.since,
+			path: file.path,
+			reviewed: { old: [], new: [] },
+			crossed: { old: [], new: [] },
+		};
+	const touched = new Map<string, StateChange>();
+	let markTouched = false;
+	file.pieces.forEach((p, i) => {
+		if (p.key === undefined || !p.owns) return;
+		const owns = normalize(p.owns);
+		const mine = intersect(here.get(p.key) ?? [], owns);
+		// Not this card's, or wholly on it (settleSinceMark's).
+		if (mine.length === 0 || contains(mine, owns)) return;
+		const c = after.get(p.key);
+		if (!c) return;
+		const { reviewed, crossed } = marksOf(c);
+		if (subtract(owns, union(reviewed, crossed)).length > 0) return;
+		if (p.rest && restOpen(mark, p.rest)) return;
+		if (sincePieceState(c, p, [mark], file.since, file.path) !== "unreviewed")
+			return;
+		if (pieceState(c, mine) !== state) {
+			const change =
+				state === "reviewed"
+					? changeFor(c, union(reviewed, mine), subtract(crossed, mine))
+					: changeFor(c, subtract(reviewed, mine), union(crossed, mine));
+			touched.set(p.key, change);
+			const next = clustersAfter([c], [change])[0];
+			if (next) after.set(p.key, next);
+		}
+		if (
+			p.rest &&
+			part.rests.includes(i) &&
+			sinceOnlyState([mark], file.since, file.path, p.rest) !== state
+		) {
+			const rest = { old: normalize(p.rest.old), new: normalize(p.rest.new) };
+			mark = {
+				since: file.since,
+				path: file.path,
+				reviewed: sides(
+					mark.reviewed,
+					rest,
+					state === "reviewed" ? union : subtract,
+				),
+				crossed: sides(
+					mark.crossed,
+					rest,
+					state === "crossed-off" ? union : subtract,
+				),
+			};
+			markTouched = true;
+		}
+	});
+	if (touched.size === 0 && !markTouched) return [...changes];
+	return [
+		...changes.filter(
+			(c) => !touched.has(c.key) && !(markTouched && c.key === key),
+		),
+		...touched.values(),
+		...(markTouched ? [{ key, state, sinceMark: mark }] : []),
+	];
 }
 
 /**
  * The part as the since model places it once `changes` apply (its
- * clusters and since mark), at its position among the file's parts;
- * undefined should the placement no longer have it there.
+ * clusters and since mark), found by its chapter (a file has one part per
+ * chapter); undefined once the placement has none for it (nothing of it
+ * left to count).
  */
 function partAfter(
 	file: SincePartFile,
 	part: SincePart,
 	changes: readonly StateChange[],
 ): SincePart | undefined {
-	const at = file.parts.indexOf(part);
-	if (at === -1) return undefined;
 	const key = sinceMarkKey(file.since, file.path);
 	const last = [...changes].reverse().find((c) => c.key === key)?.sinceMark;
 	const marks = last
@@ -438,8 +554,9 @@ function partAfter(
 				last,
 			]
 		: file.marks;
-	const next = file.after(clustersAfter(file.clusters, changes), marks)[at];
-	return next?.chapter === part.chapter ? next : undefined;
+	return file
+		.after(clustersAfter(file.clusters, changes), marks)
+		.find((p) => p.chapter === part.chapter);
 }
 
 /**
@@ -447,7 +564,10 @@ function partAfter(
  * the since model gives the part then reads reviewed or crossed off. The
  * very units the bar and the strip count (SinceModel.progress), so a card
  * never reads finished, nor folds, while its part reads open there
- * (principle 2); a part the model can't find again is left.
+ * (principle 2). A part the placement no longer has holds no unit, as
+ * the bar then counts none of it. With "Ignore whitespace" on
+ * (`file.ignoreWs`), its whitespace-only units don't count, as the strip
+ * reads them (countedUnits).
  */
 export function sincePartFinishes(
 	file: SincePartFile,
@@ -455,16 +575,23 @@ export function sincePartFinishes(
 	changes: readonly StateChange[],
 ): boolean {
 	const now = changes.length === 0 ? part : partAfter(file, part, changes);
-	return now?.units.every((u) => u.state !== "unreviewed") === true;
+	return countedUnits(now?.units ?? [], file.ignoreWs === true).units.every(
+		(u) => u.state !== "unreviewed",
+	);
 }
 
-/** The reset of one kind of mark on the part (nothing else): empty while anything of it is left. */
+/**
+ * The reset of one kind of mark on the part's own share (nothing else),
+ * whether or not the part reads finished: a share marked one way while
+ * another chapter's is marked the other (a cut piece left mixed) can
+ * always be undone from its card (CAR-538). Empty when nothing of it is
+ * marked `kind`.
+ */
 export function sincePartReset(
 	file: SincePartFile,
 	part: SincePart,
 	kind: "reviewed" | "crossed-off",
 ): StateChange[] {
-	if (!sincePartFinishes(file, part, [])) return [];
 	const since = sinceFileChange(
 		file.marks,
 		file.since,
@@ -473,7 +600,7 @@ export function sincePartReset(
 		kind === "reviewed" ? "reset-reviewed" : "reset-crossed-off",
 	);
 	return [
-		...partReset(
+		...partUnmark(
 			file.clusters,
 			shownPieces(file, part),
 			levelKeys(file, part),

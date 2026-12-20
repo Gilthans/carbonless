@@ -1857,6 +1857,20 @@ export function partReset(
 	kind: "reviewed" | "crossed-off",
 ): StateChange[] {
 	if (!partFinishes(clusters, pieces, whole, [])) return [];
+	return partUnmark(clusters, pieces, whole, kind);
+}
+
+/**
+ * The reset of one kind of mark on the lines these pieces own, and on
+ * these file-level clusters, whatever else of the part is left (a since
+ * card's own share, CAR-538): nothing else of a cluster changes.
+ */
+export function partUnmark(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+	whole: readonly string[],
+	kind: "reviewed" | "crossed-off",
+): StateChange[] {
 	const out: StateChange[] = [];
 	for (const { cluster, owns } of ownedLines(clusters, pieces)) {
 		const { reviewed, crossed } = marksOf(cluster);

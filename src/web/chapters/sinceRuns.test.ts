@@ -528,6 +528,148 @@ describe("sincePartFinishes", () => {
 		expect(sincePartFinishes(read.card, read.part(B), [])).toBe(false);
 	});
 
+	describe("a piece cut over two chapters, left mixed: each card gets out (CAR-538)", () => {
+		// A's share (its lines and the rest it carries) crossed off, B's reviewed.
+		const aCrossedBReviewed = () =>
+			setup([cut], { crossedLines: [[0, 5]], reviewedLines: [[5, 10]] }, [
+				markOf([], [[3, 5]]),
+			]);
+		// The reverse: A's share reviewed, B's crossed off.
+		const aReviewedBCrossed = () =>
+			setup([cut], { reviewedLines: [[0, 5]], crossedLines: [[5, 10]] }, [
+				markOf([[3, 5]]),
+			]);
+
+		it("both cards read open", () => {
+			for (const s of [aCrossedBReviewed(), aReviewedBCrossed()]) {
+				expect(s.done(A)).toBe(false);
+				expect(s.done(B)).toBe(false);
+				expect(sincePartFinishes(s.card, s.part(A), [])).toBe(false);
+				expect(sincePartFinishes(s.card, s.part(B), [])).toBe(false);
+			}
+		});
+
+		it("A's mark all brings A's share (its lines, its rest) to reviewed, leaving B's; both finish", () => {
+			const s = aCrossedBReviewed();
+			const marks = sincePartMarks(s.card, s.part(A), "reviewed");
+			expect(marks).toEqual([
+				expect.objectContaining({ key: "k1", state: "reviewed" }),
+				expect.objectContaining({
+					key: `since:1:${PATH}`,
+					sinceMark: markOf([[3, 5]]),
+				}),
+			]);
+			const k1 = clustersAfter(s.card.clusters, marks)[0];
+			expect(k1?.state).toBe("reviewed");
+			expect(k1?.crossedLines ?? []).toEqual([]);
+			expect(sincePartFinishes(s.card, s.part(A), marks)).toBe(true);
+			expect(s.saved(marks).done(A)).toBe(true);
+			expect(s.saved(marks).done(B)).toBe(true);
+			// A's cross-off changes nothing: its share is crossed off already.
+			expect(sincePartMarks(s.card, s.part(A), "crossed-off")).toEqual([]);
+		});
+
+		it("B's mark all brings B's lines alone to crossed off; both finish", () => {
+			const s = aCrossedBReviewed();
+			const marks = sincePartMarks(s.card, s.part(B), "crossed-off");
+			expect(marks).toEqual([
+				expect.objectContaining({ key: "k1", state: "crossed-off" }),
+			]);
+			expect(s.saved(marks).done(A)).toBe(true);
+			expect(s.saved(marks).done(B)).toBe(true);
+			expect(sincePartFinishes(s.card, s.part(B), marks)).toBe(true);
+			expect(sincePartMarks(s.card, s.part(B), "reviewed")).toEqual([]);
+		});
+
+		it("each card's reset unmarks its own share alone, though the card reads open", () => {
+			const s = aCrossedBReviewed();
+			expect(sincePartReset(s.card, s.part(A), "crossed-off")).toEqual([
+				expect.objectContaining({
+					key: "k1",
+					reviewedLines: [[5, 10]],
+				}),
+				expect.objectContaining({
+					key: `since:1:${PATH}`,
+					sinceMark: markOf([]),
+				}),
+			]);
+			expect(
+				JSON.stringify(sincePartReset(s.card, s.part(A), "crossed-off")),
+			).not.toContain('crossedLines":[[');
+			expect(sincePartReset(s.card, s.part(A), "reviewed")).toEqual([]);
+			const b = sincePartReset(s.card, s.part(B), "reviewed");
+			expect(b).toEqual([
+				expect.objectContaining({ key: "k1", crossedLines: [[0, 5]] }),
+			]);
+			expect(JSON.stringify(b)).not.toContain('reviewedLines":[[');
+			// Then B's own mark all agrees with A: both finish.
+			const r = s.saved(b);
+			const x = sincePartMarks(r.card, r.part(B), "crossed-off");
+			expect(r.saved(x).done(A)).toBe(true);
+			expect(r.saved(x).done(B)).toBe(true);
+		});
+
+		it("the reverse: A reviewed, B crossed off", () => {
+			const s = aReviewedBCrossed();
+			const a = sincePartMarks(s.card, s.part(A), "crossed-off");
+			expect(s.saved(a).done(A)).toBe(true);
+			expect(s.saved(a).done(B)).toBe(true);
+			const b = sincePartMarks(s.card, s.part(B), "reviewed");
+			expect(b).toEqual([
+				expect.objectContaining({ key: "k1", state: "reviewed" }),
+			]);
+			expect(s.saved(b).done(A)).toBe(true);
+			expect(s.saved(b).done(B)).toBe(true);
+			expect(sincePartReset(s.card, s.part(A), "reviewed")).not.toEqual([]);
+			expect(sincePartReset(s.card, s.part(B), "crossed-off")).toEqual([
+				expect.objectContaining({ key: "k1", reviewedLines: [[0, 5]] }),
+			]);
+		});
+
+		it("a share partly open keeps what is marked (R21): mark all marks the open lines only", () => {
+			// A: lines 0-1 crossed off, 2-4 open; B open.
+			const s = setup([cut], { crossedLines: [[0, 2]] });
+			expect(sincePartMarks(s.card, s.part(A), "reviewed")).toEqual([
+				expect.objectContaining({
+					key: "k1",
+					reviewedLines: [[2, 5]],
+					crossedLines: [[0, 2]],
+				}),
+				expect.objectContaining({ key: `since:1:${PATH}` }),
+			]);
+		});
+	});
+
+	it("finds the part by its chapter, not its position", () => {
+		const s = setup([cut]);
+		const marks = sincePartMarks(s.card, s.part(B), "reviewed");
+		// The placement lists B first: by position, B's card would read A's part.
+		const swapped = {
+			...s.card,
+			after: (
+				c: Parameters<typeof s.card.after>[0],
+				mk: Parameters<typeof s.card.after>[1],
+			) => [...s.card.after(c, mk)].reverse(),
+		};
+		expect(sincePartFinishes(swapped, s.part(B), marks)).toBe(true);
+		expect(sincePartFinishes(swapped, s.part(A), marks)).toBe(false);
+	});
+
+	it("with Ignore whitespace on, whitespace-only units left don't keep the card open, as the strip reads it", () => {
+		const s = setup([cut]);
+		const part = s.part(A);
+		const ws: SincePart = {
+			...part,
+			units: part.units.map((u) => ({ ...u, whitespaceOnly: true as const })),
+		};
+		expect(sincePartFinishes(s.card, ws, [])).toBe(false);
+		expect(sincePartFinishes({ ...s.card, ignoreWs: true }, ws, [])).toBe(true);
+		// Not all whitespace-only: what is left still counts.
+		expect(sincePartFinishes({ ...s.card, ignoreWs: true }, part, [])).toBe(
+			false,
+		);
+	});
+
 	it("resets only the part, and only once it is finished", () => {
 		const s = setup([cut, removed]);
 		expect(sincePartReset(s.card, s.part(A), "reviewed")).toEqual([]);

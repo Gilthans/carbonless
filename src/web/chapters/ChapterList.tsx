@@ -51,13 +51,16 @@ export function ChapterList(props: {
 	onClose: () => void;
 	/**
 	 * The since view (CAR-538): the rows as the strip has them (sinceRows:
-	 * what is new in each, nothing new, emptied, failed), All's progress
-	 * and a section's, all by the since model.
+	 * what is new in each, nothing new, emptied, failed), All's progress,
+	 * and a subchapter's progress and look as the strip's (sinceSectionLook).
 	 */
 	since?: {
 		rows: readonly { item: PageItem; look: Look }[];
 		all: Progress;
-		progressOf: (id: string) => Progress;
+		sectionOf: (section: { id: string; chapter: PageItem["chapter"] }) => {
+			progress: Progress;
+			look: Look;
+		};
 	};
 }) {
 	const { model, page, unit, since } = props;
@@ -229,30 +232,45 @@ export function ChapterList(props: {
 								</Row>
 								{page === item.id && subs.length > 0 && (
 									<ul className="pl-4" data-testid="chapter-list-sections">
-										{subs.map((s) => (
-											<li key={s.id}>
-												<Row
-													name={`${chapterName(s.chapter)}, ${progressWords(since?.progressOf(s.id) ?? s.progress, unit)}${props.here === s.id ? ", on screen" : ""}`}
-													current={false}
-													progress={since?.progressOf(s.id) ?? s.progress}
-													unit={unit}
-													onClick={() => pick(item.id, s.id)}
-													lead={
-														props.here === s.id ? (
-															<DotFillIcon
-																size={12}
-																aria-hidden
-																className="text-accent"
-																data-testid="chapter-list-here"
-															/>
-														) : undefined
-													}
-													number={s.chapter?.number}
-												>
-													{s.chapter?.title}
-												</Row>
-											</li>
-										))}
+										{subs.map((s) => {
+											const row = since?.sectionOf(s);
+											const look = row?.look;
+											const progress = row?.progress ?? s.progress;
+											const here = props.here === s.id;
+											return (
+												<li key={s.id}>
+													<Row
+														name={`${look ? look.name : `${chapterName(s.chapter)}, ${progressWords(progress, unit)}`}${here ? ", on screen" : ""}`}
+														current={false}
+														progress={progress}
+														unit={unit}
+														onClick={() => pick(item.id, s.id)}
+														quiet={look?.dim || look?.failed}
+														struck={look?.struck}
+														dim={look?.dim}
+														lead={
+															here ? (
+																<DotFillIcon
+																	size={12}
+																	aria-hidden
+																	className="text-accent"
+																	data-testid="chapter-list-here"
+																/>
+															) : look?.failed ? (
+																<AlertIcon
+																	size={14}
+																	aria-hidden
+																	className="text-bad"
+																/>
+															) : undefined
+														}
+														number={s.chapter?.number}
+													>
+														{s.chapter?.title}
+													</Row>
+												</li>
+											);
+										})}
 									</ul>
 								)}
 							</li>

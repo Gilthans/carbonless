@@ -77,9 +77,16 @@ import {
 	footNext,
 	pageProgress,
 	partLeft,
+	sinceCardsShown,
+	sinceChapterLeftOut,
 } from "../chapters/pageView";
 import type { RunStart } from "../chapters/partRuns";
-import { ComparedFailed, Strip, sinceRows } from "../chapters/Strip";
+import {
+	ComparedFailed,
+	Strip,
+	sinceRows,
+	sinceSectionLook,
+} from "../chapters/Strip";
 import type { SincePart } from "../chapters/sinceModel";
 import { chaptersSince, useChapters } from "../chapters/useChapters";
 import { usePage } from "../chapters/usePage";
@@ -1131,6 +1138,10 @@ export function FilesPage() {
 	const atTo = chapters.kind === "ready" ? chapters.sinceAt?.to : undefined;
 	const comparedRetry =
 		chapters.kind === "ready" ? chapters.comparedFailed : undefined;
+	// The since page the compared split's failure showed on: once a Retry
+	// lands with something new, its row's slot stays, so the cards under
+	// it don't move (principle 8).
+	const failedOn = useRef<string | null>(null);
 	const sinceChapters = useMemo(
 		() =>
 			inSince && readyModel && readySince
@@ -1660,6 +1671,30 @@ export function FilesPage() {
 			if (path !== undefined) choice.go(null, { landing: { path } });
 		}
 	};
+	/**
+	 * A chapter's since page's move-on (finished), once the mark that
+	 * finished `card` is laid over the review: its other cards judged by
+	 * their parts after the mark, not before.
+	 */
+	const [sinceWalk, setSinceWalk] = useState<{ card: CardId } | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once per walk asked for, on the render that has its mark.
+	useEffect(() => {
+		const walk = sinceWalk;
+		if (!walk) return;
+		setSinceWalk(null);
+		if (!sinceShown || sincePage === null) return;
+		const next = afterSinceFinish(
+			sinceShown,
+			walk.card,
+			(c) =>
+				countedFileUnits(c.part.units, ignoreWs).units.some(
+					(u) => u.state === "unreviewed",
+				),
+			(section) => sinceFolded(section) || sinceFolded(sincePage),
+		);
+		if (next !== undefined) moveOnTo(next);
+		else toggleFile(walk.card, false);
+	}, [sinceWalk]);
 	/** The verdict a move-on brought into view ignores clicks until then. */
 	const [verdictGuard, setVerdictGuard] = useState<number | undefined>();
 	/**
@@ -1673,18 +1708,11 @@ export function FilesPage() {
 		// A chapter's since page walks its own cards too (CAR-538), each
 		// judged by its part's units as the bar counts them; with none left
 		// the card closes (the page has no foot yet).
+		// The walk waits for the mark to be taken (the next render, its
+		// pending state laid over the review), so a mark that reopens another
+		// card (a piece cut over two chapters) counts it left (sinceWalk).
 		if (sinceShown && sincePage !== null) {
-			const next = afterSinceFinish(
-				sinceShown,
-				card,
-				(c) =>
-					countedFileUnits(c.part.units, ignoreWs).units.some(
-						(u) => u.state === "unreviewed",
-					),
-				(section) => sinceFolded(section) || sinceFolded(sincePage),
-			);
-			if (next !== undefined) moveOnTo(next);
-			else toggleFile(card, false);
+			setSinceWalk({ card });
 			return;
 		}
 		// A chapter's page walks its own cards (pageView.ts): the next one
@@ -1823,11 +1851,7 @@ export function FilesPage() {
 	// does (shownCards), and the gone files after them.
 	const sinceShown = useMemo(() => {
 		if (!sinceView0) return null;
-		const shown = new Set(files.map((f) => f.index));
-		const goneShown = new Set(gone.map((g) => g.index));
-		return sinceView0.cards.filter((c) =>
-			c.gone ? goneShown.has(c.index) : shown.has(c.index),
-		);
+		return sinceCardsShown(sinceView0.cards, files, gone);
 	}, [sinceView0, files, gone]);
 	// The since view's answer, with its gone files, is still on its way.
 	const sinceWaiting = sinceWaits(sinceView);
@@ -3197,11 +3221,8 @@ export function FilesPage() {
 	// alone, as its progress counts them (SinceModel.progress).
 	const sincePageLeftOut = useMemo(
 		() =>
-			sinceChapters && sincePage !== null && ignoreWs
-				? countedUnits(
-						sinceChapters.since.parts(sincePage).flatMap((p) => p.units),
-						true,
-					).leftOut
+			sinceChapters && sincePage !== null
+				? sinceChapterLeftOut(sinceChapters.since.parts(sincePage), ignoreWs)
 				: undefined,
 		[sinceChapters, sincePage, ignoreWs],
 	);
@@ -3358,6 +3379,7 @@ export function FilesPage() {
 								})
 							}
 							unit={unit}
+							ignoreWs={ignoreWs}
 						/>
 					) : undefined
 				}
@@ -3506,6 +3528,7 @@ export function FilesPage() {
 	const sections = model && page !== null ? pageSections(model, page) : [];
 	// The top card counts the whole page (its size, as its progress).
 	const pageParts = model && page !== null ? partsOfPage(model, page) : [];
+	const listAt = sinceChapters?.at;
 	const chapterList = model ? (
 		<ChapterList
 			model={model}
@@ -3518,7 +3541,8 @@ export function FilesPage() {
 	) : (
 		// The since view (CAR-538): the rows count by the since model, with
 		// the strip's states; a row opens that chapter's since page.
-		sinceChapters?.at && (
+		sinceChapters &&
+		listAt && (
 			<ChapterList
 				model={sinceChapters.model}
 				page={choice.page}
@@ -3530,14 +3554,21 @@ export function FilesPage() {
 					rows: sinceRows(
 						sinceChapters.model,
 						sinceChapters.since,
-						sinceChapters.at,
+						listAt,
 						unit,
 						ignoreWs,
 						comparedRetry !== undefined,
 					),
 					all: viewProgress ?? sinceChapters.model.all,
-					progressOf: (sid) =>
-						sinceChapters.since.progress(sid, unit, ignoreWs),
+					sectionOf: (section) =>
+						sinceSectionLook(
+							section,
+							sinceChapters.since,
+							listAt,
+							unit,
+							ignoreWs,
+							comparedRetry !== undefined,
+						),
 				}}
 			/>
 		)
@@ -3649,6 +3680,22 @@ export function FilesPage() {
 										Retry
 									</button>
 								</p>,
+							);
+						}
+						if (comparedRetry) failedOn.current = sincePage;
+						else if (failedOn.current !== sincePage) failedOn.current = null;
+						if (
+							!comparedRetry &&
+							state === "new" &&
+							failedOn.current === sincePage
+						) {
+							rows.push(
+								<div
+									key="since-compared-failed"
+									aria-hidden
+									data-testid="chapter-since-failed-slot"
+									className="h-10"
+								/>,
 							);
 						}
 						if (state === "emptied" || (state === "none" && !comparedRetry)) {

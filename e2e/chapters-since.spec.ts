@@ -585,6 +585,79 @@ test("a since piece in two chapters: each page shows its lines and a row for the
 	).not.toBeChecked();
 });
 
+test("a since piece in two chapters marked two ways reads open on both pages; either card's own marks get out of it", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, CUT_PUSH, {
+		fixture: CUT_FIXTURE,
+		split: CUT,
+		read: ["src/e.ts"],
+		chapter: "Core",
+		splitAfter: "src/f.ts",
+	});
+	// Core's share crossed off.
+	const core = card(page, ids.get("Core") as string, "src/e.ts");
+	await expect(core).toBeVisible(GIT_WAIT);
+	await cardToggle(core).click();
+	await marksReady(page, core);
+	await fileAction(core, "Cross off file");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+	// Rest's share reviewed: the piece is mixed, both chapters read open.
+	await chapterItem(page, 2).click();
+	const rest = card(page, ids.get("Rest") as string, "src/e.ts");
+	await cardToggle(rest).click();
+	await marksReady(page, rest);
+	await fileAction(rest, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).not.toHaveAttribute("data-done", "true");
+	// The way out on Rest's page: its own share can be undone, or crossed
+	// off to agree with Core's.
+	await expect(fileActionButton(rest, "Unmark reviewed")).toBeEnabled();
+	await expect(fileActionButton(rest, "Cross off file")).toBeEnabled();
+	await fileAction(rest, "Cross off file");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+	await expect(fileActionButton(rest, "Undo cross-off")).toBeVisible();
+});
+
+test("a chapter's since page with something new and PS1's chapters unread: Retry moves nothing", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/status of 500/);
+	let fail = true;
+	// Core has something new; the taken-back c.ts needs PS1's chapters.
+	await sinceOf(
+		{ page, pr, agentCrb },
+		{ ...PUSH, delete: ["src/c.ts"] },
+		{
+			chapter: "Core",
+			read: ["src/c.ts"],
+			before: () =>
+				page.route(COMPARED, (route) =>
+					fail
+						? route.fulfill({ status: 500, body: '{"error":"boom"}' })
+						: route.continue(),
+				),
+		},
+	);
+	const failed = page.getByTestId("chapter-since-compared-failed");
+	await expect(failed).toBeVisible(GIT_WAIT);
+	const b = sinceCard(page, "src/b.ts");
+	await expect(b).toBeVisible();
+	const before = await b.boundingBox();
+	fail = false;
+	await failed.getByRole("button", { name: "Retry PS1's chapters" }).click();
+	await expect(failed).toHaveCount(0, GIT_WAIT);
+	await expect(page.getByTestId("chapter-since-failed-slot")).toHaveCount(1);
+	expect((await b.boundingBox())?.y).toBe(before?.y);
+});
+
 test("a chapter's since page with PS1's chapters unread says so, never nothing new; Retry reads them", async ({
 	page,
 	pr,

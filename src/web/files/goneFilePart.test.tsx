@@ -170,4 +170,52 @@ describe("GoneFile on a chapter's since page (CAR-538): the part alone", () => {
 			screen.getByRole("button", { name: "Unmark reviewed" }),
 		).toBeEnabled();
 	});
+
+	it("a Markdown file cut over two chapters shows its part as code; one whole in its part keeps Rendered", () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
+		);
+		const md = (parts: SincePart[]) => {
+			const client = new QueryClient({
+				defaultOptions: { queries: { retry: false } },
+			});
+			const part = { ...partA, path: "doc/undone.md" };
+			const { container } = render(
+				<QueryClientProvider client={client}>
+					<GoneFile
+						index={3}
+						path="doc/undone.md"
+						revision="r2"
+						since={1}
+						pieces={pieces}
+						info={{
+							kinds: new Map(),
+							conflict: false,
+							markdownBlocks: true,
+							counts: {
+								reworked: 0,
+								new: 0,
+								gone: 1,
+								carried: 0,
+								reverted: 0,
+								removed: 0,
+								unticked: 0,
+							},
+							left: { units: 1, lines: 2 },
+						}}
+						sincePart={part}
+						sinceParts={parts.map((p) => ({ ...p, path: "doc/undone.md" }))}
+						sinceAfter={() => parts}
+					/>
+				</QueryClientProvider>,
+			);
+			const el = container.querySelector("[data-renderer]");
+			const renderer = el?.getAttribute("data-renderer");
+			cleanup();
+			return renderer;
+		};
+		expect(md([partA, partB])).toBe("text");
+		expect(md([{ ...partA, whole: [0, 1] }])).toBe("markdown");
+	});
 });

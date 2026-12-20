@@ -788,6 +788,10 @@ export function FileDiff(props: {
 		props.since !== undefined && props.sinceAfter && props.sinceParts
 			? props.sincePart
 			: undefined;
+	// A since page's card of a file cut over chapters: Rendered can't be cut
+	// by part, so it shows the code view, as a cut full-diff part does.
+	const sinceCut =
+		sinceSent !== undefined && (props.sinceParts?.length ?? 0) > 1;
 	// Only a card that shows a part pays for its clusters' keys.
 	const partClusterKeys =
 		sentPart || sinceSent ? file.clusters.map((c) => c.key).join("\n") : "";
@@ -859,7 +863,7 @@ export function FileDiff(props: {
 	// in the since view, Rendered goes by the since answer's flag.
 	const view = useFileView({
 		file: rendererFileIn(
-			part && !part.entire ? { ...file, partOnly: true } : file,
+			(part && !part.entire) || sinceCut ? { ...file, partOnly: true } : file,
 			props.since === undefined ? undefined : props.sinceInfo,
 		),
 		section: sectionEl,
@@ -1099,6 +1103,7 @@ export function FileDiff(props: {
 					since: props.since,
 					path: file.path,
 					interdiff: props.sinceInterdiff !== "unavailable",
+					ignoreWs,
 					parts: props.sinceParts,
 					after: props.sinceAfter,
 				}
@@ -1179,11 +1184,16 @@ export function FileDiff(props: {
 	// own kind of mark, asking first; with none of its kind there is nothing
 	// to do. A file finished by both kinds resets each kind from its own
 	// button. Never a reset while anything is left (principle 2).
+	// A since page's card resets its own share whenever any of it is marked
+	// that kind, finished or not: a piece cut over two chapters, its shares
+	// marked two ways, reads open on both cards, and the reset is how the
+	// reviewer makes them agree (CAR-538). It shows while its mark has
+	// nothing to do (sinceUndo).
 	const resetOf = (kind: "reviewed" | "crossed-off") =>
-		left
-			? []
-			: sinceCard && sinceCardFile
-				? sincePartReset(sinceCardFile, sinceCard, kind)
+		sinceCard && sinceCardFile
+			? sincePartReset(sinceCardFile, sinceCard, kind)
+			: left
+				? []
 				: part
 					? partReset(file.clusters, part.pieces, part.whole, kind)
 					: [
@@ -1249,17 +1259,25 @@ export function FileDiff(props: {
 	};
 	// Something left, but nothing the view shows (since view: lines only
 	// the full diff shows): nothing to do here (CAR-333).
+	// A since page's card without an interdiff draws none of its lines (the
+	// since hunks are empty): its bulk marks would mark lines the reviewer
+	// never saw, so they are off (the owner's rule: a bulk mark marks only
+	// what the card shows).
+	const drawsNothing =
+		sinceCard !== undefined && props.sinceInterdiff === "unavailable";
+	const markNone = (state: "reviewed" | "crossed-off") =>
+		drawsNothing || (!marksPending && markAll(state).length === 0);
+	// While something is left, a since card's reset shows only when its
+	// mark has nothing to do: never both on one button.
+	const sinceUndo = (kind: "reviewed" | "crossed-off", un: StateChange[]) =>
+		un.length > 0 && (!left || (!marksPending && markNone(kind)));
 	const crossToggle = {
-		undo: unCross.length > 0,
-		none: left
-			? !marksPending && markAll("crossed-off").length === 0
-			: unCross.length === 0,
+		undo: sinceCard ? sinceUndo("crossed-off", unCross) : unCross.length > 0,
+		none: left ? markNone("crossed-off") : unCross.length === 0,
 	};
 	const reviewToggle = {
-		undo: unReview.length > 0,
-		none: left
-			? !marksPending && markAll("reviewed").length === 0
-			: unReview.length === 0,
+		undo: sinceCard ? sinceUndo("reviewed", unReview) : unReview.length > 0,
+		none: left ? markNone("reviewed") : unReview.length === 0,
 	};
 	// A reset is never a finish: it only adds unreviewed clusters.
 	const reset = (changes: StateChange[]) => {
@@ -2656,6 +2674,11 @@ export function GoneFile(props: {
 		file: {
 			...rendererFileIn(file, props.info ?? {}),
 			linesOnly: true,
+			// A chapter's since page, the file cut over chapters: Rendered
+			// can't be cut by part, so the card shows its part as code.
+			...(props.sincePart && (props.sinceParts?.length ?? 0) > 1
+				? { partOnly: true as const }
+				: {}),
 		},
 		section: sectionEl,
 		find: props.find,

@@ -1085,3 +1085,107 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		expect(headerCount("U")).toBe(headerCount("B"));
 	});
 });
+
+describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
+	beforeEach(() => {
+		setShowInvisibles(false);
+		clock = 1000;
+		vi.spyOn(performance, "now").mockImplementation(() => clock);
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		localStorage.clear();
+		ignoreWhitespace.reset();
+		resetShowInvisibles();
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	/** The cut cluster's one since piece: A holds its removed half, B its added half. */
+	const piece: SincePiece = {
+		hunk: 0,
+		line: 1,
+		key: "cut",
+		owns: [[0, 4]],
+		old: [[5, 7]],
+		new: [[5, 7]],
+	};
+	const sincePart = (chapter: string, owns: LineRanges): SincePart => ({
+		chapter,
+		index: 0,
+		path: "src/a.ts",
+		pieces: [{ key: "cut", owns }],
+		whole: [],
+		rests: [],
+		units: [
+			{
+				index: 0,
+				path: "src/a.ts",
+				kind: "reworked",
+				lines: 4,
+				state: "unreviewed",
+				open: 0,
+				cluster: "cut",
+			},
+		],
+	});
+	const SA = sincePart("A", [[0, 2]]);
+	const SB = sincePart("B", [[2, 4]]);
+	const cards = [
+		{ card: "A", sincePart: SA },
+		{ card: "B", sincePart: SB },
+	];
+	const button = (card: string, name: string) =>
+		inCard(card).getByRole("button", { name });
+
+	it("without an interdiff the card draws no line: its bulk marks are off", () => {
+		setup(fileOf([cut()]), cards, { since: 1, sinceParts: [SA, SB] });
+		for (const card of ["A", "B"]) {
+			expect(button(card, "Mark remaining reviewed")).toBeDisabled();
+			expect(button(card, "Cross off file")).toBeDisabled();
+		}
+	});
+
+	it("a Markdown file cut over two chapters shows the card's part as code", () => {
+		const md = fileOf([cut()], { path: "doc/a.md", markdownBlocks: true });
+		setup(md, cards, { since: 1, interdiff: true, sinceParts: [SA, SB] });
+		expect(cardEl("A")).toHaveAttribute("data-renderer", "text");
+		cleanup();
+		setup(md, [{ card: "A", sincePart: SA }], {
+			since: 1,
+			interdiff: true,
+			sinceParts: [SA],
+		});
+		expect(cardEl("A")).toHaveAttribute("data-renderer", "markdown");
+	});
+
+	it("with an interdiff the same card's bulk marks are on", () => {
+		setup(fileOf([cut()]), cards, {
+			since: 1,
+			interdiff: true,
+			sinceParts: [SA, SB],
+			sincePieces: [piece],
+		});
+		expect(button("A", "Mark remaining reviewed")).toBeEnabled();
+	});
+
+	it("a piece left mixed (A crossed off, B reviewed): each card can mark its share to agree, or undo it", async () => {
+		const { posts, user } = setup(
+			fileOf([cut({ crossedLines: [[0, 2]], reviewedLines: [[2, 4]] })]),
+			cards,
+			{ since: 1, interdiff: true, sinceParts: [SA, SB], sincePieces: [piece] },
+		);
+		// A: its cross-off is done, so it undoes; its review marks its share.
+		expect(button("A", "Undo cross-off")).toBeEnabled();
+		expect(button("A", "Mark remaining reviewed")).toBeEnabled();
+		// B: the reverse.
+		expect(button("B", "Unmark reviewed")).toBeEnabled();
+		expect(button("B", "Cross off file")).toBeEnabled();
+		tick();
+		await user.click(button("A", "Mark remaining reviewed"));
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		// A's lines to reviewed; B's stay reviewed: the whole cluster agrees.
+		expect(posts()[0]).toEqual([
+			expect.objectContaining({ key: "cut", state: "reviewed" }),
+		]);
+	});
+});

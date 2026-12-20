@@ -30,6 +30,8 @@ export function FileChapterChips(props: {
 	unit?: Unit;
 	/** The since view's model: All's chips name the chapters of what is new. */
 	since?: SinceModel;
+	/** "Ignore whitespace", as the strip words a chapter's progress. */
+	ignoreWs?: boolean;
 }) {
 	const { part, model, since } = props;
 	const unit = props.unit ?? "lines";
@@ -43,7 +45,9 @@ export function FileChapterChips(props: {
 		if (id !== UNPLACED && !chapter) return null;
 		const name = chapterName(chapter);
 		const words = progressWords(
-			since ? since.progress(id, unit, false) : progressOf(model, id),
+			since
+				? since.progress(id, unit, props.ignoreWs === true)
+				: progressOf(model, id),
 			unit,
 		);
 		const warn = warns(id);
