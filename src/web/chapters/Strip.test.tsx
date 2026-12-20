@@ -2,9 +2,18 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { UNPLACED } from "./model";
-import { CH1, CH2, piecesModel } from "./piecesFixture";
+import type { Progress } from "../../shared/types";
+import { splitModel, UNPLACED } from "./model";
+import { split } from "./modelFixture";
+import {
+	CH1,
+	CH2,
+	piecesChapters,
+	piecesFiles,
+	piecesModel,
+} from "./piecesFixture";
 import { Strip } from "./Strip";
+import type { SinceModel } from "./sinceModel";
 import { phone } from "./testMedia";
 import type { ChaptersState } from "./useChapters";
 
@@ -16,7 +25,6 @@ afterEach(() => {
 function show(state: ChaptersState, page: string | null = null) {
 	const onPage = vi.fn();
 	const onList = vi.fn();
-	const onFullDiff = vi.fn();
 	const view = render(
 		<Strip
 			state={state}
@@ -24,10 +32,9 @@ function show(state: ChaptersState, page: string | null = null) {
 			unit="lines"
 			onPage={onPage}
 			onList={onList}
-			onFullDiff={onFullDiff}
 		/>,
 	);
-	return { ...view, onPage, onList, onFullDiff };
+	return { ...view, onPage, onList };
 }
 
 const ready = (
@@ -74,18 +81,6 @@ describe("Strip", () => {
 		expect(screen.getByRole("alert")).toHaveTextContent("Chapters didn't load");
 		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
 		expect(retry).toHaveBeenCalledOnce();
-	});
-
-	it("the since view: Chapters: full diff only, with the link to the full diff", async () => {
-		const { onFullDiff } = show({ kind: "since" });
-		const strip = screen.getByTestId("chapter-strip");
-		expect(strip).toHaveTextContent("Chapters:full diff only");
-		await userEvent.click(
-			screen.getByRole("button", {
-				name: "Chapters: full diff only, open the full diff",
-			}),
-		);
-		expect(onFullDiff).toHaveBeenCalledOnce();
 	});
 
 	it("ready: the list button, All, each chapter, Housekeeping and Unplaced, named with their progress", async () => {
@@ -168,7 +163,6 @@ describe("Strip", () => {
 				unit="lines"
 				onPage={view.onPage}
 				onList={view.onList}
-				onFullDiff={view.onFullDiff}
 			/>,
 		);
 		expect(tip()).toBeNull();
@@ -236,5 +230,210 @@ describe("Strip", () => {
 		);
 		// One row that scrolls sideways inside itself.
 		expect(screen.getByTestId("chapter-strip")).toHaveClass("overflow-x-auto");
+	});
+
+	describe("the since view (CAR-538)", () => {
+		/** `lines` new lines, `read` of them reviewed. */
+		const prog = (lines: number, read = 0): Progress => ({
+			clusters: {
+				total: lines > 0 ? 1 : 0,
+				reviewed: lines > 0 && read === lines ? 1 : 0,
+				crossedOff: 0,
+			},
+			lines: { total: lines, reviewed: read, crossedOff: 0 },
+			files: {
+				total: lines > 0 ? 1 : 0,
+				reviewed: 0,
+				crossedOff: 0,
+				done: 0,
+			},
+		});
+		type Entry = { progress: Progress; emptied?: boolean };
+		const fake = (per: Record<string, Entry>): SinceModel =>
+			({
+				progress: (id: string) => per[id]?.progress ?? prog(0),
+				state: (id: string) =>
+					(per[id]?.progress.lines.total ?? 0) > 0
+						? "new"
+						: per[id]?.emptied
+							? "emptied"
+							: "none",
+				emptied: (id: string) => per[id]?.emptied === true,
+			}) as unknown as SinceModel;
+		const sinceState = (
+			per: Record<string, Entry>,
+			extra: Partial<Extract<ChaptersState, { kind: "ready" }>> = {},
+		): ChaptersState => ({
+			kind: "ready",
+			model: piecesModel(),
+			splitting: false,
+			since: fake(per),
+			sinceAt: { from: 1, to: 2 },
+			...extra,
+		});
+		const names = () =>
+			within(screen.getByTestId("chapter-strip"))
+				.getAllByRole("button")
+				.map((b) => b.getAttribute("aria-label"));
+		const showSince = (state: ChaptersState, page: string | null = null) =>
+			render(
+				<Strip
+					state={state}
+					page={page}
+					unit="lines"
+					onPage={vi.fn()}
+					onList={vi.fn()}
+					all={prog(10)}
+				/>,
+			);
+
+		it("each chapter counts what is left of what is new; nothing new is dimmed; no link to the full diff", () => {
+			showSince(
+				sinceState({
+					[CH1]: { progress: prog(7) },
+					[UNPLACED]: { progress: prog(3) },
+				}),
+			);
+			expect(names()).toEqual([
+				"All chapters",
+				"All, 10 lines to read",
+				"1 Routes, 7 lines to read",
+				"2 Panel, nothing new since PS1",
+				"Housekeeping, nothing new since PS1",
+				"Unplaced, 3 lines to read",
+			]);
+			const [ch1, ch2] = screen.getAllByTestId("chapter-strip-item");
+			expect(ch1).toHaveTextContent("7");
+			expect(ch1).not.toHaveAttribute("data-done");
+			expect(ch1).not.toHaveAttribute("data-dim");
+			// Dimmed: no count, no tick, no meter that would read unfinished.
+			expect(ch2).toHaveAttribute("data-dim", "true");
+			expect(ch2).not.toHaveAttribute("data-done");
+			expect(
+				within(ch2 as HTMLElement).queryByTestId("chapter-strip-count"),
+			).toBeNull();
+			expect(
+				(ch2 as HTMLElement).querySelector(
+					'[role="meter"], [role="progressbar"]',
+				),
+			).toBeNull();
+			expect(screen.queryByText("full diff only")).toBeNull();
+		});
+
+		it("reading the new lines brings the tick back", () => {
+			showSince(sinceState({ [CH1]: { progress: prog(7, 7) } }));
+			const [ch1] = screen.getAllByTestId("chapter-strip-item");
+			expect(ch1).toHaveAttribute("data-done", "true");
+			expect(
+				within(ch1 as HTMLElement).queryByTestId("chapter-strip-count"),
+			).toBeNull();
+			expect(names()).toContain("1 Routes, reviewed");
+		});
+
+		it("an emptied chapter is dimmed and struck, with its count until the removal is read", () => {
+			const view = showSince(
+				sinceState({ [CH2]: { progress: prog(4), emptied: true } }),
+			);
+			const ch2 = () =>
+				screen.getAllByTestId("chapter-strip-item")[1] as HTMLElement;
+			expect(ch2()).toHaveAttribute("data-dim", "true");
+			expect(ch2()).not.toHaveAttribute("data-done");
+			expect(within(ch2()).getByTestId("chapter-strip-title")).toHaveClass(
+				"line-through",
+			);
+			expect(
+				within(ch2()).getByTestId("chapter-strip-count"),
+			).toHaveTextContent("4");
+			expect(names()).toContain(
+				"2 Panel, PS2 removed its lines, 4 lines to read",
+			);
+			view.rerender(
+				<Strip
+					state={sinceState({ [CH2]: { progress: prog(4, 4), emptied: true } })}
+					page={null}
+					unit="lines"
+					onPage={vi.fn()}
+					onList={vi.fn()}
+				/>,
+			);
+			expect(within(ch2()).queryByTestId("chapter-strip-count")).toBeNull();
+			expect(ch2()).not.toHaveAttribute("data-done");
+			expect(names()).toContain("2 Panel, PS2 removed its lines");
+		});
+
+		it("on the full diff an emptied chapter is dimmed with No lines, never a tick", () => {
+			const chapters = piecesChapters({}).map((c) =>
+				c.id === CH2 ? { ...c, files: [], emptied: true as const } : c,
+			);
+			show({
+				kind: "ready",
+				model: splitModel(split(chapters), piecesFiles()),
+				splitting: false,
+			});
+			const item = screen.getByRole("button", { name: "2 Panel, No lines" });
+			expect(item).toHaveAttribute("data-dim", "true");
+			expect(item).not.toHaveAttribute("data-done");
+			expect(within(item).getByTestId("chapter-strip-title")).toHaveClass(
+				"line-through",
+			);
+		});
+
+		it("a failed compared split: Unplaced holds the pieces, an icon says why, and Retry asks again", async () => {
+			const retry = vi.fn();
+			showSince(
+				sinceState(
+					{ [UNPLACED]: { progress: prog(5) } },
+					{ comparedFailed: retry },
+				),
+			);
+			expect(screen.getByTestId("chapter-strip-unplaced")).toHaveTextContent(
+				"5",
+			);
+			expect(
+				screen.getByRole("img", { name: "PS1's chapters couldn't be read" }),
+			).toBeInTheDocument();
+			await userEvent.click(
+				screen.getByRole("button", { name: "Retry PS1's chapters" }),
+			);
+			expect(retry).toHaveBeenCalledOnce();
+		});
+
+		it("Unplaced with nothing new is not in the strip", () => {
+			showSince(sinceState({ [CH1]: { progress: prog(2) } }));
+			expect(screen.queryByTestId("chapter-strip-unplaced")).toBeNull();
+		});
+
+		it("a title holding HTML is text in its name and tip", async () => {
+			const model = piecesModel({
+				ch1: { title: "<img src=x onerror=alert(1)>" },
+			});
+			showSince({
+				...(sinceState({ [CH1]: { progress: prog(1) } }) as Extract<
+					ChaptersState,
+					{ kind: "ready" }
+				>),
+				model,
+			});
+			expect(document.querySelector("img")).toBeNull();
+			expect(screen.getAllByTestId("chapter-strip-title")[0]).toHaveTextContent(
+				"<img src=x onerror=alert(1)>",
+			);
+			expect(names()).toContain(
+				"1 <img src=x onerror=alert(1)>, 1 line to read",
+			);
+			const user = userEvent.setup();
+			await user.hover(
+				screen.getAllByTestId("chapter-strip-item")[1] as HTMLElement,
+			);
+			expect(document.querySelector("img")).toBeNull();
+		});
+
+		it("the failed answer: the error without Retry", () => {
+			show({ kind: "failed" });
+			expect(screen.getByRole("alert")).toHaveTextContent(
+				"Chapters didn't load",
+			);
+			expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+		});
 	});
 });

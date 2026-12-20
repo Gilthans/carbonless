@@ -779,6 +779,21 @@ function placementsTo(
 		: { head: viewing.oid };
 }
 
+/**
+ * The viewed patch set's number (CAR-538, "PS3 removed its lines"): a
+ * head that is no patch set yet is the next one.
+ */
+function viewedNumber(
+	viewing: Comparison["viewing"],
+	session: SessionInfo | undefined,
+): number {
+	const patchsets = session?.patchsets ?? [];
+	if (viewing?.kind === "patchset") return viewing.number;
+	const oid = viewing?.kind === "head" ? viewing.oid : undefined;
+	const named = patchsets.find((p) => p.head === oid);
+	return named?.number ?? (patchsets.at(-1)?.number ?? 0) + 1;
+}
+
 /** The commit the comparison views: a patch set's head, or the head itself. */
 function viewedHeadOf(
 	comparison: Comparison,
@@ -1096,14 +1111,25 @@ export function FilesPage() {
 	const chapters = useChapters({
 		target: comparison.target,
 		data,
-		since: sinceView.since !== null,
+		since:
+			sinceView.since === null
+				? null
+				: {
+						from: sinceView.since,
+						to: viewedNumber(comparison.viewing, session),
+						answer: sinceView.answer,
+						failed: sinceView.error !== null,
+					},
 	});
 	// With the switch off the address's chapter is neither read nor written.
 	const choice = usePage(chapters, active && chapters.kind !== "off");
-	const model = chapters.kind === "ready" ? chapters.model : null;
+	// The since view (CAR-538) has the strip alone so far: its page is All,
+	// the address's chapter kept and current in the strip.
+	const inSince = sinceView.since !== null;
+	const model = chapters.kind === "ready" && !inSince ? chapters.model : null;
 	// A chapter named while its split is on its way: the page waits (a
 	// skeleton), never All's files nor an empty page (principle 8).
-	const pageWaits = choice.page !== null && model === null;
+	const pageWaits = choice.page !== null && model === null && !inSince;
 	const page = model ? choice.page : null;
 	const hunksCache = useQueryClient();
 	const pageView = useMemo(
@@ -3405,13 +3431,12 @@ export function FilesPage() {
 											<div className="relative">
 												<Strip
 													state={chapters}
-													page={page}
+													page={inSince ? choice.page : page}
 													unit={unit}
 													onPage={(to) => choice.go(to)}
 													onList={openStripList}
-													onFullDiff={() =>
-														pickedComparison.setBase({ kind: "branch" })
-													}
+													all={viewProgress ?? undefined}
+													ignoreWs={ignoreWs}
 												/>
 												{listOpen === "strip" && chapterList}
 											</div>
@@ -3448,7 +3473,7 @@ export function FilesPage() {
 														>
 															{listOpen === "chip" && chapterList}
 														</ChapterChip>
-													) : chapters.kind === "loading" ? (
+													) : chapters.kind === "loading" && !inSince ? (
 														<span
 															role="status"
 															aria-busy="true"

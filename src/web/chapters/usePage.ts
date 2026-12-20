@@ -10,7 +10,7 @@
  * shows again from another tab. While the split is on its way a named
  * chapter is neither All nor gone (principle 8); `gone` only once a ready
  * split lacks it, and then the address drops it and the hint stays
- * MISSING_HINT_MS. With the switch off, in the since view or with no
+ * MISSING_HINT_MS. With the switch off or with no
  * split, the address keeps `chapter` and the page is All.
  */
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
@@ -265,7 +265,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 /**
  * The page a named chapter opens. While the split is on its way, what the
  * last ready split resolved it to, else the name as given (neither All nor
- * gone: the page waits); with no split to read it by (off, none, since,
+ * gone: the page waits); with no split to read it by (off, none,
  * failed), All. Unplaced is always a page (with nothing unplaced it has
  * no cards); gone is only a chapter id the ready split lacks.
  */

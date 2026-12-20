@@ -21,21 +21,25 @@ import {
 	pageCounts,
 	pagePercent,
 	type Unit,
+	unitWord,
 } from "../files/unit";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { UNPLACED } from "./model";
+import { type SplitModel, UNPLACED } from "./model";
 import {
 	chapterName,
 	count,
+	emptiedChapter,
 	finished,
+	leftOf,
 	type PageItem,
 	pageItems,
 	placedWords,
 	progressWords,
 	warns,
 } from "./names";
+import type { SinceModel } from "./sinceModel";
 import type { ChaptersState } from "./useChapters";
 
 const SPLITTING = "Splitting into chapters…";
@@ -54,8 +58,10 @@ export function Strip(props: {
 	onPage: (page: string | null) => void;
 	/** Opens the chapter list. */
 	onList: () => void;
-	/** The since view's link to the full diff of the same head. */
-	onFullDiff: () => void;
+	/** The since view: All's progress, as the bar counts it. */
+	all?: Progress;
+	/** "Ignore whitespace", as the bar counts. */
+	ignoreWs?: boolean;
 }) {
 	const { state } = props;
 	const phone = !useMedia(NOT_PHONE);
@@ -112,38 +118,22 @@ export function Strip(props: {
 					<AlertIcon size={14} aria-hidden />
 					Chapters didn't load
 				</span>
-				<button
-					type="button"
-					onClick={state.retry}
-					className="h-10 shrink-0 rounded-md px-3 text-sm font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-				>
-					Retry
-				</button>
+				{state.retry && (
+					<button
+						type="button"
+						onClick={state.retry}
+						className="h-10 shrink-0 rounded-md px-3 text-sm font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+					>
+						Retry
+					</button>
+				)}
 			</nav>
 		);
-	if (state.kind === "since")
-		return (
-			<nav
-				aria-label="Chapters"
-				data-testid="chapter-strip"
-				data-state="since"
-				className={ROW}
-			>
-				<Book />
-				<span className="shrink-0 text-sm text-muted">Chapters:</span>
-				<button
-					type="button"
-					onClick={props.onFullDiff}
-					aria-label="Chapters: full diff only, open the full diff"
-					className="flex h-10 shrink-0 items-center rounded-md px-1 text-sm text-link underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-				>
-					full diff only
-				</button>
-			</nav>
-		);
-
-	const { model } = state;
+	const { model, since } = state;
 	const items = pageItems(model);
+	const sinceAt = state.sinceAt ?? { from: 0, to: 0 };
+	const all = since && props.all ? props.all : model.all;
+	const allLeft = leftOf(all, props.unit);
 	return (
 		<nav
 			aria-label="Chapters"
@@ -166,10 +156,14 @@ export function Strip(props: {
 				)}
 			</Tooltip>
 			<Item
-				name={`All, ${progressWords(model.all, props.unit)}`}
+				name={
+					since
+						? `All, ${allLeft > 0 ? toRead(allLeft, props.unit) : progressWords(all, props.unit)}`
+						: `All, ${progressWords(all, props.unit)}`
+				}
 				tip="Every file"
 				current={props.page === null}
-				progress={model.all}
+				progress={all}
 				unit={props.unit}
 				onClick={() => props.onPage(null)}
 				testId="chapter-strip-all"
@@ -177,22 +171,63 @@ export function Strip(props: {
 				<span className="flex items-center gap-1">
 					<FileDirectoryIcon size={14} aria-hidden />
 					All
-					<span className="text-xs text-muted tabular-nums">
-						{pagePercent(model.all, props.unit)}%
-					</span>
+					{since && allLeft > 0 ? (
+						<span
+							data-testid="chapter-strip-count"
+							className="text-xs font-semibold text-warn tabular-nums"
+						>
+							{count(allLeft)}
+						</span>
+					) : (
+						<span className="text-xs text-muted tabular-nums">
+							{pagePercent(all, props.unit)}%
+						</span>
+					)}
 				</span>
 			</Item>
 			<span aria-hidden className="mx-1 h-6 w-px shrink-0 bg-line" />
-			{items.map((item) => (
-				<PageButton
-					key={item.id}
-					item={item}
-					current={props.page === item.id}
-					phone={phone}
-					unit={props.unit}
-					onPage={props.onPage}
-				/>
-			))}
+			{items.map((item) =>
+				since ? null : (
+					<PageButton
+						key={item.id}
+						item={item}
+						look={fullLook(item, props.unit)}
+						current={props.page === item.id}
+						phone={phone}
+						unit={props.unit}
+						onPage={props.onPage}
+					/>
+				),
+			)}
+			{since &&
+				sinceItems(model, since, props.unit, props.ignoreWs ?? false).map(
+					(item) =>
+						item.id === UNPLACED &&
+						item.progress.clusters.total === 0 &&
+						!state.comparedFailed ? null : (
+							<PageButton
+								key={item.id}
+								item={item}
+								look={sinceLook(item, since, sinceAt, props.unit)}
+								current={props.page === item.id}
+								phone={phone}
+								unit={props.unit}
+								onPage={props.onPage}
+							/>
+						),
+				)}
+			{since && state.comparedFailed && <ComparedFailed from={sinceAt.from} />}
+			{since && state.comparedFailed && (
+				<button
+					type="button"
+					onClick={state.comparedFailed}
+					aria-label={`Retry PS${sinceAt.from}'s chapters`}
+					data-testid="chapter-strip-compared-retry"
+					className="h-10 shrink-0 rounded-md px-3 text-sm font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					Retry
+				</button>
+			)}
 			{state.splitting && (
 				<Spinner
 					label={placedWords(model)}
@@ -214,23 +249,177 @@ function Book() {
 	);
 }
 
+/** How a page's item reads: its name, tip, count and whether it is dimmed. */
+interface Look {
+	name: string;
+	tip: string;
+	done: boolean;
+	/** Nothing to read here (dimmed): never unfinished, never a tick. */
+	dim: boolean;
+	/** The push emptied it: its title struck. */
+	struck: boolean;
+	/** A count beside the title: Unplaced's lines, or what is left of what is new. */
+	count?: number;
+	/** The count in the warning colour: new lines to read. */
+	countNew?: boolean;
+}
+
+/** An item of the full diff's strip. */
+function fullLook(item: PageItem, unit: Unit): Look {
+	const words = progressWords(item.progress, unit);
+	if (item.id === UNPLACED)
+		return {
+			name: `Unplaced, ${item.lines > 0 ? `${count(item.lines)} ${item.lines === 1 ? "line" : "lines"}, ` : ""}${words}`,
+			tip: "In no chapter",
+			done: finished(item.progress),
+			dim: false,
+			struck: false,
+			...(item.lines > 0 ? { count: item.lines } : {}),
+		};
+	const name = chapterName(item.chapter);
+	// An emptied chapter (CAR-538): dimmed and struck, never unfinished.
+	if (
+		item.chapter &&
+		emptiedChapter(item.chapter) &&
+		item.progress.clusters.total === 0
+	)
+		return {
+			name: `${name}, No lines`,
+			tip: `${name} · No lines`,
+			done: false,
+			dim: true,
+			struck: true,
+		};
+	return {
+		name: `${name}, ${words}`,
+		tip: name,
+		done: finished(item.progress),
+		dim: false,
+		struck: false,
+	};
+}
+
+/** "7 lines to read". */
+const toRead = (n: number, unit: Unit): string =>
+	`${count(n)} ${unitWord(unit, n)} to read`;
+
+/** The since view's pages (CAR-538): the strip's chapters, with what is new in each. */
+function sinceItems(
+	model: SplitModel,
+	since: SinceModel,
+	unit: Unit,
+	ignoreWs: boolean,
+): PageItem[] {
+	return pageItems(model)
+		.concat(
+			model.unplaced
+				? []
+				: [
+						{
+							id: UNPLACED,
+							chapter: null,
+							progress: model.all,
+							lines: 0,
+							model: null,
+						},
+					],
+		)
+		.map((item) => {
+			const progress = since.progress(item.id, unit, ignoreWs);
+			return { ...item, progress, lines: progress.lines.total };
+		});
+}
+
+/** An item of the since view's strip (mockup frames 2 to 4). */
+function sinceLook(
+	item: PageItem,
+	since: SinceModel,
+	at: { from: number; to: number },
+	unit: Unit,
+): Look {
+	const left = leftOf(item.progress, unit);
+	const done = finished(item.progress);
+	if (item.id === UNPLACED)
+		return {
+			name: `Unplaced, ${left > 0 ? toRead(left, unit) : progressWords(item.progress, unit)}`,
+			tip: "In no chapter",
+			done,
+			dim: false,
+			struck: false,
+			...(left > 0 ? { count: left } : {}),
+		};
+	const name = chapterName(item.chapter);
+	if (since.emptied(item.id)) {
+		const removed = `PS${at.to} removed its lines`;
+		return {
+			name: `${name}, ${removed}${left > 0 ? `, ${toRead(left, unit)}` : ""}`,
+			tip: `${name} · ${removed}${left > 0 ? ` · ${count(left)} to read` : ""}`,
+			done: false,
+			dim: true,
+			struck: true,
+			...(left > 0 ? { count: left, countNew: true } : {}),
+		};
+	}
+	if (since.state(item.id) === "none") {
+		const none = `nothing new since PS${at.from}`;
+		return {
+			name: `${name}, ${none}`,
+			tip: `${name} · ${none}`,
+			done: false,
+			dim: true,
+			struck: false,
+		};
+	}
+	return {
+		name: `${name}, ${done ? progressWords(item.progress, unit) : toRead(left, unit)}`,
+		tip: name,
+		done,
+		dim: false,
+		struck: false,
+		...(done || left === 0 ? {} : { count: left, countNew: true }),
+	};
+}
+
+/**
+ * The compared patch set's split couldn't be read (CAR-538): beside
+ * Unplaced, which holds the pieces it would have placed. An icon whose
+ * tip (reachable by focus and touch) says so.
+ */
+function ComparedFailed(props: { from: number }) {
+	const label = `PS${props.from}'s chapters couldn't be read`;
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={label}
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tip must be reachable by keyboard and touch
+					tabIndex={0}
+					data-testid="chapter-strip-compared-failed"
+					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-bad focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					<AlertIcon size={14} aria-hidden />
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
 /** A page of the strip: a chapter, Housekeeping or Unplaced. */
 function PageButton(props: {
 	item: PageItem;
+	look: Look;
 	current: boolean;
 	phone: boolean;
 	unit: Unit;
 	onPage: (page: string | null) => void;
 }) {
-	const { item, current, phone, unit } = props;
+	const { item, look, current, phone, unit } = props;
 	const chapter = item.chapter;
-	const done = finished(item.progress);
-	const words = progressWords(item.progress, unit);
+	const done = look.done;
 	const unplaced = item.id === UNPLACED;
 	const warn = warns(item.id);
-	const name = unplaced
-		? `Unplaced, ${item.lines > 0 ? `${count(item.lines)} ${item.lines === 1 ? "line" : "lines"}, ` : ""}${words}`
-		: `${chapterName(chapter)}, ${words}`;
 	const title = chapter?.title ?? "Unplaced";
 	// The current page shows its whole title; a finished one, a tick and its
 	// number; on a phone, the others their number alone.
@@ -240,8 +429,8 @@ function PageButton(props: {
 			((done || phone) && chapter?.number !== undefined));
 	return (
 		<Item
-			name={name}
-			tip={chapter ? chapterName(chapter) : "In no chapter"}
+			name={look.name}
+			tip={look.tip}
 			current={current}
 			progress={item.progress}
 			unit={unit}
@@ -249,6 +438,7 @@ function PageButton(props: {
 			testId={unplaced ? "chapter-strip-unplaced" : "chapter-strip-item"}
 			done={done}
 			warn={warn}
+			dim={look.dim}
 		>
 			<span className="flex min-w-0 items-center gap-1">
 				{done && <CheckIcon size={14} aria-hidden className="text-ok" />}
@@ -260,13 +450,18 @@ function PageButton(props: {
 				{!short && (
 					<span
 						data-testid="chapter-strip-title"
-						className={current ? "whitespace-nowrap" : "max-w-40 truncate"}
+						className={`${current ? "whitespace-nowrap" : "max-w-40 truncate"} ${look.struck ? "line-through" : ""}`}
 					>
 						{title}
 					</span>
 				)}
-				{unplaced && item.lines > 0 && (
-					<span className="text-xs tabular-nums">{count(item.lines)}</span>
+				{look.count !== undefined && (
+					<span
+						data-testid="chapter-strip-count"
+						className={`text-xs tabular-nums ${look.countNew ? "font-semibold text-warn" : ""}`}
+					>
+						{count(look.count)}
+					</span>
 				)}
 			</span>
 		</Item>
@@ -283,31 +478,44 @@ function Item(props: {
 	testId: string;
 	done?: boolean;
 	warn?: boolean;
+	/** Nothing to read: dimmed, with no meter (never unfinished, never read). */
+	dim?: boolean;
 	children: ReactNode;
 }) {
 	return (
 		// The current item shows its whole title: no tip repeating it (the
 		// one open when it became current closes).
-		<Tooltip content={props.tip} describe={false} dismissKey={props.current}>
+		// A dimmed item's tip says more than its title (nothing new, removed):
+		// kept when current, and open across the tap that makes it current.
+		<Tooltip
+			content={props.tip}
+			describe={false}
+			dismissKey={props.dim ? undefined : props.current}
+		>
 			{(trigger) => (
 				<button
 					type="button"
-					{...(props.current ? {} : trigger)}
+					{...(props.current && !props.dim ? {} : trigger)}
 					aria-label={props.name}
 					aria-current={props.current ? "page" : undefined}
 					data-testid={props.testId}
 					data-done={props.done || undefined}
 					data-warn={props.warn || undefined}
+					data-dim={props.dim || undefined}
 					onClick={props.onClick}
 					// Unplaced keeps the warning colour, current or not.
-					className={`${ITEM} ${props.warn ? "text-warn" : props.current ? "text-ink" : "text-ink-soft"} ${props.current ? "" : "max-w-56"}`}
+					className={`${ITEM} ${props.warn ? "text-warn" : props.current ? "text-ink" : "text-ink-soft"} ${props.current ? "" : "max-w-56"} ${props.dim ? "opacity-50" : ""}`}
 				>
 					{props.children}
-					<Meter
-						counts={pageCounts(props.progress, props.unit)}
-						incomplete={clustersLeft(props.progress) > 0}
-						className="h-1 w-full"
-					/>
+					{props.dim ? (
+						<span aria-hidden className="h-1 w-full" />
+					) : (
+						<Meter
+							counts={pageCounts(props.progress, props.unit)}
+							incomplete={clustersLeft(props.progress) > 0}
+							className="h-1 w-full"
+						/>
+					)}
 				</button>
 			)}
 		</Tooltip>

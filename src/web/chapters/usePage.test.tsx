@@ -15,6 +15,7 @@ import { parseSearch, stringifySearch } from "../search";
 import { splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { pageCards } from "./pageCards";
+import type { SinceModel } from "./sinceModel";
 import type { ChaptersState } from "./useChapters";
 import {
 	type PageChoice,
@@ -279,11 +280,14 @@ describe("usePage", () => {
 		}
 	});
 
-	it("leaving the since view returns to the chapter", async () => {
-		const router = await setup(`/r/RV1/files?chapter=${A}&from=1&ps=2`, {
-			kind: "since",
-		});
-		expect(choice.page).toBeNull();
+	it("the since view keeps the address's chapter and shows it (CAR-538, call 6)", async () => {
+		const since: ChaptersState = {
+			...(ready() as Extract<ChaptersState, { kind: "ready" }>),
+			since: {} as SinceModel,
+			sinceAt: { from: 1, to: 2 },
+		};
+		const router = await setup(`/r/RV1/files?chapter=${A}&from=1&ps=2`, since);
+		expect(choice.page).toBe(A);
 		set({ chapters: ready() });
 		await settle();
 		expect(choice.page).toBe(A);

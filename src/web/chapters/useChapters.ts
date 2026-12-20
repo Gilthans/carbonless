@@ -7,27 +7,63 @@
  */
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import type { ReviewView } from "../../shared/types";
+import type { RereviewAnswer, ReviewView } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
 import type { ReviewTarget } from "../api";
 import { chaptersOn } from "../viewSettings";
 import { chaptersQuery } from "./api";
 import { type SplitModel, splitModel } from "./model";
+import { type SinceModel, sinceModel } from "./sinceModel";
 
 export type ChaptersState =
 	/** The switch is off, or the session has no chapters. */
 	| { kind: "off" }
 	| { kind: "none"; splitting: boolean }
-	/** A split exists, and this is the since view. */
-	| { kind: "since" }
 	| { kind: "loading"; splitting: boolean }
-	| { kind: "failed"; retry: () => void }
-	| { kind: "ready"; model: SplitModel; splitting: boolean };
+	/** `retry` absent: the since view's answer failed (the page says so; its poll asks again). */
+	| { kind: "failed"; retry?: () => void }
+	| {
+			kind: "ready";
+			model: SplitModel;
+			splitting: boolean;
+			/** The since view (CAR-538): the since units on the viewed split's chapters. */
+			since?: SinceModel;
+			/** The since view's patch sets: compared from, and the viewed one. */
+			sinceAt?: { from: number; to: number };
+			/**
+			 * The compared split was needed and couldn't be read: the
+			 * taken-back pieces are Unplaced; this asks again.
+			 */
+			comparedFailed?: () => void;
+	  };
+
+/** The since view, as useChapters reads it. */
+export interface ChaptersSince {
+	/** The compared patch set. */
+	from: number;
+	/** The viewed patch set (a head no patch set yet: the next one). */
+	to: number;
+	/** The engine's answer; null while on its way or failed. */
+	answer: RereviewAnswer | null;
+	failed: boolean;
+}
+
+/**
+ * The answer places something by the compared split: a gone cluster, or a
+ * file only the interdiff has (an index the viewed snapshot lacks).
+ */
+function needsCompared(answer: RereviewAnswer, view: ReviewView): boolean {
+	const indexes = new Set(view.files.map((f) => f.index));
+	return answer.files.some(
+		(f) => !indexes.has(f.index) || f.clusters.some((c) => c.kind === "gone"),
+	);
+}
 
 export function useChapters(view: {
 	target: ReviewTarget;
 	data: ReviewView | undefined;
-	since: boolean;
+	/** The since view; null on the full diff. */
+	since: ChaptersSince | null;
 }): ChaptersState {
 	const on = chaptersOn.use();
 	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
@@ -41,7 +77,7 @@ export function useChapters(view: {
 	// The review said a split, or the ref moved since the review was read.
 	const ask =
 		info !== undefined && (info.split || (rev !== info.rev && rev !== ""));
-	const enabled = on && !view.since && ask;
+	const enabled = on && ask;
 	const read = useQuery({
 		...chaptersQuery(view.target, rev, view.data?.revision ?? ""),
 		enabled,
@@ -53,10 +89,37 @@ export function useChapters(view: {
 		() => (split && files ? splitModel(split, files) : undefined),
 		[split, files],
 	);
+	// The since view (CAR-538): the compared patch set's split, read only
+	// once the answer places something by it.
+	const answer = view.since?.answer ?? null;
+	const data = view.data;
+	const needed =
+		enabled &&
+		split != null &&
+		answer !== null &&
+		data !== undefined &&
+		needsCompared(answer, data);
+	const comparedRead = useQuery({
+		...chaptersQuery(
+			{ kind: "patchset", number: view.since?.from ?? 0 },
+			rev,
+			data?.revision ?? "",
+		),
+		enabled: needed,
+	});
+	const comparedFailed = needed && comparedRead.isError;
+	const compared = needed ? comparedRead.data?.split : undefined;
+	const comparedReady = !needed || comparedFailed || compared !== undefined;
+	const sinceOf = useMemo(
+		() =>
+			model && answer && data && comparedReady
+				? sinceModel(model, answer, data, compared ?? null)
+				: undefined,
+		[model, answer, data, comparedReady, compared],
+	);
 	if (!on) return { kind: "off" };
 	if (!view.data) return { kind: "loading", splitting };
 	if (!info) return { kind: "off" };
-	if (view.since) return info.split ? { kind: "since" } : NONE(splitting);
 	if (!ask) return NONE(splitting);
 	if (read.isError) return { kind: "failed", retry: () => void read.refetch() };
 	if (!read.data) return { kind: "loading", splitting };
@@ -66,7 +129,19 @@ export function useChapters(view: {
 			: NONE(splitting);
 	if (!model || model.split.revision !== view.data.revision)
 		return { kind: "loading", splitting };
-	return { kind: "ready", model, splitting };
+	if (!view.since) return { kind: "ready", model, splitting };
+	if (view.since.failed) return { kind: "failed" };
+	if (!sinceOf) return { kind: "loading", splitting };
+	return {
+		kind: "ready",
+		model,
+		splitting,
+		since: sinceOf,
+		sinceAt: { from: view.since.from, to: view.since.to },
+		...(comparedFailed
+			? { comparedFailed: () => void comparedRead.refetch() }
+			: {}),
+	};
 }
 
 const NONE = (splitting: boolean): ChaptersState => ({
