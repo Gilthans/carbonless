@@ -1449,8 +1449,22 @@ test("a seam marks where one cluster ends and the next starts, only between two 
 	await sideBySide(page, true);
 	await expect.poll(seams).toEqual(["3"]);
 	const sideSeamed = await height();
+	// The page shows the unmark before it is stored, and saves go one at a
+	// time: the test waits for the unmark's own save (the only one that
+	// unmarks, sent after every earlier one answered), so it never ends with
+	// a write in flight for the reset to wait on (CAR-555: a loaded runner
+	// held one past the reset's bound).
+	const stored = page.waitForResponse(
+		(r) =>
+			r.url().endsWith("/review/states") &&
+			r.request().method() === "POST" &&
+			(
+				r.request().postDataJSON() as { changes: { state: string }[] }
+			).changes.some((c) => c.state === "unreviewed"),
+	);
 	await boxes(section).nth(0).click();
 	await expect(row(1)).not.toHaveAttribute("data-reviewed");
 	await expect.poll(seams).toEqual([]);
 	expect(await height()).toBe(sideSeamed);
+	expect((await stored).ok()).toBe(true);
 });
