@@ -3020,7 +3020,7 @@ async function sessionSpanTurn(
  * (CAR-576): span and thread conversations alike. Undefined for a view
  * on a patch set, or none.
  */
-export function unmarkedNotice(
+function unmarkedNotice(
 	view: { right: string; targetPatchset?: number } | undefined,
 ): string | undefined {
 	if (!view || view.targetPatchset !== undefined || !OID.test(view.right)) {
