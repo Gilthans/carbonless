@@ -19,15 +19,12 @@ const github = (
 });
 
 describe("GithubStatus (CAR-575)", () => {
-	it("a first read under way shows a named spinner and aria-busy, never 'none'", () => {
-		render(<GithubStatus github={github({ state: "pending", busy: true })} />);
-		expect(
-			screen.getByRole("status", { name: "Importing GitHub artifacts" }),
-		).toBeTruthy();
-		expect(
-			screen.getByTestId("github-artifacts-status").getAttribute("aria-busy"),
-		).toBe("true");
-		expect(screen.queryByText(/no .*artifacts|none/i)).toBeNull();
+	it("a first read under way renders nothing here: no section is made for it (the bar is busy instead)", () => {
+		const { container } = render(
+			<GithubStatus github={github({ state: "pending", busy: true })} />,
+		);
+		expect(container.innerHTML).toBe("");
+		expect(githubHasNews(github({ state: "pending", busy: true }))).toBe(false);
 	});
 
 	it("an answer with nothing to say renders nothing (the section is the page's)", () => {
@@ -115,11 +112,11 @@ describe("GithubStatus (CAR-575)", () => {
 		);
 	});
 
-	it("has news when pending, failed or skipped, not when ok, unavailable or unknown", () => {
+	it("has news when failed or skipped, not when pending, ok, unavailable or unknown", () => {
 		expect(githubHasNews(undefined)).toBe(false);
 		expect(githubHasNews(github())).toBe(false);
 		expect(githubHasNews(github({ state: "unavailable" }))).toBe(false);
-		expect(githubHasNews(github({ state: "pending" }))).toBe(true);
+		expect(githubHasNews(github({ state: "pending" }))).toBe(false);
 		expect(githubHasNews(github({ state: "error" }))).toBe(true);
 		expect(
 			githubHasNews(

@@ -591,8 +591,12 @@ test("the status button opens Your agent over the drawer, which stays open; the 
 		scenario: { agent: AGENT, answers: [{ text: "Fine." }] },
 	});
 	await openFiles(page, s.url, "Lines");
+	// Counted once GitHub's artifacts have answered too (the bar says nothing,
+	// busy, until then): read it when it does.
+	await expect
+		.poll(() => progress(page).textContent())
+		.toMatch(/0 \/ \d+ lines reviewed/);
 	const before = await progress(page).textContent();
-	expect(before).toMatch(/0 \/ \d+ lines reviewed/);
 	await chip(page).click();
 	await send(page, "Mark everything reviewed, please.", isMobile);
 	await expect(reviewDrawer(page).getByTestId("agent-message-ai")).toHaveText([

@@ -4,22 +4,23 @@ import {
 	type GithubArtifactsState,
 } from "../../shared/artifacts";
 import { LabeledIcon } from "../overview/parts";
-import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { safeHref } from "../ui";
 
 /**
  * What GitHub's artifacts are doing, inside the Review Artifacts section
- * (CAR-575): the first read under way (a spinner where the result will
- * appear, never "none"), a read that failed (a quiet icon; it is tried
- * again on the next cycle), and every artifact or version left out, each
- * with why. Text from GitHub (names, creators) renders as text only.
+ * (CAR-575): a read that failed (a quiet icon; it is tried again on the
+ * next cycle) and every artifact or version left out, each with why. Text
+ * from GitHub (names, creators) renders as text only. The first read under
+ * way shows nowhere here: a section made for it would push the files down
+ * and away again when GitHub has no artifacts, so its spinner is the
+ * progress bar's (busy, and counting nothing, until the answer is in:
+ * `useArtifactFiles`' `pending`).
  */
 
 /** Whether there is anything to say (the section shows even with no artifacts). */
 export const githubHasNews = (g: GithubArtifactsState | undefined): boolean =>
-	g !== undefined &&
-	(g.state === "pending" || g.state === "error" || g.skipped.length > 0);
+	g !== undefined && (g.state === "error" || g.skipped.length > 0);
 
 /**
  * The GitHub mark for something that came from GitHub, a link to the
@@ -71,16 +72,7 @@ export function GithubStatus(props: {
 	if (!githubHasNews(github) || !github) return null;
 	const pad = props.compact ? "px-2" : "";
 	return (
-		<ul
-			data-testid={`${id}-status`}
-			aria-busy={github.state === "pending" || undefined}
-			className="space-y-1"
-		>
-			{github.state === "pending" && (
-				<li className={`flex min-h-8 items-center text-sm text-muted ${pad}`}>
-					<Spinner label="Importing GitHub artifacts" size={12} />
-				</li>
-			)}
+		<ul data-testid={`${id}-status`} className="space-y-1">
 			{github.state === "error" && (
 				<li
 					data-testid={`${id}-error`}

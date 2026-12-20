@@ -161,9 +161,9 @@ test("loading: a spinner where they will appear while GitHub's answer is held, n
 	await page.goto(reviewPage(s.url, "files"));
 	const counted = progress(page).and(page.locator("[aria-valuenow]"));
 	await expectLoadingThen({
-		loading: page
-			.getByTestId("github-artifacts-status")
-			.getByRole("status", { name: "Importing GitHub artifacts" }),
+		// The bar is busy and counts nothing (the section is not made for a
+		// first read: it would push the files down, and away again).
+		loading: progress(page).and(page.locator('[aria-busy="true"]')),
 		// No empty answer meanwhile: no complete-looking bar, no "no files".
 		empty: [counted, page.getByText("This PR changes no files.")],
 		release: () => release(p.scenarioPath, "artifacts"),
@@ -243,9 +243,9 @@ test("preview not available: nothing is shown, nothing is wrong", async ({
 	await page.goto(reviewPage(s.url, "files"));
 	const counted = progress(page).and(page.locator("[aria-valuenow]"));
 	await expectLoadingThen({
-		loading: page
-			.getByTestId("github-artifacts-status")
-			.getByRole("status", { name: "Importing GitHub artifacts" }),
+		// The bar is busy and counts nothing (the section is not made for a
+		// first read: it would push the files down, and away again).
+		loading: progress(page).and(page.locator('[aria-busy="true"]')),
 		empty: [counted],
 		release: () => release(p.scenarioPath, "artifacts"),
 		result: counted,
