@@ -409,6 +409,7 @@ async function call(io) {
 		500: "Server Error",
 		502: "Bad Gateway",
 		503: "Service Unavailable",
+		504: "Gateway Timeout",
 	};
 	/**
 	 * Check contexts as GraphQL answers them: with `isRequired` (a context's
@@ -720,6 +721,47 @@ async function call(io) {
 			];
 		} else {
 			dropRequests(owner, repo, n, [s.user.login]);
+		}
+	}
+	// GitHub unavailable (a 5xx) or unreachable (the network), as gh fails then.
+	if (s.unavailable && !s.loggedOut) {
+		const cmd = `${args[0]} ${args[1]}`;
+		const u = s.unavailable;
+		const status = u.status ?? 504;
+		// "windows": a reset as Go prints it there (Winsock's text after wsarecv).
+		const reset = (verb, url) =>
+			`${verb} "${url}": read tcp 192.0.2.10:50123->192.0.2.1:443: wsarecv: An existing connection was forcibly closed by the remote host.`;
+		const cause =
+			u.network === "windows"
+				? reset("Post", "https://api.github.com/graphql")
+				: u.network
+					? "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+					: `HTTP ${status}: ${status} ${HTTP_MESSAGES[status] ?? "Server Error"} (https://api.github.com/graphql)`;
+		if (cmd === "auth status" && (!u.match || args.join(" ").includes(u.match))) {
+			// gh asks GitHub for the token's scopes: a 5xx reads as an invalid
+			// token, a network timeout as one (status.go).
+			// A reset isn't a timeout to gh: it reads as an invalid token, as a 5xx does.
+			if (u.network === "windows") {
+				fail(
+					`github.com\n  X Failed to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth login -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u ${s.user.login}\n  - Error: ${reset("Get", "https://api.github.com/")}`,
+				);
+			}
+			fail(
+				u.network
+					? `github.com\n  X Timeout trying to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - Error: dial tcp: i/o timeout`
+					: `github.com\n  X Failed to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth login -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u ${s.user.login}\n  - Error: ${cause.replace(/\n.*/s, "")}`,
+			);
+		}
+		if (cmd !== "auth token" && (!u.match || args.join(" ").includes(u.match))) {
+			const times = u.times ?? 1;
+			if (times !== "always") {
+				if (times > 1) s.unavailable = { ...u, times: times - 1 };
+				else delete s.unavailable;
+				save();
+			}
+			if (u.network) fail(cause);
+			// `gh api` prints its own line for a non-JSON body.
+			fail(cmd.startsWith("api") ? `gh: HTTP ${status}` : cause);
 		}
 	}
 	if (restCreate && !s.loggedOut) {

@@ -201,6 +201,7 @@ describe("activity (CAR-296)", () => {
 describe("step labels (CAR-296)", () => {
 	it("are crb's words: no paths, OIDs, branches or logins", () => {
 		expect(stepLabel("gh pr view")).toBe("GitHub: pr view");
+		expect(stepLabel("gh retry wait")).toBe("Retrying GitHub…");
 		expect(stepLabel("gh api graphql")).toBe("GitHub: api graphql");
 		expect(stepLabel("gh api repos/pulls/N/comments")).toBe(
 			"GitHub: api repos/pulls/N/comments",
