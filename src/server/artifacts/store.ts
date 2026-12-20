@@ -296,22 +296,26 @@ export class ArtifactStore {
 		keys: Set<string>;
 		bytes: number;
 		newestAt: Map<number, string>;
+		/** Commits imports are pinned on only because GitHub named them (not head fallbacks). */
+		claimedPins: Set<string>;
 	}> {
 		const { events } = await this.store.readEventsAt(this.#ref);
 		const keys = new Set<string>();
 		const newestAt = new Map<number, string>();
+		const claimedPins = new Set<string>();
 		let bytes = 0;
 		for (const e of events) {
 			if (e.type !== "artifact-attached" || !e.origin) continue;
 			if (keys.has(originKey(e.origin))) continue;
 			keys.add(originKey(e.origin));
+			if (e.origin.commit === e.commit) claimedPins.add(e.commit);
 			bytes += e.size;
 			const was = newestAt.get(e.origin.number);
 			if (was === undefined || was < e.origin.at) {
 				newestAt.set(e.origin.number, e.origin.at);
 			}
 		}
-		return { keys, bytes, newestAt };
+		return { keys, bytes, newestAt, claimedPins };
 	}
 
 	/**
@@ -322,7 +326,8 @@ export class ArtifactStore {
 	 * written. Each item is checked as an attach is (path, type, size, a
 	 * commit the repository holds); one that isn't is returned in
 	 * `refused` with why and nothing else is affected. Over the import
-	 * limit (ARTIFACT_LIMITS.importBytes) an item is refused too.
+	 * limits (ARTIFACT_LIMITS.importBytes and importTotal) an item is
+	 * refused too.
 	 */
 	async importVersions(items: readonly ImportItem[]): Promise<{
 		added: ArtifactVersion[];
@@ -354,6 +359,7 @@ export class ArtifactStore {
 				let imported = 0;
 				for (const e of events) {
 					if (e.type !== "artifact-attached" || !e.origin) continue;
+					if (have.has(originKey(e.origin))) continue;
 					have.add(originKey(e.origin));
 					imported += e.size;
 				}
@@ -365,6 +371,10 @@ export class ArtifactStore {
 				for (const item of checked) {
 					const key = originKey(item.origin);
 					if (have.has(key)) continue;
+					if (have.size >= ARTIFACT_LIMITS.importTotal) {
+						refused.push({ item, reason: "Over the import version limit" });
+						continue;
+					}
 					if (
 						imported + item.content.byteLength >
 						ARTIFACT_LIMITS.importBytes

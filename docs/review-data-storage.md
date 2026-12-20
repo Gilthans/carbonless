@@ -1440,8 +1440,9 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
   (summed over one artifacts ref's attaches, so a review with several
   attachers can hold more; imports from GitHub count apart, up to
-  `importBytes` 10 MiB, so they never take room from the reviewer's own
-  uploads). A removed version still counts toward it: its
+  `importBytes` 10 MiB and 300 versions, so they never take room from the
+  reviewer's own uploads; at most 20 distinct claimed commits are pinned, the
+  rest go on the head). A removed version still counts toward it: its
   blob stays in the tip tree (a remove adds no file and drops none), and
   compaction keeps that tree. A media type from the extension's allow-list
   only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
@@ -1543,8 +1544,9 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   | Fixed cost, no payload: 10 one-byte imports in one commit | 3 KiB packed, no ref of their own |
   | Cold `read()` of 17 versions | 13 ms wall |
 
-  Imports are capped (`ARTIFACT_LIMITS`): 10 MiB per review, 30 artifacts, the
-  newest 10 versions of each, 5 MiB a file; what is over is listed as
+  Imports are capped (`ARTIFACT_LIMITS`): 10 MiB and 300 versions per review, 30
+  artifacts, the newest 10 versions of each per pull, 5 MiB a file, 20 distinct
+  claimed commits pinned (the rest on the head); what is over is listed as
   skipped with why, never dropped silently. A review of a PR with no
   artifacts on GitHub writes nothing (no ref, no object).
 

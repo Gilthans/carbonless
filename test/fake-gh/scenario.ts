@@ -30,12 +30,16 @@ export function fakeGhEnv(): { PATH: string; CRB_FAKE_GH_SERVER: string } {
  */
 export interface FakeArtifacts {
 	unavailable?: 403 | 404;
+	/** A 403 that is GitHub's rate limit (X-RateLimit-Remaining: 0), not "none for you". */
+	rateLimited?: boolean;
 	items: {
 		number: number;
 		creator: string;
 		name: string;
 		type: "generic" | "embedded_html";
 		deleted?: boolean;
+		/** This artifact's own GET fails: a 502, or a 200 whose body isn't JSON. */
+		failRead?: "http" | "json";
 		versions: {
 			commit_oid: string | null;
 			body: string;

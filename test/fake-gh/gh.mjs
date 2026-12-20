@@ -1548,13 +1548,16 @@ async function call(io) {
 		const f = failNextFor("artifacts");
 		if (f) failAs(f);
 		await delay("artifacts", s.artifactsDelayMs);
-		const out = (status, text, etag, body) => {
-			const head = [`HTTP/2.0 ${status} ${text}`, "Content-Type: application/json; charset=utf-8", ...(etag ? [`Etag: ${etag}`] : [])];
-			writeOut(`${head.join("\r\n")}\r\n\r\n${body === undefined ? "" : `${JSON.stringify(body)}\n`}`);
+		const out = (status, text, etag, body, more = [], raw) => {
+			const head = [`HTTP/2.0 ${status} ${text}`, "Content-Type: application/json; charset=utf-8", ...(etag ? [`Etag: ${etag}`] : []), ...more];
+			writeOut(`${head.join("\r\n")}\r\n\r\n${raw !== undefined ? raw : body === undefined ? "" : `${JSON.stringify(body)}\n`}`);
 			if (status >= 300) fail(`gh: ${status === 304 ? "" : `${text} (`}HTTP ${status}${status === 304 ? "" : ")"}`);
 			exit(0);
 		};
 		const art = pr.artifacts ?? { items: [] };
+		if (art.rateLimited) {
+			out(403, "Forbidden", null, { message: "API rate limit exceeded for user ID 1.", status: "403" }, ["X-RateLimit-Limit: 5000", "X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 1893456000"]);
+		}
 		if (art.unavailable) {
 			out(art.unavailable, HTTP_MESSAGES[art.unavailable] ?? "Not Found", null, { message: HTTP_MESSAGES[art.unavailable] ?? "Not Found", status: String(art.unavailable) });
 		}
@@ -1563,9 +1566,11 @@ async function call(io) {
 		const latest = (a) => a.versions.at(-1);
 		const tag = (value) => `W/"${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}"`;
 		if (number === undefined) {
-			const body = items
-				.slice()
-				.sort((a, b) => a.number - b.number)
+			const sorted = items.slice().sort((a, b) => a.number - b.number);
+			// One page of 100; a Link header with rel="next" says there is more.
+			const more = sorted.length > 100;
+			const body = sorted
+				.slice(0, 100)
 				.map((a) => ({
 					id: 100000 + a.number,
 					number: a.number,
@@ -1580,10 +1585,12 @@ async function call(io) {
 				}));
 			const etag = tag(body);
 			if (ifNoneMatch === etag) out(304, "Not Modified", etag);
-			out(200, "OK", etag, body);
+			out(200, "OK", etag, body, more ? [`Link: <https://api.github.com/repositories/1/pulls/${n}/artifacts?commit_oid=all&per_page=100&page=2>; rel="next"`] : []);
 		}
 		const a = items.find((x) => x.number === Number(number));
 		if (!a) out(404, "Not Found", null, { message: "Not Found", status: "404" });
+		if (a.failRead === "http") httpFail(502, "Bad Gateway");
+		if (a.failRead === "json") out(200, "OK", null, undefined, [], "<html>not json</html>\n");
 		const per = Number(params.get("per_page"));
 		const newestFirst = a.versions.map((v, i) => ({ ...v, version: i + 1 })).reverse();
 		const shown = newestFirst.slice(0, per);

@@ -1,6 +1,7 @@
 import {
 	ARTIFACT_LIMITS,
 	type ArtifactOrigin,
+	displayLabel,
 	type GithubArtifactsState,
 	type GithubArtifactType,
 	type GithubSkipped,
@@ -31,7 +32,7 @@ const MIN_PULL_GAP_MS = 30_000;
 /** After GitHub says it has no artifacts for this viewer, quiet for this long. */
 const UNAVAILABLE_BACKOFF_MS = 10 * 60_000;
 
-/** The list's page size; a full page means there may be more. */
+/** The list's page size (more is said by the Link header). */
 const LIST_PAGE = 100;
 
 /** One artifact of the list: its latest version, as GitHub sends it. */
@@ -44,7 +45,6 @@ export interface ListedArtifact {
 	updatedAt: string;
 	commit: string | null;
 	actor: string;
-	body: string;
 }
 
 /** One version of an artifact (the per-artifact GET). */
@@ -63,15 +63,28 @@ type ListRead =
 			kind: "ok";
 			etag: string | null;
 			artifacts: ListedArtifact[];
-			/** A full page: more may exist, so a missing one proves nothing. */
-			truncated: boolean;
+			/** Entries of the page the pull can't use, each said as skipped. */
+			odd: GithubSkipped[];
+			/** GitHub's `Link: rel="next"`: more exist, so a missing one proves nothing. */
+			more: boolean;
 	  };
 
 interface Answer {
 	status: number;
 	etag: string | null;
+	/** The response's header lines. */
+	head: string;
 	body: string;
 }
+
+/** GitHub's rate limit (a 403 that is not "none for you"): tried again later. */
+class RateLimited extends GhError {}
+
+/** Whether a 403 is the rate limit: its headers or its message say so. */
+const isRateLimit = (head: string, body: string): boolean =>
+	/^x-ratelimit-remaining:[ \t]*0[ \t]*$/im.test(head) ||
+	/^retry-after:/im.test(head) ||
+	/rate limit/i.test(body.slice(0, 2000));
 
 /** An ETag as a header value: quoted, no control characters (never sent otherwise). */
 const ETAG = /^(?:W\/)?"[\x20\x21\x23-\x7e]{0,200}"$/;
@@ -108,7 +121,12 @@ async function read(
 		throw new GhError("gh returned an unexpected answer for the artifacts");
 	}
 	const etag = /^etag:[ \t]*(.+?)[ \t]*$/im.exec(head)?.[1] ?? null;
-	return { status, etag, body };
+	if (status === 403 && isRateLimit(head, body)) {
+		throw new RateLimited(
+			"GitHub's rate limit is reached; it is tried again later",
+		);
+	}
+	return { status, etag, head, body };
 }
 
 const rec = (v: unknown): Record<string, unknown> =>
@@ -151,15 +169,24 @@ async function fetchArtifactList(
 	if (!Array.isArray(raw)) {
 		throw new GhError("gh returned an unexpected response for the artifacts");
 	}
+	const odd: GithubSkipped[] = [];
 	const artifacts = raw.flatMap((item): ListedArtifact[] => {
 		const a = rec(item);
-		const type = a.type;
+		const who = {
+			name: displayLabel(str(a.name)),
+			creator: displayLabel(login(a.creator)),
+		};
 		if (
 			typeof a.number !== "number" ||
 			!Number.isSafeInteger(a.number) ||
-			a.number <= 0 ||
-			(type !== "generic" && type !== "embedded_html")
+			a.number <= 0
 		) {
+			odd.push({ ...who, number: 0, reason: ODD_ENTRY });
+			return [];
+		}
+		const type = a.type;
+		if (type !== "generic" && type !== "embedded_html") {
+			odd.push({ ...who, number: a.number, reason: ODD_TYPE });
 			return [];
 		}
 		return [
@@ -171,7 +198,6 @@ async function fetchArtifactList(
 				updatedAt: str(a.updated_at),
 				commit: commitOf(a.commit_oid),
 				actor: login(a.updated_by_actor) || login(a.creator),
-				body: str(a.body),
 			},
 		];
 	});
@@ -179,12 +205,13 @@ async function fetchArtifactList(
 		kind: "ok",
 		etag: answer.etag,
 		artifacts,
-		truncated: raw.length >= LIST_PAGE,
+		odd,
+		more: /^link:.*rel="next"/im.test(answer.head),
 	};
 }
 
 /**
- * One artifact's versions, newest first as GitHub sends them (at most
+ * One artifact's versions, oldest first (at most
  * `ARTIFACT_LIMITS.importVersions`; `more` says older ones exist), or
  * null when it is gone (404).
  */
@@ -220,6 +247,8 @@ async function fetchArtifactVersions(
 			},
 		];
 	});
+	// By version number, whatever order GitHub sends them in.
+	versions.sort((x, y) => x.version - y.version);
 	return { versions, more: raw.has_next_page === true };
 }
 
@@ -237,8 +266,20 @@ export interface PullIo {
 	now?: () => number;
 }
 
+const ODD_ENTRY = "Not a valid artifact";
+const ODD_TYPE = "Type not supported";
+const MORE_ARTIFACTS =
+	"More than 100 artifacts on GitHub: the rest aren't read";
+const UNREADABLE = "Couldn't be read, tried again later";
+
 /** Reasons the list pass gives (said again on every full read). */
-const LIST_PASS = new Set(["Name can't be a path", "Too many artifacts"]);
+const LIST_PASS = new Set([
+	"Name can't be a path",
+	"Too many artifacts",
+	ODD_ENTRY,
+	ODD_TYPE,
+	MORE_ARTIFACTS,
+]);
 
 const MiB = (n: number) => `${n / (1024 * 1024)} MiB`;
 
@@ -272,7 +313,7 @@ export class GithubArtifactPull {
 			state: this.#state,
 			busy: this.#isRunning,
 			error: this.#state === "error" ? this.#error : null,
-			url: url ? `${url.replace(/\/+$/, "")}/artifacts` : null,
+			url: url ? url.replace(/\/+$/, "") : null,
 			skipped: this.#skipped,
 		};
 	}
@@ -328,8 +369,10 @@ export class GithubArtifactPull {
 		const { ref, signal } = this.io;
 		const list = await fetchArtifactList(ref, { etag: this.#etag, signal });
 		if (list.kind === "unchanged") {
-			// Nothing moved: keep what was shown (never a first answer: no ETag then).
-			if (this.#state === "pending") this.#state = "ok";
+			// The 304 proves the last good answer still holds: an error since
+			// (a read that failed) is over, whatever it was.
+			this.#state = "ok";
+			this.#error = null;
 			return;
 		}
 		if (list.kind === "unavailable") {
@@ -341,33 +384,53 @@ export class GithubArtifactPull {
 			return;
 		}
 		this.#quietUntil = 0;
-		const imported = await this.#import(list.artifacts);
-		// GitHub's list is whole (not a full page): what it lacks was deleted.
-		if (!list.truncated) {
-			const listed = new Set(list.artifacts.map((a) => a.number));
+		const imported = await this.#import(list);
+		// With no next page the list is whole: what it lacks was deleted.
+		if (!list.more) {
+			const listed = new Set([
+				...list.artifacts.map((a) => a.number),
+				...list.odd.map((o) => o.number),
+			]);
 			this.#removed = new Set(
 				[...imported.numbers].filter((n) => !listed.has(n)),
 			);
 		}
-		// Only now: a read that failed halfway is read again in full.
-		this.#etag = list.etag;
+		// Only now, and only when every artifact was read: one that wasn't is
+		// asked for again (a 304 would skip it) on the next cycle.
+		this.#etag = imported.complete ? list.etag : null;
 		this.#error = null;
 		this.#state = "ok";
 	}
 
-	/** Imports what the list says is new; returns the numbers ever imported and whether any version was added. */
+	/** Imports what the list says is new; returns the numbers ever imported and whether every artifact was read. */
 	async #import(
-		listed: readonly ListedArtifact[],
-	): Promise<{ numbers: Set<number>; changed: boolean }> {
+		page: Extract<ListRead, { kind: "ok" }>,
+	): Promise<{ numbers: Set<number>; complete: boolean }> {
 		const { store, signal } = this.io;
+		const listed = page.artifacts;
 		const have = await store.importState();
-		const skipped: GithubSkipped[] = [];
+		const skipped: GithubSkipped[] = [...page.odd];
+		if (page.more) {
+			skipped.push({
+				name: "",
+				creator: "",
+				number: 0,
+				reason: MORE_ARTIFACTS,
+			});
+		}
 		const items: (ImportItem & { sort: [string, number] })[] = [];
 		let budget = ARTIFACT_LIMITS.importBytes - have.bytes;
+		let room = ARTIFACT_LIMITS.importTotal - have.keys.size;
+		const pins = new Set(have.claimedPins);
 		let taken = 0;
 		const work: ListedArtifact[] = [];
+		const shown = (a: ListedArtifact) => ({
+			name: displayLabel(a.name),
+			creator: displayLabel(a.creator),
+			number: a.number,
+		});
 		for (const a of listed) {
-			const who = { name: a.name, creator: a.creator, number: a.number };
+			const who = shown(a);
 			const path = isSafeLabel(a.creator, ORIGIN_LIMITS.login)
 				? githubArtifactPath(a.creator, a.name, a.type)
 				: null;
@@ -383,39 +446,69 @@ export class GithubArtifactPull {
 				skipped.push({ ...who, reason: "Too many artifacts" });
 				continue;
 			}
-			const done = have.newestAt.get(a.number) === a.updatedAt;
+			// Imported already: the newest version we hold is not older than
+			// the artifact's last update (compared as times: the two are
+			// written differently), so nothing new is there to fetch.
+			const stored = have.newestAt.get(a.number);
+			const updated = Date.parse(a.updatedAt);
+			const done =
+				stored !== undefined &&
+				Number.isFinite(updated) &&
+				Date.parse(stored) >= updated;
 			if (done || this.#settled.get(a.number) === a.updatedAt) continue;
 			work.push(a);
 		}
-		// A few at a time: each is one GET, and the machine is shared.
+		// A few at a time: each is one GET, and the machine is shared. One
+		// that fails doesn't stop the rest: it is said, and tried again.
 		const reads = new Map<
 			number,
 			Awaited<ReturnType<typeof fetchArtifactVersions>>
 		>();
+		const unreadable = new Set<number>();
 		for (let i = 0; i < work.length; i += 3) {
 			await Promise.all(
 				work.slice(i, i + 3).map(async (a) => {
-					reads.set(
-						a.number,
-						await fetchArtifactVersions(this.io.ref, a.number, signal),
-					);
+					try {
+						reads.set(
+							a.number,
+							await fetchArtifactVersions(this.io.ref, a.number, signal),
+						);
+					} catch (error) {
+						// The whole pull is over (stopped, or rate limited): not this one's.
+						if (signal.aborted || error instanceof RateLimited) throw error;
+						unreadable.add(a.number);
+					}
 				}),
 			);
 		}
 		const settled: [number, string][] = [];
 		for (const a of work) {
-			const who = { name: a.name, creator: a.creator, number: a.number };
+			const who = shown(a);
+			if (unreadable.has(a.number)) {
+				skipped.push({ ...who, reason: UNREADABLE });
+				continue;
+			}
 			const got = reads.get(a.number);
 			// Deleted between the list and this read: it shows as removed next time.
 			if (!got) continue;
 			const path = githubArtifactPath(a.creator, a.name, a.type);
 			if (!path) continue;
 			let all = true;
-			if (got.more) {
+			const first = got.versions[0];
+			// Older ones are "left out" only when GitHub holds more than was
+			// sent and the one just before the oldest sent isn't ours yet.
+			if (
+				got.more &&
+				first &&
+				first.version > 1 &&
+				!have.keys.has(
+					originKey({ number: a.number, version: first.version - 1 }),
+				)
+			) {
 				skipped.push({ ...who, reason: "Older versions left out" });
 			}
-			// Newest first: when the import cap bites, the newest versions win.
-			for (const v of [...got.versions].sort((x, y) => y.version - x.version)) {
+			// Newest first: when a cap bites, the newest versions win.
+			for (const v of [...got.versions].reverse()) {
 				const origin = await this.#origin(a, v);
 				if (!origin) {
 					skipped.push({ ...who, reason: "Not a safe name or time" });
@@ -431,6 +524,13 @@ export class GithubArtifactPull {
 					});
 					continue;
 				}
+				if (room <= 0) {
+					skipped.push({
+						...who,
+						reason: `Over the import version limit (version ${v.version})`,
+					});
+					continue;
+				}
 				if (content.byteLength > budget) {
 					skipped.push({
 						...who,
@@ -438,8 +538,9 @@ export class GithubArtifactPull {
 					});
 					continue;
 				}
+				room--;
 				budget -= content.byteLength;
-				const commit = await this.#commitFor(v.commit);
+				const commit = await this.#commitFor(v.commit, pins);
 				items.push({
 					path,
 					content,
@@ -451,15 +552,28 @@ export class GithubArtifactPull {
 			}
 			if (all) settled.push([a.number, a.updatedAt]);
 		}
-		// Oldest first: the order GitHub made them in is the order they are newest in.
+		// Oldest first. An artifact's versions go by version number, whatever
+		// their times say; artifacts go by when each first appears.
+		const firstAt = new Map<number, string>();
+		for (const it of items) {
+			const was = firstAt.get(it.origin.number);
+			if (was === undefined || it.origin.at < was) {
+				firstAt.set(it.origin.number, it.origin.at);
+			}
+		}
 		items.sort(
-			(x, y) => x.sort[0].localeCompare(y.sort[0]) || x.sort[1] - y.sort[1],
+			(x, y) =>
+				(firstAt.get(x.origin.number) ?? "").localeCompare(
+					firstAt.get(y.origin.number) ?? "",
+				) ||
+				x.origin.number - y.origin.number ||
+				x.origin.version - y.origin.version,
 		);
 		const result = await store.importVersions(items);
 		for (const r of result.refused) {
 			skipped.push({
-				name: r.item.origin.name,
-				creator: r.item.origin.creator,
+				name: displayLabel(r.item.origin.name),
+				creator: displayLabel(r.item.origin.creator),
 				number: r.item.origin.number,
 				reason: r.reason,
 			});
@@ -470,7 +584,7 @@ export class GithubArtifactPull {
 			...have.newestAt.keys(),
 			...result.added.flatMap((v) => (v.origin ? [v.origin.number] : [])),
 		]);
-		return { numbers, changed: result.added.length > 0 };
+		return { numbers, complete: unreadable.size === 0 };
 	}
 
 	/**
@@ -527,8 +641,16 @@ export class GithubArtifactPull {
 	 * review's repository holds it (GitHub never checks it), else the head
 	 * now (the version is as of when the review first saw it).
 	 */
-	async #commitFor(claimed: string | null): Promise<string> {
-		if (claimed && (await this.io.hasCommit(claimed))) return claimed;
+	async #commitFor(claimed: string | null, pins: Set<string>): Promise<string> {
+		if (claimed && (await this.io.hasCommit(claimed))) {
+			// Each commit imports are placed on has a pin ref: only so many
+			// distinct ones (the head is pinned already), then the head.
+			if (pins.has(claimed)) return claimed;
+			if (pins.size < ARTIFACT_LIMITS.importPins) {
+				pins.add(claimed);
+				return claimed;
+			}
+		}
 		return this.io.head();
 	}
 }

@@ -185,13 +185,23 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
 - **API.** `gh api repos/{o}/{r}/pulls/{n}/artifacts?commit_oid=all&per_page=100`
   with `X-GitHub-Api-Version: 2026-03-10`, then one
   `…/artifacts/{number}` for each artifact that is new or whose `updated_at`
-  moved (its versions, newest first). The list's ETag is sent back as
-  `If-None-Match` and a 304 ends the pull (no rate limit cost); the ETag is
-  kept only once an import finished, so a failed one is read again in full.
-  A 404 or 403 means the preview is off for the viewer or there is no
-  access: "unavailable", not an error, and not asked again for 10 minutes
-  (Refresh asks). Any other failure is an `error` (a quiet icon, tried again
-  on the next cycle), never a failed review or a toast.
+  is later than the newest version we hold (compared as times; its versions
+  are ordered by version number). The list's ETag is sent back as
+  `If-None-Match` and a 304 ends the pull (no rate limit cost) and clears an
+  earlier error (the last good answer still holds); the ETag is kept only
+  once every artifact was read, so a pull with one that failed lists again.
+  One artifact that can't be read (a 5xx, a timeout, a body that isn't JSON)
+  doesn't stop the others: they are imported, it is listed as "Couldn't be
+  read" and asked for again on the next cycle. A 404 or 403 means the preview
+  is off for the viewer or there is no access: "unavailable", not an error,
+  and not asked again for 10 minutes (Refresh asks); a 403 that is the rate
+  limit (`X-RateLimit-Remaining: 0`, `Retry-After`, or its message) is an
+  `error` to try again later, with no quiet period. Any other failure is an
+  `error` (a quiet icon, tried again on the next cycle), never a failed
+  review or a toast. Past the first 100 artifacts (the list's `Link:
+  rel="next"`) the rest are not read, said in a row, and nothing is marked
+  removed then; an artifact of a type this doesn't know is listed as "Type
+  not supported".
 - **What each file is.** One file per GitHub artifact, path
   `github/<creator>/<name>` plus `.md` (`generic` is Markdown, read by the
   Markdown renderer) or `.html` (`embedded_html`): the extension is always
@@ -210,19 +220,33 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   Versions follow the usual carry rule; a mark on an earlier version carries
   to a new one as "Inconclusive review", never as reviewed (principle 2).
   Imported files appear in the since view like any other (principle 9).
+  Creating an artifact again under the same creator and name gets a new
+  number on GitHub, but the same path here: its version 1 becomes the newest
+  version of that path (the old one's marks carry to it as "Inconclusive
+  review"), and the old number reads "Removed on GitHub" on its own
+  versions. Known and accepted for now.
 - **Storage.** In the viewer's own artifacts ref, as ordinary versions by
-  `auto` with an `origin` record; idempotent by `(number, version)`;
+  `auto` with an `origin` record; idempotent by `(number, version)`; only the
+  viewer's own imports are shown: another reviewer's `auto` attach reaches
+  this ref from the shared remote and nothing here checked it against
+  GitHub, so it is never given the GitHub mark and link (their own pull shows
+  the same artifacts to them);
   `docs/review-data-storage.md` has the format, the caps and the measured size.
 - **Provenance.** A GitHub mark in the file's header icons, named in its
-  tooltip ("From GitHub: perf-bot, version 2"), a link to the PR's artifacts
-  page on GitHub (`safeHref`); "Removed on GitHub" (a trash icon) once the
+  tooltip ("From GitHub: perf-bot, version 2"), a link to that artifact's page
+  on GitHub, `<PR url>/artifacts/<number>` (`safeHref`); "Removed on GitHub" (a trash icon) once the
   artifact is gone from GitHub's list. There is no sync control in this
   step; the header's icon slot is where step 2's goes. The section's title
   stays "Review Artifacts".
 - **Limits.** 5 MiB a file (GitHub's own cap is 15 MiB), 10 MiB of imports,
-  30 artifacts and the newest 10 versions of each per review. What is
-  over, or cannot be a path, is listed under the title with its reason and
-  never imported silently or dropped silently; imports never count
+  30 artifacts, the newest 10 versions of each per pull and 300 versions in
+  all per review (the newest win), and at most 20 distinct commits that
+  imports are pinned on because GitHub named them (the commit is a label
+  GitHub never checks): past that a version goes on the head, with the
+  claimed commit kept in its origin (principle 3). What is over, or cannot be
+  a path, is listed under the title with its reason (GitHub's text there is
+  shown without control or bidi characters and cut short) and never
+  imported silently or dropped silently; imports never count
   against the reviewer's own 25 MiB.
 - **Loading (principle 8).** Until the first read of GitHub's artifacts has
   answered, the section shows a spinner where they will appear
@@ -231,7 +255,7 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   artifacts" shows only once GitHub has said so. An error is its own quiet icon.
 - **Left to later steps.** Pushing a local version to GitHub, the sync switch,
   the background loop for reviews not on screen, images (artifact bodies are
-  text; images are user-assets on GitHub), versions beyond the newest ten.
+  text; images are user-assets on GitHub), versions beyond the newest ten, placing a version on a commit the clone fetches later (it stays on the head it was first seen on).
 
 Release note (new): Review artifacts. Attach screenshots, metrics and reports
 to any commit, shown first in Files changed.

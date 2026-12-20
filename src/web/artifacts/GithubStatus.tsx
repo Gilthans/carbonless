@@ -1,5 +1,8 @@
 import { AlertIcon, MarkGithubIcon, SkipIcon } from "@primer/octicons-react";
-import type { GithubArtifactsState } from "../../shared/artifacts";
+import {
+	displayLabel,
+	type GithubArtifactsState,
+} from "../../shared/artifacts";
 import { LabeledIcon } from "../overview/parts";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -20,7 +23,7 @@ export const githubHasNews = (g: GithubArtifactsState | undefined): boolean =>
 
 /**
  * The GitHub mark for something that came from GitHub, a link to the
- * PR's artifacts there when `url` is a safe one, named in its tooltip.
+ * artifact's page there when `url` is a safe one, named in its tooltip.
  */
 export function GithubMark(props: {
 	label: string;
@@ -85,28 +88,33 @@ export function GithubStatus(props: {
 				>
 					<LabeledIcon
 						icon={AlertIcon}
-						label={`GitHub artifacts couldn't be read${github.error ? `: ${github.error}` : ""}`}
+						label={`GitHub artifacts couldn't be read${github.error ? `: ${displayLabel(github.error, 200)}` : ""}`}
 						className="text-warn"
 					/>
 				</li>
 			)}
-			{github.skipped.map((s) => (
-				<li
-					key={`${s.number}:${s.reason}`}
-					data-testid={`${id}-skipped`}
-					className={`flex min-h-8 min-w-0 items-center gap-2 text-sm text-muted ${pad}`}
-				>
-					<LabeledIcon
-						icon={SkipIcon}
-						label={`Not imported: ${s.reason}`}
-						className="text-warn"
-					/>
-					<span className="min-w-0 truncate">
-						{s.creator}/{s.name}
-					</span>
-					<span className="shrink-0 text-faint">{s.reason}</span>
-				</li>
-			))}
+			{github.skipped.map((s) => {
+				// GitHub's text: no control or bidi character, cut short.
+				const what = s.name
+					? `${displayLabel(s.creator)}/${displayLabel(s.name)}`
+					: "";
+				const reason = displayLabel(s.reason, 120);
+				return (
+					<li
+						key={`${s.number}:${s.reason}`}
+						data-testid={`${id}-skipped`}
+						className={`flex min-h-8 min-w-0 items-center gap-2 text-sm text-muted ${pad}`}
+					>
+						<LabeledIcon
+							icon={SkipIcon}
+							label={`Not imported: ${reason}`}
+							className="text-warn"
+						/>
+						{what && <span className="min-w-0 truncate">{what}</span>}
+						<span className="min-w-0 break-words text-faint">{reason}</span>
+					</li>
+				);
+			})}
 		</ul>
 	);
 }

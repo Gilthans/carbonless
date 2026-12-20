@@ -444,6 +444,40 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 		);
 	});
 
+	it("refuses versions past the per-review import count, said with why, the first ones kept", async () => {
+		const limits = ARTIFACT_LIMITS as unknown as Record<string, number>;
+		const was = limits.importTotal as number;
+		limits.importTotal = 2;
+		try {
+			const { added, refused } = await store.importVersions([
+				item(1, 1),
+				item(1, 2),
+				item(1, 3),
+			]);
+			expect(added.map((v) => v.origin?.version)).toEqual([1, 2]);
+			expect(refused.map((r) => [r.item.origin.version, r.reason])).toEqual([
+				[3, "Over the import version limit"],
+			]);
+			// A repeat of a held one still writes nothing; a new one is refused.
+			const again = await store.importVersions([item(1, 2), item(2, 1)]);
+			expect(again.added).toEqual([]);
+			expect(again.refused).toHaveLength(1);
+		} finally {
+			limits.importTotal = was;
+		}
+	});
+
+	it("tells which commits imports were pinned on because GitHub named them (importState)", async () => {
+		await store.importVersions([
+			item(1, 1, "a\n", { origin: origin(1, 1, { commit }) }),
+			item(1, 2),
+		]);
+		const state = await store.importState();
+		// v1 names the commit it sits on; v2 is a head fallback (null commit).
+		expect([...state.claimedPins]).toEqual([commit]);
+		expect(state.keys.size).toBe(2);
+	});
+
 	it("is idempotent by (number, version): a version is never added twice", async () => {
 		await store.importVersions([item(1, 1)]);
 		const again = await store.importVersions([item(1, 1), item(1, 2)]);

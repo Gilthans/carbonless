@@ -5,10 +5,9 @@ import {
 	type AgentViewTarget,
 	agentCommentOf,
 } from "../shared/agent.js";
-import {
-	type ArtifactsResponse,
-	type ArtifactVersion,
-	originKey,
+import type {
+	ArtifactsResponse,
+	ArtifactVersion,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -4891,30 +4890,28 @@ export class Session {
 		const all = await Promise.all(
 			slugs.map((slug) => new ArtifactStore(refs, this.reviewId, slug).read()),
 		);
-		// The viewer's own import of a GitHub version first: two reviewers
-		// importing the same (number, version) show it once.
-		const viewers = slugs.map((slug, i) => ({ slug, versions: all[i] ?? [] }));
-		viewers.sort(
-			(a, b) => Number(b.slug === this.viewer) - Number(a.slug === this.viewer),
-		);
-		const seen = new Set<string>();
+		// An import is the viewer's own: their pull wrote it, from GitHub's
+		// answer to them. Another reviewer's `auto` attach (their ref reaches
+		// this one from the shared remote) is a claim nothing here has
+		// checked, and it would read as GitHub's, with GitHub's mark and
+		// link; it is not shown. (Their own pull shows the same artifacts
+		// to them.)
 		const gone = this.#githubArtifacts?.removed;
 		const out: ArtifactVersion[] = [];
-		for (const { versions } of viewers) {
-			for (const v of versions) {
-				if (v.origin) {
-					const key = originKey(v.origin);
-					if (seen.has(key)) continue;
-					seen.add(key);
+		slugs.forEach((slug, i) => {
+			for (const v of all[i] ?? []) {
+				if (!v.origin) {
+					out.push(v);
+				} else if (slug === this.viewer) {
 					// Gone from GitHub: ours stays, marked.
-					if (gone?.has(v.origin.number)) {
-						out.push({ ...v, origin: { ...v.origin, removed: true } });
-						continue;
-					}
+					out.push(
+						gone?.has(v.origin.number)
+							? { ...v, origin: { ...v.origin, removed: true } }
+							: v,
+					);
 				}
-				out.push(v);
 			}
-		}
+		});
 		return out;
 	}
 

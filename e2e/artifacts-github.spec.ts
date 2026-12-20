@@ -118,12 +118,12 @@ test("GitHub's artifacts show on open without a click: unreviewed, counted in th
 	const [reviewed, shown] = await counts(page);
 	expect(reviewed).toBe(0);
 	expect(shown).toBeGreaterThanOrEqual(6);
-	// Where they came from: the GitHub mark, named, a link to the PR's artifacts.
+	// Where they came from: the GitHub mark, named, a link to that artifact's page.
 	const mark = rowOf(page, PERF).getByRole("link", {
 		name: "From GitHub: perf-bot, version 1",
 	});
 	await expect(mark).toBeVisible();
-	await expect(mark).toHaveAttribute("href", /\/pull\/\d+\/artifacts$/);
+	await expect(mark).toHaveAttribute("href", /\/pull\/\d+\/artifacts\/1$/);
 	// Not "Not shared": an import is on GitHub already.
 	await expect(
 		rowOf(page, PERF).getByRole("img", { name: "Not shared" }),
@@ -147,7 +147,7 @@ test("GitHub's artifacts show on open without a click: unreviewed, counted in th
 	});
 	await expectNoPageOverflow(page);
 	// Only reads: nothing was written to GitHub.
-	expect(p.ghLog()).not.toMatch(/-X (POST|PUT|PATCH|DELETE)[^\n]*artifacts/);
+	expect(p.ghLog()).not.toMatch(/-X (POST|PUT|PATCH|DELETE)/);
 });
 
 test("loading: a spinner where they will appear while GitHub's answer is held, never 'none' or a final count; then the result", async ({
@@ -235,18 +235,26 @@ test("preview not available: nothing is shown, nothing is wrong", async ({
 	pr,
 	startCrb,
 }) => {
-	const p = await pr();
+	// Held, so the page is seen waiting before the answer: the negative
+	// checks below run after the answer, never before it.
+	const p = await pr({ scenario: { hold: ["artifacts"] } });
 	onGithub(p, { unavailable: 404, items: [perf()] });
 	const s = await startCrb();
-	await openFiles(page, s.url);
+	await page.goto(reviewPage(s.url, "files"));
+	const counted = progress(page).and(page.locator("[aria-valuenow]"));
+	await expectLoadingThen({
+		loading: page
+			.getByTestId("github-artifacts-status")
+			.getByRole("status", { name: "Importing GitHub artifacts" }),
+		empty: [counted],
+		release: () => release(p.scenarioPath, "artifacts"),
+		result: counted,
+	});
 	// Settled: no spinner left, no titles, no alert, the bar counts the PR's files.
 	await expect(page.getByTestId("github-artifacts-status")).toHaveCount(0);
 	await expect(page.getByTestId("artifacts-heading")).toHaveCount(0);
 	await expect(page.getByRole("alert")).toHaveCount(0);
 	await expect(rowOf(page, PERF)).toHaveCount(0);
-	await expect(
-		progress(page).and(page.locator("[aria-valuenow]")),
-	).toBeVisible();
 });
 
 test("an import over the cap is skipped with its reason on the section, never silently; the rest shows", async ({
@@ -261,7 +269,7 @@ test("an import over the cap is skipped with its reason on the section, never si
 			{
 				number: 3,
 				creator: "perf-bot",
-				name: "Huge",
+				name: `Huge ${"very-long-name ".repeat(6)}`,
 				type: "generic",
 				versions: [
 					{
@@ -281,5 +289,8 @@ test("an import over the cap is skipped with its reason on the section, never si
 	await expect(skipped).toHaveCount(1);
 	await expect(skipped).toContainText("perf-bot/Huge");
 	await expect(skipped).toContainText("Over 5 MiB");
-	await expect(rowOf(page, "github/perf-bot/Huge.md")).toHaveCount(0);
+	await expect(page.getByTestId("artifacts-heading")).toBeVisible();
+	// The long name and reason wrap or cut inside the row: no sideways scroll
+	// (the phone project runs this too).
+	await expectNoPageOverflow(page);
 });

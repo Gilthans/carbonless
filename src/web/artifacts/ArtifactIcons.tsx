@@ -53,7 +53,14 @@ function Attacher({
 	if (version.origin) {
 		return (
 			<span data-testid="artifact-from-github" className="inline-flex">
-				<GithubMark label={originLabel(version.origin)} url={githubUrl} />
+				<GithubMark
+					label={originLabel(version.origin)}
+					url={
+						githubUrl
+							? `${githubUrl.replace(/\/+$/, "")}/artifacts/${version.origin.number}`
+							: null
+					}
+				/>
 			</span>
 		);
 	}
@@ -230,7 +237,7 @@ export function ArtifactOutdatedNotes(props: {
 /** A review artifact's icons in its file header (FileDiff's `extra`). */
 export function ArtifactIcons(props: {
 	file: ArtifactFileView;
-	/** The PR's artifacts page on GitHub (ArtifactsResponse.github.url). */
+	/** The PR's page on GitHub (ArtifactsResponse.github.url): the artifact's is under it. */
 	githubUrl?: string | null;
 }) {
 	const { file } = props;

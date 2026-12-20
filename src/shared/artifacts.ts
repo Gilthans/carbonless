@@ -32,6 +32,14 @@ export const ARTIFACT_LIMITS = {
 	importArtifacts: 30,
 	/** Versions of one GitHub artifact imported: the newest ones. */
 	importVersions: 10,
+	/** Versions imported from GitHub into one review, all artifacts, history included. */
+	importTotal: 300,
+	/**
+	 * Distinct commits imports may pin (GitHub's `commit_oid` is a label it
+	 * never checks): past this a version goes on the head, which is pinned
+	 * already, so a PR's artifacts can't add a ref per claimed commit.
+	 */
+	importPins: 20,
 } as const;
 
 /**
@@ -182,6 +190,16 @@ export const isSafeLabel = (text: unknown, max: number): text is string =>
 	text.length <= max &&
 	!FORBIDDEN.test(text);
 
+/**
+ * GitHub's text for display in a status row: control and bidi characters
+ * stripped (an override would reorder the text beside it) and cut to
+ * `max`. Never used for anything but showing.
+ */
+export function displayLabel(text: string, max = 100): string {
+	const clean = text.replace(new RegExp(FORBIDDEN.source, "g"), "");
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
 /** Whether `v` is a well-formed origin (events.ts drops an attach with a bad one). */
 export function isArtifactOrigin(v: unknown): v is ArtifactOrigin {
 	if (typeof v !== "object" || v === null) return false;
@@ -249,14 +267,17 @@ export interface GithubArtifactsState {
 	busy: boolean;
 	/** Why the last read failed (`state` "error"); null otherwise. */
 	error: string | null;
-	/** The PR's artifacts page on GitHub. */
+	/** The PR's page on GitHub (an artifact's is under it: `/artifacts/<number>`). */
 	url: string | null;
 	/** Artifacts or versions left out, each with why: never silently dropped. */
 	skipped: GithubSkipped[];
 }
 
 export interface GithubSkipped {
-	/** The artifact's name on GitHub, its creator and number. */
+	/**
+	 * The artifact's name on GitHub, its creator and number (an entry about
+	 * the list as a whole has none: empty, 0). Display text: displayLabel.
+	 */
 	name: string;
 	creator: string;
 	number: number;

@@ -13,7 +13,7 @@ const github = (
 	state: "ok",
 	busy: false,
 	error: null,
-	url: "https://github.com/acme/widget/pull/7/artifacts",
+	url: "https://github.com/acme/widget/pull/7",
 	skipped: [],
 	...over,
 });
@@ -76,6 +76,45 @@ describe("GithubStatus (CAR-575)", () => {
 		).toBeTruthy();
 	});
 
+	it("skipped text from GitHub is shown without control or bidi characters, and cut short", () => {
+		render(
+			<GithubStatus
+				github={github({
+					skipped: [
+						{
+							name: `evil\u202egnp.exe${"y".repeat(300)}`,
+							creator: "bo\u0000t\u2066",
+							number: 4,
+							reason: "Over 5 MiB",
+						},
+					],
+				})}
+			/>,
+		);
+		const text =
+			screen.getByTestId("github-artifacts-skipped").textContent ?? "";
+		expect(text).not.toMatch(/[\u202e\u0000\u2066]/);
+		expect(text).toContain("bot/evilgnp.exe");
+		// Cut: the name is far shorter than what GitHub sent.
+		expect(text.length).toBeLessThan(250);
+		expect(text).toContain("…");
+	});
+
+	it("a list-level row has no name, only its reason", () => {
+		render(
+			<GithubStatus
+				github={github({
+					skipped: [
+						{ name: "", creator: "", number: 0, reason: "More than 100" },
+					],
+				})}
+			/>,
+		);
+		expect(screen.getByTestId("github-artifacts-skipped").textContent).toBe(
+			"More than 100",
+		);
+	});
+
 	it("has news when pending, failed or skipped, not when ok, unavailable or unknown", () => {
 		expect(githubHasNews(undefined)).toBe(false);
 		expect(githubHasNews(github())).toBe(false);
@@ -103,14 +142,14 @@ describe("GithubMark", () => {
 		render(
 			<GithubMark
 				label="From GitHub: octo, version 2"
-				url="https://github.com/acme/widget/pull/7/artifacts"
+				url="https://github.com/acme/widget/pull/7/artifacts/3"
 			/>,
 		);
 		const link = screen.getByRole("link", {
 			name: "From GitHub: octo, version 2",
 		});
 		expect(link.getAttribute("href")).toBe(
-			"https://github.com/acme/widget/pull/7/artifacts",
+			"https://github.com/acme/widget/pull/7/artifacts/3",
 		);
 		expect(link.getAttribute("rel")).toContain("noopener");
 	});

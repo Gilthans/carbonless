@@ -27,6 +27,16 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
 type Items = FakeArtifacts["items"];
 type Item = Items[number];
 
+/** Sets one of ARTIFACT_LIMITS for a test; the returned function puts it back. */
+const limit = (key: "importTotal" | "importPins", value: number) => {
+	const limits = ARTIFACT_LIMITS as unknown as Record<string, number>;
+	const was = limits[key] as number;
+	limits[key] = value;
+	return () => {
+		limits[key] = was;
+	};
+};
+
 const version = (
 	body: string,
 	over: Partial<Item["versions"][number]> = {},
@@ -162,7 +172,8 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 			error: null,
 			skipped: [],
 		});
-		expect(view.github.url).toMatch(/\/artifacts$/);
+		// The PR's page: an artifact's link is built under it (its number).
+		expect(view.github.url).toMatch(/\/pull\/12$/);
 		expect(paths(view).sort()).toEqual([
 			"github/github-actions[bot]/Visual Diff.html",
 			"github/perf-bot/Perf Report.md",
@@ -443,6 +454,12 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 		expect(
 			view.github.skipped.map((s) => s.number).sort((a, b) => a - b),
 		).toEqual([1, 2, 3, 4, 5, 20, 21, 22]);
+		// What is said of a skipped one is display text: no override, cut short.
+		for (const row of view.github.skipped) {
+			expect(row.name).not.toMatch(/[\u202e\u0000-\u001f]/);
+			expect(row.creator).not.toMatch(/[\u202e\u0000-\u001f]/);
+			expect(row.name.length).toBeLessThanOrEqual(100);
+		}
 		// The markup is text in the origin: React escapes it where it shows.
 		expect(view.files[0]?.artifact.after?.origin?.name).toBe(
 			"<img src=x onerror=alert(1)>",
@@ -475,7 +492,13 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 		// Attached at the merge base on the head side: a commit the review saw
 		// only as a base, so it is carried or unplaced, never "current".
 		const other = view.files.find((f) => f.artifact.path.includes("Other"));
-		expect(other).toBeDefined();
+		expect(other?.artifact.after?.commit).toBe(pr.mergeBase);
+		expect(other?.artifact.after?.origin?.commit).toBe(pr.mergeBase);
+		// Not placed on the head: an outdated or unplaced one, never the current.
+		expect(
+			other?.artifact.path.startsWith("Other commits/") ||
+				other?.artifact.row?.after?.outdated != null,
+		).toBe(true);
 		// Both count, unreviewed: coverage is incomplete, never complete.
 		expect(view.progress.lines.total).toBe(4);
 		expect(view.progress.lines.reviewed).toBe(0);
@@ -534,6 +557,297 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 			"github/perf-bot/Perf Report.md",
 		);
 		expect(answer.files[0]?.artifact.since).toBeDefined();
+	});
+
+	it("a 304 after a failed read clears the error: the last good answer still holds (I1)", async () => {
+		onGithub({ items: [report()] });
+		await pulled();
+		// The next list read fails (a 502), then GitHub is unchanged.
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+					artifacts: { items: [report()] },
+				},
+			},
+			failNext: { op: "artifacts", status: 502, times: 1 },
+		});
+		const bad = await refreshed();
+		expect(bad.github.state).toBe("error");
+		// Imported text stays while the read is failing.
+		expect(bad.files).toHaveLength(1);
+		const good = await refreshed();
+		expect(good.github).toMatchObject({ state: "ok", error: null });
+		expect(good.files).toHaveLength(1);
+	});
+
+	it("one artifact that can't be read doesn't stop the others, is listed, and is read again (I2)", async () => {
+		onGithub({
+			items: [
+				report({ number: 1, name: "Broken http", failRead: "http" }),
+				report({ number: 2, name: "Fine" }),
+				report({ number: 3, name: "Broken json", failRead: "json" }),
+			],
+		});
+		const view = await pulled();
+		expect(paths(view)).toEqual(["github/perf-bot/Fine.md"]);
+		expect(view.github.state).toBe("ok");
+		expect(view.github.skipped.map((r) => [r.number, r.reason])).toEqual([
+			[1, expect.stringMatching(/^Couldn't be read/)],
+			[3, expect.stringMatching(/^Couldn't be read/)],
+		]);
+		// GitHub's list is unchanged, yet the next cycle asks for the two it
+		// could not read (no 304 for them), and not for the one it has.
+		const onesBefore = artifactCalls("one").length;
+		editGithub((items) => {
+			delete items[0]?.failRead;
+		});
+		const again = await refreshed();
+		expect(paths(again).sort()).toEqual([
+			"github/perf-bot/Broken http.md",
+			"github/perf-bot/Fine.md",
+		]);
+		expect(again.github.skipped.map((r) => r.number)).toEqual([3]);
+		const reads = artifactCalls("one")
+			.slice(onesBefore)
+			.map((l) => /artifacts\/(\d+)/.exec(l)?.[1]);
+		expect(reads.sort()).toEqual(["1", "3"]);
+	});
+
+	it("a restart does not fetch what is imported again (a fresh pull over an imported ref) (I3)", async () => {
+		onGithub({ items: [report(), report({ number: 2, name: "Second" })] });
+		const one = await pulled();
+		const store = new ArtifactStore(
+			new RefStore(await repoOf()),
+			id,
+			one.attacher,
+		);
+		const before = await store.read();
+		expect(before).toHaveLength(2);
+		const onesBefore = artifactCalls("one").length;
+		const listsBefore = artifactCalls("list").length;
+		// A new server: no in-session memory of what was dealt with.
+		const registry2 = new SessionRegistry();
+		try {
+			const open2 = await registry2.open({ pr: pr.arg });
+			const s2 = await registry2.get(open2.id);
+			await s2.artifacts();
+			await s2.githubArtifactsIdle();
+			expect(artifactCalls("list").length).toBe(listsBefore + 1);
+			expect(artifactCalls("one").length).toBe(onesBefore);
+			expect(await store.read()).toEqual(before);
+			expect((await s2.artifacts()).github.state).toBe("ok");
+		} finally {
+			await registry2.closeAll();
+		}
+	});
+
+	it("the imported versions are capped across pulls, the newest win, the rest are listed (I4)", async () => {
+		const restore = limit("importTotal", 5);
+		try {
+			const many = (n: number) =>
+				Array.from({ length: n }, (_, i) =>
+					version(`v${i + 1}\n`, {
+						created_at: `2026-12-15T10:0${i}:00Z`,
+					}),
+				);
+			onGithub({ items: [report({ versions: many(4) })] });
+			const store = new ArtifactStore(
+				new RefStore(await repoOf()),
+				id,
+				(await pulled()).attacher,
+			);
+			expect(await store.read()).toHaveLength(4);
+			editGithub((items) => {
+				const item = items[0];
+				if (item) item.versions = many(7);
+			});
+			const view = await refreshed();
+			const held = (await store.read()).map((v) => v.origin?.version).sort();
+			expect(held).toEqual([1, 2, 3, 4, 7]);
+			expect(view.github.skipped.map((r) => r.reason).sort()).toEqual([
+				"Over the import version limit (version 5)",
+				"Over the import version limit (version 6)",
+			]);
+			// Later pulls don't add more.
+			editGithub((items) => {
+				const item = items[0];
+				if (item) item.versions = many(9);
+			});
+			await refreshed();
+			expect(await store.read()).toHaveLength(5);
+		} finally {
+			restore();
+		}
+	});
+
+	it("claimed commits get a pin each only up to a cap; the rest go on the head (I4)", async () => {
+		const restore = limit("importPins", 1);
+		try {
+			const first = pr.head();
+			const second = pr.moveHead({ "later.txt": "later\n" });
+			await post("/refresh", {});
+			onGithub({
+				items: [
+					report({
+						versions: [
+							version("a\n", {
+								commit_oid: pr.mergeBase,
+								created_at: "2026-12-15T10:00:00Z",
+							}),
+							version("b\n", {
+								commit_oid: first,
+								created_at: "2026-12-15T10:01:00Z",
+							}),
+							version("c\n", {
+								commit_oid: second,
+								created_at: "2026-12-15T10:02:00Z",
+							}),
+						],
+					}),
+				],
+			});
+			const view = await pulled();
+			const store = new ArtifactStore(
+				new RefStore(await repoOf()),
+				id,
+				view.attacher,
+			);
+			const read = await store.read();
+			expect(read).toHaveLength(3);
+			// One claimed commit got its pin (the newest version's); the others
+			// sit on the head, with what GitHub said kept in their origin.
+			const placed = new Set(read.map((v) => v.commit));
+			expect(placed.size).toBe(1);
+			expect(new Set(read.map((v) => v.origin?.commit))).toEqual(
+				new Set([pr.mergeBase, first, second]),
+			);
+		} finally {
+			restore();
+		}
+	});
+
+	it("another reviewer's import is not shown as GitHub's (I5)", async () => {
+		onGithub({ items: [report()] });
+		const own = await pulled();
+		const forger = new ArtifactStore(
+			new RefStore(await repoOf()),
+			id,
+			"mallory",
+		);
+		const text = new TextEncoder().encode("trust me\n");
+		const done = await forger.importVersions([
+			{
+				path: "github/copilot/Fake.md",
+				content: text,
+				mediaType: "text/markdown",
+				commit: pr.head(),
+				origin: {
+					source: "github",
+					number: 9,
+					creator: "copilot",
+					version: 1,
+					actor: "copilot",
+					at: "2026-12-15T10:00:00.000Z",
+					name: "Fake",
+					type: "generic",
+					commit: null,
+				},
+			},
+		]);
+		expect(done.added).toHaveLength(1);
+		const view = await list();
+		expect(paths(view)).toEqual(paths(own));
+		expect(view.files.every((f) => f.artifact.after?.attacher === "auto")).toBe(
+			true,
+		);
+		expect(JSON.stringify(view.files)).not.toContain("Fake");
+	});
+
+	it("a rate limit is an error to try again later, not 'nothing for you' and no ten minutes of quiet (M8)", async () => {
+		onGithub({ rateLimited: true, items: [report()] });
+		const limited = await pulled();
+		expect(limited.github.state).toBe("error");
+		expect(limited.github.error).toMatch(/rate limit/i);
+		onGithub({ items: [report()] });
+		const view = await refreshed();
+		expect(view.github.state).toBe("ok");
+		expect(paths(view)).toEqual(["github/perf-bot/Perf Report.md"]);
+	});
+
+	it("an artifact of a type this doesn't know is listed, never dropped, and more than a page says so (M2)", async () => {
+		const items: Items = Array.from({ length: 101 }, (_, i) =>
+			report({ number: i + 1, name: `A${i + 1}`, versions: [version("x\n")] }),
+		);
+		const odd = items[100];
+		if (odd) (odd as { type: string }).type = "notebook";
+		onGithub({ items });
+		const view = await pulled();
+		const reasons = view.github.skipped.map((r) => r.reason);
+		expect(reasons).toContain(
+			"More than 100 artifacts on GitHub: the rest aren't read",
+		);
+		// Only the first page is read: artifact 101 is beyond it. The
+		// importable ones are capped at importArtifacts, said as such.
+		expect(view.files).toHaveLength(ARTIFACT_LIMITS.importArtifacts);
+		expect(reasons.filter((r) => r === "Too many artifacts")).toHaveLength(
+			100 - ARTIFACT_LIMITS.importArtifacts,
+		);
+		// An incomplete list proves nothing is deleted.
+		expect(view.files.some((f) => f.artifact.after?.origin?.removed)).toBe(
+			false,
+		);
+	});
+
+	it("a type GitHub adds later is listed as not supported (M2)", async () => {
+		const weird = report({ number: 2, name: "Notebook" });
+		(weird as { type: string }).type = "notebook";
+		onGithub({ items: [report(), weird] });
+		const view = await pulled();
+		expect(paths(view)).toEqual(["github/perf-bot/Perf Report.md"]);
+		expect(view.github.skipped).toEqual([
+			{
+				name: "Notebook",
+				creator: "perf-bot",
+				number: 2,
+				reason: "Type not supported",
+			},
+		]);
+	});
+
+	describe("'Older versions left out' only for versions that really were not imported (M3)", () => {
+		const many = (n: number) =>
+			Array.from({ length: n }, (_, i) =>
+				version(`v${i + 1}\n`, {
+					created_at: `2026-12-15T10:${String(i).padStart(2, "0")}:00Z`,
+				}),
+			);
+		it("11 versions at once: the oldest is not read, and it says so", async () => {
+			onGithub({ items: [report({ versions: many(11) })] });
+			const view = await pulled();
+			expect(view.github.skipped.map((r) => r.reason)).toEqual([
+				"Older versions left out",
+			]);
+		});
+		it("4 first, more later: the older ones came in an earlier pull, nothing is left out", async () => {
+			onGithub({ items: [report({ versions: many(4) })] });
+			await pulled();
+			editGithub((items) => {
+				const item = items[0];
+				if (item) item.versions = many(13);
+			});
+			const view = await refreshed();
+			expect(view.github.skipped).toEqual([]);
+			expect(
+				(
+					await new ArtifactStore(
+						new RefStore(await repoOf()),
+						id,
+						view.attacher,
+					).read()
+				).map((v) => v.origin?.version),
+			).toHaveLength(13);
+		});
 	});
 });
 

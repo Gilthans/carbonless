@@ -526,7 +526,7 @@ own.
 
 Artifacts on the PR on GitHub (the author's, CI's, Copilot's) are imported on
 their own (CAR-575) and shown in Files changed beside yours, with a GitHub icon
-that links to the PR's artifacts there. They start unreviewed and count in the
+that links to that artifact there. They start unreviewed and count in the
 bar like any file; an HTML artifact is shown as its source and never run. A new
 version on GitHub appears after the next refresh. If it is deleted on GitHub,
 your copy stays, with its marks, and says "Removed on GitHub". One that is
