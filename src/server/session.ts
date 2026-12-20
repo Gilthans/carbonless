@@ -2387,12 +2387,12 @@ export class Session {
 	 * compared head, the page's defaultBase). `nothingPushed`: "since my
 	 * last pass" with nothing pushed since it. An AgentDiffRequestError for
 	 * a request it can't serve as made (an unknown patch set, a `from` not
-	 * before the head). Nothing is written.
+	 * before the head). Or a question's own view (`view`, CAR-576): its
+	 * patch set, or its head as the page shows it (#headSnapshot: that
+	 * head's own merge base, a head no patch set has too), and the patch
+	 * set its since view compares from. Nothing is written.
 	 */
-	async #agentComparison(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<{
+	async #agentComparison(c: AgentProgressRequest): Promise<{
 		target: Snapshot;
 		to: number | null;
 		since: PatchsetRecord | null;
@@ -2405,6 +2405,27 @@ export class Session {
 			if (!r) throw bad(`No patch set ${n}`);
 			return r;
 		};
+		if ("view" in c) {
+			const at = c.view.target;
+			const target =
+				"patchset" in at
+					? await this.#snapshotOf(recordOf(at.patchset))
+					: await this.#headSnapshot(checkOid(at.head));
+			const to =
+				"patchset" in at
+					? at.patchset
+					: (progress.patchsets.find((p) => p.revision === target.revision)
+							?.number ?? null);
+			if (c.view.since === null) return { target, to, since: null };
+			const since = recordOf(c.view.since);
+			if (
+				since.revision === target.revision ||
+				(to !== null && since.number >= to)
+			) {
+				throw bad(`Patch set ${since.number} isn't before the compared head`);
+			}
+			return { target, to, since };
+		}
 		// The head dot only when the PR moved past the review's head; else
 		// the review's own snapshot, as the page shows no head dot then.
 		const headMoved =
@@ -2469,10 +2490,7 @@ export class Session {
 	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
 	 * AgentDiffRequestError for a request it can't serve as made.
 	 */
-	async agentDiff(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentDiff> {
+	async agentDiff(c: AgentProgressRequest): Promise<AgentDiff> {
 		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
 		const fileLabels = (f: Snapshot["files"][number]) =>
 			f.clusters

@@ -389,10 +389,7 @@ export interface SessionFacts {
 		opts?: { carries?: boolean },
 	): Promise<SessionCoverage>;
 	/** A comparison's files and hunks for `diff` (Session.agentDiff). */
-	diff?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentDiff>;
+	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's (Session.agentPatchsets). */
@@ -435,6 +432,12 @@ export interface SessionDiff {
 		head: string;
 		from: number | null;
 		to: number | null;
+		/**
+		 * Without from/to: "message", the comparison of the question held
+		 * (its since view too), as progress reads it (CAR-576); "default"
+		 * the review's head with no question's view.
+		 */
+		source?: "message" | "default";
 	};
 	files: DiffFileOut[];
 	/** The since view: files it doesn't change (not listed). */
@@ -1914,30 +1917,49 @@ export class AgentHost {
 				? this.#seen
 				: null;
 		const review = facts.review();
-		// A review question: the comparison progress reads (#comparisonView).
-		// A review question: the very coverage read progress numbers its
-		// lines in (head and merge base), so LEFT lines match it.
-		let pinned: { head: string; base: string } | null = null;
+		// The comparison progress reads (#comparisonView): a review
+		// question's, or (CAR-576) the view a code question was asked in,
+		// a head no patch set has too. The very coverage read progress
+		// numbers its lines in (head and merge base), so LEFT lines match
+		// it, and its files.
+		let pinned: { head: string; base: string; files: string[] } | null = null;
 		const { coverage } = this.#facts();
-		if (reviewQuestion && coverage) {
-			const view = await this.#comparisonView();
+		const view = await this.#comparisonView();
+		if (coverage && (reviewQuestion || view)) {
 			pinned = await Promise.resolve()
 				// Only the commits: never the engine's carries (CAR-451).
 				.then(() => coverage(view?.target, { carries: false }))
 				.then(
 					(c) =>
 						OID.test(c.head) && OID.test(c.base)
-							? { head: c.head, base: c.base }
+							? {
+									head: c.head,
+									base: c.base,
+									files: c.view.files.map((f) => f.path),
+								}
 							: null,
 					() => null,
 				);
 		}
-		const head = pinned?.head ?? seen?.head ?? review.head.commit;
-		const mergeBase = pinned?.base ?? seen?.mergeBase ?? review.mergeBase;
-		const files = await facts.prFacts().then(
-			(p) => p.files,
-			() => null,
-		);
+		// The coverage unread: the view's own commits, as it recorded them.
+		const recorded =
+			!reviewQuestion &&
+			view &&
+			OID.test(view.right) &&
+			view.base !== undefined &&
+			OID.test(view.base)
+				? { head: view.right, base: view.base }
+				: null;
+		const head =
+			pinned?.head ?? recorded?.head ?? seen?.head ?? review.head.commit;
+		const mergeBase =
+			pinned?.base ?? recorded?.base ?? seen?.mergeBase ?? review.mergeBase;
+		const files = pinned
+			? pinned.files
+			: await facts.prFacts().then(
+					(p) => p.files,
+					() => null,
+				);
 		if (!files) {
 			throw new BadAnchorError(
 				"The PR's files can't be read now: mention the code in your reply",
@@ -2342,15 +2364,30 @@ export class AgentHost {
 		if (args.fromHunk !== undefined && args.path === undefined) {
 			throw new BadReadError("fromHunk needs a path");
 		}
+		// Without from/to: the comparison of the question held, as
+		// progress reads it (CAR-576: a head no patch set has too, which
+		// no from/to can name).
+		const requested = args.from !== undefined || args.to !== undefined;
+		const view = requested ? undefined : await this.#comparisonView();
 		let c: AgentDiff;
 		try {
-			c = await diff({
-				...(args.from !== undefined ? { from: args.from } : {}),
-				...(args.to !== undefined ? { to: args.to } : {}),
-			});
+			c = await diff(
+				view
+					? {
+							view: {
+								target: view.target,
+								since: "patchset" in view.from ? view.from.patchset : null,
+							},
+						}
+					: {
+							...(args.from !== undefined ? { from: args.from } : {}),
+							...(args.to !== undefined ? { to: args.to } : {}),
+						},
+			);
 		} catch (error) {
-			// Only the request's own faults are the agent's: the rest is ours.
-			if (error instanceof AgentDiffRequestError) {
+			// Only the request's own faults are the agent's: a stored
+			// question's view it can't serve is ours.
+			if (error instanceof AgentDiffRequestError && !view) {
 				throw new BadReadError(sanitizeThirdParty(error.message));
 			}
 			throw unavailable(sanitizeThirdParty(oneError(error)));
@@ -2435,7 +2472,13 @@ export class AgentHost {
 			});
 		}
 		return {
-			comparison: { base: c.base, head: c.head, from: c.from, to: c.to },
+			comparison: {
+				base: c.base,
+				head: c.head,
+				from: c.from,
+				to: c.to,
+				...(requested ? {} : { source: view ? "message" : "default" }),
+			},
 			...(c.nothingPushed !== undefined
 				? { nothingPushed: c.nothingPushed }
 				: {}),
@@ -2474,7 +2517,13 @@ export class AgentHost {
 			);
 		}
 		const review = facts.review();
-		const commit = args.commit ?? review.head.commit;
+		// The head of the question held (CAR-576: a head no patch set has
+		// too), else the review's.
+		const asked =
+			args.commit === undefined ? await this.#comparisonView() : undefined;
+		const commit =
+			args.commit ??
+			(asked && OID.test(asked.right) ? asked.right : review.head.commit);
 		if (!OID.test(commit)) {
 			throw new BadReadError("commit must be a full commit id");
 		}
@@ -2494,10 +2543,27 @@ export class AgentHost {
 			// (anchorFor's heads, CAR-315): a commit the agent was told. The
 			// unjoined folds' anchors keep the commits `threads` gives
 			// (joinedAnchor and orphanAnchor keep `commit`): keep them in step.
-			const stored = (await this.store.read()).map((t) => ({
+			const threads = await this.store.read();
+			const stored = threads.map((t) => ({
 				anchor: t.anchor,
 				opened: anchorOpened(t),
 			}));
+			// The comparisons the reviewer asked in (CAR-576): each message's
+			// view (its head, left side and merge base, as the page showed
+			// them: a head no patch set has too) and the heads its anchors
+			// name.
+			for (const t of threads) {
+				if (t.anchor.subject !== "review" && OID.test(t.anchor.commit)) {
+					known.add(t.anchor.commit);
+				}
+				for (const m of t.messages) {
+					const v = m.view;
+					if (!v) continue;
+					for (const oid of [v.left, v.right, v.base]) {
+						if (oid && OID.test(oid)) known.add(oid);
+					}
+				}
+			}
 			// The opening views' recorded bases (no git), then the rest read.
 			for (const { anchor, opened } of stored) {
 				if (anchor.subject === "review") continue;
@@ -2514,7 +2580,7 @@ export class AgentHost {
 		}
 		if (!known.has(commit)) {
 			throw new BadReadError(
-				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base",
+				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base; or one a question's view or anchor names",
 			);
 		}
 		if (
@@ -2877,7 +2943,16 @@ async function sessionSpanTurn(
 			(error: unknown) => ({ text: null, error: oneError(error) }),
 		),
 	]);
+	// The comparison the reviewer asked in (CAR-576): the view of their
+	// latest message, as diff, progress and file read it by default.
+	const asked = thread.messages.findLast((m) => m.by === "human")?.view;
+	const view = asked ? numberedView(asked, patchsets) : undefined;
+	const unmarked =
+		view && view.targetPatchset === undefined
+			? `The reviewer asked while viewing ${view.right}, which isn't a patch set yet (nothing marked on it): \`view\` is the comparison they saw; diff, progress and file read it by default.`
+			: undefined;
 	const notice = joinNotices([
+		unmarked,
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`
 			: undefined,
@@ -2894,11 +2969,32 @@ async function sessionSpanTurn(
 			id: thread.id,
 			anchor: told,
 		},
+		...(view ? { view } : {}),
 		messages,
 		...(notice ? { notice } : {}),
 		...(pr ? { pr } : {}),
 	});
 	return { envelope, anchored, hunk: hunk.text };
+}
+
+/**
+ * A stored view with the patch set numbers of its head and its since
+ * view's earlier side (threadEnvelope's), for a span thread's envelope.
+ */
+function numberedView(
+	view: AgentView,
+	patchsets: readonly AnchorPatchset[],
+): NonNullable<PromptCodeEnvelope["view"]> {
+	const numberOf = (head: string) =>
+		patchsets.find((p) => p.head === head)?.number;
+	const targetPatchset =
+		"patchset" in view.target ? view.target.patchset : numberOf(view.right);
+	const fromPatchset = "patchset" in view.from ? view.from.patchset : undefined;
+	return {
+		...view,
+		...(targetPatchset !== undefined ? { targetPatchset } : {}),
+		...(fromPatchset !== undefined ? { fromPatchset } : {}),
+	};
 }
 
 /**
@@ -3391,10 +3487,7 @@ export interface ReviewAgentSource {
 		resolvedFailed?: string;
 	}>;
 	/** A comparison's files and hunks for `diff`. */
-	diff?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentDiff>;
+	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's. */
