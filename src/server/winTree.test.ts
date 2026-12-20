@@ -11,11 +11,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
+import type { Tracer } from "./trace";
 import {
 	type BoundTimers,
 	killTreesSync,
 	killWindowsTree,
+	LATE_LOOKS,
 	LOOK_SCRIPT,
+	LOOK_TIMEOUT_MS,
+	type LookAnswer,
 	look,
 	type Proc,
 	parseTable,
@@ -156,6 +160,45 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 		await swept;
 		await vi.waitFor(() => {
 			expect(alive(root.pid as number)).toBe(false);
+			expect(alive(grandchild)).toBe(false);
+		});
+		expect(alive(other.pid as number)).toBe(true);
+	});
+
+	it("a first look cut at its bound (CAR-595): the root goes by its handle, and a later look takes its child and grandchild; never crb's other children", async () => {
+		const startedAt = Date.now();
+		const other = sibling();
+		// A detached root (a timed git) whose child is outside its job (as
+		// git's helpers are: git.exe has none), with a child of its own.
+		const grandchildOf = `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(HANG)}], { stdio: "ignore", windowsHide: true }); console.log(g.pid); ${HANG}`;
+		const childOf = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchildOf)}], { detached: true, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }); c.stdout.once("data", (d) => console.log(c.pid + " " + d.toString().trim())); ${HANG}`;
+		const root = spawn(process.execPath, ["-e", childOf], {
+			stdio: ["ignore", "pipe", "ignore"],
+			windowsHide: true,
+			detached: true,
+		});
+		const bornBy = Date.now();
+		strays.push(root.pid as number);
+		const [child, grandchild] = (await firstLine(root))
+			.split(" ")
+			.map(Number) as [number, number];
+		strays.push(child, grandchild);
+		let looks = 0;
+		const { swept, outcome } = killWindowsTree(
+			root,
+			{ since: startedAt, bornBy },
+			{
+				look: () => (++looks === 1 ? Promise.resolve("timeout") : look()),
+			},
+		);
+		await swept;
+		expect(await outcome).toMatchObject({
+			fallback: "late-look",
+			lookTimedOut: true,
+		});
+		await vi.waitFor(() => {
+			expect(alive(root.pid as number)).toBe(false);
+			expect(alive(child)).toBe(false);
 			expect(alive(grandchild)).toBe(false);
 		});
 		expect(alive(other.pid as number)).toBe(true);
@@ -424,20 +467,128 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		expect(terminated.sort()).toEqual([11, 12]);
 	});
 
-	it("no look to be had: the root alone, by its handle", async () => {
+	/** A tracer that keeps what its spans end with (a kill's telemetry). */
+	function spans() {
+		const ended: { name: string; attrs: Record<string, unknown> }[] = [];
+		const trace = {
+			start: (name: string) => ({
+				context: null,
+				set: () => {},
+				link: () => {},
+				end: (attrs: Record<string, unknown> = {}) =>
+					ended.push({ name, attrs }),
+			}),
+		} as unknown as Tracer;
+		return { trace, ended };
+	}
+
+	it("no look to be had: the root alone, by its handle, after LATE_LOOKS more tries; its span says so", async () => {
 		const child = fakeRoot();
 		const terminated: number[] = [];
-		const { swept } = killWindowsTree(
+		const { trace, ended } = spans();
+		let looks = 0;
+		const { swept, outcome } = killWindowsTree(
 			child as unknown as ChildProcess,
 			{ since: 1_000, bornBy: 1_005 },
 			{
-				look: () => Promise.resolve(null),
+				look: () => {
+					looks++;
+					return Promise.resolve(null);
+				},
 				terminate: (pid) => terminated.push(pid),
+				trace,
 			},
 		);
 		await swept;
 		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
 		expect(terminated).toEqual([]);
+		expect(looks).toBe(1 + LATE_LOOKS);
+		const want = {
+			fallback: "root-alone",
+			lookTimedOut: false,
+			looks: 1 + LATE_LOOKS,
+			failedLooks: 1 + LATE_LOOKS,
+			killed: 0,
+		};
+		expect(await outcome).toEqual(want);
+		expect(ended).toEqual([{ name: "kill tree", attrs: want }]);
+	});
+
+	it("a look cut at its bound (CAR-595): the root goes alone by its handle, then a later look takes the children and grandchildren it left; never a process that reused its pid, nor one older than the tree", async () => {
+		const child = fakeRoot();
+		const events: string[] = [];
+		child.kill.mockImplementation(() => {
+			events.push("root");
+			// The root's exit, at 2_000: its window ends there.
+			child.exitCode = 1;
+			child.emit("exit", 1, null);
+			return true;
+		});
+		const { trace, ended } = spans();
+		const answers: LookAnswer[] = [
+			"timeout",
+			null, // a failed late look is tried again
+			[
+				// The root is gone: its pid went to a stranger after its exit.
+				P(10, 1, Date.now() + 60_000),
+				P(11, 10, 1_200), // git-remote-https, under the dead root
+				P(12, 11, 1_300), // and what it started
+				P(13, 10, 500), // an orphan under the root's pid, older than the tree
+				P(14, 10, Date.now() + 60_100), // the stranger's child
+				P(15, 14, Date.now() + 60_200),
+			],
+			[P(10, 1, Date.now() + 60_000), P(13, 10, 500)],
+		];
+		const { outcome } = killWindowsTree(
+			child as unknown as ChildProcess,
+			{ since: 1_000, bornBy: 1_005 },
+			{
+				look: () =>
+					Promise.resolve(
+						answers.length > 0 ? (answers.shift() as LookAnswer) : [],
+					),
+				terminate: (pid) => events.push(String(pid)),
+				trace,
+			},
+		);
+		const want = {
+			fallback: "late-look",
+			lookTimedOut: true,
+			looks: 4,
+			failedLooks: 2,
+			killed: 2,
+		};
+		expect(await outcome).toEqual(want);
+		expect(events[0]).toBe("root");
+		expect(events.slice(1).sort()).toEqual(["11", "12"]);
+		expect(ended).toEqual([{ name: "kill tree", attrs: want }]);
+	});
+
+	it("a look that answers: no fallback, the root at the look; its span says so", async () => {
+		const child = fakeRoot();
+		const { trace, ended } = spans();
+		const answers: LookAnswer[] = [[P(10, 1, 1_003), P(11, 10, 1_200)], []];
+		const { outcome } = killWindowsTree(
+			child as unknown as ChildProcess,
+			{ since: 1_000, bornBy: 1_005 },
+			{
+				look: () =>
+					Promise.resolve(
+						answers.length > 0 ? (answers.shift() as LookAnswer) : [],
+					),
+				terminate: () => {},
+				trace,
+			},
+		);
+		const want = {
+			fallback: "none",
+			lookTimedOut: false,
+			looks: 2,
+			failedLooks: 0,
+			killed: 2,
+		};
+		expect(await outcome).toEqual(want);
+		expect(ended).toEqual([{ name: "kill tree", attrs: want }]);
 	});
 
 	it("treeOf: under the root since less SLACK_MS, each no earlier than its parent; a known member by its start, with its own", () => {
@@ -523,6 +674,31 @@ describe("killing a tree (any platform)", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("a look's bound is on the real clock: a test's fake one jumping past it never cuts the look short (CAR-447, CAR-595)", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		let pid = -1;
+		let settled = false;
+		const run = runBounded(process.execPath, ["-e", HANG], {
+			timeoutMs: LOOK_TIMEOUT_MS,
+			capture: true,
+			log: () => {},
+			onSpawn: (p) => {
+				pid = p;
+				strays.push(p);
+			},
+		}).then((r) => {
+			settled = true;
+			return r;
+		});
+		vi.advanceTimersByTime(10 * LOOK_TIMEOUT_MS);
+		await Promise.resolve();
+		expect(settled).toBe(false);
+		expect(pid).toBeGreaterThan(0);
+		process.kill(pid);
+		expect(await run).toMatchObject({ ok: false });
+		expect((await run).timedOut).toBeUndefined();
 	});
 
 	it.skipIf(win)("sweepOrphans does nothing off Windows", async () => {

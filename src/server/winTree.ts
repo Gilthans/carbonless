@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type Tracer, tracer } from "./trace.js";
 
 /*
  * Windows has no process groups, and a process's parent pid is never
@@ -43,8 +44,17 @@ export const SLACK_MS = 100;
 
 /** How many looks a sweep takes at most (each kills what the last missed). */
 const SWEEP_PASSES = 10;
-/** A look longer than this (a stuck WMI) is dropped. */
-const LOOK_TIMEOUT_MS = 5_000;
+/**
+ * A look longer than this (a stuck WMI) is dropped. Generous: on a slow,
+ * loaded machine PowerShell's start and the CIM query take seconds, and a
+ * kill whose look was cut left the tree's helpers running (CAR-595).
+ */
+export const LOOK_TIMEOUT_MS = 30_000;
+/**
+ * After a kill's first look failed (its root then killed alone by its
+ * handle), how many more looks may fail before its leftovers are given up.
+ */
+export const LATE_LOOKS = 3;
 /** crb's exit waits this long at most for its one look. */
 const EXIT_LOOK_MS = 3_000;
 
@@ -65,7 +75,7 @@ export interface Proc {
  */
 export const LOOK_SCRIPT = `$ErrorActionPreference = 'Stop'
 try {
-  Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 4 -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {
+  Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 25 -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {
     if ($null -ne $_.CreationDate) { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }
   }
   'END'
@@ -90,8 +100,20 @@ export function parseTable(out: string): Proc[] | null {
 	return table;
 }
 
+/**
+ * What a look answers: the table; null when it failed; "timeout" when it
+ * was cut at LOOK_TIMEOUT_MS.
+ */
+export type LookAnswer = Proc[] | null | "timeout";
+
 /** A look at every process; null when it failed or was cut. Never rejects. */
 export async function look(): Promise<Proc[] | null> {
+	const answer = await lookOrTimeout();
+	return answer === "timeout" ? null : answer;
+}
+
+/** look(), saying when it was cut. Never rejects. */
+async function lookOrTimeout(): Promise<LookAnswer> {
 	if (process.platform !== "win32") return [];
 	let self = -1;
 	const run = await runBounded("powershell", LOOK_ARGS, {
@@ -102,6 +124,7 @@ export async function look(): Promise<Proc[] | null> {
 			self = pid;
 		},
 	});
+	if (run.timedOut) return "timeout";
 	const table = run.ok ? parseTable(run.out) : null;
 	return table ? table.filter((p) => p.pid !== self) : null;
 }
@@ -235,25 +258,53 @@ function terminate(pid: number): void {
 	}
 }
 
+/** What a sweep's looks did: a kill's span records it. */
+interface SweepStats {
+	/** Whether a look answered and found nothing more of the tree. */
+	ok: boolean;
+	looks: number;
+	failedLooks: number;
+	timedOutLooks: number;
+	killed: number;
+}
+
 /**
  * Looks and kills until a look finds nothing of the tree (SWEEP_PASSES at
- * most). `kill` kills one pid (crb's own root by its handle). Resolves
- * false when a look failed. Never rejects.
+ * most). `kill` kills one pid (crb's own root by its handle). Gives up
+ * (not `ok`) at the failed look past `failures` allowed. Never rejects.
  */
 async function sweepLoop(
 	sweep: TreeSweep,
 	kill: (pid: number) => void,
-	lookAt: () => Promise<Proc[] | null> = look,
-): Promise<boolean> {
+	lookAt: () => Promise<LookAnswer> = lookOrTimeout,
+	failures = 0,
+): Promise<SweepStats> {
+	const stats: SweepStats = {
+		ok: true,
+		looks: 0,
+		failedLooks: 0,
+		timedOutLooks: 0,
+		killed: 0,
+	};
 	for (let pass = 0; pass < SWEEP_PASSES; pass++) {
-		const table = await lookAt();
-		if (!table) return false;
-		const pids = sweep.take(table, Date.now());
-		if (pids.length === 0) return true;
+		const answer = await lookAt().catch(() => null);
+		stats.looks++;
+		if (answer === null || answer === "timeout") {
+			stats.failedLooks++;
+			if (answer === "timeout") stats.timedOutLooks++;
+			if (stats.failedLooks > failures) {
+				stats.ok = false;
+				return stats;
+			}
+			continue;
+		}
+		const pids = sweep.take(answer, Date.now());
+		if (pids.length === 0) return stats;
 		for (const pid of pids) kill(pid);
+		stats.killed += pids.length;
 		sweep.killed(pids, Date.now());
 	}
-	return true;
+	return stats;
 }
 
 /** When crb spawned a process: before spawn() and once it returned. */
@@ -264,17 +315,45 @@ export interface SpawnWindow {
 
 const log = (line: string) => process.stderr.write(`${line}\n`);
 
+/** A tree kill's spans (trace.ts): a no-op unless tracing is on. */
+const traced = tracer();
+
+/**
+ * How a tree kill went, as its span ("kill tree") records it: `none`, the
+ * first look answered (the root died at it); `late-look`, it didn't (cut
+ * at LOOK_TIMEOUT_MS, or failed), so the root was killed alone by its
+ * handle and a later look swept what it left; `root-alone`, no look
+ * answered at all (LATE_LOOKS more tried).
+ */
+export type TreeKillFallback = "none" | "late-look" | "root-alone";
+
+/** What a Windows tree kill did (its span's attributes). */
+export interface TreeKillOutcome {
+	fallback: TreeKillFallback;
+	/** Whether a look was cut at its bound (LOOK_TIMEOUT_MS). */
+	lookTimedOut: boolean;
+	looks: number;
+	failedLooks: number;
+	/** Pids killed from the looks' tables (the root among them). */
+	killed: number;
+}
+
 /**
  * Kills `child`'s tree (see the top of this file). The root dies at the
  * first look (its pid checked by its start), never before one ran: killed
  * first, a Node wrapper's job takes its child with it, leaving that
- * child's own children under a pid no look finds. When no look can be had
- * (LOOK_TIMEOUT_MS at most), the root is killed by its handle alone (what
- * it started may outlive it, logged). `swept` settles once a look finds
- * nothing of the tree. A stop costs one look (about a second on a loaded
- * runner) before the tree goes. `roots`: more it starts from
+ * child's own children under a pid no look finds. A slow look is waited
+ * for (LOOK_TIMEOUT_MS: generous, CAR-595). When it still fails, the root
+ * is killed by its handle, and later looks (LATE_LOOKS may fail) sweep
+ * what it left by the same rules: its children stay under its pid, checked
+ * by their start, so one that reused the pid is never taken. Only when no
+ * look answers at all may what it started outlive it (logged). Never a
+ * `taskkill /t`: it walks parent pids alone (CAR-499), and once the root
+ * is dead it finds nothing. `swept` settles once a look finds nothing of
+ * the tree, `outcome` with it. A stop costs one look (about a second on a
+ * loaded runner) before the tree goes. `roots`: more it starts from
  * (TreeWatch.roots). `detached`: crb is on its way out (killTreesSync).
- * `look` and `terminate`: tests' fakes.
+ * `look`, `terminate` and `trace`: tests' fakes.
  */
 export function killWindowsTree(
 	child: ChildProcess,
@@ -282,17 +361,26 @@ export function killWindowsTree(
 	options: {
 		detached?: boolean;
 		roots?: TreeRoot[];
-		look?: () => Promise<Proc[] | null>;
+		look?: () => Promise<LookAnswer>;
 		terminate?: (pid: number) => void;
+		trace?: Tracer;
 	} = {},
-): { killed: boolean; swept: Promise<void> } {
-	if (child.pid === undefined || child.exitCode !== null)
-		return { killed: true, swept: Promise.resolve() };
+): {
+	killed: boolean;
+	swept: Promise<void>;
+	outcome: Promise<TreeKillOutcome | null>;
+} {
+	const done = {
+		killed: true,
+		swept: Promise.resolve(),
+		outcome: Promise.resolve(null),
+	};
+	if (child.pid === undefined || child.exitCode !== null) return done;
 	if (options.detached) {
 		killTreesSync([
 			{ child, spawned, ...(options.roots ? { roots: options.roots } : {}) },
 		]);
-		return { killed: true, swept: Promise.resolve() };
+		return done;
 	}
 	const root = child.pid;
 	const sweep = new TreeSweep(
@@ -304,18 +392,35 @@ export function killWindowsTree(
 	child.once("exit", () => sweep.ended(root, Date.now()));
 	const killRoot = () => killByHandle(child);
 	const kill = options.terminate ?? terminate;
-	const swept = sweepLoop(
-		sweep,
-		(pid) => (pid === root ? killRoot() : kill(pid)),
-		options.look,
-	).then((ok) => {
-		if (ok) return;
-		killRoot();
-		log(
-			"crb: no look at a process tree could be had: its root was killed alone",
-		);
-	});
-	return { killed: true, swept };
+	const killOne = (pid: number) => (pid === root ? killRoot() : kill(pid));
+	const span = (options.trace ?? traced).start("kill tree");
+	const outcome = (async (): Promise<TreeKillOutcome> => {
+		const first = await sweepLoop(sweep, killOne, options.look);
+		let late: SweepStats | null = null;
+		if (!first.ok) {
+			// No look in time: the root goes now (a timed git holds its
+			// clone's lock), and later looks find what it left under its pid.
+			killRoot();
+			late = await sweepLoop(sweep, killOne, options.look, LATE_LOOKS - 1);
+			log(
+				late.ok
+					? "crb: a look at a process tree failed: its root was killed first, what it left swept by a later look"
+					: "crb: no look at a process tree could be had: its root was killed alone",
+			);
+		}
+		const all = [first, ...(late ? [late] : [])];
+		const sum = (k: keyof Omit<SweepStats, "ok">) =>
+			all.reduce((n, s) => n + s[k], 0);
+		return {
+			fallback: first.ok ? "none" : late?.ok ? "late-look" : "root-alone",
+			lookTimedOut: sum("timedOutLooks") > 0,
+			looks: sum("looks"),
+			failedLooks: sum("failedLooks"),
+			killed: sum("killed"),
+		};
+	})();
+	void outcome.then((o) => span.end({ ...o }));
+	return { killed: true, swept: outcome.then(() => {}), outcome };
 }
 
 /** What each module (git, the agent) has live, for crb's exit. */
@@ -622,7 +727,7 @@ export function runBounded(
 		/** Its pid, once spawned. */
 		onSpawn?: (pid: number) => void;
 	},
-): Promise<{ ok: boolean; out: string }> {
+): Promise<{ ok: boolean; out: string; timedOut?: boolean }> {
 	const log =
 		options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 	const what = options.what ?? "the sweep for a killed process tree";
@@ -648,7 +753,7 @@ export function runBounded(
 		const timer = timers.setTimeout(() => {
 			log(`crb: ${what} was cut short after ${options.timeoutMs} ms`);
 			proc.kill();
-			resolve({ ok: false, out });
+			resolve({ ok: false, out, timedOut: true });
 		}, options.timeoutMs);
 		proc.once("error", () => {
 			timers.clearTimeout(timer);
