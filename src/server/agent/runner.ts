@@ -46,13 +46,17 @@ import type { AgentThreadFold, AgentThreadStore } from "./store.js";
 
 /**
  * A since view's hunk around an anchor (RunnerFacts.sinceHunk, CAR-590):
- * its unified diff text; `unchanged` when the since view shows none of
- * the anchored lines; `elsewhere` when the anchor is on neither of the
- * since view's commits (its head, or the earlier patch set's head).
+ * its unified diff text; `unchanged` when the since view proves the
+ * anchored lines didn't change since; `unplaced` when they can't be
+ * placed in it (another merge base, a rebase, the earlier patch set's
+ * LEFT side, a range whose ends share no hunk); `elsewhere` when the
+ * anchor is on neither of the since view's commits (its head, or the
+ * earlier patch set's head).
  */
 export type SinceHunk =
 	| { text: string }
 	| { unchanged: true }
+	| { unplaced: true }
 	| { elsewhere: true };
 
 /**
@@ -77,14 +81,13 @@ export interface RunnerFacts {
 	 * The since view's hunk around a stored line anchor, for a question
 	 * asked in a since view (CAR-590): the hunk the page shows for it in
 	 * the interdiff from patch set `view.since` to `view.target`, with the
-	 * page's line numbers (sinceAnchorHunk). `unchanged` when that since
-	 * view shows none of the anchored lines; `elsewhere` when the anchor is
-	 * on neither of its commits. Throws when it can't be read. Absent: no
-	 * since view can be read here.
+	 * page's line numbers (sinceAnchorHunk). `leftBase`: the merge base
+	 * the anchor's LEFT lines are numbered in (null: not known). Throws
+	 * when it can't be read. Absent: no since view can be read here.
 	 */
 	sinceHunk?(
 		anchor: AgentAnchor,
-		view: { target: AgentViewTarget; since: number },
+		ask: { target: AgentViewTarget; since: number; leftBase: string | null },
 	): Promise<SinceHunk>;
 	/**
 	 * `head`'s own merge base with the base branch (a checked OID): what a

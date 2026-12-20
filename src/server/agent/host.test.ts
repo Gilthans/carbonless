@@ -76,7 +76,7 @@ import type {
 	PromptCodeEnvelope,
 	PromptPatchset,
 } from "./prompt.js";
-import { type AgentDiff, AgentDiffRequestError } from "./reads.js";
+import { AgentDiffRequestError, type AgentSinceFile } from "./reads.js";
 import type { RunnerFacts } from "./runner.js";
 import { AgentThreadStore } from "./store.js";
 
@@ -509,7 +509,11 @@ describe("anchorHunk on an earlier comparison: the page's diff (CAR-53)", () => 
 describe("sinceAnchorHunk (CAR-590)", () => {
 	const H = "e".repeat(40);
 	const P = "d".repeat(40);
-	/** The since view of a.txt: PS1's line 2 changed again, base line 9 removed since, line 20 kept. */
+	const M = "c".repeat(40);
+	/**
+	 * The since view of a.txt: PS1's line 2 changed again (a line only PS1
+	 * had), base line 11 (old line 9) removed since, the rest kept.
+	 */
 	const hunks: { lines: DiffLine[] }[] = [
 		{
 			lines: [
@@ -527,103 +531,156 @@ describe("sinceAnchorHunk (CAR-590)", () => {
 			],
 		},
 	];
-	const asked: unknown[] = [];
-	const src = (over: Partial<AgentDiff> = {}) => ({
-		diff: async (c: unknown) => {
-			asked.push(c);
-			return {
-				base: P,
-				head: H,
-				mergeBase: "c".repeat(40),
-				from: 1,
-				to: null,
-				interdiff: "available" as const,
-				files: [{ index: 0, path: "a.txt", changed: true, shown: true }],
-				hunks: async () => ({ hunks }) as FileHunks,
-				...over,
-			} as AgentDiff;
-		},
+	const FIRST = ["@@ -1,3 +1,3 @@", " one", "-ps1 two", "+two again", " three"];
+	const SECOND = ["@@ -8,3 +8,2 @@", " eight", "-nine", " ten"];
+	let read: [string, string][];
+	const src = (over: Partial<AgentSinceFile> = {}) => ({
+		sinceFile: async (): Promise<AgentSinceFile> => ({
+			head: H,
+			base: P,
+			mergeBase: M,
+			sinceMergeBase: M,
+			interdiff: "available",
+			hunks: async (path, on) => {
+				read.push([path, on]);
+				return path === "a.txt" ? ({ hunks } as FileHunks) : null;
+			},
+			...over,
+		}),
+	});
+	beforeEach(() => {
+		read = [];
 	});
 	const line = (
 		commit: string,
 		side: "LEFT" | "RIGHT",
 		from: number,
 		to = from,
-		path = "a.txt",
+		startSide = side,
 	): AgentAnchor => ({
 		subject: "line",
-		path,
+		path: "a.txt",
 		commit,
 		side,
 		line: to,
-		startSide: side,
+		startSide,
 		startLine: from,
 	});
-	const view = { target: { head: H }, since: 1 };
+	const ask = { target: { head: H }, since: 1, leftBase: M };
+	const text = (...hunks: string[][]) => ({
+		text: hunks.map((h) => h.join("\n")).join("\n"),
+	});
 
-	it("finds a RIGHT line by its head number, a LEFT one by its base number and a line only the patch set had by its number there, in the page's numbers", async () => {
-		const first = [
-			"@@ -1,3 +1,3 @@",
-			" one",
-			"-ps1 two",
-			"+two again",
-			" three",
-		];
-		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 2), view)).toEqual({
-			text: first.join("\n"),
-		});
-		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 2), view)).toEqual({
-			text: first.join("\n"),
-		});
-		// Base line 11 is the since view's old line 9.
-		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 10, 11), view)).toEqual(
-			{
-				text: ["@@ -8,3 +8,2 @@", " eight", "-nine", " ten"].join("\n"),
-			},
+	it("on the head: a RIGHT line by its number there, a LEFT one by its base number, in the page's numbers", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
 		);
-		expect(asked.at(-1)).toEqual({ view });
+		// Base line 11 is the since view's old line 9.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 11), ask)).toEqual(
+			text(SECOND),
+		);
+		// A LEFT range: base 10-11 (10 isn't a removed row).
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 10, 11), ask)).toEqual(
+			text(SECOND),
+		);
+		expect(read).toEqual([
+			["a.txt", "head"],
+			["a.txt", "head"],
+			["a.txt", "head"],
+		]);
 	});
 
-	it("is unchanged for lines the since view doesn't show, a file it doesn't list and a file anchor; elsewhere for another commit", async () => {
-		// Old line 9's own number isn't its base number: not that line.
-		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 9), view)).toEqual({
+	it("a range over two since hunks gives both", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 1, 9), ask)).toEqual(
+			text(FIRST, SECOND),
+		);
+	});
+
+	it("a range from a removed line to an added one: the hunk holding both ends, each found by its own side; ends in no one hunk can't be placed", async () => {
+		// LEFT base 11 → RIGHT 9: the second hunk, never the first (which
+		// has RIGHT lines 1..9 too).
+		expect(
+			await sinceAnchorHunk(src(), line(H, "RIGHT", 11, 9, "LEFT"), ask),
+		).toEqual(text(SECOND));
+		// LEFT base 11 → RIGHT 3: no hunk holds both.
+		expect(
+			await sinceAnchorHunk(src(), line(H, "RIGHT", 11, 3, "LEFT"), ask),
+		).toEqual({ unplaced: true });
+	});
+
+	it("LEFT lines numbered in another merge base (a retarget) or an unknown one can't be placed, even where a base number matches", async () => {
+		for (const leftBase of ["f".repeat(40), null]) {
+			expect(
+				await sinceAnchorHunk(src(), line(H, "LEFT", 11), { ...ask, leftBase }),
+			).toEqual({ unplaced: true });
+		}
+	});
+
+	it("on the earlier patch set's head with no rebase: any of its lines by its number there, a kept one or one changed since", async () => {
+		// Line 2, which only PS1 had; context line 9 ("nine", removed since).
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
+		);
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 9), ask)).toEqual(
+			text(SECOND),
+		);
+		expect(read.at(-1)).toEqual(["a.txt", "earlier"]);
+		// A line kept far from any change: unchanged, proven.
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 20), ask)).toEqual({
 			unchanged: true,
 		});
-		// A LEFT line 2 of the base: the since view removes none there.
-		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 2), view)).toEqual({
-			unchanged: true,
+	});
+
+	it("on the earlier patch set's head after a rebase: only a line no base has; others can't be placed, never unchanged", async () => {
+		const rebased = src({ sinceMergeBase: "b".repeat(40) });
+		expect(await sinceAnchorHunk(rebased, line(P, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
+		);
+		for (const no of [9, 20]) {
+			expect(await sinceAnchorHunk(rebased, line(P, "RIGHT", no), ask)).toEqual(
+				{ unplaced: true },
+			);
+		}
+	});
+
+	it("the earlier patch set's LEFT side can't be placed; another commit is elsewhere", async () => {
+		expect(await sinceAnchorHunk(src(), line(P, "LEFT", 2), ask)).toEqual({
+			unplaced: true,
 		});
-		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 5), view)).toEqual({
-			unchanged: true,
-		});
 		expect(
-			await sinceAnchorHunk(src(), line(H, "RIGHT", 2, 2, "b.txt"), view),
-		).toEqual({ unchanged: true });
-		expect(
-			await sinceAnchorHunk(
-				src(),
-				{ subject: "file", path: "a.txt", commit: H },
-				view,
-			),
-		).toEqual({ unchanged: true });
-		expect(
-			await sinceAnchorHunk(src(), line("f".repeat(40), "RIGHT", 2), view),
+			await sinceAnchorHunk(src(), line("f".repeat(40), "RIGHT", 2), ask),
 		).toEqual({ elsewhere: true });
-		// The earlier patch set's LEFT side is none of the since view's.
-		expect(await sinceAnchorHunk(src(), line(P, "LEFT", 2), view)).toEqual({
-			elsewhere: true,
+	});
+
+	it("unchanged on the head where the since view shows none of the lines or not the file; a file it has no file for on the earlier head can't be placed", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 5), ask)).toEqual({
+			unchanged: true,
+		});
+		// Old line 9's own number isn't its base number: not that line.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 9), ask)).toEqual({
+			unchanged: true,
+		});
+		const other = (commit: string) => ({
+			...line(commit, "RIGHT", 2),
+			path: "b.txt",
+		});
+		expect(await sinceAnchorHunk(src(), other(H), ask)).toEqual({
+			unchanged: true,
+		});
+		expect(await sinceAnchorHunk(src(), other(P), ask)).toEqual({
+			unplaced: true,
 		});
 	});
 
-	it("throws when the since view can't be read: no diff, the engine failed", async () => {
-		await expect(
-			sinceAnchorHunk({}, line(H, "RIGHT", 2), view),
-		).rejects.toThrow("only the full diff");
+	it("throws when the since view can't be read: no source, the engine failed", async () => {
+		await expect(sinceAnchorHunk({}, line(H, "RIGHT", 2), ask)).rejects.toThrow(
+			"only the full diff",
+		);
 		await expect(
 			sinceAnchorHunk(
 				src({ interdiff: "unavailable" }),
 				line(H, "RIGHT", 2),
-				view,
+				ask,
 			),
 		).rejects.toThrow("since patch set 1");
 	});
@@ -2591,7 +2648,10 @@ describe("AgentHost with a session joined through MCP", () => {
 			const { token, x, q } = await ask(sinceView);
 			expect(q?.hunk).toBe(SINCE);
 			expect(noticeOf(q)).not.toContain("full diff's");
-			expect(calls).toEqual([[lineSpan, { target: { head: E }, since: 1 }]]);
+			// A RIGHT-only anchor has no LEFT lines to number.
+			expect(calls).toEqual([
+				[lineSpan, { target: { head: E }, since: 1, leftBase: null }],
+			]);
 			await host.sessionReply(token, {
 				thread: x.id,
 				replyTo: q?.replyTo as string,
@@ -2642,6 +2702,59 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(noticeOf(q)).toContain(
 				"What changed since patch set 1 can't be read now (the engine failed): `hunk` is the full diff's",
 			);
+		});
+
+		it("lines that can't be placed in the since view: the full diff's hunk, and a neutral line says so (never that they didn't change)", async () => {
+			sinceHunkOf = async () => ({ unplaced: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`These lines can't be placed in the since view from patch set 1 that the reviewer asked in: \`hunk\` is the full diff's (${C}..${E}) instead.`,
+			);
+			expect(noticeOf(q)).not.toContain("didn't change");
+		});
+
+		it("a LEFT end is read with the merge base its lines are numbered in: the view's, a mixed range's too", async () => {
+			const left: AgentSpanAnchor = {
+				...lineSpan,
+				side: "LEFT",
+				startSide: "LEFT",
+			};
+			const { token, x, q } = await ask(sinceView, left);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: C });
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+			const mixed = await host.open({
+				clientId: "s-mixed",
+				text: "Why?",
+				span: { ...lineSpan, startSide: "LEFT" },
+				view: sinceView,
+			});
+			const q2 = await host.sessionNext(token);
+			expect(q2?.thread).toBe(mixed.id);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: C });
+		});
+
+		it("a conversation opened in a since view recorded before CAR-276 (no base): its LEFT lines' merge base is unknown", async () => {
+			const opened = await store.open({
+				anchor: { ...lineSpan, side: "LEFT", startSide: "LEFT" },
+				text: "Why?",
+				by: "human",
+				clientId: "old",
+				view: {
+					target: { head: E },
+					from: { patchset: 1 },
+					left: "d".repeat(40),
+					right: E,
+				},
+			});
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(opened.id);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: null });
 		});
 
 		it("a file anchor: no since view read, no notice", async () => {

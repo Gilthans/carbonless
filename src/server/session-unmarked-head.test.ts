@@ -409,25 +409,36 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 				" line 4",
 				" line 5",
 			];
+			const since28 = [
+				"@@ -25,6 +25,5 @@",
+				" line 25",
+				" line 26 changed",
+				" line 27",
+				"-line 28",
+				" line 29",
+				" line 30",
+			];
 			const asks = [
 				// An added line, and a range over it.
 				{ span: line(h2, "RIGHT", 2), hunk: sinceLine2 },
 				{ span: line(h2, "RIGHT", 1, 3), hunk: sinceLine2 },
-				// A base line removed since, by its base number.
+				// A base line removed since, by its base number, and a LEFT
+				// range ending on it.
+				{ span: line(h2, "LEFT", 28), hunk: since28 },
+				{ span: line(h2, "LEFT", 27, 28), hunk: since28 },
+				// From the removed line to the next added-side row (RIGHT 28,
+				// "line 29"): its own hunk, never line 2's.
 				{
-					span: line(h2, "LEFT", 28),
-					hunk: [
-						"@@ -25,6 +25,5 @@",
-						" line 25",
-						" line 26 changed",
-						" line 27",
-						"-line 28",
-						" line 29",
-						" line 30",
-					],
+					span: { ...line(h2, "RIGHT", 28), startSide: "LEFT" as const },
+					hunk: since28,
 				},
 				// A line only patch set 1 had, on its commit (CAR-233).
 				{ span: line(h1, "RIGHT", 2), hunk: sinceLine2 },
+				// A line patch set 1 kept that H2 removes, on H1: by its
+				// number there when no rebase is between them.
+				...(how === "rebase"
+					? []
+					: [{ span: line(h1, "RIGHT", 28), hunk: since28 }]),
 			];
 			const before = where(s);
 			for (const [i, ask] of asks.entries()) {
@@ -457,6 +468,37 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 						text: "Because.",
 					});
 				}
+			}
+			// Lines the since view can't place: the earlier head's LEFT
+			// side, and after a rebase a line patch set 1 kept: the full
+			// diff's hunk, said neutrally (never "didn't change").
+			const unplaced = [
+				{ span: line(h1, "LEFT", 26), has: "-line 26\n+line 26 changed" },
+				...(how === "rebase"
+					? [{ span: line(h1, "RIGHT", 28), has: "+line 26 changed" }]
+					: []),
+			];
+			for (const [i, u] of unplaced.entries()) {
+				const x = await host.open({
+					clientId: `unplaced-${i}`,
+					text: "Why?",
+					span: u.span,
+					view,
+				});
+				const q = await host.sessionNext(token);
+				expect(q?.thread).toBe(x.id);
+				const notice =
+					(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+				expect(notice).toContain(
+					"These lines can't be placed in the since view from patch set 1",
+				);
+				expect(notice).not.toContain("didn't change");
+				expect(q?.hunk).toContain(u.has);
+				await host.sessionReply(token, {
+					thread: x.id,
+					replyTo: q?.replyTo as string,
+					text: "Because.",
+				});
 			}
 			// Base line 26, which patch set 1 changed and nothing changed
 			// since: the full diff's hunk, and the notice says so.
