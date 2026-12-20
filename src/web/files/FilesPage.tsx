@@ -79,7 +79,7 @@ import {
 } from "../chapters/pageView";
 import type { RunStart } from "../chapters/partRuns";
 import { Strip } from "../chapters/Strip";
-import { useChapters } from "../chapters/useChapters";
+import { chaptersSince, useChapters } from "../chapters/useChapters";
 import { usePage } from "../chapters/usePage";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
@@ -1111,21 +1111,15 @@ export function FilesPage() {
 	const chapters = useChapters({
 		target: comparison.target,
 		data,
-		since:
-			sinceView.since === null
-				? null
-				: {
-						from: sinceView.since,
-						to: viewedNumber(comparison.viewing, session),
-						answer: sinceView.answer,
-						failed: sinceView.error !== null,
-					},
+		since: chaptersSince(sinceView, viewedNumber(comparison.viewing, session)),
 	});
 	// With the switch off the address's chapter is neither read nor written.
 	const choice = usePage(chapters, active && chapters.kind !== "off");
 	// The since view (CAR-538) has the strip alone so far: its page is All,
 	// the address's chapter kept and current in the strip.
-	const inSince = sinceView.since !== null;
+	// A since view the engine is never asked for shows the full diff, and so
+	// does the strip.
+	const inSince = sinceView.since !== null && sinceView.asked;
 	const model = chapters.kind === "ready" && !inSince ? chapters.model : null;
 	// A chapter named while its split is on its way: the page waits (a
 	// skeleton), never All's files nor an empty page (principle 8).
@@ -3114,6 +3108,14 @@ export function FilesPage() {
 	// The chapter list opens under what opened it: the chip, or the strip's
 	// list button (the foot's All chapters opens it under the chip).
 	const [listOpen, setListOpen] = useState<"chip" | "strip" | null>(null);
+	// The since view has no chapter list yet (its strip has no list button):
+	// a list open on the full diff closes when the view changes, never
+	// opening again by itself on the way back.
+	const [listIn, setListIn] = useState(inSince);
+	if (listIn !== inSince) {
+		setListIn(inSince);
+		setListOpen(null);
+	}
 	const openList = useCallback(() => setListOpen("chip"), []);
 	const openStripList = useCallback(() => setListOpen("strip"), []);
 	const { go } = choice;
@@ -3402,7 +3404,9 @@ export function FilesPage() {
 												// FindSlot), pushing it down by its own height; sticks there
 												// (typing and stepping never move it), the stack under it.
 												// A phone's takes the header's place.
-												<FindFloat wide={choice.page !== null}>
+												// The page shown: a chapter's (or its skeleton, so the
+												// box keeps its width when it lands), never All.
+												<FindFloat wide={page !== null || pageWaits}>
 													<FindBar
 														term={find.state.term}
 														onTerm={findState.setTerm}
@@ -3434,7 +3438,7 @@ export function FilesPage() {
 													page={inSince ? choice.page : page}
 													unit={unit}
 													onPage={(to) => choice.go(to)}
-													onList={openStripList}
+													onList={inSince ? undefined : openStripList}
 													all={viewProgress ?? undefined}
 													ignoreWs={ignoreWs}
 												/>

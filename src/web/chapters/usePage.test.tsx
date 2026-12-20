@@ -266,13 +266,12 @@ describe("usePage", () => {
 		expect(router.history.length).toBe(before + 1);
 	});
 
-	it("with the switch off, no split, or the since view, the address keeps chapter and the page is All", async () => {
+	it("with the switch off, no split, or a failed read, the address keeps chapter and the page is All", async () => {
 		for (const chapters of [
 			{ kind: "off" },
 			{ kind: "none", splitting: false },
-			{ kind: "since" },
 			{ kind: "failed", retry: () => {} },
-		] as ChaptersState[]) {
+		] satisfies ChaptersState[]) {
 			const router = await setup(`/r/RV1/files?chapter=${A}`, chapters);
 			expect(page()).toEqual({ page: null, section: null, gone: false });
 			expect(chapterIn(router)).toBe(A);

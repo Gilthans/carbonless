@@ -56,8 +56,8 @@ export function Strip(props: {
 	page: string | null;
 	unit: Unit;
 	onPage: (page: string | null) => void;
-	/** Opens the chapter list. */
-	onList: () => void;
+	/** Opens the chapter list; absent where there is none yet (the since view): no list button. */
+	onList?: () => void;
 	/** The since view: All's progress, as the bar counts it. */
 	all?: Progress;
 	/** "Ignore whitespace", as the bar counts. */
@@ -141,20 +141,24 @@ export function Strip(props: {
 			data-state="ready"
 			className={ROW}
 		>
-			<Tooltip content="All chapters" describe={false}>
-				{(trigger) => (
-					<button
-						type="button"
-						{...trigger}
-						aria-label="All chapters"
-						aria-haspopup="dialog"
-						onClick={props.onList}
-						className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-					>
-						<BookIcon aria-hidden />
-					</button>
-				)}
-			</Tooltip>
+			{props.onList ? (
+				<Tooltip content="All chapters" describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label="All chapters"
+							aria-haspopup="dialog"
+							onClick={props.onList}
+							className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+						>
+							<BookIcon aria-hidden />
+						</button>
+					)}
+				</Tooltip>
+			) : (
+				<Book />
+			)}
 			<Item
 				name={
 					since
@@ -360,7 +364,8 @@ function sinceLook(
 			...(left > 0 ? { count: left, countNew: true } : {}),
 		};
 	}
-	if (since.state(item.id) === "none") {
+	// Nothing new, or only whitespace with Ignore whitespace on: nothing to read.
+	if (since.state(item.id) === "none" || item.progress.clusters.total === 0) {
 		const none = `nothing new since PS${at.from}`;
 		return {
 			name: `${name}, ${none}`,

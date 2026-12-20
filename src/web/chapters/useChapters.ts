@@ -37,6 +37,30 @@ export type ChaptersState =
 			comparedFailed?: () => void;
 	  };
 
+/**
+ * The since view as useChapters takes it, from the page's useSince: null
+ * when the comparison isn't a since view, or names one the engine is
+ * never asked for (a base at or after the viewed patch set): the page
+ * shows the viewed snapshot's full diff there, and so does the strip.
+ */
+export function chaptersSince(
+	view: {
+		since: number | null;
+		asked: boolean;
+		answer: RereviewAnswer | null;
+		error: unknown;
+	},
+	to: number,
+): ChaptersSince | null {
+	if (view.since === null || !view.asked) return null;
+	return {
+		from: view.since,
+		to,
+		answer: view.answer,
+		failed: view.error !== null,
+	};
+}
+
 /** The since view, as useChapters reads it. */
 export interface ChaptersSince {
 	/** The compared patch set. */
@@ -90,20 +114,28 @@ export function useChapters(view: {
 		[split, files],
 	);
 	// The since view (CAR-538): the compared patch set's split, read only
-	// once the answer places something by it.
-	const answer = view.since?.answer ?? null;
+	// once the answer places something by it. An answer over another
+	// snapshot than the one viewed is no answer yet.
 	const data = view.data;
+	const given = view.since?.answer ?? null;
+	const answer =
+		given && data && given.toRevision === data.revision ? given : null;
 	const needed =
 		enabled &&
 		split != null &&
 		answer !== null &&
 		data !== undefined &&
 		needsCompared(answer, data);
+	// Keyed by the compared patch set and the chapters ref's tip, not by
+	// the viewed snapshot: viewing another patch set or head never reads it
+	// again. The tip stays in the key because an ended patch set's split can
+	// still change: a push back to its commit makes it the head again (the
+	// server reuses the patch set of a known snapshot), and writes land on it.
 	const comparedRead = useQuery({
 		...chaptersQuery(
 			{ kind: "patchset", number: view.since?.from ?? 0 },
 			rev,
-			data?.revision ?? "",
+			"",
 		),
 		enabled: needed,
 	});

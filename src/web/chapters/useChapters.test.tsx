@@ -25,6 +25,7 @@ import { Strip } from "./Strip";
 import {
 	type ChaptersSince,
 	type ChaptersState,
+	chaptersSince,
 	useChapters,
 } from "./useChapters";
 
@@ -524,6 +525,65 @@ describe("useChapters", () => {
 			await waitFor(() => expect(result.current.kind).toBe("ready"));
 			expect((result.current as Ready).since?.state(ID("ch"))).toBeDefined();
 			expect(seen).not.toContain("none");
+		});
+
+		it("an answer over another snapshot than the viewed one is loading, never counted", async () => {
+			const stale = { ...NEW, toRevision: "r0" };
+			const { result, rerender } = setup({
+				target: current,
+				data,
+				since: since(stale),
+			});
+			await waitFor(() => expect(calls).toHaveLength(1));
+			act(() => calls[0]?.release({ split: SPLIT }));
+			await act(async () => {});
+			expect(result.current.kind).toBe("loading");
+			rerender({ target: current, data, since: since(NEW) });
+			await waitFor(() => expect(result.current.kind).toBe("ready"));
+		});
+
+		it("the compared split is read once per patch set: another viewed snapshot doesn't read it again", async () => {
+			const { result, rerender } = setup({
+				target: current,
+				data,
+				since: since(GONE),
+			});
+			await waitFor(() => expect(calls).toHaveLength(1));
+			act(() => calls[0]?.release({ split: SPLIT }));
+			await waitFor(() => expect(calls).toHaveLength(2));
+			act(() => calls[1]?.release({ split: SPLIT }));
+			await waitFor(() => expect(result.current.kind).toBe("ready"));
+			// A push: the same tip, another viewed snapshot.
+			const pushed = review({ rev: "a", split: true }, "r2");
+			rerender({
+				target: current,
+				data: pushed,
+				since: since({ ...GONE, toRevision: "r2" }),
+			});
+			await waitFor(() => expect(calls).toHaveLength(3));
+			expect(calls[2]?.url).toBe("/api/chapters");
+			act(() => calls[2]?.release({ split: withRevision(SPLIT, "r2") }));
+			await waitFor(() => expect(result.current.kind).toBe("ready"));
+			await act(async () => {});
+			expect(calls.filter((c) => c.url.includes("patchset="))).toHaveLength(1);
+		});
+
+		it("chaptersSince: a since view the engine is never asked for is the full diff's (null)", () => {
+			const at = { answer: null, error: null };
+			expect(chaptersSince({ since: null, asked: true, ...at }, 2)).toBeNull();
+			expect(chaptersSince({ since: 2, asked: false, ...at }, 2)).toBeNull();
+			expect(chaptersSince({ since: 1, asked: true, ...at }, 2)).toEqual({
+				from: 1,
+				to: 2,
+				answer: null,
+				failed: false,
+			});
+			expect(
+				chaptersSince(
+					{ since: 1, asked: true, answer: null, error: new Error("x") },
+					2,
+				)?.failed,
+			).toBe(true);
 		});
 
 		it("a failed compared split is ready with the pieces Unplaced, and retry asks again", async () => {

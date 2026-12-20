@@ -275,15 +275,19 @@ describe("Strip", () => {
 			within(screen.getByTestId("chapter-strip"))
 				.getAllByRole("button")
 				.map((b) => b.getAttribute("aria-label"));
-		const showSince = (state: ChaptersState, page: string | null = null) =>
+		const showSince = (
+			state: ChaptersState,
+			page: string | null = null,
+			ignoreWs = false,
+		) =>
 			render(
 				<Strip
 					state={state}
 					page={page}
 					unit="lines"
 					onPage={vi.fn()}
-					onList={vi.fn()}
 					all={prog(10)}
+					ignoreWs={ignoreWs}
 				/>,
 			);
 
@@ -295,7 +299,6 @@ describe("Strip", () => {
 				}),
 			);
 			expect(names()).toEqual([
-				"All chapters",
 				"All, 10 lines to read",
 				"1 Routes, 7 lines to read",
 				"2 Panel, nothing new since PS1",
@@ -426,6 +429,46 @@ describe("Strip", () => {
 				screen.getAllByTestId("chapter-strip-item")[1] as HTMLElement,
 			);
 			expect(document.querySelector("img")).toBeNull();
+		});
+
+		it("has no chapter list button yet: never a dead press", () => {
+			showSince(sinceState({ [CH1]: { progress: prog(7) } }));
+			expect(screen.queryByRole("button", { name: "All chapters" })).toBeNull();
+			// The book stays, as a picture: the row doesn't shift.
+			expect(screen.getByTestId("chapter-strip").firstElementChild).toHaveClass(
+				"w-10",
+			);
+		});
+
+		it("with Ignore whitespace on, a chapter whose new lines are whitespace alone reads nothing new; off, its count is back", () => {
+			const ws = {
+				progress: (id: string, _u: unknown, ignoreWs: boolean) =>
+					id === CH1 && !ignoreWs ? prog(2) : prog(0),
+				state: (id: string) => (id === CH1 ? "new" : "none"),
+				emptied: () => false,
+			} as unknown as SinceModel;
+			const view = showSince(sinceState({}, { since: ws }), null, true);
+			const ch1 = () => screen.getAllByTestId("chapter-strip-item")[0];
+			expect(names()).toContain("1 Routes, nothing new since PS1");
+			expect(ch1()).toHaveAttribute("data-dim", "true");
+			expect(ch1()).not.toHaveAttribute("data-done");
+			expect(
+				within(ch1() as HTMLElement).queryByTestId("chapter-strip-count"),
+			).toBeNull();
+			view.rerender(
+				<Strip
+					state={sinceState({}, { since: ws })}
+					page={null}
+					unit="lines"
+					onPage={vi.fn()}
+					all={prog(10)}
+					ignoreWs={false}
+				/>,
+			);
+			expect(names()).toContain("1 Routes, 2 lines to read");
+			expect(
+				within(ch1() as HTMLElement).getByTestId("chapter-strip-count"),
+			).toHaveTextContent("2");
 		});
 
 		it("the failed answer: the error without Retry", () => {

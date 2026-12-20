@@ -297,32 +297,71 @@ test("with the switch off the since view reads no chapters and has no strip", as
 	expect(reads).toBe(0);
 });
 
-test("on a phone the since strip scrolls inside itself, its items 40 px tall, and the page never sideways", async ({
+test("on a phone the since strip, wider than the screen, scrolls inside itself, its items 40 px tall, the page never sideways; its tips show on a tap", async ({
 	page,
 	pr,
 	agentCrb,
+	expectConsoleError,
 }) => {
 	test.skip(test.info().project.name !== "phone", "the phone's layout");
+	expectConsoleError(/status of 500/);
 	await page.setViewportSize({ width: 360, height: 740 });
-	await sinceOf({ page, pr, agentCrb }, TAKE_BACK);
-	await expect(chapterItem(page, 2)).toHaveAccessibleName(
-		/^2 Gamma, PS2 removed its lines/,
-		GIT_WAIT,
-	);
+	// The compared split fails: Unplaced, the icon and Retry widen the row.
+	await sinceOf({ page, pr, agentCrb }, TAKE_BACK, {
+		before: () =>
+			page.route(COMPARED, (route) =>
+				route.fulfill({ status: 500, body: '{"error":"boom"}' }),
+			),
+	});
+	const failed = strip(page).getByTestId("chapter-strip-compared-failed");
+	await expect(failed).toBeVisible(GIT_WAIT);
 	await expectNoPageOverflow(page);
 	for (const item of await strip(page).getByRole("button").all()) {
 		const box = await item.boundingBox();
 		expect(box?.height).toBeGreaterThanOrEqual(40);
 		expect(box?.width).toBeGreaterThanOrEqual(40);
 	}
-	await strip(page).evaluate((el) => {
+	const row = strip(page);
+	expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+		true,
+	);
+	await row.evaluate((el) => {
 		el.scrollLeft = el.scrollWidth;
 	});
+	expect(await row.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
 	expect(await page.evaluate(() => window.scrollX)).toBe(0);
+	const tip = page.locator('[role="tooltip"]:not([hidden])');
+	// The failed compared split's icon says why on a tap.
+	await failed.tap();
+	await expect(tip).toContainText("PS1's chapters couldn't be read");
 	// The tip of a dimmed chapter is reachable on touch.
 	await chapterItem(page, 2).tap();
-	await expect(page.locator('[role="tooltip"]:not([hidden])')).toContainText(
-		"PS2 removed its lines",
-	);
+	await expect(tip).toContainText("PS2 removed its lines");
 	await expectNoPageOverflow(page);
+});
+
+test("the since view's strip has no chapter list button; on the full diff the list is closed until asked", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, PUSH);
+	await expect(chapterItem(page, 1)).toHaveAccessibleName(
+		"1 Core, 2 lines to read",
+		GIT_WAIT,
+	);
+	await expect(
+		strip(page).getByRole("button", { name: "All chapters" }),
+	).toHaveCount(0);
+	// The full diff, in the page: the strip's list stays closed.
+	await page.getByTestId("ps-dot-branch").click();
+	await page
+		.getByRole("dialog", { name: /details/ })
+		.getByRole("button", { name: "Comparison Base" })
+		.click();
+	const list = strip(page).getByRole("button", { name: "All chapters" });
+	await expect(list).toBeVisible(GIT_WAIT);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await list.click();
+	await expect(page.getByRole("dialog")).toHaveCount(1);
 });
