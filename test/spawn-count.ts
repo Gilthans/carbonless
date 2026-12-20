@@ -14,6 +14,7 @@ import { ghRunning } from "../src/server/gh";
 import { gitChildren } from "../src/server/git";
 import { HomeService } from "../src/server/home/homeService";
 import { SessionRegistry } from "../src/server/registry";
+import { headReuseClock } from "../src/server/session";
 import { onSpawn, type SpawnNote } from "../src/server/spawnWatch";
 import type { ReviewView, SessionInfo } from "../src/shared/types";
 import { prView, reviewThread, threadComment } from "./fake-gh/scenario";
@@ -379,6 +380,12 @@ export async function measureOpen(
 	const cacheA = process.env.XDG_CACHE_HOME as string;
 	const stateA = process.env.XDG_STATE_HOME as string;
 	const fresh = mkdtempSync(join(tmpdir(), "crb-scale-first-"));
+	// The page's first head check comes right after the open, so it reuses
+	// the open's read (HEAD_REUSE_MS). Held still here: on a loaded machine
+	// the reads before it can take longer than the window, and "/head" would
+	// then count a read of its own (CAR-577).
+	const reuseNow = headReuseClock.now;
+	headReuseClock.now = () => 0;
 	try {
 		// A started review: marks on each of the three patch sets.
 		fx.pointAt(h1);
@@ -446,6 +453,7 @@ export async function measureOpen(
 		await server.stop();
 		return { first, restart, reload };
 	} finally {
+		headReuseClock.now = reuseNow;
 		process.env.XDG_CACHE_HOME = cacheA;
 		process.env.XDG_STATE_HOME = stateA;
 		await fx.cleanup();
