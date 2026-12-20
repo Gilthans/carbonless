@@ -4,7 +4,8 @@
  * On a chapter's page: the flask for a test, and for a cut file the
  * scissors with its other chapters' numbers, each opening that chapter.
  * On All: the file's chapters, Unplaced in the warning colour, each
- * opening it.
+ * opening it. In the since view (CAR-538, with `since`): the chapters
+ * that hold something new in the file, each opening its since page.
  */
 import { AlertIcon, BeakerIcon } from "@primer/octicons-react";
 import type { Progress } from "../../shared/types";
@@ -13,6 +14,7 @@ import { ScissorsIcon } from "../ScissorsIcon";
 import { Tooltip } from "../Tooltip";
 import { type FilePart, type SplitModel, UNPLACED } from "./model";
 import { chapterName, count, findChapter, progressWords, warns } from "./names";
+import type { SinceModel } from "./sinceModel";
 
 const CHIP =
 	"inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full border px-1.5 text-[11px] leading-none whitespace-nowrap hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10";
@@ -26,8 +28,10 @@ export function FileChapterChips(props: {
 	/** A page, and the section to scroll to when the chapter is a subchapter. */
 	onPage: (page: string, section?: string) => void;
 	unit?: Unit;
+	/** The since view's model: All's chips name the chapters of what is new. */
+	since?: SinceModel;
 }) {
-	const { part, model } = props;
+	const { part, model, since } = props;
 	const unit = props.unit ?? "lines";
 	const open = (id: string) => {
 		const page = model.pageOf(id);
@@ -38,7 +42,10 @@ export function FileChapterChips(props: {
 		const chapter = id === UNPLACED ? null : (findChapter(model, id) ?? null);
 		if (id !== UNPLACED && !chapter) return null;
 		const name = chapterName(chapter);
-		const words = progressWords(progressOf(model, id), unit);
+		const words = progressWords(
+			since ? since.progress(id, unit, false) : progressOf(model, id),
+			unit,
+		);
 		const warn = warns(id);
 		return (
 			<Tooltip key={id} content={tip} describe={false}>
@@ -118,7 +125,15 @@ export function FileChapterChips(props: {
 			</span>
 		);
 	}
-	const parts = model.partsOf(props.index);
+	const parts = since
+		? since
+				.partsOf(props.index)
+				.filter((p) => p.units.length > 0)
+				.map((p) => ({
+					chapter: p.chapter,
+					lines: p.units.reduce((n, u) => n + u.lines, 0),
+				}))
+		: model.partsOf(props.index);
 	if (parts.length === 0) return null;
 	return (
 		<span data-testid="file-chapter-chips" className="flex items-center gap-1">

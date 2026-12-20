@@ -313,7 +313,7 @@ test.describe("on crb's own serve", () => {
 		});
 	}
 
-	test("the since view of a pushed head: the strip counts what is new in each chapter (CAR-538); a chapter picked stays in the address, the page All until its since page lands", async ({
+	test("the since view of a pushed head: the strip counts what is new in each chapter (CAR-538); All's files carry their chapters' chips; a chapter picked opens its since page", async ({
 		page,
 		pr,
 		agentCrb,
@@ -340,16 +340,17 @@ test.describe("on crb's own serve", () => {
 		).toHaveCount(0);
 		await expect(chip(page)).toHaveCount(0);
 		await expect(page.getByTestId("chapter-card")).toHaveCount(0);
-		await expect(page.getByTestId("file-chapter-chips")).toHaveCount(0);
-		await expect(page.getByTestId("chapter-run-chip")).toHaveCount(0);
+		// All's files with something new carry their chapters' chips.
+		await expect(
+			fileSection(page, "src/e.ts").getByTestId("file-chapter-chip"),
+		).toHaveAccessibleName(/^Unplaced, /);
 		// A chapter picked: in the address and current in the strip; the
-		// page stays All (the since page is the next step's).
+		// page is its since page.
 		await chapterItem(page, 1).click();
 		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
 		await expect(chapterItem(page, 1)).toHaveAttribute("aria-current", "page");
-		await expect(fileSection(page, "src/e.ts")).toBeVisible();
-		await expect(fileSection(page, "src/d.ts")).toBeVisible();
-		await expect(page.getByTestId("chapter-card")).toHaveCount(0);
+		await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+		await expect(fileSection(page, "src/e.ts")).toHaveCount(0);
 		// The full diff of the same head opens on that chapter's page.
 		await open(`?head=${head}&from=branch&chapter=${core}`);
 		await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/, GIT_WAIT);

@@ -260,7 +260,7 @@ function Book() {
 }
 
 /** How a page's item reads: its name, tip, count and whether it is dimmed. */
-interface Look {
+export interface Look {
 	name: string;
 	tip: string;
 	done: boolean;
@@ -314,6 +314,32 @@ function fullLook(item: PageItem, unit: Unit): Look {
 /** "7 lines to read". */
 const toRead = (n: number, unit: Unit): string =>
 	`${count(n)} ${unitWord(unit, n)} to read`;
+
+/**
+ * The since view's pages as the strip shows them (CAR-538), each with its
+ * look (new, nothing new, emptied, failed): the chapter list's rows too.
+ * Unplaced only when it holds something new, or the compared split failed.
+ */
+export function sinceRows(
+	model: SplitModel,
+	since: SinceModel,
+	at: { from: number; to: number },
+	unit: Unit,
+	ignoreWs: boolean,
+	comparedFailed: boolean,
+): { item: PageItem; look: Look }[] {
+	return sinceItems(model, since, unit, ignoreWs)
+		.filter(
+			(item) =>
+				item.id !== UNPLACED ||
+				item.progress.clusters.total > 0 ||
+				comparedFailed,
+		)
+		.map((item) => ({
+			item,
+			look: sinceLook(item, since, at, unit, comparedFailed),
+		}));
+}
 
 /** The since view's pages (CAR-538): the strip's chapters, with what is new in each. */
 function sinceItems(

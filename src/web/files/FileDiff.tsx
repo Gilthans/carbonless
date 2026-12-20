@@ -659,6 +659,8 @@ export function FileDiff(props: {
 	 * lines of the file, as step 2's card counts them), not the file's.
 	 */
 	sinceCount?: { additions: number; deletions: number };
+	/** All in the since view with a split (CAR-538): a since piece's chapters (DiffBody's). */
+	sinceChaptersOf?: (piece: number) => readonly string[];
 	/** With `part`, or on All for a cut file (its run chips): a changed row's chapter (DiffBody's). */
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 	/** With `chapterOf`: a chapter's number and title (DiffBody's). */
@@ -1818,6 +1820,7 @@ export function FileDiff(props: {
 				part={part}
 				sincePart={sinceCard}
 				sinceParts={props.sinceParts}
+				sinceChaptersOf={props.sinceChaptersOf}
 				chapterOf={props.chapterOf}
 				chapterLabel={props.chapterLabel}
 				onChapter={props.onChapter}

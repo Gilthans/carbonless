@@ -79,7 +79,7 @@ import {
 	partLeft,
 } from "../chapters/pageView";
 import type { RunStart } from "../chapters/partRuns";
-import { ComparedFailed, Strip } from "../chapters/Strip";
+import { ComparedFailed, Strip, sinceRows } from "../chapters/Strip";
 import type { SincePart } from "../chapters/sinceModel";
 import { chaptersSince, useChapters } from "../chapters/useChapters";
 import { usePage } from "../chapters/usePage";
@@ -3315,6 +3315,11 @@ export function FilesPage() {
 						: undefined
 				}
 				sinceCount={sinceCountOf(file.index, sincePart)}
+				sinceChaptersOf={
+					sinceChapters && !sincePart
+						? (k) => sinceChapters.since.chapterOfPiece(file.index, k)
+						: undefined
+				}
 				// A part, or on All a file cut between chapters (its run chips).
 				chapterOf={
 					part || (model && model.partsOf(file.index).length > 1)
@@ -3330,6 +3335,22 @@ export function FilesPage() {
 							part={part}
 							model={model}
 							// The scissors: that chapter's page, on the file's card.
+							onPage={(to, section) =>
+								go(to, {
+									...(section ? { section } : {}),
+									landing: { path: file.path },
+								})
+							}
+							unit={unit}
+						/>
+					) : sinceChapters && !sincePart ? (
+						// All in the since view (CAR-538): the chapters of what is
+						// new in the file, each opening its since page.
+						<FileChapterChips
+							index={file.index}
+							part={null}
+							model={sinceChapters.model}
+							since={sinceChapters.since}
 							onPage={(to, section) =>
 								go(to, {
 									...(section ? { section } : {}),
@@ -3485,7 +3506,7 @@ export function FilesPage() {
 	const sections = model && page !== null ? pageSections(model, page) : [];
 	// The top card counts the whole page (its size, as its progress).
 	const pageParts = model && page !== null ? partsOfPage(model, page) : [];
-	const chapterList = model && (
+	const chapterList = model ? (
 		<ChapterList
 			model={model}
 			page={page}
@@ -3494,6 +3515,32 @@ export function FilesPage() {
 			onPage={(to, section) => go(to, section ? { section } : {})}
 			onClose={() => setListOpen(null)}
 		/>
+	) : (
+		// The since view (CAR-538): the rows count by the since model, with
+		// the strip's states; a row opens that chapter's since page.
+		sinceChapters?.at && (
+			<ChapterList
+				model={sinceChapters.model}
+				page={choice.page}
+				here={null}
+				unit={unit}
+				onPage={(to) => choice.go(to)}
+				onClose={() => setListOpen(null)}
+				since={{
+					rows: sinceRows(
+						sinceChapters.model,
+						sinceChapters.since,
+						sinceChapters.at,
+						unit,
+						ignoreWs,
+						comparedRetry !== undefined,
+					),
+					all: viewProgress ?? sinceChapters.model.all,
+					progressOf: (sid) =>
+						sinceChapters.since.progress(sid, unit, ignoreWs),
+				}}
+			/>
+		)
 	);
 	const pageBody = pageWaits ? (
 		<section
@@ -3739,7 +3786,11 @@ export function FilesPage() {
 													page={inSince ? choice.page : page}
 													unit={unit}
 													onPage={(to) => choice.go(to)}
-													onList={inSince ? undefined : openStripList}
+													onList={
+														inSince && !sinceChapters?.at
+															? undefined
+															: openStripList
+													}
 													all={viewProgress ?? undefined}
 													ignoreWs={ignoreWs}
 												/>

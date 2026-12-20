@@ -29,10 +29,12 @@ import {
 	chapterName,
 	count,
 	finished,
+	type PageItem,
 	pageItems,
 	progressWords,
 	warns,
 } from "./names";
+import type { Look } from "./Strip";
 
 const ROW =
 	"flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:bg-overlay";
@@ -47,8 +49,18 @@ export function ChapterList(props: {
 	/** A page, and the section to scroll to when a section was picked. */
 	onPage: (page: string | null, section?: string) => void;
 	onClose: () => void;
+	/**
+	 * The since view (CAR-538): the rows as the strip has them (sinceRows:
+	 * what is new in each, nothing new, emptied, failed), All's progress
+	 * and a section's, all by the since model.
+	 */
+	since?: {
+		rows: readonly { item: PageItem; look: Look }[];
+		all: Progress;
+		progressOf: (id: string) => Progress;
+	};
 }) {
-	const { model, page, unit } = props;
+	const { model, page, unit, since } = props;
 	const phone = !useMedia(NOT_PHONE);
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
@@ -165,9 +177,9 @@ export function ChapterList(props: {
 				<ul className={phone ? "px-2 pt-2 pb-6" : "p-2"}>
 					<li>
 						<Row
-							name={`All, ${progressWords(model.all, unit)}`}
+							name={`All, ${progressWords(since?.all ?? model.all, unit)}`}
 							current={page === null}
-							progress={model.all}
+							progress={since?.all ?? model.all}
 							unit={unit}
 							onClick={() => pick(null)}
 							lead={<FileDirectoryIcon size={14} aria-hidden />}
@@ -176,12 +188,17 @@ export function ChapterList(props: {
 							All
 						</Row>
 					</li>
-					{pageItems(model).map((item) => {
+					{(
+						since?.rows ??
+						pageItems(model).map((item) => ({ item, look: undefined }))
+					).map(({ item, look }) => {
 						const unplaced = item.id === UNPLACED;
-						const done = finished(item.progress);
-						const name = unplaced
-							? `Unplaced, ${item.lines > 0 ? `${count(item.lines)} lines, ` : ""}${progressWords(item.progress, unit)}`
-							: `${chapterName(item.chapter)}, ${progressWords(item.progress, unit)}`;
+						const done = look ? look.done : finished(item.progress);
+						const name = look
+							? look.name
+							: unplaced
+								? `Unplaced, ${item.lines > 0 ? `${count(item.lines)} lines, ` : ""}${progressWords(item.progress, unit)}`
+								: `${chapterName(item.chapter)}, ${progressWords(item.progress, unit)}`;
 						return (
 							<li key={item.id}>
 								<Row
@@ -191,10 +208,15 @@ export function ChapterList(props: {
 									unit={unit}
 									onClick={() => pick(item.id)}
 									warn={warns(item.id)}
-									percent={page === item.id}
+									percent={page === item.id && !look?.dim && !look?.failed}
+									quiet={look?.dim || look?.failed}
+									struck={look?.struck}
+									dim={look?.dim}
 									lead={
 										done ? (
 											<CheckIcon size={14} aria-hidden className="text-ok" />
+										) : look?.failed ? (
+											<AlertIcon size={14} aria-hidden className="text-bad" />
 										) : unplaced ? (
 											<AlertIcon size={14} aria-hidden />
 										) : item.chapter?.housekeeping ? (
@@ -210,9 +232,9 @@ export function ChapterList(props: {
 										{subs.map((s) => (
 											<li key={s.id}>
 												<Row
-													name={`${chapterName(s.chapter)}, ${progressWords(s.progress, unit)}${props.here === s.id ? ", on screen" : ""}`}
+													name={`${chapterName(s.chapter)}, ${progressWords(since?.progressOf(s.id) ?? s.progress, unit)}${props.here === s.id ? ", on screen" : ""}`}
 													current={false}
-													progress={s.progress}
+													progress={since?.progressOf(s.id) ?? s.progress}
 													unit={unit}
 													onClick={() => pick(item.id, s.id)}
 													lead={
@@ -252,6 +274,12 @@ function Row(props: {
 	number?: string;
 	warn?: boolean;
 	percent?: boolean;
+	/** Nothing to read here, or it couldn't be read (the since view): dimmed or not, never a meter. */
+	quiet?: boolean;
+	/** The push emptied it: its title struck. */
+	struck?: boolean;
+	/** Nothing to read: dimmed. */
+	dim?: boolean;
 	children: ReactNode;
 }) {
 	return (
@@ -260,7 +288,8 @@ function Row(props: {
 			aria-label={props.name}
 			aria-current={props.current ? "page" : undefined}
 			onClick={props.onClick}
-			className={`${ROW} ${props.warn ? "text-warn" : ""}`}
+			data-dim={props.dim || undefined}
+			className={`${ROW} ${props.warn ? "text-warn" : ""} ${props.dim ? "opacity-50" : ""}`}
 		>
 			<span className="flex w-4 shrink-0 justify-center">{props.lead}</span>
 			{props.number && (
@@ -270,7 +299,7 @@ function Row(props: {
 			)}
 			<span
 				data-testid="chapter-list-title"
-				className="line-clamp-2 min-w-0 flex-1 break-words"
+				className={`line-clamp-2 min-w-0 flex-1 break-words ${props.struck ? "line-through" : ""}`}
 			>
 				{props.children}
 			</span>
@@ -279,11 +308,15 @@ function Row(props: {
 					{pagePercent(props.progress, props.unit)}%
 				</span>
 			)}
-			<Meter
-				counts={pageCounts(props.progress, props.unit)}
-				incomplete={clustersLeft(props.progress) > 0}
-				className="h-1 w-16 shrink-0"
-			/>
+			{props.quiet ? (
+				<span aria-hidden className="h-1 w-16 shrink-0" />
+			) : (
+				<Meter
+					counts={pageCounts(props.progress, props.unit)}
+					incomplete={clustersLeft(props.progress) > 0}
+					className="h-1 w-16 shrink-0"
+				/>
+			)}
 		</button>
 	);
 }

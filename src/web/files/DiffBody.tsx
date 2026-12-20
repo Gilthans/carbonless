@@ -3023,6 +3023,12 @@ export function DiffBody(props: {
 	 */
 	sincePart?: SincePart;
 	sinceParts?: readonly SincePart[];
+	/**
+	 * All in the since view with a split (CAR-538): the chapters of the
+	 * file's `piece`th since piece (SinceModel.chapterOfPiece), in reading
+	 * order; each piece carries their chips, or Unplaced's when none.
+	 */
+	sinceChaptersOf?: (piece: number) => readonly string[];
 }) {
 	const { file, revision, find, linesHidden } = props;
 	// Markdown's Rendered view in the since view reads these same hunks:
@@ -3209,6 +3215,34 @@ export function DiffBody(props: {
 				) : null;
 			}
 		: undefined;
+	// All in the since view with a split (CAR-538): each since piece
+	// carries its chapters' chips (Unplaced's when none), each opening
+	// that chapter's since page at the piece's first line. Draws only.
+	const chaptersOfPiece = sincePart ? undefined : props.sinceChaptersOf;
+	const allPieces = hunks.data?.pieces;
+	const pieceChip =
+		chaptersOfPiece && allPieces && props.from !== undefined
+			? (piece: SincePiece) => {
+					const k = allPieces.indexOf(piece);
+					if (k === -1) return null;
+					const named = chaptersOfPiece(k);
+					const first: RunStart =
+						piece.new[0] !== undefined
+							? { side: "RIGHT", line: piece.new[0][0] }
+							: { side: "LEFT", line: piece.old[0]?.[0] ?? 1 };
+					return (
+						<RunChips
+							where={(named.length > 0 ? named : [UNPLACED]).map((chapter) => ({
+								chapter,
+								first,
+							}))}
+							columns={columns}
+							label={props.chapterLabel}
+							onChapter={props.onChapter}
+						/>
+					);
+				}
+			: undefined;
 	// Marks only through onMark: without it a here run has no box.
 	const partMarkOf = (here: { key: string; owns: LineRanges }) => {
 		const whole = clusters.get(here.key);
@@ -4290,6 +4324,7 @@ export function DiffBody(props: {
 				partMark={partMarkOf}
 				awayRow={(run, key) => chapterRow(key, [run])}
 				runChip={runChip}
+				pieceChip={pieceChip}
 				from={props.from}
 				noteId={noteId}
 				landed={landed}
@@ -5310,6 +5345,8 @@ function HunkRows(props: {
 	 * cluster whose chapter differs from the cluster's before it.
 	 */
 	runChip?: (clusterKey: string) => ReactNode;
+	/** All in the since view with a split (CAR-538): a since piece's chapter chips, above its run. */
+	pieceChip?: (piece: SincePiece) => ReactNode;
 	/** A part's elsewhere run: its one row. */
 	awayRow?: (
 		run: Extract<PartRun, { kind: "elsewhere" }>,
@@ -5466,6 +5503,20 @@ function HunkRows(props: {
 		(draw: (run: LaidRun, at: number) => ReactNode) =>
 		(run: LaidRun, at: number): ReactNode[] => {
 			const el = draw(run, at);
+			const first = run.lines[0];
+			const piece =
+				props.pieceChip && first ? sincePieces?.get(first) : undefined;
+			if (piece && props.pieceChip) {
+				const chip = props.pieceChip(piece);
+				return chip
+					? [
+							<Fragment key={`chip:${piece.hunk}:${piece.line}`}>
+								{chip}
+							</Fragment>,
+							el,
+						]
+					: [el];
+			}
 			const key = run.away ? undefined : run.key;
 			if (key === undefined || !props.runChip || chipped.has(key)) return [el];
 			chipped.add(key);

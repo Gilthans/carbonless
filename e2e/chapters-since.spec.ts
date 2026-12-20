@@ -368,7 +368,7 @@ test("on a phone the since strip, wider than the screen, scrolls inside itself, 
 	await expectNoPageOverflow(page);
 });
 
-test("the since view's strip has no chapter list button; on the full diff the list is closed until asked", async ({
+test("the since view's list counts each chapter by what is new in it and opens its since page; on the full diff the list is closed until asked", async ({
 	page,
 	pr,
 	agentCrb,
@@ -378,19 +378,33 @@ test("the since view's strip has no chapter list button; on the full diff the li
 		"1 Core, 2 lines to read",
 		GIT_WAIT,
 	);
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await strip(page).getByRole("button", { name: "All chapters" }).click();
+	const list = page.getByRole("dialog", { name: "Chapters" });
 	await expect(
-		strip(page).getByRole("button", { name: "All chapters" }),
-	).toHaveCount(0);
+		list.getByRole("button", { name: /^1 Core, / }),
+	).toHaveAccessibleName("1 Core, 2 lines to read");
+	await expect(
+		list.getByRole("button", { name: /^2 Gamma, / }),
+	).toHaveAccessibleName("2 Gamma, nothing new since PS1");
+	await expect(
+		list.getByRole("button", { name: /^2 Gamma, / }),
+	).toHaveAttribute("data-dim", "true");
+	await expect(list.getByRole("button", { name: /^Unplaced/ })).toHaveCount(0);
+	await list.getByRole("button", { name: /^1 Core, / }).click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new");
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+	await expectNoPageOverflow(page);
 	// The full diff, in the page: the strip's list stays closed.
 	await page.getByTestId("ps-dot-branch").click();
 	await page
 		.getByRole("dialog", { name: /details/ })
 		.getByRole("button", { name: "Comparison Base" })
 		.click();
-	const list = strip(page).getByRole("button", { name: "All chapters" });
-	await expect(list).toBeVisible(GIT_WAIT);
+	const button = strip(page).getByRole("button", { name: "All chapters" });
+	await expect(button).toBeVisible(GIT_WAIT);
 	await expect(page.getByRole("dialog")).toHaveCount(0);
-	await list.click();
+	await button.click();
 	await expect(page.getByRole("dialog")).toHaveCount(1);
 });
 
@@ -725,4 +739,73 @@ test("a gone file in two chapters: each page's card draws its own piece and a ro
 		rest.getByRole("checkbox", { name: /Mark .*reviewed/ }).first(),
 	).not.toBeChecked();
 	await expect(fileActionButton(rest, "Mark remaining reviewed")).toBeEnabled();
+});
+
+test("All in the since view: a file's header and each since piece carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const title = "<i>Core</i>";
+	const split = THREE.map((c) => (c.title === "Core" ? { ...c, title } : c));
+	await sinceOf({ page, pr, agentCrb }, PUSH, { split });
+	const b = fileSection(page, "src/b.ts");
+	const head = b.getByTestId("file-chapter-chip");
+	await expect(head).toHaveCount(1, GIT_WAIT);
+	await expect(head).toHaveAccessibleName(new RegExp(`^1 ${title}, `));
+	// No chip on a file with nothing new.
+	await expect(
+		fileSection(page, "src/a.ts").getByTestId("file-chapter-chip"),
+	).toHaveCount(0);
+	await cardToggle(b).click();
+	await marksReady(page, b);
+	const piece = b.getByTestId("chapter-run-chip");
+	await expect(piece.first()).toHaveAccessibleName(`Chapter 1, ${title}`);
+	await expect(b.locator("i")).toHaveCount(0);
+	await expect(strip(page).locator("i")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	await piece.first().click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+	// Back on All, the header's chip opens it too.
+	await strip(page).getByTestId("chapter-strip-all").click();
+	await fileSection(page, "src/b.ts").getByTestId("file-chapter-chip").click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+});
+
+/** THREE without d.ts: d.ts is Unplaced. */
+const NO_D: SplitChapter[] = THREE.map((c) =>
+	c.title === "Rest" ? { ...c, files: [whole("src/a.ts")] } : c,
+);
+/** d.ts's line 2 taken back, line 10 new: both in no chapter. */
+const D_PUSH = { message: "d again", files: { "src/d.ts": edit(D, [10]) } };
+
+test("Unplaced's since page holds a taken-back change and new lines no chapter holds, with working marks", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, D_PUSH, {
+		split: NO_D,
+		read: ["src/d.ts"],
+	});
+	await expect(unplaced(page)).toHaveAccessibleName(
+		/^Unplaced, \d+ lines? to read$/,
+		GIT_WAIT,
+	);
+	await unplaced(page).click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new");
+	const d = sinceCard(page, "src/d.ts");
+	await expect(d).toBeVisible();
+	await expect(sinceCard(page, "src/b.ts")).toHaveCount(0);
+	await cardToggle(d).click();
+	await marksReady(page, d);
+	// The taken-back line and the new one: a box each.
+	await expect
+		.poll(() => d.getByRole("checkbox", { name: /Mark .*reviewed/ }).count())
+		.toBeGreaterThanOrEqual(2);
+	await fileAction(d, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(unplaced(page)).toHaveAttribute("data-done", "true");
+	await expectNoPageOverflow(page);
 });
