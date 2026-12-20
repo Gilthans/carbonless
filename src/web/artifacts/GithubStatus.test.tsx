@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { GithubArtifactsState } from "../../shared/artifacts";
+import { type GithubArtifactsState, isSafeLabel } from "../../shared/artifacts";
 import { GithubMark, GithubStatus, githubHasNews } from "./GithubStatus";
 import { artifactSectionsShown } from "./useArtifactFiles";
 
@@ -93,7 +93,7 @@ describe("GithubStatus (CAR-575)", () => {
 		);
 		const text =
 			screen.getByTestId("github-artifacts-skipped").textContent ?? "";
-		expect(text).not.toMatch(/[\u202e\u0000\u2066]/);
+		expect(isSafeLabel(text, 1000)).toBe(true);
 		expect(text).toContain("bot/evilgnp.exe");
 		// Cut: the name is far shorter than what GitHub sent.
 		expect(text.length).toBeLessThan(250);

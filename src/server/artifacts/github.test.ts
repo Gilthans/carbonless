@@ -14,6 +14,7 @@ import {
 	type ArtifactsResponse,
 	githubArtifactPath,
 	isArtifactOrigin,
+	isSafeLabel,
 } from "../../shared/artifacts.js";
 import type { ReviewView } from "../../shared/types.js";
 import { buildApp } from "../app.js";
@@ -456,8 +457,8 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 		).toEqual([1, 2, 3, 4, 5, 20, 21, 22]);
 		// What is said of a skipped one is display text: no override, cut short.
 		for (const row of view.github.skipped) {
-			expect(row.name).not.toMatch(/[\u202e\u0000-\u001f]/);
-			expect(row.creator).not.toMatch(/[\u202e\u0000-\u001f]/);
+			expect(isSafeLabel(row.name, 100)).toBe(true);
+			expect(isSafeLabel(row.creator, 100)).toBe(true);
 			expect(row.name.length).toBeLessThanOrEqual(100);
 		}
 		// The markup is text in the origin: React escapes it where it shows.
