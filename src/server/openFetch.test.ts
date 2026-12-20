@@ -26,7 +26,7 @@ import {
 	clonePath,
 	ensureClone,
 	ensureCommit,
-	FetchTimeoutError,
+	FetchStallError,
 	fetchPr,
 	forgetFetchHistory,
 	noteReview,
@@ -63,7 +63,7 @@ const calls = vi.hoisted(() => ({
 	failFetch: null as
 		| ((env?: Record<string, string>, args?: string[]) => string | null)
 		| null,
-	/** Fetches it picks run past their timeout (GitHub stalled), without running. */
+	/** Fetches it picks stall (no progress for the window), without running. */
 	stallFetch: null as ((args: string[]) => boolean) | null,
 }));
 vi.mock("./git", async (original) => {
@@ -103,7 +103,7 @@ vi.mock("./git", async (original) => {
 					code: 1,
 					stdout: Buffer.alloc(0),
 					stderr: "",
-					timedOut: true as const,
+					stalled: true as const,
 				};
 			}
 			return f(repo, args, ...rest);
@@ -424,7 +424,7 @@ describe("fetches of a clone", () => {
 		expect(git(clone, "rev-parse", "refs/remotes/origin/main")).toBe(moved);
 	});
 
-	it("an ask whose base a stalled fetch was to bring fails as that one did: no second wait as long (CAR-546)", async () => {
+	it("an ask whose base a stalled fetch was to bring fails as that one did: one retry for the shared fetch, no second wait (CAR-546, CAR-447)", async () => {
 		const [head9, head2] = [pushPr(9), pushPr(2)];
 		const h0 = holdFetches();
 		const stalled = fetchPr(clone, meta(9, head9)).then(
@@ -441,10 +441,14 @@ describe("fetches of a clone", () => {
 		await expect.poll(() => runningPrFetches(clone)).toBe(1);
 		calls.stallFetch = (args) => args.includes("refs/pull/9/head");
 		h0.open();
-		expect(await stalled).toBeInstanceOf(FetchTimeoutError);
-		expect(await second).toBeInstanceOf(FetchTimeoutError);
-		// No fetch of main again for PR 2.
-		expect(fetches()).toHaveLength(2);
+		expect(await stalled).toBeInstanceOf(FetchStallError);
+		expect(await second).toBeInstanceOf(FetchStallError);
+		// The stalled fetch ran once more (one retry for all it served), and
+		// no fetch of main again for PR 2.
+		expect(fetches()).toHaveLength(3);
+		expect(
+			fetches().filter((f) => f.args.includes("refs/pull/9/head")),
+		).toHaveLength(2);
 	});
 
 	it("an ask whose base a fetch with all its own asks stopped was to bring fetches the base itself (CAR-546)", async () => {
@@ -581,6 +585,103 @@ describe("fetches of a clone", () => {
 			expect(waitB?.links).toEqual([
 				{ traceId: fetch[0]?.traceId, spanId: fetch[0]?.spanId },
 			]);
+		} finally {
+			g[KEY] = saved;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("a stalled shared fetch's one retry answers every open in it, and one that joins during the retry (CAR-447)", async () => {
+		const heads = [1, 2].map((n) => pushPr(n));
+		// The repo lock held elsewhere: PRs 1 and 2 go in one fetch.
+		let letGo = () => {};
+		const holding = new Promise<void>((r) => {
+			letGo = r;
+		});
+		let entered = () => {};
+		const inside = new Promise<void>((r) => {
+			entered = r;
+		});
+		const lock = withRepoLock(clone, async () => {
+			entered();
+			await holding;
+		});
+		await inside;
+		const together = [1, 2].map((n) =>
+			fetchPr(clone, meta(n, heads[n - 1] ?? "")),
+		);
+		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
+		// Its first try stalls; the retry is held at its start.
+		let retry: ReturnType<typeof holdFetches> | null = null;
+		calls.stallFetch = () => {
+			if (retry) return false;
+			retry = holdFetches();
+			return true;
+		};
+		letGo();
+		await lock;
+		await expect.poll(() => retry !== null).toBe(true);
+		await (retry as unknown as ReturnType<typeof holdFetches>).waiting;
+		// PR 1 asked again while the retry runs: it joins the retry.
+		const joined = fetchPr(clone, meta(1, heads[0] ?? ""));
+		await expect.poll(() => pendingPrAsks(clone)).toBe(3);
+		expect(runningPrFetches(clone)).toBe(1);
+		(retry as unknown as ReturnType<typeof holdFetches>).release();
+		const all = await Promise.all([...together, joined]);
+		expect(all.map((f) => f.head)).toEqual([heads[0], heads[1], heads[0]]);
+		// One try and one retry for all three: never a fetch per open.
+		expect(fetches()).toHaveLength(2);
+		for (const f of fetches()) {
+			expect(f.args).toContain("refs/pull/1/head");
+			expect(f.args).toContain("refs/pull/2/head");
+		}
+	});
+
+	it("a failed fetch's message on an open's wait span is scrubbed (errorLine)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "crb-fetch-wait-"));
+		const KEY = Symbol.for("carbonless.tracer");
+		const g = globalThis as { [KEY]?: Tracer };
+		const saved = g[KEY];
+		const traced = createTracer({
+			dir,
+			service: "fetch-wait-error",
+			flushOnExit: false,
+			flushAfterMs: 0,
+		});
+		g[KEY] = traced;
+		const secret = `ghp_${"Ab1".repeat(12)}`;
+		try {
+			calls.failFetch = () =>
+				`warning: a hint first\nfatal: unable to access 'https://someone:${secret}@github.com/acme/widget.git/?access_token=hunter2hunter2': The requested URL returned error: 403`;
+			const open = traced.start("open", {}, { parent: null });
+			const failed = await traced
+				.run(open, () => fetchPr(clone, meta(1, pushPr(1))))
+				.then(
+					() => null,
+					(error: Error) => error,
+				);
+			expect(failed?.message).toContain("fatal: unable to access");
+			open.end();
+			traced.flush();
+			const spans = readdirSync(dir).flatMap((f) =>
+				readFileSync(join(dir, f), "utf8")
+					.trim()
+					.split("\n")
+					.flatMap(
+						(line) =>
+							JSON.parse(line).resourceSpans[0].scopeSpans[0].spans as {
+								name: string;
+								status?: { message?: string };
+							}[],
+					),
+			);
+			const wait = spans.find((s) => s.name === "crb: fetch wait");
+			const said = wait?.status?.message ?? "";
+			// Its fatal line, never the hint before it, nor a credential.
+			expect(said).toMatch(/^fatal: unable to access 'https:\/\//);
+			for (const leak of [secret, "someone", "hunter2hunter2", "a hint"]) {
+				expect(said).not.toContain(leak);
+			}
 		} finally {
 			g[KEY] = saved;
 			rmSync(dir, { recursive: true, force: true });

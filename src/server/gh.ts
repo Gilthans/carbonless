@@ -12,9 +12,14 @@ import {
 	UnresolvedError,
 	WriteRefusedError,
 } from "./errors.js";
+import { EXIT_DRAIN_MS, killTree, noteStallWatch, trackTree } from "./git.js";
+import {
+	AFTER_TRANSFER_STALL_MS,
+	firstErrorLine,
+	StderrReader,
+} from "./gitStderr.js";
 import { mapOverview } from "./overview.js";
 import { type HeadSpec, needsCommentPages, pickHead } from "./pinnedHead.js";
-import { errorLine } from "./scrub.js";
 import { slugify } from "./slug.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, traceparent, tracer } from "./trace.js";
@@ -107,7 +112,17 @@ interface GhRun {
 	what?: string;
 	/** Written to gh's stdin (a write's JSON body, `--input -`). */
 	input?: string;
+	/**
+	 * Kills gh and what it started (git) once it has written nothing for
+	 * this long (a `--progress` clone's updates; CAR-447), then fails with
+	 * a GhStalledError once they are gone. Its stderr comes without the
+	 * progress.
+	 */
+	stallMs?: number;
 }
+
+/** A gh call killed for making no progress for its `stallMs`. */
+export class GhStalledError extends GhError {}
 
 /** The error an aborted gh call fails with. */
 export class GhAbortedError extends GhError {}
@@ -155,13 +170,18 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		// The fake gh's own span (tests) goes under this one.
 		if (span?.context) env.TRACEPARENT = traceparent(span.context);
 		noteSpawn("gh", args, name);
+		const watched = run.stallMs !== undefined;
+		const spawnedAt = Date.now();
 		const child = spawn("gh", args, {
 			cwd: run.cwd,
 			env,
 			stdio: ["pipe", "pipe", "pipe"],
 			// Windows: no console window flashing up per call.
 			windowsHide: true,
+			// Stall-watched: its own process group, so its git goes with it.
+			detached: watched,
 		});
+		if (watched) trackTree(child, spawnedAt);
 		children.set(child, args);
 		child.on("close", () => children.delete(child));
 		child.on("error", () => children.delete(child));
@@ -170,20 +190,44 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		child.stdin.end(run.input ?? "");
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
+		const reader = watched ? new StderrReader() : null;
+		// Its stderr as crb reads it: without a watched gh's progress, so
+		// its error line (firstErrorLine: scrub.ts's errorLine) is a message.
+		const stderrText = () =>
+			reader ? reader.text() : Buffer.concat(err).toString("utf8");
+		const bytes = () => (reader?.bytes == null ? {} : { bytes: reader.bytes });
+		let stopped = false;
 		const stop = (error: GhError) => {
+			if (stopped) return;
+			stopped = true;
+			done();
 			endStep();
 			// What it printed before the kill says why it stalled.
 			span?.end(
 				{
 					exit: "killed",
-					stderr: errorLine(Buffer.concat(err).toString("utf8")),
+					...bytes(),
+					stderr: firstErrorLine(stderrText()),
 				},
 				error.message,
 			);
-			child.kill("SIGKILL");
 			child.stdout.destroy();
 			child.stderr.destroy();
-			reject(error);
+			if (!watched) {
+				child.kill("SIGKILL");
+				reject(error);
+				return;
+			}
+			// Settles once gh and its tree are gone: a clone's partial dir
+			// is removed next, which a live git would still hold (Windows).
+			const exited =
+				child.exitCode === null && child.signalCode === null
+					? new Promise<void>((r) => {
+							child.once("close", () => r());
+							child.once("error", () => r());
+						})
+					: Promise.resolve();
+			void Promise.all([exited, killTree(child)]).then(() => reject(error));
 		};
 		// A hung read fails rather than hold the page's data forever.
 		const timer =
@@ -198,14 +242,46 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 						timeoutMs,
 					)
 				: undefined;
+		// Restarted by everything gh writes: only silence ends it.
+		let stallTimer: ReturnType<typeof setTimeout> | undefined;
+		const { stallMs } = run;
+		// gh exited: no stall any more, whatever still holds its stderr.
+		let exited = false;
+		let drain: ReturnType<typeof setTimeout> | undefined;
+		const watchStall = () => {
+			if (stallMs === undefined || stopped || exited) return;
+			noteStallWatch();
+			clearTimeout(stallTimer);
+			// Its own work once the transfer is done (gitStderr.ts).
+			const ms = reader?.transferDone ? AFTER_TRANSFER_STALL_MS : stallMs;
+			stallTimer = setTimeout(
+				() =>
+					stop(
+						new GhStalledError(
+							`GitHub sent nothing for ${ms / 1000} s for ${what}`,
+						),
+					),
+				ms,
+			);
+		};
+		watchStall();
 		const onAbort = () => stop(new GhAbortedError(`Stopped reading ${what}`));
 		signal?.addEventListener("abort", onAbort, { once: true });
 		const done = () => {
 			clearTimeout(timer);
+			clearTimeout(stallTimer);
+			clearTimeout(drain);
 			signal?.removeEventListener("abort", onAbort);
 		};
-		child.stdout.on("data", (c: Buffer) => out.push(c));
-		child.stderr.on("data", (c: Buffer) => err.push(c));
+		child.stdout.on("data", (c: Buffer) => {
+			out.push(c);
+			watchStall();
+		});
+		child.stderr.on("data", (c: Buffer) => {
+			if (reader) reader.push(c.toString("utf8"));
+			else err.push(c);
+			watchStall();
+		});
 		child.on("error", (error: NodeJS.ErrnoException) => {
 			endStep();
 			span?.end(undefined, error.message);
@@ -214,13 +290,16 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 				new GhError(error.code === "ENOENT" ? NOT_INSTALLED : error.message),
 			);
 		});
-		child.on("close", (code) => {
+		let finished = false;
+		const finish = (code: number | null) => {
+			if (stopped || finished) return; // Already settled (and its span ended).
+			finished = true;
 			endStep();
-			const stderr = Buffer.concat(err).toString("utf8").trim();
+			const stderr = stderrText().trim();
 			span?.end(
 				code === 0
-					? { exit: 0 }
-					: { exit: code ?? -1, stderr: errorLine(stderr) },
+					? { exit: 0, ...bytes() }
+					: { exit: code ?? -1, ...bytes(), stderr: firstErrorLine(stderr) },
 			);
 			done();
 			resolve({
@@ -228,7 +307,22 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 				stdout: Buffer.concat(out).toString("utf8"),
 				stderr,
 			});
-		});
+		};
+		child.on("close", (code) => finish(code));
+		// Stall-watched: settles from gh's exit code EXIT_DRAIN_MS after
+		// its exit if something it started still holds its pipes (git.ts).
+		if (watched) {
+			child.once("exit", (code) => {
+				exited = true;
+				clearTimeout(stallTimer);
+				if (stopped) return;
+				drain = setTimeout(() => {
+					child.stdout.destroy();
+					child.stderr.destroy();
+					finish(code);
+				}, EXIT_DRAIN_MS);
+			});
+		}
 	});
 }
 

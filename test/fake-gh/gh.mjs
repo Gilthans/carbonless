@@ -1566,7 +1566,7 @@ async function call(io) {
 			break;
 		case "repo clone": {
 			const [, , , path, ...flags] = args;
-			if (flags.join(" ") !== "-- --bare --quiet") unsupported();
+			if (flags.join(" ") !== "--no-upstream -- --bare --progress") unsupported();
 			await delay("clone", 0);
 			// Like a real clone failing: git's progress line, then its fatal line.
 			if (s.cloneError) {

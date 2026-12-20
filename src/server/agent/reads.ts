@@ -27,6 +27,11 @@ export interface AgentDiff {
 	/** The full diff's merge base, or the since view's earlier patch set head. */
 	base: string;
 	head: string;
+	/**
+	 * The compared head's merge base (what LEFT lines are numbered in, the
+	 * since view's too, CAR-217), as read now (CAR-576).
+	 */
+	mergeBase?: string;
 	/** The since view's earlier patch set; null for the full diff. */
 	from: number | null;
 	/** The compared head's patch set; null for a head that is none yet. */
