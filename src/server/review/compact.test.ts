@@ -12,10 +12,17 @@ import {
 	foldAgentThreads,
 } from "../agent/store.js";
 import { ArtifactStore, artifactsRef } from "../artifacts/store.js";
+import { foldChapters } from "../chapters/fold.js";
+import { ChaptersStore, chaptersRef } from "../chapters/store.js";
 import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
-import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
+import {
+	type ChaptersEvent,
+	type CrbEvent,
+	newEvent,
+	parseEventLines,
+} from "./events.js";
 import {
 	foldProgress as foldByLine,
 	foldLegacy as foldProgress,
@@ -225,6 +232,38 @@ async function seedReview(marks: number): Promise<string> {
 		{ term: "Shard", synonyms: [], definition: "A piece." },
 		{ kind: "ai", agent },
 	);
+	// A split into chapters: a set, then a text.
+	const chapters = new ChaptersStore(store, id, "dan");
+	const chapter = "01jf0000000000000000000001";
+	await chapters.append(() => ({
+		summary: "set",
+		events: [
+			newEvent(
+				"chapters-set",
+				"dan",
+				{
+					patchset: REV1,
+					overview: "Why.",
+					flow: [],
+					chapters: [{ id: chapter, title: "One", intro: "" }],
+					holds: [{ chapter, files: [{ path: "src/a.ts", new: [[1, 3]] }] }],
+					agent,
+				},
+				"ai",
+			) as ChaptersEvent,
+		],
+	}));
+	await chapters.append(() => ({
+		summary: "text",
+		events: [
+			newEvent(
+				"chapter-text",
+				"dan",
+				{ patchset: REV1, chapter, title: "The one" },
+				"human",
+			) as ChaptersEvent,
+		],
+	}));
 	// Patch set pins: refs to PR commits, never event refs.
 	const pinned = await store.commitMessage(null, "a PR commit\n", "dan");
 	git("update-ref", `refs/crb/reviews/${id}/reviewers/dan/patchsets/1`, pinned);
@@ -243,6 +282,10 @@ async function readAll(id: string) {
 			await fresh.readEvents(agentThreadsRef(id, "dan")),
 		),
 		glossary: foldGlossary(await fresh.readEvents(glossaryRef(id, "dan"))),
+		chapters: foldChapters(
+			await fresh.readEvents(chaptersRef(id, "dan")),
+			(await progress("dan")).patchsets,
+		),
 		// Thread moves and their undos, as the page reads them.
 		moves: await new AgentThreadStore(fresh, id, "dan").moves(),
 		reviews: await listReviews(repo),
@@ -270,6 +313,7 @@ const eventRefs = (id: string) => [
 	progressRef(id, "eve"),
 	agentThreadsRef(id, "dan"),
 	glossaryRef(id, "dan"),
+	chaptersRef(id, "dan"),
 ];
 
 describe("compactReview", () => {
@@ -288,6 +332,9 @@ describe("compactReview", () => {
 		expect(before.dan.patchsets).toHaveLength(2);
 		expect(before.threads[0]?.messages).toHaveLength(3);
 		expect(before.glossary.map((e) => e.term)).toEqual(["Role", "Shard"]);
+		expect(before.chapters.get(REV1)?.split?.chapters[0]?.title).toBe(
+			"The one",
+		);
 
 		const result = await compactReview(store, id, "dan");
 
@@ -301,7 +348,9 @@ describe("compactReview", () => {
 		expect(linesAfter[1]).toEqual(
 			(linesBefore[1] as string[]).filter((l, i, all) => all.indexOf(l) === i),
 		);
-		for (const i of [0, 2, 3, 4]) expect(linesAfter[i]).toEqual(linesBefore[i]);
+		for (const i of [0, 2, 3, 4, 5]) {
+			expect(linesAfter[i]).toEqual(linesBefore[i]);
+		}
 		expect(linesAfter[1]?.some((l) => l.includes("from-the-future"))).toBe(
 			true,
 		);

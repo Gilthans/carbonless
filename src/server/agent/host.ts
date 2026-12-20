@@ -59,6 +59,19 @@ import type {
 	Snapshot,
 	ThreadComment,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
+import {
+	type ArrangeChaptersInput,
+	ChaptersCarryError,
+	type ChaptersCheck,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+	type ChaptersView,
+	type EditChapterInput,
+	type PlaceLinesInput,
+	type ReviewChapters,
+	type SetChaptersInput,
+} from "../chapters/review.js";
 import { missingCommits } from "../clone.js";
 import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
@@ -73,6 +86,7 @@ import {
 	attentionErrorText,
 	NO_HOME_ATTENTION,
 } from "../mcp/reviews.js";
+import { oneError } from "../oneError.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
@@ -169,6 +183,8 @@ export type HostRunner = Pick<
 	| "fenced"
 	| "holdsAgent"
 	| "pastLimit"
+	| "touched"
+	| "chaptersTurn"
 	| "skills"
 >;
 
@@ -387,6 +403,8 @@ export interface SessionFacts {
 	glossary?: ReviewGlossary;
 	/** The review's cluster layouts (CAR-240): `clusters`, `split`, `merge`, `reset`. */
 	layout?: ReviewAgentSource["layout"];
+	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -631,6 +649,20 @@ export type AgentGithub = Pick<
 };
 
 /**
+ * The errors a chapters tool answers as they are (the MCP maps each to its
+ * code; ChaptersBehindError is a ChaptersRefusedError); anything else
+ * becomes one sentence (AgentHost #chaptersCall).
+ */
+const CHAPTERS_ANSWERS: readonly (abstract new (...args: never[]) => Error)[] =
+	[
+		ChaptersHeadError,
+		ChaptersRefusedError,
+		ChaptersCarryError,
+		SessionTokenError,
+		CoverageError,
+	];
+
+/**
  * A review's agent as its Session owns it: the ACP runner, the join broker
  * (a session joined through MCP answers instead while it is joined), and
  * the one store of the reviewer's agent threads every route goes through
@@ -709,7 +741,9 @@ export class AgentHost {
 		// an outside session joined here.
 		if (!this.#runsSpawned()) return;
 		// An answer in progress still lands: it ends at the turn's end, or
-		// at the latest after idleTurnMs (a turn that never ends).
+		// at the latest after idleTurnMs (a turn that never ends, or a
+		// chapters turn that outlasts it: it is ended then; what it stored
+		// stays, and the question waits again).
 		if (this.join.inTurn()) {
 			this.#idleDue = true;
 			this.#pageTimer = setTimeout(() => {
@@ -747,6 +781,10 @@ export class AgentHost {
 
 	/** The runner's status, with a joined session (or a request to join) laid over it. */
 	async status(): Promise<AgentStatus> {
+		return this.#withSplitting(await this.#status());
+	}
+
+	async #status(): Promise<AgentStatus> {
 		await this.#restored;
 		const { seen: acpSeen, ...base } = await this.runner.status();
 		const { presence, ...view } = this.join.view();
@@ -755,7 +793,10 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
-		const glossaryRev = await this.#glossaryRev();
+		const [glossaryRev, chaptersRev] = await Promise.all([
+			this.#glossaryRev(),
+			this.#chaptersRev(),
+		]);
 		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
 		const via = view.via ?? "mcp";
@@ -766,6 +807,7 @@ export class AgentHost {
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
 			...(glossaryRev !== undefined ? { glossaryRev } : {}),
+			...(chaptersRev !== undefined ? { chaptersRev } : {}),
 			...(this.#layoutRev > 0 ? { layoutRev: String(this.#layoutRev) } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
@@ -839,6 +881,22 @@ export class AgentHost {
 		if (!glossary) return undefined;
 		try {
 			return await glossary.revision();
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
+			return undefined;
+		}
+	}
+
+	/**
+	 * The chapters ref's tip ("" before the first write), so the page reads
+	 * the split again when the agent writes it (CAR-34). Absent with no
+	 * chapters, or while git can't read the ref (as `glossaryRev`).
+	 */
+	async #chaptersRev(): Promise<string | undefined> {
+		const chapters = this.session?.chapters;
+		if (!chapters) return undefined;
+		try {
+			return await chapters.revision();
 		} catch (error) {
 			if (!(error instanceof GitError)) throw error;
 			return undefined;
@@ -1161,10 +1219,57 @@ export class AgentHost {
 	/**
 	 * Whether `secret` is the joined session's token (after a restart's
 	 * restore), or a replaced spawned agent's in its grace (reply only).
+	 * It counts as the session's tool call (it moves the turn's or the busy
+	 * timer): the token tools' check only, never a plain check.
 	 */
 	async sessionAllowed(secret: string): Promise<boolean> {
 		await this.#restored;
-		return this.join.check(secret) || this.join.graceAllows(secret);
+		if (this.join.check(secret)) {
+			// A tool call by the live session: its timer hears of it (the
+			// runner's for the spawned agent, the join's for an invited
+			// one). A replaced agent's grace token moves nothing.
+			if (this.join.isSpawned()) this.runner.touched();
+			else this.join.toolCalled();
+			return true;
+		}
+		return this.join.graceAllows(secret);
+	}
+
+	/**
+	 * The hand-out whose turn made a chapters call. The mark lasts while
+	 * that hand-out is held. It is in memory only: a restart forgets it,
+	 * and an invited session holds nothing after a restart until `next`
+	 * hands its question back, so its chapters calls mark nothing until
+	 * then.
+	 */
+	#chapters: { thread: string; asked: string | undefined } | null = null;
+
+	/**
+	 * A chapters call by the session that holds a question: marks its turn
+	 * (the status says `splitting`; the spawned agent's limit counts from
+	 * its last crb call). Only for the live joined token, checked here in
+	 * the same tick: a replaced agent's grace token, a wrong one, or a
+	 * session holding nothing marks nothing.
+	 */
+	noteChaptersCall(secret: string): void {
+		if (!this.join.check(secret)) return;
+		const handed = this.join.handedOut();
+		if (!handed) return;
+		if (this.join.isSpawned()) this.runner.chaptersTurn();
+		this.#chapters = handed;
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const mark = this.#chapters;
+		if (!mark) return s;
+		const handed = this.join.handedOut();
+		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
+			// Answered, handed back or failed: the mark goes with it.
+			this.#chapters = null;
+			return s;
+		}
+		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1405,12 +1510,28 @@ export class AgentHost {
 			(handed &&
 				threads.find((t) => t.id === handed.thread && isOpenToAgent(t))) ||
 			threads.find((t) => isAgentQuestion(t) && !skipped.has(t.id));
-		if (!thread) return null;
+		if (!thread) {
+			// A question delivered before is gone: the session stays busy to
+			// the end of its window, but the delivery no longer counts for its
+			// tool calls. Only if the session is still the joined one: a
+			// replaced session's read must not touch the new one's delivery.
+			if (this.join.check(secret)) this.join.nextFoundNone();
+			return null;
+		}
 		// The read took a while: the session may have left meanwhile.
 		if (!this.join.check(secret)) throw new SessionTokenError();
 		const joined = this.join.view().joined;
 		if (!joined) throw new SessionTokenError();
 		const asked = thread.messages.findLast((m) => m.by === "human")?.id;
+		// The thread the session still holds keeps its mark (the same
+		// question, or a newer `asked` the reviewer added); a hand-out that
+		// starts after the last one ended, or for another session, starts
+		// unmarked.
+		const held = this.join.handedOut();
+		if (held?.thread !== thread.id) this.#chapters = null;
+		else if (this.#chapters?.thread === thread.id) {
+			this.#chapters = { thread: thread.id, asked };
+		}
 		this.join.handOut(thread.id, asked);
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
@@ -2067,8 +2188,123 @@ export class AgentHost {
 		);
 	}
 
-	/** Successful layout writes through the MCP (`layoutRev` on the status). */
+	/**
+	 * Layout writes through the MCP, and chapters writes that started the
+	 * head's patch set (`layoutRev` on the status).
+	 */
 	#layoutRev = 0;
+
+	/**
+	 * The review's chapters for a chapters tool, after the session's own
+	 * token check (`#token`, a live token only: a replaced agent's grace
+	 * token is refused as every write tool refuses it). A call that is a
+	 * chapters call (all but the read `chapters`) marks the turn after
+	 * that check (`noteChaptersCall`), refused or dry run alike.
+	 */
+	async #chaptersFor(secret: string, note: boolean): Promise<ReviewChapters> {
+		await this.#token(secret);
+		const chapters = this.session?.chapters;
+		if (!chapters) {
+			throw new CoverageError(
+				"This review has no chapters: it is a view as of a past moment, as another reviewer, or of an earlier review",
+			);
+		}
+		if (note) this.noteChaptersCall(secret);
+		return chapters;
+	}
+
+	/**
+	 * A chapters call's own refusals as they are; anything else (git, a
+	 * read that failed) as one sentence, never the system's text or a
+	 * local path. The cause is logged. A write (`write`) that started the
+	 * head's patch set moves `layoutRev` once, whether it then stored,
+	 * was refused or failed: an open page reads the patch sets again.
+	 */
+	async #chaptersCall<T>(fn: () => Promise<T>, write = false): Promise<T> {
+		const before = write ? this.github.patchsets().length : 0;
+		try {
+			return await fn();
+		} catch (error) {
+			if (CHAPTERS_ANSWERS.some((known) => error instanceof known)) throw error;
+			console.warn(`crb: a chapters call failed: ${oneError(error)}`);
+			throw new CoverageError(
+				"The chapters couldn't be read or written just now: read chapters again before you go on",
+			);
+		} finally {
+			if (write && this.github.patchsets().length > before) this.#layoutRev++;
+		}
+	}
+
+	/** `chapters_guide`: the reviewer's own guide, else crb's default. A chapters call. */
+	async sessionChaptersGuide(
+		secret: string,
+	): Promise<{ guide: string; source: "default" | "own"; note?: string }> {
+		await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(() => chaptersGuide());
+	}
+
+	/** `chapters`: the split of the review's head. Not a chapters call: it marks nothing. */
+	async sessionChapters(secret: string): Promise<ChaptersView> {
+		const chapters = await this.#chaptersFor(secret, false);
+		return this.#chaptersCall(() => chapters.read());
+	}
+
+	/**
+	 * `set_chapters`, by the joined agent. `started` is the store's, never
+	 * the agent's (#chaptersCall moves `layoutRev`).
+	 */
+	async sessionSetChapters(
+		secret: string,
+		input: SetChaptersInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.set(input, { kind: "ai", agent }),
+			true,
+		);
+		return check;
+	}
+
+	/** `place_lines`, by the joined agent. */
+	async sessionPlaceLines(
+		secret: string,
+		input: PlaceLinesInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.place(input, { kind: "ai", agent }),
+			true,
+		);
+		return check;
+	}
+
+	/** `edit_chapter`, by the joined agent: the split as it now is (the tool answers its outline). */
+	async sessionEditChapter(
+		secret: string,
+		input: EditChapterInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(
+			() => chapters.editText(input, { kind: "ai", agent }),
+			true,
+		);
+	}
+
+	/** `arrange_chapters`, by the joined agent: the split as it now is (the tool answers its outline). */
+	async sessionArrangeChapters(
+		secret: string,
+		input: ArrangeChaptersInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(
+			() => chapters.arrange(input, { kind: "ai", agent }),
+			true,
+		);
+	}
 
 	/**
 	 * The `diff` read (CAR-182), read-only towards review state: the full
@@ -2973,13 +3209,6 @@ function joinNotices(parts: (string | undefined)[]): string | undefined {
 }
 
 /** An error's message on one line, cut to 300 characters. */
-function oneError(error: unknown): string {
-	return String((error as Error)?.message ?? error)
-		.trim()
-		.replace(/\s+/g, " ")
-		.slice(0, 300);
-}
-
 /**
  * The host with its join broker on `dir` (`<agentsDir()>/<review-id>`):
  * the runner runs only while the broker's spawn flag is set and no session
@@ -3118,6 +3347,8 @@ export interface ReviewAgentSource {
 	store?: AgentThreadStore;
 	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
 	glossary?: ReviewGlossary;
+	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3471,6 +3702,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			facts,
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
+			...(src.chapters ? { chapters: src.chapters } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),

@@ -247,8 +247,12 @@ export const cleanName = (text: string) =>
 		.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
 		.trim();
 
-/** No control or bidi characters but newlines and tabs; line ends normalized. */
-const cleanDefinition = (text: string) =>
+/**
+ * No control or bidi characters but newlines and tabs; line ends
+ * normalized, trimmed: a definition (and a chapter's intro or a split's
+ * overview, CAR-34).
+ */
+export const cleanDefinition = (text: string) =>
 	text
 		.replace(BIDI, "")
 		.replace(/\r\n?|[\u2028\u2029]/g, "\n")

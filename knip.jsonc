@@ -25,6 +25,7 @@
 				"e2e/global-setup.ts",
 				"e2e/trace-reporter.ts",
 				// Inside package.json's `build` (`sh -c '…'`, which knip doesn't parse).
+				"scripts/build-assets.mjs",
 				"scripts/build-info.mjs",
 				"scripts/extension-notes.mjs",
 				// Run by a systemd timer (CLAUDE.local.md), not package.json.
@@ -81,6 +82,6 @@
 			]
 		}
 	},
-	// System tools the scripts run (flock: the test queue and dist lock; bwrap: the sweep's sandbox).
-	"ignoreBinaries": ["bwrap", "flock"]
+	// System tools the scripts run (flock: the test queue and dist lock; bwrap: the sweep's sandbox; mkfifo: the chapters guide's FIFO test).
+	"ignoreBinaries": ["bwrap", "flock", "mkfifo"]
 }

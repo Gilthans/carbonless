@@ -6,6 +6,7 @@ import {
 	type ArtifactVersion,
 	inconclusiveOf,
 } from "../../shared/artifacts.js";
+import { clusterLines } from "../../shared/clusterLines.js";
 import {
 	intersect,
 	type LineRanges,
@@ -29,7 +30,6 @@ import { clusterView } from "../review/coverage.js";
 import type { CrbEvent, LineMarksEvent } from "../review/events.js";
 import {
 	type CarryCheck,
-	clusterLines,
 	contentHash,
 	type FileMarks,
 	fileMarksOf,

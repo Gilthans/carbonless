@@ -53,6 +53,11 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// Review chapters (CAR-536): the store, the fold and the agent's tools.
+	[
+		/^src\/server\/chapters\/|^src\/server\/mcp\/chaptersTools\.ts$|^e2e\/chapters-agent\.spec\.ts$/,
+		["chapters-agent"],
+	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],

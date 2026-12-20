@@ -3,6 +3,7 @@ import {
 	type AgentAnchor,
 	type AgentSpanAnchor,
 	type AgentView,
+	CHAPTERS_INSTRUCTION,
 	COMMENT_INSTRUCTION,
 	COMMENT_WHICH,
 	JOINED_PREAMBLE,
@@ -25,6 +26,7 @@ import {
 	takeSuggestion,
 	threadEnvelope,
 } from "./prompt.js";
+import { introLine, isCrbToolCall } from "./runner.js";
 
 const review: PromptReview = {
 	repo: "acme/widget",
@@ -105,6 +107,58 @@ describe("the preamble and anchors", () => {
 		expect(REVIEW_PREAMBLE).toContain("refs/crb/*");
 		expect(REVIEW_PREAMBLE).not.toContain("hunk");
 		expect(REVIEW_PREAMBLE).not.toContain("anchoredFile");
+	});
+
+	it("the review preamble lists the chapters tools and no longer forbids changing the review (CAR-536)", () => {
+		for (const tool of [
+			"`chapters_guide`",
+			"`chapters`",
+			"`set_chapters`",
+			"`place_lines`",
+			"`edit_chapter`",
+			"`arrange_chapters`",
+		])
+			expect(REVIEW_PREAMBLE).toContain(tool);
+		expect(REVIEW_PREAMBLE).not.toContain("or change the review");
+		// The rule, then the instruction; no sentence lists the parts an
+		// agent changes (one that did left out the cluster layout).
+		expect(REVIEW_PREAMBLE).toContain(
+			`Never push to any remote or write to GitHub, and never mark anything reviewed or resolve a thread. ${CHAPTERS_INSTRUCTION}`,
+		);
+		expect(REVIEW_PREAMBLE).not.toContain("the only parts of the review");
+	});
+
+	it("the spawned intro carries CHAPTERS_INSTRUCTION and names the six tools (CAR-536)", () => {
+		const text = introLine({
+			repo: "acme/widget",
+			pr: 12,
+			base: { ref: "main", commit: "b".repeat(40) },
+			head: { ref: "feature", commit: "h".repeat(40) },
+			mergeBase: "m".repeat(40),
+			waiting: 0,
+			checkout: { path: "tree", absolute: "/x/tree", head: "h".repeat(40) },
+			review: "http://127.0.0.1:1/r/01k9e6m2q8x4v7c3n5b0h1j2t6",
+			request: "01k9e6m2q8x4v7c3n5b0h1j2t7",
+			name: "fake-acp",
+		});
+		expect(text).toContain(CHAPTERS_INSTRUCTION);
+		expect(text).toContain(
+			"chapters_guide, chapters, set_chapters, place_lines, edit_chapter, arrange_chapters",
+		);
+	});
+
+	it("a chapters tool call counts as crb's activity (CAR-536)", () => {
+		for (const name of [
+			"chapters_guide",
+			"chapters",
+			"set_chapters",
+			"place_lines",
+			"edit_chapter",
+			"arrange_chapters",
+		]) {
+			expect(isCrbToolCall({ title: `mcp__crb__${name}` }), name).toBe(true);
+			expect(isCrbToolCall({ title: `mcp__other__${name}` }), name).toBe(false);
+		}
 	});
 
 	it("a RIGHT anchor keeps its commit, and names no path outside the PR", () => {

@@ -215,6 +215,42 @@ function review(): CrbEvent[] {
 }
 
 describe("convertLegacy", () => {
+	it("converts the same with a chapters event carrying the reset's id (CAR-536)", () => {
+		const reviewed = state(REV1, key(1), "reviewed");
+		const reset = state(REV1, key(1), "unreviewed");
+		const events = [start(1, REV1), reviewed, reset];
+		// A forged chapters line with the reset's id, stamped before it.
+		const forged = JSON.stringify({
+			v: 1,
+			id: reset.id,
+			ts: 5,
+			by: "human",
+			actor: "dan",
+			type: "chapter-text",
+			patchset: REV1,
+			chapter: "01jf0000000000000000000001",
+			title: "x",
+		});
+		const marksOf = (lines: string[]) =>
+			foldProgress(parsed(lines), snapshots).marks;
+		const clean = convertLegacy(text(events), snapshots, "dan");
+		const withForged = convertLegacy(
+			[...text(events), forged],
+			snapshots,
+			"dan",
+		);
+		expect(clean).not.toBeNull();
+		expect(withForged).not.toBeNull();
+		expect(marksOf(withForged as string[])).toEqual(marksOf(clean as string[]));
+		// And the converted lines read unreviewed even without the forged one.
+		expect(
+			marksOf((withForged as string[]).filter((l) => l !== forged)),
+		).toEqual(marksOf(clean as string[]));
+		expect(marksOf(clean as string[])).toEqual(
+			foldProgress(events, snapshots).marks,
+		);
+	});
+
 	it("keeps layouts as they are, and sameProgress tells layouts apart (CAR-240)", () => {
 		const cut = (line: number) => ({ o: line, n: null, by: "h" });
 		const layout = (revision: string, path: string, line: number) =>

@@ -1,8 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import {
+	type CallToolResult,
+	ErrorCode,
+	type JSONRPCMessage,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
 	ARTIFACT_INSTRUCTION,
+	CHAPTERS_INSTRUCTION,
 	COMMENT_INSTRUCTION,
 	COMMENT_OPENED,
 	COMMENT_WHICH,
@@ -39,6 +45,12 @@ import {
 import { UnknownAgentThreadError } from "../agent/store.js";
 import { ArtifactLimitError } from "../artifacts/store.js";
 import {
+	ChaptersBehindError,
+	ChaptersCarryError,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+} from "../chapters/review.js";
+import {
 	BooksUnavailableError,
 	bookKey,
 	UnknownBookError,
@@ -60,6 +72,13 @@ import {
 import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { NoArtifactsError } from "../session.js";
 import { BUILD } from "../version.js";
+import {
+	behindRefusal,
+	carryRefusal,
+	chaptersRefusal,
+	headRefusal,
+	registerChaptersTools,
+} from "./chaptersTools.js";
 import type { JoinableReview } from "./reviews.js";
 import {
 	approvalWaitCommand,
@@ -136,7 +155,8 @@ class ToolError extends Error {
 			| "no-artifacts"
 			| "artifact-limit"
 			| "no-book"
-			| "books-unavailable",
+			| "books-unavailable"
+			| "chapters-refused",
 		message: string,
 	) {
 		super(message);
@@ -236,6 +256,22 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		if (error instanceof StaleSnapshotError) {
 			return fail("refused", error.message);
 		}
+		// A chapters write refused (CAR-34): nothing stored. A head that
+		// moved names the head it is now; a session that is behind, or a
+		// split that can't be carried, says what the agent can do; a
+		// refusal counts its faults and lists them.
+		if (error instanceof ChaptersHeadError) {
+			return fail("chapters-refused", headRefusal(error));
+		}
+		if (error instanceof ChaptersBehindError) {
+			return fail("chapters-refused", behindRefusal(error));
+		}
+		if (error instanceof ChaptersCarryError) {
+			return fail("chapters-refused", carryRefusal(error));
+		}
+		if (error instanceof ChaptersRefusedError) {
+			return fail("chapters-refused", chaptersRefusal(error));
+		}
 		throw error;
 	}
 }
@@ -263,12 +299,72 @@ export function reviewIdOf(review: string): string | null {
 	return m ? (m[1] as string) : null;
 }
 
+/** How many of a schema error's issues a tool's answer names. */
+const SCHEMA_ISSUES = 20;
+/** An issue's line in it, in characters at most. */
+const SCHEMA_ISSUE_CHARS = 300;
+/** How the SDK starts a tool's schema error (McpServer.validateToolInput, an McpError's message). */
+const SCHEMA_ERROR = `MCP error ${ErrorCode.InvalidParams}: Input validation error: `;
+
+/**
+ * A tool's schema error cut to its first SCHEMA_ISSUES issues, then how
+ * many more: the SDK joins every issue, one line each, and a list of the
+ * wrong shape answered 7.6 MB for 100,000 entries. Any other text as it is.
+ */
+function cutSchemaError(text: string): string {
+	if (!text.startsWith(SCHEMA_ERROR)) return text;
+	const lines = text.split("\n");
+	const kept = lines
+		.slice(0, SCHEMA_ISSUES)
+		.map((l) =>
+			l.length > SCHEMA_ISSUE_CHARS ? `${l.slice(0, SCHEMA_ISSUE_CHARS)}…` : l,
+		);
+	const more = lines.length - kept.length;
+	return more > 0
+		? `${kept.join("\n")}\n…and ${more.toLocaleString("en-US")} more`
+		: kept.join("\n");
+}
+
+/** A tool call's answer with its schema error cut (cutSchemaError); any other message as it is. */
+function cutSchemaErrors(message: JSONRPCMessage): JSONRPCMessage {
+	if (!("result" in message)) return message;
+	const result = message.result as Partial<CallToolResult>;
+	if (result.isError !== true || !Array.isArray(result.content)) {
+		return message;
+	}
+	const [first, ...rest] = result.content;
+	if (first?.type !== "text" || !first.text.startsWith(SCHEMA_ERROR)) {
+		return message;
+	}
+	return {
+		...message,
+		result: {
+			...result,
+			content: [{ ...first, text: cutSchemaError(first.text) }, ...rest],
+		},
+	};
+}
+
+/**
+ * crb's MCP server: every answer it sends goes through cutSchemaErrors,
+ * whatever the tool (validation comes before the tool's body, and before
+ * its token check: the route's access key is the gate).
+ */
+class CrbMcpServer extends McpServer {
+	override async connect(transport: Transport): Promise<void> {
+		const send = transport.send.bind(transport);
+		transport.send = (message, options) =>
+			send(cutSchemaErrors(message), options);
+		await super.connect(transport);
+	}
+}
+
 /** One MCP server for one request (the transport is stateless). */
 export function createMcpServer(
 	deps: McpDeps,
 	ctx: McpRequestContext,
 ): McpServer {
-	const server = new McpServer({
+	const server = new CrbMcpServer({
 		name: "carbonless",
 		version: BUILD.version,
 	});
@@ -441,7 +537,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -450,7 +546,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -1068,6 +1164,8 @@ export function createMcpServer(
 				return { ok: true };
 			}),
 	);
+
+	registerChaptersTools(server, { TOKEN, run, tokenHost });
 
 	server.registerTool(
 		"skills",
