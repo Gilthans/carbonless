@@ -294,6 +294,13 @@ const EARLY_READ_MS = 10_000;
  */
 export const HEAD_REUSE_MS = 10_000;
 
+/**
+ * The clock HEAD_REUSE_MS is judged by (the open's read and the first
+ * check): Date.now, a seam tests hold still so whether the first check
+ * reuses never depends on how long the machine took to get there (CAR-577).
+ */
+export const headReuseClock = { now: (): number => Date.now() };
+
 /** commentLeft for one snapshot: asked of GitHub, then known. */
 interface CommentLeft {
 	/** The snapshot's base and head. */
@@ -1050,7 +1057,7 @@ export class Session {
 			await Promise.all([
 				viewerRead,
 				fetchPrMeta(ref).then((m) => {
-					metaAt = Date.now();
+					metaAt = headReuseClock.now();
 					return m;
 				}),
 			]);
@@ -4742,7 +4749,7 @@ export class Session {
 		if (options.reuseOpen) {
 			const openAt = this.#openHeadAt;
 			this.#openHeadAt = null;
-			if (openAt !== null && Date.now() - openAt <= HEAD_REUSE_MS) {
+			if (openAt !== null && headReuseClock.now() - openAt <= HEAD_REUSE_MS) {
 				return this.info();
 			}
 		}
