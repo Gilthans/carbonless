@@ -114,6 +114,7 @@ import {
 	lsRemoteBranch,
 	prefetchPr,
 } from "./clone.js";
+import { type ClosedHead, headFacts } from "./closedHead.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -1386,6 +1387,36 @@ export class Session {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * What its page's head check answers once this review is closed as
+	 * idle (CAR-593): null when that answer needs the session (as of a
+	 * cutoff, an earlier review, a count still being made, a head check
+	 * whose fetch hadn't answered).
+	 */
+	closedHead(): ClosedHead | null {
+		if (this.options.asOf || this.options.review) return null;
+		const meta = this.#meta;
+		const head = this.#head;
+		const open = !this.pinned && meta.state === "OPEN";
+		// info().head stands on this meta (#noteHead sets it once fetched).
+		if (
+			open &&
+			(!head ||
+				head.oid !== meta.headOid ||
+				head.baseBranch !== meta.baseBranch)
+		) {
+			return null;
+		}
+		const info = this.info();
+		if (
+			info.snapshotCommits === null ||
+			info.patchsets.some((p) => p.commits === null)
+		) {
+			return null;
+		}
+		return { info, ref: this.#ref(), facts: headFacts(meta) };
 	}
 
 	/** The PR's preset marker when it counts here (CAR-334). */

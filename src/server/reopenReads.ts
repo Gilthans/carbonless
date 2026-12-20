@@ -1,5 +1,7 @@
+import type { AgentStatus } from "../shared/agent.js";
 import type { MergeFacts } from "../shared/merge.js";
 import type { VerdictFacts } from "../shared/types.js";
+import { restingAgentStatus } from "./agent/restingStatus.js";
 import {
 	fetchMergeRead,
 	fetchRuleReads,
@@ -164,6 +166,33 @@ export class ReopenReads {
 				booksAt(booksRepoDir()),
 				viewer,
 			).read();
+		});
+	}
+
+	/**
+	 * The agent's status (GET /agent) when the open would find the agent
+	 * at rest (restingAgentStatus, CAR-593); null when it needs the open:
+	 * a spawn flag (the open starts the agent) or a join to restore.
+	 */
+	async agent(): Promise<AgentStatus | null> {
+		return this.#track(async () => {
+			let viewer: string;
+			try {
+				viewer = await this.viewer;
+			} catch {
+				// The open's own read of the viewer answers its failure.
+				return null;
+			}
+			return restingAgentStatus({
+				repo: this.repo,
+				reviewId: this.reviewId,
+				viewer,
+				glossary: new ReviewGlossary(
+					new GlossaryStore(new RefStore(this.repo), this.reviewId, viewer),
+					booksAt(booksRepoDir()),
+					viewer,
+				),
+			});
 		});
 	}
 

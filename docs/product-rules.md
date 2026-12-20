@@ -74,7 +74,14 @@ linked to the `crb: fetch pr` that served it. A review reopening (crb
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
-the open's patch sets) and the glossary (`src/server/reopenReads.ts`). Fetches get gh's token once (`gh auth token`, read
+the open's patch sets), the glossary and the agent's status while the
+agent is at rest (no spawned agent to start, no joined session to
+restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
+A page's head check never reopens a review closed as idle while GitHub's
+head, base and state are as the review last saw them: it answers from one
+`gh pr view` with the info the review closed with (`src/server/closedHead.ts`);
+a moved head reopens it, as its merge base and commits need the fetch
+(CAR-593). Fetches get gh's token once (`gh auth token`, read
 again after a refused fetch, and beside a fetch once 10 minutes old, never
 before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per

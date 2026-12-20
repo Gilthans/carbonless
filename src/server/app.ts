@@ -310,6 +310,12 @@ const reopenings = new WeakMap<
  */
 const REOPEN_READ = { config: { reopen: true } };
 
+/** Head checks of a review closed as idle (registry.hasClosedHead): no open. */
+const closedHeads = new WeakSet<FastifyRequest>();
+
+/** The head check's route option: a closed review answers without its open. */
+const CLOSED_HEAD_READ = { config: { closedHead: true } };
+
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
 /**
@@ -1074,9 +1080,15 @@ export async function buildApp(
 				async (request) => {
 					// A read that needs nothing of a reopening review's open
 					// answers without waiting for it (CAR-546).
-					const { reopen } = request.routeOptions.config as {
+					const { reopen, closedHead } = request.routeOptions.config as {
 						reopen?: boolean;
+						closedHead?: boolean;
 					};
+					// A closed review's head check (CAR-593): no open, no use.
+					if (closedHead && registry.hasClosedHead(request.params.id)) {
+						closedHeads.add(request);
+						return;
+					}
 					const opening = reopen
 						? registry.reopening(request.params.id)
 						: undefined;
@@ -1608,7 +1620,22 @@ export async function buildApp(
 				);
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
-			review.get("/agent", (request) => agentOf(request).status());
+			// While the review reopens: at once when its agent is at rest
+			// (CAR-593); else once the open is in, as the session answers.
+			review.get<{ Params: { id: string } }>(
+				"/agent",
+				REOPEN_READ,
+				async (request) => {
+					const opening = reopenings.get(request);
+					if (!opening) return agentOf(request).status();
+					const resting = await opening.reads.agent();
+					if (resting) return resting;
+					const session = await opening.session;
+					// As the preHandler would have: the page is open.
+					registry.pageSeen(request.params.id);
+					return agentOfSession(session).status();
+				},
+			);
 			// The agent's own skills (CAR-251): the list the status names by
 			// its revision, read once the reviewer types `/`.
 			// With `rev` (the revision the page's status named), 409 when that
@@ -1881,8 +1908,23 @@ export async function buildApp(
 			review.post("/preset/reset", (request) =>
 				registry.resetToPreset(sessionOf(request).id),
 			);
-			review.get("/head", (request) =>
-				sessionOf(request).checkHead({ reuseOpen: true }),
+			// A review closed as idle answers from GitHub's PR read alone
+			// while nothing moved (CAR-593): a background tab's check never
+			// reopens it (a full fetch). A moved head opens it.
+			review.get<{ Params: { id: string } }>(
+				"/head",
+				CLOSED_HEAD_READ,
+				async (request) => {
+					const { id } = request.params;
+					if (!closedHeads.has(request)) {
+						return sessionOf(request).checkHead({ reuseOpen: true });
+					}
+					const info = await registry.headWhileClosed(id);
+					if (info) return info;
+					const session = await registry.get(id);
+					registry.pageSeen(id);
+					return session.checkHead({ reuseOpen: true });
+				},
 			);
 		}) satisfies FastifyPluginAsync,
 		{ prefix: "/api/r/:id" },
@@ -2301,7 +2343,12 @@ function linkProblemOf(error: unknown): string {
 
 /** The review's agent; a NoAgentError for one that has none. */
 function agentOf(request: FastifyRequest): AgentHost {
-	const agent = sessionOf(request).agent;
+	return agentOfSession(sessionOf(request));
+}
+
+/** The session's agent; a NoAgentError for one that has none. */
+function agentOfSession(session: Session): AgentHost {
+	const agent = session.agent;
 	if (!agent) {
 		throw new NoAgentError(
 			"No agent here: this review is as of a past moment or as someone else",

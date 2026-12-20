@@ -1,4 +1,6 @@
+import type { SessionInfo } from "../shared/types.js";
 import { join, shared } from "./activity.js";
+import { answerClosedHead, type ClosedHead } from "./closedHead.js";
 import { GitError } from "./git.js";
 import { cacheDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
@@ -58,6 +60,8 @@ interface Entry {
 }
 
 const IDLE_MS = 30 * 60_000;
+/** Reviews closed as idle whose head checks answer without a reopen (CAR-593). */
+const CLOSED_HEADS = 256;
 const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /**
@@ -86,6 +90,14 @@ export class SessionRegistry {
 	readonly #reopenReads = new Map<string, Promise<ReopenReads | null>>();
 	/** Every ReopenReads with reads still out: a reset and closeAll stop them. */
 	readonly #liveReads = new Set<ReopenReads>();
+	/**
+	 * Reviews closed as idle, by id: what their pages' head checks answer
+	 * without reopening them (CAR-593). At most CLOSED_HEADS, the oldest
+	 * close first out; gone once the review is open again.
+	 */
+	readonly #closedHeads = new Map<string, ClosedHead>();
+	/** Stops the closed heads' GitHub reads (a reset, closeAll). */
+	#closedHeadStop = new AbortController();
 	readonly #timer: NodeJS.Timeout;
 	#closed = false;
 	/**
@@ -252,7 +264,35 @@ export class SessionRegistry {
 		}
 		if (existing) void this.#closeLater(existing.session);
 		this.#open.set(session.id, { session, lastUsed: this.#now(), viewer });
+		this.#closedHeads.delete(session.id);
 		return session;
+	}
+
+	/**
+	 * Whether a head check of review `id` answers without opening it
+	 * (headWhileClosed): it isn't open, and it closed as idle in this
+	 * process with an answer kept (a reopen under way still has it).
+	 */
+	hasClosedHead(id: string): boolean {
+		return !this.peek(id) && this.#closedHeads.has(id);
+	}
+
+	/**
+	 * A head check of review `id` while it is closed (CAR-593): its last
+	 * info when GitHub's PR read finds the head, base and state as they
+	 * were. Null when they moved, or none was kept: the caller opens it
+	 * (a new head needs its fetch).
+	 */
+	async headWhileClosed(id: string): Promise<SessionInfo | null> {
+		const kept = this.#closedHeads.get(id);
+		if (!kept) return null;
+		const signal = this.#closedHeadStop.signal;
+		const info = await answerClosedHead(kept, signal);
+		if (signal.aborted) throw new SessionClosedError("The server was reset");
+		if (!info && this.#closedHeads.get(id) === kept) {
+			this.#closedHeads.delete(id);
+		}
+		return info;
 	}
 
 	/**
@@ -405,6 +445,13 @@ export class SessionRegistry {
 		return { session, reads };
 	}
 
+	/** Drops the closed heads, and stops their reads under way. */
+	#forgetClosedHeads(): void {
+		this.#closedHeads.clear();
+		this.#closedHeadStop.abort();
+		this.#closedHeadStop = new AbortController();
+	}
+
 	/** Stops every ReopenReads' reads; resolves once none runs. */
 	#stopReads(): Promise<void> {
 		const all = [...this.#liveReads];
@@ -455,7 +502,21 @@ export class SessionRegistry {
 				(now - e.lastUsed > this.#idleMs && !e.session.agent?.active()) ||
 				e.session.closed,
 		);
-		for (const [id] of idle) this.#open.delete(id);
+		for (const [id, e] of idle) {
+			this.#open.delete(id);
+			// Its page's head check answers without reopening it (CAR-593).
+			const kept =
+				e.viewer === undefined && !e.session.closed
+					? e.session.closedHead()
+					: null;
+			this.#closedHeads.delete(id);
+			if (!kept) continue;
+			this.#closedHeads.set(id, kept);
+			for (const old of this.#closedHeads.keys()) {
+				if (this.#closedHeads.size <= CLOSED_HEADS) break;
+				this.#closedHeads.delete(old);
+			}
+		}
 		await Promise.all(idle.map(([, e]) => this.#closeLater(e.session)));
 	}
 
@@ -505,6 +566,7 @@ export class SessionRegistry {
 		this.#opening.clear();
 		this.#reopening.clear();
 		this.#reopenReads.clear();
+		this.#forgetClosedHeads();
 		// Their GitHub reads stop: waited for as a close is.
 		const reads = this.#stopReads();
 		this.#closing.set(reads, "reopen reads");
@@ -546,6 +608,7 @@ export class SessionRegistry {
 	async closeAll(): Promise<void> {
 		this.#closed = true;
 		clearInterval(this.#timer);
+		this.#forgetClosedHeads();
 		const opening = [...this.#opening.values(), ...this.#reopening.values()];
 		await Promise.allSettled(opening);
 		const all = [...this.#open.values()];

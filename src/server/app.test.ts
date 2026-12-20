@@ -46,7 +46,9 @@ import type {
 	SessionInfo,
 } from "../shared/types";
 import { trackedRequests } from "./activity";
+import { agentsDir } from "./agent/checkout";
 import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { ACP_ON_FILE } from "./agent/join";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
@@ -2859,6 +2861,193 @@ describe("API", () => {
 					stderr: "",
 				});
 			});
+		});
+	});
+
+	describe("the agent while its review reopens (CAR-593)", () => {
+		let fake: ReturnType<typeof useFakeAcp>;
+		beforeEach(() => {
+			fake = useFakeAcp(pr.repo.path, {
+				agent: { name: "fake-acp", version: "1.0.0" },
+				answers: [{ text: "Two writers race." }],
+			});
+			setServerMcp({ url: `http://${host}/mcp`, key: null });
+		});
+		afterEach(async () => {
+			await registry.closeAll();
+			fake.restore();
+			setServerMcp(null);
+		});
+		/** As a restart does: the next request reopens the review, its PR read held. */
+		const reopenHeld = async () => {
+			await registry.reset();
+			pr.scenario({ hold: ["prView"] });
+			let done = false;
+			const session = inject("/api/session").then((res) => {
+				done = true;
+				return res;
+			});
+			return { session, done: () => done };
+		};
+		const releaseOpen = () => release(process.env.CRB_FAKE_GH ?? "", "prView");
+
+		it("an agent at rest: its status answers at once, as the session does once open", async () => {
+			// A question waiting (nothing spawns it), so the count and the
+			// threads' rev say something.
+			const asked = await post("/api/agent/threads", {
+				clientId: "q1",
+				text: "Why?",
+				span: {
+					subject: "line",
+					path: "a.txt",
+					commit: pr.head(),
+					side: "RIGHT",
+					line: 2,
+					startSide: "RIGHT",
+					startLine: 2,
+				},
+			});
+			expect(asked.statusCode, asked.body).toBe(200);
+			const before: AgentStatus = await get("/api/agent");
+			expect(before).toMatchObject({
+				state: "off",
+				configured: true,
+				waiting: 1,
+				threadsRev: expect.stringMatching(/^[0-9a-f]{40}$/),
+			});
+			const open = await reopenHeld();
+			let during: AgentStatus;
+			try {
+				during = await get("/api/agent");
+				// Answered while the open still waits for GitHub.
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			expect((await open.session).statusCode).toBe(200);
+			const after: AgentStatus = await get("/api/agent");
+			// The same answer (`since` is when each was made).
+			const { since: _d, ...sameDuring } = during;
+			const { since: _a, ...sameAfter } = after;
+			const { since: _b, ...sameBefore } = before;
+			expect(sameDuring).toEqual(sameAfter);
+			expect(sameAfter).toEqual(sameBefore);
+		});
+
+		it("an agent to start (its spawn flag set): its status waits for the open", async () => {
+			const open = await reopenHeld();
+			const dir = join(agentsDir(), id);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, ACP_ON_FILE), new Date().toISOString());
+			let agentDone = false;
+			let status: Promise<{ statusCode: number; json: () => AgentStatus }>;
+			try {
+				status = inject("/api/agent").then((res) => {
+					agentDone = true;
+					return res;
+				});
+				// A reopen read asked after it answers; the status still waits.
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(agentDone).toBe(false);
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			const res = await status;
+			expect(res.statusCode).toBe(200);
+			expect(res.json()).toMatchObject({ spawned: true, configured: true });
+			expect((await open.session).statusCode).toBe(200);
+		});
+	});
+
+	describe("the head check of a review closed as idle (CAR-593)", () => {
+		let now = 1_000_000;
+		beforeEach(async () => {
+			// A registry whose clock the test moves: its idle close is the
+			// test's to make.
+			await app.close();
+			await registry.closeAll();
+			now = 1_000_000;
+			registry = new SessionRegistry({ idleMs: 60_000, now: () => now });
+			({ id } = await registry.open({ pr: pr.arg }));
+			app = await buildApp(registry, { accessKey: null });
+			await app.listen({ port: 0, host: "127.0.0.1" });
+			const address = app.server.address();
+			if (!address || typeof address === "string") throw new Error("no port");
+			host = `127.0.0.1:${address.port}`;
+			// The page's first check, its commit count in, then 30 idle
+			// minutes (here, 61 s). A count still being made keeps nothing:
+			// that answer needs the session.
+			await firstHeadCheck();
+			await expect
+				.poll(async () => (await get("/api/session")).snapshotCommits)
+				.toEqual(expect.any(Number));
+			now += 61_000;
+			await registry.sweep();
+			expect(registry.peek(id)).toBeUndefined();
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("answers from GitHub's PR read, without reopening it; a moved head reopens it", async () => {
+			const opens = vi.spyOn(Session, "open");
+			const info: SessionInfo = await get("/api/head");
+			expect(info).toMatchObject({
+				currentHead: pr.head(),
+				snapshotHead: pr.head(),
+				headMoved: false,
+				head: { oid: pr.head(), commits: 0 },
+			});
+			expect(opens).not.toHaveBeenCalled();
+			expect(registry.peek(id)).toBeUndefined();
+			// Again: still no open (nor a use that would keep one).
+			expect(await get("/api/head")).toEqual(info);
+			expect(opens).not.toHaveBeenCalled();
+			// A new head needs its fetch: the check opens the review.
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			const moved: SessionInfo = await get("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+			// No patch set started: the reopened review is on the new head.
+			expect(moved).toMatchObject({
+				currentHead: newHead,
+				snapshotHead: newHead,
+			});
+			expect(registry.peek(id)).toBeDefined();
+		});
+
+		it("answers while a reopen of it is held, without waiting for it", async () => {
+			let release = () => {};
+			const gate = new Promise<void>((done) => {
+				release = done;
+			});
+			const open = Session.open.bind(Session);
+			const opens = vi
+				.spyOn(Session, "open")
+				.mockImplementation(async (...args) => {
+					await gate;
+					return open(...args);
+				});
+			let sessionDone = false;
+			let session: Promise<{ statusCode: number }> | null = null;
+			try {
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				await expect.poll(() => opens.mock.calls.length).toBe(1);
+				const info: SessionInfo = await get("/api/head");
+				expect(info).toMatchObject({
+					currentHead: pr.head(),
+					headMoved: false,
+				});
+				expect(sessionDone).toBe(false);
+				// Only the held reopen: the check started none.
+				expect(opens).toHaveBeenCalledTimes(1);
+			} finally {
+				release();
+			}
+			expect((await session)?.statusCode).toBe(200);
 		});
 	});
 
