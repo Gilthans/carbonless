@@ -57,7 +57,7 @@ BODY
 	)"
 	echo "$PR" >"$WORK/github-artifacts.pr"
 	D="$WORK/art"; mkdir -p "$D"
-	printf '# Summary\n\nThe relay keeps the connection alive.\n\n- `deliver` is async now\n- no behaviour change on errors\n' >"$D/summary.md"
+	printf '# Summary\n\nThe relay keeps the connection alive.\n\n- deliver is async now\n- no behaviour change on errors\n' >"$D/summary.md"
 	printf '# CI report\n\nunit: 412 passed\ne2e: 96 passed\n' >"$D/ci1.md"
 	printf '# Résumé of changes\n\nOne function, one flag.\n' >"$D/resume.md"
 	printf '<h1>Perf</h1>\n<p>p95 148 ms</p>\n<script>document.title = "ran"</script>\n' >"$D/perf.html"
