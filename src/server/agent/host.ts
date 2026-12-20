@@ -1050,7 +1050,7 @@ export class AgentHost {
 				}
 				throw error;
 			});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1087,7 +1087,7 @@ export class AgentHost {
 			clientId: req.clientId,
 			...(view ? { view } : {}),
 		});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1546,7 +1546,7 @@ export class AgentHost {
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
 		const rejected = spawned ? this.runner.takeNotice(thread.id) : undefined;
-		if (spawned) this.runner.handed(thread.id);
+		if (spawned) this.runner.handed(thread.id, asked);
 		const role = viewer ? await facts.authorOf(viewer) : undefined;
 		const requestText = (o: AgentOrigin) =>
 			threads
@@ -2745,13 +2745,13 @@ export class AgentHost {
 	}
 
 	/** A human asked: a joined session's watcher wakes, else the spawned agent (spawned, or woken over ACP). */
-	async #asked(): Promise<void> {
+	async #asked(question?: string): Promise<void> {
 		await this.#restored;
 		if (this.join.view().joined && !this.join.isSpawned()) {
 			// A message to the thread the ACP buddy still answers waits for
 			// that turn to end (buildAgentHost wakes the session then).
 			if ((await this.sessionWaiting()) > 0) this.join.wake();
-		} else this.runner.asked();
+		} else this.runner.asked(question);
 	}
 
 	/**
@@ -2887,6 +2887,13 @@ function threadForAgent(
  * The GitHub threads a thread conversation is on, first first: its own,
  * or for one joined to the threads its comments started (CAR-236), those.
  */
+/** The id of the thread's latest human message: the question just asked. */
+function lastAsk(t: {
+	messages: readonly { by: string; id: string }[];
+}): string | undefined {
+	return t.messages.findLast((m) => m.by === "human")?.id;
+}
+
 function githubThreadsOf(t: AgentThreadFold): string[] {
 	if (t.joins) return t.joins.threads;
 	return t.anchor.subject === "thread" ? [t.anchor.thread] : [];

@@ -1003,6 +1003,77 @@ describe("AgentRunner: a spawned agent works through MCP", () => {
 		expect(spawns()).toHaveLength(2);
 	});
 
+	it("the ask that lands after its question crashed the agent isn't a new ask: no respawn, the error and its stderr stay; a new question still gets its try (CAR-587)", async () => {
+		scenario({ crashOnPrompt: true, stderr: "boom: out of tokens\n" });
+		makeRunner();
+		// The store's write is in, the host's asked() not yet: the page's
+		// poll pokes in that gap, and the agent crashes on the question.
+		const realOpen = store.open.bind(store);
+		store.open = async (req) => {
+			const t = await realOpen(req);
+			runner.poke();
+			await answered(1);
+			await runner.settled();
+			return t;
+		};
+		const t = await ask("one?", 1);
+		store.open = realOpen;
+		await runner.settled();
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			error: expect.stringContaining("exited with code 70"),
+			replyTo: t.messages[0]?.id,
+		});
+		expect(spawns()).toHaveLength(1);
+		const s = await runner.status();
+		expect(s.state).toBe("error");
+		expect(s.error).toContain("exited with code 70");
+		expect(s.stderr).toContain("boom: out of tokens");
+		// The crash still counts: a poll's poke for a new question respawns
+		// once, and that agent's crash leaves it error until a human asks.
+		await store.open({
+			anchor: anchor(2),
+			text: "two?",
+			by: "human",
+			clientId: "c2",
+		});
+		runner.poke();
+		await answered(2);
+		await runner.settled();
+		expect(spawns()).toHaveLength(2);
+		await store.open({
+			anchor: anchor(3),
+			text: "three?",
+			by: "human",
+			clientId: "c3",
+		});
+		runner.poke();
+		await runner.settled();
+		expect(spawns()).toHaveLength(2);
+		expect((await runner.status()).state).toBe("error");
+		// A genuinely new question: one more try, as before.
+		scenario({ answers: [{ text: "fine now" }] });
+		await ask("four?", 4);
+		await answered(4);
+		expect(spawns()).toHaveLength(3);
+	});
+
+	it("an ask that lands before its question's crash: the crash's error and stderr show, no respawn (CAR-587, the other order)", async () => {
+		scenario({ crashOnPrompt: true, stderr: "boom: out of tokens\n" });
+		makeRunner();
+		const t = await ask("one?", 1);
+		await answered(1);
+		await runner.settled();
+		expect((await threads())[0]?.messages[1]).toMatchObject({
+			stop: "error",
+			replyTo: t.messages[0]?.id,
+		});
+		expect(spawns()).toHaveLength(1);
+		const s = await runner.status();
+		expect(s.state).toBe("error");
+		expect(s.stderr).toContain("boom: out of tokens");
+	});
+
 	it("a crash with another question asked meanwhile: one respawn answers it, the crashed one keeps its error (CAR-362 review)", async () => {
 		// The first process reads its scenario (crash) and waits at the
 		// handshake; whatever spawns after reads the one written below.
