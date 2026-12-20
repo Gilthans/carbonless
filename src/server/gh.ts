@@ -319,8 +319,10 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 									}
 								: {}),
 						},
-				// gh's line here, scrubbed (errorLine); the reviewer's text is short.
-				t ? `${transientMessage(t)}: ${errorLine(t.line) ?? ""}` : undefined,
+				// gh's line here, scrubbed (firstErrorLine); the reviewer's text is short.
+				t
+					? `${transientMessage(t)}: ${firstErrorLine(t.line) ?? ""}`
+					: undefined,
 			);
 			done();
 			resolve({
