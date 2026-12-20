@@ -331,7 +331,8 @@ the harness's `POST /api/reviews`, or `crb <pr>` in a test with
 `crbClient: "cli"`),
 `setup.browser` (browser, context, page fixtures), `setup.first_load` (the
 first navigation), `setup.other` (other before-hooks), `body`,
-`teardown.crb_reset` (a shared server's reset and leak checks, below),
+`teardown.settle_writes` (a shared test's writes still on their way,
+below), `teardown.crb_reset` (a shared server's reset and leak checks, below),
 `teardown.crb_stop`, `teardown.other`.
 
 Cold start (CAR-102): before the workers start, `e2e/global-setup.ts`
@@ -417,7 +418,12 @@ A Playwright worker's tests share one `crb serve` (`e2e/shared-server.ts`),
 started by its first test (that test's `setup.crb_serve`). Each test gets
 a repo and PR number of its own (`acme/widget-<worker>-<seq>#<100+seq>`:
 the `ownerRepo` and `prNumber` fixtures, `p.ownerRepo`/`p.number`; never
-hard-code `acme/widget#7`). After it, `teardown.crb_reset`: pages go blank,
+hard-code `acme/widget#7`). After it, a page's writes to crb still on
+their way (non-GET `/api/` requests) get up to 10 s to land
+(`teardown.settle_writes`, `e2e/open-writes.ts`; only when one is open,
+never for an `expectCrbLeak` canary), so a save the test ended on doesn't
+read as a leak; any still open are named in a leak's failure. Then
+`teardown.crb_reset`: pages go blank,
 the server is reset (below), its clones deleted, and these checks run. Any
 that fires fails the test, and the server is replaced:
 
