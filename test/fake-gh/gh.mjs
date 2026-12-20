@@ -1850,7 +1850,20 @@ async function call(io) {
 					v.state = "MERGED";
 					if (r.deleteBranchOnMerge) v.headDeleted = true;
 					save();
-					print({ data: { [field]: { pullRequest: { state: "MERGED" } } } });
+					// What the mutation asks of the PR after it (gh.ts MERGED_PR).
+					const n0 = Number(n);
+					print({
+						data: {
+							[field]: {
+								pullRequest: {
+									state: "MERGED",
+									headRefOid: v.headRefOid,
+									viewerCanDeleteHeadRef: !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
+									headRef: v.headDeleted ? null : { id: `REF_fake_${n0}`, name: v.headRefName ?? "feature" },
+								},
+							},
+						},
+					});
 				}
 				if (mergeOp === "PrEnqueue") {
 					if (!r.mergeQueue) gqlFail("UNPROCESSABLE", "Merge queue is not enabled for this branch");

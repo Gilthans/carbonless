@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
-import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { mergeQuery, overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { MergeBlock } from "../merge/MergeBlock";
 import { PresetBanner } from "../overview/PresetBanner";
@@ -258,7 +258,14 @@ function Blockers(props: {
 	session: SessionInfo;
 	threads: ReturnType<typeof useThreads>;
 }) {
-	const { facts, overview } = props;
+	const { facts } = props;
+	// GitHub's answer to a merge says merged before the overview's read
+	// catches up: never "blocked" in between (CAR-572).
+	const merged = useQuery(mergeQuery).data?.merged;
+	const overview: PrOverview =
+		merged && props.overview.state === "OPEN"
+			? { ...props.overview, state: "MERGED" }
+			: props.overview;
 	const rows = blockers(
 		facts,
 		overview,

@@ -115,6 +115,11 @@ export interface MergeFacts {
 	 * to delete): the page stops asking.
 	 */
 	final: boolean;
+	/**
+	 * GitHub says the PR is merged (its state MERGED): the page shows it
+	 * merged at once, before its other reads catch up (CAR-572).
+	 */
+	merged: boolean;
 	/** The viewer is the PR's author (GitHub's viewerDidAuthor). */
 	yours: boolean;
 	/** Why GitHub couldn't be read (no banner then). */
