@@ -2500,6 +2500,7 @@ export class Session {
 			return {
 				base: target.base,
 				head: target.head,
+				mergeBase: target.base,
 				from: null,
 				to,
 				files: target.files.map((f) => {
@@ -2520,6 +2521,7 @@ export class Session {
 			return {
 				base: target.head,
 				head: target.head,
+				mergeBase: target.base,
 				from: nothingPushed.number,
 				to: nothingPushed.number,
 				nothingPushed: nothingPushed.number,
@@ -2573,6 +2575,7 @@ export class Session {
 		return {
 			base: since.head,
 			head: target.head,
+			mergeBase: target.base,
 			from: since.number,
 			to,
 			interdiff: interdiff.answer.interdiff,

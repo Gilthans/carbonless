@@ -14,6 +14,7 @@ import {
 	type AgentAnchor,
 	type AgentSpanAnchor,
 	type AgentStatus,
+	type AgentView,
 	COMMENT_POSTS,
 	JOIN,
 	JOINED_PREAMBLE,
@@ -920,6 +921,177 @@ describe("AgentHost with a session joined through MCP", () => {
 				await expect(host.sessionDiff(token, {})).rejects.not.toBeInstanceOf(
 					BadReadError,
 				);
+			});
+
+			describe("defaults follow only the question held (CAR-576)", () => {
+				const C = "c".repeat(40);
+				const D = "d".repeat(40);
+				const E = "e".repeat(40);
+				const F = "f".repeat(40);
+				const M2 = "2".repeat(40);
+				/** A viewed head no patch set has (E), against its own merge base M2. */
+				const onE = {
+					target: { head: E },
+					from: { branch: true as const },
+					left: M2,
+					right: E,
+					base: M2,
+				};
+				/** The diff requests the stub session got, and what it answers. */
+				let asked: unknown[];
+				let viewFails: Error | null;
+				let viewMergeBase: string;
+				const stubDiff = async () => {
+					asked = [];
+					viewFails = null;
+					viewMergeBase = M2;
+					sessionExtra = {
+						diff: async (c) => {
+							asked.push(c);
+							if ("view" in c && viewFails) throw viewFails;
+							const onView = "view" in c;
+							return {
+								base: onView ? M2 : C,
+								head: onView ? E : D,
+								mergeBase: onView ? viewMergeBase : C,
+								from: null,
+								to: onView ? null : 1,
+								files: [{ index: 0, path: "a.txt", status: "modified" }],
+								hunks: async () => ({ hunks: [], newLineCount: 1 }),
+							};
+						},
+						fileLines: async (commit) => ({ lines: [`at ${commit}`] }),
+					};
+					await rebuild();
+				};
+				/** A span question asked on E (stored as the page stores it), held. */
+				const holdOnE = async (view: AgentView = onE) => {
+					hostPatchsets = PATCHSETS;
+					const token = await approve();
+					const x = await store.open({
+						anchor: {
+							subject: "line",
+							path: "a.txt",
+							commit: E,
+							side: "RIGHT",
+							line: 1,
+							startSide: "RIGHT",
+							startLine: 1,
+						},
+						text: "Why?",
+						by: "human",
+						clientId: "e1",
+						view,
+					});
+					const q = await host.sessionNext(token);
+					expect(q?.thread).toBe(x.id);
+					return { token, q };
+				};
+
+				it("no question held: diff and file read the review's head, never the review conversation's last view", async () => {
+					await stubDiff();
+					hostPatchsets = PATCHSETS;
+					const token = await approve();
+					// The reviewer asked the review conversation on E, days ago.
+					await store.open({
+						anchor: { subject: "review" },
+						text: "Overall?",
+						by: "human",
+						clientId: "r1",
+						view: onE,
+					});
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([{}]);
+					expect(d.comparison).toMatchObject({
+						head: D,
+						source: "default",
+					});
+					expect(d.notice).toBeUndefined();
+					await expect(
+						host.sessionFile(token, { path: "a.txt" }),
+					).resolves.toMatchObject({ commit: D });
+				});
+
+				it("a held question's view: diff reads it; file defaults to its head", async () => {
+					await stubDiff();
+					const { token, q } = await holdOnE();
+					expect(codeOf(q)?.notice).toContain(
+						`viewing ${E}, which isn't a patch set yet`,
+					);
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([
+						{ view: { target: { head: E }, since: null } },
+					]);
+					expect(d.comparison).toMatchObject({ head: E, source: "message" });
+					expect(d.notice).toBeUndefined();
+					await expect(
+						host.sessionFile(token, { path: "a.txt" }),
+					).resolves.toMatchObject({ commit: E });
+				});
+
+				it("a held question's view that can't be read now: the review's head, with a notice naming both; never an error", async () => {
+					await stubDiff();
+					const { token } = await holdOnE({
+						...onE,
+						from: { patchset: 7 },
+						left: F,
+					});
+					viewFails = new AgentDiffRequestError("No patch set 7");
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([
+						{ view: { target: { head: E }, since: 7 } },
+						{},
+					]);
+					expect(d.comparison).toMatchObject({ head: D, source: "default" });
+					expect(d.notice).toContain(`head ${E} since patch set 7`);
+					expect(d.notice).toContain("No patch set 7");
+					expect(d.notice).toContain("the review's head instead");
+					// An internal failure falls back the same way.
+					asked = [];
+					viewFails = new Error("git: bad object");
+					await expect(host.sessionDiff(token, {})).resolves.toMatchObject({
+						comparison: { head: D, source: "default" },
+						notice: expect.stringContaining("bad object"),
+					});
+				});
+
+				it("a held question whose head's merge base moved since: the page's diff now, and a notice naming both merge bases", async () => {
+					await stubDiff();
+					const { token } = await holdOnE();
+					viewMergeBase = F;
+					const d = await host.sessionDiff(token, {});
+					expect(d.comparison).toMatchObject({ head: E, source: "message" });
+					expect(d.notice).toContain(`then ${M2}, now ${F}`);
+				});
+
+				it("file reads the held question's commits, not another thread's view or anchor", async () => {
+					await stubDiff();
+					const { token } = await holdOnE();
+					// Another conversation, not held (asked after), on F.
+					await store.open({
+						anchor: {
+							subject: "line",
+							path: "a.txt",
+							commit: F,
+							side: "RIGHT",
+							line: 1,
+							startSide: "RIGHT",
+							startLine: 1,
+						},
+						text: "Other?",
+						by: "human",
+						clientId: "f1",
+						view: { ...onE, target: { head: F }, right: F },
+					});
+					for (const commit of [E, M2]) {
+						await expect(
+							host.sessionFile(token, { path: "a.txt", commit }),
+						).resolves.toMatchObject({ commit });
+					}
+					await expect(
+						host.sessionFile(token, { path: "a.txt", commit: F }),
+					).rejects.toThrow(BadReadError);
+				});
 			});
 
 			it("review: a thread the placing didn't cover, or a resolved one whose placing failed, says so; never silently without atHead", async () => {
@@ -2202,6 +2374,47 @@ describe("AgentHost with a session joined through MCP", () => {
 			text: "Yes, fixed in PS 1.",
 			suggests: "resolve",
 		});
+	});
+
+	it("a GitHub thread conversation asked on a head no patch set has says so; one asked on a patch set doesn't (CAR-576)", async () => {
+		listGh(false);
+		hostPatchsets = PATCHSETS;
+		const E = "e".repeat(40);
+		const C = "c".repeat(40);
+		const asked = await store.open({
+			anchor: ghAnchor,
+			text: "Still open?",
+			by: "human",
+			clientId: "g1",
+			view: {
+				target: { head: E },
+				from: { branch: true },
+				left: C,
+				right: E,
+				base: C,
+			},
+		});
+		const token = await approve();
+		const q = await host.sessionNext(token);
+		expect(q?.thread).toBe(asked.id);
+		expect(q?.envelope.kind).toBe("github_thread_conversation");
+		expect(codeOf(q)?.view?.right).toBe(E);
+		expect(codeOf(q)?.notice).toContain(
+			`viewing ${E}, which isn't a patch set yet`,
+		);
+		await host.sessionReply(token, {
+			thread: asked.id,
+			replyTo: q?.replyTo as string,
+			text: "Yes.",
+		});
+		await host.message(asked.id, {
+			clientId: "g2",
+			text: "And on PS1?",
+			view: { target: { patchset: 1 }, from: { branch: true } },
+		});
+		const q2 = await host.sessionNext(token);
+		expect(codeOf(q2)?.view?.targetPatchset).toBe(1);
+		expect(codeOf(q2)?.notice ?? "").not.toContain("isn't a patch set yet");
 	});
 
 	it("an orphan (its GitHub thread gone) is a span thread: a marker in a reply is text, and once resolved it wakes and counts for no one", async () => {

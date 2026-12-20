@@ -435,10 +435,17 @@ export interface SessionDiff {
 		/**
 		 * Without from/to: "message", the comparison of the question held
 		 * (its since view too), as progress reads it (CAR-576); "default"
-		 * the review's head with no question's view.
+		 * the review's head: no question held, one without a view, or one
+		 * whose view can't be read now (`notice` says).
 		 */
 		source?: "message" | "default";
 	};
+	/**
+	 * One line on what was served instead of what was asked (a held
+	 * question's view that can't be read now), or that the question's
+	 * merge base moved since it was asked (CAR-576).
+	 */
+	notice?: string;
 	files: DiffFileOut[];
 	/** The since view: files it doesn't change (not listed). */
 	unchanged?: number;
@@ -1941,7 +1948,9 @@ export class AgentHost {
 					() => null,
 				);
 		}
-		// The coverage unread: the view's own commits, as it recorded them.
+		// The coverage unread: the view's own commits, as it recorded them
+		// (its files are then the review head's: a file new only in the
+		// viewed head is refused, saying so).
 		const recorded =
 			!reviewQuestion &&
 			view &&
@@ -2366,31 +2375,50 @@ export class AgentHost {
 		}
 		// Without from/to: the comparison of the question held, as
 		// progress reads it (CAR-576: a head no patch set has too, which
-		// no from/to can name).
+		// no from/to can name); with none held, the review's head.
 		const requested = args.from !== undefined || args.to !== undefined;
-		const view = requested ? undefined : await this.#comparisonView();
-		let c: AgentDiff;
-		try {
-			c = await diff(
-				view
-					? {
-							view: {
-								target: view.target,
-								since: "patchset" in view.from ? view.from.patchset : null,
-							},
-						}
-					: {
-							...(args.from !== undefined ? { from: args.from } : {}),
-							...(args.to !== undefined ? { to: args.to } : {}),
-						},
-			);
-		} catch (error) {
-			// Only the request's own faults are the agent's: a stored
-			// question's view it can't serve is ours.
-			if (error instanceof AgentDiffRequestError && !view) {
-				throw new BadReadError(sanitizeThirdParty(error.message));
+		const view = requested ? undefined : (await this.#heldQuestion())?.view;
+		let c: AgentDiff | undefined;
+		let notice: string | undefined;
+		let fellBack = false;
+		if (view) {
+			try {
+				c = await diff({
+					view: {
+						target: view.target,
+						since: "patchset" in view.from ? view.from.patchset : null,
+					},
+				});
+			} catch (error) {
+				// A stored view that can't be served now: the default, and
+				// the answer says so (never an error the agent can't act on).
+				fellBack = true;
+				notice = `The comparison the question was asked in (${viewName(view)}) can't be read now (${oneError(error)}): this is the review's head instead; diff with from/to reads another.`;
 			}
-			throw unavailable(sanitizeThirdParty(oneError(error)));
+		}
+		if (!c) {
+			try {
+				c = await diff({
+					...(args.from !== undefined ? { from: args.from } : {}),
+					...(args.to !== undefined ? { to: args.to } : {}),
+				});
+			} catch (error) {
+				// Only the request's own faults are the agent's: the rest is ours.
+				if (error instanceof AgentDiffRequestError) {
+					throw new BadReadError(sanitizeThirdParty(error.message));
+				}
+				throw unavailable(sanitizeThirdParty(oneError(error)));
+			}
+		} else if (
+			view?.base !== undefined &&
+			OID.test(view.base) &&
+			c.mergeBase !== undefined &&
+			c.mergeBase !== view.base
+		) {
+			// The head's merge base moved since the question (a retarget, a
+			// base that took the head's parent): this diff is the page's now,
+			// numbered in another merge base than the question's view.
+			notice = `The merge base of ${c.head} moved since the question was asked (then ${view.base}, now ${c.mergeBase}): this is the diff as the page shows it now; the question's LEFT lines are numbered in ${view.base}.`;
 		}
 		if (c.interdiff === "unavailable") {
 			throw unavailable(
@@ -2477,8 +2505,11 @@ export class AgentHost {
 				head: c.head,
 				from: c.from,
 				to: c.to,
-				...(requested ? {} : { source: view ? "message" : "default" }),
+				...(requested
+					? {}
+					: { source: view && !fellBack ? "message" : "default" }),
 			},
+			...(notice ? { notice: sanitizeThirdParty(notice) } : {}),
 			...(c.nothingPushed !== undefined
 				? { nothingPushed: c.nothingPushed }
 				: {}),
@@ -2519,8 +2550,8 @@ export class AgentHost {
 		const review = facts.review();
 		// The head of the question held (CAR-576: a head no patch set has
 		// too), else the review's.
-		const asked =
-			args.commit === undefined ? await this.#comparisonView() : undefined;
+		const held = await this.#heldQuestion();
+		const asked = held?.view;
 		const commit =
 			args.commit ??
 			(asked && OID.test(asked.right) ? asked.right : review.head.commit);
@@ -2543,26 +2574,18 @@ export class AgentHost {
 			// (anchorFor's heads, CAR-315): a commit the agent was told. The
 			// unjoined folds' anchors keep the commits `threads` gives
 			// (joinedAnchor and orphanAnchor keep `commit`): keep them in step.
-			const threads = await this.store.read();
-			const stored = threads.map((t) => ({
+			const stored = (await this.store.read()).map((t) => ({
 				anchor: t.anchor,
 				opened: anchorOpened(t),
 			}));
-			// The comparisons the reviewer asked in (CAR-576): each message's
-			// view (its head, left side and merge base, as the page showed
-			// them: a head no patch set has too) and the heads its anchors
-			// name.
-			for (const t of threads) {
-				if (t.anchor.subject !== "review" && OID.test(t.anchor.commit)) {
-					known.add(t.anchor.commit);
-				}
-				for (const m of t.messages) {
-					const v = m.view;
-					if (!v) continue;
-					for (const oid of [v.left, v.right, v.base]) {
-						if (oid && OID.test(oid)) known.add(oid);
-					}
-				}
+			// The question held (CAR-576): the comparison it was asked in (its
+			// head, left side and merge base, as the page showed them: a head
+			// no patch set has too) and the head its anchor names.
+			const a = held?.thread.anchor;
+			if (a && a.subject !== "review" && OID.test(a.commit))
+				known.add(a.commit);
+			for (const oid of asked ? [asked.left, asked.right, asked.base] : []) {
+				if (oid && OID.test(oid)) known.add(oid);
 			}
 			// The opening views' recorded bases (no git), then the rest read.
 			for (const { anchor, opened } of stored) {
@@ -2580,7 +2603,7 @@ export class AgentHost {
 		}
 		if (!known.has(commit)) {
 			throw new BadReadError(
-				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base; or one a question's view or anchor names",
+				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base; or one the question you hold names (its view or anchor)",
 			);
 		}
 		if (
@@ -2614,6 +2637,25 @@ export class AgentHost {
 	 * default); with no question held, the view of the latest human
 	 * message in the review conversation; else none (the default).
 	 */
+	/**
+	 * The question the session holds (its thread, and the view of the
+	 * reviewer's message it answers, if that recorded one); undefined
+	 * when none is held. `diff` and `file` default to it (CAR-576), never
+	 * to the review conversation's last view.
+	 */
+	async #heldQuestion(): Promise<
+		{ thread: AgentThreadFold; view?: AgentView } | undefined
+	> {
+		const handed = this.join.handedOut();
+		if (!handed?.asked) return undefined;
+		const thread = (await this.store.read()).find(
+			(t) => t.id === handed.thread,
+		);
+		const asked = thread?.messages.find((m) => m.id === handed.asked);
+		if (!thread || !asked) return undefined;
+		return { thread, ...(asked.view ? { view: asked.view } : {}) };
+	}
+
 	async #comparisonView(): Promise<AgentView | undefined> {
 		const threads = await this.store.read();
 		const handed = this.join.handedOut();
@@ -2947,12 +2989,8 @@ async function sessionSpanTurn(
 	// latest message, as diff, progress and file read it by default.
 	const asked = thread.messages.findLast((m) => m.by === "human")?.view;
 	const view = asked ? numberedView(asked, patchsets) : undefined;
-	const unmarked =
-		view && view.targetPatchset === undefined
-			? `The reviewer asked while viewing ${view.right}, which isn't a patch set yet (nothing marked on it): \`view\` is the comparison they saw; diff, progress and file read it by default.`
-			: undefined;
 	const notice = joinNotices([
-		unmarked,
+		unmarkedNotice(view),
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`
 			: undefined,
@@ -2975,6 +3013,31 @@ async function sessionSpanTurn(
 		...(pr ? { pr } : {}),
 	});
 	return { envelope, anchored, hunk: hunk.text };
+}
+
+/**
+ * The notice for a question asked on a head that isn't a patch set yet
+ * (CAR-576): span and thread conversations alike. Undefined for a view
+ * on a patch set, or none.
+ */
+export function unmarkedNotice(
+	view: { right: string; targetPatchset?: number } | undefined,
+): string | undefined {
+	if (!view || view.targetPatchset !== undefined || !OID.test(view.right)) {
+		return undefined;
+	}
+	return `The reviewer asked while viewing ${view.right}, which isn't a patch set yet (nothing marked on it): \`view\` is the comparison they saw; diff, progress and file read it by default.`;
+}
+
+/** A view as a notice names it: its patch set or head, and its since view's earlier side. */
+function viewName(view: AgentView): string {
+	const target =
+		"patchset" in view.target
+			? `patch set ${view.target.patchset}`
+			: `head ${OID.test(view.target.head) ? view.target.head : "(no commit id)"}`;
+	return "patchset" in view.from
+		? `${target} since patch set ${view.from.patchset}`
+		: target;
 }
 
 /**
@@ -3040,6 +3103,7 @@ async function sessionThreadTurn(
 		}
 	}
 	const notice = joinNotices([
+		unmarkedNotice(numberedView(view, patchsets)),
 		unread !== undefined
 			? `GitHub couldn't be read${unread ? ` (${unread})` : ""}: the thread's comments and whether it is resolved are not in this prompt.`
 			: undefined,
