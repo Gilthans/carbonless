@@ -215,6 +215,15 @@ async function openWorker(page: Page, url: string) {
 
 /** Selects characters `from`..`to` of new line `n` (glossary.spec.ts's). */
 async function select(page: Page, n: number, from: number, to: number) {
+	// The highlighting replaces the line's text nodes when it arrives (late
+	// on a loaded machine), which would drop a selection made before it:
+	// the line shows a colored token first (every line of ADDED has one).
+	await page
+		.locator(
+			`[data-path="${WORKER}"] tr[data-new-no="${n}"] > [data-code-cell][data-side="RIGHT"] [data-code] span[style]`,
+		)
+		.first()
+		.waitFor();
 	await page.evaluate(
 		({ path, n, from, to }) => {
 			const code = document.querySelector(
