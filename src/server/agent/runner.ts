@@ -169,6 +169,8 @@ const MAX_LIVE_ACTIVITY = 200;
 const MAX_DRY_TURNS = 2;
 /** How long a broken connection's process gets to exit before it counts as lingering. */
 const LINGER_MS = 2_000;
+/** How many handed-out asks the runner remembers (AgentRunner.asked). */
+const HANDED_ASKS_KEPT = 64;
 const ACTIVITY_KINDS: readonly string[] = [
 	"read",
 	"edit",
@@ -418,6 +420,8 @@ export class AgentRunner {
 	 * respawn until a human asks again or the config is saved.
 	 */
 	#crashes = 0;
+	/** The asked message ids `next` handed to the spawned agent, latest last (CAR-587). */
+	#handedAsks = new Set<string>();
 	/** The config saves last seen (RunnerDeps.config). */
 	#saves: number | undefined;
 	/** The current process has had its kickoff. */
@@ -626,8 +630,14 @@ export class AgentRunner {
 	 * A human asked (a new thread or a message): like poke, and an agent
 	 * that crashed twice may start again, one that went quiet is woken
 	 * again. One question, one try: never a loop.
+	 *
+	 * `question` is the asked message's id. The page's poll can hand it to
+	 * the agent between the store's write and this call; if that agent
+	 * crashed on it, this late call is the same ask, not a new one: it
+	 * neither opens the crash gate nor respawns (CAR-587).
 	 */
-	asked(): void {
+	asked(question?: string): void {
+		if (question !== undefined && this.#handedAsks.has(question)) return;
 		this.#crashes = 0;
 		this.#dry = 0;
 		this.poke();
@@ -795,7 +805,15 @@ export class AgentRunner {
 	 * `next` handed `thread` to the spawned agent: a new thread starts its
 	 * activity and restarts the time limit; the same one again keeps both.
 	 */
-	handed(thread: string): void {
+	handed(thread: string, asked?: string): void {
+		if (asked !== undefined) {
+			this.#handedAsks.add(asked);
+			// Only the latest few matter: an ask lands within moments of its write.
+			if (this.#handedAsks.size > HANDED_ASKS_KEPT) {
+				const [oldest] = this.#handedAsks;
+				if (oldest !== undefined) this.#handedAsks.delete(oldest);
+			}
+		}
 		if (this.#hand?.thread === thread) return;
 		this.#hand = { thread, activity: [], calls: new Map() };
 		const ms = this.#deps.turnMs ?? AGENT_TURN_MS;
