@@ -10,23 +10,24 @@ import { sinceModel } from "./sinceModel";
 
 /**
  * Placing the since view is linear in the answer's pieces and the splits'
- * holds: 4x the files (their pieces, gone clusters and the compared
- * split's holds with them) against four runs of the quarter (test/cpu.ts:
- * linear ~1x, quadratic ~4x). Many gone clusters, each looked up in a
- * large compared split (rule 3 must find a path's holds, never scan every
- * chapter per piece).
+ * chapters and holds: 4x the files (their pieces, gone clusters, and both
+ * splits' chapters with them) against four runs of the quarter (test/cpu.ts:
+ * linear ~1x, quadratic ~4x). Both splits' chapter counts grow with the
+ * files, each chapter holding a few paths, so a scan of every chapter per
+ * piece (viewed or compared) reads quadratic: rule 3 must find a path's
+ * holds, and every chapter's rank, by lookup.
  */
 
-const CHAPTERS = 10;
-const COMPARED = 40;
-const CLUSTERS = 20;
-const GONE = 30;
+const CLUSTERS = 4;
+const GONE = 60;
 
 function input(n: number) {
+	const viewedCount = n;
+	const comparedCount = 2 * n;
 	const files: FileView[] = [];
 	const answer: RereviewAnswer["files"] = [];
-	const holds: FileHold[][] = Array.from({ length: CHAPTERS }, () => []);
-	const was: FileHold[][] = Array.from({ length: COMPARED }, () => []);
+	const holds: FileHold[][] = Array.from({ length: viewedCount }, () => []);
+	const was: FileHold[][] = Array.from({ length: comparedCount }, () => []);
 	for (let i = 0; i < n; i++) {
 		const path = `src/f${i}.ts`;
 		const clusters = Array.from({ length: CLUSTERS }, (_, j) =>
@@ -68,29 +69,36 @@ function input(n: number) {
 			clusters: engine,
 			pieces,
 		} as RereviewAnswer["files"][number]);
-		for (let k = 0; k < CHAPTERS; k++) {
-			// Each cluster cut over two chapters: old rows here, new rows next.
+		// Each cluster cut over two neighbouring chapters (old rows in one,
+		// new rows in the other): a chapter holds two paths.
+		const here = i % viewedCount;
+		const next = (here + 1) % viewedCount;
+		for (const [k, flip] of [
+			[here, 0],
+			[next, 1],
+		] as const) {
 			holds[k]?.push({
 				path,
 				old: clusters
-					.filter((_, j) => (i + j) % CHAPTERS === k)
+					.filter((_, j) => j % 2 === flip)
 					.map((c) => [c.oldStart, c.oldStart + 3]),
 				new: clusters
-					.filter((_, j) => (i + j + 1) % CHAPTERS === k)
+					.filter((_, j) => j % 2 !== flip)
 					.map((c) => [c.newStart, c.newStart + 3]),
 			});
 		}
-		for (let k = 0; k < COMPARED; k++) {
-			was[k]?.push({
+		// The compared split: two chapters per file, a gone cluster each.
+		for (const flip of [0, 1]) {
+			was[2 * i + flip]?.push({
 				path,
 				old: Array.from({ length: GONE }, (_, g) => g)
-					.filter((g) => (g + i) % COMPARED === k || g % 7 === k % 7)
+					.filter((g) => g % 2 === flip)
 					.map((g) => [1000 + g * 10, 1003 + g * 10]),
 			});
 		}
 	}
 	const viewed = split(holds.map((h, k) => chapter(ID(`ch${k}`), h)));
-	// The compared split: the viewed chapters (some), and many it lacks.
+	// The compared split: some of the viewed chapters, and many it lacks.
 	const compared = split(
 		was.map((h, k) => chapter(k % 4 === 0 ? ID(`ch${k / 4}`) : ID(`x${k}`), h)),
 	);
@@ -113,8 +121,8 @@ function input(n: number) {
 
 describe("sinceModel's cost", () => {
 	it("scales linearly with the pieces, the gone clusters and the compared split", () => {
-		const whole = input(60);
-		const quarter = input(15);
+		const whole = input(256);
+		const quarter = input(64);
 		// New split objects each run: nothing comes from a cache.
 		const build = (r: ReturnType<typeof input>) => () => {
 			const model = splitModel({ ...r.viewed }, r.files);

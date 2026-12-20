@@ -135,10 +135,13 @@ describe("sinceModel: owning pieces", () => {
 		const [pa, pb] = m.partsOf(0);
 		expect(pa?.chapter).toBe(A);
 		expect(pa?.pieces).toEqual([{ key: "k1", owns: [[0, 5]] }]);
-		expect(pa?.whole).toEqual([0]);
+		// The rest only: never `whole`, whose mark all would mark B's lines too.
+		expect(pa?.whole).toEqual([]);
+		expect(pa?.rests).toEqual([0]);
 		expect(pb?.chapter).toBe(B);
 		expect(pb?.pieces).toEqual([{ key: "k1", owns: [[5, 10]] }]);
 		expect(pb?.whole).toEqual([]);
+		expect(pb?.rests).toEqual([]);
 		// 5 owned + 2 rest in A, 5 in B: the piece's 12.
 		expect(linesOf(m, A)).toBe(7);
 		expect(linesOf(m, B)).toBe(5);
@@ -690,5 +693,182 @@ describe("sinceModel: state", () => {
 		);
 		expect(m.progress(A, "files", false).files.total).toBe(1);
 		expect(m.progress(B, "files", false).files.total).toBe(1);
+	});
+});
+
+describe("sinceModel: emptied", () => {
+	const files = [file(0, "src/a.ts", [lines("k1", 0, 0, 1, 4)])];
+	const answer = answerOf([
+		aFile(
+			0,
+			"src/a.ts",
+			[{ key: "k1", kind: "reworked" }],
+			[owning("k1", [[0, 4]], [], [[1, 5]])],
+		),
+	]);
+	const S2 = ID("sb2");
+
+	it("is a leaf's own mark", () => {
+		const { m } = build(
+			files,
+			[chapter(A, []), chapter(B, [], { emptied: true })],
+			answer,
+		);
+		expect(m.emptied(B)).toBe(true);
+		expect(m.state(B)).toBe("emptied");
+		expect(m.emptied(A)).toBe(false);
+		expect(m.emptied(UNPLACED)).toBe(false);
+	});
+
+	it("rolls up a parent whose subchapters are all emptied", () => {
+		const { m } = build(
+			files,
+			[
+				chapter(P, [], {
+					chapters: [
+						chapter(S, [], { emptied: true }),
+						chapter(S2, [], { emptied: true }),
+					],
+				}),
+			],
+			answer,
+		);
+		expect(m.emptied(P)).toBe(true);
+		expect(m.state(P)).toBe("emptied");
+	});
+
+	it("leaves a parent with one live subchapter not emptied", () => {
+		const { m } = build(
+			files,
+			[
+				chapter(P, [], {
+					chapters: [chapter(S, [], { emptied: true }), chapter(S2, [])],
+				}),
+			],
+			answer,
+		);
+		expect(m.emptied(S)).toBe(true);
+		expect(m.emptied(P)).toBe(false);
+		expect(m.state(P)).toBe("none");
+	});
+
+	it("stays emptied with units, whose state is new", () => {
+		const { m } = build(
+			files,
+			[chapter(A, [{ path: "src/a.ts", new: [[1, 5]] }], { emptied: true })],
+			answer,
+		);
+		expect(m.state(A)).toBe("new");
+		expect(m.emptied(A)).toBe(true);
+	});
+});
+
+describe("sinceModel: reading order", () => {
+	const files = [file(0, "src/a.ts", [lines("k1", 0, 0, 1, 10)])];
+
+	it("lists a cut piece's chapters in reading order, not by its first line", () => {
+		// A comes first but holds the later lines; B carries the rest.
+		const chapters = [
+			chapter(A, [{ path: "src/a.ts", new: [[6, 11]] }]),
+			chapter(B, [{ path: "src/a.ts", new: [[1, 6]] }]),
+		];
+		const piece = owning("k1", [[0, 10]], [[3, 5]], [[1, 11]], {
+			rest: { old: [[3, 5]], new: [] },
+		});
+		const answer = answerOf([
+			aFile(0, "src/a.ts", [{ key: "k1", kind: "reworked" }], [piece]),
+		]);
+		const { m } = build(files, chapters, answer);
+		expect(m.chapterOfPiece(0, 0)).toEqual([A, B]);
+		expect(m.parts(B)[0]?.rests).toEqual([0]);
+		expect(m.parts(A)[0]?.rests).toEqual([]);
+	});
+
+	it("sends a part whose chapter the reading order doesn't know to Unplaced", () => {
+		const chapters = [chapter(A, [{ path: "src/a.ts", new: [[1, 11]] }])];
+		const view = viewOf(files);
+		const full = splitModel(split(chapters), files);
+		const ghost = ID("ghost");
+		// A model whose parts name a chapter the split lacks.
+		const model = {
+			...full,
+			partsOf: (i: number) =>
+				full.partsOf(i).map((p) => ({ ...p, chapter: ghost })),
+		};
+		const answer = answerOf([
+			aFile(
+				0,
+				"src/a.ts",
+				[{ key: "k1", kind: "reworked" }],
+				[only("k1", [[3, 5]])],
+			),
+		]);
+		const m = sinceModel(model, answer, view, null);
+		expect(m.chapterOfPiece(0, 0)).toEqual([UNPLACED]);
+		expect(m.parts(UNPLACED).flatMap((p) => p.whole)).toEqual([0]);
+		expect(linesOf(m, UNPLACED)).toBe(
+			sinceProgress(unitsOf(answer, view)).lines.total,
+		);
+	});
+});
+
+describe("sinceModel: a file index the answer lists twice", () => {
+	it("places both entries' pieces, nothing lost", () => {
+		const files = [file(0, "src/a.ts", [lines("k1", 0, 0, 1, 10)])];
+		const chapters = [
+			chapter(A, [{ path: "src/a.ts", new: [[1, 6]] }]),
+			chapter(B, [{ path: "src/a.ts", new: [[6, 11]] }]),
+		];
+		const answer = answerOf([
+			aFile(0, "src/a.ts", [], [only(undefined, [[40, 43]])]),
+			aFile(
+				0,
+				"src/a.ts",
+				[{ key: "k1", kind: "reworked" }],
+				[owning("k1", [[0, 10]], [], [[1, 11]])],
+			),
+		]);
+		const { m, view } = build(files, chapters, answer);
+		expect(m.chapterOfPiece(0, 0)).toEqual([A, B, UNPLACED]);
+		const total = [A, B, UNPLACED].reduce((n, c) => n + linesOf(m, c), 0);
+		expect(total).toBe(13);
+		expect(total).toBe(sinceProgress(unitsOf(answer, view)).lines.total);
+		expect(m.partsOf(0).map((p) => p.chapter)).toEqual([A, B, UNPLACED]);
+	});
+});
+
+describe("sinceModel: no interdiff, a part already read", () => {
+	it("still shows its piece of the cluster, with no unit", () => {
+		// A's lines of k1 carry a mark from patch set 1; B's are new to read.
+		const files = [
+			file(0, "src/a.ts", [
+				lines("k1", 0, 0, 1, 10, { reviewedLines: [[0, 5]] }),
+			]),
+		];
+		const chapters = [
+			chapter(A, [{ path: "src/a.ts", new: [[1, 6]] }]),
+			chapter(B, [{ path: "src/a.ts", new: [[6, 11]] }]),
+		];
+		const answer = answerOf(
+			[
+				aFile(0, "src/a.ts", [
+					{
+						key: "k1",
+						kind: "reworked",
+						lines: { reviewed: [[0, 5]] },
+					} as AnswerCluster,
+				]),
+			],
+			"unavailable",
+		);
+		const { m, view } = build(files, chapters, answer);
+		const [a] = m.parts(A);
+		expect(a?.pieces).toEqual([{ key: "k1", owns: [[0, 5]] }]);
+		expect(a?.units).toEqual([]);
+		expect(m.state(A)).toBe("none");
+		expect(linesOf(m, A)).toBe(0);
+		expect(m.parts(B)[0]?.pieces).toEqual([{ key: "k1", owns: [[5, 10]] }]);
+		expect(linesOf(m, B)).toBe(5);
+		expect(sinceProgress(unitsOf(answer, view)).lines.total).toBe(5);
 	});
 });

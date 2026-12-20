@@ -60,6 +60,7 @@ import type { Unit } from "../files/unit";
 import {
 	type FilePart,
 	type PartPiece,
+	readingOrder,
 	type SplitModel,
 	UNPLACED,
 } from "./model";
@@ -74,11 +75,22 @@ export interface SincePart {
 	/**
 	 * Owning pieces cut to this chapter, as FilePart.pieces (the cluster's
 	 * key, the lines here over its own line index). Without an interdiff,
-	 * the part's piece of each cluster with a unit here.
+	 * the part's piece of each reworked or new cluster it holds, whether
+	 * any of it is left to read or not (the since view shows it whole).
 	 */
 	pieces: PartPiece[];
-	/** Whole since-only pieces here, and the `rest` of pieces this part carries: positions in the file's `pieces`. */
+	/**
+	 * Since-only pieces placed here, each whole: positions in the file's
+	 * `pieces`. A card's "mark all" marks each of them entirely.
+	 */
 	whole: number[];
+	/**
+	 * Owning pieces whose `rest` this part carries: positions in the file's
+	 * `pieces`. Never in `whole`: their owned lines may sit in other
+	 * chapters too, so "mark all" marks only the rest of each here (and its
+	 * cut through `pieces`), never the whole piece.
+	 */
+	rests: number[];
 	units: SinceUnit[];
 }
 
@@ -91,11 +103,25 @@ export interface SinceModel {
 	 * in the chapter's reading order, gone files last.
 	 */
 	parts(chapter: string): SincePart[];
-	/** sinceProgress of `parts(chapter)`'s units, as the since bar counts (Ignore whitespace leaves whitespace-only units out). */
+	/**
+	 * sinceProgress of `parts(chapter)`'s units, as the since bar counts (Ignore whitespace leaves whitespace-only units out).
+	 * Across chapters, line totals and "anything open" add up to the since view's.
+	 * Reviewed and crossed-off sums of a cut piece don't (settle), nor do clusters or files (a file in two chapters counts in each).
+	 */
 	progress(chapter: string, unit: Unit, ignoreWs: boolean): Progress;
-	/** "new" has units; "none" has rows but nothing new; "emptied" per the read. */
+	/** "new" has units; else "emptied" when `emptied(chapter)`; else "none". */
 	state(chapter: string): "new" | "none" | "emptied";
-	/** The chapters (ids or UNPLACED) a since piece is on: one, or several for an owning piece cut. */
+	/**
+	 * A leaf the read marks emptied; a parent whose subchapters are all
+	 * emptied (at least one), and itself too when it holds rows of its own.
+	 * Whatever its units: an emptied chapter can still have new ones.
+	 */
+	emptied(chapter: string): boolean;
+	/**
+	 * The chapters (ids or UNPLACED) a since piece is on, in reading order,
+	 * Unplaced last: one, or several for an owning piece cut. Should the
+	 * answer list a file index twice, every chapter either entry's piece is on.
+	 */
 	chapterOfPiece(index: number, piece: number): string[];
 }
 
@@ -114,16 +140,10 @@ interface Order {
 
 const orders = new WeakMap<SplitPage, Order>();
 
+/** The model's own reading order (readingOrder), indexed: never a copy of its rules. */
 function orderOf(split: SplitPage): Order {
 	const hit = orders.get(split);
 	if (hit) return hit;
-	const seen = new Set<string>();
-	const fresh = (c: PageChapter) => {
-		if (!isChapterId(c.id) || seen.has(c.id)) return false;
-		seen.add(c.id);
-		return true;
-	};
-	const tops = split.chapters.filter(fresh);
 	const out: Order = {
 		rank: new Map(),
 		parents: new Set(),
@@ -131,26 +151,18 @@ function orderOf(split: SplitPage): Order {
 		chapter: new Map(),
 		paths: new Map(),
 	};
-	const add = (c: PageChapter) => {
-		out.rank.set(c.id, out.rank.size);
+	for (const { chapter: c, page, at } of readingOrder(split)) {
+		out.rank.set(c.id, at);
 		out.chapter.set(c.id, c);
 		const paths = new Map<string, number>();
 		for (const h of c.files)
 			if (!paths.has(h.path)) paths.set(h.path, paths.size);
 		out.paths.set(c.id, paths);
-	};
-	for (const top of [
-		...tops.filter((c) => !c.housekeeping),
-		...tops.filter((c) => c.housekeeping),
-	]) {
-		add(top);
-		const subs = (top.chapters ?? []).filter(fresh);
-		for (const sub of subs) {
-			add(sub);
-			out.scope.set(sub.id, [sub.id]);
+		out.scope.set(c.id, [c.id]);
+		if (page !== c.id) {
+			out.scope.get(page)?.push(c.id);
+			out.parents.add(page);
 		}
-		if (subs.length > 0) out.parents.add(top.id);
-		out.scope.set(top.id, [top.id, ...subs.map((s) => s.id)]);
 	}
 	orders.set(split, out);
 	return out;
@@ -320,8 +332,13 @@ export function sinceModel(
 	const order = orderOf(model.split);
 	const held = compared ? heldOf(compared) : null;
 	const viewFiles = new Map(view.files.map((f) => [f.index, f]));
-	const byFile = new Map<number, Map<string, SincePart>>();
-	const ofPiece = new Map<number, string[][]>();
+	// Per entry of the answer: an index listed twice (never sent) keeps both
+	// entries' parts apart, each placed, nothing merged or lost.
+	const byFile = new Map<number, SincePart[]>();
+	const ofPiece = new Map<number, string[][][]>();
+	const rankOf = (chapter: string) =>
+		chapter === UNPLACED ? Infinity : (order.rank.get(chapter) ?? Infinity);
+	const byRank = (a: string, b: string) => rankOf(a) - rankOf(b);
 	const marks = view.sinceMarks;
 	const since = answer.from;
 
@@ -332,14 +349,12 @@ export function sinceModel(
 		const path = file.path;
 		const holders = holdersOf(model.partsOf(file.index));
 		const firstOf = (key: string) => holders.get(key)?.[0]?.chapter ?? UNPLACED;
-		let mine = byFile.get(file.index);
-		if (!mine) {
-			mine = new Map();
-			byFile.set(file.index, mine);
-		}
-		const partOf = (chapter: string): SincePart => {
-			const map = mine as Map<string, SincePart>;
-			let p = map.get(chapter);
+		const mine = new Map<string, SincePart>();
+		const partOf = (at: string): SincePart => {
+			// A chapter the reading order doesn't know would be on no page:
+			// Unplaced's instead (fails closed, should the two ever differ).
+			const chapter = order.rank.has(at) ? at : UNPLACED;
+			let p = mine.get(chapter);
 			if (!p) {
 				p = {
 					chapter,
@@ -347,9 +362,10 @@ export function sinceModel(
 					path,
 					pieces: [],
 					whole: [],
+					rests: [],
 					units: [],
 				};
-				map.set(chapter, p);
+				mine.set(chapter, p);
 			}
 			return p;
 		};
@@ -361,7 +377,9 @@ export function sinceModel(
 		const engine = new Map(file.clusters.map((c) => [c.key, c]));
 		const owned = new Map<string, LineRanges>();
 		const chaptersOf: string[][] = [];
-		if (!ofPiece.has(file.index)) ofPiece.set(file.index, chaptersOf);
+		const entries = ofPiece.get(file.index);
+		if (entries) entries.push(chaptersOf);
+		else ofPiece.set(file.index, [chaptersOf]);
 
 		pieces.forEach((p, k) => {
 			const unit = units[k] as SinceUnit;
@@ -382,9 +400,25 @@ export function sinceModel(
 			const part = partOf(chapter);
 			part.whole.push(k);
 			part.units.push(unit);
-			chaptersOf[k] = [chapter];
+			chaptersOf[k] = [part.chapter];
 		});
 		for (const unit of units.slice(pieces.length)) placeRest(unit);
+		// Without an interdiff the since view shows each reworked or new
+		// cluster whole, read or not: every part holding some of it shows its
+		// piece, even one whose lines all carry a mark (no unit there).
+		if (rests === "all") {
+			for (const { key, kind } of file.clusters) {
+				if ((kind !== "reworked" && kind !== "new") || !clusters.has(key)) {
+					continue;
+				}
+				for (const h of holders.get(key) ?? []) {
+					if (h.held.length === 0) continue;
+					const at = order.rank.has(h.chapter) ? h.chapter : UNPLACED;
+					if (mine.get(at)?.pieces.some((x) => x.key === key)) continue;
+					partOf(at).pieces.push({ key, owns: h.held });
+				}
+			}
+		}
 
 		/** An owning piece cut by the parts; its rest with its first owned line (call 3). */
 		function placeOwning(
@@ -407,15 +441,15 @@ export function sinceModel(
 				const chapter = cuts[0]?.chapter ?? UNPLACED;
 				const part = partOf(chapter);
 				part.pieces.push({ key, owns });
-				if (p.rest) part.whole.push(k);
+				if (p.rest) part.rests.push(k);
 				part.units.push(unit);
-				return [chapter];
+				return [part.chapter];
 			}
 			const cut = cuts.map((c, i) => {
 				const carrier = i === 0;
 				const part = partOf(c.chapter);
 				part.pieces.push({ key, owns: c.owns });
-				if (carrier && p.rest) part.whole.push(k);
+				if (carrier && p.rest) part.rests.push(k);
 				const lines = carrier ? carried : size(c.owns);
 				const state = sincePieceState(
 					cluster,
@@ -440,7 +474,7 @@ export function sinceModel(
 				};
 			});
 			settle(unit, cut);
-			return cuts.map((c) => c.chapter);
+			return [...new Set(cut.map((c) => c.part.chapter))].sort(byRank);
 		}
 
 		/** The rest of a cluster no piece owns, cut by the parts as a piece is. */
@@ -501,50 +535,82 @@ export function sinceModel(
 			const still = meet(carriedHere, union(reviewed, crossed));
 			return minus(minus(all(c.lines), owned.get(c.key) ?? []), still);
 		}
+
+		const placed = byFile.get(file.index);
+		if (placed) placed.push(...mine.values());
+		else byFile.set(file.index, [...mine.values()]);
 	}
 
-	const rankOf = (chapter: string) =>
-		chapter === UNPLACED ? Infinity : (order.rank.get(chapter) ?? Infinity);
-	const partsOf = (index: number): SincePart[] =>
-		[...(byFile.get(index)?.values() ?? [])].sort(
-			(a, b) => rankOf(a.chapter) - rankOf(b.chapter),
+	// Sorted once per model: every read below is a lookup.
+	const fileParts = new Map<number, SincePart[]>();
+	for (const [index, list] of byFile) {
+		fileParts.set(
+			index,
+			list.sort((a, b) => byRank(a.chapter, b.chapter)),
 		);
-
+	}
 	const byChapter = new Map<string, SincePart[]>();
-	for (const map of byFile.values()) {
-		for (const part of map.values()) {
-			const list = byChapter.get(part.chapter);
-			if (list) list.push(part);
+	for (const list of byFile.values()) {
+		for (const part of list) {
+			const at = byChapter.get(part.chapter);
+			if (at) at.push(part);
 			else byChapter.set(part.chapter, [part]);
 		}
 	}
-	const own = (chapter: string): SincePart[] => {
+	for (const [chapter, list] of byChapter) {
 		const paths = order.paths.get(chapter);
-		const list = byChapter.get(chapter) ?? [];
 		const rank = (p: SincePart) =>
 			viewFiles.has(p.index) ? (paths?.get(p.path) ?? Infinity) : Infinity;
-		return list.sort((a, b) => rank(a) - rank(b) || a.index - b.index);
-	};
+		list.sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+	}
 	const scopeOf = (chapter: string): string[] =>
 		chapter === UNPLACED ? [UNPLACED] : (order.scope.get(chapter) ?? []);
+	const pageParts = new Map<string, SincePart[]>();
 	const parts = (chapter: string): SincePart[] => {
-		const list = scopeOf(chapter).flatMap(own);
-		return [
+		const hit = pageParts.get(chapter);
+		if (hit) return hit;
+		const list = scopeOf(chapter).flatMap((c) => byChapter.get(c) ?? []);
+		const out = [
 			...list.filter((p) => viewFiles.has(p.index)),
 			...list.filter((p) => !viewFiles.has(p.index)),
 		];
+		pageParts.set(chapter, out);
+		return out;
 	};
 	const unitsIn = (chapter: string) => parts(chapter).flatMap((p) => p.units);
+	const progresses = new Map<string, Progress>();
+	const emptied = (chapter: string): boolean => {
+		const c = order.chapter.get(chapter);
+		if (!c) return false;
+		if (!order.parents.has(chapter)) return c.emptied === true;
+		const subs = (order.scope.get(chapter) ?? []).slice(1);
+		return (
+			subs.length > 0 &&
+			subs.every((s) => order.chapter.get(s)?.emptied === true) &&
+			(c.files.length === 0 || c.emptied === true)
+		);
+	};
 
 	return {
-		partsOf,
+		partsOf: (index) => fileParts.get(index) ?? [],
 		parts,
-		progress: (chapter, _unit, ignoreWs) =>
-			sinceProgress(countedUnits(unitsIn(chapter), ignoreWs).units),
-		state(chapter) {
-			if (unitsIn(chapter).length > 0) return "new";
-			return order.chapter.get(chapter)?.emptied ? "emptied" : "none";
+		progress(chapter, _unit, ignoreWs) {
+			const key = `${ignoreWs ? 1 : 0}${chapter}`;
+			let hit = progresses.get(key);
+			if (!hit) {
+				hit = sinceProgress(countedUnits(unitsIn(chapter), ignoreWs).units);
+				progresses.set(key, hit);
+			}
+			return hit;
 		},
-		chapterOfPiece: (index, piece) => [...(ofPiece.get(index)?.[piece] ?? [])],
+		state(chapter) {
+			if (parts(chapter).some((p) => p.units.length > 0)) return "new";
+			return emptied(chapter) ? "emptied" : "none";
+		},
+		emptied,
+		chapterOfPiece(index, piece) {
+			const on = (ofPiece.get(index) ?? []).flatMap((e) => e[piece] ?? []);
+			return [...new Set(on)].sort(byRank);
+		},
 	};
 }

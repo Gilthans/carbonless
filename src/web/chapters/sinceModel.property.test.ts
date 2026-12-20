@@ -19,7 +19,7 @@ import type {
 	SinceMark,
 } from "../../shared/types";
 import { countedUnits } from "../files/since";
-import { splitModel, UNPLACED } from "./model";
+import { readingOrder, splitModel, UNPLACED } from "./model";
 import { chapter, file, fileLevel, ID, lines, split } from "./modelFixture";
 import { type SincePart, sinceModel } from "./sinceModel";
 
@@ -290,6 +290,9 @@ function check({ files, viewed, compared, answer, view }: Case) {
 	const sp = split(viewed);
 	const model = splitModel(sp, files);
 	const m = sinceModel(model, answer, view, compared);
+	const ranks = new Map(readingOrder(sp).map((p) => [p.chapter.id, p.at]));
+	const rankOf = (c: string) =>
+		c === UNPLACED ? Infinity : (ranks.get(c) ?? Infinity);
 	const viewedParents = new Set(
 		viewed.filter((c) => (c.chapters ?? []).length > 0).map((c) => c.id),
 	);
@@ -308,6 +311,7 @@ function check({ files, viewed, compared, answer, view }: Case) {
 			const on = m.chapterOfPiece(f.index, k);
 			expect(on.length).toBeGreaterThan(0);
 			const wholeIn = parts.filter((x) => x.whole.includes(k)).length;
+			const restIn = parts.filter((x) => x.rests.includes(k)).length;
 			const isOwning =
 				p.owns !== null &&
 				p.key !== undefined &&
@@ -315,6 +319,7 @@ function check({ files, viewed, compared, answer, view }: Case) {
 			if (!isOwning) {
 				expect(on).toHaveLength(1);
 				expect(wholeIn).toBe(1);
+				expect(restIn).toBe(0);
 				const engine = f.clusters.find((c) => c.key === p.key);
 				if (engine?.kind === "gone") {
 					const at = on[0] as string;
@@ -324,7 +329,10 @@ function check({ files, viewed, compared, answer, view }: Case) {
 					}
 				}
 			} else {
-				expect(wholeIn).toBe(p.rest ? 1 : 0);
+				// Cut into `pieces`, never whole; its rest with exactly one part.
+				expect(wholeIn).toBe(0);
+				expect(restIn).toBe(p.rest ? 1 : 0);
+				expect(on).toEqual([...on].sort((a, b) => rankOf(a) - rankOf(b)));
 				const key = p.key as string;
 				owned.set(key, union(owned.get(key) ?? [], p.owns ?? []));
 			}
