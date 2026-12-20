@@ -1,9 +1,12 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./agent-ui";
 import {
+	card,
 	cardToggle,
+	chapterCard,
 	chapterItem,
 	chaptersOnAtLoad,
+	elsewhereRow,
 	joinAgent,
 	type SplitChapter,
 	splitWith,
@@ -19,7 +22,7 @@ import {
 	marksStored,
 	progress,
 } from "./files-ui";
-import { installClock, reviewPage } from "./fixtures";
+import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
 /**
  * Review chapters, step 3 (CAR-538): the strip in the since view counts
@@ -91,18 +94,34 @@ type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
  */
 async function sinceOf(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
-	push: typeof PUSH | typeof TAKE_BACK,
-	opts: { before?: () => Promise<unknown>; off?: boolean } = {},
+	push: { message: string; files: Record<string, string>; delete?: string[] },
+	opts: {
+		before?: () => Promise<unknown>;
+		off?: boolean;
+		/** Another PR and split than `fixture` and THREE; `read`: files marked read at PS 1. */
+		fixture?: Parameters<Fixtures["pr"]>[0];
+		split?: SplitChapter[];
+		read?: string[];
+		/** Open the since view on this chapter's page (its title). */
+		chapter?: string;
+		/**
+		 * The split is made on the pushed head (its rows are that head's),
+		 * not on PS 1: this file's mark there starts PS 2 first.
+		 */
+		splitAfter?: string;
+	} = {},
 ) {
 	await installClock(page);
-	const p = await pr(fixture);
+	const p = await pr(opts.fixture ?? fixture);
 	const s = await agentCrb({ spawn: false });
 	await page.goto(reviewPage(s.url, "files"));
 	await expect(progress(page)).toBeVisible();
 	const agent = await joinAgent(page, s.url);
-	await splitWith(agent, THREE);
-	if (push === TAKE_BACK) {
-		const c = fileSection(page, "src/c.ts");
+	let ids = opts.splitAfter
+		? new Map<string, string>()
+		: await splitWith(agent, opts.split ?? THREE);
+	for (const path of opts.read ?? (push === TAKE_BACK ? ["src/c.ts"] : [])) {
+		const c = fileSection(page, path);
 		await clicksReady(page, fileActionButton(c, "Mark remaining reviewed"));
 		await fileAction(c, "Mark remaining reviewed");
 		await expect(fileActionButton(c, "Unmark reviewed")).toBeVisible();
@@ -111,8 +130,17 @@ async function sinceOf(
 	if (!opts.off) await chaptersOnAtLoad(page);
 	const head = p.moveHead(push);
 	await opts.before?.();
-	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=1`));
-	return { head, url: s.url };
+	if (opts.splitAfter) {
+		await page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`));
+		const f = fileSection(page, opts.splitAfter);
+		await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
+		await fileAction(f, "Mark remaining reviewed");
+		await marksStored(page);
+		ids = await splitWith(agent, opts.split ?? THREE);
+	}
+	const chapter = opts.chapter ? `&chapter=${ids.get(opts.chapter)}` : "";
+	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=1${chapter}`));
+	return { head, url: s.url, ids };
 }
 
 /** A route held until released; counts what it held. */
@@ -364,4 +392,181 @@ test("the since view's strip has no chapter list button; on the full diff the li
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 	await list.click();
 	await expect(page.getByRole("dialog")).toHaveCount(1);
+});
+
+/** The since page of a chapter (Task 4), and a file's card on it. */
+const sincePage = (page: Page) => page.getByTestId("chapter-since-page");
+const sinceCard = (page: Page, path: string) =>
+	sincePage(page).getByRole("region", { name: path, exact: true });
+
+test("a chapter's since page shows what is new in it; its mark all reads it and the strip ticks it", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, PUSH);
+	await expect(chapterItem(page, 1)).toHaveAccessibleName(
+		"1 Core, 2 lines to read",
+		GIT_WAIT,
+	);
+	await chapterItem(page, 1).click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new");
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+	await expect(sinceCard(page, "src/b.ts")).toBeVisible();
+	// Only Core's: nothing of All's other files.
+	await expect(sincePage(page).getByRole("region")).toHaveCount(2);
+	await expect(page.getByText(/^nothing new since/)).toHaveCount(0);
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/\b0 \/ 2 lines/,
+	);
+	await expectNoPageOverflow(page);
+	const b = sinceCard(page, "src/b.ts");
+	await cardToggle(b).click();
+	await marksReady(page, b);
+	await fileAction(b, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/\b2 \/ 2 lines/,
+	);
+});
+
+test("a chapter with nothing new says so and reads the whole chapter on the full diff; the since view comes back on the chapter", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { head, url, ids } = await sinceOf({ page, pr, agentCrb }, PUSH, {
+		chapter: "Gamma",
+	});
+	await expect(sincePage(page)).toHaveAttribute("data-state", "none", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Gamma/);
+	await expect(page.getByTestId("chapter-since-empty")).toHaveText(
+		/nothing new since PS1/,
+	);
+	await expect(sincePage(page).getByRole("region")).toHaveCount(1);
+	await page.getByRole("button", { name: "Read the whole chapter" }).click();
+	// The full diff, on Gamma's page: its card and c.ts's.
+	const gamma = ids.get("Gamma") as string;
+	await expect(page).toHaveURL(new RegExp(`chapter=${gamma}`));
+	await expect(page).not.toHaveURL(/from=1/);
+	await expect(card(page, gamma, "src/c.ts")).toBeVisible(GIT_WAIT);
+	await expect(sincePage(page)).toHaveCount(0);
+	// The since view again, on the chapter: its since page.
+	await page.goto(
+		reviewPage(url, "files", `?head=${head}&from=1&chapter=${gamma}`),
+	);
+	await expect(sincePage(page)).toHaveAttribute("data-state", "none", GIT_WAIT);
+});
+
+test("a chapter the push emptied says PS2 removed its lines, and its removed file is its card", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, TAKE_BACK, { chapter: "Gamma" });
+	await expect(sincePage(page)).toHaveAttribute(
+		"data-state",
+		"emptied",
+		GIT_WAIT,
+	);
+	await expect(page.getByTestId("chapter-since-empty")).toHaveText(
+		"PS2 removed its lines",
+	);
+	await expect(sinceCard(page, "src/c.ts")).toBeVisible();
+	await expect(sinceCard(page, "src/b.ts")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+});
+
+test("while the answer is held a chapter's since page is a skeleton, never nothing new; then the page", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	let gate: Awaited<ReturnType<typeof hold>> | undefined;
+	await sinceOf({ page, pr, agentCrb }, PUSH, {
+		chapter: "Gamma",
+		before: async () => {
+			gate = await hold(page, REREVIEW);
+		},
+	});
+	await expectLoadingThen({
+		loading: page.getByTestId("chapter-page-loading"),
+		empty: [page.getByTestId("chapter-since-empty"), sincePage(page)],
+		release: () => gate?.release(),
+		result: page.getByTestId("chapter-since-empty"),
+		timeout: GIT_WAIT.timeout,
+	});
+	await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
+});
+
+// e.ts: lines 3 to 6 change (one cluster); Core holds its rows 3 and 4,
+// Rest the rest. The push rewrites all four: one since piece, cut.
+const E = lines(20, "epsilon");
+const F = lines(5, "phi");
+const CUT_FIXTURE = {
+	base: { "src/e.ts": text(E), "src/f.ts": text(F) },
+	files: [
+		{
+			message: "an edit",
+			files: { "src/e.ts": edit(E, [3, 4, 5, 6]), "src/f.ts": edit(F, [2]) },
+		},
+	],
+};
+const CUT: SplitChapter[] = [
+	{
+		title: "Core",
+		files: [{ path: "src/e.ts", old: [[3, 4]], new: [[3, 4]] }],
+	},
+	{
+		title: "Rest",
+		files: [{ path: "src/e.ts", rest: true }, whole("src/f.ts")],
+	},
+];
+const CUT_PUSH = {
+	message: "again",
+	files: {
+		"src/e.ts": text(E.map((l, i) => (i >= 2 && i <= 5 ? `${l} v2` : l))),
+	},
+};
+
+test("a since piece in two chapters: each page shows its lines and a row for the rest; mark all on one leaves the other's unread", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, CUT_PUSH, {
+		fixture: CUT_FIXTURE,
+		split: CUT,
+		read: ["src/e.ts"],
+		chapter: "Core",
+		splitAfter: "src/f.ts",
+	});
+	const core = ids.get("Core") as string;
+	const e = card(page, core, "src/e.ts");
+	await expect(e).toBeVisible(GIT_WAIT);
+	await cardToggle(e).click();
+	await marksReady(page, e);
+	await expect(elsewhereRow(e)).toHaveAccessibleName(
+		"2 lines in chapter 2, Rest",
+	);
+	await fileAction(e, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+	await expect(chapterItem(page, 2)).toHaveAccessibleName(
+		"2 Rest, 2 lines to read",
+	);
+	// Rest's page: its two lines, and Core's in one row.
+	await chapterItem(page, 2).click();
+	const rest = card(page, ids.get("Rest") as string, "src/e.ts");
+	await cardToggle(rest).click();
+	await marksReady(page, rest);
+	await expect(elsewhereRow(rest)).toHaveAccessibleName(
+		/^\d+ lines in chapter 1, Core$/,
+	);
+	await expect(
+		rest.getByRole("checkbox", { name: /Mark .*reviewed/ }).first(),
+	).not.toBeChecked();
 });

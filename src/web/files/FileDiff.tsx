@@ -69,6 +69,13 @@ import {
 	partShown,
 	type RunStart,
 } from "../chapters/partRuns";
+import type { SincePart } from "../chapters/sinceModel";
+import {
+	type SincePartFile,
+	sincePartFinishes,
+	sincePartMarks,
+	sincePartReset,
+} from "../chapters/sinceRuns";
 import type { FindMark } from "../code/Invisibles";
 import { ARMED_TONE, UNDO_ARM_MS } from "../confirmArm";
 import { ClippedFade, usePinnedRight } from "../pinnedRight";
@@ -635,6 +642,14 @@ export function FileDiff(props: {
 	 * is the whole file, as without it.
 	 */
 	part?: FilePart;
+	/**
+	 * The since view's card that shows one chapter's part of the file
+	 * (CAR-538): its header marks, resets and finishes the part alone
+	 * (sinceRuns.ts), its body draws the part's lines. With `sinceParts`,
+	 * every part of the file (SinceModel.partsOf).
+	 */
+	sincePart?: SincePart;
+	sinceParts?: readonly SincePart[];
 	/** With `part`, or on All for a cut file (its run chips): a changed row's chapter (DiffBody's). */
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 	/** With `chapterOf`: a chapter's number and title (DiffBody's). */
@@ -974,10 +989,12 @@ export function FileDiff(props: {
 		// whitespace-only pieces left don't keep it open, as without a part.
 		const closing =
 			expanded &&
-			(part
-				? partCloses(changes)
-				: (props.unitsFinish?.(changes) ??
-					finishes(shown.clusters, changes, sinceOnly)));
+			(sinceCard
+				? !sinceCardFinishes([]) && sinceCardFinishes(changes)
+				: part
+					? partCloses(changes)
+					: (props.unitsFinish?.(changes) ??
+						finishes(shown.clusters, changes, sinceOnly)));
 		if (closing) {
 			// The clicked control is gone or swaps; keep focus in the header.
 			toggleButton.current?.focus({ preventScroll: true });
@@ -1029,6 +1046,24 @@ export function FileDiff(props: {
 		);
 	};
 	const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
+	// The since view's card that shows a part (CAR-538): what it marks,
+	// finishes and resets is the part's alone.
+	const sinceCard = props.since !== undefined ? props.sincePart : undefined;
+	const sinceCardFile: SincePartFile | undefined =
+		props.since !== undefined
+			? {
+					clusters: file.clusters,
+					pieces: props.sincePieces ?? [],
+					marks: props.sinceMarks,
+					since: props.since,
+					path: file.path,
+					interdiff: props.sinceInterdiff !== "unavailable",
+				}
+			: undefined;
+	const sinceCardFinishes = (changes: readonly StateChange[]) =>
+		sinceCard !== undefined &&
+		sinceCardFile !== undefined &&
+		sincePartFinishes(sinceCardFile, sinceCard, changes);
 	// A card that shows a part: something of the part is left (a line it
 	// owns, or a file-level change it names, unmarked).
 	const partLeftNow = () =>
@@ -1091,7 +1126,11 @@ export function FileDiff(props: {
 				since,
 				file.path,
 			));
-	const left = part ? partLeftNow() : unreviewed.length > 0 || piecesLeft;
+	const left = sinceCard
+		? !sinceCardFinishes([])
+		: part
+			? partLeftNow()
+			: unreviewed.length > 0 || piecesLeft;
 	// Each action is a toggle: it marks what's unreviewed; once nothing is
 	// (the file is finished: no cluster and no piece left), it resets its
 	// own kind of mark, asking first; with none of its kind there is nothing
@@ -1100,14 +1139,16 @@ export function FileDiff(props: {
 	const resetOf = (kind: "reviewed" | "crossed-off") =>
 		left
 			? []
-			: part
-				? partReset(file.clusters, part.pieces, part.whole, kind)
-				: [
-						...resetChanges(file.clusters, kind),
-						...sinceChange(
-							kind === "reviewed" ? "reset-reviewed" : "reset-crossed-off",
-						),
-					];
+			: sinceCard && sinceCardFile
+				? sincePartReset(sinceCardFile, sinceCard, kind)
+				: part
+					? partReset(file.clusters, part.pieces, part.whole, kind)
+					: [
+							...resetChanges(file.clusters, kind),
+							...sinceChange(
+								kind === "reviewed" ? "reset-reviewed" : "reset-crossed-off",
+							),
+						];
 	const unCross = resetOf("crossed-off");
 	const unReview = resetOf("reviewed");
 	// What the reviewer already read stays reviewed, crossed off stays
@@ -1129,6 +1170,9 @@ export function FileDiff(props: {
 		// A card that shows a part: the lines the part owns, and the
 		// file-level changes it names; never another line of a cluster, nor
 		// another part's file-level change (spec's invariant, 6).
+		if (sinceCard && sinceCardFile) {
+			return sincePartMarks(sinceCardFile, sinceCard, state);
+		}
 		if (part) {
 			return [
 				...sinceMarkRest(unreviewed, part.pieces, state),
@@ -1717,6 +1761,8 @@ export function FileDiff(props: {
 				onCrossOff={crossOff}
 				onMark={mark}
 				part={part}
+				sincePart={sinceCard}
+				sinceParts={props.sinceParts}
 				chapterOf={props.chapterOf}
 				chapterLabel={props.chapterLabel}
 				onChapter={props.onChapter}
