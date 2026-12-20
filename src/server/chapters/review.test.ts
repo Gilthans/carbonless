@@ -2044,6 +2044,73 @@ describe("the page's read", () => {
 		expect(await ch.page({ patchset: 1 })).toEqual(ps1);
 	});
 
+	it("a carried chapter the agent empties on the new patch set is not emptied: the push didn't do it (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		// The push keeps both of a.txt's changes and adds a file.
+		const next = pr.moveHead({ "a.txt": aWith(2, 26), "b.txt": "b\n" });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		await startOn(s, view);
+		const [one, rest] = (await ch.page())?.chapters ?? [];
+		expect(one?.files.length).toBeGreaterThan(0);
+		await ch.place(
+			{
+				head: next,
+				moves: [
+					{
+						chapter: rest?.id ?? "",
+						files: [{ path: "a.txt", old: [[1, 10]], new: [[1, 10]] }],
+					},
+				],
+			},
+			ai,
+		);
+		const stored = await ch.page();
+		expect(stored?.chapters[0]?.files).toEqual([]);
+		expect(emptiedOf(stored)).toEqual([
+			["The change", false],
+			["The rest", false],
+		]);
+		expect(await ch.page({ patchset: 2 })).toEqual(stored);
+		expect(await ch.page({ head: next })).toEqual(stored);
+	});
+
+	it("a chapter the push emptied and the agent refilled is not emptied (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		// The push takes line 2 back: chapter 1 loses its only row.
+		const next = pr.moveHead({ "a.txt": aWith(26) });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		await startOn(s, view);
+		const before = await ch.page();
+		expect(emptiedOf(before)).toEqual([
+			["The change", true],
+			["The rest", false],
+		]);
+		await ch.place(
+			{
+				head: next,
+				moves: [
+					{
+						chapter: before?.chapters[0]?.id ?? "",
+						files: [{ path: "a.txt", old: [[20, 30]], new: [[20, 30]] }],
+					},
+				],
+			},
+			ai,
+		);
+		const stored = await ch.page();
+		expect(stored?.chapters[0]?.files.length).toBeGreaterThan(0);
+		expect(emptiedOf(stored)).toEqual([
+			["The change", false],
+			["The rest", false],
+		]);
+		expect(await ch.page({ patchset: 2 })).toEqual(stored);
+		expect(await ch.page({ head: next })).toEqual(stored);
+	});
+
 	it("a parent whose leaves the push emptied: the leaves say it, the parent doesn't (CAR-538)", async () => {
 		const { s, ch } = await open();
 		await nested(ch);

@@ -22,6 +22,7 @@ import { oneError } from "../oneError.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,
+	isChaptersEvent,
 	newEvent,
 } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
@@ -415,17 +416,20 @@ export class ReviewChapters {
 		};
 		await this.#readAhead(ctx, events, false);
 		const owed = this.#owed(ctx, events).events;
-		return pageOf(ctx, owed, await this.#heldBefore(ctx, events, owed));
+		return pageOf(ctx, owed, await this.#emptiedByPush(ctx, events, owed));
 	}
 
 	/**
-	 * The chapters that held a row when the patch set before `ctx.head`
-	 * ended, as a read of that patch set shows them (its carry computed
-	 * when it owes one): what `emptied` is judged by (CAR-538). None for
-	 * PS1, and none when it can't be read (no chapter then reads emptied:
-	 * the flag never hides or marks a line).
+	 * The chapters the push emptied (CAR-538): each held a row when the
+	 * patch set before `ctx.head` ended (as a read of that patch set shows
+	 * it, its carry computed when it owes one) and holds none in the head's
+	 * split as the carry left it, before the head's own events. A chapter
+	 * the head's own events emptied (a place, an arrange) is not one; one
+	 * they refilled holds rows, so it isn't emptied either. None for PS1,
+	 * and none when it can't be read (logged; no chapter then reads
+	 * emptied: the flag never hides or marks a line).
 	 */
-	async #heldBefore(
+	async #emptiedByPush(
 		ctx: SplitContext,
 		events: readonly CrbEvent[],
 		owed: readonly CrbEvent[],
@@ -466,8 +470,23 @@ export class ReviewChapters {
 			for (const [id, files] of readSplit(split, before.rows).holds) {
 				if (files.length > 0) held.add(id);
 			}
+			if (held.size === 0) return held;
+			// The head's split as the carry left it: its own events dropped
+			// but its carries (the first from its predecessor applies first).
+			const carriedOnly = owed.filter(
+				(e) =>
+					!isChaptersEvent(e) ||
+					e.patchset !== ctx.head.revision ||
+					e.type === "chapters-carried",
+			);
+			const after = ctx.fold(carriedOnly).get(ctx.head.revision)?.split;
+			if (!after) return new Set();
+			for (const [id, files] of readSplit(after, ctx.rows).holds) {
+				if (files.length > 0) held.delete(id);
+			}
 			return held;
-		} catch {
+		} catch (error) {
+			logEmptiedFailure(error);
 			return new Set();
 		}
 	}
@@ -694,4 +713,27 @@ function onRecords(
 			},
 		],
 	};
+}
+
+/**
+ * Why the emptied chapters weren't read, as one line of at most a few
+ * hundred characters; it never throws (a value whose message throws is
+ * logged as that), so the read goes on answering.
+ */
+function logEmptiedFailure(error: unknown): void {
+	let line: string;
+	try {
+		const cause =
+			error instanceof Error && error.cause !== undefined
+				? ` (${oneError(error.cause)})`
+				: "";
+		line = `${oneError(error)}${cause}`;
+	} catch {
+		line = "an error that can't be read";
+	}
+	try {
+		console.warn(`crb: which chapters the push emptied wasn't read: ${line}`);
+	} catch {
+		// Nothing more to do: the read answers without the flag.
+	}
 }

@@ -21,14 +21,15 @@ const textOf = (text: string, by: TextBy): TextOf => ({
 
 /**
  * The split of `ctx.head` that `events` fold to, for the page; null for
- * none. `had`: the chapters that held a row when the patch set before
- * the head ended (none for PS1): a leaf of them that holds none now is
- * `emptied` (CAR-538), computed here, never stored.
+ * none. `pushed`: the chapters the push emptied (held a row when the
+ * patch set before the head ended, none as the carry left the head; none
+ * for PS1): a leaf of them that holds none now is `emptied` (CAR-538),
+ * computed here, never stored.
  */
 export function pageOf(
 	ctx: SplitContext,
 	events: readonly CrbEvent[],
-	had: ReadonlySet<string> = new Set(),
+	pushed: ReadonlySet<string> = new Set(),
 ): SplitPage | null {
 	const split = splitOf(ctx, events);
 	if (!split) return null;
@@ -45,7 +46,7 @@ export function pageOf(
 			...(c.closed ? { closed: true as const } : {}),
 			...(c.housekeeping ? { housekeeping: true as const } : {}),
 			files,
-			...(files.length === 0 && had.has(c.id)
+			...(files.length === 0 && pushed.has(c.id)
 				? { emptied: true as const }
 				: {}),
 		};

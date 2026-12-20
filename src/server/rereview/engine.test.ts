@@ -2162,11 +2162,20 @@ describe("where a gone cluster was (CAR-538)", () => {
 	const cTxt = (changes: Record<number, string>) =>
 		`${C_LINES.map((l, i) => changes[i + 1] ?? l).join("\n")}\n`;
 	const TOP = "top 1\ntop 2\ntop 3\ntop 4\ntop 5\n";
+	const D_LINES = Array.from({ length: 10 }, (_, i) => `d ${i + 1}`);
+	const dTxt = (lines: string[]) => `${lines.join("\n")}\n`;
 	let fx: ReturnType<typeof createGitFixture>;
 	let at: Record<string, string>;
 	beforeAll(() => {
 		fx = createGitFixture([
-			{ message: "base", files: { "a.txt": aTxt({}), "c.txt": cTxt({}) } },
+			{
+				message: "base",
+				files: {
+					"a.txt": aTxt({}),
+					"c.txt": cTxt({}),
+					"d.txt": dTxt(D_LINES),
+				},
+			},
 		]);
 		const git = (...args: string[]) =>
 			execFileSync("git", args, {
@@ -2194,6 +2203,8 @@ describe("where a gone cluster was (CAR-538)", () => {
 			"a.txt": aTxt({ 10: "ten", 30: "thirty" }),
 			"new.txt": "n1\nn2\n",
 			"c.txt": cTxt({ 2: "two", 30: "thirty" }),
+			// Line 5 removed: a cluster with removed lines only.
+			"d.txt": dTxt(D_LINES.filter((_, i) => i !== 4)),
 		};
 		const p1 = commit(b0, "PR", ps1);
 		// The push took back line 10: its cluster is gone.
@@ -2207,6 +2218,7 @@ describe("where a gone cluster was (CAR-538)", () => {
 			"a.txt": TOP + aTxt({ 30: "thirty" }),
 			"new.txt": ps1["new.txt"],
 			"c.txt": ps1["c.txt"],
+			"d.txt": ps1["d.txt"],
 		});
 		// a.txt renamed to b.txt, line 10 taken back.
 		const renamed = commit(p1, "PR: rename", {
@@ -2218,7 +2230,14 @@ describe("where a gone cluster was (CAR-538)", () => {
 			"new.txt": null,
 			"c.txt": null,
 		});
-		at = { b0, b1, p1, dropped, moved, renamed, deleted };
+		// c.txt back to the base: both its clusters are gone. d.txt's line 5
+		// put back (line 9 changed keeps the file in the diff): its
+		// removal-only cluster is gone.
+		const restored = commit(p1, "PR: c.txt and d.txt's line 5 back", {
+			"c.txt": cTxt({}),
+			"d.txt": dTxt(D_LINES.map((l, i) => (i === 8 ? "d 9 changed" : l))),
+		});
+		at = { b0, b1, p1, dropped, moved, renamed, deleted, restored };
 	});
 	afterAll(() => fx.cleanup());
 
@@ -2312,6 +2331,32 @@ describe("where a gone cluster was (CAR-538)", () => {
 				?.clusters.find((c) => c.key === g.key);
 			expect(source, g.key).toBeDefined();
 		}
+		wasOnGoneOnly(answer);
+	});
+
+	it("two gone clusters in one file, and one of removed lines only (its new side the empty range where the line was)", async () => {
+		const { ps1, answer } = await answerOf(
+			at.b0 as string,
+			at.restored as string,
+		);
+		// d.txt is in the head's diff, so it's listed first; c.txt isn't.
+		expect(gone(answer)).toEqual([
+			{
+				at: "d.txt",
+				key: keyOf(ps1, "d.txt"),
+				was: { path: "d.txt", old: [5, 6], new: [5, 5] },
+			},
+			{
+				at: "c.txt",
+				key: keyOf(ps1, "c.txt", 2),
+				was: { path: "c.txt", old: [2, 3], new: [2, 3] },
+			},
+			{
+				at: "c.txt",
+				key: keyOf(ps1, "c.txt", 30),
+				was: { path: "c.txt", old: [30, 31], new: [30, 31] },
+			},
+		]);
 		wasOnGoneOnly(answer);
 	});
 

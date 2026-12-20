@@ -877,14 +877,13 @@ export function answerRereview(
 	}
 	// Each gone cluster's rows in the compared patch set's own diff (CAR-538):
 	// gone ones are always that patch set's (carryTraced), at their path there.
+	const sourceFiles = new Map(ps.snapshot.files.map((f) => [f.path, f]));
 	const sourceClusters = new Map<string, Map<string, Cluster>>();
 	const sourceOfGone = (path: string, key: string): Cluster | undefined => {
 		let byKey = sourceClusters.get(path);
 		if (!byKey) {
 			byKey = new Map(
-				(ps.snapshot.files.find((f) => f.path === path)?.clusters ?? []).map(
-					(c) => [c.key, c],
-				),
+				(sourceFiles.get(path)?.clusters ?? []).map((c) => [c.key, c]),
 			);
 			sourceClusters.set(path, byKey);
 		}
