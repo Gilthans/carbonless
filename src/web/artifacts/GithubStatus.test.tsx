@@ -66,7 +66,7 @@ describe("GithubStatus (CAR-575)", () => {
 				})}
 			/>,
 		);
-		const row = screen.getByTestId("github-artifact-skipped");
+		const row = screen.getByTestId("github-artifacts-skipped");
 		expect(row.textContent).toContain("evil<b>/<img src=x onerror=alert(1)>");
 		expect(row.textContent).toContain("Over 5 MiB");
 		// Escaped: no element was made from it.

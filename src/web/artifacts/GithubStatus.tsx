@@ -60,13 +60,16 @@ export function GithubStatus(props: {
 	github: GithubArtifactsState | undefined;
 	/** The tree's rows are tighter than the list's. */
 	compact?: boolean;
+	/** Prefix of the test ids (the tree's own differs from the list's). */
+	testId?: string;
 }) {
+	const id = props.testId ?? "github-artifacts";
 	const { github } = props;
 	if (!githubHasNews(github) || !github) return null;
 	const pad = props.compact ? "px-2" : "";
 	return (
 		<ul
-			data-testid="github-artifacts-status"
+			data-testid={`${id}-status`}
 			aria-busy={github.state === "pending" || undefined}
 			className="space-y-1"
 		>
@@ -77,7 +80,7 @@ export function GithubStatus(props: {
 			)}
 			{github.state === "error" && (
 				<li
-					data-testid="github-artifacts-error"
+					data-testid={`${id}-error`}
 					className={`flex min-h-8 items-center text-sm ${pad}`}
 				>
 					<LabeledIcon
@@ -90,7 +93,7 @@ export function GithubStatus(props: {
 			{github.skipped.map((s) => (
 				<li
 					key={`${s.number}:${s.reason}`}
-					data-testid="github-artifact-skipped"
+					data-testid={`${id}-skipped`}
 					className={`flex min-h-8 min-w-0 items-center gap-2 text-sm text-muted ${pad}`}
 				>
 					<LabeledIcon

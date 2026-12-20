@@ -979,7 +979,11 @@ function ArtifactsPart(props: {
 			) : top?.kind === "folder" ? (
 				<Children {...level} nodes={top.folder.children} />
 			) : null}
-			<GithubStatus github={artifacts.github} compact />
+			<GithubStatus
+				github={artifacts.github}
+				compact
+				testId="tree-github-artifacts"
+			/>
 			<SectionTitle label="Files" testId="tree-files-divider" />
 		</div>
 	);

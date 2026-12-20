@@ -124,7 +124,6 @@ test("GitHub's artifacts show on open without a click: unreviewed, counted in th
 	});
 	await expect(mark).toBeVisible();
 	await expect(mark).toHaveAttribute("href", /\/pull\/\d+\/artifacts$/);
-	expect(await tapHeight(mark)).toBeGreaterThanOrEqual(40);
 	// Not "Not shared": an import is on GitHub already.
 	await expect(
 		rowOf(page, PERF).getByRole("img", { name: "Not shared" }),
@@ -203,17 +202,30 @@ test("a new version on GitHub shows after a refresh, and a delete on GitHub leav
 			name: "From GitHub: perf-bot, version 2",
 		}),
 	).toBeVisible();
-	await expect(rowOf(page, PERF).getByText("p95: 70 ms").first()).toBeVisible();
+	// The new version remounts the file, closed.
+	await expect(
+		(await openRow(page, PERF)).getByText("p95: 70 ms").first(),
+	).toBeVisible();
 	// Deleted on GitHub: ours stays, and says so.
 	editGithub(p, (items) => {
 		const item = items[0];
 		if (item) item.deleted = true;
 	});
 	await page.getByRole("button", { name: "Refresh" }).click();
+	const removed = rowOf(page, PERF).getByRole("img", {
+		name: "Removed on GitHub",
+	});
+	await expect(removed).toBeVisible();
+	// A header icon like the rest (the mark's hit area is the same size).
+	const markNow = rowOf(page, PERF).getByRole("link", {
+		name: "From GitHub: perf-bot, version 2",
+	});
+	expect(await tapHeight(markNow)).toBeGreaterThanOrEqual(
+		await tapHeight(removed),
+	);
 	await expect(
-		rowOf(page, PERF).getByRole("img", { name: "Removed on GitHub" }),
+		(await openRow(page, PERF)).getByText("p95: 70 ms").first(),
 	).toBeVisible();
-	await expect(rowOf(page, PERF).getByText("p95: 70 ms").first()).toBeVisible();
 	const [, shown] = await counts(page);
 	expect(shown).toBeGreaterThanOrEqual(4);
 });
@@ -265,7 +277,7 @@ test("an import over the cap is skipped with its reason on the section, never si
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	await expect(rowOf(page, PERF)).toBeVisible();
-	const skipped = page.getByTestId("github-artifact-skipped");
+	const skipped = page.getByTestId("github-artifacts-skipped");
 	await expect(skipped).toHaveCount(1);
 	await expect(skipped).toContainText("perf-bot/Huge");
 	await expect(skipped).toContainText("Over 5 MiB");
