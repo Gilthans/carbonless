@@ -1,18 +1,16 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeLine, type Token } from "./Invisibles";
 import { resetKeepSelection } from "./keepSelection";
 
-/** The highlighting, held until `release` (as a grammar chunk still loading). */
-let release: () => void = () => {};
+/** The highlighting, held until `highlight` (as a grammar chunk still loading). */
+const held: (() => void)[] = [];
 vi.mock("../files/highlight", () => ({
 	highlightLine: (text: string): Promise<Token[]> =>
 		new Promise((resolve) => {
-			const prev = release;
-			release = () => {
-				prev();
+			held.push(() => {
 				// Each word its own colored token, as shiki gives.
 				const tokens: Token[] = [];
 				for (const m of text.matchAll(/\S+|\s+/g))
@@ -22,7 +20,7 @@ vi.mock("../files/highlight", () => ({
 						color: /\S/.test(m[0]) ? "#f00" : undefined,
 					});
 				resolve(tokens);
-			};
+			});
 		}),
 }));
 
@@ -64,17 +62,20 @@ function select(anchor: [Node, number], focus: [Node, number]) {
 const colored = (i: number) =>
 	screen.getByTestId(`line${i}`).querySelector("span[style]");
 
+/** Lets the highlighting through, once both lines asked for it. */
 async function highlight() {
+	await waitFor(() => expect(held).toHaveLength(LINES.length));
 	await act(async () => {
-		release();
-		await new Promise((r) => setTimeout(r, 0));
+		for (const release of held.splice(0)) release();
 	});
-	expect(colored(0)).not.toBeNull();
-	expect(colored(1)).not.toBeNull();
+	await waitFor(() => {
+		expect(colored(0)).not.toBeNull();
+		expect(colored(1)).not.toBeNull();
+	});
 }
 
 beforeEach(() => {
-	release = () => {};
+	held.length = 0;
 	resetKeepSelection();
 	document.getSelection()?.removeAllRanges();
 });
