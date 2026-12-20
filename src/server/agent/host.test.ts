@@ -3415,8 +3415,10 @@ describe("AgentHost with a session joined through MCP", () => {
 		it("a human question wakes the spawned agent through the runner, never a watcher", async () => {
 			const token = await spawnedHost();
 			expect(host.join.watcher(token)).toBeNull();
-			await host.open({ clientId: "c1", text: "Why?", span });
-			expect(runner.asked).toHaveBeenCalled();
+			const x = await host.open({ clientId: "c1", text: "Why?", span });
+			// With the question's id: a late ask for a question the agent
+			// already took isn't a new one (CAR-587).
+			expect(runner.asked).toHaveBeenCalledWith(x.messages[0]?.id);
 		});
 
 		it("its reply is stored via acp with the runner's activity for that thread", async () => {
@@ -3425,7 +3427,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			runner.activity = (t: string) =>
 				t === x.id ? [{ kind: "read", title: "Read a.txt" }] : [];
 			const q = await host.sessionNext(token);
-			expect(runner.handed).toHaveBeenCalledWith(x.id);
+			expect(runner.handed).toHaveBeenCalledWith(x.id, x.messages[0]?.id);
 			await host.sessionReply(token, {
 				thread: x.id,
 				replyTo: q?.replyTo as string,
@@ -4555,7 +4557,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
 			// The runner is told the same thread again: it keeps its hand and
 			// its chapters turn (runner-turn.test.ts pins that side).
-			expect(runner.handed).toHaveBeenLastCalledWith(x.id);
+			expect(runner.handed).toHaveBeenLastCalledWith(x.id, expect.any(String));
 			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
 			expect((await host.status()).splitting).toBe(true);
 			runner.status = base;
