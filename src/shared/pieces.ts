@@ -1788,6 +1788,21 @@ function ownedLines(
 const wholeOf = (clusters: readonly ClusterView[], whole: readonly string[]) =>
 	clusters.filter((c) => c.kind === "file" && whole.includes(c.key));
 
+/**
+ * The clusters once `changes` apply, the last change of a key winning (as
+ * a save applies them); the since mark's change (`sinceMark`) is no
+ * cluster's.
+ */
+export function clustersAfter(
+	clusters: readonly ClusterView[],
+	changes: readonly StateChange[],
+): ClusterView[] {
+	const next = new Map(
+		changes.filter((c) => !c.sinceMark).map((c) => [c.key, c]),
+	);
+	return clusters.map((c) => afterChange(c, next.get(c.key)));
+}
+
 /** The cluster as `change` leaves it (no change: as it is). */
 function afterChange(c: ClusterView, change: StateChange | undefined) {
 	if (!change) return c;

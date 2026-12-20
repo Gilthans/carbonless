@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ClusterView } from "../../shared/types";
+import type { CardId } from "../files/cards";
 import { nextUnread, splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { pageCards } from "./pageCards";
 import {
 	afterFinish,
+	afterSinceFinish,
 	arrivalCard,
 	footNext,
 	pageProgress,
@@ -112,6 +114,44 @@ describe("pageView", () => {
 		const [, second] = pageCards(model, A, files()).cards;
 		expect(second?.part && partLeft(false)(second.part)).toBe(true);
 		expect(second?.part && partLeft(true)(second.part)).toBe(false);
+	});
+
+	it("afterSinceFinish walks the since page's cards in page order, a file's second card included, wrapping, none at the end", () => {
+		const card = (id: string, section: string) => ({
+			id: id as CardId,
+			section,
+		});
+		// b.ts in the parent's section and again in its subchapter's.
+		const cards = [
+			card("a", "P"),
+			card("b1", "P"),
+			card("b2", "S"),
+			card("c", "S"),
+		];
+		const leftIn =
+			(...ids: string[]) =>
+			(c: { id: CardId }) =>
+				ids.includes(c.id);
+		const open = () => false;
+		expect(
+			afterSinceFinish(cards, "b1" as CardId, leftIn("a", "b2"), open),
+		).toBe("b2");
+		expect(afterSinceFinish(cards, "c" as CardId, leftIn("a"), open)).toBe("a");
+		expect(
+			afterSinceFinish(cards, "c" as CardId, leftIn("c"), open),
+		).toBeUndefined();
+		// A folded section's cards are no candidates.
+		expect(
+			afterSinceFinish(
+				cards,
+				"a" as CardId,
+				leftIn("b2", "c"),
+				(s) => s === "S",
+			),
+		).toBeUndefined();
+		expect(
+			afterSinceFinish(cards, "x" as CardId, leftIn("a"), open),
+		).toBeUndefined();
 	});
 
 	it("afterFinish opens the next unread card of the page, one file's second card included", () => {

@@ -390,7 +390,8 @@ function sinceLook(
  * Unplaced, which holds the pieces it would have placed. An icon whose
  * tip (reachable by focus and touch) says so.
  */
-function ComparedFailed(props: { from: number }) {
+/** The compared split couldn't be read: an alert icon named so (the strip's, and a since page's in place of what it would say). */
+export function ComparedFailed(props: { from: number; testId?: string }) {
 	const label = `PS${props.from}'s chapters couldn't be read`;
 	return (
 		<Tooltip content={label} describe={false}>
@@ -401,7 +402,7 @@ function ComparedFailed(props: { from: number }) {
 					aria-label={label}
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tip must be reachable by keyboard and touch
 					tabIndex={0}
-					data-testid="chapter-strip-compared-failed"
+					data-testid={props.testId ?? "chapter-strip-compared-failed"}
 					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-bad focus-visible:outline-2 focus-visible:outline-accent"
 				>
 					<AlertIcon size={14} aria-hidden />

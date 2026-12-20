@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { SincePiece } from "../../shared/pieces";
-import type { ClusterView, DiffLine, SinceMark } from "../../shared/types";
-import { UNPLACED } from "./model";
-import { lines } from "./modelFixture";
+import { clustersAfter, type SincePiece } from "../../shared/pieces";
+import { reviewProgress } from "../../shared/progress";
+import type {
+	ClusterView,
+	DiffLine,
+	RereviewAnswer,
+	ReviewView,
+	SinceMark,
+	StateChange,
+} from "../../shared/types";
+import { splitModel, UNPLACED } from "./model";
+import { chapter, file, ID, lines, split } from "./modelFixture";
 import { partBody } from "./partRuns";
-import type { SincePart } from "./sinceModel";
+import { type SincePart, sinceModel } from "./sinceModel";
 import {
 	restPiece,
 	rowOf,
@@ -98,6 +106,8 @@ const fileOf = (
 	since: 1,
 	path: "f",
 	interdiff: true,
+	parts,
+	after: () => parts,
 });
 
 describe("rowOf", () => {
@@ -185,6 +195,74 @@ describe("sinceRuns", () => {
 		});
 	});
 
+	it("a fold row names the chapter an owning piece placed whole is in, not Unplaced", () => {
+		// Its cluster isn't in the view: the model placed it whole in X.
+		const lone = { lines: [add(2, "z"), add(3, "z")] };
+		const owning: SincePiece[] = [
+			{ hunk: 0, line: 0, key: "z", owns: [[0, 2]], old: [], new: [[2, 4]] },
+		];
+		const x: SincePart = {
+			...partA,
+			chapter: "X",
+			pieces: [],
+			whole: [0],
+			rests: [],
+		};
+		const y: SincePart = {
+			...partB,
+			chapter: "Y",
+			pieces: [],
+			whole: [],
+			rests: [],
+		};
+		const d = sinceRuns(lone, 0, [], owning, [x, y], "Y");
+		expect(d.runs.get(lone.lines[0] as DiffLine)).toMatchObject({
+			kind: "elsewhere",
+			chapter: "X",
+			lines: 2,
+		});
+	});
+
+	it("an owned removed line with no baseNo is drawn with the piece's first owned line, named there elsewhere", () => {
+		// The engine had no map for the file: line 13 has no row to place it by.
+		const unmapped: DiffLine = {
+			kind: "del",
+			oldNo: 13,
+			text: "d13",
+			clusterKey: "k",
+		};
+		const h = {
+			lines: [del(12, 2, "k"), unmapped, add(2, "k"), add(3, "k"), add(4, "k")],
+		};
+		const noRest: SincePiece[] = [
+			{
+				hunk: 0,
+				line: 0,
+				key: "k",
+				owns: [[0, 5]],
+				old: [[12, 14]],
+				new: [[2, 5]],
+			},
+		];
+		const a: SincePart = { ...partA, rests: [], whole: [] };
+		const b: SincePart = { ...partB, whole: [] };
+		// A holds the first owned line: the line is in A's run, on its card.
+		const onA = sinceRuns(h, 0, [k], noRest, [a, b], "A");
+		expect(onA.runs.get(h.lines[0] as DiffLine)).toMatchObject({
+			kind: "here",
+		});
+		expect(onA.runs.has(unmapped)).toBe(false);
+		// B's card folds it in the row that names A.
+		const onB = sinceRuns(h, 0, [k], noRest, [a, b], "B");
+		expect(onB.runs.get(h.lines[0] as DiffLine)).toMatchObject({
+			kind: "elsewhere",
+			chapter: "A",
+			// 12, 13 and A's first added line, in one row.
+			lines: 3,
+		});
+		expect(onB.runs.has(unmapped)).toBe(false);
+	});
+
 	it("without an interdiff (no pieces), lines go by their part, as partRuns", () => {
 		const d = sinceRuns(hunk, 0, [k], [], parts, "B");
 		expect(d.pieces.size).toBe(0);
@@ -248,91 +326,218 @@ describe("sincePartMarks", () => {
 });
 
 describe("sincePartFinishes", () => {
-	const applied = (
-		changes: ReturnType<typeof sincePartMarks>,
-	): { clusters: ClusterView[]; marks: SinceMark[] } => {
-		const c = changes.find((x) => x.key === "k");
-		const m = changes.find((x) => x.sinceMark)?.sinceMark;
-		return {
-			clusters: [
-				c
-					? {
-							...k,
-							state: c.state,
-							...(c.reviewedLines ? { reviewedLines: c.reviewedLines } : {}),
-							...(c.crossedLines ? { crossedLines: c.crossedLines } : {}),
-						}
-					: k,
-			],
-			marks: m ? [m] : [],
-		};
+	// k1 adds rows 1-10 of src/a.ts; A holds 1-5, B 6-10.
+	const A = ID("cha");
+	const B = ID("chb");
+	const PATH = "src/a.ts";
+	const chapters = [
+		chapter(A, [{ path: PATH, new: [[1, 6]] }]),
+		chapter(B, [{ path: PATH, new: [[6, 11]] }]),
+	];
+	/** Owns all of k1 (cut: A 0-4, B 5-9); A carries its rest (two lines only PS1 had). */
+	const cut: SincePiece = {
+		hunk: 0,
+		line: 0,
+		key: "k1",
+		owns: [[0, 10]],
+		old: [[3, 5]],
+		new: [[1, 11]],
+		rest: { old: [[3, 5]], new: [] },
 	};
+	/** Owns k1's 0-4, all in A, with a rest. */
+	const inA: SincePiece = { ...cut, owns: [[0, 5]], new: [[1, 6]] };
+	/** Since-only, keyed to k1: whole with k1's first part (A). */
+	const removed: SincePiece = {
+		hunk: 0,
+		line: 1,
+		key: "k1",
+		owns: null,
+		old: [[20, 22]],
+		new: [],
+		kind: "removed",
+	};
+	const markOf = (
+		reviewed: [number, number][],
+		crossed: [number, number][] = [],
+	): SinceMark => ({
+		since: 1,
+		path: PATH,
+		reviewed: { old: reviewed, new: [] },
+		crossed: { old: crossed, new: [] },
+	});
 
-	it("counts pieces, whole and rests", () => {
-		const file = fileOf();
-		const marks = sincePartMarks(file, partA, "reviewed");
-		expect(sincePartFinishes(file, partA, [])).toBe(false);
-		expect(sincePartFinishes(file, partA, marks)).toBe(true);
-		// A's marks don't finish B: its lines and its whole piece are left.
-		expect(sincePartFinishes(file, partB, marks)).toBe(false);
-		// The owned lines alone don't finish A: the rest it carries is left.
-		expect(
-			sincePartFinishes(
-				file,
-				partA,
-				marks.filter((c) => c.key === "k"),
-			),
-		).toBe(false);
-		// Nor B's lines without its whole piece.
-		const b = sincePartMarks(file, partB, "reviewed");
-		expect(
-			sincePartFinishes(
-				file,
-				partB,
-				b.filter((c) => c.key === "k"),
-			),
-		).toBe(false);
-		expect(sincePartFinishes(file, partB, b)).toBe(true);
+	/** The since model of one file, and its card file as FileDiff builds it. */
+	function setup(
+		pieces: SincePiece[],
+		k1: Partial<ClusterView> = {},
+		marks?: SinceMark[],
+	) {
+		return built(pieces, [lines("k1", 0, 0, 1, 10, k1)], marks);
+	}
+	function built(
+		pieces: SincePiece[],
+		clusters: ClusterView[],
+		marks: SinceMark[] | undefined,
+	) {
+		const files = [file(0, PATH, clusters)];
+		const answer = {
+			from: 1,
+			toHead: "h2",
+			toRevision: "r2",
+			shape: {},
+			interdiff: "available",
+			files: [
+				{
+					index: 0,
+					path: PATH,
+					conflict: false,
+					clusters: [{ key: "k1", kind: "reworked" }],
+					pieces,
+				},
+			],
+		} as unknown as RereviewAnswer;
+		const view = {
+			revision: "r2",
+			patchset: 2,
+			files,
+			progress: reviewProgress(files),
+			...(marks ? { sinceMarks: marks } : {}),
+		} as ReviewView;
+		const m = sinceModel(
+			splitModel(split(chapters), files),
+			answer,
+			view,
+			null,
+		);
+		const card: SincePartFile = {
+			clusters,
+			pieces,
+			marks,
+			since: 1,
+			path: PATH,
+			interdiff: true,
+			parts: m.partsOf(0),
+			after: (c, mk) => m.partsAfter(0, c, mk),
+		};
+		const part = (ch: string) =>
+			m.partsOf(0).find((p) => p.chapter === ch) as SincePart;
+		/** What the bar and the strip read once `changes` are saved. */
+		const saved = (changes: StateChange[]) => {
+			const mark = changes.find((c) => c.sinceMark)?.sinceMark;
+			return built(
+				pieces,
+				clustersAfter(clusters, changes),
+				mark ? [mark] : marks,
+			);
+		};
+		/** The chapter's page has nothing open (its progress). */
+		const done = (ch: string) => {
+			const l = m.progress(ch, "lines", false).lines;
+			return l.total === l.reviewed + l.crossedOff;
+		};
+		return { card, part, saved, done };
+	}
+
+	it("counts pieces, whole and rests, as the bar does", () => {
+		const s = setup([cut, removed]);
+		const marks = sincePartMarks(s.card, s.part(A), "reviewed");
+		expect(sincePartFinishes(s.card, s.part(A), [])).toBe(false);
+		expect(sincePartFinishes(s.card, s.part(A), marks)).toBe(true);
+		expect(s.saved(marks).done(A)).toBe(true);
+		// A's marks don't finish B: its lines are left.
+		expect(sincePartFinishes(s.card, s.part(B), marks)).toBe(false);
+		expect(s.saved(marks).done(B)).toBe(false);
+		// The owned lines alone don't finish A: its rest and whole piece are left.
+		const owned = marks.filter((c) => c.key === "k1");
+		expect(sincePartFinishes(s.card, s.part(A), owned)).toBe(false);
+		expect(s.saved(owned).done(A)).toBe(false);
+	});
+
+	it("a piece left mixed (owned lines crossed off, rest reviewed) never reads finished; mark all settles it", () => {
+		const s = setup([inA], { crossedLines: [[0, 5]] });
+		expect(s.done(A)).toBe(false);
+		expect(sincePartFinishes(s.card, s.part(A), [])).toBe(false);
+		// Only the rest reviewed (no settling): the bar reads it open, and
+		// so does the card.
+		const raw: StateChange[] = [
+			{
+				key: `since:1:${PATH}`,
+				state: "reviewed",
+				sinceMark: markOf([[3, 5]]),
+			},
+		];
+		expect(s.saved(raw).done(A)).toBe(false);
+		expect(sincePartFinishes(s.card, s.part(A), raw)).toBe(false);
+		// The card's mark all leaves the piece in one state: its owned
+		// lines' (crossed off, R21), the rest with them.
+		const marks = sincePartMarks(s.card, s.part(A), "reviewed");
+		expect(marks).toEqual([
+			expect.objectContaining({
+				key: `since:1:${PATH}`,
+				sinceMark: markOf([], [[3, 5]]),
+			}),
+		]);
+		expect(sincePartFinishes(s.card, s.part(A), marks)).toBe(true);
+		expect(s.saved(marks).done(A)).toBe(true);
+	});
+
+	it("a piece cut over two chapters: mark all marks this card's share; it finishes only as the strip reads it", () => {
+		// Nothing marked: B's mark all reviews B's lines alone.
+		const s = setup([cut]);
+		const b = sincePartMarks(s.card, s.part(B), "reviewed");
+		expect(b).toEqual([
+			expect.objectContaining({ key: "k1", reviewedLines: [[5, 10]] }),
+		]);
+		expect(sincePartFinishes(s.card, s.part(B), b)).toBe(true);
+		expect(s.saved(b).done(B)).toBe(true);
+		expect(s.saved(b).done(A)).toBe(false);
+		// A's share crossed off (its lines and the rest it carries): B's
+		// mark all reviews B's lines, which leaves the piece mixed. The
+		// strip reads both open (the since view's piece is unreviewed), so
+		// B's card doesn't finish either; A's lines stay as they were.
+		const x = setup([cut], { crossedLines: [[0, 5]] }, [markOf([], [[3, 5]])]);
+		expect(x.done(A)).toBe(true);
+		const bx = sincePartMarks(x.card, x.part(B), "reviewed");
+		expect(bx).toEqual([
+			expect.objectContaining({
+				key: "k1",
+				reviewedLines: [[5, 10]],
+				crossedLines: [[0, 5]],
+			}),
+		]);
+		expect(x.saved(bx).done(B)).toBe(false);
+		expect(sincePartFinishes(x.card, x.part(B), bx)).toBe(false);
 	});
 
 	it("a mark made on All shows on the page, and the reverse", () => {
 		// All's header: the whole cluster and every since-only side.
-		const all: SinceMark = {
-			since: 1,
-			path: "f",
-			reviewed: {
-				old: [
-					[14, 15],
-					[20, 21],
-				],
-				new: [],
-			},
-			crossed: { old: [], new: [] },
-		};
-		const read = fileOf([{ ...k, state: "reviewed" }], [all]);
-		expect(sincePartFinishes(read, partA, [])).toBe(true);
-		expect(sincePartFinishes(read, partB, [])).toBe(true);
-		expect(sincePartMarks(read, partA, "reviewed")).toEqual([]);
+		const all = setup([cut, removed], { state: "reviewed" }, [
+			markOf([
+				[3, 5],
+				[20, 22],
+			]),
+		]);
+		expect(sincePartFinishes(all.card, all.part(A), [])).toBe(true);
+		expect(sincePartFinishes(all.card, all.part(B), [])).toBe(true);
+		expect(sincePartMarks(all.card, all.part(A), "reviewed")).toEqual([]);
 		// The page's marks, read back as All reads them.
-		const a = applied(sincePartMarks(fileOf(), partA, "reviewed"));
-		expect(a.clusters[0]).toMatchObject({ reviewedLines: [[0, 3]] });
-		expect(sincePartFinishes(fileOf(a.clusters, a.marks), partA, [])).toBe(
-			true,
-		);
-		expect(sincePartFinishes(fileOf(a.clusters, a.marks), partB, [])).toBe(
-			false,
-		);
+		const s = setup([cut, removed]);
+		const read = s.saved(sincePartMarks(s.card, s.part(A), "reviewed"));
+		expect(read.card.clusters[0]).toMatchObject({ reviewedLines: [[0, 5]] });
+		expect(sincePartFinishes(read.card, read.part(A), [])).toBe(true);
+		expect(sincePartFinishes(read.card, read.part(B), [])).toBe(false);
 	});
 
 	it("resets only the part, and only once it is finished", () => {
-		const file = fileOf();
-		expect(sincePartReset(file, partA, "reviewed")).toEqual([]);
-		const a = applied(sincePartMarks(file, partA, "reviewed"));
-		const done = fileOf(a.clusters, a.marks);
-		const reset = sincePartReset(done, partA, "reviewed");
-		expect(reset).toEqual([
-			expect.objectContaining({ key: "k", state: "unreviewed" }),
-			expect.objectContaining({ key: "since:1:f", state: "unreviewed" }),
+		const s = setup([cut, removed]);
+		expect(sincePartReset(s.card, s.part(A), "reviewed")).toEqual([]);
+		const read = s.saved(sincePartMarks(s.card, s.part(A), "reviewed"));
+		expect(sincePartReset(read.card, read.part(A), "reviewed")).toEqual([
+			expect.objectContaining({ key: "k1", state: "unreviewed" }),
+			expect.objectContaining({
+				key: `since:1:${PATH}`,
+				state: "unreviewed",
+			}),
 		]);
 	});
 });

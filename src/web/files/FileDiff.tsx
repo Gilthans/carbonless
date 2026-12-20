@@ -646,10 +646,13 @@ export function FileDiff(props: {
 	 * The since view's card that shows one chapter's part of the file
 	 * (CAR-538): its header marks, resets and finishes the part alone
 	 * (sinceRuns.ts), its body draws the part's lines. With `sinceParts`,
-	 * every part of the file (SinceModel.partsOf).
+	 * every part of the file (SinceModel.partsOf); `sinceAfter` places
+	 * them again under other marks (SinceModel.partsAfter): what the card
+	 * judges finished by, as the bar counts.
 	 */
 	sincePart?: SincePart;
 	sinceParts?: readonly SincePart[];
+	sinceAfter?: SincePartFile["after"];
 	/** With `part`, or on All for a cut file (its run chips): a changed row's chapter (DiffBody's). */
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 	/** With `chapterOf`: a chapter's number and title (DiffBody's). */
@@ -1048,9 +1051,12 @@ export function FileDiff(props: {
 	const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
 	// The since view's card that shows a part (CAR-538): what it marks,
 	// finishes and resets is the part's alone.
-	const sinceCard = props.since !== undefined ? props.sincePart : undefined;
+	const sinceCard =
+		props.since !== undefined && props.sinceAfter && props.sinceParts
+			? props.sincePart
+			: undefined;
 	const sinceCardFile: SincePartFile | undefined =
-		props.since !== undefined
+		props.since !== undefined && props.sinceAfter && props.sinceParts
 			? {
 					clusters: file.clusters,
 					pieces: props.sincePieces ?? [],
@@ -1058,6 +1064,8 @@ export function FileDiff(props: {
 					since: props.since,
 					path: file.path,
 					interdiff: props.sinceInterdiff !== "unavailable",
+					parts: props.sinceParts,
+					after: props.sinceAfter,
 				}
 			: undefined;
 	const sinceCardFinishes = (changes: readonly StateChange[]) =>

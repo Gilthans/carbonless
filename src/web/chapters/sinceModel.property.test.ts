@@ -7,7 +7,7 @@ import {
 	size,
 	union,
 } from "../../shared/lineRanges";
-import type { SincePiece } from "../../shared/pieces";
+import { clustersAfter, type SincePiece } from "../../shared/pieces";
 import { reviewProgress } from "../../shared/progress";
 import { sinceProgress, unitsOf } from "../../shared/rereview/sinceProgress";
 import type {
@@ -22,6 +22,11 @@ import { countedUnits } from "../files/since";
 import { readingOrder, splitModel, UNPLACED } from "./model";
 import { chapter, file, fileLevel, ID, lines, split } from "./modelFixture";
 import { type SincePart, sinceModel } from "./sinceModel";
+import {
+	type SincePartFile,
+	sincePartFinishes,
+	sincePartMarks,
+} from "./sinceRuns";
 
 /**
  * The invariant of the since placement (CAR-538): whatever the viewed
@@ -389,7 +394,69 @@ function check({ files, viewed, compared, answer, view }: Case) {
 	expect(pagesDone).toBe(unitsDone);
 }
 
+/**
+ * A since page's card (CAR-538) reads finished exactly when its part's
+ * units have nothing open (what the bar and the strip count), now and
+ * after its own "mark all", judged against the model rebuilt from the
+ * saved marks: never a card folded while its part reads open.
+ */
+function checkCards({ files, viewed, compared, answer, view }: Case) {
+	const model = splitModel(split(viewed), files);
+	const m = sinceModel(model, answer, view, compared);
+	const open = (part: SincePart | undefined) =>
+		part === undefined || part.units.some((u) => u.state === "unreviewed");
+	for (const f of answer.files) {
+		const viewed = files.find((x) => x.index === f.index);
+		if (!viewed) continue;
+		const parts = m.partsOf(f.index);
+		const cardFile: SincePartFile = {
+			clusters: viewed.clusters,
+			pieces: f.pieces ?? [],
+			marks: view.sinceMarks,
+			since: 1,
+			path: f.path,
+			interdiff: answer.interdiff === "available",
+			parts,
+			after: (clusters, marks) => m.partsAfter(f.index, clusters, marks),
+		};
+		parts.forEach((part, at) => {
+			const left = sinceProgress(part.units).clusters;
+			expect(sincePartFinishes(cardFile, part, [])).toBe(
+				left.total === left.reviewed + left.crossedOff,
+			);
+			for (const state of ["reviewed", "crossed-off"] as const) {
+				const changes = sincePartMarks(cardFile, part, state);
+				const key = `since:1:${f.path}`;
+				const mark = [...changes].reverse().find((c) => c.key === key);
+				const saved = {
+					...view,
+					files: files.map((x) =>
+						x.index === f.index
+							? { ...x, clusters: clustersAfter(x.clusters, changes) }
+							: x,
+					),
+					sinceMarks: mark?.sinceMark
+						? [
+								...(view.sinceMarks ?? []).filter((x) => x.path !== f.path),
+								mark.sinceMark,
+							]
+						: view.sinceMarks,
+				} as ReviewView;
+				const after = sinceModel(model, answer, saved, compared).partsOf(
+					f.index,
+				)[at];
+				expect(after?.chapter).toBe(part.chapter);
+				expect(sincePartFinishes(cardFile, part, changes)).toBe(!open(after));
+			}
+		});
+	}
+}
+
 describe("sinceModel's invariant", () => {
+	it("a card reads finished exactly when its part has nothing open, now and after its mark all", () => {
+		fc.assert(fc.property(caseArb, checkCards), RUNS);
+	});
+
 	it("places every since piece once and adds up to the since view, for any split, compared split and answer", () => {
 		fc.assert(fc.property(caseArb, check), RUNS);
 	});

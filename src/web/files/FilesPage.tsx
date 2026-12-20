@@ -72,13 +72,14 @@ import { findChapter } from "../chapters/names";
 import { pageCards, partCard } from "../chapters/pageCards";
 import {
 	afterFinish,
+	afterSinceFinish,
 	arrivalCard,
 	footNext,
 	pageProgress,
 	partLeft,
 } from "../chapters/pageView";
 import type { RunStart } from "../chapters/partRuns";
-import { Strip } from "../chapters/Strip";
+import { ComparedFailed, Strip } from "../chapters/Strip";
 import type { SincePart } from "../chapters/sinceModel";
 import { chaptersSince, useChapters } from "../chapters/useChapters";
 import { usePage } from "../chapters/usePage";
@@ -1123,10 +1124,27 @@ export function FilesPage() {
 	// does the strip.
 	const inSince = sinceView.since !== null && sinceView.asked;
 	const model = chapters.kind === "ready" && !inSince ? chapters.model : null;
-	const sinceChapters =
-		inSince && chapters.kind === "ready" && chapters.since
-			? { model: chapters.model, since: chapters.since, at: chapters.sinceAt }
-			: null;
+	const readyModel = chapters.kind === "ready" ? chapters.model : undefined;
+	const readySince = chapters.kind === "ready" ? chapters.since : undefined;
+	// useChapters gives `sinceAt` anew each render: its numbers are the inputs.
+	const atFrom = chapters.kind === "ready" ? chapters.sinceAt?.from : undefined;
+	const atTo = chapters.kind === "ready" ? chapters.sinceAt?.to : undefined;
+	const comparedRetry =
+		chapters.kind === "ready" ? chapters.comparedFailed : undefined;
+	const sinceChapters = useMemo(
+		() =>
+			inSince && readyModel && readySince
+				? {
+						model: readyModel,
+						since: readySince,
+						at:
+							atFrom === undefined || atTo === undefined
+								? undefined
+								: { from: atFrom, to: atTo },
+					}
+				: null,
+		[inSince, readyModel, readySince, atFrom, atTo],
+	);
 	// A chapter named while its split (in the since view: the answer, the
 	// compared split) is on its way: the page waits (a skeleton), never
 	// All's files nor an empty page (principle 8).
@@ -1162,6 +1180,7 @@ export function FilesPage() {
 			id: partCard(part.chapter, part.index),
 			index: part.index,
 			part,
+			section: part.chapter,
 			gone: !shown.has(part.index),
 		}));
 		const byId = new Map(cardsOf.map((c) => [c.id as string, c]));
@@ -1651,6 +1670,23 @@ export function FilesPage() {
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
 	const finished = (card: CardId) => {
+		// A chapter's since page walks its own cards too (CAR-538), each
+		// judged by its part's units as the bar counts them; with none left
+		// the card closes (the page has no foot yet).
+		if (sinceShown && sincePage !== null) {
+			const next = afterSinceFinish(
+				sinceShown,
+				card,
+				(c) =>
+					countedFileUnits(c.part.units, ignoreWs).units.some(
+						(u) => u.state === "unreviewed",
+					),
+				(section) => sinceFolded(section) || sinceFolded(sincePage),
+			);
+			if (next !== undefined) moveOnTo(next);
+			else toggleFile(card, false);
+			return;
+		}
 		// A chapter's page walks its own cards (pageView.ts): the next one
 		// with something left, the foot after the last, nothing after a
 		// card of a section that starts folded.
@@ -1782,6 +1818,17 @@ export function FilesPage() {
 				: [],
 		[sinceView.since, sinceView.answer, data],
 	);
+	// A since page's cards as it draws and walks them: the files the list
+	// shows (the tree's, less what "needs eyes" hides), as a chapter's page
+	// does (shownCards), and the gone files after them.
+	const sinceShown = useMemo(() => {
+		if (!sinceView0) return null;
+		const shown = new Set(files.map((f) => f.index));
+		const goneShown = new Set(gone.map((g) => g.index));
+		return sinceView0.cards.filter((c) =>
+			c.gone ? goneShown.has(c.index) : shown.has(c.index),
+		);
+	}, [sinceView0, files, gone]);
 	// The since view's answer, with its gone files, is still on its way.
 	const sinceWaiting = sinceWaits(sinceView);
 	// The open gone file, by path: its number is its place after the
@@ -3146,6 +3193,18 @@ export function FilesPage() {
 	// And the review conversation's drawer's, from any tab (kept while hidden).
 	usePublishSendView(sendView);
 	// Chapters (CAR-537): the bar counts the page shown.
+	// A since page's bar leaves out its chapter's whitespace-only units
+	// alone, as its progress counts them (SinceModel.progress).
+	const sincePageLeftOut = useMemo(
+		() =>
+			sinceChapters && sincePage !== null && ignoreWs
+				? countedUnits(
+						sinceChapters.since.parts(sincePage).flatMap((p) => p.units),
+						true,
+					).leftOut
+				: undefined,
+		[sinceChapters, sincePage, ignoreWs],
+	);
 	const pageCount = useMemo(
 		() => (model && page !== null ? pageProgress(model, page, ignoreWs) : null),
 		[model, page, ignoreWs],
@@ -3237,6 +3296,12 @@ export function FilesPage() {
 				sincePart={sincePart}
 				sinceParts={
 					sincePart ? sinceChapters?.since.partsOf(file.index) : undefined
+				}
+				sinceAfter={
+					sincePart && sinceChapters
+						? (clusters, marks) =>
+								sinceChapters.since.partsAfter(file.index, clusters, marks)
+						: undefined
 				}
 				// A part, or on All a file cut between chapters (its run chips).
 				chapterOf={
@@ -3483,12 +3548,35 @@ export function FilesPage() {
 							sub={sub}
 						/>
 					);
-					const shownCards = sinceView0.cards.filter(
-						(c) => !c.gone || gone.some((g) => g.index === c.index),
-					);
+					const shownCards = sinceShown ?? [];
 					const rows: ReactNode[] = [card(sincePage, false)];
 					if (!sinceFolded(sincePage)) {
-						if (state !== "new") {
+						// The compared split couldn't be read: what the page
+						// would say of it ("nothing new", its gone pieces) rests on
+						// missing data, so it says that instead, as the strip does.
+						if (comparedRetry && at) {
+							rows.push(
+								<p
+									key="since-compared-failed"
+									data-testid="chapter-since-compared-failed"
+									className="flex flex-wrap items-center gap-x-1 px-1"
+								>
+									<ComparedFailed
+										from={at.from}
+										testId="chapter-since-compared-failed-icon"
+									/>
+									<button
+										type="button"
+										onClick={comparedRetry}
+										aria-label={`Retry PS${at.from}'s chapters`}
+										className="h-10 shrink-0 rounded-md px-3 text-sm font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+									>
+										Retry
+									</button>
+								</p>,
+							);
+						}
+						if (state === "emptied" || (state === "none" && !comparedRetry)) {
 							rows.push(
 								<p
 									key="since-none"
@@ -3648,7 +3736,9 @@ export function FilesPage() {
 														? ignoreWs
 															? pageCount.leftOut
 															: undefined
-														: whitespaceLeftOut
+														: sinceChapters && sincePage !== null
+															? sincePageLeftOut
+															: whitespaceLeftOut
 												}
 												pending={progressPending || pageWaits}
 												instead={

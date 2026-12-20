@@ -98,6 +98,29 @@ export function afterFinish(
 }
 
 /**
+ * A since page's move on (CAR-538): after `card` is finished, the next of
+ * the page's own cards (in page order, wrapping, a file's second card on
+ * the page as any other) whose part `left` says has something left.
+ * Undefined when none has, or when `card` isn't the page's. A card of a
+ * folded section is no candidate. The since page has no foot yet: the
+ * caller just closes the card then.
+ */
+export function afterSinceFinish<C extends { id: CardId; section: string }>(
+	cards: readonly C[],
+	card: CardId,
+	left: (card: C) => boolean,
+	folded: (section: string) => boolean,
+): CardId | undefined {
+	const at = cards.findIndex((c) => c.id === card);
+	if (at === -1) return undefined;
+	for (let step = 1; step < cards.length; step++) {
+		const next = cards[(at + step) % cards.length] as C;
+		if (!folded(next.section) && left(next)) return next.id;
+	}
+	return undefined;
+}
+
+/**
  * The foot's "Next": the next page with something left (`nextUnread`'s
  * id), named and counted; null when nothing is left in the PR.
  */

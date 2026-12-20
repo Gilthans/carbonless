@@ -570,3 +570,100 @@ test("a since piece in two chapters: each page shows its lines and a row for the
 		rest.getByRole("checkbox", { name: /Mark .*reviewed/ }).first(),
 	).not.toBeChecked();
 });
+
+test("a chapter's since page with PS1's chapters unread says so, never nothing new; Retry reads them", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/status of 500/);
+	let fail = true;
+	// Core (b.ts) has nothing new; the taken-back c.ts needs PS1's chapters.
+	await sinceOf({ page, pr, agentCrb }, TAKE_BACK, {
+		chapter: "Core",
+		before: () =>
+			page.route(COMPARED, (route) =>
+				fail
+					? route.fulfill({ status: 500, body: '{"error":"boom"}' })
+					: route.continue(),
+			),
+	});
+	const failed = page.getByTestId("chapter-since-compared-failed");
+	await expect(failed).toBeVisible(GIT_WAIT);
+	await expect(
+		failed.getByRole("img", { name: "PS1's chapters couldn't be read" }),
+	).toBeVisible();
+	await expect(page.getByTestId("chapter-since-empty")).toHaveCount(0);
+	await expect(sincePage(page).getByText(/nothing new since/)).toHaveCount(0);
+	fail = false;
+	await failed.getByRole("button", { name: "Retry PS1's chapters" }).click();
+	await expect(page.getByTestId("chapter-since-empty")).toHaveText(
+		/nothing new since PS1/,
+		GIT_WAIT,
+	);
+	await expect(failed).toHaveCount(0);
+});
+
+// MOVE_FIXTURE: CUT_FIXTURE and g.ts, Rest's too; the push changes g.ts as well.
+const G = lines(5, "gimel");
+const MOVE_FIXTURE = {
+	base: { ...CUT_FIXTURE.base, "src/g.ts": text(G) },
+	files: [
+		{
+			message: "an edit",
+			files: {
+				...(CUT_FIXTURE.files[0]?.files ?? {}),
+				"src/g.ts": edit(G, [2]),
+			},
+		},
+	],
+};
+const MOVE: SplitChapter[] = [
+	CUT[0] as SplitChapter,
+	{
+		title: "Rest",
+		files: [
+			{ path: "src/e.ts", rest: true },
+			whole("src/f.ts"),
+			whole("src/g.ts"),
+		],
+	},
+];
+const MOVE_PUSH = {
+	message: "again",
+	files: { ...CUT_PUSH.files, "src/g.ts": edit(G, [2, 4]) },
+};
+
+test("finishing a since card moves on by the page's parts: once the page has nothing left the card closes, though the file has lines left in another chapter", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, MOVE_PUSH, {
+		fixture: MOVE_FIXTURE,
+		split: MOVE,
+		read: ["src/e.ts"],
+		chapter: "Rest",
+		splitAfter: "src/f.ts",
+	});
+	const rest = ids.get("Rest") as string;
+	const e = card(page, rest, "src/e.ts");
+	const g = card(page, rest, "src/g.ts");
+	await expect(e).toBeVisible(GIT_WAIT);
+	await cardToggle(e).click();
+	await marksReady(page, e);
+	await fileAction(e, "Mark remaining reviewed");
+	await marksStored(page);
+	// Rest's part of e.ts is read: on to g.ts.
+	await expect(cardToggle(g)).toHaveAttribute("aria-expanded", "true");
+	await expect(cardToggle(e)).toHaveAttribute("aria-expanded", "false");
+	await marksReady(page, g);
+	await fileAction(g, "Mark remaining reviewed");
+	await marksStored(page);
+	// Nothing left on Rest's page: g.ts closes and e.ts (Core's lines left) stays closed.
+	await expect(chapterItem(page, 2)).toHaveAttribute("data-done", "true");
+	await expect(cardToggle(g)).toHaveAttribute("aria-expanded", "false");
+	await expect(cardToggle(e)).toHaveAttribute("aria-expanded", "false");
+	await expect(chapterItem(page, 1)).not.toHaveAttribute("data-done", "true");
+});

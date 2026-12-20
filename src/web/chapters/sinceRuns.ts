@@ -24,14 +24,14 @@ import {
 	union,
 } from "../../shared/lineRanges";
 import {
+	clustersAfter,
 	lineIndex,
-	partFinishes,
 	partReset,
 	type SincePiece,
+	settleSinceMark,
 	sinceFileChange,
 	sinceMarkKey,
 	sinceMarkRest,
-	sinceOnlyState,
 } from "../../shared/pieces";
 import type {
 	ClusterView,
@@ -71,6 +71,22 @@ function inPiece(piece: SincePiece, line: DiffLine): boolean {
 		line.kind === "add" &&
 		line.newNo !== undefined &&
 		contains(piece.new, fromIndexes([line.newNo]))
+	);
+}
+
+/** Whether a since line is one of the piece's rest (lines none of its cluster's). */
+function inRest(piece: SincePiece, line: DiffLine): boolean {
+	const rest = piece.rest;
+	if (!rest) return false;
+	if (line.kind === "del") {
+		return (
+			line.oldNo !== undefined && contains(rest.old, fromIndexes([line.oldNo]))
+		);
+	}
+	return (
+		line.kind === "add" &&
+		line.newNo !== undefined &&
+		contains(rest.new, fromIndexes([line.newNo]))
 	);
 }
 
@@ -128,6 +144,20 @@ export function sinceRuns(
 	const wholeIn = (k: number) =>
 		parts.find((p) => p.whole.includes(k))?.chapter;
 	const restIn = (k: number) => parts.find((p) => p.rests.includes(k))?.chapter;
+	// Where a piece is when nothing finer says (sinceModel: a whole piece's
+	// part, else the part carrying its rest, else Unplaced's): an owning
+	// piece the model placed whole (no cluster in the view) is in `whole`.
+	const pieceIn = (k: number) => wholeIn(k) ?? restIn(k) ?? UNPLACED;
+	// The part holding a piece's first owned line (the one that carries its
+	// rest): where an owned line that can't be placed by row is drawn.
+	const firstIn = (piece: SincePiece, k: number): string => {
+		const first = normalize(piece.owns ?? [])[0]?.[0];
+		const owner =
+			piece.key !== undefined && first !== undefined
+				? ownerOf(piece.key, first)
+				: undefined;
+		return owner ?? pieceIn(k);
+	};
 	// A piece wholly on this card: in `whole`, or every line of it owned here.
 	const onlyHere = new Map<number, boolean>();
 	const wholly = (k: number, piece: SincePiece): boolean => {
@@ -222,12 +252,28 @@ export function sinceRuns(
 				else away(line, owner ?? UNPLACED);
 				continue;
 			}
+			// An owned line with no row (no `baseNo`: the engine had no map
+			// for the file) can't be placed by row: it is drawn with the
+			// piece's first owned line, and named there on every other card
+			// (fails closed: on a card, never on none).
+			if (
+				p.owns !== null &&
+				p.key !== undefined &&
+				key === p.key &&
+				row === undefined &&
+				!inRest(p, line)
+			) {
+				const owner = firstIn(p, k);
+				if (owner === chapter) hereRun(line, `c${k}`, p.key);
+				else away(line, owner);
+				continue;
+			}
 			// Not an owned line: the piece's rest, or a since-only piece's.
 			if (here(k) && p.owns !== null) {
 				if (hereRun(line, `r${k}`, `r${k}`)) drawn.set(line, restPiece(p));
 				continue;
 			}
-			away(line, (p.owns === null ? wholeIn(k) : restIn(k)) ?? UNPLACED);
+			away(line, pieceIn(k));
 			continue;
 		}
 		// A line no since piece draws (no interdiff: whole clusters): its
@@ -259,6 +305,13 @@ export interface SincePartFile {
 	path: string;
 	/** Whether the answer has the interdiff: without, the part's pieces are whole clusters' cuts. */
 	interdiff: boolean;
+	/** The file's parts as the since model has them now (SinceModel.partsOf). */
+	parts: readonly SincePart[];
+	/** The file's parts placed again under other clusters and since marks (SinceModel.partsAfter). */
+	after: (
+		clusters: readonly ClusterView[],
+		marks: readonly SinceMark[] | undefined,
+	) => readonly SincePart[];
 }
 
 /**
@@ -305,10 +358,30 @@ function levelKeys(file: SincePartFile, part: SincePart): string[] {
 }
 
 /**
+ * The pieces with a rest whose every owned line is this part's (in
+ * `rests`, its cut holding all of its `owns`): the card shows all of
+ * them, so its mark may settle them (settleSinceMark). A piece cut over
+ * chapters is never one: settling it would mark another chapter's lines.
+ */
+function settled(file: SincePartFile, part: SincePart): SincePiece[] {
+	const here = new Map<string, LineRanges>();
+	for (const x of part.pieces) {
+		here.set(x.key, union(here.get(x.key) ?? [], normalize(x.owns)));
+	}
+	return part.rests.flatMap((k) => {
+		const p = file.pieces[k];
+		if (!p?.owns || !p.rest || p.key === undefined) return [];
+		return contains(here.get(p.key) ?? [], normalize(p.owns)) ? [p] : [];
+	});
+}
+
+/**
  * The card's "mark all" (the box, the header's actions): the part's own
  * lines of its pieces (an owning piece cut over two chapters: only this
  * one's), each whole piece entirely, the rest of each piece it carries,
- * and the file-level changes it names. Nothing outside the part.
+ * and the file-level changes it names. Nothing outside the part. A piece
+ * wholly on the card is left in one state, never its owned lines one way
+ * and its rest another (CAR-429, as All's header settles it).
  */
 export function sincePartMarks(
 	file: SincePartFile,
@@ -324,35 +397,37 @@ export function sincePartMarks(
 		partSides(file, part),
 		state,
 	);
-	return [
+	const changes = [
 		...sinceMarkRest(unreviewed, shownPieces(file, part), state),
 		...unreviewed
 			.filter((c) => level.has(c.key))
 			.map((c) => ({ key: c.key, state })),
 		...(since ? [since] : []),
 	];
+	if (!file.interdiff) return changes;
+	return settleSinceMark(
+		file.clusters,
+		settled(file, part),
+		changes,
+		file.marks,
+		file.since,
+		file.path,
+		state,
+	);
 }
 
 /**
- * Whether nothing of the part is left once `changes` apply: its shown
- * owned lines, the file-level changes it names, its whole pieces and the
- * rests it carries (partFinishes counts `pieces`, `whole` and `rests`).
+ * The part as the since model places it once `changes` apply (its
+ * clusters and since mark), at its position among the file's parts;
+ * undefined should the placement no longer have it there.
  */
-export function sincePartFinishes(
+function partAfter(
 	file: SincePartFile,
 	part: SincePart,
 	changes: readonly StateChange[],
-): boolean {
-	if (
-		!partFinishes(
-			file.clusters,
-			shownPieces(file, part),
-			levelKeys(file, part),
-			changes,
-		)
-	) {
-		return false;
-	}
+): SincePart | undefined {
+	const at = file.parts.indexOf(part);
+	if (at === -1) return undefined;
 	const key = sinceMarkKey(file.since, file.path);
 	const last = [...changes].reverse().find((c) => c.key === key)?.sinceMark;
 	const marks = last
@@ -363,9 +438,24 @@ export function sincePartFinishes(
 				last,
 			]
 		: file.marks;
-	return partSides(file, part).every(
-		(s) => sinceOnlyState(marks, file.since, file.path, s) !== "unreviewed",
-	);
+	const next = file.after(clustersAfter(file.clusters, changes), marks)[at];
+	return next?.chapter === part.chapter ? next : undefined;
+}
+
+/**
+ * Whether nothing of the part is left once `changes` apply: every unit
+ * the since model gives the part then reads reviewed or crossed off. The
+ * very units the bar and the strip count (SinceModel.progress), so a card
+ * never reads finished, nor folds, while its part reads open there
+ * (principle 2); a part the model can't find again is left.
+ */
+export function sincePartFinishes(
+	file: SincePartFile,
+	part: SincePart,
+	changes: readonly StateChange[],
+): boolean {
+	const now = changes.length === 0 ? part : partAfter(file, part, changes);
+	return now?.units.every((u) => u.state !== "unreviewed") === true;
 }
 
 /** The reset of one kind of mark on the part (nothing else): empty while anything of it is left. */
