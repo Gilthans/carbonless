@@ -15,14 +15,8 @@ import {
 } from "@primer/octicons-react";
 import type { ReactNode } from "react";
 import type { Progress } from "../../shared/types";
-import { Meter } from "../files/ProgressBar";
-import {
-	clustersLeft,
-	pageCounts,
-	pagePercent,
-	type Unit,
-	unitWord,
-} from "../files/unit";
+import { barCount, Meter } from "../files/ProgressBar";
+import { clustersLeft, pageCounts, type Unit, unitWord } from "../files/unit";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
@@ -140,6 +134,9 @@ export function Strip(props: {
 	const items = pageItems(model);
 	const sinceAt = state.sinceAt ?? { from: 0, to: 0 };
 	const all = since && props.all ? props.all : model.all;
+	// The since view's All before its progress is in: a skeleton holds the
+	// count's place, never the full diff's numbers (principle 8).
+	const allPending = since !== undefined && props.all === undefined;
 	const allLeft = leftOf(all, props.unit);
 	return (
 		<nav
@@ -169,9 +166,11 @@ export function Strip(props: {
 			)}
 			<Item
 				name={
-					since
-						? `All, ${allLeft > 0 ? toRead(allLeft, props.unit) : progressWords(all, props.unit)}`
-						: `All, ${progressWords(all, props.unit)}`
+					allPending
+						? "All, counting"
+						: since
+							? `All, ${allLeft > 0 ? toRead(allLeft, props.unit) : progressWords(all, props.unit)}`
+							: `All, ${progressWords(all, props.unit)}`
 				}
 				tip="Every file"
 				current={props.page === null}
@@ -183,17 +182,26 @@ export function Strip(props: {
 				<span className="flex items-center gap-1">
 					<FileDirectoryIcon size={14} aria-hidden />
 					All
-					{since && allLeft > 0 ? (
+					{allPending ? (
+						<span
+							data-testid="chapter-strip-tally-loading"
+							className="flex w-10 shrink-0"
+						>
+							<SkeletonBar className="w-full" />
+						</span>
+					) : since && allLeft > 0 ? (
 						<span
 							data-testid="chapter-strip-count"
-							className="text-xs font-semibold text-warn tabular-nums"
+							className="shrink-0 text-xs font-semibold text-warn tabular-nums"
 						>
 							{count(allLeft)}
 						</span>
 					) : (
-						<span className="text-xs text-muted tabular-nums">
-							{pagePercent(all, props.unit)}%
-						</span>
+						// The skeleton's slot: the count lands where it was.
+						<Tally
+							text={barCount(all, props.unit, true)}
+							className="min-w-10"
+						/>
 					)}
 				</span>
 			</Item>
@@ -262,6 +270,18 @@ export function Strip(props: {
 	);
 }
 
+/** A page's reviewed-of-total beside its title: kept whole, the title truncates first. */
+function Tally(props: { text: string; className?: string }) {
+	return (
+		<span
+			data-testid="chapter-strip-tally"
+			className={`shrink-0 text-xs whitespace-nowrap text-muted tabular-nums ${props.className ?? ""}`}
+		>
+			{props.text}
+		</span>
+	);
+}
+
 function Book() {
 	return (
 		<span className="flex h-10 w-10 shrink-0 items-center justify-center text-muted">
@@ -283,6 +303,11 @@ export interface Look {
 	count?: number;
 	/** The count in the warning colour: new lines to read. */
 	countNew?: boolean;
+	/**
+	 * Reviewed of total in the bar's unit, as the bar writes it (CAR-539:
+	 * every chapter shows its progress count), where no `count` is shown.
+	 */
+	tally?: string;
 	/** What it says rests on the compared split, which couldn't be read: an alert, never "nothing new". */
 	failed?: boolean;
 }
@@ -319,6 +344,7 @@ function fullLook(item: PageItem, unit: Unit): Look {
 		done: finished(item.progress),
 		dim: false,
 		struck: false,
+		tally: barCount(item.progress, unit, true),
 	};
 }
 
@@ -467,7 +493,9 @@ function sinceLook(
 		done,
 		dim: false,
 		struck: false,
-		...(done || left === 0 ? {} : { count: left, countNew: true }),
+		...(done || left === 0
+			? { tally: barCount(item.progress, unit, true) }
+			: { count: left, countNew: true }),
 	};
 }
 
@@ -551,7 +579,7 @@ function PageButton(props: {
 				{!short && (
 					<span
 						data-testid="chapter-strip-title"
-						className={`${current ? "whitespace-nowrap" : "max-w-40 truncate"} ${look.struck ? "line-through" : ""}`}
+						className={`${current ? "whitespace-nowrap" : "max-w-40 min-w-0 truncate"} ${look.struck ? "line-through" : ""}`}
 					>
 						{title}
 					</span>
@@ -559,10 +587,13 @@ function PageButton(props: {
 				{look.count !== undefined && (
 					<span
 						data-testid="chapter-strip-count"
-						className={`text-xs tabular-nums ${look.countNew ? "font-semibold text-warn" : ""}`}
+						className={`shrink-0 text-xs tabular-nums ${look.countNew ? "font-semibold text-warn" : ""}`}
 					>
 						{count(look.count)}
 					</span>
+				)}
+				{look.count === undefined && look.tally !== undefined && (
+					<Tally text={look.tally} />
 				)}
 			</span>
 		</Item>

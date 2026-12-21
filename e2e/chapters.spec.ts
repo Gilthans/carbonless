@@ -22,6 +22,7 @@ import {
 	clicksReady,
 	expectNoPageOverflow,
 	fileAction,
+	fileActionButton,
 	fileSection,
 	marksReady,
 	marksStored,
@@ -221,6 +222,37 @@ test.describe("on crb's own serve", () => {
 		await page.clock.fastForward(AGENT_POLL_MS);
 		await expect(strip(page)).toHaveCount(0);
 		expect(reads).toBe(0);
+	});
+
+	test("every chapter in the strip, and All, shows reviewed of total in the bar's unit, not only the current one; a read chapter keeps its tick and its count; the page never scrolls sideways at 360 px", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO);
+		await open(`chapter=${id(ids, "Rest")}`);
+		const tally = (el: Locator) => el.getByTestId("chapter-strip-tally");
+		await expect(tally(chapterItem(page, 1))).toHaveText(/^0 \/ \d+$/);
+		await expect(tally(chapterItem(page, 2))).toHaveText(/^0 \/ \d+$/);
+		await expect(
+			tally(strip(page).getByTestId("chapter-strip-all")),
+		).toHaveText(/^0 \/ 13$/);
+		await expectNoPageOverflow(page);
+		// Core read on its page: its tick, and still its count.
+		await chapterItem(page, 1).click();
+		for (const path of ["src/b.ts", "src/a.ts"]) {
+			const c = card(page, id(ids, "Core"), path);
+			await clicksReady(page, fileActionButton(c, "Mark remaining reviewed"));
+			await fileAction(c, "Mark remaining reviewed");
+			await marksStored(page);
+		}
+		await chapterItem(page, 2).click();
+		await expect(chapterItem(page, 1)).toHaveAttribute("data-done", "true");
+		const n = (await tally(chapterItem(page, 1)).innerText()).split(" / ")[1];
+		await expect(tally(chapterItem(page, 1))).toHaveText(`${n} / ${n}`);
+		await expectNoPageOverflow(page);
 	});
 
 	test("the strip counts each chapter; a chapter's page shows its card, its files in the split's order and its counts, through a reload and the tabs", async ({
