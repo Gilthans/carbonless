@@ -339,6 +339,15 @@ const leadText = (lead: FileLead | undefined, centred: boolean) =>
 	`px-2 ${lead && centred ? LEAD_LINE : ""}`;
 
 /**
+ * Whether the file bubble takes a row of its own (LeadRow) above the label
+ * row it would sit on mid-row (`centred`, unified): on a phone, when the
+ * label carries a hunk's heading. Beside the centred bubble the label has
+ * the left half only, and that leaves the name no room (CAR-558).
+ */
+const ownLead = (centred: boolean, wide: boolean, heading?: string) =>
+	centred && !wide && !!heading;
+
+/**
  * A file-level label ("Renamed from …", a mode change) and the file's
  * bubbles, when it is the diff's first row (CAR-152): one row as wide as
  * the diff's visible width (`--diff-w`) less what sits left of the label
@@ -3822,7 +3831,7 @@ export function DiffBody(props: {
 			});
 			const agentKey = agentKeys[0];
 			const agentOpen = agentKeys.some((k) => openAgent.has(k));
-			const runLead = lead?.();
+			const lead0 = lead?.();
 			const where =
 				run.from === run.to
 					? `on hidden line ${run.from}`
@@ -3836,6 +3845,23 @@ export function DiffBody(props: {
 					? hunkAt(gap.index)?.heading
 					: undefined;
 			if (heading) headedOnGap.add(gap.index);
+			// On a phone, a heading needs the room: the file bubble takes a
+			// row of its own above (ownLead). By the hunk's heading, not the
+			// row's: kept through a partial load or a failed one, so the row
+			// never jumps under the finger, and the full load's code-first
+			// LeadRow takes its place at the same height.
+			const own = lead0 && ownLead(centred, wide, hunkAt(gap.index)?.heading);
+			if (lead0 && own) {
+				rows.push(
+					<LeadRow
+						key={`gap${gap.index}:${run.from}:lead`}
+						lead={lead0}
+						columns={columns}
+						centred
+					/>,
+				);
+			}
+			const runLead = own ? undefined : lead0;
 			const bubbles =
 				(runThreads.length > 0 ? bubbleSlotsOf(runThreads) : 0) +
 				(runAgent.length > 0 ? 1 : 0);
@@ -5153,7 +5179,7 @@ function HunkRows(props: {
 		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
 	};
 }) {
-	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
+	const { threads, hunk, ignoreWhitespace, shape } = props;
 	const { view } = shape;
 	// Each line's index in the hunk: GitHub's order (codeSpan.ts spanOfRange, linePicks.ts pickRange).
 	const orderOf = useMemo(() => {
@@ -5250,8 +5276,11 @@ function HunkRows(props: {
 		(n, run) => n + (run.side?.length ?? run.rows.length),
 		0,
 	);
-	// Unified, the file bubble is centred on rows that aren't code (FileBubbleSlot).
+	// Unified, the file bubble is centred on rows that aren't code
+	// (FileBubbleSlot); on a phone, on a row of its own above a heading's.
 	const centred = view === "unified";
+	const ownRow = ownLead(centred, useMedia(NOT_PHONE), props.heading);
+	const lead = ownRow ? undefined : props.lead;
 	// The colour of the last row of the run drawn so far, when nothing
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
@@ -5264,6 +5293,9 @@ function HunkRows(props: {
 	return (
 		<>
 			<tbody>
+				{ownRow && props.lead && (
+					<LeadRow lead={props.lead} columns={columns} centred />
+				)}
 				{/* Not code: a selection across hunks leaves the header out. */}
 				<tr
 					data-testid="hunk-header"
