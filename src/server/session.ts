@@ -958,7 +958,8 @@ export class Session {
 	 * Once the review data writes under way have ended (CAR-601): marks
 	 * and every other write of the queue, GitHub writes by thread, the
 	 * old marks' conversion, compaction, the seen note, and the agent
-	 * threads', glossary's, chapters' and artifacts' stores. Writes started
+	 * threads', glossary's, chapters' and artifacts' stores, and a new
+	 * thread's id read with its agent link (CAR-603). Writes started
 	 * while it waits are waited for too. crb's shutdown waits for these
 	 * whatever else of a close (an agent, a read) it cuts short.
 	 */
@@ -980,6 +981,9 @@ export class Session {
 				this.#glossary?.review.settled(),
 				this.#chapters?.settled(),
 				this.#artifactStore?.settled(),
+				// A just-posted thread's id read, and the agent link after it
+				// (CAR-603): cut, the conversation would stay unjoined.
+				this.threadsFound(),
 			]);
 			if (
 				queue === this.#queue &&

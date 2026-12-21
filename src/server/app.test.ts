@@ -1817,6 +1817,54 @@ describe("API", () => {
 			).toHaveLength(1);
 		});
 
+		it("crb's shutdown waits for a just-posted thread's id read and its agent link (CAR-601, CAR-603): a restart never leaves the conversation unjoined", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+			});
+			const { readId } = await get("/api/overview?maxAge=0");
+			await get(`/api/threads?read=${readId}&stage=summary`);
+			const opened: AgentThread = (await ask()).json();
+			const path = process.env.CRB_FAKE_GH ?? "";
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			writeFileAtomic(path, JSON.stringify({ ...s, hold: ["threads"] }));
+			const res = await post("/api/threads", {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			});
+			expect(res.json()).toMatchObject({ pending: true });
+			let settled = false;
+			const writes = Session.writesSettled().then(() => {
+				settled = true;
+			});
+			await vi.waitFor(() =>
+				expect(pr.ghLog()).toMatch(/reviewThreads\(last:/),
+			);
+			expect(settled).toBe(false);
+			release(path, "threads");
+			await writes;
+			// Linked by the time the shutdown would go on.
+			expect(
+				(
+					(await inject("/api/agent/threads")).json() as {
+						threads: AgentThread[];
+					}
+				).threads.map((t) => t.anchor),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
+		});
+
 		it("the background read of a just-posted thread's id fails: the find answers it unlinked, and a resend with the conversation (the page's) links it, posting nothing (CAR-603)", async () => {
 			pr.scenario({
 				prs: {
