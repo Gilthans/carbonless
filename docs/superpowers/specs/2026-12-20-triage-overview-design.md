@@ -57,7 +57,7 @@ that fills it"). From top to bottom it holds:
 3. **The agent stays ready once started.** No one-shot mode: "once we
    started the crb agent it can stay ready." The spawned agent's existing
    lifecycle applies (it ends after 30 minutes with no review page open,
-   `AGENT_PAGE_IDLE_MS`).
+   `AGENT_PAGE_IDLE_MS`). The exception is an automatic run (decision 12).
 4. **The dimensions are configurable by the skill,** defaulting to the five
    above.
 5. **Send Back posts a Request changes review. Prepare For Review posts a
@@ -72,21 +72,17 @@ that fills it"). From top to bottom it holds:
 10. **The approaches:** one structured crb tool that the agent calls with
     the whole analysis (A below), run by crb's existing agent runner.
 
-## Open for the owner
+### Added 2026-12-21
 
-1. **Hand edits when the PR is analyzed again.**
-   - **Proposed:** a new analysis of the same push keeps your edits,
-     matched by dimension, evidence and ask. The agent's new value shows in
-     the tooltip.
-   - **For a new push:** the analysis starts fresh, but the agent reads
-     your earlier edits through `triage` and is asked to take them into
-     account.
-2. **Automatic runs with no crb page open.**
-   - **Proposed:** the agent stops as soon as its analysis is stored
-     ("a session that comes in and then turns off"). It starts again when
-     you open the PR and ask something.
-   - **The alternative:** it stays ready for 30 minutes, like an agent you
-     started. With many PRs, several idle agents would run at once.
+11. **A new analysis never overwrites a hand edit.** The reviewer's value
+    stays, and where the agent now says something else, its value shows as
+    a suggestion with its reason: "show the new value as a suggestion with
+    an explanation on why it think it would change". This holds on the
+    same push and after a new one. See "Your edits and a new analysis".
+12. **An automatic run's agent stops once its analysis is stored**, when no
+    page of that review is open ("a session that comes in and then turns
+    off"). Opening the PR later and pressing Ask or a button starts it
+    again. An agent the reviewer started keeps decision 3's lifecycle.
 
 ## Calls made here, for the owner to check
 
@@ -320,6 +316,36 @@ waiting.
 
 Both are distinct from the empty and loading states.
 
+### Your edits and a new analysis (decision 11, mockup 7)
+
+Whenever an analysis is stored (**Analyze again**, an automatic run after a
+push), the reviewer's edits carry over to it:
+
+- **Matching:** an edit names its target: the summary, a dimension by its
+  id, or an evidence item or ask by its id. The agent keeps an earlier
+  item's id when it keeps the item (`triage` lists them), so an edit
+  follows the item from push to push.
+- **Same value:** when the agent now agrees with the edit, nothing extra
+  shows.
+- **A different value:** the reviewer's value stays, with the person
+  icon. Under it, a teal suggestion row shows the agent's value and its
+  reason, with **Accept** and **Dismiss**:
+  - **Accept** takes the agent's value. The item is the agent's again (no
+    person icon).
+  - **Dismiss** hides the suggestion. The agent sees what was dismissed,
+    and a later analysis suggests again only with a different value.
+- **An item the reviewer removed** that the agent includes again stays
+  removed, with an "add back" suggestion and the reason.
+- **An item the reviewer edited or added** that the new analysis leaves out
+  stays as the reviewer left it. No suggestion.
+- **The analysis line** shows a teal chip with the number of open
+  suggestions ("2 suggestions"), which scrolls to the first one.
+
+The reason is required: `set_triage` refuses a value that differs from a
+hand edit without one (in its `dryRun` answer too, so the agent can fix
+it). The colours and Home's slot use the values on the page, that is, the
+reviewer's where they edited. The recommendation stays the agent's.
+
 ### Send Back and Prepare For Review dialogs (mockup 3)
 
 A dialog (a full-screen sheet on a phone) titled by the button.
@@ -424,8 +450,8 @@ since view stays the place to read the code that changed.
 
 | Tool | Input | Answer |
 |---|---|---|
-| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom), the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, and the dimension defaults |
-| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details}]`), `value` and `safety` (`[{title, details, sources}]`), `asks` (`[{text, why?}]`), `recommendation` (`{path, reason}`), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, limits. With `dryRun` nothing is stored |
+| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, and the dimension defaults |
+| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, why}]`: one for each hand-edited target whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
 
@@ -463,6 +489,10 @@ head:
   - **Quick Review** when every score is 2 or less and the PR is small.
   - **Prepare For Review** otherwise.
   - The reason goes on one line.
+- **The reviewer's edits:** read them in `triage`. Keep an item's id when
+  you keep the item. Where you still disagree with an edit, say why in one
+  line; don't repeat a suggestion the reviewer dismissed unless something
+  changed.
 - **Call `set_triage` with `dryRun` first,** fix what it refuses, then
   store.
 
@@ -488,13 +518,15 @@ interface Analysis {
   summary: string; dimensions: Dimension[];
   value: Evidence[]; safety: Evidence[]; asks: Ask[];
   recommendation: { path: Path; reason: string };
+  suggestions?: { target: string; why: string }[]; // decision 11
   previousAsks?: { ask: string; status: "answered" | "partly" | "open"; why: string; sources: Source[] }[];
   by: { agent: string }; at: string;
 }
 ```
 
-crb gives the ids (dimension ids come from the agent, unique within the
-analysis), so edits and asks can name them.
+Dimension ids come from the agent, unique within the analysis. crb gives
+new evidence items and asks their ids; the agent passes an earlier id to
+keep an item. Edits and suggestions name their target by these ids.
 
 ## Storage
 
@@ -510,10 +542,14 @@ only by this server. Events:
 | Event | By | Fields |
 |---|---|---|
 | `triage-set` | ai | the whole `Analysis`. Replaces the analysis for that head |
-| `triage-edit` | human | `head`, `target` (`summary`, `dimension:<id>`, `value:<id>`, `safety:<id>`, `ask:<id>`), and the change: `score`, a text field's new value, `removed`, or a new ask |
+| `triage-edit` | human | `head` (where it was made), `target` (`summary`, `dimension:<id>`, `value:<id>`, `safety:<id>`, `ask:<id>`), and the change: `score`, a text field's new value, `removed`, or a new ask |
+| `triage-suggestion` | human | `target`, the analysis it came from (`at`), and `accepted` or `dismissed` |
 | `triage-path` | human | `head`, `path`, and for a post: the asks' final text, the GitHub review id and the turn hand-off |
 
-- The fold keeps the latest analysis per head, with its edits.
+- The fold keeps the latest analysis per head. On top of it, it applies the
+  newest edit per target from any head (decision 11), unless an accepted
+  suggestion came after it, and lists the analysis's differing values as
+  open suggestions unless one was dismissed with that value.
 - The page shows the newest head's analysis, or the latest older one with
   the "older push" chip.
 - Size: an analysis at the limits is about 25 KB, and a typical one about
@@ -528,7 +564,9 @@ only by this server. Events:
     `/triage/analyze` (sends the prompt) and `/triage/path`.
   - The automatic queue in `src/server/triage/auto.ts`, driven by its own
     attention-set poll while the setting is on (call 15). It runs one at a
-    time and skips the reviewer's own PRs.
+    time and skips the reviewer's own PRs. Its agent ends once
+    `set_triage` stores or the turn ends, unless a page of that review is
+    open (decision 12).
   - The setting in `config.json`, under `overview`: `auto`,
     `analysisPrompt` and `prepPrompt`.
 - **Page:**
@@ -571,8 +609,8 @@ One PR each, behind no flag. Each step works on its own.
    the header, status row, size and Quick Review, and the landing rule.
    Details is today's page, moved. No AI.
 2. **The analysis.** The store, the MCP tools, `triage_guide`, the Analyze
-   panel, the sections with editing, the analysis prompt setting, and the
-   loading and error states.
+   panel, the sections with editing and suggestions (decision 11), the
+   analysis prompt setting, and the loading and error states.
 3. **Send Back and Prepare For Review.** The dialogs, posting,
    `prepare_guide`, the preparation prompt setting, and the path rule. Its
    Prepare half needs CAR-537 (the chapters on Files changed) merged to show
@@ -587,14 +625,21 @@ One PR each, behind no flag. Each step works on its own.
   - every source kind, resolved and refused
   - the limits
   - the fold, with edits, newer heads and the path
+  - edits carried to a new analysis: same value, a suggestion, accepted,
+    dismissed (and not repeated with the same value), removed items, kept
+    ids across a push; `set_triage` refusing a differing value with no
+    reason
   - that a stored analysis changes no line's state (principle 2)
   - the landing rule
   - the queue: one at a time, the reviewer's own PRs skipped, never
-    started for `--viewer` or as-of reviews
+    started for `--viewer` or as-of reviews, its agent ended after storing
+    when no page is open and kept when one is
 - **E2E** (the fake agent calls `set_triage`; desktop and phone):
   - analyze, then read the page
   - each loading state held and released with `expectLoadingThen`
   - edit a score and an ask, then reload
+  - edit a score, analyze again with a different score: the edit stays,
+    the suggestion shows its reason; Accept and Dismiss
   - Send Back posts one Request changes review with the edited asks,
     escaped (a body with `<script>` and `@mention` text proves it)
   - Prepare with nothing ticked posts nothing and sends the preparation

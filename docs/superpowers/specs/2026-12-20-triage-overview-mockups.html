@@ -176,6 +176,10 @@ h1.t .grow { flex: 1; }
 .then { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--agent) 50%, var(--surface)); border: 1px solid var(--agent-edge); color: var(--ink-soft); font-size: 13px; }
 .sheet { position: absolute; inset: 44px 0 0; background: var(--surface); display: flex; flex-direction: column; }
 .sheet .bd { flex: 1; }
+.sg { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 10px; border-radius: 6px; background: color-mix(in srgb, var(--agent) 50%, var(--surface)); border: 1px solid var(--agent-edge); font-size: 13px; color: var(--ink-soft); margin-top: 2px; }
+.sg .ag { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.sg .why { flex: 1; min-width: 200px; }
+.sg .ib { height: 30px; }
 
 .home { padding: 12px 14px; display: grid; gap: 0; }
 .hsec { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--label); font-weight: 700; padding: 4px 0 8px; }
@@ -524,7 +528,7 @@ h1.t .grow { flex: 1; }
 <div class="cap"><b>Settings › Overview</b></div>
 <div class="app"><div class="set">
 	<div class="lbl" style="margin:0">Overview</div>
-	<div class="srow"><span class="toggle"></span><span class="grow"><span class="h">Analyze new PRs automatically</span><br><span class="d">Your agent analyzes every new PR waiting on you, with your tokens. Your own PRs are skipped.</span></span></div>
+	<div class="srow"><span class="toggle"></span><span class="grow"><span class="h">Analyze new PRs automatically</span><br><span class="d">Your agent analyzes every new PR waiting on you, with your tokens, then stops. Your own PRs are skipped.</span></span></div>
 	<div><span class="h" style="font-weight:600">Analysis prompt</span> <span class="lnk" style="float:right;font-size:12px">Reset to default</span><div class="ta">Analyze this PR for triage: call triage_guide and follow it.</div><span class="d muted" style="font-size:12px">Start with /name to run one of your agent's skills.</span></div>
 	<div><span class="h" style="font-weight:600">Preparation prompt</span> <span class="lnk" style="float:right;font-size:12px">Reset to default</span><div class="ta">/deep-review-prep</div></div>
 </div></div>
@@ -534,12 +538,12 @@ h1.t .grow { flex: 1; }
 
 <!-- ============ 7 ============ -->
 <h2>7 · After a push, following a Send Back (step 5)</h2>
-<p>The new analysis also reports each ask you posted. <b>Since you sent it back</b> comes first, and each dimension shows how it moved.</p>
+<p>The new analysis also reports each ask you posted. <b>Since you sent it back</b> comes first, and each dimension shows how it moved. Your hand edit on Fixability (2) stays; the agent now says 3, so its value shows as a suggestion with its reason, to Accept or Dismiss (decision 11).</p>
 <div class="scroll"><div class="frames">
 <div class="frame" style="width:700px">
 <div class="cap"><b>Overview</b> PS3, sent back at PS2</div>
 <div class="app"><div class="page">
-	<div class="aline"><span class="name"><svg class="i sm"><use href="#spark"/></svg>Claude Code</span><span>just now</span><span class="mono">PS3 · c71e0b4</span><span class="sp"></span><span class="muted">Sent back 1d ago</span></div>
+	<div class="aline"><span class="name"><svg class="i sm"><use href="#spark"/></svg>Claude Code</span><span>just now</span><span class="mono">PS3 · c71e0b4</span><span class="c ag"><svg class="i sm"><use href="#spark"/></svg>1 suggestion</span><span class="sp"></span><span class="muted">Sent back 1d ago</span></div>
 	<div class="card since">
 		<div class="lbl">Since you sent it back</div>
 		<div class="asks">
@@ -553,10 +557,13 @@ h1.t .grow { flex: 1; }
 		<div class="dims">
 			<div class="dim"><span class="n">Blast radius</span><span class="pips s4"><i></i><i></i><i></i><i></i><i></i><b>4</b></span><span class="hd">Every outbound webhook, for every customer</span><svg class="i chev"><use href="#chev"/></svg></div>
 			<div class="dim"><span class="n">Monitoring</span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">Alert on give-up in staging <span class="delta dn">↓ from 3</span></span><svg class="i chev"><use href="#chev"/></svg></div>
+			<div class="dim"><span class="n">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">Behind a flag: turning it off stops new retries at once</span><svg class="i chev"><use href="#chev"/></svg>
+				<div class="sg"><span class="ag"><svg class="i sm"><use href="#spark"/></svg>Suggests</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><span class="why">PS3 adds a migration that moves queued deliveries to a new table; turning the flag off no longer undoes it.</span><span class="ib o"><svg class="i"><use href="#check"/></svg>Accept</span><span class="ib"><svg class="i"><use href="#x"/></svg>Dismiss</span></div>
+			</div>
 		</div>
 	</div>
 </div></div>
-<div class="note">Only two dimensions are drawn here; all of them show. The section shows only when a Send Back was posted at an earlier push.</div>
+<div class="note">Only three dimensions are drawn here; all of them show. The section shows only when a Send Back was posted at an earlier push. Suggestions work the same on the same push (Analyze again). Accept makes the value the agent's again; Dismiss hides it, and the agent won't suggest the same value again.</div>
 </div>
 </div></div>
 
