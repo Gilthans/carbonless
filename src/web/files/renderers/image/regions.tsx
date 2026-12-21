@@ -159,7 +159,8 @@ const sideName = (side: RegionSide) => (side === "old" ? "before" : "after");
 /**
  * The boxes over one side's image on the stage (`style`: a slider's clip,
  * so each side shows only where its image does). Boxes don't take the
- * pointer; a thread's badge (40px to tap) brings up its thread.
+ * pointer; a thread's badge, inside its top-left corner (40px to tap),
+ * brings up its thread.
  */
 export function RegionLayer(props: {
 	boxes: readonly ShownBox[];
@@ -232,7 +233,7 @@ function RegionBadge(props: {
 						trigger.onMouseLeave();
 						regionHighlight.clear(thread.id);
 					}}
-					className="pointer-events-auto absolute top-0 left-0 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-accent"
+					className="pointer-events-auto absolute top-0 left-0 flex h-10 w-10 items-start justify-start rounded-md p-0.5 focus-visible:outline-2 focus-visible:outline-accent"
 				>
 					<span
 						aria-hidden
