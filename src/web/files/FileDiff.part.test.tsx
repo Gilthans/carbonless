@@ -1150,6 +1150,33 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 		}
 	});
 
+	it("without an interdiff a card's marked share offers no reset either, mixed or finished", () => {
+		setup(
+			fileOf([cut({ crossedLines: [[0, 2]], reviewedLines: [[2, 4]] })]),
+			cards,
+			{ since: 1, sinceParts: [SA, SB] },
+		);
+		const off = () => {
+			for (const card of ["A", "B"]) {
+				expect(
+					inCard(card).queryByRole("button", { name: "Undo cross-off" }),
+				).toBeNull();
+				expect(
+					inCard(card).queryByRole("button", { name: "Unmark reviewed" }),
+				).toBeNull();
+				expect(button(card, "Mark remaining reviewed")).toBeDisabled();
+				expect(button(card, "Cross off file")).toBeDisabled();
+			}
+		};
+		off();
+		cleanup();
+		setup(fileOf([cut({ state: "reviewed" })]), cards, {
+			since: 1,
+			sinceParts: [SA, SB],
+		});
+		off();
+	});
+
 	it("a Markdown file cut over two chapters shows the card's part as code", () => {
 		const md = fileOf([cut()], { path: "doc/a.md", markdownBlocks: true });
 		setup(md, cards, { since: 1, interdiff: true, sinceParts: [SA, SB] });

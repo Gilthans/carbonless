@@ -987,8 +987,9 @@ test("a mark on a chapter's page marks only what it shows: Mark remaining on a c
 	// Core: Mark remaining on a.ts's card marks its line 3 alone.
 	await open(`chapter=${id("Core")}`);
 	const a = card(page, id("Core"), "src/a.ts");
-	if ((await cardToggle(a).getAttribute("aria-expanded")) !== "true")
-		await cardToggle(a).click();
+	// The page's arrival opens its first unread card: wait for it, never
+	// toggle it (a tap racing the open closes it).
+	await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
 	await marksReady(page, a);
 	await fileAction(a, "Mark remaining reviewed");
 	await expect(progress(page)).toHaveAttribute(
@@ -1022,7 +1023,8 @@ test("a mark on a chapter's page marks only what it shows: Mark remaining on a c
 		/\b2 \/ 3 lines/,
 	);
 	const cb = card(page, id("Core"), "src/b.ts");
-	await cardToggle(cb).click();
+	// The arrival opens it: Core's a.ts is read.
+	await expect(cardToggle(cb)).toHaveAttribute("aria-expanded", "true");
 	await expect(
 		cb.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).not.toBeChecked();

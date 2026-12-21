@@ -169,6 +169,14 @@ async function hold(page: Page, url: string) {
 const unplaced = (page: Page): Locator =>
 	strip(page).getByTestId("chapter-strip-unplaced");
 
+/**
+ * A since page's arrival opens its first card with something new left, a
+ * frame after the page shows. A test waits for that open, never toggles
+ * the card: a tap racing the arrival closes the card it just opened.
+ */
+const arrivedOpen = (c: Locator) =>
+	expect(cardToggle(c)).toHaveAttribute("aria-expanded", "true");
+
 test.use({ crbServer: "own" });
 
 test("after a push the strip counts what is new in each chapter; reading it brings the tick back", async ({
@@ -444,7 +452,7 @@ test("a chapter's since page shows what is new in it; its mark all reads it and 
 	);
 	await expectNoPageOverflow(page);
 	const b = sinceCard(page, "src/b.ts");
-	await cardToggle(b).click();
+	await arrivedOpen(b);
 	await marksReady(page, b);
 	await fileAction(b, "Mark remaining reviewed");
 	await marksStored(page);
@@ -569,7 +577,7 @@ test("a since piece in two chapters: each page shows its lines and a row for the
 	const core = ids.get("Core") as string;
 	const e = card(page, core, "src/e.ts");
 	await expect(e).toBeVisible(GIT_WAIT);
-	await cardToggle(e).click();
+	await arrivedOpen(e);
 	await marksReady(page, e);
 	await expect(elsewhereRow(e)).toHaveAccessibleName(
 		"2 lines in chapter 2, Rest",
@@ -583,7 +591,7 @@ test("a since piece in two chapters: each page shows its lines and a row for the
 	// Rest's page: its two lines, and Core's in one row.
 	await chapterItem(page, 2).click();
 	const rest = card(page, ids.get("Rest") as string, "src/e.ts");
-	await cardToggle(rest).click();
+	await arrivedOpen(rest);
 	await marksReady(page, rest);
 	await expect(elsewhereRow(rest)).toHaveAccessibleName(
 		/^\d+ lines in chapter 1, Core$/,
@@ -608,7 +616,7 @@ test("a since piece in two chapters marked two ways reads open on both pages; ei
 	// Core's share crossed off.
 	const core = card(page, ids.get("Core") as string, "src/e.ts");
 	await expect(core).toBeVisible(GIT_WAIT);
-	await cardToggle(core).click();
+	await arrivedOpen(core);
 	await marksReady(page, core);
 	await fileAction(core, "Cross off file");
 	await marksStored(page);
@@ -616,7 +624,7 @@ test("a since piece in two chapters marked two ways reads open on both pages; ei
 	// Rest's share reviewed: the piece is mixed, both chapters read open.
 	await chapterItem(page, 2).click();
 	const rest = card(page, ids.get("Rest") as string, "src/e.ts");
-	await cardToggle(rest).click();
+	await arrivedOpen(rest);
 	await marksReady(page, rest);
 	await fileAction(rest, "Mark remaining reviewed");
 	await marksStored(page);
@@ -746,7 +754,7 @@ test("finishing a since card moves on by the page's parts: once the page has not
 	const e = card(page, rest, "src/e.ts");
 	const g = card(page, rest, "src/g.ts");
 	await expect(e).toBeVisible(GIT_WAIT);
-	await cardToggle(e).click();
+	await arrivedOpen(e);
 	await marksReady(page, e);
 	await fileAction(e, "Mark remaining reviewed");
 	await marksStored(page);
@@ -796,7 +804,7 @@ test("a gone file in two chapters: each page's card draws its own piece and a ro
 	});
 	const a = card(page, ids.get("Core") as string, "src/a.ts");
 	await expect(a).toBeVisible(GIT_WAIT);
-	await cardToggle(a).click();
+	await arrivedOpen(a);
 	await marksReady(page, a);
 	// Rest's piece behind its row (the lines put back are Unplaced's).
 	await expect(
@@ -811,7 +819,7 @@ test("a gone file in two chapters: each page's card draws its own piece and a ro
 	// Rest's page: its piece unread, Core's behind a row.
 	await chapterItem(page, 2).click();
 	const rest = card(page, ids.get("Rest") as string, "src/a.ts");
-	await cardToggle(rest).click();
+	await arrivedOpen(rest);
 	await marksReady(page, rest);
 	await expect(
 		elsewhereRow(rest).filter({ hasText: /in 1/ }),
@@ -879,7 +887,7 @@ test("Unplaced's since page holds a taken-back change and new lines no chapter h
 	const d = sinceCard(page, "src/d.ts");
 	await expect(d).toBeVisible();
 	await expect(sinceCard(page, "src/b.ts")).toHaveCount(0);
-	await cardToggle(d).click();
+	await arrivedOpen(d);
 	await marksReady(page, d);
 	// The taken-back line and the new one: a box each.
 	await expect

@@ -1268,16 +1268,20 @@ export function FileDiff(props: {
 	const markNone = (state: "reviewed" | "crossed-off") =>
 		drawsNothing || (!marksPending && markAll(state).length === 0);
 	// While something is left, a since card's reset shows only when its
-	// mark has nothing to do: never both on one button.
+	// mark has nothing to do: never both on one button. A card that draws
+	// nothing resets nothing either: it offers no bulk control.
 	const sinceUndo = (kind: "reviewed" | "crossed-off", un: StateChange[]) =>
-		un.length > 0 && (!left || (!marksPending && markNone(kind)));
+		!drawsNothing &&
+		un.length > 0 &&
+		(!left || (!marksPending && markNone(kind)));
 	const crossToggle = {
 		undo: sinceCard ? sinceUndo("crossed-off", unCross) : unCross.length > 0,
-		none: left ? markNone("crossed-off") : unCross.length === 0,
+		none:
+			drawsNothing || (left ? markNone("crossed-off") : unCross.length === 0),
 	};
 	const reviewToggle = {
 		undo: sinceCard ? sinceUndo("reviewed", unReview) : unReview.length > 0,
-		none: left ? markNone("reviewed") : unReview.length === 0,
+		none: drawsNothing || (left ? markNone("reviewed") : unReview.length === 0),
 	};
 	// A reset is never a finish: it only adds unreviewed clusters.
 	const reset = (changes: StateChange[]) => {
