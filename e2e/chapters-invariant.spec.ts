@@ -1327,6 +1327,108 @@ function revisionOf(p: Pr, served: { env: NodeJS.ProcessEnv }, n: number) {
 }
 
 /**
+ * A push after PS 1: the new head, the commit the since view's old side
+ * is (PS 1, or PS 1 on the moved base: the virtual rebase), and how many
+ * lines the base put above a.ts's and b.ts's changes.
+ */
+interface Pushed {
+	head: string;
+	from: string;
+	shift: number;
+}
+const plainPush = (p: Pr): Pushed => {
+	const from = p.head();
+	return { head: p.moveHead(SINCE_PUSH), from, shift: 0 };
+};
+
+/** The base's move: two lines above a.ts's and b.ts's, and a file of its own. */
+const TOP = ["top 1", "top 2"];
+const topped = (files: Record<string, string>) =>
+	Object.fromEntries(
+		Object.entries(files).map(([path, t]) => [
+			path,
+			path === "src/a.ts" || path === "src/b.ts" ? `${text(TOP)}${t}` : t,
+		]),
+	);
+const BASE_MOVE = topped({
+	"src/a.ts": text(SA),
+	"src/b.ts": text(SB),
+	"src/base.ts": text(lines(2, "base")),
+});
+
+/** A commit of `files` (whole) over `onto`'s tree, minus `del`, on `parents`; no ref moves. */
+function commitOver(
+	p: Pr,
+	onto: string,
+	files: Record<string, string>,
+	parents: string[],
+	del: string[] = [],
+) {
+	const opts = { cwd: p.repo.path, encoding: "utf8" as const };
+	const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+		...opts,
+		env: testGitEnv(),
+	}).trim();
+	const env = { ...testGitEnv(), GIT_INDEX_FILE: join(gitDir, "test-index") };
+	const git = (args: string[], input?: string) =>
+		execFileSync("git", args, { ...opts, env, input }).trim();
+	git(["read-tree", onto]);
+	for (const [path, t] of Object.entries(files)) {
+		const oid = git(["hash-object", "-w", "--stdin"], t);
+		git(["update-index", "--add", "--cacheinfo", `100644,${oid},${path}`]);
+	}
+	for (const path of del) git(["update-index", "--force-remove", path]);
+	const tree = git(["write-tree"]);
+	return git([
+		"commit-tree",
+		tree,
+		...parents.flatMap((c) => ["-p", c]),
+		"-m",
+		"by hand",
+	]);
+}
+
+/**
+ * Principle 7: the base moves on after PS 1 (BASE_MOVE), then the same
+ * push as plainPush's lands as a rebase onto the moved base (force-pushed)
+ * or on a merge of the base into the branch.
+ */
+const basePush =
+	(how: "rebase" | "merge-base-in") =>
+	(p: Pr): Pushed => {
+		const ps1 = p.head();
+		const base = commitOver(p, p.mergeBase, BASE_MOVE, [p.mergeBase]);
+		execFileSync("git", ["update-ref", "refs/heads/main", base], {
+			cwd: p.repo.path,
+			env: testGitEnv(),
+		});
+		const ps1Files = topped(SINCE_FIXTURE.files[0]?.files ?? {});
+		// PS 1 as the moved base would hold it (the virtual rebase).
+		const from = commitOver(p, base, ps1Files, [base]);
+		const pushFiles = topped(SINCE_PUSH.files);
+		let head: string;
+		if (how === "rebase") {
+			head = p.forceHead(
+				{
+					message: "the push, rebased",
+					files: { ...pushFiles, "src/f.ts": ps1Files["src/f.ts"] ?? "" },
+				},
+				base,
+			);
+		} else {
+			const merge = commitOver(p, from, {}, [ps1, base]);
+			head = commitOver(p, merge, pushFiles, [merge], SINCE_PUSH.delete);
+			p.pushHead(head);
+		}
+		// GitHub's base moved with it.
+		p.editScenario((scenario) => {
+			const view = scenario.prs?.[p.number]?.view as Record<string, unknown>;
+			view.baseRefOid = base;
+		});
+		return { head, from, shift: TOP.length };
+	};
+
+/**
  * A PR on its own crb: PS 1's split by the agent, a.ts, b.ts and c.ts
  * read there, the push, f.ts read on the head (PS 2 starts), PS 2's split
  * committed with PS 1's ids (Top over Core, Rest; e.ts held by none).
@@ -1335,6 +1437,7 @@ function revisionOf(p: Pr, served: { env: NodeJS.ProcessEnv }, n: number) {
 async function sinceSetup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	on = true,
+	push: (p: Pr) => Pushed = plainPush,
 ) {
 	await installClock(page);
 	const p = await pr(SINCE_FIXTURE);
@@ -1366,8 +1469,9 @@ async function sinceSetup(
 		}
 	};
 	await readAll(SINCE_READ);
-	const ps1Head = p.head();
-	const head = p.moveHead(SINCE_PUSH);
+	const { head, from, shift } = push(p);
+	// a.ts's and b.ts's rows, below the base's own lines.
+	const sh = (rs: number[][]) => rs.map((r) => r.map((n) => n + shift));
 	await go(`?head=${head}&from=branch`);
 	// The head's diff, not one read before the push (e.ts is the push's).
 	await expect(
@@ -1391,8 +1495,8 @@ async function sinceSetup(
 				{
 					chapter: core,
 					files: [
-						rows("src/a.ts", [[3, 4]], [[3, 4]]),
-						rows("src/b.ts", [[15, 16]], [[15, 16]]),
+						rows("src/a.ts", sh([[3, 4]]), sh([[3, 4]])),
+						rows("src/b.ts", sh([[15, 16]]), sh([[15, 16]])),
 					],
 				},
 				{
@@ -1400,14 +1504,14 @@ async function sinceSetup(
 					files: [
 						rows(
 							"src/a.ts",
-							[
+							sh([
 								[4, 5],
 								[10, 11],
-							],
-							[
+							]),
+							sh([
 								[4, 5],
 								[10, 11],
-							],
+							]),
 						),
 						rows("src/d.ts", [[10, 12]], [[10, 11]]),
 						rows("src/f.ts", [[2, 3]], [[2, 3]]),
@@ -1429,7 +1533,7 @@ async function sinceSetup(
 		ids: { top, core, rest },
 		ps1,
 		ps2,
-		sinceRows: gitBetween(p, ps1Head, head),
+		sinceRows: gitBetween(p, from, head),
 	};
 }
 
@@ -1480,6 +1584,8 @@ async function sinceWalk(
 	open: (search?: string) => Promise<void>,
 	sinceRows: string[],
 	where: string,
+	/** false: each page's rows and counts only, nothing marked. */
+	mark = true,
 ) {
 	const problems: string[] = [];
 	page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
@@ -1528,6 +1634,7 @@ async function sinceWalk(
 		} else {
 			expect(toReadOf(item.label), `${where}: ${item.label}: no card`).toBe(0);
 		}
+		if (!mark) continue;
 		// Its cards marked: this page done, the later ones' counts as they were.
 		for (let j = 0; j < n; j++) {
 			const c = cards(page).nth(j);
@@ -1564,6 +1671,10 @@ async function sinceWalk(
 	expect(flat, `${where}: every since row on exactly one page`).toEqual(
 		sinceRows,
 	);
+	if (!mark) {
+		expect(problems, where).toEqual([]);
+		return { ids, byPage, items };
+	}
 	// All: complete, no box of a since line left unticked.
 	await open();
 	const left: string[] = [];
@@ -1797,6 +1908,12 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 		isMobile,
 	}) => {
 		test.skip(isMobile, "the walk doesn't depend on width");
+		// Counted from before the page's first load: the setup's too.
+		let reads = 0;
+		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
+			reads += 1;
+			return route.continue();
+		});
 		const { ref, open, ps1, ps2, sinceRows } = await sinceSetup(
 			{ page, pr, agentCrb },
 			false,
@@ -1805,11 +1922,6 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 		const changed = new Set(sinceRows.map((r) => r.split(" ")[0] as string));
 		const before = await pageRows(page, "before", changed);
 		const toRead = await allToRead(page);
-		let reads = 0;
-		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
-			reads += 1;
-			return route.continue();
-		});
 		for (const ps of [ps1, ps2])
 			ref.commit([{ ...wouldWin(ref, "Forged"), patchset: ps }]);
 		await open();
@@ -1821,4 +1933,35 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 		await expect(chip(page)).toHaveCount(0);
 		expect(reads).toBe(0);
 	});
+
+	// Principle 7: the push after the split lands on a moved base. The
+	// since view's old side is PS 1 rebased onto it (the virtual rebase),
+	// so a.ts's and b.ts's numbers moved by the base's two lines; the
+	// base's own lines (and base.ts) are no since row.
+	for (const how of ["rebase", "merge-base-in"] as const) {
+		test(`a ${how} push after the split: the pages show only the PR's own since lines, a taken-back change goes to its chapter by its was, the pages' counts are All's`, async ({
+			page,
+			pr,
+			agentCrb,
+			isMobile,
+		}) => {
+			test.skip(isMobile, "the pages' rows don't depend on width");
+			const { open, ids, sinceRows } = await sinceSetup(
+				{ page, pr, agentCrb },
+				true,
+				basePush(how),
+			);
+			// The sentinel: the reference is numbered below the base's lines.
+			expect(sinceRows).toContain("src/b.ts o7");
+			expect(sinceRows.some((r) => r.startsWith("src/base.ts"))).toBe(false);
+			const { byPage } = await sinceWalk(page, open, sinceRows, how, false);
+			// Taken back: b.ts 5 (Core's at PS 1: on Top's page, Core's parent
+			// now), a.ts 15 and c.ts (Rest's), each placed by its `was` in PS 1's
+			// own diff.
+			expect(byPage.get(ids.top) ?? []).toContain("src/b.ts o7");
+			expect(byPage.get(ids.rest) ?? []).toEqual(
+				expect.arrayContaining(["src/a.ts o17", "src/c.ts o1"]),
+			);
+		});
+	}
 });

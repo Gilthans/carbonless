@@ -659,8 +659,9 @@ new". Tests: `src/web/chapters/sinceModel.property.test.ts` (for any
 split, compared split and answer, forged ones included, every since
 piece is placed once and the pages add up to the since view) and the
 invariant spec's "a forged split can't hide a since line" (forged
-viewed and compared splits and `was`, a rebased and a merged-base push,
-no interdiff: each page walked against git's since rows).
+viewed and compared splits and `was`, a rebased and a merged-base push:
+each page walked against git's since rows). Without an interdiff:
+`sinceModel.test.ts` and `FileDiff.part.test.tsx`, units only.
 
 ## A chapter's page marks only what it shows
 
