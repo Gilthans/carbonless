@@ -90,7 +90,7 @@ function ghEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	};
 }
 
-interface GhResult {
+export interface GhResult {
 	code: number | null;
 	stdout: string;
 	stderr: string;
@@ -2056,6 +2056,30 @@ async function runWriteNow(
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
+}
+
+/**
+ * One gh call that may write, run once and never again on its own (a write
+ * that failed may have landed): its exit code and output, whatever they
+ * are, for a caller that reads GitHub's answer itself (`-i`). Logged out
+ * is a GhError. Counted as any gh call (ghIdle).
+ */
+export function runGhOnce(
+	args: string[],
+	opts: { input?: string; what: string; signal?: AbortSignal },
+): Promise<GhResult> {
+	return tracked(args, async () => {
+		const result = await spawnGh(args, {
+			timeoutMs: GH_TIMEOUT_MS,
+			what: opts.what,
+			input: opts.input,
+			signal: opts.signal,
+		});
+		if (result.code !== 0 && LOGGED_OUT.test(result.stderr)) {
+			throw loggedOut();
+		}
+		return result;
+	});
 }
 
 /** GitHub's REST answer to a reply: the new comment. */

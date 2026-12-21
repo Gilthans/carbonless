@@ -1396,10 +1396,16 @@ export const artifactsQuery = (since: number | null) =>
 		queryKey: artifactsKey(since),
 		queryFn: () =>
 			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
-		// GitHub's artifacts are read in the background (CAR-575): asked
-		// again while a read is under way, and then not at all.
-		refetchInterval: (query) =>
-			query.state.data?.github.busy ? GITHUB_ARTIFACTS_POLL_MS : false,
+		// GitHub's artifacts are read in the background (CAR-575), and the
+		// synced ones pushed there (CAR-613): asked again while a read or a
+		// push is under way, and then not at all.
+		refetchInterval: (query) => {
+			const data = query.state.data;
+			const busy =
+				data?.github.busy ||
+				data?.sync?.some((s) => s.state === "pushing") === true;
+			return busy ? GITHUB_ARTIFACTS_POLL_MS : false;
+		},
 	});
 
 /** How often the artifacts are asked again while GitHub's are being read. */
@@ -1418,6 +1424,13 @@ export const postArtifactStates = (
 		revision,
 		changes,
 	});
+
+/**
+ * Turns the sync of the viewer's artifact `path` with the PR's GitHub
+ * artifacts on or off (CAR-613): the toggle, after its confirm.
+ */
+export const postArtifactSync = (path: string, on: boolean) =>
+	post<ArtifactsResponse>("/api/artifacts/sync", { path, on });
 
 /** Attaches `file` at `path` on the base or head side (multipart). */
 export const postArtifact = (req: {

@@ -99,8 +99,9 @@ a thread. A file is present on a side or not, as any file (the owner,
 who attached it, "Possibly outdated" (yellow: "Attached on abc1234 (PS 2), 3 commits
 ago", or "(before PS 3)" for a commit no patch set had; the count is
 left out after a rebase) on a side carried from an earlier commit, in the
-header and as a warning over that side inside the open diff, not shared,
-unreadable, unchanged since the since view's patch set; and the yellow
+header and as a warning over that side inside the open diff, its sync
+with GitHub (a toggle, "GitHub artifacts (push)" below), unreadable,
+unchanged since the since view's patch set; and the yellow
 Inconclusive review chip on a carried mark. The upload button sits under the
 Review Artifacts title in the list of diffs, with Advanced on. An artifact on one side only reads as added or
 removed. A path that exists only on a carried side still appears.
@@ -235,9 +236,9 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
 - **Provenance.** A GitHub mark in the file's header icons, named in its
   tooltip ("From GitHub: perf-bot, version 2"), a link to that artifact's page
   on GitHub, `<PR url>/artifacts/<number>` (`safeHref`); "Removed on GitHub" (a trash icon) once the
-  artifact is gone from GitHub's list. There is no sync control in this
-  step; the header's icon slot is where step 2's goes. The section's title
-  stays "Review Artifacts".
+  artifact is gone from GitHub's list. The header's sync toggle (step 2,
+  below) shows on and locked on an import. The section's title stays
+  "Review Artifacts".
 - **Limits.** 5 MiB a file (GitHub's own cap is 15 MiB), 10 MiB of imports,
   30 artifacts, the newest 10 versions of each per pull and 300 versions in
   all per review (the newest win), and at most 20 distinct commits that
@@ -258,9 +259,125 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   tree's, laid over its first row's end ("Loading GitHub artifacts"). "No artifacts" shows only once GitHub
   has said so. An error is its own quiet icon; a version or artifact left
   out is a row with its reason.
-- **Left to later steps.** Pushing a local version to GitHub, the sync switch,
-  the background loop for reviews not on screen, images (artifact bodies are
+- **Left to later steps.** Pushing a local version to GitHub and the sync
+  switch (step 2, below), the background loop for reviews not on screen, images (artifact bodies are
   text; images are user-assets on GitHub), versions beyond the newest ten, placing a version on a commit the clone fetches later (it stays on the head it was first seen on).
+
+## GitHub artifacts (push)
+
+CAR-613, step 2 of the two-way sync (CAR-560): a per-artifact toggle that
+pushes the reviewer's versions to the PR's GitHub artifacts.
+
+The owner (2026-12-16): "Opt-in per artifact sounds good. We can make the
+default configurable in the future if we want"; "Keep review artifacts. If it
+came from github, the sync button will be on. [...] The button can be a toggle
+(greyed out when sync disabled, full color when it's on, and clicking prompts
+you if you want to activate sync). Artifacts coming from github are always on
+and can't be turned off".
+
+**The toggle.** In the file header's icon slot (where "Not shared" was), on
+every artifact, in the full view and the since view alike (principle 9: it
+is the path's, whatever patch set the view compares). One fixed 16px box with
+a 40px tap target, showing exactly one of four states, each named in its
+tooltip and `aria-label`, `aria-pressed` for on or off:
+
+```
+ off       ☁̸  grey (text-faint)        "Sync to GitHub: off"            click → confirm
+ pushing   ◌  the shared Spinner        "Sync to GitHub: pushing as …"   click → off
+ on        ☁  full colour (accent)      "Synced to GitHub as "notes.md"" click → off
+ failed    ⚠  red; yellow if retrying   "Sync to GitHub failed: <why>"   click → off
+```
+
+Desktop, the header of `notes.md` (icons right of the path):
+
+```
+ ▸ Review Artifacts/notes.md        👤 ☁̸            [✓ reviewed] [✕]
+                                       └ click: ┌──────────────────────────────┐
+                                                │ Sync to GitHub?              │
+                                                │ Everyone who can see the PR  │
+                                                │ will see this file.          │
+                                                │          [Cancel] [☁ Sync]   │
+                                                └──────────────────────────────┘
+```
+
+Phone (360px): the same header row, the same box; the confirm sits under
+the toggle within the viewport (ConfirmPopover), its buttons 40px tall:
+
+```
+ ▸ …/notes.md   👤 ◌      ← pushing: the spinner where the cloud was
+```
+
+Also disabled, said in the tooltip, never hidden: an import ("From GitHub:
+always synced", the cloud in full colour, locked), a type that can't sync
+("Can't sync: Only Markdown syncs to GitHub"), a path whose name can't be
+made valid, another reviewer's file, and a read-only view (as of a cutoff or
+as someone else: "Read-only here").
+
+**What is pushed.** Turning it on (the confirm is the only text: one
+sentence, Cancel focused, Escape cancels) writes an `artifact-sync` event
+(the toggle, the GitHub name) and starts a push at once; while it runs the
+toggle reads "pushing", never "in sync". From then on every new local version
+of that path (the reviewer's or their agent's) is pushed with no click. Only
+Markdown (`generic`); images are step 4 and HTML is not in the allow-list.
+`PUT repos/{o}/{r}/pulls/{n}/artifacts/{url-encoded name}` with JSON
+`{type: "generic", body, commit_oid}` on stdin (`gh api -i … --input -`), the
+review's current head as `commit_oid` (a label, principle 7). The answer's
+`number` is recorded (`artifact-linked`). Turning it off asks nothing, stops
+the pushes, and leaves GitHub's copy as it is: nothing is deleted from here,
+ever, also when the file is removed here.
+
+**Names.** One pure function, `githubArtifactName` (`src/shared/artifacts.ts`):
+the path's segments joined with ` - `, the extension kept, any character
+GitHub refuses (it takes letters, digits, spaces and `. - _`) as `_`, trimmed
+to start and end with a letter or digit, cut to fit 231 with room for the
+suffixes; a collision with another link's name or base name, or with an
+artifact of the viewer's already on GitHub (imported), gets ` (2)`, ` (3)`
+before the extension. The name is stored when the sync is first turned on and
+kept after, so it is stable across runs, renames of the rule, and toggles. The
+base side syncs as `<stem> (base)<ext>` (`report (base).md`). A path with no
+letter or digit is refused with its reason on the toggle. The parentheses of
+the suffixes are checked by the fake gh only; if GitHub refuses them, the
+push fails visibly with GitHub's reason.
+
+**Reconcile, no outbox** (`src/server/artifacts/push.ts`). A push reads the
+linked artifact's newest version first (the number, else the viewer's
+artifact of that name in the list) and writes only when GitHub lacks the
+newest local version's text (line ends and trailing blanks don't count). When
+GitHub's newest is none of the reviewer's local versions (another server of
+theirs with a version not here yet, or an edit on GitHub), it is not
+overwritten by an older local one: only by one from a later second (GitHub's
+times have no milliseconds). So two crb servers of the same reviewer
+converge: each one's check finds GitHub holding its newest or something
+newer, and sends nothing. One push runs per review at a time; paths changed
+meanwhile push once after it, their newest version only (versions saved in
+quick succession may never reach GitHub: its history is not a copy of ours).
+Each session checks its synced paths once (the first read of the artifacts)
+and on Refresh. Known gap: two servers that both hold the same new version
+and push it within the same second can both write it (GitHub has no
+conditional write); each server only learns of the other's version through
+the review data's own sync, minutes apart in practice.
+
+**Failures** are per artifact and quiet (principle 6): never a toast, never a
+failed review, and never a change to the local version. A 404 (or a 403 that
+is not the rate limit) is "No write access to the PR's artifacts"; a 4xx with
+a reason is "GitHub refused it: …"; both stay failed until a new version or a
+toggle (a Refresh doesn't retry them). A 5xx, the rate limit or a lost answer
+is read back first (the spike: a large write may answer 503 and land), then
+tried again after 30 s, doubling up to 10 min. An artifact of ours deleted on
+GitHub is not pushed again by a check, only by a new version.
+
+**Own pushes never come back as imports.** The toggle's event names the
+GitHub name before anything is sent, and the pull reads the links after its
+list: an artifact of the viewer's login with a linked name or number is the
+link's GitHub side, never imported, and adds no version and changes no mark
+(principle 2 is unaffected: pushing changes nothing local). An artifact of
+the same login that is not linked (made by hand on GitHub) imports as before.
+One imported before the link reached this machine (another machine pushed
+it) is not shown beside its file once the link arrives.
+
+**Storage.** The `artifact-sync` and `artifact-linked` events in the
+reviewer's artifacts ref (`docs/review-data-storage.md`, "Sync links", with
+the measured size: +1 KiB packed for a typical review, no new ref).
 
 Release note (new): Review artifacts. Attach screenshots, metrics and reports
 to any commit, shown first in Files changed.

@@ -1357,7 +1357,12 @@ async function call(io) {
 		}
 		print([list]);
 	}
-	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss) unsupported();
+	// A PR artifact's write (CAR-613), answered below.
+	const restArtifactPut =
+		args[0] === "api" && args[1] === "-X" && args[2] === "PUT"
+			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/artifacts\/([^/?]+)$/.exec(args[3] ?? "")
+			: null;
+	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss && !restArtifactPut) unsupported();
 	if (restReply && !s.loggedOut) {
 		const [, owner, repo, n, id] = restReply;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
@@ -1516,6 +1521,88 @@ async function call(io) {
 		const oids = await prCommits(n);
 		writeOut(oids.map((o) => `${o}\n`).join(""));
 		exit(0);
+	}
+
+	// REST: a write of a PR artifact's version (CAR-613), as `gh api -X PUT
+	// repos/<o>/<r>/pulls/<n>/artifacts/<url-encoded name> -i -H
+	// X-GitHub-Api-Version: 2026-03-10 --input -` with `{type, body,
+	// commit_oid}`: 201 with the artifact when it is new (the viewer's,
+	// by name), 200 after; each write adds a version by the scenario's login.
+	// The answer carries no version number (as GitHub's). `writeDenied`
+	// answers 404 (a read-only viewer); failNext "artifact-push" fails it,
+	// after the write with `afterWrite` (a lost answer); hold "artifact-push".
+	if (restArtifactPut && !s.loggedOut) {
+		const [, n, encoded] = restArtifactPut;
+		if (args.slice(4).join(" ") !== "-i -H X-GitHub-Api-Version: 2026-03-10 --input -") unsupported();
+		let name = "";
+		try {
+			name = decodeURIComponent(encoded);
+		} catch {
+			unsupported();
+		}
+		// As the URL carries it: a name sent unencoded (a space, a `#`) is not
+		// what a real request would make of it.
+		if (encodeURIComponent(name) !== encoded) unsupported();
+		const req = JSON.parse(stdin());
+		const answer = (status, text, body) => {
+			writeOut(`HTTP/2.0 ${status} ${text}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify(body)}\n`);
+			if (status >= 300) fail(`gh: ${text} (HTTP ${status})`);
+			exit(0);
+		};
+		const failWith = (status, message) => answer(status, HTTP_MESSAGES[status] ?? "Error", { message: message ?? HTTP_MESSAGES[status] ?? "Error", status: String(status) });
+		const pr = s.prs[n];
+		if (!pr) failWith(404);
+		const f = failNextFor("artifact-push");
+		if (f && !f.afterWrite) failWith(f.status ?? 502, f.message);
+		await delay("artifact-push", 0);
+		// A write held meanwhile sees GitHub's artifacts as they are once it
+		// goes (a second writer's versions in between are kept, not undone).
+		pr.artifacts = JSON.parse(readFileSync(scenarioPath, "utf8")).prs[n]?.artifacts;
+		const art = pr.artifacts ?? { items: [] };
+		if (art.writeDenied || art.unavailable) failWith(404);
+		// GitHub's rules on a name (the spike): letters, digits, spaces and
+		// `. - _`, starting and ending with a letter or digit, at most 231, no
+		// `/`. Parentheses (crb's ` (2)` and ` (base)`) are taken here: not
+		// yet checked against GitHub itself.
+		if (
+			typeof name !== "string" ||
+			name.length > 231 ||
+			name.includes("/") ||
+			!/^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M} ._()-]*[\p{L}\p{N}])?$/u.test(name)
+		) {
+			answer(422, "Unprocessable Entity", { message: "Validation Failed", errors: [{ field: "name", code: "invalid" }], status: "422" });
+		}
+		if ((req.type !== "generic" && req.type !== "embedded_html") || typeof req.body !== "string" || !(req.commit_oid === null || typeof req.commit_oid === "string")) {
+			answer(422, "Unprocessable Entity", { message: "Validation Failed", status: "422" });
+		}
+		if (Buffer.byteLength(req.body) > 15 * 1024 * 1024) {
+			answer(422, "Unprocessable Entity", { message: "body exceeds the size limit", status: "422" });
+		}
+		const login = s.user.login;
+		let item = art.items.find((a) => !a.deleted && a.creator.toLowerCase() === login.toLowerCase() && a.name === name);
+		const created = !item;
+		if (!item) {
+			const number = art.items.reduce((m, a) => Math.max(m, a.number), 0) + 1;
+			item = { number, creator: login, name, type: req.type, versions: [] };
+			art.items.push(item);
+		}
+		const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+		item.versions.push({ commit_oid: req.commit_oid, body: req.body, actor: login, created_at: now });
+		pr.artifacts = art;
+		save();
+		if (f?.afterWrite) failWith(f.status ?? 502);
+		answer(created ? 201 : 200, created ? "Created" : "OK", {
+			id: 100000 + item.number,
+			number: item.number,
+			type: item.type,
+			name: item.name,
+			body: req.body,
+			commit_oid: req.commit_oid,
+			creator: { login: item.creator, id: 1000 + item.creator.length },
+			updated_by_actor: { login, id: 1000 + login.length },
+			created_at: item.versions[0].created_at,
+			updated_at: now,
+		});
 	}
 
 	// REST: a PR's artifacts (CAR-575), as `gh api … -i` prints them (status
