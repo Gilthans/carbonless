@@ -47,6 +47,7 @@ import {
 	useGlossaryDrawerPush,
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
+import { EndedBanner } from "./merge/EndedBanner";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -360,16 +361,20 @@ function useFindSwap(
 
 /** The title's frame while the PR loads, where it will show (principle 8). */
 function HeaderLoading(props: { className?: string }) {
+	// The title row's shape: the logo's box (its negative margins too) and
+	// the agent chip's 40px column, so the title takes its place unmoved.
 	return (
 		<div
 			aria-busy="true"
 			data-testid="header-loading"
-			className={`flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3 ${props.className ?? ""}`}
+			className={`flex items-center gap-2 sm:gap-3 ${props.className ?? ""}`}
 		>
-			<Spinner label="Loading the PR" size={20} />
-			<div className="min-w-0 flex-1 space-y-2.5">
+			<span className="-my-1.5 flex h-11 w-11 shrink-0 items-center justify-center sm:h-12 sm:w-12">
+				<Spinner label="Loading the PR" size={20} />
+			</span>
+			<div className="flex h-10 min-w-0 flex-1 items-center gap-3">
 				<SkeletonBar className="w-2/3 max-w-sm" />
-				<SkeletonBar className="w-1/3 max-w-40" />
+				<SkeletonBar className="w-10" />
 			</div>
 		</div>
 	);
@@ -531,14 +536,24 @@ export function App() {
 						}`}
 					>
 						<div className="mx-auto max-w-5xl px-4 pt-3 pb-2 sm:px-6 sm:pt-4">
-							{session.isPending && !failed && <HeaderLoading />}
+							{session.isPending && !failed && (
+								<>
+									<HeaderLoading />
+									{/* The repo line's slot: the page doesn't move when it comes. */}
+									<div aria-hidden className="mt-1 flex h-5 items-center">
+										<SkeletonBar className="w-1/4 max-w-32" />
+									</div>
+								</>
+							)}
 							{shownError && (
 								// A failed load, with Retry (CAR-432). Its slot stays
 								// while Retry loads, the title's frame laid over it, so
 								// the header never changes height (principle 8).
 								<div
 									data-testid="header-error"
-									className="relative flex min-h-11 items-center sm:min-h-12"
+									// The loading frame's height (the title row's), and the
+									// repo line's slot under it: Retry's answer moves nothing.
+									className="relative flex min-h-10 items-center"
 								>
 									<div
 										className={session.isFetching ? "invisible" : undefined}
@@ -555,6 +570,7 @@ export function App() {
 									)}
 								</div>
 							)}
+							{shownError && <div aria-hidden className="mt-1 h-5" />}
 							{pr && (
 								<div
 									data-testid="header-title-row"
@@ -824,8 +840,14 @@ export function App() {
 					{/* The diff gets the whole window; the overview stays readable. */}
 					<main
 						// A phone's find bar, in the header's place, meets the page.
-						className={`mx-auto px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
+						// At least a screen tall while the PR loads: the footer waits
+						// below the fold instead of jumping down from mid-screen (the
+						// page's own loading frames hold it there after). A loaded
+						// page keeps its own height.
+						className={`mx-auto ${session.isPending ? "min-h-svh" : ""} px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
 					>
+						{/* A merged or closed PR's banner: in the page, pushing it down (CAR-527). */}
+						<EndedBanner className="mb-4 sm:mb-6" />
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
 								{/* Glossary terms underline in every page's code (CAR-335). */}

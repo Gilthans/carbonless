@@ -14,6 +14,7 @@ import {
 	type AgentSpanAnchor,
 	type AgentStatus,
 	type AgentThread,
+	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
 	COMMENT_POSTS,
@@ -58,6 +59,19 @@ import type {
 	Snapshot,
 	ThreadComment,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
+import {
+	type ArrangeChaptersInput,
+	ChaptersCarryError,
+	type ChaptersCheck,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+	type ChaptersView,
+	type EditChapterInput,
+	type PlaceLinesInput,
+	type ReviewChapters,
+	type SetChaptersInput,
+} from "../chapters/review.js";
 import { missingCommits } from "../clone.js";
 import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
@@ -72,6 +86,7 @@ import {
 	attentionErrorText,
 	NO_HOME_ATTENTION,
 } from "../mcp/reviews.js";
+import { oneError } from "../oneError.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
@@ -107,6 +122,7 @@ import {
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
+	type AgentSinceFile,
 	type AtHead,
 	analyse,
 	atHead,
@@ -123,6 +139,7 @@ import {
 	AgentRunner,
 	type RunnerFacts,
 	type SelfMcp,
+	type SinceHunk,
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
@@ -168,6 +185,8 @@ export type HostRunner = Pick<
 	| "fenced"
 	| "holdsAgent"
 	| "pastLimit"
+	| "touched"
+	| "chaptersTurn"
 	| "skills"
 >;
 
@@ -372,10 +391,7 @@ export interface SessionFacts {
 		opts?: { carries?: boolean },
 	): Promise<SessionCoverage>;
 	/** A comparison's files and hunks for `diff` (Session.agentDiff). */
-	diff?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentDiff>;
+	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's (Session.agentPatchsets). */
@@ -386,6 +402,8 @@ export interface SessionFacts {
 	glossary?: ReviewGlossary;
 	/** The review's cluster layouts (CAR-240): `clusters`, `split`, `merge`, `reset`. */
 	layout?: ReviewAgentSource["layout"];
+	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -416,7 +434,20 @@ export interface SessionDiff {
 		head: string;
 		from: number | null;
 		to: number | null;
+		/**
+		 * Without from/to: "message", the comparison of the question held
+		 * (its since view too), as progress reads it (CAR-576); "default"
+		 * the review's head: no question held, one without a view, or one
+		 * whose view can't be read now (`notice` says).
+		 */
+		source?: "message" | "default";
 	};
+	/**
+	 * One line on what was served instead of what was asked (a held
+	 * question's view that can't be read now), or that the question's
+	 * merge base moved since it was asked (CAR-576).
+	 */
+	notice?: string;
 	files: DiffFileOut[];
 	/** The since view: files it doesn't change (not listed). */
 	unchanged?: number;
@@ -630,6 +661,20 @@ export type AgentGithub = Pick<
 };
 
 /**
+ * The errors a chapters tool answers as they are (the MCP maps each to its
+ * code; ChaptersBehindError is a ChaptersRefusedError); anything else
+ * becomes one sentence (AgentHost #chaptersCall).
+ */
+const CHAPTERS_ANSWERS: readonly (abstract new (...args: never[]) => Error)[] =
+	[
+		ChaptersHeadError,
+		ChaptersRefusedError,
+		ChaptersCarryError,
+		SessionTokenError,
+		CoverageError,
+	];
+
+/**
  * A review's agent as its Session owns it: the ACP runner, the join broker
  * (a session joined through MCP answers instead while it is joined), and
  * the one store of the reviewer's agent threads every route goes through
@@ -708,7 +753,9 @@ export class AgentHost {
 		// an outside session joined here.
 		if (!this.#runsSpawned()) return;
 		// An answer in progress still lands: it ends at the turn's end, or
-		// at the latest after idleTurnMs (a turn that never ends).
+		// at the latest after idleTurnMs (a turn that never ends, or a
+		// chapters turn that outlasts it: it is ended then; what it stored
+		// stays, and the question waits again).
 		if (this.join.inTurn()) {
 			this.#idleDue = true;
 			this.#pageTimer = setTimeout(() => {
@@ -746,6 +793,10 @@ export class AgentHost {
 
 	/** The runner's status, with a joined session (or a request to join) laid over it. */
 	async status(): Promise<AgentStatus> {
+		return this.#withSplitting(await this.#status());
+	}
+
+	async #status(): Promise<AgentStatus> {
 		await this.#restored;
 		const { seen: acpSeen, ...base } = await this.runner.status();
 		const { presence, ...view } = this.join.view();
@@ -754,7 +805,10 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
-		const glossaryRev = await this.#glossaryRev();
+		const [glossaryRev, chaptersRev] = await Promise.all([
+			this.#glossaryRev(),
+			this.#chaptersRev(),
+		]);
 		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
 		const via = view.via ?? "mcp";
@@ -765,6 +819,7 @@ export class AgentHost {
 			...this.#spawnedFields(),
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
 			...(glossaryRev !== undefined ? { glossaryRev } : {}),
+			...(chaptersRev !== undefined ? { chaptersRev } : {}),
 			...(this.#layoutRev > 0 ? { layoutRev: String(this.#layoutRev) } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
@@ -845,6 +900,22 @@ export class AgentHost {
 	}
 
 	/**
+	 * The chapters ref's tip ("" before the first write), so the page reads
+	 * the split again when the agent writes it (CAR-34). Absent with no
+	 * chapters, or while git can't read the ref (as `glossaryRev`).
+	 */
+	async #chaptersRev(): Promise<string | undefined> {
+		const chapters = this.session?.chapters;
+		if (!chapters) return undefined;
+		try {
+			return await chapters.revision();
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
+			return undefined;
+		}
+	}
+
+	/**
 	 * The agent's skills (CAR-251): a spawned agent's from ACP (also before
 	 * its join), else what it reported with the `skills` tool; an invited
 	 * session's from its `skills` tool. Undefined with no agent.
@@ -901,6 +972,16 @@ export class AgentHost {
 	async threads(): Promise<AgentThread[]> {
 		const folds = await this.#joined(await this.store.read());
 		return Promise.all(folds.map((t) => this.#view(t)));
+	}
+
+	/** threads(), with the revision they were read at (the status's `threadsRev`). */
+	async threadsRead(): Promise<AgentThreadsRead> {
+		const read = await this.store.readWithRevision();
+		const folds = await this.#joined(read.threads);
+		return {
+			threads: await Promise.all(folds.map((t) => this.#view(t))),
+			revision: read.revision,
+		};
 	}
 
 	/**
@@ -1077,6 +1158,23 @@ export class AgentHost {
 		return this.#view(await this.#joinedOne(t));
 	}
 
+	/**
+	 * Whether block `block` of agent message `message` (conversation
+	 * `thread`) has its posted record in the agent ref: a press of it may
+	 * then be a second one (another device's, a page older than the
+	 * record), so the new-thread post looks on GitHub first (CAR-550).
+	 * Kept in git: it outlives a restart and a session's close.
+	 */
+	async postedBlock(
+		thread: string,
+		message: string,
+		block: number,
+	): Promise<boolean> {
+		const t = (await this.store.read()).find((x) => x.id === thread);
+		const m = t?.messages.find((x) => x.id === message);
+		return m?.posted?.some((p) => p.block === block) ?? false;
+	}
+
 	cancel(): Promise<void> {
 		return this.runner.cancel();
 	}
@@ -1133,10 +1231,57 @@ export class AgentHost {
 	/**
 	 * Whether `secret` is the joined session's token (after a restart's
 	 * restore), or a replaced spawned agent's in its grace (reply only).
+	 * It counts as the session's tool call (it moves the turn's or the busy
+	 * timer): the token tools' check only, never a plain check.
 	 */
 	async sessionAllowed(secret: string): Promise<boolean> {
 		await this.#restored;
-		return this.join.check(secret) || this.join.graceAllows(secret);
+		if (this.join.check(secret)) {
+			// A tool call by the live session: its timer hears of it (the
+			// runner's for the spawned agent, the join's for an invited
+			// one). A replaced agent's grace token moves nothing.
+			if (this.join.isSpawned()) this.runner.touched();
+			else this.join.toolCalled();
+			return true;
+		}
+		return this.join.graceAllows(secret);
+	}
+
+	/**
+	 * The hand-out whose turn made a chapters call. The mark lasts while
+	 * that hand-out is held. It is in memory only: a restart forgets it,
+	 * and an invited session holds nothing after a restart until `next`
+	 * hands its question back, so its chapters calls mark nothing until
+	 * then.
+	 */
+	#chapters: { thread: string; asked: string | undefined } | null = null;
+
+	/**
+	 * A chapters call by the session that holds a question: marks its turn
+	 * (the status says `splitting`; the spawned agent's limit counts from
+	 * its last crb call). Only for the live joined token, checked here in
+	 * the same tick: a replaced agent's grace token, a wrong one, or a
+	 * session holding nothing marks nothing.
+	 */
+	noteChaptersCall(secret: string): void {
+		if (!this.join.check(secret)) return;
+		const handed = this.join.handedOut();
+		if (!handed) return;
+		if (this.join.isSpawned()) this.runner.chaptersTurn();
+		this.#chapters = handed;
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const mark = this.#chapters;
+		if (!mark) return s;
+		const handed = this.join.handedOut();
+		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
+			// Answered, handed back or failed: the mark goes with it.
+			this.#chapters = null;
+			return s;
+		}
+		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1377,12 +1522,28 @@ export class AgentHost {
 			(handed &&
 				threads.find((t) => t.id === handed.thread && isOpenToAgent(t))) ||
 			threads.find((t) => isAgentQuestion(t) && !skipped.has(t.id));
-		if (!thread) return null;
+		if (!thread) {
+			// A question delivered before is gone: the session stays busy to
+			// the end of its window, but the delivery no longer counts for its
+			// tool calls. Only if the session is still the joined one: a
+			// replaced session's read must not touch the new one's delivery.
+			if (this.join.check(secret)) this.join.nextFoundNone();
+			return null;
+		}
 		// The read took a while: the session may have left meanwhile.
 		if (!this.join.check(secret)) throw new SessionTokenError();
 		const joined = this.join.view().joined;
 		if (!joined) throw new SessionTokenError();
 		const asked = thread.messages.findLast((m) => m.by === "human")?.id;
+		// The thread the session still holds keeps its mark (the same
+		// question, or a newer `asked` the reviewer added); a hand-out that
+		// starts after the last one ended, or for another session, starts
+		// unmarked.
+		const held = this.join.handedOut();
+		if (held?.thread !== thread.id) this.#chapters = null;
+		else if (this.#chapters?.thread === thread.id) {
+			this.#chapters = { thread: thread.id, asked };
+		}
 		this.join.handOut(thread.id, asked);
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
@@ -1765,30 +1926,51 @@ export class AgentHost {
 				? this.#seen
 				: null;
 		const review = facts.review();
-		// A review question: the comparison progress reads (#comparisonView).
-		// A review question: the very coverage read progress numbers its
-		// lines in (head and merge base), so LEFT lines match it.
-		let pinned: { head: string; base: string } | null = null;
+		// The comparison progress reads (#comparisonView): a review
+		// question's, or (CAR-576) the view a code question was asked in,
+		// a head no patch set has too. The very coverage read progress
+		// numbers its lines in (head and merge base), so LEFT lines match
+		// it, and its files.
+		let pinned: { head: string; base: string; files: string[] } | null = null;
 		const { coverage } = this.#facts();
-		if (reviewQuestion && coverage) {
-			const view = await this.#comparisonView();
+		const view = await this.#comparisonView();
+		if (coverage && (reviewQuestion || view)) {
 			pinned = await Promise.resolve()
 				// Only the commits: never the engine's carries (CAR-451).
 				.then(() => coverage(view?.target, { carries: false }))
 				.then(
 					(c) =>
 						OID.test(c.head) && OID.test(c.base)
-							? { head: c.head, base: c.base }
+							? {
+									head: c.head,
+									base: c.base,
+									files: c.view.files.map((f) => f.path),
+								}
 							: null,
 					() => null,
 				);
 		}
-		const head = pinned?.head ?? seen?.head ?? review.head.commit;
-		const mergeBase = pinned?.base ?? seen?.mergeBase ?? review.mergeBase;
-		const files = await facts.prFacts().then(
-			(p) => p.files,
-			() => null,
-		);
+		// The coverage unread: the view's own commits, as it recorded them
+		// (its files are then the review head's: a file new only in the
+		// viewed head is refused, saying so).
+		const recorded =
+			!reviewQuestion &&
+			view &&
+			OID.test(view.right) &&
+			view.base !== undefined &&
+			OID.test(view.base)
+				? { head: view.right, base: view.base }
+				: null;
+		const head =
+			pinned?.head ?? recorded?.head ?? seen?.head ?? review.head.commit;
+		const mergeBase =
+			pinned?.base ?? recorded?.base ?? seen?.mergeBase ?? review.mergeBase;
+		const files = pinned
+			? pinned.files
+			: await facts.prFacts().then(
+					(p) => p.files,
+					() => null,
+				);
 		if (!files) {
 			throw new BadAnchorError(
 				"The PR's files can't be read now: mention the code in your reply",
@@ -2039,8 +2221,123 @@ export class AgentHost {
 		);
 	}
 
-	/** Successful layout writes through the MCP (`layoutRev` on the status). */
+	/**
+	 * Layout writes through the MCP, and chapters writes that started the
+	 * head's patch set (`layoutRev` on the status).
+	 */
 	#layoutRev = 0;
+
+	/**
+	 * The review's chapters for a chapters tool, after the session's own
+	 * token check (`#token`, a live token only: a replaced agent's grace
+	 * token is refused as every write tool refuses it). A call that is a
+	 * chapters call (all but the read `chapters`) marks the turn after
+	 * that check (`noteChaptersCall`), refused or dry run alike.
+	 */
+	async #chaptersFor(secret: string, note: boolean): Promise<ReviewChapters> {
+		await this.#token(secret);
+		const chapters = this.session?.chapters;
+		if (!chapters) {
+			throw new CoverageError(
+				"This review has no chapters: it is a view as of a past moment, as another reviewer, or of an earlier review",
+			);
+		}
+		if (note) this.noteChaptersCall(secret);
+		return chapters;
+	}
+
+	/**
+	 * A chapters call's own refusals as they are; anything else (git, a
+	 * read that failed) as one sentence, never the system's text or a
+	 * local path. The cause is logged. A write (`write`) that started the
+	 * head's patch set moves `layoutRev` once, whether it then stored,
+	 * was refused or failed: an open page reads the patch sets again.
+	 */
+	async #chaptersCall<T>(fn: () => Promise<T>, write = false): Promise<T> {
+		const before = write ? this.github.patchsets().length : 0;
+		try {
+			return await fn();
+		} catch (error) {
+			if (CHAPTERS_ANSWERS.some((known) => error instanceof known)) throw error;
+			console.warn(`crb: a chapters call failed: ${oneError(error)}`);
+			throw new CoverageError(
+				"The chapters couldn't be read or written just now: read chapters again before you go on",
+			);
+		} finally {
+			if (write && this.github.patchsets().length > before) this.#layoutRev++;
+		}
+	}
+
+	/** `chapters_guide`: the reviewer's own guide, else crb's default. A chapters call. */
+	async sessionChaptersGuide(
+		secret: string,
+	): Promise<{ guide: string; source: "default" | "own"; note?: string }> {
+		await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(() => chaptersGuide());
+	}
+
+	/** `chapters`: the split of the review's head. Not a chapters call: it marks nothing. */
+	async sessionChapters(secret: string): Promise<ChaptersView> {
+		const chapters = await this.#chaptersFor(secret, false);
+		return this.#chaptersCall(() => chapters.read());
+	}
+
+	/**
+	 * `set_chapters`, by the joined agent. `started` is the store's, never
+	 * the agent's (#chaptersCall moves `layoutRev`).
+	 */
+	async sessionSetChapters(
+		secret: string,
+		input: SetChaptersInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.set(input, { kind: "ai", agent }),
+			true,
+		);
+		return check;
+	}
+
+	/** `place_lines`, by the joined agent. */
+	async sessionPlaceLines(
+		secret: string,
+		input: PlaceLinesInput,
+	): Promise<ChaptersCheck> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		const { started: _, ...check } = await this.#chaptersCall(
+			() => chapters.place(input, { kind: "ai", agent }),
+			true,
+		);
+		return check;
+	}
+
+	/** `edit_chapter`, by the joined agent: the split as it now is (the tool answers its outline). */
+	async sessionEditChapter(
+		secret: string,
+		input: EditChapterInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(
+			() => chapters.editText(input, { kind: "ai", agent }),
+			true,
+		);
+	}
+
+	/** `arrange_chapters`, by the joined agent: the split as it now is (the tool answers its outline). */
+	async sessionArrangeChapters(
+		secret: string,
+		input: ArrangeChaptersInput,
+	): Promise<ChaptersView> {
+		const agent = await this.sessionAgent(secret);
+		const chapters = await this.#chaptersFor(secret, true);
+		return this.#chaptersCall(
+			() => chapters.arrange(input, { kind: "ai", agent }),
+			true,
+		);
+	}
 
 	/**
 	 * The `diff` read (CAR-182), read-only towards review state: the full
@@ -2078,18 +2375,52 @@ export class AgentHost {
 		if (args.fromHunk !== undefined && args.path === undefined) {
 			throw new BadReadError("fromHunk needs a path");
 		}
-		let c: AgentDiff;
-		try {
-			c = await diff({
-				...(args.from !== undefined ? { from: args.from } : {}),
-				...(args.to !== undefined ? { to: args.to } : {}),
-			});
-		} catch (error) {
-			// Only the request's own faults are the agent's: the rest is ours.
-			if (error instanceof AgentDiffRequestError) {
-				throw new BadReadError(sanitizeThirdParty(error.message));
+		// Without from/to: the comparison of the question held, as
+		// progress reads it (CAR-576: a head no patch set has too, which
+		// no from/to can name); with none held, the review's head.
+		const requested = args.from !== undefined || args.to !== undefined;
+		const view = requested ? undefined : (await this.#heldQuestion())?.view;
+		let c: AgentDiff | undefined;
+		let notice: string | undefined;
+		let fellBack = false;
+		if (view) {
+			try {
+				c = await diff({
+					view: {
+						target: view.target,
+						since: "patchset" in view.from ? view.from.patchset : null,
+					},
+				});
+			} catch (error) {
+				// A stored view that can't be served now: the default, and
+				// the answer says so (never an error the agent can't act on).
+				fellBack = true;
+				notice = `The comparison the question was asked in (${viewName(view)}) can't be read now (${oneError(error)}): this is the review's head instead; diff with from/to reads another.`;
 			}
-			throw unavailable(sanitizeThirdParty(oneError(error)));
+		}
+		if (!c) {
+			try {
+				c = await diff({
+					...(args.from !== undefined ? { from: args.from } : {}),
+					...(args.to !== undefined ? { to: args.to } : {}),
+				});
+			} catch (error) {
+				// Only the request's own faults are the agent's: the rest is ours.
+				if (error instanceof AgentDiffRequestError) {
+					throw new BadReadError(sanitizeThirdParty(error.message));
+				}
+				throw unavailable(sanitizeThirdParty(oneError(error)));
+			}
+		} else if (
+			view?.base !== undefined &&
+			OID.test(view.base) &&
+			c.mergeBase !== undefined &&
+			c.mergeBase !== view.base
+		) {
+			// The head's merge base moved since the question (a retarget, a
+			// base that took the head's parent): this diff is the page's now,
+			// numbered in another merge base than the question's view.
+			notice = `The merge base of ${c.head} moved since the question was asked (then ${view.base}, now ${c.mergeBase}): this is the diff as the page shows it now; the question's LEFT lines are numbered in ${view.base}.`;
 		}
 		if (c.interdiff === "unavailable") {
 			throw unavailable(
@@ -2171,7 +2502,16 @@ export class AgentHost {
 			});
 		}
 		return {
-			comparison: { base: c.base, head: c.head, from: c.from, to: c.to },
+			comparison: {
+				base: c.base,
+				head: c.head,
+				from: c.from,
+				to: c.to,
+				...(requested
+					? {}
+					: { source: view && !fellBack ? "message" : "default" }),
+			},
+			...(notice ? { notice: sanitizeThirdParty(notice) } : {}),
 			...(c.nothingPushed !== undefined
 				? { nothingPushed: c.nothingPushed }
 				: {}),
@@ -2210,7 +2550,13 @@ export class AgentHost {
 			);
 		}
 		const review = facts.review();
-		const commit = args.commit ?? review.head.commit;
+		// The head of the question held (CAR-576: a head no patch set has
+		// too), else the review's.
+		const held = await this.#heldQuestion();
+		const asked = held?.view;
+		const commit =
+			args.commit ??
+			(asked && OID.test(asked.right) ? asked.right : review.head.commit);
 		if (!OID.test(commit)) {
 			throw new BadReadError("commit must be a full commit id");
 		}
@@ -2234,6 +2580,15 @@ export class AgentHost {
 				anchor: t.anchor,
 				opened: anchorOpened(t),
 			}));
+			// The question held (CAR-576): the comparison it was asked in (its
+			// head, left side and merge base, as the page showed them: a head
+			// no patch set has too) and the head its anchor names.
+			const a = held?.thread.anchor;
+			if (a && a.subject !== "review" && OID.test(a.commit))
+				known.add(a.commit);
+			for (const oid of asked ? [asked.left, asked.right, asked.base] : []) {
+				if (oid && OID.test(oid)) known.add(oid);
+			}
 			// The opening views' recorded bases (no git), then the rest read.
 			for (const { anchor, opened } of stored) {
 				if (anchor.subject === "review") continue;
@@ -2250,7 +2605,7 @@ export class AgentHost {
 		}
 		if (!known.has(commit)) {
 			throw new BadReadError(
-				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base",
+				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base; or one the question you hold names (its view or anchor)",
 			);
 		}
 		if (
@@ -2284,6 +2639,25 @@ export class AgentHost {
 	 * default); with no question held, the view of the latest human
 	 * message in the review conversation; else none (the default).
 	 */
+	/**
+	 * The question the session holds (its thread, and the view of the
+	 * reviewer's message it answers, if that recorded one); undefined
+	 * when none is held. `diff` and `file` default to it (CAR-576), never
+	 * to the review conversation's last view.
+	 */
+	async #heldQuestion(): Promise<
+		{ thread: AgentThreadFold; view?: AgentView } | undefined
+	> {
+		const handed = this.join.handedOut();
+		if (!handed?.asked) return undefined;
+		const thread = (await this.store.read()).find(
+			(t) => t.id === handed.thread,
+		);
+		const asked = thread?.messages.find((m) => m.id === handed.asked);
+		if (!thread || !asked) return undefined;
+		return { thread, ...(asked.view ? { view: asked.view } : {}) };
+	}
+
 	async #comparisonView(): Promise<AgentView | undefined> {
 		const threads = await this.store.read();
 		const handed = this.join.handedOut();
@@ -2588,9 +2962,15 @@ async function sessionSpanTurn(
 	const a = thread.anchor as AgentSpanAnchor;
 	const { patchsets } = facts.views();
 	const opened = anchorOpened(thread);
+	// The anchor with its LEFT end, if any, as its side: a range from a
+	// removed line to an added one has LEFT lines too (CAR-590).
+	const leftish =
+		a.subject === "line" && a.startSide === "LEFT"
+			? { ...a, side: "LEFT" as const }
+			: a;
 	// A head no patch set has: its own merge base (CAR-315).
 	const { heads, errors } = await headBases(
-		[{ anchor: a, opened }],
+		[{ anchor: leftish, opened }],
 		review,
 		patchsets,
 		(head) => facts.headBase(head),
@@ -2606,14 +2986,81 @@ async function sessionSpanTurn(
 		recordedBase(a, opened) ??
 		heads.get(a.commit) ??
 		null;
-	const [anchored, hunk] = await Promise.all([
-		facts.anchored(told).catch(() => null),
+	// The comparison the reviewer asked in (CAR-576): the view of their
+	// latest message, as diff, progress and file read it by default.
+	const asked = thread.messages.findLast((m) => m.by === "human")?.view;
+	const view = asked ? numberedView(asked, patchsets) : undefined;
+	const fullHunk = () =>
 		facts.hunk(a, base).then(
-			(text) => ({ text }),
+			(text): { text: string | null; error?: string } => ({ text }),
 			(error: unknown) => ({ text: null, error: oneError(error) }),
-		),
+		);
+	const full = `${base ?? "its merge base"}..${a.commit || "an unknown commit"}`;
+	// The merge base the anchor's LEFT lines are numbered in (as told);
+	// unknown for one opened in a since view recorded before CAR-276 (no
+	// `base`: its LEFT lines may be a patch set's).
+	const openedIn = thread.messages.find((m) => m.by === "human")?.view;
+	const leftBase =
+		openedIn && "patchset" in openedIn.from && openedIn.base === undefined
+			? null
+			: (() => {
+					const left = anchorFor(leftish, review, patchsets, opened, heads);
+					return left.subject === "line" &&
+						left.side === "LEFT" &&
+						OID.test(left.commit)
+						? left.commit
+						: null;
+				})();
+	// Asked in a since view: that view's hunk (CAR-590, principle 9); the
+	// full diff's only when it has none there or can't be read, and then
+	// the notice says so.
+	const [anchored, { hunk, sinceNotice }] = await Promise.all([
+		facts.anchored(told).catch(() => null),
+		(async () => {
+			const since =
+				asked && "patchset" in asked.from ? asked.from.patchset : null;
+			if (!asked || since === null || a.subject !== "line") {
+				return { hunk: await fullHunk(), sinceNotice: undefined };
+			}
+			let got: SinceHunk;
+			try {
+				if (!facts.sinceHunk) {
+					throw new Error("only the full diff can be read here");
+				}
+				got = await facts.sinceHunk(a, {
+					target: asked.target,
+					since,
+					leftBase,
+				});
+			} catch (error) {
+				// Never fails the turn: the full diff's hunk, said so.
+				return {
+					hunk: await fullHunk(),
+					sinceNotice: `What changed since patch set ${since} can't be read now (${oneError(error)}): \`hunk\` is the full diff's (${full}) instead.`,
+				};
+			}
+			if ("text" in got) {
+				return {
+					hunk: { text: got.text },
+					sinceNotice: got.cut
+						? `The anchored range touches ${got.cut.of} hunks of the since view: \`hunk\` has the first ${got.cut.shown}; diff reads them all.`
+						: undefined,
+				};
+			}
+			return {
+				hunk: await fullHunk(),
+				sinceNotice:
+					"unchanged" in got
+						? `The anchored lines didn't change since patch set ${since} (the since view the reviewer asked in shows none of them): \`hunk\` is the full diff's (${full}) instead.`
+						: "unplaced" in got
+							? `These lines can't be placed in the since view from patch set ${since} that the reviewer asked in: \`hunk\` is the full diff's (${full}) instead.`
+							: `The question was asked in the since view of ${asked?.right}, which this conversation's anchor isn't on: \`hunk\` is the full diff's it was opened on (${full}).`,
+			};
+		})(),
 	]);
 	const notice = joinNotices([
+		unmarkedNotice(view),
+		sinceNotice,
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`
 			: undefined,
@@ -2630,11 +3077,57 @@ async function sessionSpanTurn(
 			id: thread.id,
 			anchor: told,
 		},
+		...(view ? { view } : {}),
 		messages,
 		...(notice ? { notice } : {}),
 		...(pr ? { pr } : {}),
 	});
 	return { envelope, anchored, hunk: hunk.text };
+}
+
+/**
+ * The notice for a question asked on a head that isn't a patch set yet
+ * (CAR-576): span and thread conversations alike. Undefined for a view
+ * on a patch set, or none.
+ */
+function unmarkedNotice(
+	view: { right: string; targetPatchset?: number } | undefined,
+): string | undefined {
+	if (!view || view.targetPatchset !== undefined || !OID.test(view.right)) {
+		return undefined;
+	}
+	return `The reviewer asked while viewing ${view.right}, which isn't a patch set yet (nothing marked on it): \`view\` is the comparison they saw; diff, progress and file read it by default.`;
+}
+
+/** A view as a notice names it: its patch set or head, and its since view's earlier side. */
+function viewName(view: AgentView): string {
+	const target =
+		"patchset" in view.target
+			? `patch set ${view.target.patchset}`
+			: `head ${OID.test(view.target.head) ? view.target.head : "(no commit id)"}`;
+	return "patchset" in view.from
+		? `${target} since patch set ${view.from.patchset}`
+		: target;
+}
+
+/**
+ * A stored view with the patch set numbers of its head and its since
+ * view's earlier side (threadEnvelope's), for a span thread's envelope.
+ */
+function numberedView(
+	view: AgentView,
+	patchsets: readonly AnchorPatchset[],
+): NonNullable<PromptCodeEnvelope["view"]> {
+	const numberOf = (head: string) =>
+		patchsets.find((p) => p.head === head)?.number;
+	const targetPatchset =
+		"patchset" in view.target ? view.target.patchset : numberOf(view.right);
+	const fromPatchset = "patchset" in view.from ? view.from.patchset : undefined;
+	return {
+		...view,
+		...(targetPatchset !== undefined ? { targetPatchset } : {}),
+		...(fromPatchset !== undefined ? { fromPatchset } : {}),
+	};
 }
 
 /**
@@ -2680,6 +3173,7 @@ async function sessionThreadTurn(
 		}
 	}
 	const notice = joinNotices([
+		unmarkedNotice(numberedView(view, patchsets)),
 		unread !== undefined
 			? `GitHub couldn't be read${unread ? ` (${unread})` : ""}: the thread's comments and whether it is resolved are not in this prompt.`
 			: undefined,
@@ -2945,13 +3439,6 @@ function joinNotices(parts: (string | undefined)[]): string | undefined {
 }
 
 /** An error's message on one line, cut to 300 characters. */
-function oneError(error: unknown): string {
-	return String((error as Error)?.message ?? error)
-		.trim()
-		.replace(/\s+/g, " ")
-		.slice(0, 300);
-}
-
 /**
  * The host with its join broker on `dir` (`<agentsDir()>/<review-id>`):
  * the runner runs only while the broker's spawn flag is set and no session
@@ -3083,6 +3570,8 @@ function sinceOf(
 const MAX_ANCHORED = 256 * 1024;
 /** Lines of the hunk kept on each side of the anchor. */
 const HUNK_CONTEXT = 20;
+/** A since-view range's hunks are cut past this many lines (all together), said so. */
+const SINCE_HUNK_LINES = 400;
 
 /** What a Session hands its agent: its clone, its review and its live views. */
 export interface ReviewAgentSource {
@@ -3090,6 +3579,8 @@ export interface ReviewAgentSource {
 	store?: AgentThreadStore;
 	/** The reviewer's glossary store (one per review and reviewer): the agent's MCP tools and `glossaryRev`. */
 	glossary?: ReviewGlossary;
+	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
+	chapters?: ReviewChapters;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3132,10 +3623,12 @@ export interface ReviewAgentSource {
 		resolvedFailed?: string;
 	}>;
 	/** A comparison's files and hunks for `diff`. */
-	diff?(c: {
-		from?: number | "last";
-		to?: number | "head";
-	}): Promise<AgentDiff>;
+	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
+	/** The since view a question was asked in, for its hunk (Session.agentSinceFile, CAR-590). */
+	sinceFile?(view: {
+		target: AgentViewTarget;
+		since: number;
+	}): Promise<AgentSinceFile>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's. */
@@ -3375,6 +3868,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		}),
 		anchored: (anchor) => anchoredFile(src, anchor),
 		hunk: (anchor, mergeBase) => anchorHunk(src, anchor, mergeBase),
+		sinceHunk: (anchor, ask) => sinceAnchorHunk(src, anchor, ask),
 		headBase: async (head) => {
 			const s = src.snapshot();
 			if (head === s.head) return s.base;
@@ -3443,6 +3937,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			facts,
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
+			...(src.chapters ? { chapters: src.chapters } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),
@@ -3542,18 +4037,44 @@ export async function anchorHunk(
 		const from = anchor.startSide === anchor.side ? anchor.startLine : 1;
 		return no !== undefined && no >= from && no <= anchor.line;
 	};
+	return hunkAround(hunks, touches);
+}
+
+/**
+ * The first of `hunks` with a line `touches` picks, as unified diff text:
+ * HUNK_CONTEXT lines each side of the picked ones (hunkSlice); null when
+ * no hunk has such a line.
+ */
+function hunkAround(
+	hunks: readonly { lines: DiffLine[] }[],
+	touches: (l: DiffLine) => boolean,
+): string | null {
 	const hunk = hunks.find((h) => h.lines.some(touches));
 	if (!hunk) return null;
 	// GitHub's order: a cut hunk's clusters each list removed-then-added.
 	const ordered = inGitOrder(hunk.lines);
-	const first = ordered.findIndex(touches);
-	const last = ordered.findLastIndex(touches);
+	return hunkSlice(
+		ordered,
+		ordered.findIndex(touches),
+		ordered.findLastIndex(touches),
+	);
+}
+
+/**
+ * Lines `first`..`last` of a hunk (in git's order) and HUNK_CONTEXT lines
+ * each side, as unified diff text numbered as the lines are (oldNo, newNo).
+ */
+function hunkSlice(
+	ordered: readonly DiffLine[],
+	first: number,
+	last: number,
+): string {
 	const lines = ordered.slice(
 		Math.max(0, first - HUNK_CONTEXT),
 		last + HUNK_CONTEXT + 1,
 	);
 	const start = (side: "LEFT" | "RIGHT") =>
-		lines.find((l) => numberOf(l, side) !== undefined)?.[
+		lines.find((l) => (side === "LEFT" ? l.oldNo : l.newNo) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
 	const count = (side: "LEFT" | "RIGHT") =>
@@ -3562,4 +4083,160 @@ export async function anchorHunk(
 	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
 	const signs = signsOf(lines);
 	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
+}
+
+/**
+ * How one side of an anchor is found among the since view's rows: the
+ * number a row has there (none: not a line of that side), and what it
+ * means when no row has the anchored ones: `unchanged` only where the
+ * since view's absence proves it, else `unplaced`.
+ */
+interface SinceSide {
+	numberOf: (l: DiffLine) => number | undefined;
+	absent: "unchanged" | "unplaced";
+}
+
+/**
+ * The since view's hunk around a stored line anchor (CAR-590), for a
+ * question asked in it: the hunk the page shows for the anchor in the
+ * interdiff from patch set `ask.since` to `ask.target` (Session.agentSinceFile:
+ * the page's own hunks, as `diff` reads them), with its numbers (old side
+ * in the earlier patch set rebased onto the head's base, new side in the
+ * head). Each end of the anchor is found by its own side, as the page
+ * names lines:
+ * - on the since view's head, a RIGHT line by its number there; a LEFT
+ *   one (a base line removed since) by its base number (`baseNo`), only
+ *   when the anchor's LEFT lines are numbered in the head's merge base
+ *   (`ask.leftBase`; null: not known, e.g. a view recorded before
+ *   CAR-276), and none found there is `unplaced`, never `unchanged` (a
+ *   base line the patch set replaced shows as its line, not the base's);
+ * - on the earlier patch set's head (its RIGHT side), with no rebase
+ *   between the two (one merge base) by the old number, which is that
+ *   commit's; after one, only a line no base has (`psNo`, CAR-233) or a
+ *   gone file's (`psKept`).
+ * Anything else can't be placed (`unplaced`). A range on one side gives
+ * every since hunk it touches (past SINCE_HUNK_LINES, the first ones,
+ * `cut`); a range from one side to the other, the
+ * hunk holding both ends, else `unplaced`. `unchanged` only when the
+ * since view proves it (no row has the lines where it would show them);
+ * `elsewhere` for an anchor on neither commit. Throws when the since view
+ * can't be read (no source, the engine failed, an unknown patch set):
+ * never another comparison's hunk.
+ */
+export async function sinceAnchorHunk(
+	src: Pick<ReviewAgentSource, "sinceFile">,
+	anchor: AgentAnchor,
+	ask: { target: AgentViewTarget; since: number; leftBase: string | null },
+): Promise<SinceHunk> {
+	if (anchor.subject !== "line" || !isSafePath(anchor.path)) {
+		return { unplaced: true };
+	}
+	if (!src.sinceFile) throw new Error("only the full diff can be read here");
+	const c = await src.sinceFile({ target: ask.target, since: ask.since });
+	if (c.interdiff === "unavailable") {
+		throw new Error(
+			`crb couldn't build what changed since patch set ${ask.since}`,
+		);
+	}
+	const on =
+		anchor.commit === c.head
+			? "head"
+			: anchor.commit === c.base
+				? "earlier"
+				: null;
+	if (on === null) return { elsewhere: true };
+	const rebased = c.sinceMergeBase !== c.mergeBase;
+	const sideOf = (side: "LEFT" | "RIGHT"): SinceSide | null => {
+		if (on === "head") {
+			if (side === "RIGHT") {
+				return {
+					numberOf: (l) => (l.kind === "del" ? undefined : l.newNo),
+					absent: "unchanged",
+				};
+			}
+			// Numbered in another merge base (a retarget), or not known.
+			if (ask.leftBase === null || ask.leftBase !== c.mergeBase) return null;
+			return {
+				numberOf: (l) =>
+					l.kind === "del" ? (l.baseNo ?? undefined) : undefined,
+				// No proof: a base line the patch set had already replaced, and
+				// the head replaced again, shows only as the patch set's line
+				// (`baseNo` null), so its absence says nothing.
+				absent: "unplaced",
+			};
+		}
+		// The earlier patch set's LEFT side is none of the since view's.
+		if (side === "LEFT") return null;
+		if (!rebased) {
+			return {
+				numberOf: (l) => (l.kind === "add" ? undefined : l.oldNo),
+				absent: "unchanged",
+			};
+		}
+		return {
+			numberOf: (l) =>
+				l.kind === "del" ? l.psNo : l.kind === "context" ? l.psKept : undefined,
+			absent: "unplaced",
+		};
+	};
+	const end = sideOf(anchor.side);
+	const start = sideOf(anchor.startSide);
+	if (!end || !start) return { unplaced: true };
+	const file = await c.hunks(anchor.path, on);
+	if (!file) {
+		// A head the since view has no file for at that path: none of it
+		// changed since. The earlier head's path may be one the head moved.
+		return on === "head" &&
+			end.absent === "unchanged" &&
+			start.absent === "unchanged"
+			? { unchanged: true }
+			: { unplaced: true };
+	}
+	const hunks = file.hunks.map((h) => inGitOrder(h.lines));
+	if (anchor.startSide === anchor.side) {
+		const touches = (l: DiffLine) => {
+			const no = end.numberOf(l);
+			return no !== undefined && no >= anchor.startLine && no <= anchor.line;
+		};
+		// Every since hunk the range touches, up to SINCE_HUNK_LINES lines.
+		const texts = hunks
+			.filter((lines) => lines.some(touches))
+			.map((lines) =>
+				hunkSlice(
+					lines,
+					lines.findIndex(touches),
+					lines.findLastIndex(touches),
+				),
+			);
+		if (texts.length > 0) {
+			const kept: string[] = [];
+			let size = 0;
+			for (const t of texts) {
+				const n = t.split("\n").length;
+				if (kept.length > 0 && size + n > SINCE_HUNK_LINES) break;
+				kept.push(t);
+				size += n;
+			}
+			return {
+				text: kept.join("\n"),
+				...(kept.length < texts.length
+					? { cut: { shown: kept.length, of: texts.length } }
+					: {}),
+			};
+		}
+		return end.absent === "unchanged"
+			? { unchanged: true }
+			: { unplaced: true };
+	}
+	// One end on each side: the hunk holding both, each by its own side.
+	for (const lines of hunks) {
+		const first = lines.findIndex(
+			(l) => start.numberOf(l) === anchor.startLine,
+		);
+		const last = lines.findLastIndex((l) => end.numberOf(l) === anchor.line);
+		if (first >= 0 && last >= first) {
+			return { text: hunkSlice(lines, first, last) };
+		}
+	}
+	return { unplaced: true };
 }

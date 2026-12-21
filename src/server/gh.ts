@@ -6,7 +6,18 @@ import {
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
-import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
+import {
+	GhError,
+	LandedRefusedError,
+	UnresolvedError,
+	WriteRefusedError,
+} from "./errors.js";
+import { EXIT_DRAIN_MS, killTree, noteStallWatch, trackTree } from "./git.js";
+import {
+	AFTER_TRANSFER_STALL_MS,
+	firstErrorLine,
+	StderrReader,
+} from "./gitStderr.js";
 import { mapOverview } from "./overview.js";
 import { type HeadSpec, needsCommentPages, pickHead } from "./pinnedHead.js";
 import { slugify } from "./slug.js";
@@ -30,7 +41,7 @@ export interface PrMeta {
 	baseBranch: string;
 	/**
 	 * The commit GitHub takes the PR's base at (`baseRefOid`: the branch's
-	 * tip while open, frozen once merged or closed); absent if GitHub gave
+	 * base as of the PR's last update, kept once it's merged or closed); absent if GitHub gave
 	 * none.
 	 */
 	baseOid?: string;
@@ -39,6 +50,13 @@ export interface PrMeta {
 	headRepo: string;
 	headOid: string;
 	state: "OPEN" | "CLOSED" | "MERGED";
+	/**
+	 * When a merged or closed PR ended (GitHub's `mergedAt`, else
+	 * `closedAt`), and who merged it (`mergedBy`); absent when GitHub gave
+	 * none (CAR-527's banner).
+	 */
+	endedAt?: string;
+	mergedBy?: string;
 	/**
 	 * The body's preset marker (CAR-334), when it has one; the body itself
 	 * isn't kept.
@@ -94,7 +112,19 @@ interface GhRun {
 	what?: string;
 	/** Written to gh's stdin (a write's JSON body, `--input -`). */
 	input?: string;
+	/**
+	 * Kills gh and what it started (git) once it has written nothing for
+	 * this long (a `--progress` clone's updates; CAR-447), then fails with
+	 * a GhStalledError once they are gone. Its stderr comes without the
+	 * progress.
+	 */
+	stallMs?: number;
+	/** A read's second try (spawnRead): on its span. */
+	attempt?: number;
 }
+
+/** A gh call killed for making no progress for its `stallMs`. */
+export class GhStalledError extends GhError {}
 
 /** The error an aborted gh call fails with. */
 export class GhAbortedError extends GhError {}
@@ -132,7 +162,10 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		const span = traced.enabled
 			? traced.start(
 					name,
-					{ args: argsSummary(args) },
+					{
+						args: argsSummary(args),
+						...(run.attempt ? { attempt: run.attempt } : {}),
+					},
 					{
 						kind: "client",
 					},
@@ -142,13 +175,18 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		// The fake gh's own span (tests) goes under this one.
 		if (span?.context) env.TRACEPARENT = traceparent(span.context);
 		noteSpawn("gh", args, name);
+		const watched = run.stallMs !== undefined;
+		const spawnedAt = Date.now();
 		const child = spawn("gh", args, {
 			cwd: run.cwd,
 			env,
 			stdio: ["pipe", "pipe", "pipe"],
 			// Windows: no console window flashing up per call.
 			windowsHide: true,
+			// Stall-watched: its own process group, so its git goes with it.
+			detached: watched,
 		});
+		if (watched) trackTree(child, spawnedAt);
 		children.set(child, args);
 		child.on("close", () => children.delete(child));
 		child.on("error", () => children.delete(child));
@@ -157,13 +195,44 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 		child.stdin.end(run.input ?? "");
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
+		const reader = watched ? new StderrReader() : null;
+		// Its stderr as crb reads it: without a watched gh's progress, so
+		// its error line (firstErrorLine: scrub.ts's errorLine) is a message.
+		const stderrText = () =>
+			reader ? reader.text() : Buffer.concat(err).toString("utf8");
+		const bytes = () => (reader?.bytes == null ? {} : { bytes: reader.bytes });
+		let stopped = false;
 		const stop = (error: GhError) => {
+			if (stopped) return;
+			stopped = true;
+			done();
 			endStep();
-			span?.end({ exit: "killed" }, error.message);
-			child.kill("SIGKILL");
+			// What it printed before the kill says why it stalled.
+			span?.end(
+				{
+					exit: "killed",
+					...bytes(),
+					stderr: firstErrorLine(stderrText()),
+				},
+				error.message,
+			);
 			child.stdout.destroy();
 			child.stderr.destroy();
-			reject(error);
+			if (!watched) {
+				child.kill("SIGKILL");
+				reject(error);
+				return;
+			}
+			// Settles once gh and its tree are gone: a clone's partial dir
+			// is removed next, which a live git would still hold (Windows).
+			const exited =
+				child.exitCode === null && child.signalCode === null
+					? new Promise<void>((r) => {
+							child.once("close", () => r());
+							child.once("error", () => r());
+						})
+					: Promise.resolve();
+			void Promise.all([exited, killTree(child)]).then(() => reject(error));
 		};
 		// A hung read fails rather than hold the page's data forever.
 		const timer =
@@ -178,14 +247,46 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 						timeoutMs,
 					)
 				: undefined;
+		// Restarted by everything gh writes: only silence ends it.
+		let stallTimer: ReturnType<typeof setTimeout> | undefined;
+		const { stallMs } = run;
+		// gh exited: no stall any more, whatever still holds its stderr.
+		let exited = false;
+		let drain: ReturnType<typeof setTimeout> | undefined;
+		const watchStall = () => {
+			if (stallMs === undefined || stopped || exited) return;
+			noteStallWatch();
+			clearTimeout(stallTimer);
+			// Its own work once the transfer is done (gitStderr.ts).
+			const ms = reader?.transferDone ? AFTER_TRANSFER_STALL_MS : stallMs;
+			stallTimer = setTimeout(
+				() =>
+					stop(
+						new GhStalledError(
+							`GitHub sent nothing for ${ms / 1000} s for ${what}`,
+						),
+					),
+				ms,
+			);
+		};
+		watchStall();
 		const onAbort = () => stop(new GhAbortedError(`Stopped reading ${what}`));
 		signal?.addEventListener("abort", onAbort, { once: true });
 		const done = () => {
 			clearTimeout(timer);
+			clearTimeout(stallTimer);
+			clearTimeout(drain);
 			signal?.removeEventListener("abort", onAbort);
 		};
-		child.stdout.on("data", (c: Buffer) => out.push(c));
-		child.stderr.on("data", (c: Buffer) => err.push(c));
+		child.stdout.on("data", (c: Buffer) => {
+			out.push(c);
+			watchStall();
+		});
+		child.stderr.on("data", (c: Buffer) => {
+			if (reader) reader.push(c.toString("utf8"));
+			else err.push(c);
+			watchStall();
+		});
 		child.on("error", (error: NodeJS.ErrnoException) => {
 			endStep();
 			span?.end(undefined, error.message);
@@ -194,22 +295,207 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 				new GhError(error.code === "ENOENT" ? NOT_INSTALLED : error.message),
 			);
 		});
-		child.on("close", (code) => {
+		let finished = false;
+		const finish = (code: number | null) => {
+			if (stopped || finished) return; // Already settled (and its span ended).
+			finished = true;
 			endStep();
-			span?.end({ exit: code ?? -1 });
+			const stderr = stderrText().trim();
+			// A failure a read retries says so on its span (spawnRead).
+			const t = code === 0 ? null : transientFailure(stderr);
+			span?.end(
+				code === 0
+					? { exit: 0, ...bytes() }
+					: {
+							exit: code ?? -1,
+							...bytes(),
+							stderr: firstErrorLine(stderr),
+							...(t
+								? {
+										"gh.failure": t.kind,
+										...(t.kind === "unavailable"
+											? { "http.status": t.status }
+											: {}),
+									}
+								: {}),
+						},
+				// gh's line here, scrubbed (firstErrorLine); the reviewer's text is short.
+				t
+					? `${transientMessage(t)}: ${firstErrorLine(t.line) ?? ""}`
+					: undefined,
+			);
 			done();
 			resolve({
 				code,
 				stdout: Buffer.concat(out).toString("utf8"),
-				stderr: Buffer.concat(err).toString("utf8").trim(),
+				stderr,
 			});
-		});
+		};
+		child.on("close", (code) => finish(code));
+		// Stall-watched: settles from gh's exit code EXIT_DRAIN_MS after
+		// its exit if something it started still holds its pipes (git.ts).
+		if (watched) {
+			child.once("exit", (code) => {
+				exited = true;
+				clearTimeout(stallTimer);
+				if (stopped) return;
+				drain = setTimeout(() => {
+					child.stdout.destroy();
+					child.stderr.destroy();
+					finish(code);
+				}, EXIT_DRAIN_MS);
+			});
+		}
 	});
 }
 
 /** What `gh` says when there is no usable login. */
 const LOGGED_OUT =
 	/not logged in|not logged into|gh auth login|no oauth token|authentication failed|bad credentials|token .*(invalid|expired)/i;
+
+/**
+ * GitHub answered with a 5xx, in gh's forms only (a line of stderr each):
+ * `gh api`'s "gh: HTTP 504" or "gh: <message> (HTTP 502)", other
+ * commands' "HTTP 504: 504 Gateway Timeout (<url>)", and `gh auth
+ * status`'s "- Error: HTTP 504: …" (under "The token … is invalid").
+ */
+const UNAVAILABLE = [
+	/^(?:gh: )?HTTP (5\d\d)\b/,
+	/\(HTTP (5\d\d)\)$/,
+	/^- Error: HTTP (5\d\d)\b/,
+];
+
+/**
+ * GitHub couldn't be reached: gh's "error connecting to <host>" (DNS), its
+ * "Timeout trying to log in" (`gh auth status`), and Go's net errors as
+ * they read on Linux and macOS ("read: connection reset by peer",
+ * "connect: connection timed out", a dropped answer's bare ": EOF") and on
+ * Windows, where Winsock's text follows "wsarecv:", "wsasend:" or
+ * "connectex:" ("An existing connection was forcibly closed by the remote
+ * host.", "…the connected party did not properly respond after a period of
+ * time…", "…the target machine actively refused it.").
+ */
+const UNREACHABLE =
+	/error connecting to |timeout trying to log in|i\/o timeout|connection timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded|connection reset|forcibly closed by the remote host|broken pipe|connection refused|actively refused it|no route to host|network is unreachable|no such host|unexpected EOF|: EOF\.?$|\bwsarecv: |\bwsasend: |\bconnectex: |proxyconnect /i;
+
+/**
+ * A network failure's short cause for the reviewer (the whole line, with
+ * addresses, stays on the span): first match wins.
+ */
+const UNREACHABLE_REASONS: [RegExp, string][] = [
+	[/proxyconnect /i, "proxy failed"],
+	[
+		/timeout trying to log in|i\/o timeout|timed out|did not properly respond|TLS handshake timeout|Client\.Timeout exceeded|context deadline exceeded/i,
+		"timed out",
+	],
+	[/connection reset|forcibly closed|broken pipe/i, "connection reset"],
+	[/refused/i, "connection refused"],
+	[/no route to host|network is unreachable/i, "network unreachable"],
+	[/error connecting to |no such host/i, "host not found"],
+	[/EOF\.?$/i, "connection closed"],
+];
+
+/** A failure a second try may not have: GitHub unavailable or unreachable. */
+export type Transient =
+	| { kind: "unavailable"; status: number; line: string }
+	| { kind: "unreachable"; reason: string; line: string };
+
+/** What gh's output says of GitHub's state, when it failed as a retry may fix. */
+export function transientFailure(text: string): Transient | null {
+	const lines = text.split("\n").map((l) => l.trim());
+	for (const line of lines) {
+		for (const re of UNAVAILABLE) {
+			const status = re.exec(line)?.[1];
+			if (status) return { kind: "unavailable", status: Number(status), line };
+		}
+	}
+	const line = lines.find((l) => UNREACHABLE.test(l));
+	if (line === undefined) return null;
+	// gh's own DNS line is short already: "error connecting to <host>".
+	const own = /^(?:gh: )?(error connecting to \S+)$/.exec(line)?.[1];
+	const reason =
+		own ??
+		UNREACHABLE_REASONS.find(([re]) => re.test(line))?.[1] ??
+		"no connection";
+	return { kind: "unreachable", reason, line };
+}
+
+/** The message of a read that failed as GitHub unavailable or unreachable. */
+function transientMessage(t: Transient): string {
+	return t.kind === "unavailable"
+		? `GitHub is unavailable (HTTP ${t.status})`
+		: `GitHub is unreachable (${t.reason})`;
+}
+
+/**
+ * Whether `gh auth status`'s answer says the login is missing or invalid:
+ * not when it couldn't ask GitHub (a 5xx, a network failure), which gh
+ * reports as an invalid token too.
+ */
+function authSaysLoggedOut(auth: GhResult): boolean {
+	const text = `${auth.stdout}\n${auth.stderr}`;
+	return LOGGED_OUT.test(text) && transientFailure(text) === null;
+}
+
+/**
+ * The pause before a read's one retry: `$CRB_GH_RETRY_MS` (tests shorten
+ * it), else about a second.
+ */
+function retryPauseMs(): number {
+	const raw = Number(process.env.CRB_GH_RETRY_MS);
+	return Number.isFinite(raw) && raw >= 0 ? raw : 1000;
+}
+
+/** Reads not retried: a clone (long, git's own messages), gh's local auth. */
+function retriable(args: readonly string[]): boolean {
+	return !(args[0] === "auth" || (args[0] === "repo" && args[1] === "clone"));
+}
+
+/**
+ * A read's gh run: one that fails as GitHub unavailable (a 5xx) or
+ * unreachable (the network) runs once more after a short pause. Each try
+ * is its own span (the failed one ends with its exit and `gh.failure`). Never
+ * for writes (runWrite): one may have landed.
+ */
+async function spawnRead(args: string[], run: GhRun): Promise<GhResult> {
+	const startMs = Date.now();
+	const first = await spawnGh(args, run);
+	if (first.code === 0 || !retriable(args)) return first;
+	const t = transientFailure(first.stderr);
+	if (!t) return first;
+	// Both tries together keep the one read's limit: what the first used,
+	// and the pause, come off the retry's; none left, no retry.
+	const pauseMs = retryPauseMs();
+	const limit = run.timeoutMs ?? 0;
+	const left = limit > 0 ? limit - (Date.now() - startMs) - pauseMs : 0;
+	if (limit > 0 && left <= 0) return first;
+	const what = run.what ?? `gh ${args.slice(0, 2).join(" ")}`;
+	await pause(pauseMs, run.signal, what);
+	return spawnGh(args, { ...run, timeoutMs: left, attempt: 2 });
+}
+
+/** Waits `ms`, failing as aborted if `signal` aborts meanwhile. */
+function pause(ms: number, signal: AbortSignal | undefined, what: string) {
+	return new Promise<void>((resolve, reject) => {
+		const aborted = () => new GhAbortedError(`Stopped reading ${what}`);
+		if (signal?.aborted) {
+			reject(aborted());
+			return;
+		}
+		const endStep = beginCall("gh retry wait");
+		const onAbort = () => {
+			clearTimeout(timer);
+			endStep();
+			reject(aborted());
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			endStep();
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
 
 /**
  * The line that names the problem: git (run by gh) prints progress first and
@@ -332,7 +618,7 @@ async function runGhNow(
 	// the logged-out check below starts later, when process.env (PATH, the
 	// account) may have changed, and must ask the gh the call was made with.
 	const env = { ...(opts.env ?? process.env) };
-	const result = await spawnGh(args, {
+	const result = await spawnRead(args, {
 		...opts,
 		env,
 		timeoutMs: opts.timeoutMs ?? GH_TIMEOUT_MS,
@@ -340,15 +626,18 @@ async function runGhNow(
 	if (result.code === 0) return result.stdout;
 	if (opts.partial?.(result.stdout)) return result.stdout;
 	if (LOGGED_OUT.test(result.stderr)) throw loggedOut();
-	const isAuthStatus = args[0] === "auth" && args[1] === "status";
-	if (!isAuthStatus) {
-		const host = env.GH_HOST || "github.com";
-		const auth = await spawnGh(
-			["auth", "status", "--active", "--hostname", host],
-			{ cwd: opts.cwd, env, signal: opts.signal },
-		);
-		if (auth.code !== 0 && LOGGED_OUT.test(auth.stderr)) throw loggedOut();
-	}
+	// GitHub unavailable or unreachable: no login check (gh's would fail the
+	// same way, and call the token invalid).
+	const t = transientFailure(result.stderr);
+	if (t) throw new GhError(transientMessage(t));
+	// Whether gh is logged in (a failed `gh auth status` itself asks again:
+	// one more local call, no branch on the call's args).
+	const host = env.GH_HOST || "github.com";
+	const auth = await spawnGh(
+		["auth", "status", "--active", "--hostname", host],
+		{ cwd: opts.cwd, env, signal: opts.signal },
+	);
+	if (auth.code !== 0 && authSaysLoggedOut(auth)) throw loggedOut();
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
@@ -462,7 +751,7 @@ export async function fetchPrMeta(
 	const v = rec(
 		await prView(
 			ref,
-			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner",
+			"number,title,url,state,body,baseRefName,baseRefOid,headRefName,headRefOid,headRepository,headRepositoryOwner,mergedAt,mergedBy,closedAt",
 			read,
 		),
 	);
@@ -492,6 +781,17 @@ export async function fetchPrMeta(
 		throw new GhError("gh returned an unexpected response for the PR");
 	}
 	const preset = parsePresetMarker(typeof v.body === "string" ? v.body : null);
+	const state: PrMeta["state"] =
+		v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN";
+	const isoOf = (t: unknown) =>
+		typeof t === "string" && !Number.isNaN(Date.parse(t)) ? t : undefined;
+	const endedAt =
+		(state === "MERGED" ? isoOf(v.mergedAt) : undefined) ?? isoOf(v.closedAt);
+	const mergedLogin = rec(v.mergedBy).login;
+	const mergedBy =
+		typeof mergedLogin === "string" && mergedLogin !== ""
+			? mergedLogin
+			: undefined;
 	return {
 		owner,
 		repo,
@@ -505,7 +805,9 @@ export async function fetchPrMeta(
 		headBranch: headRefName,
 		headRepo,
 		headOid: headRefOid,
-		state: v.state === "CLOSED" || v.state === "MERGED" ? v.state : "OPEN",
+		state,
+		...(state !== "OPEN" && endedAt ? { endedAt } : {}),
+		...(state === "MERGED" && mergedBy ? { mergedBy } : {}),
 		...(preset ? { preset } : {}),
 		...(headKnown ? {} : { headRepoGone: true as const }),
 	};
@@ -548,7 +850,8 @@ const SUMMARY_COMMENT = `id ${COMMENT_AUTHOR} ${COMMENT_TIMES}`;
 // What the viewer may do to it (reply, resolve, unresolve), and the
 // opener's REST id, which a reply is posted to. `headOf`: the PR's head in
 // the same answer, the commit its `line` counts on (thread placement).
-const THREAD_FIELDS = `id isResolved isOutdated path subjectType line originalLine startLine originalStartLine diffSide startDiffSide headOf: pullRequest { headRefOid } viewerCanReply viewerCanResolve viewerCanUnresolve first: comments(first: 1) { nodes { id databaseId ${COMMENT_AUTHOR} ${COMMENT_TIMES} originalCommit { oid } } } latest: comments(last: 1) { nodes { ${COMMENT_AUTHOR} ${COMMENT_TIMES} } } comments(first: 100) { totalCount ${COMMENT_PAGE} nodes { ${SUMMARY_COMMENT} } }`;
+const THREAD_PLACE = `id isResolved isOutdated path subjectType line originalLine startLine originalStartLine diffSide startDiffSide headOf: pullRequest { headRefOid } viewerCanReply viewerCanResolve viewerCanUnresolve`;
+const THREAD_FIELDS = `${THREAD_PLACE} first: comments(first: 1) { nodes { id databaseId ${COMMENT_AUTHOR} ${COMMENT_TIMES} originalCommit { oid } } } latest: comments(last: 1) { nodes { ${COMMENT_AUTHOR} ${COMMENT_TIMES} } } comments(first: 100) { totalCount ${COMMENT_PAGE} nodes { ${SUMMARY_COMMENT} } }`;
 /**
  * Each comment's text, and GitHub's diff hunk (the opening one's shows the
  * code); when it was last edited, what the viewer may do to it (only to
@@ -1747,6 +2050,9 @@ async function runWriteNow(
 		special(answer) ?? writeRefusal(answer, `GitHub refused ${what}`);
 	if (refused) throw refused;
 	if (LOGGED_OUT.test(result.stderr)) throw new GhError(NOT_LOGGED_IN);
+	// Not retried: it may have landed. Named all the same.
+	const t = transientFailure(result.stderr);
+	if (t) throw new GhError(transientMessage(t));
 	throw new GhError(
 		problemLine(result.stderr) || `gh exited with code ${result.code}`,
 	);
@@ -1970,7 +2276,14 @@ export type ThreadPlace =
 	  };
 
 /** GitHub's REST answer to a new thread's comment. */
-export type PostedComment = PostedReply;
+export interface PostedComment extends PostedReply {
+	/** GitHub's diff hunk up to its line (GraphQL's diffHunk). */
+	diffHunk: string;
+	/** The commit it was made on (GraphQL's originalCommit.oid). */
+	originalCommit: string;
+	/** "Bot" for an app's comment, else "User" (GraphQL's author.__typename). */
+	authorType: "User" | "Bot";
+}
 
 /** A REST review comment's fields a new thread's answer needs. */
 function postedFrom(out: string, what: string): PostedComment {
@@ -1988,6 +2301,9 @@ function postedFrom(out: string, what: string): PostedComment {
 		author: str(rec(c.user).login),
 		avatarUrl: avatar40(str(rec(c.user).avatar_url)),
 		createdAt: str(c.created_at),
+		diffHunk: str(c.diff_hunk),
+		originalCommit: str(c.original_commit_id),
+		authorType: rec(c.user).type === "Bot" ? "Bot" : "User",
 	};
 }
 
@@ -2062,7 +2378,7 @@ export async function postThread(
 		try {
 			await deleteComment(ref, posted.restId);
 		} catch {
-			throw new WriteRefusedError(
+			throw new LandedRefusedError(
 				"GitHub put it on the PR's new head (a force-push), on another line, and removing it failed: delete it on GitHub",
 				"invalid",
 			);
@@ -2152,6 +2468,8 @@ export async function fetchReviewComments(
 	});
 }
 
+/** How many of the PR's newest threads a new thread is looked for among. */
+const NEWEST_FULL_THREADS = 5;
 /** The PR's newest threads, by the id of each one's first comment. */
 const NEWEST_THREADS = 20;
 const NEWEST_THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
@@ -2213,8 +2531,65 @@ export async function findThreadOf(
 	return null;
 }
 
-/** How many of the PR's newest threads a new thread's read looks among, in full. */
-const NEWEST_FULL_THREADS = 5;
+/**
+ * The PR's newest threads, each with where it is and what the viewer may
+ * do to it (THREAD_PLACE), its first comment's id and how many comments
+ * it has (a reply may have come already): no comments' text, authors or
+ * pages (CAR-464: about 0.4 s less than NEWEST_FULL_QUERY on
+ * GitHub, scratch PR #1, 15 runs). GitHub's comments don't name their
+ * thread (no field on PullRequestReviewComment, nor in the REST answer),
+ * so a thread just started is looked for among the newest.
+ */
+const NEWEST_PLACES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: ${NEWEST_FULL_THREADS}) { nodes { ${THREAD_PLACE} first: comments(first: 1) { nodes { id } } comments { totalCount } } }
+    }
+  }
+}`;
+
+/**
+ * The thread whose first comment is `commentId` (a GraphQL node id), as
+ * NEWEST_PLACES_QUERY reads it: its id, place, state and what the viewer
+ * may do, without its comments (a just-posted thread's are the post's
+ * own answer). Null when GitHub's GraphQL doesn't list it among the
+ * newest (yet).
+ */
+export async function findPostedThread(
+	ref: PrRef,
+	commentId: string,
+): Promise<Record<string, unknown> | null> {
+	const out = safeJson(
+		await runGh(
+			[
+				"api",
+				"graphql",
+				"-f",
+				`query=${NEWEST_PLACES_QUERY}`,
+				"-f",
+				`owner=${ref.owner}`,
+				"-f",
+				`name=${ref.repo}`,
+				"-F",
+				`number=${ref.number}`,
+			],
+			{ what: "the new thread" },
+		),
+	);
+	const list = rec(
+		rec(rec(rec(rec(out).data).repository).pullRequest).reviewThreads,
+	).nodes;
+	if (!Array.isArray(list)) {
+		throw new GhError("gh returned an unexpected response for the threads");
+	}
+	for (const node of list) {
+		const t = rec(node);
+		const first = rec((rec(t.first).nodes as unknown[] | undefined)?.[0]);
+		if (first.id === commentId && typeof t.id === "string" && t.id) return t;
+	}
+	return null;
+}
+
 const NEWEST_FULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -2443,7 +2818,7 @@ async function restReadNow(
 	what: string,
 	read: ReadSignal & { env: NodeJS.ProcessEnv },
 ): Promise<RestAnswer> {
-	const result = await spawnGh(args, {
+	const result = await spawnRead(args, {
 		...read,
 		timeoutMs: GH_TIMEOUT_MS,
 		what,

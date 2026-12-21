@@ -1,13 +1,16 @@
-import { type ReactNode, type Ref, useId, useRef } from "react";
+import { AlertIcon } from "@primer/octicons-react";
+import { type ReactNode, type Ref, useRef } from "react";
 import type { Counts, Progress } from "../../shared/types";
 import { ReviewBloom } from "../brand/Bloom";
 import { SkullGlyph } from "../brand/Calavera";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { NOT_PHONE, useMedia } from "../useMedia";
 import { meterWidths } from "./meterWidths";
 import { PicadoMeter } from "./PicadoMeter";
 import {
 	clustersLeft,
+	filesLeft,
 	nothingLeft,
 	pageCounts,
 	pagePercent,
@@ -15,6 +18,17 @@ import {
 	type Unit,
 	unitWord,
 } from "./unit";
+
+/**
+ * The bar's one line (%, meter, counts; or the spinner, skeleton and "to
+ * read" spinner; or a state of its own), 24px tall. On a phone it
+ * takes a full-width row under the unit picker: beside the picker, counts
+ * landing ("0 / 80 · 40 to read") wrapped onto a row of their own and
+ * moved the page down 24px (CAR-523). Last, so the page's spinner slot
+ * (children) stays beside the picker. Beside the picker on wider screens.
+ */
+const ROW =
+	"order-last flex min-h-6 min-w-0 basis-full items-center gap-x-3 sm:order-none sm:flex-1 sm:basis-0";
 
 /** Crossed off: violet stripes (the `hatch` utility, index.css). */
 const HATCH = "hatch";
@@ -53,39 +67,56 @@ export function Meter({
 	);
 }
 
-/** Segmented Lines / Clusters / Files choice. */
+/**
+ * The unit, one compact choice (a native select: keyboard, screen readers
+ * and a phone's own picker for free). Its width is its widest option's, so
+ * switching never moves the bar; 40px tall on touch, 16px text there so
+ * iOS doesn't zoom in on focus.
+ *
+ * Picked with a mouse or a tap, it lets go of focus: a focused select is a
+ * typing target, which would swallow the page's single-key shortcuts and
+ * let a letter switch the unit (its typeahead). Picked from the keyboard,
+ * focus stays for the next arrow.
+ */
 function UnitPicker(props: { unit: Unit; onChange: (unit: Unit) => void }) {
-	const name = useId();
+	const byPointer = useRef(false);
 	return (
-		<fieldset className="flex shrink-0 rounded-lg border border-line-strong bg-surface p-0.5 text-xs">
-			<legend className="sr-only">Count progress in</legend>
+		<select
+			aria-label="Count progress in"
+			value={props.unit}
+			onPointerDown={() => {
+				byPointer.current = true;
+			}}
+			onKeyDown={() => {
+				byPointer.current = false;
+			}}
+			onChange={(e) => {
+				props.onChange(e.target.value as Unit);
+				if (byPointer.current) e.currentTarget.blur();
+				byPointer.current = false;
+			}}
+			className="h-7 shrink-0 cursor-pointer rounded-lg border border-line-strong bg-surface px-2 text-xs font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:text-base"
+		>
 			{UNITS.map((u) => (
-				<label
-					key={u.id}
-					className="flex cursor-pointer items-center rounded px-2 py-1 font-medium text-muted transition-colors hover:text-ink has-checked:bg-accent has-checked:text-canvas motion-reduce:transition-none has-focus-visible:outline-2 has-focus-visible:outline-accent pointer-coarse:min-h-10 pointer-coarse:px-3"
-				>
-					<input
-						type="radio"
-						name={name}
-						value={u.id}
-						checked={props.unit === u.id}
-						onChange={() => props.onChange(u.id)}
-						className="sr-only"
-					/>
+				<option key={u.id} value={u.id}>
 					{u.label}
-				</label>
+				</option>
 			))}
-		</fieldset>
+		</select>
 	);
 }
 
-/** What the `~` says: how many whitespace-only clusters the counts leave out. */
-export const whitespaceLeftOutLabel = (count: number) =>
-	`${count} whitespace-only ${count === 1 ? "cluster" : "clusters"} not counted`;
+/**
+ * What the `~` says: whitespace-only changes are left out of the counts.
+ * No number: the counts are lines and files, never clusters (CAR-532).
+ */
+export const whitespaceLeftOutLabel = () =>
+	"Whitespace-only changes not counted";
 
 /**
  * The `~` after the counts while "Ignore whitespace" leaves whitespace-only
- * clusters out of them: its name and tooltip say how many.
+ * clusters out of them (`count` of them, any above 0): its name and
+ * tooltip say so.
  */
 export function WhitespaceLeftOut({
 	count,
@@ -95,7 +126,7 @@ export function WhitespaceLeftOut({
 	/** In a slot of its own (a file header's): no margin of its own. */
 	slot?: boolean;
 }) {
-	const label = whitespaceLeftOutLabel(count);
+	const label = whitespaceLeftOutLabel();
 	return (
 		<Tooltip content={label} describe={false}>
 			{(trigger) => (
@@ -112,6 +143,68 @@ export function WhitespaceLeftOut({
 					className={`relative ${slot ? "" : "ml-1.5 "}inline-flex h-5 w-4 items-center justify-center rounded font-mono text-faint focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-10 pointer-coarse:before:-translate-x-1/2 pointer-coarse:before:-translate-y-1/2 pointer-coarse:before:content-['']`}
 				>
 					~
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
+/** 1234 → "1.2k": a phone's counts stay on one line (CAR-523). */
+const compactFormat = new Intl.NumberFormat("en", {
+	notation: "compact",
+	maximumFractionDigits: 1,
+});
+export const compactCount = (n: number) =>
+	n < 1000 ? String(n) : compactFormat.format(n).toLowerCase();
+
+/**
+ * Counts shown compact (a phone's "1.2k / 5.7k"): the exact text in a
+ * tooltip, on tap or focus. Exact counts are shown as they are.
+ */
+function ExactOnTap(props: {
+	compact: boolean;
+	exact: string;
+	children: ReactNode;
+}) {
+	if (!props.compact) return <>{props.children}</>;
+	return (
+		<Tooltip content={props.exact} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					data-compact
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					className="rounded focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					{props.children}
+				</span>
+			)}
+		</Tooltip>
+	);
+}
+
+/**
+ * The counts leave out changes that weigh nothing in lines (a rename, a
+ * mode change): a warning sign in the bar's line, its name and tooltip
+ * saying how many files they leave unfinished. In the line, not under it:
+ * it never grows the bar.
+ */
+function HiddenLeft({ label }: { label: string }) {
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={label}
+					data-testid="hidden-left"
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					// As the `~`: an invisible 40px target laid over it on touch.
+					className="relative ml-1.5 inline-flex h-5 w-4 items-center justify-center rounded text-warn focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-10 pointer-coarse:before:-translate-x-1/2 pointer-coarse:before:-translate-y-1/2 pointer-coarse:before:content-['']"
+				>
+					<AlertIcon size={12} aria-hidden />
 				</span>
 			)}
 		</Tooltip>
@@ -159,6 +252,9 @@ export function ProgressBar(props: {
 	view?: string;
 }) {
 	const { progress, unit } = props;
+	// A phone's line has no room to wrap into: its counts go compact.
+	const phone = !useMedia(NOT_PHONE);
+	const fmt = (n: number) => (phone ? compactCount(n) : String(n));
 	const toRead =
 		props.toRead === undefined
 			? null
@@ -180,7 +276,10 @@ export function ProgressBar(props: {
 		unit === "lines" &&
 		counts.total - counts.reviewed - counts.crossedOff === 0 &&
 		left > 0;
-	const note = `${left} ${left === 1 ? "cluster" : "clusters"} without changed lines left`;
+	// Said in files: with every line marked, each file not done holds only
+	// changes without lines (CAR-532).
+	const files = filesLeft(progress);
+	const note = `${files} ${unitWord("files", files)} left`;
 	// Nothing left unreviewed, counted (not pending, not another state):
 	// the reviewer's own mark getting here blooms (ReviewBloom).
 	const complete =
@@ -196,7 +295,7 @@ export function ProgressBar(props: {
 			data-page-bar
 			className="sticky top-[var(--app-header,0px)] z-20 border-b border-line bg-canvas py-2"
 		>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-y-2">
 				<div className="flex shrink-0 items-center gap-2">
 					<UnitPicker unit={unit} onChange={props.onUnitChange} />
 				</div>
@@ -206,16 +305,16 @@ export function ProgressBar(props: {
 						aria-label="Review progress"
 						aria-busy="true"
 						aria-valuetext="Counting the comparison"
-						// Laid out as the counted bar is (the % line, the meter's 20px
-						// slot under it on a phone), so nothing moves when counts land.
-						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
+						// Laid out as the counted bar is (ROW), so nothing moves when
+						// counts land.
+						className={ROW}
 					>
 						<span className="flex h-6 w-11 shrink-0 items-center justify-end">
 							<Spinner label="Counting the comparison" size={14} />
 						</span>
 						<div
 							data-testid="meter-skeleton"
-							className="order-last flex h-5 w-full items-center sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+							className="flex h-5 min-w-12 flex-1 items-center"
 						>
 							<SkeletonBar className="h-2.5 w-full" />
 						</div>
@@ -240,7 +339,7 @@ export function ProgressBar(props: {
 							props.instead === "empty" ? "Nothing to read" : "Not counted"
 						}
 						data-state={props.instead}
-						className="flex min-w-0 flex-1 basis-0 items-center gap-x-3"
+						className={ROW}
 					>
 						<span
 							className={`font-display text-base font-semibold ${props.instead === "failed" ? "text-bad" : ""}`}
@@ -274,8 +373,7 @@ export function ProgressBar(props: {
 											: ""
 									}`
 						}
-						// Beside the unit picker even on a phone: the bar stays compact.
-						className="flex min-w-0 flex-1 basis-0 flex-wrap items-center gap-x-3 gap-y-1 sm:flex-nowrap"
+						className={ROW}
 					>
 						{empty ? (
 							<span className="shrink-0 font-display text-base font-semibold">
@@ -290,21 +388,36 @@ export function ProgressBar(props: {
 							ref={meter}
 							counts={counts}
 							incomplete={left > 0}
-							className="order-last w-full sm:order-none sm:w-auto sm:min-w-12 sm:flex-1"
+							// On a phone it gives up its width before the counts do.
+							className="min-w-6 flex-1 sm:min-w-12"
 						/>
-						<span className="min-w-0 text-sm text-muted tabular-nums">
+						<span className="min-w-0 text-sm text-muted tabular-nums max-sm:shrink-0 max-sm:whitespace-nowrap">
 							{empty ? (
-								summary
+								phone ? (
+									// The heading says it all: the summary's short form.
+									<ExactOnTap compact exact={summary}>
+										{fmt(counts.crossedOff)} crossed off
+									</ExactOnTap>
+								) : (
+									summary
+								)
 							) : (
-								<>
-									{counts.reviewed} / {shown}
+								<ExactOnTap
+									compact={
+										fmt(counts.reviewed) !== String(counts.reviewed) ||
+										fmt(shown) !== String(shown)
+									}
+									exact={summary}
+								>
+									{fmt(counts.reviewed)} / {fmt(shown)}
 									{/* The picker beside it names the unit on a phone. */}
 									<span className="hidden sm:inline"> {word} reviewed</span>
-								</>
+								</ExactOnTap>
 							)}
 							{(props.whitespaceLeftOut ?? 0) > 0 && (
 								<WhitespaceLeftOut count={props.whitespaceLeftOut ?? 0} />
 							)}
+							{hiddenLeft && <HiddenLeft label={note} />}
 							{toRead !== null && (
 								<span
 									data-testid="to-read"
@@ -314,7 +427,12 @@ export function ProgressBar(props: {
 									{toRead === "pending" ? (
 										<Spinner label="Counting what is to read" size={12} />
 									) : (
-										toRead
+										<ExactOnTap
+											compact={fmt(props.toRead ?? 0) !== String(props.toRead)}
+											exact={toRead}
+										>
+											{fmt(props.toRead ?? 0)} to read
+										</ExactOnTap>
 									)}
 								</span>
 							)}
@@ -323,7 +441,6 @@ export function ProgressBar(props: {
 				)}
 				{props.children}
 			</div>
-			{hiddenLeft && <p className="mt-1 text-xs text-warn">{note}</p>}
 			{props.note}
 			<ReviewBloom complete={complete} anchor={meter} view={props.view} />
 		</div>

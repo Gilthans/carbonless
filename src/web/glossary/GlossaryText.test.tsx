@@ -200,7 +200,7 @@ describe("file links in a definition", () => {
 		const links = await screen.findAllByTestId("glossary-file-link");
 		expect(links.map((l) => l.getAttribute("href"))).toEqual([
 			"/r/RV1/files?path=src%2Fenrich%2Froles.ts&line=12&side=RIGHT",
-			"/r/RV1/files?path=src%2Fenrich%2Froles.ts&line=3&side=RIGHT",
+			"/r/RV1/files?path=src%2Fenrich%2Froles.ts&line=3&side=RIGHT&end=9",
 			"/r/RV1/files?path=src%2Fenrich%2Froles.ts",
 		]);
 		expect(

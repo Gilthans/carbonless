@@ -27,6 +27,11 @@ export interface AgentDiff {
 	/** The full diff's merge base, or the since view's earlier patch set head. */
 	base: string;
 	head: string;
+	/**
+	 * The compared head's merge base (what LEFT lines are numbered in, the
+	 * since view's too, CAR-217), as read now (CAR-576).
+	 */
+	mergeBase?: string;
 	/** The since view's earlier patch set; null for the full diff. */
 	from: number | null;
 	/** The compared head's patch set; null for a head that is none yet. */
@@ -87,6 +92,30 @@ export interface AgentProgressRead {
 	nothingPushed?: number;
 	/** The full view of a head past the newest patch set whose engine failed: no carried marks laid over. */
 	carries?: "unavailable";
+}
+
+/**
+ * The since view a question was asked in, for its hunk (Session.agentSinceFile,
+ * CAR-590): its two commits and merge bases, and one file's hunks as the
+ * page shows them, read for that file alone.
+ */
+export interface AgentSinceFile {
+	/** The since view's head (its new side). */
+	head: string;
+	/** The earlier patch set's head. */
+	base: string;
+	/** The head's merge base: what a LEFT line's base number (`baseNo`) is in. */
+	mergeBase: string;
+	/** The earlier patch set's merge base (the same as `mergeBase`: no rebase between them). */
+	sinceMergeBase: string;
+	interdiff: "available" | "unavailable";
+	/**
+	 * The since view's hunks of the file at `path` on the head (`on`
+	 * "head"), or at `path` on the earlier patch set's head (`on`
+	 * "earlier": the file whose old path in the interdiff is it); null when
+	 * the since view has no such file.
+	 */
+	hunks(path: string, on: "head" | "earlier"): Promise<FileHunks | null>;
 }
 
 /** A `diff` request the agent made that can't be served as made (the tool's `invalid`). */

@@ -1,9 +1,10 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
 import { presetFile } from "../scripts/gallery/preset";
 import { GALLERY_TEXT } from "../src/shared/preset/marker";
 import {
 	expectNoPageOverflow,
+	fileSection,
 	openFiles,
 	progress,
 	tapHeight,
@@ -56,6 +57,27 @@ const banner = (page: Page) =>
 	page.locator('[data-testid="preset-banner"]:visible');
 const resetButton = (page: Page) =>
 	banner(page).getByRole("button", { name: "Reset to preset" });
+
+/** Holds the page's reads of the review's artifacts until release(). */
+async function holdArtifacts(
+	page: Page,
+): Promise<{ release: () => Promise<void> }> {
+	const routes: Route[] = [];
+	let holding = true;
+	await page.route(
+		(url) => /^\/api\/r\/[^/]+\/artifacts$/.test(url.pathname),
+		(route) => {
+			if (holding) routes.push(route);
+			else void route.continue();
+		},
+	);
+	return {
+		release: async () => {
+			holding = false;
+			for (const r of routes.splice(0)) await r.continue();
+		},
+	};
+}
 
 async function open(page: Page, url: string) {
 	await page.goto(url);
@@ -292,12 +314,20 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	await expect(other).not.toHaveURL(before, GIT_WAIT);
 	const current = /\/r\/([0-9a-z]{26})/.exec(other.url())?.[1] as string;
 	await other.close();
-	// Tab A, reloaded: the earlier review, read-only, pointing on.
+	// Tab A, reloaded: the earlier review, read-only, pointing on. Its
+	// address names a.txt, which opens once the artifacts are in: until
+	// then it shows collapsed (held here; CAR-570: an Expand clicked then
+	// was gone when the file opened itself).
+	const artifacts = await holdArtifacts(page);
 	await page.reload();
 	await expect(page.getByTestId("read-only-note")).toContainText(
 		"Earlier review · read-only",
 		GIT_WAIT,
 	);
+	await expect(
+		fileSection(page, "a.txt").getByRole("button", { name: "Expand file" }),
+	).toBeVisible();
+	await artifacts.release();
 	await expect(await firstClusterBox(page)).toBeDisabled();
 	const link = page
 		.getByTestId("read-only-note")

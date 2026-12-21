@@ -568,6 +568,14 @@ export const test = base.extend<
 
 	expectConsoleError: [
 		async ({ page }, use) => {
+			// The fake gh's avatars (test/fake-gh/scenario.ts) are on a host
+			// that doesn't resolve: every page gets a plain disc for them (a
+			// test's own route wins). Routing turns off the browser's HTTP
+			// cache (Playwright), so every test's page loads without it: a
+			// test of browser caching needs a page of its own, unrouted.
+			await page.route("https://avatars.example/**", (route) =>
+				route.fulfill({ contentType: "image/svg+xml", body: AVATAR_SVG }),
+			);
 			const watch = watchConsoleErrors(page);
 			await use(watch.expect);
 			expect(watch.unexpected(), "unexpected browser console errors").toEqual(
@@ -577,6 +585,10 @@ export const test = base.extend<
 		{ auto: true },
 	],
 });
+
+/** A plain disc: what every fake avatar shows. */
+const AVATAR_SVG =
+	'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><circle cx="1" cy="1" r="1" fill="#5f6a8a"/></svg>';
 
 /**
  * After a CLI client on the shared server: the server.json it read must be
@@ -640,6 +652,41 @@ export function watchConsoleErrors(page: Page): ConsoleErrorWatch {
 					),
 			),
 	};
+}
+
+/**
+ * Opens a file's section unless it is open, and waits until it is open.
+ * The page opens files itself too (a landing on load or reload, a move-on
+ * after a mark finishes a file), possibly just after the section drew
+ * collapsed: an "Expand file" seen a moment ago can be "Collapse file" by
+ * the time a click comes, and a click on a button that went away waits out
+ * the test (CAR-567). So a click is bounded, and only one that didn't go
+ * through (its button gone) is followed by another look. At most one click
+ * goes through: the file then opens, or the test fails (a lost click, a
+ * file that closes itself), never hidden by a second click.
+ * `wait.timeout`: how long the section may take to draw and open (default
+ * 10 s).
+ */
+export async function expandFile(
+	section: Locator,
+	wait: { timeout?: number } = {},
+): Promise<void> {
+	const toggle = section
+		.getByRole("button", { name: /^(Expand|Collapse) file$/ })
+		.first();
+	await expect(toggle).toBeVisible(wait);
+	let clicked = false;
+	await expect(async () => {
+		if (clicked) return;
+		const open = await toggle.getAttribute("aria-expanded", { timeout: 1_000 });
+		if (open === "true") return;
+		// Times out when the page opened the file itself: look again.
+		await section
+			.getByRole("button", { name: "Expand file", exact: true })
+			.click({ timeout: 1_000 });
+		clicked = true;
+	}).toPass({ timeout: wait.timeout ?? 10_000 });
+	await expect(toggle).toHaveAttribute("aria-expanded", "true", wait);
 }
 
 /**
@@ -710,19 +757,13 @@ export async function expectEveryUnitMarkable(
 				)
 				.first(),
 		);
-		// A mark that finished the file closed it (the page moved on): open
-		// it again to read its units.
-		const expandFile = scope.getByRole("button", { name: "Expand file" });
-		if (await expandFile.isVisible()) {
-			// Its rows are new: collectUnits finds them again (states()).
-			// The move-on may still be landing: open it until it stays open.
-			await expect(async () => {
-				if (await expandFile.isVisible()) await expandFile.click();
-				await expect(
-					scope.locator('input[type="checkbox"]').first(),
-				).toBeVisible({ timeout: 1_000 });
-			}).toPass();
-		}
+		// A mark that finished the file closes it (the page moves on), in
+		// the since view only once its saves are stored: wait for them
+		// (files-ui's marksStored), then open it again to read its units.
+		// Its rows are new: collectUnits finds them again (states()).
+		await expect(scope.page().getByTestId("sync-notices")).toHaveCount(0);
+		await expandFile(scope);
+		await expect(scope.locator('input[type="checkbox"]').first()).toBeVisible();
 		await expect
 			.poll(async () =>
 				isolationProblems(i, before, await states(), want).join("\n"),
@@ -740,6 +781,10 @@ export async function expectEveryUnitMarkable(
 		} else if (now === "mixed") {
 			// Partly reviewed: the box marks the whole unit, then unmarks it.
 			await use(u.index, "box", "reviewed");
+			await use(u.index, "box", "unreviewed");
+		} else if (now === "partly-crossed") {
+			// Partly crossed off: the box crosses off the rest, then undoes it.
+			await use(u.index, "box", "crossed-off");
 			await use(u.index, "box", "unreviewed");
 		} else if (now === "crossed-off") {
 			await use(u.index, "box", "unreviewed");

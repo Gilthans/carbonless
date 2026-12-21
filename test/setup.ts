@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterAll, beforeEach, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { OWNER_ENV, ownerToken } from "../scripts/owner.mjs";
 import { traceparent, tracer } from "../src/server/trace";
 
@@ -22,6 +22,10 @@ process.env[OWNER_ENV] = ownerToken(process.pid);
 // A traced run ($CRB_TRACE_DIR) has no page spans: their meta would change
 // every served page (browserTrace.test.ts turns them on for itself).
 process.env.CRB_TRACE_BROWSER = "0";
+
+// A gh read failing as GitHub unavailable is retried after a short pause
+// (gh.ts spawnRead): a test's 5xx doesn't wait the reviewer's second.
+process.env.CRB_GH_RETRY_MS = "5";
 
 // Names the running test for the real gh trap (test/real-gh-trap.ts): a call
 // that reaches it was started by this test or one before it in this file.
@@ -90,4 +94,8 @@ if (typeof document !== "undefined") {
 	beforeEach(() => {
 		configureWordWork({ budgetMs: Number.POSITIVE_INFINITY });
 	});
+	// A page's mark sync retries a failed write on its own timer: stopped
+	// after each test, so none posts into a later test's fetch (CAR-501).
+	const { disposeStateSyncs } = await import("../src/web/files/stateSync");
+	afterEach(disposeStateSyncs);
 }

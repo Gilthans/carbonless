@@ -88,6 +88,8 @@ function updater(over: Partial<UpdaterOptions> = {}, version = "0.2.0") {
 		},
 		service: async () => null,
 		exit: () => {},
+		// Never this test worker's exit (CAR-460's trace).
+		onProcessExit: () => {},
 		port: () => 5123,
 		argv: ["serve"],
 		cwd: "/somewhere",

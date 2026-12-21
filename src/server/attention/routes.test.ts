@@ -1,12 +1,13 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { homePr } from "../../../test/fake-gh/scenario";
+import { homePr, release } from "../../../test/fake-gh/scenario";
 import {
 	createHomeFixture,
 	type HomeFixture,
 } from "../../../test/home-fixture";
 import type { PrAttention } from "../../shared/attention";
 import { type HomeConfig, HomeService } from "../home/homeService";
+import { VIEWER_TTL_MS, ViewerCache } from "../viewerCache";
 import { registerAttentionRoutes } from "./routes";
 
 // Each fake gh call is a node process: give a loaded machine time.
@@ -21,7 +22,10 @@ afterEach(async () => {
 	fx = undefined;
 });
 
-async function setup(): Promise<FastifyInstance> {
+async function setup(
+	opts: { clock?: { now: number }; viewers?: ViewerCache } = {},
+): Promise<FastifyInstance> {
+	const { clock, viewers } = opts;
 	fx = createHomeFixture({
 		user: { login: "bob" },
 		repos: {
@@ -47,6 +51,8 @@ async function setup(): Promise<FastifyInstance> {
 			update: async () => config,
 		},
 		started: { list: async () => [] },
+		...(clock ? { now: () => clock.now } : {}),
+		...(viewers ? { viewers } : {}),
 	});
 	app = Fastify();
 	await registerAttentionRoutes(app, home);
@@ -73,6 +79,59 @@ describe("/api/attention", () => {
 		expect(set.holders.map((h) => [h.login, h.kind])).toEqual([
 			["bob", "requested"],
 		]);
+	});
+
+	it("GET answers from old details at once while their read is held, marked refreshing; ?fresh=1 waits for that read (CAR-463)", async () => {
+		const clock = { now: Date.parse("2026-12-07T10:00:00Z") };
+		const a = await setup({ clock });
+		const get = (query = "") =>
+			a
+				.inject({ method: "GET", url: `/api/attention/acme/api/1${query}` })
+				.then((r) => r.json<PrAttention>());
+		const reads = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		// Nothing cached: waits for the read, never `refreshing`.
+		expect((await get()).refreshing).toBeUndefined();
+		expect(reads()).toBe(1);
+		// The agent memo's answer (acme/api never read in full), within its
+		// lifetime (FRESH_MS): as it is, no read.
+		expect((await get()).refreshing).toBeUndefined();
+		expect(reads()).toBe(1);
+		// Past it: old, so `refreshing`, read behind.
+		clock.now += 60_000;
+		fx?.scenario({
+			repos: {
+				"acme/api": {
+					prs: [
+						homePr({
+							repo: "acme/api",
+							number: 1,
+							author: "ann",
+							requested: ["carol"],
+						}),
+					],
+				},
+			},
+			hold: ["homePr:1"],
+		});
+		const old = await get();
+		expect(old.refreshing).toBe(true);
+		expect(old.holders.map((h) => h.login)).toEqual(["bob"]);
+		const fresh = get("?fresh=1");
+		if (fx) release(fx.path, "homePr:1");
+		const after = await fresh;
+		expect(after.refreshing).toBeUndefined();
+		expect(after.holders.map((h) => h.login)).toEqual(["carol"]);
+		// One read behind, shared by ?fresh=1.
+		expect(reads()).toBe(2);
+		// Cached now: as it is, no `refreshing`, no read.
+		const cached = await get();
+		expect(cached.refreshing).toBeUndefined();
+		expect(cached.holders.map((h) => h.login)).toEqual(["carol"]);
+		expect(reads()).toBe(2);
 	});
 
 	it("pass rejects an empty or oversized next, a bad entry or a bad PR, writing nothing", async () => {
@@ -128,6 +187,45 @@ describe("/api/attention", () => {
 			error: "Writing to GitHub is off when viewing as someone else",
 			code: "writes-off",
 		});
+		expect(fx?.current().requestWrites).toBeUndefined();
+	});
+
+	it("after a gh account switch, a line built for the last login known waits for the current one and is refused (CAR-462)", async () => {
+		// ann was the gh login; gh switched to bob, read again but held.
+		let now = 1_000;
+		let answer: (p: { login: string; avatarUrl: string }) => void = () => {};
+		let reads = 0;
+		const viewers = new ViewerCache({
+			now: () => now,
+			read: () => {
+				reads++;
+				if (reads === 1)
+					return Promise.resolve({ login: "ann", avatarUrl: "" });
+				return new Promise((resolve) => {
+					answer = resolve;
+				});
+			},
+		});
+		expect((await viewers.quick()).login).toBe("ann");
+		now += VIEWER_TTL_MS + 1;
+		const a = await setup({ viewers });
+		let done = false;
+		const res = pass(a, { next: ["carol"], viewer: "ann" }).then((r) => {
+			done = true;
+			return r;
+		});
+		// The gate itself asks for the current login (the second read; Home
+		// hasn't asked since), and it is held.
+		await vi.waitFor(() => expect(reads).toBe(2));
+		// Home's reads meanwhile answer from ann at once.
+		expect((await viewers.quick()).login).toBe("ann");
+		expect(reads).toBe(2);
+		expect(done).toBe(false);
+		expect(fx?.current().requestWrites).toBeUndefined();
+		answer({ login: "bob", avatarUrl: "" });
+		const answered = await res;
+		expect(answered.statusCode).toBe(403);
+		expect(answered.json()).toMatchObject({ code: "writes-off" });
 		expect(fx?.current().requestWrites).toBeUndefined();
 	});
 

@@ -8,6 +8,12 @@ import {
 	GitSlots,
 	type SlotStats,
 } from "./gitSlots.js";
+import {
+	AFTER_TRANSFER_STALL_MS,
+	firstErrorLine,
+	StderrReader,
+} from "./gitStderr.js";
+import { BoundedText, errorLine } from "./scrub.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, tracer } from "./trace.js";
 import {
@@ -21,7 +27,7 @@ export class GitError extends Error {}
 
 export interface RunGitOptions {
 	env?: Record<string, string>;
-	input?: string;
+	input?: string | Uint8Array;
 	/** Return "" instead of throwing when git exits non-zero. */
 	allowFailure?: boolean;
 	/** Kill git after this long; that counts as a failure. */
@@ -55,6 +61,15 @@ export interface RunGitOptions {
 	 * still runs.
 	 */
 	waitForExit?: boolean;
+	/**
+	 * Kill git once it has written nothing (stdout or stderr: a `--progress`
+	 * git's updates) for this long, however long it has run (CAR-447): a
+	 * stall, never a slow transfer that keeps going. A failure with
+	 * `stalled`, its tree killed as a timeout's. Its stderr comes without
+	 * its progress, and its span records the bytes received and, on a
+	 * failure or a stall, git's first error line (gitStderr.ts).
+	 */
+	stallMs?: number;
 }
 
 /**
@@ -210,6 +225,17 @@ export function killDetachedGits(): void {
 	else for (const child of detached) void killGroup(child);
 	detached.clear();
 }
+
+/**
+ * Another module's child spawned `detached` (gh's first clone): killed
+ * with its tree as a timed git is (killTree), and when crb exits.
+ */
+export const trackTree = (child: ChildProcess, at: number): void =>
+	trackDetached(child, at);
+
+/** Kills a trackTree child's tree: settles once nothing of it is left. */
+export const killTree = (child: ChildProcess): Promise<void> =>
+	killGroup(child);
 
 /** `at`: taken before the spawn, so a Windows sweep's window opens before
  * the first process of the tree (a low-priority git's wrapper) starts;
@@ -378,7 +404,12 @@ export interface GitResult {
 	stderr: string;
 	/** With `allowFailure`: its `timeoutMs` ran out and it was killed. */
 	timedOut?: true;
+	/** With `allowFailure`: it made no progress for `stallMs` and was killed. */
+	stalled?: true;
 }
+
+/** How a git that didn't run to the end ended, beyond its message. */
+type Ending = "timeout" | "stall" | undefined;
 
 /**
  * Runs git and reports its exit code with its output, for commands whose
@@ -393,13 +424,14 @@ export function runGitFull(
 	opts: RunGitOptions = {},
 ): Promise<GitResult> {
 	return new Promise((resolve, reject) => {
-		const fail = (message: string, timedOut = false) => {
+		const fail = (message: string, ending?: Ending) => {
 			if (opts.allowFailure) {
 				resolve({
 					code: -1,
 					stdout: Buffer.alloc(0),
 					stderr: message,
-					...(timedOut ? { timedOut: true as const } : {}),
+					...(ending === "timeout" ? { timedOut: true as const } : {}),
+					...(ending === "stall" ? { stalled: true as const } : {}),
 				});
 			} else reject(new GitError(message));
 		};
@@ -454,6 +486,30 @@ export function runGitFull(
 }
 
 /**
+ * How long a stall-watched git's output may still come after it exited
+ * before it settles from its exit code (startGit): what it started may
+ * hold its stderr open for ever, and a finished fetch is not a stall.
+ */
+export const EXIT_DRAIN_MS = 2000;
+
+/** Times a stall watch was (re)started: at its git's (or gh's) start and per output. */
+let stallWatchOutputs = 0;
+
+/**
+ * How many times stall watches were (re)started so far. Tests only: a
+ * test on a fake clock must know crb has read a remote's progress before
+ * it moves the clock, and nothing a caller sees says so (the watch is
+ * internal by design). Exported rather than a trace event: the stall
+ * tests run without a tracer.
+ */
+export const stallWatchCount = (): number => stallWatchOutputs;
+
+/** Counts a stall watch's (re)start elsewhere (gh's clone). */
+export const noteStallWatch = (): void => {
+	stallWatchOutputs++;
+};
+
+/**
  * Spawns the git runGitFull queued, once it holds a slot; `release` frees
  * it when git has exited (or could not start). Its timeout counts from
  * here, not from the queue.
@@ -464,7 +520,7 @@ function startGit(
 	opts: RunGitOptions,
 	resolve: (result: GitResult) => void,
 	reject: (error: unknown) => void,
-	fail: (message: string, timedOut?: boolean) => void,
+	fail: (message: string, ending?: Ending) => void,
 	release: () => void,
 	queuedMs: number,
 ): void {
@@ -474,6 +530,10 @@ function startGit(
 		return;
 	}
 	const name = `git ${gitCommand(args)}`;
+	// A timed or stall-watched git: its own process group, its tree killed.
+	const watched =
+		(opts.timeoutMs !== undefined || opts.stallMs !== undefined) &&
+		!opts.attached;
 	let endStep = () => {};
 	let span: ReturnType<typeof traced.start> | null = null;
 	let run: { command: string; args: string[]; env: NodeJS.ProcessEnv };
@@ -515,7 +575,7 @@ function startGit(
 			// children too (a credential helper, an alias, a remote helper).
 			// An untimed one stays in ours and goes with a Ctrl-C; a timed one
 			// is killed when crb exits (killDetachedGits).
-			detached: opts.timeoutMs !== undefined && !opts.attached,
+			detached: watched,
 			// Windows: a detached console child would get a window of its own.
 			windowsHide: true,
 		});
@@ -530,27 +590,46 @@ function startGit(
 	// whatever its pipes or its children still do.
 	child.once("exit", release);
 	child.once("error", release);
-	if (opts.timeoutMs !== undefined && !opts.attached)
-		trackDetached(child, spawnedAt);
+	if (watched) trackDetached(child, spawnedAt);
 	running.set(child, args);
 	child.on("close", () => running.delete(child));
 	child.on("error", () => running.delete(child));
 	const out: Buffer[] = [];
 	const err: Buffer[] = [];
-	// A timeout or an abort settles at once, without waiting for the
-	// pipes to close.
-	let timedOut = false;
-	const stop = (message: string, byTimer = false) => {
+	// A stall-watched git's stderr, its progress apart (gitStderr.ts).
+	const reader = opts.stallMs === undefined ? null : new StderrReader();
+	const progress = () => (reader?.bytes == null ? {} : { bytes: reader.bytes });
+	// Its stderr as crb reads it: without a watched git's progress, so its
+	// error line (firstErrorLine: scrub.ts's errorLine) is a message.
+	const stderrText = () =>
+		reader ? reader.text() : Buffer.concat(err).toString("utf8");
+	// A timeout, a stall or an abort settles at once, without waiting for
+	// the pipes to close.
+	let stopped = false;
+	// A stall-watched git that has exited: no stall any more, whatever
+	// still holds its stderr (EXIT_DRAIN_MS).
+	let exited = false;
+	let drain: ReturnType<typeof setTimeout> | undefined;
+	const stop = (message: string, ending?: Ending) => {
 		// Once: a timer and an abort (or a settled git) never kill twice.
-		if (timedOut) return;
-		timedOut = true;
+		if (stopped) return;
+		stopped = true;
 		clearTimeout(timer);
+		clearTimeout(stallTimer);
 		opts.signal?.removeEventListener("abort", onAbort);
 		endStep();
-		span?.end({ exit: "killed" }, message);
+		// What it printed before the kill says why it stalled.
+		span?.end(
+			{
+				exit: "killed",
+				...progress(),
+				...(ending === "stall" ? { stalled: true } : {}),
+				stderr: firstErrorLine(stderrText()),
+			},
+			message,
+		);
 		let swept = Promise.resolve();
-		if (opts.timeoutMs !== undefined && !opts.attached)
-			swept = killGroup(child);
+		if (watched) swept = killGroup(child);
 		else child.kill("SIGKILL");
 		child.stdout.destroy();
 		child.stderr.destroy();
@@ -563,36 +642,58 @@ function startGit(
 							child.once("error", () => r());
 						})
 					: Promise.resolve();
-			void Promise.all([exited, swept]).then(() => fail(message, byTimer));
-		} else fail(message, byTimer);
+			void Promise.all([exited, swept]).then(() => fail(message, ending));
+		} else fail(message, ending);
 	};
 	const timer =
 		opts.timeoutMs === undefined
 			? undefined
 			: setTimeout(
-					() => stop(`git timed out after ${opts.timeoutMs} ms`, true),
+					() => stop(`git timed out after ${opts.timeoutMs} ms`, "timeout"),
 					opts.timeoutMs,
 				);
+	// Restarted by everything git writes: only silence ends it. Once the
+	// transfer is done, the window is AFTER_TRANSFER_STALL_MS (gitStderr.ts).
+	let stallTimer: ReturnType<typeof setTimeout> | undefined;
+	const watchStall = () => {
+		if (opts.stallMs === undefined || stopped || exited) return;
+		stallWatchOutputs++;
+		clearTimeout(stallTimer);
+		const ms = reader?.transferDone ? AFTER_TRANSFER_STALL_MS : opts.stallMs;
+		stallTimer = setTimeout(
+			() => stop(`git made no progress for ${ms} ms`, "stall"),
+			ms,
+		);
+	};
+	watchStall();
 	const onAbort = () => stop("git was stopped");
 	opts.signal?.addEventListener("abort", onAbort, { once: true });
-	child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-	child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+	child.stdout.on("data", (chunk: Buffer) => {
+		out.push(chunk);
+		watchStall();
+	});
+	child.stderr.on("data", (chunk: Buffer) => {
+		if (reader) reader.push(chunk.toString("utf8"));
+		else err.push(chunk);
+		watchStall();
+	});
 	child.stdin.on("error", () => {});
 	child.on("error", (error) => {
 		endStep();
 		span?.end(undefined, error.message);
 		clearTimeout(timer);
+		clearTimeout(stallTimer);
 		opts.signal?.removeEventListener("abort", onAbort);
 		if (
 			run.command === "nice" &&
 			(error as NodeJS.ErrnoException).code === "ENOENT" &&
-			!timedOut
+			!stopped
 		) {
 			// No `nice` here: git at normal priority, as before CAR-353,
 			// rather than no maintenance at all.
 			niceMissing = true;
 			// Settled by the retry: the failed spawn's close says nothing.
-			timedOut = true;
+			stopped = true;
 			process.stderr.write(
 				"crb: no `nice` on PATH: maintenance's git runs at normal priority\n",
 			);
@@ -602,22 +703,44 @@ function startGit(
 		}
 		fail(error.message);
 	});
-	child.on("close", (code) => {
-		endStep();
-		span?.end({ exit: code ?? -1 });
+	// Settles from git's exit code: at its pipes' close, or (stall-watched)
+	// EXIT_DRAIN_MS after its exit when something it started (an ssh
+	// ControlPersist master, a credential daemon) still holds them open.
+	let finished = false;
+	const finish = (code: number | null) => {
 		clearTimeout(timer);
+		clearTimeout(stallTimer);
+		clearTimeout(drain);
 		opts.signal?.removeEventListener("abort", onAbort);
-		if (timedOut) {
-			// Already settled.
-		} else {
-			resolve({
-				// A signal kill reports no code; it is a failure like any other.
-				code: code ?? -1,
-				stdout: Buffer.concat(out),
-				stderr: Buffer.concat(err).toString("utf8"),
-			});
-		}
-	});
+		if (stopped || finished) return; // Already settled (and its span ended).
+		finished = true;
+		endStep();
+		const stderr = stderrText();
+		span?.end(
+			code === 0
+				? { exit: 0, ...progress() }
+				: { exit: code ?? -1, ...progress(), stderr: firstErrorLine(stderr) },
+		);
+		resolve({
+			// A signal kill reports no code; it is a failure like any other.
+			code: code ?? -1,
+			stdout: Buffer.concat(out),
+			stderr,
+		});
+	};
+	child.on("close", (code) => finish(code));
+	if (opts.stallMs !== undefined) {
+		child.once("exit", (code) => {
+			exited = true;
+			clearTimeout(stallTimer);
+			if (stopped) return;
+			drain = setTimeout(() => {
+				child.stdout.destroy();
+				child.stderr.destroy();
+				finish(code);
+			}, EXIT_DRAIN_MS);
+		});
+	}
 	child.stdin.end(opts.input ?? "");
 }
 
@@ -650,8 +773,9 @@ export function spawnGitStream(
 		if (ended) return;
 		ended = true;
 		endStep();
-		if (error === undefined) span?.end({ exit: exit ?? -1 });
-		else span?.end(undefined, error);
+		if (error !== undefined) span?.end(undefined, error);
+		else if (exit === 0) span?.end({ exit });
+		else span?.end({ exit: exit ?? -1, stderr: errorLine(stderr.text()) });
 	};
 	noteSpawn("git", args, name);
 	const child = spawn("git", ["-C", repoPath, ...args], {
@@ -674,20 +798,16 @@ export function spawnGitStream(
 		end(null, e.message);
 	});
 	const stdout = child.stdout;
-	const stderr: Buffer[] = [];
-	let errBytes = 0;
-	child.stderr.on("data", (c: Buffer) => {
-		if (errBytes < 4096) {
-			stderr.push(c);
-			errBytes += c.length;
-		}
-	});
+	// Its head and its tail: a late fatal: line after pages of warnings
+	// is still there.
+	const stderr = new BoundedText();
+	child.stderr.on("data", (c: Buffer) => stderr.push(c));
 	const exited = new Promise<number | string>((resolve) => {
 		child.once("close", (code) => resolve(code ?? -1));
 		child.once("error", (e) => resolve(e.message));
 	});
 	const failure = (code: number | string): GitError => {
-		const text = Buffer.concat(stderr).toString("utf8").trim();
+		const text = stderr.text().trim();
 		return new GitError(text || `git exited with code ${code}`);
 	};
 	let handedOver = false;

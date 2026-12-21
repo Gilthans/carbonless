@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prView, type Scenario } from "../../test/fake-gh/scenario";
+import {
+	letThrough,
+	prView,
+	release,
+	reviewThread,
+	type Scenario,
+} from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import {
@@ -487,6 +493,69 @@ describe("merging through the session (fake gh)", () => {
 		expect(reads() - before).toBe(1);
 		await Promise.all([session.mergeFacts(), session.mergeFacts(true)]);
 		expect(reads() - before).toBe(3);
+	});
+
+	it("a read asked once a thread's resolve landed never joins one that started before it (CAR-526)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		ready({ mergeRepo: { requiresConversationResolution: true } });
+		const sc = stored();
+		const thread = { ...reviewThread({ isResolved: false }), id: "RT_open" };
+		pr.scenario({
+			...sc,
+			prs: {
+				12: {
+					...(sc.prs[12] as NonNullable<Scenario["prs"][string]>),
+					graphql: { reviewThreads: [thread] },
+				},
+			},
+			hold: ["mergeFacts"],
+		});
+		const reads = () => (pr.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+		const before = reads();
+		// A read out at GitHub (a poll, a focus) while the thread is open.
+		const early = session.mergeFacts();
+		await vi.waitFor(() => expect(reads()).toBe(before + 1));
+		await session.setThreadResolved("RT_open", true);
+		letThrough(path, "mergeFacts");
+		// The page's read after the resolve: GitHub's answer since it.
+		expect((await session.mergeFacts()).offer).toBe("merge");
+		release(path, "mergeFacts");
+		expect((await early).offer).toBeNull();
+	});
+
+	it("a read asked once a verdict landed never joins one that started before it (CAR-526)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		// GitHub would merge it only once approved (a required review).
+		ready({}, { mergeStateStatus: "BLOCKED" });
+		pr.scenario({ ...stored(), hold: ["mergeFacts"] });
+		const reads = () => (pr.ghLog().match(/query PrMergeFacts/g) ?? []).length;
+		const before = reads();
+		// A read out at GitHub (a poll, a focus) before the approval.
+		const early = session.mergeFacts();
+		await vi.waitFor(() => expect(reads()).toBe(before + 1));
+		await session.submitVerdict({
+			clientId: "v526",
+			event: "APPROVE",
+			commit: pr.head(),
+			attemptedAt: new Date().toISOString(),
+			retry: false,
+		});
+		// GitHub has it now: the approval made it mergeable.
+		pr.scenario({
+			...stored(),
+			prs: {
+				12: {
+					...(stored().prs[12] as NonNullable<Scenario["prs"][string]>),
+					view: { ...stored().prs[12]?.view, mergeStateStatus: "CLEAN" },
+				},
+			},
+		});
+		letThrough(path, "mergeFacts");
+		// The page's read after the verdict: GitHub's answer since it.
+		expect((await session.mergeFacts()).offer).toBe("merge");
+		expect(reads()).toBe(before + 2);
+		release(path, "mergeFacts");
+		expect((await early).offer).toBeNull();
 	});
 
 	it("shows GitHub's own words for a refusal that only mentions a head", async () => {

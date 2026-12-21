@@ -2911,6 +2911,73 @@ describe("API", () => {
 			expect((await inject("/api/verdict?maxAge=0")).statusCode).toBe(502);
 		});
 
+		it("a reopening review answers its merge, verdict facts and glossary without its open; what changed since your verdict waits for it (CAR-546)", async () => {
+			await setup();
+			// As a restart does: the next request reopens the review, and its
+			// PR read is held, so the open waits.
+			await registry.reset();
+			await setup({ hold: ["prView"] });
+			let session: Promise<{ statusCode: number }> | null = null;
+			let withVerdict: Promise<{
+				statusCode: number;
+				json: () => unknown;
+			}> | null = null;
+			let sessionDone = false;
+			let verdictDone = false;
+			try {
+				// No verdict of yours: GitHub's facts at once, nothing since.
+				expect(await get("/api/verdict")).toMatchObject({
+					mergeStateStatus: "BLOCKED",
+					yourVerdict: null,
+					since: null,
+				});
+				expect((await get("/api/merge")).error).toBeUndefined();
+				expect(await get("/api/glossary")).toBeTruthy();
+				// A route without the option waits for the open.
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				// Your approval: what changed since it needs the open's patch sets.
+				await setup({ hold: ["prView"] }, {}, [
+					{
+						author: { login: "Octo_Cat" },
+						state: "APPROVED",
+						submittedAt: "2026-01-01T00:00:00Z",
+						body: "",
+						commit: { oid: pr.head() },
+					},
+				]);
+				const verdictReads = () =>
+					(pr.ghLog().match(/mergeStateStatus reviewDecision/g) ?? []).length;
+				const before = verdictReads();
+				withVerdict = inject("/api/verdict").then((res) => {
+					verdictDone = true;
+					return res;
+				});
+				// GitHub's part is read; the answer still waits for the open.
+				await expect.poll(verdictReads).toBeGreaterThan(before);
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(sessionDone).toBe(false);
+				expect(verdictDone).toBe(false);
+			} finally {
+				release(process.env.CRB_FAKE_GH ?? "", "prView");
+			}
+			expect((await session)?.statusCode).toBe(200);
+			const answered = await withVerdict;
+			expect(answered?.statusCode).toBe(200);
+			expect(answered?.json()).toMatchObject({
+				yourVerdict: { state: "APPROVED" },
+			});
+			// An unknown review: no reads to answer from, the open's 404.
+			const unknown = await app.inject({
+				method: "GET",
+				url: "/api/r/00000000000000000000000000/verdict",
+				headers: { host },
+			});
+			expect(unknown.statusCode).toBe(404);
+		});
+
 		it("POST 200: the review as GitHub recorded it, without the marker", async () => {
 			await setup();
 			const res = await post("/api/verdict", {
@@ -3500,15 +3567,13 @@ describe("API", () => {
 					},
 				},
 			});
-			// Asked another way than the open review was: read anew.
+			// Asked another way than the open review was: read anew. Merged,
+			// it opens all the same (CAR-527).
 			const merged = await post("/api/reviews", {
 				pr: "https://github.com/acme/widget/pull/12",
 			});
-			expect(merged.statusCode, merged.body).toBe(409);
-			expect(merged.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(merged.statusCode, merged.body).toBe(200);
+			expect(merged.json().id).toBe(id);
 		});
 
 		it("serves two reviews on one app, each by its id", async () => {
@@ -3533,7 +3598,7 @@ describe("API", () => {
 			expect(theirs.pinnedHead).toBe(pr.head());
 		});
 
-		it("a review its PR now refuses, reopened by id, is a 409 saying why", async () => {
+		it("a review whose PR merged since, reopened by id, opens with its ended state (CAR-527)", async () => {
 			await app.close();
 			await registry.closeAll();
 			pr.scenario({
@@ -3554,11 +3619,8 @@ describe("API", () => {
 			if (!address || typeof address === "string") throw new Error("no port");
 			host = `127.0.0.1:${address.port}`;
 			const res = await inject(r("/api/session"));
-			expect(res.statusCode).toBe(409);
-			expect(res.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.json().ended).toMatchObject({ state: "MERGED" });
 		});
 
 		it("refuses what another site's page sets off: /pr/..., /api/reviews and a review's writes", async () => {
@@ -3648,6 +3710,47 @@ describe("API", () => {
 			const pinned = await inject(`/pr/acme/widget/12?head=${pr.head()}`);
 			expect(pinned.statusCode).toBe(302);
 			expect(pinned.headers.location).not.toBe(`/r/${id}`);
+		});
+
+		it("every authorized API answer names the page build it serves now; none without a built page (CAR-544)", async () => {
+			const web = mkdtempSync(join(tmpdir(), "crb-web-"));
+			const page = (entry: string) =>
+				writeFileSync(
+					join(web, "index.html"),
+					`<html><head></head><body><script type="module" crossorigin src="${entry}"></script></body></html>`,
+				);
+			page("/assets/index-Ab12.js");
+			const built = await buildApp(registry, {
+				webRoot: web,
+				accessKey: "k3y",
+			});
+			const unbuilt = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				for (const url of ["/api/version?key=k3y", "/api/nope?key=k3y"]) {
+					const res = await built.inject({ url });
+					expect(res.headers["x-crb-page"], url).toBe("/assets/index-Ab12.js");
+				}
+				// Not to whoever lacks the key.
+				const refused = await built.inject({ url: "/api/version" });
+				expect([401, 403]).toContain(refused.statusCode);
+				expect(refused.headers["x-crb-page"]).toBeUndefined();
+				// The page itself carries none: it names its build in its script.
+				const html = await built.inject({ url: "/?key=k3y" });
+				expect(html.headers["x-crb-page"]).toBeUndefined();
+				// The dist rebuilt under the running server: the page it serves now.
+				page("/assets/index-NewBuild99.js");
+				const rebuilt = await built.inject({ url: "/api/version?key=k3y" });
+				expect(rebuilt.headers["x-crb-page"]).toBe(
+					"/assets/index-NewBuild99.js",
+				);
+				const res = await unbuilt.inject({ url: "/api/version?key=k3y" });
+				expect(res.statusCode).toBe(200);
+				expect(res.headers["x-crb-page"]).toBeUndefined();
+			} finally {
+				await built.close();
+				await unbuilt.close();
+				rmSync(web, { recursive: true, force: true });
+			}
 		});
 
 		it("GET /pr/... with the web UI answers the page at once; the page opens the review", async () => {
@@ -5641,10 +5744,15 @@ describe("tree route (CAR-268)", () => {
 
 describe("blob route streams (CAR-189)", () => {
 	const SIZE = 4_000_000;
+	// Binary to git, as a real PNG is (its IHDR length starts with NULs):
+	// filled with text bytes, git diffed the images as text, and the
+	// session's background headings run (snapshot.ts) read all of them
+	// into one ~30 MB buffer, sometimes while a test below measured
+	// buffers (CAR-522).
 	const sized = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-			Buffer.alloc(n - 8, 9),
+			Buffer.alloc(n - 8, 0),
 		]);
 	const big = sized(SIZE);
 	// Well past what the socket buffers (loopback autotunes to ~6 MB) can

@@ -1,3 +1,4 @@
+import { clusterLines } from "../../shared/clusterLines.js";
 import type { LineRanges } from "../../shared/lineRanges.js";
 import type { Snapshot } from "../../shared/types.js";
 import {
@@ -20,7 +21,6 @@ import {
 } from "./fold.js";
 import {
 	type CarryRule,
-	clusterLines,
 	contentHash,
 	fileText,
 	type LineMark,

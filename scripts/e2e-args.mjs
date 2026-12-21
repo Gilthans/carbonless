@@ -81,3 +81,31 @@ export function runsExtension(args, specs) {
 	const paths = specs ?? extensionSpecs();
 	return filters.some((f) => paths.some((p) => mayMatch(f, p)));
 }
+
+/**
+ * `--shard=i/n` (or `--shard i/n`) taken out of `args`: scripts/e2e.mjs
+ * passes it as $CRB_E2E_SHARD, which playwright.config.ts splits by
+ * measured time (scripts/e2e-shards.mjs), instead of Playwright's split
+ * by count. `shard` is undefined when there is none; the last one wins;
+ * a `--shard` with no value throws.
+ */
+export function takeShard(args) {
+	const rest = [];
+	let shard;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg.startsWith("--shard=")) shard = arg.slice(8);
+		else if (arg === "--shard") {
+			shard = args[++i];
+			// Playwright refuses a bare --shard; unsharded would run it all.
+			if (shard === undefined || shard.startsWith("-")) {
+				throw new Error("--shard takes a value: --shard=i/n");
+			}
+		} else {
+			rest.push(arg);
+			// An option's value is never a --shard.
+			if (TAKES_VALUE.has(arg) && i + 1 < args.length) rest.push(args[++i]);
+		}
+	}
+	return { args: rest, shard };
+}

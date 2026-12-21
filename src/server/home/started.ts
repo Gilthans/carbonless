@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Coverage } from "../../shared/home.js";
+import { shownCoverage } from "../../shared/progress.js";
 import type { Snapshot } from "../../shared/types.js";
 import { writeFileAtomic } from "../atomicFile.js";
 import { clonePath } from "../clone.js";
@@ -119,7 +120,8 @@ interface DiskEntry {
 	coverage: Coverage;
 }
 
-const UNITS = new Set<Coverage["unit"]>(["lines", "clusters", "files"]);
+/** A kept `clusters` coverage (before CAR-532) is a miss: counted again. */
+const UNITS = new Set<Coverage["unit"]>(["lines", "files"]);
 const count = (n: unknown): n is number =>
 	typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
@@ -221,27 +223,12 @@ function summaryEntry(id: string, value: unknown): SummaryEntry | null {
 	};
 }
 
-/**
- * The share a row shows: reviewed out of what isn't crossed off, in lines.
- * When the lines look finished but clusters without changed lines (renames,
- * mode changes) are left, clusters stand in, so nothing unreviewed looks
- * done (principle 2).
- */
+/** The share a row shows: lines, or files while only lineless changes are left (shownCoverage). */
 export function coverageOf(
 	snapshot: Snapshot,
 	progress: ReturnType<typeof foldProgress>,
 ): Coverage {
-	const { lines, clusters } = buildReviewView(snapshot, progress).progress;
-	const left = clusters.total - clusters.reviewed - clusters.crossedOff;
-	const lineTotal = lines.total - lines.crossedOff;
-	if (left > 0 && lines.reviewed >= lineTotal) {
-		return {
-			done: clusters.reviewed,
-			total: clusters.total - clusters.crossedOff,
-			unit: "clusters",
-		};
-	}
-	return { done: lines.reviewed, total: lineTotal, unit: "lines" };
+	return shownCoverage(buildReviewView(snapshot, progress).progress);
 }
 
 /** A count: the coverage, and the head of the patch set it's of. */

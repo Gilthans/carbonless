@@ -310,6 +310,14 @@ export interface ClusterView extends Cluster {
 	 * the same way; not re-marked by hand since.
 	 */
 	linesCarried?: { from: number; lines: LineRanges };
+	/**
+	 * Review Artifacts only (CAR-438; Files never sets it): the lines (by
+	 * line index; a file-level cluster's [[0, 1]]) whose mark was carried
+	 * from another version, reviewed or crossed off there (owner,
+	 * 2026-12-07). Never counted as marked: the cluster reads unreviewed
+	 * until the reviewer marks them again ("Inconclusive review", yellow).
+	 */
+	inconclusiveLines?: LineRanges;
 }
 
 export interface FileView extends Omit<FileSummary, "clusters"> {
@@ -1409,8 +1417,20 @@ export interface SessionInfo {
 		title: string;
 		url: string;
 	};
+	/**
+	 * The PR is merged or closed (GitHub's state, never history; as of a
+	 * cutoff it's open): when (`at`) and, merged, by whom (`by`), each null
+	 * when GitHub didn't say (CAR-527). Null while open.
+	 */
+	ended?: {
+		state: "MERGED" | "CLOSED";
+		at: string | null;
+		by: string | null;
+	} | null;
 	/** The reviewer's slug. */
 	viewer: string;
+	/** The reviewer's GitHub avatar (gh's login); "" when unknown. */
+	viewerAvatarUrl?: string;
 	/** Head of the snapshot being reviewed (the patch set's, once started). */
 	snapshotHead: string;
 	/**

@@ -1,5 +1,6 @@
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -25,6 +26,7 @@ import {
 	type UpdaterOptions,
 	updaterFor,
 } from "./updater";
+import { parseCrbTrace } from "./updateTrace";
 
 const BUILD = { version: "0.2.0", commit: "a".repeat(40) };
 /** A check's answer: `newer` offered, the running version withdrawn or not. */
@@ -65,6 +67,8 @@ afterEach(() => {
 
 function updater(over: Partial<UpdaterOptions> = {}) {
 	const exits: number[] = [];
+	/** What would run as the process exits (never this test worker's). */
+	const atExit: (() => void)[] = [];
 	const helpers: HelperConfig[] = [];
 	const checks: string[] = [];
 	const channels: string[] = [];
@@ -95,9 +99,10 @@ function updater(over: Partial<UpdaterOptions> = {}) {
 		exists: () => false,
 		serveLog: join(dir, "serve.log"),
 		graceMs: 10,
+		onProcessExit: (fn) => atExit.push(fn),
 		...over,
 	});
-	return { u, exits, helpers, checks, channels };
+	return { u, exits, helpers, checks, channels, atExit };
 }
 
 /** Waits for the check under way (start()'s), without starting another. */
@@ -919,6 +924,8 @@ describe("Updater", () => {
 				},
 				log: join(dir, "update.log"),
 				result: join(dir, "result.json"),
+				// Its steps, for the next crb's update trace (CAR-460).
+				trace: join(dir, "update-trace-helper.json"),
 			},
 		]);
 		// A second tab's click: the same update, nothing new started.
@@ -1076,6 +1083,116 @@ describe("Updater", () => {
 		expect(u.info().state).toBe("restarting");
 		expect(helpers).toEqual([]);
 		u.stop();
+	});
+
+	describe("the update's steps, left for the next crb's trace (CAR-460)", () => {
+		const traceFile = () => join(dir, "update-trace.json");
+		const readTrace = () =>
+			existsSync(traceFile())
+				? parseCrbTrace(readFileSync(traceFile(), "utf8"))
+				: null;
+
+		it("under a service manager: install, grace, drain written as it exits; shutdown and the exit once it has", async () => {
+			const { u, exits, atExit } = updater({
+				service: async () => ({ manager: "service", exitCode: 75 }),
+				run: async () => ({ code: 0, output: "added 1 package" }),
+			});
+			await u.start();
+			await settle(u);
+			await u.update("0.3.0");
+			await vi.waitFor(() => expect(exits).toEqual([75]));
+			const before = readTrace();
+			expect(before).toMatchObject({
+				from: "0.2.0",
+				to: "0.3.0",
+				how: "service",
+				manager: "service",
+			});
+			expect(before?.steps.map((s) => s.name)).toEqual([
+				"install",
+				"grace",
+				"drain",
+			]);
+			expect(before?.steps[0]?.attrs).toEqual({
+				"install.pm": "npm",
+				"install.exit_code": 0,
+			});
+			expect(before?.steps[2]?.attrs).toEqual({ "requests.in_flight": 0 });
+			expect(before?.exitMs).toBeUndefined();
+			// The process's exit: the shutdown step, and when it ended.
+			expect(atExit).toHaveLength(1);
+			atExit[0]?.();
+			const after = readTrace();
+			const steps = after?.steps ?? [];
+			expect(steps.map((s) => s.name)).toEqual([
+				"install",
+				"grace",
+				"drain",
+				"shutdown",
+			]);
+			expect(after?.exitMs).toBe(steps[3]?.endMs);
+			for (const [i, s] of steps.entries()) {
+				expect(s.endMs).toBeGreaterThanOrEqual(s.startMs);
+				if (i > 0)
+					expect(s.startMs).toBeGreaterThanOrEqual(steps[i - 1]?.endMs ?? 0);
+			}
+			u.stop();
+		});
+
+		it("with a helper: starting it is the first step", async () => {
+			const { u, exits } = updater();
+			await u.start();
+			await settle(u);
+			await u.update("0.3.0");
+			await vi.waitFor(() => expect(exits).toEqual([0]));
+			const t = readTrace();
+			expect(t).toMatchObject({ from: "0.2.0", to: "0.3.0", how: "helper" });
+			expect(t?.manager).toBeUndefined();
+			expect(t?.steps.map((s) => s.name)).toEqual([
+				"start helper",
+				"grace",
+				"drain",
+			]);
+			u.stop();
+		});
+
+		it("a failed install, or a helper that can't start: nothing written, no exit hook", async () => {
+			const failed = updater({
+				service: async () => ({ manager: "pm2", exitCode: 75 }),
+				run: async () => ({ code: 1, output: "E404" }),
+			});
+			await failed.u.start();
+			await settle(failed.u);
+			await failed.u.update("0.3.0");
+			await vi.waitFor(() => expect(failed.u.info().state).toBe("idle"));
+			failed.u.stop();
+			const broken = updater({
+				startHelper: async () => {
+					throw new Error("spawn EACCES");
+				},
+			});
+			await broken.u.start();
+			await settle(broken.u);
+			await expect(broken.u.update("0.3.0")).rejects.toThrow("EACCES");
+			broken.u.stop();
+			expect(existsSync(traceFile())).toBe(false);
+			expect([...failed.atExit, ...broken.atExit]).toEqual([]);
+		});
+
+		it("a trace that can't be written never stops the update", async () => {
+			// Its path is a directory: every write fails.
+			mkdirSync(traceFile());
+			const { u, exits, atExit } = updater({
+				service: async () => ({ manager: "service", exitCode: 75 }),
+				run: async () => ({ code: 0, output: "" }),
+			});
+			await u.start();
+			await settle(u);
+			await u.update("0.3.0");
+			await vi.waitFor(() => expect(exits).toEqual([75]));
+			expect(() => atExit[0]?.()).not.toThrow();
+			u.stop();
+		});
 	});
 
 	it("under a service manager, a failed install: still serving, the failure with the output's tail", async () => {

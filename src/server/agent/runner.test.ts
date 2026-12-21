@@ -1395,6 +1395,36 @@ describe("isCrbToolCall", () => {
 		for (const c of yes) expect(isCrbToolCall(c), JSON.stringify(c)).toBe(true);
 		for (const c of no) expect(isCrbToolCall(c), JSON.stringify(c)).toBe(false);
 	});
+
+	it("a tool with an underscore is crb's", () => {
+		const yes = [
+			{ title: "mcp__crb__create_book" },
+			{ title: "crb__file_entry" },
+			{ title: "use_book (crb MCP Server)" },
+			{
+				title: "anything",
+				_meta: { claudeCode: { toolName: "mcp__crb__unfile_entry" } },
+			},
+			{ name: "mcp__crb__use_book" },
+			{ title: "crb.create_book" },
+		];
+		for (const c of yes) expect(isCrbToolCall(c), JSON.stringify(c)).toBe(true);
+	});
+
+	it("another server's `create_book` is not", () => {
+		const no = [
+			{ title: "mcp__other__create_book" },
+			{ title: "other__create_book" },
+			{ title: "create_book (other MCP Server)" },
+			{ title: "create_book" },
+			// crb's server, but no tool of its: the name is matched whole.
+			{ title: "mcp__crb__create_books" },
+			{ title: "mcp__crb___create_book" },
+			{ title: "crb___file_entry" },
+			{ title: "mcp__crb__next__reply" },
+		];
+		for (const c of no) expect(isCrbToolCall(c), JSON.stringify(c)).toBe(false);
+	});
 });
 
 describe("AgentRunner: what reaches the prompt and the page", () => {

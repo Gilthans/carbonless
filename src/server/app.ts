@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 // Its types (reply.sendFile); the plugin itself loads only with a web root.
 import type {} from "@fastify/static";
@@ -23,6 +23,13 @@ import {
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
+import {
+	ARTIFACT_LIMITS,
+	artifactContentMatches,
+	artifactMediaTypeOf,
+	isArtifactMediaType,
+	isArtifactPath,
+} from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
 import type { MyBook } from "../shared/glossary.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
@@ -39,6 +46,7 @@ import {
 	mergeRequestProblem,
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -89,6 +97,11 @@ import {
 	UnknownAgentThreadError,
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
+import { MultipartError, parseMultipart } from "./artifacts/multipart.js";
+import {
+	ArtifactLimitError,
+	UnknownArtifactVersionError,
+} from "./artifacts/store.js";
 import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
@@ -135,6 +148,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "./registry.js";
+import type { ReopenReads } from "./reopenReads.js";
 import { parseMoveBody } from "./rereview/moveBody.js";
 import {
 	DeadMoveError,
@@ -151,6 +165,7 @@ import {
 	StaleSnapshotError,
 } from "./review/reviews.js";
 import {
+	NoArtifactsError,
 	type Session,
 	SessionClosedError,
 	UnknownReadError,
@@ -272,6 +287,28 @@ const sessionOf = (request: FastifyRequest): Session => {
 	if (!session) throw new Error("No review for this request");
 	return session;
 };
+
+/** A multipart body's framing and text fields, on top of its one file. */
+const MULTIPART_SLACK = 64 * 1024;
+
+/** An error answered with `status` (Fastify's own 4xx path). */
+const httpError = (status: number, message: string): Error =>
+	Object.assign(new Error(message), { statusCode: status });
+
+/**
+ * A review read served while its review reopens (CAR-546): the
+ * ReopenReads, and the open for what needs it after all.
+ */
+const reopenings = new WeakMap<
+	FastifyRequest,
+	{ reads: ReopenReads; session: Promise<Session> }
+>();
+
+/**
+ * A review route that answers a reopening review's request from its
+ * ReopenReads (registry.reopening) instead of waiting for the open.
+ */
+const REOPEN_READ = { config: { reopen: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -480,6 +517,16 @@ export async function buildApp(
 		// schema, not before crb listens (lazyCompilers.ts, CAR-433).
 		schemaController: { compilersFactory: lazyCompilers() },
 	});
+	// The artifact upload's body, whole (its route's bodyLimit stops it as
+	// it streams in); parsed by parseMultipart, which trusts nothing in it.
+	app.addContentTypeParser(
+		"multipart/form-data",
+		{
+			parseAs: "buffer",
+			bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK,
+		},
+		(_request, body, done) => done(null, body),
+	);
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
@@ -493,6 +540,19 @@ export async function buildApp(
 	 * and an immutable cache on a 200 or 304 only, an SVG's sandbox CSP.
 	 * HEAD reads no bytes.
 	 */
+	/**
+	 * The artifacts tab's files on the Files routes (CAR-438) have no
+	 * interdiff: its since view is a snapshot of its own (its revision).
+	 */
+	const noArtifactSince = (
+		request: FastifyRequest,
+		revision: string,
+		from: unknown,
+	) => {
+		if (from !== undefined && sessionOf(request).isArtifactRevision(revision)) {
+			throw new BadRequestError("The artifacts' files take no from");
+		}
+	};
 	const sendImage = async (
 		request: FastifyRequest,
 		reply: import("fastify").FastifyReply,
@@ -552,6 +612,26 @@ export async function buildApp(
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
 	});
+	// The page build this server serves, on every authorized API answer
+	// (CAR-544): a page of another build reloads rather than misread them.
+	// The index.html it serves now (read per request, as the page is): a
+	// dist rebuilt under a running server names its new page, so a page
+	// loaded from it is never refused, and an older one reloads into it.
+	if (options.webRoot) {
+		const entry = servedPageEntry(options.webRoot);
+		app.addHook("onSend", async (request, reply, payload) => {
+			const status = reply.statusCode;
+			if (
+				/^\/api(\/|\?|$)/.test(request.url) &&
+				status !== 401 &&
+				status !== 403
+			) {
+				const served = await entry();
+				if (served !== null) reply.header(PAGE_BUILD_HEADER, served);
+			}
+			return payload;
+		});
+	}
 	registerHostCheck(app, {
 		loopback: options.loopback ?? options.accessKey === null,
 		publicUrl: options.publicUrl,
@@ -640,6 +720,20 @@ export async function buildApp(
 			return reply
 				.status(404)
 				.send({ error: error.message, code: "no-glossary" });
+		}
+		if (error instanceof NoArtifactsError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-artifacts" });
+		}
+		if (
+			error instanceof ArtifactLimitError ||
+			error instanceof MultipartError
+		) {
+			return send(400, error.message);
+		}
+		if (error instanceof UnknownArtifactVersionError) {
+			return send(404, error.message);
 		}
 		if (error instanceof GlossaryLimitError) {
 			return reply
@@ -978,6 +1072,21 @@ export async function buildApp(
 			review.addHook<{ Params: { id: string } }>(
 				"preHandler",
 				async (request) => {
+					// A read that needs nothing of a reopening review's open
+					// answers without waiting for it (CAR-546).
+					const { reopen } = request.routeOptions.config as {
+						reopen?: boolean;
+					};
+					const opening = reopen
+						? registry.reopening(request.params.id)
+						: undefined;
+					const reads = opening ? await opening.reads : null;
+					if (opening && reads) {
+						// No pageSeen: a review still opening has no agent yet
+						// (its open starts it), so no page clock to restart.
+						reopenings.set(request, { reads, session: opening.session });
+						return;
+					}
 					sessions.set(request, await registry.get(request.params.id));
 					// The page is open: a spawned agent's idle clock restarts.
 					registry.pageSeen(request.params.id);
@@ -1109,6 +1218,7 @@ export async function buildApp(
 				if (indexes.length > HUNKS_BATCH) {
 					throw new BadRequestError(`At most ${HUNKS_BATCH} files a request`);
 				}
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunksBatch(
 						patchsetParam(from),
@@ -1127,6 +1237,7 @@ export async function buildApp(
 				const revision = revisionParam(request.query.revision);
 				const index = fileIndex(request.params.index);
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunks(
 						patchsetParam(from),
@@ -1162,6 +1273,7 @@ export async function buildApp(
 					if (sniff !== undefined && sniff !== "1") {
 						throw new BadRequestError("sniff must be 1");
 					}
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.blob(
 						revision,
@@ -1200,6 +1312,7 @@ export async function buildApp(
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const { from } = request.query;
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.treeBlob(
 						revision,
@@ -1236,6 +1349,7 @@ export async function buildApp(
 				// With `from=<n>`, the since view's: the interdiff's context
 				// (Session.interdiffContext), numbered as its hunks are.
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffContext(
 						patchsetParam(from),
@@ -1397,12 +1511,22 @@ export async function buildApp(
 			// What blocks the merge (read only when asked); `maxAge` as for the overview.
 			review.get<{ Querystring: { maxAge?: string } }>(
 				"/verdict",
-				(request) => {
+				REOPEN_READ,
+				async (request) => {
 					const { maxAge } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const opening = reopenings.get(request);
+					if (opening) {
+						// GitHub's facts now; what changed since your verdict
+						// needs the open's patch sets.
+						const facts = await opening.reads.verdict();
+						return facts.yourVerdict
+							? (await opening.session).withSince(facts)
+							: { ...facts, since: null };
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
@@ -1431,8 +1555,15 @@ export async function buildApp(
 			// The merge banner (CAR-454): what GitHub would let the viewer do
 			// now, one write on their click, and their choices on this repo.
 			// `fresh=1`: a new read (the first click's check), never a shared one.
-			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
-				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			review.get<{ Querystring: { fresh?: string } }>(
+				"/merge",
+				REOPEN_READ,
+				(request) => {
+					const fresh = request.query.fresh === "1";
+					const opening = reopenings.get(request);
+					if (opening) return opening.reads.merge(fresh);
+					return sessionOf(request).mergeFacts(fresh);
+				},
 			);
 			review.post("/merge", (request) => {
 				const problem = mergeRequestProblem(request.body);
@@ -1501,9 +1632,7 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", async (request) => ({
-				threads: await agentOf(request).threads(),
-			}));
+			review.get("/agent/threads", (request) => agentOf(request).threadsRead());
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(
@@ -1606,9 +1735,77 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
+			// The review artifacts tab (CAR-438): the viewer's own marks and
+			// uploads. An error is an error (never `files: []`); as of a cutoff or
+			// as someone else the tab reads (`writable: false`) and refuses writes.
+			// `since=<n>`: the since view from the viewer's patch set n, its own
+			// files, marks and progress (404 for no earlier patch set n).
+			review.get<{ Querystring: { since?: unknown } }>(
+				"/artifacts",
+				(request) =>
+					sessionOf(request).artifacts(sinceParam(request.query.since)),
+			);
+			review.post<{ Querystring: { since?: unknown } }>(
+				"/artifacts/states",
+				(request) => {
+					const since = sinceParam(request.query.since);
+					const { revision, changes } = parseStatesBody(request.body);
+					return sessionOf(request).setArtifactStates(revision, changes, since);
+				},
+			);
+			review.post(
+				"/artifacts",
+				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
+				async (request) => {
+					const session = sessionOf(request);
+					// Before anything the client sent is looked at.
+					if (!session.artifactStore) throw new NoArtifactsError();
+					const body = request.body;
+					if (!Buffer.isBuffer(body)) {
+						throw new BadRequestError("multipart/form-data expected");
+					}
+					const { fields, file } = parseMultipart(
+						request.headers["content-type"] ?? "",
+						body,
+					);
+					const side = fields.get("side");
+					if (side !== "base" && side !== "head") {
+						throw new BadRequestError("side must be base or head");
+					}
+					const path = fields.get("path");
+					if (!isArtifactPath(path)) {
+						throw new BadRequestError(`Unsafe artifact path: ${path}`);
+					}
+					if (!file) throw new BadRequestError("file is required");
+					if (file.content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+						throw httpError(413, "Too large");
+					}
+					// From the path's extension, then checked against the bytes.
+					const mediaType = artifactMediaTypeOf(path);
+					if (
+						!mediaType ||
+						!isArtifactMediaType(mediaType) ||
+						!artifactContentMatches(mediaType, file.content)
+					) {
+						throw httpError(415, "Not a file type artifacts take");
+					}
+					const commit = fields.get("commit");
+					return session.attachArtifact({
+						side,
+						path,
+						...(commit ? { commit } : {}),
+						content: file.content,
+						mediaType,
+					});
+				},
+			);
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			// Books (CAR-377): This review plus the user's books it uses.
-			review.get("/glossary", (request) => glossaryOf(request).read());
+			review.get("/glossary", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.glossary();
+				return glossaryOf(request).read();
+			});
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
@@ -1943,6 +2140,32 @@ export async function buildApp(
 	}
 
 	return app;
+}
+
+/**
+ * The entry of the page `webRoot` serves now (pageEntryOf); null without
+ * one. Read again only when its index.html changed (its mtime and size).
+ */
+function servedPageEntry(webRoot: string): () => Promise<string | null> {
+	const file = join(webRoot, "index.html");
+	let known: { stamp: string; entry: string | null } | null = null;
+	return async () => {
+		// One open file: its stat and its text are the same file's.
+		let handle: FileHandle | undefined;
+		try {
+			handle = await open(file, "r");
+			const { mtimeMs, size } = await handle.stat();
+			const stamp = `${mtimeMs} ${size}`;
+			if (known?.stamp !== stamp) {
+				known = { stamp, entry: pageEntryOf(await handle.readFile("utf8")) };
+			}
+			return known.entry;
+		} catch {
+			return null;
+		} finally {
+			await handle?.close().catch(() => {});
+		}
+	};
 }
 
 /** `/api/r/<id>`, before a review route's own path. */
@@ -2495,6 +2718,11 @@ function revisionParam(raw: unknown): string {
 		throw new BadRequestError("revision is required");
 	}
 	return raw;
+}
+
+/** An optional `since=<n>` (the artifacts tab's since view): absent, or a patch set number. */
+function sinceParam(raw: unknown): number | undefined {
+	return raw === undefined ? undefined : patchsetParam(raw);
 }
 
 function patchsetParam(raw: unknown): number {

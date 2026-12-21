@@ -13,11 +13,17 @@ import {
 	progress,
 	resetFile,
 } from "./files-ui";
-import { expect, installClock, type PrOptions, test } from "./fixtures";
+import {
+	expandFile,
+	expect,
+	installClock,
+	type PrOptions,
+	test,
+} from "./fixtures";
 
 /*
  * The marigold bloom (CAR-401): the reviewer's own mark finishing a file
- * opens a small one on its status icon; the mark that brings the review to
+ * opens a small one on its expand toggle; the mark that brings the review to
  * 100% opens a big one at the meter's end. Never on load or reload, never
  * with reduced motion. The page's clock is held over each mark (a bloom's
  * removal is a timer: nothing races it), then moved past the run (its CSS
@@ -83,7 +89,7 @@ async function settle(page: Page) {
 	}
 }
 
-test("a mark that finishes a file blooms on its status icon; the last one blooms the review; neither on reload", async ({
+test("a mark that finishes a file blooms on its toggle; the last one blooms the review; neither on reload", async ({
 	page,
 	pr,
 	startCrb,
@@ -188,8 +194,7 @@ const movingFixture: PrOptions = {
 /** Opens a.ts (if it isn't) and scrolls its lines into the page, as a reader would. */
 async function readFirstFile(page: Page) {
 	const first = fileSection(page, "src/a.ts");
-	const expand = first.getByRole("button", { name: "Expand file" });
-	if ((await expand.count()) > 0) await expand.click();
+	await expandFile(first);
 	await expect(first.getByTestId("diff-line").first()).toBeVisible();
 	return first;
 }

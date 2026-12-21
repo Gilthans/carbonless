@@ -504,6 +504,15 @@ describe("applyVerdict: a comment over a standing opinion", () => {
 			}
 		).reviews.find((r) => r.you);
 
+	it("asks GitHub's merge facts again: a review can unblock the merge (CAR-526)", async () => {
+		const client = setup();
+		client.setQueryData(["merge"], null);
+		applyVerdict(client, comment({}));
+		await vi.waitFor(() =>
+			expect(client.getQueryState(["merge"])?.isInvalidated).toBe(true),
+		);
+	});
+
 	it("withdrawn: reads as commented, no opinion left", () => {
 		const client = setup();
 		applyVerdict(client, comment({ dismissed: "CHANGES_REQUESTED" }));

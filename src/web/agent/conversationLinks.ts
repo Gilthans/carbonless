@@ -86,8 +86,9 @@ export function conversationSearch(
 		patchsets,
 	);
 	if (!found) return null;
-	// The range's first line is where it lands; a file's has no line.
-	const { line: _l, side: _s, ...where } = found;
+	// The range's first line is where it lands (alone: the card marks its
+	// range); a file's has no line.
+	const { line: _l, side: _s, end: _e, ...where } = found;
 	const side = a.subject === "file" ? undefined : a.side;
 	return {
 		to: "/r/$id/files",

@@ -53,6 +53,11 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// Review chapters (CAR-536): the store, the fold and the agent's tools.
+	[
+		/^src\/server\/chapters\/|^src\/server\/mcp\/chaptersTools\.ts$|^e2e\/chapters-agent\.spec\.ts$/,
+		["chapters-agent"],
+	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -94,6 +99,11 @@ const E2E_MAP = [
 	[
 		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
 		["rendered-selection"],
+	],
+	// A page of another build than its server's reloads (CAR-544).
+	[
+		/^src\/web\/stalePage\.ts$|^src\/shared\/pageBuild\.ts$/,
+		["home", "update"],
 	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
@@ -146,6 +156,20 @@ const E2E_MAP = [
 	[
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
 		["glossary", "glossary-books"],
+	],
+	// Review artifacts (CAR-438): the store, the carry rule, the synthetic
+	// snapshot and its marks, the shared types and the agent's tools; the
+	// spec is its own. Artifacts are files of Files changed (a pseudo-folder
+	// first in its tree, one progress bar): its page, tree, file, body,
+	// chips, marks and selection bar, and the session's revision routes
+	// that serve them, run the spec too.
+	[
+		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
+		["artifacts"],
+	],
+	[
+		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
+		["artifacts"],
 	],
 	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
 	[
@@ -310,7 +334,7 @@ const E2E_MAP = [
 		["refused-writes"],
 	],
 	[
-		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
+		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites|PatchsetGraph)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
 		["verdict"],
 	],
 	// The verdict and the since view follow Ignore whitespace (CAR-184).
@@ -411,6 +435,8 @@ const E2E_MAP = [
 	[/^test\/methodology-fixture\.ts$/, ["methodology"]],
 	// Only src/cli.test.ts preloads it.
 	[/^test\/module-log\.mjs$/, []],
+	// The CPU-ratio helpers: unit tests' alone.
+	[/^test\/cpu\.ts$/, []],
 	[/^e2e\/files-ui\.ts$/, ["files", "sticky", "mobile", "gutter-pin"]],
 	[
 		/^e2e\/agent-ui\.ts$/,

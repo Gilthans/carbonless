@@ -25,7 +25,7 @@ import {
 	spanOfDraft,
 	targetOf,
 } from "../threads/newThreads";
-import { Avatar, usePerson } from "../threads/people";
+import { usePerson, ViewerAvatar } from "../threads/people";
 import { useThreadWriter } from "../threads/threadWrites";
 import { askAgent, dropAgentWrite, useAgentWrites } from "./agentWrites";
 import {
@@ -236,7 +236,7 @@ export function AgentComposer(props: {
 						className="min-w-0 space-y-1"
 					>
 						<div className="flex min-h-5 items-center gap-x-1.5 px-0.5 text-xs text-muted">
-							<Avatar login={viewer ?? "you"} url="" />
+							<ViewerAvatar />
 							<span className="font-semibold text-ink-soft">
 								{viewer ?? "you"}
 							</span>

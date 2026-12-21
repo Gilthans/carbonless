@@ -25,10 +25,13 @@ import type {
 	TimelineView,
 } from "../shared/types";
 import { COMPACT_RAMP, compactNumberHideClass, compactProgress } from "./App";
+import { StalePageError } from "./api";
+import { response as artifactsResponse } from "./artifacts/fixture";
 import { resetShowInvisibles, setShowInvisibles } from "./code/Invisibles";
 import { findFloat, findState } from "./files/find/findState";
 import { FilesPage } from "./pages";
 import { createAppRouter } from "./router";
+import { resetPageStale, staleGuardFetch } from "./stalePage";
 import { draftsFor } from "./threads/drafts";
 
 const info: SessionInfo = {
@@ -242,7 +245,12 @@ function mockApi(routes: Routes) {
 	const fetchMock = vi.fn(
 		async (input: RequestInfo | URL, _init?: RequestInit) => {
 			const path = apiPath(input);
-			const route = routes[path];
+			// The review's artifacts (CAR-438): none unless a test says.
+			const route =
+				routes[path] ??
+				(path === "/api/artifacts"
+					? { status: 200, body: artifactsResponse() }
+					: undefined);
 			if (!route) return new Response("{}", { status: 404 });
 			if (route.body === NEVER) return new Promise<Response>(() => {});
 			// Held (test/loading.ts): answered when the test lets it go.
@@ -434,23 +442,68 @@ describe("App", () => {
 		);
 	});
 
-	it("a review its PR now refuses says why, with the way Home", async () => {
+	it("a review the server refuses says why, with the way Home", async () => {
 		renderApp({
 			"/api/session": {
 				status: 409,
 				body: {
-					error: "PR acme/widget#12 is already merged; nothing to review",
+					error: "PR acme/widget#12 not found on GitHub",
 					code: "refused",
 				},
 			},
 		});
 		expect(await screen.findByTestId("not-found")).toHaveTextContent(
-			"PR acme/widget#12 is already merged; nothing to review",
+			"PR acme/widget#12 not found on GitHub",
 		);
 		expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
 			"href",
 			"/",
 		);
+	});
+
+	it("a session read answered by another build keeps the review shown, never the not-found page (CAR-544)", async () => {
+		const { client } = renderApp();
+		await screen.findByRole("region", { name: "What it does" });
+		// The server now serves another build (an update this tab missed);
+		// the page's guard (stalePage.ts) holds its answers back. A mark or
+		// a post refetches the session while the Reload toast waits.
+		const served = fetchMock;
+		const guarded = staleGuardFetch(
+			async (input, init) => {
+				const answer = await served(input, init);
+				const headers = new Headers(answer.headers);
+				headers.set("x-crb-page", "/assets/index-new.js");
+				return new Response(await answer.text(), {
+					status: answer.status,
+					headers,
+				});
+			},
+			"/assets/index-old.js",
+			() => null,
+		);
+		vi.stubGlobal("fetch", guarded);
+		const location = Object.getOwnPropertyDescriptor(window, "location");
+		const reload = vi.fn();
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...window.location, reload },
+		});
+		try {
+			await act(() => client.refetchQueries({ queryKey: ["session"] }));
+			expect(client.getQueryState(["session"])?.error).toBeInstanceOf(
+				StalePageError,
+			);
+			expect(screen.queryByTestId("not-found")).toBeNull();
+			expect(
+				screen.getByRole("region", { name: "What it does" }),
+			).toBeInTheDocument();
+			// Nothing unsaved: the page reloads into the server's build.
+			await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+		} finally {
+			if (location) Object.defineProperty(window, "location", location);
+			resetPageStale();
+			sessionStorage.clear();
+		}
 	});
 
 	it("still asks before leaving with a draft storage can't keep once Home shows", async () => {
@@ -757,13 +810,16 @@ describe("App", () => {
 				},
 				get body() {
 					return failed
-						? { error: "GitHub didn't send the PR within 5 min; try again" }
+						? {
+								error:
+									"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
+							}
 						: session.response;
 				},
 			},
 		});
 		expect(await screen.findByRole("alert")).toHaveTextContent(
-			"GitHub didn't send the PR within 5 min; try again",
+			"GitHub stopped sending the PR (nothing for 30 s, twice); try again",
 		);
 		// The pages mounting meanwhile don't ask again: only Retry does.
 		await filesPageLoaded();
@@ -782,7 +838,7 @@ describe("App", () => {
 		const kept = screen.getByTestId("header-error").firstElementChild;
 		expect(kept).toHaveClass("invisible");
 		expect(kept).toHaveAttribute("aria-hidden", "true");
-		expect(kept).toHaveTextContent("GitHub didn't send the PR");
+		expect(kept).toHaveTextContent("GitHub stopped sending the PR");
 		await expectLoadingThen({
 			loading: () => screen.queryByRole("status", { name: "Loading the PR" }),
 			empty: [
@@ -1047,7 +1103,7 @@ describe("OverviewPage", () => {
 			you: true,
 		};
 		// The Review files button shows progress once the review data is in.
-		const reviewLoaded = () => screen.findByText(/clusters ·/);
+		const reviewLoaded = () => screen.findByText(/lines ·/);
 		const line = async () => {
 			const who = await screen.findByRole("region", { name: "Who's on it" });
 			const p = who.querySelector("p");
@@ -1249,6 +1305,27 @@ describe("OverviewPage", () => {
 				.getAllByRole("listitem")
 				.map((li) => li.textContent),
 		).toEqual(["Conflicts unknown", "No checks"]);
+	});
+
+	it("shows no conflicts chip on a merged or closed PR (GitHub's state)", async () => {
+		for (const [state, mergeable] of [
+			["MERGED", "UNKNOWN"],
+			["MERGED", "MERGEABLE"],
+			["CLOSED", "UNKNOWN"],
+			["CLOSED", "CONFLICTING"],
+		] as const) {
+			renderApp({
+				"/api/overview": ok({ ...overview, state, mergeable, checks: [] }),
+			});
+			const ready = await screen.findByRole("region", { name: "Is it ready" });
+			expect(
+				within(within(ready).getByRole("list", { name: "Readiness" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+				`${state} ${mergeable}`,
+			).toEqual(["No checks"]);
+			cleanup();
+		}
 	});
 
 	it("explains a chip in a tooltip on focus", async () => {
@@ -2345,7 +2422,7 @@ describe("OverviewPage", () => {
 		expect(screen.queryByTestId("as-of")).toBeNull();
 	});
 
-	it("while review progress loads, the Review files button spins, never 0 clusters", async () => {
+	it("while review progress loads, the Review files button spins, never 0 lines", async () => {
 		const progress = heldJson();
 		renderApp({ "/api/review": { status: 200, body: progress.response } });
 		const link = await screen.findByRole("link", { name: /Review files/ });
@@ -2353,18 +2430,38 @@ describe("OverviewPage", () => {
 			loading: () =>
 				screen.queryByRole("status", { name: "Loading review progress" }),
 			empty: [
-				() => within(link).queryByText(/clusters/),
+				() => within(link).queryByText(/lines/),
 				() => screen.queryByText("Loading progress…"),
 			],
 			release: () => progress.release(review),
-			result: () => within(link).queryByText("2 / 5 clusters · 40%"),
+			result: () => within(link).queryByText("10 / 38 lines · 26%"),
 		});
+	});
+
+	it("counts files on the Review files button while every line is reviewed but a rename is left: never 100% (CAR-532)", async () => {
+		renderApp({
+			"/api/review": {
+				status: 200,
+				body: {
+					...review,
+					progress: {
+						clusters: counts(2, 1, 0),
+						lines: counts(5, 5, 0),
+						files: { ...counts(2, 1, 0), done: 1 },
+					},
+				},
+			},
+		});
+		const link = await screen.findByRole("link", { name: /Review files/ });
+		expect(
+			await within(link).findByText("1 / 2 files · 50%"),
+		).toBeInTheDocument();
 	});
 
 	it("shows review progress on the Review files button", async () => {
 		renderApp();
 		const link = await screen.findByRole("link", { name: /Review files/ });
-		expect(await within(link).findByText(/2 \/ 5/)).toBeInTheDocument();
+		expect(await within(link).findByText(/10 \/ 38/)).toBeInTheDocument();
 		expect(link).toHaveAttribute("href", `/r/${ID}/files`);
 	});
 });

@@ -1476,7 +1476,7 @@ describe("Comment on file", () => {
 				<FileDiff
 					file={file(over)}
 					revision="r1"
-					unit="clusters"
+					unit="lines"
 					threads={threads}
 					expanded={opts.expanded === undefined ? undefined : expanded}
 					onExpandedChange={(next) => {
@@ -1865,7 +1865,7 @@ describe("Comment on file", () => {
 		);
 		render(
 			<QueryClientProvider client={client}>
-				<FileDiff file={file()} revision="r1" unit="clusters" />
+				<FileDiff file={file()} revision="r1" unit="lines" />
 			</QueryClientProvider>,
 		);
 		expect(await screen.findByRole("textbox", { name: "Comment" })).toHaveValue(

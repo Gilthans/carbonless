@@ -7,7 +7,8 @@ import { runGit } from "./git.js";
  * The credential helper (`gh auth git-credential`) costs a 401 round trip
  * and two gh processes (get, then store) on every fetch of a private repo:
  * ~1 s on Linux, more on Windows. Instead the token is read once
- * (`gh auth token`, again after TOKEN_TTL_MS or a failed fetch) and handed
+ * (`gh auth token`, again after a failed fetch, and beside a fetch once
+ * TOKEN_TTL_MS old) and handed
  * to git as an Authorization header scoped to the remote's host, through
  * git's environment (GIT_CONFIG_COUNT, git 2.31+; older git ignores it and
  * falls back to the helper): never on a command line.
@@ -19,8 +20,14 @@ const TOKEN_TTL_MS = 10 * 60_000;
 /** Each clone's https origin host, once read (by clone path). */
 const hosts = new Map<string, string | null>();
 
-/** Each host's token, as read at `at` (null: gh gave none). */
-const tokens = new Map<string, { at: number; token: Promise<string | null> }>();
+/**
+ * Each host's token, as read at `at` (null: gh gave none); `value` once
+ * it is in.
+ */
+const tokens = new Map<
+	string,
+	{ at: number; token: Promise<string | null>; value?: string | null }
+>();
 
 /** GitHub's tokens (`gho_…`, `ghp_…`, `github_pat_…`): nothing that could break a header. */
 const TOKEN = /^[A-Za-z0-9_.-]{1,255}$/;
@@ -68,8 +75,26 @@ function tokenFor(host: string): Promise<string | null> {
 		},
 		() => null,
 	);
-	tokens.set(host, { at: now, token });
-	return token;
+	const entry: {
+		at: number;
+		token: Promise<string | null>;
+		value?: string | null;
+	} = {
+		at: now,
+		token,
+	};
+	void token.then((value) => {
+		entry.value = value;
+	});
+	tokens.set(host, entry);
+	// Past its TTL, a token read last still serves this fetch, the new one
+	// read beside it for the next (CAR-459): no fetch waits on gh but a
+	// server's first. One GitHub refuses sends its fetch through the
+	// helper and is read anew (forgetFetchToken). When gh gave none (or
+	// hasn't answered yet), this fetch waits for the new read.
+	return typeof cached?.value === "string"
+		? Promise.resolve(cached.value)
+		: token;
 }
 
 /**

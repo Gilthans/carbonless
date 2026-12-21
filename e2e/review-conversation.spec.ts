@@ -21,11 +21,17 @@ import {
 } from "./agent-ui";
 import {
 	expectNoPageOverflow,
+	fileAction,
 	marksReady,
 	marksStored,
 	openFiles,
+	passLanding,
 	progress,
 } from "./files-ui";
+import { installClock, reviewPage } from "./fixtures";
+
+/** crb's git (a new head, the since view) on a loaded machine. */
+const GIT_WAIT = { timeout: 30_000 };
 
 // Its own crb serve: the agent config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -432,6 +438,99 @@ test("a code link in an answer goes to the line: the drawer stays on a desktop, 
 	}
 });
 
+test("a code link to a range lands with every line of it highlighted, and only those (CAR-126)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	// A push and the since view's git (GIT_WAIT) on a loaded machine.
+	test.setTimeout(120_000);
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: {
+			agent: AGENT,
+			answers: [{ text: `The change is ${CALC}:2-4.` }],
+		},
+	});
+	// The landed tint fades on a timer: the page's clock holds it.
+	await installClock(page);
+	await page.goto(s.url);
+	await chip(page).click();
+	await send(page, "Where is the change?", isMobile);
+	const link = reviewDrawer(page).getByTestId("agent-code-link");
+	await expect(link).toHaveText(`${CALC}:2-4`);
+	await link.click();
+	await expect(page).toHaveURL(/\/files\?/);
+	const url = new URL(page.url());
+	expect(url.searchParams.get("line")).toBe("2");
+	expect(url.searchParams.get("end")).toBe("4");
+	const section = page.locator(`[data-path="${CALC}"]`);
+	const row = (side: "old" | "new", n: number) =>
+		section.locator(`tr[data-testid="diff-line"][data-${side}-no="${n}"]`);
+	// New lines 2 to 4, and the removed old line 3 between them.
+	const range = [row("new", 2), row("old", 3), row("new", 3), row("new", 4)];
+	for (const r of range) {
+		await expect(r).toHaveAttribute("data-landed", "true");
+	}
+	await expect(section.locator("tr[data-landed]")).toHaveCount(4);
+	await expect(row("new", 1)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 5)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 2)).toBeInViewport();
+	// The tint fades as a line's does; the range stays picked (CAR-449).
+	await passLanding(page);
+	await expect(section.locator("tr[data-landed]")).toHaveCount(0);
+	for (const r of range) {
+		await expect(r).toHaveAttribute("data-picked", "true");
+	}
+	await expect(row("new", 1)).not.toHaveAttribute("data-picked");
+	await expect(row("new", 5)).not.toHaveAttribute("data-picked");
+
+	// The since view too: a range there, as its address names it (the link's
+	// search, with the view's comparison), lands on every row of it.
+	await fileAction(section, "Mark remaining reviewed");
+	await marksStored(page);
+	p.moveHead({
+		message: "PS2",
+		files: {
+			// PS1's lines (agent-ui.ts fixture), lines 5 and 6 changed.
+			[CALC]: `${Array.from({ length: 12 }, (_, i) =>
+				i === 2
+					? "export const total = v1 + v2;"
+					: i === 4 || i === 5
+						? `export const w${i + 1} = ${i + 1};`
+						: `export const v${i + 1} = ${i + 1};`,
+			).join("\n")}\n`,
+		},
+	});
+	await page.reload();
+	await page
+		.getByTestId("head-toast")
+		.getByRole("button", { name: "View" })
+		.click(GIT_WAIT);
+	await expect(
+		section
+			.locator('[data-testid="since-chips"] [data-testid="kind-chip"]')
+			.first(),
+	).toBeVisible(GIT_WAIT);
+	const at = new URL(page.url()).searchParams;
+	const view = new URLSearchParams(
+		[...at].filter(([k]) => ["ps", "head", "from"].includes(k)),
+	);
+	expect([...view.keys()].length).toBeGreaterThan(0);
+	view.set("path", CALC);
+	view.set("line", "5");
+	view.set("side", "RIGHT");
+	view.set("end", "6");
+	await page.goto(reviewPage(s.url, "files", `?${view}`));
+	// The new lines 5 and 6 (their removed lines come before them).
+	await expect(row("new", 5)).toHaveAttribute("data-landed", "true", GIT_WAIT);
+	await expect(row("new", 6)).toHaveAttribute("data-landed", "true");
+	await expect(section.locator("tr[data-landed]")).toHaveCount(2);
+	await expect(row("new", 4)).not.toHaveAttribute("data-landed");
+	await expect(row("new", 7)).not.toHaveAttribute("data-landed");
+});
+
 test("the agent cites a conversation it opened: tapping the cite lands on it (desktop: drawer open; phone: closed)", async ({
 	page,
 	pr,
@@ -703,7 +802,14 @@ test("at 700px a toast ends left of the overlaid drawer", async ({
 	const s = await agentCrb({
 		scenario: { agent: AGENT, answers: [{ text: "ok" }] },
 	});
+	// The page's first head check answers from crb's open (HEAD_REUSE_MS),
+	// the head before the push: spent before it, or the reload's check gets
+	// it and the next one is minutes away (CAR-551).
+	const checked = page.waitForResponse(
+		(r) => new URL(r.url()).pathname.endsWith("/head") && r.ok(),
+	);
 	await page.goto(s.url);
+	await checked;
 	// New commits: the head toast (bottom left).
 	p.moveHead({ message: "more", files: { [CALC]: "export const v1 = 1;\n" } });
 	await page.reload();

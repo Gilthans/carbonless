@@ -41,10 +41,14 @@ const ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 /** A GitHub review thread's node id (e.g. `PRRT_kwDO…`). */
 const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
+/** The highest line number a link may name (no file has more). */
+export const MAX_LINE = 10_000_000;
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;
-	return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined;
+	return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= MAX_LINE
+		? n
+		: undefined;
 }
 
 /** Untrusted URL params to FilesSearch; anything odd is dropped. */
@@ -56,9 +60,17 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	if (raw.side === "LEFT" || raw.side === "RIGHT") out.side = raw.side;
 	const end = positive(raw.end);
 	if (line !== undefined && end !== undefined) {
-		out.end = end;
-		if (raw.endSide === "LEFT" || raw.endSide === "RIGHT") {
-			out.endSide = raw.endSide;
+		const endSide =
+			raw.endSide === "LEFT" || raw.endSide === "RIGHT"
+				? raw.endSide
+				: undefined;
+		// On one side, a range runs down (across sides the numbers don't
+		// compare: the view's order decides). Any length: the landing looks
+		// its lines up in the rows the view has (DiffBody.tsx shownRow).
+		const oneSide = (endSide ?? out.side ?? "RIGHT") === (out.side ?? "RIGHT");
+		if (!oneSide || end >= line) {
+			out.end = end;
+			if (endSide) out.endSide = endSide;
 		}
 	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {
@@ -179,11 +191,12 @@ export function earlierRow(
 }
 
 /**
- * Where a landing goes: a file of the diff (landingFile); else, for a
- * link with no line (Used in's row, CAR-382), a since view's gone file,
- * opened at its top; else nowhere (the "not in this diff" hint). A thread
- * or agent link with a line to a gone file keeps the hint: its rows
- * aren't numbered for a landing. `wait`: the since view's answer, which
+ * Where a landing goes: a file of the diff (landingFile); else a since
+ * view's gone file, opened to land on the line as any file's (CAR-515:
+ * its rows are numbered as the since view numbers any file's, so
+ * landingRow and earlierRow find them), or at its top for a link with no
+ * line (Used in's row of a line no landing reaches, CAR-382); else nowhere
+ * (the "not in this diff" hint). `wait`: the since view's answer, which
  * says which files are gone, is on its way and could change that.
  */
 export function landingTarget(
@@ -193,11 +206,27 @@ export function landingTarget(
 	sinceWaiting: boolean,
 ):
 	| { wait: true }
-	| { wait?: false; file?: FileView; gone?: { index: number } } {
+	| {
+			wait?: false;
+			file?: FileView;
+			gone?: { index: number; path: string };
+	  } {
 	const file = landingFile(files, search);
 	if (file) return { file };
-	if (search.line !== undefined) return {};
 	const goneFile = gone.find((g) => g.path === search.path);
 	if (goneFile) return { gone: goneFile };
 	return sinceWaiting ? { wait: true } : {};
+}
+
+/**
+ * A landing waits for the since view's answer (which says which files are
+ * gone) only while that answer is asked and not in: a since view that
+ * asks nothing (no viewed snapshot, or a base past it) never answers, and
+ * its links give their hint at once.
+ */
+export function sinceWaiting(view: {
+	since: number | null;
+	pending: boolean;
+}): boolean {
+	return view.since !== null && view.pending;
 }

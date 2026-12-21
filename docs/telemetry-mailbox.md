@@ -29,21 +29,34 @@ Under `devices/<device>/` on the branch `device/<device>`:
   `serve.log`, so no line is sent twice (and `serve.log` keeps what only it
   catches, like a crash's last words).
 - `state.json`: crb's version and commit, OS and arch, node and git
-  versions, the server's pid and uptime, the config, the trace directory's
-  size, and for each clone in crb's cache: owner/repo, its objects' size
+  versions, the server's pid and uptime, memory (the pushing process's
+  `process.rssBytes` and `heapUsedBytes`: crb serve's on its timer, the
+  CLI's on `crb telemetry send`; the machine's `os.freeMemBytes`, what the
+  OS calls available, and `totalMemBytes`; Windows' commit charge isn't
+  recorded, Node has no cheap way to read it), the config, the trace
+  directory's size, and for each clone in crb's cache: owner/repo, its objects' size
   (null when git couldn't measure it) and `git count-objects -v`, refs
   under `refs/crb/` and reviews. All read
   through git, never git's own files (CAR-326), so there's no "last fetch"
   time (git has no command for it).
-- `state-history.jsonl`: a short line per push (version, uptime, trace and
-  clone sizes), the last 7 days.
+- `state-history.jsonl`: a short line per push (version, uptime, memory:
+  `rssBytes`, `heapUsedBytes`, `freeMemBytes`; trace and clone sizes), the
+  last 7 days. Written before the push, so pushes that fail (a machine
+  out of memory) still leave their lines for the next one that lands.
 
 Repo names, paths and hosts stay (it's your private repo). What
 authenticates never leaves: the access key (also scrubbed from logs and
 traces), anything named like a key, token, secret, password, credential,
 auth, cookie or session, an agent's `env` values, a command-line option's
-value named so (`--api-key=…`, `--token …`), URLs' userinfo, and GitHub
-tokens or API keys wherever they appear. The key is scrubbed as its current
+value named so (`--api-key=…`, `--token …`), a value after such a name in
+text (`password: x`, `client_secret=y`, `GITHUB_TOKEN=z`, quoted or not;
+a JSON or Python `"token":"…"`; never inside a path, ref or branch name
+like `car-12-auth:car-12-auth` or `src/token=1.ts`), URLs' userinfo
+(with or without a scheme: `user:secret@host`; up to the last `@` before
+the host), Authorization, Bearer and
+Basic values, and GitHub and GitLab tokens or API keys wherever they
+appear (one list, `src/server/scrub.ts`, also used for spans' error
+lines). The key is scrubbed as its current
 value and as any `?key=…`: a log line with a key rotated away since
 (`crb serve --new-key`) is caught by the latter only. In trace files, an
 option and its value recorded as separate items of a JSON array

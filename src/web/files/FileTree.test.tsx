@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClusterState, FileView, ReviewThread } from "../../shared/types";
+import { advanced } from "../viewSettings";
 import { FileTree } from "./FileTree";
 
 function file(
@@ -52,6 +53,13 @@ const bar = (row: HTMLElement) =>
 /** The exact numbers, as they end the row's accessible name. */
 const numbers = (row: HTMLElement) =>
 	row.querySelector('[data-testid="tree-numbers"]')?.textContent;
+/** No per-file progress icon (CAR-533): none named for a state, no glyph. */
+const expectNoProgressIcon = (row: HTMLElement) => {
+	for (const name of ["not started", "partly done", "done", "crossed off"]) {
+		expect(within(row).queryByRole("img", { name })).toBeNull();
+	}
+	expect(row.textContent).not.toMatch(/[○◐✓⊘]/);
+};
 /** A meter part's width in percent. */
 const part = (meter: HTMLElement, name: string) =>
 	Number.parseFloat(
@@ -73,7 +81,7 @@ describe("FileTree", () => {
 		const { rerender } = render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				agentLoading
@@ -87,7 +95,7 @@ describe("FileTree", () => {
 		rerender(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -99,7 +107,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -127,7 +135,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={found}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				find={{
@@ -167,7 +175,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={found}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				find={{
@@ -218,7 +226,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={found}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				find={{
@@ -251,7 +259,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={[moved]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				find={{
@@ -276,12 +284,7 @@ describe("FileTree", () => {
 
 	it("nests files under folders, folders first, by name, with their status", () => {
 		render(
-			<FileTree
-				files={files}
-				unit="clusters"
-				current={2}
-				onSelect={() => {}}
-			/>,
+			<FileTree files={files} unit="lines" current={2} onSelect={() => {}} />,
 		);
 		const tree = screen.getByTestId("file-tree");
 		const folders = (name: string) =>
@@ -299,19 +302,15 @@ describe("FileTree", () => {
 			"b.ts",
 		]);
 		const one = within(tree).getByRole("button", { name: /one\.ts/ });
-		expect(numbers(one)).toBe("1 of 2 clusters reviewed");
+		expect(numbers(one)).toBe("2 of 4 lines reviewed");
 		expect(one).not.toHaveTextContent("1 / 2");
-		expect(
-			within(one).getByRole("img", { name: "partly done" }),
-		).toBeInTheDocument();
-		expect(
-			within(within(tree).getByRole("button", { name: /two\.ts/ })).getByRole(
-				"img",
-				{
-					name: "done",
-				},
-			),
-		).toBeInTheDocument();
+		// No progress icon (CAR-533): the row's tint and meter carry it.
+		const two = within(tree).getByRole("button", { name: /two\.ts/ });
+		expectNoProgressIcon(one);
+		expectNoProgressIcon(two);
+		expect(one).not.toHaveAttribute("data-finished");
+		expect(two).toHaveAttribute("data-finished", "true");
+		expect(numbers(two)).toBe("2 of 2 lines reviewed");
 		expect(within(tree).getByRole("button", { name: /b\.ts/ })).toHaveAttribute(
 			"aria-current",
 			"true",
@@ -322,7 +321,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -330,22 +329,20 @@ describe("FileTree", () => {
 		const gen = screen.getByRole("button", { name: /api\.g\.cs/ });
 		expect(within(gen).getByText("api.g.cs").closest("s")).not.toBeNull();
 		expect(gen).toHaveTextContent("generated");
-		expect(
-			within(gen).getByRole("img", { name: "crossed off" }),
-		).toBeInTheDocument();
+		expectNoProgressIcon(gen);
 	});
 
 	it("shows progress as a mini bar with the exact numbers on hover and focus", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
 		);
 		const row = screen.getByRole("button", { name: /one\.ts/ });
-		expect(row).toHaveAccessibleName(/one\.ts.*1 of 2 clusters reviewed$/);
+		expect(row).toHaveAccessibleName(/one\.ts.*2 of 4 lines reviewed$/);
 		// No progressbar inside the button: the name carries the numbers.
 		expect(within(row).queryByRole("progressbar")).toBeNull();
 		const one = bar(row);
@@ -363,7 +360,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -381,11 +378,11 @@ describe("FileTree", () => {
 		const first = screen.getByRole("button", { name: /one\.ts/ });
 		expect(first).toHaveFocus();
 		expect(shown()).toHaveLength(1);
-		expect(shown()[0]).toHaveTextContent("1 of 2 clusters reviewed");
+		expect(shown()[0]).toHaveTextContent("2 of 4 lines reviewed");
 		await user.tab();
 		expect(screen.getByRole("button", { name: /two\.ts/ })).toHaveFocus();
 		expect(shown()).toHaveLength(1);
-		expect(shown()[0]).toHaveTextContent("1 of 1 cluster reviewed");
+		expect(shown()[0]).toHaveTextContent("2 of 2 lines reviewed");
 		await user.keyboard("{Escape}");
 		expect(shown()).toHaveLength(0);
 		await user.click(document.body);
@@ -412,14 +409,13 @@ describe("FileTree", () => {
 			/>,
 		);
 		const row = screen.getByRole("button", { name: /new\.md/ });
-		expect(numbers(row)).toMatch(/1 cluster without changed lines left/);
+		expect(numbers(row)).toMatch(/a change without changed lines left/);
 		expect(part(bar(row), "reviewed")).toBeLessThan(100);
 	});
 
 	it("shows the same change counts in every unit; only progress follows it", () => {
 		const progress: Record<string, string> = {
 			lines: "2 of 4 lines reviewed",
-			clusters: "1 of 2 clusters reviewed",
 			files: "0 of 1 file reviewed",
 		};
 		const one = () => screen.getByRole("button", { name: /one\.ts/ });
@@ -431,7 +427,7 @@ describe("FileTree", () => {
 				onSelect={() => {}}
 			/>,
 		);
-		for (const unit of ["lines", "clusters", "files"] as const) {
+		for (const unit of ["lines", "files"] as const) {
 			rerender(
 				<FileTree
 					files={files}
@@ -444,15 +440,8 @@ describe("FileTree", () => {
 				name: "3 lines added, 1 deleted",
 			});
 			expect(lines).toHaveTextContent("+3 −1");
-			const count = within(one()).getByRole("img", { name: "2 clusters" });
-			expect(count).toHaveTextContent("2");
-			expect(count).not.toHaveAttribute("title");
-			expect(
-				within(screen.getByRole("button", { name: /two\.ts/ })).getByRole(
-					"img",
-					{ name: "1 cluster" },
-				),
-			).toBeInTheDocument();
+			// No cluster count (CAR-532).
+			expect(within(one()).queryByRole("img", { name: /cluster/ })).toBeNull();
 			expect(numbers(one())).toBe(progress[unit]);
 		}
 		expect(numbers(screen.getByRole("button", { name: /two\.ts/ }))).toBe(
@@ -481,7 +470,7 @@ describe("FileTree", () => {
 			/>,
 		);
 		const entry = screen.getByRole("button", { name: /new\.md/ });
-		expect(numbers(entry)).toBe("1 cluster left");
+		expect(numbers(entry)).toBe("not done");
 		expect(part(bar(entry), "reviewed")).toBe(0);
 	});
 
@@ -490,7 +479,7 @@ describe("FileTree", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={onSelect}
 			/>,
@@ -577,7 +566,7 @@ describe("tooltip legend", () => {
 					file(0, "src/busy.ts", ["reviewed", "unreviewed"]),
 					file(1, "src/plain.ts", ["unreviewed"]),
 				]}
-				unit="clusters"
+				unit="lines"
 				current={0}
 				onSelect={() => {}}
 				threadsOf={threadsBy([thread("src/busy.ts", { yourTurn: true })])}
@@ -599,16 +588,16 @@ describe("tooltip legend", () => {
 				["mark", "In view"],
 				["threads", "1 comment in this file, your turn"],
 				["agent-threads", "1 agent thread in this file, 1 waiting"],
-				["changes", "3 lines added, 1 deleted · 2 clusters"],
-				["progress", "1 of 2 clusters reviewed"],
+				["changes", "3 lines added, 1 deleted"],
+				["progress", "2 of 4 lines reviewed"],
 			],
 		});
-		// Each line's icon is the row's own: the status glyph, the yellow
-		// dot, the agent dot, the counts and the meter.
+		// Each line's icon is the row's own: the yellow dot, the agent dot,
+		// the counts and the meter. The row draws no status icon (CAR-533),
+		// so the status line has none.
 		const icon = (kind: string) =>
 			tip.querySelector(`[data-tooltip-icon="${kind}"]`) as HTMLElement;
-		expect(icon("status").textContent).toBe("◐");
-		expect(icon("status").innerHTML).toContain("text-warn");
+		expect(icon("status")).toBeEmptyDOMElement();
 		expect(icon("threads").innerHTML).toContain("bg-warn");
 		expect(icon("agent-threads").innerHTML).toContain("bg-agent-ink");
 		expect(icon("changes").textContent).toContain("+3 −1");
@@ -621,7 +610,7 @@ describe("tooltip legend", () => {
 		expect(tip.querySelector("[data-testid=tree-threads]")).toBeNull();
 		// The row's accessible name is unchanged: the tooltip adds nothing to it.
 		expect(row).toHaveAccessibleName(
-			"partly doneModifiedbusy.ts1 comment in this file, your turn1 agent thread in this file, 1 waiting3 lines added, 1 deleted2 clusters1 of 2 clusters reviewed, in view",
+			"Modifiedbusy.ts1 comment in this file, your turn1 agent thread in this file, 1 waiting3 lines added, 1 deleted2 of 4 lines reviewed, in view",
 		);
 	});
 
@@ -640,7 +629,7 @@ describe("tooltip legend", () => {
 			lines: [
 				["status", "Unreviewed"],
 				["change-kind", "Modified"],
-				["changes", "3 lines added, 1 deleted · 1 cluster"],
+				["changes", "3 lines added, 1 deleted"],
 				["progress", "0 of 2 lines reviewed"],
 			],
 		});
@@ -657,7 +646,7 @@ describe("tooltip legend", () => {
 						oldPath: "old/x.ts",
 					},
 				]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -669,7 +658,7 @@ describe("tooltip legend", () => {
 		expect(gen.lines).toEqual([
 			["status", "Crossed off: generated"],
 			["change-kind", "Modified"],
-			["changes", "3 lines added, 1 deleted · 1 cluster"],
+			["changes", "3 lines added, 1 deleted"],
 		]);
 		const moved = await tipOf(
 			screen
@@ -696,7 +685,7 @@ describe("tooltip legend", () => {
 					file(0, "src/a/x.ts", ["reviewed", "unreviewed"]),
 					file(1, "src/a/y.ts", ["unreviewed"]),
 				]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				opened={0}
 				onSelect={() => {}}
@@ -715,8 +704,8 @@ describe("tooltip legend", () => {
 			lines: [
 				["mark", "Holds the opened file"],
 				["threads", "1 thread waits on you"],
-				["changes", "6 lines added, 2 deleted · 3 clusters"],
-				["progress", "1 / 3 clusters · 2 files left"],
+				["changes", "6 lines added, 2 deleted"],
+				["progress", "2 / 6 lines · 2 files left"],
 			],
 		});
 		// Its path is its title: no path line.
@@ -733,7 +722,7 @@ describe("tooltip legend", () => {
 						oldPath: "old/x.ts",
 					},
 				]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -773,7 +762,7 @@ describe("tooltip legend", () => {
 		const tip = await tipOf(screen.getByRole("button", { name: /part\.ts/ }));
 		const lines = legendOf(tip).lines;
 		expect(lines[0]).toEqual(["status", "Reviewed"]);
-		expect(lines.at(-1)).toEqual(["progress", "2 crossed off"]);
+		expect(lines.at(-1)).toEqual(["progress", "4 lines crossed off"]);
 	});
 
 	it("renders names and paths with markup as text", async () => {
@@ -789,7 +778,7 @@ describe("tooltip legend", () => {
 						oldPath: "old/b.ts",
 					},
 				]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -831,7 +820,7 @@ describe("folders", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -854,17 +843,16 @@ describe("folders", () => {
 			screen.getByRole("button", { name: /b\.ts/ }).className,
 		).not.toContain("bg-band");
 		expect(src).toHaveAttribute("aria-expanded", "true");
-		expect(numbers(src)).toBe("2 / 4 clusters · 2 files left");
-		expect(src).toHaveAccessibleName(/^src.*2 \/ 4 clusters · 2 files left$/);
+		expect(numbers(src)).toBe("4 / 8 lines · 2 files left");
+		expect(src).toHaveAccessibleName(/^src.*4 \/ 8 lines · 2 files left$/);
 		expect(
 			within(src).getByRole("img", { name: "9 lines added, 3 deleted" }),
 		).toBeInTheDocument();
-		expect(
-			within(src).getByRole("img", { name: "4 clusters" }),
-		).toBeInTheDocument();
+		// No cluster count (CAR-532).
+		expect(within(src).queryByRole("img", { name: /cluster/ })).toBeNull();
 		expect(part(bar(src), "reviewed")).toBe(50);
 		expect(src).not.toHaveAttribute("data-finished");
-		expect(numbers(folder("src/a/deep"))).toBe("2 / 3 clusters · 1 file left");
+		expect(numbers(folder("src/a/deep"))).toBe("4 / 6 lines · 1 file left");
 		// All crossed off: finished, styled like a finished file.
 		const gen = folder("gen");
 		expect(numbers(gen)).toBe("crossed off");
@@ -900,7 +888,7 @@ describe("folders", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={onSelect}
 			/>,
@@ -956,7 +944,7 @@ describe("folders", () => {
 		) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				opened={opened}
 				onSelect={() => {}}
@@ -986,7 +974,7 @@ describe("folders", () => {
 		const tree = (current: number | null, opened: number | null) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				opened={opened}
 				onSelect={() => {}}
@@ -1051,7 +1039,7 @@ describe("folders", () => {
 					file(0, "d/a.ts", ["crossed-off", "crossed-off"]),
 					file(1, "d/b.ts", ["unreviewed", "unreviewed"]),
 				]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -1066,7 +1054,7 @@ describe("folders", () => {
 		const tree = (k: string) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				foldKey={k}
@@ -1098,7 +1086,7 @@ describe("folders", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				foldKey="crb:folds:o/r#1"
@@ -1119,7 +1107,7 @@ describe("folders", () => {
 		) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				opened={opened}
 				onSelect={() => {}}
@@ -1151,7 +1139,7 @@ describe("folders", () => {
 		const tree = (current: number | null) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				onSelect={() => {}}
 				foldKey="crb:folds:o/r#6"
@@ -1173,7 +1161,7 @@ describe("folders", () => {
 		const tree = (k: string | null) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={0}
 				opened={0}
 				onSelect={() => {}}
@@ -1193,7 +1181,7 @@ describe("folders", () => {
 		const tree = (current: number | null, revealSeq: number) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				opened={current}
 				onSelect={() => {}}
@@ -1220,7 +1208,7 @@ describe("folders", () => {
 		) => (
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={current}
 				opened={opened}
 				onSelect={() => {}}
@@ -1317,7 +1305,7 @@ describe("a folded folder's waiting dot", () => {
 	) => (
 		<FileTree
 			files={list}
-			unit="clusters"
+			unit="lines"
 			current={null}
 			onSelect={() => {}}
 			threadsOf={threadsBy(threads)}
@@ -1372,7 +1360,7 @@ describe("a folded folder's waiting dot", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={2}
 				opened={2}
 				onSelect={() => {}}
@@ -1467,12 +1455,7 @@ describe("renamed files", () => {
 	it("shows the old path as a faded entry that opens the same file", async () => {
 		const onSelect = vi.fn();
 		render(
-			<FileTree
-				files={tree}
-				unit="clusters"
-				current={null}
-				onSelect={onSelect}
-			/>,
+			<FileTree files={tree} unit="lines" current={null} onSelect={onSelect} />,
 		);
 		for (const [old, index] of [
 			["old/x.ts", 0],
@@ -1510,7 +1493,7 @@ describe("renamed files", () => {
 		render(
 			<FileTree
 				files={tree}
-				unit="clusters"
+				unit="lines"
 				current={0}
 				opened={1}
 				onSelect={() => {}}
@@ -1536,10 +1519,10 @@ describe("renamed files", () => {
 		// A folder with real files and old paths: numbers from the real ones.
 		expect(
 			folder("lib").querySelector('[data-testid="tree-numbers"]')?.textContent,
-		).toBe("1 / 2 clusters · 1 file left");
+		).toBe("2 / 4 lines · 1 file left");
 		expect(
 			folder("new").querySelector('[data-testid="tree-numbers"]')?.textContent,
-		).toBe("0 / 1 cluster · 1 file left");
+		).toBe("0 / 2 lines · 1 file left");
 		expect(
 			folder("lib")
 				.querySelector('[data-testid="tree-dot"]')
@@ -1563,7 +1546,7 @@ describe("renamed files", () => {
 		const { unmount } = render(
 			<FileTree
 				files={tree}
-				unit="clusters"
+				unit="lines"
 				current={0}
 				onSelect={() => {}}
 				foldKey={key}
@@ -1584,7 +1567,7 @@ describe("renamed files", () => {
 		render(
 			<FileTree
 				files={tree}
-				unit="clusters"
+				unit="lines"
 				current={0}
 				onSelect={() => {}}
 				foldKey={key}
@@ -1620,7 +1603,7 @@ describe("a file's agent threads", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				agentThreadsOf={(f) => (f.path === asked.anchor.path ? [asked] : [])}
@@ -1642,7 +1625,7 @@ describe("unread agent messages", () => {
 		const { rerender } = render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				agentUnreadOf={(f) => unread.has(f.path)}
@@ -1670,7 +1653,7 @@ describe("unread agent messages", () => {
 		rerender(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				agentUnreadOf={(f) => unread.has(f.path)}
@@ -1683,7 +1666,7 @@ describe("unread agent messages", () => {
 describe("FileTree: a custom cluster layout (CAR-240)", () => {
 	afterEach(cleanup);
 
-	it("a split file's row and its folder count the same layout clusters", () => {
+	it("a split file's row and its folder count lines, never clusters (CAR-532)", () => {
 		// Four added lines cut before new 3: two layout clusters of one.
 		const split: FileView = {
 			...file(0, "src/x/split.ts", ["unreviewed"]),
@@ -1707,25 +1690,106 @@ describe("FileTree: a custom cluster layout (CAR-240)", () => {
 		render(
 			<FileTree
 				files={[split, plain]}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
 		);
-		const count = (row: HTMLElement) =>
+		const labels = (row: HTMLElement) =>
 			within(row.querySelector('[data-testid="change-count"]') as HTMLElement)
 				.getAllByRole("img")
-				.map((g) => g.getAttribute("aria-label"))
-				.find((l) => l?.endsWith("cluster") || l?.endsWith("clusters"));
+				.map((g) => g.getAttribute("aria-label"));
 		const row = (name: RegExp) => screen.getByRole("button", { name });
-		expect(count(row(/split\.ts/))).toBe("2 clusters");
-		expect(count(row(/plain\.ts/))).toBe("1 cluster");
-		// The folder sums its files' clusters as their rows count them.
+		for (const r of [row(/split\.ts/), row(/plain\.ts/)]) {
+			expect(labels(r).some((l) => l?.includes("cluster"))).toBe(false);
+		}
+		expect(numbers(row(/split\.ts/))).toBe("0 of 4 lines reviewed");
 		const folder = document.querySelector(
 			'[data-folder-group="src/x"]',
 		) as HTMLElement;
 		const folderRow = within(folder).getAllByRole("button")[0] as HTMLElement;
-		expect(count(folderRow)).toBe("3 clusters");
-		expect(numbers(folderRow)).toBe("0 / 3 clusters · 2 files left");
+		expect(labels(folderRow).some((l) => l?.includes("cluster"))).toBe(false);
+		expect(numbers(folderRow)).toMatch(/^0 \/ \d+ lines · 2 files left$/);
+	});
+});
+
+describe("FileTree's Review Artifacts section (CAR-438)", () => {
+	afterEach(() => {
+		cleanup();
+		advanced.set(false);
+	});
+	const art = (i: number, path: string, states: ClusterState[]) =>
+		file(1_000_000 + i, `Review Artifacts/${path}`, states);
+	const tree = (artifacts: {
+		files: FileView[];
+		pending?: boolean;
+		failed?: string | null;
+	}) =>
+		render(
+			<FileTree
+				files={files}
+				unit="lines"
+				current={null}
+				onSelect={() => {}}
+				artifacts={{ pending: false, failed: null, ...artifacts }}
+			/>,
+		);
+
+	it("lists a title first, the artifacts as their own folders, then the Files title, then the PR's files", () => {
+		tree({ files: [art(0, "perf/report.md", ["unreviewed"])] });
+		const title = screen.getByTestId("tree-artifacts-title");
+		expect(title.textContent).toContain("Review Artifacts");
+		const divider = screen.getByTestId("tree-files-divider");
+		expect(divider.textContent).toContain("Files");
+		// The artifact's own folder ("perf") and file, no pseudo-folder row.
+		const section = screen.getByTestId("tree-artifacts");
+		expect(
+			within(section)
+				.getAllByTestId("tree-name")
+				.map((n) => n.textContent),
+		).toEqual(["perf", "report.md"]);
+		expect(
+			screen.queryByRole("button", { name: /^Review Artifacts/ }),
+		).toBeNull();
+		// Before the divider in document order; the PR's files after it.
+		expect(
+			title.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		const first = screen
+			.getAllByTestId("tree-name")
+			.find((n) => n.textContent?.includes("one.ts"));
+		expect(
+			divider.compareDocumentPosition(first as Node) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		// No Upload in the tree: it is the list's.
+		expect(
+			screen.queryByRole("button", { name: "Upload Review Artifact" }),
+		).toBeNull();
+	});
+
+	it("while they load: a busy row under the title, never no artifacts", () => {
+		tree({ files: [], pending: true });
+		const section = screen.getByTestId("tree-artifacts");
+		expect(
+			within(section).getByLabelText("Loading review artifacts"),
+		).toBeTruthy();
+		expect(screen.getByTestId("tree-artifacts-title").textContent).toContain(
+			"Review Artifacts",
+		);
+	});
+
+	it("without artifacts and Advanced off: no titles, the tree as ever", () => {
+		tree({ files: [] });
+		expect(screen.queryByTestId("tree-artifacts")).toBeNull();
+		expect(screen.queryByTestId("tree-artifacts-title")).toBeNull();
+		expect(screen.queryByTestId("tree-files-divider")).toBeNull();
+	});
+
+	it("without artifacts and Advanced on: the empty section, titled", () => {
+		advanced.set(true);
+		tree({ files: [] });
+		expect(screen.getByTestId("tree-artifacts-title")).toBeTruthy();
+		expect(screen.getByTestId("tree-files-divider")).toBeTruthy();
 	});
 });

@@ -1043,6 +1043,11 @@ on one click (CAR-108), or by itself once idle when Auto-install is on
   <pr>` starts it. The helper's config holds crb's environment: 0600,
   deleted once read, and its dir is removed at the end (or if it never
   starts).
+- **The update's timings** (CAR-460): the updating crb and the helper
+  leave their steps' times (no output, no environment) in
+  `update-trace.json` and `update-trace-helper.json` in the state dir
+  (0600); the next crb reads and removes both once it listens and writes
+  them as a `crb update` trace (`docs/test-profiling.md`, "Updates").
 - **Under a service manager** that starts crb again, crb installs while it
   still serves (killed after 10 minutes), then exits for the manager to
   start the new version (the manager would kill a helper left in its unit,

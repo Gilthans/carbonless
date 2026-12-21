@@ -422,8 +422,7 @@ describe("PatchsetGraph", () => {
 				() => screen.queryByText(/0 files/),
 			],
 			release: () => held.release(answer()),
-			result: () =>
-				screen.queryByText("3 new commits · 1 file, 2 clusters to read"),
+			result: () => screen.queryByText("3 new commits · 1 file to read"),
 		});
 		expect(conn).toHaveAttribute("data-tone", "warn");
 	});
@@ -464,7 +463,7 @@ describe("PatchsetGraph", () => {
 			held.release(answer());
 			await act(() => vi.advanceTimersByTimeAsync(0));
 			expect(
-				screen.queryByText("3 new commits · 1 file, 2 clusters to read"),
+				screen.queryByText("3 new commits · 1 file to read"),
 			).not.toBeNull();
 			expect(screen.queryByText(/Couldn't compute/)).toBeNull();
 		} finally {

@@ -1,4 +1,5 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
+import type { ArtifactsResponse, ArtifactVersion } from "../shared/artifacts";
 import type { LayoutEdit } from "../shared/layout";
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge";
 import type {
@@ -35,6 +36,7 @@ import {
 	type VerdictRequest,
 	type WriteError,
 } from "../shared/types";
+import { STALE_PAGE_CODE, STALE_PAGE_STATUS } from "./stalePage";
 
 /**
  * A failed API call: the HTTP status, the server's `error` message and, for
@@ -57,6 +59,19 @@ export class ApiError extends Error {
 	) {
 		super(message);
 		this.name = "ApiError";
+	}
+}
+
+/**
+ * A read answered by a server of another build than this page's (CAR-544,
+ * stalePage.ts): never its answer. The page reloads; meanwhile what it
+ * shows stays (no handler takes it for a refusal, a gone read or a stale
+ * snapshot: its status is no other answer's).
+ */
+export class StalePageError extends ApiError {
+	constructor(message: string) {
+		super(STALE_PAGE_STATUS, message);
+		this.name = "StalePageError";
 	}
 }
 
@@ -137,6 +152,14 @@ export async function fetchJson<T>(
 	}
 	const body: unknown = await response.json().catch(() => null);
 	if (!response.ok) {
+		if (
+			response.status === STALE_PAGE_STATUS &&
+			(body as { code?: unknown } | null)?.code === STALE_PAGE_CODE
+		) {
+			throw new StalePageError(
+				String((body as { error?: unknown }).error ?? "Reload this page"),
+			);
+		}
 		const { error, keys, code, url, current } = (body ?? {}) as {
 			error?: unknown;
 			keys?: unknown;
@@ -1352,6 +1375,55 @@ export const contextQuery = (
 		staleTime: Number.POSITIVE_INFINITY,
 		gcTime: HUNKS_KEPT_MS,
 	});
+
+/** Review artifacts' answer (CAR-438): their own files and progress. */
+export const ARTIFACTS_KEY = ["artifacts"] as const;
+
+/** `?since=<n>` for the since view from patch set n; nothing for the full view. */
+const sinceSearch = (since: number | null) =>
+	since === null ? "" : `?${new URLSearchParams({ since: String(since) })}`;
+
+/** The artifacts' key: the full view's (`since` null) or the since view's. */
+export const artifactsKey = (since: number | null) =>
+	[...ARTIFACTS_KEY, since ?? "full"] as const;
+
+/** The full view, or with `since` the since view from that patch set (principle 9). */
+export const artifactsQuery = (since: number | null) =>
+	queryOptions({
+		queryKey: artifactsKey(since),
+		queryFn: () =>
+			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
+	});
+
+/**
+ * Marks on artifact lines; `revision` is ArtifactsResponse.revision (409
+ * `stale` once other versions show), `since` the view's (its own marks).
+ */
+export const postArtifactStates = (
+	revision: string,
+	changes: StateChange[],
+	since: number | null,
+) =>
+	post<ArtifactsResponse>(`/api/artifacts/states${sinceSearch(since)}`, {
+		revision,
+		changes,
+	});
+
+/** Attaches `file` at `path` on the base or head side (multipart). */
+export const postArtifact = (req: {
+	side: "base" | "head";
+	path: string;
+	file: Blob;
+}) => {
+	const form = new FormData();
+	form.set("side", req.side);
+	form.set("path", req.path);
+	form.set("file", req.file, req.path.slice(req.path.lastIndexOf("/") + 1));
+	return request<ArtifactVersion>("/api/artifacts", {
+		method: "POST",
+		body: form,
+	});
+};
 
 /** How long a merge read waits before asking again while GitHub computes. */
 const MERGE_COMPUTING_MS = 5_000;

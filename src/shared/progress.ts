@@ -118,3 +118,50 @@ export function countedProgress(files: FileView[]): {
 	}
 	return { progress: reviewProgress(counted), leftOut };
 }
+
+const addCounts = <C extends Counts>(a: C, b: C): C => {
+	const out = { ...a };
+	for (const k of Object.keys(b) as (keyof C)[]) {
+		(out[k] as number) = (a[k] as number) + (b[k] as number);
+	}
+	return out;
+};
+
+/**
+ * Two parts' progress as one (Files changed's bar counts the review's
+ * artifacts with the PR's files, the owner's call 2026-12-09): every
+ * count, unit by unit, summed.
+ */
+export function addProgress(a: Progress, b: Progress): Progress {
+	return {
+		clusters: addCounts(a.clusters, b.clusters),
+		lines: addCounts(a.lines, b.lines),
+		files: addCounts(a.files, b.files),
+	};
+}
+
+/**
+ * A review's share as one number, where a single one is shown (Home's row,
+ * the Overview's button, the verdict's meter): reviewed out of what isn't
+ * crossed off, in lines. When the lines look finished but changes without
+ * changed lines (renames, mode changes) are left, files stand in, every
+ * file not done being one of theirs, so nothing unreviewed looks done
+ * (principle 2). Never clusters (CAR-532).
+ */
+export function shownCoverage(progress: Progress): {
+	done: number;
+	total: number;
+	unit: "lines" | "files";
+} {
+	const { lines, clusters, files } = progress;
+	const left = clusters.total - clusters.reviewed - clusters.crossedOff;
+	const lineTotal = lines.total - lines.crossedOff;
+	if (left > 0 && lines.reviewed >= lineTotal) {
+		return {
+			done: files.reviewed,
+			total: files.total - files.crossedOff,
+			unit: "files",
+		};
+	}
+	return { done: lines.reviewed, total: lineTotal, unit: "lines" };
+}

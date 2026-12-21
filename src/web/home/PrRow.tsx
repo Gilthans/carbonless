@@ -13,7 +13,6 @@ import {
 	GitCommitIcon,
 	GitMergeIcon,
 	GitPullRequestClosedIcon,
-	LinkExternalIcon,
 	NoteIcon,
 	PinIcon,
 	QuestionIcon,
@@ -276,7 +275,6 @@ function CreatedCell({ row, stacked }: { row: HomeRow; stacked: boolean }) {
 
 const UNIT_WORDS: Record<Coverage["unit"], [string, string]> = {
 	lines: ["line", "lines"],
-	clusters: ["cluster", "clusters"],
 	files: ["file", "files"],
 };
 
@@ -436,9 +434,6 @@ const byLastActed = (reviews: RowReview[]) =>
 		(a, b) => Date.parse(b.lastActedAt) - Date.parse(a.lastActedAt),
 	);
 
-const closedTip = (row: HomeRow) =>
-	`${row.state === "MERGED" ? "Merged" : "Closed"}, nothing to review here. Open on GitHub`;
-
 /** The row's title, a link over the whole row (`after:inset-0`). */
 function TitleLink({ row }: { row: HomeRow }) {
 	// A hidden row is dimmed: its title in ink-soft, regular weight.
@@ -447,36 +442,7 @@ function TitleLink({ row }: { row: HomeRow }) {
 		: "font-medium text-ink";
 	// Whole, wrapping inside the row: a long unbroken word breaks too.
 	const linkClass = `${tone} min-w-0 [overflow-wrap:anywhere] rounded-sm after:absolute after:inset-0 after:content-[''] hover:text-link focus-visible:outline-2 focus-visible:outline-accent`;
-	const inner = (
-		<>
-			<span className="mr-1.5 font-normal text-faint tabular-nums">
-				#{row.number}
-			</span>
-			{row.title}
-		</>
-	);
-	if (!row.openable) {
-		return (
-			<Tooltip content={closedTip(row)}>
-				{(trigger) => (
-					<a
-						{...trigger}
-						href={safeHref(row.url)}
-						target="_blank"
-						rel="noreferrer"
-						className={linkClass}
-					>
-						{inner}
-						<LinkExternalIcon
-							size={12}
-							aria-hidden
-							className="ml-1.5 inline text-faint"
-						/>
-					</a>
-				)}
-			</Tooltip>
-		);
-	}
+	// A merged or closed PR's opens too, under its banner (CAR-527).
 	const review = mainReview(row.reviews);
 	return (
 		<a
@@ -484,7 +450,10 @@ function TitleLink({ row }: { row: HomeRow }) {
 			onClick={leaveHome}
 			className={linkClass}
 		>
-			{inner}
+			<span className="mr-1.5 font-normal text-faint tabular-nums">
+				#{row.number}
+			</span>
+			{row.title}
 		</a>
 	);
 }

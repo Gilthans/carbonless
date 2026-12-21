@@ -7,7 +7,7 @@
  * `path` too where the caller asks for it (a glossary definition,
  * CAR-357): then only one exactly among the paths it gives.
  */
-import type { FilesSearch } from "../files/landing";
+import { type FilesSearch, MAX_LINE } from "../files/landing";
 
 export interface CodeRef {
 	path: string;
@@ -36,13 +36,20 @@ type Found = { index: number; length: number; ref: CodeRef };
 function findCodeRefs(text: string, paths?: ReadonlySet<string>): Found[] {
 	const out: Found[] = [];
 	for (const m of text.matchAll(CODE_REF)) {
-		const start = Number(m[2]);
-		const end = m[3] === undefined ? start : Number(m[3]);
-		if (!Number.isSafeInteger(start) || start < 1) continue;
+		const a = Number(m[2]);
+		const b = m[3] === undefined ? a : Number(m[3]);
+		if (!Number.isSafeInteger(a) || a < 1 || a > MAX_LINE) continue;
+		// A reversed range (`20-12`) is the same lines; an end past any sane
+		// line is dropped (the start alone).
+		const end = Number.isSafeInteger(b) && b >= 1 && b <= MAX_LINE ? b : a;
 		out.push({
 			index: m.index,
 			length: m[0].length,
-			ref: { path: m[1] as string, start, end: Math.max(start, end) },
+			ref: {
+				path: m[1] as string,
+				start: Math.min(a, end),
+				end: Math.max(a, end),
+			},
 		});
 	}
 	if (!paths?.size) return out;
@@ -74,6 +81,10 @@ export function codeLinkSearch(
 	if (ref.start !== undefined) {
 		search.line = ref.start;
 		search.side = "RIGHT";
+		// A range lands highlighted through its last line (CAR-126).
+		if (ref.end !== undefined && ref.end > ref.start) {
+			search.end = ref.end;
+		}
 	}
 	if (head !== undefined && OID.test(head)) {
 		const ps = patchsets.find((p) => p.head === head);

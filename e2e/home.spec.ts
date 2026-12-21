@@ -296,7 +296,7 @@ test("shows the sections from GitHub, and a started review with its coverage", a
 	await expect(closed.getByRole("img", { name: "Closed" })).toBeVisible();
 	await expect(
 		closed.getByRole("link", { name: /Ignore whitespace/ }),
-	).toHaveAttribute("href", "https://github.com/acme/api/pull/5");
+	).toHaveAttribute("href", "/pr/acme/api/5");
 	// The started review: its coverage beside the age, and a link to it.
 	const widget = rowOf(section(page, "Reviewing"), "Add widget cache");
 	await expect(
@@ -725,6 +725,60 @@ test("a row whose saved details are old shows greyed and busy while its repo ref
 	await expect(old.locator('[data-col="title"]')).toHaveCSS("opacity", "1");
 	await expect(old.getByTestId("row-refreshing")).toHaveCount(0);
 	await expect(chip.getByTestId("repo-refreshing")).toHaveCount(0);
+});
+
+test("a Home tab older than its server's build never reads its rows: it reloads once into that build, and the rows open in carbonless (CAR-544)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	await setup(workdir, pr);
+	const crb = await startCrb();
+	let loads = 0;
+	page.on("load", () => loads++);
+	await goHome(page, crb.url);
+	await expect.poll(() => loads).toBe(1);
+	const NEWER = "/assets/index-newer.js";
+	const reloadedFor = () =>
+		page.evaluate(() => sessionStorage.getItem("crb:stale-reload"));
+	expect(await reloadedFor()).toBeNull();
+	// crb now serves another build (an update this tab didn't make): its
+	// answers say so. The owner's rc.19 tab read rc.20's rows, which no
+	// longer carried `openable`, and showed every row as closed, on GitHub.
+	const rows = "**/api/home/repos/**";
+	await page.route(rows, async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({
+			response,
+			headers: { ...response.headers(), "x-crb-page": NEWER },
+		});
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	// Reloaded once, marked for that build: the reloaded page reads that
+	// build's answers (here still this page's code: routed), never refuses
+	// them, never reloads for it again, and shows no toast.
+	await expect.poll(() => loads).toBe(2);
+	expect(await reloadedFor()).toBe(NEWER);
+	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
+	await expect(page.getByTestId("update-toast")).toHaveCount(0);
+	await expect(page.locator('main a[href^="https://github.com/"]')).toHaveCount(
+		0,
+	);
+	await expect(
+		section(page, "Recently closed").getByRole("link", {
+			name: /Ignore whitespace/,
+		}),
+	).toHaveAttribute("href", "/pr/acme/api/5");
+	// Another read from that build: answered and shown, the same page.
+	const again = page.waitForResponse(
+		(r) => r.url().includes("/api/home/repos/") && r.status() === 200,
+	);
+	await page.getByRole("button", { name: "Refresh" }).click();
+	expect((await again).headers()["x-crb-page"]).toBe(NEWER);
+	await expect(page.getByText("Snooze PRs from the inbox")).toBeVisible();
+	expect(await reloadedFor()).toBe(NEWER);
+	await expect.poll(() => loads).toBe(2);
 });
 
 test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
@@ -1803,11 +1857,10 @@ const requestWrites = (made: Pr) =>
 		.requestWrites ?? [];
 
 /** widget#7 asked of the viewer, bob and carol (by alice): the viewer's turn. */
-function askViewer(made: Pr) {
+function askViewer(made: Pr, asked = [VIEWER, "bob", "carol"]) {
 	made.editScenario((s) => {
 		const widget = s.repos?.[OWNER_REPO]?.prs[0];
 		if (!widget) throw new Error("no widget PR on Home");
-		const asked = [VIEWER, "bob", "carol"];
 		Object.assign(
 			widget,
 			homePr({
@@ -2244,6 +2297,76 @@ test("Pass to… from the review header", async ({
 	await expect(
 		rowOf(section(page, "Your turn"), "Add widget cache"),
 	).toHaveCount(0);
+});
+
+test("the review header's turn shows from Home's old details at once, then the fresh turn once its read lands (CAR-463)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	await expect(rowOf(page, "Add widget cache")).toBeVisible();
+	// Its details read is held from here on: nothing reads the new turn
+	// before the review page asks.
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	// Home read widget#7 (the viewer asked) a while ago, past the details'
+	// max age; GitHub now asks only bob and carol.
+	await expect
+		.poll(() =>
+			crb.homeAge(OWNER_REPO, staleDetailsMs(60) + 60_000, [PR_NUMBER]),
+		)
+		.toBe(1);
+	askViewer(made, ["bob", "carol"]);
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	const viewerHolds = holders.getByRole("img", {
+		name: new RegExp(`${VIEWER}: review requested by alice`),
+	});
+	// The old turn, without waiting for the held read.
+	await expect(viewerHolds).toBeVisible();
+	await expect(
+		holders.getByRole("status", { name: "Loading who has the turn" }),
+	).toHaveCount(0);
+	// Pass to… never pre-fills from the old set: it waits for the fresh one.
+	const pass = holders.getByRole("button", { name: "Pass to…" });
+	await expect(pass).toHaveAttribute("aria-disabled", "true");
+	release(made.scenarioPath, `homePr:${PR_NUMBER}`);
+	// Corrected in the same view once the read lands.
+	await expect(viewerHolds).toHaveCount(0);
+	await expect(
+		holders.getByRole("img", { name: /bob: review requested by alice/ }),
+	).toBeVisible();
+	await expect(pass).not.toHaveAttribute("aria-disabled");
+});
+
+test("the review header's turn with nothing cached: a spinner until GitHub answers, never a turn (CAR-463)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made);
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	const crb = await startCrb();
+	await page.goto(reviewPage(crb.url, "files"));
+	const holders = page.getByTestId("review-holders");
+	await expectLoadingThen({
+		loading: holders.getByRole("status", { name: "Loading who has the turn" }),
+		empty: [holders.getByRole("img", { name: /: / })],
+		release: () => release(made.scenarioPath, `homePr:${PR_NUMBER}`),
+		result: holders.getByRole("img", {
+			name: new RegExp(`${VIEWER}: review requested by alice`),
+		}),
+	});
 });
 
 test("a note sits under the title on one line; hover or a tap shows all of it", async ({

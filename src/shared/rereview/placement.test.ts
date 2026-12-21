@@ -1782,7 +1782,7 @@ describe("a replaced hunk's CPU (CAR-95)", () => {
 			() => placeThread(thread(25), () => N),
 		);
 		console.info(
-			`range 1-${N}: ${best} µs, ${ratio.toFixed(2)}x one line (${ref} µs)`,
+			`range 1-${N}: ${best} µs against ${ref} µs for one line (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		// Measured 1.4x on the devbox; with no memo per line, both ends
 		// walked and each line re-tokenized per score: 24x.
@@ -1799,7 +1799,7 @@ describe("a replaced hunk's CPU (CAR-95)", () => {
 			() => placeThread(thread(25), () => N),
 		);
 		console.info(
-			`8 threads on one hunk: ${best} µs, ${ratio.toFixed(2)}x one (${ref} µs)`,
+			`8 threads on one hunk: ${best} µs against ${ref} µs for one (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		// Measured 1.1x; the pairings memoized per thread instead: 8.9x.
 		expect(ratio).toBeLessThan(3);
@@ -1913,7 +1913,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			for (let i = 0; i < 4; i++) placeIn(small)();
 		});
 		console.info(
-			`move search, 1600 lines: ${best} µs, ${ratio.toFixed(2)}x four of 400 (${ref} µs)`,
+			`move search, 1600 lines: ${best} µs against ${ref} µs for four of 400 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -1937,7 +1937,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			},
 		);
 		console.info(
-			`${threadsOf(big).length} threads on 1600 lines: ${best} µs, ${ratio.toFixed(2)}x four of 400 (${ref} µs)`,
+			`${threadsOf(big).length} threads on 1600 lines: ${best} µs against ${ref} µs for four of 400 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -1978,7 +1978,7 @@ describe("the move search's CPU over a whole file (CAR-95 step 3)", () => {
 			},
 		);
 		console.info(
-			`near-copies, block of 160: ${best} µs, ${ratio.toFixed(2)}x four of 40 (${ref} µs)`,
+			`near-copies, block of 160: ${best} µs against ${ref} µs for four of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
 	});
@@ -2297,6 +2297,44 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 				12: "changed 10",
 			},
 		},
+		{
+			// CAR-522: the edited line's hunk is cut off by a function's
+			// close from an edit added just above it, so its partner nearby
+			// can't be told ("unknown", not none); its edited version out of
+			// order still says it stayed.
+			name: "seed 527456262 (CI, CAR-522)",
+			tuning: {},
+			draw: {
+				functions: [
+					[-1, -1],
+					[-1, -1, -1, -1, -1],
+					[-1, -1, 0, 4, 2],
+					[-1, -1, -1, -1, -1],
+					[3, 0, -1],
+					[-1, -1, -1, -1, -1],
+					[2, -1, 3, -1, 4],
+					[2, -1, -1, 4, -1, -1],
+					[3, -1, -1, 2, -1, -1],
+					[-1, -1, -1, -1],
+					[3, -1, -1, 4, 2, -1],
+					[4, -1, 1],
+				],
+				edits: [15, 14],
+				sizes: [0, 0, 0],
+				dropNeighbour: [true, false, false],
+				deleted: [],
+				move: { fn: 5, at: 2, k: 2, to: 5 },
+				drop: null,
+				decoys: ["copy-edited", "copy-edited", "copy-function"],
+				slots: [0, 0, 0, 0],
+			},
+			placed: {
+				37: "rewritten",
+				38: "rewritten",
+				39: "changed 55",
+				40: "changed 56",
+			},
+		},
 	];
 	for (const c of outOfOrder) {
 		it(`an edit out of order behind a block moved up in its hunk stays: ${c.name} (CAR-431)`, () => {
@@ -2316,6 +2354,53 @@ describe("moves, deletions and look-alikes never put a thread on a wrong line (C
 			}
 		});
 	}
+
+	it("an edit in another hunk of the block settles a tie for the run inside it (CAR-563)", () => {
+		// f2's `value16a`, `value17a` and `t.Parallel()` move up within
+		// f2, `value19a` edited in a hunk of its own; a new g1002 holds a
+		// copy of the same three lines. Before CAR-563 the two runs tied
+		// (ambiguous: all three `rewritten`). The edit at home counts
+		// against the copy's run only (its image isn't the edit), so the
+		// run inside f2 wins and the threads are placed: the check is not
+		// one-way past `carries` (trace.ts `editedInBlock`). From the
+		// review's differential hunt over the move draws (seed 42).
+		const draw: MoveDraw = {
+			functions: [
+				[-1, 1, 0, -1],
+				[-1, 0, -1],
+				[-1, -1, -1, -1, 0, -1],
+				[-1, -1, -1, -1, -1],
+				[-1, -1, 1, 0, -1],
+				[-1, 4, 1],
+			],
+			edits: [16, 44],
+			sizes: [1, 1, 0],
+			dropNeighbour: [true, true, false],
+			deleted: [1],
+			move: { fn: 2, at: 2, k: 3, to: 2 },
+			drop: null,
+			decoys: ["second-block"],
+			slots: [7, 4, 1, 1],
+		};
+		expect({
+			17: placedIn(draw, 17),
+			18: placedIn(draw, 18),
+			19: placedIn(draw, 19),
+		}).toEqual({
+			17: "changed 9 moved",
+			18: "changed 10 moved",
+			19: "changed 11 moved",
+		});
+		const saved = { ...TUNING };
+		try {
+			for (const nudge of [{}, ...nudges]) {
+				Object.assign(TUNING, saved, nudge);
+				check(draw);
+			}
+		} finally {
+			Object.assign(TUNING, saved);
+		}
+	});
 
 	for (const nudge of nudges) {
 		it(`with ${JSON.stringify(nudge)}`, () => {
@@ -2510,6 +2595,98 @@ describe("an edit out of order in its hunk reads as the same edit in order (CAR-
 		expect(placements(old, inOrder, hunks, [3, 4])).toEqual(want);
 	});
 
+	it("an edit in another hunk of the line's function keeps its deleted neighbour home (CAR-563)", () => {
+		// TestSync's `snapshot` line moved down past two kept lines and was
+		// edited (its own hunk); `checksum` beside it deleted. A new
+		// function above holds a copy of both, `snapshot` edited otherwise.
+		// The edit at home says `snapshot` stayed, so the copy carries only
+		// `checksum`: one line, no move. The thread stays unplaced.
+		const fn = (name: string, body: string[]) => [
+			`func ${name}(t *testing.T) {`,
+			...body.map((l) => `\t${l}`),
+			"}",
+			"",
+		];
+		const open = fn("TestOpen", [
+			"t.Parallel()",
+			"ctx := context.Background()",
+			"conn := dialServer(ctx, address)",
+			"require.NoError(t, conn.Ping())",
+		]);
+		const close = fn("TestClose", [
+			"t.Parallel()",
+			"session := startSession(conn, userName)",
+			"require.NoError(t, session.Close())",
+		]);
+		const load = (args: string) =>
+			fn("TestLoad", [
+				"defer cancel()",
+				"t.Parallel()",
+				`account := openAccount(${args})`,
+			]);
+		const rest = [
+			...fn("TestRetry", [
+				"t.Parallel()",
+				"attempts := retryPolicy(maxTries, backoff)",
+				"require.Equal(t, 3, attempts)",
+			]),
+			...fn("TestQuota", [
+				"t.Parallel()",
+				"usage := measureQuota(tenant, window)",
+				"require.Less(t, usage, limit)",
+			]),
+		];
+		const old = [
+			"package svc",
+			"",
+			...open,
+			...close,
+			...load("ledger, ownerID"),
+			...fn("TestSync", [
+				"snapshot := takeSnapshot(volume, region)",
+				"checksum := hashContents(snapshot, sha256)",
+				"replica := copyToReplica(snapshot, target)",
+				"verified := verifyReplica(replica, checksum)",
+				"report := buildReport(verified, started)",
+			]),
+			...rest,
+		];
+		const now = [
+			"package svc",
+			"",
+			...open,
+			...fn("TestSyncAgain", [
+				"snapshot := takeSnapshot(volume, otherRegion)",
+				"checksum := hashContents(snapshot, sha256)",
+				"report := buildReport(verified, started)",
+			]),
+			...close,
+			...load("ledger, ownerID, strict"),
+			...fn("TestSync", [
+				"replica := copyToReplica(snapshot, target)",
+				"verified := verifyReplica(replica, checksum)",
+				"snapshot := takeSnapshot(volume, zone)",
+				"report := buildReport(verified, started)",
+			]),
+			...rest,
+		];
+		// git diff --diff-algorithm=myers -U0's hunks.
+		const hunks = [
+			h(9, 0, 10, 6),
+			h(19, 1, 25, 1),
+			h(23, 2, 28, 0),
+			h(26, 0, 31, 1),
+		];
+		expect(placements(old, now, hunks, [19, 23, 24, 25, 26, 27])).toEqual({
+			19: "changed 25",
+			23: "rewritten",
+			24: "rewritten",
+			25: "placed 29",
+			26: "placed 30",
+			27: "placed 32",
+		});
+	});
+
 	it("four times the functions cost about four of the quarter", () => {
 		// Every function: an edit out of order behind a block moved up, its
 		// neighbour deleted, and a copy of both far below; a thread on each
@@ -2582,9 +2759,72 @@ describe("an edit out of order in its hunk reads as the same edit in order (CAR-
 			for (let i = 0; i < 4; i++) run(small)();
 		});
 		console.info(
-			`edits out of order, 160 functions: ${best} µs, ${ratio.toFixed(2)}x four of 40 (${ref} µs)`,
+			`edits out of order, 160 functions: ${best} µs against ${ref} µs for four of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
 		);
 		expect(ratio).toBeLessThan(2);
+	});
+
+	it("a moved function eight times as long costs about eight of the eighth (CAR-563)", () => {
+		// A function moved whole below another: four threads on it, each
+		// move search asking, for every line of its run, whether the line
+		// stayed edited in another hunk of its block. Each block is read
+		// once per diff (trace.ts `Blocks`): read once per line of every
+		// run, 320 lines cost about twice eight of 40 (measured: 1.7-2.1x,
+		// against 0.6-0.9x memoized).
+		const file = (n: number) => {
+			const body = Array.from(
+				{ length: n },
+				(_, i) => `\tvalue${i} := compute${i}(input${i}, option${i})`,
+			);
+			const fn = ["func moved() {", ...body, "}", ""];
+			const old = ["package p", "", ...fn, ...G("g")];
+			const now = ["package p", "", ...G("g"), ...fn];
+			const hunks = [
+				h(3, fn.length, 2, 0),
+				h(old.length, 0, now.length - fn.length + 1, fn.length),
+			];
+			const threads = [0, 1, 2, 3].map((q) => 4 + Math.floor((q * n) / 4));
+			return { old, now, hunks, threads };
+		};
+		const small = file(40);
+		// Below `g`: every line as many down as `g` is long.
+		const shift = G("g").length;
+		expect(
+			placements(small.old, small.now, small.hunks, small.threads),
+		).toEqual(
+			Object.fromEntries(
+				small.threads.map((l) => [l, `changed ${l + shift} moved`]),
+			),
+		);
+		const run = (x: ReturnType<typeof file>) => () => {
+			const bd = createLineMapper(x.hunks);
+			const oldLineText = (p: { line: number }) => x.old[p.line - 1] ?? null;
+			const newLineText = (p: { line: number }) => x.now[p.line - 1] ?? null;
+			for (const line of x.threads) {
+				placeThread(
+					input({
+						anchor: at(line),
+						diffs: {
+							ac: IDENTITY,
+							bd,
+							cd: IDENTITY,
+							oldLineText,
+							newLineCount: { LEFT: x.now.length, RIGHT: x.now.length },
+						},
+						newLineText,
+					}),
+					() => x.now.length,
+				);
+			}
+		};
+		const big = file(320);
+		const { best, ref, ratio } = bestCpuRatio(run(big), () => {
+			for (let i = 0; i < 8; i++) run(small)();
+		});
+		console.info(
+			`a moved function of 320 lines: ${best} µs against ${ref} µs for eight of 40 (bests); asserted ratio ${ratio.toFixed(2)}x`,
+		);
+		expect(ratio).toBeLessThan(1.5);
 	});
 });
 

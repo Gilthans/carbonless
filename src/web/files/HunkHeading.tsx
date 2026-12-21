@@ -47,24 +47,39 @@ function HunkHeading(props: { text: string }) {
 /**
  * A non-code row's label (`@@ … @@`, "N hidden lines") with its hunk's
  * heading after it, kept within the diff's visible width (`--diff-w`) less
- * `reserve` (what sits left and right of the label on that row, a CSS
- * length), so the heading's ellipsis shows on screen whatever the table's
- * width. Without a heading, the label alone, as before.
+ * what sits left and right of the label on that row, so the heading's
+ * ellipsis shows on screen whatever the table's width. Sticky at `left`
+ * (where the label starts in the diff, a CSS length), so scrolling long
+ * lines sideways keeps it in view instead of leaving a blank band
+ * (CAR-384). Without a heading, the label alone, as sticky.
  */
 export function Labelled(props: {
 	label: ReactNode;
 	heading?: string;
-	reserve: string;
+	left: string;
+	/** How many bubbles sit at the row's right. */
+	bubbles: number;
+	/** The file bubble centred on the row, `count` bubbles wide. */
+	centred?: { count: number };
 	className?: string;
 }) {
-	if (!props.heading) return <>{props.label}</>;
+	const sticky = { left: `calc(${props.left})` } as CSSProperties;
+	if (!props.heading) {
+		return (
+			<span style={sticky} className="sticky">
+				{props.label}
+			</span>
+		);
+	}
+	const reserve = labelReserve(props.left, props.bubbles, props.centred);
 	const style = {
-		maxWidth: `calc(var(--diff-w, 100vw) - (${props.reserve}))`,
+		...sticky,
+		maxWidth: `calc(var(--diff-w, 100vw) - (${reserve}))`,
 	} as CSSProperties;
 	return (
 		<span
 			style={style}
-			className={`inline-flex items-baseline align-top ${props.className ?? ""}`}
+			className={`sticky inline-flex items-baseline align-top ${props.className ?? ""}`}
 		>
 			<span className="shrink-0">{props.label}</span>
 			<HunkHeading text={props.heading} />
@@ -81,7 +96,7 @@ const PAD_RIGHT = ["0.5rem", "3rem", "6rem", "9rem"];
  * file bubble centred on the row (`centred`, `count` bubbles wide), all of
  * the right half from that bubble on.
  */
-export function labelReserve(
+function labelReserve(
 	left: string,
 	bubbles: number,
 	centred?: { count: number },

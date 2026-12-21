@@ -313,6 +313,27 @@ describe("the telemetry mailbox", () => {
 			(counted.size + counted["size-pack"] + counted["size-garbage"]) * 1024,
 		);
 		expect(state.traces.dir).toBe(traces);
+		// Memory (CAR-548): the pusher's own and the machine's.
+		const bytes = expect.any(Number);
+		expect(state.process).toMatchObject({
+			rssBytes: bytes,
+			heapUsedBytes: bytes,
+		});
+		expect(state.os).toMatchObject({
+			freeMemBytes: bytes,
+			totalMemBytes: bytes,
+		});
+		expect(state.process.rssBytes).toBeGreaterThan(0);
+		expect(state.os.freeMemBytes).toBeGreaterThan(0);
+		expect(state.os.totalMemBytes).toBeGreaterThanOrEqual(
+			state.os.freeMemBytes,
+		);
+		const [line] = show("state-history.jsonl").trim().split("\n");
+		expect(JSON.parse(line as string)).toMatchObject({
+			rssBytes: state.process.rssBytes,
+			heapUsedBytes: state.process.heapUsedBytes,
+			freeMemBytes: state.os.freeMemBytes,
+		});
 	});
 
 	it("a clone git can't measure reads as unknown, not as empty", async () => {

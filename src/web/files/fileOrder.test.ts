@@ -108,3 +108,25 @@ describe("treeOrder", () => {
 		expect(folderPaths(tree)).toEqual(["lib", "new/place", "old"]);
 	});
 });
+
+describe("buildTree keepTop (CAR-438: the Review Artifacts folder)", () => {
+	it("keeps a top folder's own name instead of merging its single child", () => {
+		const files = [at(0, "Review Artifacts/perf/a.md")];
+		expect(buildTree(files).children[0]).toMatchObject({
+			folder: { name: "Review Artifacts/perf" },
+		});
+		const kept = buildTree(files, { keepTop: true }).children[0];
+		expect(kept).toMatchObject({
+			kind: "folder",
+			folder: { name: "Review Artifacts", path: "Review Artifacts" },
+		});
+		// Below the top, chains still merge.
+		const deep = buildTree([at(0, "Review Artifacts/a/b/c.md")], {
+			keepTop: true,
+		}).children[0];
+		expect(deep?.kind === "folder" && deep.folder.children[0]).toMatchObject({
+			kind: "folder",
+			folder: { name: "a/b" },
+		});
+	});
+});

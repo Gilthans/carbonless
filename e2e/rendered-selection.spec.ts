@@ -8,7 +8,7 @@ import {
 	progress,
 	sideBySide,
 } from "./files-ui";
-import { expect, type Pr, test } from "./fixtures";
+import { expandFile, expect, type Pr, test } from "./fixtures";
 
 /*
  * Selecting text in the Rendered view of a Markdown file (CAR-356,
@@ -69,10 +69,8 @@ async function openRendered(page: Page, url: string) {
 
 async function expandRendered(page: Page, path = DOC) {
 	const section = fileSection(page, path);
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const md = section.getByTestId("md-doc");
-	await expect(expand.or(md).first()).toBeVisible(GIT_WAIT);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, GIT_WAIT);
 	await expect(md).toBeVisible(GIT_WAIT);
 	// Unchanged blocks folded: open, so their text can be selected.
 	const folds = section.getByTestId("md-fold");

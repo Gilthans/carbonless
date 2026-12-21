@@ -175,6 +175,91 @@ export const repoQuery = (name: string, minutes: number) =>
 	});
 
 /**
+ * The view's repos as this browser last saw them (CAR-462), so the next
+ * Home load asks each repo's rows at once, alongside the view, instead of
+ * after its answer. A per-browser convenience only: none (blocked storage,
+ * a first visit) just waits for the view, as before.
+ */
+export const HOME_REPOS_KEY = "crb.home.repos";
+/** More than this many is no list (never a burst of asks from a bad entry). */
+const REMEMBERED_MAX = 50;
+const REPO_NAME = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/;
+/** An `owner/repo` the server takes (gh.ts validOwnerRepo: never `.` or `..`). */
+const repoName = (r: unknown): r is string =>
+	typeof r === "string" &&
+	REPO_NAME.test(r) &&
+	!r.endsWith("/.") &&
+	!r.endsWith("/..");
+/**
+ * At most this many early asks: over HTTP/1.1 a browser opens six
+ * connections to a host, and a first read's ask is held until its first
+ * batch, so one stays free for the view and the page's other calls.
+ */
+const EARLY_ASKS_MAX = 5;
+
+/** Keeps the view's repos (and its refresh period) for the next load. */
+export function rememberRepos(repos: readonly string[], minutes: number): void {
+	try {
+		localStorage.setItem(
+			HOME_REPOS_KEY,
+			JSON.stringify({ repos: repos.slice(0, REMEMBERED_MAX), minutes }),
+		);
+	} catch {
+		// Blocked or full: the next load waits for the view.
+	}
+}
+
+/** The repos rememberRepos kept, checked; null when none (or unreadable). */
+export function rememberedRepos(): { repos: string[]; minutes: number } | null {
+	let o: unknown;
+	try {
+		o = JSON.parse(localStorage.getItem(HOME_REPOS_KEY) ?? "null");
+	} catch {
+		return null;
+	}
+	if (typeof o !== "object" || o === null) return null;
+	const { repos, minutes } = o as Record<string, unknown>;
+	if (!Array.isArray(repos) || repos.length > REMEMBERED_MAX) return null;
+	if (!repos.every(repoName)) {
+		return null;
+	}
+	return {
+		repos: repos as string[],
+		minutes:
+			typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0
+				? minutes
+				: 2,
+	};
+}
+
+/**
+ * Asks the view, then the first EARLY_ASKS_MAX remembered repos' rows,
+ * at once (CAR-462: the repos were asked only after the view answered, a
+ * second later): the page's queries join these asks, each repo's once the
+ * view lists it. Only on a load
+ * with no view yet (a restored one enables the queries itself), and never
+ * a repo whose query already has rows or an ask out. Returns the repos
+ * asked (tests).
+ */
+export function askRememberedRepos(client: QueryClient): string[] {
+	if (client.getQueryData(homeQuery.queryKey)) return [];
+	const known = rememberedRepos();
+	if (!known) return [];
+	// The view first: its ask leaves before the repos', and the page's
+	// query joins it.
+	void client.prefetchQuery(homeQuery);
+	const asked: string[] = [];
+	for (const name of known.repos.slice(0, EARLY_ASKS_MAX)) {
+		const state = client.getQueryState(repoKey(name));
+		if (state?.data !== undefined || state?.fetchStatus === "fetching")
+			continue;
+		void client.prefetchQuery(repoQuery(name, known.minutes));
+		asked.push(name);
+	}
+	return asked;
+}
+
+/**
  * When a repo's query asks again: refresh.minutes (backing off, repoInterval)
  * once its answer is whole; at once for the next batch while a first read
  * lands, or for a refresh's end while one is out (the server holds the

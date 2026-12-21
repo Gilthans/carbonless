@@ -14,6 +14,7 @@ import {
 	type AgentAnchor,
 	type AgentSpanAnchor,
 	type AgentStatus,
+	type AgentView,
 	COMMENT_POSTS,
 	JOIN,
 	JOINED_PREAMBLE,
@@ -27,12 +28,17 @@ import { sinceProgress } from "../../shared/rereview/sinceProgress.js";
 import type {
 	ClusterView,
 	CodeWindow,
+	DiffLine,
 	DisplayHunk,
+	FileHunks,
 	ReviewThread,
 	ReviewView,
 	Snapshot,
 } from "../../shared/types.js";
+import { chaptersGuide } from "../chapters/guide.js";
+import type { ReviewChapters } from "../chapters/review.js";
 import { buildSnapshot, fileSnapshot } from "../diff/snapshot.js";
+import { GitError } from "../git.js";
 import { RefStore } from "../review/refStore.js";
 import { LayoutRefusedError } from "../review/reviews.js";
 import {
@@ -59,6 +65,7 @@ import {
 	type SessionProgressFile,
 	type SessionQuestion,
 	SessionTokenError,
+	sinceAnchorHunk,
 	ThreadUnavailableError,
 	TooManyOpenedError,
 	threadFacts,
@@ -69,7 +76,7 @@ import type {
 	PromptCodeEnvelope,
 	PromptPatchset,
 } from "./prompt.js";
-import { AgentDiffRequestError } from "./reads.js";
+import { AgentDiffRequestError, type AgentSinceFile } from "./reads.js";
 import type { RunnerFacts } from "./runner.js";
 import { AgentThreadStore } from "./store.js";
 
@@ -81,6 +88,12 @@ const codeOf = (q: SessionQuestion | null | undefined) =>
 
 // Every git call the host makes, to prove an unsafe anchor makes none.
 const gitCalls = vi.hoisted(() => [] as string[][]);
+// The guide as the host reads it, counted: a refused token never reads it.
+vi.mock("../chapters/guide.js", async (importOriginal) => {
+	const m = await importOriginal<typeof import("../chapters/guide.js")>();
+	return { ...m, chaptersGuide: vi.fn(m.chaptersGuide) };
+});
+
 vi.mock("../git.js", async (importOriginal) => {
 	const real = await importOriginal<typeof import("../git.js")>();
 	return {
@@ -493,6 +506,222 @@ describe("anchorHunk on an earlier comparison: the page's diff (CAR-53)", () => 
 	});
 });
 
+describe("sinceAnchorHunk (CAR-590)", () => {
+	const H = "e".repeat(40);
+	const P = "d".repeat(40);
+	const M = "c".repeat(40);
+	/**
+	 * The since view of a.txt: PS1's line 2 changed again (a line only PS1
+	 * had), base line 11 (old line 9) removed since, the rest kept.
+	 */
+	const hunks: { lines: DiffLine[] }[] = [
+		{
+			lines: [
+				{ kind: "context", oldNo: 1, newNo: 1, text: "one" },
+				{ kind: "del", oldNo: 2, text: "ps1 two", baseNo: null, psNo: 2 },
+				{ kind: "add", newNo: 2, text: "two again" },
+				{ kind: "context", oldNo: 3, newNo: 3, text: "three" },
+			],
+		},
+		{
+			lines: [
+				{ kind: "context", oldNo: 8, newNo: 8, text: "eight" },
+				{ kind: "del", oldNo: 9, text: "nine", baseNo: 11 },
+				{ kind: "context", oldNo: 10, newNo: 9, text: "ten" },
+			],
+		},
+	];
+	const FIRST = ["@@ -1,3 +1,3 @@", " one", "-ps1 two", "+two again", " three"];
+	const SECOND = ["@@ -8,3 +8,2 @@", " eight", "-nine", " ten"];
+	let read: [string, string][];
+	const src = (over: Partial<AgentSinceFile> = {}) => ({
+		sinceFile: async (): Promise<AgentSinceFile> => ({
+			head: H,
+			base: P,
+			mergeBase: M,
+			sinceMergeBase: M,
+			interdiff: "available",
+			hunks: async (path, on) => {
+				read.push([path, on]);
+				return path === "a.txt" ? ({ hunks } as FileHunks) : null;
+			},
+			...over,
+		}),
+	});
+	beforeEach(() => {
+		read = [];
+	});
+	const line = (
+		commit: string,
+		side: "LEFT" | "RIGHT",
+		from: number,
+		to = from,
+		startSide = side,
+	): AgentAnchor => ({
+		subject: "line",
+		path: "a.txt",
+		commit,
+		side,
+		line: to,
+		startSide,
+		startLine: from,
+	});
+	const ask = { target: { head: H }, since: 1, leftBase: M };
+	const text = (...hunks: string[][]) => ({
+		text: hunks.map((h) => h.join("\n")).join("\n"),
+	});
+
+	it("on the head: a RIGHT line by its number there, a LEFT one by its base number, in the page's numbers", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
+		);
+		// Base line 11 is the since view's old line 9.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 11), ask)).toEqual(
+			text(SECOND),
+		);
+		// A LEFT range: base 10-11 (10 isn't a removed row).
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 10, 11), ask)).toEqual(
+			text(SECOND),
+		);
+		expect(read).toEqual([
+			["a.txt", "head"],
+			["a.txt", "head"],
+			["a.txt", "head"],
+		]);
+	});
+
+	it("a range over two since hunks gives both", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 1, 9), ask)).toEqual(
+			text(FIRST, SECOND),
+		);
+	});
+
+	it("a range from a removed line to an added one: the hunk holding both ends, each found by its own side; ends in no one hunk can't be placed", async () => {
+		// LEFT base 11 → RIGHT 9: the second hunk, never the first (which
+		// has RIGHT lines 1..9 too).
+		expect(
+			await sinceAnchorHunk(src(), line(H, "RIGHT", 11, 9, "LEFT"), ask),
+		).toEqual(text(SECOND));
+		// LEFT base 11 → RIGHT 3: no hunk holds both.
+		expect(
+			await sinceAnchorHunk(src(), line(H, "RIGHT", 11, 3, "LEFT"), ask),
+		).toEqual({ unplaced: true });
+	});
+
+	it("LEFT lines numbered in another merge base (a retarget) or an unknown one can't be placed, even where a base number matches", async () => {
+		for (const leftBase of ["f".repeat(40), null]) {
+			expect(
+				await sinceAnchorHunk(src(), line(H, "LEFT", 11), { ...ask, leftBase }),
+			).toEqual({ unplaced: true });
+		}
+	});
+
+	it("on the earlier patch set's head with no rebase: any of its lines by its number there, a kept one or one changed since", async () => {
+		// Line 2, which only PS1 had; context line 9 ("nine", removed since).
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
+		);
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 9), ask)).toEqual(
+			text(SECOND),
+		);
+		expect(read.at(-1)).toEqual(["a.txt", "earlier"]);
+		// A line kept far from any change: unchanged, proven.
+		expect(await sinceAnchorHunk(src(), line(P, "RIGHT", 20), ask)).toEqual({
+			unchanged: true,
+		});
+	});
+
+	it("on the earlier patch set's head after a rebase: only a line no base has; others can't be placed, never unchanged", async () => {
+		const rebased = src({ sinceMergeBase: "b".repeat(40) });
+		expect(await sinceAnchorHunk(rebased, line(P, "RIGHT", 2), ask)).toEqual(
+			text(FIRST),
+		);
+		for (const no of [9, 20]) {
+			expect(await sinceAnchorHunk(rebased, line(P, "RIGHT", no), ask)).toEqual(
+				{ unplaced: true },
+			);
+		}
+	});
+
+	it("the earlier patch set's LEFT side can't be placed; another commit is elsewhere", async () => {
+		expect(await sinceAnchorHunk(src(), line(P, "LEFT", 2), ask)).toEqual({
+			unplaced: true,
+		});
+		expect(
+			await sinceAnchorHunk(src(), line("f".repeat(40), "RIGHT", 2), ask),
+		).toEqual({ elsewhere: true });
+	});
+
+	it("a RIGHT line on the head the since view doesn't show is unchanged (proven); a LEFT one can't be placed, never unchanged", async () => {
+		expect(await sinceAnchorHunk(src(), line(H, "RIGHT", 5), ask)).toEqual({
+			unchanged: true,
+		});
+		// Base line 2, which PS1 replaced and the head replaced again: the
+		// since view shows only PS1's line (no base number), so its absence
+		// proves nothing.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 2), ask)).toEqual({
+			unplaced: true,
+		});
+		// Old line 9's own number isn't its base number: not that line.
+		expect(await sinceAnchorHunk(src(), line(H, "LEFT", 9), ask)).toEqual({
+			unplaced: true,
+		});
+		const other = (commit: string, side: "LEFT" | "RIGHT" = "RIGHT") => ({
+			...line(commit, side, 2),
+			path: "b.txt",
+		});
+		// A file the since view hasn't: unchanged for a RIGHT line on the head.
+		expect(await sinceAnchorHunk(src(), other(H), ask)).toEqual({
+			unchanged: true,
+		});
+		expect(await sinceAnchorHunk(src(), other(H, "LEFT"), ask)).toEqual({
+			unplaced: true,
+		});
+		expect(await sinceAnchorHunk(src(), other(P), ask)).toEqual({
+			unplaced: true,
+		});
+	});
+
+	it("a wide range's hunks are cut past a size, and say how many", async () => {
+		// 30 since hunks of 21 lines: 630 lines in all.
+		const many: { lines: DiffLine[] }[] = Array.from(
+			{ length: 30 },
+			(_, h) => ({
+				lines: Array.from({ length: 21 }, (_, i): DiffLine => {
+					const no = h * 100 + i + 1;
+					return i === 10
+						? { kind: "add", newNo: no, text: `added ${no}` }
+						: { kind: "context", oldNo: no, newNo: no, text: `line ${no}` };
+				}),
+			}),
+		);
+		const wide = src({
+			hunks: async () => ({ hunks: many }) as FileHunks,
+		});
+		const got = await sinceAnchorHunk(wide, line(H, "RIGHT", 1, 5000), ask);
+		if (!("text" in got)) throw new Error("no text");
+		expect(got.cut).toEqual({ shown: 18, of: 30 });
+		expect(got.text.split("\n").length).toBeLessThanOrEqual(400);
+		expect(got.text).toContain("+added 11\n");
+		// Within the size: every hunk, no cut.
+		const two = await sinceAnchorHunk(wide, line(H, "RIGHT", 1, 150), ask);
+		expect(two).not.toHaveProperty("cut");
+	});
+
+	it("throws when the since view can't be read: no source, the engine failed", async () => {
+		await expect(sinceAnchorHunk({}, line(H, "RIGHT", 2), ask)).rejects.toThrow(
+			"only the full diff",
+		);
+		await expect(
+			sinceAnchorHunk(
+				src({ interdiff: "unavailable" }),
+				line(H, "RIGHT", 2),
+				ask,
+			),
+		).rejects.toThrow("since patch set 1");
+	});
+});
+
 describe("AgentHost with a session joined through MCP", () => {
 	const WHO = {
 		name: "carbonless · main",
@@ -509,6 +738,8 @@ describe("AgentHost with a session joined through MCP", () => {
 		stop: ReturnType<typeof vi.fn<(ms: number) => Promise<void>>>;
 		detach: ReturnType<typeof vi.fn<() => Promise<void>>>;
 		holdsAgent: ReturnType<typeof vi.fn<() => boolean>>;
+		touched: ReturnType<typeof vi.fn<() => void>>;
+		chaptersTurn: ReturnType<typeof vi.fn<() => void>>;
 	};
 	/** The runner's gate: true while the ACP buddy must stay off. */
 	let acpOff: () => boolean;
@@ -538,6 +769,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			return key in fileAt ? (fileAt[key] ?? null) : { text: "hello\n" };
 		},
 		hunk: async () => "@@ -1 +1 @@\n-a\n+b",
+		sinceHunk: (a, v) => sinceHunkOf(a, v),
 		headBase: async (h) => {
 			const b = headBaseOf[h];
 			if (b instanceof Error) throw b;
@@ -557,6 +789,8 @@ describe("AgentHost with a session joined through MCP", () => {
 	};
 	/** GitHub's newest head as the stub facts list it (unset: the PR's head). */
 	let current: string | undefined;
+	/** The since view's hunk as the stub facts read it (default: the full one's text). */
+	let sinceHunkOf: NonNullable<RunnerFacts["sinceHunk"]>;
 	/** Whether the stub session fetches GitHub's head (false: pinned, or not open). */
 	let fetchesHead: boolean;
 	/** The stub's missing-commit check fails while set. */
@@ -686,6 +920,8 @@ describe("AgentHost with a session joined through MCP", () => {
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
 			pastLimit: vi.fn(() => false),
+			touched: vi.fn<() => void>(),
+			chaptersTurn: vi.fn<() => void>(),
 			skills: () => undefined,
 		};
 		acpSeen = undefined;
@@ -699,6 +935,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		gone = [];
 		missingAsked = [];
 		current = undefined;
+		sinceHunkOf = async () => ({ text: "@@ -1 +1 @@\n-a\n+b" });
 		fetchesHead = true;
 		missingFails = false;
 		patchsets = PATCHSETS;
@@ -780,6 +1017,26 @@ describe("AgentHost with a session joined through MCP", () => {
 		ghThreads = [{ id: "PRRT_1", resolved } as ReviewThread];
 		ghThread = ghFacts(resolved);
 	};
+
+	it("threadsRead: the threads with the ref's revision (the runner's threadsRev), moving with a reply (CAR-552)", async () => {
+		listGh(false);
+		const x = await host.open({ clientId: "c0", text: "Why?", span });
+		const asked = await host.threadsRead();
+		expect(asked.threads.map((t) => t.id)).toEqual([x.id]);
+		expect(asked.threads[0]?.waiting).toBe(true);
+		expect(asked.revision).toMatch(/^[0-9a-f]{40}$/);
+		const token = await approve();
+		const first = await host.sessionNext(token);
+		await host.sessionReply(token, {
+			thread: x.id,
+			replyTo: first?.replyTo as string,
+			text: "Because.",
+		});
+		const answered = await host.threadsRead();
+		expect(answered.threads[0]?.waiting).toBe(false);
+		expect(answered.revision).not.toBe(asked.revision);
+		expect(answered.threads).toEqual(await host.threads());
+	});
 
 	describe("the review conversation", () => {
 		const review: AgentAnchor = { subject: "review" };
@@ -887,6 +1144,177 @@ describe("AgentHost with a session joined through MCP", () => {
 				await expect(host.sessionDiff(token, {})).rejects.not.toBeInstanceOf(
 					BadReadError,
 				);
+			});
+
+			describe("defaults follow only the question held (CAR-576)", () => {
+				const C = "c".repeat(40);
+				const D = "d".repeat(40);
+				const E = "e".repeat(40);
+				const F = "f".repeat(40);
+				const M2 = "2".repeat(40);
+				/** A viewed head no patch set has (E), against its own merge base M2. */
+				const onE = {
+					target: { head: E },
+					from: { branch: true as const },
+					left: M2,
+					right: E,
+					base: M2,
+				};
+				/** The diff requests the stub session got, and what it answers. */
+				let asked: unknown[];
+				let viewFails: Error | null;
+				let viewMergeBase: string;
+				const stubDiff = async () => {
+					asked = [];
+					viewFails = null;
+					viewMergeBase = M2;
+					sessionExtra = {
+						diff: async (c) => {
+							asked.push(c);
+							if ("view" in c && viewFails) throw viewFails;
+							const onView = "view" in c;
+							return {
+								base: onView ? M2 : C,
+								head: onView ? E : D,
+								mergeBase: onView ? viewMergeBase : C,
+								from: null,
+								to: onView ? null : 1,
+								files: [{ index: 0, path: "a.txt", status: "modified" }],
+								hunks: async () => ({ hunks: [], newLineCount: 1 }),
+							};
+						},
+						fileLines: async (commit) => ({ lines: [`at ${commit}`] }),
+					};
+					await rebuild();
+				};
+				/** A span question asked on E (stored as the page stores it), held. */
+				const holdOnE = async (view: AgentView = onE) => {
+					hostPatchsets = PATCHSETS;
+					const token = await approve();
+					const x = await store.open({
+						anchor: {
+							subject: "line",
+							path: "a.txt",
+							commit: E,
+							side: "RIGHT",
+							line: 1,
+							startSide: "RIGHT",
+							startLine: 1,
+						},
+						text: "Why?",
+						by: "human",
+						clientId: "e1",
+						view,
+					});
+					const q = await host.sessionNext(token);
+					expect(q?.thread).toBe(x.id);
+					return { token, q };
+				};
+
+				it("no question held: diff and file read the review's head, never the review conversation's last view", async () => {
+					await stubDiff();
+					hostPatchsets = PATCHSETS;
+					const token = await approve();
+					// The reviewer asked the review conversation on E, days ago.
+					await store.open({
+						anchor: { subject: "review" },
+						text: "Overall?",
+						by: "human",
+						clientId: "r1",
+						view: onE,
+					});
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([{}]);
+					expect(d.comparison).toMatchObject({
+						head: D,
+						source: "default",
+					});
+					expect(d.notice).toBeUndefined();
+					await expect(
+						host.sessionFile(token, { path: "a.txt" }),
+					).resolves.toMatchObject({ commit: D });
+				});
+
+				it("a held question's view: diff reads it; file defaults to its head", async () => {
+					await stubDiff();
+					const { token, q } = await holdOnE();
+					expect(codeOf(q)?.notice).toContain(
+						`viewing ${E}, which isn't a patch set yet`,
+					);
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([
+						{ view: { target: { head: E }, since: null } },
+					]);
+					expect(d.comparison).toMatchObject({ head: E, source: "message" });
+					expect(d.notice).toBeUndefined();
+					await expect(
+						host.sessionFile(token, { path: "a.txt" }),
+					).resolves.toMatchObject({ commit: E });
+				});
+
+				it("a held question's view that can't be read now: the review's head, with a notice naming both; never an error", async () => {
+					await stubDiff();
+					const { token } = await holdOnE({
+						...onE,
+						from: { patchset: 7 },
+						left: F,
+					});
+					viewFails = new AgentDiffRequestError("No patch set 7");
+					const d = await host.sessionDiff(token, {});
+					expect(asked).toEqual([
+						{ view: { target: { head: E }, since: 7 } },
+						{},
+					]);
+					expect(d.comparison).toMatchObject({ head: D, source: "default" });
+					expect(d.notice).toContain(`head ${E} since patch set 7`);
+					expect(d.notice).toContain("No patch set 7");
+					expect(d.notice).toContain("the review's head instead");
+					// An internal failure falls back the same way.
+					asked = [];
+					viewFails = new Error("git: bad object");
+					await expect(host.sessionDiff(token, {})).resolves.toMatchObject({
+						comparison: { head: D, source: "default" },
+						notice: expect.stringContaining("bad object"),
+					});
+				});
+
+				it("a held question whose head's merge base moved since: the page's diff now, and a notice naming both merge bases", async () => {
+					await stubDiff();
+					const { token } = await holdOnE();
+					viewMergeBase = F;
+					const d = await host.sessionDiff(token, {});
+					expect(d.comparison).toMatchObject({ head: E, source: "message" });
+					expect(d.notice).toContain(`then ${M2}, now ${F}`);
+				});
+
+				it("file reads the held question's commits, not another thread's view or anchor", async () => {
+					await stubDiff();
+					const { token } = await holdOnE();
+					// Another conversation, not held (asked after), on F.
+					await store.open({
+						anchor: {
+							subject: "line",
+							path: "a.txt",
+							commit: F,
+							side: "RIGHT",
+							line: 1,
+							startSide: "RIGHT",
+							startLine: 1,
+						},
+						text: "Other?",
+						by: "human",
+						clientId: "f1",
+						view: { ...onE, target: { head: F }, right: F },
+					});
+					for (const commit of [E, M2]) {
+						await expect(
+							host.sessionFile(token, { path: "a.txt", commit }),
+						).resolves.toMatchObject({ commit });
+					}
+					await expect(
+						host.sessionFile(token, { path: "a.txt", commit: F }),
+					).rejects.toThrow(BadReadError);
+				});
 			});
 
 			it("review: a thread the placing didn't cover, or a resolved one whose placing failed, says so; never silently without atHead", async () => {
@@ -2168,6 +2596,232 @@ describe("AgentHost with a session joined through MCP", () => {
 			by: "ai",
 			text: "Yes, fixed in PS 1.",
 			suggests: "resolve",
+		});
+	});
+
+	it("a GitHub thread conversation asked on a head no patch set has says so; one asked on a patch set doesn't (CAR-576)", async () => {
+		listGh(false);
+		hostPatchsets = PATCHSETS;
+		const E = "e".repeat(40);
+		const C = "c".repeat(40);
+		const asked = await store.open({
+			anchor: ghAnchor,
+			text: "Still open?",
+			by: "human",
+			clientId: "g1",
+			view: {
+				target: { head: E },
+				from: { branch: true },
+				left: C,
+				right: E,
+				base: C,
+			},
+		});
+		const token = await approve();
+		const q = await host.sessionNext(token);
+		expect(q?.thread).toBe(asked.id);
+		expect(q?.envelope.kind).toBe("github_thread_conversation");
+		expect(codeOf(q)?.view?.right).toBe(E);
+		expect(codeOf(q)?.notice).toContain(
+			`viewing ${E}, which isn't a patch set yet`,
+		);
+		await host.sessionReply(token, {
+			thread: asked.id,
+			replyTo: q?.replyTo as string,
+			text: "Yes.",
+		});
+		await host.message(asked.id, {
+			clientId: "g2",
+			text: "And on PS1?",
+			view: { target: { patchset: 1 }, from: { branch: true } },
+		});
+		const q2 = await host.sessionNext(token);
+		expect(codeOf(q2)?.view?.targetPatchset).toBe(1);
+		expect(codeOf(q2)?.notice ?? "").not.toContain("isn't a patch set yet");
+	});
+
+	describe("a question asked in the since view (CAR-590)", () => {
+		const E = "e".repeat(40);
+		const C = "c".repeat(40);
+		const FULL = "@@ -1 +1 @@\n-a\n+b";
+		const SINCE = "@@ -2,1 +2,1 @@\n-ps1\n+again";
+		const lineSpan: AgentSpanAnchor = {
+			subject: "line",
+			path: "a.txt",
+			commit: E,
+			side: "RIGHT",
+			line: 2,
+			startSide: "RIGHT",
+			startLine: 2,
+		};
+		const sinceView = {
+			target: { head: E },
+			from: { patchset: 1 },
+		} as const;
+		let calls: [AgentAnchor, unknown][];
+		beforeEach(() => {
+			hostPatchsets = PATCHSETS;
+			calls = [];
+			sinceHunkOf = async (a, v) => {
+				calls.push([a, v]);
+				return { text: SINCE };
+			};
+		});
+		const noticeOf = (q: Awaited<ReturnType<AgentHost["sessionNext"]>>) =>
+			(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+		const ask = async (
+			view: Omit<AgentView, "left" | "right">,
+			span: AgentSpanAnchor = lineSpan,
+		) => {
+			const token = await approve();
+			const x = await host.open({ clientId: "s1", text: "Why?", span, view });
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			return { token, x, q };
+		};
+
+		it("the first turn and a follow-up get the since view's hunk, read for the stored anchor and the view's target and patch set", async () => {
+			const { token, x, q } = await ask(sinceView);
+			expect(q?.hunk).toBe(SINCE);
+			expect(noticeOf(q)).not.toContain("full diff's");
+			// A RIGHT-only anchor has no LEFT lines to number.
+			expect(calls).toEqual([
+				[lineSpan, { target: { head: E }, since: 1, leftBase: null }],
+			]);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+			await host.message(x.id, {
+				clientId: "s2",
+				text: "And?",
+				view: sinceView,
+			});
+			const q2 = await host.sessionNext(token);
+			expect(q2?.hunk).toBe(SINCE);
+			expect(calls).toHaveLength(2);
+			expect(calls[1]).toEqual(calls[0]);
+		});
+
+		it("the full view: the full diff's hunk, the since view never read", async () => {
+			const { q } = await ask({ target: { head: E }, from: { branch: true } });
+			expect(q?.hunk).toBe(FULL);
+			expect(calls).toEqual([]);
+			expect(noticeOf(q)).not.toContain("full diff's");
+		});
+
+		it("lines unchanged since: the full diff's hunk, and one line says so", async () => {
+			sinceHunkOf = async () => ({ unchanged: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`The anchored lines didn't change since patch set 1 (the since view the reviewer asked in shows none of them): \`hunk\` is the full diff's (${C}..${E}) instead.`,
+			);
+		});
+
+		it("an anchor on neither of the since view's commits: the full diff's hunk it was opened on, said so", async () => {
+			sinceHunkOf = async () => ({ elsewhere: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`The question was asked in the since view of ${E}, which this conversation's anchor isn't on`,
+			);
+		});
+
+		it("the since view can't be read: the turn still goes out, with the full diff's hunk and the reason", async () => {
+			sinceHunkOf = async () => {
+				throw new Error("the engine failed");
+			};
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				"What changed since patch set 1 can't be read now (the engine failed): `hunk` is the full diff's",
+			);
+		});
+
+		it("a wide range's cut hunks: the notice says how many it has", async () => {
+			sinceHunkOf = async () => ({ text: SINCE, cut: { shown: 18, of: 30 } });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(SINCE);
+			expect(noticeOf(q)).toContain(
+				"The anchored range touches 30 hunks of the since view: `hunk` has the first 18; diff reads them all.",
+			);
+		});
+
+		it("a mixed range on a head no patch set has reads that head's own merge base: for its LEFT end and the full hunk", async () => {
+			const X = "a1".repeat(20);
+			headBaseOf = { [E]: X };
+			sinceHunkOf = async (a, v) => {
+				calls.push([a, v]);
+				return { unplaced: true };
+			};
+			const { q } = await ask(sinceView, { ...lineSpan, startSide: "LEFT" });
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: X });
+			expect(noticeOf(q)).toContain(`the full diff's (${X}..${E})`);
+		});
+
+		it("lines that can't be placed in the since view: the full diff's hunk, and a neutral line says so (never that they didn't change)", async () => {
+			sinceHunkOf = async () => ({ unplaced: true });
+			const { q } = await ask(sinceView);
+			expect(q?.hunk).toBe(FULL);
+			expect(noticeOf(q)).toContain(
+				`These lines can't be placed in the since view from patch set 1 that the reviewer asked in: \`hunk\` is the full diff's (${C}..${E}) instead.`,
+			);
+			expect(noticeOf(q)).not.toContain("didn't change");
+		});
+
+		it("a LEFT end is read with the merge base its lines are numbered in: the view's, a mixed range's too", async () => {
+			const left: AgentSpanAnchor = {
+				...lineSpan,
+				side: "LEFT",
+				startSide: "LEFT",
+			};
+			const { token, x, q } = await ask(sinceView, left);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: C });
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+			const mixed = await host.open({
+				clientId: "s-mixed",
+				text: "Why?",
+				span: { ...lineSpan, startSide: "LEFT" },
+				view: sinceView,
+			});
+			const q2 = await host.sessionNext(token);
+			expect(q2?.thread).toBe(mixed.id);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: C });
+		});
+
+		it("a conversation opened in a since view recorded before CAR-276 (no base): its LEFT lines' merge base is unknown", async () => {
+			const opened = await store.open({
+				anchor: { ...lineSpan, side: "LEFT", startSide: "LEFT" },
+				text: "Why?",
+				by: "human",
+				clientId: "old",
+				view: {
+					target: { head: E },
+					from: { patchset: 1 },
+					left: "d".repeat(40),
+					right: E,
+				},
+			});
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(opened.id);
+			expect(calls.at(-1)?.[1]).toMatchObject({ leftBase: null });
+		});
+
+		it("a file anchor: no since view read, no notice", async () => {
+			const { q } = await ask(sinceView, {
+				subject: "file",
+				path: "a.txt",
+				commit: E,
+			});
+			expect(calls).toEqual([]);
+			expect(noticeOf(q)).not.toContain("full diff's");
 		});
 	});
 
@@ -4130,6 +4784,407 @@ describe("AgentHost with a session joined through MCP", () => {
 			});
 			expect(t.waiting).toBe(false);
 			expect(host.join.handedOut()).toBeNull();
+		});
+	});
+
+	describe("tool calls and the timers, chapters calls and the status (CAR-536)", () => {
+		let clock: number;
+		/** The host on a clock `clock` (real timers: only the presence reads it). */
+		const clocked = async () => {
+			await host.close();
+			clock = Date.parse("2026-12-15T10:00:00.000Z");
+			host = make(() => clock);
+		};
+		/** A spawned agent admitted and attached: its token. */
+		const spawnedToken = async (): Promise<string> => {
+			const secret = "S".repeat(43);
+			const { request } = host.join.admit(
+				{ name: "fake-acp", machine: "devbox", harness: "1.0.0" },
+				secret,
+			);
+			const o = await host.join.outcome(request, 0, secret);
+			return (o as { token: string }).token;
+		};
+
+		it("a tool call with the joined token restarts the busy window; a replaced agent's grace token doesn't", async () => {
+			await clocked();
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			// The spawned agent's call moves the runner's limit, not the join's window.
+			const toolCalled = vi.spyOn(host.join, "toolCalled");
+			expect(await host.sessionAllowed(spawned)).toBe(true);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect(toolCalled).not.toHaveBeenCalled();
+			// Approve replaces it: its token lives on only in its grace.
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect((await host.status()).state).toBe("busy");
+			clock += 20_000;
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			expect(await host.sessionAllowed(spawned)).toBe(true);
+			expect(await host.sessionAllowed("nope")).toBe(false);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect(toolCalled).not.toHaveBeenCalled();
+			// Its window still runs from the hand-out.
+			clock += JOIN.busyMs - 20_000;
+			expect((await host.status()).state).toBe("away");
+			// The joined session's call: busy again, for a whole window.
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect(toolCalled).toHaveBeenCalledTimes(1);
+			expect(runner.touched).toHaveBeenCalledTimes(1);
+			expect((await host.status()).state).toBe("busy");
+			clock += JOIN.busyMs - 1;
+			expect((await host.status()).state).toBe("busy");
+			clock += 1;
+			expect((await host.status()).state).toBe("away");
+		});
+
+		it("the status says splitting from the turn's first chapters call until its reply", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			const before = await host.status();
+			expect(before.answering?.thread).toBe(x.id);
+			expect(before.splitting).toBeUndefined();
+			host.noteChaptersCall(token);
+			const during = await host.status();
+			expect(during.answering?.thread).toBe(x.id);
+			expect(during.splitting).toBe(true);
+			// An invited session's call: the spawned agent's runner isn't told.
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Split.",
+			});
+			const after = await host.status();
+			expect(after.answering).toBeUndefined();
+			expect(after.splitting).toBeUndefined();
+		});
+
+		it("a spawned agent's chapters call marks its runner's turn, and the status says splitting while it answers", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const base = runner.status;
+			runner.status = async () => ({
+				...(await base()),
+				state: "busy",
+				answering: { thread: x.id, text: "", activity: [] },
+			});
+			expect((await host.status()).splitting).toBeUndefined();
+			host.noteChaptersCall(spawned);
+			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id },
+				splitting: true,
+			});
+			// The runner no longer says it answers (its hand-out ended): none.
+			runner.status = base;
+			expect((await host.status()).splitting).toBeUndefined();
+		});
+
+		it("a chapters call with no question held marks nothing", async () => {
+			const token = await approve();
+			host.noteChaptersCall(token);
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			expect((await host.status()).splitting).toBeUndefined();
+			const x = await host.open({ clientId: "c1", text: "Why?", span });
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("the next question on the same thread starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: first?.replyTo as string,
+				text: "Split.",
+			});
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const second = await host.sessionNext(token);
+			expect(second?.thread).toBe(x.id);
+			expect(second?.replyTo).not.toBe(first?.replyTo);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("`next` again on the held question keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id },
+				splitting: true,
+			});
+		});
+
+		it("a message added to the held thread keeps it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			const first = await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			const second = await host.sessionNext(token);
+			expect(second?.thread).toBe(x.id);
+			expect(second?.replyTo).not.toBe(first?.replyTo);
+			expect(await host.status()).toMatchObject({
+				answering: { thread: x.id, asked: second?.replyTo },
+				splitting: true,
+			});
+		});
+
+		it("a message added to a spawned agent's held thread keeps it, on the host and the runner alike", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const base = runner.status;
+			runner.status = async () => ({
+				...(await base()),
+				state: "busy",
+				answering: { thread: x.id, text: "", activity: [] },
+			});
+			host.noteChaptersCall(spawned);
+			await host.message(x.id, { clientId: "m2", text: "And the tests?" });
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			// The runner is told the same thread again: it keeps its hand and
+			// its chapters turn (runner-turn.test.ts pins that side).
+			expect(runner.handed).toHaveBeenLastCalledWith(x.id);
+			expect(runner.chaptersTurn).toHaveBeenCalledTimes(1);
+			expect((await host.status()).splitting).toBe(true);
+			runner.status = base;
+		});
+
+		it("a question handed back and handed out again starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			// No status read between the release and the next hand-out.
+			host.join.release(x.id);
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("a session that replaces the one that marked it starts without it", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const first = await approve();
+			const q1 = await host.sessionNext(first);
+			host.noteChaptersCall(first);
+			expect((await host.status()).splitting).toBe(true);
+			// Another session is approved; no status read until it holds the
+			// same question (same thread, same asked).
+			const second = await approve();
+			const q2 = await host.sessionNext(second);
+			expect(q2?.thread).toBe(x.id);
+			expect(q2?.replyTo).toBe(q1?.replyTo);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+		});
+
+		it("a grace token's chapters call marks nothing for the new session's question", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			host.noteChaptersCall(spawned);
+			host.noteChaptersCall("nope");
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The live token's call marks it.
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("a replaced agent's chapters call with its grace token marks nothing for the new agent's question (CAR-536)", async () => {
+			const reads: string[] = [];
+			const set = vi.fn(async () => ({
+				stored: true,
+				chapters: [],
+				lines: { placed: 0, total: 0 },
+				unplaced: [],
+				twice: [],
+				unmatched: [],
+				faults: [],
+			}));
+			sessionExtra = {
+				chapters: {
+					read: async () => {
+						reads.push("read");
+						return { head: { commit: "h", patchset: null }, split: null };
+					},
+					set,
+					revision: async () => "",
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			const spawned = await spawnedToken();
+			expect((await host.sessionNext(spawned))?.thread).toBe(x.id);
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			expect(host.join.graceAllows(spawned)).toBe(true);
+			// Answered as today's tools answer a grace token: refused, nothing
+			// done, the guide file never read.
+			const guideReads = vi.mocked(chaptersGuide).mock.calls.length;
+			await expect(host.sessionChaptersGuide(spawned)).rejects.toBeInstanceOf(
+				SessionTokenError,
+			);
+			expect(vi.mocked(chaptersGuide).mock.calls.length).toBe(guideReads);
+			await expect(
+				host.sessionSetChapters(spawned, {
+					head: "h",
+					overview: "",
+					flow: [],
+					chapters: [],
+				}),
+			).rejects.toBeInstanceOf(SessionTokenError);
+			expect(set).not.toHaveBeenCalled();
+			expect(runner.chaptersTurn).not.toHaveBeenCalled();
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(y.id);
+			expect(s.splitting).toBeUndefined();
+			// The read alone marks nothing; the live agent's guide call does.
+			await host.sessionChapters(token);
+			expect(reads).toEqual(["read"]);
+			expect((await host.status()).splitting).toBeUndefined();
+			await host.sessionChaptersGuide(token);
+			expect((await host.status()).splitting).toBe(true);
+		});
+
+		it("chaptersRev is left out while git can't read the ref, and any other failure fails the status (CAR-536)", async () => {
+			let fail: Error = new GitError("fatal: bad object in /home/someone/repo");
+			sessionExtra = {
+				chapters: {
+					revision: async () => {
+						throw fail;
+					},
+				} as unknown as ReviewChapters,
+			};
+			await host.close();
+			host = make();
+			const s = await host.status();
+			expect(s).not.toHaveProperty("chaptersRev");
+			expect(s.state).toBeDefined();
+			fail = new Error("a bug");
+			await expect(host.status()).rejects.toThrow("a bug");
+		});
+
+		it("a session with no chapters answers unavailable, and marks nothing (CAR-536)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			await expect(host.sessionChapters(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			await expect(host.sessionChaptersGuide(token)).rejects.toBeInstanceOf(
+				CoverageError,
+			);
+			expect((await host.status()).splitting).toBeUndefined();
+			expect((await host.status()).chaptersRev).toBeUndefined();
+		});
+
+		it("a delivered question gone before `next`: the session's tool calls don't keep it answering", async () => {
+			await clocked();
+			const token = await approve();
+			const lease = host.join.watcher(token);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			// Nothing waits by the time the session calls next.
+			expect(await host.sessionNext(token)).toBeNull();
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect((await host.status()).state).toBe("busy");
+			clock += 1;
+			expect((await host.status()).state).toBe("away");
+		});
+
+		it("a replaced session's `next` that finds none leaves the new session's delivery alone", async () => {
+			await clocked();
+			const first = await approve();
+			// Its next is held in the read.
+			let reached = () => {};
+			const inRead = new Promise<void>((r) => {
+				reached = r;
+			});
+			let release = () => {};
+			const hold = new Promise<void>((r) => {
+				release = r;
+			});
+			vi.spyOn(store, "read").mockImplementationOnce(async () => {
+				reached();
+				await hold;
+				return [];
+			});
+			let done = false;
+			const next = host.sessionNext(first).finally(() => {
+				done = true;
+			});
+			await inRead;
+			// Another session replaces it; its watcher delivers and closes.
+			const second = await approve();
+			const lease = host.join.watcher(second);
+			host.join.wake();
+			await lease?.deliver;
+			lease?.close();
+			expect(done).toBe(false);
+			release();
+			expect(await next).toBeNull();
+			// The new session's delivery still counts for its tool calls.
+			clock += JOIN.busyMs - 1;
+			expect(await host.sessionAllowed(second)).toBe(true);
+			clock += 1;
+			expect((await host.status()).state).toBe("busy");
+		});
+
+		it("after a restart an invited session's chapters calls mark nothing until `next` hands the question back", async () => {
+			const x = await host.open({ clientId: "c1", text: "Split it?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
+			await host.close();
+			host = make();
+			expect((await host.status()).splitting).toBeUndefined();
+			// Its hand-out didn't survive the restart: a chapters call before
+			// its next marks nothing, and it doesn't read as answering.
+			host.noteChaptersCall(token);
+			const early = await host.status();
+			expect(early.splitting).toBeUndefined();
+			expect(early.answering).toBeUndefined();
+			expect(early.state).not.toBe("busy");
+			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			const s = await host.status();
+			expect(s.answering?.thread).toBe(x.id);
+			expect(s.splitting).toBeUndefined();
+			host.noteChaptersCall(token);
+			expect((await host.status()).splitting).toBe(true);
 		});
 	});
 });

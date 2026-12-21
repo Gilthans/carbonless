@@ -1,6 +1,6 @@
 import { fileLayout, type LayoutCluster } from "./layout.js";
 import { fromIndexes, type LineRanges, subtract, union } from "./lineRanges.js";
-import { changeFor, marksOf, viewOfLines } from "./pieces.js";
+import { changeFor, marksOf, partlyCrossed, viewOfLines } from "./pieces.js";
 import type { Cluster, ClusterView, FileView, StateChange } from "./types.js";
 
 /**
@@ -237,17 +237,24 @@ function viewOf(lc: LayoutCluster, parts: PartView[]): ClusterView {
 /**
  * A tick on a layout cluster as line marks on the clusters under it, one
  * change per part, each within the part's lines (the rest of its cluster
- * keeps its marks). `toggle`: every line reviewed from unreviewed (its
- * crossings undone), else every line unmarked. `crossOff`: every line
- * crossed off, else (crossed off) uncrossed: crossOffChange per part.
+ * keeps its marks). `toggle`, as the full diff's box (toggleChange): from
+ * unreviewed every line reviewed (its crossings undone), or every line
+ * crossed off when only crossed-off lines are marked (partly crossed off,
+ * CAR-513); else every line unmarked. `crossOff`:
+ * every line crossed off, else (crossed off) uncrossed: crossOffChange
+ * per part.
  */
 export function layoutChanges(
 	lv: LayoutView,
 	action: "toggle" | "crossOff",
 ): StateChange[] {
 	const state = lv.view.state;
+	const crossRest = action === "toggle" && partlyCrossed(lv.view);
 	return lv.parts.map(({ whole, lines }) => {
 		const { reviewed, crossed } = marksOf(whole);
+		if (crossRest) {
+			return changeFor(whole, subtract(reviewed, lines), union(crossed, lines));
+		}
 		if (action === "toggle") {
 			return state === "unreviewed"
 				? changeFor(whole, union(reviewed, lines), subtract(crossed, lines))

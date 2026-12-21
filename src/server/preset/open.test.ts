@@ -223,10 +223,15 @@ describe("a preset on open (CAR-334)", () => {
 		expect(s.snapshot().head).toBe(heads[1]);
 	});
 
-	it("a merged PR with a marker and no review is refused as before", async () => {
+	it("a merged PR with a marker and no review opens (CAR-527), its preset not applied", async () => {
 		presetBranch(good(), [...heads, pr.mergeBase]);
 		withBody(MARKER, "MERGED");
-		await expect(Session.open(pr.arg, process.cwd())).rejects.toThrow();
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.info()).toMatchObject({
+			patchset: null,
+			patchsets: [],
+			ended: { state: "MERGED" },
+		});
 	});
 
 	describe("Reset to preset", () => {

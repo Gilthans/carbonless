@@ -81,6 +81,7 @@ const timeOf = (at: string) => {
 export function assignPeople(
 	threads: readonly Pick<ReviewThread, "participants">[],
 	viewer?: string,
+	viewerAvatarUrl?: string,
 ): People {
 	const spoke = threads.flatMap((t, ti) =>
 		t.participants.map((p, pi) => ({ ...p, ti, pi, ms: timeOf(p.at) })),
@@ -97,7 +98,11 @@ export function assignPeople(
 		const k = key(p.login);
 		if (p.avatarUrl && !avatars.has(k)) avatars.set(k, p.avatarUrl);
 	}
-	if (viewer) add(viewer);
+	if (viewer) {
+		add(viewer);
+		const k = key(viewer);
+		if (viewerAvatarUrl && !avatars.has(k)) avatars.set(k, viewerAvatarUrl);
+	}
 	return { tints, avatars };
 }
 
@@ -132,11 +137,13 @@ export function PeopleProvider(props: {
 	threads: readonly ReviewThread[] | undefined;
 	children: ReactNode;
 }) {
-	const viewer = useQuery({ ...sessionQuery, enabled: false }).data?.viewer;
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const viewer = session?.viewer;
+	const viewerAvatarUrl = session?.viewerAvatarUrl;
 	const { threads } = props;
 	const people = useMemo(
-		() => (threads ? assignPeople(threads, viewer) : EMPTY),
-		[threads, viewer],
+		() => (threads ? assignPeople(threads, viewer, viewerAvatarUrl) : EMPTY),
+		[threads, viewer, viewerAvatarUrl],
 	);
 	return <PeopleContext value={people}>{props.children}</PeopleContext>;
 }
@@ -200,5 +207,29 @@ export function Avatar(props: {
 				className={`${box} inline-flex shrink-0 items-center justify-center rounded-full leading-none font-semibold text-ink before:content-[attr(data-initial)] ${TINTS[tint]?.fill ?? TINTS[0].fill}`}
 			/>
 		</Haloed>
+	);
+}
+
+/**
+ * The reviewer as the session knows them: their login (undefined while it
+ * loads) and their GitHub avatar ("" unknown).
+ */
+export function useViewer(): { login: string | undefined; avatarUrl: string } {
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	return { login: session?.viewer, avatarUrl: session?.viewerAvatarUrl ?? "" };
+}
+
+/**
+ * The reviewer's own avatar (their composers, questions and replies on
+ * their way): GitHub's image from the session, their initial meanwhile.
+ */
+export function ViewerAvatar(props: { size?: 16 | 20 }) {
+	const viewer = useViewer();
+	return (
+		<Avatar
+			login={viewer.login ?? "you"}
+			url={viewer.avatarUrl}
+			{...(props.size ? { size: props.size } : {})}
+		/>
 	);
 }

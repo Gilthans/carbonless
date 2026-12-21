@@ -3,9 +3,11 @@ import { orderedRows } from "./displayOrder.js";
 import { editLayout, type LayoutEdit, type StoredLayout } from "./layout.js";
 import { unitClusters } from "./layoutMarks.js";
 import {
+	addProgress,
 	countedProgress,
 	fileFlags,
 	reviewProgress,
+	shownCoverage,
 	withoutWhitespaceOnly,
 } from "./progress.js";
 import type { Cluster, ClusterState, ClusterView, FileView } from "./types.js";
@@ -93,6 +95,36 @@ describe("progress with Ignore whitespace on (CAR-156)", () => {
 	});
 });
 
+describe("addProgress (CAR-438: one bar for the files and the artifacts)", () => {
+	it("sums every count of both, field by field", () => {
+		const files = reviewProgress([
+			file(0, [cluster("a", "reviewed"), cluster("b", "unreviewed")]),
+		]);
+		const artifacts = reviewProgress([
+			file(1, [cluster("c", "crossed-off", false, 6)]),
+			file(2, [cluster("d", "unreviewed", false, 2)]),
+		]);
+		expect(addProgress(files, artifacts)).toEqual(
+			reviewProgress([
+				file(0, [cluster("a", "reviewed"), cluster("b", "unreviewed")]),
+				file(1, [cluster("c", "crossed-off", false, 6)]),
+				file(2, [cluster("d", "unreviewed", false, 2)]),
+			]),
+		);
+	});
+
+	it("an unreviewed artifact keeps the sum unfinished", () => {
+		const files = reviewProgress([file(0, [cluster("a", "reviewed")])]);
+		const sum = addProgress(
+			files,
+			reviewProgress([file(1, [cluster("x", "unreviewed")])]),
+		);
+		expect(sum.lines.reviewed).toBeLessThan(sum.lines.total);
+		expect(sum.files.done).toBe(1);
+		expect(sum.files.total).toBe(2);
+	});
+});
+
 describe("progress over layout clusters (CAR-240)", () => {
 	const lines = (
 		key: string,
@@ -171,5 +203,50 @@ describe("progress over layout clusters (CAR-240)", () => {
 		expect(progress.clusters).toEqual({ total: 1, reviewed: 1, crossedOff: 0 });
 		expect(progress.lines).toEqual({ total: 2, reviewed: 2, crossedOff: 0 });
 		expect(leftOut).toBe(1);
+	});
+});
+
+describe("shownCoverage (CAR-532)", () => {
+	const counts = (total: number, reviewed: number, crossedOff = 0) => ({
+		total,
+		reviewed,
+		crossedOff,
+	});
+	it("is lines, reviewed out of what isn't crossed off", () => {
+		expect(
+			shownCoverage({
+				clusters: counts(4, 1, 1),
+				lines: counts(40, 10, 2),
+				files: { ...counts(3, 1), done: 1 },
+			}),
+		).toEqual({ done: 10, total: 38, unit: "lines" });
+	});
+
+	it("counts files while every line is marked but a change without lines is left: never done early", () => {
+		// a.ts reviewed; the rename left (no lines).
+		expect(
+			shownCoverage({
+				clusters: counts(2, 1),
+				lines: counts(4, 4),
+				files: { ...counts(2, 1), done: 1 },
+			}),
+		).toEqual({ done: 1, total: 2, unit: "files" });
+	});
+
+	it("is lines when everything is crossed off or reviewed", () => {
+		expect(
+			shownCoverage({
+				clusters: counts(2, 0, 2),
+				lines: counts(4, 0, 4),
+				files: { ...counts(1, 0, 1), done: 1 },
+			}),
+		).toEqual({ done: 0, total: 0, unit: "lines" });
+		expect(
+			shownCoverage({
+				clusters: counts(2, 2),
+				lines: counts(4, 4),
+				files: { ...counts(2, 2), done: 2 },
+			}),
+		).toEqual({ done: 4, total: 4, unit: "lines" });
 	});
 });

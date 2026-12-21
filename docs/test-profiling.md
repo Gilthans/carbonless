@@ -75,6 +75,30 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   they pass the total cap, never one written in the last 5 minutes (another
   live crb serve's, during an update's restart). Nothing else in the
   directory is touched.
+- A git or gh span carries `exit`; one that exited non-zero, or was
+  killed by its timeout or an abort (`exit: "killed"`), also carries
+  `stderr`: the line that says why (its first `fatal:`/`error:` line, else
+  its first non-empty one; a streamed git keeps its stderr's first and
+  last 4 KB to find it), credentials removed (the mailbox's list,
+  [telemetry-mailbox.md](telemetry-mailbox.md), over the whole stderr
+  before it is split, so a credential across a `\r` or a cut still goes;
+  also a URL's whole query and fragment, a `scheme://user:…` left with no
+  host, and GitHub tokens however short), control characters
+  dropped, at most 200 characters (`errorLine`, `src/server/scrub.ts`;
+  ~100 bytes a failed call, nothing on success). It may name local paths
+  and repos, as the traces' other attributes do. One that never ran has
+  its error as the span's status instead (a failed spawn: `spawn UNKNOWN`).
+- Spans started with `tracer.start` are timed by the process's monotonic
+  clock from its start (`performance.timeOrigin + performance.now()`), not
+  the wall clock: over a long run the two part (a device that slept, the
+  OS correcting its time; ~1.3 s seen on a Windows device). Page spans are
+  placed on that same clock (`tracer.now()`), so they sit right beside the
+  server's. The exception: the updater's `update: …` spans
+  (`src/server/update/updater.ts`, `updateTrace.ts`) are recorded with
+  `Date.now()` on purpose, as they join the old and the new process's
+  times, and across processes the wall clock is the only shared one. After
+  a long uptime they may sit off the request span they belong to by that
+  same gap.
 - Defaults, overridable in the environment: `CRB_TRACE_FILE_MB` (32 per
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.
@@ -83,10 +107,13 @@ unit in [remote-machine.md](remote-machine.md) sets it):
 
 crb serve's start is traced step by step, from the process's start
 (`performance.timeOrigin`) on. `crb serve: listening` spans the whole start,
-its attributes saying whether Node's compile cache was found warm
+its attributes saying what Node's compile cache held at the start
 (`compile_cache.status`: `enabled`, `already_enabled`, `failed`, `disabled`;
-`compile_cache.entries`, the modules cached for this build and Node, 0 on a
-build's first start; `compile_cache.hit`), `node.version` and
+`compile_cache.entries`, the modules cached for this Node, 0 on a
+first start; `compile_cache.hit`, only "not empty": the cache is shared by
+every build, CAR-461, so it is true on nearly every start; the modules a
+start compiled are `startup: flush compile cache`'s entries less these),
+`node.version` and
 `os.platform`. Under it, a `startup: <step>` span per step, kept before the
 tracer exists (`src/server/startup.ts`) and written once it listens:
 
@@ -122,6 +149,36 @@ Linux). Each background start runs on its own: one that fails is logged
 every one that started, and none starts after it.
 `src/serveStartup.test.ts` (Linux and CI's Windows job) fails when one of
 them loads before crb says it listens.
+
+### Updates (CAR-460)
+
+After an update, the new crb writes one more trace once it listens:
+`crb update`, from the click (Update, or an auto-install) to the new crb
+listening. Its attributes: `update.from`, `update.to`, `update.how`
+(`service`: a service manager starts crb again; `helper`: the update
+helper does), `update.manager`, `update.auto`, `update.running` (the
+version that started), and `startup.trace_id`/`startup.span_id`, the new
+crb's `crb serve: listening` (also an OTLP link). The old crb and the
+helper keep their steps' times in `update-trace.json` and
+`update-trace-helper.json` in the state dir (`src/server/update/updateTrace.ts`);
+the new crb reads and removes both, and ignores a malformed one, one over
+64 KB, or one whose last time is over 10 minutes before its start. Its spans:
+
+| span | what |
+| --- | --- |
+| `update: install` | a service's install, run by the old crb while it serves |
+| `update: start helper` | starting the helper (no service) |
+| `update: grace` | the old crb still answering "restarting", so open pages see it (6 s) |
+| `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
+| `update: shutdown` | from the old crb's exit call to its process's exit hook, Node's compile-cache flush included |
+| `update: helper wait for crb` | the helper waiting for the old crb's process to end |
+| `update: helper install` | the helper's install (`install.exit_code`) |
+| `update: helper find install` | finding the new version's `cli.js` (`found`) |
+| `update: restart gap` | from the old process's exit hook to the new one's start: its last teardown (handles, the OS), then a service manager's restart (with its wrapper or shim and process creation), or the helper's install and spawn |
+| `update: new crb start` | the new crb's start to listening (its own startup trace has the steps) |
+
+The old build writes the steps, so an update shows them from the first
+update away from a build that has this.
 
 `crb serve: first request` spans from the process's start to the first
 traced request's answer (`request`, `status`), once per server, whoever
@@ -166,6 +223,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | --- | --- |
 | `gh <cmd>` (`gh pr view`) | `GitHub: <cmd>` (`GitHub: pr view`) |
 | `gh api <path>` | `GitHub: api <path>`, any segment but crb's API words as `…` |
+| `gh retry wait` (a read's pause before its retry, CAR-547) | `Retrying GitHub…` |
 | `git <cmd>` | `git <cmd>` |
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
@@ -251,7 +309,10 @@ turned away in its next batch, written as `browser.dropped`). The page's
 clock is moved onto the server's by its smallest offset seen (a batch's
 `sentAt`, and each traced request's arrival against its span's start:
 latency only adds), when that is over 30 ms; the smallest holds a minute,
-so a clock that steps (a device that slept) is placed again.
+so a clock that steps (a device that slept) or drifts is placed again.
+"The server's" is its tracer's clock, the one its own spans are timed by
+(CAR-548): placed by `Date.now()`, a long-lived server's page spans sat
+~1.3 s off its request spans once its two clocks had parted.
 
 ## Reading them
 
@@ -289,7 +350,7 @@ Global setup also points `NODE_COMPILE_CACHE` at one temp directory per
 run (removed at its end), so every crb of the run shares one compile
 cache, which the warm-up fills. Without it each test's own
 `XDG_CACHE_HOME` would leave crb's default cache
-(`$XDG_CACHE_HOME/carbonless/compile-cache/crb-<version>-<commit>`) empty
+(`$XDG_CACHE_HOME/carbonless/compile-cache/shared`) empty
 at every start;
 `e2e/fixtures.spec.ts` checks both paths.
 
@@ -459,6 +520,35 @@ the result. It refuses a run that looks filtered or partial (under 90% of
 the listed files, or many times below a third of the listed ones: a `-t`
 or flake-check run); `--force` writes it anyway. Keys use forward slashes
 on every OS.
+
+## E2e shards (CAR-524)
+
+CI's e2e runs in 6 shards (`pnpm test:e2e --shard=i/6`; 4 until CAR-524). Playwright's own
+`--shard` cuts the test list into runs of equal count, so the shard that
+got the heavy specs (re-review's) ran 20% over the others. `scripts/e2e.mjs`
+takes the flag out and passes it as `$CRB_E2E_SHARD`; `playwright.config.ts`
+then gives each project only its spec files in that shard
+(`scripts/e2e-shards.mjs`): every (project, spec file) is a unit, weighed
+by its tests' summed time in a full CI run, and the units go longest first
+onto the least loaded shard. A unit the list doesn't know (a new spec)
+weighs the median one. Each unit runs in exactly one shard, and the tests
+within a shard are spread over its workers as before. On CI each shard
+runs the cores but one as workers (3 on the 4-core runner; Playwright's
+default was half the cores). A 4-core shard is close to CPU-bound at 2
+workers already: a test takes ~1.35x as long at 3, so the third worker adds
+~10%, and a fourth would add little. More shards is what scales.
+
+The list is `e2e/shard-durations.json`. Refresh it from a recent master
+run when specs were added or their times moved:
+
+```sh
+gh run download <run-id> -R Gilthans/carbonless -n test-traces-e2e -D /tmp/ci-traces
+pnpm test-profile /tmp/ci-traces --write-durations
+```
+
+It refuses a partial run (one shard, or no phone project) as for the unit
+list. A stale list only costs balance, never a test: every spec file runs
+in some shard whatever the list says.
 
 ## Mutation testing (CAR-263)
 

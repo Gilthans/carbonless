@@ -502,13 +502,23 @@ test("in-repo images show at the file's revision, changed or not, a skeleton whi
 		expect(await noSideScroll()).toBe(true);
 		// The image toolbar sits at the top of the dialog's body, above the
 		// picture: never pinned below the page's own sticky bars, over it.
-		const body = await dialog.getByTestId("md-image-change-body").boundingBox();
-		const bar = await dialog.locator("[data-view-bar]").boundingBox();
-		const stage = await dialog.getByTestId("image-stage").boundingBox();
+		// Read in one frame: the centred dialog moves as its pictures load
+		// (CAR-518).
+		const { body, bar, stage } = await dialog.evaluate((d) => {
+			const top = (sel: string) => {
+				const r = d.querySelector(sel)?.getBoundingClientRect();
+				return r ? { y: r.y, bottom: r.bottom } : null;
+			};
+			return {
+				body: top('[data-testid="md-image-change-body"]'),
+				bar: top("[data-view-bar]"),
+				stage: top('[data-testid="image-stage"]'),
+			};
+		});
 		expect(body && bar && stage).toBeTruthy();
 		if (body && bar && stage) {
 			expect(Math.abs(bar.y - body.y)).toBeLessThanOrEqual(1);
-			expect(bar.y + bar.height).toBeLessThanOrEqual(stage.y + 1);
+			expect(bar.bottom).toBeLessThanOrEqual(stage.y + 1);
 		}
 		await tapSize(dialog.getByRole("button", { name: "Close" }));
 		if (since) {
@@ -1273,7 +1283,7 @@ test("ticks made before PS2's answer: one of two, or a tick undone, leave the fi
 	).toBeVisible();
 	await expect(unticked).toHaveCount(1);
 	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
-	await expect(progress(page)).toContainText("1 to read");
+	await expect(progress(page)).toContainText("2 to read");
 });
 
 test("a finishing tick before PS2's answer, then another file opened: nothing closes or moves on once it lands (CAR-445)", async ({
@@ -1698,10 +1708,7 @@ test("the since view of Markdown shows only what changed since PS1: nothing PS1 
 	const empty = other.getByTestId("since-empty");
 	await expect(empty.or(expandOther)).toBeVisible(GIT_WAIT);
 	if (await expandOther.isVisible()) await expandOther.click();
-	await expect(empty).toHaveText(
-		"Nothing to read since PS1 · 0 carried",
-		GIT_WAIT,
-	);
+	await expect(empty).toHaveText("Nothing to read since PS1", GIT_WAIT);
 	await expect(
 		other.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toHaveCount(0);
@@ -1837,12 +1844,29 @@ test("a block's comment goes on its last cluster's changed lines and its thread 
 	if (await expand.isVisible()) await expand.click();
 	const bubble = block(again, "second").getByTestId("thread-bubble");
 	await expect(bubble).toBeVisible(GIT_WAIT);
+	// One click from its closed bubble: the Resolve just below it (CAR-525).
+	await expect(
+		block(again, "second").getByRole("button", { name: "Resolve" }),
+	).toBeVisible();
+	// Where the bubble sits in its block's row (a scroll moves both).
+	const inRow = () =>
+		bubble.evaluate((el) => {
+			const b = el.getBoundingClientRect();
+			const r = (
+				el.closest("[data-row]") as HTMLElement
+			).getBoundingClientRect();
+			return { x: b.x - r.x, y: b.y - r.y, w: b.width, h: b.height };
+		});
+	const closedBox = await inRow();
 	await bubble.click();
 	await expect(
 		block(again, "second")
 			.getByTestId("files-thread")
 			.filter({ hasText: "Why these three?" }),
 	).toBeVisible();
+	// Opened, that Resolve's box stays (the thread's own shows): the bubble
+	// never jumps from under the pointer.
+	expect(await inRow()).toEqual(closedBox);
 	await shot(again, `markdown-comment-${isMobile ? "phone" : "desktop"}`);
 	// Resolve closes it down to its bubble, as in the line view; opened
 	// again, it shows resolved.
