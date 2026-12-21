@@ -7,9 +7,13 @@
 //                                             installs it as the global crb; the last stdout line
 //                                             is the tarball's path
 //   pnpm release status                       master's next version, rc and latest on npm and in tags,
-//                                             the withdrawn versions, and the hotfixes whose fix
-//                                             master still lacks
-//   pnpm release promote [<rc tag>] [--next patch|minor|major]
+//                                             the withdrawn versions, the hotfixes whose fix
+//                                             master still lacks, and the open Dependabot PRs
+//   pnpm release promote [<rc tag>] [--next patch|minor|major] [--skip-dependabot "<why>"]
+//                                             refuses while Dependabot PRs are open (CAR-611),
+//                                             listing each with its age and state: see them
+//                                             through first; --skip-dependabot promotes anyway,
+//                                             the reason and the PRs left open in the run's summary; then
 //                                             collects the release's notes for exactly <rc tag>'s
 //                                             range from Linear (refusing while any is missing),
 //                                             then starts release.yml's promote with them: <rc
@@ -22,9 +26,11 @@
 //                                             one accepted; after a withdraw, the withdrawn
 //                                             release; a version npm has with no tag is skipped);
 //                                             the fix goes in as a PR into it
-//   pnpm release promote --hotfix X.Y.Z       ON THE OWNER'S WORD: promotes hotfix/X.Y.Z's head
+//   pnpm release promote --hotfix X.Y.Z [--skip-dependabot "<why>"]
+//                                             ON THE OWNER'S WORD: promotes hotfix/X.Y.Z's head
 //                                             as promote does an RC (CI passed on the head, its
-//                                             PRs' notes from Linear); no RC on rc first
+//                                             PRs' notes from Linear, no open Dependabot PR);
+//                                             no RC on rc first
 //   pnpm release publish [<run-id>]
 //                                             THE OWNER ONLY: checks a promote run's staged
 //                                             tarball (default: the newest run) and approves it
@@ -97,6 +103,7 @@ import {
 	type NoteKind,
 	type ReleaseNotesFile,
 } from "../src/shared/releaseNotes.js";
+import { parsePromoteArgs, releaseStatus } from "./release-cli.js";
 import {
 	checkExtensionZip,
 	extensionPlan,
@@ -106,7 +113,6 @@ import {
 } from "./release-extension.js";
 import {
 	hotfixStart,
-	hotfixStatus,
 	missingOnMaster,
 	portPr,
 	promoteHotfix,
@@ -133,7 +139,6 @@ import {
 	type Runner,
 	rcToPublish,
 	resolvePromote,
-	status,
 	tarballDigests,
 	withGitHead,
 	withVersion,
@@ -174,7 +179,7 @@ import {
 	workflowText,
 	writeNotes,
 } from "./release-notes.js";
-import { withdraw, withdrawnStatus } from "./release-withdraw.js";
+import { withdraw } from "./release-withdraw.js";
 
 const runner: Runner = (cmd, args, opts) =>
 	new Promise((resolve, reject) => {
@@ -228,7 +233,7 @@ const publishIo: PublishIo = {
 
 function usage(): never {
 	console.error(
-		'usage: pnpm release local [--out <dir>] [--no-install] | status | hotfix [vX.Y.Z] | promote [<rc tag>] [--next patch|minor|major] | promote --hotfix X.Y.Z | publish [<run-id>] | withdraw <version>... "<why>" [--deprecate-only] | next <patch|minor|major|X.Y.Z> | merge-ok <pr> | note <CAR-N> [--extension] "<text>" [--kind new|improved|fixed] | note <CAR-N> [--extension] --none "<why>" | notes [X.Y.Z] [--pr] | notes check | extension <patch|minor|major>',
+		'usage: pnpm release local [--out <dir>] [--no-install] | status | hotfix [vX.Y.Z] | promote [<rc tag>] [--next patch|minor|major] [--skip-dependabot "<why>"] | promote --hotfix X.Y.Z [--skip-dependabot "<why>"] | publish [<run-id>] | withdraw <version>... "<why>" [--deprecate-only] | next <patch|minor|major|X.Y.Z> | merge-ok <pr> | note <CAR-N> [--extension] "<text>" [--kind new|improved|fixed] | note <CAR-N> [--extension] --none "<why>" | notes [X.Y.Z] [--pr] | notes check | extension <patch|minor|major>',
 	);
 	process.exit(2);
 }
@@ -382,9 +387,7 @@ async function main(argv: string[]) {
 		case "local":
 			return localCommand(rest, usage);
 		case "status":
-			await status(io);
-			await withdrawnStatus(io);
-			await hotfixStatus(io);
+			await releaseStatus(io);
 			return;
 		case "hotfix": {
 			if (rest.length > 1 || rest[0]?.startsWith("-")) usage();
@@ -409,27 +412,23 @@ async function main(argv: string[]) {
 			return;
 		}
 		case "promote": {
-			let tag: string | undefined;
-			let kind: Kind = "minor";
-			let hotfix: string | undefined;
-			for (let i = 0; i < rest.length; i++) {
-				const a = rest[i] ?? "";
-				if (a === "--next") kind = kindArg(rest[++i]);
-				else if (a.startsWith("--next=")) kind = kindArg(a.slice(7));
-				else if (a === "--hotfix") hotfix = rest[++i] ?? usage();
-				else if (!tag && !a.startsWith("-")) tag = a;
-				else usage();
-			}
-			if (hotfix !== undefined) {
-				// A hotfix has no RC tag and opens no "next" PR.
-				if (tag || rest.some((a) => a.startsWith("--next"))) usage();
-				await promoteHotfix(io, hotfix, (branch, sha, release) =>
-					hotfixNotes(io, release, branch, sha, findLinear()),
+			const args = parsePromoteArgs(rest) ?? usage();
+			if (args.hotfix !== undefined) {
+				await promoteHotfix(
+					io,
+					args.hotfix,
+					(branch, sha, release) =>
+						hotfixNotes(io, release, branch, sha, findLinear()),
+					args.skipDependabot,
 				);
 				return;
 			}
-			await promote(io, tag, kind, (rc, release) =>
-				promoteNotes(io, release, rc, findLinear()),
+			await promote(
+				io,
+				args.tag,
+				args.kind,
+				(rc, release) => promoteNotes(io, release, rc, findLinear()),
+				args.skipDependabot,
 			);
 			return;
 		}

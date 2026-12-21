@@ -101,7 +101,7 @@ const writes = (calls: string[]) =>
 	calls.filter(
 		(c) =>
 			/^gh api -X (POST|PATCH|PUT|DELETE)/.test(c) ||
-			/^gh (workflow|pr|release) /.test(c) ||
+			/^gh (workflow|pr(?! list)|release) /.test(c) ||
 			/^git (push|tag)/.test(c),
 	);
 
@@ -336,6 +336,7 @@ describe("pnpm release promote --hotfix", () => {
 				workflow_runs: [ciRun()],
 			}),
 			"gh workflow run": "https://github.com/owner/repo/actions/runs/99\n",
+			"gh pr list --repo owner/repo --author app/dependabot": "[]",
 			...over,
 		});
 
@@ -350,6 +351,49 @@ describe("pnpm release promote --hotfix", () => {
 		expect(asked).toEqual([["hotfix/0.4.1", HEAD, "0.4.1"]]);
 		expect(writes(calls)).toEqual([
 			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f notes=H4sINOTES",
+		]);
+	});
+
+	it("refused while Dependabot PRs are open, before even a CI run starts; --skip-dependabot records them (CAR-611)", async () => {
+		const open = {
+			"gh pr list --repo owner/repo --author app/dependabot": JSON.stringify([
+				{
+					number: 41,
+					title: "Bump vite from 7.1.0 to 7.1.1",
+					createdAt: "2026-11-24T10:00:00Z",
+					isDraft: false,
+					mergeStateStatus: "BEHIND",
+					mergeable: "MERGEABLE",
+					statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+				},
+			]),
+			// No CI run on the head: promote would start one.
+			"gh api repos/owner/repo/actions/workflows/ci.yml/runs": JSON.stringify({
+				workflow_runs: [],
+			}),
+		};
+		const refused = promoteIo(open);
+		await expect(
+			promoteHotfix(refused.io, "0.4.1", async () => ""),
+		).rejects.toThrow(
+			"#41 Bump vite from 7.1.0 to 7.1.1 (3d, checks green, behind master)",
+		);
+		expect(writes(refused.calls)).toEqual([]);
+
+		const skipped = promoteIo({
+			...open,
+			"gh api repos/owner/repo/actions/workflows/ci.yml/runs": JSON.stringify({
+				workflow_runs: [ciRun()],
+			}),
+		});
+		await promoteHotfix(
+			skipped.io,
+			"0.4.1",
+			async () => "",
+			"a security fix can't wait",
+		);
+		expect(writes(skipped.calls)).toEqual([
+			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f dependabot=#41 left open: a security fix can\\'t wait",
 		]);
 	});
 

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkCiPassed } from "./ci-passed.mjs";
 import { checkHotfixPrs, parseCommits, prMerges } from "./hotfix-prs.mjs";
+import { dependabotGate } from "./release-dependabot.js";
 import {
 	compareVersions,
 	dispatchPromote,
@@ -356,8 +357,12 @@ export async function promoteHotfix(
 	io: Io,
 	version: string,
 	notes: (branch: string, sha: string, release: string) => Promise<string>,
+	skipDependabot?: string,
 ): Promise<string> {
 	const plan = await resolveHotfix({ ...io, tags: "origin" }, version);
+	// CAR-611: open Dependabot PRs refuse it, as an RC's promote, before
+	// anything (even a CI run) starts.
+	const dependabot = await dependabotGate(io, skipDependabot);
 	const runs = await must(io, "gh", [
 		"api",
 		`repos/${io.repo}/actions/workflows/ci.yml/runs?head_sha=${plan.sha}&per_page=100`,
@@ -387,6 +392,7 @@ export async function promoteHotfix(
 			"-f",
 			`hotfix=${plan.branch}`,
 			...(encoded ? ["-f", `notes=${encoded}`] : []),
+			...(dependabot ? ["-f", `dependabot=${dependabot}`] : []),
 		],
 		`Promoting ${plan.branch} (${plan.sha}, on top of ${plan.tag}): packs ${plan.release} with master's scripts, smoke-tests and stages it on npm; then the owner approves it: pnpm release publish (npm OTP)`,
 	);

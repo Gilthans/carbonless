@@ -14,6 +14,7 @@ import {
 	printable,
 } from "../src/shared/releaseNotes.js";
 import { rcMoveTo } from "./rc-fixup.mjs";
+import { dependabotGate } from "./release-dependabot.js";
 import { isReleased, releaseGate } from "./release-gate.mjs";
 import type { PullForNotes } from "./release-notes.js";
 
@@ -422,12 +423,16 @@ const RUN_URL = /https:\/\/github\.com\/\S+\/actions\/runs\/\d+/;
  * `pnpm release promote [<rc tag>] [--next kind]`. `check` runs before the
  * dispatch (the release notes, CAR-192/CAR-242: promoteNotes) and throws to
  * stop it; what it returns, when not empty, is the run's `notes` input.
+ * Open Dependabot PRs refuse it first (CAR-611: dependabotGate), unless
+ * `skipDependabot` says why; then their numbers and that reason are the
+ * run's `dependabot` input, for its summary.
  */
 export async function promote(
 	io: Io,
 	rcTag: string | undefined,
 	next: Kind,
 	check: (tag: string, release: string) => Promise<string | undefined>,
+	skipDependabot?: string,
 ): Promise<string> {
 	const tags = await remoteTags(io);
 	const tag = rcTag ?? newestTag(tags, true)?.tag;
@@ -441,6 +446,7 @@ export async function promote(
 	if (tags.includes(release)) {
 		throw new Error(`${release} is already released`);
 	}
+	const dependabot = await dependabotGate(io, skipDependabot);
 	const notes = await check(tag, formatVersion(releaseOf(version)));
 	return dispatchPromote(
 		io,
@@ -450,6 +456,7 @@ export async function promote(
 			"-f",
 			`next=${next}`,
 			...(notes ? ["-f", `notes=${notes}`] : []),
+			...(dependabot ? ["-f", `dependabot=${dependabot}`] : []),
 		],
 		`Promoting ${tag}: checks ${release}, packs and stages it on npm; then the owner approves it: pnpm release publish (npm OTP)`,
 	);

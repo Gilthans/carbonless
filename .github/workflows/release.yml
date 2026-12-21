@@ -74,6 +74,10 @@ on:
         description: "promote: the release notes, gzip+base64 (pnpm release promote sends them; empty = release-notes/X.Y.Z.json at the RC)"
         required: false
         default: ""
+      dependabot:
+        description: "promote: the open Dependabot PRs left open and why (pnpm release promote --skip-dependabot); empty = none was open"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -537,6 +541,21 @@ jobs:
         # A hotfix: the branch's head, after its start tag (the newest
         # release; the branch's version its next patch).
         run: pnpm exec tsx scripts/release.ts ci:promote-plan "$RC_INPUT" "$HOTFIX_INPUT" | tee -a "$GITHUB_OUTPUT"
+      - name: Open Dependabot PRs left open
+        # CAR-611: pnpm release promote refuses while Dependabot PRs are
+        # open, unless --skip-dependabot "<why>" says why; the summary
+        # records those PRs and that reason. The input reaches the shell as
+        # a variable, never pasted into the script.
+        env:
+          DEPENDABOT_INPUT: ${{ inputs.dependabot }}
+        if: inputs.dependabot != ''
+        run: |
+          {
+            echo "### Promoted with open Dependabot PRs"
+            echo
+            printf '%s\n' "$DEPENDABOT_INPUT"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
       - name: Check out the RC
         env:
           REF: ${{ steps.plan.outputs.ref }}
