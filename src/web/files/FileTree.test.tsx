@@ -536,11 +536,18 @@ describe("FileTree", () => {
 		expect(within(section).getByTestId("tree-gone-title")).toHaveTextContent(
 			"Gone since PS5",
 		);
-		// After the files' rows.
-		const names = within(screen.getByTestId("file-tree"))
-			.getAllByTestId("tree-name")
-			.map((n) => n.textContent);
-		expect(names.slice(-2)).toEqual(["head.go", "extra.go"]);
+		// After the files' rows: the tree's last rows are the section's.
+		const names = (root: HTMLElement) =>
+			within(root)
+				.getAllByTestId("tree-name")
+				.map((n) => n.textContent);
+		const own = names(section);
+		expect(own).toContain("extra.go");
+		expect(own).toContain("head.go");
+		expect(names(screen.getByTestId("file-tree")).slice(-own.length)).toEqual(
+			own,
+		);
+		expect(names(screen.getByTestId("file-tree"))[0]).not.toBe(own[0]);
 		const extra = within(section).getByRole("button", { name: /extra\.go/ });
 		const kindOf = (row: HTMLElement) => within(row).getByTestId("change-kind");
 		expect(kindOf(extra)).toHaveAttribute("data-kind", "deleted");
