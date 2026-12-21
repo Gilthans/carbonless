@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture";
+import { createGitFixture, GIT_TEST_TIMEOUTS } from "../../../test/git-fixture";
 import {
 	aTxt,
 	createRereviewHistory,
 	type RereviewHistory,
 } from "../../../test/rereview-fixture";
-import { buildInterdiff, type Interdiff } from "./interdiff";
+import { buildInterdiff, type Interdiff, interdiffHeadings } from "./interdiff";
 import { detectShape, type Endpoints } from "./shape";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
@@ -191,5 +191,43 @@ describe("buildInterdiff", () => {
 				ep(h.b0, h.h3),
 			),
 		).rejects.toThrow(/Not an object id/);
+	});
+});
+
+describe("the interdiff's headings (CAR-559)", () => {
+	// A function renamed since the patch set, a line in it changed since: the
+	// heading is the new side's name (what the reviewer reads), not the old.
+	const py = (name: string, value: number) =>
+		`${[
+			"class Box:",
+			`    def ${name}(self):`,
+			...Array.from(
+				{ length: 12 },
+				(_, i) => `        x${i} = ${i === 8 ? value : 0}`,
+			),
+		].join("\n")}\n`;
+	const fixture = createGitFixture([
+		{ message: "base", files: { "a.py": py("work", 0), "b.txt": "b\n" } },
+		{ message: "ps1", files: { "a.py": py("work", 1) } },
+		{ message: "ps2", files: { "a.py": py("labour", 2) } },
+	]);
+	afterAll(() => fixture.cleanup());
+
+	it("are git's, searched in the new side's file, by new start", async () => {
+		const [base, ps1, ps2] = fixture.shas as [string, string, string];
+		const ps = ep(base, ps1);
+		const r = ep(base, ps2);
+		const d = await buildInterdiff(
+			fixture.path,
+			await detectShape(fixture.path, ps, r),
+			ps,
+			r,
+		);
+		if (d.status !== "available") throw new Error("unavailable");
+		await interdiffHeadings(d);
+		const file = d.files.find((f) => f.path === "a.py");
+		// Two hunks: the def line (2, no line above it to name), and x8 (line 11,
+		// shown from line 8): `def labour`, which only the new side has.
+		expect(file?.headings).toEqual([[8, "def labour(self):"]]);
 	});
 });

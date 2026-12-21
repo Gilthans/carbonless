@@ -56,7 +56,9 @@ import type {
 import { matchDisplayHunk, whitespaceLines } from "../../shared/whitespace.js";
 import { buildAllClusters } from "../diff/clusters.js";
 import { listChangedFiles } from "../diff/files.js";
+import { headingsOn } from "../diff/headings.js";
 import { buildDisplayHunks, contextLines, inDiffHunks } from "../diff/hunks.js";
+import { within } from "../diff/snapshot.js";
 import { type EffectiveMarks, effectiveMarksOf } from "../review/coverage.js";
 import type { LinesCarriedEntry } from "../review/events.js";
 import type { PatchsetRecord, StateEntry } from "../review/fold.js";
@@ -65,15 +67,17 @@ import {
 	buildInterdiff,
 	type Interdiff,
 	type InterdiffFile,
+	interdiffHeadings,
 } from "./interdiff.js";
 import { detectShape, type Shape } from "./shape.js";
 
 /**
  * Bumped when the engine's cached, state-free result could change for the
  * same inputs. 18: Traced holds both `earlier` (CAR-418) and `layoutMaps`
- * (CAR-240), which master and CAR-240 had each taken 17 for.
+ * (CAR-240), which master and CAR-240 had each taken 17 for. 19: the
+ * interdiff's files hold their headings (CAR-559).
  */
-const ENGINE_VERSION = 18;
+const ENGINE_VERSION = 19;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -106,6 +110,25 @@ export type SincePatchset = PatchsetRecord & {
 	/** Its stored cluster layouts (CAR-240), by path: what the start carries (none: nothing). */
 	layouts?: ReadonlyMap<string, StoredLayout>;
 };
+
+/**
+ * How long a trace waits for its interdiff's headings once its own work
+ * is done (they run beside it, so they're normally in by then).
+ */
+const HEADING_WAIT_MS = 500;
+
+export interface TraceOptions {
+	/** false: no heading run at all (a caller that never shows hunks). */
+	headings?: boolean;
+	/** The longest wait for the interdiff's headings after the trace. */
+	headingWaitMs?: number;
+	/**
+	 * Called once headings that missed the wait are written into the
+	 * returned result's files (never when none were: a failed or aborted
+	 * run): to keep it again (the disk cache), with them.
+	 */
+	onLateHeadings?: () => void;
+}
 
 /** An earlier patch set the carry may fall back on (P8). */
 export type EarlierPatchset = PatchsetRecord & {
@@ -463,6 +486,7 @@ export async function traceRereview(
 	allEarlier: readonly EarlierPatchset[],
 	target: TargetSnapshot,
 	signal?: AbortSignal,
+	options: TraceOptions = {},
 ): Promise<Traced> {
 	const from = {
 		mergeBase: ps.mergeBase,
@@ -475,7 +499,9 @@ export async function traceRereview(
 		baseBranch: target.baseBranch,
 	};
 	const shape = await detectShape(repo, from, to, signal);
-	const interdiff = await buildInterdiff(repo, shape, from, to, signal);
+	const interdiff = await buildInterdiff(repo, shape, from, to, signal, {
+		headings: options.headings !== false,
+	});
 	const lineKeys: Traced["lineKeys"] = {
 		old: {},
 		new: {},
@@ -783,7 +809,7 @@ export async function traceRereview(
 			t.absorbed = true;
 		}
 	}
-	return {
+	const result: Traced = {
 		shape,
 		interdiff,
 		traced,
@@ -791,6 +817,23 @@ export async function traceRereview(
 		lineKeys,
 		layoutMaps: into?.layoutMaps ?? {},
 	};
+	// The headings' run (CAR-559) went on beside all of the above: taken
+	// here, off the trace's path, for a short wait at most. A later one
+	// still lands in this result's files, for the reads after it.
+	if (options.headings === false) return result;
+	const headings = interdiffHeadings(interdiff).then((written) => ({
+		written,
+	}));
+	const named = await within(
+		headings,
+		options.headingWaitMs ?? HEADING_WAIT_MS,
+	);
+	if (named === null) {
+		void headings.then(({ written }) => {
+			if (written) options.onLateHeadings?.();
+		});
+	}
+	return result;
 }
 
 /**
@@ -1511,12 +1554,18 @@ function sinceFileHunks(
 	const clusters: Cluster[] = file.clusters
 		.filter((c) => c.kind === "lines")
 		.map((c, i) => ({ ...c, key: `${TEMP}${i}` }));
-	const built = buildDisplayHunks(
-		file.oldLines,
-		file.newLines,
-		clusters,
-		3,
-		file.noNewlineAtEnd,
+	// Each hunk headed by git's function context in the new side's file,
+	// as the full diff's are in its old side's (CAR-559).
+	const built = headingsOn(
+		buildDisplayHunks(
+			file.oldLines,
+			file.newLines,
+			clusters,
+			3,
+			file.noNewlineAtEnd,
+		),
+		new Map(file.headings ?? []),
+		"new",
 	);
 	// A Markdown file: each interdiff cluster's lines laid out block group
 	// by block group (cutRunsAtBlocks, while each run is still one interdiff

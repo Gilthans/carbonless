@@ -114,7 +114,10 @@ function snapshotHeadings(
 }
 
 /** `run`'s answer if it comes within `ms`, else null (it keeps going). */
-function within<T>(run: Promise<T | null>, ms: number): Promise<T | null> {
+export function within<T>(
+	run: Promise<T | null>,
+	ms: number,
+): Promise<T | null> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<null>((resolve) => {
 		timer = setTimeout(() => resolve(null), ms);
