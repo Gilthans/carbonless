@@ -3,7 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeLine, type Token } from "./Invisibles";
-import { resetKeepSelection } from "./keepSelection";
+import {
+	keepSelection,
+	noteSelection,
+	resetKeepSelection,
+} from "./keepSelection";
 
 /** The highlighting, held until `highlight` (as a grammar chunk still loading). */
 const held: (() => void)[] = [];
@@ -26,18 +30,27 @@ vi.mock("../files/highlight", () => ({
 
 const LINES = ["const answer = 42;", "return answer + 1;"];
 
-function renderLines() {
-	const client = new QueryClient();
-	return render(
+function tree(client: QueryClient, lines: readonly string[]) {
+	return (
 		<QueryClientProvider client={client}>
 			<p data-testid="outside">elsewhere</p>
-			{LINES.map((text, i) => (
-				<div key={text} data-testid={`line${i}`} className="whitespace-pre">
+			{lines.map((text, i) => (
+				// Rows keyed by position, as DiffBody's: a row may show other code.
+				// biome-ignore lint/suspicious/noArrayIndexKey: that is the point
+				<div key={i} data-testid={`line${i}`} className="whitespace-pre">
 					<CodeLine text={text} lang="typescript" />
 				</div>
 			))}
-		</QueryClientProvider>,
+		</QueryClientProvider>
 	);
+}
+
+function renderLines() {
+	const client = new QueryClient();
+	const view = render(tree(client, LINES));
+	return {
+		show: (lines: readonly string[]) => view.rerender(tree(client, lines)),
+	};
 }
 
 /** The point at a column of a line, in its (current) text nodes. */
@@ -127,5 +140,54 @@ describe("a selection across the highlighting's arrival (CAR-591)", () => {
 		document.getSelection()?.removeAllRanges();
 		await highlight();
 		expect(document.getSelection()?.rangeCount).toBe(0);
+	});
+
+	it("doesn't put a selection onto other text: a row now showing other code", async () => {
+		const view = renderLines();
+		await highlight();
+		select(at(0, 6), at(0, 12));
+		expect(document.getSelection()?.toString()).toBe("answer");
+		// The row shows other code (a new head, another view), plain until
+		// its colors arrive: the same columns there are other characters.
+		view.show(["let result = 42;", LINES[1] as string]);
+		expect(colored(0)).toBeNull();
+		expect(screen.getByTestId("line0").textContent).toBe("let result = 42;");
+		expect(document.getSelection()?.toString()).toBe("");
+	});
+});
+
+describe("keepSelection", () => {
+	afterEach(() => {
+		document.body.replaceChildren();
+	});
+
+	it("leaves a selection changed between the note and the redraw as it is", () => {
+		const code = document.createElement("span");
+		code.setAttribute("data-code", "");
+		code.textContent = "const answer = 42;";
+		const outside = document.createElement("p");
+		outside.textContent = "elsewhere";
+		document.body.append(outside, code);
+		const selection = document.getSelection() as Selection;
+		selection.setBaseAndExtent(
+			code.firstChild as Node,
+			6,
+			code.firstChild as Node,
+			12,
+		);
+		noteSelection();
+		// The reviewer selects elsewhere, then the line is drawn anew.
+		const text = outside.firstChild as Node;
+		selection.setBaseAndExtent(text, 0, text, 4);
+		code.replaceChildren(
+			Object.assign(document.createElement("span"), { textContent: "const" }),
+			" answer = 42;",
+		);
+		keepSelection();
+		expect(selection.toString()).toBe("else");
+		expect(selection.anchorNode).toBe(text);
+		// Forgotten: a later redraw doesn't bring it back either.
+		keepSelection();
+		expect(selection.toString()).toBe("else");
 	});
 });
