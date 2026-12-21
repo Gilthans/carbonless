@@ -14,6 +14,7 @@ import {
 	eyesOf,
 	fullDiffToRead,
 	goneFiles,
+	goneFileView,
 	liveToRead,
 	marksMore,
 	nothingSince,
@@ -180,6 +181,40 @@ describe("sinceByFile", () => {
 describe("goneFiles", () => {
 	it("lists the answer's files past the view's that have gone clusters", () => {
 		expect(goneFiles(a, v).map((f) => f.path)).toEqual(["removed.ts"]);
+	});
+});
+
+describe("goneFileView (CAR-565)", () => {
+	it("is a deleted file when the interdiff deleted it, with its counts and old path; modified with none", () => {
+		const deleted = goneFileView({
+			index: 4,
+			path: "src/extra.go",
+			gone: { status: "deleted", additions: 0, deletions: 7 },
+		});
+		expect(deleted).toMatchObject({
+			status: "deleted",
+			additions: 0,
+			deletions: 7,
+			clusters: [],
+		});
+		expect(deleted.oldPath).toBeUndefined();
+		expect(
+			goneFileView({
+				index: 4,
+				path: "b.ts",
+				gone: {
+					status: "renamed",
+					oldPath: "a.ts",
+					additions: 1,
+					deletions: 1,
+				},
+			}),
+		).toMatchObject({ status: "renamed", oldPath: "a.ts" });
+		expect(goneFileView({ index: 4, path: "x.ts" })).toMatchObject({
+			status: "modified",
+			additions: 0,
+			deletions: 0,
+		});
 	});
 });
 

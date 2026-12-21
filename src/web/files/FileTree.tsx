@@ -27,7 +27,7 @@ import { Keys } from "../shortcuts";
 import { Tooltip, TooltipPath } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { advanced, ignoreWhitespace } from "../viewSettings";
-import { ChangeKindIcon, changeKindLabel } from "./changeKind";
+import { baseChange, ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	buildTree,
 	type Folder,
@@ -378,6 +378,8 @@ function FileItem(props: {
 	agentThreads?: AgentThread[];
 	/** An agent message in the file is unseen: the accent dot. */
 	agentUnread?: boolean;
+	/** A since-view file whose change is the base's (TreeGone.base): its kind muted, named so. */
+	base?: boolean;
 }) {
 	const { file: raw, unit, threads, mark, eyes } = props;
 	// Its progress and state as counted: "Ignore whitespace" on leaves its
@@ -402,6 +404,11 @@ function FileItem(props: {
 	const p = fileUnitProgress(file, unit);
 	const numbers = describeFileProgress(file, unit);
 	const found = findSaid(props.find?.counts.get(file.index), props.find);
+	// A rename's new path in green: where the file is now. The base's
+	// change, muted and named so.
+	const kind = props.base
+		? baseChange(file)
+		: { tone: file.status === "renamed" ? "text-ok" : undefined };
 	return (
 		<li>
 			{/* The numbers are in the name already: the tooltip only shows them. */}
@@ -422,15 +429,14 @@ function FileItem(props: {
 							</TipLine>
 							<TipLine
 								kind="change-kind"
-								icon={
-									<ChangeKindIcon
-										file={file}
-										tone={file.status === "renamed" ? "text-ok" : undefined}
-									/>
-								}
+								icon={<ChangeKindIcon file={file} {...kind} />}
 							>
 								{/* The path line says where a rename came from. */}
-								{file.status === "renamed" ? "Renamed" : changeKindLabel(file)}
+								{"label" in kind
+									? kind.label
+									: file.status === "renamed"
+										? "Renamed"
+										: changeKindLabel(file)}
 							</TipLine>
 							{mark && (
 								<TipLine kind="mark" icon={<MarkDot mark={mark} legend />}>
@@ -494,11 +500,7 @@ function FileItem(props: {
 								<EyesDot eyes={eyes} />
 							</span>
 						)}
-						{/* A rename's new path in green: where the file is now. */}
-						<ChangeKindIcon
-							file={file}
-							tone={file.status === "renamed" ? "text-ok" : undefined}
-						/>
+						<ChangeKindIcon file={file} {...kind} />
 						<span
 							data-testid="tree-name"
 							className="min-w-0 truncate font-mono text-[0.8125rem]"
@@ -579,6 +581,8 @@ interface Level {
 	eyesOf: (file: FileView) => Eyes | null;
 	eyesFrom?: number;
 	find?: TreeFind;
+	/** A since-view file whose change is the base's (TreeGone.base). */
+	baseOf?: (file: FileView) => boolean;
 }
 
 /**
@@ -851,6 +855,7 @@ function Children(props: Level & { nodes: Node[] }) {
 						find={props.find}
 						agentThreads={props.agentThreadsOf(node.file)}
 						agentUnread={props.agentUnreadOf(node.file)}
+						base={props.baseOf?.(node.file)}
 					/>
 				) : node.kind === "moved" ? (
 					<MovedItem
@@ -894,6 +899,19 @@ function TreeAction(props: {
 			)}
 		</Tooltip>
 	);
+}
+
+/**
+ * The since view's gone files in the tree (FileTree's `gone`, CAR-565):
+ * files only the interdiff has (everything of them on the compared patch
+ * set undone, or deleted since), each counted by its units.
+ */
+export interface TreeGone {
+	files: FileView[];
+	/** The compared patch set: the section's title names it. */
+	from: number;
+	/** The interdiff's change to it is the base's, not the author's. */
+	base: (file: FileView) => boolean;
 }
 
 /** The review's artifacts in the tree (FileTree's `artifacts`). */
@@ -1133,8 +1151,15 @@ export function FileTree(props: {
 	 * the tree as ever.
 	 */
 	artifacts?: TreeArtifacts;
+	/**
+	 * The since view's gone files (CAR-565): a section of their own after
+	 * the files, as the page shows them after the files' diffs.
+	 */
+	gone?: TreeGone;
+	/** The since view's answer is on its way: its dots and gone files may still come. */
+	sinceLoading?: boolean;
 }) {
-	const { files, current, filter, tabs, artifacts } = props;
+	const { files, current, filter, tabs, artifacts, gone } = props;
 	const ids = useId();
 	const tabId = (t: SidebarTab) => `${ids}-tab-${t}`;
 	const panelId = `${ids}-panel`;
@@ -1170,18 +1195,29 @@ export function FileTree(props: {
 				: null,
 		[artFiles],
 	);
+	const goneFiles = gone?.files;
+	const goneTree = useMemo(
+		() => (goneFiles && goneFiles.length > 0 ? buildTree(goneFiles) : null),
+		[goneFiles],
+	);
 	const allFolders = useMemo(
 		() => [
-			...(artTree?.children[0]?.kind === "folder"
-				? folderPaths(artTree.children[0].folder)
-				: []),
-			...folderPaths(tree),
+			...new Set([
+				...(artTree?.children[0]?.kind === "folder"
+					? folderPaths(artTree.children[0].folder)
+					: []),
+				...folderPaths(tree),
+				...(goneTree ? folderPaths(goneTree) : []),
+			]),
 		],
-		[tree, artTree],
+		[tree, artTree, goneTree],
 	);
 	const everyFile = useMemo(
-		() => (artFiles?.length ? [...artFiles, ...files] : files),
-		[artFiles, files],
+		() =>
+			artFiles?.length || goneFiles?.length
+				? [...(artFiles ?? []), ...files, ...(goneFiles ?? [])]
+				: files,
+		[artFiles, files, goneFiles],
 	);
 	const folds = useFolds(props.foldKey ?? null, everyFile, {
 		seq: props.revealSeq ?? 0,
@@ -1204,6 +1240,7 @@ export function FileTree(props: {
 		eyesOf: props.eyesOf ?? NO_EYES,
 		eyesFrom: props.eyesFrom,
 		find: props.find,
+		baseOf: gone?.base,
 	};
 	const artifactsPart = artifacts && (
 		<ArtifactsPart artifacts={artifacts} tree={artTree} level={level} />
@@ -1250,25 +1287,40 @@ export function FileTree(props: {
 			)}
 		</div>
 	);
+	const loading =
+		props.threadsLoading || props.agentLoading || props.sinceLoading;
 	const treeNav = (
 		<nav
 			aria-label="Files"
-			aria-busy={props.threadsLoading || props.agentLoading || undefined}
+			aria-busy={loading || undefined}
 			data-testid="file-tree"
 			className="relative"
 		>
-			{(props.threadsLoading || props.agentLoading) && (
+			{loading && (
 				// Laid over the first row's end, so the tree doesn't move when
 				// it goes; taps go through to the row under it.
 				<Spinner
 					label={
-						props.threadsLoading ? "Loading comments" : "Placing agent threads"
+						props.threadsLoading
+							? "Loading comments"
+							: props.agentLoading
+								? "Placing agent threads"
+								: "Computing what changed"
 					}
 					className="pointer-events-none absolute top-0 right-0 z-[5] h-6 rounded-full border border-line bg-raised px-1 shadow-control"
 				/>
 			)}
 			{artifactsPart}
 			<Children nodes={tree.children} {...level} />
+			{gone && goneTree && (
+				<div data-testid="tree-gone">
+					<SectionTitle
+						label={`Gone since PS${gone.from}`}
+						testId="tree-gone-title"
+					/>
+					<Children nodes={goneTree.children} {...level} />
+				</div>
+			)}
 		</nav>
 	);
 	// Stays on top while the tree scrolls under it, on the background of

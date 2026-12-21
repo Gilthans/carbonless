@@ -2237,62 +2237,6 @@ export function FilesPage() {
 		when: () => sidebar.tab === "threads",
 		run: () => stepThreads(-1),
 	});
-	const tree = data && (
-		<FileTree
-			files={files}
-			unit={unit}
-			current={current === null ? null : (cards.fileOf(current) ?? null)}
-			onSelect={selectFile}
-			threadsOf={(f) => threadsByPath.get(f.path) ?? NO_THREADS}
-			agentThreadsOf={(f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS}
-			agentUnreadOf={(f) => agentUnreadPaths.has(f.path)}
-			threadsLoading={threadsLoading}
-			agentLoading={agentWaitingCount > 0}
-			foldKey={pr ? foldsKey(pr) : null}
-			revealSeq={reveal}
-			opened={openedIndex}
-			eyesOf={byFile ? (f) => eyesOf(f, byFile.get(f.index)) : undefined}
-			eyesFrom={sinceView.from ?? undefined}
-			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
-			find={findMarks ? find.tree : undefined}
-			artifacts={
-				artifacts.answered
-					? {
-							files: artFiles,
-							pending: artifacts.pending && artifacts.had,
-							failed: artifacts.error?.message ?? null,
-						}
-					: undefined
-			}
-			tabs={{
-				tab: sidebar.tab,
-				onTab: (tab: SidebarTab) => setSidebar({ tab }),
-				count: threadsCount(peopleRows, aiRows, {
-					people: peopleFailed,
-					ai: aiFailed,
-				}),
-				panel: (
-					<ThreadsPanel
-						people={peopleRows}
-						peopleError={peopleFailed}
-						ai={aiRows}
-						aiError={aiFailed}
-						state={sidebar}
-						onState={setSidebar}
-						current={threadAt?.key ?? null}
-						shown={wide ? "column" : sheetOpen ? "sheet" : "closed"}
-						onJump={jumpTo}
-					/>
-				),
-				controls: (
-					<ShowResolvedToggle
-						on={sidebar.showResolved}
-						onChange={(showResolved) => setSidebar({ showResolved })}
-					/>
-				),
-			}}
-		/>
-	);
 	const since = sinceView.since;
 	/** The chips of a file: the engine's, or in a full diff its carried count alone. */
 	const sinceInfoOf = (index: number, carried: number) => {
@@ -2456,6 +2400,85 @@ export function FilesPage() {
 		}
 		return out;
 	}, [units, ignoreWs]);
+	// The since view's gone files in the tree (CAR-565): after its files, as
+	// the page shows them, each counted by its units as its header counts it.
+	const goneRows = useMemo(
+		() =>
+			gone.map((f) =>
+				unitsFile(goneFileView(f), unitsByFile.get(f.index)?.units ?? []),
+			),
+		[gone, unitsByFile],
+	);
+	const baseGone = useMemo(
+		() => new Set(gone.filter((f) => f.gone?.base).map((f) => f.index)),
+		[gone],
+	);
+	const tree = data && (
+		<FileTree
+			files={files}
+			unit={unit}
+			current={current === null ? null : (cards.fileOf(current) ?? null)}
+			onSelect={selectFile}
+			threadsOf={(f) => threadsByPath.get(f.path) ?? NO_THREADS}
+			agentThreadsOf={(f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS}
+			agentUnreadOf={(f) => agentUnreadPaths.has(f.path)}
+			threadsLoading={threadsLoading}
+			agentLoading={agentWaitingCount > 0}
+			foldKey={pr ? foldsKey(pr) : null}
+			revealSeq={reveal}
+			opened={openedIndex}
+			eyesOf={byFile ? (f) => eyesOf(f, byFile.get(f.index)) : undefined}
+			eyesFrom={sinceView.from ?? undefined}
+			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
+			find={findMarks ? find.tree : undefined}
+			gone={
+				goneRows.length > 0
+					? {
+							files: goneRows,
+							from: since as number,
+							base: (f) => baseGone.has(f.index),
+						}
+					: undefined
+			}
+			sinceLoading={sinceWaiting}
+			artifacts={
+				artifacts.answered
+					? {
+							files: artFiles,
+							pending: artifacts.pending && artifacts.had,
+							failed: artifacts.error?.message ?? null,
+						}
+					: undefined
+			}
+			tabs={{
+				tab: sidebar.tab,
+				onTab: (tab: SidebarTab) => setSidebar({ tab }),
+				count: threadsCount(peopleRows, aiRows, {
+					people: peopleFailed,
+					ai: aiFailed,
+				}),
+				panel: (
+					<ThreadsPanel
+						people={peopleRows}
+						peopleError={peopleFailed}
+						ai={aiRows}
+						aiError={aiFailed}
+						state={sidebar}
+						onState={setSidebar}
+						current={threadAt?.key ?? null}
+						shown={wide ? "column" : sheetOpen ? "sheet" : "closed"}
+						onJump={jumpTo}
+					/>
+				),
+				controls: (
+					<ShowResolvedToggle
+						on={sidebar.showResolved}
+						onChange={(showResolved) => setSidebar({ showResolved })}
+					/>
+				),
+			}}
+		/>
+	);
 	// A mark made while the answer was on its way: once it is in, the open
 	// file closes and the page moves on if that mark finished it, by
 	// unitsFinish's rule on the view it was made on (something of it left
@@ -3002,6 +3025,7 @@ export function FilesPage() {
 																	info={byFile?.get(file.index)}
 																	sinceMarks={data.sinceMarks}
 																	pieces={file.pieces}
+																	gone={file.gone}
 																	readOnly={readOnly}
 																	files={data.files}
 																	expanded={open === keyOf(card)}

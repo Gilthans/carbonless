@@ -330,15 +330,23 @@ export function goneFiles(
  * A gone file (goneFiles) as a file the diff and the search read: no
  * clusters of its own, its lines are the since view's hunks.
  */
-export function goneFileView(file: { index: number; path: string }): FileView {
+export function goneFileView(file: {
+	index: number;
+	path: string;
+	gone?: RereviewAnswer["files"][number]["gone"];
+}): FileView {
+	// How the interdiff changes it (CAR-565): one deleted since is a
+	// deleted file, as the full diff lists one.
+	const gone = file.gone;
 	return {
 		index: file.index,
 		path: file.path,
-		status: "modified",
+		status: gone?.status ?? "modified",
+		...(gone?.oldPath !== undefined ? { oldPath: gone.oldPath } : {}),
 		binary: false,
 		submodule: false,
-		additions: 0,
-		deletions: 0,
+		additions: gone?.additions ?? 0,
+		deletions: gone?.deletions ?? 0,
 		clusters: [],
 		done: false,
 		reviewed: false,
