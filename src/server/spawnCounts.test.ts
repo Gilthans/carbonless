@@ -113,12 +113,11 @@ describe.skipIf(table)("one git diff per comparison", () => {
 			}
 			const at = (name: string) =>
 				counts[phase].find((s) => s.step === name) as StepCount;
-			// Two snapshots (the head's, and the first patch set's at a restart
-			// with a started review) at most; never their three diffs each.
-			expect(
-				comparisons(at("open (POST /api/reviews)")).length,
-				phase,
-			).toBeGreaterThan(0);
+			// The head's snapshot; at a restart with a started review, the
+			// first patch set's too: one diff each (three before CAR-602).
+			expect(comparisons(at("open (POST /api/reviews)")), phase).toHaveLength(
+				phase === "first" ? 1 : 2,
+			);
 		}
 		const since = counts.restart.find(
 			(s) => s.step === "since view (rereview)",
