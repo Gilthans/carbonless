@@ -733,6 +733,31 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A review artifact goes to the PR's GitHub artifacts only once the reviewer
+turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
+sounds good"; "The button can be a toggle (greyed out when sync disabled,
+full color when it's on, and clicking prompts you if you want to activate
+sync)"). That click, after a confirm that says everyone who can see the PR
+will see it, is the explicit action; the pushes after it are its consequence:
+the newest version at once, then each new version the reviewer attaches,
+with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown, never
+a mark or coverage (`src/server/artifacts/push.ts`). Never their agent's
+version: AI text goes public only on a click, as with suggested comments
+(the toggle says when the agent's newer version isn't sent). Nothing else
+writes, and nothing is ever deleted: turning sync off (also while a push is
+under way: it is checked right before the write), or removing the file here,
+leaves GitHub's copy as it is. An edit made on GitHub is never overwritten
+by an older version and never hidden: the toggle reads "Changed on GitHub"
+and the pull imports that text, until the reviewer attaches a new version. A
+failed push is quiet and per artifact, never a toast or a failed review: no
+write access (404) or a refusal shows an alert on the toggle and is tried
+again only on a new version or a toggle; a 408, 5xx, the rate limit or a 403
+on a read is tried again later with a backoff, after reading back what
+landed, so a retry never posts a version twice (two servers of the reviewer
+pushing the same new version at once still can: narrowed, not closed, as
+GitHub has no conditional write). Artifacts
+imported from GitHub show it on and locked ("Artifacts coming from github
+are always on and can't be turned off").
 A new thread shows Posted as soon as GitHub takes the comment, from
 GitHub's answer to the post (CAR-603); its thread's id comes from a read
 after it, about a second later. Until then Resolve, Reply and the agent

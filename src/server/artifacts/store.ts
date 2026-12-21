@@ -4,8 +4,10 @@ import {
 	type ArtifactOrigin,
 	type ArtifactVersion,
 	artifactContentMatches,
+	githubBaseName,
 	isArtifactMediaType,
 	isArtifactPath,
+	isGithubArtifactName,
 	originKey,
 } from "../../shared/artifacts.js";
 import { stampAfter } from "../agent/store.js";
@@ -153,6 +155,41 @@ function fold(
 
 /** Thrown out of a build: write nothing. */
 class Unchanged {}
+
+/** The reviewer's sync links (ArtifactStore.links). */
+export interface ArtifactLinks {
+	/** Per path: its toggle and the GitHub name it syncs as. */
+	paths: Map<string, { on: boolean; name: string }>;
+	/** Per linked name (a head name or its base name): its number on GitHub. */
+	numbers: Map<string, number>;
+	/**
+	 * Every name ever linked, on or off, with its base name: GitHub's
+	 * artifacts of the viewer's by these names are the links' GitHub side,
+	 * never imports.
+	 */
+	names: Set<string>;
+}
+
+function foldLinks(events: readonly CrbEvent[]): ArtifactLinks {
+	const paths = new Map<string, { on: boolean; name: string }>();
+	const numbers = new Map<string, number>();
+	const names = new Set<string>();
+	const seen = new Set<string>();
+	const sorted = events
+		.filter((e) => e.type === "artifact-sync" || e.type === "artifact-linked")
+		.filter((e) => !seen.has(e.id) && seen.add(e.id))
+		.sort(byTime);
+	for (const e of sorted) {
+		if (e.type === "artifact-sync") {
+			paths.set(e.path, { on: e.on, name: e.name });
+			names.add(e.name);
+			names.add(githubBaseName(e.name));
+		} else if (e.type === "artifact-linked") {
+			numbers.set(e.name, e.number);
+		}
+	}
+	return { paths, numbers, names };
+}
 
 /** One version of a GitHub artifact to import (importVersions). */
 export interface ImportItem {
@@ -456,6 +493,83 @@ export class ArtifactStore {
 			() => false,
 		);
 		return known ? null : "Unknown commit";
+	}
+
+	/**
+	 * The reviewer's sync links (CAR-613): each path's toggle (the latest
+	 * `artifact-sync`) and the GitHub number each linked name has (the
+	 * latest `artifact-linked`). Events out of order by time are folded by
+	 * (ts, id), as versions are.
+	 */
+	async links(): Promise<ArtifactLinks> {
+		const { events } = await this.store.readEventsAt(this.#ref);
+		return foldLinks(events);
+	}
+
+	/**
+	 * Turns the sync of `path` on or off (the reviewer's click): `name` is
+	 * the GitHub name it syncs as, chosen when it was first turned on and
+	 * kept after. Writes nothing when the path already stands so.
+	 */
+	async setSync(path: string, on: boolean, name: string): Promise<void> {
+		if (!isArtifactPath(path))
+			throw new ArtifactLimitError(
+				`Unsafe artifact path: ${JSON.stringify(path)}`,
+			);
+		if (!isGithubArtifactName(name))
+			throw new ArtifactLimitError(`Not a GitHub artifact name: ${name}`);
+		try {
+			await this.#write((events) => {
+				const was = foldLinks(events).paths.get(path);
+				if (was && was.on === on && was.name === name) throw new Unchanged();
+				const event = newEvent(
+					"artifact-sync",
+					this.slug,
+					{ path, on, name },
+					"human",
+					stampAfter(events),
+				);
+				return {
+					summary: on ? "crb: artifact sync on" : "crb: artifact sync off",
+					events: [event],
+					files: new Map<string, Uint8Array>(),
+					result: event,
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof Unchanged)) throw error;
+		}
+	}
+
+	/** Records `name`'s artifact number on GitHub; nothing when it is known already. */
+	async link(name: string, number: number): Promise<void> {
+		if (
+			!isGithubArtifactName(name) ||
+			!Number.isSafeInteger(number) ||
+			number <= 0
+		)
+			throw new ArtifactLimitError(`Not a link: ${name} #${number}`);
+		try {
+			await this.#write((events) => {
+				if (foldLinks(events).numbers.get(name) === number)
+					throw new Unchanged();
+				const event = newEvent(
+					"artifact-linked",
+					this.slug,
+					{ name, number },
+					"auto",
+					stampAfter(events),
+				);
+				return {
+					summary: "crb: artifact linked",
+					events: [event],
+					files: new Map<string, Uint8Array>(),
+					result: event,
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof Unchanged)) throw error;
+		}
 	}
 
 	/**

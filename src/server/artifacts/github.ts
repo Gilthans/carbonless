@@ -12,7 +12,9 @@ import {
 	originKey,
 } from "../../shared/artifacts.js";
 import { GhError, type PrRef, runGh } from "../gh.js";
+import { slugify } from "../slug.js";
 import type { ArtifactStore, ImportItem } from "./store.js";
+import { syncHash } from "./syncHash.js";
 
 /**
  * GitHub's PR artifacts, pulled into the review (CAR-575, step 1 of the
@@ -25,7 +27,7 @@ import type { ArtifactStore, ImportItem } from "./store.js";
  */
 
 /** The API version the artifacts endpoints need (the spike's). */
-const API_VERSION = "2026-03-10";
+export const API_VERSION = "2026-03-10";
 
 /** Pulls come at least this far apart on their own (a Refresh forces one). */
 const MIN_PULL_GAP_MS = 30_000;
@@ -45,6 +47,8 @@ export interface ListedArtifact {
 	updatedAt: string;
 	commit: string | null;
 	actor: string;
+	/** The latest version's text, as the list sends it. */
+	body: string;
 }
 
 /** One version of an artifact (the per-artifact GET). */
@@ -81,7 +85,7 @@ interface Answer {
 class RateLimited extends GhError {}
 
 /** Whether a 403 is the rate limit: its headers or its message say so. */
-const isRateLimit = (head: string, body: string): boolean =>
+export const isRateLimit = (head: string, body: string): boolean =>
 	/^x-ratelimit-remaining:[ \t]*0[ \t]*$/im.test(head) ||
 	/^retry-after:/im.test(head) ||
 	/rate limit/i.test(body.slice(0, 2000));
@@ -153,12 +157,13 @@ const commitOf = (v: unknown): string | null =>
  * those on commits other than the head), with the ETag of the answer.
  * With `etag`, a 304 answers `unchanged` and costs no rate limit.
  */
-async function fetchArtifactList(
+export async function fetchArtifactList(
 	ref: PrRef,
-	opts: { etag?: string | null; signal?: AbortSignal } = {},
+	opts: { etag?: string | null; signal?: AbortSignal; page?: number } = {},
 ): Promise<ListRead> {
+	const page = opts.page && opts.page > 1 ? `&page=${opts.page}` : "";
 	const answer = await read(
-		`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/artifacts?commit_oid=all&per_page=${LIST_PAGE}`,
+		`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/artifacts?commit_oid=all&per_page=${LIST_PAGE}${page}`,
 		{ ...opts, what: "the PR's artifacts" },
 	);
 	if (answer.status === 304) return { kind: "unchanged" };
@@ -198,6 +203,7 @@ async function fetchArtifactList(
 				updatedAt: str(a.updated_at),
 				commit: commitOf(a.commit_oid),
 				actor: login(a.updated_by_actor) || login(a.creator),
+				body: str(a.body),
 			},
 		];
 	});
@@ -213,19 +219,40 @@ async function fetchArtifactList(
 /**
  * One artifact's versions, oldest first (at most
  * `ARTIFACT_LIMITS.importVersions`; `more` says older ones exist), or
- * null when it is gone (404).
+ * null when it is gone (404) or not readable (403).
  */
 async function fetchArtifactVersions(
 	ref: PrRef,
 	number: number,
 	signal?: AbortSignal,
+	perPage: number = ARTIFACT_LIMITS.importVersions,
 ): Promise<{ versions: ReadVersion[]; more: boolean } | null> {
-	if (!Number.isSafeInteger(number) || number <= 0) return null;
+	const got = await readArtifactVersions(ref, number, signal, perPage);
+	return got.kind === "ok" ? got : null;
+}
+
+/**
+ * fetchArtifactVersions, saying why there are none: `gone` (a 404, or no
+ * such number), `unavailable` (a 403: permissions, SSO, a blip; it proves
+ * nothing about the artifact).
+ */
+export async function readArtifactVersions(
+	ref: PrRef,
+	number: number,
+	signal?: AbortSignal,
+	perPage: number = ARTIFACT_LIMITS.importVersions,
+): Promise<
+	| { kind: "ok"; versions: ReadVersion[]; more: boolean }
+	| { kind: "gone" }
+	| { kind: "unavailable" }
+> {
+	if (!Number.isSafeInteger(number) || number <= 0) return { kind: "gone" };
 	const answer = await read(
-		`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/artifacts/${number}?per_page=${ARTIFACT_LIMITS.importVersions}`,
+		`repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/artifacts/${number}?per_page=${perPage}`,
 		{ signal, what: "a PR artifact's versions" },
 	);
-	if (answer.status === 403 || answer.status === 404) return null;
+	if (answer.status === 404) return { kind: "gone" };
+	if (answer.status === 403) return { kind: "unavailable" };
 	const raw = rec(json(answer.body, "the artifact's versions"));
 	const list = Array.isArray(raw.versions) ? raw.versions : [];
 	const versions = list.flatMap((item): ReadVersion[] => {
@@ -249,7 +276,7 @@ async function fetchArtifactVersions(
 	});
 	// By version number, whatever order GitHub sends them in.
 	versions.sort((x, y) => x.version - y.version);
-	return { versions, more: raw.has_next_page === true };
+	return { kind: "ok", versions, more: raw.has_next_page === true };
 }
 
 /** What the pull needs of its surroundings. */
@@ -264,6 +291,21 @@ export interface PullIo {
 	prUrl: () => string;
 	signal: AbortSignal;
 	now?: () => number;
+	/**
+	 * The viewer's synced artifacts (CAR-613): GitHub's artifacts of the
+	 * viewer's (`viewer`, their slug) by these names, or with these numbers,
+	 * are the GitHub side of the viewer's own toggles. A version of one is
+	 * imported only when its text (`syncHash`) is none of `hashes`, the
+	 * viewer's own versions of their synced paths: what the toggle pushed
+	 * never comes back, an edit made on GitHub does (it is shown, never
+	 * hidden or overwritten).
+	 */
+	own?: () => Promise<{
+		names: ReadonlySet<string>;
+		numbers: ReadonlySet<number>;
+		hashes: ReadonlySet<string>;
+	}>;
+	viewer?: string;
 }
 
 const ODD_ENTRY = "Not a valid artifact";
@@ -419,6 +461,19 @@ export class GithubArtifactPull {
 		page: Extract<ListRead, { kind: "ok" }>,
 	): Promise<{ numbers: Set<number>; complete: boolean }> {
 		const { store, signal } = this.io;
+		// Read after the list: a push that landed before it was answered had
+		// its name recorded before it was sent (the toggle writes it), so
+		// the viewer's own synced artifacts are known here, never imported.
+		const own = (await this.io.own?.()) ?? {
+			names: new Set<string>(),
+			numbers: new Set<number>(),
+			hashes: new Set<string>(),
+		};
+		const linked = (a: ListedArtifact) =>
+			own.numbers.has(a.number) ||
+			(this.io.viewer !== undefined &&
+				slugify(a.creator) === this.io.viewer &&
+				own.names.has(a.name));
 		const listed = page.artifacts;
 		const have = await store.importState();
 		const skipped: GithubSkipped[] = [...page.odd];
@@ -519,8 +574,11 @@ export class GithubArtifactPull {
 			) {
 				skipped.push({ ...who, reason: "Older versions left out" });
 			}
+			const ours = linked(a);
 			// Newest first: when a cap bites, the newest versions win.
 			for (const v of [...got.versions].reverse()) {
+				// The viewer's own push of a synced path: theirs already.
+				if (ours && own.hashes.has(syncHash(v.body))) continue;
 				const origin = await this.#origin(a, v);
 				if (!origin) {
 					skipped.push({ ...who, reason: "Not a safe name or time" });

@@ -1826,6 +1826,18 @@ export async function buildApp(
 					return sessionOf(request).setArtifactStates(revision, changes, since);
 				},
 			);
+			// An artifact's sync with the PR's GitHub artifacts (CAR-613): the
+			// reviewer's toggle, after its confirm. `{ path, on }`; answers the
+			// artifacts as GET does, with the path pushing.
+			review.post("/artifacts/sync", (request) => {
+				const body = request.body as { path?: unknown; on?: unknown } | null;
+				const path = body?.path;
+				const on = body?.on;
+				if (!isArtifactPath(path) || typeof on !== "boolean") {
+					throw new BadRequestError("path and on are required");
+				}
+				return sessionOf(request).setArtifactSync(path, on);
+			});
 			review.post(
 				"/artifacts",
 				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },

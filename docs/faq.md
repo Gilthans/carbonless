@@ -531,7 +531,21 @@ bar like any file; an HTML artifact is shown as its source and never run. A new
 version on GitHub appears after the next refresh. If it is deleted on GitHub,
 your copy stays, with its marks, and says "Removed on GitHub". One that is
 too big, or has a name that can't be a path, is listed under the title with its
-reason. Nothing is written back to GitHub.
+reason. Nothing of theirs is written back to GitHub.
+
+## Who can see an artifact I sync?
+
+Everyone who can see the PR on GitHub: a synced artifact (CAR-613) is one of
+the PR's artifacts there, under your login. Sync is off for every artifact
+until you turn it on with the cloud toggle in its header (it asks first).
+From then on each new version you attach goes up on its own; one your agent
+attaches does not (the toggle says so). Only Markdown syncs; the base side
+goes as `<name> - base`. If you edit it on GitHub, crb never overwrites that
+edit with an older version: the toggle says "Changed on GitHub", your edit
+shows under Review Artifacts, and your next version goes up over it.
+Turning it off stops the pushes and leaves what is on GitHub there: crb never
+deletes from GitHub. Your marks and coverage are never sent. If you have no
+write access to the PR, the toggle shows an alert and nothing is sent.
 
 ## Where are my one-tap questions kept?
 
