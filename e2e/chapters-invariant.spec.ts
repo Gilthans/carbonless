@@ -91,11 +91,14 @@ const VALID: SplitChapter[] = [
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 type Json = Record<string, unknown>;
 
-/** git's changed rows of the PR, `path oN` / `path nN`, sorted. */
+/**
+ * git's changed rows of the PR, `path oN` / `path nN` by the new path,
+ * sorted; `path o0`: a rename's or a mode change's file-level row.
+ */
 function gitRows(p: Pr): string[] {
 	const diff = execFileSync(
 		"git",
-		["diff", "-U0", "--no-color", p.mergeBase, p.head()],
+		["diff", "-M", "-U0", "--no-color", p.mergeBase, p.head()],
 		{ cwd: p.repo.path, encoding: "utf8", env: testGitEnv() },
 	);
 	const out: string[] = [];
@@ -103,9 +106,10 @@ function gitRows(p: Pr): string[] {
 	let o = 0;
 	let n = 0;
 	for (const line of diff.split("\n")) {
-		const file = line.match(/^diff --git a\/(\S+) b\//);
+		const file = line.match(/^diff --git a\/\S+ b\/(\S+)/);
 		const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
 		if (file) path = file[1] as string;
+		else if (/^(rename from|old mode) /.test(line)) out.push(`${path} o0`);
 		else if (h) {
 			o = Number(h[1]);
 			n = Number(h[2]);
@@ -147,6 +151,17 @@ const cardRows = (el: Locator) =>
 				)
 			) {
 				inBox = true;
+			}
+			// A file-level change (a rename, a mode): old row 0, one row.
+			if (body.hasAttribute("data-file-level")) {
+				if (inBox) boxed.push("o0");
+				const tr = body.querySelector("tr");
+				if (
+					tr?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+				) {
+					shown.push("o0");
+				}
+				continue;
 			}
 			for (const tr of body.querySelectorAll('tr[data-testid="diff-line"]')) {
 				const rows = rowsOf(tr);
@@ -252,7 +267,7 @@ async function pageRows(
 		}
 		await expect(toggle).toHaveAttribute("aria-expanded", "true");
 		await expect(
-			c.getByTestId("diff-line").first(),
+			c.locator('[data-testid="diff-line"], tbody[data-file-level]').first(),
 			`${where}: ${path}'s card draws no line`,
 		).toBeVisible();
 		const { boxed, shown } = await cardRows(c);
@@ -267,15 +282,14 @@ async function pageRows(
 }
 
 /** A PR on its own crb, the Files page open, and the agent joined. */
-async function opened({
-	page,
-	pr,
-	agentCrb,
-}: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
+async function opened(
+	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	fx: typeof fixture | typeof WALK_FIXTURE = fixture,
+) {
 	// The join moves the page's clock past the agent-status poll instead of
 	// waiting it out: 5 s of every test here before (CAR-537's flake-check).
 	await installClock(page);
-	const p = await pr(fixture);
+	const p = await pr(fx);
 	const s = await agentCrb({ spawn: false });
 	const open = async (search = "") => {
 		await page.goto(reviewPage(s.url, "files", search));
@@ -1972,6 +1986,77 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 	}
 });
 
+const R = lines(20, "rho");
+/**
+ * The walk's PR: `fixture`'s, and r.ts renamed to s.ts with lines 4 and 16
+ * edited: a file-level row (s.ts o0) a move can leave behind on a page.
+ */
+const WALK_FIXTURE = {
+	base: { ...fixture.base, "src/r.ts": text(R) },
+	files: [
+		{
+			...(fixture.files[0] as (typeof fixture.files)[0]),
+			rename: { "src/r.ts": "src/s.ts" },
+			files: {
+				...(fixture.files[0] as (typeof fixture.files)[0]).files,
+				"src/s.ts": edit(R, [4, 16]),
+			},
+		},
+	],
+};
+/** VALID, with s.ts cut: its line 4 in Core, its rename and line 16 (`rest`) in Rest. */
+const WALK_SPLIT: SplitChapter[] = [
+	{
+		title: "Core",
+		files: [
+			...((VALID[0] as SplitChapter).files ?? []),
+			{ path: "src/s.ts", old: [[4, 4]], new: [[4, 4]] },
+		],
+	},
+	{
+		title: "Rest",
+		files: [
+			...((VALID[1] as SplitChapter).files ?? []),
+			{ path: "src/s.ts", rest: true },
+		],
+	},
+];
+
+/**
+ * Every changed row on exactly one of the chapters' pages or Unplaced: the
+ * rows each page draws (walk's per-page pattern), together, are git's,
+ * none missing, none twice. A hand change can break this; All can't show it.
+ */
+async function partitioned(
+	page: Page,
+	open: (search?: string) => Promise<void>,
+	pages: readonly string[],
+	git: readonly string[],
+	where: string,
+) {
+	const byPage: string[] = [];
+	for (const id of pages) {
+		await open(`chapter=${id}`);
+		await expect(chapterCard(page, 1)).toBeVisible();
+		await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
+		expect(params(page).chapter, `${where}: ${id}'s page is gone`).toBe(id);
+		// The arrival opens the first card with a row to read (all but
+		// b.ts's are unread): wait for it, or reading a toggle races it.
+		const paths = await cards(page).evaluateAll((els) =>
+			els.map((e) => e.getAttribute("aria-label") ?? ""),
+		);
+		if (paths.some((p) => p !== "src/b.ts"))
+			await expect(
+				cards(page).locator(
+					':scope > header button[data-file-toggle][aria-expanded="true"]',
+				),
+				`${where}: ${id}: the arrival opens a card`,
+			).toHaveCount(1);
+		byPage.push(...(await pageRows(page, `${where}: ${id}`)).rows);
+	}
+	expect(byPage.sort(), `${where}: the pages' rows`).toEqual(git);
+}
+
 /** A small seeded generator (mulberry32): the walk replays from its seed. */
 function seeded(seed: number) {
 	let a = seed >>> 0;
@@ -1984,7 +2069,7 @@ function seeded(seed: number) {
 	};
 }
 
-test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: after a random walk of moves, undos and a removal, All is git's rows and every mark stays", async ({
+test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: through a random walk of moves and undos (a renamed file's row among them) every row stays on exactly one chapter's page or Unplaced, and after a removal All is git's rows and every mark stays", async ({
 	page,
 	pr,
 	agentCrb,
@@ -1997,18 +2082,36 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: af
 	const random = seeded(seed);
 	const pick = <T>(xs: readonly T[]): T =>
 		xs[Math.floor(random() * xs.length)] as T;
-	const { p, open, agent, serverLines } = await opened({ page, pr, agentCrb });
+	const { p, open, agent, serverLines } = await opened(
+		{ page, pr, agentCrb },
+		WALK_FIXTURE,
+	);
+	const git = gitRows(p);
+	expect(git).toEqual(
+		[
+			...ALL_ROWS,
+			"src/s.ts n16",
+			"src/s.ts n4",
+			"src/s.ts o0",
+			"src/s.ts o16",
+			"src/s.ts o4",
+		].sort(),
+	);
 	// A mark before any move: b.ts whole (2 rows).
 	const b = page.getByRole("region", { name: "src/b.ts", exact: true });
 	await clicksReady(page, fileActionButton(b, "Mark remaining reviewed"));
 	await fileAction(b, "Mark remaining reviewed");
 	await marksStored(page);
 	const before = await serverLines();
-	expect(before).toMatchObject({ total: ROWS, reviewed: 2 });
-	const ids = await splitWith(agent, VALID);
+	expect(before).toMatchObject({ reviewed: 2 });
+	const ids = await splitWith(agent, WALK_SPLIT);
 	await chaptersOnAtLoad(page);
 	const pages = [null, ids.get("Core"), ids.get("Rest"), "unplaced"];
+	const own = pages.filter((x): x is string => typeof x === "string");
 	const steps: string[] = [];
+	const replay = () =>
+		`seed ${seed} (CRB_WALK_SEED), after ${steps.join("; ") || "no step"}`;
+	await partitioned(page, open, own, git, `the split, ${replay()}`);
 	for (let i = 0; i < 6; i++) {
 		const on = pick(pages);
 		await open(on ? `chapter=${on}` : "");
@@ -2041,6 +2144,8 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: af
 			await expect(toast).toHaveCount(0);
 		}
 		test.info().annotations.push({ type: "step", description: steps.at(-1) });
+		// Every other step, and after the last: each row on one page.
+		if (i % 2 === 1) await partitioned(page, open, own, git, replay());
 	}
 	// One removal, from the strip's spark.
 	await open();
@@ -2051,10 +2156,8 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: af
 	await expect(strip(page)).toHaveCount(0);
 	// All: git's rows, every one under a box; the marks made before stay.
 	await open();
-	const git = gitRows(p);
-	expect(git).toEqual(ALL_ROWS);
 	const all = await pageRows(page, "All");
-	expect(all.rows.sort(), `All after ${steps.join("; ")}`).toEqual(git);
+	expect(all.rows.sort(), `All, ${replay()}`).toEqual(git);
 	await expect(
 		fileActionButton(
 			page.getByRole("region", { name: "src/b.ts", exact: true }),
@@ -2063,7 +2166,7 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: af
 	).toBeVisible();
 	await expect(progress(page)).toHaveAttribute(
 		"aria-valuetext",
-		/\b2 \/ 11 lines/,
+		new RegExp(`\\b2 / ${before.total} lines`),
 	);
 	expect(await serverLines(), "the server's count").toEqual(before);
 });
