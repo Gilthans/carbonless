@@ -1,5 +1,6 @@
 import { CheckCircleIcon, IssueReopenedIcon } from "@primer/octicons-react";
-import type { ReviewThread } from "../../shared/types";
+import { isPendingThread, type ReviewThread } from "../../shared/types";
+import { SpinnerIcon } from "../Spinner";
 import { Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import { useThreadWriter, useWritesOn } from "./threadWrites";
 
@@ -71,8 +72,12 @@ export function ResolveButton(props: {
 		) : null;
 	}
 	const label = thread.resolved ? "Unresolve" : "Resolve";
+	// Just posted, GitHub's id for it on its way (CAR-603): a spinner in
+	// the icon's place, a press waits.
+	const waiting = isPendingThread(thread.id);
 	const IconEl = thread.resolved ? IssueReopenedIcon : CheckCircleIcon;
 	const flip = (from: Element) => {
+		if (waiting) return;
 		const next = !thread.resolved;
 		writer.setResolved(thread.id, next);
 		props.onToggle?.(next, from);
@@ -87,6 +92,8 @@ export function ResolveButton(props: {
 						data-testid="resolve-button"
 						data-inline=""
 						aria-label={label}
+						aria-busy={waiting || undefined}
+						aria-disabled={waiting || undefined}
 						onClick={(e) => flip(e.currentTarget)}
 						onMouseDown={(e) => e.preventDefault()}
 						className="group/resolve relative z-[4] flex h-5 min-w-10 shrink-0 select-none items-center justify-center rounded-md font-sans focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10"
@@ -99,7 +106,7 @@ export function ResolveButton(props: {
 									: "border-ok/60 bg-ok/10 text-ok group-hover/resolve:bg-ok/20"
 							}${props.suggested && !thread.resolved ? " ring-2 ring-ok" : ""}`}
 						>
-							<IconEl size={12} />
+							{waiting ? <SpinnerIcon size={12} /> : <IconEl size={12} />}
 						</span>
 					</button>
 				)}
@@ -112,6 +119,8 @@ export function ResolveButton(props: {
 			type="button"
 			data-testid="resolve-button"
 			aria-label={props.compact ? label : undefined}
+			aria-busy={waiting || undefined}
+			aria-disabled={waiting || undefined}
 			onClick={(e) => flip(e.currentTarget)}
 			// A focused reply box keeps its focus (and so its size) on a mouse
 			// click: shrinking under the pointer, it would move the button away.
@@ -124,7 +133,7 @@ export function ResolveButton(props: {
 					: "border-ok/60 bg-ok/10 text-ok hover:bg-ok/20"
 			}${props.suggested && !thread.resolved ? " ring-2 ring-ok ring-offset-1 ring-offset-surface" : ""}`}
 		>
-			<IconEl size={16} aria-hidden />
+			{waiting ? <SpinnerIcon size={16} /> : <IconEl size={16} aria-hidden />}
 			{props.compact ? (
 				<span className="hidden sm:inline">{label}</span>
 			) : (

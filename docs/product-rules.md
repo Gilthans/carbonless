@@ -726,6 +726,15 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A new thread shows Posted as soon as GitHub takes the comment, from
+GitHub's answer to the post (CAR-603); its thread's id comes from a read
+after it, about a second later. Until then Resolve, Reply and the agent
+handle show a spinner in place and a press waits; a conversation it
+carries joins the thread once the id is in (a reload meanwhile waits for
+it). Not found (GitHub not listing it after the retries, or deleted
+meanwhile): the thread leaves the page, the refusal says why, and its
+text is back as a draft whose Retry looks for it on GitHub first (never
+posting it twice); one GitHub said is gone posts anew.
 **A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
 "A merged PR should still be viewable, with a big banner (like the merge
 one)"). Its review opens from Home (every row links to its review, never
@@ -927,7 +936,9 @@ head branch (`deleteRef`), each on one press of its button
   posted it for is answered as it is. Not covered: the post lands, its
   record isn't written, crb restarts (or the review's session closes,
   after 30 minutes idle), and a device that kept nothing
-  presses before the pressing page writes the record. A reply always goes
+  presses before the pressing page writes the record. The record names
+  the new thread, so it is written once GitHub's id for it is in, about a
+  second after GitHub's answer (CAR-603): that window is a little wider. A reply always goes
   as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for
   exactly what may have landed. Posted shows only after GitHub's answer, and

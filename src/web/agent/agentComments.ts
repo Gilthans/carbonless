@@ -29,7 +29,7 @@ import {
 	agentCommentClientId,
 } from "../../shared/agent";
 import type { ThreadPlacement } from "../../shared/rereview/placement";
-import type { ThreadComments } from "../../shared/types";
+import type { NewThreadAnswer, ThreadComments } from "../../shared/types";
 import {
 	ApiError,
 	commentsQuery,
@@ -43,7 +43,12 @@ import { describeSpan } from "../files/selectionActions";
 import { isTransient } from "../files/stateSync";
 import type { NewTarget } from "../threads/drafts";
 import { newThreadError } from "../threads/NewThread";
-import { addThread, applyThreadUpdate } from "../threads/threadWrites";
+import {
+	addThread,
+	applyThreadUpdate,
+	replacePending,
+	untilFound,
+} from "../threads/threadWrites";
 import { agentThreadsQuery, postAgentPosted, withThread } from "./api";
 
 export const LINES_GONE = "These lines are gone in the latest push";
@@ -681,6 +686,11 @@ export async function postAgentComment(
 		place: Extract<CommentPlace, { kind: "reply" | "new" }>;
 		/** A resend of a press cut short by a reload: as it was sent. */
 		resend?: NonNullable<Kept["sending"]>;
+		/**
+		 * GitHub took it, before its thread's id is in (CAR-603): what to
+		 * show posted meanwhile.
+		 */
+		onPosted?: (posted: AgentPostedComment) => void;
 	},
 ): Promise<AgentPostedComment & { githubThread: string; recorded: boolean }> {
 	const { thread, message, block, place } = args;
@@ -730,7 +740,7 @@ export async function postAgentComment(
 			text = answer.comment?.body;
 		} else {
 			setKept(clientId, { ...keptOf(clientId), sending });
-			const answer = await postThread({
+			let answer = await postThread({
 				...place.target,
 				clientId,
 				body,
@@ -744,6 +754,54 @@ export async function postAgentComment(
 				addThread(client, answer);
 			} catch {
 				// Showing it failed; GitHub has it all the same.
+			}
+			// GitHub took it, its thread's id on its way (CAR-603): shown
+			// posted now; the record (which names the thread) once it's in.
+			// Until then the press stays kept: a reload resends it, found.
+			if (answer.pending) {
+				const opener = answer.comments.comments[0];
+				const prUrl = client.getQueryData(sessionQuery.queryKey)?.pr.url;
+				args.onPosted?.({
+					block,
+					url: answer.url ?? prUrl ?? "",
+					at: new Date().toISOString(),
+					text: opener?.body?.trim() ? opener.body : body,
+				});
+				const pendingId = answer.thread.id;
+				const drop = () => {
+					try {
+						replacePending(client, pendingId, null);
+					} catch {
+						// Showing it failed; the box says why all the same.
+					}
+				};
+				let found: NewThreadAnswer | null;
+				try {
+					found = await untilFound(
+						async () => (await findThread(clientId)).answer,
+					);
+				} catch (error) {
+					// Not found (crb refused, or GitHub kept not listing it):
+					// in doubt, the press kept (a reload looks for it again).
+					drop();
+					const code =
+						error instanceof ApiError ? error.write?.code : undefined;
+					if (code === "gone") answered = false;
+					throw error;
+				}
+				if (!found) {
+					// Not found by its marker (GitHub's list may lag after a
+					// restart): in doubt, the press kept, so the next one is a
+					// retry that looks first (never posting it twice).
+					drop();
+					throw new Error("Posted, but crb couldn't find it on GitHub yet");
+				}
+				try {
+					replacePending(client, pendingId, found);
+				} catch {
+					// Showing it failed; GitHub has it all the same.
+				}
+				answer = found;
 			}
 			const opener = answer.comments.comments[0];
 			github = {

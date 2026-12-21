@@ -317,6 +317,8 @@ const UNFETCHABLE_MS = 5 * 60_000;
 
 /** The write queue new threads share (one PR's: one at a time). */
 const NEW_THREADS = "new-threads";
+/** A new thread's answer made whole once its id is known (Session.startThread). */
+type Link = (answer: NewThreadAnswer) => Promise<NewThreadAnswer>;
 /** The write queue verdicts share (one PR's: one at a time). */
 const VERDICTS = "verdicts";
 /** The merge banner's writes, one at a time (CAR-454). */
@@ -566,6 +568,8 @@ export class Session {
 	readonly #posted = new Map<string, PostedRecord>();
 	/** Client ids whose last attempt failed with its outcome unknown. */
 	readonly #inDoubt = new Set<string>();
+	/** Just-posted threads being found, by client id (CAR-603). */
+	readonly #identifying = new Map<string, Promise<NewThreadAnswer>>();
 	/** Comments this session deleted (GraphQL may list them a while yet). */
 	readonly #deletedComments = new Set<string>();
 	/** Threads this session started, by the client's id for each. */
@@ -3421,7 +3425,9 @@ export class Session {
 	threads(readId: string, stage: ThreadsStage): Promise<ThreadsView> {
 		const read = this.#reads.find((r) => r.id === readId);
 		if (!read) throw new UnknownReadError(`No read ${readId}`);
-		return read.threads(stage);
+		// A thread just posted is added once found (a reload's read lists it).
+		if (this.#identifying.size === 0) return read.threads(stage);
+		return this.threadsFound().then(() => read.threads(stage));
 	}
 
 	/**
@@ -3523,26 +3529,93 @@ export class Session {
 	startThread(
 		req: NewThreadRequest,
 		keep?: KeepDeps,
+		/**
+		 * The answer once its thread's id is known, made whole (the route's
+		 * agent link): a post's at once, a just-posted one's when found.
+		 */
+		link: Link = async (answer) => answer,
+	): Promise<NewThreadAnswer> {
+		// Posted already, its thread being found: a resend is answered by
+		// that, never waiting for the posts behind it (nor posting).
+		const known = this.#identifying.get(req.clientId);
+		if (known !== undefined) {
+			return known.catch(() => this.#startThread(req, keep, link));
+		}
+		return this.#startThread(req, keep, link);
+	}
+
+	#startThread(
+		req: NewThreadRequest,
+		keep: KeepDeps | undefined,
+		link: Link,
 	): Promise<NewThreadAnswer> {
 		return this.#mergeAffecting(
-			this.#threadExclusive(NEW_THREADS, () =>
-				startThread(
-					this.#commentTarget(this.#newThreadTarget(req.commit), keep),
+			this.#threadExclusive(NEW_THREADS, async () => {
+				const target = this.#commentTarget(
+					this.#newThreadTarget(req.commit),
+					keep,
+				);
+				const out = await startThread(
+					{
+						...target,
+						identify: (clientId, full) =>
+							this.#identify(clientId, full.then(link)),
+					},
 					req,
-				),
-			),
+				);
+				return out.pending ? out : link(out);
+			}),
 		);
+	}
+
+	/**
+	 * A just-posted thread's full answer on its way (CAR-603): served to
+	 * the page's findThread and to a resend until it settles; the session
+	 * closes after it. A failure leaves the next ask to find it again.
+	 */
+	#identify(clientId: string, full: Promise<NewThreadAnswer>): void {
+		this.#identifying.set(clientId, full);
+		const done = () => {
+			if (this.#identifying.get(clientId) === full) {
+				this.#identifying.delete(clientId);
+			}
+		};
+		void full.then(done, done);
+		this.#followUp(() => full);
+	}
+
+	/**
+	 * Once every just-posted thread being found is (or failed): a read of
+	 * the threads, or of the agent conversations, that a reload asks for
+	 * meanwhile lists it, its conversation joined (CAR-603).
+	 */
+	async threadsFound(): Promise<void> {
+		while (this.#identifying.size > 0) {
+			await Promise.allSettled([...this.#identifying.values()]);
+		}
 	}
 
 	/**
 	 * The thread a post under `clientId` started, or null (newThreads.ts,
 	 * findThread): after any new thread still being started, so a post
-	 * still on its way is found once it lands. It never posts.
+	 * still on its way is found once it lands. It never posts. One just
+	 * posted: its full answer once its id is in (CAR-603).
 	 */
 	findThread(clientId: string): Promise<NewThreadAnswer | null> {
-		return this.#threadExclusive(NEW_THREADS, () =>
-			findThread(this.#newThreadTarget(this.#snapshot.head), clientId),
-		);
+		const find = () =>
+			this.#threadExclusive(NEW_THREADS, () => {
+				const known = this.#identifying.get(clientId);
+				if (known !== undefined) {
+					return known.catch(() => this.#find(clientId));
+				}
+				return this.#find(clientId);
+			});
+		const known = this.#identifying.get(clientId);
+		return known !== undefined ? known.catch(find) : find();
+	}
+
+	#find(clientId: string): Promise<NewThreadAnswer | null> {
+		return findThread(this.#newThreadTarget(this.#snapshot.head), clientId);
 	}
 
 	/**
