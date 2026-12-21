@@ -5,13 +5,24 @@
  * said there is no split. A split is drawn only over review data of its
  * own `revision`: while they differ, the state is `loading`.
  */
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { RereviewAnswer, ReviewView } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
-import type { ReviewTarget } from "../api";
+import {
+	ApiError,
+	fetchJson,
+	REVIEW_KEY,
+	type ReviewTarget,
+	reviewApiPath,
+} from "../api";
 import { chaptersOn } from "../viewSettings";
-import { chaptersQuery } from "./api";
+import { CHAPTERS_KEY, chaptersQuery } from "./api";
 import { type SplitModel, splitModel } from "./model";
 import { type SinceModel, sinceModel } from "./sinceModel";
 
@@ -180,3 +191,49 @@ const NONE = (splitting: boolean): ChaptersState => ({
 	kind: "none",
 	splitting,
 });
+
+/**
+ * "Remove chapters" (CAR-539): `DELETE /api/chapters` on the review's
+ * head. `onRemoved` runs once it is stored. Settles once the page has read the review, the agent status and
+ * the split again, so the strip goes as the spinner does; a refusal
+ * changes nothing on the page.
+ */
+export function useRemoveChapters(onRemoved?: () => void) {
+	const client = useQueryClient();
+	return useMutation({
+		mutationFn: async (head: string) => {
+			await fetchJson<unknown>(reviewApiPath("/api/chapters"), {
+				method: "DELETE",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ head }),
+			});
+			// Stored: the page leaves a chapter's page before the split goes.
+			onRemoved?.();
+			await Promise.all([
+				client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
+				client.invalidateQueries({ queryKey: REVIEW_KEY }),
+				client.invalidateQueries({ queryKey: CHAPTERS_KEY }),
+			]);
+		},
+	});
+}
+
+/**
+ * A refused or failed removal in the page's words, never the server's
+ * (written for agents): a newer patch set, another head, anything else.
+ * `retry`: whether pressing again can help.
+ */
+export function removeFailure(error: unknown): {
+	text: string;
+	retry: boolean;
+} {
+	const code =
+		error instanceof ApiError
+			? (error.body as { code?: unknown } | null | undefined)?.code
+			: undefined;
+	if (code === "behind")
+		return { text: "A newer patch set is out · reload", retry: false };
+	if (code === "head")
+		return { text: "The PR has a new head · reload", retry: false };
+	return { text: "Couldn't remove chapters", retry: true };
+}

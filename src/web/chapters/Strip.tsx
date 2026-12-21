@@ -39,6 +39,7 @@ import {
 	progressWords,
 	warns,
 } from "./names";
+import { SparkMenu } from "./SparkMenu";
 import type { SinceModel } from "./sinceModel";
 import type { ChaptersState } from "./useChapters";
 
@@ -62,6 +63,12 @@ export function Strip(props: {
 	all?: Progress;
 	/** "Ignore whitespace", as the bar counts. */
 	ignoreWs?: boolean;
+	/**
+	 * The review takes the reviewer's chapters writes here: the spark's
+	 * menu, and what to do once the split is removed. Absent: no menu (an
+	 * earlier patch set or review).
+	 */
+	onRemoved?: () => void;
 }) {
 	const { state } = props;
 	const phone = !useMedia(NOT_PHONE);
@@ -237,6 +244,9 @@ export function Strip(props: {
 				>
 					Retry
 				</button>
+			)}
+			{props.onRemoved && (
+				<SparkMenu model={model} onRemoved={props.onRemoved} />
 			)}
 			{state.splitting && (
 				<Spinner

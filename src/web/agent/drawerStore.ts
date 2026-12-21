@@ -34,3 +34,33 @@ export const isReviewDrawerOpen = (): boolean => open;
 export function useReviewDrawerOpen(): boolean {
 	return useSyncExternalStore(subscribe, getOpen, getOpen);
 }
+
+/**
+ * A request, from outside the composer (an ask button, CAR-539), that the
+ * review composer put its caret at the end of its text once it shows it.
+ * Counted, so a second press asks again; the composer takes each once.
+ */
+let caretAsked = 0;
+let caretTaken = 0;
+const caretListeners = new Set<() => void>();
+export const requestComposerCaret = (): void => {
+	caretAsked += 1;
+	for (const l of caretListeners) l();
+};
+/** Whether a request is waiting; taking it spends it. */
+export const takeComposerCaret = (): boolean => {
+	if (caretTaken === caretAsked) return false;
+	caretTaken = caretAsked;
+	return true;
+};
+const subscribeCaret = (l: () => void) => {
+	caretListeners.add(l);
+	return () => {
+		caretListeners.delete(l);
+	};
+};
+const getCaret = () => caretAsked;
+/** The requests' count: an effect keyed by it runs on each. */
+export function useComposerCaretRequests(): number {
+	return useSyncExternalStore(subscribeCaret, getCaret, getCaret);
+}

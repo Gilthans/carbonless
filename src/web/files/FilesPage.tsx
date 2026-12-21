@@ -28,6 +28,7 @@ import type {
 } from "../../shared/types";
 import { AgentNotInComparison } from "../agent/AgentNotInComparison";
 import {
+	agentStatusQuery,
 	agentThreadsQuery,
 	useAgentOn,
 	useAgentPlacementsFor,
@@ -55,6 +56,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { askInConversation, placeAsk } from "../chapters/asks";
 import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
 import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
@@ -1099,6 +1101,12 @@ export function FilesPage() {
 	// replaced): every mark locked, as an earlier patch set's.
 	const earlierReview = session?.earlierReview ?? null;
 	const readOnly = readOnlyOf !== null || earlierReview !== null;
+	// "Place them" (CAR-539): fills the review conversation's box, sends
+	// nothing; only where the review takes the reviewer's writes.
+	const agentStatus = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	const askPlace = readOnly
+		? undefined
+		: () => askInConversation(placeAsk(), agentStatus);
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -3665,6 +3673,7 @@ export function FilesPage() {
 									? { madeOn: model.split.madeOn }
 									: {}),
 								splitting: chapters.kind === "ready" && chapters.splitting,
+								...(askPlace ? { onPlace: askPlace } : {}),
 							}
 						: {})}
 				/>
@@ -3804,6 +3813,12 @@ export function FilesPage() {
 							onFold={() => foldSince(sid)}
 							commit={textCommit(chapterOf(sid)?.intro.patchset)}
 							sub={sub}
+							{...(sid === UNPLACED
+								? {
+										splitting: chapters.kind === "ready" && chapters.splitting,
+										...(askPlace ? { onPlace: askPlace } : {}),
+									}
+								: {})}
 						/>
 					);
 					const shownCards = sinceShown ?? [];
@@ -4012,6 +4027,14 @@ export function FilesPage() {
 													}
 													all={viewProgress ?? undefined}
 													ignoreWs={ignoreWs}
+													{...(readOnly
+														? {}
+														: {
+																// Removed (CAR-539): All, the address without
+																// `chapter`, and no "gone" hint.
+																onRemoved: () =>
+																	choice.go(null, { replace: true }),
+															})}
 												/>
 												{listOpen === "strip" && chapterList}
 											</div>

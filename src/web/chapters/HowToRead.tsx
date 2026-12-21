@@ -15,6 +15,8 @@ import {
 	CheckIcon,
 	ChevronDownIcon,
 	ChevronRightIcon,
+	SparkleFillIcon,
+	SyncIcon,
 	ToolsIcon,
 } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -22,6 +24,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useMemo, useState } from "react";
 import type { PageChapter } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
+import { agentStatusQuery } from "../agent/api";
 import { CURRENT_REVIEW, sessionQuery } from "../api";
 import { Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, pagePercent } from "../files/unit";
@@ -30,9 +33,11 @@ import { Section, SkeletonBar } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { useReviewId } from "../reviewId";
 import { Spinner } from "../Spinner";
+import { Tooltip } from "../Tooltip";
 import { ErrorWithRetry } from "../ui";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { ignoreWhitespace } from "../viewSettings";
+import { askInConversation, splitAgainAsk, splitAsk } from "./asks";
 import { cardSize } from "./ChapterCard";
 import { ChapterText } from "./ChapterText";
 import { type FilePart, nextUnread, type SplitModel, UNPLACED } from "./model";
@@ -42,6 +47,9 @@ import { type ChaptersState, useChapters } from "./useChapters";
 
 const LABEL = "How to read it";
 
+const ASK =
+	"inline-flex h-10 items-center gap-2 rounded-lg border border-agent-edge bg-agent px-3 text-sm font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent";
+
 /** The section on Overview: the split of the review's head, whatever Files changed shows. */
 export function HowToRead() {
 	const { data } = useReviewView();
@@ -49,9 +57,17 @@ export function HowToRead() {
 	const ignoreWs = ignoreWhitespace.use();
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const shown = state.kind === "ready" ? state.model.split.patchset : null;
+	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	// The asks (CAR-539) only where the review takes the reviewer's writes:
+	// no chapters at all as of a cutoff or as someone else ("off"), none on
+	// an earlier review.
+	const writable = !session?.earlierReview;
 	return (
 		<HowToReadView
 			state={state}
+			{...(writable
+				? { onAsk: (text: string) => askInConversation(text, status) }
+				: {})}
 			files={data?.files ?? []}
 			ignoreWs={ignoreWs}
 			commitOf={(patchset) =>
@@ -70,8 +86,10 @@ export function HowToReadView(props: {
 	commitOf: (patchset: number) => string | undefined;
 	/** "Ignore whitespace": what counts as left, as the bar's. */
 	ignoreWs: boolean;
+	/** Fills the review conversation's box with an ask (CAR-539); absent: no ask buttons. */
+	onAsk?: (text: string) => void;
 }) {
-	const { state } = props;
+	const { state, onAsk } = props;
 	switch (state.kind) {
 		case "off":
 			return null;
@@ -84,6 +102,22 @@ export function HowToReadView(props: {
 					>
 						<span className="text-sm">Your agent is splitting the PR…</span>
 					</Spinner>
+				</Section>
+			) : onAsk ? (
+				<Section label={LABEL}>
+					<button
+						type="button"
+						data-testid="how-to-read-split"
+						onClick={() => onAsk(splitAsk())}
+						className={ASK}
+					>
+						<SparkleFillIcon
+							size={14}
+							aria-hidden
+							className="shrink-0 text-agent-ink"
+						/>
+						Split into chapters
+					</button>
 				</Section>
 			) : null;
 		case "loading":
@@ -109,6 +143,7 @@ export function HowToReadView(props: {
 						files={props.files}
 						commitOf={props.commitOf}
 						ignoreWs={props.ignoreWs}
+						{...(onAsk ? { onAsk } : {})}
 					/>
 				</Section>
 			);
@@ -142,20 +177,39 @@ function Ready(props: {
 	files: readonly FileView[];
 	commitOf: (patchset: number) => string | undefined;
 	ignoreWs: boolean;
+	onAsk?: (text: string) => void;
 }) {
-	const { model } = props;
+	const { model, onAsk } = props;
 	const { split } = model;
 	const id = useReviewId();
 	const overview = split.overview.text.trim() !== "";
 	return (
 		<div className="space-y-3">
-			<p
-				data-testid="how-to-read-by"
-				className="flex flex-wrap items-center gap-x-1 text-sm text-muted"
-			>
-				{split.by === "ai" ? "your agent" : "you"} · PS{split.madeOn} ·{" "}
-				<RelativeTime iso={new Date(split.at).toISOString()} />
-			</p>
+			<div className="flex items-center gap-2">
+				<p
+					data-testid="how-to-read-by"
+					className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 text-sm text-muted"
+				>
+					{split.by === "ai" ? "your agent" : "you"} · PS{split.madeOn} ·{" "}
+					<RelativeTime iso={new Date(split.at).toISOString()} />
+				</p>
+				{onAsk && (
+					<Tooltip content="Split again" describe={false}>
+						{(trigger) => (
+							<button
+								type="button"
+								{...trigger}
+								aria-label="Split again"
+								data-testid="how-to-read-split-again"
+								onClick={() => onAsk(splitAgainAsk(split.corrections))}
+								className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								<SyncIcon size={16} aria-hidden />
+							</button>
+						)}
+					</Tooltip>
+				)}
+			</div>
 			{overview && (
 				<div
 					data-testid="how-to-read-overview"

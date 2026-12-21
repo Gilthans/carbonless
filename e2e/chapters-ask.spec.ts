@@ -1,0 +1,432 @@
+import { existsSync, readFileSync } from "node:fs";
+import type { Page, Request } from "@playwright/test";
+import { AGENT_POLL_MS } from "../src/shared/agent";
+import {
+	chip as agentChip,
+	askReviewByApi,
+	expect,
+	reviewDrawer,
+	test,
+} from "./agent-ui";
+import {
+	chaptersOnAtLoad,
+	type Joined,
+	joinAgent,
+	type SplitChapter,
+	splitWith,
+	strip,
+} from "./chapters-ui";
+import {
+	clicksReady,
+	expectNoPageOverflow,
+	fileAction,
+	fileActionButton,
+	fileSection,
+	marksStored,
+	progress,
+} from "./files-ui";
+import { installClock, reviewPage } from "./fixtures";
+import { callTool } from "./mcp-tools";
+
+/**
+ * Review chapters, step 4 (CAR-539): the three ask buttons fill the review
+ * conversation's box and send nothing; the strip's spark menu has "Split
+ * again" and "Remove chapters" (a confirm, the spinner while it is out, an
+ * error that keeps the strip). Splits are made through the agent's MCP
+ * tools, on invented files.
+ */
+const lines = (n: number, name: string) =>
+	Array.from({ length: n }, (_, i) => `${name} ${i + 1}`);
+const text = (ls: string[]) => `${ls.join("\n")}\n`;
+const edit = (ls: string[], at: number[]) =>
+	text(ls.map((l, i) => (at.includes(i + 1) ? `${l} v1` : l)));
+
+const A = lines(20, "alpha");
+const B = lines(20, "beta");
+const D = lines(20, "delta");
+const fixture = {
+	base: { "src/a.ts": text(A), "src/b.ts": text(B), "src/d.ts": text(D) },
+	files: [
+		{
+			message: "edits",
+			files: {
+				"src/a.ts": edit(A, [3, 15]),
+				"src/b.ts": edit(B, [5, 15]),
+				"src/d.ts": edit(D, [2]),
+			},
+		},
+	],
+};
+const whole = (path: string) => ({ path, whole: true });
+/** One: a.ts; Two: b.ts; d.ts Unplaced. */
+const SPLIT: SplitChapter[] = [
+	{ title: "One", files: [whole("src/a.ts")] },
+	{ title: "Two", files: [whole("src/b.ts")] },
+];
+
+const SPLIT_ASK = "Split this PR into chapters.";
+const PLACE_ASK = "Place the unplaced lines into chapters.";
+const againAsk = (n: number) =>
+	`Split this PR into chapters again. This replaces the split${n ? ` and ${n} ${n === 1 ? "correction" : "corrections"} of mine` : ""}.`;
+
+type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
+type Pr = Awaited<ReturnType<Fixtures["pr"]>>;
+
+test.use({ crbServer: "own" });
+
+/** A PR on its own crb, the switch on; `split`: an agent joined and SPLIT stored. */
+async function setup(
+	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	opts: { split?: boolean; off?: boolean } = {},
+) {
+	await installClock(page);
+	const p = await pr(fixture);
+	const s = await agentCrb({ spawn: false });
+	await page.goto(reviewPage(s.url, "files"));
+	await expect(progress(page)).toBeVisible();
+	let agent: Joined | null = null;
+	let ids = new Map<string, string>();
+	if (opts.split) {
+		agent = await joinAgent(page, s.url);
+		ids = await splitWith(agent, SPLIT);
+	}
+	if (!opts.off) await chaptersOnAtLoad(page);
+	return { p, url: s.url, agent, ids };
+}
+
+/**
+ * What would show that something was sent: the agent's requests the page
+ * made (a new conversation or a reply), GitHub writes, the fake agent's
+ * log. `check()` asserts none of it moved since `watch`.
+ */
+function watchSends(page: Page, p: Pr, acpLog: string) {
+	const sent: string[] = [];
+	const onRequest = (r: Request) => {
+		if (r.method() !== "GET" && /\/agent\//.test(new URL(r.url()).pathname)) {
+			sent.push(`${r.method()} ${r.url()}`);
+		}
+	};
+	page.on("request", onRequest);
+	const log = () => (existsSync(acpLog) ? readFileSync(acpLog, "utf8") : "");
+	const before = log();
+	return {
+		check: () => {
+			expect(sent).toEqual([]);
+			expect(p.ghLog()).not.toMatch(/mutation|-X (POST|PATCH|PUT|DELETE)/);
+			expect(log()).toBe(before);
+		},
+	};
+}
+
+const box = (page: Page) => page.locator('textarea[aria-label="Ask agent"]');
+const howTo = (page: Page) =>
+	page.getByRole("region", { name: "How to read it" });
+const spark = (page: Page) => strip(page).getByTestId("chapter-strip-spark");
+const menu = (page: Page) => page.getByTestId("chapter-spark-menu");
+const removeItem = (page: Page) => page.getByTestId("chapter-spark-remove");
+
+/** The reviewer's move through the route (Task 1's): one correction. */
+async function moveByApi(url: string, agent: Joined, body: unknown) {
+	const read = await callTool(agent.mcp, "chapters", { token: agent.token });
+	const head = (read.head as { commit: string }).commit;
+	const u = new URL(url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
+	const key = u.searchParams.get("key");
+	const res = await fetch(
+		`${u.origin}/api/r/${id}/chapters/place${key ? `?${new URLSearchParams({ key })}` : ""}`,
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ head, ...(body as object) }),
+		},
+	);
+	expect(res.status, await res.text()).toBe(200);
+}
+
+/** Closes the drawer from its box (Escape). */
+async function closeDrawer(page: Page) {
+	await box(page).focus();
+	await page.keyboard.press("Escape");
+	await expect(reviewDrawer(page)).toHaveCount(0);
+}
+
+/** Closes the setup the drawer opened with (no agent connected): Escape. */
+async function closeSetup(page: Page) {
+	const setup = page.getByRole("dialog", { name: "Setup Review Agent" });
+	await expect(setup).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(setup).toBeHidden();
+}
+
+test("no split: Overview's Split into chapters opens the conversation with the ask in the box, no agent needed, nothing sent; typed text stays and a second press adds nothing", async ({
+	page,
+	pr,
+	agentCrb,
+	acpLogPath,
+}) => {
+	const { p, url } = await setup({ page, pr, agentCrb });
+	await page.goto(url);
+	const button = howTo(page).getByRole("button", {
+		name: "Split into chapters",
+	});
+	await expect(button).toBeVisible();
+	// The agent status read (no agent connected) has arrived: the press opens
+	// the setup with the drawer, as the chip's does.
+	await expect(agentChip(page)).not.toHaveAttribute("aria-busy", "true");
+	const sends = watchSends(page, p, acpLogPath);
+	await button.click();
+	// No agent connected: the setup over the drawer; the box holds the ask.
+	await closeSetup(page);
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(SPLIT_ASK);
+	await expect(box(page)).toBeFocused();
+	// The reviewer's own words stay, the ask after them, and once.
+	await box(page).fill("migrations first");
+	await closeDrawer(page);
+	await button.click();
+	await closeSetup(page);
+	await expect(box(page)).toHaveValue(`migrations first\n${SPLIT_ASK}`);
+	await closeDrawer(page);
+	await button.click();
+	await closeSetup(page);
+	await expect(box(page)).toHaveValue(`migrations first\n${SPLIT_ASK}`);
+	sends.check();
+	// Nothing on Files changed with no split.
+	await page.goto(reviewPage(url, "files"));
+	await expect(progress(page)).toBeVisible();
+	await expect(strip(page)).toHaveCount(0);
+	sends.check();
+});
+
+test("with the switch off: no Split into chapters", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url } = await setup({ page, pr, agentCrb }, { off: true });
+	await page.goto(url);
+	await expect(
+		page.getByRole("link", { name: /Review files .*lines/ }),
+	).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "Split into chapters" }),
+	).toHaveCount(0);
+	await expect(howTo(page)).toHaveCount(0);
+});
+
+test("with a split: Split again on Overview and in the spark's menu counts the reviewer's corrections; nothing sent", async ({
+	page,
+	pr,
+	agentCrb,
+	acpLogPath,
+}) => {
+	const { p, url, agent, ids } = await setup(
+		{ page, pr, agentCrb },
+		{ split: true },
+	);
+	if (!agent) throw new Error("no agent");
+	// One correction of the reviewer's: d.ts into Two.
+	await moveByApi(url, agent, {
+		moves: [{ chapter: ids.get("Two"), files: [whole("src/d.ts")] }],
+	});
+	await page.goto(url);
+	const again = howTo(page).getByRole("button", { name: "Split again" });
+	await expect(again).toBeVisible();
+	const sends = watchSends(page, p, acpLogPath);
+	await again.click();
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(againAsk(1));
+	sends.check();
+
+	await page.goto(reviewPage(url, "files"));
+	await expect(spark(page)).toBeVisible();
+	await expect(spark(page)).toHaveAccessibleName("Chapters menu");
+	await spark(page).click();
+	await expect(menu(page)).toBeVisible();
+	const sends2 = watchSends(page, p, acpLogPath);
+	await menu(page).getByRole("button", { name: "Split again" }).click();
+	await expect(menu(page)).toHaveCount(0);
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(againAsk(1));
+	sends2.check();
+});
+
+test("Unplaced's card has Place them; while the agent splits, the at-work line takes its place", async ({
+	page,
+	pr,
+	agentCrb,
+	acpLogPath,
+}) => {
+	const { p, url, agent } = await setup(
+		{ page, pr, agentCrb },
+		{ split: true },
+	);
+	if (!agent) throw new Error("no agent");
+	await page.goto(reviewPage(url, "files", "chapter=unplaced"));
+	const unplaced = page.locator(
+		'[data-testid="chapter-card"][data-section="unplaced"]',
+	);
+	const place = unplaced.getByRole("button", { name: "Place them" });
+	await expect(place).toBeVisible();
+	const sends = watchSends(page, p, acpLogPath);
+	await place.click();
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(PLACE_ASK);
+	sends.check();
+	await closeDrawer(page);
+	// The agent holds a question and makes a chapters call: it is splitting.
+	await askReviewByApi(url, "Split it");
+	const next = await callTool(agent.mcp, "next", { token: agent.token });
+	await splitWith(agent, SPLIT, { replace: true });
+	const atWork = unplaced.getByTestId("chapter-card-placing");
+	await expect(async () => {
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(atWork).toBeVisible({ timeout: 2_000 });
+	}).toPass();
+	await expect(place).toHaveCount(0);
+	await expect(atWork).toHaveAccessibleName(
+		"Your agent hasn't reached these lines yet",
+	);
+	// Answered: the button is back.
+	await callTool(agent.mcp, "reply", {
+		token: agent.token,
+		thread: next.thread,
+		replyTo: next.replyTo,
+		text: "Done.",
+	});
+	await expect(async () => {
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(place).toBeVisible({ timeout: 2_000 });
+	}).toPass();
+});
+
+test("Remove chapters: a confirm a press elsewhere takes back, the spinner while it is out, then the strip goes, Overview offers Split into chapters, All's progress unchanged", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url, ids } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files", `chapter=${ids.get("One")}`));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	// All's progress, before.
+	await strip(page).getByTestId("chapter-strip-all").click();
+	await expect(page).not.toHaveURL(/chapter=/);
+	const before = await progress(page).getAttribute("aria-valuetext");
+	await page.goto(reviewPage(url, "files", `chapter=${ids.get("One")}`));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+
+	await spark(page).click();
+	await expect(removeItem(page)).toHaveText("Remove chapters");
+	await removeItem(page).click();
+	await expect(removeItem(page)).toHaveAttribute("data-confirm", "true");
+	await expect(removeItem(page)).toHaveText("Remove chapters?");
+	// A press elsewhere (the menu's top edge, past its rounded corner)
+	// takes the confirm back; the menu stays.
+	await menu(page).click({ position: { x: 30, y: 2 } });
+	await expect(removeItem(page)).not.toHaveAttribute("data-confirm", "true");
+
+	// Held: the item's spinner, the strip still there.
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	await page.route(
+		(u) => /\/api\/r\/[^/]+\/chapters$/.test(u.pathname),
+		async (route) => {
+			if (route.request().method() !== "DELETE") return route.continue();
+			await held;
+			await route.continue();
+		},
+	);
+	await removeItem(page).click();
+	await removeItem(page).click();
+	await expect(removeItem(page)).toHaveAttribute("aria-busy", "true");
+	await expect(
+		removeItem(page).getByRole("status", { name: "Removing chapters" }),
+	).toBeVisible();
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	release();
+	await expect(strip(page)).toHaveCount(0);
+	// Off the chapter's page, with no "gone" hint.
+	await expect(page).not.toHaveURL(/chapter=/);
+	await expect(page.getByTestId("chapter-gone-hint")).toHaveCount(0);
+	await expect(progress(page)).toHaveAttribute("aria-valuetext", before ?? "");
+	await page.goto(url);
+	await expect(
+		howTo(page).getByRole("button", { name: "Split into chapters" }),
+	).toBeVisible();
+});
+
+test("Remove chapters that fails: the page's own words with Retry, and the split stays", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/Failed to load resource/);
+	const { url } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files"));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	await page.route(
+		(u) => /\/api\/r\/[^/]+\/chapters$/.test(u.pathname),
+		(route) =>
+			route.request().method() === "DELETE" ? route.abort() : route.continue(),
+	);
+	await spark(page).click();
+	await removeItem(page).click();
+	await removeItem(page).click();
+	const error = page.getByTestId("chapter-spark-error");
+	await expect(error).toContainText("Couldn't remove chapters");
+	await expect(error.getByRole("button", { name: "Retry" })).toBeVisible();
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	await expect(removeItem(page)).not.toHaveAttribute("aria-busy", "true");
+});
+
+test("on an earlier patch set: no spark, no Place them", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { p, url } = await setup({ page, pr, agentCrb }, { split: true });
+	// A push and a mark on it: PS 2; PS 1 is now an earlier patch set.
+	const head = p.moveHead({
+		message: "a push",
+		files: { "src/b.ts": edit(B, [5, 10, 15]) },
+	});
+	await page.goto(reviewPage(url, "files", `?head=${head}&from=branch`));
+	const f = fileSection(page, "src/a.ts");
+	await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
+	await fileAction(f, "Mark remaining reviewed");
+	await marksStored(page);
+	await page.goto(reviewPage(url, "files", "?ps=1&chapter=unplaced"));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	await expect(
+		page.locator('[data-testid="chapter-card"][data-section="unplaced"]'),
+	).toBeVisible();
+	await expect(page.getByRole("button", { name: "Place them" })).toHaveCount(0);
+	await expect(spark(page)).toHaveCount(0);
+});
+
+test("phone: the spark and its sheet's items are 40px tap targets, Place them too, and nothing scrolls sideways", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.skip(test.info().project.name !== "phone", "the phone's layout");
+	const { url } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files", "chapter=unplaced"));
+	const place = page.getByRole("button", { name: "Place them" });
+	await expect(place).toBeVisible();
+	await spark(page).click();
+	await expect(menu(page)).toHaveAttribute("data-layout", "sheet");
+	for (const t of [
+		spark(page),
+		place,
+		menu(page).getByRole("button", { name: "Split again" }),
+		removeItem(page),
+	]) {
+		const b = await t.boundingBox();
+		expect(b?.height ?? 0).toBeGreaterThanOrEqual(40);
+	}
+	await expectNoPageOverflow(page);
+});

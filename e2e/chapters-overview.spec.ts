@@ -231,7 +231,7 @@ test.describe("on crb's own serve", () => {
 		expect(reads).toBe(0);
 	});
 
-	test("the switch on with no split shows no section", async ({
+	test("the switch on with no split shows the section with Split into chapters alone, and reads no chapters", async ({
 		page,
 		pr,
 		agentCrb,
@@ -249,7 +249,10 @@ test.describe("on crb's own serve", () => {
 		await expect(
 			page.getByRole("region", { name: "What it does" }),
 		).toBeVisible();
-		await expect(howTo(page)).toHaveCount(0);
+		await expect(
+			howTo(page).getByRole("button", { name: "Split into chapters" }),
+		).toBeVisible();
+		await expect(rows(page)).toHaveCount(0);
 		expect(reads).toBe(0);
 	});
 
