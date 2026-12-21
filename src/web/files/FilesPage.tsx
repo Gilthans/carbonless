@@ -1117,7 +1117,10 @@ export function FilesPage() {
 	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		data ? `${data.revision}:${data.files.length + artFiles.length}` : "",
+		// The list mounts once the artifacts are in (CAR-600): observe it then.
+		data && artifacts.answered
+			? `${data.revision}:${data.files.length + artFiles.length}`
+			: "",
 		stackTop + barHeight,
 		active,
 		cardOf,

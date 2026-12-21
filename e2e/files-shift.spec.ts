@@ -122,7 +122,8 @@ async function expectSteady(page: Page) {
  * Opens Files with its reads held, then lets them go one by one: the
  * session (the graph), the review (the bar and files), what `extra`
  * holds (the since view's answer), the artifacts (first in the list),
- * then the threads (the fake gh's). Each frame is checked in place.
+ * the overview (the verdict card under the last file), then the threads
+ * (the fake gh's). Each frame is checked in place.
  */
 async function loadInTurn(
 	page: Page,
@@ -135,6 +136,7 @@ async function loadInTurn(
 	const review = await holdApi(page, /^\/review$/);
 	const extra = opts.extra && (await holdApi(page, opts.extra.path));
 	const artifacts = await holdApi(page, /^\/artifacts$/);
+	const overview = await holdApi(page, /^\/overview$/);
 	await page.goto(reviewPage(url, "files"));
 	await fontsReady(page);
 	// The graph's frame and the files' frame, then the graph in its place.
@@ -168,6 +170,23 @@ async function loadInTurn(
 	await expect(page.getByTestId("artifacts-heading")).toHaveCount(
 		opts.artifacts ? 1 : 0,
 	);
+	// The list mounted after the review: the file in view is still tracked
+	// (its row, or the folded folder that holds it). With artifacts the
+	// tree marks none, as on master (an artifact is the file in view).
+	const tree = page.getByTestId("file-tree");
+	if (!opts.artifacts && (await tree.isVisible())) {
+		await expect(
+			tree.locator('[aria-current="true"], [data-holds-current]').first(),
+		).toBeVisible();
+	}
+	// The verdict card under the last file, last: its frame holds its
+	// place (on a short page the footer stays where it is).
+	await expect(page.getByTestId("verdict-card-loading")).toBeVisible();
+	await expect.poll(overview.held).toBeGreaterThan(0);
+	await shiftPhase(page, "overview");
+	await overview.release();
+	await expect(page.getByTestId("verdict-card-files")).toBeVisible();
+	await expect(page.getByTestId("verdict-card-loading")).toHaveCount(0);
 	await shiftPhase(page, "threads");
 	release(scenarioPath, "threads");
 	await expect(
@@ -183,6 +202,7 @@ const VARIANTS = [
 
 for (const artifacts of [false, true]) {
 	for (const v of VARIANTS) {
+		// A short page (two files): the verdict card and the footer are in view.
 		test(`the Files page hardly moves while it loads${artifacts ? ", with review artifacts" : ""}${v.name} (CAR-600)`, async ({
 			page,
 			pr,

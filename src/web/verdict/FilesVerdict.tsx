@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { ReviewThread } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { SkeletonBar, Spinner } from "../Spinner";
 import { blockerCount, blockers } from "./blockers";
 import { VerdictCard } from "./VerdictCard";
 
@@ -49,7 +50,7 @@ export function FilesVerdict(props: {
 			: null;
 	return (
 		<div ref={box} id="files-verdict">
-			{overview && session && (
+			{overview && session ? (
 				<VerdictCard
 					place="files"
 					facts={facts.data}
@@ -59,7 +60,55 @@ export function FilesVerdict(props: {
 					blockers={overview.state === "OPEN" ? count : 0}
 					ignoreClicksUntil={props.ignoreClicksUntil}
 				/>
+			) : (
+				<VerdictCardLoading />
 			)}
 		</div>
+	);
+}
+
+/**
+ * The card's frame while the PR's overview or session loads (CAR-600):
+ * the open PR's card as most reviewers see it (the title and its
+ * subtitle's row, the counts' line, the Next line, Include a message, the
+ * three buttons), so its coming moves little under it, and a short page's
+ * footer doesn't come up only to drop away.
+ */
+function VerdictCardLoading() {
+	return (
+		<section
+			aria-label="Final verdict"
+			aria-busy="true"
+			data-testid="verdict-card-loading"
+			className="mx-auto mt-6 max-w-3xl space-y-3 rounded-xl border border-line-strong bg-surface p-4"
+		>
+			<div className="-mx-4 -mt-4 rounded-t-xl border-b border-line bg-raised px-4 py-3">
+				<div className="flex h-[1.21875rem] items-center justify-center text-[0.8125rem]">
+					<SkeletonBar className="w-28" />
+				</div>
+				<div className="mt-1 flex min-h-10 items-center justify-center">
+					<Spinner label="Loading the verdict" size={16} />
+				</div>
+			</div>
+			<div aria-hidden className="flex h-4 items-center">
+				<SkeletonBar className="h-2.5 w-48" />
+			</div>
+			<div aria-hidden className="flex min-h-10 items-center gap-1.5">
+				<SkeletonBar className="w-10" />
+				<SkeletonBar className="h-8 w-24 rounded-full" />
+			</div>
+			<div aria-hidden className="flex min-h-10 items-center gap-2.5">
+				<SkeletonBar className="h-4.5 w-4.5" />
+				<SkeletonBar className="w-28" />
+			</div>
+			<div aria-hidden className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
+				{[0, 1, 2].map((i) => (
+					<div
+						key={i}
+						className="min-h-14 rounded-lg border border-line sm:min-h-11 sm:w-32"
+					/>
+				))}
+			</div>
+		</section>
 	);
 }
