@@ -200,14 +200,14 @@ export function SyncToggle(props: {
 						aria-pressed={on}
 						aria-disabled={look.click === null || undefined}
 						aria-busy={look.icon === "spinner" || undefined}
-						// On touch the hit area is 40px tall (more below than above: the
-						// header's icons sit near the top of a card that clips) and 24px
-						// wide, the icon and half of each 8px gap: never over a neighbour.
+						// On touch the hit area is 40px by 40px (more below than above: the
+						// header's icons sit near the top of a card that clips), inside
+						// the toggle's own 12px side margins: never over a neighbour.
 						onClick={() => {
 							if (look.click === "on") setAsking(true);
 							else if (look.click === "off") toggle.mutate(false);
 						}}
-						className={`relative inline-flex shrink-0 items-center rounded-sm pointer-coarse:after:absolute pointer-coarse:after:-top-2 pointer-coarse:after:left-1/2 pointer-coarse:after:z-[1] pointer-coarse:after:h-10 pointer-coarse:after:w-6 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:content-[''] focus-visible:outline-2 focus-visible:outline-accent ${look.click === null ? "cursor-default" : "hover:text-ink"} ${look.tone}`}
+						className={`relative inline-flex shrink-0 items-center rounded-sm pointer-coarse:mx-3 pointer-coarse:after:absolute pointer-coarse:after:-top-2 pointer-coarse:after:left-1/2 pointer-coarse:after:z-[1] pointer-coarse:after:h-10 pointer-coarse:after:w-10 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:content-[''] focus-visible:outline-2 focus-visible:outline-accent ${look.click === null ? "cursor-default" : "hover:text-ink"} ${look.tone}`}
 					>
 						{box}
 					</button>

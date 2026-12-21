@@ -307,9 +307,9 @@ the toggle within the viewport (ConfirmPopover), its buttons 40px tall:
  ▸ …/notes.md   👤 ◌      ← pushing: the spinner where the cloud was
 ```
 
-The tap area is 40px tall but only 24px wide on touch (the icon and half of
-each 8px gap): it never covers a neighbouring icon, so a tap meant for one
-can't turn sync off (which asks nothing). A fifth state, **changed** (the
+On touch the tap area is 40px by 40px, inside the toggle's own 12px side
+margins (touch only): it never covers a neighbouring icon or the line counts,
+so a tap meant for one can't turn sync off (which asks nothing). A fifth state, **changed** (the
 alert in yellow), is below under "Reconcile".
 
 Also disabled, said in the tooltip, never hidden: an import ("From GitHub:
@@ -405,6 +405,19 @@ artifact of the viewer's that isn't theirs by text, so one made by hand and
 not imported yet is never adopted. One imported before the link reached this
 machine (another machine pushed it), whose text is the reviewer's own, is not
 shown beside its file once the link arrives.
+
+**Known limits** (re-review of the first fix round, 2026-12-21; no code
+change). An edit made on GitHub is imported as `github/<login>/<name>` and
+stays there, showing that edit as its newest version, also after the
+reviewer's next version goes over it on GitHub (that version is the
+reviewer's own text, so it isn't imported again). A second machine of the
+reviewer's can briefly read "changed" and import the reviewer's own new
+version (pushed from the first machine) until the two machines' review data
+meets; then the view hides that import (its text is theirs). Two machines
+turning the same path on before their review data meets can pick different
+names, and one of the two GitHub artifacts is then left behind, no longer
+pushed. The 15 s poll while a retry waits also lets the page's reads start a
+pull of GitHub's artifacts every 30 s (the pull's own minimum gap).
 
 **Storage.** The `artifact-sync` and `artifact-linked` events in the
 reviewer's artifacts ref (`docs/review-data-storage.md`, "Sync links", with

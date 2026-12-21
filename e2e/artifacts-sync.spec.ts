@@ -95,21 +95,27 @@ test("off by default and grey; on after its confirm, the file is on the PR's Git
 	// Principle 5: a finger-sized target on touch.
 	if (test.info().project.name === "phone") {
 		expect(await tapHeight(toggle)).toBeGreaterThanOrEqual(40);
-		// Never over a neighbour: no more than the icon and half of each
-		// gap, and a tap on the next icon hits that icon, not the toggle
-		// (which turns off with no confirm).
-		expect(await tapWidth(toggle)).toBeLessThanOrEqual(24);
-		const icons = rowOf(page, NOTES).getByTestId("artifact-icons");
-		const strays = await icons.evaluate((box) => {
+		// 40px wide too, yet never over a neighbour: a tap at the centre of
+		// anything else in the file's header (an icon, the counts, a
+		// button) hits that, not the toggle (which turns off with no
+		// confirm).
+		expect(await tapWidth(toggle)).toBeGreaterThanOrEqual(40);
+		const header = rowOf(page, NOTES).locator("header").first();
+		const strays = await header.evaluate((box) => {
 			const sync = box.querySelector("[data-testid=artifact-sync]");
-			return [...box.children].flatMap((child) => {
-				if (child.contains(sync)) return [];
-				const r = child.getBoundingClientRect();
+			const others = [
+				...box.querySelectorAll(
+					"button, a, [role=img], svg, [data-testid] > span, .tabular-nums",
+				),
+			].filter((el) => !sync?.contains(el) && !el.contains(sync));
+			return others.flatMap((el) => {
+				const r = el.getBoundingClientRect();
+				if (r.width === 0 || r.height === 0) return [];
 				const hit = document.elementFromPoint(
 					r.left + r.width / 2,
 					r.top + r.height / 2,
 				);
-				return sync?.contains(hit) ? [child.outerHTML.slice(0, 80)] : [];
+				return sync?.contains(hit) ? [el.outerHTML.slice(0, 80)] : [];
 			});
 		});
 		expect(strays).toEqual([]);
