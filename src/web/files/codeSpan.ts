@@ -44,6 +44,13 @@ import type { CodeSpan } from "./selectionActions";
 
 export const CODE_CELL = "data-code-cell";
 
+/**
+ * Every row's line cell, its characters mapped (CODE_CELL) or not (a Table
+ * view row's cells): what line picks, the selection bar and a link's
+ * landing find a line by (CAR-516: a Table row's number picks it too).
+ */
+export const LINE_CELL = "data-line-cell";
+
 /** A Table view's value: a piece of its line (CAR-510). */
 const CSV_VALUE = "data-csv-value";
 
@@ -90,6 +97,13 @@ export interface CellLine {
 	 * (CAR-293).
 	 */
 	offGithub?: boolean;
+	/**
+	 * One of the two lines of a unified Table row that pairs a removed and
+	 * an added line (`data-pair`, CAR-516): the row's cell is its added
+	 * line, a hidden marker in it its removed one. A pick takes both; a
+	 * comment anchors on the added one, as Text's paired line.
+	 */
+	pair?: boolean;
 }
 
 /**
@@ -190,6 +204,7 @@ export function cellLine(cell: Element): CellLine | null {
 			? { psMoved: true }
 			: {}),
 		...(gone ? { gone: true } : {}),
+		...(cell.hasAttribute("data-pair") ? { pair: true } : {}),
 		...(side === "RIGHT" && row?.hasAttribute("data-off-github")
 			? { offGithub: true }
 			: {}),
