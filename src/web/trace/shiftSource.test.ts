@@ -69,6 +69,11 @@ describe("shiftSource (CAR-600)", () => {
 	// A test id built from data (a login, a path) must never reach a span
 	// whole: each dynamic one in the app is either known safe (built from a
 	// fixed set) or in DATA_IDS. A new one fails here until it is sorted.
+	// What the scan sees: template literals inline (data-testid={`…`},
+	// testId={`…`}, testId: `…`) or in a const of the same file the id is
+	// set from. An id built elsewhere (a helper's return, a prop from
+	// another file) is not seen: shiftSource's ID_SHAPE is the only guard
+	// there, so keep such ids to fixed sets.
 	it("every dynamic test id in src/web is known safe or cut to its prefix", () => {
 		// Each with its data parts as `*`: built from a fixed set (a tab, a
 		// dot's id, a verdict event) or from another test id.
@@ -92,10 +97,25 @@ describe("shiftSource (CAR-600)", () => {
 				if (e.isDirectory()) walk(p);
 				else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)) {
 					const src = readFileSync(p, "utf8");
+					const add = (t: string | undefined) =>
+						found.push((t ?? "").replace(/\$\{[^}]*\}/g, "*"));
+					// Inline: data-testid={`…`}, testId={`…`}, testId: `…`.
 					for (const m of src.matchAll(
-						/(?:data-testid|testId)=\{`([^`]*)`\}/g,
+						/(?:data-testid|testId)(?:=\{|:\s*)`([^`]*)`/g,
 					)) {
-						found.push((m[1] ?? "").replace(/\$\{[^}]*\}/g, "*"));
+						add(m[1]);
+					}
+					// Through a variable of the same file: data-testid={name}
+					// (or testId={name}) and `const name = `…``.
+					for (const m of src.matchAll(
+						/(?:data-testid|testId)=\{([A-Za-z_$][\w$]*)\}/g,
+					)) {
+						const name = (m[1] ?? "").replace(/\$/g, "\\$");
+						const decl = new RegExp(
+							`(?:const|let)\\s+${name}\\s*=\\s*\`([^\`]*)\``,
+						);
+						const d = decl.exec(src);
+						if (d) add(d[1]);
 					}
 				}
 			}

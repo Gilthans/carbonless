@@ -324,8 +324,9 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	await other.close();
 	// Tab A, reloaded: the earlier review, read-only, pointing on. Its
 	// address names a.txt, which opens once the artifacts are in: until
-	// then the list waits in its frame, so no Expand can be clicked that
-	// the file's opening itself would undo (held here; CAR-570, CAR-600).
+	// then it shows collapsed (held here; CAR-570: an Expand clicked then
+	// was gone when the file opened itself). It has no artifacts, so the
+	// list doesn't wait for them (CAR-600).
 	const artifacts = await holdArtifacts(page);
 	await page.reload();
 	await expect(page.getByTestId("read-only-note")).toContainText(
@@ -334,12 +335,11 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	);
 	agentGone();
 	expect(notFound.filter((path) => !path.endsWith("/agent"))).toEqual([]);
-	await expect(page.getByTestId("files-list-loading")).toBeVisible();
-	await expect(fileSection(page, "a.txt")).toHaveCount(0);
-	await artifacts.release();
 	await expect(
-		fileSection(page, "a.txt").getByRole("button", { name: "Collapse file" }),
+		fileSection(page, "a.txt").getByRole("button", { name: "Expand file" }),
 	).toBeVisible();
+	await expect(page.getByTestId("files-list-loading")).toHaveCount(0);
+	await artifacts.release();
 	await expect(await firstClusterBox(page)).toBeDisabled();
 	const link = page
 		.getByTestId("read-only-note")

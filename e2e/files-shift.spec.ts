@@ -1,10 +1,12 @@
-import type { Locator, Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import type { Locator, Page, Route } from "@playwright/test";
 import {
 	type HoldOp,
 	release,
 	reviewThread,
 	threadComment,
 } from "../test/fake-gh/scenario";
+import { testGitEnv } from "../test/git-fixture";
 import {
 	fileSection,
 	marksReady,
@@ -12,7 +14,7 @@ import {
 	openFiles,
 	progress,
 } from "./files-ui";
-import { expect, reviewPage, test } from "./fixtures";
+import { expect, type Pr, reviewPage, test } from "./fixtures";
 import {
 	describeShifts,
 	holdApi,
@@ -104,9 +106,13 @@ const height = async (l: Locator) =>
 const fontsReady = (page: Page) =>
 	page.evaluate(() => document.fonts.ready.then(() => true));
 
-/** The shifts so far stay under the bound; the failure says what moved. */
-async function expectSteady(page: Page) {
-	const shifts = await layoutShifts(page);
+/**
+ * The shifts so far (only `phase`'s, if named) stay under the bound; the
+ * failure says what moved.
+ */
+async function expectSteady(page: Page, phase?: string) {
+	const all = await layoutShifts(page);
+	const shifts = phase ? all.filter((x) => x.phase === phase) : all;
 	const { total, byPhase } = shiftTotals(shifts);
 	test.info().annotations.push({
 		type: "layout shift",
@@ -129,7 +135,12 @@ async function loadInTurn(
 	page: Page,
 	url: string,
 	scenarioPath: string,
-	opts: { artifacts: boolean; extra?: { name: string; path: RegExp } },
+	opts: {
+		artifacts: boolean;
+		extra?: { name: string; path: RegExp };
+		/** The tree marks the file in view (not under a merged PR's banner). */
+		current?: boolean;
+	},
 ) {
 	await recordLayoutShifts(page);
 	const session = await holdApi(page, /^\/session$/);
@@ -160,9 +171,25 @@ async function loadInTurn(
 		await extra.release();
 	}
 	await expect(progress(page)).toBeVisible();
-	await expect(page.getByTestId("files-list-loading")).toBeVisible();
 	await expect(page.getByText("This PR changes no files.")).toHaveCount(0);
 	await expect.poll(artifacts.held).toBeGreaterThan(0);
+	if (opts.artifacts) {
+		// The review has some: the list keeps their place until they load.
+		await expect(page.getByTestId("files-list-loading")).toBeVisible();
+		await expect(fileSection(page, "a.txt")).toHaveCount(0);
+	} else {
+		// None: the list never waits for their read (held here).
+		await expect(fileSection(page, "a.txt")).toBeVisible();
+		await expect(page.getByTestId("files-list-loading")).toHaveCount(0);
+		// The file in view is tracked (its row, or the folded folder that
+		// holds it). With artifacts the tree marks none, as on master.
+		const tree = page.getByTestId("file-tree");
+		if (opts.current !== false && (await tree.isVisible())) {
+			await expect(
+				tree.locator('[aria-current="true"], [data-holds-current]').first(),
+			).toBeVisible();
+		}
+	}
 	await shiftPhase(page, "artifacts");
 	await artifacts.release();
 	await expect(fileSection(page, "a.txt")).toBeVisible();
@@ -170,15 +197,6 @@ async function loadInTurn(
 	await expect(page.getByTestId("artifacts-heading")).toHaveCount(
 		opts.artifacts ? 1 : 0,
 	);
-	// The list mounted after the review: the file in view is still tracked
-	// (its row, or the folded folder that holds it). With artifacts the
-	// tree marks none, as on master (an artifact is the file in view).
-	const tree = page.getByTestId("file-tree");
-	if (!opts.artifacts && (await tree.isVisible())) {
-		await expect(
-			tree.locator('[aria-current="true"], [data-holds-current]').first(),
-		).toBeVisible();
-	}
 	// The verdict card under the last file, last: its frame holds its
 	// place (on a short page the footer stays where it is).
 	await expect(page.getByTestId("verdict-card-loading")).toBeVisible();
@@ -298,3 +316,111 @@ test("the since view's Files page hardly moves while it loads, with review artif
 	).toBeVisible();
 	await expectSteady(page);
 });
+
+/** `p` merged (as merged-pr.spec's: main fast-forwarded onto its head). */
+function merge(p: Pr) {
+	execFileSync("git", ["update-ref", "refs/heads/main", p.head()], {
+		cwd: p.repo.path,
+		env: testGitEnv(),
+	});
+	const at = new Date(Date.now() - 3_600_000).toISOString();
+	p.editScenario((sc) => {
+		const entry = sc.prs[p.number];
+		if (!entry) throw new Error(`no PR ${p.number}`);
+		entry.view = {
+			...entry.view,
+			state: "MERGED",
+			mergedAt: at,
+			closedAt: at,
+			mergedBy: { login: "maintainer" },
+			baseRefOid: p.mergeBase,
+		};
+	});
+}
+
+test("on a merged PR the verdict card's frame is the ended card's: its coming hardly moves the page (CAR-600)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({ ...PR, threads: [thread(5)] });
+	merge(p);
+	const s = await startCrb();
+	p.editScenario((sc) => {
+		sc.hold = ["threads" satisfies HoldOp];
+	});
+	// The banner puts the files under the band that names the file in view.
+	await loadInTurn(page, s.url, p.scenarioPath, {
+		artifacts: false,
+		current: false,
+	});
+	await expect(page.getByTestId("verdict-card-files")).toBeVisible();
+	// The Merged banner comes with the session, before any frame could
+	// know of it: only the card's own arrival is measured here.
+	await expectSteady(page, "overview");
+});
+
+/** Holds the page's reads of the review's `/api/<path>`; fail() answers them 500. */
+async function failLater(page: Page, path: RegExp) {
+	const routes: Route[] = [];
+	let failing = false;
+	const fail = (route: Route) =>
+		route.fulfill({
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "boom" }),
+		});
+	await page.route(
+		(url) =>
+			/^\/api\/r\/[^/]+\//.test(url.pathname) &&
+			path.test(url.pathname.replace(/^\/api\/r\/[^/]+/, "")),
+		(route) => {
+			if (failing) void fail(route);
+			else routes.push(route);
+		},
+	);
+	return {
+		held: () => routes.length,
+		fail: async () => {
+			failing = true;
+			for (const r of routes.splice(0)) await fail(r);
+		},
+	};
+}
+
+for (const read of ["overview", "session"] as const) {
+	test(`a failed ${read} read leaves no verdict frame spinning (CAR-600)`, async ({
+		page,
+		pr,
+		startCrb,
+		expectConsoleError,
+	}) => {
+		expectConsoleError(/500/);
+		await pr(PR);
+		const s = await startCrb();
+		const held = await failLater(page, new RegExp(`^/${read}$`));
+		await page.goto(reviewPage(s.url, "files"));
+		// Pending, a frame, never nothing: the card's (the overview's), or
+		// the graph's (the session's).
+		if (read === "overview") {
+			await expect(fileSection(page, "a.txt")).toBeVisible();
+			await expect(page.getByTestId("verdict-card-loading")).toBeVisible();
+		} else {
+			await expect(page.getByTestId("psrail-loading")).toBeVisible();
+		}
+		await expect.poll(held.held).toBeGreaterThan(0);
+		await held.fail();
+		// Failed: no frame, no spinner for good, the files still there.
+		await expect(page.getByTestId("verdict-card-loading")).toHaveCount(0);
+		await expect(
+			page.getByRole("status", { name: "Loading the verdict" }),
+		).toHaveCount(0);
+		await expect(page.getByTestId("psrail-loading")).toHaveCount(0);
+		if (read === "overview") {
+			await expect(fileSection(page, "a.txt")).toBeVisible();
+		} else {
+			// The session's error is the header's, with its Retry.
+			await expect(page.getByTestId("header-error")).toBeVisible();
+		}
+	});
+}

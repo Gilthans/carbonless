@@ -1017,6 +1017,10 @@ export function FilesPage() {
 			? sinceView.since
 			: null;
 	const artifacts = useArtifactFiles(artSince);
+	// The list keeps the artifacts' place (they go first) until they load,
+	// only for a review the review's answer says has some: one without any
+	// never waits for their read (CAR-600).
+	const artifactsWait = !artifacts.answered && servedRaw?.hasArtifacts === true;
 	const artView = artifacts.view;
 	const artRevision = artView?.revision;
 	const artFiles = useMemo(() => treeOrder(artifacts.files), [artifacts.files]);
@@ -1123,8 +1127,9 @@ export function FilesPage() {
 	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		// The list mounts once the artifacts are in (CAR-600): observe it then.
-		data && artifacts.answered
+		// The list mounts once it stops waiting for the artifacts (CAR-600):
+		// observe it then.
+		data && !artifactsWait
 			? `${data.revision}:${data.files.length + artFiles.length}`
 			: "",
 		stackTop + barHeight,
@@ -2805,8 +2810,8 @@ export function FilesPage() {
 													)}
 												</p>
 											)}
-											{!artifacts.answered ? (
-												// The artifacts come first in the list (and the tree): it
+											{artifactsWait ? (
+												// The artifacts come first in the list: a review with some
 												// waits for them, so they never push the files down, and
 												// never reads "no files" meanwhile (CAR-600).
 												<FilesListLoading />
