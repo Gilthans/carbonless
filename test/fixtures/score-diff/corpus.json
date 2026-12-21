@@ -203,6 +203,23 @@
 			"paths": ["car130/wrap.py"],
 			"tags": ["car-130", "guard"],
 			"expect": [{ "pair": [2, 2] }, { "pair": [2, 3] }]
+		},
+		{
+			"id": "car-574",
+			"note": "PS1 adds a 24-line method; PS2's raise takes its call's closing paren a level deeper. PS1 marked: that paren is a whitespace-only piece of the method's cluster, folded.",
+			"earlier": "ps1",
+			"head": "ps2",
+			"marks": "all",
+			"paths": ["car574/store.py"],
+			"views": { "diff": ["since"], "ignoreWhitespace": [true] },
+			"tags": ["car-574", "guard"],
+			"expect": [
+				{ "tilde": [16, 16] },
+				{
+					"folded": { "new": 16, "lines": 2 },
+					"note": "the fold counts its own ~ row's two lines, not the cluster's 25"
+				}
+			]
 		}
 	]
 }

@@ -54,6 +54,7 @@ import type {
 } from "../src/shared/types.js";
 import type { GroupSpan } from "../src/web/files/groupSpans.js";
 import {
+	foldedLines,
 	type HunkLayout,
 	hunkLayout,
 	piecesByFirstLine,
@@ -118,6 +119,7 @@ export type Expectation = {
 	| { noPair: [number, number] }
 	| { tilde: [number, number] }
 	| { words: { old?: number; new?: number; text: string } }
+	| { folded: { old?: number; new?: number; lines: number } }
 );
 
 export interface DiffCase {
@@ -225,11 +227,21 @@ function filterProblem(v: unknown): string | null {
 function expectationProblem(raw: unknown, c: Partial<DiffCase>): string | null {
 	const e = raw as Record<string, unknown> | null;
 	if (!e || typeof e !== "object" || Array.isArray(e)) return "not an object";
-	const kinds = ["pair", "noPair", "tilde", "words"].filter((k) => k in e);
+	const kinds = ["pair", "noPair", "tilde", "words", "folded"].filter(
+		(k) => k in e,
+	);
 	if (kinds.length !== 1)
-		return "needs exactly one of pair, noPair, tilde, words";
+		return "needs exactly one of pair, noPair, tilde, words, folded";
 	const kind = kinds[0] as string;
-	if (kind === "words") {
+	if (kind === "folded") {
+		const f = e.folded as Record<string, unknown> | null;
+		if (!f || typeof f !== "object") return "folded: an object";
+		const sides = ["old", "new"].filter((s) => f[s] !== undefined);
+		if (sides.length !== 1 || !isLine(f[sides[0] as string]))
+			return "folded: one of old or new, a line number";
+		if (!Number.isInteger(f.lines) || (f.lines as number) < 0)
+			return "folded: lines, a count";
+	} else if (kind === "words") {
 		const w = e.words as Record<string, unknown> | null;
 		if (!w || typeof w !== "object") return "words: an object";
 		const sides = ["old", "new"].filter((s) => w[s] !== undefined);
@@ -246,17 +258,17 @@ function expectationProblem(raw: unknown, c: Partial<DiffCase>): string | null {
 		const p = filterProblem(e.views);
 		if (p) return `views: ${p}`;
 	}
-	// A `~` row exists only with Ignore whitespace on: in other views a
-	// tilde expectation could only fail.
+	// A `~` row, and a fold, exist only with Ignore whitespace on: in other
+	// views a tilde or folded expectation could only fail.
 	if (
-		kind === "tilde" &&
+		(kind === "tilde" || kind === "folded") &&
 		(e.views as ViewFilter | undefined)?.ignoreWhitespace !== true &&
 		!(
 			c.views?.ignoreWhitespace?.length === 1 &&
 			c.views.ignoreWhitespace[0] === true
 		)
 	)
-		return 'tilde: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })';
+		return `${kind}: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })`;
 	if (e.tags !== undefined && !isTexts(e.tags)) return "tags: strings";
 	if (e.note !== undefined && typeof e.note !== "string")
 		return "note: a string";
@@ -806,9 +818,32 @@ function runHeading(
 	}
 	if (wsOnly)
 		parts.push(
-			ignoreWhitespace ? "whitespace only, folded" : "whitespace only",
+			ignoreWhitespace
+				? `whitespace only, folded: ${foldLabel(run)}`
+				: "whitespace only",
 		);
 	return `── ${parts.join(", ")} ──`;
+}
+
+/** A fold's count as the page's button says it ("N lines", foldedLines). */
+const foldLabel = (run: { lines: DiffLine[] }) => {
+	const n = foldedLines(run);
+	return `${n} ${n === 1 ? "line" : "lines"}`;
+};
+
+/** Whether Ignore whitespace folds a run: a whitespace-only piece (since view) or cluster (full diff). */
+function folds(
+	file: DrawnFile,
+	run: HunkLayout["runs"][number],
+	ignoreWhitespace: boolean,
+): boolean {
+	if (!ignoreWhitespace) return false;
+	if (file.pieces) {
+		const first = run.lines[0];
+		const piece = first ? file.pieces.get(first) : undefined;
+		return piece?.whitespaceOnly === true;
+	}
+	return run.key !== undefined && file.wsOnly.has(run.key);
 }
 
 /**
@@ -997,7 +1032,7 @@ export interface Checked {
 	detail: string;
 	/** `known-bad:CAR-NNN`'s ticket, when tagged. */
 	knownBad?: string;
-	kind: "pair" | "noPair" | "tilde" | "words";
+	kind: "pair" | "noPair" | "tilde" | "words" | "folded";
 	note?: string;
 }
 
@@ -1008,7 +1043,9 @@ const kindOf = (e: Expectation): Checked["kind"] =>
 			? "noPair"
 			: "tilde" in e
 				? "tilde"
-				: "words";
+				: "folded" in e
+					? "folded"
+					: "words";
 
 /** Judges one expectation against one drawn file. */
 export async function check(
@@ -1026,6 +1063,21 @@ export async function check(
 		}
 		return undefined;
 	};
+	if ("folded" in e) {
+		const f = e.folded;
+		const at =
+			f.old !== undefined ? find("del", f.old) : find("add", f.new as number);
+		const name = f.old !== undefined ? `-${f.old}` : `+${f.new}`;
+		if (!at) return { ok: false, detail: `${name} not in the diff` };
+		const run = at.d.layout.runs.find((r) => r.lines.includes(at.l));
+		if (!run || !folds(file, run, view.ignoreWhitespace))
+			return { ok: false, detail: `${name} not folded` };
+		const said = foldLabel(run);
+		return {
+			ok: foldedLines(run) === f.lines,
+			detail: `folded: ${said}`,
+		};
+	}
 	if ("words" in e) {
 		const w = e.words;
 		const at =

@@ -127,7 +127,10 @@ first's file.
     with Ignore whitespace on: its `views` must say `"ignoreWhitespace":
     true` (or the case draws only those), else the corpus is refused;
   - `words: { "old" | "new": line, "text": "…" }`: the line's word marks
-    cover the text (its first occurrence).
+    cover the text (its first occurrence);
+  - `folded: { "old" | "new": line, "lines": N }`: Ignore whitespace
+    folds the line's run, and its button says N lines (CAR-574). Only in
+    views with Ignore whitespace on, as `tilde`.
 
   Line numbers: a removed line's on the old side (the base in the full
   diff, the earlier patch set in the since view), an added line's on the
@@ -166,7 +169,8 @@ reviewed` / `reads crossed-off` when its controls start ticked, as the
 page's own `pieceMark` judges it before any tick (its cluster's marks
 carried from the earlier patch set, laid over by `overlayCarries`; no since
 mark yet); nothing when it starts unreviewed; whitespace only,
-and `folded` when Ignore whitespace folds it). A since-only piece of lines
+and `folded: N lines` when Ignore whitespace folds it, N as its button
+says). A since-only piece of lines
 no cluster keys (a base line the head put back) gets its heading too. Unified rows: `-`, `+`, ` `, `~`
 a two-sided whitespace-only row, `~-`/`~+` a one-sided one; the old and
 new numbers; `✓` a removed line that held a mark at the earlier patch set;
@@ -188,7 +192,8 @@ with and without PS1 marks; fixed, so now regression guards), CAR-220 (a block m
 CAR-221 (a line kept whole, its added text wrapped), CAR-88's Clear/Touch
 and a re-indent histogram would split, CAR-130's split as a guard, and
 the tool's own cases (a binary file, a file the head put back, marks
-carried into kept lines). The
+carried into kept lines), and CAR-574 (a whitespace-only piece of a
+larger cluster: its fold counts its own lines). The
 expectations say the right result; those the tickets track are
 `known-bad`, and the test asserts they fail as tracked (CAR-220, CAR-221,
 CAR-88 today). A pair drawn apart, as CAR-442 did, has no seed case left:
