@@ -31,7 +31,7 @@ import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
-import { AcpAgent } from "./acp.js";
+import { AcpAgent, checkAgent } from "./acp.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import {
@@ -64,6 +64,8 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
 const checkoutGate = vi.hoisted(() => ({
 	hold: null as Promise<void> | null,
 	entered: 0,
+	/** The next checkout fails with this (after its hold), once. */
+	fail: null as Error | null,
 }));
 vi.mock("./checkout.js", async (importOriginal) => {
 	const real = await importOriginal<typeof import("./checkout.js")>();
@@ -73,6 +75,11 @@ vi.mock("./checkout.js", async (importOriginal) => {
 			async (...args: Parameters<typeof real.createCheckout>) => {
 				checkoutGate.entered++;
 				if (checkoutGate.hold) await checkoutGate.hold;
+				const fail = checkoutGate.fail;
+				if (fail) {
+					checkoutGate.fail = null;
+					throw fail;
+				}
 				return real.createCheckout(...args);
 			},
 		),
@@ -2176,6 +2183,301 @@ describe("AgentHost with a real runner: Spawn and Detach", () => {
 		expect(s.spawned).toBeUndefined();
 		expect(s.via).toBe("mcp");
 		expect(s.joined?.name).toBe("outside");
+	});
+});
+
+describe("AgentHost with a real runner: Spawn starts the agent once (CAR-599)", () => {
+	/** A first Spawn: no config saved yet, no flag. */
+	const firstSpawn = () => {
+		config = { agent: null, problems: [] };
+		makeRunner();
+		rmSync(join(dir(), "acp-on"), { force: true });
+		const saves: AgentConfig[] = [];
+		const save = async () => {
+			// As config.json gives it back: its own key order.
+			const saved: AgentConfig = { ...AGENT };
+			saves.push(saved);
+			config = { agent: saved, problems: [] };
+			return saved;
+		};
+		const check = vi.fn(checkAgent);
+		return { h: host as AgentHost, saves, save, check };
+	};
+	/** The modal's config: the same agent, its keys in another order. */
+	const sent: AgentConfig = {
+		leash: "open",
+		env: {},
+		args: [],
+		command: AGENT.command,
+	};
+
+	it("one process: the checkout is cloned while the agent starts; saved and flagged only once it is up; config.json's read then restarts nothing", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		try {
+			const spawning = h.spawnWith(sent, save, () => check(sent, dir()));
+			// The checkout is held: the agent has started all the same.
+			await wait(() => expect(checkoutGate.entered).toBe(1));
+			await wait(() => expect(spawns()).toHaveLength(1));
+			const held = await h.status();
+			expect(held.spawned).toBeUndefined();
+			expect(held.state).toBe("starting");
+			expect(saves).toEqual([]);
+			expect(exists(join(dir(), "acp-on"))).toBe(false);
+			open();
+			expect(await spawning).toEqual({
+				ok: true,
+				agent: { name: "fake-acp", version: "1.0.0" },
+			});
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		expect(saves).toHaveLength(1);
+		expect(check).not.toHaveBeenCalled();
+		const s = await until((x) => x.state === "ready" && x.via === "acp");
+		expect(s.spawned).toBe(true);
+		expect(exists(join(tree(), ".git"))).toBe(true);
+		await ask("why?");
+		await answered(1);
+		await runner.settled();
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("the start held at its handshake: the checkout is made meanwhile, and nothing is saved until it answers", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const spawning = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(exists(join(tree(), ".git"))).toBe(true));
+		await wait(() => expect(spawns()).toHaveLength(1));
+		expect(saves).toEqual([]);
+		expect((await h.status()).spawned).toBeUndefined();
+		releaseAcp(scenarioPath, "initialize");
+		expect((await spawning).ok).toBe(true);
+		expect(saves).toHaveLength(1);
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("an agent that fails to start: the error and stderr a Check gave, nothing saved, no flag, nothing left running; one process", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toEqual({
+			ok: false,
+			error: expect.stringContaining("while starting"),
+			stderr: "Not logged in",
+		});
+		expect(saves).toEqual([]);
+		expect(check).not.toHaveBeenCalled();
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		await runner.settled();
+		const s = await h.status();
+		expect(s.spawned).toBeUndefined();
+		expect(s.state).toBe("off");
+		expect(s.via).toBeUndefined();
+		expect(config.agent).toBeNull();
+		await wait(() => expect(exists(join(dir(), "claim.json"))).toBe(false));
+		expect(spawns()).toHaveLength(1);
+		const pid = spawns()[0]?.pid as number;
+		expect(() => process.kill(pid, 0)).toThrow();
+		// What the separate check showed before (CAR-143): the same words.
+		const today = await checkAgent(sent, dir());
+		expect(out).toEqual(today);
+	});
+
+	/** A save held until `release()`: the accept's window. */
+	const heldSave = (save: () => Promise<AgentConfig>) => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		let entered = false;
+		return {
+			save: async () => {
+				entered = true;
+				await gate;
+				return save();
+			},
+			entered: () => entered,
+			release,
+		};
+	};
+	const other: AgentConfig = { ...AGENT, args: ["--other"] };
+
+	it("a second Spawn while one starts is refused at once; what is saved is what ran", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const first = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(spawns()).toHaveLength(1));
+		const second = await h.spawnWith(other, save, () => check(other, dir()));
+		expect(second).toEqual({
+			ok: false,
+			error: "Another Spawn is already starting this review's agent",
+			stderr: "",
+		});
+		releaseAcp(scenarioPath, "initialize");
+		expect((await first).ok).toBe(true);
+		expect(saves).toEqual([AGENT]);
+		expect(spawns()).toHaveLength(1);
+		expect(spawns()[0]?.params).toMatchObject({ argv: [] });
+		expect(check).not.toHaveBeenCalled();
+	});
+
+	it("a second Spawn during the first's save is refused at once; the first answers started", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		const held = heldSave(save);
+		const first = h.spawnWith(sent, held.save, () => check(sent, dir()));
+		try {
+			await wait(() => expect(held.entered()).toBe(true));
+			const second = await h.spawnWith(other, save, () => check(other, dir()));
+			expect(second).toEqual({
+				ok: false,
+				error: "Another Spawn is already starting this review's agent",
+				stderr: "",
+			});
+		} finally {
+			held.release();
+		}
+		expect((await first).ok).toBe(true);
+		expect(saves).toEqual([AGENT]);
+		expect(exists(join(dir(), "acp-on"))).toBe(true);
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("the review closing during the save: answered started, as the saved config and flag say", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		const held = heldSave(save);
+		const first = h.spawnWith(sent, held.save, () => check(sent, dir()));
+		let closing: Promise<void> = Promise.resolve();
+		try {
+			await wait(() => expect(held.entered()).toBe(true));
+			closing = runner.close();
+		} finally {
+			held.release();
+		}
+		expect((await first).ok).toBe(true);
+		await closing;
+		expect(saves).toHaveLength(1);
+		expect(exists(join(dir(), "acp-on"))).toBe(true);
+	});
+
+	it("the review closing while the agent starts: answered failed, nothing saved, no flag, no process", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const first = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(spawns()).toHaveLength(1));
+		await runner.close();
+		expect(await first).toEqual({
+			ok: false,
+			error: "The review closed",
+			stderr: "",
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		const pid = spawns()[0]?.pid as number;
+		await wait(() => expect(() => process.kill(pid, 0)).toThrow());
+	});
+
+	it("the clone fails with the agent up: answered with the checkout's error, the agent stopped, nothing saved, no flag", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		checkoutGate.fail = new Error("disk full");
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toEqual({
+			ok: false,
+			error: "Could not make the agent's checkout: disk full",
+			stderr: "",
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		await runner.settled();
+		expect((await h.status()).state).toBe("off");
+		expect(spawns()).toHaveLength(1);
+		const pid = spawns()[0]?.pid as number;
+		await wait(() => expect(() => process.kill(pid, 0)).toThrow());
+		await wait(() => expect(exists(join(dir(), "claim.json"))).toBe(false));
+	});
+
+	it("a start that fails is answered while the clone is still held, and leaves no tree", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		try {
+			const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+			expect(out).toMatchObject({ ok: false, stderr: "Not logged in" });
+			expect(checkoutGate.entered).toBe(1);
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		await runner.settled();
+		expect(saves).toEqual([]);
+		expect(exists(tree())).toBe(false);
+	});
+
+	it("a retry with the same config while the failed start's clone winds up: its own start, its own answer", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		let retry: ReturnType<typeof h.spawnWith> | undefined;
+		try {
+			const failed = await h.spawnWith(sent, save, () => check(sent, dir()));
+			expect(failed).toMatchObject({ ok: false, stderr: "Not logged in" });
+			// Logged in now; Spawn again before the first clone has wound up.
+			scenario();
+			retry = h.spawnWith(sent, save, () => check(sent, dir()));
+			await wait(() => expect(runner.trying()).toBe(true));
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		expect(await retry).toEqual({
+			ok: true,
+			agent: { name: "fake-acp", version: "1.0.0" },
+		});
+		expect(spawns()).toHaveLength(2);
+		expect(saves).toEqual([AGENT]);
+		expect(check).not.toHaveBeenCalled();
+	});
+
+	it("an agent whose session/new fails (its stderr written): the protocol error and stderr, nothing saved", async () => {
+		scenario({ sessionNewError: "Invalid API key", stderr: "auth: no key" });
+		const { h, saves, save, check } = firstSpawn();
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Invalid API key"),
+			stderr: expect.stringContaining("auth: no key"),
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		expect(check).not.toHaveBeenCalled();
+	});
+
+	it("with the flag already set (or a session joined): checked once, then saved and started, as before", async () => {
+		const { h, saves, save } = firstSpawn();
+		await h.join.setSpawned(true);
+		const check = vi.fn(async () => ({
+			ok: true as const,
+			agent: { name: "checked", version: "1" },
+		}));
+		const out = await h.spawnWith(sent, save, check);
+		expect(out).toEqual({ ok: true, agent: { name: "checked", version: "1" } });
+		expect(check).toHaveBeenCalledTimes(1);
+		expect(saves).toHaveLength(1);
+		await until((x) => x.state === "ready" && x.via === "acp");
+		expect(spawns()).toHaveLength(1);
 	});
 });
 

@@ -479,16 +479,13 @@ export const agentSetupDoneQuery = queryOptions({
 	retry: false,
 });
 
-/** Writes (or, with null, removes) the machine's agent in config.json. */
-export const putAgentConfig = (agent: AgentConfig | null) =>
-	fetchJson<{ agent: AgentConfig | null }>(
-		"/api/config/agent",
-		json("PUT", agent),
-	);
-
-/** Runs the command once through `initialize`: its name and version, or why not. */
-export const checkAgentConfig = (agent: AgentConfig) =>
-	fetchJson<AgentCheck>("/api/config/agent/check", json("POST", agent));
+/**
+ * The setup modal's Spawn (CAR-599): this review's agent started with
+ * `agent`, which is saved only once it is up; a start that fails answers
+ * as a failed check (its error and stderr), nothing saved.
+ */
+export const spawnAgent = (agent: AgentConfig) =>
+	review<AgentCheck>("agent/spawn", json("POST", agent));
 
 /** The thread in the cached list: replaced in place, or added. */
 export function withThread(
