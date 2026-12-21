@@ -1,5 +1,5 @@
 import { flushCompileCache } from "node:module";
-import { killAgents } from "./agent/acp.js";
+import { killHelpers } from "./agent/acp.js";
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
@@ -9,6 +9,7 @@ import {
 	saveUpdateChannel,
 	updateConfig,
 } from "./config.js";
+import { booksSettled } from "./glossary/books.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { teamsFile, ViewerTeams } from "./home/teams.js";
 import { loadMcp } from "./mcp/routes.js";
@@ -97,22 +98,26 @@ export const SHUTDOWN_CAPS = {
 	 * mark; only a hung git or gh gets here.
 	 */
 	writes: 30_000,
-	/** The agents a cut close left running: killed (one look on Windows). */
-	agents: 5_000,
+	/**
+	 * The agents a cut close left running, and the timed gits: killed. On
+	 * Windows one blocking look (killHelpers), which no cap can cut: its
+	 * own bound (winTree's EXIT_LOOK_MS, 3 s) is the real one.
+	 */
+	helpers: 5_000,
 } as const;
 
 /**
  * crb serve's shutdown (CAR-601), in order: what runs in the background,
  * the listener, the reviews (reads stopped, agents closed), then the
  * writes under way, waited for even when the reviews' close was cut short,
- * then the agents a cut close left running, killed.
+ * then the agents a cut close left running and the timed gits, killed.
  */
 export function serverShutdownSteps(o: {
 	stopBackground: () => Promise<void>;
 	closeListener: () => Promise<void>;
 	closeSessions: () => Promise<void>;
 	writesSettled: () => Promise<void>;
-	killAgents: () => void;
+	killHelpers: () => void;
 	caps?: Partial<Record<keyof typeof SHUTDOWN_CAPS, number>>;
 }): ShutdownStep[] {
 	const cap = (k: keyof typeof SHUTDOWN_CAPS) =>
@@ -126,7 +131,7 @@ export function serverShutdownSteps(o: {
 		{ name: "close listener", capMs: cap("listener"), run: o.closeListener },
 		{ name: "close sessions", capMs: cap("sessions"), run: o.closeSessions },
 		{ name: "flush writes", capMs: cap("writes"), run: o.writesSettled },
-		{ name: "stop agents", capMs: cap("agents"), run: o.killAgents },
+		{ name: "stop helpers", capMs: cap("helpers"), run: o.killHelpers },
 	];
 }
 
@@ -153,6 +158,8 @@ export async function startServer(opts: {
 	background?: BackgroundStart[];
 	/** The MCP SDK's warm-up (tests); default loadMcp after `$CRB_MCP_WARM_MS`. */
 	mcpWarmUp?: { afterMs: number | null; load: () => Promise<unknown> };
+	/** Other caps for the shutdown's steps (tests); default SHUTDOWN_CAPS. */
+	shutdownCaps?: Partial<Record<keyof typeof SHUTDOWN_CAPS, number>>;
 }): Promise<StartedServer> {
 	const log = opts.log ?? (() => {});
 	// Each step is a span of the startup trace (startup.ts, CAR-420).
@@ -367,8 +374,12 @@ export async function startServer(opts: {
 					},
 					// Their background reads of GitHub and the clones stop with them.
 					closeSessions: () => registry.closeAll(),
-					writesSettled: () => Session.writesSettled(),
-					killAgents,
+					// The books are every review's: one store per process.
+					writesSettled: async () => {
+						await Promise.all([Session.writesSettled(), booksSettled()]);
+					},
+					killHelpers,
+					...(opts.shutdownCaps ? { caps: opts.shutdownCaps } : {}),
 				});
 				await runShutdown([...steps, ...(closeOpts.after ?? [])], {
 					log,

@@ -76,6 +76,11 @@ type Folded = ReturnType<typeof foldChapters>;
 export class ReviewChapters {
 	constructor(private readonly source: ChaptersSource) {}
 
+	/** Once the chapters' writes under way have ended (CAR-601). */
+	settled(): Promise<void> {
+		return this.source.store.settled();
+	}
+
 	/** The ref's tip each array of events was read at (the fold cache's key). */
 	readonly #tips = new WeakMap<readonly CrbEvent[], string>();
 	/** One fold, of the events read at one tip over one list of patch sets. */

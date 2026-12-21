@@ -171,7 +171,7 @@ the new crb reads and removes both, and ignores a malformed one, one over
 | `update: grace` | the old crb still answering "restarting" until every page that polled lately has seen it (6 s at most; `pages.behind` when it ran out, `grace.full`) |
 | `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
 | `update: shutdown` | from the old crb's exit call to its process's exit hook, Node's compile-cache flush included |
-| `update: stop background`, `close listener`, `close sessions`, `flush writes`, `stop agents`, `stop gits`, `flush telemetry` | the shutdown's steps (`src/server/shutdown.ts`, caps in `serve.ts`'s `SHUTDOWN_CAPS`); `shutdown.cut` when one ran past its cap and was left to die with the process. The old crb's own trace has them as `crb serve: shutdown` with `shutdown: <step>` spans |
+| `update: stop background`, `close listener`, `close sessions`, `flush writes`, `stop helpers` (agents a cut close left, timed gits), `flush telemetry` | the shutdown's steps (`src/server/shutdown.ts`, caps in `serve.ts`'s `SHUTDOWN_CAPS`); `shutdown.cut` when one ran past its cap and was left to die with the process. The old crb's own trace has them as `crb serve: shutdown` with `shutdown: <step>` spans |
 | `update: helper wait for crb` | the helper waiting for the old crb's process to end |
 | `update: helper install` | the helper's install (`install.exit_code`) |
 | `update: helper find install` | finding the new version's `cli.js` (`found`) |

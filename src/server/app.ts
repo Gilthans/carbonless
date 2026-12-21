@@ -482,17 +482,28 @@ function trackActivity(app: FastifyInstance): void {
 /**
  * Feeds the updater's IdleWatch (CAR-423): every API request from its
  * start to its response or abort, but the pages' update polls and the
- * like (ignoredRequest), which never keep an auto-install waiting.
+ * like (ignoredRequest), which never keep an auto-install waiting; and
+ * every agent's MCP call (POST /mcp: a define, split or reply), so an
+ * update's drain waits for it too (CAR-601).
  */
 function watchIdle(
 	app: FastifyInstance,
 	idle: { request: () => () => void },
 ): void {
 	const ends = new WeakMap<object, () => void>();
-	app.addHook("onRequest", (request, _reply, done) => {
+	app.addHook("onRequest", (request, reply, done) => {
 		const url = request.url;
 		if (url.startsWith("/api/") && !ignoredRequest(url)) {
 			ends.set(request, idle.request());
+		} else if (
+			request.method === "POST" &&
+			(url === "/mcp" || url.startsWith("/mcp?"))
+		) {
+			// Its route hijacks the reply (no onResponse): it ends with the
+			// raw response, however that ends.
+			const end = idle.request();
+			reply.raw.once("finish", end);
+			reply.raw.once("close", end);
 		}
 		done();
 	});

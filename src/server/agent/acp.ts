@@ -18,7 +18,7 @@ import {
 	type AgentIdentity,
 	type AgentStop,
 } from "../../shared/agent.js";
-import { inheritedEnv } from "../git.js";
+import { inheritedEnv, killDetachedGits, takeDetachedTrees } from "../git.js";
 import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
@@ -430,11 +430,34 @@ const liveTrees = (): TreeToKill[] =>
 /**
  * Kills every live agent now, with its own processes (its group; on
  * Windows its tree, by one blocking look: killTreesSync), as crb's exit
- * does: crb's shutdown, once it stops waiting for their close (CAR-601).
+ * does, and forgets them: the exit looks for them no more. `also`:
+ * other trees (Windows) taken by the same look.
  */
-export function killAgents(): void {
-	if (WINDOWS) killTreesSync(liveTrees());
-	else for (const c of live) void signalGroup(c, "SIGKILL");
+export function killAgents(also: TreeToKill[] = []): void {
+	const agents = [...live];
+	if (WINDOWS) {
+		const trees = [...liveTrees(), ...also];
+		if (trees.length > 0) killTreesSync(trees);
+	} else for (const c of agents) void signalGroup(c, "SIGKILL");
+	for (const c of agents) live.delete(c);
+}
+
+/** Agents still live and not yet killed (tests). */
+export const liveAgents = (): number => live.size;
+
+/**
+ * crb's shutdown, once it stops waiting for the reviews' close (CAR-601):
+ * every live agent and timed git killed, with their own processes. On
+ * Windows one blocking look for all of them (at most winTree's
+ * EXIT_LOOK_MS; no step's cap can cut a synchronous look), and the exit
+ * looks for none of them again.
+ */
+export function killHelpers(): void {
+	if (WINDOWS) killAgents(takeDetachedTrees());
+	else {
+		killAgents();
+		killDetachedGits();
+	}
 }
 
 /**

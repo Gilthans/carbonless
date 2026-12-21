@@ -478,6 +478,43 @@ describe("/api/update", () => {
 		expect(updater.idle.pagesBehind(updater.idle.now() + 1)).toBe(1);
 	});
 
+	it("an agent's MCP call (POST /mcp) counts as under way until its response ends: an update's drain waits for it (CAR-601)", async () => {
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: false,
+			install: null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await buildApp(new SessionRegistry(), {
+			accessKey: null,
+			updater,
+		});
+		apps.push(a);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		// The call held before the MCP route runs (its tool's write).
+		a.addHook("preHandler", async (request) => {
+			if (request.url === "/mcp") await gate;
+		});
+		await a.listen({ port: 0, host: "127.0.0.1" });
+		const address = a.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		host = `127.0.0.1:${address.port}`;
+		const call = a.inject({
+			method: "POST",
+			url: "/mcp",
+			headers: { host, "content-type": "application/json" },
+			payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+		});
+		await expect.poll(() => updater.idle.inFlight()).toBe(1);
+		open();
+		await call;
+		await expect.poll(() => updater.idle.inFlight()).toBe(0);
+	});
+
 	it("check now is refused from another site", async () => {
 		let asked = 0;
 		const updater = {

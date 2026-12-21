@@ -470,6 +470,18 @@ export class AgentThreadStore {
 	readonly #aiKeys = new Map<string, { thread: string; opened: boolean }>();
 	#writes: Promise<unknown> = Promise.resolve();
 
+	/**
+	 * Once its writes queued so far, and any queued meanwhile, have ended
+	 * (crb's shutdown waits for them: CAR-601).
+	 */
+	async settled(): Promise<void> {
+		let writes: Promise<unknown>;
+		do {
+			writes = this.#writes;
+			await writes;
+		} while (writes !== this.#writes);
+	}
+
 	constructor(
 		private readonly store: RefStore,
 		reviewId: string,

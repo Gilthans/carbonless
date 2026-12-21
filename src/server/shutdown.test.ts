@@ -145,7 +145,7 @@ describe("runShutdown (CAR-601)", () => {
 						}),
 				},
 				{
-					name: "stop agents",
+					name: "stop helpers",
 					capMs: 5_000,
 					run: () => void ran.push("agents"),
 				},

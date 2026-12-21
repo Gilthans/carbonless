@@ -18,7 +18,9 @@ import {
 } from "../../../test/fake-acp/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { AGENT_ENV_MASK } from "../../shared/agent.js";
-import { killWindowsTree, TreeWatch } from "../winTree.js";
+import { serverShutdownSteps } from "../serve.js";
+import { runShutdown } from "../shutdown.js";
+import { killTreesSync, killWindowsTree, TreeWatch } from "../winTree.js";
 import {
 	AcpAgent,
 	type AcpSpawn,
@@ -26,6 +28,8 @@ import {
 	agentEnv,
 	checkAgent,
 	killAgents,
+	killHelpers,
+	liveAgents,
 	redactSecrets,
 	StderrTail,
 	stderrForPage,
@@ -55,6 +59,8 @@ vi.mock("../winTree.js", async (original) => {
 	const { spawnSync } = await import("node:child_process");
 	return {
 		...actual,
+		// Watched, run as they are: how many blocking looks crb's way out takes.
+		killTreesSync: vi.fn(actual.killTreesSync),
 		killWindowsTree: vi.fn(
 			(...args: Parameters<typeof actual.killWindowsTree>) => {
 				if (winTree.real) return actual.killWindowsTree(...args);
@@ -625,14 +631,21 @@ describe("AcpAgent", () => {
 			}
 		}));
 
-	it("killAgents (crb's shutdown, once it stops waiting for a close: CAR-601) kills the agent and its own processes now", () =>
+	it("killAgents (crb's shutdown, CAR-601) kills the agent and its own processes now, in one look on Windows, and the exit looks for it no more", () =>
 		realTreeKill(async () => {
 			scenario({ child: true });
 			const { agent, seen } = await spawn();
 			const child = acpLog(logPath).find((e) => e.method === "child")
 				?.params as { pid: number };
 			expect(alive(child.pid)).toBe(true);
+			const looks = vi.mocked(killTreesSync);
+			looks.mockClear();
+			expect(liveAgents()).toBe(1);
 			killAgents();
+			// Forgotten at once: crb's exit, right after, has nothing to look for.
+			expect(liveAgents()).toBe(0);
+			killAgents();
+			expect(looks).toHaveBeenCalledTimes(process.platform === "win32" ? 1 : 0);
 			await vi.waitFor(() => expect(seen.exits).toHaveLength(1), {
 				timeout: 20_000,
 				interval: 20,
@@ -642,6 +655,41 @@ describe("AcpAgent", () => {
 				interval: 20,
 			});
 			// Its close after finds it gone.
+			await agent.close();
+		}));
+
+	it("a hung agent at crb's shutdown (CAR-601): the reviews' close is cut at its cap, then stop helpers kills it and its own processes", () =>
+		realTreeKill(async () => {
+			scenario({ child: true });
+			const { agent, seen } = await spawn();
+			const child = acpLog(logPath).find((e) => e.method === "child")
+				?.params as { pid: number };
+			const timings = await runShutdown(
+				serverShutdownSteps({
+					stopBackground: async () => {},
+					closeListener: async () => {},
+					// Its close never ends.
+					closeSessions: () => new Promise<void>(() => {}),
+					writesSettled: async () => {},
+					killHelpers,
+					caps: { sessions: 0 },
+				}),
+			);
+			expect(timings.map((t) => [t.name, t.cut])).toEqual([
+				["stop background", false],
+				["close listener", false],
+				["close sessions", true],
+				["flush writes", false],
+				["stop helpers", false],
+			]);
+			await vi.waitFor(() => expect(seen.exits).toHaveLength(1), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			await vi.waitFor(() => expect(alive(child.pid)).toBe(false), {
+				timeout: 20_000,
+				interval: 20,
+			});
 			await agent.close();
 		}));
 

@@ -945,6 +945,9 @@ export class Session {
 			// Then the saves the answers didn't wait for: only now, as a job
 			// that ended above may just have started one.
 			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
+			// And every write of its stores (an agent's define, split, reply):
+			// it stays in #unsettled, for crb's shutdown, until they end.
+			await this.#writesSettled();
 		})().finally(() => Session.#unsettled.delete(this));
 		return this.#closed;
 	}
@@ -952,7 +955,8 @@ export class Session {
 	/**
 	 * Once the review data writes under way have ended (CAR-601): marks
 	 * and every other write of the queue, GitHub writes by thread, the
-	 * old marks' conversion, compaction, the seen note. Writes started
+	 * old marks' conversion, compaction, the seen note, and the agent
+	 * threads', glossary's, chapters' and artifacts' stores. Writes started
 	 * while it waits are waited for too. crb's shutdown waits for these
 	 * whatever else of a close (an agent, a read) it cuts short.
 	 */
@@ -968,6 +972,12 @@ export class Session {
 				compaction,
 				conversion,
 				seenSettled(this.id),
+				// The stores that keep their own write chains: an agent's
+				// define, split, artifact and reply land here, not in #queue.
+				this.#threadStore.settled(),
+				this.#glossary?.review.settled(),
+				this.#chapters?.settled(),
+				this.#artifactStore?.settled(),
 			]);
 			if (
 				queue === this.#queue &&
