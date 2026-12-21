@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FileEntry } from "../../shared/chapters";
 import { splitModel, UNPLACED } from "./model";
 import { chapter, file, fileLevel, ID, lines, split } from "./modelFixture";
-import { moveOf, partsOnPage } from "./moveRows";
+import { controlMove, moveOf, partsOnPage } from "./moveRows";
 
 const A = ID("a");
 const A1 = ID("a1");
@@ -209,5 +209,40 @@ describe("moveOf", () => {
 		expect(moveOf(other, big, B)).toBeNull();
 		expect(partsOnPage(other, 0, B)).toEqual([]);
 		expect(partsOnPage(m, 0, null)).toEqual([A, B, UNPLACED]);
+	});
+});
+
+describe("controlMove (whether a page shows the control)", () => {
+	const HEAD = "a".repeat(40);
+	// A holds b.ts's rename alone; B its line 5.
+	const renamed = () =>
+		splitModel(
+			split([
+				chapter(A, [{ path: "src/b.ts", old: [[0, 1]] }]),
+				chapter(B, [{ path: "src/b.ts", old: [[5, 6]], new: [[5, 6]] }]),
+			]),
+			[b()],
+		);
+
+	it("no control on a page that holds only a cut file's file-level row, though the file has a part there", () => {
+		const m = renamed();
+		expect(partsOnPage(m, 1, A)).toEqual([A]);
+		expect(controlMove(m, b(), A, HEAD)).toBeNull();
+	});
+
+	it("a control where the page holds rows a move can name: B's line, All's whole file", () => {
+		const m = renamed();
+		expect(controlMove(m, b(), B, HEAD)?.files).toEqual([
+			{ path: "src/b.ts", old: [[5, 5]], new: [[5, 5]] },
+		]);
+		expect(controlMove(m, b(), null, HEAD)?.files).toEqual([
+			{ path: "src/b.ts", whole: true },
+		]);
+	});
+
+	it("no control while the head is unknown, nor where the page holds none of the file", () => {
+		const m = renamed();
+		expect(controlMove(m, b(), B, undefined)).toBeNull();
+		expect(controlMove(m, b(), UNPLACED, HEAD)).toBeNull();
 	});
 });

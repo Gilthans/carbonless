@@ -21,7 +21,7 @@ import {
 	DotFillIcon,
 	ToolsIcon,
 } from "@primer/octicons-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageChapter, PlaceBody } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
@@ -30,7 +30,7 @@ import { Tooltip, TooltipLayer } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { Row } from "./ChapterList";
 import { readingOrder, type SplitModel, UNPLACED } from "./model";
-import { moveOf, partsOnPage } from "./moveRows";
+import { controlMove } from "./moveRows";
 import { offerMoveUndo } from "./moveUndo";
 import { chapterName } from "./names";
 import { moveFailure, useMoveLines } from "./useChapters";
@@ -58,9 +58,14 @@ export function MoveToChapter(props: {
 		offerMoveUndo(picked.current, body.head);
 		setOpen(false);
 	});
-	if (props.readOnly) return null;
-	const from = partsOnPage(model, file.index, page);
-	if (from.length === 0) return null;
+	const head = props.head;
+	// The rows a pick moves; none (no control) when a pick couldn't act.
+	const m = useMemo(
+		() => (props.readOnly ? null : controlMove(model, file, page, head)),
+		[props.readOnly, model, file, page, head],
+	);
+	if (!m || !head) return null;
+	const from = m.from;
 	const pending = move.isPending;
 	return (
 		<span className="flex shrink-0">
@@ -104,12 +109,10 @@ export function MoveToChapter(props: {
 					pending={pending}
 					failure={move.isError ? moveFailure(move.error) : null}
 					onPick={(to) => {
-						if (pending || !props.head) return;
-						const m = moveOf(model, file, page);
-						if (!m) return;
+						if (pending) return;
 						picked.current = m.undo;
 						move.mutate({
-							head: props.head,
+							head,
 							moves: [{ chapter: to === UNPLACED ? null : to, files: m.files }],
 						});
 					}}

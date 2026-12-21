@@ -64,6 +64,45 @@ const CUT: SplitChapter[] = [
 	{ title: "Three", files: [whole("src/b.ts")] },
 ];
 
+/** As `fixture`, but b.ts renamed to c.ts with its edits: c.ts has a file-level row (old 0). */
+const RENAMED = {
+	base: fixture.base,
+	files: [
+		{
+			message: "edits and a rename",
+			rename: { "src/b.ts": "src/c.ts" },
+			files: {
+				"src/a.ts": edit(A, [3, 15]),
+				"src/c.ts": edit(B, [5, 15]),
+				"src/d.ts": edit(D, [2]),
+			},
+		},
+	],
+};
+/** One: a.ts and c.ts's rename alone (`rest` takes what Two leaves); Two: c.ts's lines. */
+const RENAME_CUT: SplitChapter[] = [
+	{
+		title: "One",
+		files: [whole("src/a.ts"), { path: "src/c.ts", rest: true }],
+	},
+	{
+		title: "Two",
+		files: [
+			{
+				path: "src/c.ts",
+				old: [
+					[5, 5],
+					[15, 15],
+				],
+				new: [
+					[5, 5],
+					[15, 15],
+				],
+			},
+		],
+	},
+];
+
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 test.use({ crbServer: "own" });
@@ -72,10 +111,10 @@ test.use({ crbServer: "own" });
 async function setup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	split: SplitChapter[] = SPLIT,
-	opts: { off?: boolean; mark?: string } = {},
+	opts: { off?: boolean; mark?: string; fixture?: typeof RENAMED } = {},
 ) {
 	await installClock(page);
-	const p = await pr(fixture);
+	const p = await pr(opts.fixture ?? fixture);
 	const s = await agentCrb({ spawn: false });
 	const open = async (search = "") => {
 		await page.goto(reviewPage(s.url, "files", search));
@@ -414,6 +453,23 @@ for (const how of ["Escape", "a scroll"] as const) {
 		expect(await allProgress(open, page)).toBe(before);
 	});
 }
+
+test("no control on a page that holds only a renamed file's file-level row (a pick couldn't move it); its lines' page has one", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { open, id } = await setup({ page, pr, agentCrb }, RENAME_CUT, {
+		fixture: RENAMED,
+	});
+	await open(`chapter=${id("One")}`);
+	await expect(moveButton(card(page, id("One"), "src/a.ts"))).toBeVisible();
+	const renamed = card(page, id("One"), "src/c.ts");
+	await expect(renamed).toBeVisible();
+	await expect(moveButton(renamed)).toHaveCount(0);
+	await open(`chapter=${id("Two")}`);
+	await expect(moveButton(card(page, id("Two"), "src/c.ts"))).toBeVisible();
+});
 
 test("a chapter title holding markup and bidi characters shows as text in the list", async ({
 	page,

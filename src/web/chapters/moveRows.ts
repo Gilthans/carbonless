@@ -147,3 +147,22 @@ export function moveOf(
 	}
 	return { files: [entry], undo, from };
 }
+
+/**
+ * What a page's "Move to chapter" control moves of the file, or null when
+ * there's no control: the head the split was read on is unknown (a write
+ * would be refused), or the page holds none of the file's rows a move can
+ * name (a cut file's file-level row alone, which only `whole` or `rest`
+ * carry). A control is never shown that a pick can't act on.
+ */
+export function controlMove(
+	model: SplitModel,
+	file: FileView,
+	page: string | null,
+	head: string | undefined,
+): Move | null {
+	if (!head) return null;
+	// Cheap first: no part on the page, no rows to read.
+	if (partsOnPage(model, file.index, page).length === 0) return null;
+	return moveOf(model, file, page);
+}
