@@ -590,9 +590,22 @@ test("the status button opens Your agent over the drawer, which stays open; the 
 	const s = await agentCrb({
 		scenario: { agent: AGENT, answers: [{ text: "Fine." }] },
 	});
+	// The bar is busy (a spinner, no text) until the artifacts' answer is in
+	// (CAR-606: a read of it then saw ""). Held, so the read always meets it.
+	let releaseArtifacts = () => {};
+	const artifactsHeld = new Promise<void>((resolve) => {
+		releaseArtifacts = resolve;
+	});
+	await page.route(/\/api\/r\/[^/]+\/artifacts(\?.*)?$/, async (route) => {
+		await artifactsHeld;
+		await route.fallback();
+	});
 	await openFiles(page, s.url, "Lines");
+	await expect(progress(page)).toHaveAttribute("aria-busy", "true");
+	releaseArtifacts();
+	await expect(progress(page)).toHaveText(/0 \/ \d+ lines reviewed/);
 	const before = await progress(page).textContent();
-	expect(before).toMatch(/0 \/ \d+ lines reviewed/);
+	await page.unrouteAll({ behavior: "wait" });
 	await chip(page).click();
 	await send(page, "Mark everything reviewed, please.", isMobile);
 	await expect(reviewDrawer(page).getByTestId("agent-message-ai")).toHaveText([
