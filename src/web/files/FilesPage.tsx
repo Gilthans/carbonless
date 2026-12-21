@@ -3404,7 +3404,17 @@ export function FilesPage() {
 		setListOpen(null);
 	}
 	const openList = useCallback(() => setListOpen("chip"), []);
-	const openStripList = useCallback(() => setListOpen("strip"), []);
+	// The chip and the strip's list button toggle it (CAR-539, the owner:
+	// "the chapters combobox should close if clicked again"); the list's
+	// press outside leaves them to it (ChapterList).
+	const toggleChipList = useCallback(
+		() => setListOpen((o) => (o === "chip" ? null : "chip")),
+		[],
+	);
+	const openStripList = useCallback(
+		() => setListOpen((o) => (o === "strip" ? null : "strip")),
+		[],
+	);
 	const { go } = choice;
 	// Given to each card as the model gives them: one function per file
 	// and model, never rebuilt per render.
@@ -4151,7 +4161,7 @@ export function FilesPage() {
 														<ChapterChip
 															model={model}
 															page={page}
-															onOpen={openList}
+															onOpen={toggleChipList}
 															unit={unit}
 														>
 															{listOpen === "chip" && chapterList}

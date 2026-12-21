@@ -97,15 +97,17 @@ export function ChapterList(props: {
 		};
 	}, [phone]);
 
-	// The popover closes on a click or focus outside it (but on the chip,
-	// which toggles it itself) and on Escape from anywhere. The sheet is
+	// The popover closes on a click or focus outside it (but on the chip
+	// and the strip's list button, which toggle it themselves) and on
+	// Escape from anywhere. The sheet is
 	// modal: its own Escape, backdrop and Close.
 	useEffect(() => {
 		if (phone) return;
 		const outside = (event: Event) => {
 			const target = event.target as Element | null;
 			if (dialog.current?.contains(target)) return;
-			if (target?.closest?.("[data-chapter-chip]")) return;
+			if (target?.closest?.("[data-chapter-chip], [data-chapter-list-opener]"))
+				return;
 			close.current();
 		};
 		const onEscape = (event: KeyboardEvent) => {

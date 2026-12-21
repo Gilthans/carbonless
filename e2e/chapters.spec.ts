@@ -872,6 +872,40 @@ test.describe("on crb's own serve", () => {
 		}
 	});
 
+	for (const which of ["the chip", "the strip's list button"] as const) {
+		test(`${which} toggles the chapter list: a second press closes it and it stays closed`, async ({
+			page,
+			pr,
+			agentCrb,
+		}) => {
+			const phone = test.info().project.name === "phone";
+			await withSplit({ page, pr, agentCrb }, TWO);
+			const list = page.getByTestId("chapter-list");
+			const from =
+				which === "the chip"
+					? chip(page)
+					: strip(page).getByRole("button", {
+							name: "All chapters",
+							exact: true,
+						});
+			await from.scrollIntoViewIfNeeded();
+			const at = await from.boundingBox();
+			if (!at) throw new Error("no box");
+			await from.click();
+			await expect(list).toBeVisible();
+			// Pressed again where it is (a phone's sheet lays its backdrop over it).
+			if (phone)
+				await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+			else await from.click();
+			await expect(list).toHaveCount(0);
+			// Not opened again by the same press, a frame later.
+			await page.evaluate(
+				() => new Promise((r) => requestAnimationFrame(() => r(null))),
+			);
+			await expect(list).toHaveCount(0);
+		});
+	}
+
 	test("on a phone a chapter card's title has its own row: a short one is one line, a long one at most three and wider than half the card", async ({
 		page,
 		pr,

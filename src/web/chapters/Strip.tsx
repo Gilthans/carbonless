@@ -156,6 +156,7 @@ export function Strip(props: {
 							{...trigger}
 							aria-label="All chapters"
 							aria-haspopup="dialog"
+							data-chapter-list-opener
 							onClick={props.onList}
 							className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 						>
