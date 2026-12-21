@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentThread } from "../../shared/agent";
 import type { LineRanges } from "../../shared/lineRanges";
+import type { SincePiece } from "../../shared/pieces";
 import type {
 	ClusterView,
 	DiffLine,
@@ -24,6 +25,7 @@ import { agentThreadsQuery } from "../agent/api";
 import { AgentPlacingProvider } from "../agent/placeable";
 import { hunksQuery, reviewQuery } from "../api";
 import { type FilePart, UNPLACED } from "../chapters/model";
+import type { SincePart } from "../chapters/sinceModel";
 import { resetShowInvisibles, setShowInvisibles } from "../code/Invisibles";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { ignoreWhitespace } from "../viewSettings";
@@ -171,12 +173,21 @@ const label = (chapter: string) => ({ title: `Chapter ${chapter}` });
 interface Card {
 	card: string;
 	part?: FilePart;
+	/** A since page's card (CAR-538), with `extra.sinceParts`. */
+	sincePart?: SincePart;
+	/** With `sincePart`: its header's +n −m (FilesPage's sinceCountOf). */
+	sinceCount?: { additions: number; deletions: number };
 	onFinished?: () => void;
 }
 
 interface Extra {
 	threads?: DiffThreads;
 	since?: number;
+	/** Every since part of the file, and its since pieces (the answer's). */
+	sinceParts?: SincePart[];
+	sincePieces?: SincePiece[];
+	/** The since answer has the interdiff (default: unavailable). */
+	interdiff?: boolean;
 	chapterOf?: (side: "old" | "new", line: number) => string | undefined;
 }
 
@@ -201,8 +212,17 @@ function Cards({ cards, extra }: { cards: Card[]; extra: Extra }) {
 						threads={extra.threads}
 						since={extra.since}
 						sinceInterdiff={
-							extra.since === undefined ? undefined : "unavailable"
+							extra.since === undefined
+								? undefined
+								: extra.interdiff
+									? "available"
+									: "unavailable"
 						}
+						sincePart={c.sincePart}
+						sinceCount={c.sinceCount}
+						sinceParts={extra.sinceParts}
+						sinceAfter={extra.sinceParts && (() => extra.sinceParts ?? [])}
+						sincePieces={extra.sincePieces}
 					/>
 				))}
 			<SyncNotices />
@@ -900,6 +920,113 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		}
 	});
 
+	it("a since page's cards (CAR-538): a thread shows on the card that draws its line, never behind another's fold row; each closed count is what it shows open; the header counts the part's lines", async () => {
+		const withBase = (l: DiffLine): DiffLine =>
+			l.kind === "del" && l.oldNo !== undefined ? { ...l, baseNo: l.oldNo } : l;
+		const sincePieces: SincePiece[] = [
+			{
+				hunk: 0,
+				line: 1,
+				key: "c1",
+				owns: [[0, 2]],
+				old: [[3, 4]],
+				new: [[3, 4]],
+			},
+			{
+				hunk: 0,
+				line: 4,
+				key: "c2",
+				owns: [[0, 2]],
+				old: [[5, 6]],
+				new: [[5, 6]],
+			},
+			{ hunk: 1, line: 1, key: "c3", owns: [[0, 1]], old: [], new: [[21, 22]] },
+		];
+		const sinceHunks: FileHunks = {
+			...threeHunks,
+			hunks: threeHunks.hunks.map((h) => ({
+				...h,
+				lines: h.lines.map(withBase),
+			})),
+			pieces: sincePieces,
+		};
+		const sincePart = (
+			chapter: string,
+			key: string,
+			owns: LineRanges,
+		): SincePart => ({
+			chapter,
+			index: 0,
+			path: "src/a.ts",
+			pieces: [{ key, owns }],
+			whole: [],
+			rests: [],
+			units: [
+				{
+					index: 0,
+					path: "src/a.ts",
+					kind: "reworked",
+					lines: 2,
+					state: "unreviewed",
+					open: 2,
+					cluster: key,
+				},
+			],
+		});
+		const SA = sincePart("A", "c1", [[0, 2]]);
+		const SB = sincePart("B", "c2", [[0, 2]]);
+		const SU = sincePart(UNPLACED, "c3", [[0, 1]]);
+		const sinceThreads: DiffThreads = {
+			...threads,
+			threads: [thread("TA", 3), thread("TB", 5), thread("TU", 21)],
+		};
+		const { queryClient, user } = setup(
+			fileOf([c1, c2, c3], { additions: 9, deletions: 9 }),
+			[
+				{
+					card: "A",
+					sincePart: SA,
+					sinceCount: { additions: 3, deletions: 4 },
+				},
+				{ card: "B", sincePart: SB },
+				{ card: "U", sincePart: SU },
+			],
+			{
+				threads: sinceThreads,
+				since: 1,
+				interdiff: true,
+				sinceParts: [SA, SB, SU],
+				sincePieces,
+			},
+			{ hunks: sinceHunks },
+		);
+		await act(async () => {
+			queryClient.setQueryData(hunksQuery("r1", 0, 1).queryKey, sinceHunks);
+		});
+		// A's header counts its part's lines, not the file's.
+		const count = inCard("A").getByTestId("change-count");
+		expect(count).toHaveTextContent("+3");
+		expect(count).toHaveTextContent("4");
+		expect(count).not.toHaveTextContent("9");
+		// Closed, once the hunks are in: each card counts its own thread.
+		await waitFor(() => expect(headerCount("U")).toBe(1));
+		expect(headerCount("A")).toBe(1);
+		expect(headerCount("B")).toBe(1);
+		for (const card of ["A", "B", "U"]) {
+			await user.click(
+				inCard(card).getByRole("button", { name: "Expand file" }),
+			);
+		}
+		await waitFor(() => expect(onLine("A", 3)).toBe(true));
+		await waitFor(() => expect(onLine("B", 5)).toBe(true));
+		await waitFor(() => expect(onLine("U", 21)).toBe(true));
+		expect(onLine("A", 5)).toBe(false);
+		expect(onLine("A", 21)).toBe(false);
+		expect(onLine("B", 3)).toBe(false);
+		expect(onLine("U", 3)).toBe(false);
+		expect(onLine("U", 5)).toBe(false);
+	});
+
 	it("before the hunks are in, a thread anchored on another commit counts on every card", async () => {
 		const earlier = "e".repeat(40);
 		const outdated = {
@@ -956,5 +1083,141 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		// The review thread counts as it does without a part (one more than the head's).
 		expect(headerCount("A")).toBe(3 + (headerCount("B") - 4));
 		expect(headerCount("U")).toBe(headerCount("B"));
+	});
+});
+
+describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
+	beforeEach(() => {
+		setShowInvisibles(false);
+		clock = 1000;
+		vi.spyOn(performance, "now").mockImplementation(() => clock);
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		localStorage.clear();
+		ignoreWhitespace.reset();
+		resetShowInvisibles();
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	/** The cut cluster's one since piece: A holds its removed half, B its added half. */
+	const piece: SincePiece = {
+		hunk: 0,
+		line: 1,
+		key: "cut",
+		owns: [[0, 4]],
+		old: [[5, 7]],
+		new: [[5, 7]],
+	};
+	const sincePart = (chapter: string, owns: LineRanges): SincePart => ({
+		chapter,
+		index: 0,
+		path: "src/a.ts",
+		pieces: [{ key: "cut", owns }],
+		whole: [],
+		rests: [],
+		units: [
+			{
+				index: 0,
+				path: "src/a.ts",
+				kind: "reworked",
+				lines: 4,
+				state: "unreviewed",
+				open: 0,
+				cluster: "cut",
+			},
+		],
+	});
+	const SA = sincePart("A", [[0, 2]]);
+	const SB = sincePart("B", [[2, 4]]);
+	const cards = [
+		{ card: "A", sincePart: SA },
+		{ card: "B", sincePart: SB },
+	];
+	const button = (card: string, name: string) =>
+		inCard(card).getByRole("button", { name });
+
+	it("without an interdiff the card draws no line: its bulk marks are off", () => {
+		setup(fileOf([cut()]), cards, { since: 1, sinceParts: [SA, SB] });
+		for (const card of ["A", "B"]) {
+			expect(button(card, "Mark remaining reviewed")).toBeDisabled();
+			expect(button(card, "Cross off file")).toBeDisabled();
+			// Its lines are unread: never "nothing to read" (review T5, 3).
+			for (const name of ["Mark remaining reviewed", "Cross off file"])
+				expect(button(card, name)).not.toHaveAccessibleDescription(
+					"Nothing to read since PS1",
+				);
+		}
+	});
+
+	it("without an interdiff a card's marked share offers no reset either, mixed or finished", () => {
+		setup(
+			fileOf([cut({ crossedLines: [[0, 2]], reviewedLines: [[2, 4]] })]),
+			cards,
+			{ since: 1, sinceParts: [SA, SB] },
+		);
+		const off = () => {
+			for (const card of ["A", "B"]) {
+				expect(
+					inCard(card).queryByRole("button", { name: "Undo cross-off" }),
+				).toBeNull();
+				expect(
+					inCard(card).queryByRole("button", { name: "Unmark reviewed" }),
+				).toBeNull();
+				expect(button(card, "Mark remaining reviewed")).toBeDisabled();
+				expect(button(card, "Cross off file")).toBeDisabled();
+			}
+		};
+		off();
+		cleanup();
+		setup(fileOf([cut({ state: "reviewed" })]), cards, {
+			since: 1,
+			sinceParts: [SA, SB],
+		});
+		off();
+	});
+
+	it("a Markdown file cut over two chapters shows the card's part as code", () => {
+		const md = fileOf([cut()], { path: "doc/a.md", markdownBlocks: true });
+		setup(md, cards, { since: 1, interdiff: true, sinceParts: [SA, SB] });
+		expect(cardEl("A")).toHaveAttribute("data-renderer", "text");
+		cleanup();
+		setup(md, [{ card: "A", sincePart: SA }], {
+			since: 1,
+			interdiff: true,
+			sinceParts: [SA],
+		});
+		expect(cardEl("A")).toHaveAttribute("data-renderer", "markdown");
+	});
+
+	it("with an interdiff the same card's bulk marks are on", () => {
+		setup(fileOf([cut()]), cards, {
+			since: 1,
+			interdiff: true,
+			sinceParts: [SA, SB],
+			sincePieces: [piece],
+		});
+		expect(button("A", "Mark remaining reviewed")).toBeEnabled();
+	});
+
+	it("a piece left mixed (A crossed off, B reviewed): each card can mark its share to agree, or undo it", async () => {
+		const { posts, user } = setup(
+			fileOf([cut({ crossedLines: [[0, 2]], reviewedLines: [[2, 4]] })]),
+			cards,
+			{ since: 1, interdiff: true, sinceParts: [SA, SB], sincePieces: [piece] },
+		);
+		// A: its cross-off is done, so it undoes; its review marks its share.
+		expect(button("A", "Undo cross-off")).toBeEnabled();
+		expect(button("A", "Mark remaining reviewed")).toBeEnabled();
+		// B: the reverse.
+		expect(button("B", "Unmark reviewed")).toBeEnabled();
+		expect(button("B", "Cross off file")).toBeEnabled();
+		tick();
+		await user.click(button("A", "Mark remaining reviewed"));
+		await waitFor(() => expect(posts()).toHaveLength(1));
+		// A's lines to reviewed; B's stay reviewed: the whole cluster agrees.
+		// Exactly that: no line range of B's sent under another state.
+		expect(posts()).toHaveLength(1);
+		expect(posts()[0]).toEqual([{ key: "cut", state: "reviewed" }]);
 	});
 });

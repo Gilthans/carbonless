@@ -54,6 +54,7 @@ import type {
 	Progress,
 	RereviewAnswer,
 	ReviewView,
+	SinceMark,
 } from "../../shared/types";
 import { countedUnits } from "../files/since";
 import type { Unit } from "../files/unit";
@@ -97,6 +98,18 @@ export interface SincePart {
 export interface SinceModel {
 	/** The file's parts: chapters in reading order, Unplaced last. */
 	partsOf(index: number): SincePart[];
+	/**
+	 * The file's parts placed again as `partsOf` places them, under these
+	 * clusters (the file's, marked) and since marks: in `partsOf`'s order,
+	 * so a part is at the same position. A card judges "finished after
+	 * these marks" by it (sinceRuns' sincePartFinishes): the very units the
+	 * bar and the strip count, never a rule of its own (principle 2).
+	 */
+	partsAfter(
+		index: number,
+		clusters: readonly ClusterView[],
+		marks: readonly SinceMark[] | undefined,
+	): SincePart[];
 	/**
 	 * What the chapter's page shows (a top-level chapter: its own, then
 	 * its subchapters'; a subchapter: its own; UNPLACED: Unplaced's), files
@@ -339,13 +352,21 @@ export function sinceModel(
 	const rankOf = (chapter: string) =>
 		chapter === UNPLACED ? Infinity : (order.rank.get(chapter) ?? Infinity);
 	const byRank = (a: string, b: string) => rankOf(a) - rankOf(b);
-	const marks = view.sinceMarks;
 	const since = answer.from;
 
 	const rests = answer.interdiff !== "available" ? "all" : "shown";
 	const clustersOf = (index: number) => viewFiles.get(index)?.clusters ?? [];
 
-	for (const file of answer.files) {
+	/**
+	 * One entry of the answer placed on the parts, under `clustersOf`'s
+	 * clusters and these since `marks`: the model's own placement, also
+	 * run again by `partsAfter` (a card's "after these marks").
+	 */
+	function placeFile(
+		file: RereviewAnswer["files"][number],
+		clustersOf: (index: number) => readonly ClusterView[],
+		marks: readonly SinceMark[] | undefined,
+	): { parts: SincePart[]; chaptersOf: string[][] } {
 		const path = file.path;
 		const holders = holdersOf(model.partsOf(file.index));
 		const firstOf = (key: string) => holders.get(key)?.[0]?.chapter ?? UNPLACED;
@@ -377,9 +398,6 @@ export function sinceModel(
 		const engine = new Map(file.clusters.map((c) => [c.key, c]));
 		const owned = new Map<string, LineRanges>();
 		const chaptersOf: string[][] = [];
-		const entries = ofPiece.get(file.index);
-		if (entries) entries.push(chaptersOf);
-		else ofPiece.set(file.index, [chaptersOf]);
 
 		pieces.forEach((p, k) => {
 			const unit = units[k] as SinceUnit;
@@ -536,9 +554,16 @@ export function sinceModel(
 			return minus(minus(all(c.lines), owned.get(c.key) ?? []), still);
 		}
 
+		return { parts: [...mine.values()], chaptersOf };
+	}
+	for (const file of answer.files) {
+		const { parts, chaptersOf } = placeFile(file, clustersOf, view.sinceMarks);
+		const entries = ofPiece.get(file.index);
+		if (entries) entries.push(chaptersOf);
+		else ofPiece.set(file.index, [chaptersOf]);
 		const placed = byFile.get(file.index);
-		if (placed) placed.push(...mine.values());
-		else byFile.set(file.index, [...mine.values()]);
+		if (placed) placed.push(...parts);
+		else byFile.set(file.index, parts);
 	}
 
 	// Sorted once per model: every read below is a lookup.
@@ -593,6 +618,12 @@ export function sinceModel(
 
 	return {
 		partsOf: (index) => fileParts.get(index) ?? [],
+		partsAfter(index, clusters, marks) {
+			const list = answer.files
+				.filter((f) => f.index === index)
+				.flatMap((f) => placeFile(f, () => clusters, marks).parts);
+			return list.sort((a, b) => byRank(a.chapter, b.chapter));
+		},
 		parts,
 		progress(chapter, _unit, ignoreWs) {
 			const key = `${ignoreWs ? 1 : 0}${chapter}`;

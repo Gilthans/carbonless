@@ -645,6 +645,24 @@ checks that each changed line git reports is on exactly one page, under
 a box, unreviewed, with the server's count unchanged; with the switch
 off the page is All as with no ref.
 
+**The since view holds to the same rule.** Every line of what changed
+since an earlier patch set is on exactly one chapter's page or on
+Unplaced, and on All. A since line goes with the chapter that holds its
+rows on the head; a change the push took back (no row on the head) with
+the chapter its rows had in the compared patch set, by the answer's
+`was`; anything else is Unplaced. The compared split and `was` are as
+untrusted as the viewed split: a forged one can move a line between
+chapters and Unplaced, never out of the view. A card's bulk mark covers only the lines it draws: without an
+interdiff a card draws none, so its marks are off. Missing data (a
+compared split that can't be read, no interdiff) never reads "nothing
+new". Tests: `src/web/chapters/sinceModel.property.test.ts` (for any
+split, compared split and answer, forged ones included, every since
+piece is placed once and the pages add up to the since view) and the
+invariant spec's "a forged split can't hide a since line" (forged
+viewed and compared splits and `was`, a rebased and a merged-base push:
+each page walked against git's since rows). Without an interdiff:
+`sinceModel.test.ts` and `FileDiff.part.test.tsx`, units only.
+
 ## A chapter's page marks only what it shows
 
 A chapter's page shows part of the PR: some files whole, others cut,

@@ -563,6 +563,16 @@ Presets apply only on carbonless's own playground repos, and on repos you
 list as `presets.repos` in your config: on any other repo the marker is
 ignored.
 
+## Why is a line under Unplaced in the chapters?
+
+A split names the lines each chapter holds; every changed line no
+chapter holds is on **Unplaced**, so nothing is left out of the review.
+After a push, the new lines the split can't place for sure wait there
+(a new file, a new function at a chapter's edge) until the agent places
+them. In the since view a change the push took back goes with the
+chapter it had in the earlier patch set; when no chapter held it there,
+it is on Unplaced too.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding

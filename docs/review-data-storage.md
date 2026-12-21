@@ -1936,6 +1936,19 @@ session's head: on a head that is no patch set it answers what the page
 does (the carry with `head.patchset: null` and `split.computed`), or the
 same error.
 
+A leaf the push emptied (it held rows when the patch set before ended,
+none as the carry left this one) is `emptied` in the page's read, also
+on `?patchset=` and `?head=`: computed on read, never stored. Never on
+PS1, a parent, or a chapter this patch set's own events emptied.
+
+The since view places a change the push took back by the compared
+patch set's split: each `gone` cluster of the re-review answer
+(`GET /api/r/:id/rereview`) carries `was`, its rows in that patch set's
+own diff against its base, numbered as a chapter's `FileHold` (half-open,
+1-based; a side with no lines is the empty range where the cluster sits;
+file-level: old `[0, 1]`) with the file's path there. It is computed by
+the engine, never stored.
+
 **What a review read says:** every `ReviewView` (the review, a patch
 set, a head, and each write's answer) carries `chapters`: `{ rev, split,
 splitting? }`, read for the snapshot that answer is about. `rev` is the

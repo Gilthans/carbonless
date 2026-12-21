@@ -34,7 +34,7 @@ export function piecesFiles(reviewed: readonly string[] = []): FileView[] {
 	];
 }
 
-function piecesChapters(
+export function piecesChapters(
 	extra: { ch1?: Partial<PageChapter>; hold?: "all" } = {},
 ): PageChapter[] {
 	return [

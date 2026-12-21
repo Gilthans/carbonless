@@ -72,14 +72,28 @@ import { findChapter } from "../chapters/names";
 import { pageCards } from "../chapters/pageCards";
 import {
 	afterFinish,
+	afterSinceFinish,
 	arrivalCard,
 	footNext,
 	pageProgress,
 	partLeft,
+	sinceCardsShown,
+	sinceChapterLeftOut,
+	sinceFootNext,
+	sinceNextUnread,
+	sinceOutlineSections,
+	sincePartLeft,
 } from "../chapters/pageView";
 import type { RunStart } from "../chapters/partRuns";
-import { Strip } from "../chapters/Strip";
-import { useChapters } from "../chapters/useChapters";
+import {
+	ComparedFailed,
+	Strip,
+	sinceRows,
+	sinceSectionLook,
+} from "../chapters/Strip";
+import { sinceCards } from "../chapters/sinceCards";
+import type { SincePart } from "../chapters/sinceModel";
+import { chaptersSince, useChapters } from "../chapters/useChapters";
 import { usePage } from "../chapters/usePage";
 import { UNDO_ARM_MS } from "../confirmArm";
 import { usePublishUsedInSource } from "../glossary/usedIn/source";
@@ -779,6 +793,21 @@ function placementsTo(
 		: { head: viewing.oid };
 }
 
+/**
+ * The viewed patch set's number (CAR-538, "PS3 removed its lines"): a
+ * head that is no patch set yet is the next one.
+ */
+function viewedNumber(
+	viewing: Comparison["viewing"],
+	session: SessionInfo | undefined,
+): number {
+	const patchsets = session?.patchsets ?? [];
+	if (viewing?.kind === "patchset") return viewing.number;
+	const oid = viewing?.kind === "head" ? viewing.oid : undefined;
+	const named = patchsets.find((p) => p.head === oid);
+	return named?.number ?? (patchsets.at(-1)?.number ?? 0) + 1;
+}
+
 /** The commit the comparison views: a patch set's head, or the head itself. */
 function viewedHeadOf(
 	comparison: Comparison,
@@ -1096,15 +1125,54 @@ export function FilesPage() {
 	const chapters = useChapters({
 		target: comparison.target,
 		data,
-		since: sinceView.since !== null,
+		since: chaptersSince(sinceView, viewedNumber(comparison.viewing, session)),
 	});
 	// With the switch off the address's chapter is neither read nor written.
 	const choice = usePage(chapters, active && chapters.kind !== "off");
-	const model = chapters.kind === "ready" ? chapters.model : null;
-	// A chapter named while its split is on its way: the page waits (a
-	// skeleton), never All's files nor an empty page (principle 8).
-	const pageWaits = choice.page !== null && model === null;
+	// The since view (CAR-538): a chapter's page is its since page
+	// (sincePage), what is new in it since the compared patch set; `model`
+	// and `page` stay the full diff's.
+	// A since view the engine is never asked for shows the full diff, and so
+	// does the strip.
+	const inSince = sinceView.since !== null && sinceView.asked;
+	const model = chapters.kind === "ready" && !inSince ? chapters.model : null;
+	const readyModel = chapters.kind === "ready" ? chapters.model : undefined;
+	const readySince = chapters.kind === "ready" ? chapters.since : undefined;
+	// useChapters gives `sinceAt` anew each render: its numbers are the inputs.
+	const atFrom = chapters.kind === "ready" ? chapters.sinceAt?.from : undefined;
+	const atTo = chapters.kind === "ready" ? chapters.sinceAt?.to : undefined;
+	const comparedRetry =
+		chapters.kind === "ready" ? chapters.comparedFailed : undefined;
+	// The since page the compared split's failure showed on: once a Retry
+	// lands with something new, its row's slot stays, so the cards under
+	// it don't move (principle 8).
+	const failedOn = useRef<string | null>(null);
+	const sinceChapters = useMemo(
+		() =>
+			inSince && readyModel && readySince
+				? {
+						model: readyModel,
+						since: readySince,
+						at:
+							atFrom === undefined || atTo === undefined
+								? undefined
+								: { from: atFrom, to: atTo },
+					}
+				: null,
+		[inSince, readyModel, readySince, atFrom, atTo],
+	);
+	// A chapter named while its split (in the since view: the answer, the
+	// compared split) is on its way: the page waits (a skeleton), never
+	// All's files nor an empty page (principle 8).
+	const pageWaits =
+		choice.page !== null &&
+		(inSince
+			? sinceChapters === null && chapters.kind === "loading"
+			: model === null);
 	const page = model ? choice.page : null;
+	const sincePage = sinceChapters ? choice.page : null;
+	/** The chapter page shown, the full diff's or the since view's. */
+	const onPage = page ?? sincePage;
 	const hunksCache = useQueryClient();
 	const pageView = useMemo(
 		() =>
@@ -1120,7 +1188,39 @@ export function FilesPage() {
 				: null,
 		[model, page, data, hunksCache],
 	);
-	const cards: PageCards = pageView ?? ONE_CARD_PER_FILE;
+	// A chapter's since page (CAR-538): one card per since part, as a
+	// chapter's page has one per part; gone files after the tree's.
+	const sinceFrom = sinceView.since ?? undefined;
+	const sinceView0 = useMemo(() => {
+		if (!sinceChapters || sincePage === null || !data) return null;
+		const sm = sinceChapters.since;
+		const byIndex = new Map(data.files.map((f) => [f.index, f]));
+		return sinceCards({
+			parts: sm.parts(sincePage),
+			files: new Set(byIndex.keys()),
+			partsOf: (index) => sm.partsOf(index),
+			clustersOf: (index) => byIndex.get(index)?.clusters ?? [],
+			hunksOf: (index) =>
+				hunksCache.getQueryData(
+					hunksQuery(data.revision, index, sinceFrom).queryKey,
+				),
+		});
+	}, [sinceChapters, sincePage, data, hunksCache, sinceFrom]);
+	const cards: PageCards = pageView ?? sinceView0 ?? ONE_CARD_PER_FILE;
+	// A since page's folded sections, by page and section (unfolded at first).
+	const [sinceFolds, setSinceFolds] = useState<ReadonlySet<string>>(
+		() => new Set(),
+	);
+	const sinceFoldKey = (section: string) => `${sincePage ?? ""}\n${section}`;
+	const sinceFolded = (section: string) =>
+		sinceFolds.has(sinceFoldKey(section));
+	const foldSince = (section: string) =>
+		setSinceFolds((f) => {
+			const next = new Set(f);
+			const key = sinceFoldKey(section);
+			if (!next.delete(key)) next.add(key);
+			return next;
+		});
 	// A section's fold, per page: as the chapter starts (a closed one
 	// folded) until the reviewer folds or unfolds it; not kept across a reload.
 	const [folds, setFolds] = useState<{
@@ -1338,6 +1438,12 @@ export function FilesPage() {
 	const footLeft = useMemo(
 		() => (readOnly ? () => true : left),
 		[readOnly, left],
+	);
+	/** Whether a since part has something left, as the since bar counts (CAR-538). */
+	const sinceLeft = useMemo(() => sincePartLeft(ignoreWs), [ignoreWs]);
+	const footSinceLeft = useMemo(
+		() => (readOnly ? () => true : sinceLeft),
+		[readOnly, sinceLeft],
 	);
 	const invisibles = showInvisibles.use();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each setting switch.
@@ -1576,6 +1682,31 @@ export function FilesPage() {
 			if (path !== undefined) choice.go(null, { landing: { path } });
 		}
 	};
+	/**
+	 * A chapter's since page's move-on (finished), once the mark that
+	 * finished `card` is laid over the review: its other cards judged by
+	 * their parts after the mark, not before.
+	 */
+	const [sinceWalk, setSinceWalk] = useState<{ card: CardId } | null>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once per walk asked for, on the render that has its mark.
+	useEffect(() => {
+		const walk = sinceWalk;
+		if (!walk) return;
+		setSinceWalk(null);
+		if (!sinceShown || sincePage === null) return;
+		const next = afterSinceFinish(
+			sinceShown,
+			walk.card,
+			(c) =>
+				countedFileUnits(c.part.units, ignoreWs).units.some(
+					(u) => u.state === "unreviewed",
+				),
+			(section) => sinceFolded(section) || sinceFolded(sincePage),
+		);
+		if (next !== undefined) moveOnTo(next);
+		// Nothing left on the page: the foot comes into view, as step 2's.
+		else toTheEnd(walk.card, "files-chapter-foot");
+	}, [sinceWalk]);
 	/** The verdict a move-on brought into view ignores clicks until then. */
 	const [verdictGuard, setVerdictGuard] = useState<number | undefined>();
 	/**
@@ -1586,6 +1717,16 @@ export function FilesPage() {
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
 	const finished = (card: CardId) => {
+		// A chapter's since page walks its own cards too (CAR-538), each
+		// judged by its part's units as the bar counts them; with none left
+		// the foot comes into view.
+		// The walk waits for the mark to be taken (the next render, its
+		// pending state laid over the review), so a mark that reopens another
+		// card (a piece cut over two chapters) counts it left (sinceWalk).
+		if (sinceShown && sincePage !== null) {
+			setSinceWalk({ card });
+			return;
+		}
 		// A chapter's page walks its own cards (pageView.ts): the next one
 		// with something left, the foot after the last, nothing after a
 		// card of a section that starts folded.
@@ -1717,6 +1858,13 @@ export function FilesPage() {
 				: [],
 		[sinceView.since, sinceView.answer, data],
 	);
+	// A since page's cards as it draws and walks them: the files the list
+	// shows (the tree's, less what "needs eyes" hides), as a chapter's page
+	// does (shownCards), and the gone files after them.
+	const sinceShown = useMemo(() => {
+		if (!sinceView0) return null;
+		return sinceCardsShown(sinceView0.cards, files, gone);
+	}, [sinceView0, files, gone]);
 	// The since view's answer, with its gone files, is still on its way.
 	const sinceWaiting = sinceWaits(sinceView);
 	// The open gone file, by path: its number is its place after the
@@ -1866,7 +2014,7 @@ export function FilesPage() {
 		if (
 			waited &&
 			waited.seq === pendingSeq &&
-			waited.page !== page &&
+			waited.page !== onPage &&
 			namedNow !== waited.named &&
 			!(choice.gone && namedNow === undefined)
 		) {
@@ -1900,7 +2048,10 @@ export function FilesPage() {
 		// the file's hunks first, then the landing (each landing asks once,
 		// and waits while a read is out: a failed read answers the file's
 		// first card). A file the page shows nothing of needs none.
-		if (
+		// A since page's card follows the since view's hunks (CAR-538),
+		// read with its comparison, for any line.
+		const waitIndex = target.file?.index ?? target.gone?.index;
+		const hunksFirst =
 			page !== null &&
 			target.file &&
 			!search.moved &&
@@ -1911,20 +2062,28 @@ export function FilesPage() {
 				search.side === "LEFT" ? "old" : "new",
 				search.line,
 			) === undefined
-		) {
-			const query = hunksQuery(data.revision, target.file.index);
+				? hunksQuery(data.revision, target.file.index)
+				: sincePage !== null &&
+						waitIndex !== undefined &&
+						!search.moved &&
+						search.line !== undefined &&
+						cards.cardFor(waitIndex) !== undefined
+					? hunksQuery(data.revision, waitIndex, sinceFrom)
+					: null;
+		if (hunksFirst && waitIndex !== undefined) {
+			const query = hunksFirst;
 			const key = `${pendingSeq}:${JSON.stringify(query.queryKey)}`;
 			if (landingClient.getQueryData(query.queryKey) === undefined) {
 				if (hunksWait.current?.key !== key) {
 					hunksWait.current = {
 						seq: pendingSeq,
 						key,
-						page,
+						page: onPage,
 						named: parseFilesSearch(
 							router.latestLocation.search as Record<string, unknown>,
 						).chapter,
 					};
-					setHunksFor(target.file.index);
+					setHunksFor(waitIndex);
 					const again = () => setResolvedTick((n) => n + 1);
 					landingClient.fetchQuery(query).then(again, again);
 					return;
@@ -1975,7 +2134,11 @@ export function FilesPage() {
 		// A line the chapter's page doesn't show: All lands on it, in the
 		// link's place (Back returns to the page it left), a card it names
 		// with it.
-		if (page !== null && file && landedCard === undefined) {
+		if (
+			onPage !== null &&
+			(file || (sincePage !== null && goneFile)) &&
+			landedCard === undefined
+		) {
 			choice.go(null, {
 				landing: {
 					...address,
@@ -2069,10 +2232,17 @@ export function FilesPage() {
 	// page's first card the view goes to it. A landing wins. All's first
 	// showing is today's: nothing opens.
 	const arrivedAt = useRef<string | null>(null);
-	const pageKey = pageWaits || !data ? null : (page ?? "");
+	// A since page is a page of its own (CAR-538): turning the since view
+	// on from a chapter's page arrives there, as its address does.
+	const pageKey =
+		pageWaits || !data
+			? null
+			: sincePage !== null
+				? `since\n${sincePage}`
+				: (page ?? "");
 	// A subchapter's address arrives at its section (spec "Addresses and
 	// links"): the section's card under the bar, its first unread card open.
-	const arrivalSection = page !== null ? choice.section : null;
+	const arrivalSection = onPage !== null ? choice.section : null;
 	const arrivalKey =
 		pageKey === null || arrivalSection === null
 			? pageKey
@@ -2100,9 +2270,28 @@ export function FilesPage() {
 			shownCards && section !== null
 				? shownCards.filter((c) => c.section === section)
 				: shownCards;
+		// A since page (CAR-538): its first card with something new left,
+		// by its part's units, in a section not folded.
+		const sinceArriving =
+			!arriving && sinceShown
+				? sinceShown.filter((c) => section === null || c.section === section)
+				: null;
+		// The walk's fold test: the card's section and the top card.
+		const sinceFirst = sinceArriving?.find(
+			(c) =>
+				sinceLeft(c.part) &&
+				!sinceFolded(c.section) &&
+				(sincePage === null || !sinceFolded(sincePage)),
+		);
+		// Nothing left on the since page: nothing opens, the foot shows
+		// (as the walk ends).
+		const sinceDone =
+			sinceShown !== null && !sinceShown.some((c) => sinceLeft(c.part));
 		const target = arriving
 			? arrivalCard(arriving, data?.files ?? [], left, startsFoldedOf)
-			: null;
+			: sinceFirst
+				? { card: sinceFirst.id, first: sinceFirst === sinceShown?.[0] }
+				: null;
 		const picks = pickSeq.current;
 		let ran = false;
 		const frame = requestAnimationFrame(() => {
@@ -2118,7 +2307,20 @@ export function FilesPage() {
 				section === null
 					? null
 					: document.querySelector(`[data-section="${CSS.escape(section)}"]`);
-			if (sectionEl) {
+			const foot =
+				sinceDone && section === null
+					? document.getElementById("files-chapter-foot")
+					: null;
+			if (foot) {
+				window.scrollTo({
+					top:
+						foot.getBoundingClientRect().top +
+						window.scrollY -
+						appHeader -
+						barHeight -
+						VERDICT_GAP,
+				});
+			} else if (sectionEl) {
 				window.scrollTo({
 					top:
 						sectionEl.getBoundingClientRect().top +
@@ -2185,13 +2387,19 @@ export function FilesPage() {
 	});
 	// On a chapter's page Find searches the whole comparison and counts
 	// the hits the page's cards draw; the rest are elsewhere (CAR-537).
+	// A since page (CAR-538) counts the hits its cards draw, by their since
+	// parts (sinceCards: a removed line by its base row).
 	const findOnPage = useMemo(() => {
-		if (!pageView) return undefined;
-		const place = new Map(pageView.cards.map((c, i) => [c.id as string, i]));
+		const view = pageView ?? sinceView0;
+		if (!view) return undefined;
+		const hitOf = (h: HitPos) =>
+			sinceView0 && !pageView ? sinceView0.cardOfHit(h) : cardOfHit(view, h);
+		const place = new Map(view.cards.map((c, i) => [c.id as string, i]));
 		return {
-			shows: (h: HitPos) => cardOfHit(pageView, h) !== undefined,
+			hitOf,
+			shows: (h: HitPos) => hitOf(h) !== undefined,
 			rank: (h: HitPos) => {
-				const card = cardOfHit(pageView, h);
+				const card = hitOf(h);
 				return card === undefined
 					? Number.POSITIVE_INFINITY
 					: (place.get(card) ?? Number.POSITIVE_INFINITY);
@@ -2199,7 +2407,7 @@ export function FilesPage() {
 			placeOf: (card: CardId | null) =>
 				card === null ? null : (place.get(card) ?? null),
 		};
-	}, [pageView]);
+	}, [pageView, sinceView0]);
 	const find = useFind({
 		revision: data?.revision,
 		shows: findOnPage?.shows,
@@ -2225,8 +2433,10 @@ export function FilesPage() {
 		}
 		threadFocus.cancel();
 		stopMoveScroll();
+		const hitCard = (h: HitPos) =>
+			findOnPage ? findOnPage.hitOf(h) : cardOfHit(cards, h);
 		const hit = find.step(dir, (h) => {
-			const card = cardOfHit(cards, h);
+			const card = hitCard(h);
 			return (
 				card !== undefined &&
 				card === openCard &&
@@ -2235,13 +2445,20 @@ export function FilesPage() {
 		});
 		if (!hit) return;
 		// The page's steps reach only hits its cards draw (useFind's `shows`).
-		const card = cardOfHit(cards, hit);
+		const card = hitCard(hit);
 		if (card === undefined) {
 			// The hits were listed at the last render; a file's hunks landing
 			// since can leave a context hit no card of this page answers for.
 			// On a chapter's page All shows it (the caret is on it already).
-			if (pageView) findElsewhere();
+			if (pageView || sinceView0) findElsewhere();
 			return;
+		}
+		// A since page's folded section (or its top card's fold) opens.
+		const sinceSection = sinceView0?.cards.find((c) => c.id === card)?.section;
+		if (sinceSection !== undefined && sincePage !== null) {
+			if (sinceFolded(sinceSection)) foldSince(sinceSection);
+			if (sinceSection !== sincePage && sinceFolded(sincePage))
+				foldSince(sincePage);
 		}
 		// A hit in a folded section (a closed chapter starts folded) is the
 		// page's: its section unfolds, and the top card when that hides it.
@@ -2643,18 +2860,55 @@ export function FilesPage() {
 		at: RowPlace;
 	} | null>(null);
 	const threadAt = cursor?.pr === cursorKey ? cursor.at : null;
+	// A pick on a since page waits for its file's since hunks (CAR-538): a
+	// card is told by the lines it draws, never guessed before they are
+	// read. A later pick drops an earlier one's wait.
+	const jumpWait = useRef(0);
+	const jumpLatest = useRef<(row: PanelRow) => void>(() => {});
 	/** A row picked: its conversation's card, open and in view. */
 	const jumpTo = (row: PanelRow) => {
 		setCursor({ pr: cursorKey, at: placeOf(row) });
 		setMovedOn(null);
 		if (sheetOpen) setSheetOpen(false);
+		const seq = ++jumpWait.current;
+		const waitIndex =
+			sinceView0 && !pageView && data && row.line !== null
+				? focusWorld.fileOf(row.path)
+				: undefined;
+		if (
+			waitIndex !== undefined &&
+			data &&
+			sinceView0?.cardFor(waitIndex) !== undefined
+		) {
+			const query = hunksQuery(data.revision, waitIndex, sinceFrom);
+			if (hunksCache.getQueryData(query.queryKey) === undefined) {
+				setHunksFor(waitIndex);
+				const again = () => {
+					if (jumpWait.current !== seq) return;
+					setHunksFor((h) => (h === waitIndex ? null : h));
+					// The page as it is now: the read is in the cache.
+					jumpLatest.current(row);
+				};
+				hunksCache.fetchQuery(query).then(again, again);
+				return;
+			}
+		}
+		planJump(row);
+	};
+	/** A pick once what tells its card is known. */
+	const planJump = (row: PanelRow) => {
 		// Its file opens (as a pick does); the card opens wherever it is (a
 		// line, a hidden run, the file bubble, the lists after the files)
 		// and scrolls in (threadFocus). "Needs eyes" lets the file show
 		// again when it hid the card's file.
 		const plan = focusPlan(
 			row,
-			pageView ? { ...focusWorld, cardFor: pageView.cardFor } : focusWorld,
+			(pageView ?? sinceView0)
+				? {
+						...focusWorld,
+						cardFor: (pageView ?? sinceView0)?.cardFor,
+					}
+				: focusWorld,
 		);
 		threadFocus.cancel();
 		stopMoveScroll();
@@ -2682,6 +2936,7 @@ export function FilesPage() {
 			threadFocus.request({ ...plan.request, scope: comparisonKey });
 		}
 	};
+	jumpLatest.current = planJump;
 	/** j/k on the Threads tab: the next or previous row, as a click on it. */
 	const stepThreads = (dir: 1 | -1) => {
 		const to = stepRow(panelOrder(peopleRows, aiRows, sidebar), threadAt, dir);
@@ -2741,6 +2996,23 @@ export function FilesPage() {
 			unit={unit}
 			onPick={select}
 			folds={{ folded: foldedOf, toggle: foldSection }}
+			onSection={toSection}
+		/>
+	) : sinceChapters && sincePage !== null && data ? (
+		// A since page's (CAR-538): its sections and cards, by what is new.
+		<ChapterOutline
+			sections={sinceOutlineSections(
+				sinceChapters.model,
+				sinceChapters.since,
+				sincePage,
+				data.files,
+				unit,
+				ignoreWs,
+			)}
+			current={openCard ?? undefined}
+			unit={unit}
+			onPick={select}
+			folds={{ folded: sinceFolded, toggle: foldSince }}
 			onSection={toSection}
 		/>
 	) : undefined;
@@ -3097,6 +3369,15 @@ export function FilesPage() {
 	// And the review conversation's drawer's, from any tab (kept while hidden).
 	usePublishSendView(sendView);
 	// Chapters (CAR-537): the bar counts the page shown.
+	// A since page's bar leaves out its chapter's whitespace-only units
+	// alone, as its progress counts them (SinceModel.progress).
+	const sincePageLeftOut = useMemo(
+		() =>
+			sinceChapters && sincePage !== null
+				? sinceChapterLeftOut(sinceChapters.since.parts(sincePage), ignoreWs)
+				: undefined,
+		[sinceChapters, sincePage, ignoreWs],
+	);
 	const pageCount = useMemo(
 		() => (model && page !== null ? pageProgress(model, page, ignoreWs) : null),
 		[model, page, ignoreWs],
@@ -3104,6 +3385,14 @@ export function FilesPage() {
 	// The chapter list opens under what opened it: the chip, or the strip's
 	// list button (the foot's All chapters opens it under the chip).
 	const [listOpen, setListOpen] = useState<"chip" | "strip" | null>(null);
+	// The since view has no chapter list yet (its strip has no list button):
+	// a list open on the full diff closes when the view changes, never
+	// opening again by itself on the way back.
+	const [listIn, setListIn] = useState(inSince);
+	if (listIn !== inSince) {
+		setListIn(inSince);
+		setListOpen(null);
+	}
 	const openList = useCallback(() => setListOpen("chip"), []);
 	const openStripList = useCallback(() => setListOpen("strip"), []);
 	const { go } = choice;
@@ -3123,18 +3412,20 @@ export function FilesPage() {
 			return fn;
 		};
 	}, [model]);
+	// The since page's rows name chapters too (CAR-538): the viewed split's.
+	const namesModel = model ?? sinceChapters?.model ?? null;
 	const chapterLabel = useMemo(
 		() =>
-			model
+			namesModel
 				? (chapter: string) => {
-						const c = findChapter(model, chapter);
+						const c = findChapter(namesModel, chapter);
 						if (!c) return { title: "Unplaced" };
 						return c.number
 							? { number: c.number, title: c.title }
 							: { title: c.title };
 					}
 				: undefined,
-		[model],
+		[namesModel],
 	);
 	// A row that names a chapter (lines elsewhere, a run's chip): that
 	// chapter's page, landing on the run's first line in the file.
@@ -3144,7 +3435,7 @@ export function FilesPage() {
 			let fn = made.get(path);
 			if (!fn) {
 				fn = (chapter, first) => {
-					const to = model?.pageOf(chapter);
+					const to = namesModel?.pageOf(chapter);
 					if (to === undefined) return;
 					go(to, {
 						...(to === chapter ? {} : { section: chapter }),
@@ -3155,14 +3446,30 @@ export function FilesPage() {
 			}
 			return fn;
 		};
-	}, [model, go]);
+	}, [namesModel, go]);
 	// The section on screen, for the list's dot.
 	const here =
 		current === null
 			? null
 			: (pageView?.cards.find((c) => c.id === current)?.section ?? null);
+	/**
+	 * A since page's card's +n −m: its chapter's part of the file in the
+	 * viewed split (step 2's count); none (the file's) when it has none.
+	 */
+	const sinceCountOf = (index: number, sincePart: SincePart | undefined) => {
+		if (!sincePart || !sinceChapters) return undefined;
+		const p = sinceChapters.model
+			.partsOf(index)
+			.find((x) => x.chapter === sincePart.chapter);
+		return p ? { additions: p.added, deletions: p.removed } : undefined;
+	};
 	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
-	const fileDiffOf = (file: FileView, card: CardId, part: FilePart | null) =>
+	const fileDiffOf = (
+		file: FileView,
+		card: CardId,
+		part: FilePart | null,
+		sincePart?: SincePart,
+	) =>
 		data && (
 			<FileDiff
 				// A new snapshot can reuse an index for another file.
@@ -3170,6 +3477,22 @@ export function FilesPage() {
 				file={file}
 				card={card}
 				part={part ?? undefined}
+				sincePart={sincePart}
+				sinceParts={
+					sincePart ? sinceChapters?.since.partsOf(file.index) : undefined
+				}
+				sinceAfter={
+					sincePart && sinceChapters
+						? (clusters, marks) =>
+								sinceChapters.since.partsAfter(file.index, clusters, marks)
+						: undefined
+				}
+				sinceCount={sinceCountOf(file.index, sincePart)}
+				sinceChaptersOf={
+					sinceChapters && !sincePart
+						? (k) => sinceChapters.since.chapterOfPiece(file.index, k)
+						: undefined
+				}
 				// A part, or on All a file cut between chapters (its run chips).
 				chapterOf={
 					part || (model && model.partsOf(file.index).length > 1)
@@ -3192,6 +3515,23 @@ export function FilesPage() {
 								})
 							}
 							unit={unit}
+						/>
+					) : sinceChapters && !sincePart ? (
+						// All in the since view (CAR-538): the chapters of what is
+						// new in the file, each opening its since page.
+						<FileChapterChips
+							index={file.index}
+							part={null}
+							model={sinceChapters.model}
+							since={sinceChapters.since}
+							onPage={(to, section) =>
+								go(to, {
+									...(section ? { section } : {}),
+									landing: { path: file.path },
+								})
+							}
+							unit={unit}
+							ignoreWs={ignoreWs}
 						/>
 					) : undefined
 				}
@@ -3228,15 +3568,69 @@ export function FilesPage() {
 					// The since view counts its units: none here is
 					// nothing to read, never the snapshot's numbers.
 					sinceAnswer
-						? unitsFile(file, unitsByFile.get(file.index)?.units ?? [])
+						? unitsFile(
+								file,
+								sincePart
+									? countedFileUnits(sincePart.units, ignoreWs).units
+									: (unitsByFile.get(file.index)?.units ?? []),
+							)
 						: undefined
 				}
 				countedLeftOut={
-					sinceAnswer ? (unitsByFile.get(file.index)?.leftOut ?? 0) : undefined
+					sinceAnswer
+						? sincePart
+							? countedFileUnits(sincePart.units, ignoreWs).leftOut
+							: (unitsByFile.get(file.index)?.leftOut ?? 0)
+						: undefined
 				}
 				readOnly={readOnly}
 				pathFind={find.pathOf(file.index)}
 				find={find.diffOf(file.index)}
+			/>
+		);
+	/** A gone file's card (a file only the compared patch set had): on All, and on its chapter's since page. */
+	const goneFileOf = (
+		file: (typeof gone)[number],
+		card: CardId,
+		sincePart?: SincePart,
+	) =>
+		data && (
+			<GoneFile
+				key={`${data.revision}:gone:${card}`}
+				index={file.index}
+				card={card}
+				landing={landing?.card === card ? landing : undefined}
+				path={file.path}
+				revision={data.revision}
+				since={since as number}
+				info={byFile?.get(file.index)}
+				sinceMarks={data.sinceMarks}
+				pieces={file.pieces}
+				readOnly={readOnly}
+				files={data.files}
+				expanded={open === keyOf(card)}
+				onExpandedChange={(expanded) => toggleFile(card, expanded)}
+				pathFind={find.pathOf(file.index)}
+				find={find.diffOf(file.index)}
+				onFinished={() => finished(card)}
+				unitsFinish={unitsFinishOf(card, file.index, file.path)}
+				ignoreMarksUntil={
+					movedOn?.key === keyOf(card) ? movedOn.until : undefined
+				}
+				threads={threads}
+				headSure={headSure}
+				sincePart={sincePart}
+				sinceParts={
+					sincePart ? sinceChapters?.since.partsOf(file.index) : undefined
+				}
+				sinceAfter={
+					sincePart && sinceChapters
+						? (clusters, marks) =>
+								sinceChapters.since.partsAfter(file.index, clusters, marks)
+						: undefined
+				}
+				chapterLabel={sincePart ? chapterLabel : undefined}
+				onChapter={sincePart ? onChapterOf(file.path) : undefined}
 			/>
 		);
 	/** The head a split's text was written on, when that isn't the patch set shown. */
@@ -3286,7 +3680,8 @@ export function FilesPage() {
 	const sections = model && page !== null ? pageSections(model, page) : [];
 	// The top card counts the whole page (its size, as its progress).
 	const pageParts = model && page !== null ? partsOfPage(model, page) : [];
-	const chapterList = model && (
+	const listAt = sinceChapters?.at;
+	const chapterList = model ? (
 		<ChapterList
 			model={model}
 			page={page}
@@ -3295,6 +3690,40 @@ export function FilesPage() {
 			onPage={(to, section) => go(to, section ? { section } : {})}
 			onClose={() => setListOpen(null)}
 		/>
+	) : (
+		// The since view (CAR-538): the rows count by the since model, with
+		// the strip's states; a row opens that chapter's since page.
+		sinceChapters &&
+		listAt && (
+			<ChapterList
+				model={sinceChapters.model}
+				page={choice.page}
+				here={null}
+				unit={unit}
+				onPage={(to) => choice.go(to)}
+				onClose={() => setListOpen(null)}
+				since={{
+					rows: sinceRows(
+						sinceChapters.model,
+						sinceChapters.since,
+						listAt,
+						unit,
+						ignoreWs,
+						comparedRetry !== undefined,
+					),
+					all: viewProgress ?? sinceChapters.model.all,
+					sectionOf: (section) =>
+						sinceSectionLook(
+							section,
+							sinceChapters.since,
+							listAt,
+							unit,
+							ignoreWs,
+							comparedRetry !== undefined,
+						),
+				}}
+			/>
+		)
 	);
 	const pageBody = pageWaits ? (
 		<section
@@ -3346,6 +3775,156 @@ export function FilesPage() {
 			</div>
 		</>
 	) : null;
+	// A chapter's since page (CAR-538): the chapter's card, then what is new
+	// in it ("new": a card per since part, its subchapters' under their
+	// own cards), or the line that says there is nothing ("none"), or that
+	// the push emptied it ("emptied"; its removed pieces are its cards).
+	const sinceBody =
+		sinceChapters && sincePage !== null && sinceView0 && data
+			? (() => {
+					const { since: sm, model: split, at } = sinceChapters;
+					// Emptied by the push, whatever it has left to read: its
+					// removed pieces are its cards, under the line that says so.
+					const state = sm.emptied(sincePage) ? "emptied" : sm.state(sincePage);
+					const chapterOf = (sid: string) =>
+						sid === UNPLACED ? null : (findChapter(split, sid) ?? null);
+					const fullParts = (sid: string): readonly FilePart[] =>
+						sid === sincePage
+							? partsOfPage(split, sincePage)
+							: (pageSections(split, sincePage).find((x) => x.id === sid)
+									?.parts ?? []);
+					const card = (sid: string, sub: boolean) => (
+						<ChapterCard
+							key={`card:${sid}`}
+							chapter={chapterOf(sid)}
+							size={cardSize(fullParts(sid), data.files)}
+							progress={sm.progress(sid, unit, ignoreWs)}
+							unit={unit}
+							folded={sinceFolded(sid)}
+							onFold={() => foldSince(sid)}
+							commit={textCommit(chapterOf(sid)?.intro.patchset)}
+							sub={sub}
+						/>
+					);
+					const shownCards = sinceShown ?? [];
+					const rows: ReactNode[] = [card(sincePage, false)];
+					if (!sinceFolded(sincePage)) {
+						// The compared split couldn't be read: what the page
+						// would say of it ("nothing new", its gone pieces) rests on
+						// missing data, so it says that instead, as the strip does.
+						if (comparedRetry && at) {
+							rows.push(
+								<p
+									key="since-compared-failed"
+									data-testid="chapter-since-compared-failed"
+									className="flex flex-wrap items-center gap-x-1 px-1"
+								>
+									<ComparedFailed
+										from={at.from}
+										testId="chapter-since-compared-failed-icon"
+									/>
+									<button
+										type="button"
+										onClick={comparedRetry}
+										aria-label={`Retry PS${at.from}'s chapters`}
+										className="h-10 shrink-0 rounded-md px-3 text-sm font-medium text-link hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+									>
+										Retry
+									</button>
+								</p>,
+							);
+						}
+						if (comparedRetry) failedOn.current = sincePage;
+						else if (failedOn.current !== sincePage) failedOn.current = null;
+						if (
+							!comparedRetry &&
+							state === "new" &&
+							failedOn.current === sincePage
+						) {
+							rows.push(
+								<div
+									key="since-compared-failed"
+									aria-hidden
+									data-testid="chapter-since-failed-slot"
+									className="h-10"
+								/>,
+							);
+						}
+						if (state === "emptied" || (state === "none" && !comparedRetry)) {
+							rows.push(
+								<p
+									key="since-none"
+									data-testid="chapter-since-empty"
+									className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-sm text-ink-soft"
+								>
+									{state === "none" ? (
+										<>
+											<span>{`nothing new since PS${at?.from ?? ""}`}</span>
+											<button
+												type="button"
+												onClick={() =>
+													pickedComparison.setBase({ kind: "branch" })
+												}
+												className="inline-flex min-h-10 items-center rounded-md px-2 text-accent underline hover:bg-overlay focus-visible:outline-2"
+											>
+												Read the whole chapter
+											</button>
+										</>
+									) : (
+										<span>{`PS${at?.to ?? ""} removed its lines`}</span>
+									)}
+								</p>,
+							);
+						}
+						const carded = new Set([sincePage]);
+						for (const c of shownCards) {
+							const section = c.part.chapter;
+							if (!carded.has(section)) {
+								carded.add(section);
+								rows.push(card(section, true));
+							}
+							if (sinceFolded(section)) continue;
+							if (c.gone) {
+								const g = gone.find((x) => x.index === c.index);
+								if (g) rows.push(goneFileOf(g, c.id, c.part));
+								continue;
+							}
+							const file = data.files.find((f) => f.index === c.index);
+							if (file) rows.push(fileDiffOf(file, c.id, null, c.part));
+						}
+					}
+					// The foot (step 2's): Next by what is new in each chapter.
+					const nextPage = sinceNextUnread(
+						split,
+						sm,
+						sincePage,
+						footSinceLeft,
+						readOnly,
+					);
+					return (
+						<section
+							aria-label="Chapter, since"
+							data-testid="chapter-since-page"
+							data-state={state}
+							className="space-y-3"
+						>
+							{rows}
+							<div id="files-chapter-foot">
+								<ChapterFoot
+									next={sinceFootNext(split, sm, nextPage, unit, ignoreWs)}
+									onNext={() => {
+										if (nextPage !== undefined) go(nextPage);
+										else
+											void navigate({ to: "/r/$id/verdict", params: { id } });
+									}}
+									onList={openList}
+									ignoreClicksUntil={verdictGuard}
+								/>
+							</div>
+						</section>
+					);
+				})()
+			: null;
 	return (
 		<PeopleProvider threads={allThreads}>
 			<PlacementProvider value={placementInfo}>
@@ -3392,7 +3971,9 @@ export function FilesPage() {
 												// FindSlot), pushing it down by its own height; sticks there
 												// (typing and stepping never move it), the stack under it.
 												// A phone's takes the header's place.
-												<FindFloat wide={choice.page !== null}>
+												// The page shown: a chapter's (or its skeleton, so the
+												// box keeps its width when it lands), never All.
+												<FindFloat wide={page !== null || pageWaits}>
 													<FindBar
 														term={find.state.term}
 														onTerm={findState.setTerm}
@@ -3421,27 +4002,41 @@ export function FilesPage() {
 											<div className="relative">
 												<Strip
 													state={chapters}
-													page={page}
+													page={inSince ? choice.page : page}
 													unit={unit}
 													onPage={(to) => choice.go(to)}
-													onList={openStripList}
-													onFullDiff={() =>
-														pickedComparison.setBase({ kind: "branch" })
+													onList={
+														inSince && !sinceChapters?.at
+															? undefined
+															: openStripList
 													}
+													all={viewProgress ?? undefined}
+													ignoreWs={ignoreWs}
 												/>
 												{listOpen === "strip" && chapterList}
 											</div>
 											<ProgressBar
 												ref={bar}
 												progress={
-													pageCount?.progress ?? viewProgress ?? data.progress
+													(sinceChapters && sincePage !== null
+														? sinceChapters.since.progress(
+																sincePage,
+																unit,
+																ignoreWs,
+															)
+														: undefined) ??
+													pageCount?.progress ??
+													viewProgress ??
+													data.progress
 												}
 												whitespaceLeftOut={
 													pageCount
 														? ignoreWs
 															? pageCount.leftOut
 															: undefined
-														: whitespaceLeftOut
+														: sinceChapters && sincePage !== null
+															? sincePageLeftOut
+															: whitespaceLeftOut
 												}
 												pending={progressPending || pageWaits}
 												instead={
@@ -3464,7 +4059,7 @@ export function FilesPage() {
 														>
 															{listOpen === "chip" && chapterList}
 														</ChapterChip>
-													) : chapters.kind === "loading" ? (
+													) : chapters.kind === "loading" && !inSince ? (
 														<span
 															role="status"
 															aria-busy="true"
@@ -3669,7 +4264,9 @@ export function FilesPage() {
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
-														{page === null && !pageWaits ? (
+														{page === null &&
+														sincePage === null &&
+														!pageWaits ? (
 															<>
 																{artSections && (
 																	<>
@@ -3755,45 +4352,7 @@ export function FilesPage() {
 																{gone.map((file) => {
 																	const card = cards.cardFor(file.index);
 																	if (card === undefined) return null;
-																	return (
-																		<GoneFile
-																			key={`${data.revision}:gone:${card}`}
-																			index={file.index}
-																			card={card}
-																			landing={
-																				landing?.card === card
-																					? landing
-																					: undefined
-																			}
-																			path={file.path}
-																			revision={data.revision}
-																			since={since as number}
-																			info={byFile?.get(file.index)}
-																			sinceMarks={data.sinceMarks}
-																			pieces={file.pieces}
-																			readOnly={readOnly}
-																			files={data.files}
-																			expanded={open === keyOf(card)}
-																			onExpandedChange={(expanded) =>
-																				toggleFile(card, expanded)
-																			}
-																			pathFind={find.pathOf(file.index)}
-																			find={find.diffOf(file.index)}
-																			onFinished={() => finished(card)}
-																			unitsFinish={unitsFinishOf(
-																				card,
-																				file.index,
-																				file.path,
-																			)}
-																			ignoreMarksUntil={
-																				movedOn?.key === keyOf(card)
-																					? movedOn.until
-																					: undefined
-																			}
-																			threads={threads}
-																			headSure={headSure}
-																		/>
-																	);
+																	return goneFileOf(file, card);
 																})}
 																{/* Threads whose file isn't in this comparison at all. */}
 																{notInComparison}
@@ -3805,7 +4364,7 @@ export function FilesPage() {
 																/>
 															</>
 														) : (
-															pageBody
+															(sinceBody ?? pageBody)
 														)}
 													</div>
 												</div>

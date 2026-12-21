@@ -19,7 +19,14 @@ import {
 	strip,
 	withOutline,
 } from "./chapters-ui";
-import { fileAction, marksReady, marksStored, progress } from "./files-ui";
+import {
+	clicksReady,
+	fileAction,
+	fileActionButton,
+	marksReady,
+	marksStored,
+	progress,
+} from "./files-ui";
 import { installClock, type Pr, reviewPage } from "./fixtures";
 
 /**
@@ -215,7 +222,12 @@ async function findCounts(page: Page, isMobile: boolean) {
  * Every row a page's cards show, each card opened in turn (a closed
  * view's folded sections unfolded first): `path oN` / `path nN`.
  */
-async function pageRows(page: Page, where: string) {
+async function pageRows(
+	page: Page,
+	where: string,
+	/** Cards of files with no such row are passed over (the since view's All lists them). */
+	paths?: ReadonlySet<string>,
+) {
 	const folded = page.locator(
 		'[data-testid="chapter-card"][data-folded="true"]',
 	);
@@ -232,6 +244,7 @@ async function pageRows(page: Page, where: string) {
 	for (let j = 0; j < n; j++) {
 		const c = cards(page).nth(j);
 		const path = (await c.getAttribute("aria-label")) ?? "";
+		if (paths && !paths.has(path)) continue;
 		const toggle = cardToggle(c);
 		await toggle.scrollIntoViewIfNeeded();
 		if ((await toggle.getAttribute("aria-expanded")) !== "true") {
@@ -974,8 +987,9 @@ test("a mark on a chapter's page marks only what it shows: Mark remaining on a c
 	// Core: Mark remaining on a.ts's card marks its line 3 alone.
 	await open(`chapter=${id("Core")}`);
 	const a = card(page, id("Core"), "src/a.ts");
-	if ((await cardToggle(a).getAttribute("aria-expanded")) !== "true")
-		await cardToggle(a).click();
+	// The page's arrival opens its first unread card: wait for it, never
+	// toggle it (a tap racing the open closes it).
+	await expect(cardToggle(a)).toHaveAttribute("aria-expanded", "true");
 	await marksReady(page, a);
 	await fileAction(a, "Mark remaining reviewed");
 	await expect(progress(page)).toHaveAttribute(
@@ -1009,7 +1023,8 @@ test("a mark on a chapter's page marks only what it shows: Mark remaining on a c
 		/\b2 \/ 3 lines/,
 	);
 	const cb = card(page, id("Core"), "src/b.ts");
-	await cardToggle(cb).click();
+	// The arrival opens it: Core's a.ts is read.
+	await expect(cardToggle(cb)).toHaveAttribute("aria-expanded", "true");
 	await expect(
 		cb.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).not.toBeChecked();
@@ -1172,4 +1187,783 @@ test("a split's words are text everywhere they show: the strip, the chip, the li
 		await page.evaluate(() => (window as { __pwned?: number }).__pwned),
 	).toBeUndefined();
 	expect(dialogs).toEqual([]);
+});
+
+/*
+ * The since view (CAR-538): whatever the viewed split, the compared patch
+ * set's split or the answer's `was` say, every line the since view's All
+ * draws is on exactly one page (a chapter's or Unplaced) and on All, the
+ * pages' counts add up to All's, and only marking every page reads
+ * complete. PS 1's split is the agent's; PS 2's (the head's, started by a
+ * mark on f.ts, which the push leaves alone) is committed by hand with
+ * the same ids, so a forged PS 1 set can't reach the viewed split.
+ */
+const SA = lines(20, "alpha");
+const SB = lines(20, "beta");
+const SD = lines(20, "delta");
+const SF = lines(5, "phi");
+const v = (ls: string[], at: Record<number, string>) =>
+	ls.map((l, i) => (at[i + 1] === undefined ? l : `${l} ${at[i + 1]}`));
+// PS 1: a.ts 3, 4 (one cluster, cut over Core and Rest) and 15; b.ts 5
+// and 15; c.ts new; d.ts 10; f.ts 2. a.ts, b.ts and c.ts read at PS 1.
+const SINCE_FIXTURE = {
+	base: {
+		"src/a.ts": text(SA),
+		"src/b.ts": text(SB),
+		"src/d.ts": text(SD),
+		"src/f.ts": text(SF),
+	},
+	files: [
+		{
+			message: "PS 1",
+			files: {
+				"src/a.ts": text(v(SA, { 3: "v1", 4: "v1", 15: "v1" })),
+				"src/b.ts": text(v(SB, { 5: "v1", 15: "v1" })),
+				"src/c.ts": text(lines(3, "gamma")),
+				"src/d.ts": text(v(SD, { 10: "v1" })),
+				"src/f.ts": text(v(SF, { 2: "v1" })),
+			},
+		},
+	],
+};
+/**
+ * The push: new lines in a chapter (a.ts 3 and 4 again, cut; a.ts 10);
+ * changes taken back (a.ts 15, b.ts 5: gone clusters, with `was`); a file
+ * removed whole (c.ts); removed lines beside a change that stays (d.ts
+ * 11, by 10); new lines no chapter holds (e.ts).
+ */
+const SINCE_PUSH = {
+	message: "the push",
+	files: {
+		"src/a.ts": text(v(SA, { 3: "v2", 4: "v2", 10: "v1" })),
+		"src/b.ts": text(v(SB, { 15: "v1" })),
+		"src/d.ts": text(v(SD, { 10: "v1" }).filter((_, i) => i !== 10)),
+		"src/e.ts": text(lines(2, "epsilon")),
+	},
+	delete: ["src/c.ts"],
+};
+const SINCE_READ = ["src/a.ts", "src/b.ts", "src/c.ts"];
+/** PS 1's split, by the agent (its tool's ranges are inclusive). */
+const SINCE_VALID: SplitChapter[] = [
+	{
+		title: "Core",
+		files: [
+			{ path: "src/b.ts", whole: true },
+			{ path: "src/a.ts", old: [[3, 3]], new: [[3, 3]] },
+		],
+	},
+	{
+		title: "Rest",
+		files: [
+			{ path: "src/a.ts", rest: true },
+			{ path: "src/c.ts", whole: true },
+			{ path: "src/d.ts", whole: true },
+			{ path: "src/f.ts", whole: true },
+		],
+	},
+];
+/** The head's diff rows, half-open, as a hold stores them. */
+const rows = (path: string, old: number[][], nu: number[][]): Json => ({
+	path,
+	...(old.length ? { old } : {}),
+	...(nu.length ? { new: nu } : {}),
+});
+
+/** `path oN` / `path nN` of git's diff between two commits, sorted. */
+function gitBetween(p: Pr, from: string, to: string): string[] {
+	const diff = execFileSync("git", ["diff", "-U0", "--no-color", from, to], {
+		cwd: p.repo.path,
+		encoding: "utf8",
+		env: testGitEnv(),
+	});
+	const out: string[] = [];
+	let path = "";
+	let o = 0;
+	let n = 0;
+	for (const line of diff.split("\n")) {
+		const file = line.match(/^diff --git a\/(\S+) b\//);
+		const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+		if (file) path = file[1] as string;
+		else if (h) {
+			o = Number(h[1]);
+			n = Number(h[2]);
+		} else if (line.startsWith("-") && !line.startsWith("---")) {
+			out.push(`${path} o${o++}`);
+		} else if (line.startsWith("+") && !line.startsWith("+++")) {
+			out.push(`${path} n${n++}`);
+		}
+	}
+	return out.sort();
+}
+
+/** A patch set's revision (its snapshot id), from its `patchset-started` in crb's clone. */
+function revisionOf(p: Pr, served: { env: NodeJS.ProcessEnv }, n: number) {
+	const [owner = "", repo = ""] = p.ownerRepo.toLowerCase().split("/");
+	const clone = join(
+		served.env.XDG_CACHE_HOME as string,
+		"carbonless",
+		"repos",
+		owner,
+		`${repo}.git`,
+	);
+	const git = (args: string[]) =>
+		execFileSync("git", args, {
+			cwd: clone,
+			encoding: "utf8",
+			env: testGitEnv(),
+		}).trim();
+	for (const ref of git([
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/crb/reviews",
+	]).split("\n")) {
+		if (!ref) continue;
+		for (const l of git(["log", "--format=%B", ref]).split("\n")) {
+			if (!l.startsWith("{")) continue;
+			const e = JSON.parse(l) as Json;
+			if (e.type === "patchset-started" && e.patchset === n)
+				return e.revision as string;
+		}
+	}
+	throw new Error(`no patchset-started for PS ${n}`);
+}
+
+/**
+ * A push after PS 1: the new head, the commit the since view's old side
+ * is (PS 1, or PS 1 on the moved base: the virtual rebase), and how many
+ * lines the base put above a.ts's and b.ts's changes.
+ */
+interface Pushed {
+	head: string;
+	from: string;
+	shift: number;
+}
+const plainPush = (p: Pr): Pushed => {
+	const from = p.head();
+	return { head: p.moveHead(SINCE_PUSH), from, shift: 0 };
+};
+
+/** The base's move: two lines above a.ts's and b.ts's, and a file of its own. */
+const TOP = ["top 1", "top 2"];
+const topped = (files: Record<string, string>) =>
+	Object.fromEntries(
+		Object.entries(files).map(([path, t]) => [
+			path,
+			path === "src/a.ts" || path === "src/b.ts" ? `${text(TOP)}${t}` : t,
+		]),
+	);
+const BASE_MOVE = topped({
+	"src/a.ts": text(SA),
+	"src/b.ts": text(SB),
+	"src/base.ts": text(lines(2, "base")),
+});
+
+/** A commit of `files` (whole) over `onto`'s tree, minus `del`, on `parents`; no ref moves. */
+function commitOver(
+	p: Pr,
+	onto: string,
+	files: Record<string, string>,
+	parents: string[],
+	del: string[] = [],
+) {
+	const opts = { cwd: p.repo.path, encoding: "utf8" as const };
+	const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+		...opts,
+		env: testGitEnv(),
+	}).trim();
+	const env = { ...testGitEnv(), GIT_INDEX_FILE: join(gitDir, "test-index") };
+	const git = (args: string[], input?: string) =>
+		execFileSync("git", args, { ...opts, env, input }).trim();
+	git(["read-tree", onto]);
+	for (const [path, t] of Object.entries(files)) {
+		const oid = git(["hash-object", "-w", "--stdin"], t);
+		git(["update-index", "--add", "--cacheinfo", `100644,${oid},${path}`]);
+	}
+	for (const path of del) git(["update-index", "--force-remove", path]);
+	const tree = git(["write-tree"]);
+	return git([
+		"commit-tree",
+		tree,
+		...parents.flatMap((c) => ["-p", c]),
+		"-m",
+		"by hand",
+	]);
+}
+
+/**
+ * Principle 7: the base moves on after PS 1 (BASE_MOVE), then the same
+ * push as plainPush's lands as a rebase onto the moved base (force-pushed)
+ * or on a merge of the base into the branch.
+ */
+const basePush =
+	(how: "rebase" | "merge-base-in") =>
+	(p: Pr): Pushed => {
+		const ps1 = p.head();
+		const base = commitOver(p, p.mergeBase, BASE_MOVE, [p.mergeBase]);
+		execFileSync("git", ["update-ref", "refs/heads/main", base], {
+			cwd: p.repo.path,
+			env: testGitEnv(),
+		});
+		const ps1Files = topped(SINCE_FIXTURE.files[0]?.files ?? {});
+		// PS 1 as the moved base would hold it (the virtual rebase).
+		const from = commitOver(p, base, ps1Files, [base]);
+		const pushFiles = topped(SINCE_PUSH.files);
+		let head: string;
+		if (how === "rebase") {
+			head = p.forceHead(
+				{
+					message: "the push, rebased",
+					files: { ...pushFiles, "src/f.ts": ps1Files["src/f.ts"] ?? "" },
+				},
+				base,
+			);
+		} else {
+			const merge = commitOver(p, from, {}, [ps1, base]);
+			head = commitOver(p, merge, pushFiles, [merge], SINCE_PUSH.delete);
+			p.pushHead(head);
+		}
+		// GitHub's base moved with it.
+		p.editScenario((scenario) => {
+			const view = scenario.prs?.[p.number]?.view as Record<string, unknown>;
+			view.baseRefOid = base;
+		});
+		return { head, from, shift: TOP.length };
+	};
+
+/**
+ * A PR on its own crb: PS 1's split by the agent, a.ts, b.ts and c.ts
+ * read there, the push, f.ts read on the head (PS 2 starts), PS 2's split
+ * committed with PS 1's ids (Top over Core, Rest; e.ts held by none).
+ * `on`: the switch.
+ */
+async function sinceSetup(
+	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	on = true,
+	push: (p: Pr) => Pushed = plainPush,
+) {
+	await installClock(page);
+	const p = await pr(SINCE_FIXTURE);
+	const s = await agentCrb({ spawn: false });
+	const go = async (search = "") => {
+		await page.goto(reviewPage(s.url, "files", search));
+		await expect(progress(page)).toBeVisible();
+	};
+	await go();
+	const agent = await joinAgent(page, s.url);
+	const ids = await splitWith(agent, SINCE_VALID);
+	const readAll = async (paths: string[]) => {
+		for (const path of paths) {
+			const c = page.getByRole("region", { name: path, exact: true });
+			// On the head its marks wait for the engine's answer (busy, off):
+			// the readiness checks are read once it is in.
+			await expect(fileActionButton(c, "Mark remaining reviewed")).toBeEnabled({
+				timeout: 30_000,
+			});
+			await marksReady(page, c);
+			// A click while the action ignores them (just swapped in) is lost.
+			await clicksReady(page, fileActionButton(c, "Mark remaining reviewed"));
+			await fileAction(c, "Mark remaining reviewed");
+			// The head's first mark starts PS 2 (git work on a loaded machine).
+			await expect(
+				c.getByRole("button", { name: "Unmark reviewed", exact: true }),
+			).toBeVisible({ timeout: 30_000 });
+			await marksStored(page);
+		}
+	};
+	await readAll(SINCE_READ);
+	const { head, from, shift } = push(p);
+	// a.ts's and b.ts's rows, below the base's own lines.
+	const sh = (rs: number[][]) => rs.map((r) => r.map((n) => n + shift));
+	await go(`?head=${head}&from=branch`);
+	// The head's diff, not one read before the push (e.ts is the push's).
+	await expect(
+		page.getByRole("region", { name: "src/e.ts", exact: true }),
+	).toBeVisible({ timeout: 30_000 });
+	await readAll(["src/f.ts"]);
+	const ref = chaptersRef(p, s.served);
+	const ps1 = ref.set.patchset as string;
+	const ps2 = revisionOf(p, s.served, 2);
+	const [core = "", rest = ""] = [ids.get("Core"), ids.get("Rest")];
+	const top = newId();
+	const ps2Valid = {
+		...setEvent(
+			ref,
+			[
+				chapter(top, "Top"),
+				chapter(core, "Core", { parent: top }),
+				chapter(rest, "Rest"),
+			],
+			[
+				{
+					chapter: core,
+					files: [
+						rows("src/a.ts", sh([[3, 4]]), sh([[3, 4]])),
+						rows("src/b.ts", sh([[15, 16]]), sh([[15, 16]])),
+					],
+				},
+				{
+					chapter: rest,
+					files: [
+						rows(
+							"src/a.ts",
+							sh([
+								[4, 5],
+								[10, 11],
+							]),
+							sh([
+								[4, 5],
+								[10, 11],
+							]),
+						),
+						rows("src/d.ts", [[10, 12]], [[10, 11]]),
+						rows("src/f.ts", [[2, 3]], [[2, 3]]),
+					],
+				},
+			],
+		),
+		patchset: ps2,
+	};
+	ref.commit([ps2Valid]);
+	if (on) await chaptersOnAtLoad(page);
+	const since = `?head=${head}&from=1`;
+	const open = (search = "") => go(`${since}${search ? `&${search}` : ""}`);
+	return {
+		p,
+		s,
+		ref,
+		open,
+		ids: { top, core, rest },
+		ps1,
+		ps2,
+		sinceRows: gitBetween(p, from, head),
+	};
+}
+
+/** A strip item's "N lines to read" (0 when it says nothing is). */
+const toReadOf = (label: string) =>
+	Number(label.match(/(\d+) lines? to read/)?.[1] ?? 0);
+
+/** The strip's All: what the since view has to read, as its label counts. */
+const stripAll = (page: Page) => strip(page).getByTestId("chapter-strip-all");
+
+/** The graph's to-read (the head's, the switch off). */
+async function allToRead(page: Page) {
+	const t = page.getByTestId("to-read").filter({ hasText: /\d+ to read/ });
+	await expect(t).toBeVisible({ timeout: 30_000 });
+	return Number((await t.innerText()).match(/(\d+) to read/)?.[1]);
+}
+
+/** The strip's items and Unplaced, as `{ id, label, done }` (ids by clicking each). */
+async function sinceStrip(page: Page) {
+	const sel =
+		'[data-testid="chapter-strip-item"], [data-testid="chapter-strip-unplaced"]';
+	return strip(page)
+		.locator(sel)
+		.evaluateAll((els) =>
+			els.map((e) => ({
+				label: e.getAttribute("aria-label") ?? "",
+				done: e.getAttribute("data-done") === "true",
+				unplaced: e.getAttribute("data-testid") === "chapter-strip-unplaced",
+			})),
+		);
+}
+
+/** The since view's strip items and Unplaced, in order. */
+const stripItems = (page: Page) =>
+	strip(page).locator(
+		'[data-testid="chapter-strip-item"], [data-testid="chapter-strip-unplaced"]',
+	);
+
+/**
+ * The since walk: All draws git's since rows; then each page (the
+ * strip's, Unplaced), reached by its strip item: its rows, its count, no
+ * "nothing new" with a card; then its cards marked: the later pages'
+ * counts never move. Every since row is on exactly one page, the counts
+ * add up to All's, and All reads complete, no box left, only at the end.
+ */
+async function sinceWalk(
+	page: Page,
+	open: (search?: string) => Promise<void>,
+	sinceRows: string[],
+	where: string,
+	/** false: each page's rows and counts only, nothing marked. */
+	mark = true,
+) {
+	const problems: string[] = [];
+	page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+	await open();
+	await expect(strip(page)).toBeVisible({ timeout: 30_000 });
+	await expect(stripAll(page)).toHaveAccessibleName(/lines? to read/);
+	const total = toReadOf(
+		(await stripAll(page).getAttribute("aria-label")) ?? "",
+	);
+	expect(total, `${where}: All's count`).toBeGreaterThan(0);
+	const changed = new Set(sinceRows.map((r) => r.split(" ")[0] as string));
+	const all = await pageRows(page, `${where}: All`, changed);
+	expect(all.rows.sort(), `${where}: All draws the since rows`).toEqual(
+		sinceRows,
+	);
+	const items = await sinceStrip(page);
+	expect(
+		items.reduce((n, it) => n + toReadOf(it.label), 0),
+		`${where}: the pages' counts add up to All's`,
+	).toBe(total);
+	const ids: string[] = [];
+	const byPage = new Map<string, string[]>();
+	for (const [i, item] of items.entries()) {
+		await stripItems(page).nth(i).click();
+		await expect.poll(() => params(page).chapter).not.toBe(ids.at(-1) ?? "");
+		const id = params(page).chapter as string;
+		ids.push(id);
+		const sp = page.getByTestId("chapter-since-page");
+		await expect(sp).toBeVisible({ timeout: 30_000 });
+		// The arrival opens the page's first card (nothing on it is read
+		// yet): the walk waits for it, or its toggle races that open.
+		if (toReadOf(item.label) > 0)
+			await expect(
+				cards(page).locator(':scope > header button[aria-expanded="true"]'),
+				`${where}: ${item.label}: the arrival opens a card`,
+			).toHaveCount(1);
+		const state = await sp.getAttribute("data-state");
+		const { cards: n, rows: r } = await pageRows(page, `${where}: ${id}`);
+		byPage.set(id, r.sort());
+		if (n > 0) {
+			expect(
+				state,
+				`${where}: ${item.label}: nothing new with a card`,
+			).not.toBe("none");
+			expect(item.label, where).not.toMatch(/nothing new/);
+		} else {
+			expect(toReadOf(item.label), `${where}: ${item.label}: no card`).toBe(0);
+		}
+		if (!mark) continue;
+		// Its cards marked: this page done, the later ones' counts as they were.
+		for (let j = 0; j < n; j++) {
+			const c = cards(page).nth(j);
+			const mark = c.getByRole("button", {
+				name: "Mark remaining reviewed",
+				exact: true,
+			});
+			if ((await mark.count()) === 0 || (await mark.isDisabled())) continue;
+			await marksReady(page, c);
+			await clicksReady(page, mark);
+			await mark.click();
+			await marksStored(page);
+		}
+		const now = await sinceStrip(page);
+		if (toReadOf(item.label) > 0)
+			await expect(
+				stripItems(page).nth(i),
+				`${where}: ${item.label} once marked`,
+			).toHaveAttribute("data-done", "true");
+		for (const [k, it] of now.entries())
+			if (k > i)
+				expect(
+					it.label,
+					`${where}: a mark on ${item.label} moved another page`,
+				).toBe(items[k]?.label);
+		// Something left on a later page: All isn't complete yet.
+		if (items.slice(i + 1).some((it) => toReadOf(it.label) > 0))
+			expect(
+				await stripAll(page).getAttribute("aria-label"),
+				`${where}: complete before the last page`,
+			).not.toBe("All, reviewed");
+	}
+	const flat = [...byPage.values()].flat().sort();
+	expect(flat, `${where}: every since row on exactly one page`).toEqual(
+		sinceRows,
+	);
+	if (!mark) {
+		expect(problems, where).toEqual([]);
+		return { ids, byPage, items };
+	}
+	// All: complete, no box of a since line left unticked.
+	await open();
+	const left: string[] = [];
+	for (let j = 0; j < (await cards(page).count()); j++) {
+		const c = cards(page).nth(j);
+		const path = (await c.getAttribute("aria-label")) ?? "";
+		if (!changed.has(path)) continue;
+		const toggle = cardToggle(c);
+		if ((await toggle.getAttribute("aria-expanded")) !== "true")
+			await toggle.click();
+		await expect(c.getByTestId("diff-line").first()).toBeVisible();
+		const open = await c
+			.getByRole("checkbox", { name: "Mark cluster reviewed", checked: false })
+			.count();
+		if (open > 0) left.push(`${path}: ${open}`);
+	}
+	expect(left, `${where}: All's boxes left after every page's marks`).toEqual(
+		[],
+	);
+	await expect(
+		stripAll(page),
+		`${where}: complete once every page is marked`,
+	).toHaveAccessibleName("All, reviewed");
+	expect(problems, where).toEqual([]);
+	return { ids, byPage, items };
+}
+
+test.describe("a forged split can't hide a since line (CAR-538)", () => {
+	// A PR with two patch sets, then every page walked and marked: about a
+	// minute alone, several on a loaded machine.
+	test.setTimeout(240_000);
+	test("forged: the viewed split (rows no cluster has, a row in two chapters, a chapter with no rows, an unknown path, a duplicate id)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { ref, open, ps2, sinceRows } = await sinceSetup({
+			page,
+			pr,
+			agentCrb,
+		});
+		const [one, two, empty] = [newId(), newId(), newId()];
+		const evil = "<img src=x onerror=alert(1)>One";
+		const forgedSet = {
+			...setEvent(
+				ref,
+				[chapter(one, evil), chapter(two, "Two"), chapter(empty, "Empty")],
+				[
+					{
+						chapter: one,
+						files: [
+							rows("src/a.ts", [[3, 5]], [[1, 5]]),
+							rows("src/none.ts", [], [[1, 2]]),
+							rows("src/e.ts", [], [[40, 50]]),
+						],
+					},
+					{
+						chapter: two,
+						files: [
+							rows("src/a.ts", [[4, 5]], [[4, 5]]),
+							rows("src/d.ts", [[10, 12]], [[10, 11]]),
+						],
+					},
+				],
+			),
+			patchset: ps2,
+		};
+		const dup = {
+			...setEvent(
+				ref,
+				[chapter(one, "Dup"), chapter(one, "Dup again")],
+				[{ chapter: one, files: [rows("src/a.ts", [[3, 5]], [[3, 5]])] }],
+			),
+			patchset: ps2,
+		};
+		ref.commit([forgedSet]);
+		ref.commit([dup]);
+		await open();
+		// The sentinel: the forged set reached the page (its titles, as
+		// text), the duplicate id's was dropped.
+		await expect(chapterItem(page, 1)).toBeVisible({ timeout: 30_000 });
+		const names = (await sinceStrip(page))
+			.filter((i) => !i.unplaced)
+			.map((i) => i.label.split(",")[0]);
+		expect(names, "the strip: the forged set").toEqual([
+			`1 ${evil}`,
+			"2 Two",
+			"3 Empty",
+		]);
+		await expect(page.locator("img[src=x]")).toHaveCount(0);
+		await sinceWalk(page, open, sinceRows, "viewed forged");
+		await expect(page.locator("img[src=x]")).toHaveCount(0);
+	});
+
+	test("forged: the compared split (rows no cluster has, a row in two chapters, a chapter with no rows, an unknown path, an id the viewed split lacks, one that is a parent there)", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		test.skip(
+			isMobile,
+			"the walk doesn't depend on width: the viewed split's runs on the phone",
+		);
+		const { ref, open, ids, ps1, sinceRows } = await sinceSetup({
+			page,
+			pr,
+			agentCrb,
+		});
+		const [lacks, empty] = [newId(), newId()];
+		// PS 1's diff: a.ts 3-4 and 15; b.ts 5 and 15; c.ts new; d.ts 10; f.ts 2.
+		ref.commit([
+			{
+				...setEvent(
+					ref,
+					[
+						chapter(ids.core, "Core"),
+						chapter(ids.rest, "Rest"),
+						chapter(ids.top, "Top"),
+						chapter(lacks, "Lacks"),
+						chapter(empty, "Empty"),
+					],
+					[
+						{
+							chapter: ids.core,
+							files: [
+								rows(
+									"src/a.ts",
+									[
+										[3, 5],
+										[15, 16],
+									],
+									[
+										[1, 2],
+										[3, 5],
+									],
+								),
+								rows("src/none.ts", [], [[1, 2]]),
+							],
+						},
+						{
+							chapter: ids.rest,
+							files: [
+								rows("src/a.ts", [[15, 16]], [[15, 16]]),
+								rows("src/d.ts", [[10, 11]], [[10, 11]]),
+								rows("src/f.ts", [[2, 3]], [[2, 3]]),
+							],
+						},
+						// A parent in the viewed split, and an id it lacks.
+						{
+							chapter: ids.top,
+							files: [
+								rows(
+									"src/b.ts",
+									[
+										[5, 6],
+										[15, 16],
+									],
+									[
+										[5, 6],
+										[15, 16],
+									],
+								),
+							],
+						},
+						{ chapter: lacks, files: [rows("src/c.ts", [], [[1, 4]])] },
+					],
+				),
+				patchset: ps1,
+			},
+		]);
+		const { ids: pages, byPage } = await sinceWalk(
+			page,
+			open,
+			sinceRows,
+			"compared forged",
+		);
+		// The sentinel: b.ts's taken-back line (Top, a parent in the viewed
+		// split) and c.ts (Lacks) are Unplaced, where PS 1's real split puts
+		// them on Core's and Rest's pages.
+		expect(pages).toContain("unplaced");
+		const unplacedRows = byPage.get("unplaced") ?? [];
+		expect(unplacedRows).toContain("src/b.ts o5");
+		expect(unplacedRows).toContain("src/c.ts o1");
+	});
+
+	test("forged: the answer's was (rows no chapter has, reversed ranges, a path the compared split lacks)", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		test.skip(
+			isMobile,
+			"the walk doesn't depend on width: the viewed split's runs on the phone",
+		);
+		const { open, sinceRows } = await sinceSetup({ page, pr, agentCrb });
+		// The page reads the answer forged: each gone cluster's `was`.
+		const forged = new Set<string>();
+		await page.route("**/api/r/*/rereview?*", async (route) => {
+			const res = await route.fetch();
+			const body = (await res.json()) as {
+				files?: {
+					path: string;
+					clusters: { kind: string; was?: Json }[];
+				}[];
+			};
+			for (const f of body.files ?? []) {
+				for (const c of f.clusters) {
+					if (c.kind !== "gone" || !c.was) continue;
+					if (f.path === "src/b.ts") c.was = { ...c.was, path: "src/none.ts" };
+					else if (f.path === "src/c.ts")
+						c.was = { ...c.was, old: [3, 0], new: [4, 1] };
+					else c.was = { ...c.was, old: [60, 62], new: [60, 62] };
+					forged.add(f.path);
+				}
+			}
+			await route.fulfill({ response: res, json: body });
+		});
+		const { byPage } = await sinceWalk(page, open, sinceRows, "was forged");
+		// The sentinel: every gone cluster's `was` was forged, and b.ts's
+		// taken-back line (a path no chapter of PS 1 has) is Unplaced.
+		expect([...forged].sort()).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+		expect(byPage.get("unplaced") ?? []).toContain("src/b.ts o5");
+	});
+
+	test("with the switch off the since view is today's, and the chapters are never read", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		test.skip(isMobile, "the walk doesn't depend on width");
+		// Counted from before the page's first load: the setup's too.
+		let reads = 0;
+		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
+			reads += 1;
+			return route.continue();
+		});
+		const { ref, open, ps1, ps2, sinceRows } = await sinceSetup(
+			{ page, pr, agentCrb },
+			false,
+		);
+		await open();
+		const changed = new Set(sinceRows.map((r) => r.split(" ")[0] as string));
+		const before = await pageRows(page, "before", changed);
+		const toRead = await allToRead(page);
+		for (const ps of [ps1, ps2])
+			ref.commit([{ ...wouldWin(ref, "Forged"), patchset: ps }]);
+		await open();
+		const after = await pageRows(page, "after", changed);
+		expect(after.rows.sort()).toEqual(before.rows.sort());
+		expect(after.rows.sort()).toEqual(sinceRows);
+		expect(await allToRead(page)).toBe(toRead);
+		await expect(strip(page)).toHaveCount(0);
+		await expect(chip(page)).toHaveCount(0);
+		expect(reads).toBe(0);
+	});
+
+	// Principle 7: the push after the split lands on a moved base. The
+	// since view's old side is PS 1 rebased onto it (the virtual rebase),
+	// so a.ts's and b.ts's numbers moved by the base's two lines; the
+	// base's own lines (and base.ts) are no since row.
+	for (const how of ["rebase", "merge-base-in"] as const) {
+		test(`a ${how} push after the split: the pages show only the PR's own since lines, a taken-back change goes to its chapter by its was, the pages' counts are All's`, async ({
+			page,
+			pr,
+			agentCrb,
+			isMobile,
+		}) => {
+			test.skip(isMobile, "the pages' rows don't depend on width");
+			const { open, ids, sinceRows } = await sinceSetup(
+				{ page, pr, agentCrb },
+				true,
+				basePush(how),
+			);
+			// The sentinel: the reference is numbered below the base's lines.
+			expect(sinceRows).toContain("src/b.ts o7");
+			expect(sinceRows.some((r) => r.startsWith("src/base.ts"))).toBe(false);
+			const { byPage } = await sinceWalk(page, open, sinceRows, how, false);
+			// Taken back: b.ts 5 (Core's at PS 1: on Top's page, Core's parent
+			// now), a.ts 15 and c.ts (Rest's), each placed by its `was` in PS 1's
+			// own diff.
+			expect(byPage.get(ids.top) ?? []).toContain("src/b.ts o7");
+			expect(byPage.get(ids.rest) ?? []).toEqual(
+				expect.arrayContaining(["src/a.ts o17", "src/c.ts o1"]),
+			);
+		});
+	}
 });

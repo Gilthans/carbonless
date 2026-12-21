@@ -1788,6 +1788,21 @@ function ownedLines(
 const wholeOf = (clusters: readonly ClusterView[], whole: readonly string[]) =>
 	clusters.filter((c) => c.kind === "file" && whole.includes(c.key));
 
+/**
+ * The clusters once `changes` apply, the last change of a key winning (as
+ * a save applies them); the since mark's change (`sinceMark`) is no
+ * cluster's.
+ */
+export function clustersAfter(
+	clusters: readonly ClusterView[],
+	changes: readonly StateChange[],
+): ClusterView[] {
+	const next = new Map(
+		changes.filter((c) => !c.sinceMark).map((c) => [c.key, c]),
+	);
+	return clusters.map((c) => afterChange(c, next.get(c.key)));
+}
+
 /** The cluster as `change` leaves it (no change: as it is). */
 function afterChange(c: ClusterView, change: StateChange | undefined) {
 	if (!change) return c;
@@ -1842,6 +1857,20 @@ export function partReset(
 	kind: "reviewed" | "crossed-off",
 ): StateChange[] {
 	if (!partFinishes(clusters, pieces, whole, [])) return [];
+	return partUnmark(clusters, pieces, whole, kind);
+}
+
+/**
+ * The reset of one kind of mark on the lines these pieces own, and on
+ * these file-level clusters, whatever else of the part is left (a since
+ * card's own share, CAR-538): nothing else of a cluster changes.
+ */
+export function partUnmark(
+	clusters: readonly ClusterView[],
+	pieces: readonly OwnedPiece[],
+	whole: readonly string[],
+	kind: "reviewed" | "crossed-off",
+): StateChange[] {
 	const out: StateChange[] = [];
 	for (const { cluster, owns } of ownedLines(clusters, pieces)) {
 		const { reviewed, crossed } = marksOf(cluster);

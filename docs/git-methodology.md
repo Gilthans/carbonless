@@ -241,6 +241,15 @@ there, CAR-293) alike when PS2 was rebased or merged the base in
 keeps the base branch it was reviewed against (its graph card's "Against";
 only the head's card names the PR's current base; `session.test.ts`, S7).
 
+The since view by chapter (CAR-538) is checked outside the matrix, on
+a PR with a split: `e2e/chapters-invariant.spec.ts` pushes after the
+split as a rebase onto a moved base and as a merge of the base into the
+branch (the base adding lines above the PR's changes, so their numbers
+move). Each chapter's since page shows only the PR's own lines (git's
+rows from PS 1 on the moved base to the head), a change the push took
+back goes to its chapter by `was`, and the pages' counts add up to All's.
+`engine.test.ts` pins `was` over a base that moved between the patch sets.
+
 Add new history-sensitive behaviour to the matrix rather than to a single
 fixture shape.
 

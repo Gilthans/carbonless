@@ -45,7 +45,7 @@ const LABEL = "How to read it";
 /** The section on Overview: the split of the review's head, whatever Files changed shows. */
 export function HowToRead() {
 	const { data } = useReviewView();
-	const state = useChapters({ target: CURRENT_REVIEW, data, since: false });
+	const state = useChapters({ target: CURRENT_REVIEW, data, since: null });
 	const ignoreWs = ignoreWhitespace.use();
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const shown = state.kind === "ready" ? state.model.split.patchset : null;
@@ -74,7 +74,6 @@ export function HowToReadView(props: {
 	const { state } = props;
 	switch (state.kind) {
 		case "off":
-		case "since":
 			return null;
 		case "none":
 			return state.splitting ? (
@@ -98,7 +97,7 @@ export function HowToReadView(props: {
 				<Section label={LABEL}>
 					<ErrorWithRetry
 						error={new Error("Couldn't read the chapters")}
-						onRetry={state.retry}
+						onRetry={() => state.retry?.()}
 					/>
 				</Section>
 			);
