@@ -579,6 +579,8 @@ export class Session {
 	readonly #verdictAttempts = new Map<string, number>();
 	/** The PR's head on GitHub as last checked (info().head). */
 	#head: SessionInfo["head"];
+	/** The headKey of the meta #head was made for (closedHead checks it). */
+	#headFor: string | null = null;
 	/** The base branch name the snapshot was compared against (the triple's third). */
 	#snapshotBase: string;
 	/** Merge bases by (head, base oid, base branch): one fetch per triple (#noteHead). */
@@ -626,6 +628,7 @@ export class Session {
 		this.#patchsets = progress.patchsets;
 		this.#lastSeen = lastSeen;
 		this.#head = head;
+		this.#headFor = head ? Session.headKey(meta) : null;
 		this.#snapshotBase = progress.patchset?.baseBranch ?? meta.baseBranch;
 		if (head) this.#fetched(meta, head.mergeBase);
 		this.#threadCode = new ThreadCodeSource(repo);
@@ -1400,14 +1403,23 @@ export class Session {
 		const meta = this.#meta;
 		const head = this.#head;
 		const open = !this.pinned && meta.state === "OPEN";
-		// info().head stands on this meta (#noteHead sets it once fetched).
-		if (
-			open &&
-			(!head ||
-				head.oid !== meta.headOid ||
-				head.baseBranch !== meta.baseBranch)
-		) {
+		// info().head stands on this meta's head and base (a moved base oid
+		// whose fetch failed left it on the old one).
+		if (open && (!head || this.#headFor !== Session.headKey(meta))) {
 			return null;
+		}
+		// The reopen must land where this review is: an unstarted review
+		// opens on the PR's head and base now, so one that moved (or one
+		// that ended, which reopens as it ended) answers from the session.
+		if (this.#patchsets.length === 0) {
+			if (!open) return null;
+			if (
+				meta.headOid !== this.#snapshot.head ||
+				head?.mergeBase !== this.#snapshot.base ||
+				meta.baseBranch !== this.#snapshotBase
+			) {
+				return null;
+			}
 		}
 		const info = this.info();
 		if (
@@ -4740,11 +4752,13 @@ export class Session {
 				if (!progress.patchset && meta.state !== "OPEN") {
 					this.#patchset = null;
 					this.#head = null;
+					this.#headFor = null;
 					return this.info();
 				}
 				await this.#moveTo(progress, fetched);
 				this.#fetched(meta, fetched.mergeBase);
 				this.#head = await this.#headInfo(meta, fetched.mergeBase);
+				this.#headFor = Session.headKey(meta);
 				await this.#rereadPreset(meta);
 				this.#checkPresetUpdated();
 				return this.info();
@@ -4818,6 +4832,7 @@ export class Session {
 	async #noteHead(meta: PrMeta): Promise<void> {
 		if (this.pinned || meta.state !== "OPEN") {
 			this.#head = null;
+			this.#headFor = null;
 			return;
 		}
 		const key = Session.headKey(meta);
@@ -4844,7 +4859,10 @@ export class Session {
 					}
 				: await this.#headInfo(meta, mergeBase);
 		// A newer check may have answered meanwhile.
-		if (this.#meta === meta) this.#head = head;
+		if (this.#meta === meta) {
+			this.#head = head;
+			this.#headFor = Session.headKey(meta);
+		}
 	}
 
 	/** Notes a fetch the session made anyway (open, refresh) under its triple. */

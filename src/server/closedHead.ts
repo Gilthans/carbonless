@@ -15,9 +15,20 @@ export interface ClosedHead {
 	facts: string;
 }
 
-/** The PR facts a head check's answer stands on: its state, head and base. */
+/**
+ * The PR facts a head check's answer stands on: its state and when and by
+ * whom it ended (the banner's), its head and its base (branch and oid:
+ * the merge base and commits stand on both).
+ */
 export const headFacts = (meta: PrMeta): string =>
-	`${meta.state} ${meta.headOid} ${meta.baseOid ?? ""} ${meta.baseBranch}`;
+	JSON.stringify([
+		meta.state,
+		meta.endedAt ?? null,
+		meta.mergedBy ?? null,
+		meta.headOid,
+		meta.baseOid ?? null,
+		meta.baseBranch,
+	]);
 
 /**
  * The head check's answer for a closed review: its kept info when

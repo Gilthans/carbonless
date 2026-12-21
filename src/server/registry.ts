@@ -93,9 +93,10 @@ export class SessionRegistry {
 	/**
 	 * Reviews closed as idle, by id: what their pages' head checks answer
 	 * without reopening them (CAR-593). At most CLOSED_HEADS, the oldest
-	 * close first out; gone once the review is open again.
+	 * close first out (#closedHeadCap); gone once the review is open again.
 	 */
 	readonly #closedHeads = new Map<string, ClosedHead>();
+	readonly #closedHeadCap: number;
 	/** Stops the closed heads' GitHub reads (a reset, closeAll). */
 	#closedHeadStop = new AbortController();
 	readonly #timer: NodeJS.Timeout;
@@ -122,9 +123,12 @@ export class SessionRegistry {
 			idleMs?: number;
 			now?: () => number;
 			viewers?: ViewerCache;
+			/** How many closed reviews' head answers are kept (CLOSED_HEADS). */
+			closedHeads?: number;
 		} = {},
 	) {
 		this.#idleMs = options.idleMs ?? IDLE_MS;
+		this.#closedHeadCap = options.closedHeads ?? CLOSED_HEADS;
 		this.#now = options.now ?? (() => Date.now());
 		this.viewers = options.viewers ?? new ViewerCache();
 		this.#timer = setInterval(
@@ -289,9 +293,10 @@ export class SessionRegistry {
 		const signal = this.#closedHeadStop.signal;
 		const info = await answerClosedHead(kept, signal);
 		if (signal.aborted) throw new SessionClosedError("The server was reset");
-		if (!info && this.#closedHeads.get(id) === kept) {
-			this.#closedHeads.delete(id);
-		}
+		// Opened meanwhile (an Update, a mark): the session answers; the
+		// closed-time info would undo what it did.
+		if (this.peek(id) || this.#closedHeads.get(id) !== kept) return null;
+		if (!info) this.#closedHeads.delete(id);
 		return info;
 	}
 
@@ -513,7 +518,7 @@ export class SessionRegistry {
 			if (!kept) continue;
 			this.#closedHeads.set(id, kept);
 			for (const old of this.#closedHeads.keys()) {
-				if (this.#closedHeads.size <= CLOSED_HEADS) break;
+				if (this.#closedHeads.size <= this.#closedHeadCap) break;
 				this.#closedHeads.delete(old);
 			}
 		}
