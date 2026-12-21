@@ -634,14 +634,16 @@ function useDiffThreads(
  * The page's frame while the diff loads (principle 8): the progress bar's
  * row with a spinner, and file cards' headers, never "no files" or 0%.
  */
-function FilesSkeleton() {
+function FilesSkeleton(props: { first: boolean }) {
 	return (
-		// A screen tall (as App's main while the PR loads, CAR-549): what is
-		// under the page waits below the fold, never jumps down (CAR-600).
+		// On the page's first load a screen tall (as App's main while the PR
+		// loads, CAR-549): what is under the page waits below the fold, never
+		// jumps down (CAR-600). Not on a later comparison's: the reader's
+		// scroll stays where it was.
 		<div
 			data-testid="files-loading"
 			aria-busy="true"
-			className="min-h-svh space-y-3"
+			className={`space-y-3 ${props.first ? "min-h-svh" : ""}`}
 		>
 			<div className="flex min-h-10 items-center gap-3 border-b border-line py-2">
 				<Spinner label="Loading the diff" />
@@ -1000,6 +1002,10 @@ export function FilesPage() {
 			: undefined;
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
+	// Whether a review was ever shown here: only the first load's frame is
+	// a screen tall (FilesSkeleton).
+	const shownOnce = useRef(false);
+	if (data) shownOnce.current = true;
 	// The review's artifacts (CAR-438; the owner, 2026-12-09): files of
 	// this page, first, under a Review Artifacts pseudo-folder, counted in
 	// its one bar. Their since view is on the comparison's patch set too.
@@ -2613,7 +2619,7 @@ export function FilesPage() {
 											/>
 										))}
 									{(review.isPending || (served && !servedRaw)) && (
-										<FilesSkeleton />
+										<FilesSkeleton first={!shownOnce.current} />
 									)}
 									{review.isError && <ErrorMessage error={review.error} />}
 									{data && (
