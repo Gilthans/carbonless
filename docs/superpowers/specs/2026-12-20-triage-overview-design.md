@@ -43,6 +43,7 @@ that fills it"). From top to bottom it holds:
      building a glossary, etc)".
    - **Quick Review** "hints how many files & lines are in the PR, and sends
      you directly to the Files Changed pane so you can cycle through it".
+   - A fourth, **Snooze**, was added on 2026-12-21 (decision 19).
 
 ## The owner's decisions (2026-12-20)
 
@@ -84,6 +85,29 @@ that fills it"). From top to bottom it holds:
     off"). Opening the PR later and pressing Ask or a button starts it
     again. An agent the reviewer started keeps decision 3's lifecycle.
 
+### Added 2026-12-21, after the first mockups
+
+13. **The dimensions are square tiles side by side:** "square side-by-side
+    bullets, so they can fit together in a line (up to 5, more than that get
+    a new line)".
+14. **The agent's suggestion shows only at the end,** beside the buttons,
+    not under the summary.
+15. **Before an analysis there is one button, "Analyze with your agent",**
+    and nothing else. With no agent connected it opens the agent setup
+    modal. "The analyze request should appear as a normal 'next' request
+    for the agent."
+16. **Send Back has no dialog.** "The main screen should be clear that the
+    list will be sent as comments to the author, and that's it. Anything
+    there should be edited in place." The asks look like comment bubbles,
+    with "Will be sent to <author>".
+17. **Write and Preview sit on top of the Ask the author box.**
+18. **A text box, as in other comment boxes, adds an ask,** in place of
+    "+ Add".
+19. **A fourth button: Snooze,** "defer for later", with a time to snooze, as
+    on Home.
+20. **After Send Back, the review returns to Home.** Moving straight on
+    between review sessions comes later (CAR-610).
+
 ## Calls made here, for the owner to check
 
 1. **The score is the attention a dimension needs: 1 is "let it loose", 5
@@ -101,14 +125,17 @@ that fills it"). From top to bottom it holds:
    agent. A reviewer's prompt can instead start with `/their-skill`, which
    the agent runs with its own skill mechanism, as in any agent box.
 3. **The analysis is a turn in the review conversation** (CAR-163's
-   drawer). The prompt is sent as the reviewer's message, marked as
-   automatic when the setting sent it. The turn is visible and can be
+   drawer). The prompt is queued as the reviewer's question on the whole
+   review, like any other (decision 15): an agent that joined over MCP gets
+   it from `next`, and a spawned agent takes it as its next turn. It is
+   marked as automatic when the setting sent it. The turn is visible and can be
    stopped, and follow-up questions ("why a 4 on blast radius?") go to the
    same conversation. The Overview's **Ask** icon opens that conversation.
 4. **Landing:** `/r/<id>` opens the Overview until the reviewer picks Quick
    Review or Prepare For Review on this PR. From then on it opens Files
-   changed. After a Send Back, it keeps opening the Overview, which shows
-   that the PR was sent back. Once the author pushes, it shows the analysis
+   changed. Send Back and Snooze return to Home (decision 20). Opened again
+   after a Send Back, the review shows the Overview, with a "Sent back"
+   line. Once the author pushes, it shows the analysis
    of the new push (step 5). Each tab gets its own address, so its link
    always opens it: `/r/<id>/overview`, `/r/<id>/details`, plus today's
    Files changed and Final Verdict.
@@ -127,11 +154,12 @@ that fills it"). From top to bottom it holds:
    runs one analysis at a time, machine-wide, with the rest queued and shown
    as queued on Home. It never posts anything and never chooses a path.
 9. **Send Back needs at least one ask,** because GitHub refuses a Request
-   changes review with no body. **Prepare For Review with every ask unticked
-   posts nothing** and only starts the preparation.
+   changes review with no body: with none, it is off, with a tooltip.
+   **Prepare For Review with no asks posts nothing** and only starts the
+   preparation. Removing a bubble is how an ask is left out.
 10. **Prepare's Comment follows the existing Comment rule:** it dismisses the
-    reviewer's own standing Approve or Request changes. The dialog says so
-    when that will happen, in the words the verdict card uses.
+    reviewer's own standing Approve or Request changes. When it will, the
+    button's second line says so ("replaces your Approve").
 11. **Storage:** the analysis, the reviewer's edits and the path chosen go
     in a private ref per reviewer, `triage`, beside `chapters`. It is never
     pushed or fetched.
@@ -139,7 +167,9 @@ that fills it"). From top to bottom it holds:
     own event, marked human. Feeding them back to the skill as examples is a
     later ticket. The data is shaped for it now (see Model).
 13. **Phone:** four tabs, with Details as an icon (as Files changed and
-    Final Verdict are on a phone). The three buttons stack full width.
+    Final Verdict are on a phone). The four buttons stack full width. The
+    dimension tiles go three to a row and show the name and score; the
+    headline is in the opened details.
 14. **An analysis never starts a patch set.** It is keyed by the head SHA
     it read. A patch set stays the mark of something the reviewer read
     (`docs/review-data-storage.md`), so analyzing a PR doesn't make it
@@ -162,6 +192,22 @@ that fills it"). From top to bottom it holds:
     2,000; a summary of up to 600; up to 5 evidence items per side, each with
     up to 4 sources; up to 10 asks of up to 500 characters each; a
     recommendation reason of up to 140.
+19. **Prepare For Review has no dialog either.** It posts the same box as a
+    Comment, keeps the reviewer's turn, sends the preparation prompt and
+    moves to Files changed.
+20. **What posts:** one review, its body the asks as a numbered list, in
+    the reviewer's words. Preview shows exactly that. Send Back hands the
+    turn to the author and Prepare keeps it, as the verdict card's Next line
+    would by default; the verdict card stays the place for another choice.
+21. **The agent's reason for an ask** shows under its bubble, in teal with
+    the sparkle, and is never posted.
+22. **Edits to the asks are saved as they are made** (`triage-edit`), so a
+    reload or another device keeps them, as a draft would.
+23. **Snooze is Home's snooze:** the same choices (Tomorrow, In 3 days,
+    Next Monday, Pick a date, Wake on new activity), the same row
+    annotation, then back to Home. The agent never recommends it.
+24. **With no agent, Analyze queues the request first, then opens the setup
+    modal.** The request waits for whichever agent joins.
 
 ## Why
 
@@ -254,29 +300,43 @@ In order:
    (relative time), the push it analyzed (short SHA, with its patch set number when it is one),
    **↻ Analyze again**, and **Ask**, which opens the review conversation. A
    newer push adds a yellow "older push" chip.
-4. **Summary:** the paragraph, followed by a **Suggests** chip with the
-   recommended path's icon and name. The chip scrolls to the buttons.
-5. **Dimensions:** one row each. The name carries a tooltip with the
-   dimension's question. Then come five pips in the score's colour, the
-   number, the one-line headline and a chevron. The chevron opens the
-   details (Markdown). Clicking a pip sets the score by hand. A score
-   changed by hand shows a person icon, and its tooltip gives the agent's
-   original score.
+4. **Summary:** the paragraph alone.
+5. **Dimensions:** square tiles side by side, up to five a row; a sixth
+   starts a new row (decision 13). A tile has a top bar in the score's
+   colour, the name (its tooltip is the dimension's question), the score
+   as a large number, and the headline. Clicking a tile opens its details
+   (Markdown) under its row, full width, with the question and the pencil.
+   The score is set by hand in the opened details (1 to 5). A score
+   changed by hand shows a person icon on the tile, and its tooltip gives
+   the agent's original score. A tile with an open suggestion carries a
+   teal dot.
 6. **Valuable / Safe:** two columns on desktop, stacked on a phone. Each
    item has a one-line title, details behind an expand, and its sources as
    chips. An image artifact shows a thumbnail, and its chip opens the
    artifact in Files changed. A file source opens its lines there, a check
    opens its CI details, a quote expands, and a link opens in a new tab. An
    item with no source carries a yellow flag. Each item can be removed.
-7. **Ask the author:** the asks as a list. Each can be edited or removed,
-   and **+ Add** adds one. Nothing is posted from here.
-8. **The recommendation and the buttons:** the reason on one line, with the
-   sparkle. Then three large buttons. The recommended one carries the brand
-   gradient (`cta`) and a "Suggested" mark; the others are outlined.
-   - **Send Back** shows the number of asks.
-   - **Prepare For Review** shows the number of asks, with the sparkle (the
-     agent runs).
+7. **Ask the author** (decisions 16 to 18): what Send Back and Prepare
+   For Review post.
+   - **Write and Preview** on top of the box. Preview shows the review as
+     GitHub will (call 20).
+   - **"Will be sent to <author> as comments"** under the title, with the
+     author's avatar.
+   - **Each ask is a comment bubble** with the reviewer's avatar. Clicking
+     it edits it in place; a trash icon removes it. The agent's reason
+     shows under it (call 21).
+   - **A comment box at the end,** "Ask <author> for something else…",
+     adds an ask (Enter or the + button), as other comment boxes do.
+8. **The suggestion and the buttons:** a **Suggests <path>** chip with the
+   agent's reason on one line (decision 14). Then four large buttons. The
+   recommended one carries the brand gradient (`cta`) and a "Suggested"
+   mark; the others are outlined.
+   - **Send Back** shows the number of asks and "Request changes".
+   - **Prepare For Review** shows the number of asks and "chapters,
+     glossary".
    - **Quick Review** shows the size.
+   - **Snooze** shows "Defer for later" and opens Home's snooze choices
+     (call 23).
 
 Every text the agent wrote has the pencil that comment boxes have, with
 Write and Preview. Edited values show the person icon. Undo is the
@@ -287,17 +347,17 @@ existing toast's.
 The header and status row show as above (they come from GitHub, not the
 agent). In place of sections 3 to 7 there is one panel:
 
-- **An agent is set up:** **✦ Analyze with <agent>**, one line saying it
-  uses the agent's tokens, and a link to the setting that runs it
-  automatically.
-- **No agent:** **✦ Set up an agent**, which opens the existing setup modal
-  (CAR-141).
+**✦ Analyze with your agent**, and nothing else (decision 15). It queues
+the analysis request as the agent's next question (call 3). With no agent
+connected, it also opens the existing setup modal (CAR-141), and the
+request waits there (call 24). Until an agent picks it up, the analysis
+line reads "Waiting for your agent" with a spinner.
 
-The buttons are there too:
-- **Send Back** opens its dialog with an empty list, so you write the asks
-  yourself.
+Below the panel:
+- **The Ask the author box,** empty, so the reviewer can write asks.
+- **Send Back** works once there is an ask.
 - **Prepare For Review** is off without an agent, with a tooltip saying why.
-- **Quick Review** always works.
+- **Quick Review** and **Snooze** always work.
 
 ### Analyzing (mockup 2)
 
@@ -346,34 +406,27 @@ hand edit without one (in its `dryRun` answer too, so the agent can fix
 it). The colours and Home's slot use the values on the page, that is, the
 reviewer's where they edited. The recommendation stays the agent's.
 
-### Send Back and Prepare For Review dialogs (mockup 3)
+### Send Back, Prepare For Review and Snooze (mockup 3)
 
-A dialog (a full-screen sheet on a phone) titled by the button.
+None of them opens a dialog: the Ask the author box is what posts.
 
-1. The asks, each with a checkbox (all ticked) and editable. **+ Add**
-   adds one. An optional opening line comes first, empty by default.
-2. **Write and Preview** for the whole body, as comment boxes have.
-3. **The Next line** (CAR-47), pre-filled as the verdict card fills it:
-   - For Send Back, the turn goes to the author.
-   - For Prepare For Review, the reviewer keeps the turn.
-4. For Prepare For Review, the line "Then: <first words of the preparation
-   prompt>", which links to the setting.
-5. The post button: **Request changes** or **Comment & prepare** (**Prepare**
-   when nothing is ticked).
+- **Send Back** posts the box as one Request changes review through
+  `src/server/verdict.ts`, under the existing idempotency (client id), and
+  hands the turn to the author. The review then returns to Home, with a
+  toast "Sent back #<n> to <author>" and a link to the review on GitHub.
+  The PR moves to Waiting on others as Home already does.
+- **Prepare For Review** posts the box as a Comment when it has asks
+  (call 19), keeps the turn, sends the preparation prompt to the review
+  conversation and moves to Files changed. The chapters strip shows its
+  spinner there while the split is on its way (CAR-34's "While the agent
+  works").
+- **Quick Review** records the path and moves to Files changed.
+- **Snooze** opens Home's snooze choices over the button. A choice snoozes
+  the PR as a Home row's snooze does, then returns to Home.
 
-The body is the reviewer's text. Before posting it is escaped as every
-posted comment is (`escapeTags`). It posts through `src/server/verdict.ts`,
-one review per press, under the existing idempotency (client id). After
-posting:
-
-- **Send Back:** the Overview shows a "Sent back <time>" line with a link to
-  the review on GitHub.
-- **Prepare For Review:** the preparation prompt goes to the review
-  conversation, and the page moves to Files changed. The chapters strip
-  shows its spinner there while the split is on its way (CAR-34's
-  "While the agent works").
-- **Quick Review** has no dialog: it records the path and moves to Files
-  changed.
+The body is the reviewer's text, escaped as every posted comment is
+(`escapeTags`). A post that fails keeps the reviewer on the Overview with
+the error and the box unchanged.
 
 ### Home (mockup 5)
 
@@ -381,8 +434,8 @@ Each row of a PR not authored by the reviewer gets a slot at the end for
 the analysis. The slot never moves the row's other parts:
 
 - **None yet:** a ✦ icon button, "Analyze". It starts the review on the
-  server if needed (the clone, never a patch set: call 14) and sends the
-  analysis prompt.
+  server if needed (the clone, never a patch set: call 14) and queues the
+  analysis request (call 3).
 - **Queued:** a clock icon, tooltip "Queued".
 - **Running:** a spinner.
 - **Done:** the recommended path's icon, coloured by the highest score,
@@ -420,7 +473,7 @@ since view stays the place to read the code that changed.
 ### Phone (mockup 4)
 
 - The page is one column; the evidence columns stack.
-- The dimension rows wrap: the headline moves under the name and the pips.
+- The dimension tiles go three to a row, with the name and score (call 13).
 - The buttons are full width and at least 48px tall.
 - Tap targets are at least 40px. No horizontal page scroll.
 
@@ -561,7 +614,7 @@ only by this server. Events:
   - `src/server/triage/` (store, fold, source checks).
   - The MCP tools in `src/server/mcp/server.ts`.
   - `GET /api/r/<id>/triage` and `POST /api/r/<id>/triage/edit`,
-    `/triage/analyze` (sends the prompt) and `/triage/path`.
+    `/triage/analyze` (queues the request) and `/triage/path`.
   - The automatic queue in `src/server/triage/auto.ts`, driven by its own
     attention-set poll while the setting is on (call 15). It runs one at a
     time and skips the reviewer's own PRs. Its agent ends once
@@ -611,8 +664,10 @@ One PR each, behind no flag. Each step works on its own.
 2. **The analysis.** The store, the MCP tools, `triage_guide`, the Analyze
    panel, the sections with editing and suggestions (decision 11), the
    analysis prompt setting, and the loading and error states.
-3. **Send Back and Prepare For Review.** The dialogs, posting,
-   `prepare_guide`, the preparation prompt setting, and the path rule. Its
+3. **Send Back, Prepare For Review and Snooze.** The Ask the author box
+   (bubbles, Write and Preview, the comment box), posting, the return to
+   Home, `prepare_guide`, the preparation prompt setting, and the path
+   rule. Its
    Prepare half needs CAR-537 (the chapters on Files changed) merged to show
    anything.
 4. **Home and automatic analysis.** The row slot, the toggle and the queue.
@@ -642,8 +697,13 @@ One PR each, behind no flag. Each step works on its own.
     the suggestion shows its reason; Accept and Dismiss
   - Send Back posts one Request changes review with the edited asks,
     escaped (a body with `<script>` and `@mention` text proves it)
-  - Prepare with nothing ticked posts nothing and sends the preparation
-    prompt
+  - Send Back with no asks is off; Prepare with no asks posts nothing and
+    sends the preparation prompt
+  - Send Back and Snooze return to Home (the toast, the row's new section)
+  - an ask added in the comment box, edited in place and removed, kept
+    across a reload; Preview shows the body that posts
+  - Analyze with no agent queues the request and opens the setup modal; a
+    joined agent gets it from `next`
   - Quick Review lands on Files changed, and does so again on reopen
   - Home's slot through its states
 - **Input sanitization:**

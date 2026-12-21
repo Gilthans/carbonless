@@ -205,6 +205,57 @@ h1.t .grow { flex: 1; }
 .st.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); }
 .st.part { background: color-mix(in srgb, var(--warn) 18%, transparent); }
 .st.no { background: color-mix(in srgb, var(--bad) 18%, transparent); }
+/* 2026-12-21 rework: tiles, bubbles, composer, four buttons, snooze, toast */
+.new-o { outline: 1px dashed var(--warn); outline-offset: 4px; border-radius: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.phone .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tile { aspect-ratio: 1; border: 1px solid var(--line); border-top: 4px solid var(--unrev); border-radius: 8px; background: var(--raised); padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 0; position: relative; overflow: hidden; }
+.tile.s1, .tile.s2 { border-top-color: var(--ok-fill); } .tile.s3 { border-top-color: var(--warn); } .tile.s4, .tile.s5 { border-top-color: var(--bad); }
+.tile .tn { font-weight: 600; font-size: 12px; color: var(--ink-soft); display: flex; gap: 5px; align-items: center; line-height: 1.25; }
+.tile .ts { font: 700 30px/1 var(--mono); }
+.tile.s1 .ts, .tile.s2 .ts { color: var(--ok); } .tile.s3 .ts { color: var(--warn); } .tile.s4 .ts, .tile.s5 .ts { color: var(--bad); }
+.tile .th { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.tile.open { box-shadow: 0 0 0 2px var(--accent); }
+.tile .sgdot { position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--agent-ink); }
+.phone .tile .ts { font-size: 24px; margin-top: auto; }
+.tile.sk-t { border-top-color: var(--overlay); background: linear-gradient(90deg, var(--raised), var(--overlay), var(--raised)); }
+.tdet { grid-column: 1 / -1; color: var(--ink-soft); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-size: 13px; }
+.tdet p { margin: 6px 0 0; }
+.seg.right { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.to { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin: 0 0 12px; flex-wrap: wrap; }
+.bub { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+.bub .av { width: 26px; height: 26px; flex: none; }
+.bw { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.bb { position: relative; border: 1px solid var(--line-strong); border-radius: 3px 12px 12px 12px; background: var(--raised); padding: 8px 54px 8px 12px; color: var(--ink); }
+.phone .bb { padding-right: 12px; }
+.bb .acts { position: absolute; top: 8px; right: 8px; display: flex; gap: 8px; color: var(--muted); }
+.bb.editing { background: var(--canvas); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.bb .caret { display: inline-block; width: 1.5px; height: 15px; background: var(--ink); vertical-align: -3px; margin-left: 1px; }
+.bwhy { display: inline-flex; gap: 5px; align-items: center; color: var(--agent-ink); font-size: 12px; padding-left: 4px; }
+.composer { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); padding: 8px 8px 8px 12px; min-height: 58px; color: var(--faint); }
+.composer .grow { flex: 1; align-self: flex-start; }
+.reco .sugg { flex: none; }
+.btns.four { grid-template-columns: repeat(4, 1fr); }
+.big.on { box-shadow: 0 0 0 2px var(--accent); }
+.pop { position: absolute; bottom: calc(100% + 8px); right: 0; width: 230px; border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 40px rgba(0,0,0,.6); padding: 6px; display: grid; gap: 2px; z-index: 2; }
+.pi { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; border-radius: 6px; font-weight: 500; }
+.pi:first-child { background: var(--overlay); }
+.pi .h { margin-left: auto; color: var(--muted); font-size: 12px; }
+.pi.sep { border-top: 1px solid var(--line); border-radius: 0; margin-top: 4px; padding-top: 4px; height: 40px; }
+.ghrev { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.gh-h { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--ink-soft); }
+.gh-h .av { width: 22px; height: 22px; }
+.gh-b { padding: 6px 12px; color: var(--ink); }
+.gh-b ol { margin: 6px 0; padding-left: 20px; display: grid; gap: 4px; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; padding: 9px 14px; border-radius: 8px; background: var(--overlay); border: 1px solid var(--edge); box-shadow: 0 10px 30px rgba(0,0,0,.5); white-space: nowrap; font-weight: 600; }
+.home { position: relative; }
+.sgrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 7px 10px; border-radius: 6px; background: color-mix(in srgb, var(--agent) 50%, var(--surface)); border: 1px solid var(--agent-edge); font-size: 13px; color: var(--ink-soft); margin-top: 10px; }
+.sgrow .ag { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.sgrow .why { flex: 1; min-width: 200px; }
+.tile-mini { font: 700 16px var(--mono); padding: 0 8px; border-radius: 5px; border-top: 3px solid var(--warn); background: var(--raised); color: var(--warn); }
+.tile .ts { white-space: nowrap; }
+.tile .ts .delta { font-size: 11px; vertical-align: middle; }
+.tile .th { -webkit-line-clamp: 3; }
 </style>
 </head>
 <body>
@@ -242,11 +293,11 @@ h1.t .grow { flex: 1; }
 
 <div class="doc">
 <h1>Triage Overview: mockups</h1>
-<p class="lead muted">CAR-604 · 2026-12-20 · for the design in <code>2026-12-20-triage-overview-design.md</code>. The sample PR is made up. Dashed yellow outlines mark what is new in a frame.</p>
+<p class="lead muted">CAR-604 · 2026-12-20, reworked 2026-12-21 · for the design in <code>2026-12-20-triage-overview-design.md</code>. The sample PR is made up. Dashed yellow outlines mark what is new in a frame.</p>
 
 <!-- ============ 1 ============ -->
 <h2>1 · Overview, analyzed (desktop)</h2>
-<p>Top to bottom: the header and status row (from GitHub), the analysis line, the summary with its <b>Suggests</b> chip, the dimensions (Monitoring opened), valuable and safe evidence with sources, the asks, then the reason and the three buttons. Fixability carries the person icon: the reviewer set it to 2 by hand (the agent said 3).</p>
+<p>Top to bottom: the header and status row (from GitHub), the analysis line, the summary, the dimensions as tiles (Monitoring opened), valuable and safe evidence with sources, the asks as the comments the author will get, then the agent's suggestion and the four buttons. Fixability carries the person icon: the reviewer set it to 2 by hand (the agent said 3).</p>
 <div class="scroll"><div class="frames">
 <div class="frame desk">
 <div class="cap"><b>Overview</b> analyzed, Prepare For Review suggested</div>
@@ -283,19 +334,17 @@ h1.t .grow { flex: 1; }
 		<div class="card summary">
 			<span class="pencil ib"><svg class="i"><use href="#pencil"/></svg></span>
 			<p>Webhook deliveries that fail with a 5xx or a timeout are retried up to six times with exponential backoff, instead of being dropped. Retries run from a new delivery queue, behind the <code>webhook-retries</code> flag.</p>
-			<span class="sugg"><svg class="i sm"><use href="#book"/></svg>Suggests: Prepare For Review</span>
 		</div>
 
 		<div class="card">
 			<div class="lbl">Dimensions</div>
-			<div class="dims">
-				<div class="dim"><span class="n">Blast radius</span><span class="pips s4"><i></i><i></i><i></i><i></i><i></i><b>4</b></span><span class="hd">Every outbound webhook, for every customer</span><svg class="i chev"><use href="#chev"/></svg></div>
-				<div class="dim"><span class="n">Verifiability</span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">The backoff schedule is a pure function with table tests</span><svg class="i chev"><use href="#chev"/></svg></div>
-				<div class="dim"><span class="n">Monitoring</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><span class="hd">A retry counter is added; nothing alerts when a delivery gives up</span><svg class="i chev"><use href="#chevd"/></svg>
-					<div class="det"><p>A <code>webhook_retry_total</code> counter is added (<span class="lnk">src/metrics.ts:41</span>), and the dashboard shows it. Nothing alerts when a delivery gives up after the sixth try, so a receiver that is down for hours shows only on the dashboard.</p><p>A storm of retries against a struggling receiver would also look like normal traffic.</p></div>
-				</div>
-				<div class="dim"><span class="n">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">Behind a flag: turning it off stops new retries at once</span><svg class="i chev"><use href="#chev"/></svg></div>
-				<div class="dim"><span class="n">Comprehension debt</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><span class="hd">A new queue state machine in the core delivery path</span><svg class="i chev"><use href="#chev"/></svg></div>
+			<div class="tiles new-o">
+				<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
+				<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span><span class="th">The backoff schedule is a pure function with table tests</span></div>
+				<div class="tile s3 open"><span class="tn">Monitoring</span><span class="ts">3</span><span class="th">A retry counter is added; nothing alerts when a delivery gives up</span></div>
+				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
+				<div class="tile s3"><span class="tn">Comprehension debt</span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
+				<div class="tdet"><b>Monitoring</b> <span class="muted">· If it breaks, will we know before the customer tells us?</span><span class="pencil ib" style="margin-top:-6px"><svg class="i"><use href="#pencil"/></svg></span><p>A <code>webhook_retry_total</code> counter is added (<span class="lnk">src/metrics.ts:41</span>), and the dashboard shows it. Nothing alerts when a delivery gives up after the sixth try, so a receiver that is down for hours shows only on the dashboard.</p><p>A storm of retries against a struggling receiver would also look like normal traffic.</p></div>
 			</div>
 		</div>
 
@@ -331,31 +380,31 @@ h1.t .grow { flex: 1; }
 			</div>
 		</div>
 
-		<div class="card">
-			<div class="lbl">Ask the author <span class="cnt">3</span></div>
-			<div class="asks">
-				<div class="ask"><span class="no">1</span><span class="tx">Attach the failure-rate dashboard from the staging run as a review artifact, before and after.<span class="why">Shows the 0.3% claim</span></span><span class="acts"><span class="ib"><svg class="i"><use href="#pencil"/></svg></span><span class="ib"><svg class="i"><use href="#trash"/></svg></span></span></div>
-				<div class="ask"><span class="no">2</span><span class="tx">Add an alert when a delivery gives up after the sixth try.<span class="why">Monitoring 3</span></span><span class="acts"><span class="ib"><svg class="i"><use href="#pencil"/></svg></span><span class="ib"><svg class="i"><use href="#trash"/></svg></span></span></div>
-				<div class="ask"><span class="no">3</span><span class="tx">Add a test for a receiver that keeps answering 503 until the last attempt.<span class="why">The cutoff is untested</span></span><span class="acts"><span class="ib"><svg class="i"><use href="#pencil"/></svg></span><span class="ib"><svg class="i"><use href="#trash"/></svg></span></span></div>
-			</div>
-			<span class="add"><svg class="i"><use href="#plus"/></svg>Add</span>
+		<div class="card new-o">
+			<div class="lbl">Ask the author <span class="cnt">3</span><span class="seg right"><span class="on">Write</span><span>Preview</span></span></div>
+			<div class="to"><svg class="i sm"><use href="#comment"/></svg>Will be sent to <span class="person"><span class="av">MK</span>maya-k</span> as comments</div>
+			<div class="bub"><span class="av" style="background:#2c6b5a">Me</span><div class="bw"><div class="bb">Could you attach the failure-rate dashboard from the staging run as a review artifact, before and after?<span class="acts"><svg class="i sm"><use href="#pencil"/></svg><svg class="i sm"><use href="#trash"/></svg></span></div><span class="bwhy"><svg class="i sm"><use href="#spark"/></svg>Shows the 0.3% claim</span></div></div>
+			<div class="bub"><span class="av" style="background:#2c6b5a">Me</span><div class="bw"><div class="bb">Please add an alert when a delivery gives up after the sixth try.<span class="acts"><svg class="i sm"><use href="#pencil"/></svg><svg class="i sm"><use href="#trash"/></svg></span></div><span class="bwhy"><svg class="i sm"><use href="#spark"/></svg>Monitoring 3</span></div></div>
+			<div class="bub"><span class="av" style="background:#2c6b5a">Me</span><div class="bw"><div class="bb editing">Add a test for a receiver that keeps answering 503 until the last attempt.<span class="caret"></span></div><span class="bwhy"><svg class="i sm"><use href="#spark"/></svg>The cutoff is untested</span></div></div>
+			<div class="composer"><span class="grow">Ask maya-k for something else…</span><span class="ib o" title="Add to the list"><svg class="i"><use href="#plus"/></svg></span></div>
 		</div>
 
-		<div class="reco"><svg class="i ag"><use href="#spark"/></svg>Touches every webhook; the evidence is good, but nothing alerts when a delivery gives up.</div>
-		<div class="btns">
+		<div class="reco"><span class="sugg"><svg class="i sm"><use href="#spark"/></svg>Suggests Prepare For Review</span>Touches every webhook; the evidence is good, but nothing alerts when a delivery gives up.</div>
+		<div class="btns four">
 			<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks · Request changes</span></div>
 			<div class="big cta"><span class="tag"><svg class="i sm"><use href="#spark"/></svg>Suggested</span><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare For Review</span><span class="bs">3 asks · chapters, glossary</span></div>
 			<div class="big"><svg class="i lg ic"><use href="#bolt"/></svg><span class="bt">Quick Review</span><span class="bs mono">14 files <span class="plus">+612</span> <span class="minus">−95</span></span></div>
+			<div class="big new-o"><svg class="i lg ic"><use href="#clock"/></svg><span class="bt">Snooze</span><span class="bs">Defer for later</span></div>
 		</div>
 	</div>
 </div>
-<div class="note">Hover a dimension's name for its question ("If this breaks, who gets hurt, and how badly?"). Hover the person icon for the agent's original score. A source chip opens its place: the artifact or test lines in Files changed, the check's details, the quoted description.</div>
+<div class="note">Hover a tile's name for its question; click a tile to open its details under the row (a sixth dimension starts a new row). The bubbles are exactly what gets posted: click one to edit it in place (the third is being edited). The teal line under a bubble is the agent's reason, never posted. Send Back posts at once, with no dialog.</div>
 </div>
 </div></div>
 
 <!-- ============ 2 ============ -->
 <h2>2 · Before an analysis, and while it runs</h2>
-<p>The header and status row are GitHub's and show at once. Left: an agent is set up and analysis is on click (the default). Right: analyzing, with skeletons where each section will be, never empty sections or a 0. The buttons work in both.</p>
+<p>The header and status row are GitHub's and show at once. Left: not analyzed yet. Right: analyzing, with skeletons where each section will be, never empty sections or a 0. The buttons work in both.</p>
 <div class="scroll"><div class="frames">
 <div class="frame" style="width:560px">
 <div class="cap"><b>Not analyzed yet</b></div>
@@ -366,16 +415,16 @@ h1.t .grow { flex: 1; }
 		<div class="chips"><span class="c ok"><svg class="i sm"><use href="#ci"/></svg>18/18</span><span class="c size">14 files <span class="plus">+612</span> <span class="minus">−95</span></span></div>
 	</div>
 	<div class="panel">
-		<span class="agbtn"><svg class="i lg"><use href="#spark"/></svg>Analyze with Claude Code</span>
-		<span class="sub">Uses your agent's tokens · <span class="lnk">Analyze automatically…</span></span>
+		<span class="agbtn new-o"><svg class="i lg"><use href="#spark"/></svg>Analyze with your agent</span>
 	</div>
-	<div class="btns">
+	<div class="btns four">
 		<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">Write asks</span></div>
 		<div class="big"><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare</span><span class="bs">For Review</span></div>
 		<div class="big"><svg class="i lg ic"><use href="#bolt"/></svg><span class="bt">Quick</span><span class="bs mono">14 files</span></div>
+		<div class="big"><svg class="i lg ic"><use href="#clock"/></svg><span class="bt">Snooze</span><span class="bs">Later</span></div>
 	</div>
 </div></div>
-<div class="note">No agent set up: the button reads <b>✦ Set up an agent</b> and opens the existing setup modal. Prepare For Review is then off, with a tooltip.</div>
+<div class="note">The request goes to your agent like any question, as its next one. With no agent connected, the same button also opens the agent setup modal; the request waits there until the agent joins. Send Back without an analysis shows an empty Ask the author box to write in.</div>
 </div>
 <div class="frame" style="width:560px">
 <div class="cap"><b>Analyzing</b> <code>aria-busy</code> on the region</div>
@@ -387,66 +436,74 @@ h1.t .grow { flex: 1; }
 	</div>
 	<div class="aline"><span class="spin"></span><span class="name">Claude Code is analyzing</span><span class="sp"></span><span class="ib o"><svg class="i"><use href="#x"/></svg>Stop</span><span class="ib"><svg class="i"><use href="#chat"/></svg>Ask</span></div>
 	<div class="card skg"><div class="sk" style="width:92%"></div><div class="sk" style="width:76%"></div><div class="sk" style="width:40%"></div></div>
-	<div class="card skg"><div class="lbl">Dimensions</div><div class="sk" style="width:88%"></div><div class="sk" style="width:80%"></div><div class="sk" style="width:85%"></div><div class="sk" style="width:70%"></div><div class="sk" style="width:78%"></div></div>
+	<div class="card skg"><div class="lbl">Dimensions</div><div class="tiles"><div class="tile sk-t"></div><div class="tile sk-t"></div><div class="tile sk-t"></div><div class="tile sk-t"></div><div class="tile sk-t"></div></div></div>
 	<div class="ev2"><div class="card skg"><div class="lbl">Valuable</div><div class="sk"></div><div class="sk" style="width:60%"></div></div><div class="card skg"><div class="lbl">Safe</div><div class="sk"></div><div class="sk" style="width:70%"></div></div></div>
 </div></div>
-<div class="note">The asks and the reason hold skeletons too (below the fold). A failed turn shows its error with <b>Analyze again</b>. A turn that ends with nothing stored reads "Claude Code finished without an analysis", with a link to the conversation.</div>
+<div class="note">Before the agent picks the request up, the line reads "Waiting for your agent". The asks and the suggestion hold skeletons too (below the fold). A failed turn shows its error with <b>Analyze again</b>. A turn that ends with nothing stored reads "Claude Code finished without an analysis", with a link to the conversation.</div>
 </div>
 </div></div>
 
 <!-- ============ 3 ============ -->
-<h2>3 · Send Back and Prepare For Review</h2>
-<p>Each opens the asks as a checklist you can edit before anything posts. Send Back posts a <b>Request changes</b> review and hands the turn to the author. Prepare For Review posts a <b>Comment</b>, keeps your turn, then sends the preparation prompt and moves you to Files changed. On a phone the dialog is a full-screen sheet.</p>
+<h2>3 · Preview, Snooze, and after Send Back</h2>
+<p>Left: <b>Preview</b>, on top of the Ask the author box, shows the review exactly as GitHub will. Middle: <b>Snooze</b> offers Home's choices. Right: after Send Back (or Snooze) you are back on Home.</p>
 <div class="scroll"><div class="frames">
-<div class="frame desk" style="width:760px">
-<div class="cap"><b>Send Back</b> desktop dialog</div>
-<div class="app" style="height:520px">
-	<div class="page dim-page"><div class="card" style="height:120px"></div><div class="card" style="height:200px"></div></div>
-	<div class="overlay"><div class="dlg">
-		<div class="hd"><svg class="i lg"><use href="#back"/></svg><span class="grow">Send Back</span><span class="seg"><span class="on">Write</span><span>Preview</span></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div>
-		<div class="bd">
-			<div class="inp">Opening line (optional)</div>
-			<div class="asks">
-				<div class="ask"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span><span class="inp">Attach the failure-rate dashboard from the staging run as a review artifact, before and after.</span></div>
-				<div class="ask"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span><span class="inp">Add an alert when a delivery gives up after the sixth try.</span></div>
-				<div class="ask"><span class="cb"></span><span class="inp" style="color:var(--muted)">Add a test for a receiver that keeps answering 503 until the last attempt.</span></div>
-			</div>
-			<span class="add"><svg class="i"><use href="#plus"/></svg>Add</span>
-			<div class="nextl">Next <span class="person"><span class="av">MK</span>maya-k</span><span class="lnk">Change</span></div>
-		</div>
-		<div class="ft"><span class="muted" style="font-size:12px">2 of 3 asks</span><span class="grow"></span><span class="pbtn ghost">Cancel</span><span class="pbtn red"><svg class="i"><use href="#back"/></svg>Request changes</span></div>
-	</div></div>
-</div>
-</div>
-<div class="frame phone">
-<div class="cap"><b>Prepare For Review</b> phone sheet</div>
-<div class="app" style="height:620px">
-	<div class="appbar"><span class="logo"></span><span class="tab on">Overview</span><span class="tab"><svg class="i"><use href="#info"/></svg></span><span class="tab"><svg class="i"><use href="#files"/></svg></span><span class="tab"><svg class="i"><use href="#gavel"/></svg></span></div>
-	<div class="sheet">
-		<div class="dlg" style="width:auto;border:0;border-radius:0;box-shadow:none;display:flex;flex-direction:column;height:100%">
-			<div class="hd"><svg class="i lg"><use href="#book"/></svg><span class="grow">Prepare For Review</span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div>
-			<div class="bd" style="flex:1">
-				<span class="seg" style="justify-self:start"><span class="on">Write</span><span>Preview</span></span>
-				<div class="asks">
-					<div class="ask"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span><span class="inp">Attach the failure-rate dashboard from the staging run as a review artifact.</span></div>
-					<div class="ask"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span><span class="inp">Add an alert when a delivery gives up after the sixth try.</span></div>
-					<div class="ask"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span><span class="inp">Add a test for a receiver that keeps answering 503.</span></div>
-				</div>
-				<span class="add"><svg class="i"><use href="#plus"/></svg>Add</span>
-				<div class="then"><svg class="i ag"><use href="#spark"/></svg><span>Then: <i>Prepare this review for a deep read…</i></span></div>
-				<div class="nextl">Next <span class="person"><span class="av" style="background:#2c6b5a">Me</span>you keep it</span></div>
-			</div>
-			<div class="ft"><span class="pbtn ghost">Cancel</span><span class="grow"></span><span class="pbtn cta">Comment &amp; prepare</span></div>
+<div class="frame" style="width:560px">
+<div class="cap"><b>Ask the author</b> in Preview</div>
+<div class="app"><div class="page">
+	<div class="card">
+		<div class="lbl">Ask the author <span class="cnt">3</span><span class="seg right"><span>Write</span><span class="on">Preview</span></span></div>
+		<div class="to"><svg class="i sm"><use href="#comment"/></svg>Will be sent to <span class="person"><span class="av">MK</span>maya-k</span> as comments</div>
+		<div class="ghrev">
+			<div class="gh-h"><span class="av" style="background:#2c6b5a">Me</span><b>you</b> requested changes<span class="muted">· now</span></div>
+			<div class="gh-b"><ol><li>Could you attach the failure-rate dashboard from the staging run as a review artifact, before and after?</li><li>Please add an alert when a delivery gives up after the sixth try.</li><li>Add a test for a receiver that keeps answering 503 until the last attempt.</li></ol></div>
 		</div>
 	</div>
+	<div class="btns four">
+		<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks</span></div>
+		<div class="big cta"><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare</span><span class="bs">3 asks</span></div>
+		<div class="big"><svg class="i lg ic"><use href="#bolt"/></svg><span class="bt">Quick</span><span class="bs mono">14 files</span></div>
+		<div class="big"><svg class="i lg ic"><use href="#clock"/></svg><span class="bt">Snooze</span><span class="bs">Later</span></div>
+	</div>
+</div></div>
+<div class="note">Send Back posts this as one Request changes review and hands the turn to maya-k. Prepare For Review posts the same as a Comment; when you have an Approve or Request changes standing, its button says "replaces your Approve".</div>
 </div>
-<div class="note">With every ask unticked, the button reads <b>Prepare</b> and posts nothing. If you have an Approve or Request changes standing, a line says the Comment replaces it, as the verdict card says.</div>
+<div class="frame" style="width:560px">
+<div class="cap"><b>Snooze</b> open</div>
+<div class="app"><div class="page">
+	<div class="btns four" style="margin-top:226px">
+		<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks</span></div>
+		<div class="big cta"><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare</span><span class="bs">3 asks</span></div>
+		<div class="big"><svg class="i lg ic"><use href="#bolt"/></svg><span class="bt">Quick</span><span class="bs mono">14 files</span></div>
+		<div class="big on"><svg class="i lg ic"><use href="#clock"/></svg><span class="bt">Snooze</span><span class="bs">Later</span>
+			<div class="pop">
+				<div class="pi"><svg class="i sm muted"><use href="#clock"/></svg>Tomorrow<span class="h">Tue 09:00</span></div>
+				<div class="pi"><svg class="i sm muted"><use href="#clock"/></svg>In 3 days<span class="h">Thu 09:00</span></div>
+				<div class="pi"><svg class="i sm muted"><use href="#clock"/></svg>Next Monday<span class="h">Mon 09:00</span></div>
+				<div class="pi"><svg class="i sm muted"><use href="#clock"/></svg>Pick a date…</div>
+				<div class="pi sep"><span class="cb on"><svg class="i sm"><use href="#check"/></svg></span>Wake on new activity</div>
+			</div>
+		</div>
+	</div>
+</div></div>
+<div class="note">The same choices and snooze as a Home row's: the PR leaves Home until then, or until new activity when that is ticked.</div>
+</div>
+<div class="frame" style="width:560px">
+<div class="cap"><b>Home</b> right after Send Back</div>
+<div class="app"><div class="home" style="padding-bottom:70px">
+	<div class="hsec">Waiting on you</div>
+	<div class="row"><span class="av" style="background:#5a3b7a">JS</span><span><span class="tl">Drop the legacy CSV export <span class="num">#479</span></span><br><span class="sm">acme/hooks · jon-s · 1d</span></span><span class="c size">+8 −1,240</span><span class="sm">1d</span><span class="slot" style="color:var(--ok)"><svg class="i lg"><use href="#bolt"/></svg></span></div>
+	<div class="row"><span class="av" style="background:#2c5a6b">AL</span><span><span class="tl">Charge annual plans in the customer's currency <span class="num">#476</span></span><br><span class="sm">acme/billing · ana-l · 5h</span></span><span class="c size">+390 −44</span><span class="sm">3d</span><span class="slot" style="color:var(--bad)"><svg class="i lg"><use href="#back"/></svg></span></div>
+	<div class="hsec">Waiting on others</div>
+	<div class="row"><span class="av">MK</span><span><span class="tl">Retry failed webhook deliveries with backoff <span class="num">#482</span></span><br><span class="sm">acme/hooks · maya-k · now</span></span><span class="c size">+612 −95</span><span class="sm">2d</span><span class="slot muted"><svg class="i lg"><use href="#back"/></svg></span></div>
+	<div class="toast"><svg class="i ok"><use href="#check"/></svg>Sent back #482 to maya-k<span class="lnk">View on GitHub</span></div>
+</div></div>
+<div class="note">For now Send Back and Snooze return to Home. Moving straight on to the next PR is a later ticket.</div>
 </div>
 </div></div>
 
 <!-- ============ 4 ============ -->
 <h2>4 · Phone</h2>
-<p>One column. Details, Files changed and Final Verdict are icons. A dimension's headline wraps under its name. The evidence columns stack, and the buttons are full width.</p>
+<p>One column. Details, Files changed and Final Verdict are icons. The dimension tiles go three to a row and show the name and score; a tile opens its headline and details. The evidence columns stack, and the buttons are full width.</p>
 <div class="scroll"><div class="frames">
 <div class="frame phone">
 <div class="cap"><b>Top</b></div>
@@ -459,15 +516,16 @@ h1.t .grow { flex: 1; }
 			<div class="chips"><span class="c ok"><svg class="i sm"><use href="#ci"/></svg>18/18</span><span class="c lnkc"><svg class="i sm"><use href="#comment"/></svg>2</span><span class="c size">14 files <span class="plus">+612</span> <span class="minus">−95</span></span></div>
 		</div>
 		<div class="aline"><span class="name"><svg class="i sm"><use href="#spark"/></svg>Claude Code</span><span>4m</span><span class="mono">PS2</span><span class="sp"></span><span class="ib"><svg class="i"><use href="#redo"/></svg></span><span class="ib"><svg class="i"><use href="#chat"/></svg></span></div>
-		<div class="card summary" style="font-size:14px"><p>Failed webhook deliveries are retried up to six times with exponential backoff instead of being dropped, behind the <code>webhook-retries</code> flag.</p><span class="sugg"><svg class="i sm"><use href="#book"/></svg>Suggests: Prepare</span></div>
+		<div class="card summary" style="font-size:14px"><p>Failed webhook deliveries are retried up to six times with exponential backoff instead of being dropped, behind the <code>webhook-retries</code> flag.</p></div>
 		<div class="card">
 			<div class="lbl">Dimensions</div>
-			<div class="dims">
-				<div class="dim"><span class="n">Blast radius</span><span class="pips s4"><i></i><i></i><i></i><i></i><i></i><b>4</b></span><svg class="i chev"><use href="#chev"/></svg><span class="hd">Every outbound webhook, every customer</span></div>
-				<div class="dim"><span class="n">Verifiability</span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><svg class="i chev"><use href="#chev"/></svg><span class="hd">Pure backoff function, table tests</span></div>
-				<div class="dim"><span class="n">Monitoring</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><svg class="i chev"><use href="#chev"/></svg><span class="hd">Counter added; no alert on give-up</span></div>
-				<div class="dim"><span class="n">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><svg class="i chev"><use href="#chev"/></svg><span class="hd">Flag off stops new retries</span></div>
-				<div class="dim"><span class="n">Comprehension</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><svg class="i chev"><use href="#chev"/></svg><span class="hd">New queue state machine, core path</span></div>
+			<div class="tiles">
+				<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span></div>
+				<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span></div>
+				<div class="tile s3 open"><span class="tn">Monitoring</span><span class="ts">3</span></div>
+				<div class="tdet"><b>Counter added; no alert on give-up.</b><p>Nothing alerts when a delivery gives up after the sixth try.</p></div>
+				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span></div>
+				<div class="tile s3"><span class="tn">Compre&shy;hension debt</span><span class="ts">3</span></div>
 			</div>
 		</div>
 	</div>
@@ -483,19 +541,19 @@ h1.t .grow { flex: 1; }
 			<div class="ev"><div class="tt"><span class="grow">Retries stop when the flag is off</span></div><div class="srcs"><span class="c warn"><svg class="i sm"><use href="#flag"/></svg>No source</span></div></div>
 		</div>
 		<div class="card">
-			<div class="lbl">Ask the author <span class="cnt">3</span></div>
-			<div class="asks">
-				<div class="ask"><span class="no">1</span><span class="tx">Attach the failure-rate dashboard as a review artifact.</span></div>
-				<div class="ask"><span class="no">2</span><span class="tx">Add an alert when a delivery gives up.</span></div>
-				<div class="ask"><span class="no">3</span><span class="tx">Test a receiver that keeps answering 503.</span></div>
-			</div>
-			<span class="add"><svg class="i"><use href="#plus"/></svg>Add</span>
+			<div class="lbl">Ask the author <span class="cnt">3</span><span class="seg right"><span class="on">Write</span><span>Preview</span></span></div>
+			<div class="to"><svg class="i sm"><use href="#comment"/></svg>Will be sent to <span class="person"><span class="av">MK</span>maya-k</span></div>
+			<div class="bub"><div class="bw"><div class="bb">Could you attach the failure-rate dashboard as a review artifact?</div></div></div>
+			<div class="bub"><div class="bw"><div class="bb">Please add an alert when a delivery gives up.</div></div></div>
+			<div class="bub"><div class="bw"><div class="bb">Add a test for a receiver that keeps answering 503.</div></div></div>
+			<div class="composer"><span class="grow">Ask maya-k…</span><span class="ib o"><svg class="i"><use href="#plus"/></svg></span></div>
 		</div>
-		<div class="reco" style="font-size:13px"><svg class="i ag"><use href="#spark"/></svg>Touches every webhook; no alert when a delivery gives up.</div>
+		<div class="reco" style="font-size:13px"><span class="sugg"><svg class="i sm"><use href="#spark"/></svg>Suggests Prepare</span>No alert when a delivery gives up.</div>
 		<div class="btns">
 			<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks</span></div>
 			<div class="big cta"><span class="tag"><svg class="i sm"><use href="#spark"/></svg>Suggested</span><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare For Review</span><span class="bs">3 asks · chapters, glossary</span></div>
 			<div class="big"><svg class="i lg ic"><use href="#bolt"/></svg><span class="bt">Quick Review</span><span class="bs mono">14 files <span class="plus">+612</span> <span class="minus">−95</span></span></div>
+			<div class="big"><svg class="i lg ic"><use href="#clock"/></svg><span class="bt">Snooze</span><span class="bs">Defer for later</span></div>
 		</div>
 	</div>
 </div>
@@ -540,7 +598,7 @@ h1.t .grow { flex: 1; }
 <h2>7 · After a push, following a Send Back (step 5)</h2>
 <p>The new analysis also reports each ask you posted. <b>Since you sent it back</b> comes first, and each dimension shows how it moved. Your hand edit on Fixability (2) stays; the agent now says 3, so its value shows as a suggestion with its reason, to Accept or Dismiss (decision 11).</p>
 <div class="scroll"><div class="frames">
-<div class="frame" style="width:700px">
+<div class="frame" style="width:900px">
 <div class="cap"><b>Overview</b> PS3, sent back at PS2</div>
 <div class="app"><div class="page">
 	<div class="aline"><span class="name"><svg class="i sm"><use href="#spark"/></svg>Claude Code</span><span>just now</span><span class="mono">PS3 · c71e0b4</span><span class="c ag"><svg class="i sm"><use href="#spark"/></svg>1 suggestion</span><span class="sp"></span><span class="muted">Sent back 1d ago</span></div>
@@ -554,16 +612,17 @@ h1.t .grow { flex: 1; }
 	</div>
 	<div class="card">
 		<div class="lbl">Dimensions</div>
-		<div class="dims">
-			<div class="dim"><span class="n">Blast radius</span><span class="pips s4"><i></i><i></i><i></i><i></i><i></i><b>4</b></span><span class="hd">Every outbound webhook, for every customer</span><svg class="i chev"><use href="#chev"/></svg></div>
-			<div class="dim"><span class="n">Monitoring</span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">Alert on give-up in staging <span class="delta dn">↓ from 3</span></span><svg class="i chev"><use href="#chev"/></svg></div>
-			<div class="dim"><span class="n">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="pips s2"><i></i><i></i><i></i><i></i><i></i><b>2</b></span><span class="hd">Behind a flag: turning it off stops new retries at once</span><svg class="i chev"><use href="#chev"/></svg>
-				<div class="sg"><span class="ag"><svg class="i sm"><use href="#spark"/></svg>Suggests</span><span class="pips s3"><i></i><i></i><i></i><i></i><i></i><b>3</b></span><span class="why">PS3 adds a migration that moves queued deliveries to a new table; turning the flag off no longer undoes it.</span><span class="ib o"><svg class="i"><use href="#check"/></svg>Accept</span><span class="ib"><svg class="i"><use href="#x"/></svg>Dismiss</span></div>
-			</div>
+		<div class="tiles">
+			<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
+			<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span><span class="th">Table tests, plus a 503 cutoff test</span></div>
+			<div class="tile s2"><span class="tn">Monitoring</span><span class="ts">2 <span class="delta dn" title="3 before">↓3</span></span><span class="th">Alert on give-up in staging</span></div>
+			<div class="tile s2 open"><span class="sgdot" title="1 suggestion"></span><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
+			<div class="tile s3"><span class="tn">Comprehension debt</span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
 		</div>
+		<div class="sgrow"><span class="ag"><svg class="i sm"><use href="#spark"/></svg>Fixability: suggests</span><span class="tile-mini s3">3</span><span class="why">PS3 adds a migration that moves queued deliveries to a new table; turning the flag off no longer undoes it.</span><span class="ib o"><svg class="i"><use href="#check"/></svg>Accept</span><span class="ib"><svg class="i"><use href="#x"/></svg>Dismiss</span></div>
 	</div>
 </div></div>
-<div class="note">Only three dimensions are drawn here; all of them show. The section shows only when a Send Back was posted at an earlier push. Suggestions work the same on the same push (Analyze again). Accept makes the value the agent's again; Dismiss hides it, and the agent won't suggest the same value again.</div>
+<div class="note">The teal dot marks a tile with a suggestion; the suggestion shows under the row. The section shows only when a Send Back was posted at an earlier push. Suggestions work the same on the same push (Analyze again). Accept makes the value the agent's again; Dismiss hides it, and the agent won't suggest the same value again.</div>
 </div>
 </div></div>
 
