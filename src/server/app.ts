@@ -8,7 +8,6 @@ import Fastify, {
 	type FastifyPluginAsync,
 	type FastifyRequest,
 } from "fastify";
-import { z } from "zod";
 import {
 	type ActivityAnswer,
 	MAX_ACTIVITY_IDS,
@@ -31,11 +30,6 @@ import {
 	isArtifactMediaType,
 	isArtifactPath,
 } from "../shared/artifacts.js";
-import {
-	isChapterId,
-	type PlaceBody,
-	type RemoveBody,
-} from "../shared/chapters.js";
 import type { CloneState } from "../shared/firstClone.js";
 import type { MyBook } from "../shared/glossary.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
@@ -1239,13 +1233,13 @@ export async function buildApp(
 			// it, as the tools' does. Never a mark: the body's schema takes
 			// no other key. Answers the split as the GET does.
 			review.post("/chapters/place", async (request) => {
-				const body = parsePlaceBody(request.body);
+				const body = await parsePlaceBody(request.body);
 				const chapters = chaptersWritesOf(request);
 				await chapters.place(body, { kind: "human" });
 				return { split: await chapters.page() };
 			});
 			review.delete("/chapters", async (request) => {
-				const { head } = parseRemoveBody(request.body);
+				const { head } = await parseRemoveBody(request.body);
 				// A set with no chapters, no overview and no flow removes
 				// the split; one with none to remove is refused.
 				await chaptersWritesOf(request).set(
@@ -2858,71 +2852,22 @@ function oidParam(name: string, raw: unknown): string {
 }
 
 /**
- * A path a chapters move names: a lookup key in the head's diff, never a
- * git argument. Relative, no `..` segment, no NUL, at most 4,096
- * characters, as the tools' bound; whether the diff has it is the
- * writer's check (an entry that matches nothing is refused).
+ * The reviewer's chapters write bodies, checked by their own module, loaded
+ * on the first write: zod is among what no page needs at start
+ * (serveStartup.test.ts). A BadRequestError names the first problem.
  */
-const CHAPTER_PATH = z
-	.string()
-	.min(1)
-	.max(4096)
-	.refine(
-		(p) =>
-			!p.startsWith("/") &&
-			!p.includes("\0") &&
-			!p.split(/[/\\]/).includes(".."),
-		"path must be a file of the diff",
-	);
-const CHAPTER_RANGES = z
-	.array(z.tuple([z.number().int().min(0), z.number().int().min(0)]))
-	.max(100_000)
-	.optional();
-/** The bodies of the reviewer's chapters writes (CAR-539): strict, so a mark's key (`state`, `lines`, `reviewed`) or any other is refused, never dropped; the bounds are the tools'. */
-const PLACE_BODY = z.strictObject({
-	head: z.string().regex(OID, "head must be a commit id"),
-	moves: z
-		.array(
-			z.strictObject({
-				chapter: z
-					.string()
-					.refine(isChapterId, "chapter must be a chapter's id")
-					.nullable(),
-				files: z
-					.array(
-						z.strictObject({
-							path: CHAPTER_PATH,
-							whole: z.boolean().optional(),
-							rest: z.boolean().optional(),
-							old: CHAPTER_RANGES,
-							new: CHAPTER_RANGES,
-							test: z.boolean().optional(),
-						}),
-					)
-					.min(1)
-					.max(100_000),
-			}),
-		)
-		.min(1)
-		.max(1000),
-});
-const REMOVE_BODY = z.strictObject({
-	head: z.string().regex(OID, "head must be a commit id"),
-});
-
-/** A body checked by `schema`, or a BadRequestError naming the first problem (its place and the schema's words). */
-function parseWith<T>(schema: z.ZodType<T>, body: unknown): T {
-	const parsed = schema.safeParse(body);
-	if (parsed.success) return parsed.data;
-	const issue = parsed.error.issues[0];
-	const where = issue?.path.length ? `${issue.path.join(".")}: ` : "";
-	throw new BadRequestError(`${where}${issue?.message ?? "Bad body"}`);
+async function parsePlaceBody(body: unknown) {
+	const { checkPlaceBody } = await import("./chapters/bodies.js");
+	const checked = checkPlaceBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
 }
-
-const parsePlaceBody = (body: unknown): PlaceBody =>
-	parseWith(PLACE_BODY, body);
-const parseRemoveBody = (body: unknown): RemoveBody =>
-	parseWith(REMOVE_BODY, body);
+async function parseRemoveBody(body: unknown) {
+	const { checkRemoveBody } = await import("./chapters/bodies.js");
+	const checked = checkRemoveBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
 
 /** The longest path a layout write names (a lookup key, never a git argument). */
 const MAX_LAYOUT_PATH = 4096;
