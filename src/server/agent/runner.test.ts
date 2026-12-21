@@ -2246,7 +2246,7 @@ describe("AgentHost with a real runner: Spawn starts the agent once (CAR-599)", 
 		const { h, saves, save, check } = firstSpawn();
 		const spawning = h.spawnWith(sent, save, () => check(sent, dir()));
 		await wait(() => expect(exists(join(tree(), ".git"))).toBe(true));
-		expect(spawns()).toHaveLength(1);
+		await wait(() => expect(spawns()).toHaveLength(1));
 		expect(saves).toEqual([]);
 		expect((await h.status()).spawned).toBeUndefined();
 		releaseAcp(scenarioPath, "initialize");
