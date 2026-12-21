@@ -430,3 +430,70 @@ test("phone: the spark and its sheet's items are 40px tap targets, Place them to
 	}
 	await expectNoPageOverflow(page);
 });
+
+test("Remove chapters in another tab: the tab on a chapter's page opens All with the gone hint, and its address drops the chapter", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url, ids } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files", `chapter=${ids.get("One")}`));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	const other = await page.context().newPage();
+	await chaptersOnAtLoad(other);
+	await other.goto(reviewPage(url, "files", `chapter=${ids.get("Two")}`));
+	await expect(strip(other)).toHaveAttribute("data-state", "ready");
+	await spark(other).click();
+	await removeItem(other).click();
+	await removeItem(other).click();
+	await expect(strip(other)).toHaveCount(0);
+	// The tab that removed it: All, no hint.
+	await expect(other).not.toHaveURL(/chapter=/);
+	await expect(other.getByTestId("chapter-gone-hint")).toHaveCount(0);
+	// The first tab follows on its poll: All, the hint, no chapter in the address.
+	const hint = page.getByTestId("chapter-gone-hint");
+	await expect(async () => {
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(hint).toBeVisible({ timeout: 2_000 });
+	}).toPass();
+	await expect(strip(page)).toHaveCount(0);
+	await expect(page).not.toHaveURL(/chapter=/);
+	await other.close();
+});
+
+test("an ask pressed before the agent status is read waits on its spinner, then opens the setup with the drawer (no agent connected)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url } = await setup({ page, pr, agentCrb });
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	await page.route(
+		(u) => /\/api\/r\/[^/]+\/agent$/.test(u.pathname),
+		async (route) => {
+			if (route.request().method() !== "GET") return route.continue();
+			await held;
+			await route.continue();
+		},
+	);
+	await page.goto(url);
+	const button = howTo(page).getByRole("button", {
+		name: "Split into chapters",
+	});
+	await expect(button).toBeVisible();
+	await expect(agentChip(page)).toHaveAttribute("aria-busy", "true");
+	await button.click();
+	await expect(button).toHaveAttribute("aria-busy", "true");
+	await expect(
+		button.getByRole("status", { name: "Loading your agent" }),
+	).toBeVisible();
+	await expect(reviewDrawer(page)).toHaveCount(0);
+	release();
+	await closeSetup(page);
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(SPLIT_ASK);
+	await expect(button).not.toHaveAttribute("aria-busy", "true");
+});

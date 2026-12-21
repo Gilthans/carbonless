@@ -24,7 +24,6 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useMemo, useState } from "react";
 import type { PageChapter } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
-import { agentStatusQuery } from "../agent/api";
 import { CURRENT_REVIEW, sessionQuery } from "../api";
 import { Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, pagePercent } from "../files/unit";
@@ -37,7 +36,7 @@ import { Tooltip } from "../Tooltip";
 import { ErrorWithRetry } from "../ui";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { ignoreWhitespace } from "../viewSettings";
-import { askInConversation, splitAgainAsk, splitAsk } from "./asks";
+import { ASK_WAIT_LABEL, splitAgainAsk, splitAsk, useAsk } from "./asks";
 import { cardSize } from "./ChapterCard";
 import { ChapterText } from "./ChapterText";
 import { type FilePart, nextUnread, type SplitModel, UNPLACED } from "./model";
@@ -57,7 +56,7 @@ export function HowToRead() {
 	const ignoreWs = ignoreWhitespace.use();
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const shown = state.kind === "ready" ? state.model.split.patchset : null;
-	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	const asking = useAsk();
 	// The asks (CAR-539) only where the review takes the reviewer's writes:
 	// no chapters at all as of a cutoff or as someone else ("off"), none on
 	// an earlier review.
@@ -66,7 +65,10 @@ export function HowToRead() {
 		<HowToReadView
 			state={state}
 			{...(writable
-				? { onAsk: (text: string) => askInConversation(text, status) }
+				? {
+						onAsk: (text: string) => void asking.ask(text),
+						asking: asking.waiting,
+					}
 				: {})}
 			files={data?.files ?? []}
 			ignoreWs={ignoreWs}
@@ -88,6 +90,8 @@ export function HowToReadView(props: {
 	ignoreWs: boolean;
 	/** Fills the review conversation's box with an ask (CAR-539); absent: no ask buttons. */
 	onAsk?: (text: string) => void;
+	/** A press waits for the agent status: the ask button's spinner. */
+	asking?: boolean;
 }) {
 	const { state, onAsk } = props;
 	switch (state.kind) {
@@ -109,13 +113,18 @@ export function HowToReadView(props: {
 						type="button"
 						data-testid="how-to-read-split"
 						onClick={() => onAsk(splitAsk())}
+						aria-busy={props.asking || undefined}
 						className={ASK}
 					>
-						<SparkleFillIcon
-							size={14}
-							aria-hidden
-							className="shrink-0 text-agent-ink"
-						/>
+						{props.asking ? (
+							<Spinner label={ASK_WAIT_LABEL} size={14} />
+						) : (
+							<SparkleFillIcon
+								size={14}
+								aria-hidden
+								className="shrink-0 text-agent-ink"
+							/>
+						)}
 						Split into chapters
 					</button>
 				</Section>
@@ -143,7 +152,7 @@ export function HowToReadView(props: {
 						files={props.files}
 						commitOf={props.commitOf}
 						ignoreWs={props.ignoreWs}
-						{...(onAsk ? { onAsk } : {})}
+						{...(onAsk ? { onAsk, asking: props.asking ?? false } : {})}
 					/>
 				</Section>
 			);
@@ -178,6 +187,7 @@ function Ready(props: {
 	commitOf: (patchset: number) => string | undefined;
 	ignoreWs: boolean;
 	onAsk?: (text: string) => void;
+	asking?: boolean;
 }) {
 	const { model, onAsk } = props;
 	const { split } = model;
@@ -202,9 +212,14 @@ function Ready(props: {
 								aria-label="Split again"
 								data-testid="how-to-read-split-again"
 								onClick={() => onAsk(splitAgainAsk(split.corrections))}
+								aria-busy={props.asking || undefined}
 								className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 							>
-								<SyncIcon size={16} aria-hidden />
+								{props.asking ? (
+									<Spinner label={ASK_WAIT_LABEL} size={16} />
+								) : (
+									<SyncIcon size={16} aria-hidden />
+								)}
 							</button>
 						)}
 					</Tooltip>

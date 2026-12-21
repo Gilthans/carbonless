@@ -28,7 +28,6 @@ import type {
 } from "../../shared/types";
 import { AgentNotInComparison } from "../agent/AgentNotInComparison";
 import {
-	agentStatusQuery,
 	agentThreadsQuery,
 	useAgentOn,
 	useAgentPlacementsFor,
@@ -56,7 +55,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
-import { askInConversation, placeAsk } from "../chapters/asks";
+import { placeAsk, useAsk } from "../chapters/asks";
 import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
 import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
@@ -1103,10 +1102,11 @@ export function FilesPage() {
 	const readOnly = readOnlyOf !== null || earlierReview !== null;
 	// "Place them" (CAR-539): fills the review conversation's box, sends
 	// nothing; only where the review takes the reviewer's writes.
-	const agentStatus = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	// Before the agent status is read the press waits on the button's spinner.
+	const placeAsking = useAsk();
 	const askPlace = readOnly
 		? undefined
-		: () => askInConversation(placeAsk(), agentStatus);
+		: () => void placeAsking.ask(placeAsk());
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -3673,7 +3673,9 @@ export function FilesPage() {
 									? { madeOn: model.split.madeOn }
 									: {}),
 								splitting: chapters.kind === "ready" && chapters.splitting,
-								...(askPlace ? { onPlace: askPlace } : {}),
+								...(askPlace
+									? { onPlace: askPlace, placing: placeAsking.waiting }
+									: {}),
 							}
 						: {})}
 				/>
@@ -3816,7 +3818,9 @@ export function FilesPage() {
 							{...(sid === UNPLACED
 								? {
 										splitting: chapters.kind === "ready" && chapters.splitting,
-										...(askPlace ? { onPlace: askPlace } : {}),
+										...(askPlace
+											? { onPlace: askPlace, placing: placeAsking.waiting }
+											: {}),
 									}
 								: {})}
 						/>

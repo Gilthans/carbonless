@@ -26,6 +26,7 @@ import { clustersLeft, pageCounts, type Unit, unitWord } from "../files/unit";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
+import { ASK_WAIT_LABEL } from "./asks";
 import { ChapterText } from "./ChapterText";
 import { type FilePart, UNPLACED } from "./model";
 import { chapterName, count, progressWords, warns } from "./names";
@@ -93,6 +94,8 @@ export function ChapterCard(props: {
 	splitting?: boolean;
 	/** Unplaced, where the review takes the reviewer's asks: "Place them" fills the conversation's box. */
 	onPlace?: () => void;
+	/** A press of "Place them" waits for the agent status: its spinner. */
+	placing?: boolean;
 }) {
 	const { chapter, size: sz, progress, unit, folded } = props;
 	const phone = !useMedia(NOT_PHONE);
@@ -214,13 +217,18 @@ export function ChapterCard(props: {
 								type="button"
 								onClick={props.onPlace}
 								data-testid="chapter-card-place"
+								aria-busy={props.placing || undefined}
 								className="inline-flex h-10 items-center gap-2 rounded-lg border border-agent-edge bg-agent px-3 text-sm font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent"
 							>
-								<SparkleFillIcon
-									size={14}
-									aria-hidden
-									className="shrink-0 text-agent-ink"
-								/>
+								{props.placing ? (
+									<Spinner label={ASK_WAIT_LABEL} size={14} />
+								) : (
+									<SparkleFillIcon
+										size={14}
+										aria-hidden
+										className="shrink-0 text-agent-ink"
+									/>
+								)}
 								Place them
 							</button>
 						)}

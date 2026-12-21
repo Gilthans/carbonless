@@ -16,12 +16,11 @@ import {
 } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { agentStatusQuery } from "../agent/api";
 import { sessionQuery } from "../api";
 import { Spinner } from "../Spinner";
 import { Tooltip, TooltipLayer } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
-import { askInConversation, splitAgainAsk } from "./asks";
+import { ASK_WAIT_LABEL, splitAgainAsk, useAsk } from "./asks";
 import type { SplitModel } from "./model";
 import { removeFailure, useRemoveChapters } from "./useChapters";
 
@@ -83,7 +82,7 @@ function Menu(props: {
 	const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
 	const close = useRef(props.onClose);
 	close.current = props.onClose;
-	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	const asking = useAsk();
 	const head = useQuery({ ...sessionQuery, enabled: false }).data?.snapshotHead;
 	const removed = useRef(props.onRemoved);
 	removed.current = props.onRemoved;
@@ -180,10 +179,18 @@ function Menu(props: {
 		setConfirm(false);
 		remove.mutate(head);
 	};
+	// Before the agent status is read the press waits on the item's
+	// spinner, the menu open; it closes as the ask goes.
+	const asked = useRef(false);
 	const splitAgain = () => {
-		props.onClose();
-		askInConversation(splitAgainAsk(props.model.split.corrections), status);
+		if (asking.ask(splitAgainAsk(props.model.split.corrections)))
+			props.onClose();
+		else asked.current = true;
 	};
+	const waiting = asking.waiting;
+	useEffect(() => {
+		if (asked.current && !waiting) close.current();
+	}, [waiting]);
 
 	return (
 		<dialog
@@ -236,9 +243,16 @@ function Menu(props: {
 							data-item
 							data-testid="chapter-spark-split-again"
 							onClick={splitAgain}
+							aria-busy={waiting || undefined}
 							className={`${ITEM} text-ink`}
 						>
-							<SyncIcon size={16} aria-hidden className="shrink-0" />
+							<span className="flex w-4 shrink-0 justify-center">
+								{waiting ? (
+									<Spinner label={ASK_WAIT_LABEL} size={16} />
+								) : (
+									<SyncIcon size={16} aria-hidden />
+								)}
+							</span>
 							Split again
 						</button>
 					</li>

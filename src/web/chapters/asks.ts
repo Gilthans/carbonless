@@ -4,8 +4,11 @@
  * conversation; the reviewer sends it (a split takes many minutes, so a
  * misclick costs nothing). Nothing here sends.
  */
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
 import type { AgentStatus } from "../../shared/agent";
 import { openForStatus } from "../agent/AgentChip";
+import { agentStatusQuery } from "../agent/api";
 import {
 	isReviewDrawerOpen,
 	openReviewDrawer,
@@ -14,6 +17,7 @@ import {
 import { withQuestion } from "../agent/quickQuestions";
 import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
+import { overviewQuery } from "../api";
 
 /** Overview's ask with no split. */
 export const splitAsk = (): string => "Split this PR into chapters.";
@@ -47,4 +51,52 @@ export function askInConversation(text: string, status?: AgentStatus): void {
 	if (isReviewDrawerOpen()) return;
 	if (status === undefined) openReviewDrawer();
 	else openForStatus(status);
+}
+
+/** The ask button's spinner while a press waits for the agent status. */
+export const ASK_WAIT_LABEL = "Loading your agent";
+
+/**
+ * An ask button's press (CAR-539): before the agent status has been read,
+ * the press is held (`waiting`, the button shows the spinner) and acted on
+ * once it lands, so it opens the setup with the drawer when no agent is
+ * connected, as the agent chip's held press does. A failed read opens the
+ * drawer alone with the ask (the reviewer pressed; the box keeps it). With
+ * no agent for this review (writes not on: as of a cutoff, as someone
+ * else, an earlier review) nothing is waited for.
+ */
+export function useAsk(): {
+	/** True when the ask went at once; false when it is held. */
+	ask: (text: string) => boolean;
+	waiting: boolean;
+} {
+	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+	const status = useQuery({ ...agentStatusQuery, enabled: false });
+	const data = status.data;
+	const failed = status.isError;
+	// No agent here once the overview says so: the status never comes.
+	const noAgent = overview !== undefined && overview.writes !== "on";
+	const [held, setHeld] = useState<string | null>(null);
+	useEffect(() => {
+		if (held === null) return;
+		if (data) {
+			setHeld(null);
+			askInConversation(held, data);
+		} else if (failed || noAgent) {
+			setHeld(null);
+			askInConversation(held);
+		}
+	}, [held, data, failed, noAgent]);
+	const ask = useCallback(
+		(text: string) => {
+			if (data || failed || noAgent) {
+				askInConversation(text, data);
+				return true;
+			}
+			setHeld(text);
+			return false;
+		},
+		[data, failed, noAgent],
+	);
+	return { ask, waiting: held !== null };
 }

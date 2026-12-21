@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { AgentStatus } from "../../shared/agent";
+import type { PrOverview } from "../../shared/types";
+import { agentStatusQuery } from "../agent/api";
 import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
@@ -7,16 +13,31 @@ import {
 } from "../agent/drawerStore";
 import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import {
+	closeAgentSetup,
+	isAgentSetupOpen,
+	resetSetupReturnFocus,
+} from "../agent/setupStore";
+import {
 	agentDraftText,
 	resetAgentDrafts,
 	setAgentDraft,
 } from "../agent/threadAgent";
-import { askInConversation, placeAsk, splitAgainAsk, splitAsk } from "./asks";
+import { overviewQuery } from "../api";
+import {
+	askInConversation,
+	placeAsk,
+	splitAgainAsk,
+	splitAsk,
+	useAsk,
+} from "./asks";
 
 afterEach(() => {
+	cleanup();
 	resetAgentDrafts();
 	closeReviewDrawer();
 	takeComposerCaret();
+	closeAgentSetup();
+	resetSetupReturnFocus();
 });
 
 describe("the asks' words", () => {
@@ -68,5 +89,87 @@ describe("askInConversation", () => {
 		setAgentDraft("PRRT_1", "about this line");
 		askInConversation(splitAsk());
 		expect(agentDraftText("PRRT_1")).toBe("about this line");
+	});
+});
+
+/** No agent connected: the chip would open the setup with the drawer. */
+const noAgent = { state: "off", configured: false, waiting: 0 } as AgentStatus;
+
+function harness(
+	writes: PrOverview["writes"] | null = "on",
+	status?: AgentStatus,
+) {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	if (status) client.setQueryData(agentStatusQuery.queryKey, status);
+	if (writes) {
+		client.setQueryData(overviewQuery.queryKey, { writes } as PrOverview);
+	}
+	const wrapper = ({ children }: { children: ReactNode }) =>
+		createElement(QueryClientProvider, { client }, children);
+	const hook = renderHook(() => useAsk(), { wrapper });
+	return { client, hook };
+}
+
+describe("useAsk", () => {
+	it("before the agent status is read, holds the press (waiting), then opens what the status says: the setup over the drawer with no agent", async () => {
+		const { client, hook } = harness();
+		let went = true;
+		act(() => {
+			went = hook.result.current.ask(splitAsk());
+		});
+		expect(went).toBe(false);
+		expect(hook.result.current.waiting).toBe(true);
+		expect(isReviewDrawerOpen()).toBe(false);
+		expect(isAgentSetupOpen()).toBe(false);
+		act(() => {
+			client.setQueryData(agentStatusQuery.queryKey, noAgent);
+		});
+		await waitFor(() => expect(hook.result.current.waiting).toBe(false));
+		expect(isReviewDrawerOpen()).toBe(true);
+		expect(isAgentSetupOpen()).toBe(true);
+		expect(agentDraftText(DRAFT_KEY)).toBe(splitAsk());
+	});
+
+	it("once the status is read, goes at once", () => {
+		const { hook } = harness("on", noAgent);
+		let went = false;
+		act(() => {
+			went = hook.result.current.ask(placeAsk());
+		});
+		expect(went).toBe(true);
+		expect(hook.result.current.waiting).toBe(false);
+		expect(isAgentSetupOpen()).toBe(true);
+		expect(agentDraftText(DRAFT_KEY)).toBe(placeAsk());
+	});
+
+	it("a failed status read opens the drawer with the ask, no setup", async () => {
+		const { client, hook } = harness();
+		act(() => {
+			hook.result.current.ask(placeAsk());
+		});
+		await act(() =>
+			client
+				.fetchQuery({
+					queryKey: agentStatusQuery.queryKey,
+					queryFn: () => Promise.reject(new Error("down")),
+				})
+				.catch(() => {}),
+		);
+		await waitFor(() => expect(hook.result.current.waiting).toBe(false));
+		expect(isReviewDrawerOpen()).toBe(true);
+		expect(isAgentSetupOpen()).toBe(false);
+		expect(agentDraftText(DRAFT_KEY)).toBe(placeAsk());
+	});
+
+	it("with no agent for this review (writes not on) nothing is waited for", () => {
+		const { hook } = harness("as-of");
+		let went = false;
+		act(() => {
+			went = hook.result.current.ask(splitAsk());
+		});
+		expect(went).toBe(true);
+		expect(hook.result.current.waiting).toBe(false);
 	});
 });
