@@ -69,7 +69,7 @@ export const FRESH_LOOK_MS = 2_000;
  */
 export const KILL_BUDGET_MS = 30_000;
 /** A checked kill's bound: never less, whatever is left of the budget. */
-const CHECKED_KILL_MS = 5_000;
+export const CHECKED_KILL_MS = 5_000;
 /**
  * After a kill's root was killed alone (no look in time), how many more
  * looks may fail quickly before its leftovers are given up. A look cut at
@@ -164,7 +164,8 @@ const START_MATCH_TICKS = 10_000;
 /**
  * The checked kill's PowerShell: each (pid, ticks) is stopped only while
  * the process under that pid started then (Get-Process's StartTime), so
- * never one that reused it since the look. Cmdlets only (Constrained
+ * never one that reused it since the look. Says "STOPPED <pid>" for each
+ * it stopped (parseStopped). Cmdlets only (Constrained
  * Language Mode); the pids and ticks are numbers crb parsed.
  */
 export function checkedKillScript(procs: Proc[]): string {
@@ -177,22 +178,40 @@ foreach ($t in @(${list}, @(0, 0))) {
   $p = Get-Process -Id $t[0]
   if ($null -eq $p) { continue }
   $d = $p.StartTime.ToUniversalTime().Ticks - $t[1]
-  if ($d -ge -${START_MATCH_TICKS} -and $d -le ${START_MATCH_TICKS}) { Stop-Process -InputObject $p -Force }
+  if ($d -ge -${START_MATCH_TICKS} -and $d -le ${START_MATCH_TICKS}) {
+    Stop-Process -InputObject $p -Force
+    if ($?) { "STOPPED $($t[0])" }
+  }
 }
 'END'`;
 }
 
+/** The pids checkedKillScript's output says it stopped. */
+export function parseStopped(out: string): number[] {
+	const pids: number[] = [];
+	for (const line of out.split(/\r?\n/)) {
+		const m = /^STOPPED (\d+)$/.exec(line.trim());
+		if (m) pids.push(Number(m[1]));
+	}
+	return pids;
+}
+
 /**
  * Kills each of `procs` that still runs under its pid with the start a
- * look saw (checkedKillScript), bounded by `timeoutMs`. Never rejects.
+ * look saw (checkedKillScript), bounded by `timeoutMs`. Resolves the pids
+ * it says it stopped (what it said before a cut too). Never rejects.
  */
-async function checkedKill(procs: Proc[], timeoutMs: number): Promise<void> {
-	if (process.platform !== "win32" || procs.length === 0) return;
-	await runBounded(
+async function checkedKill(
+	procs: Proc[],
+	timeoutMs: number,
+): Promise<number[] | null> {
+	if (process.platform !== "win32" || procs.length === 0) return [];
+	const run = await runBounded(
 		"powershell",
 		["-NoProfile", "-NonInteractive", "-Command", checkedKillScript(procs)],
-		{ timeoutMs, what: "a checked kill of a process tree" },
+		{ timeoutMs, capture: true, what: "a checked kill of a process tree" },
 	);
+	return parseStopped(run.out);
 }
 
 /** look(), blocking (crb's exit); null when it failed or took `timeoutMs`. */
@@ -236,7 +255,9 @@ export class TreeSweep {
 	/** `exact`: its end is a stranger's CreationDate (no rounding to allow). */
 	#roots = new Map<number, TreeRoot & { until: number; exact?: boolean }>();
 	/** Taken: its start (what its children start after) and kill time. */
-	#mine = new Map<number, { started: number; limit: number }>();
+	#mine = new Map<number, { started: number; limit: number; born: number }>();
+	/** Taken, but its kill wasn't confirmed: taken again while it runs. */
+	#again = new Set<number>();
 
 	constructor(roots: TreeRoot[], untilMs: number) {
 		for (const r of roots)
@@ -254,6 +275,17 @@ export class TreeSweep {
 	/** What to kill, from a look's `table`, at `now` (ms). */
 	take(table: Proc[], now: number): number[] {
 		const found: number[] = [];
+		// A process whose kill wasn't confirmed: taken again while it runs
+		// under its pid with the start it was taken with. Gone, or another
+		// start under its pid, it died by then: a later child isn't its.
+		for (const pid of this.#again) {
+			const m = this.#mine.get(pid);
+			if (!m) continue;
+			const p = table.find((q) => q.pid === pid);
+			if (p && Math.abs(p.born - m.born) <= 1) found.push(pid);
+			else m.limit = p ? Math.min(p.born, now) : now + SLACK_MS;
+		}
+		this.#again.clear();
 		for (const p of table) {
 			const r = this.#roots.get(p.pid);
 			if (!r || this.#mine.has(p.pid)) continue;
@@ -266,6 +298,7 @@ export class TreeSweep {
 				this.#mine.set(p.pid, {
 					started: Math.max(p.born, floor),
 					limit: Number.POSITIVE_INFINITY,
+					born: p.born,
 				});
 				found.push(p.pid);
 			} else if (p.born < r.until) {
@@ -292,6 +325,7 @@ export class TreeSweep {
 				this.#mine.set(p.pid, {
 					started: p.born,
 					limit: Number.POSITIVE_INFINITY,
+					born: p.born,
 				});
 				found.push(p.pid);
 				grew = true;
@@ -304,6 +338,14 @@ export class TreeSweep {
 	ended(pid: number, at: number): void {
 		const r = this.#roots.get(pid);
 		if (r && !r.exact && at < r.until) r.until = at;
+	}
+
+	/**
+	 * `pids` were taken but their kill wasn't confirmed (a checked kill cut
+	 * or failed): the next look takes each again if it still runs as it was.
+	 */
+	unconfirmed(pids: number[]): void {
+		for (const pid of pids) if (this.#mine.has(pid)) this.#again.add(pid);
 	}
 
 	/** `pids` were killed at `at`: a later child of theirs isn't theirs. */
@@ -331,8 +373,10 @@ interface SweepStats {
 	timedOutLooks: number;
 	/** Pids killed from the looks' tables (the root among them). */
 	killed: number;
-	/** Of those, how many went through a checked kill (a stale look's). */
+	/** Of those, how many a checked kill confirmed (a stale look's). */
 	checked: number;
+	/** Taken, but a checked kill didn't confirm them (cut, or failed). */
+	unconfirmed: number;
 	/** The first look's duration, and the slowest one's (ms). */
 	firstLookMs?: number;
 	slowestLookMs: number;
@@ -346,6 +390,7 @@ const newStats = (): SweepStats => ({
 	timedOutLooks: 0,
 	killed: 0,
 	checked: 0,
+	unconfirmed: 0,
 	slowestLookMs: 0,
 	budgetSpent: false,
 });
@@ -356,8 +401,11 @@ interface SweepDeps {
 	look: (timeoutMs: number) => Promise<LookAnswer>;
 	/** Kills one pid at once (a fresh look's). */
 	terminate: (pid: number) => void;
-	/** Kills what a stale look took, each checked by its start. */
-	checkedKill: (procs: Proc[], timeoutMs: number) => Promise<void>;
+	/**
+	 * Kills what a stale look took, each checked by its start; resolves
+	 * the pids it stopped (null: none confirmed).
+	 */
+	checkedKill: (procs: Proc[], timeoutMs: number) => Promise<number[] | null>;
 	now: () => number;
 }
 
@@ -381,7 +429,8 @@ async function sweepLoop(
 	deps: SweepDeps,
 	stats: SweepStats,
 	options: {
-		byHandle?: { pid: number; kill: () => void };
+		/** crb's own root, and what goes with it (a wrapper's git). */
+		byHandle?: { pid: number; kill: () => void; also?: number[] };
 		failures?: number;
 		deadline?: number;
 	} = {},
@@ -415,25 +464,52 @@ async function sweepLoop(
 		const pids = sweep.take(answer, deps.now());
 		if (pids.length === 0) return true;
 		const stale: Proc[] = [];
+		const done: number[] = [];
 		for (const pid of pids) {
-			if (pid === options.byHandle?.pid) options.byHandle.kill();
-			else if (took <= FRESH_LOOK_MS) deps.terminate(pid);
-			else {
+			if (pid === options.byHandle?.pid) {
+				options.byHandle.kill();
+				// Gone now, whatever a checked kill takes after: a process
+				// under its pid from here on (one that reused it) isn't its
+				// child, nor its wrapper's git's (its job took git with it).
+				sweep.killed([pid, ...(options.byHandle.also ?? [])], deps.now());
+				stats.killed++;
+			} else if (took <= FRESH_LOOK_MS) {
+				deps.terminate(pid);
+				done.push(pid);
+			} else {
 				const p = answer.find((q) => q.pid === pid);
 				if (p) stale.push(p);
 			}
 		}
+		sweep.killed(done, deps.now());
+		stats.killed += done.length;
 		if (stale.length > 0) {
-			await deps
-				.checkedKill(
-					stale,
-					Math.max(CHECKED_KILL_MS, Math.min(LOOK_TIMEOUT_MS, left)),
-				)
-				.catch(() => {});
-			stats.checked += stale.length;
+			// Bounded by what is left of the budget once the look is in.
+			const confirmed = new Set(
+				(await deps
+					.checkedKill(
+						stale,
+						Math.max(
+							CHECKED_KILL_MS,
+							Math.min(LOOK_TIMEOUT_MS, deadline - deps.now()),
+						),
+					)
+					.catch(() => null)) ?? [],
+			);
+			const stopped = stale
+				.map((p) => p.pid)
+				.filter((pid) => confirmed.has(pid));
+			const unsure = stale
+				.map((p) => p.pid)
+				.filter((pid) => !confirmed.has(pid));
+			// Its own end, not the kill's: a stopped process's later
+			// children never came.
+			sweep.killed(stopped, deps.now());
+			sweep.unconfirmed(unsure);
+			stats.checked += stopped.length;
+			stats.killed += stopped.length;
+			stats.unconfirmed += unsure.length;
 		}
-		stats.killed += pids.length;
-		sweep.killed(pids, deps.now());
 	}
 	return true;
 }
@@ -468,8 +544,13 @@ export interface TreeKillOutcome {
 	failedLooks: number;
 	/** Pids killed from the looks' tables (the root among them). */
 	killed: number;
-	/** Of those, killed by a checked kill (a stale look's, FRESH_LOOK_MS). */
+	/** Of those, confirmed by a checked kill (a stale look's, FRESH_LOOK_MS). */
 	checked: number;
+	/**
+	 * Taken by a stale look, but no checked kill confirmed them (cut or
+	 * failed); each taken again by a later look while it ran as it was.
+	 */
+	unconfirmed: number;
 	firstLookMs: number;
 	slowestLookMs: number;
 	/** Whether KILL_BUDGET_MS ran out first. */
@@ -510,7 +591,10 @@ export function killWindowsTree(
 		wrapped?: boolean;
 		look?: (timeoutMs: number) => Promise<LookAnswer>;
 		terminate?: (pid: number) => void;
-		checkedKill?: (procs: Proc[], timeoutMs: number) => Promise<void>;
+		checkedKill?: (
+			procs: Proc[],
+			timeoutMs: number,
+		) => Promise<number[] | null>;
 		now?: () => number;
 		trace?: Tracer;
 	} = {},
@@ -545,9 +629,13 @@ export function killWindowsTree(
 	// Gone by itself meanwhile: what started under its pid after this isn't
 	// the tree's.
 	child.once("exit", () => sweep.ended(root, deps.now()));
-	const byHandle = { pid: root, kill: () => killByHandle(child) };
 	// A wrapper's git, known: live roots of the sweep besides crb's own.
 	const inner = (options.roots ?? []).filter((r) => r.live && r.pid !== root);
+	const byHandle = {
+		pid: root,
+		kill: () => killByHandle(child),
+		also: inner.map((r) => r.pid),
+	};
 	const wrapped = options.wrapped
 		? inner.length > 0
 			? ("known" as const)
@@ -582,6 +670,7 @@ export function killWindowsTree(
 				byHandle.kill();
 				const at = deps.now();
 				sweep.ended(root, at);
+				sweep.killed([root, ...byHandle.also], at);
 				for (const r of inner) sweep.ended(r.pid, at);
 				const late = await sweepLoop(sweep, deps, stats, {
 					deadline,
@@ -602,6 +691,7 @@ export function killWindowsTree(
 			failedLooks: stats.failedLooks,
 			killed: stats.killed,
 			checked: stats.checked,
+			unconfirmed: stats.unconfirmed,
 			firstLookMs: Math.round(stats.firstLookMs ?? 0),
 			slowestLookMs: Math.round(stats.slowestLookMs),
 			budgetSpent: stats.budgetSpent,

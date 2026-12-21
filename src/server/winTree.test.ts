@@ -15,6 +15,7 @@ import { lowPriorityCommand, WRAPPER_PID_FD } from "./git";
 import type { Tracer } from "./trace";
 import {
 	type BoundTimers,
+	CHECKED_KILL_MS,
 	checkedKillScript,
 	FRESH_LOOK_MS,
 	KILL_BUDGET_MS,
@@ -26,6 +27,7 @@ import {
 	type LookAnswer,
 	look,
 	type Proc,
+	parseStopped,
 	parseTable,
 	runBounded,
 	SLACK_MS,
@@ -233,6 +235,7 @@ describe.runIf(win)("killing a tree (Windows)", () => {
 			{ encoding: "utf8", windowsHide: true },
 		);
 		expect(run.stdout).toContain("END");
+		expect(parseStopped(run.stdout)).toEqual([target.pid]);
 		await vi.waitFor(() => expect(alive(target.pid as number)).toBe(false));
 		expect(alive(spared.pid as number)).toBe(true);
 	});
@@ -526,6 +529,9 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		answers: (LookAnswer | (() => LookAnswer))[],
 		options: {
 			lookMs?: number[];
+			/** How long each checked kill takes, and which pids it confirms. */
+			killMs?: number[];
+			confirm?: (procs: Proc[]) => number[] | null;
 			roots?: TreeRoot[];
 			wrapped?: boolean;
 		} = {},
@@ -538,6 +544,7 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		const { trace, ended } = spans();
 		let looks = 0;
 		const timeouts: number[] = [];
+		const killTimeouts: number[] = [];
 		const { swept, outcome } = killWindowsTree(
 			child as unknown as ChildProcess,
 			{ since: 1_000, bornBy: 1_005 },
@@ -552,9 +559,13 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 					);
 				},
 				terminate: (pid) => terminated.push(pid),
-				checkedKill: (procs) => {
+				checkedKill: (procs, timeoutMs) => {
+					t += Math.min(options.killMs?.[killTimeouts.length] ?? 0, timeoutMs);
+					killTimeouts.push(timeoutMs);
 					checked.push(...procs);
-					return Promise.resolve();
+					return Promise.resolve(
+						options.confirm ? options.confirm(procs) : procs.map((p) => p.pid),
+					);
 				},
 				now,
 				trace,
@@ -565,7 +576,15 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		await swept;
 		const o = await outcome;
 		expect(ended).toEqual([{ name: "kill tree", attrs: o }]);
-		return { terminated, checked, outcome: o, looks, timeouts, now };
+		return {
+			terminated,
+			checked,
+			outcome: o,
+			looks,
+			timeouts,
+			killTimeouts,
+			elapsed: t,
+		};
 	}
 
 	it("no look to be had: the root alone, by its handle, after LATE_LOOKS more tries; its span says so", async () => {
@@ -632,6 +651,7 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 			failedLooks: 0,
 			killed: 2,
 			checked: 0,
+			unconfirmed: 0,
 			firstLookMs: 1_500,
 			slowestLookMs: 1_500,
 			budgetSpent: false,
@@ -672,6 +692,63 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 			killed: 3,
 			checked: 2,
 			firstLookMs: FRESH_LOOK_MS + 1,
+		});
+	});
+
+	it("after a stale look the root's kill counts from the moment it died, not from the checked kill's end: a stranger's child under its reused pid isn't taken (re-review probe D)", async () => {
+		const child = fakeRoot(); // no exit event comes
+		const run = await killOn(
+			child,
+			[
+				[P(10, 1, 1_003), P(11, 10, 1_200)],
+				// Meanwhile the root's pid went to R, which started S.
+				() => [P(10, 99, Date.now() + 4_000), P(30, 10, Date.now() + 5_000)],
+				[],
+			],
+			{ lookMs: [3_000, 100, 100], killMs: [8_000] },
+		);
+		expect(run.checked.map((p) => p.pid)).toEqual([11]);
+		expect(run.terminated).toEqual([]);
+	});
+
+	it("the whole kill ends within KILL_BUDGET_MS plus one checked kill: a checked kill's bound is what is left once its look is in (re-review probe E)", async () => {
+		const child = fakeRoot();
+		const run = await killOn(
+			child,
+			[[P(10, 1, 1_003), P(11, 10, 1_200)], [P(12, 11, 1_300)], []],
+			{ lookMs: [14_900, 14_900, 100], killMs: [0, LOOK_TIMEOUT_MS] },
+		);
+		expect(run.killTimeouts).toEqual([LOOK_TIMEOUT_MS, CHECKED_KILL_MS]);
+		expect(run.elapsed).toBeLessThanOrEqual(KILL_BUDGET_MS + CHECKED_KILL_MS);
+		expect(run.outcome).toMatchObject({ budgetSpent: true, checked: 2 });
+	});
+
+	it("a checked kill that confirms only some: the rest count as unconfirmed, and a later look takes each again while it runs as it was; never one under its pid with another start, nor that one's child (S2)", async () => {
+		const child = fakeRoot();
+		const later = Date.now() + 60_000;
+		const run = await killOn(
+			child,
+			[
+				[P(10, 1, 1_003), P(11, 10, 1_200), P(12, 10, 1_300)],
+				[
+					P(11, 10, 1_200), // still itself: taken again
+					P(12, 7, later), // its pid reused by a stranger
+					P(13, 12, later + 10), // the stranger's child
+				],
+				[],
+			],
+			{
+				lookMs: [FRESH_LOOK_MS + 1, 100, 100],
+				confirm: () => [],
+			},
+		);
+		expect(run.checked.map((p) => p.pid).sort()).toEqual([11, 12]);
+		expect(run.terminated).toEqual([11]);
+		expect(run.outcome).toMatchObject({
+			fallback: "none",
+			checked: 0,
+			unconfirmed: 2,
+			killed: 2, // the root, and 11 at the fresh look
 		});
 	});
 
