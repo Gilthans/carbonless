@@ -382,6 +382,112 @@ test("Remove chapters that fails: the page's own words with Retry, and the split
 	await expect(removeItem(page)).not.toHaveAttribute("aria-busy", "true");
 });
 
+/**
+ * Closes the open menu as the reviewer might while the removal is out. A
+ * scroll: the event the popover listens for (the fixture's page may be
+ * too short to scroll); the phone's sheet is modal, a scroll doesn't
+ * close it.
+ */
+async function closeBy(page: Page, how: "Escape" | "a scroll") {
+	if (how === "Escape") await page.keyboard.press("Escape");
+	else await page.evaluate(() => document.dispatchEvent(new Event("scroll")));
+}
+
+const isRemove = (u: URL) => /\/api\/r\/[^/]+\/chapters$/.test(u.pathname);
+
+for (const how of ["Escape", "a scroll"] as const) {
+	test(`Remove chapters, its menu closed by ${how} while it is out: the spark holds the spinner and doesn't open again, one DELETE, then the strip goes`, async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		if (how === "a scroll")
+			test.skip(
+				test.info().project.name === "phone",
+				"the phone's sheet is modal: a scroll doesn't close it",
+			);
+		const { url } = await setup({ page, pr, agentCrb }, { split: true });
+		await page.goto(reviewPage(url, "files"));
+		await expect(strip(page)).toHaveAttribute("data-state", "ready");
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		let deletes = 0;
+		await page.route(isRemove, async (route) => {
+			if (route.request().method() !== "DELETE") return route.continue();
+			deletes++;
+			await held;
+			await route.continue();
+		});
+		await spark(page).click();
+		await removeItem(page).click();
+		await removeItem(page).click();
+		await expect(removeItem(page)).toHaveAttribute("aria-busy", "true");
+		await closeBy(page, how);
+		await expect(menu(page)).toHaveCount(0);
+		// The removal outlives the menu: the spark holds the spinner.
+		await expect(spark(page)).toHaveAttribute("aria-busy", "true");
+		await expect(
+			spark(page).getByRole("status", { name: "Removing chapters" }),
+		).toBeVisible();
+		await expect(strip(page)).toHaveAttribute("data-state", "ready");
+		// A press doesn't open it again: no second removal.
+		await spark(page).click();
+		await expect(spark(page)).toHaveAttribute("aria-expanded", "false");
+		await expect(menu(page)).toHaveCount(0);
+		expect(deletes).toBe(1);
+		release();
+		await expect(strip(page)).toHaveCount(0);
+		expect(deletes).toBe(1);
+	});
+}
+
+test("Remove chapters that fails after its menu closed: the spark turns to an alert, the menu then shows the error with Retry, and Retry removes", async ({
+	page,
+	pr,
+	agentCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/Failed to load resource/);
+	const { url } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files"));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let deletes = 0;
+	await page.route(isRemove, async (route) => {
+		if (route.request().method() !== "DELETE") return route.continue();
+		deletes++;
+		if (deletes > 1) return route.continue();
+		await held;
+		await route.abort();
+	});
+	await spark(page).click();
+	await removeItem(page).click();
+	await removeItem(page).click();
+	await expect(removeItem(page)).toHaveAttribute("aria-busy", "true");
+	await page.keyboard.press("Escape");
+	await expect(menu(page)).toHaveCount(0);
+	await expect(spark(page)).toHaveAttribute("aria-busy", "true");
+	release();
+	// Failed with the menu closed: the spark says so.
+	await expect(spark(page)).toHaveAttribute("data-failed", "true");
+	await expect(spark(page)).toHaveAccessibleName(
+		"Chapters menu: couldn't remove chapters",
+	);
+	await expect(spark(page)).not.toHaveAttribute("aria-busy", "true");
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	await spark(page).click();
+	const error = page.getByTestId("chapter-spark-error");
+	await expect(error).toContainText("Couldn't remove chapters");
+	await error.getByRole("button", { name: "Retry" }).click();
+	await expect(strip(page)).toHaveCount(0);
+	expect(deletes).toBe(2);
+});
+
 test("on an earlier patch set: no spark, no Place them", async ({
 	page,
 	pr,

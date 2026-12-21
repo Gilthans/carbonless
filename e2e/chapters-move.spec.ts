@@ -355,6 +355,66 @@ test("while the move is out the control spins and the list can't be picked again
 	expect(await allProgress(open, page)).toBe(before);
 });
 
+/**
+ * Closes an open popover or sheet as the reviewer might while a write is
+ * out. A scroll: the event the popover listens for (the fixture's page
+ * may be too short to scroll); the phone's sheet is modal, a scroll
+ * doesn't close it.
+ */
+async function closeBy(page: Page, how: "Escape" | "a scroll") {
+	if (how === "Escape") await page.keyboard.press("Escape");
+	else await page.evaluate(() => document.dispatchEvent(new Event("scroll")));
+}
+
+for (const how of ["Escape", "a scroll"] as const) {
+	test(`the list closed by ${how} while the move is out: the control keeps its spinner and doesn't open again, one move goes out, then it lands with its Undo`, async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		if (how === "a scroll")
+			test.skip(
+				test.info().project.name === "phone",
+				"the phone's sheet is modal: a scroll doesn't close it",
+			);
+		const { open, id } = await setup({ page, pr, agentCrb });
+		const before = await allProgress(open, page);
+		await open(`chapter=${id("One")}`);
+		const a = card(page, id("One"), "src/a.ts");
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		let posts = 0;
+		await page.route(
+			(u) => /\/api\/r\/[^/]+\/chapters\/place$/.test(u.pathname),
+			async (route) => {
+				posts++;
+				await held;
+				await route.continue();
+			},
+		);
+		await moveTo(page, a, "2 Two");
+		const button = moveButton(a);
+		await expect(button).toHaveAttribute("aria-busy", "true");
+		await closeBy(page, how);
+		await expect(list(page)).toHaveCount(0);
+		// The write outlives the list: the spinner stays on the control.
+		await expect(button).toHaveAttribute("aria-busy", "true");
+		await expect(button.getByRole("status", { name: "Moving" })).toBeVisible();
+		// A press doesn't open it again, so no second move can be picked.
+		await button.click();
+		await expect(button).toHaveAttribute("aria-expanded", "false");
+		await expect(list(page)).toHaveCount(0);
+		expect(posts).toBe(1);
+		release();
+		await expect(a).toHaveCount(0);
+		await expect(toast(page)).toBeVisible();
+		expect(posts).toBe(1);
+		expect(await allProgress(open, page)).toBe(before);
+	});
+}
+
 test("a chapter title holding markup and bidi characters shows as text in the list", async ({
 	page,
 	pr,

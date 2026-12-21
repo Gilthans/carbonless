@@ -6,7 +6,11 @@
  * the second removes the split; no Undo). A popover under the spark on
  * desktop (fixed, so the strip's scrolling row doesn't clip it), a bottom
  * sheet on a phone. While the removal is out the item holds the spinner;
- * a failure says so in the page's words, and the strip stays.
+ * a failure says so in the page's words, and the strip stays. The removal
+ * outlives the menu: closed while it is out, the spark holds the spinner
+ * and doesn't open again until it lands (one DELETE at a time); a failure
+ * that lands then turns the spark to an alert, and the menu shows it, with
+ * Retry, when opened.
  */
 import {
 	AlertIcon,
@@ -36,9 +40,15 @@ export function SparkMenu(props: {
 }) {
 	const [open, setOpen] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
+	const removed = useRef(props.onRemoved);
+	removed.current = props.onRemoved;
+	const remove = useRemoveChapters(() => removed.current());
+	const pending = remove.isPending;
+	const failed = remove.isError && !open;
+	const label = failed ? `${LABEL}: couldn't remove chapters` : LABEL;
 	return (
 		<span className="flex shrink-0">
-			<Tooltip content={LABEL} describe={false}>
+			<Tooltip content={label} describe={false}>
 				{(tip) => (
 					<button
 						type="button"
@@ -47,15 +57,24 @@ export function SparkMenu(props: {
 							tip.ref(el);
 							trigger.current = el;
 						}}
-						aria-label={LABEL}
+						aria-label={label}
 						aria-haspopup="dialog"
 						aria-expanded={open}
+						aria-busy={pending || undefined}
 						data-spark-menu
+						data-failed={failed || undefined}
 						data-testid="chapter-strip-spark"
-						onClick={() => setOpen((o) => !o)}
-						className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-agent-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+						onClick={() => setOpen((o) => (pending ? false : !o))}
+						className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent ${failed ? "text-bad" : "text-agent-ink"}`}
 					>
-						<SparkleFillIcon size={16} aria-hidden />
+						{/* The spinner or the alert takes the sparkle's place: nothing moves. */}
+						{pending ? (
+							<Spinner label="Removing chapters" size={16} />
+						) : failed ? (
+							<AlertIcon size={16} aria-hidden />
+						) : (
+							<SparkleFillIcon size={16} aria-hidden />
+						)}
 					</button>
 				)}
 			</Tooltip>
@@ -63,7 +82,7 @@ export function SparkMenu(props: {
 				<Menu
 					model={props.model}
 					anchor={trigger}
-					onRemoved={props.onRemoved}
+					remove={remove}
 					onClose={() => setOpen(false)}
 				/>
 			)}
@@ -74,7 +93,8 @@ export function SparkMenu(props: {
 function Menu(props: {
 	model: SplitModel;
 	anchor: React.RefObject<HTMLButtonElement | null>;
-	onRemoved: () => void;
+	/** The removal, the spark's: it outlives the menu. */
+	remove: ReturnType<typeof useRemoveChapters>;
 	onClose: () => void;
 }) {
 	const phone = !useMedia(NOT_PHONE);
@@ -84,9 +104,7 @@ function Menu(props: {
 	close.current = props.onClose;
 	const asking = useAsk();
 	const head = useQuery({ ...sessionQuery, enabled: false }).data?.snapshotHead;
-	const removed = useRef(props.onRemoved);
-	removed.current = props.onRemoved;
-	const remove = useRemoveChapters(() => removed.current());
+	const remove = props.remove;
 	const [confirm, setConfirm] = useState(false);
 	const removeItem = useRef<HTMLButtonElement>(null);
 	const [at, setAt] = useState<{ top: number; right: number } | null>(null);

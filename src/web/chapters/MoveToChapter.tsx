@@ -6,8 +6,10 @@
  * shows and can't be picked (call 3). While the write is out the button
  * holds the spinner and the list can't be picked again; a refusal says so
  * in the page's words, with Retry where pressing again can help, and
- * nothing moves. Stored, the Undo toast is offered (moveUndo). A move
- * never marks: it writes no state (principle 2).
+ * nothing moves. The write outlives the list: closed while it is out, the
+ * button keeps the spinner and doesn't open again until it lands. Stored,
+ * the Undo toast is offered (moveUndo). A move never marks: it writes no
+ * state (principle 2).
  *
  * A popover under the button on desktop (fixed: the sticky header doesn't
  * clip it), a bottom sheet on a phone. Titles are text nodes.
@@ -77,7 +79,9 @@ export function MoveToChapter(props: {
 						aria-busy={pending || undefined}
 						data-move-chapter
 						data-testid="move-to-chapter"
-						onClick={() => setOpen((o) => !o)}
+						// While a move is out the list doesn't open again: the
+						// write outlives the list, and one is out at a time.
+						onClick={() => setOpen((o) => (pending ? false : !o))}
 						className="inline-flex h-6 min-w-6 items-center justify-center rounded-md px-0.5 text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10"
 					>
 						{/* The spinner takes the icons' place: nothing moves. */}
@@ -110,7 +114,9 @@ export function MoveToChapter(props: {
 						});
 					}}
 					onClose={() => {
-						move.reset();
+						// A move still out keeps its state (the button's spinner,
+						// no second write); a failure is dropped with the list.
+						if (!move.isPending) move.reset();
 						setOpen(false);
 					}}
 				/>
