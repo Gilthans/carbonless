@@ -39,7 +39,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { countedProgress } from "../../shared/progress";
+import { countedProgress, shownCoverage } from "../../shared/progress";
 import {
 	type CodeRow,
 	type CodeWindow,
@@ -66,6 +66,10 @@ import {
 	revalidateOverviewQuery,
 	sessionQuery,
 } from "../api";
+import {
+	useArtifactsCounted,
+	withArtifacts,
+} from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
 import { FiligreeLabel } from "../brand/Filigree";
 import { type FilesSearch, threadTarget } from "../files/landing";
@@ -82,6 +86,7 @@ import { useFocusCard } from "../files/threadFocus";
 import { useReviewView } from "../files/useSetStates";
 import { GithubHtml, ImageErrorContext } from "../GithubHtml";
 import { StepText, useLoadingStep } from "../loadingStep";
+import { MergeBlock } from "../merge/MergeBlock";
 import { useMessageCopy } from "../messageCopy";
 import { usePageActive } from "../pageActive";
 import { RelativeTime, relativeTime, useNow } from "../RelativeTime";
@@ -128,6 +133,7 @@ import { useThreads } from "../threads/useThreads";
 import { ErrorMessage, safeHref } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
 import { createImageRefresher } from "./imageRefresh";
+import { PresetBanner } from "./PresetBanner";
 import {
 	Badge,
 	BotIcon,
@@ -255,7 +261,17 @@ function OverviewContent({
 	);
 	// A thread's link from elsewhere (the Final Verdict tab): its card in
 	// view. The param is dropped once read, so the same link works again.
-	const search = useSearch({ strict: false }) as OverviewSearch;
+	// Its three params alone: Files changed's address writes (CAR-449)
+	// re-render nothing here.
+	const one = (key: keyof OverviewSearch) => (raw: unknown) => {
+		const v = (raw as Record<string, unknown>)[key];
+		return typeof v === "string" ? v : undefined;
+	};
+	const search: OverviewSearch = {
+		thread: useSearch({ strict: false, select: one("thread") }),
+		conversation: useSearch({ strict: false, select: one("conversation") }),
+		message: useSearch({ strict: false, select: one("message") }),
+	};
 	const navigate = useNavigate();
 	const active = usePageActive();
 	const reviewId = useReviewId();
@@ -288,11 +304,15 @@ function OverviewContent({
 	]);
 	return (
 		<div className="space-y-6">
+			{/* The PR's preset (CAR-334): first, above everything. */}
+			<PresetBanner />
 			{overview.isPending && <OverviewSkeleton />}
 			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
 			{updateError && <ErrorMessage error={updateError} onCanvas />}
 			{overview.data && (
 				<>
+					{/* Ready to merge: above What it does (CAR-454). */}
+					<MergeBlock page="overview" />
 					<WhatItDoes pr={overview.data} threads={threads.view} />
 					<WhosOnIt pr={overview.data} threads={threads.view} />
 					<IsItReady
@@ -327,8 +347,10 @@ function OverviewSkeleton() {
 		(r) => r.method === "GET" && /\/overview(?:\?|$)/.test(r.path),
 		true,
 	);
+	// At least a screen tall: what sits under it (Review files, the
+	// footer) waits below the fold, not mid-screen to be pushed down.
 	return (
-		<div className="relative">
+		<div className="relative min-h-svh">
 			<p
 				aria-live="polite"
 				data-testid="overview-step"
@@ -393,10 +415,23 @@ function ReviewFilesButton() {
 	// As the Files page's bar counts: "Ignore whitespace" on leaves
 	// whitespace-only clusters out, and the `~` says how many.
 	const ignoreWs = ignoreWhitespace.use();
+	// With the review's artifacts (CAR-438): the count Files changed's one
+	// bar shows, never the PR's files alone.
+	const artifacts = useArtifactsCounted(ignoreWs);
 	const counted = useMemo(
-		() => (ignoreWs && data ? countedProgress(data.files) : null),
-		[ignoreWs, data],
+		() =>
+			data
+				? withArtifacts(
+						ignoreWs
+							? countedProgress(data.files)
+							: { progress: data.progress, leftOut: 0 },
+						artifacts.counted,
+					)
+				: null,
+		[ignoreWs, data, artifacts.counted],
 	);
+	// Shown once both are in: never a count without the artifacts.
+	const shown = artifacts.pending || artifacts.error ? null : counted;
 	return (
 		<div className="flex flex-col items-center gap-3">
 			<div className="flex items-center gap-1">
@@ -406,29 +441,35 @@ function ReviewFilesButton() {
 					className="cta inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-ink transition-[filter] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
 				>
 					Review files
-					{data && (
+					{shown && (
 						<span className="rounded-full bg-canvas/35 px-2 text-xs tabular-nums">
-							{progressText(counted?.progress ?? data.progress)}
+							{progressText(shown.progress)}
 						</span>
 					)}
 				</Link>
-				{(counted?.leftOut ?? 0) > 0 && (
-					<WhitespaceLeftOut count={counted?.leftOut ?? 0} />
+				{(shown?.leftOut ?? 0) > 0 && (
+					<WhitespaceLeftOut count={shown?.leftOut ?? 0} />
 				)}
 			</div>
-			{review.isPending && <Spinner label="Loading review progress" />}
+			{(review.isPending || artifacts.pending) && (
+				<Spinner label="Loading review progress" />
+			)}
 			{review.isError && <ErrorMessage error={review.error} onCanvas />}
+			{artifacts.error && <ErrorMessage error={artifacts.error} onCanvas />}
 		</div>
 	);
 }
 
-/** Cluster progress: reviewed of all that aren't crossed off. */
+/**
+ * Progress in lines (files while only lineless changes are left,
+ * shownCoverage): reviewed of all that aren't crossed off. Never clusters
+ * (CAR-532).
+ */
 function progressText(progress: Progress): string {
-	const { total, reviewed, crossedOff } = progress.clusters;
-	const denominator = total - crossedOff;
-	const percent =
-		denominator === 0 ? 100 : Math.floor((reviewed / denominator) * 100);
-	return `${reviewed} / ${denominator} clusters · ${percent}%`;
+	const { done, total, unit } = shownCoverage(progress);
+	const percent = total === 0 ? 100 : Math.floor((done / total) * 100);
+	const word = total === 1 ? unit.slice(0, -1) : unit;
+	return `${done} / ${total} ${word} · ${percent}%`;
 }
 
 // ---- What it does ----
@@ -904,8 +945,8 @@ function IsItReady({
 }
 
 /**
- * One row of chips: draft, conflicts and a CI summary. A CI chip opens the
- * list of checks, failing first.
+ * One row of chips: draft, conflicts (open PRs only) and a CI summary. A CI
+ * chip opens the list of checks, failing first.
  */
 function Checks({ pr }: { pr: PrOverview }) {
 	const [open, setOpen] = useState(false);
@@ -997,9 +1038,12 @@ function Checks({ pr }: { pr: PrOverview }) {
 							</Chip>
 						</li>
 					)}
-					<li>
-						<ConflictsChip pr={pr} />
-					</li>
+					{/* Merged or closed (GitHub's state): nothing left to conflict. */}
+					{pr.state === "OPEN" && (
+						<li>
+							<ConflictsChip pr={pr} />
+						</li>
+					)}
 					{ci.map((chip, i) => (
 						// Fixed order: failing, pending, passing.
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
@@ -1344,7 +1388,12 @@ function ThreadGroup(props: {
 					{props.label}
 				</h3>
 				{loading ? (
-					<SkeletonBar className="w-32" />
+					// On a phone the counts wrap under the heading: their row is
+					// kept while the threads are read ("No threads" fits beside
+					// the heading, and the band then shrinks).
+					<div className="flex min-h-10 items-center max-sm:basis-full">
+						<SkeletonBar className="w-32" />
+					</div>
 				) : props.threads === undefined ? null : threads.length === 0 &&
 					draftCount === 0 ? (
 					<p className="text-sm text-faint">
@@ -1409,16 +1458,7 @@ function ThreadGroup(props: {
 						className="space-y-3"
 					>
 						<li className="sr-only">Loading…</li>
-						{[0, 1].map((i) => (
-							<li
-								key={i}
-								className="space-y-2.5 rounded-lg border border-edge bg-surface px-3 py-3"
-							>
-								<SkeletonBar className="w-1/2" />
-								<SkeletonBar className="w-full" />
-								<SkeletonBar className="w-3/4" />
-							</li>
-						))}
+						<ThreadCardSkeleton />
 					</ul>
 				)}
 				{threads.length > 0 &&
@@ -1688,17 +1728,7 @@ function ThreadItem({
 		</div>
 	) : !thread.loaded ? (
 		// Its text is still on its way: the comment's frame.
-		<div
-			id={commentId}
-			data-testid="thread-body-loading"
-			aria-busy="true"
-			className={`${COMMENT_SURFACE} space-y-2.5 py-3`}
-		>
-			<span className="sr-only">Loading…</span>
-			<SkeletonBar className="w-full" />
-			<SkeletonBar className="w-4/5" />
-			<SkeletonBar className="w-2/3" />
-		</div>
+		<CommentFrame id={commentId} />
 	) : thread.html.trim() ? (
 		<div
 			ref={setCommentBox}
@@ -1995,6 +2025,80 @@ function ThreadItem({
 	);
 }
 
+/**
+ * A thread's code on its way: a clipped pane's frame, as tall as the
+ * usual one (GitHub's hunk ends at the comment, three rows before it:
+ * four of ThreadCodePane's leading-5 rows and its border), so the code
+ * replaces it in place.
+ */
+function CodeFrame(props: { testId?: string }) {
+	return (
+		<div
+			data-testid={props.testId}
+			aria-busy={props.testId ? "true" : undefined}
+			aria-hidden={props.testId ? undefined : true}
+			className="flex h-[5.125rem] min-w-0 flex-col justify-center gap-2 rounded-md border border-line bg-code px-3"
+		>
+			{props.testId && <span className="sr-only">Loading…</span>}
+			{["w-3/5", "w-4/5", "w-full", "w-2/3"].map((w) => (
+				<SkeletonBar key={w} className={w} />
+			))}
+		</div>
+	);
+}
+
+/** A comment's text on its way: its surface with two lines' bars. */
+function CommentFrame(props: { id?: string }) {
+	return (
+		<div
+			id={props.id}
+			data-testid={props.id ? "thread-body-loading" : undefined}
+			aria-busy={props.id ? "true" : undefined}
+			aria-hidden={props.id ? undefined : true}
+			// Two lines' height: most comments are one to three.
+			className={`${COMMENT_SURFACE} flex h-[3.875rem] flex-col justify-center gap-2.5`}
+		>
+			{props.id && <span className="sr-only">Loading…</span>}
+			<SkeletonBar className="w-full" />
+			<SkeletonBar className="w-2/3" />
+		</div>
+	);
+}
+
+/**
+ * A thread card while the list is read: a listed card's shape (its head,
+ * its place, the code and comment frames, the Show more row), so the
+ * cards that come take its place without pushing what is under them.
+ * Its heights mirror ThreadItem's: the head is a text-xs line beside a
+ * Badge (22px) in py-1.5 and a border (two lines and the chips under them
+ * on a phone), the place ThreadPlace's min-h-10, the last row MoreToggle's
+ * 32px. e2e/overview-shift.spec.ts checks it against the card that comes.
+ */
+function ThreadCardSkeleton() {
+	return (
+		<li
+			aria-hidden
+			className="min-w-0 overflow-hidden rounded-lg border border-edge bg-surface"
+		>
+			{/* A phone's head wraps: who and when, then the chips. */}
+			<div className="flex h-[4.625rem] flex-col justify-center gap-4 border-b border-line bg-band px-2.5 py-1.5 sm:h-[2.1875rem] sm:flex-row sm:items-center sm:justify-start">
+				<SkeletonBar className="w-1/2" />
+				<SkeletonBar className="w-16 sm:ml-auto" />
+			</div>
+			<div className="space-y-2 px-3 pt-1 pb-3">
+				<div className="flex min-h-10 items-center">
+					<SkeletonBar className="w-32" />
+				</div>
+				<div className="grid gap-3 md:grid-cols-2 md:items-start">
+					<CodeFrame />
+					<CommentFrame />
+				</div>
+				<div className="h-8" />
+			</div>
+		</li>
+	);
+}
+
 /** A threads request that brings the threads' code. */
 const CODE_STAGES = /\/threads\?(?:.*&)?stage=(?:firstCode|full)(?:&|$)/;
 
@@ -2012,16 +2116,7 @@ function ThreadCodeLoading() {
 	);
 	return (
 		<div className="relative min-w-0">
-			<div
-				data-testid="thread-code-loading"
-				aria-busy="true"
-				className="min-w-0 space-y-2 rounded-md border border-line bg-code px-3 py-3"
-			>
-				<span className="sr-only">Loading…</span>
-				{["w-3/5", "w-4/5", "w-full", "w-2/3", "w-3/4"].map((w) => (
-					<SkeletonBar key={w} className={w} />
-				))}
-			</div>
+			<CodeFrame testId="thread-code-loading" />
 			{/* Outside the busy frame, so a screen reader reads it out (the
 			    first pane's; the others' are the same words, hidden). */}
 			<p

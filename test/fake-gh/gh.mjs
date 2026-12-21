@@ -33,6 +33,30 @@ class FakeGhExit extends Error {
  * resolves false when gh was killed instead), and optionally `killed()`,
  * true once the caller killed gh.
  */
+/**
+ * A PR's mergeStateStatus when its view gives none. Not one value on
+ * purpose: the Final Verdict's read keeps GitHub's "not known yet"
+ * (UNKNOWN), which its tests' cards are built on (as BLOCKED, update.spec's
+ * unsaved-work test fails); the merge banner's read says BLOCKED, as
+ * UNKNOWN would make every page re-read it every 5 s as if GitHub were
+ * still computing (and knock on a crb an update restarts). A test that
+ * cares sets the view's own.
+ */
+const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
+const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
+
+/**
+ * The PR's mergeStateStatus as a read says it: BLOCKED while its base
+ * requires conversation resolution (`mergeRepo.requiresConversationResolution`)
+ * and one of its threads is open, else the view's own (or `fallback`).
+ */
+function mergeStateOf(s, pr, fallback) {
+	const open =
+		s.mergeRepo?.requiresConversationResolution === true &&
+		(pr.graphql?.reviewThreads ?? []).some((t) => !t.isResolved);
+	return open ? "BLOCKED" : (pr.view?.mergeStateStatus ?? fallback);
+}
+
 export async function fakeGh(io) {
 	try {
 		await call(io);
@@ -345,7 +369,7 @@ async function call(io) {
 			body,
 			body_text: rendered(body),
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 		};
 	}
@@ -385,6 +409,7 @@ async function call(io) {
 		500: "Server Error",
 		502: "Bad Gateway",
 		503: "Service Unavailable",
+		504: "Gateway Timeout",
 	};
 	/**
 	 * Check contexts as GraphQL answers them: with `isRequired` (a context's
@@ -482,7 +507,11 @@ async function call(io) {
 					...anchor,
 					diff_hunk: opener.diffHunk ?? "",
 					body: (j === 0 ? (t.first?.nodes?.[0]?.body ?? c.body) : c.body) ?? c.bodyText ?? "",
-					user: { login: c.author?.login ?? "", avatar_url: c.author?.avatarUrl ?? "" },
+					user: {
+						login: c.author?.login ?? "",
+						type: c.author?.__typename === "Bot" ? "Bot" : "User",
+						avatar_url: c.author?.avatarUrl ?? "",
+					},
 					created_at: c.createdAt,
 					...(j ? { in_reply_to_id: openerId } : {}),
 					...(s.restEdits?.[c.id] ?? {}),
@@ -694,6 +723,47 @@ async function call(io) {
 			dropRequests(owner, repo, n, [s.user.login]);
 		}
 	}
+	// GitHub unavailable (a 5xx) or unreachable (the network), as gh fails then.
+	if (s.unavailable && !s.loggedOut) {
+		const cmd = `${args[0]} ${args[1]}`;
+		const u = s.unavailable;
+		const status = u.status ?? 504;
+		// "windows": a reset as Go prints it there (Winsock's text after wsarecv).
+		const reset = (verb, url) =>
+			`${verb} "${url}": read tcp 192.0.2.10:50123->192.0.2.1:443: wsarecv: An existing connection was forcibly closed by the remote host.`;
+		const cause =
+			u.network === "windows"
+				? reset("Post", "https://api.github.com/graphql")
+				: u.network
+					? "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+					: `HTTP ${status}: ${status} ${HTTP_MESSAGES[status] ?? "Server Error"} (https://api.github.com/graphql)`;
+		if (cmd === "auth status" && (!u.match || args.join(" ").includes(u.match))) {
+			// gh asks GitHub for the token's scopes: a 5xx reads as an invalid
+			// token, a network timeout as one (status.go).
+			// A reset isn't a timeout to gh: it reads as an invalid token, as a 5xx does.
+			if (u.network === "windows") {
+				fail(
+					`github.com\n  X Failed to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth login -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u ${s.user.login}\n  - Error: ${reset("Get", "https://api.github.com/")}`,
+				);
+			}
+			fail(
+				u.network
+					? `github.com\n  X Timeout trying to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - Error: dial tcp: i/o timeout`
+					: `github.com\n  X Failed to log in to github.com account ${s.user.login} (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth login -h github.com\n  - To forget about this account, run: gh auth logout -h github.com -u ${s.user.login}\n  - Error: ${cause.replace(/\n.*/s, "")}`,
+			);
+		}
+		if (cmd !== "auth token" && (!u.match || args.join(" ").includes(u.match))) {
+			const times = u.times ?? 1;
+			if (times !== "always") {
+				if (times > 1) s.unavailable = { ...u, times: times - 1 };
+				else delete s.unavailable;
+				save();
+			}
+			if (u.network) fail(cause);
+			// `gh api` prints its own line for a non-JSON body.
+			fail(cmd.startsWith("api") ? `gh: HTTP ${status}` : cause);
+		}
+	}
 	if (restCreate && !s.loggedOut) {
 		const [, owner, repo, n] = restCreate;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
@@ -813,7 +883,7 @@ async function call(io) {
 			body: req.body,
 			body_text: text.bodyText,
 			body_html: html,
-			user: { login: s.user.login, avatar_url: s.user.avatarUrl ?? "" },
+			user: { login: s.user.login, type: "User", avatar_url: s.user.avatarUrl ?? "" },
 			created_at: now,
 			updated_at: now,
 		});
@@ -1538,7 +1608,7 @@ async function call(io) {
 			break;
 		case "repo clone": {
 			const [, , , path, ...flags] = args;
-			if (flags.join(" ") !== "-- --bare --quiet") unsupported();
+			if (flags.join(" ") !== "--no-upstream -- --bare --progress") unsupported();
 			await delay("clone", 0);
 			// Like a real clone failing: git's progress line, then its fatal line.
 			if (s.cloneError) {
@@ -1662,6 +1732,146 @@ async function call(io) {
 				}
 				print({ data: { repository } });
 			}
+			// The merge banner (CAR-454): its read (gh.ts MERGE_FACTS_QUERY),
+			// from `mergeRepo` and the PR's view, held as `mergeFacts`; and its
+			// writes by the PR's node id (`PR_fake_<n>`, its head branch
+			// `REF_fake_<n>`), held as `merge`, logged in `mergeWrites`.
+			if (/^query PrMergeFacts\(/.test(f.query ?? "")) {
+				const pr = pr0();
+				if (!pr) notFound(f.number);
+				await delay("mergeFacts", 0);
+				const v = pr.view ?? {};
+				const r = s.mergeRepo ?? {};
+				const n = Number(f.number);
+				const title = v.title ?? "";
+				const head = v.headRefName ?? "feature";
+				const state = v.state ?? "OPEN";
+				const deleteOnMerge = r.deleteBranchOnMerge === true;
+				print({
+					data: {
+						repository: {
+							mergeCommitAllowed: r.mergeCommitAllowed ?? true,
+							squashMergeAllowed: r.squashMergeAllowed ?? true,
+							rebaseMergeAllowed: r.rebaseMergeAllowed ?? true,
+							viewerDefaultMergeMethod: r.viewerDefaultMergeMethod ?? "MERGE",
+							viewerPermission: r.viewerPermission ?? "WRITE",
+							deleteBranchOnMerge: deleteOnMerge,
+							pullRequest: {
+								id: `PR_fake_${n}`,
+								state,
+								isDraft: v.isDraft ?? false,
+								mergeable: v.mergeable ?? "UNKNOWN",
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
+								headRefOid: v.headRefOid,
+								isMergeQueueEnabled: r.mergeQueue === true,
+								isInMergeQueue: v.isInMergeQueue === true,
+								mergeQueueEntry: v.isInMergeQueue
+									? { position: v.queuePosition ?? 1, state: "QUEUED" }
+									: null,
+								viewerCanDeleteHeadRef:
+									state === "MERGED" && !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
+								headRef: v.headDeleted ? null : { id: `REF_fake_${n}`, name: head },
+								viewerDidAuthor: (v.author?.login ?? "").toLowerCase() === s.user.login.toLowerCase(),
+								reviewDecision: v.reviewDecision ?? null,
+								headChecks: {
+									nodes: [
+										{
+											commit: {
+												statusCheckRollup: v.statusCheckRollup?.length
+													? {
+															state: v.statusCheckRollup.every(
+																(c) => c.conclusion === "SUCCESS" || c.state === "SUCCESS",
+															)
+																? "SUCCESS"
+																: "FAILURE",
+														}
+													: null,
+											},
+										},
+									],
+								},
+								mergeHeadline: `Merge pull request #${n} from ${head}`,
+								mergeBody: title,
+								// The repo's squash settings, as GitHub applies them: the
+								// title PR_TITLE (COMMIT_OR_PR_TITLE alike here), the body
+								// BLANK, PR_BODY or (by default) COMMIT_MESSAGES.
+								squashHeadline: `${title} (#${n})`,
+								squashBody:
+									r.squashMergeCommitMessage === "BLANK"
+										? ""
+										: r.squashMergeCommitMessage === "PR_BODY"
+											? (v.body ?? "")
+											: `* ${title}`,
+							},
+						},
+					},
+				});
+			}
+			const mergeOp = /^mutation (PrMerge|PrEnqueue|PrDequeue|PrDeleteBranch)\(/.exec(f.query ?? "")?.[1];
+			if (mergeOp) {
+				const field = {
+					PrMerge: "mergePullRequest",
+					PrEnqueue: "enqueuePullRequest",
+					PrDequeue: "dequeuePullRequest",
+					PrDeleteBranch: "deleteRef",
+				}[mergeOp];
+				const gqlFail = (type, message) => graphqlFail(field, [{ type, message }]);
+				const id = mergeOp === "PrDeleteBranch" ? f.ref : f.id;
+				const n = /^(?:PR|REF)_fake_(\d+)$/.exec(id ?? "")?.[1];
+				const pr = n === undefined ? undefined : s.prs[n];
+				if (!pr) gqlFail("NOT_FOUND", `Could not resolve to a node with the global id of '${id}'`);
+				await delay("merge", 0);
+				const failing = failNextFor("merge");
+				if (failing) failAs(failing, field);
+				const v = pr.view;
+				const r = s.mergeRepo ?? {};
+				const log = (w) => {
+					s.mergeWrites = [...(s.mergeWrites ?? []), { number: Number(n), ...w }];
+				};
+				const state = mergeStateOf(s, pr, undefined);
+				const ready = () => v.mergeable === "MERGEABLE" && ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(state);
+				if (mergeOp === "PrMerge" || mergeOp === "PrEnqueue") {
+					if (f.head !== v.headRefOid) {
+						gqlFail("UNPROCESSABLE", "Head branch was modified. Review and try the merge again.");
+					}
+					const queueReady = mergeOp === "PrEnqueue" && v.mergeable === "MERGEABLE" && state === "BEHIND";
+					if ((v.state ?? "OPEN") !== "OPEN" || !(ready() || queueReady)) {
+						gqlFail("UNPROCESSABLE", "Pull Request is not mergeable");
+					}
+				}
+				if (mergeOp === "PrMerge") {
+					if (r.mergeQueue) gqlFail("UNPROCESSABLE", "Changes must be made through the merge queue");
+					log({
+						op: "merge",
+						method: f.method,
+						head: f.head,
+						...(f.title === undefined ? {} : { title: f.title, body: f.body }),
+					});
+					v.state = "MERGED";
+					if (r.deleteBranchOnMerge) v.headDeleted = true;
+					save();
+					print({ data: { [field]: { pullRequest: { state: "MERGED" } } } });
+				}
+				if (mergeOp === "PrEnqueue") {
+					if (!r.mergeQueue) gqlFail("UNPROCESSABLE", "Merge queue is not enabled for this branch");
+					log({ op: "enqueue", head: f.head });
+					v.isInMergeQueue = true;
+					save();
+					print({ data: { [field]: { mergeQueueEntry: { position: v.queuePosition ?? 1, state: "QUEUED" } } } });
+				}
+				if (mergeOp === "PrDequeue") {
+					if (!v.isInMergeQueue) gqlFail("UNPROCESSABLE", "Pull request is not in the merge queue");
+					log({ op: "dequeue" });
+					v.isInMergeQueue = false;
+					save();
+					print({ data: { [field]: { mergeQueueEntry: { id: `MQE_${n}` } } } });
+				}
+				if (v.state !== "MERGED" || v.headDeleted) gqlFail("UNPROCESSABLE", "Reference cannot be deleted");
+				log({ op: "deleteRef" });
+				v.headDeleted = true;
+				save();
+				print({ data: { [field]: { clientMutationId: null } } });
+			}
 			// The Final Verdict's read (gh.ts VERDICT_QUERY): the PR's merge
 			// state, review decision, requested reviewers, first page of
 			// reviews and the head's checks with isRequired.
@@ -1684,7 +1894,7 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
-								mergeStateStatus: v.mergeStateStatus ?? "UNKNOWN",
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_VERDICT_MERGE_STATE),
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",

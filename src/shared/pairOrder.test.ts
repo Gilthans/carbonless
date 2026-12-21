@@ -1,13 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { seeded, stretchWithItems } from "../../../test/group-stretches";
-import { type Cluster, pairingClusters } from "../../../test/pairing-fixtures";
-import { type HunkItems, hunkItems } from "../../shared/hunkPairs";
-import type { DiffLine } from "../../shared/types";
-import { alignCluster } from "./linePairing";
+import { seeded, stretchWithItems } from "../../test/group-stretches";
+import { type Cluster, pairingClusters } from "../../test/pairing-fixtures";
+import { alignCluster } from "../web/files/linePairing";
+import { layoutRows } from "../web/files/sideBySide";
+import { type DiffRow, hunkView, runs } from "../web/files/whitespace";
+import { type HunkItems, hunkItems } from "./hunkPairs";
 import { orderRun, type Partners, partnersOf } from "./pairOrder";
-import { layoutRows } from "./sideBySide";
-import { type DiffRow, hunkView, runs } from "./whitespace";
+import type { DiffLine } from "./types";
 
 let n = 0;
 const del = (text: string, clusterKey = "k"): DiffLine => ({

@@ -143,6 +143,8 @@ export const showInvisibles = viewSetting("crb.code.invisibles", true);
  * (src/web/files/whitespace.ts). Off unless turned on.
  */
 export const ignoreWhitespace = viewSetting("crb.diff.ignoreWhitespace", false);
+/** "Enable Advanced Features": shows the reviewer's Split cluster and Reset clusters buttons (web only; agents need no flag). */
+export const advanced = viewSetting("crb.diff.advanced", false);
 
 /** "Side by side": old left, new right (src/web/files/sideBySide.ts). Off unless turned on. */
 export const sideBySide = viewSetting("crb.diff.sideBySide", false);

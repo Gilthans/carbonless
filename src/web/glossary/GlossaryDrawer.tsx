@@ -8,13 +8,14 @@ import {
 import { useEffect, useRef } from "react";
 import { DrawerShell, useDrawerMode } from "../DrawerShell";
 import { Tooltip } from "../Tooltip";
-import { useDeleteEntry, useGlossary, useGlossaryOn } from "./api";
+import { findEntry, useDeleteEntry, useGlossary, useGlossaryOn } from "./api";
 import {
 	backGlossary,
 	closeGlossary,
 	type GlossaryPane,
 	goGlossary,
 	replaceGlossary,
+	useGlossaryHasBack,
 	useGlossaryPane,
 } from "./drawerStore";
 import { AgentMark, closeGlossaryCard } from "./GlossaryCard";
@@ -59,11 +60,15 @@ const title = (pane: GlossaryPane, term?: string) =>
 function Panel(props: { pane: GlossaryPane }) {
 	const { pane } = props;
 	const panel = useRef<HTMLElement>(null);
-	const { entries } = useGlossary();
+	const glossary = useGlossary();
 	const remove = useDeleteEntry();
+	// The list is the root, unless it was opened over a pane (an entry's
+	// book chip): then Back returns there.
+	const hasBack = useGlossaryHasBack();
+	const root = pane.kind === "list" && !hasBack;
 	const entry =
 		pane.kind === "entry" || pane.kind === "edit"
-			? entries?.find((e) => e.id === pane.id)
+			? findEntry(glossary, pane.id)
 			: undefined;
 	// A card open over the page gives way; focus comes into the panel.
 	useEffect(() => {
@@ -104,7 +109,7 @@ function Panel(props: { pane: GlossaryPane }) {
 			onClose={closeGlossary}
 		>
 			<div className="flex h-14 shrink-0 items-center gap-1 border-b border-line bg-band pr-2 pl-2">
-				{pane.kind === "list" ? (
+				{root ? (
 					<span className="flex h-10 w-10 items-center justify-center text-ink-soft">
 						<BookIcon size={18} aria-hidden />
 					</span>

@@ -275,6 +275,17 @@ export class SharedServer {
 		await this.#hook("/api/_test/placing", "POST", { fail });
 	}
 
+	/**
+	 * The server's POST /api/_test/preset (CAR-334): the repos a preset
+	 * marker counts on besides the built-in ones, and a gate every preset
+	 * load waits on (`hold`). Starts the server when it isn't yet (a hook
+	 * set before the test's first open). A reset clears both.
+	 */
+	async preset(body: { repos?: string[]; hold?: boolean }): Promise<void> {
+		if (!this.#served) await this.start();
+		await this.#hook("/api/_test/preset", "POST", body);
+	}
+
 	/** The server's GET /api/_test/state (which also writes its buffered spans). */
 	async state(): Promise<SharedServerState> {
 		return (await this.#hook("/api/_test/state", "GET")) as SharedServerState;

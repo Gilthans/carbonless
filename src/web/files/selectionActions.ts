@@ -150,6 +150,8 @@ export function commentAvailable(
 	ctx: SelectionContext,
 ): true | string {
 	if (ctx.writes === "as-of") return "Comments are off as of a cutoff";
+	if (ctx.writes === "old-review")
+		return "Comments are off in an earlier review";
 	if (ctx.readOnly) return "An earlier patch set: comment on the latest";
 	if (ctx.headUnsure && span.subject !== "file") return HEAD_UNSURE;
 	if (ctx.writes === "viewer") {
@@ -184,6 +186,16 @@ export const COMMENT_ACTION: SelectionAction = {
 	available: commentAvailable,
 	start: (span) => openComposer(span),
 };
+
+/**
+ * The actions that start a thread (a GitHub comment, an agent
+ * conversation): never offered where threads are off (source.tsx).
+ */
+const THREAD_ACTIONS: ReadonlySet<string> = new Set(["comment", "ask-agent"]);
+
+/** Whether `action` may show on a page with threads `on` or off. */
+export const actionAllowed = (action: SelectionAction, on: boolean) =>
+	on || !THREAD_ACTIONS.has(action.id);
 
 /** The registered actions: a new array on each change (a store's snapshot). */
 let registry: readonly SelectionAction[] = [COMMENT_ACTION];

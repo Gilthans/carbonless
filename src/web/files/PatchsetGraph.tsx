@@ -16,12 +16,14 @@ import type { RereviewAnswer, SessionInfo, Shape } from "../../shared/types";
 import {
 	overviewQuery,
 	patchsetCommitsQuery,
+	type RereviewTo,
+	rereviewError,
 	rereviewQuery,
 	snapshotKey,
 } from "../api";
 import { SkullGlyph } from "../brand/Calavera";
 import { RelativeTime } from "../RelativeTime";
-import { Spinner } from "../Spinner";
+import { SkeletonBar, Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { placeNear, Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import { useThreads } from "../threads/useThreads";
@@ -794,6 +796,45 @@ function countOf(
 }
 
 /**
+ * The rail's frame while the session loads (CAR-600): the rail's own box
+ * and a dot's (its label's line, the dot, the markers' row), so the graph
+ * takes its place and moves nothing under it.
+ */
+export function PatchsetGraphLoading() {
+	const node = (label: string) => (
+		<div className="grid min-w-11 shrink-0 justify-items-center gap-0.5 sm:min-w-14">
+			<span className="grid min-w-10 justify-items-center gap-0.5">
+				<span className="text-[11px] text-transparent">{label}</span>
+				<span className="flex h-10 w-10 items-center justify-center">
+					<span className="block h-3.5 w-3.5 rounded-full bg-overlay" />
+				</span>
+			</span>
+			<span className="flex min-h-10 items-start sm:min-h-[18px]" />
+		</div>
+	);
+	return (
+		<div
+			aria-busy="true"
+			data-testid="psrail-loading"
+			className="flex items-start px-2 pt-3 pb-1 sm:px-4"
+		>
+			<span aria-hidden className="contents">
+				{node("main")}
+			</span>
+			<div className="flex h-[58px] min-w-[26px] basis-[26px] items-center justify-center pt-4 sm:min-w-[60px] sm:basis-[60px]">
+				<Spinner label="Loading the patch sets" size={14} />
+			</div>
+			<span aria-hidden className="contents">
+				{node("PS1")}
+			</span>
+			<div aria-hidden className="flex flex-1 items-center pt-[37px]">
+				<SkeletonBar className="h-0.5 w-16" />
+			</div>
+		</div>
+	);
+}
+
+/**
  * The patch set graph (design doc, "Patch set graph"): one rail with the
  * base branch dot, one dot per patch set of the reviewer (before any patch
  * set, a dot for the snapshot being reviewed, even when it is the PR's
@@ -836,13 +877,19 @@ export function PatchsetGraph(props: {
 		if (to.kind === "patchset" || to.kind === "head") return [{ from, to }];
 		return [];
 	});
+	const targetOf = (to: Dot): RereviewTo =>
+		to.kind === "head" ? { head: to.oid } : { patchset: to.position };
 	const answers = useQueries({
 		queries: pairs.map(({ from, to }) =>
-			rereviewQuery(
-				from.position,
-				to.kind === "head" ? { head: to.oid } : { patchset: to.position },
-			),
+			rereviewQuery(from.position, targetOf(to)),
 		),
+	});
+	// A failure stays shown while it is asked again (CAR-504).
+	const failures = answers.map((a, i) => {
+		const pair = pairs[i];
+		return pair
+			? rereviewError(pair.from.position, targetOf(pair.to), a)
+			: null;
 	});
 	const connectors: Connector[] = all.slice(1).map((to, i) => {
 		const from = all[i] as Dot;
@@ -856,8 +903,8 @@ export function PatchsetGraph(props: {
 			answer:
 				at === -1
 					? undefined
-					: answers[at]?.error
-						? { error: answers[at].error.message }
+					: failures[at]
+						? { error: failures[at].message }
 						: (answers[at]?.data ?? { pending: true }),
 			commits:
 				to.kind === "head" && session.head

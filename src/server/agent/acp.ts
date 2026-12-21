@@ -22,7 +22,13 @@ import { inheritedEnv } from "../git.js";
 import { lazyLoad } from "../lazyLoad.js";
 import { bridgeCommand } from "../mcp/bridge.js";
 import { BUILD } from "../version.js";
-import { killWindowsTree } from "../winTree.js";
+import {
+	killTreesOnExit,
+	killWindowsTree,
+	type SpawnWindow,
+	type TreeRoot,
+	TreeWatch,
+} from "../winTree.js";
 import { sanitizeText } from "./prompt.js";
 
 type Sdk = typeof import("@agentclientprotocol/sdk");
@@ -333,9 +339,11 @@ export interface AcpSpawn {
 	/**
 	 * Each stop's Windows sweep of the agent's tree (CAR-359), as it starts:
 	 * it settles once what the tree was starting as it went is gone (at most
-	 * winTree's 2 s settle plus its 20 s cut; never rejects). A stop doesn't
-	 * wait for it; whoever hands back files or a claim an orphan could hold
-	 * does. Elsewhere: already settled.
+	 * winTree's 2 s settle plus its 20 s cut; never rejects). An exit crb
+	 * didn't ask for (a crash) gets one too, as it exits, before onExit:
+	 * what the tree left running (CAR-411). A stop doesn't wait for it;
+	 * whoever hands back files or a claim an orphan could hold does.
+	 * Elsewhere: already settled.
 	 */
 	onSweep?(swept: Promise<void>): void;
 	/** Stops a start under way (the session closing): killed, AgentStartError "exited". */
@@ -387,41 +395,57 @@ function crbMcpServer(
 
 /** Live agents' process groups: killed when crb exits. */
 const live = new Set<ChildProcess>();
-/** When each agent started: a Windows sweep's lower bound (winTree.ts). */
-const startedAt = new WeakMap<ChildProcess, number>();
+/** When each agent started: its Windows tree's spawn window (winTree.ts). */
+const startedAt = new WeakMap<ChildProcess, SpawnWindow>();
+/** Each agent's TreeWatch (Windows): its members, swept on crb's exit too. */
+const watches = new WeakMap<ChildProcess, TreeWatch>();
 let killOnExit = false;
-function track(child: ChildProcess): void {
-	startedAt.set(child, Date.now());
+/** `at`: taken before the spawn; called once spawn() returned. */
+function track(child: ChildProcess, at: number): void {
+	startedAt.set(child, { since: at, bornBy: Date.now() });
 	live.add(child);
 	child.on("close", () => live.delete(child));
 	if (!killOnExit) {
 		killOnExit = true;
-		process.on("exit", () => {
-			// crb is on its way out: a Windows sweep runs on by itself.
-			for (const c of live) void signalGroup(c, "SIGKILL", true);
-		});
+		// crb is on its way out. Windows: one blocking look with the timed
+		// gits' trees, then every agent by its handle (killTreesSync).
+		if (WINDOWS)
+			killTreesOnExit(() =>
+				[...live].map((c) => {
+					const roots = watches.get(c)?.roots();
+					return {
+						child: c,
+						spawned: startedAt.get(c) ?? Date.now(),
+						...(roots ? { roots } : {}),
+					};
+				}),
+			);
+		else
+			process.on("exit", () => {
+				for (const c of live) void signalGroup(c, "SIGKILL");
+			});
 	}
 }
 
 /**
  * Signals the child's process group (its own tools too), else the child.
- * On Windows (no process groups or signals) the tree goes at once, else
- * killing a .cmd shim's cmd.exe would orphan the agent under it; then a
- * sweep for what the tree was starting as it went (winTree.ts, CAR-359),
- * run in the background: the promise settles once it is done (at once
- * elsewhere). `exiting`: crb is on its way out, so the sweep is started
- * detached and outlives it.
+ * On Windows (no process groups or signals) the whole tree goes, else
+ * killing a .cmd shim's cmd.exe would orphan the agent under it: found by
+ * a look, checked by start times, then what it was starting as it went
+ * (winTree.ts, CAR-359, CAR-499). The promise settles once that is done
+ * (at once elsewhere).
  */
 function signalGroup(
 	child: ChildProcess,
 	signal: NodeJS.Signals,
-	exiting = false,
+	/** Windows: its tree's members as known (TreeWatch.roots), swept too. */
+	roots: TreeRoot[] = [],
 ): Promise<void> {
 	if (WINDOWS) {
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
-			{ detached: exiting },
+			roots.length > 0 ? { roots } : {},
 		);
 		if (!killed) child.kill(signal);
 		return swept;
@@ -470,6 +494,8 @@ interface Started {
 	redact: (text: string) => string;
 	/** Signals its group; the Windows sweep goes to `onSweep`. */
 	kill: (signal: NodeJS.Signals) => void;
+	/** Windows: its tree's members, for the sweep after a crash (CAR-411). */
+	watch: TreeWatch | null;
 }
 
 /**
@@ -481,6 +507,8 @@ async function start(
 	opts: Omit<AcpSpawn, "stderrFile" | "onExit"> & { stderrFile?: string },
 	timeoutMs: number,
 	then: (s: Started) => Promise<void>,
+	/** Windows: snapshot the tree before it's handed out (TreeWatch.learn). */
+	learn = false,
 ): Promise<Started> {
 	checkCommand(opts.command, opts.args);
 	const [{ client, methods, ndJsonStream }, spawn] = await Promise.all([
@@ -507,6 +535,8 @@ async function start(
 	const stderr = () => stderrForPage(tail.text(), secrets);
 	// The agent's error replies: cleaned before they're masked, as stderr is.
 	const redact = (text: string) => maskAgentText(text, secrets);
+	// Before the spawn: the lower bound of its tree's start (winTree.ts).
+	const spawnedAt = Date.now();
 	const child = spawn(opts.command, opts.args, {
 		cwd: opts.cwd,
 		env: opts.env,
@@ -515,10 +545,22 @@ async function start(
 		detached: !WINDOWS,
 		windowsHide: true,
 	});
-	track(child);
+	track(child, spawnedAt);
+	// Windows: an exit crb didn't ask for (a crash) leaves the tools the
+	// agent started running; they are swept as a kill's are (CAR-411).
+	const watch =
+		WINDOWS && child.pid !== undefined
+			? new TreeWatch(child.pid, spawnedAt)
+			: null;
+	if (watch) watches.set(child, watch);
+	child.once("exit", () => {
+		const swept = watch?.exited();
+		if (swept !== null && swept !== undefined) opts.onSweep?.(swept);
+	});
 	const kill = (signal: NodeJS.Signals) => {
+		watch?.signalled();
 		// Killed whether or not anyone takes the sweep.
-		const swept = signalGroup(child, signal);
+		const swept = signalGroup(child, signal, watch?.roots());
 		opts.onSweep?.(swept);
 	};
 	child.stderr?.on("data", (chunk: Buffer) => {
@@ -637,8 +679,15 @@ async function start(
 				stderr,
 				redact,
 				kill,
+				watch,
 			};
+			// Windows: it answered, so its layers (a .cmd shim, npx) are up.
+			// Their snapshot, for the sweep after an exit crb didn't ask for
+			// (CAR-411), is taken beside `then` and done before any turn;
+			// every turn takes another (prompt).
+			const learned = learn ? watch?.learn() : undefined;
 			await then(started);
+			await learned;
 			return started;
 		})();
 		return await Promise.race([handshake, failed, timeout, stopped]);
@@ -704,17 +753,22 @@ export class AcpAgent {
 		timeoutMs = AGENT_START_MS,
 	): Promise<AcpAgent> {
 		let session: ActiveSession | null = null;
-		const started = await start(opts, timeoutMs, async (s) => {
-			const mcpServers = opts.mcp
-				? [crbMcpServer(opts.mcp, s.mcpHttp, opts.bridge)]
-				: [];
-			session = await s.conn.agent
-				.buildSession({ cwd: opts.cwd, mcpServers })
-				.start()
-				.catch((error: unknown) =>
-					afterBreak(s.conn, error, s.stderr, s.redact),
-				);
-		});
+		const started = await start(
+			opts,
+			timeoutMs,
+			async (s) => {
+				const mcpServers = opts.mcp
+					? [crbMcpServer(opts.mcp, s.mcpHttp, opts.bridge)]
+					: [];
+				session = await s.conn.agent
+					.buildSession({ cwd: opts.cwd, mcpServers })
+					.start()
+					.catch((error: unknown) =>
+						afterBreak(s.conn, error, s.stderr, s.redact),
+					);
+			},
+			true,
+		);
 		if (!session) throw new Error("no session");
 		const agent = new AcpAgent(started, session, opts.onUpdate);
 		void started.exited.then(({ code, signal }) => {
@@ -747,6 +801,12 @@ export class AcpAgent {
 		]);
 	}
 
+	/** Windows: the pids its crash sweep knows as members, once the look under way is done (tests). */
+	async treeMembers(): Promise<number[]> {
+		const members = (await this.started.watch?.members()) ?? [];
+		return members.filter((m) => m.gone === undefined).map((m) => m.pid);
+	}
+
 	/** The last lines the agent wrote to stderr, as the page shows them (stderrForPage). */
 	stderrTail(): string {
 		return this.started.stderr();
@@ -763,6 +823,9 @@ export class AcpAgent {
 		blocks: ContentBlock[],
 	): Promise<{ text: string; stop: AgentStop; error?: string }> {
 		let text = "";
+		// Windows: what session/new and earlier turns left running is in
+		// the crash sweep's members (CAR-411). The turn doesn't wait for it.
+		void this.started.watch?.learn();
 		try {
 			void this.session.prompt(blocks).catch(() => {});
 			for (;;) {

@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
 	EditRequest,
@@ -13,7 +13,7 @@ import type {
 	ThreadsView,
 	ThreadUpdate,
 } from "../../shared/types";
-import { ApiError, postReply } from "../api";
+import { ApiError, mergeQuery, postReply } from "../api";
 import {
 	DELAYED_MS,
 	RETRY_DELAYS_MS,
@@ -22,6 +22,7 @@ import {
 import { DraftStore, type NewTarget } from "./drafts";
 import { RefusalStore } from "./refusals";
 import {
+	addThread,
 	applyComment,
 	applyThreadUpdate,
 	DELETE_UNDO_MS,
@@ -30,6 +31,7 @@ import {
 	MAX_IN_FLIGHT,
 	overlayThreads,
 	ThreadWrites,
+	threadWritesFor,
 } from "./threadWrites";
 
 interface Call {
@@ -73,6 +75,8 @@ let theirsCalls: [string, ThreadComment][];
 let applied: ThreadUpdate[];
 let drafts: DraftStore;
 let refusals: RefusalStore;
+/** How many times a landed write asked for the merge facts again. */
+let mergeChecks: number;
 
 /** `storage`: a page's localStorage, kept across "reloads" (a new setup). */
 function setup(storage?: Storage) {
@@ -84,6 +88,7 @@ function setup(storage?: Storage) {
 	ids = 0;
 	confirmed = {};
 	postedCount = 0;
+	mergeChecks = 0;
 	drafts = new DraftStore(() => storage);
 	refusals = new RefusalStore(() => storage);
 	if (storage) {
@@ -147,6 +152,9 @@ function setup(storage?: Storage) {
 		confirmedResolved: (threadId) => confirmed[threadId],
 		posted: () => {
 			postedCount++;
+		},
+		mergeMayChange: () => {
+			mergeChecks++;
 		},
 	});
 }
@@ -1568,5 +1576,103 @@ describe("refused writes", () => {
 		await flush();
 		expect(calls.slice(2).map((c) => c.op)).toEqual(["reply", "resolve"]);
 		expect(w.state().refused.map((f) => f.key)).toEqual(["resolve"]);
+	});
+});
+
+describe("merge facts after a write (CAR-526)", () => {
+	it("a resolve or unresolve asks again once GitHub took it, not before, and not when refused", async () => {
+		const w = setup();
+		w.setResolved("T1", true);
+		expect(mergeChecks).toBe(0);
+		calls[0]?.resolve(update("T1", { resolved: true }));
+		await flush();
+		expect(mergeChecks).toBe(1);
+		confirmed.T1 = true;
+		w.setResolved("T1", false);
+		await flush();
+		expect(mergeChecks).toBe(1);
+		calls[1]?.resolve(update("T1", { resolved: false }));
+		await flush();
+		expect(mergeChecks).toBe(2);
+		// Refused: GitHub's state is as it was.
+		confirmed.T1 = false;
+		w.setResolved("T1", true);
+		calls[2]?.reject(new ApiError(403, "No", undefined, { code: "forbidden" }));
+		await flush();
+		expect(mergeChecks).toBe(2);
+	});
+
+	it("a thread gone (its last comment deleted) asks again; a reply or an edit doesn't", async () => {
+		const w = setup();
+		w.reply("T1", "Fixed");
+		calls[0]?.resolve(update("T1"));
+		await flush();
+		drafts.setEdit("T1", "c1", "Old", "New");
+		w.saveEdit("T1", "c1");
+		calls[1]?.resolve(update("T1"));
+		await flush();
+		expect(mergeChecks).toBe(0);
+		w.deleteComment("T1", "c1");
+		await vi.advanceTimersByTimeAsync(DELETE_UNDO_MS);
+		calls[2]?.resolve({ threadId: "T1", gone: true });
+		await flush();
+		expect(mergeChecks).toBe(1);
+	});
+
+	it("a merge read still out from before the write (no facts yet) is never joined: it is asked again", async () => {
+		const client = new QueryClient();
+		let asked = 0;
+		const observer = new QueryObserver(client, {
+			...mergeQuery,
+			// The page's first read, out at GitHub until the test ends.
+			queryFn: () => {
+				asked++;
+				return new Promise<never>(() => {});
+			},
+		});
+		const unsubscribe = observer.subscribe(() => {});
+		await flush();
+		expect(asked).toBe(1);
+		addThread(client, {
+			thread: { id: "N1", author: "octo", resolved: false } as ReviewThread,
+			comments: { threadId: "N1", comments: [] },
+		});
+		await flush();
+		expect(asked).toBe(2);
+		unsubscribe();
+	});
+
+	it("the page's writes invalidate the merge read once GitHub answered a resolve, and on a new thread", async () => {
+		let answer: (r: Response) => void = () => {};
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						answer = resolve;
+					}),
+			),
+		);
+		const client = new QueryClient();
+		const merge = () =>
+			client.getQueryState(mergeQuery.queryKey)?.isInvalidated;
+		client.setQueryData(mergeQuery.queryKey, null as never);
+		threadWritesFor(client).setResolved("T1", true);
+		await flush();
+		expect(merge()).toBe(false);
+		answer(
+			new Response(JSON.stringify(update("T1", { resolved: true })), {
+				status: 200,
+			}),
+		);
+		await vi.waitFor(() => expect(merge()).toBe(true));
+		// A new thread: an unresolved conversation more.
+		client.setQueryData(mergeQuery.queryKey, null as never);
+		expect(merge()).toBe(false);
+		addThread(client, {
+			thread: { id: "N1", author: "octo", resolved: false } as ReviewThread,
+			comments: { threadId: "N1", comments: [] },
+		});
+		await vi.waitFor(() => expect(merge()).toBe(true));
 	});
 });

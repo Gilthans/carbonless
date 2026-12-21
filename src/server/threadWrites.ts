@@ -197,7 +197,9 @@ export function writesOff(target: Pick<ThreadWriteTarget, "writes">): void {
 	throw new WriteRefusedError(
 		target.writes === "as-of"
 			? "Writing to GitHub is off as of a cutoff"
-			: "Writing to GitHub is off when viewing as someone else",
+			: target.writes === "old-review"
+				? "Writing to GitHub is off in an earlier review"
+				: "Writing to GitHub is off when viewing as someone else",
 		"writes-off",
 	);
 }

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { heldJson } from "../../../test/loading";
 import type { SincePiece } from "../../shared/pieces";
 import type {
 	ClusterView,
@@ -13,6 +14,7 @@ import type {
 	ReviewThread,
 	SinceMark,
 } from "../../shared/types";
+import { UNDO_ARM_MS } from "../confirmArm";
 import { ignoreWhitespace, sideBySide } from "../viewSettings";
 import {
 	CODE_CELL,
@@ -309,7 +311,7 @@ describe("DiffBody in the since view", () => {
 			]),
 		});
 		expect(await screen.findByTestId("since-empty")).toHaveTextContent(
-			"Nothing to read since PS1 · 1 carried",
+			"Nothing to read since PS1",
 		);
 		expect(screen.queryByText(/only in the full diff/)).toBeNull();
 		expect(screen.queryAllByTestId("diff-line")).toHaveLength(0);
@@ -326,7 +328,7 @@ describe("DiffBody in the since view", () => {
 			kinds,
 		});
 		expect(await screen.findByTestId("since-empty")).toHaveTextContent(
-			"Nothing to read since PS1 · 2 carried",
+			"Nothing to read since PS1",
 		);
 		expect(screen.queryAllByTestId("diff-line")).toHaveLength(0);
 	});
@@ -1018,7 +1020,7 @@ describe("ProgressBar's to-read slot", () => {
 		const { rerender } = render(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				toRead={5}
 			/>,
@@ -1030,7 +1032,7 @@ describe("ProgressBar's to-read slot", () => {
 		rerender(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				toRead={null}
 			/>,
@@ -1040,7 +1042,7 @@ describe("ProgressBar's to-read slot", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText(/0 to read/)).toBeNull();
 		rerender(
-			<ProgressBar progress={sample} unit="clusters" onUnitChange={() => {}} />,
+			<ProgressBar progress={sample} unit="lines" onUnitChange={() => {}} />,
 		);
 		expect(screen.queryByTestId("to-read")).toBeNull();
 	});
@@ -1048,7 +1050,7 @@ describe("ProgressBar's to-read slot", () => {
 		render(
 			<ProgressBar
 				progress={sample}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				note={<p data-testid="note">as reviewed · read-only</p>}
 			/>,
@@ -1070,7 +1072,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				eyesOf={(f) => (f.index === 0 ? "read" : "carried")}
@@ -1093,7 +1095,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 			/>,
@@ -1106,7 +1108,7 @@ describe("FileTree in a comparison", () => {
 		render(
 			<FileTree
 				files={files}
-				unit="clusters"
+				unit="lines"
 				current={null}
 				onSelect={() => {}}
 				eyesOf={() => "read"}
@@ -1120,6 +1122,8 @@ describe("FileTree in a comparison", () => {
 	});
 });
 
+// Mark posts here are refused with a 400, never a 500: the page's sync
+// retries a 500 on its own timer, past the test (CAR-501).
 describe("GoneFile: a whole file undone since the compared patch set", () => {
 	it("each of its pieces is markable on its own, with its cross-off and a reverted chip; a tick sends that piece's mark", async () => {
 		const posts: unknown[] = [];
@@ -1155,7 +1159,8 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 				const url = new URL(String(input), "http://test");
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400): a 500 would retry (see the describe).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				const body = url.pathname === "/api/files/3/hunks" ? goneHunks : {};
 				return new Response(JSON.stringify(body), { status: 200 });
@@ -1218,7 +1223,7 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 		});
 	});
 
-	it('its header shows the gone count, and no chip at all for zero, never "0 gone" (CAR-319)', () => {
+	it('its header shows a gone chip without a count (CAR-532), and no chip at all for zero, never "0 gone" (CAR-319)', () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
@@ -1255,7 +1260,7 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 			screen
 				.getByTestId("since-chips")
 				.querySelectorAll('[data-testid="kind-chip"]');
-		expect([...chips()].map((c) => c.textContent)).toEqual(["2 gone"]);
+		expect([...chips()].map((c) => c.textContent)).toEqual(["gone"]);
 		rerender(shown(0));
 		expect(chips()).toHaveLength(0);
 		expect(screen.queryByText(/0 gone/)).toBeNull();
@@ -1268,7 +1273,8 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 			vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 				if (init?.method === "POST") {
 					posts.push(JSON.parse(String(init.body)));
-					return new Response(JSON.stringify({}), { status: 500 });
+					// Refused for good (400): a 500 would retry (see the describe).
+					return new Response(JSON.stringify({}), { status: 400 });
 				}
 				return new Response(JSON.stringify({}), { status: 200 });
 			}),
@@ -1452,6 +1458,111 @@ describe("GoneFile: a whole file undone since the compared patch set", () => {
 		);
 		expect(onFinished).toHaveBeenCalledTimes(1);
 		await vi.waitFor(() => expect(posts).toHaveLength(3));
+	});
+
+	it("in Table view, a move-on's marks wait a moment after its table arrives late (CAR-564)", async () => {
+		let clock = 1000;
+		vi.spyOn(performance, "now").mockImplementation(() => clock);
+		onTestFinished(() => {
+			vi.restoreAllMocks();
+		});
+		const posts: unknown[] = [];
+		const pieces: SincePiece[] = [
+			{ hunk: 0, line: 2, key: "g1", owns: null, old: [[3, 4]], new: [] },
+		];
+		// prices.csv: row "3,4" undone since; the two rows before it stay.
+		const csvHunks: FileHunks = {
+			newLineCount: 2,
+			hunks: [
+				{
+					oldStart: 1,
+					oldCount: 3,
+					newStart: 1,
+					newCount: 2,
+					lines: [
+						line("context", 1, 1, "a,b"),
+						line("context", 2, 2, "1,2"),
+						line("del", 3, undefined, "3,4", "g1"),
+					],
+				},
+			],
+			pieces,
+		};
+		const doc = heldJson();
+		// jsdom has no layout observers; the table's header places itself with them.
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				disconnect() {}
+			},
+		);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input), "http://test");
+				if (init?.method === "POST") {
+					posts.push(JSON.parse(String(init.body)));
+					return new Response(JSON.stringify({}), { status: 400 });
+				}
+				if (url.pathname === "/api/files/3/context") return doc.response;
+				const body = url.pathname === "/api/files/3/hunks" ? csvHunks : {};
+				return new Response(JSON.stringify(body), { status: 200 });
+			}),
+		);
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const user = userEvent.setup();
+		render(
+			<QueryClientProvider client={client}>
+				<GoneFile
+					index={3}
+					path="prices.csv"
+					revision="r2"
+					since={1}
+					pieces={pieces}
+					expanded
+					ignoreMarksUntil={1000 + UNDO_ARM_MS}
+				/>
+			</QueryClientProvider>,
+		);
+		const section = screen.getByRole("region");
+		await vi.waitFor(() =>
+			expect(section).toHaveAttribute("data-renderer", "table"),
+		);
+		// The page's wait is over before the table is in: it shows loading,
+		// and data-marks-from never reads as a time already passed.
+		clock += 2 * UNDO_ARM_MS;
+		await vi.waitFor(() =>
+			expect(
+				within(section).getAllByRole("status", { name: "Loading table" })
+					.length,
+			).toBeGreaterThan(0),
+		);
+		expect(section.querySelector("[data-csv-cells]")).toBeNull();
+		expect(section).toHaveAttribute("data-marks-from", "pending");
+		doc.release([line("context", 1, 1, "a,b"), line("context", 2, 2, "1,2")]);
+		await vi.waitFor(() =>
+			expect(section.querySelector("[data-csv-cells]")).not.toBeNull(),
+		);
+		expect(
+			within(section).queryByRole("status", { name: "Loading table" }),
+		).toBeNull();
+		expect(Number(section.getAttribute("data-marks-from"))).toBe(
+			clock + UNDO_ARM_MS,
+		);
+		// The table showed up under the pointer just now: not marked.
+		const box = within(section).getByRole("checkbox", {
+			name: "Mark cluster reviewed",
+		});
+		await user.click(box);
+		expect(posts).toHaveLength(0);
+		expect(box).not.toBeChecked();
+		// Once its wait is over, a tick marks.
+		clock += UNDO_ARM_MS;
+		await user.click(box);
+		await vi.waitFor(() => expect(posts).toHaveLength(1));
 	});
 
 	it("an earlier patch set's gone file shows its header marks locked", () => {

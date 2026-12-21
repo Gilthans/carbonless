@@ -25,6 +25,7 @@ import { ghCallKinds, ghCallsOf } from "../../test/gh-log";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { quietFor } from "../../test/sleep";
+import { orderedRows } from "../shared/displayOrder";
 import { MAX_MOVES_PER_THREAD } from "../shared/rereview/moves";
 import type { Snapshot } from "../shared/types";
 import { agentsDir } from "./agent/checkout";
@@ -154,6 +155,15 @@ describe("Session", () => {
 		return key;
 	};
 
+	it("gives the viewer's GitHub avatar beside their login (CAR-529)", async () => {
+		pr.scenario({
+			user: { login: "Octo_Cat", avatarUrl: "https://avatars.example/octo" },
+		});
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.info().viewer).toBe("octo-cat");
+		expect(s.info().viewerAvatarUrl).toBe("https://avatars.example/octo");
+	});
+
 	it("opens a PR on merge-base → head with no patch set", async () => {
 		const s = await Session.open(pr.arg, process.cwd());
 		expect(s.info()).toEqual({
@@ -164,7 +174,9 @@ describe("Session", () => {
 				title: "Add widget cache",
 				url: "https://github.com/acme/widget/pull/12",
 			},
+			ended: null,
 			viewer: "octo-cat",
+			viewerAvatarUrl: "",
 			snapshotHead: pr.head(),
 			snapshotBase: pr.mergeBase,
 			currentHead: pr.head(),
@@ -198,60 +210,132 @@ describe("Session", () => {
 		expect(s.info().pr.number).toBe(12);
 	});
 
-	/** GitHub reports the PR as `state` (by default merged, at its head). */
-	const land = (state: "MERGED" | "CLOSED" = "MERGED") => {
+	/**
+	 * GitHub reports the PR as `state` (by default merged, at its head, main
+	 * moved onto it as a merge would), its base frozen where main stood
+	 * (`baseRefOid`) unless `frozen` is false.
+	 */
+	const land = (
+		state: "MERGED" | "CLOSED" = "MERGED",
+		{ frozen = true, ...extra }: Record<string, unknown> = {},
+	) => {
+		const base = pr.mergeBase;
 		if (state === "MERGED") pr.moveMain();
-		pr.scenario({
-			prs: {
-				12: {
-					view: prView({ headRefOid: pr.head(), baseRefName: "main", state }),
-				},
-			},
-		});
-	};
-
-	it("refuses a PR GitHub reports merged", async () => {
-		land();
-		await expect(Session.open(pr.arg, process.cwd())).rejects.toThrow(
-			"PR acme/widget#12 is already merged; nothing to review",
-		);
-	});
-
-	it("refuses a closed PR", async () => {
-		land("CLOSED");
-		await expect(Session.open(pr.arg, process.cwd())).rejects.toThrow(
-			"PR acme/widget#12 is closed; reopen it on GitHub to review",
-		);
-	});
-
-	it("words a refusal by GitHub's state, neutrally for an open PR", () => {
-		const meta = { owner: "acme", repo: "widget", number: 12 };
-		expect(refusal({ ...meta, state: "MERGED" })).toBe(
-			"PR acme/widget#12 is already merged; nothing to review",
-		);
-		expect(refusal({ ...meta, state: "CLOSED" })).toBe(
-			"PR acme/widget#12 is closed; reopen it on GitHub to review",
-		);
-		expect(refusal({ ...meta, state: "OPEN" })).toBe(
-			"Could not open the review of PR acme/widget#12",
-		);
-	});
-
-	it("refuses a squash-merged PR, though its head isn't in the base", async () => {
 		pr.scenario({
 			prs: {
 				12: {
 					view: prView({
 						headRefOid: pr.head(),
 						baseRefName: "main",
+						state,
+						...(frozen ? { baseRefOid: base } : {}),
+						...extra,
+					}),
+				},
+			},
+		});
+	};
+	const prPaths = (s: Session) =>
+		s
+			.snapshot()
+			.files.map((f) => f.path)
+			.sort();
+
+	it("opens a PR GitHub reports merged, on its changes against GitHub's frozen base, saying who merged it and when (CAR-527)", async () => {
+		land("MERGED", {
+			mergedAt: "2026-12-01T10:00:00Z",
+			mergedBy: { login: "maintainer" },
+			closedAt: "2026-12-01T10:00:00Z",
+		});
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.snapshot()).toMatchObject({ base: pr.mergeBase, head: pr.head() });
+		expect(prPaths(s)).toEqual(["a.txt", "new.txt"]);
+		expect(s.info()).toMatchObject({
+			patchset: null,
+			head: null,
+			ended: {
+				state: "MERGED",
+				at: "2026-12-01T10:00:00Z",
+				by: "maintainer",
+			},
+		});
+	});
+
+	it("a merged PR whose base moved on between its last push and the merge (another PR merged first) shows only its own files (CAR-527)", async () => {
+		// GitHub's baseRefOid: the base at the PR's last push (its fork point),
+		// not the base at the merge.
+		const lastPushBase = pr.mergeBase;
+		const git = (...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: pr.repo.path,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim();
+		// Another PR lands on main, then this one by a merge commit on top.
+		writeFileSync(join(pr.repo.path, "other.txt"), "other PR\n");
+		git("add", "other.txt");
+		git("commit", "--quiet", "-m", "Other PR");
+		git("merge", "--quiet", "--no-ff", "-m", "Merge PR 12", pr.head());
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						baseRefOid: lastPushBase,
 						state: "MERGED",
 					}),
 				},
 			},
 		});
-		await expect(Session.open(pr.arg, process.cwd())).rejects.toThrow(
-			"already merged",
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.snapshot()).toMatchObject({ base: lastPushBase, head: pr.head() });
+		expect(prPaths(s)).toEqual(["a.txt", "new.txt"]);
+	});
+
+	it("opens a closed PR, saying when it closed", async () => {
+		land("CLOSED", { closedAt: "2026-12-02T10:00:00Z" });
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(prPaths(s)).toEqual(["a.txt", "new.txt"]);
+		expect(s.info().ended).toEqual({
+			state: "CLOSED",
+			at: "2026-12-02T10:00:00Z",
+			by: null,
+		});
+	});
+
+	it("an open PR has no ended state", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.info().ended).toBeNull();
+	});
+
+	it("never words a refusal by the PR's state", () => {
+		expect(refusal({ owner: "acme", repo: "widget", number: 12 })).toBe(
+			"Could not open the review of PR acme/widget#12",
 		);
+	});
+
+	it("opens a squash-merged PR, though its head isn't in the base", async () => {
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						baseRefOid: pr.mergeBase,
+						state: "MERGED",
+					}),
+				},
+			},
+		});
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(prPaths(s)).toEqual(["a.txt", "new.txt"]);
+	});
+
+	it("without a frozen base from GitHub, a merged PR compares against the base branch's tip", async () => {
+		land("MERGED", { frozen: false });
+		const s = await Session.open(pr.arg, process.cwd());
+		expect(s.snapshot()).toMatchObject({ base: pr.head(), head: pr.head() });
 	});
 
 	it("opens an open PR whose head is already in the base, with no changes", async () => {
@@ -261,18 +345,16 @@ describe("Session", () => {
 		expect(s.snapshot().files).toEqual([]);
 	});
 
-	it("refuses a merged PR without creating a review", async () => {
+	it("a merged PR's review takes marks like an open one's, and reopens on them", async () => {
 		land();
-		await expect(Session.open(pr.arg, process.cwd())).rejects.toThrow(
-			"already merged",
-		);
-		const clone = clonePath("acme", "widget");
-		expect(
-			execFileSync("git", ["-C", clone, "for-each-ref", "refs/crb"], {
-				encoding: "utf8",
-				env: testGitEnv(),
-			}),
-		).toBe("");
+		const s = await Session.open(pr.arg, process.cwd());
+		const key = firstKey(s);
+		await s.setStates(s.snapshot().revision, [{ key, state: "reviewed" }]);
+		await s.close();
+		const again = await Session.open(pr.arg, process.cwd());
+		expect(again.id).toBe(s.id);
+		expect(again.info().patchset).toBe(1);
+		expect((await again.review()).progress.clusters.reviewed).toBe(1);
 	});
 
 	it("converts an open review's old marks after the open, in the background; the view the same (CAR-383)", async () => {
@@ -480,6 +562,29 @@ describe("Session", () => {
 			StaleSnapshotError,
 		);
 		expect(s.info().patchset).toBeNull();
+	});
+
+	it("editLayout returns the view with FileView.layout and the clusters count (CAR-240)", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		const before = await s.review();
+		const total = before.progress.clusters.total;
+		const file = s.snapshot().files.find((f) => f.path === "a.txt");
+		const first = file && orderedRows(file.clusters).rows[0];
+		if (!first) throw new Error("no a.txt row");
+		const view = await s.editLayout(
+			s.snapshot().revision,
+			"a.txt",
+			{ op: "split", from: first, to: first },
+			{ by: "human" },
+		);
+		expect(view.patchset).toBe(1);
+		const layout = view.files.find((f) => f.path === "a.txt")?.layout;
+		expect(layout?.cuts.length).toBeGreaterThan(0);
+		expect(view.progress.clusters.total).toBe(total + 1);
+		expect(view.progress.clusters.reviewed).toBe(0);
+		// Kept: the next read shows it too.
+		expect((await s.review()).progress.clusters.total).toBe(total + 1);
+		expect(s.info().patchset).toBe(1);
 	});
 
 	it("rejects a write against a base the session has moved off", async () => {
@@ -1380,14 +1485,17 @@ describe("Session", () => {
 			});
 		});
 
-		it("refuses an unstarted pinned review of a merged PR", async () => {
+		it("opens an unstarted pinned review of a merged PR (CAR-527)", async () => {
 			const then = pr.head();
 			const now = pr.moveHead({ "later.txt": "later\n" });
 			pr.moveMain(now);
 			scenarioReviewed(then, now, "MERGED");
-			await expect(openPinned("reviewed")).rejects.toThrow(
-				"PR acme/widget#12 is already merged; nothing to review",
-			);
+			const s = await openPinned("reviewed");
+			expect(s.info()).toMatchObject({
+				pinnedHead: then,
+				patchset: null,
+				ended: { state: "MERGED" },
+			});
 		});
 	});
 
@@ -2500,6 +2608,8 @@ describe("Session", () => {
 						owns: [[0, 1]],
 						old: [],
 						new: [[1, 2]],
+						// Its layout cluster's id (CAR-240): the default's.
+						layout: "n1",
 					},
 				],
 			});
@@ -2888,6 +2998,9 @@ describe("Session", () => {
 				wholeGap: true,
 				// Its path at PS1 (CAR-268: a moved Markdown file's old images).
 				oldPath: "new.txt",
+				// Its rename is new since: its row is the since view's, with
+				// the hunks (CAR-444, CAR-503).
+				fileLevelShown: true,
 			});
 			expect(await s.interdiffContext(1, view.revision, renamed, 1, 1)).toEqual(
 				[{ kind: "context", oldNo: 1, newNo: 1, text: "new" }],
@@ -3107,6 +3220,31 @@ describe("Session", () => {
 				expect(await s.blob(view.revision, 0, "new", 1)).toMatchObject({
 					path: "a.txt",
 				});
+			});
+
+			it("since hunks, interdiff unavailable: a file-level change's row is the since view's, every change new (CAR-503)", async () => {
+				const real = vi.mocked(traceRereview).getMockImplementation();
+				if (!real) throw new Error("traceRereview isn't wrapped");
+				vi.mocked(traceRereview).mockImplementationOnce(async (...args) => ({
+					...(await real(...args)),
+					interdiff: { status: "unavailable", reason: "shallow" },
+				}));
+				const s = await Session.open(pr.arg, process.cwd());
+				const ps1 = s.snapshot();
+				await s.setStates(ps1.revision, [
+					{ key: firstKey(s), state: "reviewed" },
+				]);
+				// A mode change: a.txt's file-level cluster.
+				const newHead = pr.moveHead({}, { executable: ["a.txt"] });
+				await s.checkHead();
+				const answer = await settled(s, 1, { head: newHead });
+				expect(answer.interdiff).toBe("unavailable");
+				const view = await s.viewHead(newHead);
+				const a = view.files.find((f) => f.path === "a.txt");
+				if (!a) throw new Error("no a.txt");
+				expect(a.clusters.some((c) => c.kind === "file")).toBe(true);
+				const hunks = await s.interdiffHunks(1, view.revision, a.index);
+				expect(hunks.fileLevelShown).toBe(true);
 			});
 
 			it("since hunks (CAR-268): a file moved since the patch set carries its path there; one that didn't, none", async () => {

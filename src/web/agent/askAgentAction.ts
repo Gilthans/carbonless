@@ -23,6 +23,9 @@ export function askAgentAvailable(
 	ctx: Pick<SelectionContext, "writes" | "headUnsure" | "noLine">,
 ): true | string {
 	if (ctx.writes === "as-of") return "Your agent is off as of a cutoff";
+	if (ctx.writes === "old-review") {
+		return "Your agent is off in an earlier review";
+	}
 	if (ctx.writes === "viewer") {
 		return "Your agent is off when viewing as someone else";
 	}

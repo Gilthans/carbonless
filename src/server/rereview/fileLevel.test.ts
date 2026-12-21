@@ -81,6 +81,7 @@ async function sinceView(
 			interdiff: null,
 			snapshot: ps1,
 			states: reviewedAll(ps1, reviewed),
+			layouts: new Map(),
 		};
 		const t = { ...target, baseBranch: "main" };
 		const traced = await traceRereview(fx.path, ps, [], t);
@@ -302,6 +303,8 @@ describe("file-level changes between patch sets (CAR-297)", () => {
 		]);
 		for (const path of ["bin.dat", "lib"]) {
 			expect(v.hunks(path).pieces ?? []).toEqual([]);
+			// Their rows are the since view's: the hunks say so (CAR-503).
+			expect(v.hunks(path).fileLevelShown, path).toBe(true);
 		}
 	});
 
@@ -332,6 +335,9 @@ describe("file-level changes between patch sets (CAR-297)", () => {
 				path,
 			).toBe(true);
 			expect(v.hunks(path).pieces ?? [], path).toEqual([]);
+			// No row here, as the hunks say: it never shows while the answer
+			// is on its way, to go once it lands (CAR-503).
+			expect(v.hunks(path).fileLevelShown, path).toBeUndefined();
 		}
 		expect(brief(v.units()).filter((u) => !u.startsWith("a.txt"))).toEqual([]);
 		// Only a.txt's edit is to read here.
@@ -349,6 +355,7 @@ describe("file-level changes between patch sets (CAR-297)", () => {
 		]);
 		const f = v.answer.files.find((x) => x.path === "x2.sh");
 		expect(f?.fileLevelSince).toBe(true);
+		expect(v.hunks("x2.sh").fileLevelShown).toBe(true);
 		const level = v.target.files
 			.find((x) => x.path === "x2.sh")
 			?.clusters.find((c) => c.kind === "file");

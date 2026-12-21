@@ -41,6 +41,9 @@ export function buildReviewView(
 		}
 	}
 
+	// Layouts (CAR-240) only of the patch set on this revision; they shape
+	// clusters, never a state (layoutMarks.ts reads states from lines).
+	const layouts = record ? progress.layouts.get(snapshot.revision) : undefined;
 	const fileViews = snapshot.files.map((file): FileView => {
 		const views = file.clusters.map((c) =>
 			clusterView(
@@ -49,7 +52,13 @@ export function buildReviewView(
 			),
 		);
 		const { clusters: _, ...summary } = file;
-		return { ...summary, clusters: views, ...fileFlags(views) };
+		const layout = layouts?.get(file.path);
+		return {
+			...summary,
+			clusters: views,
+			...fileFlags(views),
+			...(layout ? { layout } : {}),
+		};
 	});
 
 	const sinceMarks = record ? progress.sinceMarks.get(snapshot.revision) : [];

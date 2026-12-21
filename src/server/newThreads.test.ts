@@ -13,9 +13,14 @@ import {
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import type { AttentionKind } from "../shared/attention";
-import { type NewThreadRequest, SAME_AS_BASE } from "../shared/types";
+import {
+	type NewThreadAnswer,
+	type NewThreadRequest,
+	SAME_AS_BASE,
+} from "../shared/types";
+import { AgentHost } from "./agent/host";
 import { type KeepDeps, keepsSettled, keepWaits } from "./attention/handoff";
-import { GhError, WriteRefusedError } from "./errors";
+import { GhError, LandedRefusedError, WriteRefusedError } from "./errors";
 import { postThread } from "./gh";
 import { newThreadProblem, placeOf, postedBody } from "./newThreads";
 import { mapThreads } from "./overview";
@@ -25,6 +30,22 @@ import { writeWaits } from "./threadWrites";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
+
+/**
+ * A post's full answer: a just-posted thread's (answered `pending` at
+ * once, CAR-603) once the session finds it, as the page asks for it.
+ */
+async function full(
+	s: Session,
+	req: NewThreadRequest,
+	keep?: KeepDeps,
+): Promise<NewThreadAnswer> {
+	const out = await s.startThread(req, keep);
+	if (!out.pending) return out;
+	const found = await s.findThread(req.clientId);
+	if (!found) throw new Error(`No thread for ${req.clientId}`);
+	return found;
+}
 
 /** A thread as the fake gh stores it (scenario.ts ThreadNode, plus a new one's own fields). */
 interface Stored {
@@ -174,7 +195,7 @@ describe("new threads", () => {
 
 		it("a holder's new thread re-requests their review once GitHub drops it", async () => {
 			scenario({ dropRequestOnComment: 1 }, [], asked);
-			await session.startThread(request(), home("requested"));
+			await full(session, request(), home("requested"));
 			await keepsSettled();
 			expect(requestWrites()).toEqual([
 				{
@@ -188,7 +209,7 @@ describe("new threads", () => {
 
 		it("a new thread by someone not holding as a reviewer writes nothing", async () => {
 			scenario({}, [], asked);
-			await session.startThread(request(), home("commented"));
+			await full(session, request(), home("commented"));
 			await keepsSettled();
 			expect(requestWrites()).toBeUndefined();
 			expect(pr.ghLog().split("\n")).not.toContain(
@@ -199,7 +220,7 @@ describe("new threads", () => {
 
 	it("a span on one line: REST line + side only, the marker on the body, and the thread GitHub reads back carries the span", async () => {
 		const req = request({ startCol: 5, endCol: 12 });
-		const { thread, comments, url } = await session.startThread(req);
+		const { thread, comments, url } = await full(session, req);
 		expect(posts()).toHaveLength(1);
 		const [t] = stored().slice(-1);
 		// What was sent: one line, no start.
@@ -259,9 +280,7 @@ describe("new threads", () => {
 
 	it("joins the kept reads: the overview's threads and comments show it before any Refresh", async () => {
 		const { readId } = await session.overview();
-		const { thread } = await session.startThread(
-			request({ startCol: 2, endCol: 7 }),
-		);
+		const { thread } = await full(session, request({ startCol: 2, endCol: 7 }));
 		expect(thread.code?.anchor).toMatchObject({ startCol: 2, endCol: 7 });
 		const view = await session.threads(readId, "full");
 		const listed = view.threads.find((t) => t.id === thread.id);
@@ -282,17 +301,32 @@ describe("new threads", () => {
 		expect(again?.code?.anchor).toEqual(thread.anchor);
 	});
 
-	it("answered after the post and one read of the PR's newest threads, comments and all (CAR-419)", async () => {
+	it("answered after the post and one read of where the PR's newest threads are: no comments read, its own from the post's answer (CAR-419, CAR-464)", async () => {
 		const { readId } = await session.overview();
 		await session.threads(readId, "full");
 		const from = pr.ghLog().length;
-		const { thread, comments } = await session.startThread(request());
-		const calls = pr.ghLog().slice(from);
-		// The post, then one read: no thread lookup, then a re-read of it.
-		expect(calls.match(/reviewThreads\(last: \d+\)/g)).toEqual([
+		const { thread, comments } = await full(session, request());
+		const calls = pr
+			.ghLog()
+			.slice(from)
+			// One call a line, a query's own lines indented or a brace.
+			.split(/\n(?=[a-z])/)
+			.filter((l) => l.trim());
+		// The post, then one read of the newest threads' places and first
+		// comment ids: no comments' text or lists, no thread by id, never
+		// all the PR's threads.
+		expect(calls).toHaveLength(2);
+		expect(calls[0]).toMatch(
+			/^api -X POST repos\/acme\/widget\/pulls\/12\/comments /,
+		);
+		const read = calls[1] ?? "";
+		expect(read.match(/reviewThreads\(\w+: \d+\)/g)).toEqual([
 			"reviewThreads(last: 5)",
 		]);
-		expect(calls).not.toMatch(/on PullRequestReviewThread|nodes\(ids: \[/);
+		expect(read).toContain("first: comments(first: 1) { nodes { id } }");
+		expect(read).not.toMatch(
+			/body|author|comments\(first: 100\)|comments\(last: /,
+		);
 		expect(posts()).toHaveLength(1);
 		expect(thread).toMatchObject({ id: "T12-1", resolved: false });
 		expect(comments.comments).toMatchObject([
@@ -305,6 +339,117 @@ describe("new threads", () => {
 		// In the kept reads as GitHub listed it.
 		const { threads } = await session.comments(readId, [thread.id]);
 		expect(threads[0]?.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
+	});
+
+	it("another thread on the same line, same text, posted at the same moment (listed first, while GitHub lagged): the answer is its own thread, by its comment (a regression guard, CAR-464)", async () => {
+		tweak({ threadUnlisted: true });
+		const req = request();
+		writeWaits.sleep = async (ms) => {
+			waited.push(ms);
+			if (waited.length > 1) return;
+			// Another tab's post of the same text on the same line lands
+			// right after this one, before GitHub lists either.
+			execFileSync(
+				"gh",
+				[
+					"api",
+					"-X",
+					"POST",
+					"repos/acme/widget/pulls/12/comments",
+					"-H",
+					"Accept: application/vnd.github.full+json",
+					"--input",
+					"-",
+				],
+				{
+					// Someone else's: the same text, its own client id.
+					input: JSON.stringify({
+						body: postedBody({ ...req, clientId: "other" }),
+						commit_id: req.commit,
+						path: req.path,
+						line: req.line,
+						side: req.side,
+					}),
+				},
+			);
+			listReplies(process.env.CRB_FAKE_GH ?? "");
+		};
+		const { thread, comments, url } = await full(session, req);
+		// Its own (T12-1), not the newest one on the same line (T12-2).
+		expect(stored()).toHaveLength(3);
+		expect(thread).toMatchObject({ id: "T12-1", author: "Octo_Cat" });
+		expect(thread.anchor).toMatchObject({
+			path: "a.txt",
+			side: "RIGHT",
+			line: 2,
+		});
+		expect(comments.threadId).toBe("T12-1");
+		expect(comments.comments.map((c) => c.id)).toEqual(["C12-1"]);
+		const rest = JSON.parse(
+			execFileSync("gh", [
+				"api",
+				"repos/acme/widget/pulls/12/comments",
+				"--paginate",
+				"--slurp",
+			]).toString(),
+		) as { id: number; node_id: string }[][];
+		const mine = rest.flat().find((c) => c.node_id === "C12-1");
+		expect(url).toBe(
+			`https://github.com/acme/widget/pull/12#discussion_r${mine?.id}`,
+		);
+		// The kept reads list both, each once.
+		const { readId } = await session.overview();
+		const listed = (await session.threads(readId, "full")).threads.map(
+			(t) => t.id,
+		);
+		expect(listed.filter((id) => id === "T12-1")).toHaveLength(1);
+	});
+
+	it("a reply landed before GitHub listed the new thread: the answer reads it in full and keeps the reply, never the opener alone (CAR-464)", async () => {
+		tweak({ threadUnlisted: true });
+		writeWaits.sleep = async (ms) => {
+			waited.push(ms);
+			if (waited.length > 1) return;
+			// A bot answers the new comment at once, before GitHub's GraphQL
+			// lists the thread.
+			const rest = JSON.parse(
+				execFileSync("gh", [
+					"api",
+					"repos/acme/widget/pulls/12/comments",
+					"--paginate",
+					"--slurp",
+				]).toString(),
+			) as { id: number; node_id: string }[][];
+			const opener = rest.flat().find((c) => c.node_id === "C12-1");
+			execFileSync(
+				"gh",
+				[
+					"api",
+					"-X",
+					"POST",
+					`repos/acme/widget/pulls/12/comments/${opener?.id}/replies`,
+					"-H",
+					"Accept: application/vnd.github.full+json",
+					"--input",
+					"-",
+				],
+				{ input: JSON.stringify({ body: "Done already" }) },
+			);
+			listReplies(process.env.CRB_FAKE_GH ?? "");
+		};
+		const { thread, comments } = await full(session, request());
+		expect(thread.id).toBe("T12-1");
+		expect(comments.comments.map((c) => c.body)).toEqual([
+			"Why not a map?",
+			"Done already",
+		]);
+		expect(thread.commentCount).toBe(2);
+		const { readId } = await session.overview();
+		const kept = await session.comments(readId, [thread.id]);
+		expect(kept.threads[0]?.comments.map((c) => c.body)).toEqual([
+			"Why not a map?",
+			"Done already",
+		]);
 	});
 
 	it("not among the PR's newest threads (five started since, while GitHub lagged): found among all of them, then read (CAR-419)", async () => {
@@ -331,7 +476,7 @@ describe("new threads", () => {
 			writeFileAtomic(path, JSON.stringify(s, null, "\t"));
 		};
 		const from = pr.ghLog().length;
-		const { thread, comments } = await session.startThread(request());
+		const { thread, comments } = await full(session, request());
 		const calls = pr.ghLog().slice(from);
 		expect(thread.id).toBe("T12-1");
 		expect(comments.comments.map((c) => c.body)).toEqual(["Why not a map?"]);
@@ -373,7 +518,7 @@ describe("new threads", () => {
 			],
 		];
 		for (const [where, sent] of cases) {
-			const { thread } = await session.startThread(request(where));
+			const { thread } = await full(session, request(where));
 			expect(stored().at(-1)).toMatchObject(sent);
 			const side = where.side ?? "RIGHT";
 			expect(thread.anchor).toMatchObject({
@@ -395,7 +540,8 @@ describe("new threads", () => {
 	});
 
 	it("a range from RIGHT to LEFT goes to GitHub as asked (it takes one whose start comes first in the diff)", async () => {
-		const { thread } = await session.startThread(
+		const { thread } = await full(
+			session,
 			request({ startSide: "RIGHT", startLine: 1, side: "LEFT", line: 2 }),
 		);
 		expect(stored().at(-1)).toMatchObject({
@@ -421,7 +567,8 @@ describe("new threads", () => {
 			"a.txt": `${["top 1", "top 2", ...lines].join("\n")}\n`,
 		});
 		const s = await Session.open(pr.arg, process.cwd());
-		const { thread } = await s.startThread(
+		const { thread } = await full(
+			s,
 			request({
 				commit: now,
 				startSide: "LEFT",
@@ -470,13 +617,14 @@ describe("new threads", () => {
 	});
 
 	it("a range across two hunks goes as asked (GitHub takes it); a line between hunks is refused before GitHub (CAR-293)", async () => {
-		const { thread } = await session.startThread(
+		const { thread } = await full(
+			session,
 			request({ startSide: "RIGHT", startLine: 2, side: "RIGHT", line: 26 }),
 		);
 		expect(thread.anchor).toMatchObject({ startLine: 2, line: 26 });
 		const sent = posts().length;
 		const between = await refused(
-			session.startThread(request({ side: "RIGHT", line: 15 })),
+			full(session, request({ side: "RIGHT", line: 15 })),
 		);
 		expect(between.code).toBe("invalid");
 		expect(between.message).toBe(SAME_AS_BASE);
@@ -492,14 +640,14 @@ describe("new threads", () => {
 			request({ startSide: "RIGHT", startLine: 6, line: 26 }),
 			request({ startSide: "RIGHT", startLine: 2, line: 6 }),
 		]) {
-			const e = await refused(session.startThread(req));
+			const e = await refused(full(session, req));
 			expect(e.code).toBe("invalid");
 			expect(e.message).toBe(SAME_AS_BASE);
 		}
 		expect(posts()).toHaveLength(0);
 		expect(stored()).toHaveLength(before);
 		// Line 5, the hunk's last context line: taken.
-		const { thread } = await session.startThread(request({ line: 5 }));
+		const { thread } = await full(session, request({ line: 5 }));
 		expect(thread.anchor).toMatchObject({ side: "RIGHT", line: 5 });
 		expect(posts()).toHaveLength(1);
 	});
@@ -511,18 +659,18 @@ describe("new threads", () => {
 			message: "pull_request_review_thread.line could not be resolved",
 		};
 		tweak({ failNext: unresolved });
-		const right = await refused(session.startThread(request({ line: 2 })));
+		const right = await refused(full(session, request({ line: 2 })));
 		expect(right.code).toBe("stale");
 		expect(right.message).toMatch(/moved on/);
 		tweak({ failNext: unresolved });
 		const left = await refused(
-			session.startThread(request({ side: "LEFT", line: 26 })),
+			full(session, request({ side: "LEFT", line: 26 })),
 		);
 		expect(left.code).toBe("gone");
 		// Another refusal on checked RIGHT lines (a 404: the PR gone from
 		// reach) isn't the PR moving on: it keeps its own answer.
 		tweak({ failNext: { op: "comment", status: 404 } });
-		const missing = await refused(session.startThread(request({ line: 2 })));
+		const missing = await refused(full(session, request({ line: 2 })));
 		expect(missing.code).toBe("gone");
 		expect(missing.message).not.toMatch(/moved on/);
 	});
@@ -530,11 +678,12 @@ describe("new threads", () => {
 	it("a RIGHT line past the file's end is refused before gh, though within three lines of its last change (CAR-293)", async () => {
 		// new.txt is one line, all added: GitHub's hunk ends at line 1.
 		const e = await refused(
-			session.startThread(request({ path: "new.txt", line: 2 })),
+			full(session, request({ path: "new.txt", line: 2 })),
 		);
 		expect(e.code).toBe("invalid");
 		expect(posts()).toHaveLength(0);
-		const { thread } = await session.startThread(
+		const { thread } = await full(
+			session,
 			request({ path: "new.txt", line: 1 }),
 		);
 		expect(thread.anchor).toMatchObject({ side: "RIGHT", line: 1 });
@@ -594,7 +743,8 @@ describe("new threads", () => {
 				pending: true,
 			});
 			await vi.waitFor(() => expect(entered).toBe(true));
-			const { thread } = await session.startThread(
+			const { thread } = await full(
+				session,
 				request({ earlier: true, commit: ps1, line: 2 }),
 			);
 			placingHooks.afterRead = null;
@@ -649,6 +799,54 @@ describe("new threads", () => {
 		});
 	}
 
+	it("a force-push moved the post and removing it failed: refused, yet its id is in doubt, so a first press again finds it on GitHub and posts nothing (CAR-550)", async () => {
+		const review = await session.review();
+		const key = review.files[0]?.clusters[0]?.key ?? "";
+		await session.setStates(review.revision, [{ key, state: "reviewed" }]);
+		const path = process.env.CRB_FAKE_GH ?? "";
+		tweak({ hold: ["comment"], failNext: { op: "delete", status: 500 } });
+		const req = request({ line: 2 });
+		const out = full(session, req).then(
+			() => null,
+			(e: unknown) => e,
+		);
+		await vi.waitFor(() => expect(posts()).toHaveLength(1), {
+			timeout: 10_000,
+		});
+		forcePush();
+		release(path, "comment");
+		const error = await out;
+		expect(error).toBeInstanceOf(LandedRefusedError);
+		expect((error as Error).message).toMatch(/removing it failed/);
+		const from = pr.ghLog().length;
+		const second = await full(session, { ...req, retry: false });
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		// Answered with the comment GitHub has, where it landed.
+		expect(second.thread.id).toBe("T12-1");
+		expect(second.comments.comments[0]?.body).toBe("Why not a map?");
+		expect(posts()).toHaveLength(1);
+	});
+
+	it("an agent block's posted record that can't be read: looked for on GitHub all the same, then posted once (CAR-550)", async () => {
+		expect(session.agent).not.toBeNull();
+		const read = vi
+			.spyOn(AgentHost.prototype, "postedBlock")
+			.mockRejectedValue(new Error("the agent ref can't be read"));
+		try {
+			const from = pr.ghLog().length;
+			const { thread } = await full(
+				session,
+				request({ clientId: "ag.t1.m1.0" }),
+			);
+			expect(read).toHaveBeenCalledWith("t1", "m1", 0);
+			expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+			expect(thread.id).toBe("T12-1");
+			expect(posts()).toHaveLength(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it("an earlier patch set's commit a force-push dropped from the PR: refused before GitHub, which would silently put it on the head (CAR-233)", async () => {
 		const review = await session.review();
 		const key = review.files[0]?.clusters[0]?.key ?? "";
@@ -657,7 +855,7 @@ describe("new threads", () => {
 		const rewritten = forcePush();
 		const sent = posts().length;
 		const gone = await refused(
-			session.startThread(request({ earlier: true, commit: ps1, line: 2 })),
+			full(session, request({ earlier: true, commit: ps1, line: 2 })),
 		);
 		expect(gone.code).toBe("invalid");
 		expect(gone.message).toMatch(/no longer in the PR/);
@@ -688,7 +886,7 @@ describe("new threads", () => {
 
 	it("on an earlier patch set's commit on purpose: RIGHT lines of that commit's diff, a patch set's head only, starting none (CAR-233)", async () => {
 		// No patch set yet: no commit is one.
-		const none = await refused(session.startThread(request({ earlier: true })));
+		const none = await refused(full(session, request({ earlier: true })));
 		expect(none.code).toBe("stale");
 		// PS1 on the head; then a comment marked earlier on it is taken.
 		const review = await session.review();
@@ -698,7 +896,8 @@ describe("new threads", () => {
 		// The PR moves on: PS1's head is an older commit of it now.
 		const ps1 = pr.head();
 		const later = pr.moveHead({ "later.txt": "one\ntwo\n" });
-		const { thread } = await session.startThread(
+		const { thread } = await full(
+			session,
 			request({ earlier: true, commit: ps1, line: 2 }),
 		);
 		expect(thread.anchor).toMatchObject({ side: "RIGHT", line: 2 });
@@ -717,13 +916,14 @@ describe("new threads", () => {
 			request({ earlier: true, commit: ps1, path: "later.txt", line: 1 }),
 			request({ earlier: true, commit: ps1, line: 15 }),
 		]) {
-			expect((await refused(session.startThread(req))).code).toBe("gone");
+			expect((await refused(full(session, req))).code).toBe("gone");
 		}
 		// The new head isn't a patch set: no earlier comment goes there.
 		expect(
 			(
 				await refused(
-					session.startThread(
+					full(
+						session,
 						request({
 							earlier: true,
 							commit: later,
@@ -737,11 +937,11 @@ describe("new threads", () => {
 		// Old lines, or not a patch set's head: refused, nothing posted.
 		const sent = posts().length;
 		const left = await refused(
-			session.startThread(request({ earlier: true, side: "LEFT", line: 26 })),
+			full(session, request({ earlier: true, side: "LEFT", line: 26 })),
 		);
 		expect(left.code).toBe("invalid");
 		const stray = await refused(
-			session.startThread(request({ earlier: true, commit: pr.mergeBase })),
+			full(session, request({ earlier: true, commit: pr.mergeBase })),
 		);
 		expect(stray.code).toBe("stale");
 		expect(posts()).toHaveLength(sent);
@@ -750,21 +950,20 @@ describe("new threads", () => {
 
 	it("a LEFT line counts in the base: one in a hunk is taken, one between hunks is GitHub's 422 → gone (CAR-217)", async () => {
 		// a.txt's base line 26 is removed (inside a hunk); base 15 is between hunks.
-		const { thread } = await session.startThread(
-			request({ side: "LEFT", line: 26 }),
-		);
+		const { thread } = await full(session, request({ side: "LEFT", line: 26 }));
 		expect(thread.anchor).toMatchObject({ side: "LEFT", line: 26 });
 		expect(stored().at(-1)).toMatchObject({ line: 26, diffSide: "LEFT" });
 		const before = stored().length;
 		const between = await refused(
-			session.startThread(request({ side: "LEFT", line: 15 })),
+			full(session, request({ side: "LEFT", line: 15 })),
 		);
 		expect(between.code).toBe("gone");
 		expect(stored()).toHaveLength(before);
 	});
 
 	it("a file comment: subject_type file, no lines, on any file of the diff", async () => {
-		const { thread } = await session.startThread(
+		const { thread } = await full(
+			session,
 			request({
 				subject: "file",
 				path: "new.txt",
@@ -797,17 +996,17 @@ describe("new threads", () => {
 	it("GitHub's 422 for a line or a file not in its diff → gone (404), nothing posted", async () => {
 		const before = stored().length;
 		// A RIGHT line is checked here first (CAR-293); a LEFT one by GitHub.
+		expect((await refused(full(session, request({ line: 15 })))).code).toBe(
+			"invalid",
+		);
 		expect(
-			(await refused(session.startThread(request({ line: 15 })))).code,
-		).toBe("invalid");
-		expect(
-			(await refused(session.startThread(request({ side: "LEFT", line: 15 }))))
-				.code,
+			(await refused(full(session, request({ side: "LEFT", line: 15 })))).code,
 		).toBe("gone");
 		expect(
 			(
 				await refused(
-					session.startThread(
+					full(
+						session,
 						request({
 							subject: "file",
 							path: "nope.txt",
@@ -824,7 +1023,7 @@ describe("new threads", () => {
 	it("a pending review → 409 pending-review with the files link; nothing pending made; the warning shows", async () => {
 		scenario({}, [{ author: { login: "Octo_Cat" }, state: "PENDING" }]);
 		const before = stored().length;
-		const error = await refused(session.startThread(request()));
+		const error = await refused(full(session, request()));
 		expect(error.code).toBe("pending-review");
 		expect(error.url).toBe("https://github.com/acme/widget/pull/12/files");
 		expect(stored()).toHaveLength(before);
@@ -835,7 +1034,7 @@ describe("new threads", () => {
 
 	it("a selection made on another head → 409 stale, nothing sent", async () => {
 		const error = await refused(
-			session.startThread(request({ commit: "f".repeat(40) })),
+			full(session, request({ commit: "f".repeat(40) })),
 		);
 		expect(error.code).toBe("stale");
 		expect(posts()).toHaveLength(0);
@@ -860,7 +1059,7 @@ describe("new threads", () => {
 			{ path: "" },
 		];
 		for (const more of bad) {
-			const error = await refused(session.startThread(request(more)));
+			const error = await refused(full(session, request(more)));
 			expect(error.code, JSON.stringify(more)).toBe("invalid");
 		}
 		expect(posts()).toHaveLength(0);
@@ -871,19 +1070,19 @@ describe("new threads", () => {
 	it("the post lands but the answer is lost: the retry returns the same thread, nothing posted twice, after a restart too", async () => {
 		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
 		const req = request({ startCol: 0, endCol: 3 });
-		const lost = await session.startThread(req).then(
+		const lost = await full(session, req).then(
 			() => null,
 			(e: unknown) => e,
 		);
 		expect(lost).toBeInstanceOf(GhError);
 		expect(lost).not.toBeInstanceOf(WriteRefusedError);
 		expect(stored()).toHaveLength(2);
-		const again = await session.startThread({ ...req, retry: true });
+		const again = await full(session, { ...req, retry: true });
 		expect(again.thread.id).toBe("T12-1");
 		expect(again.thread.anchor).toMatchObject({ startCol: 0, endCol: 3 });
 		// crb restarted: the new session finds it on GitHub by its client id.
 		const restarted = await Session.open(pr.arg, process.cwd());
-		const third = await restarted.startThread({ ...req, retry: true });
+		const third = await full(restarted, { ...req, retry: true });
 		expect(third.thread.id).toBe("T12-1");
 		expect(third.url).toBe(again.url);
 		expect(again.url).toEqual(expect.any(String));
@@ -891,10 +1090,22 @@ describe("new threads", () => {
 		expect(stored()).toHaveLength(2);
 	});
 
+	it("a post left in doubt, then the same client id's first press (another device's, no retry): looked for on GitHub first, answered as it is, never posted twice (CAR-550)", async () => {
+		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
+		const req = request();
+		await expect(full(session, req)).rejects.toBeInstanceOf(GhError);
+		expect(posts()).toHaveLength(1);
+		const from = pr.ghLog().length;
+		const again = await full(session, { ...req, retry: false });
+		expect(again.thread.id).toBe("T12-1");
+		expect(pr.ghLog().slice(from)).toMatch(/pulls\/12\/comments --paginate/);
+		expect(posts()).toHaveLength(1);
+	});
+
 	it("a lost answer, then the head moves: the retry still returns the thread, not stale, and posts nothing", async () => {
 		tweak({ failNext: { op: "comment", status: 502, afterWrite: true } });
 		const req = request();
-		await expect(session.startThread(req)).rejects.toBeInstanceOf(GhError);
+		await expect(full(session, req)).rejects.toBeInstanceOf(GhError);
 		const path = process.env.CRB_FAKE_GH ?? "";
 		const before = JSON.parse(readFileSync(path, "utf8")) as Scenario;
 		const now = pr.moveHead({ "later.txt": "later\n" });
@@ -911,12 +1122,10 @@ describe("new threads", () => {
 			currentHead: now,
 			patchset: 1,
 		});
-		const again = await restarted.startThread({ ...req, retry: true });
+		const again = await full(restarted, { ...req, retry: true });
 		expect(again.thread.id).toBe("T12-1");
 		// A fresh one on the new head, not viewed, is stale.
-		const stale = await refused(
-			restarted.startThread(request({ commit: now })),
-		);
+		const stale = await refused(full(restarted, request({ commit: now })));
 		expect(stale.code).toBe("stale");
 		expect(posts()).toHaveLength(1);
 	});
@@ -924,7 +1133,7 @@ describe("new threads", () => {
 	it("an unknown outcome: the retry lists again after each wait before posting, as GitHub may make it late", async () => {
 		tweak({ failNext: { op: "comment", status: 502 } });
 		const req = request();
-		await expect(session.startThread(req)).rejects.toBeInstanceOf(GhError);
+		await expect(full(session, req)).rejects.toBeInstanceOf(GhError);
 		// GitHub makes it while the retry waits (its first wait).
 		writeWaits.sleep = async (ms) => {
 			waited.push(ms);
@@ -953,7 +1162,7 @@ describe("new threads", () => {
 				);
 			}
 		};
-		const { thread } = await session.startThread({ ...req, retry: true });
+		const { thread } = await full(session, { ...req, retry: true });
 		expect(thread.id).toBe("T12-1");
 		expect(waited[0]).toBe(300);
 		// The failed attempt and GitHub's late one; no third.
@@ -965,21 +1174,42 @@ describe("new threads", () => {
 		tweak({ commentDelayMs: 300 });
 		const req = request();
 		const [first, second] = await Promise.all([
-			session.startThread(req),
-			session.startThread({ ...req, retry: true }),
+			full(session, req),
+			full(session, { ...req, retry: true }),
 		]);
 		expect(second.thread.id).toBe(first.thread.id);
-		const third = await session.startThread(req);
+		const third = await full(session, req);
 		expect(third.thread.id).toBe(first.thread.id);
 		expect(posts()).toHaveLength(1);
 	});
 
+	it("findThread (CAR-502): waits for a post still on its way and finds it, after a restart too; GitHub having none, null; never posts", async () => {
+		tweak({ commentDelayMs: 300 });
+		const req = request();
+		const posting = full(session, req);
+		const found = await session.findThread(req.clientId);
+		const first = await posting;
+		expect(found?.thread.id).toBe(first.thread.id);
+		expect(found?.comments.comments[0]?.id).toBe(
+			first.comments.comments[0]?.id,
+		);
+		const restarted = await Session.open(pr.arg, process.cwd());
+		expect((await restarted.findThread(req.clientId))?.thread.id).toBe(
+			first.thread.id,
+		);
+		// Another client id: GitHub has none under it.
+		expect(await restarted.findThread(request().clientId)).toBeNull();
+		expect(posts()).toHaveLength(1);
+		const bad = await refused(session.findThread("no spaces"));
+		expect(bad.code).toBe("invalid");
+	});
+
 	it("a retry whose first attempt didn't land posts it; one carrying another client id doesn't count", async () => {
-		const other = await session.startThread(request());
+		const other = await full(session, request());
 		tweak({ failNext: { op: "comment", status: 502 } });
 		const req = request();
-		await expect(session.startThread(req)).rejects.toBeInstanceOf(GhError);
-		const { thread } = await session.startThread({ ...req, retry: true });
+		await expect(full(session, req)).rejects.toBeInstanceOf(GhError);
+		const { thread } = await full(session, { ...req, retry: true });
 		expect(posts()).toHaveLength(3);
 		expect(other.thread.id).toBe("T12-1");
 		expect(thread.id).toBe("T12-2");
@@ -989,27 +1219,28 @@ describe("new threads", () => {
 	it("GitHub's GraphQL lagging: re-read until it lists the thread; never listed, a 502 whose resend doesn't post again", async () => {
 		tweak({ threadUnlisted: true });
 		catchUp = 2;
-		const { thread } = await session.startThread(request());
+		const { thread } = await full(session, request());
 		expect(thread.id).toBe("T12-1");
 		expect(waited).toEqual([300, 1000]);
 
 		tweak({ threadUnlisted: true });
 		catchUp = Number.POSITIVE_INFINITY;
 		const req = request();
-		const error = await session.startThread(req).then(
+		const error = await full(session, req).then(
 			() => null,
 			(e: unknown) => e,
 		);
 		expect(error).toBeInstanceOf(GhError);
 		expect(error).not.toBeInstanceOf(WriteRefusedError);
 		listReplies(process.env.CRB_FAKE_GH ?? "");
-		const later = await session.startThread({ ...req, retry: true });
+		const later = await full(session, { ...req, retry: true });
 		expect(later.thread.id).toBe("T12-2");
 		expect(posts()).toHaveLength(2);
 	});
 
 	it("an edit keeps the marker and its span; from and the dedupe compare without it", async () => {
-		const { thread, comments } = await session.startThread(
+		const { thread, comments } = await full(
+			session,
 			request({ startCol: 1, endCol: 6 }),
 		);
 		const id = comments.comments[0]?.id ?? "";
@@ -1042,15 +1273,13 @@ describe("new threads", () => {
 		const other = await Session.open(pr.arg, process.cwd(), () => {}, {
 			viewer: "someone-else",
 		});
-		expect((await refused(other.startThread(request()))).code).toBe(
-			"writes-off",
-		);
+		expect((await refused(full(other, request()))).code).toBe("writes-off");
 		expect(posts()).toHaveLength(0);
 	});
 
 	it("a new thread's tags GitHub would drop go escaped, before the marker; it reads back as typed", async () => {
 		const req = request({ body: "Why not List<String>?" });
-		const { thread, comments } = await session.startThread(req);
+		const { thread, comments } = await full(session, req);
 		expect(stored().at(-1)?.comments.nodes[0]?.body).toBe(
 			`Why not List\\<String>?\n\n<!-- crb:v1 id=${req.clientId} -->`,
 		);
@@ -1138,7 +1367,7 @@ describe("commentLeft", () => {
 		expect(pr.ghLog()).toContain(
 			`compare/main...${pr.head()}?per_page=1&page=2 --jq .merge_base_commit.sha`,
 		);
-		const { thread } = await s.startThread(line(pr.head(), "l0"));
+		const { thread } = await full(s, line(pr.head(), "l0"));
 		expect(thread.anchor).toMatchObject({ side: "LEFT", line: 2 });
 	});
 
@@ -1168,13 +1397,13 @@ describe("commentLeft", () => {
 				line: 2,
 			}),
 		]) {
-			const error = await s.startThread(req).catch((e: unknown) => e);
+			const error = await full(s, req).catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(WriteRefusedError);
 			expect((error as WriteRefusedError).code).toBe("invalid");
 			expect((error as WriteRefusedError).message).toMatch(/base/);
 		}
 		expect(pr.ghLog()).not.toMatch(/-X POST/);
-		const right = await s.startThread(line(pr.head(), "l3", { side: "RIGHT" }));
+		const right = await full(s, line(pr.head(), "l3", { side: "RIGHT" }));
 		expect(right.thread.anchor).toMatchObject({ side: "RIGHT", line: 2 });
 		expect(compares()).toBe(1);
 		// GitHub's diff isn't the snapshot's here: a RIGHT line outside the
@@ -1232,7 +1461,7 @@ describe("commentLeft", () => {
 		const s = await Session.open(pr.arg, process.cwd());
 		const then = pr.head();
 		// A retry: it lists the PR's comments first (held), then posts.
-		const posting = s.startThread(line(then, "l9", { retry: true }));
+		const posting = full(s, line(then, "l9", { retry: true }));
 		await vi.waitFor(
 			() => expect(pr.ghLog()).toMatch(/pulls\/12\/comments --paginate/),
 			{
@@ -1331,7 +1560,7 @@ describe("commentLeft", () => {
 		await expect(s.commentLeft()).rejects.toBeInstanceOf(GhError);
 		scenario12();
 		const before = compares();
-		const { thread } = await s.startThread(line(pr.head(), "l4"));
+		const { thread } = await full(s, line(pr.head(), "l4"));
 		expect(thread.anchor).toMatchObject({ side: "LEFT" });
 		// The write asked again rather than take the failure as the answer.
 		expect(compares()).toBe(before + 1);

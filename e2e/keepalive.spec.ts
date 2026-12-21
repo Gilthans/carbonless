@@ -6,6 +6,7 @@ import {
 	progress,
 	tapFilesButton,
 	tapHeight,
+	unitPicker,
 } from "./files-ui";
 import { expect, type Pr, type PrOptions, test } from "./fixtures";
 
@@ -169,7 +170,7 @@ async function filesState(page: Page) {
 	return {
 		lines: await section.getByTestId("diff-line").count(),
 		expanded: await page.getByRole("button", { name: "Collapse file" }).count(),
-		unit: await page.getByRole("radio", { name: "Files" }).isChecked(),
+		unit: await unitPicker(page).inputValue(),
 		loaded: await section
 			.getByTestId("diff-line")
 			.filter({ hasText: /long 160$/ })
@@ -215,7 +216,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	const filesY = await scrollY(page);
 	expect(filesY).toBeGreaterThan(1000);
 	const files = await filesState(page);
-	expect(files).toMatchObject({ expanded: 1, unit: true, sheet: false });
+	expect(files).toMatchObject({ expanded: 1, unit: "files", sheet: false });
 	await shot(page, "keepalive-files-left", project);
 	// Keyboard focus on the sticky tabs doesn't move the page either.
 	await tabLink(page, "Overview").focus();
@@ -260,7 +261,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 
 	// Browser back and forward do the same.
 	await page.goBack();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expect(progress(page)).toBeVisible();
 	await expectScroll(page, filesY);
 	expect(await filesState(page)).toEqual(files);
@@ -270,7 +271,7 @@ test("switching pages and back puts each one exactly where it was left", async (
 	await expectScroll(page, overviewY);
 	await expect(botPreview(page)).toHaveAttribute("aria-expanded", "true");
 	await page.goForward();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expectScroll(page, filesY);
 	expect(await filesState(page)).toEqual(files);
 	await expectHidden(page, overviewKept(page), "What it does");

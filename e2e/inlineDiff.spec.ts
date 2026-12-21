@@ -11,6 +11,7 @@ import {
 	sideBySide,
 } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	installClock,
 	type PrOptions,
@@ -212,9 +213,15 @@ test("a landing's and a pick's wash show over the word marks, and the landing's 
 	expect(
 		await word.evaluate((el) => getComputedStyle(el).backgroundImage),
 	).toContain("linear-gradient");
-	// ...and fades from it with the row, to nothing.
+	// ...and fades from it with the row; the link's line stays picked
+	// (CAR-449), so its pick's wash stays on the mark.
 	await passLanding(page);
 	await expect(row).not.toHaveAttribute("data-landed");
+	await expect(row).toHaveAttribute("data-picked");
+	await expect.poll(wash).not.toBe(none);
+	// Escape clears the pick: nothing on the mark.
+	await page.keyboard.press("Escape");
+	await expect(row).not.toHaveAttribute("data-picked");
 	await expect.poll(wash).toBe(none);
 	// A pick's wash reaches it too.
 	await row.locator('td[data-testid="new"] button').click();
@@ -696,8 +703,7 @@ test("a big rewritten block of long, unrelated lines shows at once, spinners in 
 	await openFiles(page, s.url);
 	await sideBySide(page, false);
 	const section = fileSection(page, DENSE_PATH);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	// Every line shows while its marks are on their way, a spinner in the
 	// sign's place.
 	const code = section.locator('td[data-testid="code"] [data-code]');

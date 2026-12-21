@@ -31,13 +31,20 @@ export const MdContent = memo(function MdContent(props: {
 	 * it: the document's tables align again (pass one coalesced callback).
 	 */
 	onRedrawn: () => void;
+	/**
+	 * The HTML whose ```mermaid fences draw over it, when not its own: a
+	 * changed block's clean side (its own holds word marks), or "" when the
+	 * row draws them itself (MermaidFenceItems, CAR-511).
+	 */
+	fenceHtml?: string;
 }) {
 	const html = useGlossedHtml(props.html);
 	const el = useRef<HTMLDivElement>(null);
 	const drawn = useRef(html);
 	const { onRedrawn } = props;
 	// Its ```mermaid fences, drawn over it (CAR-436).
-	const fences = useMemo(() => mermaidFences(props.html), [props.html]);
+	const fenceHtml = props.fenceHtml ?? props.html;
+	const fences = useMemo(() => mermaidFences(fenceHtml), [fenceHtml]);
 	// The view's passes ran on the HTML it last drew (MarkdownView's
 	// effects): a redraw of this block alone runs them again here.
 	useLayoutEffect(() => {

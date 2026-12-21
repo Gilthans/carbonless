@@ -8,7 +8,7 @@ import {
 	useState,
 } from "react";
 import { MAX_AGENT_TEXT } from "../../shared/agent";
-import type { ReviewThread } from "../../shared/types";
+import { isPendingThread, type ReviewThread } from "../../shared/types";
 import { askAgentOnThread, replyAgent } from "../agent/agentWrites";
 import {
 	agentDraftText,
@@ -25,6 +25,7 @@ import {
 	useWritePreview,
 } from "../CommentPreview";
 import { petalBurst } from "../flair/petalBurst";
+import { SpinnerIcon } from "../Spinner";
 import type { Shortcut } from "../shortcuts";
 import { Tooltip } from "../Tooltip";
 import { useClearOfNotices } from "./clearOfNotices";
@@ -115,7 +116,11 @@ export function ReplyBox(props: {
 			composer.current = null;
 		};
 	}, [composer]);
+	// Just posted, GitHub's id for it on its way (CAR-603): what's typed
+	// waits (it moves to the thread's id), Send shows a spinner.
+	const waiting = isPendingThread(thread.id);
 	const send = () => {
+		if (waiting) return;
 		if (asking) {
 			const now = agentDraftText(thread.id);
 			if (!now.trim() || off || unread || bytes(now) > MAX_AGENT_TEXT) return;
@@ -223,7 +228,8 @@ export function ReplyBox(props: {
 							}}
 							type="button"
 							aria-label={sendLabel}
-							disabled={blank || off || unread || tooLong}
+							aria-busy={waiting || undefined}
+							disabled={waiting || blank || off || unread || tooLong}
 							onClick={send}
 							// Keeps the box's focus (and so its size) on a mouse click.
 							onMouseDown={(e) => e.preventDefault()}
@@ -231,7 +237,9 @@ export function ReplyBox(props: {
 								asking ? "text-agent-ink" : "text-link"
 							}`}
 						>
-							{asking ? (
+							{waiting ? (
+								<SpinnerIcon size={16} />
+							) : asking ? (
 								<SparkleFillIcon size={16} aria-hidden />
 							) : (
 								<PaperAirplaneIcon size={16} aria-hidden />

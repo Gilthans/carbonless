@@ -1,6 +1,7 @@
 import { Collector, PAGE_GIVE_UP_MS, type TraceEnv } from "./collector";
 import { checkMilestones, watching } from "./milestones";
 import { tracingOn } from "./on";
+import { mainShiftSource } from "./shiftSource";
 
 /*
  * Starts the page's spans (collector.ts) when the server traces: its page
@@ -315,8 +316,15 @@ function start(
 		const shift = e as PerformanceEntry & {
 			value: number;
 			hadRecentInput: boolean;
+			sources?: Parameters<typeof mainShiftSource>[0];
 		};
-		if (!shift.hadRecentInput) trace.layoutShift(e.startTime, shift.value);
+		if (!shift.hadRecentInput) {
+			trace.layoutShift(
+				e.startTime,
+				shift.value,
+				mainShiftSource(shift.sources),
+			);
+		}
 	});
 	observe("largest-contentful-paint", (e) => trace.lcp(e.startTime));
 

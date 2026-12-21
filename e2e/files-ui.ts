@@ -37,28 +37,25 @@ export const meterFlags = (page: Page) =>
 		.locator("[data-flag]")
 		.evaluateAll((flags) => flags.map((f) => f.getAttribute("data-flag")));
 
-export type UnitName = "Lines" | "Clusters" | "Files";
+export type UnitName = "Lines" | "Files";
 
 /** Opens the Files page and counts in `unit`. */
 export async function openFiles(
 	page: Page,
 	url: string,
-	unit: UnitName = "Clusters",
+	unit: UnitName = "Lines",
 ) {
 	await page.goto(reviewPage(url, "files"));
 	await expect(progress(page)).toBeVisible();
 	await chooseUnit(page, unit);
 }
 
+export const unitPicker = (page: Page) =>
+	page.getByRole("combobox", { name: "Count progress in" });
+
 export async function chooseUnit(page: Page, unit: UnitName) {
-	// The radio itself is visually hidden: tap its label like a person would.
-	await page
-		.getByRole("group", { name: "Count progress in" })
-		.getByText(unit, { exact: true })
-		.click();
-	await expect(
-		page.getByRole("radio", { name: unit, exact: true }),
-	).toBeChecked();
+	await unitPicker(page).selectOption({ label: unit });
+	await expect(unitPicker(page)).toHaveValue(unit.toLowerCase());
 }
 
 export const fileSection = (page: Page, path: string) =>
@@ -149,7 +146,7 @@ export const fileActionButton = (section: Locator, name: string) =>
 /**
  * Waits until a file action takes clicks: right after it swaps in, after a
  * move-on, or right after it asked, it ignores them a moment (UNDO_ARM_MS,
- * FileDiff.tsx; its `data-clicks-from` says until when, and may move).
+ * confirmArm.ts; its `data-clicks-from` says until when, and may move).
  */
 export async function clicksReady(page: Page, button: Locator) {
 	await readyBy(page, button, "data-clicks-from");
@@ -157,7 +154,9 @@ export async function clicksReady(page: Page, button: Locator) {
 
 /**
  * Waits until a file a move-on opened takes marks (its boxes, cross-offs
- * and file actions): its section's `data-marks-from` (FileDiff.tsx).
+ * and file actions): its section's `data-marks-from` (FileDiff.tsx),
+ * "pending" (never passed) while its body is still on its way, as its
+ * arrival restarts the wait.
  */
 export async function marksReady(page: Page, section: Locator) {
 	await readyBy(page, section, "data-marks-from");

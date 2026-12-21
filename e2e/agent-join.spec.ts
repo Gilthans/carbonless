@@ -113,6 +113,13 @@ const SESSION = { name: "carbonless · e2e-branch", machine: "devbox" };
 
 /** The session asks to join: the pending request's id. */
 async function attach(reviewUrl: string): Promise<string> {
+	return (await asked(reviewUrl)).request;
+}
+
+/** The session asks to join: the request's id and its approval wait line. */
+async function asked(
+	reviewUrl: string,
+): Promise<{ request: string; wait: string }> {
 	const out = await callTool(mcpUrl(reviewUrl), "attach", {
 		review: reviewLink(reviewUrl),
 		...SESSION,
@@ -120,7 +127,7 @@ async function attach(reviewUrl: string): Promise<string> {
 	});
 	expect(out.state).toBe("pending");
 	expect(String(out.message)).toContain(reviewLink(reviewUrl));
-	return String(out.request);
+	return { request: String(out.request), wait: String(out.wait) };
 }
 
 /** Approves `request` in the page and collects the approved attach. */
@@ -158,7 +165,16 @@ interface Watcher {
  * on PATH, the same request streamed with fetch.
  */
 function startWatcher(watch: string, token: string): Watcher {
-	const w = spawnWatcher(watch, token);
+	const w = spawnLine(watch, /\/mcp\/watch\//, {
+		authorization: `Bearer ${token}`,
+	});
+	running.add(w);
+	return w;
+}
+
+/** Runs the approval wait `attach` returned, as startWatcher runs the watcher (no token: it has none). */
+function startWait(wait: string): Watcher {
+	const w = spawnLine(wait, /\/mcp\/attach-wait\//, {});
 	running.add(w);
 	return w;
 }
@@ -179,10 +195,21 @@ test.afterEach(() => {
 	running.clear();
 });
 
-function spawnWatcher(watch: string, token: string): Watcher {
+/** Script files written so far (each line gets its own). */
+let scripts = 0;
+
+function spawnLine(
+	line: string,
+	route: RegExp,
+	headers: Record<string, string>,
+): Watcher {
 	if (hasCurl) {
-		// Its own process group, so a drop takes curl down with sh.
-		const child: ChildProcess = spawn("sh", ["-c", watch], {
+		// The very line, as a script file sh runs (no command line built
+		// from crb's answer); its own process group, so a drop takes curl
+		// down with sh.
+		const script = test.info().outputPath(`line-${++scripts}.sh`);
+		writeFileSync(script, `${line}\n`);
+		const child: ChildProcess = spawn("sh", [script], {
 			detached: true,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -205,15 +232,14 @@ function spawnWatcher(watch: string, token: string): Watcher {
 			},
 		};
 	}
-	const url = watch.match(/'(https?:\/\/[^']+\/mcp\/watch\/[^']+)'/)?.[1];
-	if (!url) throw new Error(`no watch URL in ${watch}`);
+	const url = [...line.matchAll(/'(https?:\/\/[^']+)'/g)]
+		.map((m) => m[1] as string)
+		.find((u) => route.test(u));
+	if (!url) throw new Error(`no URL in ${line}`);
 	const abort = new AbortController();
 	const done = (async () => {
 		try {
-			const r = await fetch(url, {
-				headers: { authorization: `Bearer ${token}` },
-				signal: abort.signal,
-			});
+			const r = await fetch(url, { headers, signal: abort.signal });
 			const text = await r.text();
 			const line = text.split("\n").find((l) => l.startsWith("carbonless:"));
 			return { code: line ? 0 : 1, out: line ? `${line}\n` : "" };
@@ -419,14 +445,14 @@ test("Deny: the bar goes in every tab of the review, and the session hears denie
 	await expect(chip(page)).not.toHaveAttribute("data-via", "mcp");
 });
 
-test("the full loop: the watcher wakes the session for a question, its reply lands under its name; a dropped watcher reconnects, then leaves as disconnected", async ({
+test("the full loop: the watcher wakes the session for a question, its reply lands under its name; a dropped watcher reconnects, goes away, and comes back on the same token", async ({
 	page,
 	pr,
 	agentCrb,
 	acpLogPath,
 }) => {
-	// Test-only: the grace window ends when this file exists (a gate on the
-	// test's cue), not after the real minute.
+	// Test-only: the grace window (reconnecting, then away) ends when this
+	// file exists (a gate on the test's cue), not after the real minute.
 	const gate = test.info().outputPath("grace-gate");
 	// Five waits ride on the chip's 5 s status poll (ready, busy, ready,
 	// reconnecting, the toast): over the default 30 s on a loaded machine.
@@ -480,15 +506,122 @@ test("the full loop: the watcher wakes the session for a question, its reply lan
 	second.drop();
 	await expect(chip(page)).toHaveAttribute("data-state", "reconnecting");
 	await expect(chip(page)).toHaveAttribute("data-via", "mcp");
-	// …and once the grace window ends (the gate opens), it has left as lost.
+	// …and once the grace window ends (the gate opens), away: still joined,
+	// its token still good (CAR-495).
 	writeFileSync(gate, "");
-	const toast = page.getByTestId("join-toast");
-	await expect(toast).toContainText(`${SESSION.name} disconnected`);
-	await expect(chip(page)).toHaveAttribute("data-state", "off");
+	await expect(chip(page)).toHaveAttribute("data-state", "away");
+	await expect(chip(page)).toHaveAttribute("data-via", "mcp");
+	await expect(chip(page)).toHaveAccessibleName(
+		new RegExp(`Your agent: ${SESSION.name} · away`),
+	);
+	await expect(page.getByTestId("join-toast")).toHaveCount(0);
+	// The session runs its watch line again, same token: listening.
+	const third = startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	// And it is still woken for a question.
+	await ask(page, section, 4, "And this?");
+	const woken = await third.done;
+	expect(woken.code).toBe(0);
+	expect(woken.out).toMatch(/^carbonless: a question is waiting/);
+});
+
+test("the approval wait: run in the background, it ends with one line once the reviewer approves (no token in it); attach then collects the token", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await pr(fixture);
+	const s = await agentCrb({ spawn: false });
+	await page.goto(s.url);
+	const { request, wait } = await asked(s.url);
+	expect(wait).toContain(`/mcp/attach-wait/`);
+	expect(wait).not.toContain("Authorization");
+	const waiter = startWait(wait);
+	await expect(joinBar(page)).toBeVisible();
+	await joinBar(page).getByRole("button", { name: "Approve" }).click();
+	const ended = await waiter.done;
+	if (hasCurl) expect(ended.code).toBe(0);
+	expect(ended.out.trim().split("\n")).toHaveLength(1);
+	expect(ended.out).toMatch(
+		new RegExp(
+			`^carbonless: the reviewer approved your join to [^\\n]+#\\d+\\. Call attach with request ${request} now\\.\\n$`,
+		),
+	);
+	const out = await callTool(mcpUrl(s.url), "attach", {
+		review: reviewLink(s.url),
+		...SESSION,
+		request,
+	});
+	expect(out.state).toBe("approved");
+	const token = String(out.token);
+	expect(ended.out).not.toContain(token.split(".")[1]);
+	await expect(chip(page)).toHaveAttribute("data-via", "mcp");
+});
+
+test("Invite when the session is away: it lost its watch, the rejoin line to send; Revoke & Invite Another Session revokes the token and shows the regular Invite", async ({
+	page,
+	context,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const gate = test.info().outputPath("grace-gate");
+	writeFileSync(gate, "");
+	await pr(fixture);
+	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	const s = await agentCrb({
+		spawn: false,
+		env: { CRB_JOIN_GRACE_GATE: gate },
+	});
+	await page.goto(s.url);
+	const request = await attach(s.url);
+	const approved = await approve(page, s.url, request);
+	const watcher = startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	// The watcher is killed (OOM, a crash): with the gate open, away at once.
+	watcher.drop();
+	await expect(chip(page)).toHaveAttribute("data-state", "away");
+	// The chip leads to Invite's away view, over the drawer.
+	await chip(page).click();
+	const setup = setupDialog(page);
+	const away = setup.getByTestId("join-away");
+	await expect(away).toBeVisible();
+	await expect(setup.getByRole("tab", { name: "Invite" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await expect(away).toContainText(SESSION.name);
+	await expect(away.getByTestId("join-away-what")).toHaveText(
+		/^Lost its watch · /,
+	);
+	await expect(setup.getByTestId("join-line")).toHaveCount(0);
+	const line = away.getByTestId("rejoin-line");
+	await expect(line).toHaveValue(
+		new RegExp(
+			`^your carbonless watcher for ${reviewLink(s.url).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} stopped: run your watch command again`,
+		),
+	);
+	const text = await line.inputValue();
+	expect(text).not.toContain(approved.token.split(".")[1]);
+	expect(text).not.toMatch(/key=/);
+	await away.getByRole("button", { name: "Copy rejoin line" }).click();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+	await expectNoPageOverflow(page);
+	// Revoke & Invite Another Session: the token revoked, the regular Invite.
+	await away
+		.getByRole("button", { name: "Revoke & Invite Another Session" })
+		.click();
+	await expect(setup.getByTestId("join-line")).toBeVisible();
+	await expect(setup.getByTestId("join-request-none")).toBeVisible();
+	await expect(setup.getByTestId("join-away")).toHaveCount(0);
 	await expect(chip(page)).not.toHaveAttribute("data-via", "mcp");
-	// Its token is dead: a watcher run now gets 410, and the line exits 3.
+	// Its token is refused now: the watcher gets 410 (exit 3), a tool call fails.
 	const late = startWatcher(approved.watch, approved.token);
 	if (hasCurl) expect((await late.done).code).toBe(3);
+	await expect(
+		callTool(mcpUrl(s.url), "next", { token: approved.token }),
+	).resolves.toMatchObject({ error: "unknown-token" });
 });
 
 test("a join request shows in step 3 and in the bar; Approve in the modal connects; Detach goes back to setup", async ({

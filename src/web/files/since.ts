@@ -1,5 +1,8 @@
+import { layoutViews } from "../../shared/layoutMarks";
+import { intersect, size } from "../../shared/lineRanges";
 import {
 	crossedCount,
+	marksOf,
 	reviewedCount,
 	type SinceUnit,
 } from "../../shared/pieces";
@@ -16,6 +19,13 @@ import type {
 } from "../../shared/types";
 import { overlayReview, type PendingChange } from "./stateSync";
 import type { Unit } from "./unit";
+
+/**
+ * What a to-read count counts in: the page's unit, or clusters (the
+ * engine's own count, as fullDiffToRead's: something to read at all, never
+ * shown as a number, CAR-532).
+ */
+export type CountUnit = Unit | "clusters";
 
 // The page's and the agent's `progress` (CAR-451) share these.
 export { sinceProgress, unitsOf };
@@ -343,7 +353,10 @@ export function goneFileView(file: { index: number; path: string }): FileView {
  * counts nowhere on the bar, its "to read" included, though its row and
  * header keep their counts (sinceByFile).
  */
-export function toReadCount(units: readonly SinceUnit[], unit: Unit): number {
+export function toReadCount(
+	units: readonly SinceUnit[],
+	unit: CountUnit,
+): number {
 	let n = 0;
 	const files = new Set<number>();
 	for (const u of units) {
@@ -352,6 +365,21 @@ export function toReadCount(units: readonly SinceUnit[], unit: Unit): number {
 		n += unit === "lines" ? u.open : 1;
 	}
 	return unit === "files" ? files.size : n;
+}
+
+/**
+ * "N to read" as the bar shows it: in the unit, but never 0 while
+ * something is to read. In lines, changes without changed lines (a mode
+ * change, a rename) weigh nothing: while only they are left, the files
+ * holding them are counted instead (principle 2, CAR-532).
+ */
+export function shownToRead(
+	count: (unit: CountUnit) => number,
+	unit: Unit,
+): number {
+	const n = count(unit);
+	if (n > 0 || unit !== "lines" || count("clusters") === 0) return n;
+	return Math.max(1, count("files"));
 }
 
 /**
@@ -364,7 +392,7 @@ export function toReadCount(units: readonly SinceUnit[], unit: Unit): number {
 export function toReadClusters(
 	answer: RereviewAnswer,
 	view: ReviewView,
-	unit: Unit,
+	unit: CountUnit,
 	ignoreWhitespace: boolean,
 ): number {
 	let n = 0;
@@ -374,26 +402,54 @@ export function toReadClusters(
 	return n;
 }
 
-/** toReadClusters by file: each file's index and what it has to read. */
+/**
+ * toReadClusters by file: each file's index and what it has to read.
+ */
 function toReadByFile(
 	answer: RereviewAnswer,
 	view: ReviewView,
-	unit: Unit,
+	unit: CountUnit,
 	ignoreWhitespace: boolean,
 ): { index: number; count: number }[] {
 	const kinds = new Map(
 		answer.files.flatMap((f) => f.clusters.map((c) => [c.key, c.kind])),
 	);
+	const toRead = (c: ClusterView) => {
+		const kind = kinds.get(c.key);
+		return (kind === "reworked" || kind === "new") && c.state === "unreviewed";
+	};
+	const open = (c: ClusterView) => c.lines - reviewedCount(c) - crossedCount(c);
 	return view.files.map((whole) => {
 		const file = ignoreWhitespace ? withoutWhitespaceOnly(whole) : whole;
 		let count = 0;
-		for (const c of file.clusters) {
-			const kind = kinds.get(c.key);
-			if ((kind !== "reworked" && kind !== "new") || c.state !== "unreviewed") {
-				continue;
+		// Under a custom layout the full diff's boxes are its layout clusters
+		// (CAR-240): one to read while any of its parts' clusters is, its
+		// lines those parts' lines not marked yet.
+		const views = layoutViews(file);
+		if (views) {
+			for (const c of file.clusters) {
+				if (c.kind !== "lines" && toRead(c))
+					count += unit === "lines" ? open(c) : 1;
 			}
-			count +=
-				unit === "lines" ? c.lines - reviewedCount(c) - crossedCount(c) : 1;
+			for (const lv of views) {
+				const parts = lv.parts.filter((p) => toRead(p.whole));
+				if (parts.length === 0 || lv.view.state !== "unreviewed") continue;
+				if (unit !== "lines") {
+					count += 1;
+					continue;
+				}
+				for (const { whole: c, lines } of parts) {
+					const marks = marksOf(c);
+					count +=
+						size(lines) -
+						size(intersect(marks.reviewed, lines)) -
+						size(intersect(marks.crossed, lines));
+				}
+			}
+			return { index: whole.index, count };
+		}
+		for (const c of file.clusters) {
+			if (toRead(c)) count += unit === "lines" ? open(c) : 1;
 		}
 		return { index: whole.index, count };
 	});
@@ -453,7 +509,9 @@ export function unitsFile(
 		lines: u.lines,
 		state: u.state,
 	}));
-	return { ...file, clusters, ...fileFlags(clusters) };
+	// Units, not the snapshot's clusters: no layout reads them.
+	const { layout: _, ...rest } = file;
+	return { ...rest, clusters, ...fileFlags(clusters) };
 }
 
 /**
@@ -535,10 +593,3 @@ export function nothingSince(
 	for (const s of since.values()) if (s.conflict) return false;
 	return true;
 }
-
-/** How many of the view's clusters carry a mark. */
-export const carriedCount = (view: ReviewView): number =>
-	view.files.reduce(
-		(n, f) => n + f.clusters.filter((c) => c.carried).length,
-		0,
-	);

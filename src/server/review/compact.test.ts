@@ -11,11 +11,22 @@ import {
 	agentThreadsRef,
 	foldAgentThreads,
 } from "../agent/store.js";
+import { ArtifactStore, artifactsRef } from "../artifacts/store.js";
+import { foldChapters } from "../chapters/fold.js";
+import { ChaptersStore, chaptersRef } from "../chapters/store.js";
 import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
-import { type CrbEvent, newEvent, parseEventLines } from "./events.js";
-import { foldLegacy as foldProgress } from "./fold.js";
+import {
+	type ChaptersEvent,
+	type CrbEvent,
+	newEvent,
+	parseEventLines,
+} from "./events.js";
+import {
+	foldProgress as foldByLine,
+	foldLegacy as foldProgress,
+} from "./fold.js";
 import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import { listReviews, ReviewService } from "./reviews.js";
@@ -221,6 +232,38 @@ async function seedReview(marks: number): Promise<string> {
 		{ term: "Shard", synonyms: [], definition: "A piece." },
 		{ kind: "ai", agent },
 	);
+	// A split into chapters: a set, then a text.
+	const chapters = new ChaptersStore(store, id, "dan");
+	const chapter = "01jf0000000000000000000001";
+	await chapters.append(() => ({
+		summary: "set",
+		events: [
+			newEvent(
+				"chapters-set",
+				"dan",
+				{
+					patchset: REV1,
+					overview: "Why.",
+					flow: [],
+					chapters: [{ id: chapter, title: "One", intro: "" }],
+					holds: [{ chapter, files: [{ path: "src/a.ts", new: [[1, 3]] }] }],
+					agent,
+				},
+				"ai",
+			) as ChaptersEvent,
+		],
+	}));
+	await chapters.append(() => ({
+		summary: "text",
+		events: [
+			newEvent(
+				"chapter-text",
+				"dan",
+				{ patchset: REV1, chapter, title: "The one" },
+				"human",
+			) as ChaptersEvent,
+		],
+	}));
 	// Patch set pins: refs to PR commits, never event refs.
 	const pinned = await store.commitMessage(null, "a PR commit\n", "dan");
 	git("update-ref", `refs/crb/reviews/${id}/reviewers/dan/patchsets/1`, pinned);
@@ -239,6 +282,10 @@ async function readAll(id: string) {
 			await fresh.readEvents(agentThreadsRef(id, "dan")),
 		),
 		glossary: foldGlossary(await fresh.readEvents(glossaryRef(id, "dan"))),
+		chapters: foldChapters(
+			await fresh.readEvents(chaptersRef(id, "dan")),
+			(await progress("dan")).patchsets,
+		),
 		// Thread moves and their undos, as the page reads them.
 		moves: await new AgentThreadStore(fresh, id, "dan").moves(),
 		reviews: await listReviews(repo),
@@ -266,6 +313,7 @@ const eventRefs = (id: string) => [
 	progressRef(id, "eve"),
 	agentThreadsRef(id, "dan"),
 	glossaryRef(id, "dan"),
+	chaptersRef(id, "dan"),
 ];
 
 describe("compactReview", () => {
@@ -284,6 +332,9 @@ describe("compactReview", () => {
 		expect(before.dan.patchsets).toHaveLength(2);
 		expect(before.threads[0]?.messages).toHaveLength(3);
 		expect(before.glossary.map((e) => e.term)).toEqual(["Role", "Shard"]);
+		expect(before.chapters.get(REV1)?.split?.chapters[0]?.title).toBe(
+			"The one",
+		);
 
 		const result = await compactReview(store, id, "dan");
 
@@ -297,7 +348,9 @@ describe("compactReview", () => {
 		expect(linesAfter[1]).toEqual(
 			(linesBefore[1] as string[]).filter((l, i, all) => all.indexOf(l) === i),
 		);
-		for (const i of [0, 2, 3, 4]) expect(linesAfter[i]).toEqual(linesBefore[i]);
+		for (const i of [0, 2, 3, 4, 5]) {
+			expect(linesAfter[i]).toEqual(linesBefore[i]);
+		}
 		expect(linesAfter[1]?.some((l) => l.includes("from-the-future"))).toBe(
 			true,
 		);
@@ -378,6 +431,69 @@ describe("compactReview", () => {
 		expect(await refStamp(repo)).not.toBe(stamp);
 		expect(await store.tip(dan)).toBe(to);
 		expect(await new RefStore(repo).tip(dan)).toBe(to);
+	});
+
+	it("compaction keeps layouts (CAR-240)", async () => {
+		const id = await seedReview(6);
+		const dan = progressRef(id, "dan");
+		const cut = (line: number) => ({ o: line, n: null, by: "h" });
+		const layout = (
+			patchset: string,
+			path: string,
+			cuts: ReturnType<typeof cut>[] | null,
+		) =>
+			at(
+				newEvent("cluster-layout", "dan", {
+					patchset,
+					path,
+					cuts,
+					joins: cuts === null ? null : [],
+				}),
+			);
+		await store.appendEvent(
+			dan,
+			"L1",
+			layout(REV1, "src/a.ts", [cut(3)]),
+			"dan",
+		);
+		await store.appendEvent(
+			dan,
+			"L2",
+			layout(REV1, "src/b.ts", [cut(5)]),
+			"dan",
+		);
+		await store.appendEvent(dan, "L3", layout(REV1, "src/b.ts", null), "dan");
+		await store.appendEvent(
+			dan,
+			"L4",
+			at(
+				newEvent(
+					"layout-carried",
+					"dan",
+					{
+						from: 1,
+						to: 2,
+						files: [{ path: "src/a.ts", cuts: [cut(4)], joins: [] }],
+					},
+					"auto",
+				),
+			),
+			"dan",
+		);
+		await store.appendEvent(
+			dan,
+			"L5",
+			layout(REV2, "src/c.ts", [cut(9)]),
+			"dan",
+		);
+		const before = foldByLine(await new RefStore(repo).readEvents(dan));
+		expect(before.layouts.get(REV1)?.get("src/a.ts")?.cuts).toEqual([cut(3)]);
+		expect(before.layouts.get(REV2)?.size).toBe(2);
+		await compactReview(store, id, "dan");
+		expect(commitCount(dan)).toBe(1);
+		const after = foldByLine(await new RefStore(repo).readEvents(dan));
+		expect(after.layouts).toEqual(before.layouts);
+		expect(after).toEqual(before);
 	});
 
 	it("keeps a write that lands while it compacts (compare-and-swap, then again)", async () => {
@@ -471,5 +587,34 @@ describe("compactReview", () => {
 		const at4K = await spawnsOf(fourth);
 		expect(at4K).toBe(atK);
 		expect(atK).toBe(atSmall);
+	});
+});
+
+describe("compaction of an artifacts ref (CAR-438)", () => {
+	it("compaction keeps every blob and every version of an artifacts ref", async () => {
+		const id = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+		const commit = await store.commit(null, "pr", [], "dan");
+		const artifacts = new ArtifactStore(store, id, "dan");
+		const content = (s: string) => new TextEncoder().encode(s);
+		const input = (path: string, s: string) => ({
+			commit,
+			side: "head" as const,
+			path,
+			content: content(s),
+			mediaType: "text/markdown",
+		});
+		const a = await artifacts.attach(input("a.md", "one"));
+		const b = await artifacts.attach(input("a.md", "two"));
+		const c = await artifacts.attach(input("b.md", "three"));
+		await artifacts.remove(c.id);
+		const ref = artifactsRef(id, "dan");
+		const before = await artifacts.read();
+		const result = await compactReview(store, id, "dan");
+		expect(result.compacted.map((x) => x.ref)).toEqual([ref]);
+		expect(git("rev-list", "--count", ref)).toBe("1");
+		expect(await artifacts.read()).toEqual(before);
+		expect(git("show", `${ref}:${a.id}/a.md`)).toBe("one");
+		expect(git("show", `${ref}:${b.id}/a.md`)).toBe("two");
+		expect(git("show", `${ref}:${c.id}/b.md`)).toBe("three");
 	});
 });

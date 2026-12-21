@@ -11,6 +11,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	test,
 } from "./fixtures";
 
@@ -197,7 +198,7 @@ test("a review thread moved to its line: drag (desktop) or move mode (phone), th
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", done ?? "");
 	await expectNoPageOverflow(page);
 	// A reload keeps it.
-	await page.reload();
+	await reloadClosed(page);
 	const again = fileSection(page, CORE);
 	await again.getByRole("button", { name: "Expand file" }).click();
 	const reopened = await openOn(again, page, 30);
@@ -355,7 +356,7 @@ test("no handle and no chip while the placements are on their way, for a moved t
 		await held;
 		await route.continue();
 	});
-	await page.reload();
+	await reloadClosed(page);
 	const again = fileSection(page, CORE);
 	await again.getByRole("button", { name: "Expand file" }).click();
 	try {
@@ -439,6 +440,10 @@ test("in the since view (PS1 → head) too: the handle on a carried thread, a dr
 	// The full diff (base on the branch) shows it on the same line.
 	const url = new URL(page.url());
 	url.searchParams.set("from", "branch");
+	// A fresh open of the full diff: not the file the since view was on.
+	for (const k of ["path", "line", "side", "end", "endSide"]) {
+		url.searchParams.delete(k);
+	}
 	await page.goto(url.toString());
 	const full = fileSection(page, CORE);
 	await full.getByRole("button", { name: "Expand file" }).click();

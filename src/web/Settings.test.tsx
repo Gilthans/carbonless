@@ -11,7 +11,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Settings } from "./Settings";
 import { ShortcutsProvider } from "./shortcuts";
-import { ignoreWhitespace, showInvisibles, sideBySide } from "./viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	showInvisibles,
+	sideBySide,
+} from "./viewSettings";
 
 /** A phone: no media query matches. */
 const phone = () =>
@@ -65,6 +70,7 @@ afterEach(() => {
 	ignoreWhitespace.reset();
 	sideBySide.reset();
 	showInvisibles.reset();
+	advanced.reset();
 });
 
 describe("Settings", () => {
@@ -79,6 +85,24 @@ describe("Settings", () => {
 		).toHaveAttribute("aria-checked", "false");
 	});
 
+	it("Enable Advanced Features switch, off by default, remembered", async () => {
+		await open();
+		const sw = screen.getByRole("switch", {
+			name: "Enable Advanced Features",
+		});
+		expect(sw).toHaveAttribute("aria-checked", "false");
+		expect(sw.querySelector("svg")).not.toBeNull();
+		fireEvent.click(sw);
+		expect(sw).toHaveAttribute("aria-checked", "true");
+		expect(localStorage.getItem("crb.diff.advanced")).toBe("on");
+		fireEvent.focus(sw);
+		expect(
+			await screen.findByText(
+				"This enables features you usually won't use, and clutter the UX, but instead delegate to your AI, e.g. splitting clusters manually",
+			),
+		).toBeTruthy();
+	});
+
 	it("shows no keys on a phone: there are no shortcuts there", async () => {
 		phone();
 		await open();
@@ -89,7 +113,7 @@ describe("Settings", () => {
 
 	it("on a review: the diff's switches, then Global settings, which goes to /settings", async () => {
 		const router = await open();
-		expect(screen.getAllByRole("switch")).toHaveLength(3);
+		expect(screen.getAllByRole("switch")).toHaveLength(4);
 		const link = screen.getByRole("link", { name: "Global settings" });
 		expect(link).toHaveAttribute("href", "/settings");
 		fireEvent.click(link);

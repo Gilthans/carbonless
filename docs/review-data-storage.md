@@ -109,9 +109,16 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>   head of patch 
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge base of patch set n
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters        the reviewer's private split into chapters
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts       files attached to the review (commits carry a tree of blobs)
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>   PR commit an artifact is attached to
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
 refs/crb/inbox/<reviewer>                                         one per reviewer per repo: Home's annotations
 ```
+
+Glossary books (CAR-377) live outside every clone, in the user's private
+`$XDG_STATE_HOME/carbonless/books.git`: `refs/crb/books/<book-id>`, one per
+book ("Books").
 
 - **meta** holds review-level events: created, closed (parsed, not written:
   GitHub's state is the truth), compacted. Anyone may
@@ -329,6 +336,14 @@ older versions. `details` is informational only: nothing in it can affect
 folding or coverage, so the write rules below and the coverage invariant don't
 depend on it.
 
+A PR preset's writes (CAR-334) carry `details.preset: "<case>@<preset
+commit, 7 hex>"` on every event (its `patchset-started`, `marks-carried`,
+`line-marks` and `since-lines-state`), and a patch set start and its
+carries also `details.presetPatchsets` (the preset's count); the banner's
+facts are read from them (`src/server/preset/status.ts`). A Reset to
+preset's `review-created` carries `details.resetFrom` (the review it
+replaced) and `details.preset`.
+
 Initial event types:
 
 | Ref | Type | Payload |
@@ -339,6 +354,8 @@ Initial event types:
 | progress | `patchset-started` | patch set number, snapshot id (`revision`), merge base, head; optional, from re-review on: `since` (the patch set it follows, a smaller number), `shape` (`S1`, `S3`, `S4a`, `S4b`, `S4c`, `S5`, `S6`, `S7`), `baseBranch` (GitHub's base branch name then), `interdiff` (`available` or `unavailable`) |
 | progress | `line-marks` | snapshot id (`patchset`), `files`: a list of `{ path, marks }`, each mark `{ state, old?, new?, reason? }`: these lines of the file (real numbers; `old` the patch set's merge base, `new` its head; old-side line 0 the file-level change) take `state` (`reviewed`, `crossed-off`, or `unreviewed`), in order; see "Line marks" (CAR-373) |
 | progress | `marks-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, fromPath?, rule, state, check, old?, fromOld?, new?, fromNew? }`, each side's lines in `to` taking `state` (`reviewed` or `crossed-off`) from as many lines in `from`, paired in order; `rule` `exact`, `rename` or `lines`; `check` a 16-hex hash of the source lines' text; the `from*` fields written only when they differ; see "Line marks" |
+| progress | `cluster-layout` | snapshot id (`patchset`), file `path`, `cuts`: a list of `{ o, n, by }` (a two-sided cut in a run: `o` the first removed line after it by its base line, `n` the first added line after it by its head line, `null` for a side with none after it), `joins`: a list of `{ after: row, before: row, by }` (a row is `["n" \| "o", line]`: an added line by its head line, a removed one by its base line; `by` `"h"` or an agent's name), or both `null` to reset the file to the default layout; `by: "human"` or `"ai"` (with `agent`), whoever made this edit; the whole layout of that file, the latest wins; see "Cluster layouts" (CAR-240) |
+| progress | `layout-carried` | `from` and `to` (patch set numbers, `from < to`), `files`: a list of `{ path, cuts, joins }`, each file's layout as carried (already filtered, authors kept); `by: "auto"`, in the `patchset-started` commit; see "Cluster layouts" |
 | progress | `cluster-state` | **read only since CAR-373**, but for the one reset in "Line marks": snapshot id (`patchset`), cluster identity hash, file path, state (`unreviewed`, `reviewed`, `crossed-off`), optional reason for crossed off |
 | progress | `carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `rule` (`exact` or `rename`), `states`: a list of `{ key, fromKey, state }`, one per cluster carried under that rule, `state` being `reviewed` or `crossed-off`; `fromKey` is written only when it differs from `key` (absent means equal: the reader fills it in) |
 | progress | `lines-carried` | **read only since CAR-373**: `from` and `to` (patch set numbers, `from < to`), `states`: a list of `{ key, fromKey, state, lines, fromLines }`, `lines` of cluster `key` in `to` taking `state` (`reviewed` or `crossed-off`) from as many `fromLines` of cluster `fromKey` in `from`; see "Line carries" |
@@ -373,6 +390,9 @@ a reader drops what breaks them:
   `lines`, its state `reviewed` or `crossed-off`, a 16-hex `check`, and
   each side's lines as many as their source lines; at most 2,000 entries
   and 200,000 ranges an event. One bad entry drops the event.
+- `cluster-layout` must have `by: "human"` or `"ai"`, never `"auto"`, and an `ai` one names its `agent`. `cuts` and `joins` are both arrays or both `null` (a reset); at most 2,000 entries in all per file; a cut's `o` and `n` are each a positive integer line or `null`, not both `null`; every join row is `[side, line]` with side `"n"` or `"o"` and a positive integer line; an entry's `by` is a string of at most 80 code points (a longer one is cut to it by the writer, not refused). A `state`, `lines` or `reviewed` field anywhere in the event or its entries drops the whole event: a layout can never hold a mark.
+- `layout-carried` must have `by: "auto"`, `from < to`, and is written only in the `patchset-started` commit. Its files follow the same entry rules; at most 20,000 entries in all per event (`MAX_LAYOUT_CARRIED_ENTRIES`), packed across events by `packLayoutCarries` like `marks-carried`. A mark field drops the event.
+- `validateForWrite` refuses a `cluster-layout` or `layout-carried` event over 4 MiB, like `line-marks` and `marks-carried`.
 - `cluster-state` must have `by: "human"`.
 - `carried` must have `by: "auto"`; every entry's keys are cluster keys (64
   hex characters, a repeat's `:2` suffix allowed; `fromKey` absent reads as
@@ -417,6 +437,14 @@ a reader drops what breaks them:
   none: never a reset half done (CAR-215). Starting a patch set is its own
   commit before the marks; read between the two, the patch set is there with
   nothing marked, which only looks less reviewed.
+- **A layout edit is one event.** A split, merge or reset of a file writes one
+  `cluster-layout` holding that file's whole new layout, in its own commit
+  (a start's commit first when the snapshot is no patch set yet). An edit
+  that changes nothing (a cut where a default boundary already is, a
+  reset of a default file) writes no event. An edit the diff doesn't fit
+  (a row that isn't a changed line, ids that aren't adjacent) is refused
+  (HTTP 400) before anything is written, so it starts no patch set either.
+  A layout edit never writes or changes a mark.
 - **Squash before push.** Every 5 minutes, and when the page closes or the
   server shuts down, the tool takes the events in local commits that aren't on
   the remote yet, writes them as **one** commit on top of the remote tip, moves
@@ -462,6 +490,28 @@ a reader drops what breaks them:
   start. A write against an earlier patch set is refused as read-only
   (`ReadOnlyPatchsetError`, also 409). New threads and verdicts take the
   same path before their GitHub write (re-review design, "Server").
+- **A PR preset** (CAR-334) is applied through the same path, on a
+  reviewer's first open (no patch set): each patch set started with the
+  engine's carries from the one before, then its marks recorded, every
+  event tagged (above). Nothing new is stored: the same events and
+  `patchsets/<n>` pins as a reviewer walking the case. The preset itself is
+  one branch of the PR's repo (`crb-preset/<case>`: one commit holding
+  `crb-preset.json`, its parents every commit the file names), fetched by
+  `ls-remote` and its tip's OID only when about to apply, never into a ref.
+  The marks it couldn't apply are a local note like the last-seen head
+  (`$XDG_STATE_HOME/carbonless/preset/<review-id>.json`, pruned with the
+  seen notes).
+- **Reset to preset** starts a new review of the PR: its `meta` (above), the
+  old review's `agent/threads` and `glossary` refs copied as new refs to the
+  same commits (nothing rewritten), the preset applied, the last-seen note
+  copied, then the PR's lookup ref moved from the old review's blob to the
+  new one's with compare-and-swap. A reset that loses the move to another
+  deletes its own refs and answers the winner. The old review's refs stay
+  as they were (openable read-only with the hidden `crb <pr> --review
+  <id>`). Once sync exists, the lookup's move is a non-fast-forward update
+  of that one ref, a departure from GitDB 12 ("never rewrite remote
+  history in the regular flow") allowed only on the allow-listed preset
+  repos, pushed with `--force-with-lease`.
 
 ## Line marks
 
@@ -635,6 +685,101 @@ mark events as line marks (`convertLegacy`, `src/server/review/convert.ts`)
 when the result folds the same, and so does **opening a review** whose PR
 is still open (CAR-383, owner 2026-11-30: "convert when review is
 opened"; see "Compaction", "On open" and "Dropping old events").
+
+## Cluster layouts
+
+CAR-240 (design: `docs/superpowers/specs/2026-11-22-cluster-layout-design.md`).
+A review's clusters are git's hunks cut at whitespace-only runs. A
+reviewer or an agent can split any cluster into several and merge a run of
+adjacent ones; that is stored as a **layout** per file and patch set, a
+layer over git's hunks. Marks stay on lines (see "Line marks"), so a layout
+holds no lines and no state: only boundaries. The invariant (every changed
+line of the comparison appears in exactly one cluster, unreviewed until a
+human marks it, whatever layout is stored) holds by construction, because
+lines always come from git and a layout only cuts each run's two sides
+(`docs/product-rules.md`, "A layout can't hide a change").
+
+**Model.** A row is a changed line named by side and line number: `["n",
+42]` (added, head line 42) or `["o", 17]` (removed, base line 17). These
+never change for a patch set. In display order (the file's order, with
+removed lines where the current pairing shows them), changed rows with no
+unchanged line between them are a run and the unchanged lines between runs
+a gap. In a run, the removed lines and the added lines are each a sequence
+of their own (by line number). A **cut** (`o`, `n`) is two-sided: a split
+point in each, named by the first removed and the first added line after
+it (`null`: the side's lines are all before it). So a cluster is a range
+of a run's removed lines plus a range of its added lines, either possibly
+empty, and a run's cuts are monotone on both sides (owner, 2026-12-07:
+"The scissors should cut what I ask exactly"). A **join** (`after`,
+`before`) names both rows around a gap (the last row of the run above and
+the first of the run below, in the display order) and closes it, so the gap
+doesn't separate its two clusters. Clusters are cut at every gap unless a
+join closes it, and inside a run at its stored cuts when the layout holds
+any cut in that run; a run with no stored cut takes today's default split.
+A file with no stored layout is the default, and follows whatever the
+current algorithm is. The page shows a run cluster by cluster, each
+cluster's rows in the display order.
+
+**Reading.** Each entry is checked against the diff on read: one that
+doesn't parse, names a line out of range, or a line that isn't changed is
+dropped (two clusters join or separate, never fewer lines), as is a cut
+whose two sides are in two runs, one at a run's end on both sides, or one
+that crosses a cut of its run kept before it (before it on one side, after
+it on the other); and a join
+applies only while its two rows are adjacent changed rows with only a gap
+between them. A display order that doesn't hold each changed line exactly
+once is replaced by git's own.
+
+**Writing a run's cuts.** A run's stored cuts are its whole set: the first
+edit that cuts inside a run stores every boundary showing there at that
+moment (its default cuts included), so the run stays the reviewer's
+whatever the default does later. A cut with nothing before it (the run's
+first lines on both sides) adds no boundary: it is the run marker, stored
+only when the run's set is empty, so a run merged back into one cluster
+stays custom instead of reverting to the default split. Edits undo rather
+than stack: an edit that leaves a run's boundaries at its defaults stores
+none for it, joining at a stored cut removes the cut, and splitting at a
+stored join removes the join. A boundary never holds both. A split makes
+exactly the picked lines one cluster: its two edges become cuts, the cuts
+inside it go, and one crossing it moves to its edge on that side.
+Each cut and join keeps who made it (`h` or the agent's name) as data;
+nothing on screen shows it.
+
+**Fold order.** The fold keeps each patch set's layout per file. The latest
+event for a (patch set, path) wins across both `cluster-layout` and
+`layout-carried`, by `(ts, id)`: a carry and a human edit with the same
+`ts` are ordered by their ULID ids. A reset (`cuts` and `joins` both `null`)
+deletes the file's layout. Neither event is ever read as a mark.
+
+**Carry.** When a patch set starts, each file's layout is carried in the
+same commit as `patchset-started`, as one `layout-carried` (packed across
+events past its cap), `by: "auto"`:
+
+- Only the latest patch set's layout carries, and only with an interdiff
+  (no interdiff: nothing is carried). A conflicted file carries.
+- Only entries that took effect on the source carry (invalid ones are
+  dropped first); nothing is invented.
+- A row maps through the interdiff's line maps by its own line: an added
+  row head to head, a removed row base to base (`"none"`, a file new in the
+  base, maps none). A row inside a changed region of the interdiff maps
+  nowhere.
+- A **cut** is kept only when both its sides still separate the same
+  lines: each side's first line after it maps onto a changed line of one
+  run of the new patch set (a side at its run's end: the side's last line
+  maps onto that run's last line on that side), and it still falls inside
+  that run; one that would cross a cut kept before it drops. A run whose
+  cuts all drop keeps its marker, so it stays one cluster. A dropped cut
+  joins its two clusters.
+- A **join** is kept only when both its rows map and are still adjacent
+  changed rows with only a gap between them, so a join never grows over
+  lines nobody joined. Otherwise it is dropped and its clusters separate.
+- A file whose entries all drop goes back to the default layout; new hunks
+  are their own clusters. A head that isn't a patch set yet previews the
+  carried layout, so nothing reshapes when the first write lands.
+
+Cuts are robust and joins strict on purpose: a drifting cut only adds a
+boundary near where it was put (finer clusters); a drifting join would
+merge what nobody chose to.
 
 ## Marks on part of a cluster
 
@@ -1219,7 +1364,8 @@ patch set's read-only view reads and writes it (it is not review state).
   fetch are an allow-list that leaves it out ("Sync with the remote").
 - **Revision:** the ref's tip (`""` before the first write) rides on the
   polled agent status as `glossaryRev`, so the agent's writes reach an
-  open page without a push channel.
+  open page without a push channel. With books in use it is a digest of
+  this ref's tip and each used book's ("Books").
 - **Size**, measured 2026-11-29 (a scratch script driving `GlossaryStore`
   on a bare repo; this machine, loaded): 30 entries with a 300-character
   definition and two synonyms each (10 by the agent), then 10 redefines, 5
@@ -1234,6 +1380,558 @@ patch set's read-only view reads and writes it (it is not review state).
 
   It is read when a review opens and when it changes, and compacted with
   the rest of the review once its PR is over ("Compaction").
+
+## Artifacts ref
+
+Files attached to a review (CAR-438, spec
+`docs/superpowers/specs/2026-12-04-review-artifacts-design.md`): screenshots,
+metrics, reports, each attached to a PR commit (a head or a base) by the
+reviewer or their agent (MCP `artifact`, `artifacts`). One ref per reviewer
+per review, written by `src/server/artifacts/store.ts`:
+
+```
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>
+```
+
+**A departure from GitDB 6.** Every other event ref keeps the tree empty and
+the data in the message. This one's commits carry a tree, because the content
+is large: the bytes of a version are the blob at `<version-id>/<path>` (the
+version id is the attach event's lowercase ULID; the path is the attached path,
+safe segments only, at most 200 characters). Reasons: the blobs stay
+reachable and fetchable with the ref, an unchanged file is stored once by
+git's object store, and a pack deltifies a file's versions. The events
+themselves stay in the message, as everywhere. GitDB 6 names this case under
+"Reconsider when" (a single event carries large content).
+
+| Type | By | Payload |
+|---|---|---|
+| `artifact-attached` | human or ai | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required) |
+| `artifact-removed` | human or ai | `version` (the id of an `artifact-attached`); ai: `agent` |
+
+- **Fold:** events deduplicated by id and sorted by (ts, id). An attach counts
+  only when the ref's tip tree holds that blob, with that size, at
+  `<id>/<path>`: a missing or mismatched file drops the version (it is never
+  invented). A removed version stays in the history.
+- **Limits** (`ARTIFACT_LIMITS`, `src/shared/artifacts.ts`): path 200
+  characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
+  (summed over one artifacts ref's attaches, so a review with several
+  attachers can hold more). A removed version still counts toward it: its
+  blob stays in the tip tree (a remove adds no file and drops none), and
+  compaction keeps that tree. A media type from the extension's allow-list
+  only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
+  must match it. Refused on write, never truncated.
+- **Pins:** the commit an artifact is attached to is pinned by
+  `artifact-pins/<commit>`, written with the attach (`RefStore.appendBuilt`
+  `pins`), so it survives a force-push and `git gc`, as a patch set's pins do
+  (never compacted, never in `EVENT_REF`).
+- **Compaction** keeps the trees: the artifacts ref compacts to one root
+  commit holding every event line and the tip's tree, so no blob is lost
+  ("Compaction").
+- **Marks** on artifact lines are `line-marks` events in the reviewer's own
+  progress ref, under the fixed snapshot id `artifacts` (never a patch set's
+  64-hex revision, so the Files fold, patch-set numbering and old crbs ignore
+  them). A file path in such an event names a version pair:
+  `<before version id or ->..<after version id or ->/<attached path>`. Versions
+  are immutable, so a mark always names fixed content; a new version gives a
+  new key that starts unmarked until a carry fills it.
+- **The since view's marks** (principle 9; Files changed's since view on patch set *n*) are
+  `line-marks` events under a second fixed snapshot id, `artifacts-since`.
+  The since view's files are version pairs too, one per path and side: the
+  version shown at the reviewer's patch set *n* (resolved on its snapshot
+  from the versions attached before their next patch set started, carrying
+  only from their earlier patch sets and those versions' commits) against
+  the one shown now. Kept apart from the full
+  view's marks, as Files keeps its since-only pieces' `since-lines-state`
+  apart: neither id's marks
+  count, carry or show in the other view, even where both views show the
+  same pair (an artifact added since *n*, with no base side). One id serves
+  every *n*: a pair names its content, so the same two versions are the same
+  lines from any patch set. Carries, checks and the fail-closed rules are the
+  full view's, within that id. A side the same at both ends is listed as
+  unchanged with nothing to read, and never counted as a file.
+- **Clusters are Files' own** (CAR-438, artifacts are files of Files
+  changed's page): an artifact pair's diff is cut as a PR file's is, at whitespace-only
+  runs and, for Markdown under the size cap, at its blocks (`cutClusters`),
+  and its cluster keys are Files' `clusterKeys` of the pair key. Marks made
+  before this cut (unreleased, PR #388's branch only) name keys no cluster
+  has any more and read unreviewed: the safe direction, nothing migrated.
+- **Carries of marks are computed at read time**, never stored: the content
+  alone decides them (the same rules as Files: same change of the same
+  attached path, or lines the blob diff leaves alone; an untick stops the
+  walk; a carried mark never feeds another), each verified by its content
+  hash. Two accepted deviations from Files: **no rename rule** (the attached
+  path is the artifact's identity; another path is another artifact and
+  nothing carries to it, the safe direction), and **carries are not stored**
+  (no `marks-carried` event, no write on view, no race). Both fail closed
+  (principle 2): a mark that can't be shown to apply stays unreviewed.
+  A carry that applies is still never a mark (the owner, 2026-12-07: "any
+  carried over artifact should have this state, until marked as reviewed
+  again"): every carried line, reviewed or crossed off at its source, reads
+  **Inconclusive review** (`ClusterView.inconclusiveLines`, yellow), counts
+  unreviewed in Files changed's progress and apart in `ArtifactsView.inconclusive`,
+  and a carry needs no new state in storage. The reviewer's mark on it, whole
+  or by lines, writes their own mark over the carry (`artifactWrite` writes
+  against their own marks alone). Files' carries are unchanged.
+- **Carry-forward of the files themselves** ("Possibly outdated") is also read
+  time: a side with no version on the current commit shows the newest version
+  from an earlier head or base of the review, badged.
+- **Privacy and sync:** the artifacts ref and its pins are shared (an
+  allow-list entry in "Sync with the remote"; the glossary stays excluded).
+  Until sync is built every version reads "not shared".
+- **Size**, measured 2026-12-07 (a scratch script driving `ArtifactStore` on a
+  bare repo; this machine, loaded): 10 attachments of a distinct 50 KiB text
+  file (log-like lines), then 3 versions of a 200 KiB text file with a line
+  changed each time: 13 commits, one pin ref (one commit), 1.07 MiB of payload.
+
+  | Measure | Value |
+  |---|---|
+  | Raw objects (sum of `git cat-file -s`, 67 objects) | 1,112 KiB |
+  | Loose size (`count-objects`, 4 KiB blocks) | 620 KiB |
+  | Packed size (`git gc --aggressive`) | 199 KiB |
+  | Cold `read()` of the 13 versions | 11 ms wall |
+
+  The packed figure is for compressible text; an image or already-compressed
+  file stores at its own size. Three versions of one file cost one blob each
+  before `gc` and a delta after.
+
+  **Against the target.** The "about 50 KiB per typical review" target
+  (Constraints) covers review *state*: events, marks, pins. This is a
+  departure for artifacts, named as one: the payload is the reviewer's own
+  content, so it is bounded by the 25 MiB per-reviewer-per-review limit, not by
+  that target (199 KiB packed above is about 4x it). What the format itself
+  adds is small, measured the same way (`git gc`, packed `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | Fixed cost of an attachment, no payload (10 one-byte files: 31 objects, 2 refs) | 4 KiB packed, about 0.4 KiB each (132 KiB loose, 4 KiB blocks) |
+  | A typical review: two 60 KiB PNGs (incompressible) and a 2 KiB report | 122 KiB packed for 122 KiB of payload: the payload, plus almost nothing |
+  | A review with no artifacts | no ref, no object: reading an empty store writes nothing (no write on view) |
+
+  Method (a scratch script, not kept): a bare repo from `createBareRepo`, a
+  `RefStore` and an `ArtifactStore` for one review and slug, one commit to pin;
+  `attach` each file, `git count-objects -v` (loose), `git gc --prune=now`,
+  `git count-objects -v` again (`size-pack`), `git for-each-ref refs/crb`
+  before and after. Re-run it when the format changes.
+  Nothing here is on a path of everyday git: the objects hang off the review's
+  own refs only (principle 3).
+## Books
+
+Glossary books (CAR-377, spec
+`docs/superpowers/specs/2026-12-01-glossary-books-design.md`): named sets
+of glossary entries that belong to the user, not to a repo, used (the same
+book, never a copy) by any review they add them to.
+
+```
+$XDG_STATE_HOME/carbonless/books.git      one bare repo per user, created on the first book
+  refs/crb/books/<book-id>                one per book (lowercase ULID)
+```
+
+- **Where:** outside every clone, beside the server's state
+  (`booksRepoDir()`). This departs from GitDB 2 (one repository): books
+  belong to the user, across repos (`docs/gitdb-design-principles.md`).
+  Partial failure across the two repos is designed in (below). The repo
+  has no remote: never pushed, never fetched. Sharing a book (CAR-381) can
+  push one book's ref later.
+- **A book's ref** holds the glossary's own events (`glossary-defined`,
+  `glossary-synonym-added`, `glossary-synonym-removed`,
+  `glossary-deleted` = "out of this book"), in the same commit format,
+  plus:
+
+  | Type | By | Payload |
+  |---|---|---|
+  | `book-named` | human or ai | `name` (1–60 characters); the first creates the book, a later one renames it; ai: `agent` (required) |
+  | `book-deleted` | human or ai | none; the book is gone from every review until a `book-restored` |
+  | `book-restored` | human or ai | none: the Undo of a delete |
+
+  A ref with no `book-named` isn't a book, nor is one under
+  `refs/crb/books/` whose name isn't a lowercase ULID. Names are cleaned
+  like terms (one line, control and bidi characters stripped) on write and
+  again on read (a name left empty names nothing), and compared
+  case-, width- and space-insensitively (`bookKey`); "This review" and
+  "review" are refused (the MCP's names for This review). At most 100 live
+  books with unique names: refused on write (`glossary-limit`); on read a
+  later book (by id) whose name is taken, or a 101st, is dropped.
+- **A review's books:** the review's glossary ref gains
+  `glossary-book-added { book }` and `glossary-book-removed { book }`
+  (human or ai, ai with `agent`). The fold's list of used books, in the
+  order added (a re-add goes last), is the clash precedence.
+- **One entry, several refs:** an entry is in This review (the review's
+  own ref) or in one or more books, with the same entry id in each.
+  - **Writing** (`src/server/glossary/compose.ts`): an edit (define,
+    synonym, delete) is written to every ref holding the entry live, books
+    the review doesn't use and deleted books included; the entry → books
+    index is rebuilt from the book refs on each read (cached by tip),
+    never trusted over them. Every write goes in this order:
+    1. check every target ref first (its 500 entries, no other entry's
+       name in it) and the 2,000 cap for the books it will add, so a
+       refusal writes nothing and only a transient failure can leave refs
+       apart;
+    2. add to the review the books the caller named (`books` of a define,
+       the book filed into), and never the entry's other books;
+    3. write the entry's new place;
+    4. delete it from its old place.
+    So filing writes the book first, then the delete out of This review;
+    × on its last book writes This review first, then the delete out of
+    the book. A failure in between shows the entry twice (the same id,
+    merged), never zero times. File, unfile and delete leave a deleted
+    book's copy, so the book's Undo brings the entry back with it. A copy keeps
+    the entry's author (an agent's stays `ai`, with its agent). A review's
+    own ref is written only for its own entries and its book list. A book
+    whose read failed is not in the index: an edit then misses it, and
+    once it reads again a review using only it shows the older text until
+    the next edit.
+  - **Reading:** a review that uses no book reads only its own ref and
+    never touches the books repo. One that uses books reads its own ref,
+    then one `for-each-ref` over every book's ref and one `git log` (for
+    books whose tip moved) on the books repo. That is a departure from the
+    spec's "reads only the books it uses": an entry's chips name every
+    live book that holds it, which needs the index. The cost stays in the
+    user's books repo, never a clone's everyday git. A books repo that
+    can't be read leaves the review's own entries and shows each used
+    book as failed. Edits and deletes of This review's own entries still
+    work; other writes refuse with 503 `books-unavailable` (a short
+    message: git's, which names local paths, stays in the server). Per ref
+    the fold is the glossary's; across refs an entry's content is the one
+    whose latest kept event is newest by (ts, id), so a partial fan-out
+    heals wherever both refs are read. An entry is in a book while that
+    book's ref has it live. A deleted or missing book is absent; one whose
+    history can't be read shows as failed (`state: "error"`) and adds no
+    entries.
+  - **Clashes:** two entries sharing a normalized term or synonym across
+    books: the one from the first source (This review, then books in the
+    order added) shows, and the other is listed as hidden behind it.
+  - **Cap:** a review shows at most 2,000 entries (shown and hidden).
+    Adding a book past it is refused, whether by Add book, a define into
+    the book, a filing or an Undo, and so is a new entry. Growth from
+    elsewhere, or two adds at once (the check isn't compare-and-swap),
+    leaves out the lowest-precedence entries, counted on their book
+    (`dropped`).
+- **Revision:** `glossaryRev` and GET glossary's `revision` are this
+  review's ref tip with no book in use, else a SHA-256 of it and each used
+  book's tip (tips read before contents, so a write in between moves the
+  next poll). An edit from another review reaches an open page on its
+  next poll. A change to a book the review doesn't use (renamed, deleted,
+  or an entry filed into it elsewhere) doesn't move it, so a chip naming
+  that book can be stale until the next change that does.
+- **Upkeep:** no clone's maintenance reaches the books repo. Every 50
+  writes the server counts its loose objects and, past 1,000, packs them
+  (`git repack -d`, `git prune-packed`), in the background after the
+  write, never inside its request.
+- **Size**, measured 2026-12-02 (a scratch script driving `ReviewGlossary`
+  and `BookStore` on bare repos; this machine, loaded): one book with 30
+  entries, a 300-character definition and two synonyms each (10 by the
+  agent), then 10 redefines, 5 synonyms added, 3 removed and 2 deletes:
+  51 commits in the book's ref, one in the review's.
+
+  | Measure | Value |
+  |---|---|
+  | Book ref: raw commit objects (sum of `git cat-file -s`) | 33 KiB |
+  | Book ref: loose size (`count-objects`, 4 KiB blocks) | 208 KiB |
+  | Book ref: packed size (`git gc`) | 10 KiB |
+  | Review ref's `glossary-book-added` commit | 305 bytes |
+  | Cold `ReviewGlossary.read()` (review ref + one book) | 22–25 ms wall |
+  | `revision()` (the poll) | 5 ms wall |
+
+  A book is the same size as a review's glossary of the same entries; a
+  review using books adds one small commit per add or remove. Nothing in
+  any clone grows with books.
+
+## Chapters ref
+
+The reviewer's split of a review into chapters (CAR-34, spec
+`docs/superpowers/specs/2026-12-14-review-chapters-design.md`): an
+ordered tree of chapters, two levels deep, each with a title, an intro
+and the rows it holds, plus an overview and a flow. An agent records it
+through the MCP chapters tools (CAR-536); the reviewer's hand edits, from
+a later step, will use the same events. One ref per reviewer per review, beside the glossary:
+
+```
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters
+```
+
+- **Its own ref.** A split is the reviewer's agent's prose about the
+  code, personal as the glossary is, and `progress` is on sync's push
+  list. GitDB 3 says to split refs by writer, not by kind of data, unless
+  the data has a different fetch pattern: this data is never pushed or
+  fetched, so it gets its own ref, on sync's allow-list for neither
+  ("Sync with the remote"). Written only by this server on the reviewer's
+  behalf (GitDB 3, 16), events only (GitDB 5), in the commit format above
+  (empty tree, slug identities, compare-and-swap), by
+  `src/server/chapters/store.ts`. A review that never had a split has no
+  chapters ref. As of a cutoff, in an earlier review and when viewing as
+  someone else there are no chapters.
+- **The two folds never meet.** The progress fold drops every chapters
+  event before it compares ids, and the chapters fold drops every other
+  event the same way. So an event forged into the wrong ref can't take a
+  real one's place by sharing its id. A chapters event is also never
+  activity (`isActivity`): it doesn't count as the reviewer's last action.
+- **Revision:** the ref's tip (`""` before the first write) rides on the
+  polled agent status as `chaptersRev`, as `glossaryRev` does. It is the
+  tip, not a counter, so it still moves after a restart.
+
+**Rows.** A split names rows, never a mark. A row is a changed line of a
+patch set, named by file, side and line number, as line marks name them
+("Line marks"): `old` lines numbered in the patch set's merge base, `new`
+lines in its head, a file-level change (a mode, a binary file, a pure
+rename) as old-side line 0, ranges half-open. A file entry is `{path,
+old?, new?, test?}` with at least one side, each a non-empty range set
+(new-side lines from 1). A side with more ranges than one range set
+takes (`MAX_RANGES`, 1,000) is spread over several entries of the same
+path, which every reader unions. Nothing stored names a function or a hunk: the
+tools' entries (`whole`, inclusive ranges, `rest`) become rows when crb
+writes.
+
+**Events.** Each has `v`, `type`, `id`, `ts`, `by` and `patchset` (the
+patch set's snapshot id, as `line-marks` does). An agent's (`by: "ai"`)
+names its `agent` `{name, version, via?, machine?}`, required.
+
+| Type | By | Payload |
+|---|---|---|
+| `chapters-set` | human or ai | `overview` (Markdown), `flow` (`[{step, chapter?}]`), `chapters` (in order: `[{id, parent?, title, intro, closed?, housekeeping?}]`), `holds` (`[{chapter, files: [file entry]}]`). Replaces the patch set's whole split. With no chapters it removes it, and then carries nothing else: one with an overview, a flow or holds is refused on write and dropped on read |
+| `chapter-text` | human or ai | `chapter` (an id, or `overview`) and any of `title`, `intro` (for a chapter), `overview`, `flow` (for `overview`) |
+| `chapters-arranged` | human or ai | `chapters`: the whole tree in its new order (`[{id, parent?, closed?, housekeeping?, title?, intro?}]`); a new chapter needs a title, and any entry may set its `title` or `intro` (with its author). A chapter left out is deleted |
+| `rows-placed` | human or ai | `moves` (`[{chapter, files: [file entry]}]`); `chapter` is an id, or `null` for none (Unplaced) |
+| `chapters-carried` | auto | `from` (the predecessor's snapshot id) and `holds`: the patch set's starting rows ("Carry" below) |
+
+Chapter ids are lowercase ULIDs minted by crb; a `parent` names another
+entry of the same list that has no parent itself; `housekeeping` is on at
+most one chapter, top level, shown last. A flow step's `chapter` is an
+id.
+
+**Write rules,** enforced on write and on read (`validateForWrite`,
+`parseEvent`), except the byte cap, which is the writer's alone:
+
+- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on the
+  event, a chapter, a flow step, a hold, a move or a file entry is refused
+  on write and drops the event on read.
+- **Who:** `chapters-carried` only by `auto`, the other four only by
+  `human` or `ai`, and an `ai` one only with its `agent`.
+- **Time:** a chapters event's `ts` is an integer from 0 to 2^47 ms
+  (`MAX_CHAPTERS_TS`), well inside what a ULID holds (2^48 - 1): an id
+  stamped after it still encodes, and no read that formats a date can
+  throw. One past it is refused on write and dropped on read. A write
+  stamps after the latest event, so an event at the ceiling is the last
+  its ref takes: every later write is refused. Only a hand-written event
+  gets there (a clock reads 2^47 ms in the year 6429).
+- **Limits** (`CHAPTER_LIMITS`, `src/shared/chapters.ts`, counted in
+  UTF-16 units as the glossary's are): 100 chapters, two levels, a title
+  of 1 to 120 characters, an intro of at most 2,000, an overview of at
+  most 3,000, 30 flow steps of 1 to 120 characters each, 20,000 ranges in
+  one event. Refused on write, naming the limit and what was sent, never
+  truncated. Dropped on read. These are safety limits: the lengths a text
+  should have are the guide's.
+- **Byte cap:** a writer also refuses an event over 4 MiB of JSON
+  (`MAX_EVENT_BYTES`, as for `line-marks`: a path has no limit of its
+  own). A reader has no byte cap.
+
+**Fold** (`foldChapters`, `src/server/chapters/fold.ts`). Per patch set,
+in patch set order:
+
+- Patch set 1 starts with no split. A later one starts with the tree and
+  texts its predecessor ended with, and no rows; then its own
+  `chapters-carried` places the rows it carries (below).
+- A patch set's own events apply by `(ts, id)`, then by their JSON text
+  where two different events share both, and the first of each id is
+  kept: any read order folds the same.
+- `chapters-set` replaces everything (with no chapters: no split).
+  `chapter-text` sets the fields it carries and who wrote them; for a
+  chapter the split doesn't have it does nothing. `chapters-arranged` sets
+  the tree; a chapter it leaves out loses its rows, and so does one that
+  gains subchapters; an entry for an unknown id without a title drops the
+  whole arrange. `rows-placed` gives each row it names to its chapter (or
+  to none), the latest winning.
+- **Only a chapter without subchapters holds rows.** A hold or a move for
+  a chapter that can't hold rows (not in the tree, or with subchapters) is
+  not read: in a set or a carry its rows are held by none, and in a
+  placement they stay where they were. It takes no row from the chapter
+  that holds it, sets no test mark, and doesn't count toward "named for
+  two". A placement none of whose moves is read changes nothing and is no
+  correction.
+- **One chapter per row.** A row that one event gives to two chapters, or
+  to a chapter and to none, is held by neither (and loses the chapter it
+  had).
+- **The test mark:** a file's part in a chapter is test code once an
+  event gives the chapter rows of the file with `test`, and stays so
+  while the chapter holds a row of the file. It goes when the chapter
+  holds none.
+- A chapter lists its files in the order they first appeared in it: a
+  file new to it goes last, in the order its event lists that chapter's
+  files. Every text keeps who wrote it last (`human` or `ai`
+  with the agent), on which patch set, and when. The reviewer's events
+  that apply since the latest set, earlier patch sets' included, are its
+  corrections; a set starts the count at 0, the reviewer's own too. A set
+  refused for want of `replace` says how many it would replace.
+
+**Reading** (`parseEvent`, `foldChapters`, `readSplit`). The fold is
+checked against the patch set's diff, so a bad event can't take a row out
+of the review: a row no chapter validly holds is Unplaced, and a missing
+or corrupt event leaves its rows where the events before it put them:
+
+- An event that doesn't parse, passes a limit or a tree rule, has a `ts`
+  past the ceiling, carries a mark field, is an `ai` one without `agent`,
+  or names a patch set the review doesn't have is dropped. So is a
+  `chapters-carried` by anyone but `auto`, any other event by `auto`, and
+  every `chapters-carried` of a patch set after its first.
+- A carry applies only from the predecessor (`from`), only onto a split,
+  and before the patch set's other events wherever it sorts. A patch set
+  that has chapters events but no carry that applies starts with no row
+  placed.
+- A held row that is not a changed row of the patch set is dropped, and
+  a path the diff lacks is dropped whole: no line can be invented.
+- A chapter id listed twice reads once (the first). A hold for a chapter
+  that can't hold rows is not read. A row two chapters hold is held by
+  neither. A flow step whose chapter is gone keeps its text, without the
+  chapter.
+- **Unplaced is computed, never stored:** the diff's rows minus the rows
+  a chapter holds, one entry per file in the diff's order. Held and
+  unplaced rows together are every changed row of the diff, each once.
+  Counts are lines as `progress` counts them: a file-level row counts no
+  line, so a split is complete when no file is unplaced, not when two
+  numbers are equal. Every reviewed count comes from the head's line
+  marks: the split never feeds coverage.
+
+**Writing** (`ReviewChapters`, `src/server/chapters/review.ts`, one per
+session; the MCP tools call it, and the page's routes will use it). One write at a
+time per store, each built on the tip it lands on (`RefStore.appendBuilt`),
+events stamped after the tip's:
+
+- **Only on the review's head.** Every write names the `head` commit its
+  caller read; any other is refused, naming the head it is now. A
+  session that is behind (another crb on the clone started a newer patch
+  set) writes nothing, before `head` is compared. Each write is checked
+  again inside the write chain, against the tip's events and the session's
+  head at that moment, so a chapter deleted in between is refused, never
+  written to.
+- A write before the first patch set starts it, as a layout edit does.
+- **Refused:** a row given to two chapters (found file by file;
+  `contested` counts their lines and files exactly, `twice` lists at most
+  100), an entry that matches nothing, a limit passed (a set over the
+  chapter limit is refused before any entry is resolved), a set on a split
+  without `replace`, and a write after which the split would read the same
+  ("Nothing to change"). A set's faults name a chapter by its number in
+  the call ("1.2"); a placement's name the id. A text equal to the stored
+  one is left out, so its author stays.
+- **Also refused:** a placement, a text or an arrange on a head with no
+  split; a chapter the split doesn't have, or one with subchapters given
+  lines (a stored event would only go unread); an arrange that names an
+  existing chapter neither in its list nor in `delete` (the stored event
+  deletes by omission; the call must say it, so a chapter added in
+  between is never deleted unseen), or that leaves none; a set with no
+  chapters that carries an overview or a flow, or on a head with no
+  split. "Nothing to change" is for a placement, a text and an arrange: a
+  set is not compared with the stored split. A refusal, and a dry run
+  (`dryRun`, on a set and a placement), start no patch set and store
+  nothing.
+- The writer stores rows, never ranges wider than the changed lines. It
+  trims texts and strips control and bidi characters as the glossary's
+  writer does (`cleanName` for a title and a flow step, `cleanDefinition`
+  for an intro and the overview), before they are measured.
+- No chapters function writes a mark or reads one into a decision.
+
+**The agent's tools** (`src/server/mcp/chaptersTools.ts`): `chapters_guide`,
+`chapters`, `set_chapters`, `place_lines`, `edit_chapter` and
+`arrange_chapters`. The four that write say they act only when the
+reviewer asks and never mark anything; none writes a mark. Each takes a
+strict object: an unknown key is refused, never ignored. A schema error,
+for every crb tool, names its first 20 issues and how many more. The four
+writers' answers are bounded whatever the PR: a list (unplaced files,
+`twice`, unmatched entries, faults) carries its first 50 with exact counts
+beside it, and each row is cut too. An unmatched entry and a `twice` row
+carry the first 3 ranges of a side with the side's count (an entry's path
+capped), never the whole; an unplaced row carries the first 20 ranges of
+a side, with the count when that side was cut (`chapters` answers every
+range).
+`edit_chapter` and `arrange_chapters` answer the split's outline;
+`chapters` gives the whole split. `chapters` reads the review's head only
+(its latest patch set once it has one) and says `head.newer` when the PR
+has a newer head the reviewer hasn't started. Every text and path in an
+answer is cleaned again of control, direction and zero-width characters:
+the ref and the PR's paths are read as untrusted. A path is matched as
+sent, so a file whose name holds such a character is named with it, not
+as shown. An agent's identity read from the ref is cleaned as a join
+stores it: name, version and machine at most 80 code points each, with no
+control or direction character; `via` kept only as `acp` or `mcp`.
+`chapters_guide` answers crb's default guide, or the reviewer's own
+(`chapters-guide.md` in crb's config folder), read from that one path only
+(a link is followed). With no file it answers the default. A file it
+can't use (not a regular file, over 64 KiB, empty, not UTF-8) answers the
+default with a note that names the file only. Nothing shows on the page
+yet: the split shows from a later step, behind the Chapters switch.
+
+**Carry** (`carryHolds`, `src/server/chapters/carry.ts`). When a patch set
+starts and its predecessor has a split, crb computes the carry with the
+interdiff's line maps (the `LayoutMap`s a layout is carried with) and
+appends it as one `chapters-carried` by `auto`, right after
+`patchset-started` (`ReviewChapters.carried()`). The one rule:
+
+- **Kept:** a row of the earlier patch set whose line the maps carry onto
+  a changed row of the new one: an added line through the head map, a
+  removed line through the base map (none when the base map says none).
+  The new row takes the earlier row's chapter, or none if it had none. A
+  file the maps don't cover has no kept row. A renamed file's maps are
+  keyed by the new path and name the old one, so its kept rows keep their
+  chapter under the new path. The file-level row is kept, with its
+  chapter, when both files have one. A file's part keeps its test mark
+  through the carry, found by the file's earlier path.
+- **Between:** a row that is not kept takes a chapter only when the
+  nearest kept rows before and after it, among its file's rows in the
+  diff's order, are both held by that chapter, and that chapter is not in
+  the closed view (its own `closed` flag, or its parent's). They may be
+  any distance apart. A kept row that no chapter holds is a neighbour too:
+  next to one, nothing is placed. The file-level row is no neighbour: only
+  lines are.
+- **Every other row is held by none**, so it shows in Unplaced: a row
+  before a file's first kept row or after its last, a row between kept
+  rows of two chapters, every row of a file with no kept row. Nothing
+  else is inferred. With no interdiff the tree and texts stay and every
+  row is Unplaced. A chapter's files keep their order; a file new to it
+  goes last.
+- **One event.** The carry is packed file by file, chapter by chapter in
+  order, while the event stays within 20,000 ranges and 4 MiB less 64 KiB
+  for the event around the holds (`fitCarry`). A file that doesn't fit is
+  skipped (its rows read as Unplaced), and later files that fit are still
+  taken. The computed carry and the stored one go through the same
+  function, so they are equal.
+- **Owed, not guessed.** A patch set with no chapters event of its own,
+  whose predecessor has a split (started on another machine, since patch
+  sets sync and splits don't, or crb stopped between the two writes),
+  reads the same carry computed and not stored (`computed`). Through
+  several such patch sets in a row the carry is chained, each from the
+  one before; only the head's is ever stored. A read never writes. The
+  next write on that patch set stores the owed carry first, in the same
+  commit; a `chapters-set`, which replaces the split, owes none and never
+  fails for one it can't compute. A carry that can't be computed (a
+  predecessor's rows or the line maps don't read) fails the read and
+  every other write (`ChaptersCarryError`), and nothing is stored, never
+  an empty carry. A carry that fails to store is logged; the next read
+  computes it. A newer head the reviewer hasn't started is not read in
+  this step: the tools read the review's head and answer `head.newer`.
+  The page's read of it, from a later step, will use the same computed
+  carry.
+
+**Size,** measured 2026-12-16 (`src/server/chapters/size.test.ts`; git
+2.53, this machine, loaded; three runs). The shape of the largest split
+measured for the design (a stack of five PRs: 40 chapters, 117 files, 509
+ranges), rebuilt with invented texts and paths (26.8 KB of texts, 12.0 KB
+of holds; the design's were 26.3 and 12.2), as one `chapters-set` by an
+agent; five pushes, each a `chapters-carried` of every hold with its line
+numbers moved; then thirty hand edits (ten each of `chapter-text`,
+`rows-placed` and `chapters-arranged`): 36 commits, each through the
+store.
+
+| Measure | Value |
+|---|---|
+| Raw objects the ref reaches (`%(objectsize)`) | 148 KiB |
+| Loose size before `git gc` (`count-objects`, 4 KiB blocks) | 160 KiB |
+| Packed size of those objects (`git gc`, `%(objectsize:disk)`) | 32 KiB |
+
+The test keeps it under 256 KiB packed, and closer to what was measured:
+raw under 192 KiB (content repeated between events, which packing hides
+as deltas) and packed under 64 KiB. None of it counts against what a
+review pushes, since this ref isn't pushed. Everyday git never sees it
+(GitDB 14). It is compacted with the review's other event refs once its
+PR is over ("Compaction").
 
 ## Thread moves
 
@@ -1659,8 +2357,9 @@ compare-and-swap, no push. The format below stays ready for sync.
   A per-repo setting turns sync off. *(Builder's call on where it lives.)*
 - **Fetch only what's open.** For a review the reviewer opens, fetch its
   `meta` and the reviewer's own shared refs (an allow-list:
-  `reviewers/<reviewer>/progress` and `reviewers/<reviewer>/patchsets/*`;
-  never `agent/`, `glossary` or any private ref added later), plus the single
+  `reviewers/<reviewer>/progress`, `reviewers/<reviewer>/patchsets/*`,
+  `reviewers/<reviewer>/artifacts` and `reviewers/<reviewer>/artifact-pins/*`;
+  never `agent/`, `glossary`, `chapters` or any private ref added later), plus the single
   `refs/crb/lookup/<source>/<key-hash>` lookup ref. Never fetch `refs/crb/*` as a whole:
   with 100k reviews that made a fetch with nothing new take 2 s instead of 8 ms.
 - **Who else started:** list other crb reviewers with
@@ -1679,8 +2378,10 @@ compare-and-swap, no push. The format below stays ready for sync.
   are kept through ancestry and local ones are added on top. No merge commits
   are needed.
 - **Push** only meta and the reviewer's own allow-listed refs (`progress`,
-  `patchsets/*`), with `--atomic`. A ref not on the list (the agent
-  threads, the glossary, anything private added later) stays local by
+  `patchsets/*`, `artifacts`, `artifact-pins/*`), with `--atomic`. The
+  artifacts ref's commits carry blobs, so a push sends them; a reviewer
+  without push access keeps theirs local ("not shared"). A ref not on the list (the agent
+  threads, the glossary, the chapters, anything private added later) stays local by
   default.
   Regular pushes are plain fast-forwards. Only compaction pushes with
   `--force-with-lease`.
@@ -1690,7 +2391,7 @@ compare-and-swap, no push. The format below stays ready for sync.
 Built 2026-11-27 (CAR-13). Once GitHub says a review's PR is merged or closed
 (its state, never history's shape: principle 7), crb rewrites each of the
 review's event refs that holds more than one commit (`meta`, and each
-reviewer's `progress`, `agent/threads` and `glossary`; never a patch set's pins, never
+reviewer's `progress`, `agent/threads`, `glossary`, `chapters` and `artifacts`; never a patch set's pins, never
 the lookup ref) to a single root commit holding every event line of its
 history (`src/server/review/compact.ts`). The old commits become
 unreachable, so a later prune can drop them.
@@ -1973,6 +2674,34 @@ file is one entry whatever its blocks (the old table below counted one
 `cluster-state` per block). The test asserts the heavy review under
 100 KiB deflated, a piece's commit under 1 KiB, the carry under 50 KiB raw.
 
+**Cluster layouts** (CAR-240), measured 2026-12-03. A `cluster-layout`
+event with 10 cuts is 577 bytes of JSON. Two-sided cuts (`{ o, n, by }`,
+2026-12-07) are no bigger: ten of them are 301 to 311 bytes of JSON
+against 331 for ten `{ before, by }`, so the figures below hold. A
+10-file review, built in a throwaway repo (10 files of 120 lines, each
+with a 60-line hunk changed) and driven through `ReviewService.recordLayout`
+(the same path as the page and MCP): each file's hunk split into three
+(its first edit), then five of the files split once more, 15 events in all
+(3 or 5 cuts each; the first edit of a run also stores the run marker).
+`git cat-file` sizes of the commits, and zlib of the commit object, as git
+stores it:
+
+| What | raw | deflated |
+|---|---|---|
+| One `cluster-layout` commit (3 cuts) | 556 B | about 350 B |
+| The 15 layout events, as JSON lines | 5,269 B | 562 B |
+| The 15 layout commits, one each | 8,630 B | 5,232 B (each deflated alone) |
+| The same 15 events squashed into one commit (what is pushed) | 5,409 B | 645 B |
+| The latest layout of each of the 10 files only | 3,609 B | 463 B |
+| A start's commit with one `layout-carried` of those 10 files | 2,011 B | 352 B |
+
+So ten edited files cost 0.5 to 5 KB depending on how many commits are
+kept. The raw size is above the design's estimate (2 to 3 KB, about 10 bytes
+a cut): an event is about 30 bytes a cut plus its ids and path. It is still
+small, under 1 KB deflated. Nothing is written for a file nobody edits, so cost grows with
+edits, never with PR size, and one `layout-carried` per patch set holds
+every file. The measuring test was a throwaway (not in the repo).
+
 **Everyday git** (ms, median of 5) on a 3,000-commit, 2,000-file repo, with the
 review refs on the remote and the clone using the default refspec:
 
@@ -1986,6 +2715,17 @@ Default clones and fetches don't see `refs/crb/*` at all: they ask only for
 branches and tags, and with git's protocol v2 the server only advertises refs
 the client asks for. A single-review prefix lookup took 4 ms at both 0 and 100k
 reviews.
+
+
+**PR presets** (CAR-334, `src/server/preset/apply.test.ts`, "storage"): a
+3-patch-set preset with a full-diff mark, a since mark and a dropped mark
+writes 8 events on the reviewer's progress ref and 8 refs for the review
+(meta, progress, two pins per patch set), the same refs as the same case
+written untagged; the progress ref's commits weigh 4007 bytes against
+3611, the difference exactly the `details.preset` tags (~40 bytes an
+event, ~60 on a patch set start and its carries). A Reset to preset adds
+one such review under its own id (plus a ref per copied agent-threads or
+glossary ref, sharing their objects) and nothing to any other review.
 
 ## Testing
 

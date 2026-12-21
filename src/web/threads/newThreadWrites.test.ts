@@ -350,6 +350,276 @@ describe("ThreadWrites: new threads", () => {
 	});
 });
 
+describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492)", () => {
+	const CONV = "01k9e6m2q8x4v7c3n5b0h1j2t6";
+	let log: string[];
+
+	function setupHold() {
+		calls = [];
+		created = [];
+		log = [];
+		drafts = new DraftStore(() => undefined);
+		return new ThreadWrites({
+			reply: never,
+			resolve: never,
+			edit: never,
+			remove: never,
+			gone: () => {},
+			theirs: () => {},
+			applied: () => {},
+			drafts,
+			knownComments: () => [],
+			create: (req) =>
+				new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
+			created: (a) => created.push(a),
+			hold: (conversation) => {
+				log.push(`hold ${conversation}`);
+				return (a) => log.push(`release ${a ? a.thread.id : "none"}`);
+			},
+			landTogether: (a, done, drop) => {
+				log.push(`land ${a.thread.id}`);
+				done();
+				drop();
+			},
+		});
+	}
+
+	it("held from the first send, kept across a transient retry, let go with the answer before it lands", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		expect(log).toEqual([`hold ${CONV}`]);
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		// Waiting out the back-off: still held (a read now could move the card).
+		expect(log).toEqual([`hold ${CONV}`]);
+		await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+		expect(calls).toHaveLength(2);
+		expect(log).toEqual([`hold ${CONV}`]);
+		calls[1]?.resolve(answer("T9"));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release T9", "land T9"]);
+		expect(created).toHaveLength(1);
+	});
+
+	it("refused: let go, no answer", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.reject(new ApiError(409, "no", undefined, { code: "stale" }));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+		// Retry is a new press: a new hold.
+		w.retry("new:c1");
+		expect(log.at(-1)).toBe(`hold ${CONV}`);
+	});
+
+	it("discarded while it waits out a back-off: let go", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		w.discard("new:c1");
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(calls).toHaveLength(1);
+	});
+
+	it("discarded while out: let go when its answer fails", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		w.discard("new:c1");
+		calls[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		expect(log).toEqual([`hold ${CONV}`, "release none"]);
+	});
+
+	interface Find {
+		resolve: (a: NewThreadAnswer | null) => void;
+		reject: (e: unknown) => void;
+	}
+	let finds: Find[];
+	let swaps: string[];
+	/** ThreadWrites whose finds (CAR-603) wait for the test, as its posts do. */
+	function setupPending() {
+		finds = [];
+		swaps = [];
+		calls = [];
+		created = [];
+		log = [];
+		drafts = new DraftStore(() => undefined);
+		return new ThreadWrites({
+			reply: never,
+			resolve: never,
+			edit: never,
+			remove: never,
+			gone: () => {},
+			theirs: () => {},
+			applied: () => {},
+			drafts,
+			knownComments: () => [],
+			newId: () => "c2",
+			create: (req) =>
+				new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
+			created: (a) => created.push(a),
+			find: (clientId) => {
+				log.push(`find ${clientId}`);
+				return new Promise((resolve, reject) =>
+					finds.push({ resolve, reject }),
+				);
+			},
+			identified: (pendingId, a) =>
+				swaps.push(`${pendingId} -> ${a ? a.thread.id : "none"}`),
+			hold: (conversation) => {
+				log.push(`hold ${conversation}`);
+				return (a) => log.push(`release ${a ? a.thread.id : "none"}`);
+			},
+			landTogether: (a, done, drop) => {
+				log.push(`land ${a.thread.id}`);
+				done();
+				drop();
+			},
+		});
+	}
+	/** Posted, answered pending: the stand-in shown, its find out. */
+	async function posted(w: ThreadWrites) {
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.resolve({ ...answer("posted:c1"), pending: true });
+		await flush();
+	}
+
+	it("answered pending (GitHub took it, its id on its way): lands the stand-in at once, keeps the hold, finds the thread (again after a failure), then lets go and swaps it in (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		// Shown posted, its draft gone; the conversation still held.
+		expect(log).toEqual([`hold ${CONV}`, "find c1", "land posted:c1"]);
+		expect(created.map((a) => a.thread.id)).toEqual(["posted:c1"]);
+		expect(drafts.newThread("c1")).toBeUndefined();
+		finds[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		expect(swaps).toEqual([]);
+		await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+		expect(log.at(-1)).toBe("find c1");
+		finds[1]?.resolve({ ...answer("T9"), agentThread: CONV });
+		await flush();
+		expect(log.slice(-1)).toEqual(["release T9"]);
+		expect(swaps).toEqual(["posted:c1 -> T9"]);
+		// Never posted again.
+		expect(calls).toHaveLength(1);
+	});
+
+	it("found without its conversation's link (the server's id read failed): sent again as a retry with the conversation, which links it (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.resolve(answer("T9"));
+		await flush();
+		expect(calls).toHaveLength(2);
+		expect(calls[1]?.req).toMatchObject({
+			clientId: "c1",
+			agentThread: CONV,
+			retry: true,
+			body: "x",
+		});
+		// Still held, nothing swapped until the link is in.
+		expect(swaps).toEqual([]);
+		calls[1]?.resolve({ ...answer("T9"), agentThread: CONV });
+		await flush();
+		expect(log.at(-1)).toBe("release T9");
+		expect(swaps).toEqual(["posted:c1 -> T9"]);
+	});
+
+	it("deleted on GitHub before it was found: the stand-in leaves, the hold is let go, its text back as a draft, and why is listed (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.reject(
+			new ApiError(
+				404,
+				"Posted, but the thread is gone from GitHub",
+				undefined,
+				{
+					code: "gone",
+				},
+			),
+		);
+		await flush();
+		// A refusal isn't asked again.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(finds).toHaveLength(1);
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		expect(drafts.newThread("c2")).toMatchObject({
+			text: "x",
+			create: { ...TARGET, agentThread: CONV, clientId: "c2" },
+		});
+		expect(drafts.newThread("c2")?.create?.sending).toBeUndefined();
+		expect(w.state().threads.get("new:c2")?.refused[0]).toMatchObject({
+			action: "New comment",
+			error: new Error("GitHub no longer has this comment"),
+		});
+		expect(calls).toHaveLength(1);
+	});
+
+	it("never found as GitHub kept failing: asked a bounded number of times, then the stand-in leaves with why, its text back under the same id (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		for (let i = 0; i < 40 && finds.length > i; i++) {
+			finds[i]?.reject(new ApiError(502, "Bad gateway"));
+			await vi.advanceTimersByTimeAsync(60_000);
+		}
+		const asked = finds.length;
+		expect(asked).toBeLessThan(40);
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(finds).toHaveLength(asked);
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		// Its text back under its own id: Retry looks first, never twice.
+		expect(drafts.newThread("c1")).toMatchObject({ text: "x" });
+		expect(w.state().threads.get("new:c1")?.refused[0]).toMatchObject({
+			action: "New comment",
+		});
+		expect(calls).toHaveLength(1);
+		w.retry("new:c1");
+		expect(calls[1]?.req).toMatchObject({ clientId: "c1", retry: true });
+	});
+
+	it("not found by its marker (GitHub's list lagging after a restart): never said deleted; its text back under the same id, so Retry goes as a retry that looks first (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.resolve(null);
+		await flush();
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		expect(drafts.newThread("c1")).toMatchObject({
+			text: "x",
+			create: { ...TARGET, agentThread: CONV, clientId: "c1" },
+		});
+		expect(drafts.newThread("c2")).toBeUndefined();
+		const refusal = w.state().threads.get("new:c1")?.refused[0];
+		expect(refusal?.error.message).toBe(
+			"Posted, but crb couldn't find it on GitHub yet",
+		);
+		w.retry("new:c1");
+		expect(calls).toHaveLength(2);
+		expect(calls[1]?.req).toMatchObject({
+			clientId: "c1",
+			retry: true,
+			body: "x",
+		});
+	});
+
+	it("a new thread carrying no conversation holds nothing", async () => {
+		const w = setupHold();
+		drafts.setNew("c1", TARGET, "x");
+		w.createThread("c1");
+		calls[0]?.resolve(answer("T9"));
+		await flush();
+		expect(log).toEqual(["land T9"]);
+	});
+});
+
 describe("addThread", () => {
 	it("lists the new thread first in every read's lists, once, with its comments", () => {
 		const client = new QueryClient();

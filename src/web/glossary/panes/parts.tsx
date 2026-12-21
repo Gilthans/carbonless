@@ -1,9 +1,11 @@
 /** Pieces the glossary panel's panes share (CAR-335). */
-import { AlertIcon } from "@primer/octicons-react";
+import { AlertIcon, BookIcon } from "@primer/octicons-react";
 import type { ReactNode } from "react";
+import type { GlossaryEntry, HiddenEntry } from "../../../shared/glossary";
 import { ApiError } from "../../api";
 import { SkeletonBar, Spinner } from "../../Spinner";
-import { useGlossary } from "../api";
+import { Tooltip } from "../../Tooltip";
+import { otherBooks, useGlossary } from "../api";
 import { GlossaryLine } from "../GlossaryText";
 
 export const ICON_BUTTON =
@@ -127,5 +129,64 @@ export function Heading(props: { icon: ReactNode; children: ReactNode }) {
 			{props.icon}
 			{props.children}
 		</h3>
+	);
+}
+
+/**
+ * A row's books (CAR-377): a small chip per book other than This review
+ * (and other than `except`, the book the list is filtered to).
+ */
+export function BookChips(props: {
+	entry: GlossaryEntry;
+	except?: string | null;
+}) {
+	const books = otherBooks(props.entry).filter((b) => b.id !== props.except);
+	if (books.length === 0) return null;
+	return (
+		<span className="flex min-w-0 shrink items-center gap-1">
+			{books.map((b) => (
+				<span
+					key={b.id}
+					data-testid="glossary-row-book"
+					data-book={b.id}
+					className="flex min-w-0 items-center gap-0.5 rounded-full bg-overlay px-1.5 text-[11px] text-muted"
+				>
+					<BookIcon size={10} aria-hidden className="shrink-0" />
+					<span className="min-w-0 truncate">{b.name}</span>
+				</span>
+			))}
+		</span>
+	);
+}
+
+/**
+ * A name defined more than once in the review (a clash): how many
+ * definitions, the books of the hidden ones on hover.
+ */
+export function ClashCount(props: {
+	entry: GlossaryEntry;
+	hidden: readonly HiddenEntry[] | undefined;
+}) {
+	const behind = props.hidden?.filter((h) => h.behind === props.entry.id);
+	if (!behind || behind.length === 0) return null;
+	const where = behind
+		.map((h) => h.books.map((b) => b.name).join(" · "))
+		.join(", ");
+	const label = `Also in ${where}`;
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={label}
+					data-testid="glossary-clash"
+					tabIndex={-1}
+					className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-warn px-1 text-[10px] font-semibold text-warn tabular-nums"
+				>
+					{behind.length + 1}
+				</span>
+			)}
+		</Tooltip>
 	);
 }

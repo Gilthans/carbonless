@@ -80,15 +80,23 @@ export function AgentNotInComparison(props: {
 			)}
 		</section>
 	);
+	// Laid over the gap above the next card, taking no room (as
+	// NotInComparison's, beside its spinner): its going moves nothing
+	// (CAR-600).
 	const loading = props.pending && (props.waiting ?? 0) > 0 && (
 		<section
 			aria-label="Placing agent threads"
 			aria-busy="true"
-			data-testid="agent-placements-loading"
-			className="flex min-h-10 items-center gap-2 px-1"
+			className="relative m-0! h-0"
 		>
-			<SparkleFillIcon size={12} aria-hidden className="text-agent-ink" />
-			<Spinner label="Placing agent threads" size={12} />
+			<span
+				aria-busy="true"
+				data-testid="agent-placements-loading"
+				className="absolute -top-3 left-6 flex h-3 items-center gap-2"
+			>
+				<SparkleFillIcon size={12} aria-hidden className="text-agent-ink" />
+				<Spinner label="Placing agent threads" size={12} />
+			</span>
 		</section>
 	);
 	const list = props.threads.length > 0 && (

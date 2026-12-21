@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFakeAcp, writeAcpScenario } from "../../test/fake-acp/scenario";
 import { writeFileAtomic } from "../../test/fake-gh/atomic.mjs";
 import {
+	letThrough,
 	prView,
 	release,
 	reviewThread,
@@ -46,7 +47,9 @@ import type {
 	SessionInfo,
 } from "../shared/types";
 import { trackedRequests } from "./activity";
+import { agentsDir } from "./agent/checkout";
 import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { ACP_ON_FILE } from "./agent/join";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
@@ -102,6 +105,24 @@ describe("API", () => {
 	};
 	const post = (url: string, payload?: unknown) =>
 		inject(url, { method: "POST", payload: payload as object });
+	/**
+	 * POST threads, then a just-posted thread's full answer (CAR-603: the
+	 * post answers `pending` at once) as the page finds it.
+	 */
+	const postThread = async (
+		payload: { clientId: string } & Record<string, unknown>,
+	) => {
+		const res = await post("/api/threads", payload);
+		if (res.statusCode !== 200 || res.json().pending !== true) return res;
+		const found = await inject(
+			`/api/threads/started/${encodeURIComponent(payload.clientId)}`,
+		);
+		return {
+			statusCode: found.statusCode,
+			body: found.body,
+			json: () => found.json().answer,
+		};
+	};
 	/**
 	 * The page's first head check, which the open's read may answer
 	 * (HEAD_REUSE_MS): the checks after it ask GitHub.
@@ -424,6 +445,148 @@ describe("API", () => {
 		expect(bad.json().keys).toEqual([key, "k2"]);
 		const view: ReviewView = await get("/api/review");
 		expect(view.progress.clusters.reviewed).toBe(0);
+	});
+
+	describe("POST /review/layout (CAR-240)", () => {
+		/** a.txt's two clusters: lines 2 and 26, each a removed and an added line. */
+		const aRows = async () => {
+			const view: ReviewView = await get("/api/review");
+			const a = view.files.find((f) => f.path === "a.txt");
+			if (!a) throw new Error("no a.txt");
+			return { view, a };
+		};
+		/** The types of the events in the reviewer's progress ref (none: no ref). */
+		const progressTypes = async () => {
+			const info: SessionInfo = await get("/api/session");
+			const clone = clonePath(info.pr.owner, info.pr.repo);
+			const ref = execFileSync(
+				"git",
+				[
+					"for-each-ref",
+					"--format=%(refname)",
+					`refs/crb/reviews/${id}/reviewers/`,
+				],
+				{ cwd: clone, encoding: "utf8", env: testGitEnv() },
+			)
+				.split("\n")
+				.find((r) => r.endsWith("/progress"));
+			if (!ref) return [];
+			return (await new RefStore(clone).readEvents(ref)).map((e) => e.type);
+		};
+
+		it("splits a cluster: the view has the layout and one more cluster; marks untouched", async () => {
+			const { view } = await aRows();
+			const total = view.progress.clusters.total;
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			const after: ReviewView = res.json();
+			expect(after.patchset).toBe(1);
+			expect(after.files.find((f) => f.path === "a.txt")?.layout).toEqual({
+				cuts: expect.arrayContaining([{ o: null, n: 2, by: "h" }]),
+				joins: [],
+			});
+			expect(after.progress.clusters.total).toBe(total + 1);
+			expect(after.progress.clusters.reviewed).toBe(0);
+			expect((await get("/api/review")).progress.clusters.total).toBe(
+				total + 1,
+			);
+		});
+
+		it("400 refused naming ids, writing nothing", async () => {
+			const { view } = await aRows();
+			const res = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "merge", ids: ["o2", "o999"] },
+			});
+			expect(res.statusCode).toBe(400);
+			expect(res.json()).toMatchObject({
+				error: expect.stringContaining("o999"),
+				reason: expect.stringContaining("o999"),
+				ids: ["o999"],
+			});
+			const unknown = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "nope.txt",
+				edit: { op: "reset" },
+			});
+			expect(unknown.statusCode).toBe(400);
+			expect(unknown.json().reason).toBeTruthy();
+			// Nothing started: no patch set, no layout in the progress ref.
+			const types = await progressTypes();
+			expect(types).not.toContain("patchset-started");
+			expect(types).not.toContain("cluster-layout");
+			expect((await get("/api/session")).patchset).toBeNull();
+		});
+
+		it("409 stale on a revision the session isn't on", async () => {
+			const res = await post("/api/review/layout", {
+				revision: "f".repeat(64),
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(res.statusCode).toBe(409);
+			expect(res.json()).toEqual({ error: "stale" });
+		});
+
+		const row = (r: unknown) => ({
+			revision: "x",
+			path: "a.txt",
+			edit: { op: "split", from: r, to: ["n", 2] },
+		});
+		it.each([
+			["no body", undefined],
+			["no revision", { path: "a.txt", edit: { op: "reset" } }],
+			["no path", { revision: "x", edit: { op: "reset" } }],
+			["path not a string", { revision: "x", path: 5, edit: { op: "reset" } }],
+			[
+				"path over 4096",
+				{ revision: "x", path: "p".repeat(4097), edit: { op: "reset" } },
+			],
+			["no edit", { revision: "x", path: "a.txt" }],
+			["unknown op", { revision: "x", path: "a.txt", edit: { op: "undo" } }],
+			["a row not an array", row("n2")],
+			["a row of three", row(["n", 2, 3])],
+			["a row's side", row(["x", 2])],
+			["a row's line a fraction", row(["n", 1.5])],
+			["a row's line a string", row(["n", "2"])],
+			["a row's line zero", row(["n", 0])],
+			[
+				"ids not an array",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: "o2" } },
+			],
+			[
+				"an id not a string",
+				{ revision: "x", path: "a.txt", edit: { op: "merge", ids: [2, 3] } },
+			],
+			[
+				"an id over 100",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: { op: "merge", ids: ["o2", "o".repeat(101)] },
+				},
+			],
+			[
+				"over 2000 ids",
+				{
+					revision: "x",
+					path: "a.txt",
+					edit: {
+						op: "merge",
+						ids: Array.from({ length: 2001 }, (_, i) => `n${i + 1}`),
+					},
+				},
+			],
+		])("400 on a bad body (%s)", async (_, body) => {
+			const res = await post("/api/review/layout", body);
+			expect(res.statusCode).toBe(400);
+			expect(res.json().error).toBeTruthy();
+		});
 	});
 
 	it("records part of a cluster reviewed: the cluster stays unreviewed with those lines", async () => {
@@ -1012,7 +1175,8 @@ describe("API", () => {
 			});
 			await get("/api/overview?maxAge=0");
 		};
-		const start = (payload: unknown) => post("/api/threads", payload);
+		const start = (payload: unknown) =>
+			postThread(payload as { clientId: string } & Record<string, unknown>);
 		const ok = () => ({
 			clientId: "n1",
 			body: "Why?",
@@ -1025,6 +1189,28 @@ describe("API", () => {
 			line: 2,
 			startCol: 1,
 			endCol: 4,
+		});
+
+		it("GET threads/started/:clientId finds the thread a post under that id started (an id with . and :), null for none, 400 for a bad id; it never posts (CAR-502)", async () => {
+			await setup();
+			const clientId = "ag.T1.M1:0";
+			const res = await start({ ...ok(), clientId });
+			expect(res.statusCode, res.body).toBe(200);
+			const started = (id: string) =>
+				inject(`/api/threads/started/${encodeURIComponent(id)}`);
+			const found = await started(clientId);
+			expect(found.statusCode, found.body).toBe(200);
+			expect(found.json().answer.thread.id).toBe(res.json().thread.id);
+			const none = await started("ag.T1.M1:1");
+			expect(none.statusCode, none.body).toBe(200);
+			expect(none.json()).toEqual({ answer: null });
+			expect((await started("no spaces")).statusCode).toBe(400);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
 		});
 
 		it("200: the new thread with its span, and its comments; the overview says LEFT lines take comments", async () => {
@@ -1490,19 +1676,19 @@ describe("API", () => {
 					(t) => [t.id, t.anchor],
 				);
 			// Refused (the PR moved on): no link.
-			const stale = await post("/api/threads", {
+			const stale = await postThread({
 				...comment,
 				clientId: "n0",
 				commit: "f".repeat(40),
 			});
 			expect(stale.statusCode).toBe(409);
 			expect(await anchorNow()).toEqual([[opened.id, span()]]);
-			const bad = await post("/api/threads", {
+			const bad = await postThread({
 				...comment,
 				agentThread: "NOT-A-ULID",
 			});
 			expect(bad.statusCode).toBe(400);
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(200);
 			expect(res.json()).toMatchObject({
 				thread: { id: "T12-0" },
@@ -1514,7 +1700,7 @@ describe("API", () => {
 			];
 			expect(await anchorNow()).toEqual([linked]);
 			// A resend finds the thread posted and links nothing new.
-			const again = await post("/api/threads", { ...comment, retry: true });
+			const again = await postThread({ ...comment, retry: true });
 			expect(again.statusCode, again.body).toBe(200);
 			expect(again.json().agentThread).toBe(opened.id);
 			expect(await anchorNow()).toEqual([linked]);
@@ -1526,6 +1712,167 @@ describe("API", () => {
 			});
 			expect(there.statusCode).toBe(409);
 			expect(there.json()).toMatchObject({ thread: opened.id });
+		});
+
+		it("POST threads answers once GitHub took the comment, its thread's id read after (held): the conversation joins once it's in, a reload's reads wait for it (CAR-603)", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+			});
+			const { readId } = await get("/api/overview?maxAge=0");
+			await get(`/api/threads?read=${readId}&stage=summary`);
+			const opened: AgentThread = (await ask()).json();
+			const path = process.env.CRB_FAKE_GH ?? "";
+			// GitHub's GraphQL list of threads (where the new one's id is) held.
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			writeFileAtomic(path, JSON.stringify({ ...s, hold: ["threads"] }));
+			const comment = {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			};
+			const res = await post("/api/threads", comment);
+			expect(res.statusCode, res.body).toBe(200);
+			// GitHub's answer to the post: the comment, its thread a stand-in.
+			expect(res.json()).toMatchObject({
+				pending: true,
+				thread: {
+					id: "posted:n1",
+					path: "a.txt",
+					line: 2,
+					body: "Why a lock?",
+					resolved: false,
+				},
+				comments: {
+					threadId: "posted:n1",
+					comments: [{ body: "Why a lock?" }],
+				},
+				url: expect.stringMatching(/#discussion_r\d+$/),
+			});
+			expect(res.json()).not.toHaveProperty("agentThread");
+			// Asked while held: each waits, none answers yet.
+			let found: { statusCode: number; json: () => unknown } | null = null;
+			const finding = inject("/api/threads/started/n1").then((r) => {
+				found = r;
+				return r;
+			});
+			let listed = false;
+			const threads = inject(`/api/threads?read=${readId}&stage=summary`).then(
+				(r) => {
+					listed = true;
+					return r;
+				},
+			);
+			let read = false;
+			const agentRead = inject("/api/agent/threads").then((r) => {
+				read = true;
+				return r;
+			});
+			// A resend while it's being found answers with it, posting nothing.
+			const resend = post("/api/threads", { ...comment, retry: true });
+			await vi.waitFor(() =>
+				expect(pr.ghLog()).toMatch(/reviewThreads\(last:/),
+			);
+			expect(found).toBeNull();
+			expect(listed).toBe(false);
+			expect(read).toBe(false);
+			release(path, "threads");
+			const answer = (await finding).json() as {
+				answer: { thread: { id: string }; agentThread?: string };
+			};
+			expect(answer.answer).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect((await resend).json()).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect(
+				((await threads).json() as { threads: { id: string }[] }).threads.map(
+					(t) => t.id,
+				),
+			).toEqual(["T12-0"]);
+			expect(
+				((await agentRead).json() as { threads: AgentThread[] }).threads.map(
+					(t) => t.anchor,
+				),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
+		});
+
+		it("the background read of a just-posted thread's id fails: the find answers it unlinked, and a resend with the conversation (the page's) links it, posting nothing (CAR-603)", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+				failGraphql: "reviewThreads(last:",
+			});
+			await get("/api/overview?maxAge=0");
+			const opened: AgentThread = (await ask()).json();
+			const comment = {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			};
+			const res = await post("/api/threads", comment);
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.json().pending).toBe(true);
+			// The id read fails: so does a find meanwhile (a 5xx, asked again).
+			const failed = await inject("/api/threads/started/n1");
+			expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+			const path = process.env.CRB_FAKE_GH ?? "";
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			delete s.failGraphql;
+			writeFileAtomic(path, JSON.stringify(s));
+			// Found now, but the find never links.
+			const found = await inject("/api/threads/started/n1");
+			expect(found.json().answer.thread.id).toBe("T12-0");
+			expect(found.json().answer).not.toHaveProperty("agentThread");
+			// The page's resend: the post found, the conversation linked.
+			const again = await post("/api/threads", { ...comment, retry: true });
+			expect(again.statusCode, again.body).toBe(200);
+			expect(again.json()).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect(
+				((await get("/api/agent/threads")).threads as AgentThread[]).map(
+					(t) => t.anchor,
+				),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
 		});
 
 		it("POST threads whose link fails: GitHub keeps the thread (200), the conversation stays where it was, the answer says why", async () => {
@@ -1552,7 +1899,7 @@ describe("API", () => {
 				agentThread: opened.id,
 			};
 			// Another span than the conversation's (a whole-file comment).
-			const other = await post("/api/threads", {
+			const other = await postThread({
 				...base,
 				clientId: "n1",
 				subject: "file",
@@ -1566,10 +1913,10 @@ describe("API", () => {
 			expect(await anchors()).toEqual([span()]);
 			// Moved already: a second thread from it can't take it.
 			const line = { ...base, subject: "line", side: "RIGHT", line: 2 };
-			const first = await post("/api/threads", { ...line, clientId: "n2" });
+			const first = await postThread({ ...line, clientId: "n2" });
 			expect(first.json().agentThread).toBe(opened.id);
 			const firstId = first.json().thread.id;
-			const second = await post("/api/threads", { ...line, clientId: "n3" });
+			const second = await postThread({ ...line, clientId: "n3" });
 			expect(second.statusCode, second.body).toBe(200);
 			expect(second.json().agentLinkProblem).toEqual({
 				thread: opened.id,
@@ -1698,7 +2045,7 @@ describe("API", () => {
 
 		it("POST threads from a conversation on an earlier patch set's line: posted on that patch set's commit as a direct comment there is (its checks), the conversation joins it (CAR-264)", async () => {
 			const { h1, opened, comment } = await earlierConversation();
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(200);
 			expect(res.json().agentThread).toBe(opened.id);
 			// On PS1's commit, its RIGHT line, as an earlier comment: the
@@ -1723,7 +2070,7 @@ describe("API", () => {
 			forcePush();
 			const before = storedThreads().length;
 			const sent = commentPosts().length;
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(400);
 			expect(res.json().error).toMatch(/no longer in the PR/);
 			expect(commentPosts()).toHaveLength(sent);
@@ -1738,7 +2085,7 @@ describe("API", () => {
 			editScenario((s) => {
 				s.hold = ["comment"];
 			});
-			const out = post("/api/threads", comment);
+			const out = postThread(comment);
 			// The post is out (held at GitHub): the PR is force-pushed meanwhile.
 			await vi.waitFor(() => expect(commentPosts()).toHaveLength(1), {
 				timeout: 10_000,
@@ -2698,6 +3045,334 @@ describe("API", () => {
 		});
 	});
 
+	describe("the agent while its review reopens (CAR-593)", () => {
+		let fake: ReturnType<typeof useFakeAcp>;
+		beforeEach(() => {
+			fake = useFakeAcp(pr.repo.path, {
+				agent: { name: "fake-acp", version: "1.0.0" },
+				answers: [{ text: "Two writers race." }],
+			});
+			setServerMcp({ url: `http://${host}/mcp`, key: null });
+		});
+		afterEach(async () => {
+			await registry.closeAll();
+			fake.restore();
+			setServerMcp(null);
+		});
+		/** As a restart does: the next request reopens the review, its PR read held. */
+		const reopenHeld = async () => {
+			await registry.reset();
+			pr.scenario({ hold: ["prView"] });
+			let done = false;
+			const session = inject("/api/session").then((res) => {
+				done = true;
+				return res;
+			});
+			return { session, done: () => done };
+		};
+		const releaseOpen = () => release(process.env.CRB_FAKE_GH ?? "", "prView");
+
+		it("an agent at rest: its status answers at once, as the session does once open", async () => {
+			// A question waiting (nothing spawns it), so the count and the
+			// threads' rev say something.
+			const asked = await post("/api/agent/threads", {
+				clientId: "q1",
+				text: "Why?",
+				span: {
+					subject: "line",
+					path: "a.txt",
+					commit: pr.head(),
+					side: "RIGHT",
+					line: 2,
+					startSide: "RIGHT",
+					startLine: 2,
+				},
+			});
+			expect(asked.statusCode, asked.body).toBe(200);
+			const before: AgentStatus = await get("/api/agent");
+			expect(before).toMatchObject({
+				state: "off",
+				configured: true,
+				waiting: 1,
+				threadsRev: expect.stringMatching(/^[0-9a-f]{40}$/),
+			});
+			const open = await reopenHeld();
+			let during: AgentStatus;
+			try {
+				during = await get("/api/agent");
+				// Answered while the open still waits for GitHub.
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			expect((await open.session).statusCode).toBe(200);
+			const after: AgentStatus = await get("/api/agent");
+			// The same answer (`since` is when each was made).
+			const { since: _d, ...sameDuring } = during;
+			const { since: _a, ...sameAfter } = after;
+			const { since: _b, ...sameBefore } = before;
+			expect(sameDuring).toEqual(sameAfter);
+			expect(sameAfter).toEqual(sameBefore);
+		});
+
+		it("an agent to start (its spawn flag set): its status waits for the open", async () => {
+			const open = await reopenHeld();
+			const dir = join(agentsDir(), id);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, ACP_ON_FILE), new Date().toISOString());
+			let agentDone = false;
+			let status: Promise<{ statusCode: number; json: () => AgentStatus }>;
+			try {
+				status = inject("/api/agent").then((res) => {
+					agentDone = true;
+					return res;
+				});
+				// A reopen read asked after it answers; the status still waits.
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(agentDone).toBe(false);
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			const res = await status;
+			expect(res.statusCode).toBe(200);
+			expect(res.json()).toMatchObject({ spawned: true, configured: true });
+			expect((await open.session).statusCode).toBe(200);
+		});
+	});
+
+	describe("the head check of a review closed as idle (CAR-593)", () => {
+		let now = 1_000_000;
+		/** A registry whose clock the test moves: its idle close is the test's to make. */
+		const useRegistry = async (closedHeads?: number) => {
+			await app.close();
+			await registry.closeAll();
+			now = 1_000_000;
+			registry = new SessionRegistry({
+				idleMs: 60_000,
+				now: () => now,
+				...(closedHeads === undefined ? {} : { closedHeads }),
+			});
+			({ id } = await registry.open({ pr: pr.arg }));
+			app = await buildApp(registry, { accessKey: null });
+			await app.listen({ port: 0, host: "127.0.0.1" });
+			const address = app.server.address();
+			if (!address || typeof address === "string") throw new Error("no port");
+			host = `127.0.0.1:${address.port}`;
+			await firstHeadCheck();
+		};
+		/**
+		 * Its commit count in, then 30 idle minutes (here, 61 s). A count
+		 * still being made keeps nothing: that answer needs the session.
+		 */
+		const idleClose = async () => {
+			await expect
+				.poll(async () => {
+					const info: SessionInfo = await get("/api/session");
+					return [
+						info.snapshotCommits,
+						...info.patchsets.map((p) => p.commits),
+					].includes(null);
+				})
+				.toBe(false);
+			now += 61_000;
+			await registry.sweep();
+			expect(registry.peek(id)).toBeUndefined();
+		};
+		/** The PR as GitHub answers it now, with `over` on its view. */
+		const ghView = (over: Record<string, unknown>) =>
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({
+							headRefOid: pr.head(),
+							baseRefName: "main",
+							...over,
+						}),
+					},
+				},
+			});
+		beforeEach(async () => {
+			await useRegistry();
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("answers from GitHub's PR read, without reopening it; a moved head reopens it", async () => {
+			const opens = vi.spyOn(Session, "open");
+			const info: SessionInfo = await get("/api/head");
+			expect(info).toMatchObject({
+				currentHead: pr.head(),
+				snapshotHead: pr.head(),
+				headMoved: false,
+				head: { oid: pr.head(), commits: 0 },
+			});
+			expect(opens).not.toHaveBeenCalled();
+			expect(registry.peek(id)).toBeUndefined();
+			// Again: still no open (nor a use that would keep one).
+			expect(await get("/api/head")).toEqual(info);
+			expect(opens).not.toHaveBeenCalled();
+			// A new head needs its fetch: the check opens the review.
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			const moved: SessionInfo = await get("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+			// No patch set started: the reopened review is on the new head.
+			expect(moved).toMatchObject({
+				currentHead: newHead,
+				snapshotHead: newHead,
+			});
+			expect(registry.peek(id)).toBeDefined();
+		});
+
+		it("answers while a reopen of it is held, without waiting for it", async () => {
+			let release = () => {};
+			const gate = new Promise<void>((done) => {
+				release = done;
+			});
+			const open = Session.open.bind(Session);
+			const opens = vi
+				.spyOn(Session, "open")
+				.mockImplementation(async (...args) => {
+					await gate;
+					return open(...args);
+				});
+			let sessionDone = false;
+			let session: Promise<{ statusCode: number }> | null = null;
+			try {
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				await expect.poll(() => opens.mock.calls.length).toBe(1);
+				const info: SessionInfo = await get("/api/head");
+				expect(info).toMatchObject({
+					currentHead: pr.head(),
+					headMoved: false,
+				});
+				expect(sessionDone).toBe(false);
+				// Only the held reopen: the check started none.
+				expect(opens).toHaveBeenCalledTimes(1);
+			} finally {
+				release();
+			}
+			expect((await session)?.statusCode).toBe(200);
+		});
+
+		// Each fact the kept answer stands on: one that moved opens the
+		// review (its merge base, commits or ended banner need the session).
+		it.each<[string, () => Record<string, unknown>]>([
+			["a base retarget", () => ({ baseRefName: "release" })],
+			[
+				"a base oid moved under the same name",
+				() => ({ baseRefOid: pr.mergeBase }),
+			],
+			["merged", () => ({ state: "MERGED", mergedAt: "2026-01-06T10:00:00Z" })],
+			["closed", () => ({ state: "CLOSED", closedAt: "2026-01-06T10:00:00Z" })],
+		])("%s opens it", async (_what, over) => {
+			ghView(over());
+			const opens = vi.spyOn(Session, "open");
+			await inject("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("an ended PR closed again at another time opens it", async () => {
+			// A patch set started: an ended review keeps it (an unstarted one
+			// reopens as it ended, so keeps nothing).
+			const [key = ""] = keys(await get("/api/review"));
+			const marked = await post("/api/review/states", {
+				revision: await revision(),
+				changes: [{ key, state: "reviewed" }],
+			});
+			expect(marked.statusCode, marked.body).toBe(200);
+			// The reopen's own check (the open's read answers it).
+			await firstHeadCheck();
+			ghView({ state: "CLOSED", closedAt: "2026-01-06T10:00:00Z" });
+			expect((await get("/api/head")).ended).toMatchObject({
+				at: "2026-01-06T10:00:00Z",
+			});
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+			const opens = vi.spyOn(Session, "open");
+			await get("/api/head");
+			expect(opens).not.toHaveBeenCalled();
+			// Reopened and closed again on the same head: only the time moved.
+			ghView({ state: "CLOSED", closedAt: "2026-01-08T10:00:00Z" });
+			expect((await get("/api/head")).ended).toMatchObject({
+				at: "2026-01-08T10:00:00Z",
+			});
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("an unstarted review whose head moved while open opens on its next check", async () => {
+			// Open again, on this head; the PR moves on; the open session's
+			// check sees it (it never moves an open snapshot).
+			await get("/api/session");
+			await firstHeadCheck();
+			const oldHead = pr.head();
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			expect(await get("/api/head")).toMatchObject({
+				snapshotHead: oldHead,
+				currentHead: newHead,
+				headMoved: true,
+				head: { oid: newHead },
+			});
+			await idleClose();
+			// A reopen lands on the new head: answering the old snapshot would
+			// leave the page's marks refused as stale.
+			const opens = vi.spyOn(Session, "open");
+			expect(await get("/api/head")).toMatchObject({
+				snapshotHead: newHead,
+				headMoved: false,
+			});
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("a check whose read lands after the review opened answers from the session", async () => {
+			pr.scenario({ hold: ["prView"] });
+			const views = () => (pr.ghLog().match(/^pr view /gm) ?? []).length;
+			const before = views();
+			let check: Promise<{ statusCode: number; json: () => SessionInfo }>;
+			try {
+				check = inject("/api/head");
+				await expect.poll(views).toBeGreaterThan(before);
+				// The reviewer acts meanwhile: the review opens (its own reads
+				// go through) and a mark starts patch set 1.
+				letThrough(process.env.CRB_FAKE_GH ?? "", "prView");
+				const [key = ""] = keys(await get("/api/review"));
+				const marked = await post("/api/review/states", {
+					revision: await revision(),
+					changes: [{ key, state: "reviewed" }],
+				});
+				expect(marked.statusCode, marked.body).toBe(200);
+			} finally {
+				release(process.env.CRB_FAKE_GH ?? "", "prView");
+			}
+			const res = await check;
+			expect(res.statusCode).toBe(200);
+			// Never the closed-time info (no patch set): it would undo the mark's.
+			expect(res.json().patchset).toBe(1);
+		});
+
+		it("keeps none past its cap, and none after a reset or closeAll", async () => {
+			await registry.reset();
+			expect(registry.hasClosedHead(id)).toBe(false);
+			const opens = vi.spyOn(Session, "open");
+			await get("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+			await registry.closeAll();
+			expect(registry.hasClosedHead(id)).toBe(false);
+			// A cap of 0: the oldest close (this one) goes at once.
+			await useRegistry(0);
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(false);
+		});
+	});
+
 	describe("the verdict", () => {
 		const setup = async (
 			over: Partial<Scenario> = {},
@@ -2745,6 +3420,73 @@ describe("API", () => {
 			}
 			await setup({ failGraphql: "mergeStateStatus" });
 			expect((await inject("/api/verdict?maxAge=0")).statusCode).toBe(502);
+		});
+
+		it("a reopening review answers its merge, verdict facts and glossary without its open; what changed since your verdict waits for it (CAR-546)", async () => {
+			await setup();
+			// As a restart does: the next request reopens the review, and its
+			// PR read is held, so the open waits.
+			await registry.reset();
+			await setup({ hold: ["prView"] });
+			let session: Promise<{ statusCode: number }> | null = null;
+			let withVerdict: Promise<{
+				statusCode: number;
+				json: () => unknown;
+			}> | null = null;
+			let sessionDone = false;
+			let verdictDone = false;
+			try {
+				// No verdict of yours: GitHub's facts at once, nothing since.
+				expect(await get("/api/verdict")).toMatchObject({
+					mergeStateStatus: "BLOCKED",
+					yourVerdict: null,
+					since: null,
+				});
+				expect((await get("/api/merge")).error).toBeUndefined();
+				expect(await get("/api/glossary")).toBeTruthy();
+				// A route without the option waits for the open.
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				// Your approval: what changed since it needs the open's patch sets.
+				await setup({ hold: ["prView"] }, {}, [
+					{
+						author: { login: "Octo_Cat" },
+						state: "APPROVED",
+						submittedAt: "2026-01-01T00:00:00Z",
+						body: "",
+						commit: { oid: pr.head() },
+					},
+				]);
+				const verdictReads = () =>
+					(pr.ghLog().match(/mergeStateStatus reviewDecision/g) ?? []).length;
+				const before = verdictReads();
+				withVerdict = inject("/api/verdict").then((res) => {
+					verdictDone = true;
+					return res;
+				});
+				// GitHub's part is read; the answer still waits for the open.
+				await expect.poll(verdictReads).toBeGreaterThan(before);
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(sessionDone).toBe(false);
+				expect(verdictDone).toBe(false);
+			} finally {
+				release(process.env.CRB_FAKE_GH ?? "", "prView");
+			}
+			expect((await session)?.statusCode).toBe(200);
+			const answered = await withVerdict;
+			expect(answered?.statusCode).toBe(200);
+			expect(answered?.json()).toMatchObject({
+				yourVerdict: { state: "APPROVED" },
+			});
+			// An unknown review: no reads to answer from, the open's 404.
+			const unknown = await app.inject({
+				method: "GET",
+				url: "/api/r/00000000000000000000000000/verdict",
+				headers: { host },
+			});
+			expect(unknown.statusCode).toBe(404);
 		});
 
 		it("POST 200: the review as GitHub recorded it, without the marker", async () => {
@@ -3336,15 +4078,13 @@ describe("API", () => {
 					},
 				},
 			});
-			// Asked another way than the open review was: read anew.
+			// Asked another way than the open review was: read anew. Merged,
+			// it opens all the same (CAR-527).
 			const merged = await post("/api/reviews", {
 				pr: "https://github.com/acme/widget/pull/12",
 			});
-			expect(merged.statusCode, merged.body).toBe(409);
-			expect(merged.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(merged.statusCode, merged.body).toBe(200);
+			expect(merged.json().id).toBe(id);
 		});
 
 		it("serves two reviews on one app, each by its id", async () => {
@@ -3369,7 +4109,7 @@ describe("API", () => {
 			expect(theirs.pinnedHead).toBe(pr.head());
 		});
 
-		it("a review its PR now refuses, reopened by id, is a 409 saying why", async () => {
+		it("a review whose PR merged since, reopened by id, opens with its ended state (CAR-527)", async () => {
 			await app.close();
 			await registry.closeAll();
 			pr.scenario({
@@ -3390,11 +4130,8 @@ describe("API", () => {
 			if (!address || typeof address === "string") throw new Error("no port");
 			host = `127.0.0.1:${address.port}`;
 			const res = await inject(r("/api/session"));
-			expect(res.statusCode).toBe(409);
-			expect(res.json()).toEqual({
-				code: "refused",
-				error: "PR acme/widget#12 is already merged; nothing to review",
-			});
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.json().ended).toMatchObject({ state: "MERGED" });
 		});
 
 		it("refuses what another site's page sets off: /pr/..., /api/reviews and a review's writes", async () => {
@@ -3484,6 +4221,47 @@ describe("API", () => {
 			const pinned = await inject(`/pr/acme/widget/12?head=${pr.head()}`);
 			expect(pinned.statusCode).toBe(302);
 			expect(pinned.headers.location).not.toBe(`/r/${id}`);
+		});
+
+		it("every authorized API answer names the page build it serves now; none without a built page (CAR-544)", async () => {
+			const web = mkdtempSync(join(tmpdir(), "crb-web-"));
+			const page = (entry: string) =>
+				writeFileSync(
+					join(web, "index.html"),
+					`<html><head></head><body><script type="module" crossorigin src="${entry}"></script></body></html>`,
+				);
+			page("/assets/index-Ab12.js");
+			const built = await buildApp(registry, {
+				webRoot: web,
+				accessKey: "k3y",
+			});
+			const unbuilt = await buildApp(registry, { accessKey: "k3y" });
+			try {
+				for (const url of ["/api/version?key=k3y", "/api/nope?key=k3y"]) {
+					const res = await built.inject({ url });
+					expect(res.headers["x-crb-page"], url).toBe("/assets/index-Ab12.js");
+				}
+				// Not to whoever lacks the key.
+				const refused = await built.inject({ url: "/api/version" });
+				expect([401, 403]).toContain(refused.statusCode);
+				expect(refused.headers["x-crb-page"]).toBeUndefined();
+				// The page itself carries none: it names its build in its script.
+				const html = await built.inject({ url: "/?key=k3y" });
+				expect(html.headers["x-crb-page"]).toBeUndefined();
+				// The dist rebuilt under the running server: the page it serves now.
+				page("/assets/index-NewBuild99.js");
+				const rebuilt = await built.inject({ url: "/api/version?key=k3y" });
+				expect(rebuilt.headers["x-crb-page"]).toBe(
+					"/assets/index-NewBuild99.js",
+				);
+				const res = await unbuilt.inject({ url: "/api/version?key=k3y" });
+				expect(res.statusCode).toBe(200);
+				expect(res.headers["x-crb-page"]).toBeUndefined();
+			} finally {
+				await built.close();
+				await unbuilt.close();
+				rmSync(web, { recursive: true, force: true });
+			}
 		});
 
 		it("GET /pr/... with the web UI answers the page at once; the page opens the review", async () => {
@@ -3594,6 +4372,26 @@ describe("API", () => {
 				(await inject(`/api/rereview?from=9&head=${newHead}`)).statusCode,
 			).toBe(404);
 			expect((await inject("/api/rereview?from=1&to=9")).statusCode).toBe(404);
+		});
+
+		it("POST /review/layout on the viewed head starts PS2; on PS1 is 409 stale (CAR-240)", async () => {
+			const { ps1, newHead } = await setup();
+			await answered(1, newHead);
+			const view: ReviewView = await get(`/api/review?head=${newHead}`);
+			const started = await post("/api/review/layout", {
+				revision: view.revision,
+				path: "a.txt",
+				edit: { op: "split", from: ["o", 2], to: ["o", 2] },
+			});
+			expect(started.statusCode, started.body).toBe(200);
+			expect((started.json() as ReviewView).patchset).toBe(2);
+			const stale = await post("/api/review/layout", {
+				revision: ps1.revision,
+				path: "a.txt",
+				edit: { op: "reset" },
+			});
+			expect(stale.statusCode).toBe(409);
+			expect(stale.json()).toEqual({ error: "stale" });
 		});
 
 		it("GET /review?head= views the head; ?patchset= an earlier one read-only; hunks?from= the since view; writes against PS1 are 409 stale", async () => {
@@ -5457,10 +6255,15 @@ describe("tree route (CAR-268)", () => {
 
 describe("blob route streams (CAR-189)", () => {
 	const SIZE = 4_000_000;
+	// Binary to git, as a real PNG is (its IHDR length starts with NULs):
+	// filled with text bytes, git diffed the images as text, and the
+	// session's background headings run (snapshot.ts) read all of them
+	// into one ~30 MB buffer, sometimes while a test below measured
+	// buffers (CAR-522).
 	const sized = (n: number) =>
 		Buffer.concat([
 			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-			Buffer.alloc(n - 8, 9),
+			Buffer.alloc(n - 8, 0),
 		]);
 	const big = sized(SIZE);
 	// Well past what the socket buffers (loopback autotunes to ~6 MB) can

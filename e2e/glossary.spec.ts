@@ -12,7 +12,7 @@ import {
 	tapHeight,
 	tapWidth,
 } from "./files-ui";
-import { installClock, type PrOptions } from "./fixtures";
+import { expandFile, installClock, type PrOptions } from "./fixtures";
 
 /*
  * The reviewer's personal glossary (CAR-335,
@@ -45,7 +45,7 @@ const fixture: PrOptions = {
 /** New line numbers of ADDED's lines. */
 const LINE = (i: number) => BASE.length + 1 + i;
 
-type Seed = Omit<GlossaryEntry, "id" | "by"> & { id?: string };
+type Seed = Omit<GlossaryEntry, "id" | "by" | "books"> & { id?: string };
 const SEED: Seed[] = [
 	{
 		term: "EnrichmentWorker",
@@ -125,11 +125,8 @@ async function openWorker(page: Page, url: string) {
 
 /** The file's section with its lines shown: opened when it came collapsed. */
 async function expanded(section: Locator, wait = {}) {
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const line = section.getByTestId("diff-line").first();
-	// Collapsed or open: known only once the section has drawn one of them.
-	await expect(expand.or(line).first()).toBeVisible(wait);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, wait);
 	await expect(line).toBeVisible(wait);
 	return section;
 }
@@ -928,10 +925,8 @@ async function openDoc(page: Page, url: string, wait = {}) {
 
 async function renderedDoc(page: Page, wait = {}) {
 	const section = fileSection(page, DOC);
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const doc = section.getByTestId("md-doc");
-	await expect(expand.or(doc).first()).toBeVisible(wait);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, wait);
 	await expect(doc).toBeVisible(wait);
 	return section;
 }
@@ -1178,7 +1173,8 @@ test("in the since view a definition's file link keeps the since comparison", as
 	await expect(target).toHaveAttribute("data-landed");
 	await expect(target).toBeInViewport();
 	await expect(page).toHaveURL(new RegExp(`head=${head}`));
-	await expect(page).not.toHaveURL(/path=/);
+	// The address keeps the file landed on (CAR-449).
+	await expect(page).toHaveURL(/[?&]path=/);
 });
 
 test("a file link in the panel's entry: on a wide desktop the panel stays beside the file; over the page (a phone, a narrow desktop) it gives way", async ({

@@ -6,7 +6,8 @@
  * A unit is a `<tbody>` of the diff that shows a change: a changed row
  * (added, removed, whitespace-only, a side-by-side pair), a collapsed
  * whitespace-only cluster, or a file-level cluster's row (it has the
- * controls). Each unit must have exactly one reviewed checkbox and one
+ * controls). The `<tbody>`s of one layout cluster (`data-layout`, CAR-240:
+ * its segments, its box on the first) are one unit. Each unit must have exactly one reviewed checkbox and one
  * cross-off button of its own, enabled (except on an earlier patch set,
  * read-only by design), and using them must change that unit's state and
  * no other's (checked by the callers, which can click).
@@ -18,8 +19,16 @@
  * microtask loop no timeout can end.
  */
 
-/** "mixed": partly reviewed (an indeterminate box that isn't a cross-off). */
-export type UnitState = "reviewed" | "crossed-off" | "mixed" | "unreviewed";
+/**
+ * "mixed": partly reviewed (an indeterminate box that isn't a cross-off);
+ * "partly-crossed": partly crossed off (its box crosses off the rest).
+ */
+export type UnitState =
+	| "reviewed"
+	| "crossed-off"
+	| "mixed"
+	| "partly-crossed"
+	| "unreviewed";
 
 export interface UnitReport {
 	/** Its place among the units, top down. */
@@ -34,9 +43,14 @@ export interface UnitReport {
 	 * page: `root.locator("tbody").nth(body)` (e2e/fixtures.ts).
 	 */
 	body: number;
+	/**
+	 * Every `<tbody>` of it (by its place, as `body`): more than one for a
+	 * layout cluster drawn in segments.
+	 */
+	bodies: number[];
 	/** What it shows: its first changed line's code, else its text. */
 	label: string;
-	/** Reviewed checkboxes ("Mark cluster reviewed" / "Undo cross-off"). */
+	/** Reviewed checkboxes ("Mark cluster reviewed" / "Undo cross-off" / "Cross off the rest"). */
 	boxes: number;
 	/** Cross-off buttons. */
 	crosses: number;
@@ -54,17 +68,27 @@ export interface UnitReport {
 /** The diff's units under `root`, top down. Reads the DOM, never writes it. */
 export function collectUnits(root: Element): UnitReport[] {
 	const BOX =
-		'input[type="checkbox"][aria-label="Mark cluster reviewed"], input[type="checkbox"][aria-label="Undo cross-off"]';
+		'input[type="checkbox"][aria-label="Mark cluster reviewed"], input[type="checkbox"][aria-label="Undo cross-off"], input[type="checkbox"][aria-label="Cross off the rest"]';
 	const CROSS = 'button[aria-label="Cross off cluster"]';
 	const CHANGED =
 		'tr[data-testid="diff-line"]:not([data-kind="context"]), tr[data-testid="ws-cluster"]';
 	const units: UnitReport[] = [];
+	const byLayout = new Map<string, UnitReport>();
 	const bodies = Array.from(root.querySelectorAll("tbody"));
 	for (const [at, body] of bodies.entries()) {
 		const changed = body.querySelector(CHANGED);
 		const boxes = Array.from(body.querySelectorAll<HTMLInputElement>(BOX));
 		const crosses = Array.from(body.querySelectorAll<HTMLButtonElement>(CROSS));
 		if (!changed && boxes.length === 0 && crosses.length === 0) continue;
+		// Another segment of a layout cluster already met: the same unit.
+		const layout = body.getAttribute("data-layout");
+		const met = layout === null ? undefined : byLayout.get(layout);
+		if (met) {
+			met.bodies.push(at);
+			met.boxes += boxes.length;
+			met.crosses += crosses.length;
+			continue;
+		}
 		const index = units.length;
 		const box = boxes[0];
 		const cross = crosses[0];
@@ -80,10 +104,11 @@ export function collectUnits(root: Element): UnitReport[] {
 					.join(" | ")
 			: "";
 		const label = (code || body.textContent || "").trim().slice(0, 80);
-		units.push({
+		const unit: UnitReport = {
 			index,
 			el: body,
 			body: at,
+			bodies: [at],
 			label,
 			boxes: boxes.length,
 			crosses: crosses.length,
@@ -95,14 +120,19 @@ export function collectUnits(root: Element): UnitReport[] {
 			state: box
 				? box.getAttribute("aria-label") === "Undo cross-off"
 					? "crossed-off"
-					: box.checked
-						? "reviewed"
-						: box.indeterminate || box.getAttribute("aria-checked") === "mixed"
-							? "mixed"
-							: "unreviewed"
+					: box.getAttribute("aria-label") === "Cross off the rest"
+						? "partly-crossed"
+						: box.checked
+							? "reviewed"
+							: box.indeterminate ||
+									box.getAttribute("aria-checked") === "mixed"
+								? "mixed"
+								: "unreviewed"
 				: null,
 			gone: body.hasAttribute("data-gone"),
-		});
+		};
+		units.push(unit);
+		if (layout !== null) byLayout.set(layout, unit);
 	}
 	return units;
 }

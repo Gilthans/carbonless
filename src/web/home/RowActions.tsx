@@ -500,7 +500,8 @@ export function Sheet(props: {
 					id={titleId}
 					className="min-w-0 flex-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
 				>
-					<FiligreeLabel label={props.title} />
+					{/* A title may hold a name of the reader's (a glossary book's). */}
+					<FiligreeLabel label={props.title} truncate />
 				</h2>
 				<button
 					type="button"

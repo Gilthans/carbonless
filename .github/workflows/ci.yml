@@ -106,7 +106,8 @@ jobs:
   # the telemetry mailbox's paths, file locks and line endings (Windows is
   # its first real user), clone maintenance's repack and priority, and how
   # many gits run at once (gitQueue: Windows is what the limit is for), and
-  # a stalled PR fetch's timeout killing git's tree (prFetchTimeout); the
+  # a stalled PR fetch's timeout killing git's tree (prFetchTimeout), and the
+  # disk caches' pruning beside a writer (diskCaches, compileCache); the
   # rest of the suite assumes POSIX. vitest runs unqueued:
   # scripts/queue.mjs takes its lock with flock.
   windows-agent:
@@ -130,7 +131,7 @@ jobs:
         timeout-minutes: 2
         run: node scripts/spawn-cost.mjs 30
       - id: tests
-        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts src/server/gitSlots.test.ts src/server/gitQueue.test.ts src/server/compileCache.test.ts src/startupTrace.test.ts src/server/prFetchTimeout.test.ts src/serveStartup.test.ts
+        run: pnpm exec vitest run src/server/atomicFile.test.ts src/server/agent/acp.test.ts src/server/agent/runner.test.ts src/server/update/updateHelper.test.ts src/server/update/updateTrace.test.ts src/server/update/install.test.ts src/server/catFile.test.ts src/server/gitStream.test.ts src/server/gitFiles.test.ts src/server/telemetry/mailbox.test.ts src/server/telemetry/cli.test.ts src/server/maintenance.test.ts src/server/winTree.test.ts src/server/gitWrapperKill.test.ts src/server/gitSlots.test.ts src/server/gitQueue.test.ts src/server/compileCache.test.ts src/server/diskCaches.test.ts src/startupTrace.test.ts src/server/prFetchTimeout.test.ts src/serveStartup.test.ts
         env:
           CRB_TEST_JSON: ${{ runner.temp }}/test-outcomes/report.json
       # As in checks (docs/ci-flakes.md): labels failures, never passes the job.
@@ -151,11 +152,13 @@ jobs:
           path: ${{ runner.temp }}/test-outcomes/test-outcomes.json
           retention-days: 90
 
-  # Playwright in parallel shards (about 15 min each at ~830 tests on a
-  # 2-core runner; one runner took 35+ min and hit its limit). Each uploads
-  # its own artifacts; `e2e` below merges the traces and is the one result.
+  # Playwright in parallel shards (one runner took 35+ min and hit its
+  # limit), cut to about equal measured time, not count, and run with the
+  # cores but one as workers (CAR-524; docs/test-profiling.md, "E2e
+  # shards"). Each uploads its own artifacts; `e2e` below merges the traces
+  # and is the one result.
   e2e-shard:
-    name: e2e (${{ matrix.shard }}/4)
+    name: e2e (${{ matrix.shard }}/6)
     runs-on: ubuntu-latest
     # Playwright's own image: the browsers and their system libraries come
     # installed, so no step needs apt or the Ubuntu mirrors (when those were
@@ -171,9 +174,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The shard count (4) is also in the job name, `--shard=…/4` and
+        # The shard count (6) is also in the job name, `--shard=…/6` and
         # the merged run.json's "shards" in `e2e`: change them together.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
         # The image's Playwright: exactly the locked @playwright/test
         # (pnpm-lock.yaml). A bump without it fails the check step below.
         playwright: ["1.64.1"]
@@ -211,13 +214,14 @@ jobs:
             echo "::error file=.github/workflows/ci.yml::@playwright/test is $locked, the e2e image is v$IMAGE_PLAYWRIGHT: set matrix.playwright in e2e-shard to $locked"
             exit 1
           fi
-      # Queued (scripts/queue.mjs): the lock is free on a runner, and a run
-      # holding it gets a Playwright worker per core. The shards split every
-      # project's tests, the Chrome extension's (`extension`, CAR-370) too:
-      # scripts/e2e.mjs builds its extension/dist-test for each shard, and
-      # its Chromium loads it in the new headless mode (no display needed).
+      # A runner has no queue file, so nothing queues (scripts/queue.mjs);
+      # playwright.config.ts gives CI the cores but one as workers. The
+      # shards split every project's tests, the Chrome extension's
+      # (`extension`, CAR-370) too: scripts/e2e.mjs builds its
+      # extension/dist-test for each shard, and its Chromium loads it in the
+      # new headless mode (no display needed).
       - id: tests
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/4
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/6
         timeout-minutes: 20
         env:
           CRB_TEST_TRACE_ROOT: ${{ runner.temp }}/test-traces
@@ -252,7 +256,7 @@ jobs:
         env:
           STEPS: ${{ toJSON(steps) }}
           JOB_STATUS: ${{ job.status }}
-        run: node scripts/test-outcomes.mjs --runner playwright --job "e2e (${{ matrix.shard }}/4)" --report "$RUNNER_TEMP/test-outcomes/report.json" --out "$RUNNER_TEMP/test-outcomes"
+        run: node scripts/test-outcomes.mjs --runner playwright --job "e2e (${{ matrix.shard }}/6)" --report "$RUNNER_TEMP/test-outcomes/report.json" --out "$RUNNER_TEMP/test-outcomes"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -278,7 +282,7 @@ jobs:
           run="$RUNNER_TEMP/test-traces/e2e-ci-$GITHUB_RUN_ID"
           mkdir -p "$run"
           # "shards": the matrix's count (see e2e-shard).
-          printf '{"id":"e2e-ci-%s","kind":"e2e","shards":4}\n' "$GITHUB_RUN_ID" > "$run/run.json"
+          printf '{"id":"e2e-ci-%s","kind":"e2e","shards":6}\n' "$GITHUB_RUN_ID" > "$run/run.json"
           for shard in "$RUNNER_TEMP"/shards/test-traces-e2e-*; do
             [ -d "$shard" ] || continue
             n="${shard##*-}"

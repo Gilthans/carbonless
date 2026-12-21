@@ -1,4 +1,4 @@
-import { CommentIcon, DatabaseIcon } from "@primer/octicons-react";
+import { CommentIcon, DatabaseIcon, UndoIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import {
 	type CSSProperties,
@@ -13,6 +13,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
 	crossOffChange,
@@ -56,6 +57,8 @@ import { FileBloom } from "../brand/Bloom";
 import { SkullGlyph } from "../brand/Calavera";
 import { Splash } from "../brand/Splash";
 import type { FindMark } from "../code/Invisibles";
+import { ARMED_TONE, UNDO_ARM_MS } from "../confirmArm";
+import { ClippedFade, usePinnedRight } from "../pinnedRight";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { useHeight } from "../sticky";
 import { Tooltip, TooltipPath, type TooltipTriggerProps } from "../Tooltip";
@@ -69,7 +72,14 @@ import {
 } from "../threads/newThreads";
 import { OrphanDraft } from "../threads/OrphanDraft";
 import { useThreadWriter } from "../threads/threadWrites";
-import { ignoreWhitespace, imageMode, sideBySide } from "../viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	imageMode,
+	sideBySide,
+} from "../viewSettings";
+import { FAILED_TIP, WAITING_TIP } from "./ClusterControls";
+import { type CardId, cardDomId, fileCard } from "./cards";
 import { ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
@@ -87,6 +97,7 @@ import { PicadoMeter } from "./PicadoMeter";
 import { WhitespaceLeftOut, whitespaceLeftOutLabel } from "./ProgressBar";
 import {
 	type RendererFile,
+	type RendererId,
 	rendererChoices,
 	rendererFileIn,
 	rendererPicks,
@@ -105,6 +116,12 @@ import {
 } from "./renderers/markdown/MarkdownView";
 import { MermaidParts } from "./renderers/mermaid/MermaidView";
 import {
+	TableContext,
+	TableHeader,
+	type TableState,
+} from "./renderers/table/TableCells";
+import { useTableState } from "./renderers/table/useTable";
+import {
 	imageModesOf,
 	pressedView,
 	VIEW_BAR,
@@ -116,15 +133,10 @@ import {
 import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
 import { type FileSince, goneFileView } from "./since";
+import { useReviewSource } from "./source";
 import { isStale } from "./stateSync";
-import {
-	ChangeCount,
-	clusterCount,
-	fileProgress as fileStatus,
-	lineCount,
-	StatusIcon,
-} from "./status";
-import { ThreadBubble } from "./ThreadBubble";
+import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
+import { bubbleSlotsOf, ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
 import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
 import { useFocusAmong } from "./threadFocus";
@@ -145,6 +157,7 @@ import {
 	formatFileProgress,
 	type Unit,
 } from "./unit";
+import { useLayoutEdit } from "./useLayoutEdit";
 import { useSetStates } from "./useSetStates";
 
 const tones = {
@@ -159,15 +172,6 @@ const tones = {
 			"border-ok-fill bg-ok-fill/35 text-ink group-[:enabled:hover]:bg-ok-fill/50",
 	},
 };
-/** Asking "remove all …?": pending the second click. */
-const ARMED_TONE = "border-warn bg-warn/20 text-warn";
-
-/**
- * How long a file action ignores clicks after it changes under the pointer
- * (another action swapped in, or its question just showed): a double
- * click's second click was meant for what was there before.
- */
-export const UNDO_ARM_MS = 500;
 
 /** Whether any of `el` lies within the viewport. */
 function onScreen(el: Element | null): boolean {
@@ -430,25 +434,8 @@ function PathScroller({
 	kind: string;
 	className?: string;
 }) {
-	const box = useRef<HTMLDivElement>(null);
-	const inner = useRef<HTMLSpanElement>(null);
-	// More of the path sits to the left: fade the left edge to say so.
-	const [clipped, setClipped] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-pin on a new path.
-	useLayoutEffect(() => {
-		const el = box.current;
-		if (!el) return;
-		const toEnd = () => {
-			el.scrollLeft = el.scrollWidth;
-			setClipped(el.scrollLeft > 0);
-		};
-		toEnd();
-		if (typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(toEnd);
-		observer.observe(el);
-		if (inner.current) observer.observe(inner.current);
-		return () => observer.disconnect();
-	}, [text]);
+	// More of the path sits to the left: the left edge fades to say so.
+	const { box, inner, clipped, onScroll } = usePinnedRight(text);
 	return (
 		<div className={`relative min-w-0 flex-1 ${className}`}>
 			<Tooltip
@@ -473,7 +460,7 @@ function PathScroller({
 						// biome-ignore lint/a11y/noNoninteractiveTabindex: see above.
 						tabIndex={0}
 						data-testid="file-path"
-						onScroll={(event) => setClipped(event.currentTarget.scrollLeft > 0)}
+						onScroll={onScroll}
 						className="overflow-x-auto rounded font-mono text-sm whitespace-nowrap text-ink [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-accent"
 					>
 						<span ref={inner} className="inline-block py-1">
@@ -482,22 +469,15 @@ function PathScroller({
 					</div>
 				)}
 			</Tooltip>
-			{clipped && (
-				<span
-					aria-hidden
-					data-testid="path-fade"
-					className={`pointer-events-none absolute inset-y-0 left-0 flex w-6 items-center bg-gradient-to-r ${fade} from-40% to-transparent font-mono text-sm text-faint`}
-				>
-					…
-				</span>
-			)}
+			<ClippedFade clipped={clipped} fade={fade} />
 		</div>
 	);
 }
 
 /**
- * The header's chips for a comparison: "1 reworked · 1 new · 4 carried",
- * "gone" and "conflict" when any (KindChip, each with its tooltip).
+ * The header's chips for a comparison: "reworked", "new", "carried",
+ * "gone" and "conflict" when any (KindChip, each with its tooltip). No
+ * counts: a count of clusters isn't shown (CAR-532).
  */
 function SinceChips(props: { info?: FileSince; since?: number }) {
 	const { info } = props;
@@ -506,24 +486,12 @@ function SinceChips(props: { info?: FileSince; since?: number }) {
 	return (
 		<>
 			{info.conflict && <KindChip kind="conflict" />}
-			{counts.reworked > 0 && (
-				<KindChip kind="reworked" count={counts.reworked} from={props.since} />
-			)}
-			{counts.new > 0 && (
-				<KindChip kind="new" count={counts.new} from={props.since} />
-			)}
-			{counts.gone > 0 && (
-				<KindChip kind="gone" count={counts.gone} from={props.since} />
-			)}
-			{counts.reverted > 0 && (
-				<KindChip kind="reverted" count={counts.reverted} from={props.since} />
-			)}
-			{counts.removed > 0 && (
-				<KindChip kind="removed" count={counts.removed} from={props.since} />
-			)}
-			{counts.carried > 0 && (
-				<KindChip kind="carried" count={counts.carried} from={props.since} />
-			)}
+			{counts.reworked > 0 && <KindChip kind="reworked" from={props.since} />}
+			{counts.new > 0 && <KindChip kind="new" from={props.since} />}
+			{counts.gone > 0 && <KindChip kind="gone" from={props.since} />}
+			{counts.reverted > 0 && <KindChip kind="reverted" from={props.since} />}
+			{counts.removed > 0 && <KindChip kind="removed" from={props.since} />}
+			{counts.carried > 0 && <KindChip kind="carried" from={props.since} />}
 		</>
 	);
 }
@@ -649,6 +617,8 @@ function opensFile(event: MouseEvent<HTMLElement>): boolean {
 
 export function FileDiff(props: {
 	file: FileView;
+	/** Which card of the page this is (its section's id); the file's only one by default. */
+	card?: CardId;
 	revision: string;
 	unit: Unit;
 	expanded?: boolean;
@@ -700,6 +670,13 @@ export function FileDiff(props: {
 	countedLeftOut?: number;
 	/** The engine is still computing: the chips' slot spins. */
 	sincePending?: boolean;
+	/**
+	 * A viewed head's engine answer not in yet (FilesPage): on its way
+	 * ("pending"), or failed so far ("failed", asked again by its poll).
+	 * The review shown lacks its carries, so no mark is taken until it is
+	 * in; the boxes wait in place (CAR-488).
+	 */
+	carriesWait?: "pending" | "failed";
 	/** The engine's answer failed (the page's banner says why). */
 	sinceFailed?: boolean;
 	/**
@@ -732,8 +709,34 @@ export function FileDiff(props: {
 	ignoreMarksUntil?: number;
 	/** The review's files: a Markdown file's relative images load from them. */
 	files?: readonly ImageFile[];
+	/**
+	 * Small icons the header adds beside the path (a review artifact's:
+	 * who attached it, "Possibly outdated"; ArtifactIcons).
+	 */
+	extra?: ReactNode;
+	/**
+	 * What a review artifact adds above its open diff (the outdated
+	 * warnings, ArtifactOutdatedNotes): told whether the diff is side by side.
+	 */
+	notes?: (sideBySide: boolean) => ReactNode;
 }) {
 	const { file, revision, readOnly } = props;
+	const card = props.card ?? fileCard(file.index);
+	// Whose file it is: its section's id, and whether threads exist at all
+	// (source.tsx: off, none show and none can start).
+	const source = useReviewSource();
+	const threadsOn = source.threads;
+	// The Advanced setting's reset (CAR-240; its split is the selection
+	// bar's, which also merges what it spans): on the
+	// latest patch set's diff once it is the viewed head's, for a file with
+	// lines.
+	const advancedOn = advanced.use();
+	const layoutEdit = useLayoutEdit(revision, file.path);
+	const layoutEditable =
+		advancedOn &&
+		!readOnly &&
+		props.headSure !== false &&
+		file.clusters.some((c) => c.kind === "lines");
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
 	const setExpanded = (next: boolean, auto = false) => {
@@ -764,6 +767,15 @@ export function FileDiff(props: {
 		landing: props.landing,
 	});
 	const { viewed, renderer, asText, viewSwitch } = view;
+	// The Table view's document (CAR-437), parsed; Text when it can't be.
+	const table = useTableState({
+		enabled: expanded && renderer === "table",
+		revision,
+		index: file.index,
+		path: file.path,
+		from: props.since,
+	});
+	useTableFallback(table.failed, view.onTableFailed);
 	// The image view's state, for its box (ViewBox).
 	const [imageState, setImageState] = useState<ImageState>();
 	// The image renderer reads no lines: its review rows and threads are
@@ -803,20 +815,19 @@ export function FileDiff(props: {
 		...documentContextQuery(revision, file.index, documentLength, props.since),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
-	const hunksPending =
-		renderer !== "image" &&
-		(hunks.isPending ||
-			(markdown && documentLength > 0 && documentLines.isPending));
+	const hunksPending = bodyPending({
+		renderer,
+		hunks,
+		documentLength,
+		documentLines,
+		table: table.state,
+	});
 	const hunkData = linesHidden ? null : (hunks.data ?? null);
 	// Opened by a move-on, its lines (or what shows instead) arrive under the
 	// pointer once read: just as unseen, so they restart the wait for marks.
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
-		expanded && !hunksPending,
-	);
+	const bodyIn = expanded && !hunksPending;
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	const { save: saveStates } = useSetStates();
-	// The header's status icon: where a finish blooms (FileBloom).
-	const statusEl = useRef<HTMLSpanElement>(null);
 	const save = (changes: StateChange[]) =>
 		saveStates(revision, file.path, changes);
 	// The file as its state reads (status, finished, closing): with "Ignore
@@ -841,7 +852,7 @@ export function FileDiff(props: {
 	const leftOut =
 		props.counted !== undefined
 			? (props.countedLeftOut ?? 0)
-			: file.clusters.length - byClusters.clusters.length;
+			: unitClusters(file).length - unitClusters(byClusters).length;
 	/**
 	 * A mark that leaves nothing unreviewed (a cluster's, or the rest of the
 	 * file's) finishes the file: an open one closes at once and the page
@@ -853,9 +864,29 @@ export function FileDiff(props: {
 	 * stale refusal doesn't reopen it: the page is reloading a new snapshot.
 	 */
 	const marksIgnored = () => performance.now() < (ignoreMarksUntil ?? 0);
+	// A viewed head's engine answer not in (on its way, or failed so far):
+	// which lines carry isn't known, so a mark computed now could save
+	// fewer marks than the view will show (a piece's tick dropping the
+	// carried lines, CAR-488). Every mark and reset waits, its box spinning
+	// or showing the failure in place (principle 8).
+	const carriesWait = props.carriesWait;
+	// The since view's answer on its way: what the header would mark isn't
+	// known yet, so its marks wait, spinning in place (principle 8).
+	const marksPending =
+		carriesWait === "pending" ||
+		(props.since !== undefined &&
+			props.sinceInterdiff === undefined &&
+			props.sincePending === true);
 	const mark = (changes: StateChange[]) => {
-		// An earlier patch set, as reviewed, takes no marks.
-		if (readOnly || marksIgnored()) return;
+		if (
+			marksRefused({
+				readOnly: readOnly === true,
+				carriesWait,
+				ignored: marksIgnored(),
+			})
+		) {
+			return;
+		}
 		// The since view judges by the file's units, as its header's state
 		// does (CAR-218): it never closes while a counted unit is unmarked.
 		const closing =
@@ -1016,12 +1047,6 @@ export function FileDiff(props: {
 					state,
 				);
 	};
-	// The since view's answer on its way: what the header would mark isn't
-	// known yet, so its marks wait, spinning in place (principle 8).
-	const marksPending =
-		since !== undefined &&
-		props.sinceInterdiff === undefined &&
-		props.sincePending === true;
 	// Something left, but nothing the view shows (since view: lines only
 	// the full diff shows): nothing to do here (CAR-333).
 	const crossToggle = {
@@ -1038,7 +1063,10 @@ export function FileDiff(props: {
 	};
 	// A reset is never a finish: it only adds unreviewed clusters.
 	const reset = (changes: StateChange[]) => {
-		if (readOnly) return;
+		if (
+			marksRefused({ readOnly: readOnly === true, carriesWait, ignored: false })
+		)
+			return;
 		save(changes).catch(() => {});
 	};
 	const path = displayPath(file);
@@ -1049,9 +1077,8 @@ export function FileDiff(props: {
 	const summary = [
 		sentence.startsWith(status) ? null : status,
 		lineCount(file),
-		clusterCount(file),
 		sentence,
-		leftOut > 0 ? whitespaceLeftOutLabel(leftOut) : null,
+		leftOut > 0 ? whitespaceLeftOutLabel() : null,
 		file.lfs ? LFS_LABEL : null,
 	]
 		.filter(Boolean)
@@ -1178,10 +1205,12 @@ export function FileDiff(props: {
 	const composers = useComposers();
 	const fileItems = useMemo(
 		() =>
-			newThreadItems(drafts, composers).filter(
-				(i) => i.span.subject === "file" && i.span.path === file.path,
-			),
-		[drafts, composers, file.path],
+			threadsOn
+				? newThreadItems(drafts, composers).filter(
+						(i) => i.span.subject === "file" && i.span.path === file.path,
+					)
+				: [],
+		[drafts, composers, file.path, threadsOn],
 	);
 	// One carrying an agent conversation whose card is on screen: drawn in
 	// that card (pendingThread.ts), not again here.
@@ -1219,8 +1248,9 @@ export function FileDiff(props: {
 	// The reviewer's agent threads on the file (FilesPage reads them): those
 	// on the whole file, and lines the diff can't show, beside the file's
 	// comment threads with their own bubble; and Ask agent on the file.
-	const agentAll = useQuery({ ...agentThreadsQuery, enabled: false }).data
+	const agentRead = useQuery({ ...agentThreadsQuery, enabled: false }).data
 		?.threads;
+	const agentAll = threadsOn ? agentRead : undefined;
 	// Each where the tracer put it in the viewed head (as GitHub's threads
 	// are), else where it was asked.
 	const agentPlacing = useAgentPlacing();
@@ -1343,7 +1373,7 @@ export function FileDiff(props: {
 		() => setAgentOpen(true),
 	);
 	const agentFileItems = useAgentComposers().filter(
-		(c) => c.span.subject === "file" && c.span.path === file.path,
+		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
 	);
 	const agentComposers = agentFileItems.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
@@ -1387,12 +1417,17 @@ export function FileDiff(props: {
 	 */
 	const fileShown = header.filter((h) => collapse.shows(h.thread));
 	const lead: FileLead = {
-		count: agentLead.length > 0 || agentLoading ? 2 : 1,
+		// A lone file thread's Resolve beside its bubble takes a slot too.
+		count:
+			(agentLead.length > 0 || agentLoading ? 2 : 1) +
+			bubbleSlotsOf(header.map((h) => h.thread)) -
+			1,
 		bubble: (
 			<>
 				<ThreadBubble
 					inline
 					file
+					resolve
 					threads={header.map((h) => h.thread)}
 					// Its line threads wait for the hunks (which rows they're on): it
 					// spins till then, never an outline that reads as none.
@@ -1509,48 +1544,54 @@ export function FileDiff(props: {
 
 	// Today's body (text, binary), or with its lines hidden (an image, a
 	// rendered Markdown file).
+	// In the Table view its rows show cells (TableContext, CAR-437). The
+	// provider is always there, so a switch keeps the rows (CAR-345).
 	const body = (linesHidden?: true) => (
-		<DiffBody
-			lead={lead}
-			file={file}
-			revision={revision}
-			fileLevelHidden={
-				!wholeMarks &&
-				props.sinceInfo !== undefined &&
-				!props.sinceInfo.fileLevelSince
-			}
-			onToggle={toggle}
-			onCrossOff={crossOff}
-			landing={props.landing}
-			threads={props.threads}
-			headSure={props.headSure}
-			find={props.find}
-			from={props.since}
-			kinds={props.sinceInfo?.kinds}
-			onSinceMark={sinceMark}
-			sinceMarks={props.sinceMarks}
-			readOnly={readOnly}
-			linesHidden={linesHidden}
-			linesElsewhere={linesHidden && markdown}
-			sincePieces={props.sincePieces}
-			sinceAnswer={sinceAnswer}
-		/>
+		<TableContext.Provider value={table.state}>
+			<DiffBody
+				lead={threadsOn ? lead : undefined}
+				file={file}
+				revision={revision}
+				// Hidden while the answer is on its way, too (CAR-503).
+				fileLevelHidden={
+					!wholeMarks && props.sinceInfo?.fileLevelSince !== true
+				}
+				onToggle={toggle}
+				onCrossOff={crossOff}
+				onMark={mark}
+				landing={props.landing}
+				threads={props.threads}
+				headSure={props.headSure}
+				find={props.find}
+				from={props.since}
+				kinds={props.sinceInfo?.kinds}
+				onSinceMark={sinceMark}
+				sinceMarks={props.sinceMarks}
+				readOnly={readOnly}
+				linesHidden={linesHidden}
+				linesElsewhere={linesHidden && markdown}
+				sincePieces={props.sincePieces}
+				sinceAnswer={sinceAnswer}
+				marksWaiting={carriesWait}
+			/>
+		</TableContext.Provider>
 	);
 
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${file.index}`}
+			id={cardDomId(card)}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
+			data-card={card}
 			data-file-index={file.index}
 			// How the body shows it (renderers/), open or closed.
 			data-renderer={renderer}
 			data-path={file.path}
+			// No threads in it (a review artifact): the selection bar offers none.
+			data-no-threads={threadsOn ? undefined : ""}
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className={`overflow-clip rounded-lg border bg-surface ${
 				shown.done ? "border-ok-fill/50" : "border-line"
 			}`}
@@ -1596,7 +1637,7 @@ export function FileDiff(props: {
 				{/*
 				 * DOM (and tab) order is the narrow layout's: the path and counts on
 				 * their own row, everything else below it. Wide headers are one row, reordered
-				 * to toggle, status, path and counts, actions, progress.
+				 * to toggle, path and counts, actions, progress.
 				 */}
 				<Tooltip content={summary} describe={false}>
 					{(summaryTrigger) => (
@@ -1614,6 +1655,14 @@ export function FileDiff(props: {
 									}
 								/>
 								{file.lfs && <LfsIcon />}
+								{props.extra && (
+									<span
+										data-testid="file-extra"
+										className="flex shrink-0 items-center"
+									>
+										{props.extra}
+									</span>
+								)}
 								{/* Beside the path, so a phone's second row keeps its room. */}
 								<ChangeCount file={file} hover={summaryTrigger} />
 							</div>
@@ -1649,13 +1698,11 @@ export function FileDiff(props: {
 							>
 								{expanded ? "▾" : "▸"}
 							</button>
-							<span ref={statusEl} className="flex shrink-0 @lg:order-2">
-								<StatusIcon file={shown} hover={summaryTrigger} />
-							</span>
+							{/* A finish blooms on the toggle (no status icon: CAR-533). */}
 							<FileBloom
 								done={shown.done}
 								path={file.path}
-								anchor={statusEl}
+								anchor={toggleButton}
 								view={`${props.since ?? "full"}|${ignoreWs}`}
 							/>
 							<div className="ml-auto flex shrink-0 items-center gap-1.5 @lg:order-5">
@@ -1686,6 +1733,13 @@ export function FileDiff(props: {
 										}}
 									/>
 								)}
+								{layoutEditable && layoutViews(file) !== null && (
+									<ResetLayout
+										pending={layoutEdit.pending === "reset"}
+										busy={layoutEdit.pending !== null}
+										onReset={() => void layoutEdit.run({ op: "reset" })}
+									/>
+								)}
 								<FileMarkActions
 									cross={crossToggle}
 									review={reviewToggle}
@@ -1693,6 +1747,8 @@ export function FileDiff(props: {
 									idle={idle}
 									ignoreClicksUntil={ignoreMarksUntil}
 									pending={marksPending}
+									resetPending={carriesWait === "pending"}
+									failed={carriesWait === "failed" ? FAILED_TIP : undefined}
 									onMark={(state) => mark(markAll(state))}
 									onReset={(kind) =>
 										reset(kind === "reviewed" ? unReview : unCross)
@@ -1723,6 +1779,7 @@ export function FileDiff(props: {
 				// Closed: a file comment being written stays in sight.
 				<div className="border-b border-line bg-canvas p-2">{newItems}</div>
 			)}
+			{expanded && props.notes?.(sideBySideOn)}
 			{expanded && props.threads && (
 				<WaitingThreads waiting={filePlacement?.waiting ?? []} />
 			)}
@@ -1746,8 +1803,10 @@ export function FileDiff(props: {
 						revision={revision}
 						sideBySide={sideBySideOn}
 						readOnly={readOnly}
+						marksWaiting={carriesWait}
 						onToggle={toggle}
 						onCrossOff={crossOff}
+						onMark={mark}
 						threads={props.threads}
 						placement={filePlacement}
 						headSure={props.headSure}
@@ -1795,7 +1854,20 @@ export function FileDiff(props: {
 						below={body(true)}
 					/>
 				) : (
-					linesView(switchRow && viewSwitch(imageModes), body())
+					linesView(
+						switchRow && (
+							<>
+								{viewSwitch(imageModes)}
+								{table.state?.status === "ready" && (
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
+								)}
+							</>
+						),
+						body(),
+					)
 				))}
 		</section>
 	);
@@ -1892,6 +1964,8 @@ function useFileView(props: {
 	// hit its rendered text doesn't show (a link's URL); a thread link
 	// still lands on its exact line in Text, as does a document Rendered
 	// can't show whole.
+	// The Table view (CAR-437) shows every line as Text's rows do, a find's
+	// hits drawn in its cells: a find's step and a thread link land there.
 	const asText = useLineTargetText(
 		(resolved === "image" ||
 			resolved === "markdown" ||
@@ -1900,7 +1974,13 @@ function useFileView(props: {
 		resolved === "markdown" ? undefined : props.find,
 		props.landing,
 	);
-	const renderer = asText.on ? "text" : resolved;
+	// Table gave way to Text by itself (the file can't be read or parsed
+	// whole): Text, and the Table button says why, for this file's mount.
+	const [tableFailed, setTableFailed] = useState<string>();
+	const renderer =
+		asText.on || (resolved === "table" && tableFailed !== undefined)
+			? "text"
+			: resolved;
 	// The Rendered view's find steps: the one this file was mounted with
 	// (a new snapshot's remount) and the one it sent to Text are spent, so
 	// Rendered picked again after that switch never bounces back; a fresh
@@ -1939,7 +2019,11 @@ function useFileView(props: {
 	// renderer. A pick only changes the view: never a review state.
 	const viewSwitch = (modes: boolean) => (
 		<ViewSwitch
-			options={viewOptions(file, modes)}
+			options={viewOptions(file, modes).map((o) =>
+				o.renderer === "table" && tableFailed !== undefined
+					? { ...o, disabled: tableFailed }
+					: o,
+			)}
 			pressed={pressedView(renderer, mode, modes)}
 			onPick={pickView}
 			warn={Object.keys(warn).length > 0 ? warn : undefined}
@@ -1951,6 +2035,8 @@ function useFileView(props: {
 		renderer,
 		asText,
 		viewSwitch,
+		/** The Table view couldn't show the file: Text, saying why. */
+		onTableFailed: setTableFailed,
 		/**
 		 * MermaidParts' mode (Inline, or Side by side), and its reports: a
 		 * diagram that couldn't be drawn, Inline that fell back (the reason).
@@ -1971,6 +2057,16 @@ function useFileView(props: {
 			},
 		},
 	};
+}
+
+/** The Table view's document can't be shown whole: Text, saying why (once). */
+function useTableFallback(
+	failed: string | undefined,
+	onFailed: (why: string) => void,
+) {
+	useEffect(() => {
+		if (failed !== undefined) onFailed(failed);
+	}, [failed, onFailed]);
 }
 
 /**
@@ -2014,6 +2110,53 @@ function useLineTargetText(
 }
 
 /**
+ * The Advanced setting's reset (CAR-240): the file back to its default
+ * clusters, for a custom layout only. No mark changes. While it is on its
+ * way, a spinner in its icon's place.
+ */
+function ResetLayout(props: {
+	pending: boolean;
+	/** Another layout edit is on its way. */
+	busy: boolean;
+	onReset: () => void;
+}) {
+	return (
+		<Tooltip content="Reset clusters" describe={false}>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					aria-label="Reset clusters"
+					aria-busy={props.pending || undefined}
+					disabled={props.busy}
+					onClick={props.onReset}
+					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed @lg:h-8 @lg:w-8 pointer-coarse:@lg:h-10 pointer-coarse:@lg:w-10"
+				>
+					{props.pending ? (
+						<Spinner label="Resetting clusters" size={14} />
+					) : (
+						<UndoIcon size={16} aria-hidden />
+					)}
+				</button>
+			)}
+		</Tooltip>
+	);
+}
+
+/**
+ * Whether FileDiff refuses a mark or a reset: an earlier patch set (read
+ * only), a viewed head whose engine answer isn't in (its carries unknown:
+ * a mark could drop them, CAR-488), or clicks still ignored (a move-on).
+ */
+export function marksRefused(at: {
+	readOnly: boolean;
+	carriesWait: "pending" | "failed" | undefined;
+	ignored: boolean;
+}): boolean {
+	return at.readOnly || at.carriesWait !== undefined || at.ignored;
+}
+
+/**
  * A file header's whole-file actions: cross off (⊘) and mark reviewed (✓)
  * what's unreviewed; once nothing is, each resets its own kind of mark,
  * asking first (FileDiff, GoneFile).
@@ -2027,11 +2170,19 @@ function FileMarkActions(props: {
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
+	/** A viewed head's answer on its way: the resets wait too (CAR-488). */
+	resetPending?: boolean;
+	/** A viewed head's answer failed so far: every action off, saying why. */
+	failed?: string;
 	onMark: (state: "reviewed" | "crossed-off") => void;
 	onReset: (kind: "reviewed" | "crossed-off") => void;
 }) {
-	const busy = props.pending ? "Loading the comparison" : undefined;
-	const { cross, review, readOnly, idle } = props;
+	const busy = props.pending ? WAITING_TIP : undefined;
+	const resetBusy = props.resetPending ? WAITING_TIP : undefined;
+	const { cross, review, idle, failed } = props;
+	// Off with the failure as its tooltip, as an earlier patch set is.
+	const readOnly = props.readOnly === true || failed !== undefined;
+	const lockedTip = failed ?? READ_ONLY_TIP;
 	return (
 		<>
 			{cross.undo ? (
@@ -2039,15 +2190,14 @@ function FileMarkActions(props: {
 					ignoreClicksUntil={props.ignoreClicksUntil}
 					label="Undo cross-off"
 					tooltip={
-						readOnly
-							? READ_ONLY_TIP
-							: "Set crossed-off clusters back to unreviewed"
+						readOnly ? lockedTip : "Set crossed-off clusters back to unreviewed"
 					}
 					confirm="Remove all crossed-off markings from this file?"
 					icon="⊘"
 					tone="purple"
 					pressed
-					disabled={readOnly === true}
+					busy={resetBusy}
+					disabled={readOnly}
 					// Back to unreviewed, never reviewed (R21).
 					onClick={() => props.onReset("crossed-off")}
 				/>
@@ -2057,7 +2207,7 @@ function FileMarkActions(props: {
 					label="Cross off file"
 					tooltip={
 						readOnly
-							? READ_ONLY_TIP
+							? lockedTip
 							: cross.none
 								? idle
 								: "Mark all unreviewed clusters as not needing review"
@@ -2076,15 +2226,14 @@ function FileMarkActions(props: {
 					ignoreClicksUntil={props.ignoreClicksUntil}
 					label="Unmark reviewed"
 					tooltip={
-						readOnly
-							? READ_ONLY_TIP
-							: "Set reviewed clusters back to unreviewed"
+						readOnly ? lockedTip : "Set reviewed clusters back to unreviewed"
 					}
 					confirm="Remove all reviewed markings from this file?"
 					icon="✓"
 					tone="green"
 					pressed
-					disabled={readOnly === true}
+					busy={resetBusy}
+					disabled={readOnly}
 					onClick={() => props.onReset("reviewed")}
 				/>
 			) : (
@@ -2093,7 +2242,7 @@ function FileMarkActions(props: {
 					label="Mark remaining reviewed"
 					tooltip={
 						readOnly
-							? READ_ONLY_TIP
+							? lockedTip
 							: review.none
 								? idle
 								: "Mark all unreviewed clusters as reviewed"
@@ -2108,6 +2257,43 @@ function FileMarkActions(props: {
 			)}
 		</>
 	);
+}
+
+/**
+ * Whether an open file's body (its lines, or what shows instead: the
+ * Rendered view's document, the Table view's table) is still on its way.
+ * Its arrival restarts a move-on's wait for marks (useMarksWait). One
+ * check for FileDiff and GoneFile, so the two can't drift (CAR-564).
+ */
+function bodyPending(args: {
+	renderer: RendererId;
+	hunks: { isPending: boolean };
+	documentLength: number;
+	documentLines: { isPending: boolean };
+	table: TableState | null;
+}): boolean {
+	if (args.renderer === "image") return false;
+	return (
+		args.hunks.isPending ||
+		(args.renderer === "markdown" &&
+			args.documentLength > 0 &&
+			args.documentLines.isPending) ||
+		args.table?.status === "pending"
+	);
+}
+
+/**
+ * `data-marks-from`, for tests to wait on: when the file takes marks
+ * again, or "pending" while it's open with its body still on its way,
+ * since the body's arrival restarts the wait (useMarksWait). Never a time
+ * that has passed while a later one is still to come.
+ */
+function marksFrom(
+	until: number | undefined,
+	bodyPending: boolean,
+): string | undefined {
+	if (until === undefined) return undefined;
+	return bodyPending ? "pending" : String(Math.ceil(until));
 }
 
 /**
@@ -2141,6 +2327,8 @@ function useMarksWait(
  */
 export function GoneFile(props: {
 	index: number;
+	/** Which card of the page this is (its section's id); the file's only one by default. */
+	card?: CardId;
 	path: string;
 	revision: string;
 	since: number;
@@ -2180,6 +2368,8 @@ export function GoneFile(props: {
 	threads?: DiffThreads;
 	/** The diff on screen is the viewed head's (FileDiff's). */
 	headSure?: boolean;
+	/** A link landing in this file (FilesPage): on its line, as any file's (CAR-515). */
+	landing?: Landing;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2189,6 +2379,7 @@ export function GoneFile(props: {
 	};
 	const toggleButton = useRef<HTMLButtonElement>(null);
 	const file = goneFileView(props);
+	const card = props.card ?? fileCard(props.index);
 	const sectionEl = useRef<HTMLElement>(null);
 	// The open header sticks, as any file's does, and the view bar pins
 	// under it (`--file-head`: VIEW_BAR); a switch keeps the place read
@@ -2205,9 +2396,18 @@ export function GoneFile(props: {
 		},
 		section: sectionEl,
 		find: props.find,
+		landing: props.landing,
 	});
 	const { renderer, viewSwitch } = view;
 	const markdown = renderer === "markdown";
+	const table = useTableState({
+		enabled: expanded && renderer === "table",
+		revision: props.revision,
+		index: props.index,
+		path: props.path,
+		from: props.since,
+	});
+	useTableFallback(table.failed, view.onTableFailed);
 	const sideBySideOn = sideBySide.use();
 	// The same read DiffBody makes (one query): its lines arriving restart
 	// a move-on's wait for marks.
@@ -2226,12 +2426,17 @@ export function GoneFile(props: {
 		),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
-	const ignoreMarksUntil = useMarksWait(
-		props.ignoreMarksUntil,
+	// The same check as FileDiff's: a Table view's table too (CAR-564).
+	const bodyIn =
 		expanded &&
-			!hunks.isPending &&
-			!(markdown && documentLength > 0 && documentLines.isPending),
-	);
+		!bodyPending({
+			renderer,
+			hunks,
+			documentLength,
+			documentLines,
+			table: table.state,
+		});
+	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	// Rendered places the file's threads itself, as FileDiff does: each
 	// under the block holding its line (the hunks and the document), a line
 	// only the compared patch set had on its removed block (CAR-256). Until
@@ -2353,33 +2558,39 @@ export function GoneFile(props: {
 		);
 	// The interdiff's lines (Text), or with its lines hidden under the
 	// Rendered view, which shows them on its blocks.
+	// In the Table view its rows show cells (TableContext, CAR-437). The
+	// provider is always there, so a switch keeps the rows (CAR-345).
 	const body = (
 		linesHidden?: true,
 		elsewhere: boolean | undefined = linesHidden,
 	) => (
-		<DiffBody
-			file={file}
-			revision={props.revision}
-			onToggle={() => {}}
-			onCrossOff={() => {}}
-			from={props.since}
-			kinds={props.info?.kinds}
-			onSinceMark={sinceMark}
-			sinceMarks={props.sinceMarks}
-			readOnly={props.readOnly}
-			find={props.find}
-			threads={props.threads}
-			headSure={props.headSure}
-			gone
-			linesHidden={linesHidden}
-			linesElsewhere={elsewhere}
-		/>
+		<TableContext.Provider value={table.state}>
+			<DiffBody
+				file={file}
+				revision={props.revision}
+				onToggle={() => {}}
+				onCrossOff={() => {}}
+				from={props.since}
+				kinds={props.info?.kinds}
+				onSinceMark={sinceMark}
+				sinceMarks={props.sinceMarks}
+				readOnly={props.readOnly}
+				find={props.find}
+				threads={props.threads}
+				headSure={props.headSure}
+				landing={props.landing}
+				gone
+				linesHidden={linesHidden}
+				linesElsewhere={elsewhere}
+			/>
+		</TableContext.Provider>
 	);
 	return (
 		<section
 			ref={sectionEl}
-			id={`file-${props.index}`}
+			id={cardDomId(card)}
 			style={{ "--file-head": `${headHeight}px` } as CSSProperties}
+			data-card={card}
 			// Its rows take a selection's actions as any file's (codeSpan.ts):
 			// `data-gone-file` says none of them is in GitHub's diff on the head.
 			data-path={props.path}
@@ -2388,9 +2599,7 @@ export function GoneFile(props: {
 			data-renderer={renderer}
 			aria-label={props.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
-			data-marks-from={
-				ignoreMarksUntil === undefined ? undefined : Math.ceil(ignoreMarksUntil)
-			}
+			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
 			className="overflow-clip rounded-lg border border-bad/40 bg-surface"
 		>
 			{/* The full diff's header splash too (principle 9), same seed. */}
@@ -2423,7 +2632,7 @@ export function GoneFile(props: {
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
-				{/* No status icon here: a finish blooms on its toggle. */}
+				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
 					done={pieces.length > 0 && !left}
 					path={props.path}
@@ -2431,13 +2640,10 @@ export function GoneFile(props: {
 					view={`${props.since}`}
 				/>
 				<span data-testid="since-chips" className="flex items-center gap-1">
-					{/* A count of zero shows no chip, never "0 gone" (CAR-319). */}
+					{/* No count (CAR-532: it counts clusters); none at all for zero,
+					    never "0 gone" (CAR-319). */}
 					{props.info?.counts.gone !== 0 && (
-						<KindChip
-							kind="gone"
-							count={props.info?.counts.gone}
-							from={props.since}
-						/>
+						<KindChip kind="gone" from={props.since} />
 					)}
 				</span>
 				{pieces.length > 0 && (
@@ -2477,6 +2683,7 @@ export function GoneFile(props: {
 						placement={placement}
 						agentPlacement={agentPlacement}
 						headSure={props.headSure}
+						landing={props.landing}
 						gone
 					/>
 				) : renderer === "mermaid" ? (
@@ -2498,7 +2705,17 @@ export function GoneFile(props: {
 					/>
 				) : (
 					linesView(
-						viewOptions(view.viewed, false).length > 0 && viewSwitch(false),
+						viewOptions(view.viewed, false).length > 0 && (
+							<>
+								{viewSwitch(false)}
+								{table.state?.status === "ready" && (
+									<TableHeader
+										table={table.state.table}
+										sideBySide={sideBySideOn}
+									/>
+								)}
+							</>
+						),
 						body(),
 					)
 				))}

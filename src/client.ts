@@ -43,6 +43,9 @@ import {
  * review and prints the review's URL, the only line on stdout.
  */
 
+/** A review id (a ULID, lowercase). */
+const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
+
 /** Why the client gave up: printed as `crb: <message>`, exit 1. */
 export class ClientError extends Error {}
 
@@ -52,6 +55,8 @@ export interface ClientRequest {
 	head?: string;
 	asOf?: string;
 	viewer?: string;
+	/** `--review <id>` (hidden, CAR-334): an earlier review of the PR, read-only. */
+	review?: string;
 	/** Open the review in the browser (`--open`). */
 	open?: boolean;
 }
@@ -351,6 +356,9 @@ export async function runClient(
 	const asOf = req.asOf === undefined ? undefined : parseAsOf(req.asOf);
 	if (head && asOf)
 		throw new ClientError("--head can't be combined with --as-of");
+	if (req.review !== undefined && !REVIEW_ID.test(req.review)) {
+		throw new ClientError(`Invalid --review: ${req.review}`);
+	}
 	const pr = await prForServer(req.pr, req.cwd);
 
 	const server = await ensureServer(deps);
@@ -389,6 +397,7 @@ export async function runClient(
 				...(head !== undefined ? { head } : {}),
 				...(asOf !== undefined ? { asOf } : {}),
 				...(req.viewer !== undefined ? { viewer: req.viewer } : {}),
+				...(req.review !== undefined ? { review: req.review } : {}),
 			}),
 		});
 	} catch (error) {

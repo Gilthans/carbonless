@@ -27,7 +27,15 @@ import {
 	interdiffFileHunks,
 	traceRereview,
 } from "../../server/rereview/engine";
-import type { FileHunks, FileView, Snapshot } from "../../shared/types";
+import { gapBefore, orderedRows } from "../../shared/displayOrder";
+import { layoutViews, unitClusters } from "../../shared/layoutMarks";
+import type {
+	DiffLine,
+	FileHunks,
+	FileView,
+	Snapshot,
+} from "../../shared/types";
+import { layoutOf } from "./layoutRuns";
 import { type KindEntry, sinceByFile } from "./since";
 
 vi.mock("./highlight", () => ({
@@ -44,7 +52,12 @@ vi.setConfig({ ...GIT_TEST_TIMEOUTS, testTimeout: 240_000 });
  * of it, PS2 a random edit of PS1 (appended: S1). Both views of PS2 are
  * built by the server's own code (the snapshot's hunks; the engine's
  * interdiff) and rendered; every unit must have its own controls, and
- * ticking one must tick it alone.
+ * ticking one must tick it alone. Each file also gets a random stored
+ * cluster layout, or none (CAR-240): cuts and joins at real rows, at rows
+ * that don't exist or aren't changed, and entries that aren't rows at all
+ * (a forged layout). The full diff must show every layout cluster as a
+ * unit with its box, every changed line once in its own layout cluster,
+ * and a tick must mark that cluster's lines and no others.
  */
 
 type Op =
@@ -114,6 +127,88 @@ function apply(lines: Line[], ops: Op[], tag: string): Line[] {
 
 const textOf = (lines: Line[]) => lines.map((l) => `${l.text}\n`).join("");
 
+/** A row as a forged layout might name it: real-looking or not a row at all. */
+const rawRowArb: fc.Arbitrary<unknown> = fc.oneof(
+	{
+		weight: 6,
+		arbitrary: fc.tuple(
+			fc.constantFrom("o", "n"),
+			fc.integer({ min: -2, max: 80 }),
+		),
+	},
+	{
+		weight: 1,
+		arbitrary: fc.constantFrom(
+			["n", 1.5],
+			["n", "3"],
+			["x", 3],
+			["n", Number.MAX_SAFE_INTEGER + 2],
+			["n"],
+			[["n", 3]],
+			"n3",
+			null,
+			{ before: ["n", 3] },
+		),
+	},
+);
+
+/**
+ * A stored layout's recipe: cuts and joins picked among the file's real
+ * rows (by index into its display order, so most take effect: joins only
+ * at its gaps), plus raw entries naming anything.
+ */
+interface LayoutRecipe {
+	cuts: number[];
+	joins: number[];
+	rawCuts: unknown[];
+	rawJoins: [unknown, unknown][];
+	by: string;
+}
+const layoutArb: fc.Arbitrary<LayoutRecipe> = fc.record({
+	cuts: fc.array(fc.nat(), { maxLength: 10 }),
+	joins: fc.array(fc.nat(), { maxLength: 6 }),
+	rawCuts: fc.array(rawRowArb, { maxLength: 6 }),
+	rawJoins: fc.array(fc.tuple(rawRowArb, rawRowArb), { maxLength: 4 }),
+	by: fc.constantFrom("human", "ai:bot", ""),
+});
+
+/** The stored layout a recipe makes for these clusters (raw, as forged). */
+function layoutFor(
+	recipe: LayoutRecipe,
+	clusters: FileView["clusters"],
+): FileView["layout"] {
+	const o = orderedRows(clusters);
+	const n = o.rows.length;
+	const gaps = o.rows.flatMap((_, i) => (i > 0 && gapBefore(o, i) ? [i] : []));
+	// Two-sided cuts: a removed line and an added one (or null, a side's
+	// end), often of two runs (dropped); and forged sides.
+	const side = (k: "o" | "n", i: number) => {
+		const list = o.rows.filter((r) => r[0] === k).map((r) => r[1]);
+		const at = i % (list.length + 1);
+		return at === list.length ? null : list[at];
+	};
+	const cuts: unknown[] = [
+		...(n > 0
+			? recipe.cuts.map((i) => ({ o: side("o", i), n: side("n", i >> 2) }))
+			: []),
+		...recipe.rawCuts.map((raw) =>
+			Array.isArray(raw) && raw[0] === "n"
+				? { o: null, n: raw[1] }
+				: { o: Array.isArray(raw) ? raw[1] : raw, n: null },
+		),
+	].map((c) => ({ ...c, by: recipe.by }));
+	const joins: unknown[] = [
+		...(gaps.length > 0
+			? recipe.joins.map((k) => {
+					const i = gaps[k % gaps.length] as number;
+					return [o.rows[i - 1], o.rows[i]];
+				})
+			: []),
+		...recipe.rawJoins,
+	].map(([after, before]) => ({ after, before, by: recipe.by }));
+	return { cuts, joins } as unknown as FileView["layout"];
+}
+
 let repo: string;
 const git = (args: string[], input?: string) =>
 	execFileSync("git", args, {
@@ -163,7 +258,11 @@ interface Views {
 }
 
 /** PS2's file as the page gets it: its clusters, its full diff and its since view from PS1. */
-async function views(ps1Ops: Op[], ps2Ops: Op[]): Promise<Views | null> {
+async function views(
+	ps1Ops: Op[],
+	ps2Ops: Op[],
+	layout: LayoutRecipe | null = null,
+): Promise<Views | null> {
 	const ps1Lines = apply(BASE, ps1Ops, "v1");
 	const ps2Lines = apply(ps1Lines, ps2Ops, "v2");
 	const base = commit(textOf(BASE));
@@ -173,12 +272,17 @@ async function views(ps1Ops: Op[], ps2Ops: Op[]): Promise<Views | null> {
 	const ps2 = await buildSnapshot(repo, base, p2);
 	const summary = ps2.files[0];
 	if (!summary || ps1.files.length === 0) return null;
+	const clusters = summary.clusters.map((c) => ({
+		...c,
+		state: "unreviewed" as const,
+	}));
 	const file: FileView = {
 		...summary,
-		clusters: summary.clusters.map((c) => ({ ...c, state: "unreviewed" })),
+		clusters,
 		done: false,
 		reviewed: false,
 		crossedOff: false,
+		...(layout ? { layout: layoutFor(layout, clusters) } : {}),
 	};
 	const full = await loadFileHunks(repo, ps2, 0);
 	// PS1 reviewed in full: what PS2 left alone carries, the rest is to read.
@@ -191,6 +295,7 @@ async function views(ps1Ops: Op[], ps2Ops: Op[]): Promise<Views | null> {
 		...record(1, ps1),
 		snapshot: ps1,
 		states,
+		layouts: new Map(),
 	};
 	const target = { ...ps2, baseBranch: "main" };
 	const traced = await traceRereview(repo, sincePs, [], target);
@@ -229,6 +334,7 @@ async function check(
 				<MarkableDiff
 					path={file.path}
 					clusters={file.clusters}
+					layout={file.layout}
 					store={new Map()}
 					from={since ? 1 : undefined}
 					kinds={since}
@@ -240,8 +346,10 @@ async function check(
 		);
 		const units = collectUnits(document.body);
 		expect(unitProblems(units)).toEqual([]);
+		if (!since) shownOnce(file, hunks, units.length);
 		for (const u of units) {
 			const before = statesOf(collectUnits(document.body));
+			const reviewedBefore = reviewedRows();
 			const box = collectUnits(document.body)[u.index]?.el.querySelector(
 				'input[type="checkbox"]',
 			) as HTMLInputElement;
@@ -256,11 +364,67 @@ async function check(
 					"reviewed",
 				),
 			).toEqual([]);
+			// The full diff: the tick marked its unit's rows, and only them.
+			if (!since) {
+				const own = rowsOf(u.bodies);
+				expect(reviewedRows()).toEqual(new Set([...reviewedBefore, ...own]));
+			}
 		}
 	} finally {
 		cleanup();
 		vi.unstubAllGlobals();
 	}
+}
+
+const CHANGED_ROW = 'tr[data-testid="diff-line"]:not([data-kind="context"])';
+
+/** A changed row's name: its kind and its number. */
+const rowName = (tr: Element) =>
+	`${tr.getAttribute("data-kind")}:${tr.getAttribute("data-old-no") ?? ""}:${tr.getAttribute("data-new-no") ?? ""}`;
+
+/** The changed rows shown reviewed now, by name. */
+const reviewedRows = () =>
+	new Set(
+		Array.from(document.querySelectorAll(CHANGED_ROW))
+			.filter((tr) => tr.hasAttribute("data-reviewed"))
+			.map(rowName),
+	);
+
+/** The changed rows of these `<tbody>`s (a unit's), by name. */
+function rowsOf(bodies: number[]): string[] {
+	const all = Array.from(document.querySelectorAll("tbody"));
+	return bodies.flatMap((b) =>
+		Array.from(all[b]?.querySelectorAll(CHANGED_ROW) ?? []).map(rowName),
+	);
+}
+
+/**
+ * The full diff's coverage (CAR-240): every changed line of the hunks is
+ * one row, shown once, in the layout cluster the file's layout puts it in
+ * (its `<tbody>`'s `data-layout`; none under the default layout), and
+ * there is a unit per cluster the file counts (unitClusters).
+ */
+function shownOnce(file: FileView, hunks: FileHunks, units: number) {
+	const views = layoutViews(file);
+	const idOf = views ? layoutOf(views) : () => undefined;
+	const want = hunks.hunks
+		.flatMap((h) => h.lines)
+		.filter((l) => l.kind !== "context")
+		.map((l: DiffLine): [string, string | null] => [
+			`${l.kind}:${l.oldNo ?? ""}:${l.newNo ?? ""}`,
+			idOf(l)?.cluster.id ?? null,
+		]);
+	const shown = Array.from(document.querySelectorAll(CHANGED_ROW)).map(
+		(tr): [string, string | null] => [
+			rowName(tr),
+			tr.closest("tbody")?.getAttribute("data-layout") ?? null,
+		],
+	);
+	expect(new Map(shown).size).toBe(shown.length);
+	expect(new Map(shown)).toEqual(new Map(want));
+	// A layout covers every changed line: none falls outside it.
+	if (views) expect(want.every(([, id]) => id !== null)).toBe(true);
+	expect(units).toBe(unitClusters(file).length);
 }
 
 /**
@@ -284,6 +448,7 @@ async function assertSeeded<T>(
 const scripts = fc.tuple(
 	fc.array(opArb, { minLength: 14, maxLength: 14 }),
 	fc.array(opArb, { minLength: 20, maxLength: 20 }),
+	fc.option(layoutArb),
 );
 
 describe("every unit is markable on its own, over random PS1 → PS2 edits", () => {
@@ -291,13 +456,13 @@ describe("every unit is markable on its own, over random PS1 → PS2 edits", () 
 
 	it("the full diff of PS2", async () => {
 		await assertSeeded(
-			fc.asyncProperty(scripts, async ([ops1, ops2]) => {
-				const v = await views(ops1, ops2);
+			fc.asyncProperty(scripts, async ([ops1, ops2, layout]) => {
+				const v = await views(ops1, ops2, layout);
 				fc.pre(v !== null);
 				if (!v) return;
 				await check(v.file, v.full);
 			}),
-			{ numRuns: 25 },
+			{ numRuns: 40 },
 		);
 	});
 
@@ -305,8 +470,8 @@ describe("every unit is markable on its own, over random PS1 → PS2 edits", () 
 	// piece, a gone block (Brief 8).
 	it("the since view from PS1", async () => {
 		await assertSeeded(
-			fc.asyncProperty(scripts, async ([ops1, ops2]) => {
-				const v = await views(ops1, ops2);
+			fc.asyncProperty(scripts, async ([ops1, ops2, layout]) => {
+				const v = await views(ops1, ops2, layout);
 				fc.pre(v !== null && v.since !== null);
 				if (!v?.since) return;
 				await check(v.file, v.since.hunks, v.since.kinds);

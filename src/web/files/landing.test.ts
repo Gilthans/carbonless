@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { codeFromHunk } from "../../../test/code-window";
 import type { FileView, ReviewThread } from "../../shared/types";
-import { landingFile, parseFilesSearch, threadTarget } from "./landing";
+import {
+	landingFile,
+	landingTarget,
+	parseFilesSearch,
+	sinceWaiting,
+	threadTarget,
+} from "./landing";
 
 type Thread = ReviewThread;
 
@@ -161,5 +167,62 @@ describe("landingFile", () => {
 		expect(landingFile(files, { path: "a.ts" })?.index).toBe(0);
 		expect(landingFile(files, { path: "old.ts" })?.index).toBe(1);
 		expect(landingFile(files, { path: "gone.ts" })).toBeUndefined();
+	});
+});
+
+describe("landingTarget (CAR-382)", () => {
+	const a = { index: 0, path: "a.ts" } as FileView;
+	const gone = [{ index: 7, path: "g.ts" }];
+
+	it("a file of the diff, whatever the since answer", () => {
+		expect(landingTarget([a], gone, { path: "a.ts", line: 3 }, true)).toEqual({
+			file: a,
+		});
+	});
+
+	it("a line-less link to a gone file opens it", () => {
+		expect(landingTarget([a], gone, { path: "g.ts" }, false)).toEqual({
+			gone: gone[0],
+		});
+	});
+
+	it("a link with a line to a gone file opens it to land on the line (CAR-515)", () => {
+		expect(
+			landingTarget([a], gone, { path: "g.ts", line: 2, side: "RIGHT" }, false),
+		).toEqual({ gone: gone[0] });
+		expect(
+			landingTarget(
+				[a],
+				gone,
+				{ path: "g.ts", line: 3, side: "RIGHT", moved: true, commit: "c" },
+				false,
+			),
+		).toEqual({ gone: gone[0] });
+	});
+
+	it("a link with a line not in the diff waits for the since answer too, then gives the hint", () => {
+		expect(
+			landingTarget([a], [], { path: "g.ts", line: 2, side: "RIGHT" }, true),
+		).toEqual({ wait: true });
+		expect(
+			landingTarget([a], [], { path: "g.ts", line: 2, side: "RIGHT" }, false),
+		).toEqual({});
+	});
+
+	it("a line-less path not in the diff waits for the since answer, then gives the hint", () => {
+		expect(landingTarget([a], [], { path: "g.ts" }, true)).toEqual({
+			wait: true,
+		});
+		expect(landingTarget([a], [], { path: "g.ts" }, false)).toEqual({});
+	});
+});
+
+describe("sinceWaiting", () => {
+	it("waits only in the since view, while its answer is asked and not in", () => {
+		expect(sinceWaiting({ since: 1, pending: true })).toBe(true);
+		// Never asked (no viewed snapshot, or a base past it): nothing to
+		// wait for, so a link gives its hint at once.
+		expect(sinceWaiting({ since: 1, pending: false })).toBe(false);
+		expect(sinceWaiting({ since: null, pending: true })).toBe(false);
 	});
 });

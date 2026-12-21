@@ -1,4 +1,5 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { installAlpha, opaque, unbacked } from "./canvas-backing";
 import { fileAction, fileSection, openFiles } from "./files-ui";
 import { expect, type PrOptions, reviewPage, test } from "./fixtures";
 
@@ -26,35 +27,6 @@ const fixture: PrOptions = {
 	],
 };
 
-declare global {
-	interface Window {
-		/** A computed colour's alpha: rgb(), rgba() or color() (color-mix). */
-		__alpha: (c: string) => number;
-	}
-}
-
-/** Before the first navigation: the pages' checks share one colour parser. */
-const installAlpha = (page: Page) =>
-	page.addInitScript(() => {
-		window.__alpha = (c: string) => {
-			if (c === "transparent") return 0;
-			const rgb = c.match(/^rgba?\(([^)]+)\)/);
-			if (rgb?.[1]) {
-				const p = rgb[1].split(/[\s,/]+/).filter(Boolean);
-				return p.length > 3 ? Number(p[3]) : 1;
-			}
-			const color = c.match(/^color\([^/)]*(?:\/\s*([\d.]+))?\)/);
-			if (color) return color[1] === undefined ? 1 : Number(color[1]);
-			return 0;
-		};
-	});
-
-/** The element's own background colour is fully opaque. */
-const opaque = (el: Locator) =>
-	el.evaluate(
-		(e) => window.__alpha(getComputedStyle(e).backgroundColor) >= 0.99,
-	);
-
 async function expectPattern(page: Page) {
 	const body = await page.evaluate(() => {
 		const s = getComputedStyle(document.body);
@@ -75,48 +47,6 @@ async function expectPattern(page: Page) {
 	const root = page.locator("#root > div").first();
 	expect(await opaque(root)).toBe(false);
 }
-
-/**
- * Visible text, controls and code with no opaque background anywhere
- * between them and the body: the pattern would sit right under them. A
- * gradient (the call-to-action buttons) is a backing too. A backing under
- * `opacity` (its own or an ancestor's, a disabled button's) lets the
- * pattern through, so it counts only when the whole chain is opaque.
- */
-const unbacked = (page: Page) =>
-	page.evaluate(() => {
-		const solid = (el: Element) => {
-			for (let e: Element | null = el; e; e = e.parentElement)
-				if (Number(getComputedStyle(e).opacity) < 0.99) return false;
-			return true;
-		};
-		const backed = (el: Element) => {
-			const s = getComputedStyle(el);
-			const painted =
-				s.backgroundImage.includes("gradient") ||
-				window.__alpha(s.backgroundColor) >= 0.99;
-			return painted && solid(el);
-		};
-		const out: string[] = [];
-		for (const el of document.body.querySelectorAll("*")) {
-			if (el.closest("[aria-hidden=true], .sr-only")) continue;
-			const own =
-				[...el.childNodes].some(
-					(n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
-				) || ["INPUT", "TEXTAREA", "SELECT", "CODE"].includes(el.tagName);
-			if (!own) continue;
-			const r = el.getBoundingClientRect();
-			if (!r.width || !r.height) continue;
-			if (!el.checkVisibility({ visibilityProperty: true })) continue;
-			let a: Element | null = el;
-			while (a && a !== document.body && !backed(a)) a = a.parentElement;
-			if (a === document.body || !a)
-				out.push(
-					`${el.tagName.toLowerCase()}: ${el.textContent?.trim().slice(0, 40)}`,
-				);
-		}
-		return out;
-	});
 
 test("the canvas has the pattern; Overview's cards and text keep their own backing", async ({
 	page,

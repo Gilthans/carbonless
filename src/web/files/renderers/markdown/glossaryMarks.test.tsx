@@ -17,6 +17,7 @@ import { renderBlocks, renderPair, sideBlocks } from "./renderBlocks";
 
 const entry = (term: string, synonyms: string[] = []): GlossaryEntry => ({
 	id: `id-${term}`,
+	books: [],
 	term,
 	synonyms,
 	definition: `What ${term} means`,

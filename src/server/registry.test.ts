@@ -8,16 +8,12 @@ import {
 	vi,
 } from "vitest";
 import { acpLog, releaseAcp, useFakeAcp } from "../../test/fake-acp/scenario";
-import { prView } from "../../test/fake-gh/scenario";
+import { prView, release } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { setServerMcp } from "./agent/host";
 import { parseAsOf } from "./asOf";
-import {
-	RefusedReviewError,
-	SessionRegistry,
-	UnknownReviewError,
-} from "./registry";
+import { SessionRegistry, UnknownReviewError } from "./registry";
 import { HEAD_REUSE_MS } from "./session";
 
 // The reopens' lookups of a review by id, in order.
@@ -249,7 +245,7 @@ describe("SessionRegistry", () => {
 		expect(reopened.info().asOf).toBe(asOf);
 	});
 
-	it("by id, a review its PR now refuses (merged, nothing started) is a RefusedReviewError saying why", async () => {
+	it("by id, a review whose PR merged since (nothing started) opens again (CAR-527)", async () => {
 		const before = registry();
 		const { id } = await before.open({ pr: pr.arg });
 		await before.closeAll();
@@ -263,11 +259,8 @@ describe("SessionRegistry", () => {
 				},
 			},
 		});
-		const get = registry().get(id);
-		await expect(get).rejects.toBeInstanceOf(RefusedReviewError);
-		await expect(get).rejects.toThrow(
-			"PR acme/widget#12 is already merged; nothing to review",
-		);
+		const got = await registry().get(id);
+		expect(got.info().ended).toMatchObject({ state: "MERGED" });
 	});
 
 	it("get answers at once while an idle session is still closing", async () => {
@@ -295,6 +288,78 @@ describe("SessionRegistry", () => {
 		} finally {
 			release();
 		}
+	});
+
+	it("a reopening review's merge and verdict facts and glossary answer while its open is held (CAR-546)", async () => {
+		const before = registry();
+		const { id } = await before.open({ pr: pr.arg });
+		await before.closeAll();
+		const view = prView({ headRefOid: pr.head(), baseRefName: "main" });
+		pr.scenario({ prs: { 12: { view } }, hold: ["prView"] });
+		const after = registry();
+		const opening = after.reopening(id);
+		try {
+			expect(opening).toBeDefined();
+			let opened = false;
+			void opening?.session.then(() => {
+				opened = true;
+			});
+			const reads = await opening?.reads;
+			expect(reads).toBeTruthy();
+			const [merge, verdict, glossary] = await Promise.all([
+				reads?.merge(),
+				reads?.verdict(),
+				reads?.glossary(),
+			]);
+			// GitHub's answers, while the open still waits for its PR read.
+			expect(merge?.error).toBeUndefined();
+			expect(verdict?.yourVerdict).toBeNull();
+			expect(glossary).toBeTruthy();
+			expect(opened).toBe(false);
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+		}
+		const session = await opening?.session;
+		expect(session?.id).toBe(id);
+		// Open: the session answers from now on.
+		expect(after.reopening(id)).toBeUndefined();
+	});
+
+	it("a reopen's reads, asked after a reset, fail without asking GitHub (CAR-546)", async () => {
+		const before = registry();
+		const { id } = await before.open({ pr: pr.arg });
+		await before.closeAll();
+		// Held: its reads are made before the open ends.
+		const view = prView({ headRefOid: pr.head(), baseRefName: "main" });
+		pr.scenario({ prs: { 12: { view } }, hold: ["prView"] });
+		const after = registry();
+		const opening = after.reopening(id);
+		let reads: Awaited<NonNullable<typeof opening>["reads"]> | undefined;
+		try {
+			reads = await opening?.reads;
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+		}
+		expect(reads).toBeTruthy();
+		await opening?.session;
+		// The reopen ended and its reads are idle; then the server resets.
+		await after.reset();
+		const calls = pr.ghLog().length;
+		await expect(reads?.merge()).rejects.toThrow("The server was reset");
+		await expect(reads?.verdict()).rejects.toThrow("The server was reset");
+		await expect(reads?.glossary()).rejects.toThrow("The server was reset");
+		expect(pr.ghLog().length).toBe(calls);
+	});
+
+	it("an as-of review's reads wait for its open (CAR-546)", async () => {
+		const before = registry();
+		const asOf = parseAsOf(new Date(Date.now() + 60_000).toISOString());
+		const { id } = await before.open({ pr: pr.arg, asOf });
+		await before.closeAll();
+		const after = registry();
+		const opening = after.reopening(id);
+		expect(await opening?.reads).toBeNull();
+		await opening?.session;
 	});
 
 	it("an unknown id is an UnknownReviewError", async () => {
@@ -407,7 +472,7 @@ describe("SessionRegistry", () => {
 		expect(b.session.closed).toBe(true);
 	});
 
-	it("a refused open (merged, nothing started) rejects and keeps nothing", async () => {
+	it("opens a merged PR with nothing started (CAR-527)", async () => {
 		pr.scenario({
 			prs: {
 				12: {
@@ -419,6 +484,7 @@ describe("SessionRegistry", () => {
 			},
 		});
 		const r = registry();
-		await expect(r.open({ pr: pr.arg })).rejects.toThrow(/already merged/);
+		const { session } = await r.open({ pr: pr.arg });
+		expect(session.info().ended).toMatchObject({ state: "MERGED" });
 	});
 });

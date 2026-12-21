@@ -25,7 +25,7 @@ import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
 import { tracer } from "./trace.js";
 import { serveChecksOff, updaterFor } from "./update/updater.js";
 import { BUILD } from "./version.js";
-import { ViewerCache } from "./viewerCache.js";
+import { ViewerCache, viewerFile } from "./viewerCache.js";
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -145,7 +145,9 @@ export async function startServer(opts: {
 	let actualPort = port;
 	const { registry, home, updater } = startupStep("services", () => {
 		// One gh login for the server: every open and Home read it from here.
-		const viewers = new ViewerCache();
+		// Its last login kept across restarts: Home's first load after one
+		// doesn't wait for it (CAR-462).
+		const viewers = new ViewerCache({ file: viewerFile() });
 		const registry = new SessionRegistry({ viewers });
 		return {
 			registry,

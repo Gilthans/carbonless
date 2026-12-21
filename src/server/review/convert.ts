@@ -1,3 +1,4 @@
+import { clusterLines } from "../../shared/clusterLines.js";
 import type { LineRanges } from "../../shared/lineRanges.js";
 import type { Snapshot } from "../../shared/types.js";
 import {
@@ -20,7 +21,6 @@ import {
 } from "./fold.js";
 import {
 	type CarryRule,
-	clusterLines,
 	contentHash,
 	fileText,
 	type LineMark,
@@ -436,7 +436,8 @@ function ownOf(marks: PatchsetMarks): LineMarksEvent["files"] {
 /**
  * Two folds give the same patch sets, line marks (as read through
  * `snapshots`: a carry whose content check fails counts as unmarked;
- * a check itself is no difference), since marks and placements.
+ * a check itself is no difference), since marks, placements and
+ * cluster layouts.
  */
 export function sameProgress(
 	a: ProgressState,
@@ -508,5 +509,14 @@ function canonical(
 		marks,
 		sinceMarks: [...p.sinceMarks],
 		placed: p.placed,
+		layouts: [...p.layouts]
+			.map(([revision, files]) => [
+				revision,
+				[...files]
+					.map(([path, layout]) => [path, stable(layout)])
+					.sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+			])
+			.filter(([, files]) => (files as unknown[]).length > 0)
+			.sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
 	});
 }

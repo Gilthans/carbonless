@@ -1,6 +1,7 @@
 import { PlusIcon, XIcon } from "@primer/octicons-react";
 import { useId, useState } from "react";
 import {
+	type BookRef,
 	collision,
 	GLOSSARY_LIMITS,
 	type GlossaryEntry,
@@ -9,12 +10,15 @@ import {
 } from "../../../shared/glossary";
 import { Tooltip } from "../../Tooltip";
 import {
+	findEntry,
+	inBook,
 	useAddSynonym,
 	useDefine,
 	useGlossary,
 	useRemoveSynonym,
 } from "../api";
 import { backGlossary, replaceGlossary } from "../drawerStore";
+import { EntryBooks } from "./Books";
 import {
 	Counted,
 	FIELD,
@@ -24,6 +28,21 @@ import {
 	SkeletonRows,
 	WriteFailed,
 } from "./parts";
+
+/**
+ * The entries a name may clash with (CAR-377): those sharing one of
+ * `books`, shown or hidden. Names are unique inside a book; a clash
+ * across books is allowed (This review's entry wins, then the books in
+ * order).
+ */
+export function sameBooks(
+	g: { entries?: GlossaryEntry[]; hidden?: GlossaryEntry[] },
+	books: readonly BookRef[],
+): GlossaryEntry[] {
+	return [...(g.entries ?? []), ...(g.hidden ?? [])].filter((e) =>
+		books.some((b) => inBook(e, b.id)),
+	);
+}
 
 /** Why `term` can't be saved for entry `id` among `entries`, or null. */
 export function termProblem(
@@ -43,10 +62,11 @@ export function termProblem(
  * entry the reviewer's (✨ goes).
  */
 export function EditPane(props: { id: string }) {
-	const { entries, isPending, isError } = useGlossary();
+	const glossary = useGlossary();
+	const { entries, isPending, isError } = glossary;
 	if (isPending) return <SkeletonRows label="Loading the glossary" rows={1} />;
 	if (isError || !entries) return <ReadFailed />;
-	const entry = entries.find((e) => e.id === props.id);
+	const entry = findEntry(glossary, props.id);
 	if (!entry) {
 		return (
 			<p data-testid="glossary-entry-gone" className="text-sm text-muted">
@@ -54,7 +74,13 @@ export function EditPane(props: { id: string }) {
 			</p>
 		);
 	}
-	return <EditForm key={entry.id} entry={entry} entries={entries} />;
+	return (
+		<EditForm
+			key={entry.id}
+			entry={entry}
+			entries={sameBooks(glossary, entry.books)}
+		/>
+	);
 }
 
 function EditForm(props: {
@@ -117,6 +143,7 @@ function EditForm(props: {
 				/>
 			</Counted>
 			<Synonyms entry={entry} entries={entries} add={add} remove={remove} />
+			<EntryBooks entry={entry} />
 			<Counted
 				label="Definition"
 				htmlFor={`${id}-definition`}

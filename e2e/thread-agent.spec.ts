@@ -5,6 +5,7 @@ import {
 	ask,
 	CALC,
 	expect,
+	expectFollowsUntilReader,
 	fixture,
 	inBox,
 	openFile,
@@ -1145,4 +1146,29 @@ test("scrolled up, the resolve suggestion going from an earlier answer keeps wha
 	await expect(suggest).toHaveCount(0);
 	const after = await topIn(question, scroller);
 	expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+});
+
+test("the thread's agent panel follows its newest answer through any scroll but the reader's: content at its end shrinking doesn't let go, a wheel or a touch does (CAR-410)", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await setup(pr);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: tall("End one.") }] },
+	});
+	await holdSeen(page);
+	await page.goto(s.url);
+	const card = overviewCard(page);
+	await openPanel(card);
+	const scroller = panel(card).getByTestId("thread-agent-scroll");
+	const answers = panel(card).getByTestId("agent-message-ai");
+	await sendToAgent(card, "A first question");
+	await expect(answers.first()).toContainText("End one.");
+	await expect(panel(card).getByTestId("agent-answering")).toHaveCount(0);
+	await scroller.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expectFollowsUntilReader(page, scroller, answers.last(), isMobile);
 });

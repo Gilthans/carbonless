@@ -6,11 +6,14 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery } from "../api";
+import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
+import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
 import { plural } from "../overview/parts";
+import { relativeTime } from "../RelativeTime";
 import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { AgentChipHalo } from "./AgentFace";
 import { agentStatusQuery, agentThreadsQuery, useAgentOn } from "./api";
 import {
 	closeReviewDrawer,
@@ -19,7 +22,7 @@ import {
 	useReviewDrawerOpen,
 } from "./drawerStore";
 import { useReviewConversation } from "./reviewConversation";
-import { openAgentSetupOver } from "./setupStore";
+import { openAgentSetupOver, setAgentSetupTab } from "./setupStore";
 import { unseenMessages } from "./threadAgent";
 
 /**
@@ -41,14 +44,18 @@ export function agentDot(status: AgentStatus): string {
 		gap === "starting" ||
 		status.state === "starting" ||
 		status.state === "busy" ||
-		status.state === "reconnecting"
+		status.state === "reconnecting" ||
+		status.state === "away"
 	)
 		return "bg-warn";
 	return "bg-unreviewed";
 }
 
-/** What the chip's tooltip says of the status. */
-export function agentTip(status: AgentStatus): string {
+/** What the chip's tooltip says of the status; `now` for an away session's "since". */
+export function agentTip(
+	status: AgentStatus,
+	now: number = Date.now(),
+): string {
 	const who = status.agent
 		? `${status.agent.name}${status.agent.version ? ` ${status.agent.version}` : ""}`
 		: "";
@@ -57,6 +64,11 @@ export function agentTip(status: AgentStatus): string {
 		const name = status.joined.name;
 		if (status.state === "busy") return `${name} · answering`;
 		if (status.state === "reconnecting") return `${name} · reconnecting`;
+		if (status.state === "away") {
+			return status.seen
+				? `${name} · away · ${relativeTime(new Date(status.seen), now)}`
+				: `${name} · away`;
+		}
 		return `${name} · listening`;
 	}
 	const gap = spawnGap(status);
@@ -91,31 +103,65 @@ export function agentTip(status: AgentStatus): string {
  * Keeps the agent threads in step with the status: whenever its state
  * (or when it last changed), the thread being answered or the waiting count
  * moves, the threads are read again (a reply landed, a question was taken
- * up).
+ * up). So are threads read at another revision than the status names
+ * (CAR-552): the first status is no change, so a reply stored between
+ * the page's first threads read and its first status read would
+ * otherwise wait for the status to move again, which may be never.
  */
 function useAgentSync(
 	client: QueryClient,
 	status: AgentStatus | undefined,
 ): void {
+	// The revision the threads on the page were read at (absent before
+	// the first read, and once the page wrote them itself).
+	const readRev = useQuery({
+		...agentThreadsQuery,
+		enabled: false,
+		select: (d) => d.revision,
+	}).data;
 	// `since` moves on every state change: a turn that began and ended
 	// between two polls still shows. `threadsRev` moves on every stored
 	// write: on a server showing `elsewhere`, the holder's turns move
 	// nothing else (a question it took and answered between two polls,
 	// or two answers folded into one render, leaves `waiting` as it was).
-	const key = status
-		? `${status.state}|${status.since}|${status.answering?.thread ?? ""}|${status.waiting}|${status.threadsRev ?? ""}`
-		: "";
-	const last = useRef(key);
+	const turn = status
+		? `${status.state}|${status.since}|${status.answering?.thread ?? ""}|${status.waiting}`
+		: undefined;
+	const statusRev = status?.threadsRev;
+	const last = useRef<{ turn: string; rev: string | undefined }>(undefined);
+	// The (status, read) revision pair already read again for: once per
+	// mismatch, forgotten once the two agree (a mismatch that comes back
+	// reads again).
+	const behind = useRef("");
 	useEffect(() => {
-		if (!key || key === last.current) return;
-		const first = last.current === "";
-		last.current = key;
-		if (first) return;
+		let read = false;
+		if (turn !== undefined) {
+			const was = last.current;
+			last.current = { turn, rev: statusRev };
+			if (was && turn !== was.turn) read = true;
+			// A new revision, unless the threads were already read at it
+			// (a read that landed newer than the status it followed).
+			else if (
+				was &&
+				statusRev !== was.rev &&
+				(statusRev === undefined || statusRev !== readRev)
+			) {
+				read = true;
+			}
+		}
+		if (statusRev !== undefined && readRev !== undefined) {
+			if (statusRev === readRev) behind.current = "";
+			else if (`${statusRev}|${readRev}` !== behind.current) {
+				behind.current = `${statusRev}|${readRev}`;
+				read = true;
+			}
+		}
+		if (!read) return;
 		void client.invalidateQueries({
 			queryKey: agentThreadsQuery.queryKey,
 			exact: true,
 		});
-	}, [key, client]);
+	}, [turn, statusRev, readRev, client]);
 	// The glossary's revision (CAR-335): the agent's define or forget, or a
 	// write from another tab, reads the glossary again.
 	const glossaryRev = status?.glossaryRev;
@@ -127,6 +173,20 @@ function useAgentSync(
 		if (first) return;
 		void client.invalidateQueries({ queryKey: GLOSSARY_KEY, exact: true });
 	}, [glossaryRev, client]);
+	// The agent's layout edits (CAR-240: split, merge, reset): the review
+	// (its clusters), the engine's answers and the since view's hunks (their
+	// pieces cut at the layout) are read again. Absent until the first edit,
+	// so its first value is a change too.
+	const layoutRev = status?.layoutRev;
+	const lastLayout = useRef(layoutRev);
+	useEffect(() => {
+		if (layoutRev === undefined || layoutRev === lastLayout.current) return;
+		lastLayout.current = layoutRev;
+		void client.invalidateQueries({ queryKey: REVIEW_KEY });
+		// The patch-set list (an edit on an unstarted head starts one), the
+		// engine's answers, the since view's hunks.
+		layoutMoved(client);
+	}, [layoutRev, client]);
 }
 
 /**
@@ -134,7 +194,9 @@ function useAgentSync(
  * drawer alone: an agent is connected to this review (`connected`: a
  * spawned agent's process up, even after a failed turn, or a joined
  * session), or on its way (starting, reconnecting, another server
- * answering, a spawn whose runner isn't up yet). Otherwise the drawer
+ * answering, a spawn whose runner isn't up yet). A joined session that is
+ * away (its watcher lost) opens the setup over it, on Invite: its rejoin
+ * view (CAR-495). Otherwise the drawer
  * opens with the agent setup on top of it, so that once the setup is done
  * the conversation is there: an agent that failed with none live
  * (crashed, failed to start), stopped or never joined, configured or not;
@@ -142,6 +204,7 @@ function useAgentSync(
  */
 export function chipOpensDrawer(status: AgentStatus | undefined): boolean {
 	if (!status) return false;
+	if (status.state === "away") return false;
 	if (status.connected) return true;
 	if (status.state === "error" || status.error) return false;
 	if (status.state === "off") return spawnGap(status) === "starting";
@@ -180,7 +243,11 @@ export const openSetupOverDrawer = (): void =>
 /** Opens what the status says: the drawer, with the setup over it when no agent is connected. */
 const openForStatus = (status: AgentStatus | undefined): void => {
 	openReviewDrawer();
-	if (!chipOpensDrawer(status)) openSetupOverDrawer();
+	if (!chipOpensDrawer(status)) {
+		// Away: the rejoin view is Invite's.
+		if (status?.state === "away") setAgentSetupTab("invite");
+		openSetupOverDrawer();
+	}
 };
 
 /**
@@ -244,6 +311,8 @@ const CHIP_FACE_PRESSED = CHIP_FACE.replace(
 	"border-agent-edge bg-agent",
 );
 const CHIP_ICON = 18;
+/** CHIP_FACE's side (h-8). */
+const CHIP_FACE_PX = 32;
 
 /**
  * Whether the header keeps a place for the chip: from the first paint
@@ -396,6 +465,8 @@ export function AgentChip({
 								<SparkleFillIcon size={CHIP_ICON} aria-hidden />
 							</span>
 						)}
+						{/* Decoration on the top-right; the badges below paint over it. */}
+						<AgentChipHalo size={CHIP_FACE_PX} />
 						{count > 0 ? (
 							<span
 								aria-hidden

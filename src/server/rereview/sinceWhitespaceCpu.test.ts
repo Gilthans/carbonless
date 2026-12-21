@@ -71,6 +71,7 @@ describe("the since view's whitespace matching of unmarked lines (CAR-319, CAR-3
 			interdiff: null,
 			snapshot: a,
 			states: new Map(),
+			layouts: new Map(),
 		};
 		const target = { ...b, baseBranch: "main" };
 		const traced = await traceRereview(g.path, ps, [], target);

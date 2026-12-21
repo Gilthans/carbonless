@@ -22,6 +22,7 @@ const entry = (
 	synonyms,
 	definition: "",
 	by: "human",
+	books: [],
 	...extra,
 });
 

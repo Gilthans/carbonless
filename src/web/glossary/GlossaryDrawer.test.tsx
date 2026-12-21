@@ -36,6 +36,7 @@ const entry = (
 	synonyms: [],
 	definition: `${term} defined.`,
 	by: "human",
+	books: [{ id: "review", name: "This review" }],
 	...more,
 });
 

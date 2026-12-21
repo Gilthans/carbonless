@@ -13,7 +13,6 @@ import {
 	GitCommitIcon,
 	GitMergeIcon,
 	GitPullRequestClosedIcon,
-	LinkExternalIcon,
 	NoteIcon,
 	PinIcon,
 	QuestionIcon,
@@ -30,6 +29,7 @@ import type {
 	SectionId,
 } from "../../shared/home";
 import { HolderAvatars } from "../attention/HolderAvatars";
+import { Haloed, type HaloFit, haloSeed } from "../brand/AvatarHalo";
 import { Meter } from "../files/ProgressBar";
 import { fullDate, RelativeTime } from "../RelativeTime";
 import { Spinner, SpinnerIcon } from "../Spinner";
@@ -37,6 +37,7 @@ import { Tooltip } from "../Tooltip";
 import { hashTint, TINTS } from "../threads/people";
 import { safeHref } from "../ui";
 import { useMedia } from "../useMedia";
+import { type OwedState, useOwedCoverage } from "./coverageOwed";
 import { leaveHome, prPath } from "./homeApi";
 import {
 	ariaSort,
@@ -79,33 +80,51 @@ export function Sign(props: {
 	);
 }
 
-/** A person's avatar; their initials on their tint while it loads or fails. */
-export function Avatar(props: { person: Person; me?: boolean; size?: number }) {
+/**
+ * A person's avatar; their initials on their tint while it loads or fails.
+ * Petals in its square's corners (the logo's drop, CAR-407); the viewer's
+ * own outside their accent ring; none where `halo` is false (chips).
+ */
+export function Avatar(props: {
+	person: Person;
+	me?: boolean;
+	size?: number;
+	halo?: false | HaloFit;
+}) {
 	const { login, avatarUrl } = props.person;
 	const [failed, setFailed] = useState(false);
 	const size = props.size ?? 18;
 	const src = safeHref(avatarUrl);
 	return (
-		<span
-			data-testid={`avatar-${login}`}
-			data-me={props.me || undefined}
-			style={{ width: size, height: size }}
-			className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold text-ink ${
-				TINTS[hashTint(login)]?.fill
-			} ${props.me ? "ring-2 ring-accent ring-offset-1 ring-offset-surface" : ""}`}
+		// The viewer's own: the petals start outside their accent "you" ring
+		// (ring-2 ring-offset-1: 3px past the rim), never on it or the face.
+		<Haloed
+			size={size}
+			seed={haloSeed(login)}
+			off={props.halo === false}
+			fit={props.me ? { ring: 3 } : props.halo || undefined}
 		>
-			{src && !failed ? (
-				<img
-					src={src}
-					alt=""
-					width={size}
-					height={size}
-					onError={() => setFailed(true)}
-				/>
-			) : (
-				<span aria-hidden>{login.slice(0, 2).toUpperCase()}</span>
-			)}
-		</span>
+			<span
+				data-testid={`avatar-${login}`}
+				data-me={props.me || undefined}
+				style={{ width: size, height: size }}
+				className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold text-ink ${
+					TINTS[hashTint(login)]?.fill
+				} ${props.me ? "ring-2 ring-accent ring-offset-1 ring-offset-surface" : ""}`}
+			>
+				{src && !failed ? (
+					<img
+						src={src}
+						alt=""
+						width={size}
+						height={size}
+						onError={() => setFailed(true)}
+					/>
+				) : (
+					<span aria-hidden>{login.slice(0, 2).toUpperCase()}</span>
+				)}
+			</span>
+		</Haloed>
 	);
 }
 
@@ -256,7 +275,6 @@ function CreatedCell({ row, stacked }: { row: HomeRow; stacked: boolean }) {
 
 const UNIT_WORDS: Record<Coverage["unit"], [string, string]> = {
 	lines: ["line", "lines"],
-	clusters: ["cluster", "clusters"],
 	files: ["file", "files"],
 };
 
@@ -274,7 +292,7 @@ function HeadMoved() {
  * when it couldn't be counted, never "0 / 0" nor a spinner that would
  * never stop (CAR-336, principle 8).
  */
-function CoverageCell({ coverage }: { coverage: Coverage | null }) {
+function CountSign({ coverage }: { coverage: Coverage | null }) {
 	if (!coverage) {
 		return (
 			<Sign
@@ -301,6 +319,75 @@ function CoverageCell({ coverage }: { coverage: Coverage | null }) {
 			/>
 			{done} / {total}
 		</Sign>
+	);
+}
+
+/** What stands over a count Home hasn't read since this page's mark (CAR-409). */
+function OwedSign({ state }: { state: OwedState }) {
+	if (state === "unsaved") {
+		return (
+			<Sign
+				focusable
+				label="Coverage not saved"
+				tip="Marks not saved yet: the review keeps retrying"
+				testId="coverage-unsaved"
+				className="text-warn"
+			>
+				{/* The review page's "Saving is delayed" clock: never the
+				    read error's alert, whatever the colours. */}
+				<ClockIcon size={14} aria-hidden />
+			</Sign>
+		);
+	}
+	if (state === "unread") {
+		return (
+			<Sign
+				focusable
+				label="Coverage not read"
+				tip="Couldn't read the new coverage"
+				testId="coverage-unread"
+				className="text-bad"
+			>
+				<AlertIcon size={14} aria-hidden />
+			</Sign>
+		);
+	}
+	return (
+		<Spinner label="Counting coverage" size={14} testId="coverage-loading" />
+	);
+}
+
+/**
+ * A review's coverage cell. While Home hasn't read this page's last mark
+ * (`owed`, CAR-409), the old count is never shown as current: a spinner,
+ * or a sign when the save or the read failed, stands over it, the count
+ * kept invisible beneath so nothing moves when it lands (`coverage`
+ * undefined: no count yet, a first mark; the slot keeps a count's width).
+ */
+function CoverageCell({
+	coverage,
+	owed,
+}: {
+	coverage: Coverage | null | undefined;
+	owed?: OwedState;
+}) {
+	if (!owed)
+		return coverage === undefined ? null : <CountSign coverage={coverage} />;
+	return (
+		<span
+			data-testid="coverage-owed"
+			aria-busy={owed === "loading" || undefined}
+			className={`relative inline-flex items-center ${coverage === undefined ? "min-w-19" : ""}`}
+		>
+			{coverage !== undefined && (
+				<span aria-hidden className="invisible flex">
+					<CountSign coverage={coverage} />
+				</span>
+			)}
+			<span className="absolute inset-y-0 left-0 flex items-center">
+				<OwedSign state={owed} />
+			</span>
+		</span>
 	);
 }
 
@@ -347,9 +434,6 @@ const byLastActed = (reviews: RowReview[]) =>
 		(a, b) => Date.parse(b.lastActedAt) - Date.parse(a.lastActedAt),
 	);
 
-const closedTip = (row: HomeRow) =>
-	`${row.state === "MERGED" ? "Merged" : "Closed"}, nothing to review here. Open on GitHub`;
-
 /** The row's title, a link over the whole row (`after:inset-0`). */
 function TitleLink({ row }: { row: HomeRow }) {
 	// A hidden row is dimmed: its title in ink-soft, regular weight.
@@ -358,36 +442,7 @@ function TitleLink({ row }: { row: HomeRow }) {
 		: "font-medium text-ink";
 	// Whole, wrapping inside the row: a long unbroken word breaks too.
 	const linkClass = `${tone} min-w-0 [overflow-wrap:anywhere] rounded-sm after:absolute after:inset-0 after:content-[''] hover:text-link focus-visible:outline-2 focus-visible:outline-accent`;
-	const inner = (
-		<>
-			<span className="mr-1.5 font-normal text-faint tabular-nums">
-				#{row.number}
-			</span>
-			{row.title}
-		</>
-	);
-	if (!row.openable) {
-		return (
-			<Tooltip content={closedTip(row)}>
-				{(trigger) => (
-					<a
-						{...trigger}
-						href={safeHref(row.url)}
-						target="_blank"
-						rel="noreferrer"
-						className={linkClass}
-					>
-						{inner}
-						<LinkExternalIcon
-							size={12}
-							aria-hidden
-							className="ml-1.5 inline text-faint"
-						/>
-					</a>
-				)}
-			</Tooltip>
-		);
-	}
+	// A merged or closed PR's opens too, under its banner (CAR-527).
 	const review = mainReview(row.reviews);
 	return (
 		<a
@@ -395,7 +450,10 @@ function TitleLink({ row }: { row: HomeRow }) {
 			onClick={leaveHome}
 			className={linkClass}
 		>
-			{inner}
+			<span className="mr-1.5 font-normal text-faint tabular-nums">
+				#{row.number}
+			</span>
+			{row.title}
 		</a>
 	);
 }
@@ -555,6 +613,13 @@ export function PrRow(props: {
 	const hidden = row.hidden !== null;
 	const single = row.reviews.length === 1 ? row.reviews[0] : undefined;
 	const subs = row.reviews.length > 1 ? byLastActed(row.reviews) : [];
+	// This page's marks Home hasn't read yet: whose count is old (CAR-409).
+	const owed = useOwedCoverage(row);
+	// A review not listed yet (its first mark) is the PR's.
+	const rowOwed =
+		owed && (owed.target === "row" || owed.target === single?.id)
+			? owed.state
+			: undefined;
 	// On touch the actions' "⋯" floats at the row's top right: room for it
 	// at the title line's end (stacked), or the row's (one line). With a
 	// mouse, stacked, the floating bar sits at the title line's end: the
@@ -679,7 +744,7 @@ export function PrRow(props: {
 					</Cell>
 					<Cell col="coverage" className="gap-1.5">
 						{single?.headMoved && <HeadMoved />}
-						{single && <CoverageCell coverage={single.coverage} />}
+						<CoverageCell coverage={single?.coverage} owed={rowOwed} />
 					</Cell>
 					<Cell col="created" className={createdShown ? "" : "max-lg:hidden"}>
 						<CreatedCell row={row} stacked={createdShown} />
@@ -695,14 +760,24 @@ export function PrRow(props: {
 			{/* Sub-rows stay at full strength while the row is greyed: their
 			    coverage comes from the review refs, never old. */}
 			{subs.map((review) => (
-				<SubRow key={review.id} review={review} />
+				<SubRow
+					key={review.id}
+					review={review}
+					owed={owed?.target === review.id ? owed.state : undefined}
+				/>
 			))}
 		</>
 	);
 }
 
 /** One of a PR's several started reviews, under its row. */
-function SubRow({ review }: { review: RowReview }) {
+function SubRow({
+	review,
+	owed,
+}: {
+	review: RowReview;
+	owed: OwedState | undefined;
+}) {
 	// The PR row's room for the touch "⋯", so the columns line up.
 	const touch = !useMedia("(hover: hover)");
 	return (
@@ -728,7 +803,7 @@ function SubRow({ review }: { review: RowReview }) {
 			<span className="ml-auto flex items-center gap-3">
 				<Cell col="coverage" className="gap-1.5">
 					{review.headMoved && <HeadMoved />}
-					<CoverageCell coverage={review.coverage} />
+					<CoverageCell coverage={review.coverage} owed={owed} />
 				</Cell>
 				{/* The PR row's Created: a review has none. */}
 				<Cell col="created" />

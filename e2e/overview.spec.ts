@@ -11,7 +11,13 @@ import {
 	threadComment,
 } from "../test/fake-gh/scenario";
 import { expectNoPageOverflow, passLanding } from "./files-ui";
-import { advanceUntilVisible, expect, installClock, test } from "./fixtures";
+import {
+	advanceUntilVisible,
+	expect,
+	expectLoadingThen,
+	installClock,
+	test,
+} from "./fixtures";
 
 const botThreadNoReply = reviewThread({ path: "src/bot.ts", line: 3 }, [
 	threadComment({
@@ -750,9 +756,9 @@ test("Review files opens the files tab, which survives a reload", async ({
 	const s = await startCrb();
 	await page.goto(s.url);
 	const review = page.getByRole("link", { name: /Review files/ });
-	await expect(review).toContainText("0 / 2");
+	await expect(review).toContainText("0 / 3 lines");
 	await review.click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await expect(
 		page.getByRole("link", { name: "Files changed" }),
 	).toHaveAttribute("aria-current", "page");
@@ -835,7 +841,7 @@ test("the logo shares the title's line, both pages end with a footer, and Review
 	expect(f.y).toBeGreaterThanOrEqual(r.y + r.height);
 
 	await page.getByRole("link", { name: "Files changed" }).click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	const footer2 = page.getByTestId("app-footer");
 	await expect(footer2).toContainText("Diff by");
 	await expect(footer2).toContainText("carbonless");
@@ -1035,6 +1041,43 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 			.getByTestId("probe")
 			.evaluate((el) => getComputedStyle(el).backgroundImage),
 	).toContain("gradient");
+});
+
+test("review threads GitHub answers once with a 5xx still show, loading through the retry (CAR-547)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		threads: [
+			reviewThread({ path: "src/f.ts", line: 1 }, [
+				threadComment({
+					login: "rev1",
+					text: "Point after a retry",
+					diffHunk: "@@ -0,0 +1 @@\n+x",
+				}),
+			]),
+		],
+	});
+	// The first read fails before its gate; the retry waits at it.
+	p.editScenario((s) => {
+		s.unavailable = { match: "reviewThreads" };
+		s.hold = ["threads"];
+	});
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expectLoadingThen({
+		loading: page.getByTestId("threads-loading").first(),
+		release: () => release(p.scenarioPath, "threads"),
+		result: page.getByText("Point after a retry"),
+	});
+	// The 5xx was used up and left no error behind.
+	expect(
+		JSON.parse(readFileSync(p.scenarioPath, "utf8")).unavailable,
+	).toBeUndefined();
+	await expect(
+		page.getByText(/couldn't be read|unavailable|logged in/i),
+	).toHaveCount(0);
 });
 
 test("a thread's code still on its way says, once slow, what it waits on over its frame; never before (CAR-296)", async ({
@@ -1399,7 +1442,7 @@ test("a thread's file:line opens Files changed at that line, highlighted; a move
 	const place = threads.first().getByRole("link", { name: "b.txt:60" });
 	expect((await place.boundingBox())?.height).toBeGreaterThanOrEqual(40);
 	await place.click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	const section = page.getByRole("region", { name: "b.txt" });
 	await expect(
 		section.getByRole("button", { name: "Collapse file" }),

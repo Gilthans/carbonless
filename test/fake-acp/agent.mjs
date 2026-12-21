@@ -4,6 +4,7 @@
 // every permission answer it is given, to $CRB_FAKE_ACP_LOG (JSONL).
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { Readable, Writable } from "node:stream";
 import {
 	agent,
@@ -44,8 +45,12 @@ log({
 	},
 });
 
-if (s.child) {
-	// A tool of its own, running until killed (or the test runner is gone).
+/**
+ * A tool of its own, running until killed (or the test runner is gone),
+ * logged as `method` with its pid. `detached`: on Windows, outside the
+ * job that takes a Node process's children when it exits.
+ */
+function startTool(method, detached = false) {
 	const owner = JSON.stringify(
 		new URL("../../scripts/owner.mjs", import.meta.url).href,
 	);
@@ -56,9 +61,46 @@ if (s.child) {
 			"-e",
 			`const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`,
 		],
-		{ stdio: "ignore", windowsHide: true },
+		{ stdio: "ignore", windowsHide: true, detached },
 	);
-	log({ method: "child", params: { pid: c.pid } });
+	if (detached) c.unref();
+	log({ method, params: { pid: c.pid } });
+}
+
+if (s.child) startTool("child");
+
+/**
+ * A shell born in the turn (in this process's job, so it dies with it)
+ * starts a tool detached (outside any job), logged as `shell` and `tool`;
+ * then this agent crashes (exit 70). The tool's parent is then a dead pid
+ * no look saw (CAR-411's known gap).
+ */
+async function shellThenCrash() {
+	const owner = JSON.stringify(
+		new URL("../../scripts/owner.mjs", import.meta.url).href,
+	);
+	const tool = `const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); setInterval(() => {}, 1000);`;
+	const shell = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`import { spawn } from "node:child_process"; const { watchOwner } = await import(${owner}); watchOwner(() => process.exit(0)); const t = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(tool)}], { detached: true, stdio: "ignore", windowsHide: true }); t.unref(); console.log(t.pid); setInterval(() => {}, 1000);`,
+		],
+		// Outside the agent's cwd: a test's dir, removed while the tool it
+		// leaves (on purpose) may still be going.
+		{ stdio: ["ignore", "pipe", "ignore"], windowsHide: true, cwd: tmpdir() },
+	);
+	const toolPid = await new Promise((resolve) => {
+		let out = "";
+		shell.stdout.on("data", (d) => {
+			out += d.toString();
+			if (out.includes("\n")) resolve(Number(out.split("\n")[0]));
+		});
+	});
+	log({ method: "shell", params: { pid: shell.pid } });
+	log({ method: "tool", params: { pid: toolPid } });
+	process.exit(70);
 }
 
 if (s.stderr) process.stderr.write(s.stderr);
@@ -389,6 +431,8 @@ agent({ name })
 	})
 	.onRequest(methods.agent.session.new, async (cx) => {
 		log({ method: "session/new", params: cx.params });
+		// A layer of its own started while the session starts (CAR-411).
+		if (s.layerOnSessionNew) startTool("layer");
 		// The agent's own words as the JSON-RPC error's message (as an auth failure answers).
 		if (s.sessionNewError) throw new RequestError(-32000, s.sessionNewError);
 		crbServer =
@@ -422,6 +466,11 @@ async function turn(cx) {
 	const stopped = () => cancelled.has(sessionId);
 	const update = (u) =>
 		cx.client.notify(methods.client.session.update, { sessionId, update: u });
+	if (s.toolOnPrompt) startTool("tool", true);
+	if (s.shellOnPrompt) {
+		await hold("shell");
+		await shellThenCrash();
+	}
 	if (crbServer) return mcpTurn(cx, sessionId, prompt);
 	await permissions(cx, update, sessionId);
 	const answer = answerFor(latestText(prompt));

@@ -10,10 +10,12 @@ import {
 	SparkleFillIcon,
 } from "@primer/octicons-react";
 import { useEffect, useId, useRef } from "react";
+import { AgentFace } from "../agent/AgentFace";
 import { RelativeTime } from "../RelativeTime";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip, TooltipPath } from "../Tooltip";
 import { Avatar } from "../threads/people";
+import { ResolveButton } from "../threads/ResolveButton";
 import type { ThreadsCount } from "./FileTree";
 import type { SidebarState } from "./sidebarState";
 import {
@@ -35,12 +37,7 @@ function Speaker({ last }: { last: LastSpeaker }) {
 		return <Avatar login={last.login} url={last.avatarUrl} size={16} />;
 	}
 	return last.by === "ai" ? (
-		<SparkleFillIcon
-			size={16}
-			aria-hidden
-			data-speaker="ai"
-			className="shrink-0 text-agent-ink"
-		/>
+		<AgentFace size={16} speaker className="text-agent-ink" />
 	) : (
 		<PersonIcon
 			size={16}
@@ -270,6 +267,13 @@ function Row(props: {
 				iso={row.at}
 				className="relative z-[1] shrink-0 py-0.5 text-xs text-muted tabular-nums pointer-coarse:pointer-events-none"
 			/>
+			{/* A review thread's Resolve, above the row's area: one click,
+			    without going to the thread first (CAR-525). */}
+			{row.thread && (
+				<span className="relative z-[1] flex shrink-0 self-center">
+					<ResolveButton thread={row.thread} inline />
+				</span>
+			)}
 		</li>
 	);
 }

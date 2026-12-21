@@ -3,6 +3,7 @@ import {
 	IMAGE_AUTO_LOAD_BYTES,
 	IMAGE_MAX_BYTES,
 } from "../../../../shared/imageTypes";
+import { againUrl } from "../../../api";
 import type { Size } from "./stage";
 
 /**
@@ -93,18 +94,26 @@ async function svgSized(url: string): Promise<boolean | null> {
 /**
  * See ImageSide. `bytes` is the side's blob size, when known; `svg`: an
  * SVG, whose missing size reads as 0×0 (stage.ts); `mayBeAbsent`: a 404
- * means no such side (the since view).
+ * means no such side (the since view); `reread`: on a first 409, reads the
+ * review again (rereadReview), the side still loading, then the image is
+ * asked once more; a second 409 is `stale` (CAR-489).
  */
 export function useImageSide(
 	url: string | null,
 	bytes: number | undefined,
 	auto: boolean,
-	opts: { svg?: boolean; mayBeAbsent?: boolean } = {},
+	opts: {
+		svg?: boolean;
+		mayBeAbsent?: boolean;
+		reread?: () => Promise<void>;
+	} = {},
 ): ImageSide {
 	const [shown, setShown] = useState<{
 		url: string | null;
 		state: ImageSideState;
 		size?: Size;
+		/** Asked once more after a 409 and a re-read of the review. */
+		again?: boolean;
 	}>(() => ({ url, state: initial(url, bytes, auto) }));
 	// A new url (a new revision) starts over.
 	const current =
@@ -121,14 +130,17 @@ export function useImageSide(
 		};
 	}, []);
 
+	const again = current.again === true;
 	const settle = (state: ImageSideState, size?: Size) =>
-		setShown((s) => (s.url === url ? { url, state, size } : s));
+		setShown((s) =>
+			s.url === url ? { url, state, size, ...(again ? { again } : {}) } : s,
+		);
 
 	return {
 		state: current.state,
 		...(url !== null &&
 		(current.state === "loading" || current.state === "ready")
-			? { src: url }
+			? { src: again ? againUrl(url) : url }
 			: {}),
 		...(current.size ? { size: current.size } : {}),
 		load: () => {
@@ -154,11 +166,24 @@ export function useImageSide(
 		onError: () => {
 			if (url === null) return;
 			const probed = url;
+			const reread = opts.reread;
 			fetch(probed, { method: "HEAD" }).then(
 				(response) => {
-					if (mounted.current && live.current === probed) {
-						settle(byStatus(response.status, opts.mayBeAbsent === true));
+					if (!mounted.current || live.current !== probed) return;
+					if (response.status === 409 && reread && !again) {
+						// Still loading while the review is read again.
+						void reread().then(() => {
+							if (mounted.current && live.current === probed) {
+								setShown((s) =>
+									s.url === probed
+										? { url: probed, state: "loading", again: true }
+										: s,
+								);
+							}
+						});
+						return;
 					}
+					settle(byStatus(response.status, opts.mayBeAbsent === true));
 				},
 				() => {
 					if (mounted.current && live.current === probed) settle("undecodable");

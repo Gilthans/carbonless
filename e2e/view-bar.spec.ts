@@ -8,7 +8,7 @@ import {
 	tapFilesButton,
 	tapHeight,
 } from "./files-ui";
-import { expect, reviewPage, test } from "./fixtures";
+import { expandFile, expect, reloadClosed, reviewPage, test } from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
 
 /*
@@ -187,6 +187,15 @@ test("the view bar pins under the header deep in a file; switching mid-file keep
 	section = fileSection(page, DOC);
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	// Wait for the comparison's answer: the counted bar. Its landing used
+	// to grow the progress bar on a phone and move the view bar under a
+	// click, whose retry scrolled the page and lost the line read (CAR-506;
+	// the bar keeps its height since CAR-523). Kept: the switch is checked
+	// on a settled view, and a failed comparison fails here.
+	await expect(
+		page.getByRole("progressbar", { name: "Review progress" }),
+	).toHaveAttribute("aria-valuetext", /, [1-9]\d* to read$/, GIT_WAIT);
+	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0, GIT_WAIT);
 	// The since view folds what didn't change since: open every fold.
 	const folds = section.getByTestId("md-fold");
 	for (let n = await folds.count(); n > 0; n = await folds.count()) {
@@ -484,7 +493,8 @@ test("a click while the switch waits for its view ends the hold: the view lands 
 		await viewButton(section, "Text").click();
 		await shownAs(section, "text");
 	}
-	await page.reload();
+	// A fresh open: what each path keeps, every file closed.
+	await reloadClosed(page);
 	const held: Route[] = [];
 	await page.route("**/files/*/context?*", (route) => {
 		held.push(route);
@@ -597,8 +607,7 @@ test("the since view: in a .md file put back to base since (a gone file), switch
 	await openFiles(page, s.url);
 	for (const path of [DOC, KEEP]) {
 		const section = fileSection(page, path);
-		const expand = section.getByRole("button", { name: "Expand file" });
-		if (await expand.isVisible()) await expand.click();
+		await expandFile(section);
 		await marksReady(page, section);
 		await section
 			.getByRole("button", { name: "Mark remaining reviewed" })

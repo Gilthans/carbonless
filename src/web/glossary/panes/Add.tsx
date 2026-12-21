@@ -1,15 +1,23 @@
 import { LinkIcon, PlusIcon } from "@primer/octicons-react";
 import { useEffect, useId, useState } from "react";
 import {
+	type BookRef,
 	GLOSSARY_LIMITS,
 	type GlossaryEntry,
 	normalizeTerm,
 	similarEntries,
 } from "../../../shared/glossary";
 import { Tooltip } from "../../Tooltip";
-import { useAddSynonym, useDefine, useGlossary } from "../api";
+import {
+	bookIds,
+	THIS_REVIEW,
+	useAddSynonym,
+	useDefine,
+	useGlossary,
+} from "../api";
 import { replaceGlossary } from "../drawerStore";
-import { termProblem } from "./Edit";
+import { DraftBooks } from "./Books";
+import { sameBooks, termProblem } from "./Edit";
 import {
 	Counted,
 	FIELD,
@@ -42,7 +50,8 @@ export function exactEntry(
  * an entry opens that entry instead.
  */
 export function AddPane(props: { text: string }) {
-	const { entries, isPending, isError } = useGlossary();
+	const glossary = useGlossary();
+	const { entries, isPending, isError } = glossary;
 	// Once this pane writes (Add, + synonym) the selection names an entry
 	// because of that write: the write's own answer moves the pane, never
 	// the "Already defined" redirect.
@@ -69,7 +78,7 @@ export function AddPane(props: { text: string }) {
 				<ReadFailed />
 			) : (
 				<>
-					<NewTerm text={props.text} entries={entries} onWrite={onWrite} />
+					<NewTerm text={props.text} glossary={glossary} onWrite={onWrite} />
 					<Similar text={props.text} entries={entries} onWrite={onWrite} />
 				</>
 			)}
@@ -79,14 +88,16 @@ export function AddPane(props: { text: string }) {
 
 function NewTerm(props: {
 	text: string;
-	entries: readonly GlossaryEntry[];
+	glossary: ReturnType<typeof useGlossary>;
 	onWrite: () => void;
 }) {
 	const id = useId();
 	const [term, setTerm] = useState(props.text);
 	const [definition, setDefinition] = useState("");
+	const [books, setBooks] = useState<BookRef[]>([THIS_REVIEW]);
 	const define = useDefine();
-	const problem = termProblem(props.entries, {
+	// Names are unique inside a book: checked against the books it goes to.
+	const problem = termProblem(sameBooks(props.glossary, books), {
 		term,
 		synonyms: [],
 		definition,
@@ -95,7 +106,7 @@ function NewTerm(props: {
 		if (problem || define.isPending) return;
 		props.onWrite();
 		define.mutate(
-			{ term: term.trim(), synonyms: [], definition },
+			{ term: term.trim(), synonyms: [], definition, books: bookIds(books) },
 			{
 				onSuccess: (entry) => replaceGlossary({ kind: "entry", id: entry.id }),
 			},
@@ -146,6 +157,7 @@ function NewTerm(props: {
 					className={`${FIELD} min-h-24 resize-y`}
 				/>
 			</Counted>
+			<DraftBooks books={books} onChange={setBooks} />
 			{problem && (
 				<p data-testid="glossary-problem" className="text-sm text-bad">
 					{problem}

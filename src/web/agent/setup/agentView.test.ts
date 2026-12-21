@@ -38,4 +38,14 @@ describe("agentView", () => {
 		// A ready runner with no flag and no join is not this review's agent.
 		expect(agentView(status({ state: "ready" }))).toBe("setup");
 	});
+
+	it("a joined session away (its watcher lost) shows setup: Invite's rejoin view (CAR-495)", () => {
+		const joined = { name: "s", machine: "m", since: "2026-11-12T10:00:00Z" };
+		expect(agentView(status({ state: "away", via: "mcp", joined }))).toBe(
+			"setup",
+		);
+		expect(
+			agentView(status({ state: "reconnecting", via: "mcp", joined })),
+		).toBe("connected");
+	});
 });

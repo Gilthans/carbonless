@@ -1,8 +1,16 @@
+import type { SessionInfo } from "../shared/types.js";
 import { join, shared } from "./activity.js";
+import { answerClosedHead, type ClosedHead } from "./closedHead.js";
 import { GitError } from "./git.js";
 import { cacheDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { findReviewById, rememberReviewClone } from "./review/reviews.js";
+import { ReopenReads } from "./reopenReads.js";
+import { RefStore } from "./review/refStore.js";
+import {
+	findReviewById,
+	ReviewService,
+	rememberReviewClone,
+} from "./review/reviews.js";
 import { Session, SessionClosedError } from "./session.js";
 import { ViewerCache } from "./viewerCache.js";
 
@@ -14,14 +22,17 @@ export interface OpenRequest {
 	head?: HeadSpec;
 	asOf?: string;
 	viewer?: string;
+	/** An earlier review of the PR, read-only (CAR-334: before a Reset to preset). */
+	review?: string;
 }
 
 /** No clone in the cache has a review by this id (HTTP 404). */
 export class UnknownReviewError extends Error {}
 
 /**
- * A review that can't be opened: its PR merged or closed with nothing
- * started, no such PR, gh not logged in (HTTP 409, with why).
+ * A review that can't be opened: no such PR, gh not logged in, an earlier
+ * review with nothing started (HTTP 409, with why). A merged or closed PR
+ * is never one (CAR-527).
  */
 export class RefusedReviewError extends Error {}
 
@@ -49,6 +60,8 @@ interface Entry {
 }
 
 const IDLE_MS = 30 * 60_000;
+/** Reviews closed as idle whose head checks answer without a reopen (CAR-593). */
+const CLOSED_HEADS = 256;
 const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /**
@@ -70,6 +83,22 @@ export class SessionRegistry {
 	readonly #idOf = new Map<string, string>();
 	/** Opens by id under way. */
 	readonly #reopening = new Map<string, Promise<Session>>();
+	/**
+	 * The reads each open by id answers before its session is in (CAR-546),
+	 * once its review is found; null for a review they don't serve.
+	 */
+	readonly #reopenReads = new Map<string, Promise<ReopenReads | null>>();
+	/** Every ReopenReads with reads still out: a reset and closeAll stop them. */
+	readonly #liveReads = new Set<ReopenReads>();
+	/**
+	 * Reviews closed as idle, by id: what their pages' head checks answer
+	 * without reopening them (CAR-593). At most CLOSED_HEADS, the oldest
+	 * close first out (#closedHeadCap); gone once the review is open again.
+	 */
+	readonly #closedHeads = new Map<string, ClosedHead>();
+	readonly #closedHeadCap: number;
+	/** Stops the closed heads' GitHub reads (a reset, closeAll). */
+	#closedHeadStop = new AbortController();
 	readonly #timer: NodeJS.Timeout;
 	#closed = false;
 	/**
@@ -94,10 +123,13 @@ export class SessionRegistry {
 			idleMs?: number;
 			now?: () => number;
 			viewers?: ViewerCache;
+			/** How many closed reviews' head answers are kept (CLOSED_HEADS). */
+			closedHeads?: number;
 		} = {},
 	) {
 		this.#idleMs = options.idleMs ?? IDLE_MS;
-		this.#now = options.now ?? Date.now;
+		this.#closedHeadCap = options.closedHeads ?? CLOSED_HEADS;
+		this.#now = options.now ?? (() => Date.now());
 		this.viewers = options.viewers ?? new ViewerCache();
 		this.#timer = setInterval(
 			() => void this.sweep(),
@@ -126,6 +158,7 @@ export class SessionRegistry {
 			req.head ?? null,
 			req.asOf ?? null,
 			req.viewer ?? null,
+			req.review ?? null,
 		]);
 		const known = this.#idOf.get(key);
 		const entry = known === undefined ? undefined : this.#open.get(known);
@@ -149,6 +182,7 @@ export class SessionRegistry {
 					viewer: req.viewer,
 					viewers: this.viewers,
 					reuseOpenHead: true,
+					...(req.review ? { review: req.review } : {}),
 				},
 			).catch((error: unknown) => {
 				throw asRefusal(error);
@@ -175,6 +209,34 @@ export class SessionRegistry {
 		};
 		run.then(forget, forget);
 		return join(run);
+	}
+
+	/** Whether review `current` replaced `old` by Reset to preset, through any number of resets. */
+	async #resetFrom(current: string, old: string): Promise<boolean> {
+		let at: string | undefined = current;
+		for (let i = 0; at && i < 64; i++) {
+			const found = await findReviewById(cacheDir(), at);
+			at = found?.review.resetFrom;
+			if (at === old) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Reset to preset of review `id` (CAR-334): the new review's id. The old
+	 * session is closed and forgotten, so the PR's next open is the new one.
+	 */
+	async resetToPreset(id: string): Promise<{ id: string }> {
+		const session = await this.get(id);
+		const result = await session.resetToPreset();
+		if (result.id !== id) {
+			this.#open.delete(id);
+			for (const [key, known] of this.#idOf) {
+				if (known === id) this.#idOf.delete(key);
+			}
+			void this.#closeLater(session);
+		}
+		return result;
 	}
 
 	/** Closes `session`, out of #open already, tracked until it has closed. */
@@ -206,7 +268,36 @@ export class SessionRegistry {
 		}
 		if (existing) void this.#closeLater(existing.session);
 		this.#open.set(session.id, { session, lastUsed: this.#now(), viewer });
+		this.#closedHeads.delete(session.id);
 		return session;
+	}
+
+	/**
+	 * Whether a head check of review `id` answers without opening it
+	 * (headWhileClosed): it isn't open, and it closed as idle in this
+	 * process with an answer kept (a reopen under way still has it).
+	 */
+	hasClosedHead(id: string): boolean {
+		return !this.peek(id) && this.#closedHeads.has(id);
+	}
+
+	/**
+	 * A head check of review `id` while it is closed (CAR-593): its last
+	 * info when GitHub's PR read finds the head, base and state as they
+	 * were. Null when they moved, or none was kept: the caller opens it
+	 * (a new head needs its fetch).
+	 */
+	async headWhileClosed(id: string): Promise<SessionInfo | null> {
+		const kept = this.#closedHeads.get(id);
+		if (!kept) return null;
+		const signal = this.#closedHeadStop.signal;
+		const info = await answerClosedHead(kept, signal);
+		if (signal.aborted) throw new SessionClosedError("The server was reset");
+		// Opened meanwhile (an Update, a mark): the session answers; the
+		// closed-time info would undo what it did.
+		if (this.peek(id) || this.#closedHeads.get(id) !== kept) return null;
+		if (!info) this.#closedHeads.delete(id);
+		return info;
 	}
 
 	/**
@@ -229,7 +320,12 @@ export class SessionRegistry {
 		const pending = this.#reopening.get(id);
 		if (pending) return join(pending);
 		const generation = this.#generation;
-		const run = shared(async () => {
+		let offer: (reads: ReopenReads | null) => void = () => {};
+		let ended = false;
+		const reads = new Promise<ReopenReads | null>((resolve) => {
+			offer = resolve;
+		});
+		const reopen = async () => {
 			await this.#afterClose(id);
 			const found = await findReviewById(cacheDir(), id);
 			if (!found) throw new UnknownReviewError(`No review ${id}`);
@@ -238,24 +334,134 @@ export class SessionRegistry {
 				throw new SessionClosedError("The server was reset");
 			}
 			const { pr, head, asOf } = found.review;
+			// Beside the open, never in its way.
+			void this.#readsFor(generation, id, found.repoDir, pr, head, asOf).then(
+				(r) => {
+					// Too late: the session answers already.
+					if (r && ended) this.#liveReads.delete(r);
+					offer(ended ? null : r);
+				},
+				() => offer(null),
+			);
 			const { session } = await this.open({
 				pr: `${pr.owner}/${pr.repo}#${pr.number}`,
 				...(head ? { head: { kind: "sha", prefix: head } } : {}),
 				...(asOf ? { asOf } : {}),
 			});
 			if (session.id !== id) {
+				// A review a Reset to preset replaced (CAR-334): read-only.
+				if (await this.#resetFrom(session.id, id)) {
+					return (
+						await this.open({
+							pr: `${pr.owner}/${pr.repo}#${pr.number}`,
+							review: id,
+						})
+					).session;
+				}
 				throw new UnknownReviewError(
 					`Review ${id} is no longer the one of ${pr.owner}/${pr.repo}#${pr.number}`,
 				);
 			}
 			return session;
+		};
+		const run = shared(async () => {
+			try {
+				return await reopen();
+			} finally {
+				// The session answers from here on (or the open failed).
+				ended = true;
+				offer(null);
+				void reads.then((r) =>
+					r?.idle().then(() => {
+						if (!r.busy) this.#liveReads.delete(r);
+					}),
+				);
+				if (this.#reopenReads.get(id) === reads) this.#reopenReads.delete(id);
+			}
 		});
 		this.#reopening.set(id, run);
+		this.#reopenReads.set(id, reads);
 		const forget = () => {
 			if (this.#reopening.get(id) === run) this.#reopening.delete(id);
 		};
 		run.then(forget, forget);
 		return join(run);
+	}
+
+	/**
+	 * The reads review `id`'s open answers before its session is in
+	 * (ReopenReads): only a review that writes, as its own reviewer (not as
+	 * of a cutoff, not pinned) and still its PR's review (no Reset to
+	 * preset moved it on). Null for any other.
+	 */
+	async #readsFor(
+		generation: number,
+		id: string,
+		repoDir: string,
+		pr: { owner: string; repo: string; number: number },
+		head: string | undefined,
+		asOf: string | undefined,
+	): Promise<ReopenReads | null> {
+		if (head || asOf) return null;
+		const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+		const current = await new ReviewService(new RefStore(repoDir))
+			.findReview(ref)
+			.catch(() => null);
+		if (current !== id) return null;
+		// A reset meanwhile: nothing of the old process's reads after it.
+		if (generation !== this.#generation) return null;
+		const viewer = this.viewers.me().then((v) => v.slug);
+		// Its failure is a read's to answer with, never unhandled.
+		viewer.catch(() => {});
+		const made = new ReopenReads(ref, repoDir, id, viewer, {
+			// Tracked while a read of it is out, for a reset to stop.
+			busy: (r) => {
+				this.#liveReads.add(r);
+				void r.idle().then(() => {
+					if (!r.busy) this.#liveReads.delete(r);
+				});
+			},
+			closed: () => new SessionClosedError("The server was reset"),
+			live: () => generation === this.#generation,
+		});
+		// Until its reopen ends (then busy() tracks it while a read is out).
+		this.#liveReads.add(made);
+		return made;
+	}
+
+	/**
+	 * What a request for review `id` gets while its session isn't in yet:
+	 * the open (started now if it isn't under way) and its ReopenReads,
+	 * resolving once the review is found (null when they don't serve it).
+	 * Undefined when the review is open: the session answers.
+	 */
+	reopening(
+		id: string,
+	):
+		| { session: Promise<Session>; reads: Promise<ReopenReads | null> }
+		| undefined {
+		if (this.peek(id)) return undefined;
+		const session = this.get(id);
+		const reads = this.#reopenReads.get(id);
+		if (!reads) return undefined;
+		// The caller may answer from the reads alone: the open's failure is
+		// the next request's to see.
+		session.catch(() => {});
+		return { session, reads };
+	}
+
+	/** Drops the closed heads, and stops their reads under way. */
+	#forgetClosedHeads(): void {
+		this.#closedHeads.clear();
+		this.#closedHeadStop.abort();
+		this.#closedHeadStop = new AbortController();
+	}
+
+	/** Stops every ReopenReads' reads; resolves once none runs. */
+	#stopReads(): Promise<void> {
+		const all = [...this.#liveReads];
+		this.#liveReads.clear();
+		return Promise.all(all.map((r) => r.close())).then(() => {});
 	}
 
 	/**
@@ -301,7 +507,21 @@ export class SessionRegistry {
 				(now - e.lastUsed > this.#idleMs && !e.session.agent?.active()) ||
 				e.session.closed,
 		);
-		for (const [id] of idle) this.#open.delete(id);
+		for (const [id, e] of idle) {
+			this.#open.delete(id);
+			// Its page's head check answers without reopening it (CAR-593).
+			const kept =
+				e.viewer === undefined && !e.session.closed
+					? e.session.closedHead()
+					: null;
+			this.#closedHeads.delete(id);
+			if (!kept) continue;
+			this.#closedHeads.set(id, kept);
+			for (const old of this.#closedHeads.keys()) {
+				if (this.#closedHeads.size <= this.#closedHeadCap) break;
+				this.#closedHeads.delete(old);
+			}
+		}
 		await Promise.all(idle.map(([, e]) => this.#closeLater(e.session)));
 	}
 
@@ -350,6 +570,12 @@ export class SessionRegistry {
 		this.#idOf.clear();
 		this.#opening.clear();
 		this.#reopening.clear();
+		this.#reopenReads.clear();
+		this.#forgetClosedHeads();
+		// Their GitHub reads stop: waited for as a close is.
+		const reads = this.#stopReads();
+		this.#closing.set(reads, "reopen reads");
+		void reads.then(() => this.#closing.delete(reads));
 		// Not awaited here: the loop below waits for #closing, up to the deadline.
 		for (const e of all) void this.#closeLater(e.session);
 		for (const run of opens.keys()) {
@@ -387,11 +613,15 @@ export class SessionRegistry {
 	async closeAll(): Promise<void> {
 		this.#closed = true;
 		clearInterval(this.#timer);
+		this.#forgetClosedHeads();
 		const opening = [...this.#opening.values(), ...this.#reopening.values()];
 		await Promise.allSettled(opening);
 		const all = [...this.#open.values()];
 		this.#open.clear();
-		await Promise.all(all.map((e) => e.session.close()));
+		await Promise.all([
+			...all.map((e) => e.session.close()),
+			this.#stopReads(),
+		]);
 		await Promise.allSettled([...this.#closing.keys()]);
 	}
 }

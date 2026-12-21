@@ -46,8 +46,13 @@ export interface Folder {
  * The changed files as a folder tree: at every level folders first, then
  * files, each by name (byName); single-folder chains merge ("a/b") and sort
  * by that name. A renamed file has a second entry at its old path.
+ * `keepTop`: the top level's folders never merge with what is under them
+ * (the Review Artifacts pseudo-folder keeps its own name).
  */
-export function buildTree(files: readonly FileView[]): Folder {
+export function buildTree(
+	files: readonly FileView[],
+	{ keepTop = false }: { keepTop?: boolean } = {},
+): Folder {
 	const root: Folder = { name: "", path: "", children: [] };
 	const entries = files.flatMap((file): (Node & { path: string })[] => [
 		{ kind: "file", file, path: file.path },
@@ -91,12 +96,18 @@ export function buildTree(files: readonly FileView[]): Folder {
 		}
 		return { ...merged, children: sorted(merged.children) };
 	};
-	const sorted = (nodes: Node[]): Node[] =>
+	const sorted = (nodes: Node[], top = false): Node[] =>
 		nodes
 			.map(
 				(n): Node =>
 					n.kind === "folder"
-						? { kind: "folder", folder: compress(n.folder) }
+						? {
+								kind: "folder",
+								folder:
+									top && keepTop
+										? { ...n.folder, children: sorted(n.folder.children) }
+										: compress(n.folder),
+							}
 						: n,
 			)
 			.sort(
@@ -104,7 +115,7 @@ export function buildTree(files: readonly FileView[]): Folder {
 					(a.kind === "folder" ? 0 : 1) - (b.kind === "folder" ? 0 : 1) ||
 					byName(nameOf(a), nameOf(b)),
 			);
-	return { ...root, children: sorted(root.children) };
+	return { ...root, children: sorted(root.children, true) };
 }
 
 /** Every file under the folder, at any depth (at its path: not old paths). */

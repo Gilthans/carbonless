@@ -61,6 +61,8 @@ function pillOf(status: AgentStatus): {
 			return { label: "Busy", tone: "text-agent-ink", dot: "bg-agent-ink" };
 		case "reconnecting":
 			return { label: "Reconnecting", tone: "text-warn", dot: "bg-warn" };
+		case "away":
+			return { label: "Away", tone: "text-warn", dot: "bg-warn" };
 		case "error":
 			return { label: "Error", tone: "text-bad", dot: "bg-bad" };
 		case "elsewhere":

@@ -20,3 +20,10 @@ export const stateDir = (): string =>
 
 /** carbonless's own clones (repos/<owner>/<repo>.git): `$XDG_CACHE_HOME/carbonless`. */
 export const cacheDir = (): string => xdg("XDG_CACHE_HOME", ".cache");
+
+/**
+ * The user's glossary books (CAR-377): a private bare repo,
+ * `$XDG_STATE_HOME/carbonless/books.git`, outside every clone (books are
+ * the user's, not a repo's). Never pushed or fetched.
+ */
+export const booksRepoDir = (): string => join(stateDir(), "books.git");

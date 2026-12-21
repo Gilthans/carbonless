@@ -19,6 +19,8 @@ import { clusterStates } from "../src/server/review/fold";
 import { RefStore } from "../src/server/review/refStore";
 import { ReviewService } from "../src/server/review/reviews";
 import { Session } from "../src/server/session";
+import { orderedRows, rowKey } from "../src/shared/displayOrder";
+import { fileLayout } from "../src/shared/layout";
 import {
 	sinceOnlyPieces,
 	sinceOnlyState,
@@ -27,7 +29,7 @@ import {
 	sinceToggleChange,
 	sinceUnits,
 } from "../src/shared/pieces";
-import type { FileSummary, Snapshot } from "../src/shared/types";
+import type { FileSummary, FileView, Snapshot } from "../src/shared/types";
 import {
 	fakeGhEnv,
 	reviewThread,
@@ -54,7 +56,7 @@ import { settleGh } from "./settle-gh";
 /**
  * The git-methodology matrix (docs/git-methodology.md): however the PR branch
  * was kept current and however the PR landed, carbonless shows the PR's own
- * changes, refuses only what GitHub says is merged, and keeps a started
+ * changes, opens a merged one on its changes as it ended, and keeps a started
  * review pinned.
  *
  * One test file per way of keeping the branch current
@@ -282,7 +284,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 	it(
 		m.landing === "open"
 			? "keeps showing a PR that is still open"
-			: "refuses an unstarted review once GitHub says merged; an open session keeps its snapshot",
+			: "opens an unstarted review once GitHub says merged, on the PR's own changes against GitHub's frozen base; an open session keeps its snapshot",
 		async () => {
 			stage("updated");
 			const s = await open();
@@ -294,13 +296,11 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				patchset: null,
 			});
 			expectPrOwnChanges(s, "updated");
-			if (m.landing === "open") {
-				expectPrOwnChanges(await open(), "updated");
-			} else {
-				await expect(open()).rejects.toThrow(
-					`PR ${ARG} is already merged; nothing to review`,
-				);
-			}
+			const again = await open();
+			expectPrOwnChanges(again, "updated");
+			expect(again.info().ended?.state ?? null).toBe(
+				m.landing === "open" ? null : "MERGED",
+			);
 		},
 	);
 
@@ -374,11 +374,10 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		});
 		expectPrOwnChanges(again, pinnedStage);
 		expect((await again.review()).progress.clusters.reviewed).toBe(1);
-		if (m.landing === "open") {
-			expect((await open()).info().patchset).toBeNull();
-		} else {
-			await expect(open()).rejects.toThrow("already merged");
-		}
+		// The PR's own review, never started, opens too, merged or not.
+		const own = await open();
+		expect(own.info().patchset).toBeNull();
+		expectPrOwnChanges(own, "updated");
 	});
 
 	it("builds thread code from the clone: the PR's own diff at each comment's commit, through the update and the landing", async () => {
@@ -920,6 +919,61 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		expect(left).toEqual([]);
 	});
 
+	it("a cut carries to the next patch set", async () => {
+		const s = await open();
+		const ps1 = s.snapshot();
+		/** a.txt's layout clusters in a view, and how many it has by default. */
+		const aTxtOf = (view: { files: FileView[] }) => {
+			const file = view.files.find((f) => f.path === "a.txt");
+			if (!file) throw new Error("no a.txt");
+			return {
+				shown: fileLayout(file.clusters, file.layout).clusters.length,
+				byDefault: fileLayout(file.clusters, undefined).clusters.length,
+				rows: new Set(orderedRows(file.clusters).rows.map(rowKey)),
+			};
+		};
+		// Line 2's change cut between its removed and its added line.
+		const split = await s.editLayout(
+			ps1.revision,
+			"a.txt",
+			{ op: "split", from: ["o", 2], to: ["o", 2] },
+			{ by: "human" },
+		);
+		const at1 = aTxtOf(split);
+		expect(at1.shown).toBe(at1.byDefault + 1);
+		stage("updated");
+		await s.refresh();
+		let answer = await s.rereview(1, { head: repo.heads.updated });
+		while ("pending" in answer) {
+			await new Promise((r) => setTimeout(r, 20));
+			answer = await s.rereview(1, { head: repo.heads.updated });
+		}
+		const view = await s.viewHead(repo.heads.updated);
+		if (m.update === "none") {
+			// The head is PS1's own snapshot: PS1's layout.
+			expect(view.patchset).toBe(1);
+			expect(aTxtOf(view).shown).toBe(at1.shown);
+			return;
+		}
+		expect(view.patchset).toBeNull();
+		const preview = aTxtOf(view);
+		// The cut holds wherever line 2 is still a changed line on both sides
+		// (a base that took it in leaves no row to cut at).
+		const survives = preview.rows.has("o2") && preview.rows.has("n2");
+		expect(preview.shown).toBe(preview.byDefault + (survives ? 1 : 0));
+		// The first write starts PS2 with the carry: nothing reshapes, no
+		// count moves.
+		const first = view.files.flatMap((f) => f.clusters)[0];
+		if (!first) throw new Error("no cluster");
+		const started = await s.setStates(view.revision, [
+			{ key: first.key, state: "crossed-off", reason: "matrix" },
+		]);
+		expect(started.patchset).toBe(2);
+		expect(aTxtOf(started).shown).toBe(preview.shown);
+		expect(started.progress.clusters.total).toBe(view.progress.clusters.total);
+		expect(aTxtOf(await (await open()).review()).shown).toBe(preview.shown);
+	});
+
 	it("re-review from the opened head to the updated one: the shape, the interdiff and the carry; the first action on the viewed head starts PS2 with them", async () => {
 		const want = RE_REVIEW[m.update];
 		const s = await open();
@@ -1005,6 +1059,7 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 				baseBranch: "main",
 				snapshot: ps1,
 				states: clusterStates(progress, ps1),
+				layouts: progress.layouts.get(ps1.revision) ?? new Map(),
 			},
 			[],
 			{

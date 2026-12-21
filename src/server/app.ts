@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { type FileHandle, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 // Its types (reply.sendFile); the plugin itself loads only with a web root.
 import type {} from "@fastify/static";
@@ -23,17 +23,39 @@ import {
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
+import {
+	ARTIFACT_LIMITS,
+	artifactContentMatches,
+	artifactMediaTypeOf,
+	isArtifactMediaType,
+	isArtifactPath,
+} from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
+import type { MyBook } from "../shared/glossary.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
+import {
+	type LayoutEdit,
+	type LayoutRow,
+	MAX_LAYOUT_ENTRIES,
+} from "../shared/layout.js";
 import { type LineRanges, parseRanges } from "../shared/lineRanges.js";
+import {
+	type MergePrefs,
+	type MergeRequest,
+	mergePrefsProblem,
+	mergeRequestProblem,
+} from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
+import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
 	type EditRequest,
 	HUNKS_BATCH,
+	type NewThreadAnswer,
 	type NewThreadRequest,
 	type ReplyRequest,
+	type ReviewView,
 	type SinceMark,
 	type StateChange,
 	type ThreadsStage,
@@ -77,6 +99,11 @@ import {
 	UnknownAgentThreadError,
 } from "./agent/store.js";
 import { markSetupDone, readSetupDone } from "./agentSetupDone.js";
+import { MultipartError, parseMultipart } from "./artifacts/multipart.js";
+import {
+	ArtifactLimitError,
+	UnknownArtifactVersionError,
+} from "./artifacts/store.js";
 import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
@@ -89,11 +116,17 @@ import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
 import {
+	type BookState,
+	BooksUnavailableError,
+	booksAt,
+	UnknownBookError,
+} from "./glossary/books.js";
+import { REVIEW_BOOK, type ReviewGlossary } from "./glossary/compose.js";
+import {
 	GlossaryClientIdError,
 	GlossaryLimitError,
 	GlossaryRestoreContentError,
 	GlossaryRestoreError,
-	type GlossaryStore,
 	UnknownGlossaryEntryError,
 } from "./glossary/store.js";
 import type { HomeService } from "./home/homeService.js";
@@ -103,6 +136,7 @@ import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
+import { booksRepoDir } from "./paths.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
 import {
 	questionListParam,
@@ -116,6 +150,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "./registry.js";
+import type { ReopenReads } from "./reopenReads.js";
 import { parseMoveBody } from "./rereview/moveBody.js";
 import {
 	DeadMoveError,
@@ -126,11 +161,13 @@ import {
 import { isLowerUlid } from "./review/events.js";
 import {
 	InvalidChangeError,
+	LayoutRefusedError,
 	RefusedChangeError,
 	refusedMessage,
 	StaleSnapshotError,
 } from "./review/reviews.js";
 import {
+	NoArtifactsError,
 	type Session,
 	SessionClosedError,
 	UnknownReadError,
@@ -252,6 +289,34 @@ const sessionOf = (request: FastifyRequest): Session => {
 	if (!session) throw new Error("No review for this request");
 	return session;
 };
+
+/** A multipart body's framing and text fields, on top of its one file. */
+const MULTIPART_SLACK = 64 * 1024;
+
+/** An error answered with `status` (Fastify's own 4xx path). */
+const httpError = (status: number, message: string): Error =>
+	Object.assign(new Error(message), { statusCode: status });
+
+/**
+ * A review read served while its review reopens (CAR-546): the
+ * ReopenReads, and the open for what needs it after all.
+ */
+const reopenings = new WeakMap<
+	FastifyRequest,
+	{ reads: ReopenReads; session: Promise<Session> }
+>();
+
+/**
+ * A review route that answers a reopening review's request from its
+ * ReopenReads (registry.reopening) instead of waiting for the open.
+ */
+const REOPEN_READ = { config: { reopen: true } };
+
+/** Head checks of a review closed as idle (registry.hasClosedHead): no open. */
+const closedHeads = new WeakSet<FastifyRequest>();
+
+/** The head check's route option: a closed review answers without its open. */
+const CLOSED_HEAD_READ = { config: { closedHead: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -460,6 +525,16 @@ export async function buildApp(
 		// schema, not before crb listens (lazyCompilers.ts, CAR-433).
 		schemaController: { compilersFactory: lazyCompilers() },
 	});
+	// The artifact upload's body, whole (its route's bodyLimit stops it as
+	// it streams in); parsed by parseMultipart, which trusts nothing in it.
+	app.addContentTypeParser(
+		"multipart/form-data",
+		{
+			parseAs: "buffer",
+			bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK,
+		},
+		(_request, body, done) => done(null, body),
+	);
 	const traced = options.tracer ?? tracer();
 	traceRequests(app, traced);
 	trackActivity(app);
@@ -473,6 +548,19 @@ export async function buildApp(
 	 * and an immutable cache on a 200 or 304 only, an SVG's sandbox CSP.
 	 * HEAD reads no bytes.
 	 */
+	/**
+	 * The artifacts tab's files on the Files routes (CAR-438) have no
+	 * interdiff: its since view is a snapshot of its own (its revision).
+	 */
+	const noArtifactSince = (
+		request: FastifyRequest,
+		revision: string,
+		from: unknown,
+	) => {
+		if (from !== undefined && sessionOf(request).isArtifactRevision(revision)) {
+			throw new BadRequestError("The artifacts' files take no from");
+		}
+	};
 	const sendImage = async (
 		request: FastifyRequest,
 		reply: import("fastify").FastifyReply,
@@ -532,6 +620,26 @@ export async function buildApp(
 	app.addHook("onRequest", async (_request, reply) => {
 		reply.headers(SECURITY_HEADERS);
 	});
+	// The page build this server serves, on every authorized API answer
+	// (CAR-544): a page of another build reloads rather than misread them.
+	// The index.html it serves now (read per request, as the page is): a
+	// dist rebuilt under a running server names its new page, so a page
+	// loaded from it is never refused, and an older one reloads into it.
+	if (options.webRoot) {
+		const entry = servedPageEntry(options.webRoot);
+		app.addHook("onSend", async (request, reply, payload) => {
+			const status = reply.statusCode;
+			if (
+				/^\/api(\/|\?|$)/.test(request.url) &&
+				status !== 401 &&
+				status !== 403
+			) {
+				const served = await entry();
+				if (served !== null) reply.header(PAGE_BUILD_HEADER, served);
+			}
+			return payload;
+		});
+	}
 	registerHostCheck(app, {
 		loopback: options.loopback ?? options.accessKey === null,
 		publicUrl: options.publicUrl,
@@ -586,6 +694,13 @@ export async function buildApp(
 		if (error instanceof RefusedReviewError) {
 			return reply.status(409).send({ error: error.message, code: "refused" });
 		}
+		if (error instanceof LayoutRefusedError) {
+			return reply.status(400).send({
+				error: error.message,
+				reason: error.reason,
+				...(error.ids ? { ids: error.ids } : {}),
+			});
+		}
 		if (error instanceof RefusedChangeError) {
 			return reply.status(400).send({ error: error.message, keys: error.keys });
 		}
@@ -614,6 +729,20 @@ export async function buildApp(
 				.status(404)
 				.send({ error: error.message, code: "no-glossary" });
 		}
+		if (error instanceof NoArtifactsError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-artifacts" });
+		}
+		if (
+			error instanceof ArtifactLimitError ||
+			error instanceof MultipartError
+		) {
+			return send(400, error.message);
+		}
+		if (error instanceof UnknownArtifactVersionError) {
+			return send(404, error.message);
+		}
 		if (error instanceof GlossaryLimitError) {
 			return reply
 				.status(400)
@@ -633,6 +762,15 @@ export async function buildApp(
 			return reply
 				.status(400)
 				.send({ error: error.message, code: "client-id-reused" });
+		}
+		if (error instanceof BooksUnavailableError) {
+			// A short message and a code: git's (with local paths) stays in the server.
+			return reply
+				.status(503)
+				.send({ error: error.message, code: "books-unavailable" });
+		}
+		if (error instanceof UnknownBookError) {
+			return reply.status(400).send({ error: error.message, code: "no-book" });
 		}
 		if (error instanceof UnknownGlossaryEntryError) {
 			return reply
@@ -942,6 +1080,27 @@ export async function buildApp(
 			review.addHook<{ Params: { id: string } }>(
 				"preHandler",
 				async (request) => {
+					// A read that needs nothing of a reopening review's open
+					// answers without waiting for it (CAR-546).
+					const { reopen, closedHead } = request.routeOptions.config as {
+						reopen?: boolean;
+						closedHead?: boolean;
+					};
+					// A closed review's head check (CAR-593): no open, no use.
+					if (closedHead && registry.hasClosedHead(request.params.id)) {
+						closedHeads.add(request);
+						return;
+					}
+					const opening = reopen
+						? registry.reopening(request.params.id)
+						: undefined;
+					const reads = opening ? await opening.reads : null;
+					if (opening && reads) {
+						// No pageSeen: a review still opening has no agent yet
+						// (its open starts it), so no page clock to restart.
+						reopenings.set(request, { reads, session: opening.session });
+						return;
+					}
 					sessions.set(request, await registry.get(request.params.id));
 					// The page is open: a spawned agent's idle clock restarts.
 					registry.pageSeen(request.params.id);
@@ -1004,18 +1163,23 @@ export async function buildApp(
 			// viewed (its first lasting action starts the patch set).
 			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
 				"/review",
-				(request) => {
+				async (request): Promise<ReviewView> => {
 					const { patchset, head } = request.query;
 					if (patchset !== undefined && head !== undefined) {
 						throw new BadRequestError("patchset and head can't be combined");
 					}
-					if (patchset !== undefined) {
-						return sessionOf(request).reviewAt(patchsetParam(patchset));
-					}
-					if (head !== undefined) {
-						return sessionOf(request).viewHead(oidParam("head", head));
-					}
-					return sessionOf(request).review();
+					const session = sessionOf(request);
+					// Beside the view: whether the review has artifacts, so the
+					// page keeps their place only then (CAR-600).
+					const [view, hasArtifacts] = await Promise.all([
+						patchset !== undefined
+							? session.reviewAt(patchsetParam(patchset))
+							: head !== undefined
+								? session.viewHead(oidParam("head", head))
+								: session.review(),
+						session.hasArtifacts(),
+					]);
+					return { ...view, hasArtifacts };
 				},
 			);
 			// The engine's answer for patch set `from` to patch set `to` (its
@@ -1073,6 +1237,7 @@ export async function buildApp(
 				if (indexes.length > HUNKS_BATCH) {
 					throw new BadRequestError(`At most ${HUNKS_BATCH} files a request`);
 				}
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunksBatch(
 						patchsetParam(from),
@@ -1091,6 +1256,7 @@ export async function buildApp(
 				const revision = revisionParam(request.query.revision);
 				const index = fileIndex(request.params.index);
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffHunks(
 						patchsetParam(from),
@@ -1126,6 +1292,7 @@ export async function buildApp(
 					if (sniff !== undefined && sniff !== "1") {
 						throw new BadRequestError("sniff must be 1");
 					}
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.blob(
 						revision,
@@ -1164,6 +1331,7 @@ export async function buildApp(
 						return reply.status(415).send({ error: "Not an image" });
 					}
 					const { from } = request.query;
+					noArtifactSince(request, revision, from);
 					const session = sessionOf(request);
 					const blob = await session.treeBlob(
 						revision,
@@ -1200,6 +1368,7 @@ export async function buildApp(
 				// With `from=<n>`, the since view's: the interdiff's context
 				// (Session.interdiffContext), numbered as its hunks are.
 				const { from } = request.query;
+				noArtifactSince(request, revision, from);
 				if (from !== undefined) {
 					return sessionOf(request).interdiffContext(
 						patchsetParam(from),
@@ -1220,6 +1389,13 @@ export async function buildApp(
 				const { revision, changes } = parseStatesBody(request.body);
 				return sessionOf(request).setStates(revision, changes);
 			});
+			// A file's cluster layout: split, merge, reset (CAR-240).
+			review.post("/review/layout", (request) => {
+				const { revision, path, edit } = parseLayoutBody(request.body);
+				return sessionOf(request).editLayout(revision, path, edit, {
+					by: "human",
+				});
+			});
 			// Thread writes, posted to GitHub at once (threadWrites.ts, newThreads.ts).
 			review.post("/threads", async (request) => {
 				const problem = newThreadProblem(request.body);
@@ -1236,7 +1412,47 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread(
+				// Started from an agent conversation: GitHub has the thread, so
+				// the conversation becomes its (a resend links nothing new),
+				// once its id is known (a just-posted one's after the answer,
+				// CAR-603). A link that fails leaves the conversation on its
+				// span, still shown, and the answer says why; GitHub's thread
+				// stands either way.
+				const link = async (
+					answer: NewThreadAnswer,
+				): Promise<NewThreadAnswer> => {
+					const github = answer.thread.id;
+					if (r.agentThread === undefined || github === "") return answer;
+					try {
+						await agentOf(request).link(r.agentThread, github, {
+							path: r.path,
+							commit: r.commit,
+							subject: r.subject,
+							...(r.subject === "line"
+								? {
+										side: r.side,
+										line: r.line,
+										startSide: r.startSide ?? r.side,
+										startLine: r.startLine ?? r.line,
+									}
+								: {}),
+						});
+						return { ...answer, agentThread: r.agentThread };
+					} catch (error) {
+						request.log.warn(
+							{ err: error },
+							"agent conversation not linked to its new thread",
+						);
+						return {
+							...answer,
+							agentLinkProblem: {
+								thread: r.agentThread,
+								reason: linkProblemOf(error),
+							},
+						};
+					}
+				};
+				return sessionOf(request).startThread(
 					{
 						clientId: r.clientId,
 						body: r.body,
@@ -1249,42 +1465,17 @@ export async function buildApp(
 						...(r.earlier === true ? { earlier: true } : {}),
 					},
 					options.home,
+					link,
 				);
-				// Started from an agent conversation: GitHub has the thread, so
-				// the conversation becomes its (a resend links nothing new). A
-				// link that fails leaves the conversation on its span, still
-				// shown, and the answer says why; GitHub's thread stands either way.
-				const github = answer.thread.id;
-				if (r.agentThread === undefined || github === "") return answer;
-				try {
-					await agentOf(request).link(r.agentThread, github, {
-						path: r.path,
-						commit: r.commit,
-						subject: r.subject,
-						...(r.subject === "line"
-							? {
-									side: r.side,
-									line: r.line,
-									startSide: r.startSide ?? r.side,
-									startLine: r.startLine ?? r.line,
-								}
-							: {}),
-					});
-					return { ...answer, agentThread: r.agentThread };
-				} catch (error) {
-					request.log.warn(
-						{ err: error },
-						"agent conversation not linked to its new thread",
-					);
-					return {
-						...answer,
-						agentLinkProblem: {
-							thread: r.agentThread,
-							reason: linkProblemOf(error),
-						},
-					};
-				}
 			});
+			// The thread a post under a client id started, found, never posted
+			// (CAR-502): a box that can't post, for a press cut short.
+			review.get<{ Params: { clientId: string } }>(
+				"/threads/started/:clientId",
+				async (request) => ({
+					answer: await sessionOf(request).findThread(request.params.clientId),
+				}),
+			);
 			review.post<{ Params: { threadId: string } }>(
 				"/threads/:threadId/replies",
 				(request) => {
@@ -1346,12 +1537,22 @@ export async function buildApp(
 			// What blocks the merge (read only when asked); `maxAge` as for the overview.
 			review.get<{ Querystring: { maxAge?: string } }>(
 				"/verdict",
-				(request) => {
+				REOPEN_READ,
+				async (request) => {
 					const { maxAge } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const opening = reopenings.get(request);
+					if (opening) {
+						// GitHub's facts now; what changed since your verdict
+						// needs the open's patch sets.
+						const facts = await opening.reads.verdict();
+						return facts.yourVerdict
+							? (await opening.session).withSince(facts)
+							: { ...facts, since: null };
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
@@ -1376,6 +1577,34 @@ export async function buildApp(
 					},
 					options.home,
 				);
+			});
+			// The merge banner (CAR-454): what GitHub would let the viewer do
+			// now, one write on their click, and their choices on this repo.
+			// `fresh=1`: a new read (the first click's check), never a shared one.
+			review.get<{ Querystring: { fresh?: string } }>(
+				"/merge",
+				REOPEN_READ,
+				(request) => {
+					const fresh = request.query.fresh === "1";
+					const opening = reopenings.get(request);
+					if (opening) return opening.reads.merge(fresh);
+					return sessionOf(request).mergeFacts(fresh);
+				},
+			);
+			review.post("/merge", (request) => {
+				const problem = mergeRequestProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				return sessionOf(request).merge(request.body as MergeRequest);
+			});
+			review.post("/merge/prefs", async (request, reply) => {
+				const problem = mergePrefsProblem(request.body);
+				if (problem) throw new WriteRefusedError(problem, "invalid");
+				const { method, edit } = request.body as MergePrefs;
+				await sessionOf(request).setMergePrefs({
+					...(method ? { method } : {}),
+					...(edit === undefined ? {} : { edit }),
+				});
+				return reply.status(204).send();
 			});
 			// The reviewer moves a thread (a review or agent thread) to lines
 			// of the target they view, and takes a move back (CAR-139):
@@ -1405,7 +1634,22 @@ export async function buildApp(
 				);
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
-			review.get("/agent", (request) => agentOf(request).status());
+			// While the review reopens: at once when its agent is at rest
+			// (CAR-593); else once the open is in, as the session answers.
+			review.get<{ Params: { id: string } }>(
+				"/agent",
+				REOPEN_READ,
+				async (request) => {
+					const opening = reopenings.get(request);
+					if (!opening) return agentOf(request).status();
+					const resting = await opening.reads.agent();
+					if (resting) return resting;
+					const session = await opening.session;
+					// As the preHandler would have: the page is open.
+					registry.pageSeen(request.params.id);
+					return agentOfSession(session).status();
+				},
+			);
 			// The agent's own skills (CAR-251): the list the status names by
 			// its revision, read once the reviewer types `/`.
 			// With `rev` (the revision the page's status named), 409 when that
@@ -1429,9 +1673,13 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", async (request) => ({
-				threads: await agentOf(request).threads(),
-			}));
+			// A thread just posted from a conversation joins it once found
+			// (CAR-603): a reload's read waits for that.
+			review.get("/agent/threads", async (request) => {
+				const agent = agentOf(request);
+				await sessionOf(request).threadsFound();
+				return agent.threadsRead();
+			});
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(
@@ -1534,10 +1782,77 @@ export async function buildApp(
 				await agentOf(request).detach();
 				return { ok: true };
 			});
-			// The reviewer's personal glossary (CAR-335): never pushed.
-			review.get("/glossary", (request) =>
-				glossaryOf(request).readWithRevision(),
+			// The review artifacts tab (CAR-438): the viewer's own marks and
+			// uploads. An error is an error (never `files: []`); as of a cutoff or
+			// as someone else the tab reads (`writable: false`) and refuses writes.
+			// `since=<n>`: the since view from the viewer's patch set n, its own
+			// files, marks and progress (404 for no earlier patch set n).
+			review.get<{ Querystring: { since?: unknown } }>(
+				"/artifacts",
+				(request) =>
+					sessionOf(request).artifacts(sinceParam(request.query.since)),
 			);
+			review.post<{ Querystring: { since?: unknown } }>(
+				"/artifacts/states",
+				(request) => {
+					const since = sinceParam(request.query.since);
+					const { revision, changes } = parseStatesBody(request.body);
+					return sessionOf(request).setArtifactStates(revision, changes, since);
+				},
+			);
+			review.post(
+				"/artifacts",
+				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
+				async (request) => {
+					const session = sessionOf(request);
+					// Before anything the client sent is looked at.
+					if (!session.artifactStore) throw new NoArtifactsError();
+					const body = request.body;
+					if (!Buffer.isBuffer(body)) {
+						throw new BadRequestError("multipart/form-data expected");
+					}
+					const { fields, file } = parseMultipart(
+						request.headers["content-type"] ?? "",
+						body,
+					);
+					const side = fields.get("side");
+					if (side !== "base" && side !== "head") {
+						throw new BadRequestError("side must be base or head");
+					}
+					const path = fields.get("path");
+					if (!isArtifactPath(path)) {
+						throw new BadRequestError(`Unsafe artifact path: ${path}`);
+					}
+					if (!file) throw new BadRequestError("file is required");
+					if (file.content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+						throw httpError(413, "Too large");
+					}
+					// From the path's extension, then checked against the bytes.
+					const mediaType = artifactMediaTypeOf(path);
+					if (
+						!mediaType ||
+						!isArtifactMediaType(mediaType) ||
+						!artifactContentMatches(mediaType, file.content)
+					) {
+						throw httpError(415, "Not a file type artifacts take");
+					}
+					const commit = fields.get("commit");
+					return session.attachArtifact({
+						side,
+						path,
+						...(commit ? { commit } : {}),
+						content: file.content,
+						mediaType,
+					});
+				},
+			);
+			// The reviewer's personal glossary (CAR-335): never pushed.
+			// Books (CAR-377): This review plus the user's books it uses.
+			review.get("/glossary", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.glossary();
+				return glossaryOf(request).read();
+			});
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
@@ -1545,6 +1860,39 @@ export async function buildApp(
 					{ kind: "human" },
 				);
 			});
+			review.post("/glossary/books", async (request, reply) => {
+				await glossaryOf(request).addBook(parseBookBody(request.body), {
+					kind: "human",
+				});
+				return reply.status(204).send();
+			});
+			review.delete<{ Params: { book: string } }>(
+				"/glossary/books/:book",
+				async (request, reply) => {
+					await glossaryOf(request).removeBook(bookParam(request.params.book), {
+						kind: "human",
+					});
+					return reply.status(204).send();
+				},
+			);
+			review.post<{ Params: { entry: string } }>(
+				"/glossary/:entry/books",
+				(request) =>
+					glossaryOf(request).file(
+						glossaryEntryParam(request.params.entry),
+						parseBookBody(request.body, true),
+						{ kind: "human" },
+					),
+			);
+			review.delete<{ Params: { entry: string; book: string } }>(
+				"/glossary/:entry/books/:book",
+				(request) =>
+					glossaryOf(request).unfile(
+						glossaryEntryParam(request.params.entry),
+						bookParam(request.params.book, true),
+						{ kind: "human" },
+					),
+			);
 			review.post<{ Params: { entry: string } }>(
 				"/glossary/:entry/synonyms",
 				(request) => {
@@ -1572,11 +1920,120 @@ export async function buildApp(
 				},
 			);
 			review.post("/refresh", (request) => sessionOf(request).refresh());
-			review.get("/head", (request) =>
-				sessionOf(request).checkHead({ reuseOpen: true }),
+			// The preset banner's Try again (CAR-334).
+			review.post("/preset/retry", (request) =>
+				sessionOf(request).retryPreset(),
+			);
+			// Reset to preset (CAR-334): a new review; the page goes to its id.
+			review.post("/preset/reset", (request) =>
+				registry.resetToPreset(sessionOf(request).id),
+			);
+			// A review closed as idle answers from GitHub's PR read alone
+			// while nothing moved (CAR-593): a background tab's check never
+			// reopens it (a full fetch). A moved head opens it.
+			review.get<{ Params: { id: string } }>(
+				"/head",
+				CLOSED_HEAD_READ,
+				async (request) => {
+					const { id } = request.params;
+					if (!closedHeads.has(request)) {
+						return sessionOf(request).checkHead({ reuseOpen: true });
+					}
+					const info = await registry.headWhileClosed(id);
+					if (info) return info;
+					const session = await registry.get(id);
+					registry.pageSeen(id);
+					return session.checkHead({ reuseOpen: true });
+				},
 			);
 		}) satisfies FastifyPluginAsync,
 		{ prefix: "/api/r/:id" },
+	);
+
+	// The user's glossary books (CAR-377): private, across every review.
+	const books = () => booksAt(booksRepoDir());
+	const myBook = (book: BookState, used: readonly string[]): MyBook => ({
+		id: book.id,
+		name: book.name,
+		count: book.folded.live.size,
+		lastUsed: book.lastTs || null,
+		used: used.includes(book.id),
+	});
+	const usedIn = async (review: unknown): Promise<string[]> => {
+		if (review === undefined) return [];
+		if (typeof review !== "string" || !isLowerUlid(review))
+			throw new BadRequestError("review must be a review id");
+		return (await reviewGlossary(review)).usedBooks();
+	};
+	const reviewGlossary = async (id: string): Promise<ReviewGlossary> => {
+		const glossary = (await registry.get(id)).glossary;
+		if (!glossary)
+			throw new NoGlossaryError(
+				"No glossary here: this review is as of a past moment or as someone else",
+			);
+		return glossary;
+	};
+	const me = () => registry.viewers.slug();
+	app.get<{ Querystring: { review?: string } }>(
+		"/api/books",
+		async (request) => {
+			const used = await usedIn(request.query.review);
+			const { live } = await books().read();
+			return {
+				books: [...live.values()]
+					.map((b) => myBook(b, used))
+					.sort(
+						(a, b) =>
+							(b.lastUsed ?? 0) - (a.lastUsed ?? 0) ||
+							a.name.localeCompare(b.name),
+					),
+			};
+		},
+	);
+	app.post("/api/books", async (request) => {
+		const { name, review } = parseNewBook(request.body);
+		const glossary = review ? await reviewGlossary(review) : undefined;
+		const book = await books().create(name, { kind: "human" }, await me());
+		if (glossary) await glossary.addBook(book.id, { kind: "human" });
+		return myBook(book, glossary ? [book.id] : []);
+	});
+	app.patch<{ Params: { book: string } }>(
+		"/api/books/:book",
+		async (request) => {
+			const { name } = parseNewBook(request.body);
+			return myBook(
+				await books().rename(
+					bookParam(request.params.book),
+					name,
+					{ kind: "human" },
+					await me(),
+				),
+				[],
+			);
+		},
+	);
+	app.delete<{ Params: { book: string } }>(
+		"/api/books/:book",
+		async (request, reply) => {
+			await books().delete(
+				bookParam(request.params.book),
+				{ kind: "human" },
+				await me(),
+			);
+			return reply.status(204).send();
+		},
+	);
+	app.post<{ Params: { book: string } }>(
+		"/api/books/:book/restore",
+		async (request) =>
+			myBook(
+				await books().restore(
+					bookParam(request.params.book),
+					{ kind: "human" },
+					await me(),
+				),
+				[],
+			),
 	);
 
 	// The setup modal: what is configured, save the agent, or try it once.
@@ -1747,6 +2204,32 @@ export async function buildApp(
 	return app;
 }
 
+/**
+ * The entry of the page `webRoot` serves now (pageEntryOf); null without
+ * one. Read again only when its index.html changed (its mtime and size).
+ */
+function servedPageEntry(webRoot: string): () => Promise<string | null> {
+	const file = join(webRoot, "index.html");
+	let known: { stamp: string; entry: string | null } | null = null;
+	return async () => {
+		// One open file: its stat and its text are the same file's.
+		let handle: FileHandle | undefined;
+		try {
+			handle = await open(file, "r");
+			const { mtimeMs, size } = await handle.stat();
+			const stamp = `${mtimeMs} ${size}`;
+			if (known?.stamp !== stamp) {
+				known = { stamp, entry: pageEntryOf(await handle.readFile("utf8")) };
+			}
+			return known.entry;
+		} catch {
+			return null;
+		} finally {
+			await handle?.close().catch(() => {});
+		}
+	};
+}
+
 /** `/api/r/<id>`, before a review route's own path. */
 const REVIEW_PREFIX = /^\/api\/r\/[^/?]+/;
 
@@ -1799,7 +2282,7 @@ function parseOpenBody(body: unknown): OpenRequest {
 	if (typeof body !== "object" || body === null) {
 		throw fail("Expected a JSON body");
 	}
-	const { pr, head, asOf, viewer } = body as Record<string, unknown>;
+	const { pr, head, asOf, viewer, review } = body as Record<string, unknown>;
 	if (typeof pr !== "string") throw fail("pr is required");
 	const parsePr = () => {
 		try {
@@ -1832,6 +2315,15 @@ function parseOpenBody(body: unknown): OpenRequest {
 		if (!VIEWER.test(v)) throw fail(`Invalid --viewer: ${v}`);
 		req.viewer = v;
 	}
+	const r = optional("review", review);
+	if (r !== undefined) {
+		if (!/^[0-9a-hjkmnp-tv-z]{26}$/.test(r))
+			throw fail(`Invalid --review: ${r}`);
+		if (req.head || req.asOf) {
+			throw fail("--review can't be combined with --head or --as-of");
+		}
+		req.review = r;
+	}
 	return req;
 }
 
@@ -1844,13 +2336,15 @@ const WRITE_STATUS: Record<WriteError["code"], number> = {
 	"pending-review": 409,
 	changed: 409,
 	stale: 409,
+	preset: 409,
+	"read-only": 409,
 };
 
 const isThreadWrite = (method: string, url: string) =>
 	/^\/api\/threads\/[^/?]+\/(replies|resolved|comments\/[^/?]+)(\?|$)/.test(
 		url,
 	) ||
-	(method === "POST" && /^\/api\/(threads|verdict)(\?|$)/.test(url));
+	(method === "POST" && /^\/api\/(threads|verdict|merge)(\?|$)/.test(url));
 
 /** Why a conversation didn't move onto its new thread, in a few words. */
 function linkProblemOf(error: unknown): string {
@@ -1869,7 +2363,12 @@ function linkProblemOf(error: unknown): string {
 
 /** The review's agent; a NoAgentError for one that has none. */
 function agentOf(request: FastifyRequest): AgentHost {
-	const agent = sessionOf(request).agent;
+	return agentOfSession(sessionOf(request));
+}
+
+/** The session's agent; a NoAgentError for one that has none. */
+function agentOfSession(session: Session): AgentHost {
+	const agent = session.agent;
 	if (!agent) {
 		throw new NoAgentError(
 			"No agent here: this review is as of a past moment or as someone else",
@@ -1879,7 +2378,7 @@ function agentOf(request: FastifyRequest): AgentHost {
 }
 
 /** The review's glossary; a NoGlossaryError for one that has none. */
-function glossaryOf(request: FastifyRequest): GlossaryStore {
+function glossaryOf(request: FastifyRequest): ReviewGlossary {
 	const glossary = sessionOf(request).glossary;
 	if (!glossary) {
 		throw new NoGlossaryError(
@@ -1887,6 +2386,42 @@ function glossaryOf(request: FastifyRequest): GlossaryStore {
 		);
 	}
 	return glossary;
+}
+
+/** A book id (a lowercase ULID; "review" too where `review`); 400 `no-book` otherwise. */
+function bookParam(raw: string, review = false): string {
+	if (isLowerUlid(raw) || (review && raw === REVIEW_BOOK)) return raw;
+	throw new UnknownBookError(raw.slice(0, 100));
+}
+
+/** A body's `book`: a book id (bookParam). */
+function parseBookBody(body: unknown, review = false): string {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	if (typeof b.book !== "string")
+		throw new BadRequestError("book must be a book id");
+	return bookParam(b.book, review);
+}
+
+/** POST/PATCH /api/books' body: `name` (the store cleans and checks it), `review` optionally. */
+function parseNewBook(body: unknown): { name: string; review?: string } {
+	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
+		string,
+		unknown
+	>;
+	if (typeof b.name !== "string" || b.name.length > 10_000)
+		throw new BadRequestError("name must be text");
+	if (
+		b.review !== undefined &&
+		(typeof b.review !== "string" || !isLowerUlid(b.review))
+	)
+		throw new BadRequestError("review must be a review id");
+	return {
+		name: b.name,
+		...(typeof b.review === "string" ? { review: b.review } : {}),
+	};
 }
 
 /** A glossary entry id (a lowercase ULID); 400 otherwise. */
@@ -1908,6 +2443,7 @@ function parseGlossaryDefine(body: unknown): {
 	synonyms: string[];
 	definition: string;
 	restore?: true;
+	books?: string[];
 	clientId: string;
 } {
 	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
@@ -1916,7 +2452,15 @@ function parseGlossaryDefine(body: unknown): {
 	>;
 	const problem = clientIdProblem(b.clientId);
 	if (problem) throw new BadRequestError(problem);
-	const { id, term, synonyms, definition, restore } = b;
+	const { id, term, synonyms, definition, restore, books } = b;
+	if (
+		books !== undefined &&
+		(!Array.isArray(books) ||
+			books.length > 200 ||
+			!books.every((x): x is string => typeof x === "string"))
+	) {
+		throw new BadRequestError("books must be a list of book ids");
+	}
 	if (id !== undefined && (typeof id !== "string" || !isLowerUlid(id))) {
 		throw new BadRequestError("id must be a glossary entry id");
 	}
@@ -1942,6 +2486,9 @@ function parseGlossaryDefine(body: unknown): {
 		synonyms,
 		definition,
 		...(restore === true ? { restore: true } : {}),
+		...(books !== undefined
+			? { books: books.map((x) => bookParam(x, true)) }
+			: {}),
 		clientId: b.clientId as string,
 	};
 }
@@ -2240,6 +2787,11 @@ function revisionParam(raw: unknown): string {
 	return raw;
 }
 
+/** An optional `since=<n>` (the artifacts tab's since view): absent, or a patch set number. */
+function sinceParam(raw: unknown): number | undefined {
+	return raw === undefined ? undefined : patchsetParam(raw);
+}
+
 function patchsetParam(raw: unknown): number {
 	if (typeof raw !== "string" || !POSITIVE.test(raw)) {
 		throw new BadRequestError("A patch set number is required");
@@ -2253,6 +2805,96 @@ function oidParam(name: string, raw: unknown): string {
 	}
 	return raw;
 }
+
+/** The longest path a layout write names (a lookup key, never a git argument). */
+const MAX_LAYOUT_PATH = 4096;
+/** The longest layout cluster id ("o<n>" / "n<n>") a merge names. */
+const MAX_LAYOUT_ID = 100;
+
+/**
+ * POST /review/layout's body, checked for shape and caps (HTTP 400): the
+ * edit's rows are `[side, line]` with a positive integer line, a merge's
+ * ids short strings and at most MAX_LAYOUT_ENTRIES of them. Whether they
+ * fit the file is the store's check (LayoutRefusedError).
+ */
+function parseLayoutBody(body: unknown): {
+	revision: string;
+	path: string;
+	edit: LayoutEdit;
+} {
+	const fail = (message: string) => new BadRequestError(message);
+	if (typeof body !== "object" || body === null) {
+		throw fail("Expected a JSON body");
+	}
+	const { revision, path, edit } = body as Record<string, unknown>;
+	if (typeof revision !== "string") throw fail("revision is required");
+	if (typeof path !== "string" || path === "") throw fail("path is required");
+	if (path.length > MAX_LAYOUT_PATH) {
+		throw fail(`path must be at most ${MAX_LAYOUT_PATH} characters`);
+	}
+	if (typeof edit !== "object" || edit === null) throw fail("edit is required");
+	const { op, from, to, ids, rows, before, after } = edit as Record<
+		string,
+		unknown
+	>;
+	const row = (r: unknown, name: string): LayoutRow => {
+		if (
+			!Array.isArray(r) ||
+			r.length !== 2 ||
+			(r[0] !== "o" && r[0] !== "n") ||
+			!Number.isSafeInteger(r[1]) ||
+			(r[1] as number) < 1
+		) {
+			throw fail(`${name} must be ["o" or "n", a line number]`);
+		}
+		return [r[0], r[1] as number];
+	};
+	if (op === "split" && rows !== undefined) {
+		const list = (x: unknown, name: string): LayoutRow[] => {
+			if (!Array.isArray(x)) throw fail(`${name} must be an array`);
+			// A pick's changed lines, a file's at most.
+			if (x.length > MAX_SPLIT_ROWS) {
+				throw fail(`At most ${MAX_SPLIT_ROWS} ${name}`);
+			}
+			return x.map((r) => row(r, name));
+		};
+		const picked = list(rows, "rows");
+		if (picked.length === 0) throw fail("rows must not be empty");
+		return {
+			revision,
+			path,
+			edit: {
+				op,
+				rows: picked,
+				...(before === undefined ? {} : { before: list(before, "before") }),
+				...(after === undefined ? {} : { after: list(after, "after") }),
+			},
+		};
+	}
+	if (op === "split") {
+		return {
+			revision,
+			path,
+			edit: { op, from: row(from, "from"), to: row(to, "to") },
+		};
+	}
+	if (op === "merge") {
+		if (!Array.isArray(ids)) throw fail("ids must be an array");
+		if (ids.length > MAX_LAYOUT_ENTRIES) {
+			throw fail(`At most ${MAX_LAYOUT_ENTRIES} ids`);
+		}
+		for (const id of ids) {
+			if (typeof id !== "string" || id.length > MAX_LAYOUT_ID) {
+				throw fail(`Each id must be a string of at most ${MAX_LAYOUT_ID}`);
+			}
+		}
+		return { revision, path, edit: { op, ids: ids as string[] } };
+	}
+	if (op === "reset") return { revision, path, edit: { op } };
+	throw fail("op must be split, merge or reset");
+}
+
+const MAX_SPLIT_ROWS = 50_000;
 
 function parseStatesBody(body: unknown): {
 	revision: string;

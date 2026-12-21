@@ -9,7 +9,6 @@ import type {
 } from "../../shared/types";
 import { finishes } from "./fileFinish";
 import {
-	carriedCount,
 	countedFileUnits,
 	countedUnits,
 	eyesOf,
@@ -18,6 +17,7 @@ import {
 	liveToRead,
 	marksMore,
 	nothingSince,
+	shownToRead,
 	shownView,
 	sinceByFile,
 	sinceProgress,
@@ -259,6 +259,45 @@ describe("toReadClusters", () => {
 		expect(toReadClusters(a, marks, "lines", false)).toBe(2 + 1);
 		expect(toReadClusters(a, marks, "clusters", false)).toBe(2);
 		expect(toReadClusters(a, marks, "files", false)).toBe(2);
+	});
+});
+
+describe("toReadClusters under a custom cluster layout (CAR-240)", () => {
+	// core.ts: "a" reworked (new 1–4), "b" carried (new 20–21).
+	const A = {
+		...cluster("a", "unreviewed", false, 4),
+		oldCount: 0,
+		newCount: 4,
+		removed: [],
+		added: ["p", "q", "r", "s"],
+		reviewedLines: [[0, 1]] as [number, number][],
+	};
+	const B = {
+		...cluster("b", "unreviewed", false, 2),
+		oldStart: 20,
+		oldCount: 0,
+		newStart: 20,
+		newCount: 2,
+		removed: [],
+		added: ["x", "y"],
+	};
+	const core = (layout: FileView["layout"]) =>
+		view([{ ...file(0, "core.ts", [A, B]), layout }]);
+
+	it("counts the layout clusters the full diff shows: each to read while any of its parts is", () => {
+		// "a" cut in two: two to read, its unmarked lines in lines.
+		const split = core({ cuts: [{ o: null, n: 3, by: "me" }], joins: [] });
+		expect(toReadClusters(a, split, "clusters", false)).toBe(2);
+		expect(toReadClusters(a, split, "lines", false)).toBe(3);
+		// "a" and the carried "b" merged: one, its lines a's alone.
+		const merged = core({
+			cuts: [],
+			joins: [{ after: ["n", 4], before: ["n", 20], by: "me" }],
+		});
+		expect(toReadClusters(a, merged, "clusters", false)).toBe(1);
+		expect(toReadClusters(a, merged, "lines", false)).toBe(3);
+		// The default layout: "a" alone.
+		expect(toReadClusters(a, core(undefined), "clusters", false)).toBe(1);
 	});
 });
 
@@ -970,12 +1009,6 @@ describe("nothingSince", () => {
 	});
 });
 
-describe("carriedCount", () => {
-	it("counts the view's carried clusters", () => {
-		expect(carriedCount(v)).toBe(2);
-	});
-});
-
 describe("shownView", () => {
 	const raw = view([
 		file(0, "core.ts", [
@@ -1521,5 +1554,20 @@ describe("unitsFinish: a mark finishes a since view's file by its units (CAR-218
 			]),
 		]);
 		expect(unitsFinish(fa, done, 0, "core.ts", [tick("a")], true)).toBe(false);
+	});
+});
+
+describe("shownToRead (CAR-532)", () => {
+	it("is the unit's count, but never 0 in lines while a change without lines is to read", () => {
+		const counts = (lines: number, clusters: number, files: number) => {
+			const by = { lines, clusters, files };
+			return (u: keyof typeof by) => by[u];
+		};
+		expect(shownToRead(counts(5, 2, 1), "lines")).toBe(5);
+		expect(shownToRead(counts(5, 2, 1), "files")).toBe(1);
+		expect(shownToRead(counts(0, 0, 0), "lines")).toBe(0);
+		// A mode change left: no lines, one file.
+		expect(shownToRead(counts(0, 1, 1), "lines")).toBe(1);
+		expect(shownToRead(counts(0, 3, 2), "lines")).toBe(2);
 	});
 });

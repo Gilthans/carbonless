@@ -27,6 +27,7 @@ import {
 	replyToThread,
 	setResolved,
 	type ThreadWriteTarget,
+	writesOff,
 	writeWaits,
 } from "./threadWrites";
 
@@ -1371,5 +1372,14 @@ describe("findReply", () => {
 		);
 		expect(findReply(c, "octo-cat", "A", ["old", "new", "other"])).toBeNull();
 		expect(findReply(c, "octo-cat", " A", [])).toBeNull();
+	});
+});
+
+describe("writesOff (CAR-334)", () => {
+	it("an earlier review says so, not 'viewing as someone else'", () => {
+		expect(() => writesOff({ writes: "old-review" })).toThrow(
+			"Writing to GitHub is off in an earlier review",
+		);
+		expect(() => writesOff({ writes: "on" })).not.toThrow();
 	});
 });

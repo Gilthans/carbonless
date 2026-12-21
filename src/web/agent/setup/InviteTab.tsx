@@ -1,12 +1,19 @@
-import { CheckIcon, PlugIcon, XIcon } from "@primer/octicons-react";
-import { useQuery } from "@tanstack/react-query";
+import { CheckIcon, PlugIcon, UnlinkIcon, XIcon } from "@primer/octicons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { AgentStatus } from "../../../shared/agent";
 import { MCP_HARNESSES, type McpHarness } from "../../../shared/agentHarnesses";
 import { boundReviewId } from "../../api";
 import { RelativeTime } from "../../RelativeTime";
 import { Spinner, SpinnerIcon } from "../../Spinner";
-import { joinLine, joinSetupQuery, mcpLine } from "../api";
+import {
+	agentStatusQuery,
+	joinLine,
+	joinSetupQuery,
+	mcpLine,
+	postAgentDetach,
+	rejoinLine,
+} from "../api";
 import { approveTip } from "../JoinBar";
 import { useAnswerJoin } from "../useAnswerJoin";
 import {
@@ -47,6 +54,89 @@ export function InviteTab(props: {
 	/** Step 1 done on this machine (an approved join): folded. */
 	setupDone?: boolean;
 }) {
+	const { joined } = props.status;
+	if (joined && props.status.state === "away") {
+		return <AwayView status={props.status} name={joined.name} />;
+	}
+	return <InviteSteps {...props} />;
+}
+
+/**
+ * A joined session lost its watcher (CAR-495): its token still works, so
+ * the reviewer sends it the rejoin line; or revokes it (Detach) and gets
+ * the regular Invite back once the status says no session.
+ */
+function AwayView(props: { status: AgentStatus; name: string }) {
+	const id = boundReviewId();
+	const client = useQueryClient();
+	const [pressed, setPressed] = useState(false);
+	const revoke = useMutation({
+		mutationFn: postAgentDetach,
+		onMutate: () => setPressed(true),
+		onError: () => setPressed(false),
+		onSettled: () =>
+			void client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
+	});
+	const seen = props.status.seen;
+	return (
+		<div data-testid="join-away" className="flex min-w-0 flex-col gap-4">
+			<div className="flex min-w-0 items-start gap-3 rounded-lg border border-warn bg-raised p-3.5">
+				<span
+					aria-hidden
+					className="flex size-9 shrink-0 items-center justify-center rounded-full bg-agent-edge text-warn"
+				>
+					<UnlinkIcon size={16} />
+				</span>
+				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span className="truncate text-sm font-semibold text-ink">
+						{props.name}
+					</span>
+					<span data-testid="join-away-what" className="text-xs text-muted">
+						Lost its watch
+						{seen && (
+							<>
+								{" · "}
+								<RelativeTime iso={seen} />
+							</>
+						)}
+					</span>
+				</div>
+				<span className="shrink-0 text-[11px] font-semibold tracking-[0.08em] text-warn uppercase">
+					Away
+				</span>
+			</div>
+			<p className="text-[13px] text-muted">Send this to your agent</p>
+			{id && (
+				<CopyRow
+					label="Rejoin line"
+					testId="rejoin-line"
+					value={rejoinLine(window.location.origin, id)}
+				/>
+			)}
+			{revoke.error && <ErrorLine>{revoke.error.message}</ErrorLine>}
+			<div className="flex justify-end">
+				<button
+					type="button"
+					aria-busy={pressed || undefined}
+					aria-label={pressed ? "Revoking…" : "Revoke & Invite Another Session"}
+					disabled={pressed}
+					onClick={() => revoke.mutate()}
+					className="flex min-h-10 items-center gap-1.5 rounded-md border border-line-strong px-3.5 text-sm font-medium text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60"
+				>
+					{pressed ? (
+						<SpinnerIcon size={16} />
+					) : (
+						<XIcon size={16} aria-hidden />
+					)}
+					Revoke &amp; Invite Another Session
+				</button>
+			</div>
+		</div>
+	);
+}
+
+/** Invite's three steps: setup, the line to send, the request to answer. */
+function InviteSteps(props: { status: AgentStatus; setupDone?: boolean }) {
 	const setup = useQuery(joinSetupQuery);
 	const id = boundReviewId();
 	const origin = window.location.origin;

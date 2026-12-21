@@ -112,14 +112,14 @@ switch on or off: two changed lines, two re-indented ones and two more
 changed lines are three clusters. With the switch on, a whitespace-only
 cluster reads as one quiet `~` row you can review from, or expand, and
 progress leaves it out: tick the real changes and the bar reaches 100%,
-with a `~` beside the counts saying how many whitespace-only clusters it
-didn't count. File headers, the verdict and the since view count the
+with a `~` beside the counts saying whitespace-only changes weren't
+counted. File headers, the verdict and the since view count the
 same way, each with its `~` when it left one out; the file tree's rows
 count the same way too, without a `~`. Ticking one
 still records it. Turn the switch off and every cluster counts again, so
 any whitespace-only one you never looked at shows as unreviewed. Home
 doesn't follow the switch (it never reads a review's view settings): its
-coverage counts every cluster.
+coverage counts every changed line.
 
 The view's `~` rows match over the whole hunk, context lines included,
 because git often splits a re-indented block in two with an
@@ -153,6 +153,16 @@ into several, or several joined into one, reads as one group with a bracket
 in the gutter, and only the text that changed is marked (a pure split marks
 nothing; its lines are still changed and unreviewed).
 
+## Why are there more boxes to tick than git hunks?
+
+A cluster (one box) is a unit you tick, not a git hunk. By default each hunk is one
+cluster, cut at its whitespace-only runs, so a long hunk can be several. You
+(Settings → Enable Advanced Features, then pick lines and the scissors) or
+your agent can also split a cluster into parts or merge adjacent ones, and those splits carry to the next patch set where
+their lines still match. Progress is counted in lines and files only,
+never in clusters, so how they are cut never moves a count. Line totals never change: marks are per line, and every changed
+line is in exactly one cluster, however they are cut.
+
 ## Why doesn't Find in PR find a line I know is in the file?
 
 Only what the diff can show is searched: file paths, changed lines and the
@@ -175,9 +185,9 @@ stays on the same row.
 
 Home counts a started review's coverage in changed lines, the finest unit,
 so "37 / 120" never looks further along than the review is. When every
-changed line is reviewed but clusters without changed lines (a rename, a
-mode change) are left, it counts clusters instead, so it never reads as
-done early. The Files page's Lines / Clusters / Files choice is a setting
+changed line is reviewed but changes without changed lines (a rename, a
+mode change) are left, it counts files instead, so it never reads as
+done early. The Files page's Lines / Files choice is a setting
 of your browser, which the server that builds Home can't see, so the two
 can show different units for the same review.
 
@@ -266,15 +276,16 @@ with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
-## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+## Why did opening or refreshing a PR fail with "GitHub stopped sending the PR"?
 
 crb fetches the PR's head and base branch from GitHub when a review opens,
-on Refresh, and when it checks for a new head. That fetch usually takes a
-few seconds; one that runs 5 minutes is stopped (git and what it started),
-so a stalled GitHub never holds the review, or the repo's other reviews,
-until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
-limit counts from when git starts, not while it waits for another fetch of
-the same repo to finish.
+on Refresh, and when it checks for a new head, and clones a repo the first
+time one of its PRs opens. A fetch or clone that receives nothing for 30 s
+is stopped (git and what it started) and tried once more at once; only a
+second stall shows this error. A slow fetch that keeps receiving is never
+stopped, however long it takes. Nothing is lost: Retry (or Refresh)
+fetches again. The 30 s count from when git starts, not while it waits for
+another fetch of the same repo to finish.
 
 ## Why does crb show an update command instead of an Update button?
 
@@ -361,6 +372,24 @@ installs the update and exits, and the container starts again. The
 update lives in the container's filesystem, so it lasts only as long as
 that container: rebuild the image to keep it.
 
+## Why did a tab reload by itself, or say "Updated" with a Reload button?
+
+crb was updated, or restarted on a new build, while the tab was open
+(another tab's Update, an auto-install, a branch instance rebuilt). The
+tab still runs the old page's code, which may misread the new server's
+answers. Before CAR-544, a Home tab left open across the update from
+0.7.0-rc.19 to rc.20 showed every row as "Closed, nothing to review
+here. Open on GitHub": rc.20 no longer sent a row field the old page
+read. Every API answer now names the page build its server serves
+(`x-crb-page`, `src/shared/pageBuild.ts`: the `index.html` it serves
+now, so a `dist` rebuilt under a running server names its new page).
+When it isn't the tab's own, the tab never reads that answer (a read
+fails as a `StalePageError`, `src/web/stalePage.ts`, which nothing takes
+for a refusal) and reloads at once, once for that build. With unsaved
+work it offers Reload instead, and reloads by itself once that work is
+saved or cleared. A write's answer still reaches the page, since the
+write is already done.
+
 ## How long does a browser keep the access key?
 
 A week since its last visit. The page strips `?key=` from its address and
@@ -399,7 +428,10 @@ clones and caches it can rebuild. A running `crb serve` prunes the
 rebuildable ones a few minutes after it starts, then daily
 (`src/server/diskCaches.ts`, CAR-338):
 
-- `compile-cache/`: Node's compiled code, one folder per crb build.
+- `compile-cache/`: Node's compiled code, one folder every crb build
+  shares, so the first start after an update finds the dependencies it
+  kept compiled. Past 64 MB (dozens of updates), its entries go at once
+  and the next start compiles everything again.
 - `rereview/`: patch-set comparisons, one folder per engine version. A
   comparison not read for 30 days goes, or the least recently read while
   they pass 256 MB. A pruned comparison is computed again the next time
@@ -418,7 +450,7 @@ Home's own caches are kept apart from that upkeep (`src/server/home/started.ts`)
   moved. A file not written for two weeks goes on the next write; a file
   still in use is marked so hourly (`started/`) and never goes.
 
-Each running `crb serve` marks its own build's `compile-cache/` folder and
+Each running `crb serve` marks its `compile-cache/` folder and
 its engine version's `rereview/` folder as used when it starts and every
 hour. Another build's or version's folder goes only after a week with no
 serve using it, so a branch instance and the main one sharing a cache keep
@@ -466,6 +498,30 @@ Another reviewer of the same PR has their own, and a crb on another machine
 starts with an empty one. Sharing a glossary is planned as an explicit
 action, not a default.
 
+## What are review artifacts, and why does one say "Possibly outdated"?
+
+Artifacts (CAR-438) are files you or your agent attach to a commit of the
+review (screenshots, metrics, reports); they are never written to the branch
+or the PR. They show first in Files changed, under a Review Artifacts title
+above the PR's files, and count in the same progress bar. Each works like any
+file (side by side, the image and Markdown views, find, marks), without
+threads: an artifact is no file of the PR, so there is nothing on GitHub to
+comment on. After a push, a side with nothing on the new commit shows the
+newest earlier version with a "Possibly outdated" icon (its tooltip names
+the patch set and commit), so last round's evidence doesn't vanish: attach a
+fresh one to clear it.
+
+Your marks on an artifact's lines carry to a newer version where those lines
+are unchanged, but unlike Files they never carry as reviewed: crb can't tell
+whether evidence needs a fresh look, so a carried mark reads "Inconclusive
+review" (a yellow question mark, counted apart and not as reviewed) until you
+tick it again.
+
+With the patch set graph's base on an earlier patch set, artifacts show what
+changed since then like the PR's files: the version each side had at that
+patch set against the one now. Marks you make there are the since view's
+own.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
@@ -492,6 +548,20 @@ shows the defaults, and crb leaves your text as written until you fix or
 reset it. If `config.json` itself isn't valid JSON, Global settings never
 overwrites it: a save says so until you fix the file. The lists are shared by every repo and every browser that opens
 this crb; they aren't synced to other machines.
+
+## Why does this PR open with marks I didn't make?
+
+Its description names a **preset** (CAR-334): a gallery or scratch PR built
+to show a case (`scripts/gallery/README.md`). On your first open, crb
+starts the preset's patch sets and makes its marks for you, so everyone
+with the link sees the same starting point. The Overview's banner says so
+("This is a gallery PR, with simulated actions…"), as do the Files page
+and Final Verdict, and a stamp sits beside the patch set graph. Everything is
+yours to change; **Reset to preset** brings back the starting point (a new
+review: the old one stays, and GitHub comments and verdicts are untouched).
+Presets apply only on carbonless's own playground repos, and on repos you
+list as `presets.repos` in your config: on any other repo the marker is
+ignored.
 
 ## Setting up an agent
 
@@ -548,7 +618,8 @@ PR's head once, at Spawn, and never moves it.
 
 **How does the agent point at code?** Two ways. In an answer, a
 `path:line` or `path:start-end` of one of the PR's files becomes a link
-to Files changed. And while it answers you, it can open a conversation
+to Files changed, landing with that line or every line of the range
+highlighted (what the view shows of it). And while it answers you, it can open a conversation
 on the place itself (`open`): on lines, a text range or a whole changed
 file, at the head your question showed it, or on a GitHub thread (at the
 end of that thread's conversation, if it has one). Each starts with a Re
@@ -585,7 +656,9 @@ How it differs from a joined session:
 - **Leaving.** Its `detach`, Detach, or Disconnect ends it: the process
   stops, the spawn flag clears, its checkout goes. So does closing every
   page of the review: after 30 minutes with no page open (its own tool
-  calls don't count), between two answers, never in the middle of one.
+  calls don't count), between two answers. An answer still going 30
+  minutes later is ended then: what it stored stays, and the question
+  waits again.
 - **The chip** says it was spawned, not joined.
 
 The agent runs with the server's environment minus variables that look
@@ -747,18 +820,42 @@ revokes it.
 | 4 | 60 refused or timed-out connects in a row, 5 s apart, each giving up after 10 s (crb unreachable for 5 to 15 minutes) | stops; run the watch again once crb is back, or `attach` again |
 
 A dropped stream (crb restarting, the network) isn't counted: the loop
-retries every 5 s.
+retries every 5 s. A watch command that ends with no line at all (killed
+for memory, crashed, the machine asleep) is run again by the session: its
+token stays valid until the reviewer detaches it (CAR-495). A session
+that lost the command (a compacted context) calls `next` with its token:
+with nothing to do, it returns `{none: true, watch}`.
+
+**The approval wait.** `attach` (asking to join) also returns `wait`, a
+second `sh` loop the session runs in the background at once. It holds
+`/mcp/attach-wait/<review>/<request>` open until the reviewer answers and
+ends with one line: approved (then the session calls `attach` with its
+`request` and gets its token), denied, or expired (ask again). It carries
+no token, and crb never sends one on that route: the request id is its
+only credential. A refusal (exit 3) or an unreachable crb (exit 4) print
+a `carbonless:` line too, saying to call `attach` again.
 
 **Presence.** While the watcher is connected the chip is green
 (listening). Once it has delivered a question the chip is yellow
 (answering) until the session replies or runs the watch again; with
-neither for 10 minutes the session is detached as lost. Any other drop
-turns the chip yellow (reconnecting) at once; with no watcher back within
-60 s the session is detached (a "… disconnected" toast). A question it was
-handed but didn't answer goes back to waiting.
+neither, and no call to crb's tools, for 10 minutes it turns away. Any
+other drop turns the chip yellow (reconnecting) at once, then away after
+60 s. Away (yellow, with since when) is still joined: questions asked
+meanwhile wait and go out when the watcher reconnects with the same
+token. A question it was handed shows waiting again (not answering), and
+`next` hands it back on its return. Away with nothing handed out, the
+review may close as idle; the watcher's reconnect opens it again from
+`joined.json`. The Invite tab then says the session lost its watch,
+with a line to send it (run the watch again) and **Revoke & Invite
+Another Session** (Detach, back to Invite). The join ends only by
+Detach, another approved session, or 7 days with no contact at all (no
+watcher, no tool call): then it leaves as lost.
 
 **Restarts.** The approval survives a crb restart (`joined.json` in
-`<cache>/agents/<review-id>/`, with the token's hash only): the watch loop
-reconnects, and a session back within the 60 s window stays joined with
-the same token. A new session (a restart on the session's side without
-`--continue`) needs a new `attach` and a new Approve.
+`<cache>/agents/<review-id>/`, with the token's hash only, and the last
+contact, written atomically at most once a minute): the watch loop
+reconnects with the same token. A join whose last contact is 7 days old,
+or whose token was never collected before the restart, is dropped on
+restore (no toast).
+A new session (a restart on the session's side without `--continue`)
+needs a new `attach` and a new Approve.

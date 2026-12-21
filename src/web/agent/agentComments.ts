@@ -6,9 +6,13 @@
  * file at the snapshot's head, or a reply to its GitHub thread).
  *
  * Never twice: each block posts under one client id
- * (agentCommentClientId), the same on every device and after a reload,
- * always as a retry, so the server looks for it on GitHub before posting
- * (newThreads.ts by its marker, threadWrites.ts by its text). Once GitHub
+ * (agentCommentClientId), the same on every device and after a reload.
+ * A resend (a press kept as on its way from an earlier try: a failure, a
+ * reload, a restart) goes as a retry, so the server looks for it on
+ * GitHub before posting (newThreads.ts by its marker); a first press
+ * doesn't list the PR's comments (CAR-550): the server answers a client id
+ * it already posted, or left in doubt, as it is. A reply always goes as a
+ * retry (threadWrites.ts looks in its thread alone, by its text). Once GitHub
  * has it, `agent-comment-posted` is recorded (POST agent/threads/:tid/posted)
  * and the box shows Posted from then on; until that lands it shows Posted
  * for this page's life (`postedHere`). Nothing posts on its own but a
@@ -25,10 +29,11 @@ import {
 	agentCommentClientId,
 } from "../../shared/agent";
 import type { ThreadPlacement } from "../../shared/rereview/placement";
-import type { ThreadComments } from "../../shared/types";
+import type { NewThreadAnswer, ThreadComments } from "../../shared/types";
 import {
 	ApiError,
 	commentsQuery,
+	findThread,
 	overviewQuery,
 	postReply,
 	postThread,
@@ -38,7 +43,12 @@ import { describeSpan } from "../files/selectionActions";
 import { isTransient } from "../files/stateSync";
 import type { NewTarget } from "../threads/drafts";
 import { newThreadError } from "../threads/NewThread";
-import { addThread, applyThreadUpdate } from "../threads/threadWrites";
+import {
+	addThread,
+	applyThreadUpdate,
+	replacePending,
+	untilFound,
+} from "../threads/threadWrites";
 import { agentThreadsQuery, postAgentPosted, withThread } from "./api";
 
 export const LINES_GONE = "These lines are gone in the latest push";
@@ -569,6 +579,7 @@ export function subscribeKept(listener: () => void): () => void {
 export function resetAgentComments(): void {
 	memory.clear();
 	resent.clear();
+	lookups.clear();
 	recording.clear();
 	for (const l of listeners) l();
 }
@@ -657,8 +668,9 @@ export async function recordPosted(
 
 /**
  * Posts block `block` of `message` (in conversation `thread`) to GitHub at
- * `place`, always as a retry under the block's client id, so it never
- * posts twice. The body is the box's text, unless a press is already on
+ * `place` under the block's client id, so it never posts twice: a reply
+ * always as a retry, a new thread as one only when a press is kept from
+ * an earlier try (CAR-550). The body is the box's text, unless a press is already on
  * its way or in doubt: then the body it was sent with, so a retry looks
  * for exactly what may have landed. Then records it (recordPosted); until
  * the record is in, the post is kept in the browser and shows Posted.
@@ -674,19 +686,27 @@ export async function postAgentComment(
 		place: Extract<CommentPlace, { kind: "reply" | "new" }>;
 		/** A resend of a press cut short by a reload: as it was sent. */
 		resend?: NonNullable<Kept["sending"]>;
+		/**
+		 * GitHub took it, before its thread's id is in (CAR-603): what to
+		 * show posted meanwhile.
+		 */
+		onPosted?: (posted: AgentPostedComment) => void;
 	},
 ): Promise<AgentPostedComment & { githubThread: string; recorded: boolean }> {
 	const { thread, message, block, place } = args;
 	const clientId = agentCommentClientId(thread.id, message.id, block);
-	const sending = args.resend ??
-		keptOf(clientId).sending ?? {
-			attemptedAt: new Date().toISOString(),
-			body: args.body,
-		};
+	const earlier = args.resend ?? keptOf(clientId).sending;
+	const sending = earlier ?? {
+		attemptedAt: new Date().toISOString(),
+		body: args.body,
+	};
 	const { body } = sending;
 	let github: AgentPostedRequest["github"];
 	let url: string | undefined;
 	let text: string | undefined;
+	// GitHub's answer came (a 2xx): whatever fails after it, the post is
+	// on GitHub, never refused (a body that isn't JSON, CAR-550).
+	let answered = false;
 	try {
 		if (place.kind === "reply") {
 			const known =
@@ -705,6 +725,7 @@ export async function postAgentComment(
 				clientId,
 				knownCommentIds: known,
 			});
+			answered = true;
 			try {
 				applyThreadUpdate(client, answer);
 			} catch {
@@ -719,17 +740,68 @@ export async function postAgentComment(
 			text = answer.comment?.body;
 		} else {
 			setKept(clientId, { ...keptOf(clientId), sending });
-			const answer = await postThread({
+			let answer = await postThread({
 				...place.target,
 				clientId,
 				body,
 				attemptedAt: sending.attemptedAt,
-				retry: true,
+				// A resend may have landed: the server looks first. A first
+				// press lists none of the PR's comments (CAR-550).
+				retry: earlier !== undefined,
 			});
+			answered = true;
 			try {
 				addThread(client, answer);
 			} catch {
 				// Showing it failed; GitHub has it all the same.
+			}
+			// GitHub took it, its thread's id on its way (CAR-603): shown
+			// posted now; the record (which names the thread) once it's in.
+			// Until then the press stays kept: a reload resends it, found.
+			if (answer.pending) {
+				const opener = answer.comments.comments[0];
+				const prUrl = client.getQueryData(sessionQuery.queryKey)?.pr.url;
+				args.onPosted?.({
+					block,
+					url: answer.url ?? prUrl ?? "",
+					at: new Date().toISOString(),
+					text: opener?.body?.trim() ? opener.body : body,
+				});
+				const pendingId = answer.thread.id;
+				const drop = () => {
+					try {
+						replacePending(client, pendingId, null);
+					} catch {
+						// Showing it failed; the box says why all the same.
+					}
+				};
+				let found: NewThreadAnswer | null;
+				try {
+					found = await untilFound(
+						async () => (await findThread(clientId)).answer,
+					);
+				} catch (error) {
+					// Not found (crb refused, or GitHub kept not listing it):
+					// in doubt, the press kept (a reload looks for it again).
+					drop();
+					const code =
+						error instanceof ApiError ? error.write?.code : undefined;
+					if (code === "gone") answered = false;
+					throw error;
+				}
+				if (!found) {
+					// Not found by its marker (GitHub's list may lag after a
+					// restart): in doubt, the press kept, so the next one is a
+					// retry that looks first (never posting it twice).
+					drop();
+					throw new Error("Posted, but crb couldn't find it on GitHub yet");
+				}
+				try {
+					replacePending(client, pendingId, found);
+				} catch {
+					// Showing it failed; GitHub has it all the same.
+				}
+				answer = found;
 			}
 			const opener = answer.comments.comments[0];
 			github = {
@@ -742,7 +814,7 @@ export async function postAgentComment(
 		}
 	} catch (error) {
 		const e = error instanceof Error ? error : new Error(String(error));
-		const inDoubt = isTransient(error);
+		const inDoubt = answered || isTransient(error);
 		// Refused: not on GitHub, and never resent by itself.
 		if (!inDoubt) {
 			const { sending: _, ...rest } = keptOf(clientId);
@@ -750,14 +822,37 @@ export async function postAgentComment(
 		}
 		throw new AgentCommentError(e, inDoubt);
 	}
+	return landed(client, { thread, message, block, body, github, url, text });
+}
+
+/**
+ * A post GitHub has: kept in the browser until its record is in (a reload
+ * shows Posted, never the box), then recorded (recordPosted).
+ */
+async function landed(
+	client: QueryClient,
+	args: {
+		thread: AgentThread;
+		message: AgentMessage;
+		block: number;
+		/** What was sent. */
+		body: string;
+		github: AgentPostedRequest["github"];
+		url: string | undefined;
+		/** What GitHub has (as typed), if it said. */
+		text: string | undefined;
+	},
+): Promise<AgentPostedComment & { githubThread: string; recorded: boolean }> {
+	const { thread, message, block, github, text } = args;
+	const clientId = agentCommentClientId(thread.id, message.id, block);
 	const prUrl = client.getQueryData(sessionQuery.queryKey)?.pr.url ?? "";
-	github.url = url ?? prUrl;
+	github.url = args.url ?? prUrl;
 	const posted: KeptPosted = {
 		block,
 		url: github.url,
 		at: new Date().toISOString(),
 		// What GitHub has (as typed): a retry may have found an earlier send.
-		text: text?.trim() ? text : body,
+		text: text?.trim() ? text : args.body,
 		github,
 	};
 	// Kept until the record is in: a reload shows Posted, never the box.
@@ -771,6 +866,126 @@ export async function postAgentComment(
 	);
 	const { github: _, ...shown } = posted;
 	return { ...shown, githubThread: github.thread, recorded };
+}
+
+/**
+ * Blocks this page has looked for on GitHub (findAgentComment, once each):
+ * the lookup on its way, or how it ended. Any box of the block (a second
+ * one, or one mounted again) shows it, never "may have landed" while it
+ * is out.
+ */
+const lookups = new Map<
+	string,
+	{
+		state: "out" | "failed" | "done";
+		found: Promise<AgentPostedComment | null>;
+	}
+>();
+
+/**
+ * Where block `clientId`'s lookup stands (findAgentComment): `due`, a
+ * press an earlier page left is kept and nothing has looked yet; `out`,
+ * on its way; `failed`, GitHub couldn't be asked (in doubt); `none`,
+ * nothing to look for (no such press, or answered). For
+ * useSyncExternalStore: read in render, so a box shows the spinner from
+ * its first paint.
+ */
+export function lookupState(
+	clientId: string,
+): "due" | "out" | "failed" | "none" {
+	const l = lookups.get(clientId);
+	if (l) return l.state === "done" ? "none" : l.state;
+	const kept = keptOf(clientId);
+	const { sending } = kept;
+	return sending && !sending.known && !kept.posted ? "due" : "none";
+}
+
+/**
+ * Whether a press an earlier page left is still to be resent on this
+ * page (takeResend hasn't taken it): read in render, so the box shows it
+ * on its way from its first paint, never "may have landed" first.
+ */
+export function resendDue(clientId: string): boolean {
+	if (resent.has(clientId)) return false;
+	const kept = keptOf(clientId);
+	return kept.sending !== undefined && !kept.posted;
+}
+
+/**
+ * A press of block `block` an earlier page left on its way, where the
+ * box can't post (its lines gone or untraced, CAR-502): looked for on
+ * GitHub (once per block per page), never sent. Found, it is Posted (kept,
+ * then recorded), its thread added to the page's, and answered. GitHub
+ * having none when asked, the press didn't land: it is dropped, and the
+ * box is as before it (null). The lookup already asked: the same promise.
+ * Undefined, nothing asked, when there is no such press (none, or a
+ * reply's: a reply posts from any view, which resends it). Rejects with
+ * AgentCommentError (in doubt) when GitHub couldn't be asked: the press
+ * stays, resent where it can post.
+ */
+export function findAgentComment(
+	client: QueryClient,
+	args: { thread: AgentThread; message: AgentMessage; block: number },
+): Promise<AgentPostedComment | null> | undefined {
+	const { thread, message, block } = args;
+	const clientId = agentCommentClientId(thread.id, message.id, block);
+	const asked = lookups.get(clientId);
+	if (asked) return asked.found;
+	if (lookupState(clientId) !== "due") return undefined;
+	const sending = keptOf(clientId).sending as NonNullable<Kept["sending"]>;
+	const found = (async () => {
+		let answer: Awaited<ReturnType<typeof findThread>>["answer"];
+		try {
+			({ answer } = await findThread(clientId));
+		} catch (error) {
+			const e = error instanceof Error ? error : new Error(String(error));
+			throw new AgentCommentError(e, true);
+		}
+		// Answered meanwhile (another tab's post, or its refusal).
+		const now = keptOf(clientId);
+		if (now.posted || now.sending !== sending) return null;
+		if (!answer) {
+			const { sending: _, ...rest } = now;
+			setKept(clientId, rest);
+			return null;
+		}
+		try {
+			addThread(client, answer);
+		} catch {
+			// Showing it failed; GitHub has it all the same.
+		}
+		const opener = answer.comments.comments[0];
+		const {
+			githubThread: _,
+			recorded: __,
+			...shown
+		} = await landed(client, {
+			thread,
+			message,
+			block,
+			body: sending.body,
+			github: {
+				thread: answer.thread.id,
+				comment: opener?.id || answer.thread.id,
+				url: "",
+			},
+			url: answer.url,
+			text: opener?.body,
+		});
+		return shown;
+	})();
+	const entry = { state: "out" as "out" | "failed" | "done", found };
+	lookups.set(clientId, entry);
+	const settle = (state: "failed" | "done") => {
+		entry.state = state;
+		for (const l of listeners) l();
+	};
+	found.then(
+		() => settle("done"),
+		() => settle("failed"),
+	);
+	for (const l of listeners) l();
+	return found;
 }
 
 /**

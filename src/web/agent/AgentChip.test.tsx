@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	QueryClient,
+	QueryClientProvider,
+	useQuery,
+} from "@tanstack/react-query";
 import {
 	act,
 	cleanup,
@@ -17,7 +21,13 @@ import {
 	type AgentThread,
 } from "../../shared/agent";
 import type { PrOverview } from "../../shared/types";
-import { ApiError, overviewQuery } from "../api";
+import {
+	ApiError,
+	overviewQuery,
+	REVIEW_KEY,
+	reviewQuery,
+	sessionQuery,
+} from "../api";
 import { ShortcutsProvider } from "../shortcuts";
 import {
 	AgentChip,
@@ -83,6 +93,19 @@ afterEach(() => {
 	closeReviewDrawer();
 	resetSetupReturnFocus();
 });
+
+/**
+ * The status's threadsRev and the threads' revision as rendered: the
+ * query's notifications are batched on a timer, so a step waits for this
+ * to show it before the next.
+ */
+function Revisions() {
+	const s = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	const t = useQuery({ ...agentThreadsQuery, enabled: false }).data;
+	return (
+		<p data-testid="revisions">{`${s?.threadsRev ?? "-"}|${t?.revision ?? "-"}|`}</p>
+	);
+}
 
 function DrawerState() {
 	return (
@@ -311,6 +334,8 @@ describe("the chip's tap", () => {
 			false,
 		],
 		["joined", status(joined({ configured: false })), true],
+		// Away (its watcher lost, CAR-495): the setup over it, on Invite's rejoin view.
+		["joined, away", status(joined({ state: "away" })), false],
 		["joined, a session left before", status(joined({ left })), true],
 		[
 			"a session left, none joined",
@@ -913,6 +938,12 @@ describe("the agent chip", () => {
 			"carbonless · main · reconnecting",
 		],
 		[
+			"a joined session away, no last contact known",
+			joined({ state: "away" }),
+			"bg-warn",
+			"carbonless · main · away",
+		],
+		[
 			"off, with a config",
 			{ state: "off", agent: undefined },
 			"bg-unreviewed",
@@ -929,6 +960,13 @@ describe("the agent chip", () => {
 		// The chip's icon takes the dot's colour, as text.
 		expect(agentInk(status(more))).toBe(dot.replace("bg-", "text-"));
 		expect(agentTip(status(more))).toBe(tip);
+	});
+
+	it("a joined session away says since when, relative", () => {
+		const now = Date.parse("2026-12-07T12:00:00Z");
+		const s = status(joined({ state: "away", seen: "2026-12-07T11:48:00Z" }));
+		expect(agentTip(s, now)).toBe("carbonless · main · away · 12 minutes ago");
+		expect(agentDot(s)).toBe("bg-warn");
 	});
 
 	it("is not there without an agent (--viewer, --as-of), and asks nothing", () => {
@@ -1063,6 +1101,72 @@ describe("the agent chip", () => {
 		});
 	});
 
+	it("a new layoutRev invalidates the review query", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(agentStatusQuery.queryKey, status());
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify(status()))),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		const chip = screen.getByTestId("agent-chip");
+		const reviewRead = () =>
+			invalidate.mock.calls.filter(
+				([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(REVIEW_KEY),
+			).length;
+		// The routine poll, no edit yet: nothing.
+		await act(async () =>
+			client.setQueryData(agentStatusQuery.queryKey, status()),
+		);
+		expect(reviewRead()).toBe(0);
+		// The agent's first edit: the review, the answers and the since
+		// view's hunks are read again, the full diff's hunks kept.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "1", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		await waitFor(() => expect(reviewRead()).toBe(1));
+		expect(REVIEW_KEY).toEqual(reviewQuery().queryKey);
+		expect(invalidate).toHaveBeenCalledWith({ queryKey: ["rereview"] });
+		// An edit on an unstarted head starts its patch set: the session's
+		// patch-set list is read again too.
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: sessionQuery.queryKey,
+		});
+		const hunks = invalidate.mock.calls.find(([f]) => f?.predicate)?.[0];
+		const q = (key: unknown[]) => ({ queryKey: key }) as never;
+		expect(hunks?.predicate?.(q(["hunks", "r1", 0, 1]))).toBe(true);
+		expect(hunks?.predicate?.(q(["hunks", "r1", 0, null]))).toBe(false);
+		// The same rev again: nothing more; a new one: again.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "1", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		expect(reviewRead()).toBe(1);
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ layoutRev: "2", since: "2026-11-07T10:01:00Z" }),
+			),
+		);
+		await waitFor(() => expect(reviewRead()).toBe(2));
+		expect(chip).toBeInTheDocument();
+	});
+
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {
 		const client = new QueryClient({
 			defaultOptions: { queries: { retry: false, enabled: false } },
@@ -1108,6 +1212,202 @@ describe("the agent chip", () => {
 			}),
 		);
 		expect(invalidate).toHaveBeenCalledTimes(1);
+	});
+
+	it("threads read before a reply the first status already counts: read again, once (CAR-552)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		const threadsRead = () =>
+			invalidate.mock.calls.filter(
+				([f]) =>
+					JSON.stringify(f?.queryKey) ===
+					JSON.stringify(agentThreadsQuery.queryKey),
+			).length;
+		// The page read the threads (the question waiting), then the agent
+		// replied, then the first status came: nothing in it moves later.
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [],
+			revision: "1.question",
+		});
+		client.setQueryData(
+			agentStatusQuery.queryKey,
+			status({ threadsRev: "2.reply" }),
+		);
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify(status({ threadsRev: "2.reply" }))),
+			),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		await waitFor(() => expect(threadsRead()).toBe(1));
+		expect(invalidate).toHaveBeenCalledWith({
+			queryKey: agentThreadsQuery.queryKey,
+			exact: true,
+		});
+		// The routine poll before the read lands: not again.
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ threadsRev: "2.reply" }),
+			),
+		);
+		// The read at the status's revision: in step, nothing more.
+		await act(async () =>
+			client.setQueryData(agentThreadsQuery.queryKey, {
+				threads: [],
+				revision: "2.reply",
+			}),
+		);
+		// Threads the page wrote itself (no revision): nothing either.
+		await act(async () =>
+			client.setQueryData(agentThreadsQuery.queryKey, { threads: [] }),
+		);
+		expect(threadsRead()).toBe(1);
+	});
+
+	/**
+	 * The chip over a status at `rev`, its own threads reads out (never
+	 * answering: the test lands the threads), the threads reads it asks
+	 * counted, and steps that wait for each answer to render (the query's
+	 * notifications are batched on a timer).
+	 */
+	function syncAt(rev: string, threads?: string) {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(agentStatusQuery.queryKey, status({ threadsRev: rev }));
+		if (threads !== undefined) {
+			client.setQueryData(agentThreadsQuery.queryKey, {
+				threads: [],
+				revision: threads,
+			});
+		}
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: RequestInfo | URL) =>
+				String(input).includes("agent/threads")
+					? new Promise<Response>(() => {})
+					: new Response(JSON.stringify(status({ threadsRev: rev }))),
+			),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+				<Revisions />
+			</QueryClientProvider>,
+		);
+		const shown = (text: RegExp) =>
+			waitFor(() =>
+				expect(screen.getByTestId("revisions")).toHaveTextContent(text),
+			);
+		return {
+			threadsRead: () =>
+				invalidate.mock.calls.filter(
+					([f]) =>
+						JSON.stringify(f?.queryKey) ===
+						JSON.stringify(agentThreadsQuery.queryKey),
+				).length,
+			threadsAt: async (revision: string) => {
+				await act(async () =>
+					client.setQueryData(agentThreadsQuery.queryKey, {
+						threads: [],
+						revision,
+					}),
+				);
+				await shown(new RegExp(`^[^|]*\\|${revision}\\|$`));
+			},
+			statusAt: async (threadsRev: string) => {
+				await act(async () =>
+					client.setQueryData(
+						agentStatusQuery.queryKey,
+						status({ threadsRev }),
+					),
+				);
+				await shown(new RegExp(`^${threadsRev}\\|`));
+			},
+		};
+	}
+
+	it("status first, then threads at an older revision: read again; once in step, a mismatch that comes back reads again (CAR-552)", async () => {
+		const { threadsRead, threadsAt } = syncAt("2");
+		expect(threadsRead()).toBe(0);
+		// The threads land after the status, at an older revision.
+		await threadsAt("1");
+		await waitFor(() => expect(threadsRead()).toBe(1));
+		await threadsAt("2");
+		expect(threadsRead()).toBe(1);
+		// The same mismatch again (a ref put back): read again.
+		await threadsAt("1");
+		await waitFor(() => expect(threadsRead()).toBe(2));
+	});
+
+	it("threads read newer than the status: no second read when the status catches up; a revision they lack reads (CAR-552)", async () => {
+		const { threadsRead, threadsAt, statusAt } = syncAt("2", "2");
+		expect(threadsRead()).toBe(0);
+		// A write landed before the threads read: newer than the status.
+		await threadsAt("3");
+		await waitFor(() => expect(threadsRead()).toBe(1));
+		// The status catches up: the threads already are there.
+		await statusAt("3");
+		expect(threadsRead()).toBe(1);
+		// A revision the threads don't have: read.
+		await statusAt("4");
+		await waitFor(() => expect(threadsRead()).toBe(2));
+	});
+
+	it("threads read at the first status's revision: not read again", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [],
+			revision: "1.a",
+		});
+		client.setQueryData(
+			agentStatusQuery.queryKey,
+			status({ threadsRev: "1.a" }),
+		);
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () => new Response(JSON.stringify(status({ threadsRev: "1.a" }))),
+			),
+		);
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+			</QueryClientProvider>,
+		);
+		await act(async () =>
+			client.setQueryData(
+				agentStatusQuery.queryKey,
+				status({ threadsRev: "1.a" }),
+			),
+		);
+		expect(screen.getByTestId("agent-chip")).toBeInTheDocument();
+		expect(invalidate).not.toHaveBeenCalledWith({
+			queryKey: agentThreadsQuery.queryKey,
+			exact: true,
+		});
 	});
 });
 

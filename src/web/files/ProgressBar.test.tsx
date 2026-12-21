@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Progress } from "../../shared/types";
-import { Meter, ProgressBar } from "./ProgressBar";
+import { ShortcutsProvider, useShortcut } from "../shortcuts";
+import { compactCount, Meter, ProgressBar } from "./ProgressBar";
+import { UNITS, type Unit } from "./unit";
 
 const sample: Progress = {
 	clusters: { total: 39, reviewed: 18, crossedOff: 4 },
@@ -25,11 +28,11 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveTextContent("28%");
 		expect(bar).toHaveTextContent("100 / 350 lines reviewed");
 
-		rerender(
-			<ProgressBar progress={sample} unit="clusters" onUnitChange={() => {}} />,
-		);
-		expect(bar).toHaveAttribute("aria-valuenow", "51");
-		expect(bar).toHaveTextContent("18 / 35 clusters reviewed");
+		// Lines and files only: no Clusters choice (CAR-532).
+		expect(
+			screen.getAllByRole("option").map((o) => o.getAttribute("value")),
+		).toEqual(["lines", "files"]);
+		expect(bar.textContent).not.toMatch(/cluster/);
 
 		rerender(
 			<ProgressBar progress={sample} unit="files" onUnitChange={() => {}} />,
@@ -38,7 +41,7 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveTextContent("2 / 9 files reviewed");
 	});
 
-	it("says, with a `~`, how many whitespace-only clusters Ignore whitespace leaves out, only while any are (CAR-156)", () => {
+	it("says, with a `~`, that Ignore whitespace leaves whitespace-only changes out, only while any are (CAR-156)", () => {
 		const { rerender } = render(
 			<ProgressBar
 				progress={sample}
@@ -48,7 +51,7 @@ describe("ProgressBar", () => {
 			/>,
 		);
 		const note = screen.getByRole("img", {
-			name: "3 whitespace-only clusters not counted",
+			name: "Whitespace-only changes not counted",
 		});
 		expect(note).toHaveTextContent("~");
 		rerender(
@@ -61,7 +64,7 @@ describe("ProgressBar", () => {
 		);
 		expect(
 			screen.getByRole("img", {
-				name: "1 whitespace-only cluster not counted",
+				name: "Whitespace-only changes not counted",
 			}),
 		).toBeInTheDocument();
 		// Nothing else to count: "Nothing to read", the `~` beside it.
@@ -79,7 +82,7 @@ describe("ProgressBar", () => {
 		).toHaveTextContent("Nothing to read");
 		expect(
 			screen.getByRole("img", {
-				name: "2 whitespace-only clusters not counted",
+				name: "Whitespace-only changes not counted",
 			}),
 		).toBeInTheDocument();
 		for (const none of [0, undefined]) {
@@ -104,7 +107,7 @@ describe("ProgressBar", () => {
 		render(
 			<ProgressBar
 				progress={zero}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 				pending
 				toRead={null}
@@ -124,7 +127,7 @@ describe("ProgressBar", () => {
 			render(
 				<ProgressBar
 					progress={sample}
-					unit="clusters"
+					unit="lines"
 					onUnitChange={() => {}}
 					pending
 					instead={instead}
@@ -147,7 +150,7 @@ describe("ProgressBar", () => {
 			render(
 				<ProgressBar
 					progress={sample}
-					unit="clusters"
+					unit="lines"
 					onUnitChange={() => {}}
 					instead={instead}
 				/>,
@@ -180,20 +183,6 @@ describe("ProgressBar", () => {
 			<ProgressBar progress={one} unit="lines" onUnitChange={() => {}} />,
 		);
 		expect(bar).toHaveTextContent("1 / 1 line reviewed");
-		rerender(
-			<ProgressBar
-				progress={{
-					...one,
-					clusters: { total: 1, reviewed: 0, crossedOff: 1 },
-				}}
-				unit="clusters"
-				onUnitChange={() => {}}
-			/>,
-		);
-		expect(bar).toHaveAttribute(
-			"aria-valuetext",
-			"Nothing left to review: 1 cluster crossed off, 0 reviewed",
-		);
 	});
 
 	it("has no crossed-off legend line", () => {
@@ -212,9 +201,66 @@ describe("ProgressBar", () => {
 				onUnitChange={onUnitChange}
 			/>,
 		);
-		expect(screen.getByRole("radio", { name: "Lines" })).toBeChecked();
-		await userEvent.click(screen.getByRole("radio", { name: "Files" }));
+		expect(screen.queryAllByRole("radio")).toHaveLength(0);
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		expect(picker).toHaveValue("lines");
+		// Every unit is an option, in UNITS' order.
+		expect(
+			Array.from((picker as HTMLSelectElement).options, (o) => o.value),
+		).toEqual(UNITS.map((u) => u.id));
+		expect(screen.getByRole("option", { name: "Lines" })).toHaveProperty(
+			"selected",
+			true,
+		);
+		await userEvent.selectOptions(picker, "Files");
 		expect(onUnitChange).toHaveBeenCalledWith("files");
+	});
+
+	it("lets go of focus after a pointer pick, so the page's shortcuts still run (CAR-534)", async () => {
+		const ran = vi.fn();
+		function Page() {
+			const [unit, setUnit] = useState<Unit>("lines");
+			useShortcut({
+				keys: "c",
+				label: "Comment",
+				group: "Files changed",
+				run: ran,
+			});
+			return (
+				<ProgressBar progress={sample} unit={unit} onUnitChange={setUnit} />
+			);
+		}
+		render(
+			<ShortcutsProvider>
+				<Page />
+			</ShortcutsProvider>,
+		);
+		const user = userEvent.setup();
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		await user.selectOptions(picker, "Files");
+		expect(picker).toHaveValue("files");
+		expect(picker).not.toHaveFocus();
+		await user.keyboard("c");
+		expect(ran).toHaveBeenCalledTimes(1);
+		// The letter went to the shortcut, never the select's typeahead.
+		expect(picker).toHaveValue("files");
+	});
+
+	it("keeps focus after a keyboard pick, for the next arrow", async () => {
+		const onUnitChange = vi.fn();
+		render(
+			<ProgressBar
+				progress={sample}
+				unit="lines"
+				onUnitChange={onUnitChange}
+			/>,
+		);
+		const picker = screen.getByRole("combobox", { name: "Count progress in" });
+		picker.focus();
+		fireEvent.keyDown(picker, { key: "ArrowDown" });
+		fireEvent.change(picker, { target: { value: "files" } });
+		expect(onUnitChange).toHaveBeenCalledWith("files");
+		expect(picker).toHaveFocus();
 	});
 
 	it("says nothing is left to review when everything is crossed off", () => {
@@ -225,7 +271,7 @@ describe("ProgressBar", () => {
 					lines: { total: 4, reviewed: 0, crossedOff: 4 },
 					files: { total: 1, reviewed: 0, crossedOff: 1, done: 1 },
 				}}
-				unit="clusters"
+				unit="lines"
 				onUnitChange={() => {}}
 			/>,
 		);
@@ -235,7 +281,7 @@ describe("ProgressBar", () => {
 		expect(bar).not.toHaveTextContent("100%");
 		expect(bar).toHaveAttribute(
 			"aria-valuetext",
-			"Nothing left to review: 2 clusters crossed off, 0 reviewed",
+			"Nothing left to review: 4 lines crossed off, 0 reviewed",
 		);
 	});
 
@@ -346,7 +392,7 @@ describe("ProgressBar", () => {
 		expect(width("crossed-off")).toBe(0);
 	});
 
-	it("says when clusters without changed lines are left", () => {
+	it("says, in files, when changes without changed lines are left (CAR-532)", () => {
 		render(
 			<ProgressBar
 				progress={{
@@ -362,7 +408,7 @@ describe("ProgressBar", () => {
 		expect(bar).toHaveAttribute("aria-valuenow", "99");
 		expect(bar).toHaveAttribute(
 			"aria-valuetext",
-			"99%, 4 / 4 lines reviewed, 1 cluster without changed lines left",
+			"99%, 4 / 4 lines reviewed, 1 file left",
 		);
 		// The meter keeps a flag open: it never looks full.
 		const flags = [...bar.querySelectorAll("[data-flag]")].map((f) =>
@@ -370,8 +416,91 @@ describe("ProgressBar", () => {
 		);
 		expect(flags).toContain("reviewed");
 		expect(flags.at(-1)).toBe("todo");
+		// A sign in the bar's line, never a row under it (CAR-523).
 		expect(
-			screen.getByText("1 cluster without changed lines left"),
+			screen.getByRole("img", {
+				name: "1 file left",
+			}),
 		).toBeInTheDocument();
+		expect(
+			screen.queryByText("1 file left", {
+				selector: "p",
+			}),
+		).toBeNull();
+	});
+});
+
+describe("a phone's counts (CAR-523)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+	/** Below Tailwind's `sm`: NOT_PHONE doesn't match. */
+	const asPhone = () =>
+		vi.stubGlobal(
+			"matchMedia",
+			(query: string) =>
+				({
+					matches: false,
+					media: query,
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}) as unknown as MediaQueryList,
+		);
+	const big: Progress = {
+		clusters: { total: 40, reviewed: 20, crossedOff: 0 },
+		lines: { total: 67890, reviewed: 12345, crossedOff: 0 },
+		files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+	};
+
+	it("compacts four digits and up, keeps fewer as they are", () => {
+		expect(compactCount(0)).toBe("0");
+		expect(compactCount(999)).toBe("999");
+		expect(compactCount(1000)).toBe("1k");
+		expect(compactCount(1234)).toBe("1.2k");
+		expect(compactCount(12345)).toBe("12.3k");
+		expect(compactCount(1_234_567)).toBe("1.2m");
+	});
+
+	it("shows compact counts on a phone, the exact ones in the value text and a tooltip", async () => {
+		asPhone();
+		render(
+			<ProgressBar
+				progress={big}
+				unit="lines"
+				onUnitChange={() => {}}
+				toRead={55555}
+			/>,
+		);
+		const bar = screen.getByRole("progressbar", { name: "Review progress" });
+		expect(bar).toHaveTextContent("12.3k / 67.9k");
+		expect(bar).toHaveTextContent("55.6k to read");
+		expect(bar).toHaveAttribute(
+			"aria-valuetext",
+			"18%, 12345 / 67890 lines reviewed, 55555 to read",
+		);
+		const [counts, toRead] = bar.querySelectorAll("[data-compact]");
+		await userEvent.hover(counts as Element);
+		expect(
+			await screen.findByText("12345 / 67890 lines reviewed"),
+		).toBeInTheDocument();
+		await userEvent.unhover(counts as Element);
+		await userEvent.hover(toRead as Element);
+		expect(await screen.findByText("55555 to read")).toBeInTheDocument();
+	});
+
+	it("keeps exact counts on a wider screen", () => {
+		render(
+			<ProgressBar
+				progress={big}
+				unit="lines"
+				onUnitChange={() => {}}
+				toRead={55555}
+			/>,
+		);
+		const bar = screen.getByRole("progressbar", { name: "Review progress" });
+		expect(bar).toHaveTextContent("12345 / 67890 lines reviewed");
+		expect(bar).toHaveTextContent("55555 to read");
+		expect(bar.querySelector("[data-compact]")).toBeNull();
 	});
 });

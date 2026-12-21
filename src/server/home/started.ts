@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Coverage } from "../../shared/home.js";
+import { shownCoverage } from "../../shared/progress.js";
 import type { Snapshot } from "../../shared/types.js";
 import { writeFileAtomic } from "../atomicFile.js";
 import { clonePath } from "../clone.js";
@@ -19,7 +20,7 @@ import {
 import { CarryVerdicts } from "../review/lineMarks.js";
 import { refStamp } from "../review/refStamp.js";
 import { RefStore } from "../review/refStore.js";
-import { reviewCreated } from "../review/reviews.js";
+import { ReviewService, reviewCreated } from "../review/reviews.js";
 import { BUILD, type BuildInfo } from "../version.js";
 import type { StartedReview } from "./facts.js";
 
@@ -119,7 +120,8 @@ interface DiskEntry {
 	coverage: Coverage;
 }
 
-const UNITS = new Set<Coverage["unit"]>(["lines", "clusters", "files"]);
+/** A kept `clusters` coverage (before CAR-532) is a miss: counted again. */
+const UNITS = new Set<Coverage["unit"]>(["lines", "files"]);
 const count = (n: unknown): n is number =>
 	typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
@@ -221,27 +223,12 @@ function summaryEntry(id: string, value: unknown): SummaryEntry | null {
 	};
 }
 
-/**
- * The share a row shows: reviewed out of what isn't crossed off, in lines.
- * When the lines look finished but clusters without changed lines (renames,
- * mode changes) are left, clusters stand in, so nothing unreviewed looks
- * done (principle 2).
- */
-function coverageOf(
+/** The share a row shows: lines, or files while only lineless changes are left (shownCoverage). */
+export function coverageOf(
 	snapshot: Snapshot,
 	progress: ReturnType<typeof foldProgress>,
 ): Coverage {
-	const { lines, clusters } = buildReviewView(snapshot, progress).progress;
-	const left = clusters.total - clusters.reviewed - clusters.crossedOff;
-	const lineTotal = lines.total - lines.crossedOff;
-	if (left > 0 && lines.reviewed >= lineTotal) {
-		return {
-			done: clusters.reviewed,
-			total: clusters.total - clusters.crossedOff,
-			unit: "clusters",
-		};
-	}
-	return { done: lines.reviewed, total: lineTotal, unit: "lines" };
+	return shownCoverage(buildReviewView(snapshot, progress).progress);
 }
 
 /** A count: the coverage, and the head of the patch set it's of. */
@@ -645,7 +632,35 @@ export class StartedReviews {
 					: memo.review,
 			);
 		}
-		return out;
+		return this.#currentOnly(store, out);
+	}
+
+	/**
+	 * One review per PR (CAR-334): a Reset to preset leaves the PR's earlier
+	 * review beside the new one; only the review the PR's lookup names is
+	 * listed. Reads a lookup only for a PR listed twice.
+	 */
+	async #currentOnly(
+		store: RefStore,
+		out: StartedReview[],
+	): Promise<StartedReview[]> {
+		const byPr = new Map<string, StartedReview[]>();
+		for (const r of out) {
+			if (r.pinnedHead !== null) continue;
+			const key = `${r.owner}/${r.repo}#${r.number}`.toLowerCase();
+			byPr.set(key, [...(byPr.get(key) ?? []), r]);
+		}
+		const hidden = new Set<string>();
+		for (const list of byPr.values()) {
+			const [first] = list;
+			if (!first || list.length < 2) continue;
+			const current = await new ReviewService(store)
+				.findReview(first)
+				.catch(() => null);
+			if (!current || !list.some((r) => r.id === current)) continue;
+			for (const r of list) if (r.id !== current) hidden.add(r.id);
+		}
+		return hidden.size === 0 ? out : out.filter((r) => !hidden.has(r.id));
 	}
 
 	#wants(

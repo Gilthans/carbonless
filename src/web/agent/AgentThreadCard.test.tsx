@@ -7,6 +7,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -20,6 +21,8 @@ import type {
 	AgentThread,
 	AgentView,
 } from "../../shared/agent";
+import type { SessionInfo } from "../../shared/types";
+import { sessionQuery } from "../api";
 import { useUnsavedGuard } from "../files/useSetStates";
 import {
 	AgentThreadCard,
@@ -115,10 +118,16 @@ function SetupProbe() {
 	return useAgentSetupOpen() ? <p data-testid="setup-open" /> : null;
 }
 
-function show(t: AgentThread, s: AgentStatus | undefined) {
+function show(
+	t: AgentThread,
+	s: AgentStatus | undefined,
+	session?: Partial<SessionInfo>,
+) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, enabled: false } },
 	});
+	if (session)
+		client.setQueryData(sessionQuery.queryKey, session as SessionInfo);
 	return render(
 		<QueryClientProvider client={client}>
 			<AgentThreadCard thread={t} status={s} />
@@ -391,6 +400,21 @@ describe("AgentThreadCard", () => {
 			"Resolve",
 		);
 		expect(screen.queryByTestId("agent-stop-chip")).toBeNull();
+	});
+
+	it("the reviewer's messages carry their GitHub avatar; their initial if it fails (CAR-529)", () => {
+		show(answered(), status(), {
+			viewer: "octo",
+			viewerAvatarUrl: "https://avatars.example/octo",
+		});
+		const human = screen.getByTestId("agent-message-human").parentElement;
+		if (!human) throw new Error("no message");
+		const img = within(human).getByTestId("avatar");
+		expect(img.getAttribute("src")).toBe("https://avatars.example/octo");
+		fireEvent.error(img);
+		expect(within(human).getByTestId("avatar-fallback").dataset.initial).toBe(
+			"O",
+		);
 	});
 
 	it("a leading /word shows as a pill, then the text (CAR-251)", () => {

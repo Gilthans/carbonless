@@ -495,6 +495,33 @@ export function clusterLines(c: {
 	};
 }
 
+/**
+ * A layout cluster's lines (CAR-240), as clusterLines gives a cluster's:
+ * each part's line indexes in its whole cluster, removed lines first
+ * (old numbers from its `oldStart`), then added (new from `newStart`).
+ */
+export function partLines(
+	parts: readonly {
+		whole: { oldStart: number; newStart: number; removed: readonly unknown[] };
+		lines: LineRanges;
+	}[],
+): { old: LineRanges; new: LineRanges } {
+	const old: [number, number][] = [];
+	const added: [number, number][] = [];
+	for (const { whole, lines } of parts) {
+		const n = whole.removed.length;
+		for (const [s, e] of lines) {
+			if (s < n)
+				old.push([whole.oldStart + s, whole.oldStart + Math.min(e, n)]);
+			if (e > n) {
+				const a = Math.max(s, n) - n;
+				added.push([whole.newStart + a, whole.newStart + e - n]);
+			}
+		}
+	}
+	return { old: normalize(old), new: normalize(added) };
+}
+
 /** A unit on a block, for its comment: its lines, and whether it is whitespace only. */
 export interface CommentUnit {
 	old: LineRanges;

@@ -53,6 +53,11 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// Review chapters (CAR-536): the store, the fold and the agent's tools.
+	[
+		/^src\/server\/chapters\/|^src\/server\/mcp\/chaptersTools\.ts$|^e2e\/chapters-agent\.spec\.ts$/,
+		["chapters-agent"],
+	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -67,14 +72,38 @@ const E2E_MAP = [
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
 	],
+	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
+	// the session, gh.ts and the fake gh stay unmapped: every page.
+	[
+		/^src\/(shared|server)\/merge(\.test)?\.ts$|^src\/web\/merge\/|^e2e\/merge\.spec\.ts$/,
+		["merge"],
+	],
+	// Preset gallery cases (CAR-334): the command, its pure core, the cases,
+	// and the e2e helper building them against the fake gh.
+	[
+		/^scripts\/gallery(\/|-case\.ts$)|^e2e\/preset-case\.(spec\.)?ts$/,
+		["preset-case", "preset", "preset-banner"],
+	],
+	// PR presets (CAR-334): the marker, the file, the apply and the banner.
+	[
+		/^src\/(shared|server)\/preset\/|^src\/web\/overview\/PresetBanner\.tsx$|^src\/web\/files\/PresetStamp\.tsx$|^e2e\/preset(-banner)?\.spec\.ts$/,
+		["preset", "preset-banner", "preset-case"],
+	],
 	// The Markdown renderer's Rendered view (CAR-167): its own spec.
 	[/^src\/web\/files\/renderers\/markdown\//, ["markdown-renderer"]],
 	// The tree route's path check (CAR-268): the Rendered view's images.
 	[/^src\/server\/treePath\.ts$/, ["markdown-renderer"]],
+	// The CSV renderer's Table view (CAR-437): its own spec.
+	[/^src\/web\/files\/renderers\/table\//, ["table-renderer"]],
 	// Selecting text in the Rendered view (CAR-356).
 	[
 		/^src\/web\/files\/renderers\/markdown\/(renderedSelection|MarkdownView)\.tsx?$|^src\/web\/files\/(renderedSpans|SelectionBar)\.tsx?$|^src\/web\/glossary\/glossaryAction\.ts$|^e2e\/rendered-selection\.spec\.ts$/,
 		["rendered-selection"],
+	],
+	// A page of another build than its server's reloads (CAR-544).
+	[
+		/^src\/web\/stalePage\.ts$|^src\/shared\/pageBuild\.ts$/,
+		["home", "update"],
 	],
 	// crb's self-update: the check, the toast, What's new, the Withdrawn
 	// banner (CAR-212). Where the banner mounts (router, App, sticky)
@@ -94,6 +123,13 @@ const E2E_MAP = [
 	[
 		/^src\/server\/review\/(splitCarry|fold|events|reviews)\.ts$|^src\/server\/home\/started\.ts$|^e2e\/ws-split\.spec\.ts$/,
 		["ws-split", "whitespace"],
+	],
+	// Cluster layouts (CAR-240): the shared layout, its marks and the
+	// display order; the split, merge and reset controls; their spec. The
+	// review fold, events and store carry layout events (CAR-457).
+	[
+		/^src\/shared\/(layout[^/]*|displayOrder)\.ts$|^src\/server\/review\/(fold|events|reviews)\.ts$|^src\/web\/files\/(layoutRuns|hunkLayout|useLayoutEdit|ClusterDivider|LayoutToast)[^/]*$|^src\/web\/ScissorsIcon\.tsx$|^e2e\/cluster-layout\.spec\.ts$/,
+		["cluster-layout", "markable", "mobile"],
 	],
 	// The page's spans, only while crb serve traces (CAR-288).
 	[
@@ -119,8 +155,41 @@ const E2E_MAP = [
 	// routes; the underlines, card and panel are its own spec's.
 	[
 		/^src\/shared\/glossary\.ts$|^src\/server\/glossary\/|^e2e\/glossary\.spec\.ts$/,
-		["glossary"],
+		["glossary", "glossary-books"],
 	],
+	// Review artifacts (CAR-438): the store, the carry rule, the synthetic
+	// snapshot and its marks, the shared types and the agent's tools; the
+	// spec is its own. Artifacts are files of Files changed (a pseudo-folder
+	// first in its tree, one progress bar): its page, tree, file, body,
+	// chips, marks and selection bar, and the session's revision routes
+	// that serve them, run the spec too.
+	[
+		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
+		["artifacts"],
+	],
+	[
+		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
+		["artifacts"],
+	],
+	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
+	[
+		/^src\/web\/glossary\/(?!.*\.test\.tsx?$)|^e2e\/glossary-books\.spec\.ts$/,
+		["glossary", "glossary-books"],
+	],
+	// Confirm on second click (Files changed's resets, the book menu's
+	// Remove and Delete): the specs that press an armed item.
+	[
+		/^src\/web\/confirmArm\.ts$/,
+		["files", "rereview", "bloom", "mobile", "glossary-books"],
+	],
+	// Used in (CAR-382): an entry's places, its section and the card's count.
+	[
+		/^src\/web\/glossary\/usedIn\/|^e2e\/glossary-used-in\.spec\.ts$/,
+		["glossary-used-in", "glossary"],
+	],
+	// The pinned-right path scroller (CAR-382): the file headers' path and
+	// Used in's file headers.
+	[/^src\/web\/pinnedRight\.tsx?$/, ["files", "mobile", "glossary-used-in"]],
 	// Clone maintenance (CAR-325): off under the test harness, so no spec
 	// reaches it; its unit tests are the coverage.
 	[/^src\/server\/maintenance\.ts$/, []],
@@ -202,6 +271,15 @@ const E2E_MAP = [
 		/^src\/web\/(overview|threads)\/|^src\/server\/(overview|overviewRead|threadCode|timeline)\.ts$|^src\/web\/(GithubHtml|githubHtml|sanitizeGithubHtml)/,
 		["overview", "timeline", "mobile"],
 	],
+	// Avatar halos (CAR-407): the halo itself, and where it sits.
+	[
+		/^src\/web\/brand\/AvatarHalo\.tsx$|^e2e\/(avatar-halo\.spec|halo-ui)\.ts$/,
+		["avatar-halo", "home"],
+	],
+	[
+		/^src\/web\/threads\/people\.tsx$|^src\/web\/overview\/Timeline\.tsx$/,
+		["avatar-halo"],
+	],
 	[
 		/^src\/web\/threads\//,
 		["files-threads", "thread-people", "agent-comment", "agent-comment-github"],
@@ -256,7 +334,7 @@ const E2E_MAP = [
 		["refused-writes"],
 	],
 	[
-		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
+		/^src\/web\/verdict\/|^src\/server\/verdict\.ts$|^src\/web\/(App|pages|router)\.tsx?$|^src\/web\/files\/(FilesPage|RefusedWrites|PatchsetGraph)\.tsx$|^src\/web\/threads\/(threadWrites|refusals)\.ts$/,
 		["verdict"],
 	],
 	// The verdict and the since view follow Ignore whitespace (CAR-184).
@@ -357,6 +435,8 @@ const E2E_MAP = [
 	[/^test\/methodology-fixture\.ts$/, ["methodology"]],
 	// Only src/cli.test.ts preloads it.
 	[/^test\/module-log\.mjs$/, []],
+	// The CPU-ratio helpers: unit tests' alone.
+	[/^test\/cpu\.ts$/, []],
 	[/^e2e\/files-ui\.ts$/, ["files", "sticky", "mobile", "gutter-pin"]],
 	[
 		/^e2e\/agent-ui\.ts$/,

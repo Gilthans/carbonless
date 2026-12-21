@@ -535,3 +535,142 @@ describe("the sync's notices", () => {
 		expect(seen).toEqual({ pending: 0, unsaved: false, stale: { dropped: 1 } });
 	});
 });
+
+describe("a stored write and a review read on its way", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+
+	// CAR-521: a mark's answer cancels the review reads out, so no older
+	// read replaces it. An earlier patch set's first read (Ctrl+[ while a
+	// mark was saving) was cancelled with nothing to fall back to, and sat
+	// on "Loading the diff" for good: it is asked again.
+	it("an earlier patch set's first read, cancelled by the write's answer, is asked again and shows", async () => {
+		const reads: { url: string; answer: (r: Response) => void }[] = [];
+		const writes: ((r: Response) => void)[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				(url: string, init?: RequestInit) =>
+					new Promise<Response>((resolve) => {
+						if (init?.method === "POST") writes.push(resolve);
+						else reads.push({ url: String(url), answer: resolve });
+					}),
+			),
+		);
+		const view = (revision: string, patchset: number) =>
+			new Response(
+				JSON.stringify({ revision, patchset, files: [], progress: {} }),
+			);
+		const seen = { data: undefined as unknown, pending: true };
+		function Earlier() {
+			const { review } = useReviewView({ kind: "patchset", number: 1 });
+			seen.data = review.data;
+			seen.pending = review.isPending;
+			return null;
+		}
+		const client = new QueryClient();
+		// The session's own review, read before: the write replaces it.
+		client.setQueryData(["review"], {
+			revision: "r2",
+			patchset: 2,
+			files: [],
+			progress: {},
+		});
+		const sync = stateSyncFor(client);
+		await act(async () => {
+			void sync.apply("r2", "a.ts", [{ key: "k1", state: "reviewed" }]);
+		});
+		await vi.waitFor(() => expect(writes.length).toBe(1));
+		render(
+			<QueryClientProvider client={client}>
+				<Earlier />
+			</QueryClientProvider>,
+		);
+		const earlierReads = () =>
+			reads.filter((r) => r.url.includes("patchset=1"));
+		await vi.waitFor(() => expect(earlierReads().length).toBe(1));
+		// The write lands while PS1's first read is out.
+		await act(async () => {
+			writes.shift()?.(view("r2", 2));
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		// Its read was cancelled; another one is out, and its answer shows.
+		await vi.waitFor(() => expect(earlierReads().length).toBe(2));
+		await act(async () => {
+			for (const r of earlierReads()) r.answer(view("r1", 1));
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		await vi.waitFor(() => expect(seen.pending).toBe(false));
+		expect(seen.data).toMatchObject({ revision: "r1", patchset: 1 });
+	});
+
+	// A read again of a patch set already shown (rereadReview after a 409,
+	// CAR-489) cancelled the same way is reverted to the old answer, idle:
+	// asked again too, so its new answer shows.
+	it("a patch set's read again, cancelled by the write's answer, is asked again and its new answer shows", async () => {
+		const reads: { url: string; answer: (r: Response) => void }[] = [];
+		const writes: ((r: Response) => void)[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				(url: string, init?: RequestInit) =>
+					new Promise<Response>((resolve) => {
+						if (init?.method === "POST") writes.push(resolve);
+						else reads.push({ url: String(url), answer: resolve });
+					}),
+			),
+		);
+		const view = (revision: string, patchset: number) =>
+			new Response(
+				JSON.stringify({ revision, patchset, files: [], progress: {} }),
+			);
+		const seen = { data: undefined as unknown };
+		function Earlier() {
+			seen.data = useReviewView({ kind: "patchset", number: 1 }).review.data;
+			return null;
+		}
+		const client = new QueryClient();
+		client.setQueryData(["review"], {
+			revision: "r2",
+			patchset: 2,
+			files: [],
+			progress: {},
+		});
+		// PS1 shown from an earlier answer (a session since replaced).
+		client.setQueryData(["review", "ps", 1], {
+			revision: "r1-old",
+			patchset: 1,
+			files: [],
+			progress: {},
+		});
+		const sync = stateSyncFor(client);
+		await act(async () => {
+			void sync.apply("r2", "a.ts", [{ key: "k1", state: "reviewed" }]);
+		});
+		await vi.waitFor(() => expect(writes.length).toBe(1));
+		render(
+			<QueryClientProvider client={client}>
+				<Earlier />
+			</QueryClientProvider>,
+		);
+		const earlierReads = () =>
+			reads.filter((r) => r.url.includes("patchset=1"));
+		// Its read again is out (stale on mount) when the write lands.
+		await vi.waitFor(() => expect(earlierReads().length).toBe(1));
+		await act(async () => {
+			writes.shift()?.(view("r2", 2));
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(seen.data).toMatchObject({ revision: "r1-old" });
+		await vi.waitFor(() => expect(earlierReads().length).toBe(2));
+		await act(async () => {
+			for (const r of earlierReads()) r.answer(view("r1", 1));
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		await vi.waitFor(() =>
+			expect(seen.data).toMatchObject({ revision: "r1", patchset: 1 }),
+		);
+	});
+});

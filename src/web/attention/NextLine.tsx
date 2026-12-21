@@ -164,7 +164,12 @@ export function NextLine(props: {
 								data-testid={`next-${login}`}
 								className={`${chipClass} ${isLocked ? "pr-2" : ""}`}
 							>
-								<Avatar person={personOf(login)} size={20} />
+								<Avatar
+									person={personOf(login)}
+									size={20}
+									// Plain in a chip: its frame would crowd the name.
+									halo={false}
+								/>
 								<span className="min-w-0 truncate">{login}</span>
 								{isLocked ? (
 									<Sign
@@ -207,7 +212,12 @@ export function NextLine(props: {
 							testId={`next-disabled-${login}`}
 							className={`${chipClass} pr-2 opacity-50`}
 						>
-							<Avatar person={personOf(login)} size={20} />
+							<Avatar
+								person={personOf(login)}
+								size={20}
+								// Plain in a chip: its frame would crowd the name.
+								halo={false}
+							/>
 							<span className="min-w-0 truncate">{login}</span>
 						</Sign>
 					))}

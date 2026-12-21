@@ -30,6 +30,15 @@ project repo and `All-Users`, and publishing drafts across the two has left
 **Reconsider when:** data genuinely belongs to no single repository (for example
 per-user settings across all repos). Then design for partial failure up front.
 
+**Departure (CAR-377, glossary books):** a user's glossary books belong to
+them, not to any repo, so they live in a private bare repo of their own
+(`$XDG_STATE_HOME/carbonless/books.git`), apart from the review's clone. An
+edit to an entry is written to several refs across the two repos, never in
+one transaction; readers merge an entry by id across the refs they read
+(the latest event wins), and a move writes the new place before deleting
+the old one, so a partial failure shows the entry twice, never not at all
+(`docs/review-data-storage.md`, "Books").
+
 ### 3. Split refs by writer, not by kind of data
 
 **Why:** a ref written by only one party never has conflicting writes. Splitting
@@ -73,6 +82,13 @@ an empty tree, data in footers.
 **Reconsider when:** a single event carries large content (long comment text,
 attachments). Gerrit puts those in tree files (notes keyed by commit) and keeps
 the message small.
+
+**Departure, 2026-12 (review artifacts, CAR-438):** the artifacts ref follows
+this note: its commits carry a tree (`<version-id>/<path>` holds each file's
+blob) while the events stay in the message. Blobs keep the content reachable
+and fetchable, store an unchanged file once and let a pack deltify versions;
+compaction keeps the trees. Every other ref still follows principle 6.
+`docs/review-data-storage.md`, "Artifacts ref", has the measured size.
 
 ### 7. Make commits readable with plain git
 

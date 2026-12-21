@@ -15,13 +15,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+	afterRefresh,
 	headQuery,
-	invalidateAgentThreads,
+	mergeQuery,
 	overviewQuery,
 	postRefresh,
-	REVIEW_KEY,
 	sessionQuery,
-	verdictQuery,
 } from "./api";
 import "./agent";
 import { AgentChip, CHIP_COLUMN, useAgentChipPlace } from "./agent/AgentChip";
@@ -48,6 +47,7 @@ import {
 	useGlossaryDrawerPush,
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
+import { EndedBanner } from "./merge/EndedBanner";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -361,16 +361,20 @@ function useFindSwap(
 
 /** The title's frame while the PR loads, where it will show (principle 8). */
 function HeaderLoading(props: { className?: string }) {
+	// The title row's shape: the logo's box (its negative margins too) and
+	// the agent chip's 40px column, so the title takes its place unmoved.
 	return (
 		<div
 			aria-busy="true"
 			data-testid="header-loading"
-			className={`flex min-h-11 items-center gap-2 sm:min-h-12 sm:gap-3 ${props.className ?? ""}`}
+			className={`flex items-center gap-2 sm:gap-3 ${props.className ?? ""}`}
 		>
-			<Spinner label="Loading the PR" size={20} />
-			<div className="min-w-0 flex-1 space-y-2.5">
+			<span className="-my-1.5 flex h-11 w-11 shrink-0 items-center justify-center sm:h-12 sm:w-12">
+				<Spinner label="Loading the PR" size={20} />
+			</span>
+			<div className="flex h-10 min-w-0 flex-1 items-center gap-3">
 				<SkeletonBar className="w-2/3 max-w-sm" />
-				<SkeletonBar className="w-1/3 max-w-40" />
+				<SkeletonBar className="w-10" />
 			</div>
 		</div>
 	);
@@ -390,6 +394,9 @@ export function App() {
 	// Writes into the session cache (so only once the session has loaded, or
 	// its answer could overwrite ours); a failed check leaves the last answer.
 	useQuery({ ...headQuery, enabled: session.isSuccess });
+	// What the merge block offers, read once the review is open (CAR-454):
+	// one poll for the pages that show it (Overview, Files, Final Verdict).
+	useQuery({ ...mergeQuery, enabled: session.isSuccess });
 	const refresh = useMutation({
 		mutationFn: postRefresh,
 		// A Refresh supersedes a re-read under way: it reads GitHub anew.
@@ -397,16 +404,8 @@ export function App() {
 			queryClient.cancelQueries({ queryKey: ["overview-revalidate"] }),
 		onSuccess: (info) => {
 			queryClient.setQueryData(sessionQuery.queryKey, info);
-			// A thread deleted on GitHub shows its conversation as a span.
-			// Not waited for: placements can take a while (a push being
-			// traced), and Refresh is done once the PR is read again.
-			void invalidateAgentThreads(queryClient);
-			return Promise.all([
-				queryClient.invalidateQueries({ queryKey: overviewQuery.queryKey }),
-				queryClient.invalidateQueries({ queryKey: REVIEW_KEY }),
-				// Read only once the tab has shown (refetched only if so).
-				queryClient.invalidateQueries({ queryKey: verdictQuery.queryKey }),
-			]);
+			// Refresh is done once the PR is read again (afterRefresh).
+			return afterRefresh(queryClient);
 		},
 	});
 	// The overview page bringing an old read up to date reads the PR from
@@ -537,14 +536,24 @@ export function App() {
 						}`}
 					>
 						<div className="mx-auto max-w-5xl px-4 pt-3 pb-2 sm:px-6 sm:pt-4">
-							{session.isPending && !failed && <HeaderLoading />}
+							{session.isPending && !failed && (
+								<>
+									<HeaderLoading />
+									{/* The repo line's slot: the page doesn't move when it comes. */}
+									<div aria-hidden className="mt-1 flex h-5 items-center">
+										<SkeletonBar className="w-1/4 max-w-32" />
+									</div>
+								</>
+							)}
 							{shownError && (
 								// A failed load, with Retry (CAR-432). Its slot stays
 								// while Retry loads, the title's frame laid over it, so
 								// the header never changes height (principle 8).
 								<div
 									data-testid="header-error"
-									className="relative flex min-h-11 items-center sm:min-h-12"
+									// The loading frame's height (the title row's), and the
+									// repo line's slot under it: Retry's answer moves nothing.
+									className="relative flex min-h-10 items-center"
 								>
 									<div
 										className={session.isFetching ? "invisible" : undefined}
@@ -561,6 +570,7 @@ export function App() {
 									)}
 								</div>
 							)}
+							{shownError && <div aria-hidden className="mt-1 h-5" />}
 							{pr && (
 								<div
 									data-testid="header-title-row"
@@ -830,8 +840,14 @@ export function App() {
 					{/* The diff gets the whole window; the overview stays readable. */}
 					<main
 						// A phone's find bar, in the header's place, meets the page.
-						className={`mx-auto px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
+						// At least a screen tall while the PR loads: the footer waits
+						// below the fold instead of jumping down from mid-screen (the
+						// page's own loading frames hold it there after). A loaded
+						// page keeps its own height.
+						className={`mx-auto ${session.isPending ? "min-h-svh" : ""} px-3 sm:px-6 sm:py-6 ${yieldToFind ? "pt-0 pb-4" : "py-4"} ${wide ? "max-w-screen-2xl" : "max-w-5xl"}`}
 					>
+						{/* A merged or closed PR's banner: in the page, pushing it down (CAR-527). */}
+						<EndedBanner className="mb-4 sm:mb-6" />
 						<FindSlot.Provider value={slot}>
 							<MoveSlot.Provider value={moveSlot}>
 								{/* Glossary terms underline in every page's code (CAR-335). */}

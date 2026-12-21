@@ -32,8 +32,11 @@ export function linesCarriedView(
  * carries takes them (linesCarriedView), the files' flags and the
  * progress following. A carried entry missing its source, state or rule
  * changes nothing (principle 2: a bad answer can only leave a cluster
- * unreviewed). Used by the server (a viewed head once the engine has
- * answered) and by the page (the same answer, as soon as it has it).
+ * unreviewed). On a view that is no patch set yet, a file with no layout
+ * of its own shows the layout the start would carry (CAR-240), so nothing
+ * reshapes, and no count moves, when the first write starts the patch set.
+ * Used by the server (a viewed head once the engine has answered) and by
+ * the page (the same answer, as soon as it has it).
  */
 export function overlayCarries(
 	view: ReviewView,
@@ -49,7 +52,14 @@ export function overlayCarries(
 			)
 			.map((c) => [c.key, c]),
 	);
-	if (entries.size === 0) return view;
+	const layouts = new Map(
+		view.patchset === null
+			? answer.files.flatMap((f) =>
+					f.layout ? [[`${f.index}:${f.path}`, f.layout] as const] : [],
+				)
+			: [],
+	);
+	if (entries.size === 0 && layouts.size === 0) return view;
 	const files = view.files.map((file) => {
 		const clusters = file.clusters.map((c) => {
 			const carry = entries.get(c.key);
@@ -66,7 +76,13 @@ export function overlayCarries(
 				carried: { from: carry.from, rule: carry.rule },
 			};
 		});
-		return { ...file, clusters, ...fileFlags(clusters) };
+		const layout = file.layout ?? layouts.get(`${file.index}:${file.path}`);
+		return {
+			...file,
+			clusters,
+			...fileFlags(clusters),
+			...(layout ? { layout } : {}),
+		};
 	});
 	return { ...view, files, progress: reviewProgress(files) };
 }

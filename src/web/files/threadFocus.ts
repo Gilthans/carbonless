@@ -6,6 +6,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { leaveEnd } from "../agent/endPin";
 import { usePageActive } from "../pageActive";
 import { stickyBottom } from "./scrollAnchor";
 
@@ -460,6 +461,8 @@ export function useFocusCard(
 					? el.querySelector(`[data-message-id="${CSS.escape(hit.message)}"]`)
 					: null;
 				if (message) {
+					// In an agent conversation following its end: it lets go.
+					leaveEnd(message);
 					message.scrollIntoView?.({ block: "center" });
 					return;
 				}
@@ -521,7 +524,10 @@ export function useOutlinedMessage(
 		if (!lit) return;
 		// Drawn lit by now: the caller's element for it, if it shows.
 		const el = landed.current;
-		if (onScreen(el)) el.scrollIntoView?.({ block: "center" });
+		if (onScreen(el)) {
+			leaveEnd(el);
+			el.scrollIntoView?.({ block: "center" });
+		}
 		const timer = setTimeout(() => setLit(null), OUTLINE_MS);
 		return () => clearTimeout(timer);
 	}, [lit]);

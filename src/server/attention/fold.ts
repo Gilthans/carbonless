@@ -138,6 +138,8 @@ export function foldAttention(pr: PrFacts): PrAttention {
 		reviewers,
 		state: pr.state,
 		draft: pr.draft,
+		// Their avatars, for the page's (CAR-529).
+		people: pr.people,
 	};
 	if (pr.state !== "OPEN") return { ...base, holders: [] };
 	if (pr.draft) {

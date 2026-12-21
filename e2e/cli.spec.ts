@@ -80,7 +80,7 @@ test("the access key leaves the address bar once loaded, and Overview is the cur
 	).toBeVisible();
 	await expect(overview).toHaveAttribute("aria-current", "page");
 	await page.getByRole("link", { name: "Files changed" }).click();
-	await expect(page).toHaveURL(/\/files$/);
+	await expect(page).toHaveURL(/\/files(\?|$)/);
 	await page.reload();
 	await expect(
 		page.getByRole("link", { name: "Files changed" }),

@@ -1,5 +1,7 @@
+import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
+import type { DroppedMark } from "./preset/file.js";
 import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 
@@ -153,6 +155,8 @@ export interface Snapshot {
 	files: FileSummary[];
 }
 
+export type { StoredLayout } from "./layout.js";
+
 export interface DiffLine {
 	kind: "context" | "add" | "del";
 	oldNo?: number;
@@ -176,6 +180,13 @@ export interface DiffLine {
 	 * cluster side by side stay runs of their own (lineRuns).
 	 */
 	blockPiece?: number;
+	/**
+	 * The since view's layout cut only (CAR-240, pieces.ts cutRunsAtLayout):
+	 * the line's stretch among those its run of one cluster's lines was cut
+	 * into at the viewed snapshot's cluster layout, so each stretch is a run,
+	 * and a piece, of its own (lineRuns).
+	 */
+	layoutPiece?: number;
 	/**
 	 * The since view's removed lines with `baseNo` null only: the line's
 	 * number on the compared (earlier) patch set's head, an added line of
@@ -248,6 +259,14 @@ export interface FileHunks {
 	 * lines, so all `newLineCount` of them are one gap (gaps.ts).
 	 */
 	wholeGap?: true;
+	/**
+	 * The since view's only: the snapshot's file-level cluster of the file
+	 * (a mode, a binary, a submodule pointer, a rename) is this view's to
+	 * show: its change is new since the compared patch set, or there is no
+	 * interdiff (every change is). Without, it is the full diff's alone
+	 * (CAR-444). With the hunks, so its row comes with them (CAR-503).
+	 */
+	fileLevelShown?: true;
 }
 
 /**
@@ -291,6 +310,14 @@ export interface ClusterView extends Cluster {
 	 * the same way; not re-marked by hand since.
 	 */
 	linesCarried?: { from: number; lines: LineRanges };
+	/**
+	 * Review Artifacts only (CAR-438; Files never sets it): the lines (by
+	 * line index; a file-level cluster's [[0, 1]]) whose mark was carried
+	 * from another version, reviewed or crossed off there (owner,
+	 * 2026-12-07). Never counted as marked: the cluster reads unreviewed
+	 * until the reviewer marks them again ("Inconclusive review", yellow).
+	 */
+	inconclusiveLines?: LineRanges;
 }
 
 export interface FileView extends Omit<FileSummary, "clusters"> {
@@ -304,6 +331,11 @@ export interface FileView extends Omit<FileSummary, "clusters"> {
 	reviewed: boolean;
 	/** Every cluster is crossed off: the file counts as crossed off. */
 	crossedOff: boolean;
+	/**
+	 * The stored layout of this file in this patch set (raw; layout.ts
+	 * applies it).
+	 */
+	layout?: StoredLayout;
 }
 
 export interface Counts {
@@ -330,6 +362,12 @@ export interface ReviewView {
 	progress: Progress;
 	/** The patch set's marks on since-only pieces (never in `progress`). */
 	sinceMarks?: SinceMark[];
+	/**
+	 * GET /review only: whether the review has review artifacts (any
+	 * reviewer's ref). The Files list keeps their place until they load
+	 * only then, and never waits for a review without any (CAR-600).
+	 */
+	hasArtifacts?: boolean;
 }
 
 export interface StateChange {
@@ -489,7 +527,7 @@ export interface PrOverview {
 	 * "on", or why this session can't write to GitHub: an as-of view, or
 	 * `--viewer` someone other than the gh login.
 	 */
-	writes: "on" | "as-of" | "viewer";
+	writes: "on" | "as-of" | "viewer" | "old-review";
 	/**
 	 * Whether a new comment may go on LEFT lines: false when GitHub's merge
 	 * base for the snapshot's head (compare of the PR's base commit and it)
@@ -781,7 +819,9 @@ export interface WriteError {
 		| "gone"
 		| "invalid"
 		| "changed"
-		| "stale";
+		| "stale"
+		| "preset"
+		| "read-only";
 	url?: string;
 	/** "changed" (an edit, 409): the comment as GitHub has it now. */
 	current?: ThreadComment;
@@ -832,7 +872,23 @@ export interface NewThreadAnswer {
 	agentThread?: string;
 	/** The request's `agentThread` stayed on its span: why, in a few words. */
 	agentLinkProblem?: { thread: string; reason: string };
+	/**
+	 * GitHub took the comment, its thread's id is still on its way
+	 * (CAR-603): `thread.id` and `comments.threadId` are
+	 * pendingThreadId(clientId) until the page finds the thread
+	 * (`GET threads/started/:clientId`), which answers it in full, any
+	 * agent conversation linked. Nothing that needs the id (Resolve, Reply,
+	 * an agent join) goes until then.
+	 */
+	pending?: true;
 }
+
+/** A just-posted thread's id until GitHub's is known (NewThreadAnswer.pending). */
+const PENDING_THREAD = "posted:";
+export const pendingThreadId = (clientId: string) =>
+	`${PENDING_THREAD}${clientId}`;
+/** Whether `id` is a just-posted thread's stand-in id, GitHub's not known yet. */
+export const isPendingThread = (id: string) => id.startsWith(PENDING_THREAD);
 
 /** A verdict the reviewer can send: one submitted review (Final Verdict). */
 export type VerdictEvent = "APPROVE" | "COMMENT" | "REQUEST_CHANGES";
@@ -1238,6 +1294,11 @@ export interface RereviewAnswer {
 		index: number;
 		path: string;
 		conflict: boolean;
+		/**
+		 * The since patch set's cluster layout of this file as the start would
+		 * carry it (CAR-240): previewed on a head that is no patch set yet.
+		 */
+		layout?: StoredLayout;
 		clusters: {
 			key: string;
 			kind: ClusterKind;
@@ -1330,7 +1391,47 @@ export interface PlacementsAnswer {
 	complete?: boolean;
 }
 
+/**
+ * A PR preset's state for the reviewer (CAR-334): the Overview banner's
+ * facts. `applied`: the review holds the preset's tagged writes;
+ * `available`: it was started without them; `error`: it couldn't load.
+ */
+export interface PresetInfo {
+	/** The case: the preset branch's name without `crb-preset/`. */
+	name: string;
+	state: "applied" | "available" | "error";
+	/** The applied preset commit's short OID. */
+	commit: string | null;
+	/** When the preset was applied (ms). */
+	appliedAt: number | null;
+	patchsets: { applied: number; of: number } | null;
+	/** The reviewer changed something since the preset applied. */
+	changed: boolean;
+	/** The preset branch moved on; null while that is checked. */
+	updated: boolean | null;
+	dropped: DroppedMark[];
+	/** Why it couldn't load (`error`). */
+	error: string | null;
+	/** Another reviewer of this crb has progress on the review. */
+	otherReviewers: boolean;
+	/**
+	 * Whether this review can act on the preset (Reset, Try again): the
+	 * marker counts and writes are on. Without, the banner only telegraphs
+	 * (a closed PR, a removed marker, an earlier review).
+	 */
+	actions: boolean;
+	/** An earlier review: the current review of the PR, which replaced it. */
+	replacedBy: string | null;
+}
+
 export interface SessionInfo {
+	/** The PR's preset (CAR-334); null: none, or not on an allowed repo. */
+	preset?: PresetInfo | null;
+	/**
+	 * An earlier review of the PR (`--review`, or one a Reset to preset
+	 * replaced), read-only; `current`: the PR's review now, if another.
+	 */
+	earlierReview?: { current: string | null };
 	pr: {
 		owner: string;
 		repo: string;
@@ -1338,8 +1439,20 @@ export interface SessionInfo {
 		title: string;
 		url: string;
 	};
+	/**
+	 * The PR is merged or closed (GitHub's state, never history; as of a
+	 * cutoff it's open): when (`at`) and, merged, by whom (`by`), each null
+	 * when GitHub didn't say (CAR-527). Null while open.
+	 */
+	ended?: {
+		state: "MERGED" | "CLOSED";
+		at: string | null;
+		by: string | null;
+	} | null;
 	/** The reviewer's slug. */
 	viewer: string;
+	/** The reviewer's GitHub avatar (gh's login); "" when unknown. */
+	viewerAvatarUrl?: string;
 	/** Head of the snapshot being reviewed (the patch set's, once started). */
 	snapshotHead: string;
 	/**

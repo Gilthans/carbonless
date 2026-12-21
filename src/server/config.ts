@@ -48,7 +48,41 @@ export interface CrbConfig {
 	 * that is absent is the defaults (src/shared/quickQuestions.ts).
 	 */
 	questions?: QuestionsConfig;
+	/**
+	 * More repos ("owner/repo", lowercased) where a PR's preset marker
+	 * counts (CAR-334), beside the built-in playgrounds; absent: none.
+	 */
+	presets?: { repos: string[] };
 }
+
+function validatePresets(
+	raw: unknown,
+	problems: string[],
+): CrbConfig["presets"] | undefined {
+	if (raw === undefined) return undefined;
+	if (!isObject(raw)) {
+		problems.push("presets must be an object; using none");
+		return undefined;
+	}
+	const list = raw.repos ?? [];
+	if (!Array.isArray(list)) {
+		problems.push("presets.repos must be an array; using none");
+		return undefined;
+	}
+	const repos: string[] = [];
+	for (const repo of list) {
+		const r = typeof repo === "string" ? repo.trim().toLowerCase() : "";
+		if (!REPO.test(r)) {
+			problems.push(
+				`presets.repos: ${JSON.stringify(repo)} is not owner/repo; dropped`,
+			);
+		} else if (!repos.includes(r)) repos.push(r);
+	}
+	return { repos };
+}
+
+/** The config's extra preset repos (CAR-334); none when absent. */
+export const presetRepos = (c: CrbConfig): string[] => c.presets?.repos ?? [];
 
 type QuestionsConfig = Partial<Record<QuestionList, string[]>>;
 
@@ -257,6 +291,7 @@ function validate(raw: Json | null): ConfigRead {
 	}
 	const telemetry = validateTelemetry(raw?.telemetry, problems);
 	const questions = validateQuestions(raw?.questions, problems);
+	const presets = validatePresets(raw?.presets, problems);
 	return {
 		config: {
 			serve,
@@ -266,6 +301,7 @@ function validate(raw: Json | null): ConfigRead {
 			updates,
 			...(telemetry ? { telemetry } : {}),
 			...(questions ? { questions } : {}),
+			...(presets ? { presets } : {}),
 		},
 		problems,
 	};

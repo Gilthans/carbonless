@@ -1,5 +1,5 @@
 /**
- * The marigold bloom (CAR-401): a small one on a file header's status icon
+ * The marigold bloom (CAR-401): a small one on a file header's expand toggle
  * when the reviewer's own mark finishes the file, a big one at the end of
  * the review's meter when their mark brings the review to 100%.
  *

@@ -9,7 +9,13 @@ import {
 	tapWidth,
 	underStack,
 } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import {
+	expect,
+	type Pr,
+	type PrOptions,
+	reloadClosed,
+	test,
+} from "./fixtures";
 
 /**
  * A long line makes the diff scroll sideways. The whole row scrolls (rail,
@@ -508,7 +514,8 @@ test("a narrow diff (the tree dragged wide) tightens the leading columns; with r
 
 	// The tree dragged wide: the diff's box is narrow, so the columns tighten.
 	await page.evaluate(() => localStorage.setItem("crb.files.treeWidth", "700"));
-	await page.reload();
+	// A fresh open: the stored setting, every file closed.
+	await reloadClosed(page);
 	await expect(fileSection(page, WIDE)).toBeVisible();
 	const tight = await cells();
 	const scroller = diffScroller(tight.section);

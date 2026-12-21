@@ -1,6 +1,6 @@
 import { AlertIcon, InfoIcon } from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -52,10 +52,15 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { UNDO_ARM_MS } from "../confirmArm";
+import { usePublishUsedInSource } from "../glossary/usedIn/source";
+import { MergeBlock } from "../merge/MergeBlock";
+import { PresetBanner } from "../overview/PresetBanner";
 import { LabeledIcon } from "../overview/parts";
 import { useForgetPageScroll, usePageActive } from "../pageActive";
 import { useReviewId } from "../reviewId";
 import { SkeletonBar, Spinner } from "../Spinner";
+import { parseSearch } from "../search";
 import { useShortcut } from "../shortcuts";
 import { FindSlot, useAppHeaderHeight, useHeight, visualTop } from "../sticky";
 import { Tooltip } from "../Tooltip";
@@ -67,7 +72,28 @@ import { ErrorMessage } from "../ui";
 import { useMedia, WIDE } from "../useMedia";
 import { useShownError } from "../useShownError";
 import { FilesVerdict } from "../verdict/FilesVerdict";
-import { ignoreWhitespace, showInvisibles, sideBySide } from "../viewSettings";
+import {
+	advanced,
+	ignoreWhitespace,
+	showInvisibles,
+	sideBySide,
+} from "../viewSettings";
+import {
+	type Address,
+	AddressSync,
+	addressOf,
+	navToken,
+	ownState,
+	parseAddressSearch,
+	sameAddress,
+	withAddress,
+} from "./address";
+import {
+	type CardId,
+	cardDomId,
+	ONE_CARD_PER_FILE,
+	type PageCards,
+} from "./cards";
 import {
 	type Comparison,
 	useComparison,
@@ -76,26 +102,32 @@ import {
 	type Viewing,
 } from "./comparison";
 import type { DiffThreads } from "./DiffBody";
-import { FileDiff, GoneFile, UNDO_ARM_MS } from "./FileDiff";
+import { FileDiff, GoneFile } from "./FileDiff";
 import { FilesFab } from "./FilesFab";
 import { FileTree, type SidebarTab } from "./FileTree";
 import { fileLeft, nextFile } from "./fileFinish";
 import { treeOrder } from "./fileOrder";
 import { filesPrefetchOrder } from "./filesPrefetch";
 import { FindBar } from "./find/FindBar";
+import type { Hit } from "./find/findInPr";
 import { findState, useFindFloatShown } from "./find/findState";
 import { hitSeen } from "./find/hitSeen";
 import { useFind } from "./find/useFind";
 import { foldsKey } from "./folderFold";
 import { useHeadSure } from "./headSure";
+import { LayoutToast } from "./LayoutToast";
 import {
 	type FilesSearch,
 	type Landing,
 	landingFile,
+	landingTarget,
 	parseFilesSearch,
+	sinceWaiting as sinceWaits,
 } from "./landing";
+import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
-import { PatchsetGraph } from "./PatchsetGraph";
+import { PatchsetGraph, PatchsetGraphLoading } from "./PatchsetGraph";
+import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
@@ -105,7 +137,6 @@ import {
 } from "./scrollAnchor";
 import { sidebarKey, useSidebarState } from "./sidebarState";
 import {
-	carriedCount,
 	countedFileUnits,
 	countedUnits,
 	eyesOf,
@@ -115,6 +146,7 @@ import {
 	liveToRead,
 	marksMore,
 	nothingSince,
+	shownToRead,
 	sinceProgress,
 	toReadClusters,
 	toReadCount,
@@ -162,9 +194,22 @@ import { useSince } from "./useSince";
 const NO_THREADS: ReviewThread[] = [];
 const NO_AGENT_THREADS: AgentThread[] = [];
 
-import { countedProgress } from "../../shared/progress";
+import { isArtifactIndex } from "../../shared/artifacts";
+import { addProgress, countedProgress } from "../../shared/progress";
 import { requestConversationOpen } from "../agent/conversationLinks";
+import {
+	ArtifactIcons,
+	ArtifactOutdatedNotes,
+	InconclusiveCount,
+} from "../artifacts/ArtifactIcons";
+import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
+import { UploadButton } from "../artifacts/UploadButton";
+import {
+	artifactSectionsShown,
+	useArtifactFiles,
+} from "../artifacts/useArtifactFiles";
 import { SkullGlyph } from "../brand/Calavera";
+import { ReviewSourceProvider } from "./source";
 import { type Unit, useUnit } from "./unit";
 import { STALE_MESSAGE, useReviewView, useSyncStale } from "./useSetStates";
 import { useViewShortcuts } from "./viewShortcuts";
@@ -247,14 +292,35 @@ function FilesSheet(props: {
  * A new `top` alone (the sticky stack growing or shrinking: the find bar
  * opening or closing, a bar wrapping) holds the file in view until the page
  * next scrolls, which picks it afresh.
+ * What it reports of a section is `keyOf`'s: the page's, its card
+ * (`data-card`); without one, its file's index. A section it answers
+ * undefined for is skipped. `keyOf` is read when the observer is made, not
+ * as one of the effect's dependencies, so it must be the same function on
+ * every render: a stable, module-level one (a new one would go unseen
+ * until `sections`, the band or `active` change).
  */
 export function useCurrentFile(
 	container: RefObject<HTMLElement | null>,
 	sections: string,
 	top: number,
 	active: boolean,
-) {
-	const [current, setCurrent] = useState<number | null>(null);
+): readonly [number | null, (key: number | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf: (section: HTMLElement) => K | undefined,
+): readonly [K | null, (key: K | null) => void];
+export function useCurrentFile<K>(
+	container: RefObject<HTMLElement | null>,
+	sections: string,
+	top: number,
+	active: boolean,
+	keyOf?: (section: HTMLElement) => K | undefined,
+): readonly [K | number | null, (key: K | number | null) => void] {
+	const read = keyOf ?? fileIndexOf;
+	const [current, setCurrent] = useState<K | number | null>(null);
 	// The visual viewport's pan (iOS's keyboard): the stack sits that lower.
 	const pan = visualTop.use();
 	const band = top + pan;
@@ -280,12 +346,17 @@ export function useCurrentFile(
 			was.sections === sections &&
 			was.pan === pan &&
 			was.top !== top;
-		const visible = new Set<number>();
+		const visible = new Set<K | number>();
 		// The first in the page's order (fileOrder), not the lowest index.
-		const firstVisible = () =>
-			[...root.querySelectorAll<HTMLElement>("[data-file-index]")]
-				.map((el) => Number(el.dataset.fileIndex))
-				.find((index) => visible.has(index));
+		const firstVisible = () => {
+			for (const el of root.querySelectorAll<HTMLElement>(
+				"[data-file-index]",
+			)) {
+				const key = read(el);
+				if (key !== undefined && visible.has(key)) return key;
+			}
+			return undefined;
+		};
 		heldAt.current = null;
 		const onScroll = () => {
 			if (heldAt.current === null || window.scrollY === heldAt.current) return;
@@ -297,9 +368,10 @@ export function useCurrentFile(
 		const observer = new IntersectionObserver(
 			(entries) => {
 				for (const entry of entries) {
-					const index = Number((entry.target as HTMLElement).dataset.fileIndex);
-					if (entry.isIntersecting) visible.add(index);
-					else visible.delete(index);
+					const key = read(entry.target as HTMLElement);
+					if (key === undefined) continue;
+					if (entry.isIntersecting) visible.add(key);
+					else visible.delete(key);
 				}
 				const first = firstVisible();
 				// The first report (every file, as observing starts) after a
@@ -329,9 +401,9 @@ export function useCurrentFile(
 			heldAt.current = null;
 		};
 	}, [container, sections, band, active]);
-	const set = useCallback((index: number | null) => {
+	const set = useCallback((key: K | number | null) => {
 		heldAt.current = null;
-		setCurrent(index);
+		setCurrent(key);
 	}, []);
 	return [current, set] as const;
 }
@@ -562,9 +634,17 @@ function useDiffThreads(
  * The page's frame while the diff loads (principle 8): the progress bar's
  * row with a spinner, and file cards' headers, never "no files" or 0%.
  */
-function FilesSkeleton() {
+function FilesSkeleton(props: { first: boolean }) {
 	return (
-		<div data-testid="files-loading" aria-busy="true" className="space-y-3">
+		// On the page's first load a screen tall (as App's main while the PR
+		// loads, CAR-549): what is under the page waits below the fold, never
+		// jumps down (CAR-600). Not on a later comparison's: the reader's
+		// scroll stays where it was.
+		<div
+			data-testid="files-loading"
+			aria-busy="true"
+			className={`space-y-3 ${props.first ? "min-h-svh" : ""}`}
+		>
 			<div className="flex min-h-10 items-center gap-3 border-b border-line py-2">
 				<Spinner label="Loading the diff" />
 				<SkeletonBar className="flex-1" />
@@ -582,8 +662,43 @@ function FilesSkeleton() {
 	);
 }
 
-const headerOf = (index: number) =>
-	document.querySelector<HTMLElement>(`#file-${index} > header`);
+/**
+ * The files list's frame under the bar while the review's artifacts load
+ * (CAR-600): file cards' headers, a screen tall, never "no files".
+ */
+function FilesListLoading() {
+	return (
+		<div
+			data-testid="files-list-loading"
+			aria-busy="true"
+			className="mt-4 min-h-svh space-y-3"
+		>
+			{["w-1/2", "w-2/3", "w-2/5"].map((w, i) => (
+				<div
+					key={w}
+					className="flex min-h-12 items-center gap-3 rounded-lg border border-line bg-surface px-3"
+				>
+					{i === 0 && <Spinner label="Loading review artifacts" size={14} />}
+					<SkeletonBar className={w} />
+				</div>
+			))}
+		</div>
+	);
+}
+
+/** A file section's index (`data-file-index`). */
+const fileIndexOf = (section: HTMLElement) => Number(section.dataset.fileIndex);
+
+/** A card's section's card (`data-card`); undefined on a section without one. */
+const cardOf = (section: HTMLElement): CardId | undefined => {
+	const card = section.dataset.card;
+	return card === undefined ? undefined : (card as CardId);
+};
+
+const sectionOf = (card: CardId) => document.getElementById(cardDomId(card));
+
+const headerOf = (card: CardId) =>
+	sectionOf(card)?.querySelector<HTMLElement>(":scope > header") ?? null;
 
 /** At most this long after a move-on, the file it opened takes marks again. */
 const MOVE_ON_MAX_MS = 10_000;
@@ -676,10 +791,170 @@ function viewedRevisionOf(
 	return session?.patchsets.find((p) => p.number === viewing.number)?.revision;
 }
 
+/** A router location, as far as a landing reads it. */
+interface NavLocation {
+	state: unknown;
+	pathname: string;
+	searchStr: string;
+}
+
+/**
+ * The router's latest navigation: "own" for any of the page's own writes
+ * (one value: they neither land nor re-render the page), else the
+ * navigation's key with its location, so a landing reads the very
+ * location its token came from, even once the page's own writes (a
+ * comparison's rewrite) have replaced it.
+ */
+function latestNavigation(s: { location: NavLocation }): string {
+	const at = s.location;
+	const token = navToken(at.state);
+	return token === "own"
+		? "own"
+		: JSON.stringify([token, at.pathname, at.searchStr]);
+}
+
+/** The location of a navigation token (latestNavigation's). */
+function navigationAt(
+	navigation: string,
+	router: { state: { location: NavLocation } },
+): Pick<NavLocation, "pathname" | "searchStr"> {
+	if (navigation !== "own") {
+		const [, pathname, searchStr] = JSON.parse(navigation) as string[];
+		return { pathname: pathname ?? "", searchStr: searchStr ?? "" };
+	}
+	return router.state.location;
+}
+
+/**
+ * Keeps the address on the file opened and the lines picked
+ * (address.ts), from the navigation last landed (`landed`; none before
+ * the first). Its own component: a pick re-renders it alone, and its
+ * writes (marked as the page's own) re-render nothing of the page.
+ */
+function FilesAddress(props: {
+	active: boolean;
+	/** The navigation last landed (0: none yet). */
+	landed: number;
+	/** A navigation waits to land: the address is the link's till then. */
+	holding: boolean;
+	/** Bumped on Back or Forward onto one of the page's own entries. */
+	returned: number;
+	/** The navigation the page last saw (latestNavigation's). */
+	seenNav: string | null;
+	/** The sync and the navigation it started from, the page's. */
+	state: { sync: { current: AddressSync }; from: { current: number } };
+	current: string | undefined;
+}) {
+	const { active, landed, holding, returned, seenNav, current } = props;
+	const picks = usePicks();
+	const router = useRouter();
+	const navigate = useNavigate();
+	const id = useReviewId();
+	// The page's (kept across this component's remounts while the files
+	// reload: a pick cleared meanwhile is still written).
+	const { sync, from } = props.state;
+	const write = useCallback(
+		(next: Address) =>
+			void navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search: (prev: FilesSearch) => withAddress(prev, next),
+				replace: true,
+				resetScroll: false,
+				state: ownState(),
+			}),
+		[navigate, id],
+	);
+	// What the router resolved last: a navigation not yet resolved, or
+	// resolved and not yet seen by the page (a link about to land), is
+	// never written over.
+	const latest = useRouterState({ select: latestNavigation });
+	// Each resolution (own writes too) runs the sync again: one skipped
+	// while its navigation resolved is written then.
+	const resolvedHref = useRouterState({
+		select: (s) => s.resolvedLocation?.href,
+	});
+	/** The address now, on the files route, once settled; null otherwise. */
+	const here = useCallback(() => {
+		const at = router.latestLocation;
+		if (at.pathname.replace(/\/$/, "") !== `/r/${id}/files`) return null;
+		if (at.href !== resolvedHref) return null;
+		if (latest !== "own" && latest !== seenNav) return null;
+		return parseAddressSearch(at.search);
+	}, [router, id, latest, resolvedHref, seenNav]);
+	useEffect(() => {
+		if (!active || landed === 0 || holding) return;
+		const input = { current, picks };
+		const now = here();
+		if (!now) return;
+		let next: Address | null;
+		if (from.current !== landed) {
+			// Landed: the address is the link's until the reader moves on
+			// (its line is picked once it shows), unless it names no file
+			// (the tab, a bare link).
+			from.current = landed;
+			next = sync.current.reset(input);
+			if (now.path !== undefined) return;
+		} else next = sync.current.next(input);
+		if (!next || sameAddress(next, now)) return;
+		write(next);
+	}, [active, landed, holding, current, picks, here, write, sync, from]);
+	// Back or Forward onto an entry the page wrote earlier: it doesn't land
+	// (Back stays as it was), but it names what the page shows now.
+	useEffect(() => {
+		if (returned === 0 || !active || holding || from.current === 0) return;
+		const now = here();
+		const shown = sync.current.now();
+		if (now && shown && !sameAddress(shown, now)) write(shown);
+	}, [returned, active, holding, here, write, sync, from]);
+	return null;
+}
+
+/**
+ * The current review's Files page, from an earlier review's (CAR-334): the
+ * URL's other params kept (the access key), never its comparison, which
+ * names patch sets of the earlier review.
+ */
+export function currentReviewHref(id: string): string {
+	const params = new URLSearchParams(window.location.search);
+	params.delete("ps");
+	params.delete("from");
+	const search = params.toString();
+	return `/r/${id}/files${search ? `?${search}` : ""}`;
+}
+
 export function FilesPage() {
+	/**
+	 * A move on's smooth scroll still under way (smoothScroll.ts): any newer
+	 * step of the reviewer's (an open or close, a pick, a find step, a
+	 * thread jump, a link, another comparison, leaving the page) stops it,
+	 * or its frames would carry the page off where that step put it
+	 * (CAR-465).
+	 */
+	const moveScroll = useRef<AbortController | null>(null);
+	const stopMoveScroll = useCallback(() => {
+		moveScroll.current?.abort();
+		moveScroll.current = null;
+	}, []);
 	// The comparison (the graph's markers): which review to show.
-	const session = useQuery(sessionQuery).data;
+	const sessionRead = useQuery(sessionQuery);
+	const session = sessionRead.data;
 	const comparison = useComparison(session);
+	// Another comparison numbers its lines otherwise: a pick (and with it
+	// the address's line) doesn't carry over, nor a landing.
+	const compared = comparison.viewing
+		? JSON.stringify([comparison.target, comparison.base])
+		: "";
+	const lastCompared = useRef(compared);
+	useEffect(() => {
+		const was = lastCompared.current;
+		lastCompared.current = compared;
+		if (!was || !compared || was === compared) return;
+		setPicks(null);
+		// A landing shown is the old comparison's: its files' diffs, shown
+		// anew, don't replay it (a link's own switch lands after this).
+		setLanding(null);
+	}, [compared]);
 	// Comment on an agent conversation asked on another version moves
 	// the viewed dot there, and opens the conversation's file once that
 	// comparison's files are in, so its composer shows (one stable
@@ -691,10 +966,14 @@ export function FilesPage() {
 		path: string;
 		from: string | undefined;
 	} | null>(null);
-	const showVersion = useCallback((v: Viewing, path: string) => {
-		setOpenOnArrival({ path, from: revisionNow.current });
-		comparisonNow.current.setViewing(v);
-	}, []);
+	const showVersion = useCallback(
+		(v: Viewing, path: string) => {
+			stopMoveScroll();
+			setOpenOnArrival({ path, from: revisionNow.current });
+			comparisonNow.current.setViewing(v);
+		},
+		[stopMoveScroll],
+	);
 	// The reviewer's intended states over the server's (useSetStates).
 	const { review, raw: served, pending } = useReviewView(comparison.target);
 	// Never another patch set's review under this one's name (CAR-194).
@@ -708,8 +987,71 @@ export function FilesPage() {
 	// hunks, the provisional carries over a viewed head (under the
 	// reviewer's pending states, shownView).
 	const sinceView = useSince(comparison, session, servedRaw, pending);
+	// A viewed head (no patch set yet) whose engine answer isn't in, on its
+	// way or failed so far (asked again by its poll): the review shown has
+	// none of its carries, so a mark computed on it would drop them once
+	// its first mark starts the patch set with them (CAR-488). A patch
+	// set's own review holds its carries: no wait there.
+	const carriesWait: "pending" | "failed" | undefined =
+		comparison.viewing?.kind === "head" &&
+		sinceView.asked &&
+		sinceView.answer === null
+			? sinceView.error
+				? "failed"
+				: "pending"
+			: undefined;
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
+	// Whether a review was ever shown here: only the first load's frame is
+	// a screen tall (FilesSkeleton).
+	const shownOnce = useRef(false);
+	if (data) shownOnce.current = true;
+	// The review's artifacts (CAR-438; the owner, 2026-12-09): files of
+	// this page, first, under a Review Artifacts pseudo-folder, counted in
+	// its one bar. Their since view is on the comparison's patch set too.
+	// The artifacts are the session's snapshot's: their since view only
+	// from a patch set before it (a head viewed before its patch set
+	// starts shows them in full, never fewer lines to read).
+	const artSince =
+		sinceView.since !== null && sinceView.since !== session?.patchset
+			? sinceView.since
+			: null;
+	const artifacts = useArtifactFiles(artSince);
+	// The list keeps the artifacts' place (they go first) until they load,
+	// only for a review the review's answer says has some: one without any
+	// never waits for their read (CAR-600).
+	const artifactsWait = !artifacts.answered && servedRaw?.hasArtifacts === true;
+	const artView = artifacts.view;
+	const artRevision = artView?.revision;
+	const artFiles = useMemo(() => treeOrder(artifacts.files), [artifacts.files]);
+	// The Review Artifacts section (and the Files title after it): with
+	// artifacts, or under Advanced, where Upload is; else a files list only.
+	const advancedOn = advanced.use();
+	const artSections = artifactSectionsShown({
+		count: artFiles.length,
+		pending: false,
+		failed: artifacts.error !== null,
+		advanced: advancedOn,
+	});
+	// What is open is named by its own snapshot: the PR's files by the
+	// review's, an artifact by the artifacts'. A new one of either closes
+	// only its own files (a mark starting a patch set renews the artifacts'
+	// alone, and must leave the PR's file open).
+	// The page's cards (cards.ts): a file index becomes a card only
+	// through `cards.cardFor`, a card its file only through `cards.fileOf`.
+	const cards: PageCards = ONE_CARD_PER_FILE;
+	const keyOf = (card: CardId) => {
+		const index = cards.fileOf(card);
+		return index !== undefined && isArtifactIndex(index)
+			? `${artRevision}:${card}`
+			: `${data?.revision}:${card}`;
+	};
+	/** The card `key` names, when it is still the one keyOf names. */
+	const cardOfKey = (key: string | null): CardId | null => {
+		if (!data || key === null) return null;
+		const card = key.slice(key.lastIndexOf(":") + 1) as CardId;
+		return keyOf(card) === key ? card : null;
+	};
 	const latest = session?.patchsets.at(-1)?.number ?? null;
 	// An earlier patch set opens as reviewed: its marks are locked.
 	const readOnlyOf =
@@ -718,14 +1060,17 @@ export function FilesPage() {
 		comparison.viewing.number < latest
 			? comparison.viewing.number
 			: null;
-	const readOnly = readOnlyOf !== null;
+	// An earlier review of the PR (CAR-334: one a Reset to preset
+	// replaced): every mark locked, as an earlier patch set's.
+	const earlierReview = session?.earlierReview ?? null;
+	const readOnly = readOnlyOf !== null || earlierReview !== null;
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
 	// tree reveals it.
 	const [reveal, setReveal] = useState(0);
-	// The file last opened, by snapshot and index: the tree marks it until
-	// another one is opened.
+	// The card last opened, by snapshot and card: the tree marks its file
+	// until another one is opened.
 	const [opened, setOpened] = useState<string | null>(null);
 	// The page's one order, the tree's (fileOrder): the diff list follows
 	// it, minus the fully carried files while "needs eyes" is on.
@@ -740,6 +1085,32 @@ export function FilesPage() {
 	// False while another page shows (kept mounted, hidden): measuring and
 	// tracking pause, root styles are given back, the sheet closes.
 	const active = usePageActive();
+	// Leaving the page (a hidden page keeps its scroll) or unmounting it.
+	useEffect(() => {
+		if (!active) stopMoveScroll();
+		return stopMoveScroll;
+	}, [active, stopMoveScroll]);
+	// The reviewer moving the graph's markers: another comparison's files,
+	// where an index may name another file (a PS2 the first tick starts
+	// isn't the reviewer's step: its move on goes on).
+	const pickedComparison = useMemo<Comparison>(
+		() => ({
+			...comparison,
+			setViewing: (v) => {
+				stopMoveScroll();
+				comparison.setViewing(v);
+			},
+			setBase: (b) => {
+				stopMoveScroll();
+				comparison.setBase(b);
+			},
+			set: (v, b) => {
+				stopMoveScroll();
+				comparison.set(v, b);
+			},
+		}),
+		[comparison, stopMoveScroll],
+	);
 	// `w` and `s` flip the diff's view settings while this page shows.
 	useViewShortcuts();
 	const diffs = useRef<HTMLDivElement>(null);
@@ -753,11 +1124,17 @@ export function FilesPage() {
 	const stackTop = useAppHeaderHeight();
 	const appHeader = stackTop + visualTop.use();
 	const barHeight = useHeight(() => bar.current, data !== undefined, !active);
+	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		data ? `${data.revision}:${data.files.length}` : "",
+		// The list mounts once it stops waiting for the artifacts (CAR-600):
+		// observe it then.
+		data && !artifactsWait
+			? `${data.revision}:${data.files.length + artFiles.length}`
+			: "",
 		stackTop + barHeight,
 		active,
+		cardOf,
 	);
 
 	// Back on this page: read the review again, so writes made elsewhere (another
@@ -791,26 +1168,23 @@ export function FilesPage() {
 	// Stable: the floating button (FilesFab) re-renders on its own.
 	const openSheet = useCallback(() => setSheetOpen(true), []);
 
-	// One file open at a time, by snapshot and index: a new snapshot starts
-	// with every file closed.
+	// One card open at a time, by snapshot and card: a new snapshot starts
+	// with every card closed.
 	const [open, setOpen] = useState<string | null>(null);
-	const keyOf = (index: number) => `${data?.revision}:${index}`;
-	/** A file opened: the tree marks it and unfolds its folders. */
-	const openInTree = (index: number) => {
-		setOpened(keyOf(index));
+	/** A card opened: the tree marks its file and unfolds its folders. */
+	const openInTree = (card: CardId) => {
+		setOpened(keyOf(card));
 		setReveal((n) => n + 1);
 	};
+	const openedCard = cardOfKey(opened ?? null);
 	const openedIndex =
-		data && opened?.startsWith(`${data.revision}:`)
-			? Number(opened.slice(data.revision.length + 1))
-			: null;
-	const openIndex =
-		data && open?.startsWith(`${data.revision}:`)
-			? Number(open.slice(data.revision.length + 1))
-			: null;
+		openedCard === null ? null : (cards.fileOf(openedCard) ?? null);
+	const openCard = cardOfKey(open);
+	// The open card's file (the data's world: find, prefetch, the address).
+	const openIndex = openCard === null ? null : (cards.fileOf(openCard) ?? null);
 	const openHeader = useHeight(
-		() => (openIndex === null ? null : headerOf(openIndex)),
-		openIndex,
+		() => (openCard === null ? null : headerOf(openCard)),
+		openCard,
 		!active,
 	);
 	// Keyboard focus scrolling keeps focused controls clear of the sticky
@@ -881,7 +1255,7 @@ export function FilesPage() {
 		settingAnchor.current = null;
 		if (a && diffs.current) restoreAnchor(a, diffs.current);
 	}, [split, ignoreWs, invisibles]);
-	/** The file just opened by a move-on, ignoring marks until `until`. */
+	/** The card just opened by a move-on (its key), ignoring marks until `until`. */
 	const [movedOn, setMovedOn] = useState<{
 		key: string;
 		until: number;
@@ -895,33 +1269,37 @@ export function FilesPage() {
 	 */
 	const [awaitingFinish, setAwaitingFinish] = useState<{
 		key: string;
+		card: CardId;
 		index: number;
 		path: string;
 		since: number;
 		before: ReviewView;
 		changes: readonly StateChange[];
 	} | null>(null);
-	/** The header to keep where it was on screen as files open and close. */
-	const anchor = useRef<{ index: number; top: number } | null>(null);
-	const sectionOf = (index: number) => document.getElementById(`file-${index}`);
-	const toggleFile = (index: number, expanded: boolean, auto = false) => {
+	/** The header to keep where it was on screen as cards open and close. */
+	const anchor = useRef<{ card: CardId; top: number } | null>(null);
+	const toggleFile = (card: CardId, expanded: boolean, auto = false) => {
 		// The reviewer opened or closed a file: a Threads row's pending
-		// card is no longer where they are going.
-		if (!auto) threadFocus.cancel();
+		// card is no longer where they are going, nor is a move on's scroll
+		// still under way (it would carry the header they used off, CAR-465).
+		if (!auto) {
+			threadFocus.cancel();
+			stopMoveScroll();
+		}
 		// A file opened or closed here is no move-on's any more: its lines
 		// arriving later are the reviewer's own open, not unseen.
 		setMovedOn(null);
 		// Nor does a mark made before it close anything later.
 		setAwaitingFinish(null);
 		// Where the reader sees the header, stuck or not.
-		const header = headerOf(index);
+		const header = headerOf(card);
 		anchor.current = header
-			? { index, top: header.getBoundingClientRect().top }
+			? { card, top: header.getBoundingClientRect().top }
 			: null;
-		setOpen(expanded ? keyOf(index) : null);
+		setOpen(expanded ? keyOf(card) : null);
 		// Opening a file from its header opens it in the tree too; a failed
 		// save reopening it (auto) isn't the reviewer opening it.
-		if (expanded && !auto) openInTree(index);
+		if (expanded && !auto) openInTree(card);
 	};
 	// Closing the file above, or the one being read, would move the header
 	// that was just used: scroll so it stays under the pointer.
@@ -933,7 +1311,7 @@ export function FilesPage() {
 		// Afterwards, measured where the header lies in the flow (the section's
 		// top, inside its border): a header that just stuck reports where it's
 		// stuck, not where it is.
-		const section = sectionOf(a.index);
+		const section = sectionOf(a.card);
 		if (!section) return;
 		const natural = section.getBoundingClientRect().top + section.clientTop;
 		const delta = natural - a.top;
@@ -952,51 +1330,60 @@ export function FilesPage() {
 	 * (its border under the bar's).
 	 */
 	/** Where the page scrolls to bring the file's header to the top. */
-	const topOf = (index: number): number | undefined => {
-		const section = document.getElementById(`file-${index}`);
+	const topOf = (card: CardId): number | undefined => {
+		const section = sectionOf(card);
 		if (!section) return undefined;
 		const top = section.getBoundingClientRect().top + window.scrollY;
 		return top - appHeader - barHeight + 1;
 	};
-	const scrollTo = (index: number) => {
-		const top = topOf(index);
+	const scrollTo = (card: CardId) => {
+		const top = topOf(card);
 		if (top !== undefined) window.scrollTo({ top });
 	};
 	/**
 	 * Opens the file alone, as a pick does, without scrolling: the tree marks
 	 * and reveals it (a find's step scrolls to its hit itself).
 	 */
-	const openOnly = (index: number) => {
+	const openOnly = (card: CardId) => {
 		// A mark made before it closes nothing later (awaitingFinish).
 		setAwaitingFinish(null);
-		setCurrent(index);
-		openInTree(index);
+		setCurrent(card);
+		openInTree(card);
 		anchor.current = null;
-		setOpen(keyOf(index));
+		setOpen(keyOf(card));
 	};
 	/**
 	 * Opens the file alone and brings its header to the top, once the other
 	 * files have closed; `focus`: its toggle takes the focus.
 	 */
 	const openAlone = (
-		index: number,
+		card: CardId,
 		focus: boolean,
 		shown?: () => unknown,
 		/** Scroll there smoothly (a move on), not at once (smoothScroll.ts). */
 		smooth = false,
 	) => {
-		openOnly(index);
+		openOnly(card);
+		// A newer open takes over from a move on's scroll still under way.
+		stopMoveScroll();
+		const move = smooth ? new AbortController() : null;
+		moveScroll.current = move;
 		requestAnimationFrame(async () => {
 			if (focus) {
-				headerOf(index)
+				headerOf(card)
 					?.querySelector<HTMLElement>("button[aria-expanded]")
 					?.focus({ preventScroll: true });
 			}
-			if (smooth) {
+			if (move) {
 				// The scroll and what follows (its rise) at once: one motion.
+				// Stopped before its first frame, it doesn't start.
 				const at = window.scrollY;
-				void scrollPageTo(() => topOf(index) ?? at);
-			} else scrollTo(index);
+				void scrollPageTo(() => topOf(card) ?? at, undefined, move.signal).then(
+					() => {
+						if (moveScroll.current === move) moveScroll.current = null;
+					},
+				);
+			} else scrollTo(card);
 			shown?.();
 		});
 	};
@@ -1007,17 +1394,23 @@ export function FilesPage() {
 		}
 		setOpenOnArrival(null);
 		const file = landingFile(data.files, { path: openOnArrival.path });
-		if (file) openAlone(file.index, false);
+		const card = file ? cards.cardFor(file.index) : undefined;
+		if (card !== undefined) openAlone(card, false);
 	}, [openOnArrival, data]);
-	/** A file picked in the tree: open it alone and bring its header to the top. */
-	const select = (index: number) => {
+	/** A card picked (its file in the tree): open it alone and bring its header to the top. */
+	const select = (card: CardId) => {
 		threadFocus.cancel();
 		setMovedOn(null);
 		const fromSheet = sheetOpen;
 		if (fromSheet) setSheetOpen(false);
 		// After a sheet (once it has handed focus back to its button), the
 		// header takes the focus.
-		openAlone(index, fromSheet);
+		openAlone(card, fromSheet);
+	};
+	/** A file picked in the tree: its first card. */
+	const selectFile = (index: number) => {
+		const card = cards.cardFor(index);
+		if (card !== undefined) select(card);
 	};
 	/** The verdict a move-on brought into view ignores clicks until then. */
 	const [verdictGuard, setVerdictGuard] = useState<number | undefined>();
@@ -1028,45 +1421,56 @@ export function FilesPage() {
 	 * the page scrolls there smoothly (smoothScroll.ts).
 	 * With none left it closes and the verdict at the end rises into view.
 	 */
-	const finished = (index: number) => {
+	const finished = (card: CardId) => {
+		const index = cards.fileOf(card);
+		if (index === undefined) return;
 		// In the since view a file's since-only pieces are left in it too,
 		// and the gone files after the tree's (no clusters: all pieces) are
-		// files to move on to like any other.
+		// files to move on to like any other; only those the page shows.
+		// The artifacts first, as the tree shows them.
 		const candidates = [
+			...artFiles,
 			...files,
 			...gone.map((g) => ({ index: g.index, path: g.path, clusters: [] })),
-		];
+		].filter((f) => cards.cardFor(f.index) !== undefined);
+		const shownClusters = <C extends { whitespaceOnly?: true }>(
+			clusters: readonly C[],
+		) => (ignoreWs ? clusters.filter((c) => !c.whitespaceOnly) : clusters);
 		const next = nextFile(candidates, index, (f) =>
-			// The since view's files the engine answered: left while a unit
-			// the bar counts is unmarked (countedUnits: with "Ignore
-			// whitespace" on, a file of nothing else is skipped, as the full
-			// diff skips one, CAR-218). One with no unit has nothing left
-			// here, even with lines left unreviewed at the compared patch
-			// set (the full diff's, CAR-444).
-			sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
-				? sinceCounted.units.some(
-						(u) => u.index === f.index && u.state === "unreviewed",
-					)
-				: fileLeft(
-						// "Ignore whitespace" on: whitespace-only clusters aren't left.
-						ignoreWs
-							? f.clusters.filter(
-									(c: { whitespaceOnly?: true }) => !c.whitespaceOnly,
-								)
-							: f.clusters,
-						since === null || !sinceAnswer
-							? undefined
-							: {
-									marks: data?.sinceMarks,
-									since,
-									path: f.path,
-									// ... and the rests of its clusters' pieces (CAR-429).
-									pieces: sinceMarkSides(
-										piecesByFile.get(f.index) ?? [],
-										new Set(f.clusters.map((c) => c.key)),
-									),
-								},
-					),
+			// An artifact: left while a cluster the bar counts is unmarked (its
+			// since view is its own files, no pieces).
+			isArtifactIndex(f.index)
+				? fileLeft(shownClusters(f.clusters))
+				: // The since view's files the engine answered: left while a unit
+					// the bar counts is unmarked (countedUnits: with "Ignore
+					// whitespace" on, a file of nothing else is skipped, as the full
+					// diff skips one, CAR-218). One with no unit has nothing left
+					// here, even with lines left unreviewed at the compared patch
+					// set (the full diff's, CAR-444).
+					sinceAnswer && (unitIndexes.has(f.index) || byFile?.has(f.index))
+					? sinceCounted.units.some(
+							(u) => u.index === f.index && u.state === "unreviewed",
+						)
+					: fileLeft(
+							// "Ignore whitespace" on: whitespace-only clusters aren't left.
+							ignoreWs
+								? f.clusters.filter(
+										(c: { whitespaceOnly?: true }) => !c.whitespaceOnly,
+									)
+								: f.clusters,
+							since === null || !sinceAnswer
+								? undefined
+								: {
+										marks: data?.sinceMarks,
+										since,
+										path: f.path,
+										// ... and the rests of its clusters' pieces (CAR-429).
+										pieces: sinceMarkSides(
+											piecesByFile.get(f.index) ?? [],
+											new Set(f.clusters.map((c) => c.key)),
+										),
+									},
+						),
 		);
 		if (!next) {
 			// The verdict rises where the click landed: a double click's
@@ -1080,7 +1484,7 @@ export function FilesPage() {
 				);
 				setVerdictGuard((g) => (g === from + MOVE_ON_MAX_MS ? until : g));
 			};
-			toggleFile(index, false);
+			toggleFile(card, false);
 			requestAnimationFrame(async () => {
 				const verdict = document.getElementById("files-verdict");
 				if (verdict) {
@@ -1095,14 +1499,16 @@ export function FilesPage() {
 		// It opens where the click landed: a double click's second click must
 		// not mark it unseen. Its marks wait until a moment after it is in
 		// place, risen (a long file can take a while to close).
-		const key = keyOf(next.index);
+		const nextCard = cards.cardFor(next.index);
+		if (nextCard === undefined) return;
+		const key = keyOf(nextCard);
 		setMovedOn({ key, until: performance.now() + MOVE_ON_MAX_MS });
 		// The page scrolls there smoothly (smoothScroll.ts) as it rises.
 		openAlone(
-			next.index,
+			nextCard,
 			true,
 			async () => {
-				const section = sectionOf(next.index);
+				const section = sectionOf(nextCard);
 				if (section) await arrive(section);
 				const until = performance.now() + UNDO_ARM_MS;
 				setMovedOn((m) => (m?.key === key ? { key, until } : m));
@@ -1111,23 +1517,156 @@ export function FilesPage() {
 		);
 	};
 
-	// A thread's file:line link (landing.ts): open that file alone; its diff
-	// scrolls to the line and highlights it, or says the line isn't there.
-	// The params are dropped once read, so the same link works again.
-	// Rendered among the review's kept pages, not in the files route's
-	// outlet: its search as the address has it (strings, search.ts), read
-	// as the route reads it.
-	const raw = useSearch({ strict: false }) as Record<string, unknown>;
-	const search: FilesSearch = parseFilesSearch(raw);
+	// The since view's gone files (their reviewed work, gone since): shown
+	// after the tree's files, and searched there too.
+	const gone = useMemo(
+		() =>
+			sinceView.since !== null && sinceView.answer && data
+				? goneFiles(sinceView.answer, data)
+				: [],
+		[sinceView.since, sinceView.answer, data],
+	);
+	// The since view's answer, with its gone files, is still on its way.
+	const sinceWaiting = sinceWaits(sinceView);
+	// The open gone file, by path: its number is its place after the
+	// comparison's files, so another comparison (another base) gives the
+	// number to another gone file (CAR-515). Once that comparison's answer
+	// is in, the path's file is the one open (at its new number), or none
+	// if it's gone no more, or the answer failed; meanwhile the address
+	// keeps the path (openPath). The same file at the same number (a mark
+	// that starts a patch set of the snapshot, CAR-208) stays as it is.
+	// Set in render: no frame shows the file the number now names.
+	const [goneOpen, setGoneOpen] = useState<{
+		key: string | null;
+		path?: string;
+	}>({ key: null });
+	const openGoneAt =
+		openIndex === null || !data || data.files.some((f) => f.index === openIndex)
+			? undefined
+			: gone.find((g) => g.index === openIndex);
+	if (open !== goneOpen.key) {
+		setGoneOpen({ key: open, path: openGoneAt?.path });
+	} else if (
+		goneOpen.path !== undefined &&
+		openIndex !== null &&
+		!sinceWaiting &&
+		openGoneAt?.path !== goneOpen.path
+	) {
+		const now = gone.find((g) => g.path === goneOpen.path);
+		const nowCard = now ? cards.cardFor(now.index) : undefined;
+		const key = nowCard === undefined ? null : keyOf(nowCard);
+		setOpen(key);
+		setGoneOpen({ key, path: now?.path });
+	}
+	// A link (a thread's file:line, a copied address; landing.ts): open
+	// that file alone; its diff scrolls to the line and picks it, or says
+	// the line isn't there. Each navigation lands once, the first one this
+	// page sees included (a reload): keyed by the navigation, not by the
+	// params, so the same link followed again lands again, while the
+	// page's own writes (address.ts: the file opened, the lines picked, the
+	// comparison) never do. Rendered among the review's kept pages, not in
+	// the files route's outlet: its search as the address has it (strings,
+	// search.ts), read as the route reads it.
+	const router = useRouter();
+	// Each navigation as it comes (kept as pending, whatever the page
+	// writes next); it lands once the router has resolved where the
+	// address is now (`resolvedHref`), in step with the route's search the
+	// comparison reads: a link's comparison is the one shown when it
+	// lands, never the one it leaves.
+	const navigation = useRouterState({ select: latestNavigation });
 	const navigate = useNavigate();
 	const id = useReviewId();
-	const [landing, setLanding] = useState<Landing | null>(null);
+	// A link's landing, and the card that shows its line.
+	const [landing, setLanding] = useState<(Landing & { card?: CardId }) | null>(
+		null,
+	);
 	const landingSeq = useRef(0);
 	const landingClient = useQueryClient();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per landing.
+	// The navigation last seen on this route, and the one waiting to land
+	// (its search as it came): kept until the files are in, whatever the
+	// page writes meanwhile (a comparison's rewrite, say).
+	const seen = useRef<string | null>(null);
+	const landingNext = useRef<{
+		search: FilesSearch;
+		fromOutside: boolean;
+	} | null>(null);
+	const [pendingSeq, setPendingSeq] = useState(0);
+	// The file the navigation waiting to land names (its path), if any: the
+	// comments are read in its order meanwhile (CAR-566).
+	const [pendingPath, setPendingPath] = useState<string | undefined>();
+	// The navigation last landed (pendingSeq's): the address sync starts there.
+	const [landed, setLanded] = useState(0);
+	// Back or Forward onto one of the page's own entries (FilesAddress).
+	const [returned, setReturned] = useState(0);
+	// FilesAddress's sync, kept here: it unmounts while the files reload.
+	const addressSync = useRef(new AddressSync());
+	const addressFrom = useRef(0);
+	const addressState = useMemo(
+		() => ({ sync: addressSync, from: addressFrom }),
+		[],
+	);
+	// The navigation seen last, as state (FilesAddress waits for it).
+	const [seenNav, setSeenNav] = useState<string | null>(null);
 	useEffect(() => {
-		if (!active || !data || !search.path) return;
+		if (seen.current === navigation) return;
+		// The location the token came from (a link's), or for the page's
+		// own entry on a first mount (a reload) the one resolved now.
+		const at = navigationAt(navigation, router);
+		if (at.pathname.replace(/\/$/, "") !== `/r/${id}/files`) return;
+		const first = seen.current === null;
+		seen.current = navigation;
+		setSeenNav(navigation);
+		if (navigation === "own" && !first) return;
+		const search = parseFilesSearch(parseSearch(at.searchStr));
+		landingNext.current = {
+			search,
+			// A reload or Back onto the page's own entry: no unfolding the
+			// tree (the reader's folds stay); only a link from outside.
+			fromOutside: navigation !== "own",
+		};
+		setPendingPath(search.path);
+		setPendingSeq((n) => n + 1);
+	}, [navigation, router, id]);
+	useEffect(
+		() =>
+			router.history.subscribe(({ location, action }) => {
+				if (action.type === "PUSH" || action.type === "REPLACE") return;
+				const state = location.state as unknown;
+				if (navToken(state) === "own") setReturned((n) => n + 1);
+			}),
+		[router],
+	);
+	// While a navigation waits to land, each resolution of the router asks
+	// again (only then: the page's own writes re-render nothing here).
+	const [resolvedTick, setResolvedTick] = useState(0);
+	const waiting = landed !== pendingSeq;
+	useEffect(() => {
+		if (!waiting) return;
+		return router.subscribe("onResolved", () => setResolvedTick((n) => n + 1));
+	}, [router, waiting]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs per navigation.
+	useEffect(() => {
+		// Once the page shows (the artifacts in too): the tree it unfolds is there.
+		if (!active || !data || !artifacts.answered || landed === pendingSeq)
+			return;
+		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
+			return;
+		}
+		const { search, fromOutside } = landingNext.current ?? {
+			search: {},
+			fromOutside: false,
+		};
+		// Waiting for the since answer (a gone file?): nothing yet, so a
+		// thread's or agent's card isn't asked for twice.
+		const target = search.path
+			? landingTarget(data.files, gone, search, sinceWaiting)
+			: {};
+		if (target.wait) return;
+		landingNext.current = null;
+		setLanded(pendingSeq);
+		if (!search.path) return;
 		threadFocus.cancel();
+		stopMoveScroll();
 		// An agent conversation's link: its card opens once it shows.
 		if (search.conversation) {
 			// Its card: its review thread's for a conversation on one.
@@ -1143,40 +1682,84 @@ export function FilesPage() {
 			// A review thread's link (the since view's NotHereNote): its card opens.
 			threadFocus.request({ id: search.thread });
 		}
-		const file = landingFile(data.files, search);
+		// A since view's gone file (landingTarget): its body lands on the
+		// line as any file's does (CAR-515), or it opens at its top.
+		const { file, gone: goneFile } = target;
+		// The card that shows the line (the file's first without one); none:
+		// as a path not in this diff. A moved line's number counts on another
+		// commit, not this diff (landing.ts): the file's first card.
+		const landedIndex = file?.index ?? goneFile?.index;
+		const landedCard =
+			landedIndex === undefined
+				? undefined
+				: search.moved
+					? cards.cardFor(landedIndex)
+					: cards.cardFor(landedIndex, search.side, search.line);
 		landingSeq.current += 1;
 		setLanding({
 			...search,
-			index: file?.index ?? null,
+			index: landedCard === undefined ? null : (landedIndex ?? null),
+			card: landedCard,
 			seq: landingSeq.current,
 		});
+		// The pick goes to the link's line once it shows (DiffBody), if any.
+		setPicks(null);
+		// The comparison stays in the address, and the file and line it
+		// landed on (a moved line's number isn't this diff's); one-shot
+		// params go.
+		// A gone file's too (CAR-515): its path, and its line when nameable.
+		const landedPath = file?.path ?? goneFile?.path;
+		const address: Address =
+			landedPath === undefined
+				? {}
+				: search.moved || search.line === undefined
+					? { path: landedPath }
+					: { ...addressOf(search), path: landedPath };
 		void navigate({
 			to: "/r/$id/files",
 			params: { id },
-			// The comparison stays in the address; the landing goes.
-			search: (prev: FilesSearch) => {
-				const { ps, head, from } = prev;
-				return { ps, head, from };
-			},
+			search: (prev: FilesSearch) => withAddress(prev, address),
 			replace: true,
 			resetScroll: false,
+			state: ownState(),
 		});
+		if (landedCard === undefined) return;
+		if (goneFile) {
+			// With a line, its body scrolls there (DiffBody), as any file's.
+			if (search.line === undefined) openAlone(landedCard, false);
+			else openOnly(landedCard);
+			return;
+		}
 		if (!file) return;
-		setCurrent(file.index);
-		openInTree(file.index);
+		setCurrent(landedCard);
+		// The tree marks and unfolds a link's file; a reload's or Back's
+		// leaves the tree as the reader had it (folds, the file in view).
+		if (fromOutside) openInTree(landedCard);
 		anchor.current = null;
 		setAwaitingFinish(null);
-		setOpen(keyOf(file.index));
+		setOpen(keyOf(landedCard));
 	}, [
 		active,
 		data,
-		search.path,
-		search.line,
-		search.side,
-		search.moved,
-		search.conversation,
-		search.message,
+		artifacts.answered,
+		pendingSeq,
+		resolvedTick,
+		gone,
+		sinceWaiting,
 	]);
+	// The address names the file the reader opened (the owner: "it should
+	// point at the currently open file"), never the one scrolled into; with
+	// every file closed, none.
+	// An open gone file's path: while a new comparison's answer is on its
+	// way its number names nothing yet, and the address keeps its path (a
+	// reload then still opens it).
+	const openPath =
+		data && openIndex !== null
+			? (data.files.find((f) => f.index === openIndex)?.path ??
+				(sinceWaiting
+					? goneOpen.path
+					: gone.find((g) => g.index === openIndex)?.path))
+			: undefined;
 
 	// "Not in this diff" is about the link just followed: it goes after a
 	// while, or when the page is left.
@@ -1192,20 +1775,25 @@ export function FilesPage() {
 
 	// Find in PR: the bar, its search, and stepping through the hits. Typing
 	// only marks and counts; a step opens a closed file and scrolls.
-	// The since view's gone files (their reviewed work, gone since): shown
-	// after the tree's files, and searched there too.
-	const gone = useMemo(
-		() =>
-			sinceView.since !== null && sinceView.answer && data
-				? goneFiles(sinceView.answer, data)
-				: [],
-		[sinceView.since, sinceView.answer, data],
-	);
 	const gonePaths = useMemo(() => new Set(gone.map((f) => f.path)), [gone]);
+	const goneViews = useMemo(() => gone.map(goneFileView), [gone]);
 	const findFiles = useMemo(
-		() => (gone.length > 0 ? [...files, ...gone.map(goneFileView)] : files),
-		[files, gone],
+		() =>
+			artFiles.length > 0 || goneViews.length > 0
+				? [...artFiles, ...files, ...goneViews]
+				: files,
+		[artFiles, files, goneViews],
 	);
+	// Used in (CAR-382) searches the comparison this page shows.
+	usePublishUsedInSource({
+		// Pending until the since view's answer says which files are gone
+		// (a failed answer: on without them, as the page shows none).
+		revision: sinceWaiting ? undefined : data?.revision,
+		files: data?.files,
+		gone: goneViews,
+		from: sinceView.since ?? undefined,
+		onStale: refetchReview,
+	});
 	const find = useFind({
 		revision: data?.revision,
 		files: findFiles,
@@ -1214,27 +1802,40 @@ export function FilesPage() {
 		onStale: refetchReview,
 		// The since view searches what it shows: the interdiff.
 		from: sinceView.since ?? undefined,
+		artifactsRevision: artRevision,
 	});
 	// The first step after typing passes over a hit the reviewer already
 	// sees (painted current where they look, in the open file): on to the
 	// next. One in a closed file is gone to: its step opens the file.
 	const stepFind = (dir: 1 | -1) => {
 		threadFocus.cancel();
-		const hit = find.step(
-			dir,
-			(h) => h.index === openIndex && hitSeen(h, appHeader + barHeight),
-		);
+		stopMoveScroll();
+		// The card that shows a hit: a line's, or the file's first for a path.
+		const cardOfHit = (h: Hit) =>
+			h.side === "path" || h.side === "oldPath"
+				? cards.cardFor(h.index)
+				: cards.cardFor(h.index, h.side, h.line);
+		const hit = find.step(dir, (h) => {
+			const card = cardOfHit(h);
+			return (
+				card !== undefined &&
+				card === openCard &&
+				hitSeen(h, appHeader + barHeight, card)
+			);
+		});
 		if (!hit) return;
-		const isOpen = openIndex === hit.index;
+		const card = cardOfHit(hit);
+		if (card === undefined) return;
+		const isOpen = openCard === card;
 		if (hit.side === "path" || hit.side === "oldPath") {
-			if (isOpen) scrollTo(hit.index);
-			else select(hit.index);
+			if (isOpen) scrollTo(card);
+			else select(card);
 			return;
 		}
 		if (!isOpen) {
 			// As a pick: no move-on's file any more, the phone's sheet closes.
 			setMovedOn(null);
-			openOnly(hit.index);
+			openOnly(card);
 			if (sheetOpen) setSheetOpen(false);
 		}
 		find.stepInto(hit.index);
@@ -1320,22 +1921,33 @@ export function FilesPage() {
 		data?.revision,
 	);
 	const queryClient = useQueryClient();
+	// A link's file, before it lands (it waits on the artifacts, the router):
+	// its comments are read first already (CAR-566).
+	const landingPath = landed === pendingSeq ? undefined : pendingPath;
+	const prefetchOpen = useMemo(() => {
+		const linked =
+			landingPath === undefined
+				? undefined
+				: landingFile(files, { path: landingPath });
+		const index = linked?.index ?? openIndex;
+		if (index === null) return null;
+		const at = files.findIndex((f) => f.index === index);
+		return at === -1 ? null : at;
+	}, [files, landingPath, openIndex]);
 	const prefetch = useMemo(
 		() =>
 			data && threads
 				? filesPrefetchOrder(
 						files,
 						threads.threads,
-						openIndex === null
-							? null
-							: files.findIndex((f) => f.index === openIndex),
+						prefetchOpen,
 						(f) =>
 							queryClient.getQueryData(
 								hunksQuery(data.revision, f.index).queryKey,
 							) ?? null,
 					)
 				: [],
-		[data, files, threads, openIndex, queryClient],
+		[data, files, threads, prefetchOpen, queryClient],
 	);
 	usePrefetchComments(threads?.readId, prefetch);
 
@@ -1597,8 +2209,11 @@ export function FilesPage() {
 		// again when it hid the card's file.
 		const plan = focusPlan(row, focusWorld);
 		threadFocus.cancel();
+		stopMoveScroll();
 		if (plan.unhide) setEyesOnly(false);
-		if (plan.open !== null && plan.open !== openIndex) openOnly(plan.open);
+		// Its file's first card: a row knows its line, not its side.
+		const card = plan.open === null ? undefined : cards.cardFor(plan.open);
+		if (card !== undefined && card !== openCard) openOnly(card);
 		if (plan.request) {
 			threadFocus.request({ ...plan.request, scope: comparisonKey });
 		}
@@ -1626,8 +2241,8 @@ export function FilesPage() {
 		<FileTree
 			files={files}
 			unit={unit}
-			current={current}
-			onSelect={select}
+			current={current === null ? null : (cards.fileOf(current) ?? null)}
+			onSelect={selectFile}
 			threadsOf={(f) => threadsByPath.get(f.path) ?? NO_THREADS}
 			agentThreadsOf={(f) => agentThreadsByPath.get(f.path) ?? NO_AGENT_THREADS}
 			agentUnreadOf={(f) => agentUnreadPaths.has(f.path)}
@@ -1640,6 +2255,15 @@ export function FilesPage() {
 			eyesFrom={sinceView.from ?? undefined}
 			filter={byFile ? { on: eyesOnly, onChange: setEyesOnly } : undefined}
 			find={findMarks ? find.tree : undefined}
+			artifacts={
+				artifacts.answered
+					? {
+							files: artFiles,
+							pending: artifacts.pending && artifacts.had,
+							failed: artifacts.error?.message ?? null,
+						}
+					: undefined
+			}
 			tabs={{
 				tab: sidebar.tab,
 				onTab: (tab: SidebarTab) => setSidebar({ tab }),
@@ -1710,7 +2334,7 @@ export function FilesPage() {
 		[units, ignoreWs],
 	);
 	/** The since view: whether marks finish a file, by its units (unitsFinish). */
-	const unitsFinishOf = (index: number, path: string) =>
+	const unitsFinishOf = (card: CardId, index: number, path: string) =>
 		sinceAnswer && data
 			? (changes: readonly StateChange[]) =>
 					unitsFinish(sinceAnswer, data, index, path, changes, ignoreWs)
@@ -1725,7 +2349,8 @@ export function FilesPage() {
 						setAwaitingFinish(
 							marksMore(data, changes)
 								? {
-										key: keyOf(index),
+										key: keyOf(card),
+										card,
 										index,
 										path,
 										since,
@@ -1746,34 +2371,65 @@ export function FilesPage() {
 	// in the unit (the since view: the bar's own units, countedUnits, so
 	// it agrees with the bar's count); a spinner while the engine
 	// computes; nothing in a plain full diff (no comparison asked).
+	// Never 0 while a change without lines is to read (shownToRead).
+	const toReadAnswer = sinceView.answer;
 	const toRead = !sinceView.asked
 		? undefined
-		: byFile && data && sinceView.answer
+		: byFile && data && toReadAnswer
 			? sinceView.since !== null
-				? toReadCount(sinceCounted.units, unit)
-				: toReadClusters(sinceView.answer, data, unit, ignoreWs)
+				? shownToRead((u) => toReadCount(sinceCounted.units, u), unit)
+				: shownToRead(
+						(u) => toReadClusters(toReadAnswer, data, u, ignoreWs),
+						unit,
+					)
 			: sinceView.error
 				? undefined
 				: null;
-	const viewProgress = useMemo(
+	// The artifacts' part of the bar (CAR-438: one bar counts both, the
+	// owner, 2026-12-09): its files with something to read, counted as
+	// the PR's are (Ignore whitespace too). Carried marks count unreviewed.
+	const artCounted = useMemo(() => {
+		if (!artView) return null;
+		const counting = artView.files.filter((f) => f.clusters.length > 0);
+		return ignoreWs
+			? countedProgress(counting)
+			: { progress: artView.progress, leftOut: 0 };
+	}, [artView, ignoreWs]);
+	const artTotal = artCounted?.progress.clusters.total ?? 0;
+	const filesProgress = useMemo(
 		() =>
 			sinceAnswer
 				? sinceProgress(sinceCounted.units)
 				: (counted?.progress ?? data?.progress ?? null),
 		[sinceAnswer, sinceCounted, data, counted],
 	);
-	const whitespaceLeftOut = sinceAnswer
-		? sinceCounted.leftOut
-		: counted?.leftOut;
+	const viewProgress = useMemo(
+		() =>
+			filesProgress && artCounted
+				? addProgress(filesProgress, artCounted.progress)
+				: filesProgress,
+		[filesProgress, artCounted],
+	);
+	const filesLeftOut = sinceAnswer ? sinceCounted.leftOut : counted?.leftOut;
+	const whitespaceLeftOut =
+		filesLeftOut === undefined && !artCounted?.leftOut
+			? undefined
+			: (filesLeftOut ?? 0) + (artCounted?.leftOut ?? 0);
 	// The since view never shows the full diff's numbers: its own empty
 	// state, or its failure.
-	const progressInstead =
-		since === null
+	// Artifacts that couldn't be read: never counts that leave them out
+	// (principle 2), nor "nothing to read".
+	const progressInstead = artifacts.error
+		? ("failed" as const)
+		: since === null
 			? // Ignore whitespace on, and nothing but whitespace-only clusters.
-				counted && counted.progress.clusters.total === 0 && counted.leftOut > 0
+				counted &&
+				counted.progress.clusters.total === 0 &&
+				counted.leftOut > 0 &&
+				artTotal === 0
 				? ("empty" as const)
 				: undefined
-			: sinceAnswer && sinceCounted.units.length === 0
+			: sinceAnswer && sinceCounted.units.length === 0 && artTotal === 0
 				? ("empty" as const)
 				: sinceView.error
 					? ("failed" as const)
@@ -1809,7 +2465,7 @@ export function FilesPage() {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: finished is this render's.
 	useEffect(() => {
 		if (!awaitingFinish || sinceView.pending) return;
-		const { key, index, path, before, changes } = awaitingFinish;
+		const { key, card, index, path, before, changes } = awaitingFinish;
 		const saving = [...pending.values()].some((p) => p.path === path);
 		if (
 			sinceAnswer &&
@@ -1833,10 +2489,10 @@ export function FilesPage() {
 			return;
 		}
 		// The clicked control is gone; keep focus in the header.
-		headerOf(index)
+		headerOf(card)
 			?.querySelector<HTMLElement>("button[aria-expanded]")
 			?.focus({ preventScroll: true });
-		finished(index);
+		finished(card);
 	}, [
 		awaitingFinish,
 		sinceView.pending,
@@ -1846,7 +2502,9 @@ export function FilesPage() {
 		pending,
 		since,
 	]);
-	const progressPending = since !== null && sinceView.pending;
+	// The artifacts' answer on its way counts too: a busy bar, never counts without them.
+	const progressPending =
+		(since !== null && sinceView.pending) || artifacts.pending;
 	// The connector of the comparison on screen counts what is left here,
 	// as this view's bar does: the since view its units, the full diff
 	// (a viewed head against the latest patch set) its clusters (CAR-266).
@@ -1869,11 +2527,14 @@ export function FilesPage() {
 	// The full diff has nothing unreviewed left (the since view's "nothing
 	// to read" is then a done, else only "nothing changed here").
 	const fullDone =
-		data?.files.every((f) =>
+		(data?.files.every((f) =>
 			f.clusters.every((c) => c.state !== "unreviewed"),
-		) ?? false;
+		) ??
+			false) &&
+		artFiles.every((f) => f.clusters.every((c) => c.state !== "unreviewed"));
 	const emptySince =
 		since !== null &&
+		artTotal === 0 &&
 		sinceView.answer &&
 		byFile &&
 		data &&
@@ -1882,7 +2543,7 @@ export function FilesPage() {
 			byFile,
 			sinceCounted.leftOut > 0 ? sinceCounted.units : undefined,
 		)
-			? `Nothing to read since PS${since} · ${carriedCount(data)} carried`
+			? `Nothing to read since PS${since}`
 			: null;
 
 	const notInComparison = (
@@ -1939,16 +2600,31 @@ export function FilesPage() {
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
 									<h2 className="sr-only">Files changed</h2>
-									{/* The graph needs the session alone: it never waits for the diff. */}
-									{session && (
-										<PatchsetGraph
-											session={session}
-											comparison={comparison}
-											live={live}
-										/>
-									)}
+									{/* The graph needs the session alone: it never waits for the diff.
+									    Its frame holds its place until then (CAR-600). */}
+									{sessionRead.isPending && <PatchsetGraphLoading />}
+									{session &&
+										(session.preset ? (
+											// A preset's stamp beside the graph (CAR-334).
+											<div className="flex items-start gap-1">
+												<div className="min-w-0 flex-1">
+													<PatchsetGraph
+														session={session}
+														comparison={pickedComparison}
+														live={live}
+													/>
+												</div>
+												<PresetStamp session={session} />
+											</div>
+										) : (
+											<PatchsetGraph
+												session={session}
+												comparison={pickedComparison}
+												live={live}
+											/>
+										))}
 									{(review.isPending || (served && !servedRaw)) && (
-										<FilesSkeleton />
+										<FilesSkeleton first={!shownOnce.current} />
 									)}
 									{review.isError && <ErrorMessage error={review.error} />}
 									{data && (
@@ -1988,48 +2664,79 @@ export function FilesPage() {
 												onUnitChange={setUnit}
 												toRead={toRead}
 												note={
-													readOnlyOf !== null && (
+													earlierReview !== null ? (
 														<p
 															data-testid="read-only-note"
 															className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
 														>
-															<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
-																{(trigger) => (
-																	<span
-																		{...trigger}
-																		// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-																		tabIndex={0}
-																		className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
-																	>
-																		PS{readOnlyOf} · as reviewed · read-only
-																	</span>
-																)}
-															</Tooltip>
-															<button
-																type="button"
-																onClick={() =>
-																	latest !== null &&
-																	comparison.setViewing({
-																		kind: "patchset",
-																		number: latest,
-																	})
-																}
-																className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
-															>
-																Back to PS{latest}
-															</button>
+															<span className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint">
+																Earlier review · read-only
+															</span>
+															{earlierReview.current && (
+																<a
+																	href={currentReviewHref(
+																		earlierReview.current,
+																	)}
+																	className="inline-flex min-h-10 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Current review
+																</a>
+															)}
 														</p>
+													) : (
+														readOnlyOf !== null && (
+															<p
+																data-testid="read-only-note"
+																className="mt-1 flex min-h-8 flex-wrap items-center gap-2 text-xs"
+															>
+																<Tooltip content="An earlier patch set, exactly as you reviewed it: marks are locked, replies still send">
+																	{(trigger) => (
+																		<span
+																			{...trigger}
+																			// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+																			tabIndex={0}
+																			className="inline-flex h-5 items-center rounded-full border border-faint px-2 text-[11px] whitespace-nowrap text-faint focus-visible:outline-2 focus-visible:outline-accent"
+																		>
+																			PS{readOnlyOf} · as reviewed · read-only
+																		</span>
+																	)}
+																</Tooltip>
+																<button
+																	type="button"
+																	onClick={() =>
+																		latest !== null &&
+																		pickedComparison.setViewing({
+																			kind: "patchset",
+																			number: latest,
+																		})
+																	}
+																	className="inline-flex min-h-8 items-center rounded-md px-2 font-medium text-link underline hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent"
+																>
+																	Back to PS{latest}
+																</button>
+															</p>
+														)
 													)
 												}
 											>
 												{/* Every count and bubble waits on them (principle 8). Its
 							    place is kept, so the bar moves nothing when it goes. */}
+												{artView && !progressPending && (
+													<InconclusiveCount
+														count={artView.inconclusive[unit]}
+														unit={unit}
+													/>
+												)}
 												<span className="flex h-4 w-4 shrink-0 items-center">
 													{threadsLoading && (
 														<Spinner label="Loading comments" />
 													)}
 												</span>
 											</ProgressBar>
+											{/* The preset's banner, as on the Overview (CAR-334). */}
+											<PresetBanner className="mt-3" />
+											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
+											<MergeBlock page="files" className="mt-3" />
 											{stale && (
 												<p
 													role="status"
@@ -2103,13 +2810,21 @@ export function FilesPage() {
 													)}
 												</p>
 											)}
-											{data.files.length === 0 && gone.length === 0 ? (
+											{artifactsWait ? (
+												// The artifacts come first in the list: a review with some
+												// waits for them, so they never push the files down, and
+												// never reads "no files" meanwhile (CAR-600).
+												<FilesListLoading />
+											) : data.files.length === 0 &&
+												gone.length === 0 &&
+												artFiles.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
 														<SkullGlyph className="mr-1.5" />
 														This PR changes no files.
 													</p>
-													{notInComparison}
+													{/* Room for the placing spinner, laid over its gap. */}
+													<div className="mt-3">{notInComparison}</div>
 													<FilesVerdict
 														threads={allThreads}
 														settled={firstOpenSettled}
@@ -2131,104 +2846,186 @@ export function FilesPage() {
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
-														{files.map((file) => (
-															<FileDiff
-																// A new snapshot can reuse an index for another file.
-																key={`${data.revision}:${file.index}`}
-																file={file}
-																revision={data.revision}
-																unit={unit}
-																files={data.files}
-																expanded={open === keyOf(file.index)}
-																onExpandedChange={(expanded, auto) =>
-																	toggleFile(file.index, expanded, auto)
-																}
-																onFinished={() => finished(file.index)}
-																unitsFinish={unitsFinishOf(
-																	file.index,
-																	file.path,
+														{artSections && (
+															<>
+																<h3
+																	data-testid="artifacts-heading"
+																	className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																>
+																	<FiligreeLabel label="Review Artifacts" />
+																</h3>
+																{advancedOn && artView?.writable && (
+																	<UploadButton />
 																)}
-																ignoreMarksUntil={
-																	movedOn?.key === keyOf(file.index)
-																		? movedOn.until
-																		: undefined
-																}
-																otherOpen={
-																	openIndex !== null && openIndex !== file.index
-																}
-																landing={
-																	landing?.index === file.index
-																		? landing
-																		: undefined
-																}
-																threads={threads}
-																threadsLoading={threadsLoading}
-																headSure={headSure}
-																since={since ?? undefined}
-																sinceInfo={sinceInfoOf(
-																	file.index,
-																	file.clusters.filter((c) => c.carried).length,
+																{artifacts.error && (
+																	<ErrorMessage error={artifacts.error} />
 																)}
-																sincePending={sinceView.pending}
-																sinceFailed={sinceView.error !== null}
-																sinceInterdiff={sinceAnswer?.interdiff}
-																sinceMarks={data.sinceMarks}
-																sincePieces={piecesByFile.get(file.index)}
-																counted={
-																	// The since view counts its units: none here is
-																	// nothing to read, never the snapshot's numbers.
-																	sinceAnswer
-																		? unitsFile(
-																				file,
-																				unitsByFile.get(file.index)?.units ??
-																					[],
-																			)
-																		: undefined
-																}
-																countedLeftOut={
-																	sinceAnswer
-																		? (unitsByFile.get(file.index)?.leftOut ??
-																			0)
-																		: undefined
-																}
-																readOnly={readOnly}
-																pathFind={find.pathOf(file.index)}
-																find={find.diffOf(file.index)}
-															/>
-														))}
+																{/* No threads on an artifact (source.tsx), its marks its own. */}
+																<ReviewSourceProvider value={ARTIFACTS_SOURCE}>
+																	{artFiles.map((file) => {
+																		const card = cards.cardFor(file.index);
+																		if (card === undefined) return null;
+																		return (
+																			<FileDiff
+																				key={`${artView?.revision}:${card}`}
+																				file={file}
+																				card={card}
+																				revision={artView?.revision ?? ""}
+																				unit={unit}
+																				expanded={open === keyOf(card)}
+																				onExpandedChange={(expanded, auto) =>
+																					toggleFile(card, expanded, auto)
+																				}
+																				onFinished={() => finished(card)}
+																				ignoreMarksUntil={
+																					movedOn?.key === keyOf(card)
+																						? movedOn.until
+																						: undefined
+																				}
+																				otherOpen={
+																					openCard !== null && openCard !== card
+																				}
+																				readOnly={
+																					readOnly ||
+																					!artView?.writable ||
+																					file.artifact.unreadable
+																				}
+																				pathFind={find.pathOf(file.index)}
+																				find={find.diffOf(file.index)}
+																				extra={<ArtifactIcons file={file} />}
+																				notes={(sideBySide) => (
+																					<ArtifactOutdatedNotes
+																						file={file}
+																						sideBySide={sideBySide}
+																					/>
+																				)}
+																			/>
+																		);
+																	})}
+																</ReviewSourceProvider>
+																{files.length > 0 && (
+																	<h3
+																		data-testid="files-divider"
+																		className="pt-1 text-xs font-semibold tracking-[0.18em] text-label uppercase"
+																	>
+																		<FiligreeLabel label="Files" />
+																	</h3>
+																)}
+															</>
+														)}
+														{files.map((file) => {
+															const card = cards.cardFor(file.index);
+															if (card === undefined) return null;
+															return (
+																<FileDiff
+																	// A new snapshot can reuse an index for another file.
+																	key={`${data.revision}:${card}`}
+																	file={file}
+																	card={card}
+																	revision={data.revision}
+																	unit={unit}
+																	files={data.files}
+																	expanded={open === keyOf(card)}
+																	onExpandedChange={(expanded, auto) =>
+																		toggleFile(card, expanded, auto)
+																	}
+																	onFinished={() => finished(card)}
+																	unitsFinish={unitsFinishOf(
+																		card,
+																		file.index,
+																		file.path,
+																	)}
+																	ignoreMarksUntil={
+																		movedOn?.key === keyOf(card)
+																			? movedOn.until
+																			: undefined
+																	}
+																	otherOpen={
+																		openCard !== null && openCard !== card
+																	}
+																	landing={
+																		landing?.card === card ? landing : undefined
+																	}
+																	threads={threads}
+																	threadsLoading={threadsLoading}
+																	headSure={headSure}
+																	since={since ?? undefined}
+																	sinceInfo={sinceInfoOf(
+																		file.index,
+																		file.clusters.filter((c) => c.carried)
+																			.length,
+																	)}
+																	sincePending={sinceView.pending}
+																	carriesWait={carriesWait}
+																	sinceFailed={sinceView.error !== null}
+																	sinceInterdiff={sinceAnswer?.interdiff}
+																	sinceMarks={data.sinceMarks}
+																	sincePieces={piecesByFile.get(file.index)}
+																	counted={
+																		// The since view counts its units: none here is
+																		// nothing to read, never the snapshot's numbers.
+																		sinceAnswer
+																			? unitsFile(
+																					file,
+																					unitsByFile.get(file.index)?.units ??
+																						[],
+																				)
+																			: undefined
+																	}
+																	countedLeftOut={
+																		sinceAnswer
+																			? (unitsByFile.get(file.index)?.leftOut ??
+																				0)
+																			: undefined
+																	}
+																	readOnly={readOnly}
+																	pathFind={find.pathOf(file.index)}
+																	find={find.diffOf(file.index)}
+																/>
+															);
+														})}
 														{/* Files only the compared patch set had something reviewed in: their gone clusters. */}
-														{gone.map((file) => (
-															<GoneFile
-																key={`${data.revision}:gone:${file.index}`}
-																index={file.index}
-																path={file.path}
-																revision={data.revision}
-																since={since as number}
-																info={byFile?.get(file.index)}
-																sinceMarks={data.sinceMarks}
-																pieces={file.pieces}
-																readOnly={readOnly}
-																files={data.files}
-																expanded={open === keyOf(file.index)}
-																onExpandedChange={(expanded) =>
-																	toggleFile(file.index, expanded)
-																}
-																pathFind={find.pathOf(file.index)}
-																find={find.diffOf(file.index)}
-																onFinished={() => finished(file.index)}
-																unitsFinish={unitsFinishOf(
-																	file.index,
-																	file.path,
-																)}
-																ignoreMarksUntil={
-																	movedOn?.key === keyOf(file.index)
-																		? movedOn.until
-																		: undefined
-																}
-																threads={threads}
-																headSure={headSure}
-															/>
-														))}
+														{gone.map((file) => {
+															const card = cards.cardFor(file.index);
+															if (card === undefined) return null;
+															return (
+																<GoneFile
+																	key={`${data.revision}:gone:${card}`}
+																	index={file.index}
+																	card={card}
+																	landing={
+																		landing?.card === card ? landing : undefined
+																	}
+																	path={file.path}
+																	revision={data.revision}
+																	since={since as number}
+																	info={byFile?.get(file.index)}
+																	sinceMarks={data.sinceMarks}
+																	pieces={file.pieces}
+																	readOnly={readOnly}
+																	files={data.files}
+																	expanded={open === keyOf(card)}
+																	onExpandedChange={(expanded) =>
+																		toggleFile(card, expanded)
+																	}
+																	pathFind={find.pathOf(file.index)}
+																	find={find.diffOf(file.index)}
+																	onFinished={() => finished(card)}
+																	unitsFinish={unitsFinishOf(
+																		card,
+																		file.index,
+																		file.path,
+																	)}
+																	ignoreMarksUntil={
+																		movedOn?.key === keyOf(card)
+																			? movedOn.until
+																			: undefined
+																	}
+																	threads={threads}
+																	headSure={headSure}
+																/>
+															);
+														})}
 														{/* Threads whose file isn't in this comparison at all. */}
 														{notInComparison}
 														{/* After the last file: the verdict (the padding above keeps it clear of the Files button). */}
@@ -2241,12 +3038,24 @@ export function FilesPage() {
 												</div>
 											)}
 											{active && <MoveBar />}
+											<LayoutToast />
+											<FilesAddress
+												active={active}
+												landed={landed}
+												holding={landed !== pendingSeq}
+												returned={returned}
+												seenNav={seenNav}
+												state={addressState}
+												current={openPath}
+											/>
 											<SelectionBar
 												files={data.files}
 												gonePaths={gonePaths}
 												commit={agentHead}
 												headSure={headSure}
 												readOnly={readOnly}
+												revision={data.revision}
+												since={since !== null}
 												earlier={
 													since === null
 														? undefined
@@ -2254,17 +3063,20 @@ export function FilesPage() {
 																?.head
 												}
 											/>
-											{!wide && (data.files.length > 0 || gone.length > 0) && (
-												<>
-													<FilesFab onOpen={openSheet} />
-													<FilesSheet
-														open={sheetOpen}
-														onClose={() => setSheetOpen(false)}
-													>
-														{tree}
-													</FilesSheet>
-												</>
-											)}
+											{!wide &&
+												(data.files.length > 0 ||
+													gone.length > 0 ||
+													artFiles.length > 0) && (
+													<>
+														<FilesFab onOpen={openSheet} />
+														<FilesSheet
+															open={sheetOpen}
+															onClose={() => setSheetOpen(false)}
+														>
+															{tree}
+														</FilesSheet>
+													</>
+												)}
 										</>
 									)}
 								</section>

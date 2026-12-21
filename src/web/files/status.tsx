@@ -1,4 +1,3 @@
-import { StackIcon } from "@primer/octicons-react";
 import type { ReactNode } from "react";
 import type { FileView } from "../../shared/types";
 
@@ -23,13 +22,6 @@ export function crossOffReasons(file: FileView): string[] {
 	);
 	return [...new Set(reasons)];
 }
-
-const ICON: Record<FileProgress, { glyph: string; className: string }> = {
-	"not started": { glyph: "○", className: "text-unreviewed" },
-	"partly done": { glyph: "◐", className: "text-warn" },
-	done: { glyph: "✓", className: "text-ok" },
-	"crossed off": { glyph: "⊘", className: "text-done" },
-};
 
 /** Mouse handlers a decorative piece forwards to the header's one tooltip. */
 export interface HoverProps {
@@ -67,34 +59,8 @@ function NamedGlyph(props: {
 	);
 }
 
-export function StatusIcon({
-	file,
-	hover,
-}: {
-	file: FileView;
-	hover?: HoverProps;
-}) {
-	const progress = fileProgress(file);
-	const icon = ICON[progress];
-	return (
-		<NamedGlyph
-			label={progress}
-			hover={hover}
-			className={`inline-block w-4 shrink-0 text-center ${icon.className}`}
-		>
-			{icon.glyph}
-		</NamedGlyph>
-	);
-}
-
 /** What a change count reads: a file's, or a folder's sums. */
-export type Changes = Pick<FileView, "additions" | "deletions" | "clusters">;
-
-/** "2 clusters". */
-export function clusterCount(file: Changes): string {
-	const n = file.clusters.length;
-	return `${n} ${n === 1 ? "cluster" : "clusters"}`;
-}
+export type Changes = Pick<FileView, "additions" | "deletions">;
 
 /** "12 lines added, 3 deleted". */
 export function lineCount(file: Changes): string {
@@ -103,8 +69,8 @@ export function lineCount(file: Changes): string {
 }
 
 /**
- * How much the file changes, whatever the unit: "+X −Y" in lines and the
- * cluster count. The unit only switches progress, never these.
+ * How much the file changes, whatever the unit: "+X −Y" in lines (no
+ * cluster count, CAR-532). The unit only switches progress, never these.
  */
 export function ChangeCount({
 	file,
@@ -121,14 +87,6 @@ export function ChangeCount({
 			<NamedGlyph label={lineCount(file)} hover={hover} className="shrink-0">
 				<span className="text-ok">+{file.additions}</span>{" "}
 				<span className="text-bad">−{file.deletions}</span>
-			</NamedGlyph>
-			<NamedGlyph
-				label={clusterCount(file)}
-				hover={hover}
-				className="inline-flex shrink-0 items-center gap-0.5 text-muted"
-			>
-				{file.clusters.length}
-				<StackIcon size={12} className="text-faint" />
 			</NamedGlyph>
 		</span>
 	);

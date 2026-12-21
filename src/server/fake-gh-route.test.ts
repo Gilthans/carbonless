@@ -62,7 +62,16 @@ const FORMS: [string, string[], string[] | "none"][] = [
 	],
 	[
 		"repo clone",
-		["repo", "clone", REPO, "/c/widget.git", "--", "--bare", "--quiet"],
+		[
+			"repo",
+			"clone",
+			REPO,
+			"/c/widget.git",
+			"--no-upstream",
+			"--",
+			"--bare",
+			"--progress",
+		],
 		[REPO],
 	],
 	["pr view", ["pr", "view", "7", "-R", REPO, "--json", "title"], [REPO]],
@@ -345,6 +354,22 @@ const FORMS: [string, string[], string[] | "none"][] = [
 			number: "7",
 		}),
 		[REPO],
+	],
+	[
+		"GraphQL the merge banner's read",
+		graphql(
+			"query PrMergeFacts($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }",
+			{ ...R, number: "7" },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL a merge write, by node id",
+		graphql(
+			"mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) { mergePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }",
+			{ id: "PR_fake_7", head: "0".repeat(40), method: "MERGE" },
+		),
+		"none",
 	],
 	[
 		"GraphQL the description",

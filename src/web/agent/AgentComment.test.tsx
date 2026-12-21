@@ -104,10 +104,14 @@ function show(
 	text: string,
 	thread: AgentThread = lineThread(),
 	msg: AgentMessage = thread.messages[0] ?? message(),
+	/** The page's client (a box mounted again on the same page); a new page's by default. */
+	page?: QueryClient,
 ) {
-	const client = new QueryClient({
-		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-	});
+	const client =
+		page ??
+		new QueryClient({
+			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+		});
 	client.setQueryData(overviewQuery.queryKey, {
 		readId: "r1",
 		writes: "on",
@@ -231,7 +235,7 @@ describe("AgentComment: the box", () => {
 });
 
 describe("AgentComment: posting", () => {
-	it("posts the box's text as a new thread on the conversation's lines, as a retry under the block's id; then Posted with a link", async () => {
+	it("posts the box's text as a new thread on the conversation's lines under the block's id, a first press no retry (CAR-550); then Posted with a link", async () => {
 		const user = userEvent.setup();
 		answer = async (_m, path, body) =>
 			path.endsWith("/threads")
@@ -263,7 +267,7 @@ describe("AgentComment: posting", () => {
 		expect(post.body).toMatchObject({
 			clientId: CLIENT_ID,
 			body: "Why one retry? Really?",
-			retry: true,
+			retry: false,
 			path: "src/x.ts",
 			commit: HEAD,
 			subject: "line",
@@ -338,6 +342,16 @@ describe("AgentComment: posting", () => {
 		show("Why?");
 		await act(async () => {});
 		expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		// Refused, it isn't on GitHub: pressed again, a first press (CAR-550).
+		answer = async (_m, path) =>
+			path.endsWith("/threads")
+				? json(newThreadAnswer("Why?"))
+				: json({ error: "down" }, 500);
+		await user.click(button());
+		await screen.findByText("Posted");
+		expect(calls.find((c) => c.path.endsWith("/threads"))?.body).toMatchObject({
+			retry: false,
+		});
 	});
 
 	it("a lost record: after a reload the box shows Posted from what the browser kept, and the record is written then; nothing posts again", async () => {
@@ -370,7 +384,7 @@ describe("AgentComment: posting", () => {
 		);
 	});
 
-	it("a second press on another device (nothing kept) goes as a retry under the same id (the server finds it: never twice)", async () => {
+	it("a second press on another device (nothing kept) goes under the same id, a first press there (the server answers the id it posted: never twice)", async () => {
 		const user = userEvent.setup();
 		answer = async (_m, path) =>
 			path.endsWith("/threads")
@@ -389,7 +403,7 @@ describe("AgentComment: posting", () => {
 		const posts = calls.filter((c) => c.path.endsWith("/threads"));
 		expect(posts).toHaveLength(2);
 		for (const p of posts) {
-			expect(p.body).toMatchObject({ clientId: CLIENT_ID, retry: true });
+			expect(p.body).toMatchObject({ clientId: CLIENT_ID, retry: false });
 		}
 	});
 
@@ -414,6 +428,85 @@ describe("AgentComment: posting", () => {
 		const posts = calls.filter((c) => c.path.endsWith("/threads"));
 		expect(posts).toHaveLength(1);
 		expect(posts[0]?.body).toMatchObject({ body: "Why?!", retry: true });
+	});
+
+	it("a press again after one in doubt on this page goes as a retry, as it was sent (CAR-550)", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (_m, path) => {
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) return json({ error: "unreachable" }, 502);
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		const sent = posts.map(
+			(p) => p.body as { retry: boolean; attemptedAt: string },
+		);
+		expect(sent.map((b) => b.retry)).toEqual([false, true]);
+		expect(sent[1]?.attemptedAt).toBe(sent[0]?.attemptedAt);
+	});
+
+	it("posted (pending, CAR-603) but its thread not found by its marker: in doubt, never refused, and the next press goes as a retry", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (m, path) => {
+			if (m === "GET" && path.includes("/threads/started/")) {
+				return json({ answer: null });
+			}
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) {
+				return json({
+					...newThreadAnswer("Why?"),
+					thread: { id: `posted:${CLIENT_ID}`, path: "src/x.ts" },
+					pending: true,
+				});
+			}
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		expect(posts.map((p) => (p.body as { retry: boolean }).retry)).toEqual([
+			false,
+			true,
+		]);
+	});
+
+	it("a 2xx whose body isn't a thread: GitHub has it, so the press stays in doubt and the next goes as a retry (CAR-550)", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (_m, path) => {
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) return new Response("not json", { status: 200 });
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		expect(posts.map((p) => (p.body as { retry: boolean }).retry)).toEqual([
+			false,
+			true,
+		]);
 	});
 
 	it("a conversation on a GitHub thread replies to it, with the comments known when the agent wrote", async () => {
@@ -956,6 +1049,7 @@ describe("AgentComment: kept in the browser", () => {
 				sending: {
 					attemptedAt: "2026-11-16T10:02:00.000Z",
 					body: "Sent before",
+					known: ["PRRC_1"],
 				},
 			}),
 		);
@@ -972,9 +1066,154 @@ describe("AgentComment: kept in the browser", () => {
 			}),
 		);
 		expect(box()).toHaveProperty("value", "Sent before");
-		expect(screen.getByRole("alert").textContent).toMatch(/may have landed/i);
+		// It can't be pressed here: no "press again".
+		expect(screen.getByRole("alert").textContent).toBe("May have landed");
 		expect(button()).toHaveAccessibleDescription(THREAD_GONE);
 		expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		// A reply's press is resent where it can post: not looked for here.
+		expect(calls.filter((c) => c.path.includes("/threads/started/"))).toEqual(
+			[],
+		);
+	});
+
+	describe("a new comment's press an earlier page left, where the block can't post (its lines gone; CAR-502)", () => {
+		const off = lineThread({
+			anchor: {
+				subject: "line",
+				path: "src/x.ts",
+				commit: OLD,
+				side: "RIGHT",
+				line: 44,
+				startSide: "RIGHT",
+				startLine: 41,
+			},
+		});
+		const LOOKUP = `/threads/started/${encodeURIComponent(CLIENT_ID)}`;
+		const lookups = () => calls.filter((c) => c.path.endsWith(LOOKUP));
+		beforeEach(() => {
+			// The lines are gone where it is viewed: the box can't post.
+			placements = async () =>
+				json({
+					revision: "r",
+					threads: [
+						{
+							id: T,
+							placement: {
+								kind: "unplaced",
+								fate: "deleted",
+								path: "src/x.ts",
+								nearest: null,
+							},
+						},
+					],
+				} satisfies AgentPlacementsAnswer);
+			localStorage.setItem(
+				KEY,
+				JSON.stringify({
+					sending: {
+						attemptedAt: "2026-11-16T10:02:00.000Z",
+						body: "Sent before",
+					},
+				}),
+			);
+		});
+
+		/** Whether a "may have landed" alert ever showed from now on (a flash too). */
+		function watchAlerts(): () => boolean {
+			let seen = !!document.querySelector('[role="alert"]');
+			const o = new MutationObserver(() => {
+				if (document.querySelector('[role="alert"]')) seen = true;
+			});
+			o.observe(document.body, { childList: true, subtree: true });
+			return () => {
+				o.disconnect();
+				return seen;
+			};
+		}
+
+		it("is looked for on GitHub, a spinner from the first paint, never an alert nor the box's plain state; a box mounted again waits on the same lookup; found, Posted and recorded, nothing posted", async () => {
+			let found: (r: Response) => void = () => {};
+			answer = (method, path) => {
+				if (method === "GET" && path.endsWith(LOOKUP)) {
+					return new Promise((r) => {
+						found = r;
+					});
+				}
+				return Promise.resolve(json(off));
+			};
+			const alerted = watchAlerts();
+			const { client } = show("x", off);
+			// The first paint: placing, a spinner, no alert.
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			expect(screen.queryByRole("alert")).toBeNull();
+			await vi.waitFor(() => expect(lookups()).toHaveLength(1));
+			const group = screen.getByRole("group", { name: SUGGESTED });
+			expect(group.getAttribute("aria-busy")).toBe("true");
+			expect(screen.queryByText("Posted")).toBeNull();
+			// Mounted again on the page while it is out: still on its way,
+			// asked once.
+			cleanup();
+			show("x", off, off.messages[0], client);
+			expect(
+				screen
+					.getByRole("group", { name: SUGGESTED })
+					.getAttribute("aria-busy"),
+			).toBe("true");
+			await act(async () => {});
+			expect(lookups()).toHaveLength(1);
+			expect(alerted()).toBe(false);
+			await act(async () =>
+				found(json({ answer: newThreadAnswer("Sent before") })),
+			);
+			await screen.findByText("Posted");
+			const record = calls.find((c) => c.path.endsWith("/posted"));
+			expect(record?.body).toMatchObject({
+				block: 0,
+				text: "Sent before",
+				github: { thread: "PRRT_9", comment: "PRRC_9" },
+			});
+			expect(
+				calls.filter((c) => c.method === "POST" && c.path.endsWith("/threads")),
+			).toEqual([]);
+			await vi.waitFor(() => expect(localStorage.getItem(KEY)).toBeNull());
+			// Once per page.
+			expect(lookups()).toHaveLength(1);
+		});
+
+		it("GitHub has none: the press didn't land, the box is back as before it", async () => {
+			answer = async (method, path) =>
+				method === "GET" && path.endsWith(LOOKUP)
+					? json({ answer: null })
+					: json({ error: "no" }, 500);
+			show("x", off);
+			await vi.waitFor(() => expect(box()).toHaveProperty("readOnly", false));
+			expect(box()).toHaveProperty("value", "x");
+			expect(screen.queryByRole("alert")).toBeNull();
+			expect(lookups()).toHaveLength(1);
+			expect(localStorage.getItem(KEY)).toBeNull();
+			expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		});
+
+		it("GitHub can't be asked: it may have landed, kept for a resend where it can post", async () => {
+			answer = async () => json({ error: "unreachable" }, 502);
+			show("x", off);
+			await vi.waitFor(() => expect(lookups()).toHaveLength(1));
+			await vi.waitFor(() =>
+				expect(
+					screen.getByRole("group", { name: SUGGESTED }),
+				).not.toHaveAttribute("aria-busy"),
+			);
+			expect(screen.getByRole("alert").textContent).toBe("May have landed");
+			expect(box()).toHaveProperty("value", "Sent before");
+			expect(JSON.parse(localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+				sending: { body: "Sent before" },
+			});
+			expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+		});
 	});
 
 	it("a kept post whose record is in the agent ref is dropped from the browser", async () => {

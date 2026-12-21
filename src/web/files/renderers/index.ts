@@ -9,13 +9,27 @@ import { isImagePath } from "../../../shared/imageTypes";
 import { isMermaidPath } from "../../../shared/mermaidPath";
 import type { FileSummary } from "../../../shared/types";
 import { mapSetting } from "../../viewSettings";
+import { TABLE_MAX_BYTES, tableDelimiter } from "./table/csv";
 
-export type RendererId = "text" | "binary" | "image" | "markdown" | "mermaid";
+export type RendererId =
+	| "text"
+	| "binary"
+	| "image"
+	| "markdown"
+	| "mermaid"
+	| "table";
 
 /** What a renderer reads of a file to claim it. */
 export type RendererFile = Pick<
 	FileSummary,
-	"path" | "binary" | "submodule" | "lfs" | "markdownBlocks" | "markdownSkipped"
+	| "path"
+	| "binary"
+	| "submodule"
+	| "lfs"
+	| "markdownBlocks"
+	| "markdownSkipped"
+	| "oldSize"
+	| "newSize"
 > & {
 	/**
 	 * Shown from its lines only (the since view's gone file, CAR-269: no
@@ -59,6 +73,25 @@ const renderable = (file: RendererFile) =>
 const diagram = (file: RendererFile) =>
 	isMermaidPath(file.path) && !file.binary && !file.lfs && !file.submodule;
 
+/**
+ * A `.csv` or `.tsv` text file (CAR-437): the Table view shows its lines
+ * as cells, Text's rows otherwise (DiffBody). Over the cap on either side
+ * (`tableTooLarge`), it stays in Text.
+ */
+const tabular = (file: RendererFile) =>
+	tableDelimiter(file.path) !== null &&
+	!file.binary &&
+	!file.lfs &&
+	!file.submodule;
+
+/** A table file with a side over TABLE_MAX_BYTES: Table is shown disabled, saying why. */
+export const tableTooLarge = (file: RendererFile) =>
+	tabular(file) &&
+	((file.oldSize ?? 0) > TABLE_MAX_BYTES ||
+		(file.newSize ?? 0) > TABLE_MAX_BYTES);
+
+const tableable = (file: RendererFile) => tabular(file) && !tableTooLarge(file);
+
 /** In claim order: the first that claims a file shows it. */
 export const RENDERERS: readonly Renderer[] = [
 	{
@@ -80,6 +113,12 @@ export const RENDERERS: readonly Renderer[] = [
 		claims: diagram,
 		units: "whole-file",
 		anchors: ["file"],
+	},
+	{
+		id: "table",
+		claims: tableable,
+		units: "lines",
+		anchors: ["file", "lines"],
 	},
 	{
 		id: "binary",
@@ -106,6 +145,7 @@ export function rendererChoices(file: RendererFile): RendererId[] {
 	if (file.lfs || file.submodule) return [plain];
 	if (renderable(file)) return ["markdown", "text"];
 	if (diagram(file)) return ["mermaid", "text"];
+	if (tableable(file)) return ["table", "text"];
 	if (file.linesOnly) return [plain];
 	if (isImagePath(file.path)) return ["image", plain];
 	// An unknown binary may be an image (the server checks its bytes).
@@ -134,6 +174,7 @@ export const rendererPicks = mapSetting<RendererId>("crb.files.renderer", [
 	"image",
 	"markdown",
 	"mermaid",
+	"table",
 ]);
 
 /**

@@ -20,6 +20,8 @@ import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { MergeBlock } from "../merge/MergeBlock";
+import { PresetBanner } from "../overview/PresetBanner";
 import {
 	BotIcon,
 	LabeledIcon,
@@ -269,7 +271,12 @@ function Blockers(props: {
 	const n = blockerCount(rows);
 	return (
 		<>
-			<StatusLine status={status} required={required} />
+			{/* Ready to merge takes the GitHub line's place (CAR-454); while
+			    there's nothing to merge, the line says why. */}
+			<MergeBlock
+				page="verdict"
+				replaces={<StatusLine status={status} required={required} />}
+			/>
 			{rows.length > 0 && (
 				<section
 					aria-labelledby={headingId}
@@ -439,6 +446,8 @@ export function VerdictPage() {
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
+			{/* The preset's banner, as on the Overview (CAR-334). */}
+			<PresetBanner />
 			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
 			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
 			{(facts.isPending || overview.isPending) && !facts.isError && (

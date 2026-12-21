@@ -13,6 +13,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
+import { lanedLimiter } from "../limiter.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
 import { ViewerCache } from "../viewerCache.js";
@@ -191,6 +192,8 @@ interface RepoState {
 	/** The viewer's started reviews of its PRs, as of its last answer. */
 	started: StartedReview[];
 	reading: Promise<void> | null;
+	/** Moves `reading`, while it waits for its turn, to the front lane. */
+	promote: (() => void) | null;
 	/**
 	 * Bumped as each batch of a first read lands (RepoHome.progress): an
 	 * ask that has seen this many waits for the next.
@@ -206,6 +209,16 @@ interface RepoState {
  * batch, the read's end, or after this long (the page then asks again).
  */
 export const PROGRESS_WAIT_MS = 20_000;
+
+/**
+ * How many repos Home reads from GitHub at once (CAR-462): each read runs
+ * a few gh calls, so a view of many repos doesn't start dozens of gh
+ * processes together; the rest start as one ends, in the order asked.
+ * The browser asks a host at most six requests at once over HTTP/1.1.
+ * A Refresh or Retry (`fresh`) goes before the timed reads waiting, within
+ * the same limit.
+ */
+const HOME_READS_AT_ONCE = 6;
 
 function progressGate(): Pick<RepoState, "progressed" | "bump"> {
 	let bump = () => {};
@@ -226,6 +239,8 @@ export interface HomeServiceOptions {
 	compactions?: Compactions;
 	/** The viewer's orgs and teams; none: kept in memory only. */
 	teams?: ViewerTeams;
+	/** How many repos are read from GitHub at once (default HOME_READS_AT_ONCE). */
+	readsAtOnce?: number;
 }
 
 export class HomeService {
@@ -239,6 +254,8 @@ export class HomeService {
 	#turnViewerFailedAt = Number.NEGATIVE_INFINITY;
 	/** The gh login (the server's, shared with every review's open). */
 	readonly #viewers: ViewerCache;
+	/** Repo reads, HOME_READS_AT_ONCE at a time. */
+	readonly #readSlots: ReturnType<typeof lanedLimiter>;
 
 	/** The viewer as last read (for answers that don't wait for a read). */
 	#viewer: Person | null = null;
@@ -279,6 +296,12 @@ export class HomeService {
 	#refreshMinutes = 2;
 	/** attentionOfMany's reads under way, by prSlug: concurrent asks share one. */
 	readonly #agentReads = new Map<string, Promise<PrFacts | null>>();
+	/**
+	 * attentionOf's and attentionSoon's reads under way, by prSlug
+	 * (#readShared). A later ask joins one, so its answer can be of GitHub
+	 * as of a moment before that ask: a hand-off never joins one.
+	 */
+	readonly #prReads = new Map<string, Promise<PrFacts>>();
 
 	constructor(options: HomeServiceOptions) {
 		this.#config = options.config;
@@ -288,22 +311,39 @@ export class HomeService {
 		this.#now = options.now ?? Date.now;
 		this.#inbox = options.inbox ?? new InboxStore(this.#now);
 		this.#teams = options.teams ?? new ViewerTeams({ now: this.#now });
+		this.#readSlots = lanedLimiter(options.readsAtOnce ?? HOME_READS_AT_ONCE);
 	}
 
-	async #ensureViewer(): Promise<Person> {
+	/**
+	 * The viewer: `quick` (Home's reads) answers from the last login known
+	 * while an expired one is read again in the background (CAR-462: the
+	 * view waited ~1 s on it); else kept or read now (a write in their name).
+	 */
+	async #ensureViewer(quick = false): Promise<Person> {
+		return (await this.#viewerRead(quick)).viewer;
+	}
+
+	/** #ensureViewer, and whether its login is confirmed (ViewerCache.quickRead). */
+	async #viewerRead(
+		quick: boolean,
+	): Promise<{ viewer: Person; confirmed: boolean }> {
 		const generation = this.#generation;
-		const viewer = await this.#viewers.get();
-		if (generation === this.#generation) this.#viewer = viewer;
-		return viewer;
+		const read = quick
+			? await this.#viewers.quickRead()
+			: { viewer: await this.#viewers.get(), confirmed: true };
+		if (generation === this.#generation) this.#viewer = read.viewer;
+		return read;
 	}
 
 	/**
 	 * The viewer, or while their login can't be read (offline, logged out)
 	 * a blank one and why: Home still answers.
 	 */
-	async #viewerOrBlank(): Promise<{ viewer: Person; error: string | null }> {
+	async #viewerOrBlank(
+		quick: boolean,
+	): Promise<{ viewer: Person; error: string | null }> {
 		try {
-			return { viewer: await this.#ensureViewer(), error: null };
+			return { viewer: await this.#ensureViewer(quick), error: null };
 		} catch (error) {
 			return {
 				viewer: { login: "", avatarUrl: "" },
@@ -337,6 +377,7 @@ export class HomeService {
 		this.#repos.clear();
 		this.#agentMemo.clear();
 		this.#agentReads.clear();
+		this.#prReads.clear();
 		this.#inView = new Set();
 		this.#startedList = [];
 		this.#viewerError = null;
@@ -350,6 +391,11 @@ export class HomeService {
 	/** Resolves once no compaction it started runs (the test hook's reset waits for it). */
 	compactionsIdle(): Promise<void> {
 		return this.#compactions.idle();
+	}
+
+	/** How many repo reads run and wait for their turn now (tests). */
+	readQueue(): { running: number; waiting: number } {
+		return this.#readSlots.stats();
 	}
 
 	/** The repos it keeps facts for (the test hook's state). */
@@ -402,6 +448,7 @@ export class HomeService {
 	 * needs the viewer's login, as Home does.
 	 */
 	async viewerOrgs(): Promise<string[]> {
+		// Kept per login: read for a confirmed one only.
 		const viewer = await this.#ensureViewer();
 		return (await this.#teams.get(viewer.login)).orgs;
 	}
@@ -417,6 +464,7 @@ export class HomeService {
 				failures: 0,
 				started: [],
 				reading: null,
+				promote: null,
 				progress: 0,
 				...progressGate(),
 			};
@@ -485,12 +533,28 @@ export class HomeService {
 			// Shared: every ask waiting on it shows its step (activity.ts).
 			// Only gh runs in it (no git, so no git slot to yield: CAR-368's
 			// inBackground would do nothing), and a Refresh may join it.
-			state.reading ??= shared(() =>
-				this.#read(name, state).finally(() => {
+			state.reading ??= shared(() => {
+				// A gate the last read's end left open: this read's asks wait
+				// anew, a read waiting for its turn too.
+				Object.assign(state, progressGate());
+				const generation = this.#generation;
+				// One whose turn comes after a reset() reads nothing.
+				const task = async () => {
+					if (generation === this.#generation) await this.#read(name, state);
+				};
+				// A Refresh or Retry the reviewer asked for goes before the
+				// timed reads waiting, still within the limit.
+				const turn = this.#readSlots.run(task, opts.fresh === true);
+				state.promote = turn.promote;
+				return turn.done.finally(() => {
 					state.reading = null;
+					state.promote = null;
 					state.bump();
-				}),
-			);
+				});
+			});
+			// A Refresh or Retry joining a timed read still waiting for its
+			// turn: that read goes to the front.
+			if (opts.fresh) state.promote?.();
 			const reading = state.reading;
 			if (readBefore ? opts.fresh : opts.whole) await join(reading);
 			// Read before: a `wait` ask answers as the read ends. Never read in
@@ -529,14 +593,20 @@ export class HomeService {
 		// This read's progress only, and only while it runs: a batch landing
 		// after it ended (failed) never shows.
 		let live = true;
-		// A gate the last read's end left open: this read's asks wait anew.
-		Object.assign(state, progressGate());
 		try {
-			const viewer = await this.#ensureViewer();
+			const { viewer, confirmed } = await this.#viewerRead(true);
 			// Alongside the PR list (a kept list answers at once; only a
 			// first read takes a round trip): the teams are needed only to
-			// fold the rows, so a batch shows once they are in.
-			const teamsRead = this.#ensureTeams(viewer.login);
+			// fold the rows, so a batch shows once they are in. Kept per
+			// login, they are read for a confirmed one only: the last one
+			// known waits for its read again (a switched account's orgs
+			// never go into the old login's list).
+			const teamsRead = confirmed
+				? this.#ensureTeams(viewer.login)
+				: this.#ensureViewer().then(
+						(current) => this.#ensureTeams(current.login),
+						(error: unknown) => `teams: ${refreshReason(error)}`,
+					);
 			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
@@ -689,6 +759,7 @@ export class HomeService {
 			// Read before and a read out: these rows are whole, newer ones coming.
 			refreshing: this.#refreshing(state),
 			progress: state.progress,
+			viewer: viewer.login,
 		};
 	}
 
@@ -715,7 +786,8 @@ export class HomeService {
 	 */
 	async view(): Promise<HomeView> {
 		const generation = this.#generation;
-		const { viewer, error } = await this.#viewerOrBlank();
+		// The last login known will do (CAR-462): nothing here writes.
+		const { viewer, error } = await this.#viewerOrBlank(true);
 		if (generation === this.#generation) this.#viewerError = error;
 		if (viewer.login) {
 			try {
@@ -863,20 +935,26 @@ export class HomeService {
 			hidden,
 			woke: wokeOf(annotations, pr, now),
 			reviews,
-			openable: pr.state === "OPEN" || reviews.length > 0,
 		};
 	}
 
 	/**
-	 * One PR's attention set (the review page, a hand-off, the agent tools),
-	 * from facts read within DETAILS_MAX_AGE_MS, else read now (and cached,
-	 * when Home has read its repo in full). Throws when GitHub can't be read or
+	 * One PR's attention set (a hand-off's answer, the MCP `review` tool, the
+	 * review page waiting for a refresh): from Home's facts read within
+	 * DETAILS_MAX_AGE_MS, else read from GitHub. Never from the agent memo:
+	 * the agent tools ask this for GitHub's set as of now. The read joins
+	 * one of the PR already under way (#readShared), which may have begun
+	 * before the ask; `own` (a hand-off, after its write) reads anew. What
+	 * it reads is cached: into Home's facts when Home has read the repo in
+	 * full, else into the memo (for attentionSoon, knownAttention and the
+	 * agent tools' attentionOfMany). Throws when GitHub can't be read or
 	 * doesn't know the PR.
 	 */
 	async attentionOf(
 		owner: string,
 		repo: string,
 		number: number,
+		opts: { own?: boolean } = {},
 	): Promise<PrAttention> {
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
@@ -884,7 +962,46 @@ export class HomeService {
 		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
 			return foldAttention(known.facts);
 		}
-		return foldAttention(await this.#readPr(owner, repo, number));
+		const facts = opts.own
+			? await this.#readPr(owner, repo, number)
+			: await this.#readShared(owner, repo, number);
+		return foldAttention(facts);
+	}
+
+	/**
+	 * The review page's attention set (CAR-463). Cached facts within their
+	 * age (knownAttention: Home's within DETAILS_MAX_AGE_MS, the memo's
+	 * within its lifetime) answer as they are. Older ones (Home's, or the
+	 * memo's) answer at once, marked `refreshing`, while the PR is read
+	 * behind (attentionOf then waits for that read). Nothing held: waits
+	 * for the read, as attentionOf.
+	 */
+	async attentionSoon(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrAttention> {
+		const known = this.knownAttention(owner, repo, number);
+		if (known) return known;
+		const old =
+			this.#repos.get(`${owner}/${repo}`.toLowerCase())?.facts.get(number) ??
+			this.#agentMemo.get(prSlug({ owner, repo, number }));
+		if (!old) return this.attentionOf(owner, repo, number);
+		// Its failure shows on the ask that waits for it (attentionOf).
+		this.#readShared(owner, repo, number).catch(() => {});
+		return { ...foldAttention(old.facts), refreshing: true };
+	}
+
+	/** #readPr, shared by concurrent asks for the PR (refreshPr never shares one). */
+	#readShared(owner: string, repo: string, number: number): Promise<PrFacts> {
+		const slug = prSlug({ owner, repo, number });
+		const under = this.#prReads.get(slug);
+		if (under !== undefined) return under;
+		const read = this.#readPr(owner, repo, number).finally(() => {
+			if (this.#prReads.get(slug) === read) this.#prReads.delete(slug);
+		});
+		this.#prReads.set(slug, read);
+		return read;
 	}
 
 	/**
@@ -1039,7 +1156,12 @@ export class HomeService {
 		const state = this.#repos.get(`${owner}/${repo}`.toLowerCase());
 		if (generation === this.#generation) {
 			if (state?.listedAt !== undefined) {
-				state.facts.set(number, { facts, readAt });
+				// One begun no later than this read gives way to it (a read
+				// behind the review page's answer landing after a hand-off's).
+				const held = state.facts.get(number);
+				if (!held || held.readAt <= readAt) {
+					state.facts.set(number, { facts, readAt });
+				}
 			} else {
 				// Not Home's: the agent memo, so `reviews` agrees with it (a
 				// hand-off's refreshPr, review's attentionOf).
@@ -1256,9 +1378,21 @@ export class HomeService {
 		}
 	}
 
-	/** The viewer's login, "" while it can't be read. */
+	/**
+	 * The viewer's current login, "" while it can't be read: kept within its
+	 * TTL, else read now. A gate on a write in their name (a hand-off) asks
+	 * this, never the last one known (CAR-462).
+	 */
 	async viewerLogin(): Promise<string> {
-		return (await this.#viewerOrBlank()).viewer.login;
+		return (await this.#viewerOrBlank(false)).viewer.login;
+	}
+
+	/**
+	 * The viewer's login for reads (search's people, the agent's reviews):
+	 * the last one known at once while it is read again (ViewerCache.quick).
+	 */
+	async viewerLoginForRead(): Promise<string> {
+		return (await this.#viewerOrBlank(true)).viewer.login;
 	}
 
 	/** The viewer's login if already read, else null (never reads GitHub). */
@@ -1300,7 +1434,7 @@ export class HomeService {
 		prs: readonly PrFacts[],
 	): Promise<Map<string, HomeRow["hidden"]>> {
 		const out = new Map<string, HomeRow["hidden"]>();
-		const { viewer } = await this.#viewerOrBlank();
+		const { viewer } = await this.#viewerOrBlank(true);
 		if (!viewer.login) return out;
 		const slug = slugify(viewer.login);
 		const byRepo = new Map<string, PrFacts[]>();

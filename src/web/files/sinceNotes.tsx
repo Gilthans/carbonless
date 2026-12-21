@@ -6,7 +6,8 @@ import type { KindEntry } from "./since";
 /**
  * The since view's note under a file's body: for a file the author left
  * alone with nothing else to show, "Nothing to read since PSn" (never an
- * empty body that reads as "nothing changed" by mistake). Lines left
+ * empty body that reads as "nothing changed" by mistake; no count of
+ * carried clusters, CAR-532). Lines left
  * unreviewed at PSn and unchanged since are the full diff's alone: the
  * since view never names them (CAR-444). `linesHidden`: another view
  * shows the file (an image): no lines here to judge by, so "nothing" only
@@ -46,7 +47,6 @@ export function SinceNotes(props: {
 			</div>
 		) : null;
 	}
-	const carried = clusters.filter((c) => c.carried).length;
 	const toRead =
 		props.linesHidden === true &&
 		clusters.some((c) => {
@@ -63,7 +63,7 @@ export function SinceNotes(props: {
 			className="flex min-h-10 items-center gap-2 px-3 text-xs text-muted"
 		>
 			<SkullGlyph />
-			Nothing to read since PS{from} · {carried} carried
+			Nothing to read since PS{from}
 		</p>
 	) : null;
 }

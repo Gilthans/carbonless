@@ -1,3 +1,4 @@
+import { clusterLines, type SideRanges } from "../../shared/clusterLines.js";
 import {
 	intersect,
 	type LineRanges,
@@ -20,7 +21,6 @@ import {
 } from "./events.js";
 import { keyLines, type StateEntry } from "./fold.js";
 import {
-	clusterLines,
 	contentHash,
 	indexOf,
 	lineMarksEntries,
@@ -28,7 +28,6 @@ import {
 	realOf,
 	SIDES,
 	SideMarks,
-	type SideRanges,
 	textOf,
 	verifiedMarks,
 } from "./lineMarks.js";

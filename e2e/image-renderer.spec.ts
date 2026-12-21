@@ -22,6 +22,7 @@ import {
 	expectLoadingThen,
 	type Pr,
 	placedBox,
+	reloadClosed,
 	reviewPage,
 	test,
 } from "./fixtures";
@@ -129,7 +130,7 @@ test("view switch: PNG → Binary → Fade, kept across reloads; a .ts file has 
 	await tapSized(image, isMobile);
 	await expectNoPageOverflow(page);
 
-	await page.reload();
+	await reloadClosed(page);
 	image = fileSection(page, PNG);
 	await shownAs(image, "binary");
 	await shownAs(fileSection(page, BMP), "image");
@@ -144,7 +145,7 @@ test("view switch: PNG → Binary → Fade, kept across reloads; a .ts file has 
 	await expect(
 		image.getByRole("slider", { name: "Fade before to after" }),
 	).toBeVisible();
-	await page.reload();
+	await reloadClosed(page);
 	image = await openImage(page, PNG);
 	await shownAs(image, "image");
 	await expect(viewButton(image, "Fade")).toHaveAttribute(
@@ -192,7 +193,7 @@ test("view switch: SVG Image → Text → Slider, kept across a reload", async (
 	await expectNoPageOverflow(page);
 	await shot("svg-toolbar-text");
 
-	await page.reload();
+	await reloadClosed(page);
 	section = fileSection(page, SVG);
 	await shownAs(section, "text");
 	await section.getByRole("button", { name: "Expand file" }).click();
@@ -321,7 +322,7 @@ test("fade, and the mode is remembered across reload", async ({
 	);
 	await expectNoPageOverflow(page);
 
-	await page.reload();
+	await reloadClosed(page);
 	section = await openImage(page, PNG);
 	await expect(section.getByRole("button", { name: "Fade" })).toHaveAttribute(
 		"aria-pressed",
@@ -547,7 +548,7 @@ test("loading shows a spinner, never a blank stage", async ({
 	await expect(section.getByTestId("image-dims")).toContainText("120×80");
 });
 
-test("stale image shows refresh, not binary fallback", async ({
+test("an image whose review moved on (another tab's Refresh) stays loading while the review is read again, then shows at the new snapshot; never stale or the binary fallback", async ({
 	page,
 	context,
 	pr,
@@ -564,7 +565,7 @@ test("stale image shows refresh, not binary fallback", async ({
 	await other.goto(s.url);
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 3",
+		"0 / 1 line",
 	);
 	await other.close();
 	// This tab's review read after the 409 waits for the test.
@@ -576,16 +577,20 @@ test("stale image shows refresh, not binary fallback", async ({
 	});
 	const section = fileSection(page, PNG);
 	await section.getByRole("button", { name: "Expand file" }).click();
+	// The 409 reads the review again (CAR-489): held, the image still loading.
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
+	await expect(
+		section.getByRole("status", { name: "Loading image" }).first(),
+	).toBeVisible();
 	await expect(
 		section.getByText("The review moved to a new snapshot; reloaded."),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(section.locator('[data-image-state="fallback"]')).toHaveCount(0);
-	await expect.poll(() => held.length).toBeGreaterThanOrEqual(1);
 	holding = false;
 	for (const route of held.splice(0)) await route.continue();
 	// The page moved to the new snapshot (which opens with its files
 	// closed), and its image loads.
-	await expect(progress(page)).toContainText("0 / 3");
+	await expect(progress(page)).toContainText("0 / 1 line reviewed");
 	const reopened = await openImage(page, PNG);
 	await expect(splitOf(reopened)).toBeVisible();
 	await expect(reopened.locator('[data-image-state="fallback"]')).toHaveCount(
@@ -766,7 +771,7 @@ test("renamed with no content change shows the image once, and says no binary ch
 	await expect(box).not.toBeChecked();
 	await box.click();
 	// Ticked, the file is fully reviewed and folds away: its progress says so.
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	const shots = process.env.DESIGN_SHOTS;
 	if (shots) {
 		await page.screenshot({
@@ -831,27 +836,29 @@ test("review tick on a BMP marks the file reviewed and survives reload", async (
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	let section = await openImage(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	await fileActionButton(section, "Mark remaining reviewed").click();
 	await expect(fileActionButton(section, "Unmark reviewed")).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	// Only this file: the PNG is still to read.
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	// Stored before the reload: a reload overtakes a write on its way.
 	await marksStored(page);
-	await page.reload();
+	// A fresh open reads the stored marks (a plain reload lands on the
+	// file read, opened: CAR-449).
+	await reloadClosed(page);
 	section = fileSection(page, BMP);
-	await expect(fileProgress(section)).toHaveText(/1 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^done/);
 	await expect(fileActionButton(section, "Unmark reviewed")).toBeVisible();
-	await expect(progress(page)).toContainText("1 / 2");
+	await expect(progress(page)).toContainText("0 / 0 lines reviewed");
 	section = await openImage(page, BMP);
 	await expect(
 		section.getByRole("checkbox", { name: "Mark cluster reviewed" }),
 	).toBeChecked();
-	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(fileSection(page, PNG))).toHaveText(/^not done/);
 });
 
 test("comment on file from the image view posts a file comment", async ({
@@ -866,6 +873,9 @@ test("comment on file from the image view posts a file comment", async ({
 	const section = await openImage(page, PNG);
 	const bubble = section.getByRole("button", { name: "Comment on file" });
 	await expect(bubble).toBeVisible();
+	// Off the viewport's bottom edge, where the floating Files button sits
+	// over whatever is under it (the hit test would measure that).
+	await bubble.evaluate((n) => n.scrollIntoView({ block: "center" }));
 	if (isMobile) expect(await tapHeight(bubble)).toBeGreaterThanOrEqual(40);
 	await bubble.click();
 	const composer = section.getByTestId("new-thread");
@@ -879,7 +889,7 @@ test("comment on file from the image view posts a file comment", async ({
 	).toContainText("Darker?");
 	// Still the image view, and nothing reviewed by commenting.
 	await expect(stageOf(section)).toBeVisible();
-	await expect(fileProgress(section)).toHaveText(/0 \/ 1/);
+	await expect(fileProgress(section)).toHaveText(/^not done/);
 	expect(stored(p)).toMatchObject([
 		// crb's own marker follows the text.
 		{
@@ -989,7 +999,9 @@ test("find in an SVG in Image view: stepping to a line hit switches that file to
 	await expect(stageOf(landed)).toBeVisible();
 	await expect(landed.locator('[aria-busy="true"]')).toHaveCount(0);
 	await expect(landed.getByTestId("landing-hint")).toHaveCount(0);
-	await page.reload();
+	// A fresh open (not the link again, which the address still names):
+	// the stored view, the image.
+	await reloadClosed(page);
 	await shownAs(fileSection(page, SVG), "image");
 });
 

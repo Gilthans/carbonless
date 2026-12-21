@@ -18,6 +18,7 @@ import { buildApp } from "./app";
 import { ghRunning, runGh } from "./gh";
 import { gitChildren } from "./git";
 import { HomeService } from "./home/homeService";
+import { presetTestHooks } from "./preset/fetch";
 import { SessionRegistry } from "./registry";
 import { startServer } from "./serve";
 import { placingHooks, Session } from "./session";
@@ -141,6 +142,45 @@ describe("test hooks", () => {
 			expect(placingHooks.fail).toBeNull();
 		} finally {
 			placingHooks.fail = null;
+		}
+	});
+
+	it("POST /preset sets the extra repos and holds or releases preset loads; a reset clears both (CAR-334)", async () => {
+		await serve(TOKEN);
+		const preset = (payload: unknown) =>
+			(app as FastifyInstance).inject({
+				method: "POST",
+				url: "/api/_test/preset",
+				headers: { host, [TEST_HOOK_HEADER]: TOKEN },
+				payload: payload as Record<string, unknown>,
+			});
+		try {
+			expect((await preset({ repos: ["Acme/W"] })).json()).toEqual({
+				repos: ["acme/w"],
+				held: false,
+			});
+			expect(presetTestHooks.repos).toEqual(["acme/w"]);
+			expect((await preset({ repos: "x" })).statusCode).toBe(400);
+			expect((await preset({ hold: 1 })).statusCode).toBe(400);
+			await preset({ hold: true });
+			const gate = presetTestHooks.hold;
+			expect(gate).not.toBeNull();
+			let passed = false;
+			void gate?.then(() => {
+				passed = true;
+			});
+			await preset({ hold: false });
+			await gate;
+			expect(passed).toBe(true);
+			expect(presetTestHooks.hold).toBeNull();
+			await preset({ hold: true });
+			await reset();
+			expect(presetTestHooks.repos).toEqual([]);
+			expect(presetTestHooks.hold).toBeNull();
+		} finally {
+			presetTestHooks.repos = [];
+			presetTestHooks.release?.();
+			presetTestHooks.hold = null;
 		}
 	});
 

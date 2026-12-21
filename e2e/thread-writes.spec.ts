@@ -12,12 +12,14 @@ import {
 	fileSection,
 	openFiles,
 	sideBySide,
+	tapFilesButton,
 } from "./files-ui";
 import {
 	expect,
 	installClock,
 	type Pr,
 	type PrOptions,
+	reloadClosed,
 	test,
 } from "./fixtures";
 
@@ -407,7 +409,7 @@ test("reply and resolve from Files changed", async ({ page, pr, startCrb }) => {
 	await expect.poll(() => storedReplies(p, "From the diff")).toBe(1);
 	// On GitHub before the reload reads it back.
 	await expect.poll(() => storedResolved(p, "a.txt")).toBe(true);
-	await page.reload();
+	await reloadClosed(page);
 	await fileSection(page, "a.txt")
 		.getByRole("button", { name: "Expand file" })
 		.click();
@@ -430,7 +432,7 @@ test("reply and resolve from Files changed", async ({ page, pr, startCrb }) => {
 		}),
 	).toHaveCount(0);
 	await expect.poll(() => storedResolved(p, "a.txt")).toBe(false);
-	await page.reload();
+	await reloadClosed(page);
 	await fileSection(page, "a.txt")
 		.getByRole("button", { name: "Expand file" })
 		.click();
@@ -502,6 +504,189 @@ for (const view of ["unified", "side-by-side"] as const) {
 	});
 }
 
+for (const view of ["unified", "side-by-side"] as const) {
+	test(`Resolve beside a closed diff bubble: one click, never opening it (CAR-525, ${view})`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const p = await setup(pr);
+		const s = await startCrb();
+		await openFiles(page, s.url);
+		if (view === "side-by-side") await sideBySide(page, true);
+		const section = fileSection(page, "a.txt");
+		await section.getByRole("button", { name: "Expand file" }).click();
+		// Side by side on a phone, a row's bubbles sit in a row of their own.
+		const bubble = section
+			.getByRole("button", { name: /^1 comment on line 2/ })
+			.last();
+		await expect(bubble).toHaveAttribute("aria-expanded", "false");
+		const resolve = section
+			.getByRole("button", { name: "Resolve", exact: true })
+			.last();
+		await expect(resolve).toBeVisible();
+		// Right beside the bubble, a 40px target on a phone.
+		const r = await resolve.boundingBox();
+		const b = await bubble.boundingBox();
+		expect(
+			r && b && Math.abs(r.y + r.height / 2 - (b.y + b.height / 2)),
+		).toBeLessThan(1);
+		expect(r && b && b.x - (r.x + r.width)).toBeLessThan(8);
+		expect(r?.width).toBeGreaterThanOrEqual(40);
+		if (isMobile) expect(r?.height).toBeGreaterThanOrEqual(40);
+		await resolve.click();
+		await expect.poll(() => storedResolved(p, "a.txt")).toBe(true);
+		const closed = section
+			.getByRole("button", { name: /^1 comment on line 2, resolved/ })
+			.last();
+		await expect(closed).toHaveAttribute("aria-expanded", "false");
+		await expect(section.getByTestId("files-thread")).toHaveCount(0);
+		await expectNoPageOverflow(page);
+		// And back, from the same place.
+		await section
+			.getByRole("button", { name: "Unresolve", exact: true })
+			.last()
+			.click();
+		await expect.poll(() => storedResolved(p, "a.txt")).toBe(false);
+		await expect(section.getByTestId("files-thread")).toHaveCount(0);
+		// Opened, the thread's own Resolve stands in for the one beside it.
+		await bubble.click();
+		await expect(section.getByTestId("files-thread")).toHaveCount(1);
+		await expect(
+			section.getByRole("button", { name: "Resolve", exact: true }),
+		).toHaveCount(1);
+	});
+}
+
+// Side by side, where code wraps (unified keeps a line on one row and
+// scrolls it sideways).
+for (const view of ["side-by-side"] as const) {
+	test(`a wrapped commented line never rewraps as its bubble opens and closes (CAR-525, ${view})`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+		const p = await pr({
+			baseDate: base,
+			files: [
+				{
+					message: "PR change",
+					files: { "a.txt": `line 1\n${long}\nline 3\n` },
+					date: "2026-01-02T00:00:00Z",
+				},
+			],
+		});
+		const head = p.repo.shas.at(-1) ?? "";
+		p.editScenario((s) => {
+			const graph = s.prs[p.number]?.graphql;
+			if (!graph) throw new Error("no PR in the scenario");
+			graph.reviewThreads = [
+				reviewThread({ path: "a.txt", line: 2, subjectType: "LINE" }, [
+					threadComment({
+						login: "rev1",
+						text: "So long?",
+						createdAt: "2026-01-02T08:00:00Z",
+						commit: head,
+						diffHunk: "@@ -0,0 +1,3 @@\n+line 1",
+					}),
+				]),
+			];
+		});
+		const s = await startCrb();
+		await openFiles(page, s.url);
+		await sideBySide(page, true);
+		const section = fileSection(page, "a.txt");
+		await section.getByRole("button", { name: "Expand file" }).click();
+		const bubble = section
+			.getByRole("button", { name: /^1 comment on line 2/ })
+			.last();
+		await expect(bubble).toBeVisible();
+		await expect(
+			section.getByRole("button", { name: "Resolve", exact: true }).last(),
+		).toBeVisible();
+		// The line's text, as laid out: each visual line's box, in its cell.
+		const cell = section
+			.locator(
+				'tr[data-testid="diff-line"][data-new-no="2"] td[data-testid="code"]',
+			)
+			.last();
+		const lines = () =>
+			cell.evaluate((td) => {
+				const box = td.getBoundingClientRect();
+				const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+				const rects: DOMRect[] = [];
+				for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+					// The code's characters, not the bubbles' counts.
+					if (n.parentElement?.closest("button")) continue;
+					const range = document.createRange();
+					range.selectNodeContents(n);
+					rects.push(...range.getClientRects());
+				}
+				return rects
+					.filter((r) => r.width > 0)
+					.map((r) => [
+						Math.round(r.left - box.left),
+						Math.round(r.top - box.top),
+						Math.round(r.width),
+					]);
+			});
+		const closed = await lines();
+		// It wraps: the test means something.
+		expect(new Set(closed.map(([, top]) => top)).size).toBeGreaterThan(1);
+		await bubble.click();
+		await expect(section.getByTestId("files-thread")).toHaveCount(1);
+		expect(await lines()).toEqual(closed);
+		await bubble.click();
+		await expect(section.getByTestId("files-thread")).toHaveCount(0);
+		expect(await lines()).toEqual(closed);
+	});
+}
+
+test("Resolve on a Threads tab row: one click, never going to the thread (CAR-525)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	const p = await setup(pr);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	let side = page.locator("body");
+	if (isMobile) {
+		await tapFilesButton(page);
+		side = page.getByRole("dialog", { name: "Files" });
+		await expect(side).toBeVisible();
+	}
+	await side
+		.getByRole("tablist", { name: "Sidebar" })
+		.getByRole("tab", { name: /^Threads/ })
+		.click();
+	const people = side.getByRole("region", { name: "People", exact: true });
+	const row = people.getByTestId("threads-row").filter({ hasText: "a.txt" });
+	const resolve = row.getByRole("button", { name: "Resolve", exact: true });
+	await expect(resolve).toBeVisible();
+	const box = await resolve.boundingBox();
+	expect(box?.width).toBeGreaterThanOrEqual(40);
+	if (isMobile) expect(box?.height).toBeGreaterThanOrEqual(40);
+	const url = page.url();
+	await resolve.click();
+	await expect.poll(() => storedResolved(p, "a.txt")).toBe(true);
+	// Resolved rows hide until Show resolved; the press went nowhere.
+	await expect(row).toHaveCount(0);
+	expect(page.url()).toBe(url);
+	await expect(side).toBeVisible();
+	await expectNoPageOverflow(page);
+	await side.getByRole("button", { name: "Show resolved" }).click();
+	await row.getByRole("button", { name: "Unresolve", exact: true }).click();
+	await expect.poll(() => storedResolved(p, "a.txt")).toBe(false);
+});
+
 test("a reload while an unresolve is read back shows it unresolved at once", async ({
 	page,
 	pr,
@@ -540,7 +725,7 @@ test("a reload while an unresolve is read back shows it unresolved at once", asy
 	// GitHub has it and the server's read-back of the thread is out, held.
 	await expect.poll(contentReads).toBe(before + 1);
 	expect(storedResolved(p, "a.txt")).toBe(false);
-	await page.reload();
+	await reloadClosed(page);
 	await section().getByRole("button", { name: "Expand file" }).click();
 	// Answered without waiting for the read-back.
 	await expect(

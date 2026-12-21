@@ -45,6 +45,8 @@ export interface Span {
 	readonly context: SpanContext | null;
 	/** Adds attributes before it ends. */
 	set(attrs: Attrs): void;
+	/** Relates it to a span of another trace (an OTLP link) before it ends. */
+	link(context: SpanContext | null): void;
 	/** Ends it (once; later calls do nothing). `error` marks it failed. */
 	end(attrs?: Attrs, error?: string): void;
 }
@@ -60,6 +62,8 @@ export interface RecordedSpan {
 	attrs?: Attrs;
 	error?: string;
 	kind?: SpanKind;
+	/** Spans of other traces it relates to (OTLP links). */
+	links?: SpanContext[];
 	/**
 	 * Another service.name for it than the tracer's (the page's spans:
 	 * `crb-browser`), the rest of the resource the same.
@@ -97,6 +101,14 @@ export interface Tracer {
 	 * exit, under $TRACEPARENT; it becomes the default parent.
 	 */
 	root(name: string, attrs?: Attrs): Span;
+	/**
+	 * Now on the clock its spans are timed by (epoch ms, the process's
+	 * monotonic clock from its start): what another clock's times (the
+	 * page's) are moved onto. Not Date.now(): the two part over a long
+	 * run (a device that slept, the OS's time corrected), and a page's
+	 * spans placed by the wall clock then sit off the server's (CAR-548).
+	 */
+	now(): number;
 	/** Writes what is buffered. */
 	flush(): void;
 	/** Renames its service, unless it has written already. */
@@ -255,6 +267,7 @@ const utcDay = (ms: number) =>
 const NOOP_SPAN: Span = {
 	context: null,
 	set() {},
+	link() {},
 	end() {},
 };
 
@@ -268,6 +281,7 @@ const DISABLED: Tracer = {
 	current: () => null,
 	setDefaultParent() {},
 	root: () => NOOP_SPAN,
+	now: () => Date.now(),
 	flush() {},
 	name() {},
 	rotate() {},
@@ -347,6 +361,14 @@ export function otlpLine(
 						startTimeUnixNano: toNanos(s.startMs),
 						endTimeUnixNano: toNanos(s.endMs),
 						attributes: otlpAttrs(s.attrs),
+						...(s.links?.length
+							? {
+									links: s.links.map((l) => ({
+										traceId: l.traceId,
+										spanId: l.spanId,
+									})),
+								}
+							: {}),
 						...(s.error ? { status: { code: 2, message: s.error } } : {}),
 					})),
 				},
@@ -399,6 +421,8 @@ export interface TracerOptions {
 	clock?: () => number;
 	/** The timed flush's scheduler (tests); default the real timers. */
 	timers?: FlushTimers;
+	/** The spans' clock (tests); default the monotonic one from the start. */
+	spanClock?: () => number;
 }
 
 let buildCache: BuildInfo | null = null;
@@ -437,6 +461,7 @@ export function createTracer(opts: TracerOptions): Tracer {
 
 	const flushAfterMs = opts.flushAfterMs ?? FLUSH_AFTER_MS;
 	const clock = opts.clock ?? Date.now;
+	const spanNow = opts.spanClock ?? nowMs;
 	let rotation = opts.rotation ?? null;
 	let stem = "";
 	let seq = 0;
@@ -525,13 +550,24 @@ export function createTracer(opts: TracerOptions): Tracer {
 				traceId: parent?.traceId ?? hex(16),
 				spanId: hex(8),
 			};
-			const startMs = startOpts.startMs ?? nowMs();
+			const startMs = startOpts.startMs ?? spanNow();
 			let all: Attrs | undefined = attrs;
+			const links: SpanContext[] = [];
 			let done = false;
 			return {
 				context,
 				set(more) {
 					all = { ...all, ...more };
+				},
+				link(other) {
+					if (
+						other &&
+						!links.some(
+							(l) => l.traceId === other.traceId && l.spanId === other.spanId,
+						)
+					) {
+						links.push(other);
+					}
 				},
 				end(more, error) {
 					if (done) return;
@@ -541,10 +577,11 @@ export function createTracer(opts: TracerOptions): Tracer {
 						context,
 						parent,
 						startMs,
-						endMs: nowMs(),
+						endMs: spanNow(),
 						attrs: more ? { ...all, ...more } : all,
 						error,
 						kind: startOpts.kind,
+						...(links.length ? { links } : {}),
 					});
 				},
 			};
@@ -570,6 +607,7 @@ export function createTracer(opts: TracerOptions): Tracer {
 			defaultParent = span.context;
 			return span;
 		},
+		now: spanNow,
 		flush,
 		name(name) {
 			if (!made) service = name;

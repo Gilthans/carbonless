@@ -99,7 +99,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const bar = progress(page);
-	await expect(bar).toContainText("0 / 14 clusters");
+	await expect(bar).toContainText("0 / 76 lines");
 
 	// Off: plain add/del rows, as always.
 	let section = await expand(page, "src/indent.ts");
@@ -155,13 +155,13 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 
 	// With the switch on, whitespace-only clusters aren't counted: the
 	// bar says how many it leaves out.
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 6 lines reviewed");
 	// The bar's (file headers that left one out have their own).
 	await expect(
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="10 whitespace-only clusters not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	// Reviewed from the collapsed row: the mark is stored, not counted.
@@ -175,7 +175,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	await section.getByRole("button", { name: "Expand file" }).click();
 	await expect(box).toBeChecked();
 	await expect(collapsed).toHaveAttribute("data-reviewed", "true");
-	await expect(bar).toContainText("0 / 4 clusters reviewed");
+	await expect(bar).toContainText("0 / 6 lines reviewed");
 
 	// Lines 3-6 re-indented with line 4 changed: three clusters, the real
 	// change as add/del rows between two collapsed whitespace-only ones.
@@ -237,7 +237,7 @@ test("Ignore whitespace pairs whitespace-only lines and collapses whitespace-onl
 	await expect(rows(section, "del")).toHaveCount(4);
 	await expect(rows(section, "add")).toHaveCount(4);
 	await expect(rows(section, "ws")).toHaveCount(0);
-	await expect(bar).toContainText("1 / 14 clusters reviewed");
+	await expect(bar).toContainText("16 / 76 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });
 
@@ -319,7 +319,7 @@ test("an expanded whitespace-only cluster's controls float below the file header
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="1 whitespace-only cluster not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	const section = await expand(page, "src/long.ts");
@@ -350,7 +350,7 @@ test("an expanded whitespace-only cluster's controls float below the file header
 	// the mark counts once the switch is off.
 	await expect(checkbox).toHaveCount(0);
 	await ignoreWhitespace(page, false);
-	await expect(progress(page)).toContainText("1 / 1 cluster reviewed");
+	await expect(progress(page)).toContainText("240 / 240 lines reviewed");
 	expect(await overflow(page)).toBeLessThanOrEqual(0);
 });
 
@@ -547,7 +547,7 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 	await openFiles(page, s.url);
 	const bar = progress(page);
 	// Off: every cluster counts.
-	await expect(bar).toContainText("0 / 5 clusters reviewed");
+	await expect(bar).toContainText("0 / 12 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 	const section = await expand(page, path);
 	const boxes = section.getByRole("checkbox", { name: /cluster reviewed$/ });
@@ -559,12 +559,12 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 	// On: the block is quiet `~` all through, each of its clusters a
 	// collapsed row; only the two Provider lines are changes, and counted.
 	await ignoreWhitespace(page, true);
-	await expect(bar).toContainText("0 / 2 clusters reviewed");
+	await expect(bar).toContainText("0 / 2 lines reviewed");
 	await expect(
 		page
 			.locator("[data-page-bar]")
 			.locator(
-				'[data-testid="ws-left-out"][aria-label="3 whitespace-only clusters not counted"]',
+				'[data-testid="ws-left-out"][aria-label="Whitespace-only changes not counted"]',
 			),
 	).toBeVisible();
 	await expect(boxes).toHaveCount(5);
@@ -596,13 +596,13 @@ test("a block wrapped one level deeper across an accidental unchanged line reads
 			.filter({ has: page.getByRole("button", { name: line, exact: true }) })
 			.getByRole("checkbox", { name: /cluster reviewed$/ });
 	await boxOf("Line 3").click();
-	await expect(bar).toContainText("1 / 2 clusters reviewed");
+	await expect(bar).toContainText("1 / 2 lines reviewed");
 	await boxOf("Line 11").click();
-	await expect(bar).toContainText("2 / 2 clusters reviewed");
+	await expect(bar).toContainText("2 / 2 lines reviewed");
 	await expect(bar).toContainText("100%");
 
 	// Off: the three whitespace-only clusters count again, unreviewed.
 	await ignoreWhitespace(page, false);
-	await expect(bar).toContainText("2 / 5 clusters reviewed");
+	await expect(bar).toContainText("2 / 12 lines reviewed");
 	await expect(page.getByTestId("ws-left-out")).toHaveCount(0);
 });

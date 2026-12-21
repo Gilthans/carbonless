@@ -28,6 +28,12 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture.js";
 import { countSpawns } from "../../../test/spawn-count.js";
+import { orderedRows } from "../../shared/displayOrder.js";
+import {
+	fileLayout,
+	type LayoutEdit,
+	type LayoutRow,
+} from "../../shared/layout.js";
 import { sinceMarkKey } from "../../shared/pieces.js";
 import type { Cluster, Snapshot, StateChange } from "../../shared/types.js";
 import { closeCatFiles } from "../catFile.js";
@@ -37,15 +43,18 @@ import { convertProgress } from "./compact.js";
 import { buildReviewView } from "./coverage.js";
 import { newEvent, parseEventLines } from "./events.js";
 import { clusterStates, foldProgress, type ProgressState } from "./fold.js";
+import { refStamp } from "./refStamp.js";
 import { RefStore } from "./refStore.js";
 import {
 	findReviewById,
 	InvalidChangeError,
+	LayoutRefusedError,
 	listReviews,
 	MAX_SUBJECT,
 	type PatchsetStart,
 	prKey,
 	ReadOnlyPatchsetError,
+	RefusedChangeError,
 	type ReviewPr,
 	ReviewService,
 	rememberReviewClone,
@@ -270,6 +279,136 @@ describe("findOrCreateReview", () => {
 		await expect(
 			svc.findOrCreateReview({ ...pr, number: 9 }, "Dan"),
 		).rejects.toThrow(/slug/);
+	});
+});
+
+describe("a preset's tag (CAR-334)", () => {
+	const tag = { preset: "x@1234567" };
+
+	it("is on every event a tagged write writes, and the fold is the same without it", async () => {
+		await svc.recordStates(
+			id,
+			"dan",
+			snap,
+			[
+				{ key: k1, state: "reviewed" },
+				{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+			],
+			undefined,
+			{ details: tag },
+		);
+		const events = await svc.progressEvents(id, "dan");
+		expect(events.map((e) => e.type)).toEqual([
+			"patchset-started",
+			"line-marks",
+		]);
+		for (const e of events) {
+			expect(e.details).toEqual(tag);
+			expect(e.by).toBe("human");
+		}
+		const tagged = await svc.getProgress(id, "dan");
+		const id2 = await svc.findOrCreateReview({ ...pr, number: 43 }, "dan");
+		await svc.recordStates(id2, "dan", snap, [
+			{ key: k1, state: "reviewed" },
+			{ key: k2, state: "unreviewed", reviewedLines: [[0, 1]] },
+		]);
+		const plain = await svc.getProgress(id2, "dan");
+		expect(buildReviewView(snap, tagged).files).toEqual(
+			buildReviewView(snap, plain).files,
+		);
+		expect((await svc.progressEvents(id2, "dan"))[0]?.details).toBeUndefined();
+	});
+
+	it("tags a patch set start and its carries", async () => {
+		await svc.ensurePatchset(
+			id,
+			"dan",
+			snap,
+			{
+				since: null,
+				shape: null,
+				baseBranch: null,
+				interdiff: null,
+				carried: [],
+			},
+			{ details: { ...tag, presetPatchsets: 2 } },
+		);
+		const [start] = await svc.progressEvents(id, "dan");
+		expect(start).toMatchObject({
+			type: "patchset-started",
+			details: { preset: "x@1234567", presetPatchsets: 2 },
+		});
+	});
+});
+
+describe("Reset to preset's storage (CAR-334)", () => {
+	const refsOf = async (reviewId: string) =>
+		(
+			await runGit(repo, [
+				"for-each-ref",
+				"--format=%(objectname) %(refname)",
+				`refs/crb/reviews/${reviewId}`,
+			])
+		).trim();
+
+	it("starts a new review with the old one's agent threads and glossary, by OID; the old one stays byte for byte", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const commit = (
+			await runGit(repo, ["commit-tree", `${snap.head}^{tree}`, "-m", "t"], {
+				env: {
+					GIT_AUTHOR_NAME: "t",
+					GIT_AUTHOR_EMAIL: "t@t",
+					GIT_COMMITTER_NAME: "t",
+					GIT_COMMITTER_EMAIL: "t@t",
+				},
+			})
+		).trim();
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/dan/agent/threads`,
+			commit,
+		]);
+		await runGit(repo, [
+			"update-ref",
+			`refs/crb/reviews/${id}/reviewers/bob/glossary`,
+			commit,
+		]);
+		const before = await refsOf(id);
+		const fresh = await svc.startResetReview(pr, "dan", id, {
+			preset: "x@1234567",
+		});
+		expect(await refsOf(id)).toBe(before);
+		const added = (await refsOf(fresh)).split("\n").map((l) => l.split(" "));
+		expect(added.map(([, ref]) => ref?.replace(fresh, "NEW")).sort()).toEqual([
+			"refs/crb/reviews/NEW/meta",
+			"refs/crb/reviews/NEW/reviewers/bob/glossary",
+			"refs/crb/reviews/NEW/reviewers/dan/agent/threads",
+		]);
+		for (const [oid, ref] of added) {
+			if (!ref?.endsWith("/meta")) expect(oid).toBe(commit);
+		}
+		// The lookup still names the old review.
+		expect(await svc.findReview(pr)).toBe(id);
+		const [meta] = await new RefStore(repo).readEvents(
+			`refs/crb/reviews/${fresh}/meta`,
+		);
+		expect(meta?.details).toEqual({ resetFrom: id, preset: "x@1234567" });
+	});
+
+	it("moves the lookup with compare-and-swap; a stale move moves nothing and names the winner", async () => {
+		const a = await svc.startResetReview(pr, "dan", id, { preset: "x@1" });
+		const b = await svc.startResetReview(pr, "dan", id, { preset: "x@1" });
+		expect(await svc.moveLookup(pr, id, a)).toBe("moved");
+		expect(await svc.findReview(pr)).toBe(a);
+		expect(await svc.moveLookup(pr, id, b)).toEqual({ winner: a });
+		expect(await svc.findReview(pr)).toBe(a);
+		const stamp = await refStamp(repo);
+		await svc.dropReview(b);
+		expect(await refsOf(b)).toBe("");
+		// Stamped: Home's listing sees the refs moved (S6).
+		expect(await refStamp(repo)).not.toBe(stamp);
+		expect(await svc.hasReview(b)).toBe(false);
+		expect(await svc.hasReview(a)).toBe(true);
 	});
 });
 
@@ -1296,6 +1435,64 @@ describe("patch set n+1", () => {
 		expect(statesOf(after).get(k1)).toEqual({ state: "unreviewed" });
 	});
 
+	it("start writes layout-carried in the patchset-started commit, by auto", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const carried = {
+			path: "mod.ts",
+			cuts: [
+				{ o: 2, n: null, by: "h" },
+				{ o: null, n: 2, by: "claude" },
+			],
+			joins: [],
+		};
+		const progress = await svc.ensurePatchset(
+			id,
+			"dan",
+			otherSnap,
+			start({
+				carried: [
+					{
+						type: "carried",
+						from: 1,
+						rule: "exact",
+						states: [{ key: k1, fromKey: k1, state: "reviewed" }],
+					},
+				],
+				layoutCarried: { from: 1, files: [carried] },
+			}),
+		);
+		const tip = (await store.tip(progressRef())) as string;
+		const message = await runGit(repo, ["log", "-1", "--format=%B", tip]);
+		const lines = message
+			.trim()
+			.split("\n")
+			.slice(2)
+			.map((l) => JSON.parse(l));
+		expect(lines.map((e) => [e.type, e.by])).toEqual([
+			["patchset-started", "human"],
+			["marks-carried", "auto"],
+			["layout-carried", "auto"],
+		]);
+		expect(lines[2]).toMatchObject({ from: 1, to: 2, files: [carried] });
+		expect(progress.layouts.get(otherSnap.revision)?.get("mod.ts")).toEqual({
+			cuts: carried.cuts,
+			joins: [],
+		});
+		// The marks are the carry's alone: a layout moves none.
+		expect(statesOf(progress).get(k1)).toEqual({
+			state: "reviewed",
+			carried: { from: 1, rule: "exact" },
+		});
+	});
+
+	it("nothing carried → no event", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const progress = await svc.ensurePatchset(id, "dan", otherSnap, start());
+		const types = (await store.readEvents(progressRef())).map((e) => e.type);
+		expect(types).not.toContain("layout-carried");
+		expect(progress.layouts.get(otherSnap.revision)).toBeUndefined();
+	});
+
 	it("a carried entry whose source isn't a human state is written but never counts", async () => {
 		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
 		const progress = await svc.ensurePatchset(
@@ -2239,5 +2436,362 @@ describe("reading old marks costs only what is asked (CAR-373)", () => {
 		expect(await counting.getProgress(id, "dan", [], [snap.revision])).toBe(
 			ps1,
 		);
+	});
+});
+
+describe("recordLayout (CAR-240)", () => {
+	const human = { by: "human" } as const;
+	const agent = { name: "claude", version: "1" };
+	/** mod.ts: two clusters (lines 2 and 9), each a removed and an added line. */
+	const file = () => {
+		const f = snap.files.find((x) => x.path === "mod.ts");
+		if (!f) throw new Error("no mod.ts");
+		return f;
+	};
+	const rows = () => orderedRows(file().clusters).rows;
+	const ids = () =>
+		fileLayout(file().clusters, undefined).clusters.map((c) => c.id);
+	/** Split mod.ts's first cluster after its first row. */
+	const splitFirst = () => {
+		const [first] = rows();
+		return { op: "split", from: first, to: first } as LayoutEdit;
+	};
+	const events = () => store.readEvents(progressRef());
+	const layoutOf = (progress: ProgressState, s = snap) =>
+		progress.layouts.get(s.revision)?.get("mod.ts");
+	const subjects = async () =>
+		(await runGit(repo, ["log", "--format=%s", progressRef()]))
+			.trim()
+			.split("\n");
+
+	it("split writes one cluster-layout, by human, no mark changes", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const before = await svc.getProgress(id, "dan", [snap]);
+		const marks = structuredClone(before.marks.get(snap.revision));
+		const count = (await events()).length;
+		const after = await svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			splitFirst(),
+			human,
+		);
+		expect(after.marks.get(snap.revision)).toEqual(marks);
+		expect(statesOf(after)).toEqual(statesOf(before));
+		const written = (await events()).slice(count);
+		expect(written).toHaveLength(1);
+		const [e] = written;
+		expect(e).toMatchObject({
+			type: "cluster-layout",
+			by: "human",
+			actor: "dan",
+			patchset: snap.revision,
+			path: "mod.ts",
+			joins: [],
+		});
+		expect(e).not.toHaveProperty("state");
+		expect(e).not.toHaveProperty("agent");
+		const cuts = (e as { cuts: { by: string }[] }).cuts;
+		expect(cuts.length).toBeGreaterThan(0);
+		expect(cuts.every((c) => c.by === "h")).toBe(true);
+		expect(layoutOf(after)?.cuts).toEqual(cuts);
+		expect((await subjects())[0]).toBe("crb: split clusters in mod.ts");
+	});
+
+	it("merge and reset: their subjects; a reset of nothing writes nothing", async () => {
+		const [a, b] = ids();
+		await svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, b as string] },
+			human,
+		);
+		expect((await subjects())[0]).toBe("crb: merged clusters in mod.ts");
+		const merged = await svc.getProgress(id, "dan", [snap]);
+		expect(fileLayout(file().clusters, layoutOf(merged)).clusters).toHaveLength(
+			1,
+		);
+		const reset = await svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "reset" },
+			human,
+		);
+		expect((await subjects())[0]).toBe("crb: reset clusters in mod.ts");
+		expect(layoutOf(reset)).toBeUndefined();
+		expect((await events()).at(-1)).toMatchObject({
+			type: "cluster-layout",
+			cuts: null,
+			joins: null,
+		});
+		const count = (await events()).length;
+		await svc.recordLayout(id, "dan", snap, "mod.ts", { op: "reset" }, human);
+		expect(await events()).toHaveLength(count);
+	});
+
+	it("an edit on a snapshot that is no patch set yet starts it, in the same commit history", async () => {
+		const progress = await svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			splitFirst(),
+			human,
+		);
+		expect(progress.patchset).toMatchObject({
+			number: 1,
+			revision: snap.revision,
+		});
+		expect((await events()).map((e) => e.type)).toEqual([
+			"patchset-started",
+			"cluster-layout",
+		]);
+		// A later snapshot with a start starts PS2, then takes the layout.
+		const next = await svc.recordLayout(
+			id,
+			"dan",
+			otherSnap,
+			"mod.ts",
+			splitFirst(),
+			human,
+			{
+				since: 1,
+				shape: "S1",
+				baseBranch: "main",
+				interdiff: "available",
+				carried: [],
+			},
+		);
+		expect(next.patchset?.number).toBe(2);
+		expect(layoutOf(next, otherSnap)).toBeDefined();
+		expect((await events()).slice(-2).map((e) => e.type)).toEqual([
+			"patchset-started",
+			"cluster-layout",
+		]);
+	});
+
+	it("a merge of carried clusters on a snapshot that is no patch set yet is checked against the carried layout, and lands", async () => {
+		await svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), human);
+		const split = layoutOf(await svc.getProgress(id, "dan", [snap]));
+		if (!split) throw new Error("no split");
+		// otherSnap has snap's diff: the split carries as it is.
+		const carried = fileLayout(file().clusters, split).clusters.map(
+			(c) => c.id,
+		);
+		expect(carried).toHaveLength(3);
+		const [a, b] = carried;
+		const progress = await svc.recordLayout(
+			id,
+			"dan",
+			otherSnap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, b as string] },
+			human,
+			{
+				since: 1,
+				shape: "S1",
+				baseBranch: "main",
+				interdiff: "available",
+				carried: [],
+				layoutCarried: { from: 1, files: [{ path: "mod.ts", ...split }] },
+			},
+		);
+		expect(progress.patchset?.number).toBe(2);
+		expect((await events()).slice(-3).map((e) => [e.type, e.by])).toEqual([
+			["patchset-started", "human"],
+			["layout-carried", "auto"],
+			["cluster-layout", "human"],
+		]);
+		// Merged back to the default clusters: nothing stored (undo, not a
+		// stack).
+		const merged = layoutOf(progress, otherSnap);
+		expect(merged).toBeUndefined();
+		expect(
+			fileLayout(file().clusters, merged).clusters.map((c) => c.id),
+		).toEqual(ids());
+	});
+
+	it("an unknown snapshot without a start, once a patch set exists, is stale", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const write = svc.recordLayout(
+			id,
+			"dan",
+			otherSnap,
+			"mod.ts",
+			splitFirst(),
+			human,
+		);
+		await expect(write).rejects.toBeInstanceOf(StaleSnapshotError);
+		await expect(write).rejects.not.toBeInstanceOf(ReadOnlyPatchsetError);
+	});
+
+	it("an earlier patch set is read-only", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		await svc.ensurePatchset(id, "dan", otherSnap, {
+			since: 1,
+			shape: "S1",
+			baseBranch: "main",
+			interdiff: "available",
+			carried: [],
+		});
+		const count = (await events()).length;
+		await expect(
+			svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), human),
+		).rejects.toBeInstanceOf(ReadOnlyPatchsetError);
+		expect(await events()).toHaveLength(count);
+	});
+
+	it("refused edit names the ids, and writes nothing", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const count = (await events()).length;
+		const [a] = ids();
+		const write = svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, "o999", "n998"] },
+			human,
+		);
+		await expect(write).rejects.toBeInstanceOf(LayoutRefusedError);
+		const error = (await write.catch((e) => e)) as LayoutRefusedError;
+		expect(error.ids).toEqual(["o999", "n998"]);
+		expect(error.reason).toContain("o999");
+		expect(error).not.toBeInstanceOf(RefusedChangeError);
+		expect(await events()).toHaveLength(count);
+	});
+
+	it("a merge refused on a snapshot that is no patch set yet starts nothing", async () => {
+		const [a] = ids();
+		const write = svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "merge", ids: [a as string, "o999"] },
+			human,
+		);
+		await expect(write).rejects.toBeInstanceOf(LayoutRefusedError);
+		expect(((await write.catch((e) => e)) as LayoutRefusedError).ids).toEqual([
+			"o999",
+		]);
+		expect(await events()).toEqual([]);
+	});
+
+	it("a split refused on a snapshot that is no patch set yet starts nothing", async () => {
+		const write = svc.recordLayout(
+			id,
+			"dan",
+			snap,
+			"mod.ts",
+			{ op: "split", from: ["n", 999], to: ["n", 999] },
+			human,
+		);
+		await expect(write).rejects.toBeInstanceOf(LayoutRefusedError);
+		expect(await events()).toEqual([]);
+	});
+
+	it("an unknown path, or a file with no line clusters, is refused", async () => {
+		const noLines = snap.files.find((f) =>
+			f.clusters.every((c) => c.kind !== "lines"),
+		);
+		expect(noLines).toBeDefined();
+		for (const path of ["nope.ts", noLines?.path as string]) {
+			await expect(
+				svc.recordLayout(id, "dan", snap, path, { op: "reset" }, human),
+			).rejects.toBeInstanceOf(LayoutRefusedError);
+		}
+		expect(await events()).toEqual([]);
+	});
+
+	it("an ai edit records the agent", async () => {
+		await svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), {
+			by: "ai",
+			agent,
+		});
+		const e = (await events()).at(-1);
+		expect(e).toMatchObject({ type: "cluster-layout", by: "ai", agent });
+		const cuts = (e as { cuts: { by: string }[] }).cuts;
+		expect(cuts.every((c) => c.by === "claude")).toBe(true);
+	});
+
+	it("concurrent split and mark both land", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		// Another process marks after this layout write read the ref and
+		// before its compare-and-swap: the layout is built again and lands.
+		const other = new ReviewService(new RefStore(repo));
+		const transaction = store.transaction.bind(store);
+		let raced = false;
+		const spy = vi
+			.spyOn(store, "transaction")
+			.mockImplementation(async (updates) => {
+				if (!raced && updates.some((u) => u.ref === progressRef())) {
+					raced = true;
+					await other.recordStates(id, "dan", snap, [
+						{ key: k2, state: "reviewed" },
+					]);
+				}
+				return transaction(updates);
+			});
+		try {
+			await svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), human);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(raced).toBe(true);
+		const progress = await svc.getProgress(id, "dan", [snap]);
+		expect(statesOf(progress).get(k2)).toEqual({ state: "reviewed" });
+		expect(layoutOf(progress)?.cuts.length).toBeGreaterThan(0);
+		expect((await events()).slice(-2).map((e) => e.type)).toEqual([
+			"line-marks",
+			"cluster-layout",
+		]);
+	});
+
+	it("two layout writes that race compose: the loser edits the winner's layout", async () => {
+		await svc.recordStates(id, "dan", snap, [{ key: k1, state: "reviewed" }]);
+		const r = rows();
+		// The second cluster's first row: split it off from its second.
+		const second = orderedRows(file().clusters);
+		const at = second.piece.findIndex((p) => p !== second.piece[0]);
+		const other = new ReviewService(new RefStore(repo));
+		const transaction = store.transaction.bind(store);
+		let raced = false;
+		const spy = vi
+			.spyOn(store, "transaction")
+			.mockImplementation(async (updates) => {
+				if (!raced && updates.some((u) => u.ref === progressRef())) {
+					raced = true;
+					await other.recordLayout(
+						id,
+						"dan",
+						snap,
+						"mod.ts",
+						{
+							op: "split",
+							from: r[at] as LayoutRow,
+							to: r[at] as LayoutRow,
+						},
+						human,
+					);
+				}
+				return transaction(updates);
+			});
+		try {
+			await svc.recordLayout(id, "dan", snap, "mod.ts", splitFirst(), human);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(raced).toBe(true);
+		const progress = await svc.getProgress(id, "dan", [snap]);
+		// Both clusters split in two: four.
+		expect(
+			fileLayout(file().clusters, layoutOf(progress)).clusters,
+		).toHaveLength(4);
 	});
 });
