@@ -67,8 +67,9 @@ export interface RunGitOptions {
 	 * git's updates) for this long, however long it has run (CAR-447): a
 	 * stall, never a slow transfer that keeps going. A failure with
 	 * `stalled`, its tree killed as a timeout's. Its stderr comes without
-	 * its progress, and its span records the bytes received and, on a
-	 * failure or a stall, git's first error line (gitStderr.ts).
+	 * its progress, and its span records the bytes and objects received,
+	 * the refs it changed (CAR-597) and, on a failure or a stall, git's
+	 * first error line (gitStderr.ts).
 	 */
 	stallMs?: number;
 }
@@ -659,7 +660,16 @@ function startGit(
 	const err: Buffer[] = [];
 	// A stall-watched git's stderr, its progress apart (gitStderr.ts).
 	const reader = opts.stallMs === undefined ? null : new StderrReader();
-	const progress = () => (reader?.bytes == null ? {} : { bytes: reader.bytes });
+	// What it brought (CAR-597: how many fetches are no-ops): its objects
+	// and the refs it changed, 0 when it said none.
+	const progress = () =>
+		reader
+			? {
+					...(reader.bytes == null ? {} : { bytes: reader.bytes }),
+					objects: reader.objects,
+					refs: reader.refs,
+				}
+			: {};
 	// Its stderr as crb reads it: without a watched git's progress, so its
 	// error line (firstErrorLine: scrub.ts's errorLine) is a message.
 	const stderrText = () =>

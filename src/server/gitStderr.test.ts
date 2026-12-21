@@ -138,4 +138,35 @@ describe("a git's stderr (CAR-447)", () => {
 		no.push("remote: Counting objects: 100% (9/9), done.\n");
 		expect(no.transferDone).toBe(false);
 	});
+
+	it("counts the objects received and the refs changed; a fetch that brought nothing has 0 of each (CAR-597)", () => {
+		const r = new StderrReader();
+		r.push(
+			[
+				"remote: Enumerating objects: 10, done.        ",
+				"remote: Counting objects: 100% (10/10), done.        ",
+				"remote: Total 9 (delta 1), reused 0 (delta 0), pack-reused 0 (from 0)        ",
+				"Unpacking objects: 100% (9/9), 1.20 KiB | 600.00 KiB/s, done.",
+				"From https://github.com/acme/widget",
+				"   8bfb7da..edbfedb  main       -> origin/main",
+				" + 1111111...2222222 dev        -> origin/dev  (forced update)",
+				" * [new branch]      feat       -> origin/feat",
+				" * branch            refs/pull/7/head -> FETCH_HEAD",
+				" = [up to date]      old        -> origin/old",
+				"",
+			].join("\n"),
+		);
+		expect(r.objects).toBe(9);
+		expect(r.refs).toBe(3);
+		expect(r.text()).toBe("");
+		const none = new StderrReader();
+		none.push("");
+		expect([none.objects, none.refs]).toEqual([0, 0]);
+		// The local side's count when the remote's isn't there.
+		const local = new StderrReader();
+		local.push(
+			"Receiving objects: 100% (161/161), 3.44 MiB | 50.33 MiB/s, done.\n",
+		);
+		expect(local.objects).toBe(161);
+	});
 });
