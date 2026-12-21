@@ -18,7 +18,11 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useFakeAcp, writeAcpScenario } from "../../test/fake-acp/scenario";
+import {
+	releaseAcp,
+	useFakeAcp,
+	writeAcpScenario,
+} from "../../test/fake-acp/scenario";
 import { writeFileAtomic } from "../../test/fake-gh/atomic.mjs";
 import {
 	letThrough,
@@ -2957,6 +2961,36 @@ describe("API", () => {
 				const status = await get("/api/agent");
 				expect(status.spawned).toBeUndefined();
 				expect(status.state).toBe("off");
+			});
+
+			it("GET agent during a Spawn's start: starting (not at rest, though no flag is set yet), then ready with the flag (CAR-599, CAR-593)", async () => {
+				expect((await post("/api/agent/detach")).statusCode).toBe(200);
+				writeAcpScenario(pr.repo.path, {
+					agent: { name: "fake-acp", version: "1.0.0" },
+					hold: ["initialize"],
+				});
+				const spawning = post("/api/agent/spawn", {
+					command: "claude-agent-acp",
+					args: [],
+					env: {},
+					leash: "open",
+				});
+				let during: AgentStatus | undefined;
+				await vi.waitFor(
+					async () => {
+						during = await get("/api/agent");
+						expect(during?.state).toBe("starting");
+					},
+					{ timeout: 20_000, interval: 50 },
+				);
+				expect(during?.spawned).toBeUndefined();
+				releaseAcp(fake.scenario, "initialize");
+				const res = await spawning;
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.json().ok).toBe(true);
+				const after: AgentStatus = await get("/api/agent");
+				expect(after.spawned).toBe(true);
+				expect(after.state).not.toBe("off");
 			});
 
 			it("POST agent/spawn: up, the config is saved and the flag set; a mask refused", async () => {
