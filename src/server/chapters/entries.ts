@@ -13,7 +13,7 @@ import {
 	minus,
 	touches,
 } from "../../shared/chapterRows.js";
-import type { FileHold } from "../../shared/chapters.js";
+import type { FileEntry, FileHold } from "../../shared/chapters.js";
 import {
 	type LineRanges,
 	MAX_RANGES,
@@ -21,15 +21,7 @@ import {
 	union,
 } from "../../shared/lineRanges.js";
 
-/** A file entry as a tool takes it: exactly one of whole, rest, or line ranges (numbers as `diff` shows them, both ends included). */
-export interface FileEntry {
-	path: string;
-	whole?: boolean;
-	rest?: boolean;
-	old?: [number, number][];
-	new?: [number, number][];
-	test?: boolean;
-}
+export type { FileEntry };
 
 /**
  * Rows two asks of one call take, for one pair of chapters and one file:
