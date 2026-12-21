@@ -23,7 +23,7 @@ export interface ImageRegion {
 }
 
 /** No image crb shows is this large: a number past it isn't a pixel. */
-export const MAX_REGION_PX = 1_000_000;
+const MAX_REGION_PX = 1_000_000;
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
