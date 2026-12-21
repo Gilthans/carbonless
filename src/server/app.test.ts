@@ -30,6 +30,7 @@ import {
 } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import { quietFor } from "../../test/sleep";
 import {
 	AGENT_ENV_MASK,
 	type AgentStatus,
@@ -48,7 +49,7 @@ import type {
 } from "../shared/types";
 import { trackedRequests } from "./activity";
 import { agentsDir } from "./agent/checkout";
-import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { AgentHost, agentConfigSaveCount, setServerMcp } from "./agent/host";
 import { ACP_ON_FILE } from "./agent/join";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
@@ -1829,9 +1830,22 @@ describe("API", () => {
 			const { readId } = await get("/api/overview?maxAge=0");
 			await get(`/api/threads?read=${readId}&stage=summary`);
 			const opened: AgentThread = (await ask()).json();
-			const path = process.env.CRB_FAKE_GH ?? "";
-			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
-			writeFileAtomic(path, JSON.stringify({ ...s, hold: ["threads"] }));
+			// The link, once the id is in, waits for the test's cue: only the
+			// just-posted thread's answer on its way holds it.
+			let reached = false;
+			let open = () => {};
+			const held = new Promise<void>((r) => {
+				open = r;
+			});
+			const real = AgentHost.prototype.link;
+			vi.spyOn(AgentHost.prototype, "link").mockImplementation(async function (
+				this: AgentHost,
+				...args
+			) {
+				reached = true;
+				await held;
+				return real.apply(this, args);
+			});
 			const res = await post("/api/threads", {
 				clientId: "n1",
 				body: "Why a lock?",
@@ -1844,18 +1858,18 @@ describe("API", () => {
 				line: 2,
 				agentThread: opened.id,
 			});
-			expect(res.json()).toMatchObject({ pending: true });
+			expect(res.statusCode, res.body).toBe(200);
+			await vi.waitFor(() => expect(reached).toBe(true));
 			let settled = false;
 			const writes = Session.writesSettled().then(() => {
 				settled = true;
 			});
-			await vi.waitFor(() =>
-				expect(pr.ghLog()).toMatch(/reviewThreads\(last:/),
-			);
+			// Past every other write: only the link holds it.
+			await quietFor(300, "the shutdown's wait ending before the link");
 			expect(settled).toBe(false);
-			release(path, "threads");
+			open();
 			await writes;
-			// Linked by the time the shutdown would go on.
+			vi.mocked(AgentHost.prototype.link).mockRestore();
 			expect(
 				(
 					(await inject("/api/agent/threads")).json() as {
