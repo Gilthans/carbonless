@@ -624,6 +624,14 @@ stored.**
   A chapters event forged into another ref is dropped there before its
   id is compared, so it can't take a real event's place.
 
+- **A hand change never marks.** The reviewer's own changes (Move to
+  chapter and its Undo, Remove chapters; CAR-539) write the same events
+  an agent's do: rows move between chapters and Unplaced, no mark moves,
+  and All and the PR's progress are the same after. A forged request can
+  at worst leave lines Unplaced. `e2e/chapters-move.spec.ts` checks All's
+  progress around every move, and the invariant spec walks moves, undos
+  and a removal against git's rows and the marks made before.
+
 - **A split the page can't read hides nothing.** An event the server
   can't read (not JSON, the wrong shape, over a limit, a broken tree
   rule, an agent's with no agent, one for a patch set the review lacks)

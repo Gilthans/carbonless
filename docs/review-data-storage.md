@@ -1643,8 +1643,13 @@ The reviewer's split of a review into chapters (CAR-34, spec
 `docs/superpowers/specs/2026-12-14-review-chapters-design.md`): an
 ordered tree of chapters, two levels deep, each with a title, an intro
 and the rows it holds, plus an overview and a flow. An agent records it
-through the MCP chapters tools (CAR-536); the reviewer's hand edits, from
-a later step, will use the same events. One ref per reviewer per review, beside the glossary:
+through the MCP chapters tools (CAR-536); the reviewer's hand edits use
+the same events, by `human` (CAR-539): "Move to chapter" and its Undo are
+a `rows-placed` each (`POST /api/r/:id/chapters/place`, as `place_lines`
+takes it), "Remove chapters" a `chapters-set` with no chapters (`DELETE
+/api/r/:id/chapters`). Both are refused, as a mark is, once the review
+takes no writes, and on a head or patch set other than the session's.
+Each `human` change to a split counts as one of its `corrections`. One ref per reviewer per review, beside the glossary:
 
 ```
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters

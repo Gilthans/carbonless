@@ -1967,3 +1967,99 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 		});
 	}
 });
+
+/** A small seeded generator (mulberry32): the walk replays from its seed. */
+function seeded(seed: number) {
+	let a = seed >>> 0;
+	return () => {
+		a = (a + 0x6d2b79f5) >>> 0;
+		let t = a;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: after a random walk of moves, undos and a removal, All is git's rows and every mark stays", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "the walk doesn't depend on width");
+	test.slow();
+	const seed = Number(process.env.CRB_WALK_SEED ?? Date.now() % 2 ** 31);
+	test.info().annotations.push({ type: "seed", description: String(seed) });
+	const random = seeded(seed);
+	const pick = <T>(xs: readonly T[]): T =>
+		xs[Math.floor(random() * xs.length)] as T;
+	const { p, open, agent, serverLines } = await opened({ page, pr, agentCrb });
+	// A mark before any move: b.ts whole (2 rows).
+	const b = page.getByRole("region", { name: "src/b.ts", exact: true });
+	await clicksReady(page, fileActionButton(b, "Mark remaining reviewed"));
+	await fileAction(b, "Mark remaining reviewed");
+	await marksStored(page);
+	const before = await serverLines();
+	expect(before).toMatchObject({ total: ROWS, reviewed: 2 });
+	const ids = await splitWith(agent, VALID);
+	await chaptersOnAtLoad(page);
+	const pages = [null, ids.get("Core"), ids.get("Rest"), "unplaced"];
+	const steps: string[] = [];
+	for (let i = 0; i < 6; i++) {
+		const on = pick(pages);
+		await open(on ? `chapter=${on}` : "");
+		await expect(strip(page)).toHaveAttribute("data-state", "ready");
+		const buttons = page.getByRole("button", {
+			name: "Move to chapter",
+			exact: true,
+		});
+		const n = await buttons.count();
+		if (n === 0) {
+			steps.push(`${on ?? "All"}: nothing`);
+			continue;
+		}
+		const k = Math.floor(random() * n);
+		await buttons.nth(k).click();
+		const list = page.getByTestId("move-to-chapter-list");
+		await expect(list).toBeVisible();
+		const targets = list.locator("ul button:not(:disabled)");
+		const names = await targets.evaluateAll((els) =>
+			els.map((e) => e.getAttribute("aria-label") ?? ""),
+		);
+		const to = pick(names);
+		await list.getByRole("button", { name: to, exact: true }).click();
+		const toast = page.getByTestId("chapter-move-toast");
+		await expect(toast).toBeVisible();
+		const undo = random() < 0.5;
+		steps.push(`${on ?? "All"}: card ${k} to ${to}${undo ? ", undone" : ""}`);
+		if (undo) {
+			await toast.getByRole("button", { name: "Undo" }).click();
+			await expect(toast).toHaveCount(0);
+		}
+		test.info().annotations.push({ type: "step", description: steps.at(-1) });
+	}
+	// One removal, from the strip's spark.
+	await open();
+	await strip(page).getByTestId("chapter-strip-spark").click();
+	const remove = page.getByTestId("chapter-spark-remove");
+	await remove.click();
+	await remove.click();
+	await expect(strip(page)).toHaveCount(0);
+	// All: git's rows, every one under a box; the marks made before stay.
+	await open();
+	const git = gitRows(p);
+	expect(git).toEqual(ALL_ROWS);
+	const all = await pageRows(page, "All");
+	expect(all.rows.sort(), `All after ${steps.join("; ")}`).toEqual(git);
+	await expect(
+		fileActionButton(
+			page.getByRole("region", { name: "src/b.ts", exact: true }),
+			"Unmark reviewed",
+		),
+	).toBeVisible();
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/\b2 \/ 11 lines/,
+	);
+	expect(await serverLines(), "the server's count").toEqual(before);
+});
