@@ -1634,7 +1634,7 @@ export function FilesPage() {
 		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(card)
-					?.querySelector<HTMLElement>("button[aria-expanded]")
+					?.querySelector<HTMLElement>("button[data-file-toggle]")
 					?.focus({ preventScroll: true });
 			}
 			if (move) {
@@ -3280,7 +3280,7 @@ export function FilesPage() {
 		}
 		// The clicked control is gone; keep focus in the header.
 		headerOf(card)
-			?.querySelector<HTMLElement>("button[aria-expanded]")
+			?.querySelector<HTMLElement>("button[data-file-toggle]")
 			?.focus({ preventScroll: true });
 		finished(card);
 	}, [

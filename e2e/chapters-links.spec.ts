@@ -121,7 +121,9 @@ const params = (page: Page) =>
 
 /** The cards open on the page. */
 const opened = (page: Page) =>
-	page.locator('section[data-card] > header button[aria-expanded="true"]');
+	page.locator(
+		'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
+	);
 
 /** The card is the page's only open one. */
 async function openAlone(page: Page, el: Locator) {

@@ -1250,7 +1250,9 @@ const NESTED = {
 	splitAfter: "src/u.ts",
 };
 const opened = (page: Page) =>
-	page.locator('section[data-card] > header button[aria-expanded="true"]');
+	page.locator(
+		'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
+	);
 
 test("a Threads-tab pick on a since page reads the file's since hunks first: a line of a file's second card opens that card; a line unchanged since PS1 opens All at its thread", async ({
 	page,

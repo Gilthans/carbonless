@@ -1983,6 +1983,7 @@ export function FileDiff(props: {
 								type="button"
 								aria-expanded={expanded}
 								aria-label={expanded ? "Collapse file" : "Expand file"}
+								data-file-toggle
 								onClick={() => {
 									// Just opened by a move-on under the pointer: a double
 									// click's second click mustn't close it unseen.
@@ -2994,6 +2995,7 @@ export function GoneFile(props: {
 					type="button"
 					aria-expanded={expanded}
 					aria-label={expanded ? "Collapse file" : "Expand file"}
+					data-file-toggle
 					onClick={() => setExpanded(!expanded)}
 					className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 				>

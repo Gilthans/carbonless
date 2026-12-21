@@ -722,7 +722,9 @@ async function walk(
 				.count()) === 0;
 		if (unfolded && (await cards(page).count()) > 0)
 			await expect(
-				cards(page).locator(':scope > header button[aria-expanded="true"]'),
+				cards(page).locator(
+					':scope > header button[data-file-toggle][aria-expanded="true"]',
+				),
 				`${id}: the arrival opens a card`,
 			).toHaveCount(1);
 		// Find as the reader first sees the page (a closed chapter folded),
@@ -1621,7 +1623,9 @@ async function sinceWalk(
 		// yet): the walk waits for it, or its toggle races that open.
 		if (toReadOf(item.label) > 0)
 			await expect(
-				cards(page).locator(':scope > header button[aria-expanded="true"]'),
+				cards(page).locator(
+					':scope > header button[data-file-toggle][aria-expanded="true"]',
+				),
 				`${where}: ${item.label}: the arrival opens a card`,
 			).toHaveCount(1);
 		const state = await sp.getAttribute("data-state");

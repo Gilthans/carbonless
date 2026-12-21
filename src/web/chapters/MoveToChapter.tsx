@@ -73,8 +73,7 @@ export function MoveToChapter(props: {
 						}}
 						aria-label={LABEL}
 						aria-haspopup="dialog"
-						// No aria-expanded: a file header's one is its own toggle's.
-						data-open={open || undefined}
+						aria-expanded={open}
 						aria-busy={pending || undefined}
 						data-move-chapter
 						data-testid="move-to-chapter"

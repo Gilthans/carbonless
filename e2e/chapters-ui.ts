@@ -123,7 +123,7 @@ export const elsewhereRow = (cardEl: Locator) =>
 
 /** A card's open/close toggle (its header's). */
 export const cardToggle = (cardEl: Locator) =>
-	cardEl.locator(":scope > header button[aria-expanded]").first();
+	cardEl.locator(":scope > header button[data-file-toggle]").first();
 
 /** The chapter chip on the progress bar. */
 export const chip = (page: Page) => page.getByTestId("chapter-chip");

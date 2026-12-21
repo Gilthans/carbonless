@@ -500,7 +500,7 @@ test.describe("on crb's own serve", () => {
 			`[data-testid="chapter-card"][data-section="${data}"]`,
 		);
 		const opened = page.locator(
-			'section[data-card] > header button[aria-expanded="true"]',
+			'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
 		);
 		const atData = async () => {
 			await expect(section).toBeInViewport();
@@ -544,7 +544,7 @@ test.describe("on crb's own serve", () => {
 		const b = card(page, core, "src/b.ts");
 		const a = card(page, core, "src/a.ts");
 		const opened = page.locator(
-			'section[data-card] > header button[aria-expanded="true"]',
+			'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
 		);
 		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "true");
 		await expect(page).toHaveURL(/[?&]path=src%2Fb\.ts/);
@@ -1114,7 +1114,7 @@ test.describe("on crb's own serve", () => {
 		await expect(b).toBeVisible();
 		await expect(d).toBeVisible();
 		const opened = page.locator(
-			'section[data-card] > header button[aria-expanded="true"]',
+			'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
 		);
 		await expect(opened).toHaveCount(0);
 
