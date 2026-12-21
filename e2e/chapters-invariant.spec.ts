@@ -270,6 +270,8 @@ async function pageRows(
 			c.locator('[data-testid="diff-line"], tbody[data-file-level]').first(),
 			`${where}: ${path}'s card draws no line`,
 		).toBeVisible();
+		// A file-level row draws before the lines arrive: wait for them.
+		await expect(c.getByTestId("diff-loading")).toHaveCount(0);
 		const { boxed, shown } = await cardRows(c);
 		expect(shown, `${where}: ${path}: a shown line with no box`).toEqual(boxed);
 		expect(
