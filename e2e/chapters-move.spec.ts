@@ -454,7 +454,7 @@ for (const how of ["Escape", "a scroll"] as const) {
 	});
 }
 
-test("no control on a page that holds only a renamed file's file-level row (a pick couldn't move it); its lines' page has one", async ({
+test("a page that holds only a renamed file's file-level row moves that row alone, and Undo puts it back", async ({
 	page,
 	pr,
 	agentCrb,
@@ -462,13 +462,94 @@ test("no control on a page that holds only a renamed file's file-level row (a pi
 	const { open, id } = await setup({ page, pr, agentCrb }, RENAME_CUT, {
 		fixture: RENAMED,
 	});
+	const before = await allProgress(open, page);
+	await open(`chapter=${id("Two")}`);
+	const lines = card(page, id("Two"), "src/c.ts");
+	await expect(lines.getByTestId("file-chapter-scissors")).toBeVisible();
 	await open(`chapter=${id("One")}`);
-	await expect(moveButton(card(page, id("One"), "src/a.ts"))).toBeVisible();
 	const renamed = card(page, id("One"), "src/c.ts");
 	await expect(renamed).toBeVisible();
-	await expect(moveButton(renamed)).toHaveCount(0);
+	await moveTo(page, renamed, "2 Two");
+	await expect(renamed).toHaveCount(0);
+	await expect(card(page, id("One"), "src/a.ts")).toBeVisible();
+	await toast(page).getByRole("button", { name: "Undo" }).click();
+	await expect(toast(page)).toHaveCount(0);
+	await expect(card(page, id("One"), "src/c.ts")).toBeVisible();
+	// Again, on the page read afresh (the Undo's cards settle without a
+	// scroll that would close the list), and kept: Two holds all of c.ts.
+	await open(`chapter=${id("One")}`);
+	await expect(moveButton(card(page, id("One"), "src/c.ts"))).toBeVisible();
+	await moveTo(page, card(page, id("One"), "src/c.ts"), "2 Two");
+	await expect(card(page, id("One"), "src/c.ts")).toHaveCount(0);
+	await page.clock.fastForward(10_000);
+	await expect(toast(page)).toHaveCount(0);
 	await open(`chapter=${id("Two")}`);
-	await expect(moveButton(card(page, id("Two"), "src/c.ts"))).toBeVisible();
+	await expect(card(page, id("Two"), "src/c.ts")).toBeVisible();
+	await expect(
+		card(page, id("Two"), "src/c.ts").getByTestId("file-chapter-scissors"),
+	).toHaveCount(0);
+	expect(await allProgress(open, page)).toBe(before);
+});
+
+test("Undo after a whole move from All of a renamed file cut across chapters puts every row back, the file-level row too", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { open, id } = await setup({ page, pr, agentCrb }, RENAME_CUT, {
+		fixture: RENAMED,
+	});
+	const before = await allProgress(open, page);
+	await expect(unplacedItem(page)).toHaveAccessibleName(/^Unplaced, 2 lines, /);
+	const unplacedBefore = await unplacedItem(page).getAttribute("aria-label");
+	const c = fileSection(page, "src/c.ts");
+	await expect(c.getByTestId("file-chapter-chip")).toHaveCount(2);
+	await moveTo(page, c, "Unplaced");
+	await expect(unplacedItem(page)).not.toHaveAccessibleName(
+		unplacedBefore ?? "",
+	);
+	await toast(page).getByRole("button", { name: "Undo" }).click();
+	await expect(toast(page)).toHaveCount(0);
+	await expect(c.getByTestId("file-chapter-chip")).toHaveCount(2);
+	await expect(unplacedItem(page)).toHaveAccessibleName(unplacedBefore ?? "");
+	// The rename is One's again, on its own.
+	await open(`chapter=${id("One")}`);
+	await expect(card(page, id("One"), "src/c.ts")).toBeVisible();
+	expect(await allProgress(open, page)).toBe(before);
+});
+
+test("Undo after a move from Unplaced of a renamed file's unplaced rename puts it back in Unplaced", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	// One: a.ts; Two: c.ts's lines; c.ts's rename and d.ts unplaced.
+	const { open, id } = await setup(
+		{ page, pr, agentCrb },
+		[
+			{ title: "One", files: [whole("src/a.ts")] },
+			RENAME_CUT[1] as SplitChapter,
+		],
+		{ fixture: RENAMED },
+	);
+	const before = await allProgress(open, page);
+	await open("chapter=unplaced");
+	await expect(unplacedItem(page)).toHaveAccessibleName(
+		/^Unplaced, \d+ lines?, /,
+	);
+	const unplacedBefore = await unplacedItem(page).getAttribute("aria-label");
+	const c = card(page, "unplaced", "src/c.ts");
+	await expect(c).toBeVisible();
+	await moveTo(page, c, "1 One");
+	await expect(c).toHaveCount(0);
+	await toast(page).getByRole("button", { name: "Undo" }).click();
+	await expect(toast(page)).toHaveCount(0);
+	await expect(card(page, "unplaced", "src/c.ts")).toBeVisible();
+	await expect(unplacedItem(page)).toHaveAccessibleName(unplacedBefore ?? "");
+	await open(`chapter=${id("One")}`);
+	await expect(card(page, id("One"), "src/a.ts")).toBeVisible();
+	await expect(card(page, id("One"), "src/c.ts")).toHaveCount(0);
+	expect(await allProgress(open, page)).toBe(before);
 });
 
 test("a chapter title holding markup and bidi characters shows as text in the list", async ({

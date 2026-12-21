@@ -1684,8 +1684,8 @@ old?, new?, test?}` with at least one side, each a non-empty range set
 (new-side lines from 1). A side with more ranges than one range set
 takes (`MAX_RANGES`, 1,000) is spread over several entries of the same
 path, which every reader unions. Nothing stored names a function or a hunk: the
-tools' entries (`whole`, inclusive ranges, `rest`) become rows when crb
-writes.
+tools' entries (`whole`, inclusive ranges with `fileChange` for old-side
+line 0, `rest`) become rows when crb writes.
 
 **Events.** Each has `v`, `type`, `id`, `ts`, `by` and `patchset` (the
 patch set's snapshot id, as `line-marks` does). An agent's (`by: "ai"`)

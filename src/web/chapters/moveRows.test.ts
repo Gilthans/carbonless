@@ -126,12 +126,66 @@ describe("moveOf", () => {
 		]);
 	});
 
-	it("a page that holds only a cut file's file-level row has nothing it can name", () => {
+	it("a page that holds only a cut file's file-level row moves that row alone, by fileChange; Undo puts it back", () => {
 		const m = splitModel(
 			split([chapter(A, [{ path: "src/b.ts", old: [[0, 1]] }])]),
 			[b()],
 		);
-		expect(moveOf(m, b(), A)).toBeNull();
+		const row = { path: "src/b.ts", fileChange: true };
+		expect(moveOf(m, b(), A)).toEqual({
+			files: [row],
+			undo: [{ chapter: A, files: [row] }],
+			from: [A],
+		});
+	});
+
+	it("a cut file's rename beside its lines: the page names both; All's Undo puts row 0 back with fileChange, from a chapter and from Unplaced", () => {
+		// The rename and row 5's removal in A, row 5's addition in B.
+		const m = splitModel(
+			split([
+				chapter(A, [
+					{
+						path: "src/b.ts",
+						old: [
+							[0, 1],
+							[5, 6],
+						],
+					},
+				]),
+				chapter(B, [{ path: "src/b.ts", new: [[5, 6]] }]),
+			]),
+			[b()],
+		);
+		const inA = { path: "src/b.ts", old: [[5, 5]], fileChange: true };
+		expect(moveOf(m, b(), A)?.files).toEqual([inA]);
+		expect(moveOf(m, b(), null)).toEqual({
+			files: [{ path: "src/b.ts", whole: true }],
+			undo: [
+				{ chapter: A, files: [inA] },
+				{ chapter: B, files: [{ path: "src/b.ts", new: [[5, 5]] }] },
+			],
+			from: [A, B],
+		});
+		// The rename unplaced: Undo of a whole move from All puts it back in no chapter.
+		const cut = splitModel(
+			split([chapter(A, [{ path: "src/b.ts", old: [[5, 6]], new: [[5, 6]] }])]),
+			[b()],
+		);
+		expect(moveOf(cut, b(), null)?.undo).toEqual([
+			{
+				chapter: A,
+				files: [{ path: "src/b.ts", old: [[5, 5]], new: [[5, 5]] }],
+			},
+			{ chapter: null, files: [{ path: "src/b.ts", fileChange: true }] },
+		]);
+		// From Unplaced: rest forward, fileChange back.
+		expect(moveOf(cut, b(), UNPLACED)).toEqual({
+			files: [{ path: "src/b.ts", rest: true }],
+			undo: [
+				{ chapter: null, files: [{ path: "src/b.ts", fileChange: true }] },
+			],
+			from: [UNPLACED],
+		});
 	});
 
 	it("a chapter's page takes its subchapters' rows; Undo names each subchapter", () => {
@@ -224,10 +278,12 @@ describe("controlMove (whether a page shows the control)", () => {
 			[b()],
 		);
 
-	it("no control on a page that holds only a cut file's file-level row, though the file has a part there", () => {
+	it("a control on a page that holds only a cut file's file-level row: it moves that row", () => {
 		const m = renamed();
 		expect(partsOnPage(m, 1, A)).toEqual([A]);
-		expect(controlMove(m, b(), A, HEAD)).toBeNull();
+		expect(controlMove(m, b(), A, HEAD)?.files).toEqual([
+			{ path: "src/b.ts", fileChange: true },
+		]);
 	});
 
 	it("a control where the page holds rows a move can name: B's line, All's whole file", () => {

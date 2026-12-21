@@ -290,6 +290,116 @@ describe("resolveEntries", () => {
 		]);
 	});
 
+	describe("fileChange on a ranged entry", () => {
+		const renamed: DiffRows = new Map([
+			[
+				"r.ts",
+				file(
+					[
+						[0, 1],
+						[5, 7],
+					],
+					[[5, 8]],
+				),
+			],
+			...rows,
+		]);
+		const call = (files: FileEntry[]) =>
+			resolveEntries([{ chapter: A, files }], renamed);
+
+		it("alone, it takes the file-level row only", () => {
+			expect(call([{ path: "r.ts", fileChange: true }])).toEqual({
+				holds: [{ chapter: A, files: [{ path: "r.ts", old: [[0, 1]] }] }],
+				twice: [],
+				contested: { lines: 0, files: 0 },
+				unmatched: [],
+			});
+			expect(call([{ path: "b.bin", fileChange: true }]).holds).toEqual([
+				{ chapter: A, files: [{ path: "b.bin", old: [[0, 1]] }] },
+			]);
+		});
+
+		it("beside ranges, it adds the file-level row to them", () => {
+			expect(
+				call([{ path: "r.ts", old: [[6, 6]], new: [[5, 5]], fileChange: true }])
+					.holds,
+			).toEqual([
+				{
+					chapter: A,
+					files: [
+						{
+							path: "r.ts",
+							old: [
+								[0, 1],
+								[6, 7],
+							],
+							new: [[5, 6]],
+						},
+					],
+				},
+			]);
+		});
+
+		it("on a file with no file-level row, alone it is unmatched; beside a range that matches, it adds nothing", () => {
+			const entry = { path: "a.ts", fileChange: true };
+			expect(call([entry]).unmatched).toEqual([
+				{ chapter: A, entry, why: "no-changed-line" },
+			]);
+			expect(
+				call([{ path: "a.ts", new: [[10, 10]], fileChange: true }]).holds,
+			).toEqual([{ chapter: A, files: [{ path: "a.ts", new: [[10, 11]] }] }]);
+		});
+
+		it("with whole or rest, false alone, or not a boolean, it is a bad entry", () => {
+			const bad = [
+				{ path: "r.ts", whole: true, fileChange: true },
+				{ path: "r.ts", rest: true, fileChange: true },
+				{ path: "r.ts", fileChange: false },
+				{ path: "r.ts", fileChange: "yes" } as unknown as FileEntry,
+			];
+			const r = call(bad);
+			expect(r.holds).toEqual([]);
+			expect(r.unmatched.map((u) => u.why)).toEqual(bad.map(() => "bad-entry"));
+		});
+
+		it("two chapters naming it: listed as fileChange twice, held by neither", () => {
+			const r = resolveEntries(
+				[
+					{ chapter: A, files: [{ path: "r.ts", fileChange: true }] },
+					{ chapter: B, files: [{ path: "r.ts", whole: true }] },
+				],
+				renamed,
+			);
+			expect(r.twice).toEqual([
+				{ path: "r.ts", fileChange: true, chapters: [A, B] },
+			]);
+			expect(r.holds).toEqual([
+				{
+					chapter: B,
+					files: [{ path: "r.ts", old: [[5, 7]], new: [[5, 8]] }],
+				},
+			]);
+		});
+
+		it("a rest in another chapter leaves the file-level row it took", () => {
+			expect(
+				resolveEntries(
+					[
+						{ chapter: A, files: [{ path: "r.ts", fileChange: true }] },
+						{ chapter: B, files: [{ path: "r.ts", rest: true }] },
+					],
+					renamed,
+				).holds,
+			).toEqual([
+				{ chapter: A, files: [{ path: "r.ts", old: [[0, 1]] }] },
+				{
+					chapter: B,
+					files: [{ path: "r.ts", old: [[5, 7]], new: [[5, 8]] }],
+				},
+			]);
+		});
+	});
+
 	it("rows in two chapters are reported with both and held by neither", () => {
 		const r = resolveEntries(
 			[

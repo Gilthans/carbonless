@@ -8,9 +8,8 @@
  *
  * Rows are half-open; an entry's ranges include both ends, as the tools'
  * do (`diff`'s numbers). A file-level change is old-side row 0, which a
- * range can't name: only `whole` (every row of the file) or `rest` (the
- * file's unplaced rows, on Unplaced's page) carry it. A cut file's
- * file-level row on a chapter's page stays where it is.
+ * range can't name: `fileChange: true` names it beside the ranges (or
+ * alone); `whole` and `rest` carry it too.
  */
 import { diffRows } from "../../shared/chapterRows";
 import type { FileEntry, PlaceBody } from "../../shared/chapters";
@@ -42,7 +41,7 @@ function add(ranges: Ranges, line: number) {
 
 const count = (r: Ranges) => r.reduce((n, [s, e]) => n + e - s, 0);
 
-/** Half-open rows as an entry's inclusive ranges, row 0 (the file-level change) left out. */
+/** Half-open rows as an entry's inclusive ranges, row 0 (the file-level change) left out: `fileChange` names it. */
 const inclusive = (r: Ranges): [number, number][] =>
 	r.flatMap(([s, e]): [number, number][] => {
 		const from = Math.max(s, 1);
@@ -52,7 +51,7 @@ const inclusive = (r: Ranges): [number, number][] =>
 /**
  * `rows` of `file` as one entry: `whole` when they are every row of the
  * file; `rest` when `rest` says they are the file's unplaced rows; else
- * the ranges (none when only the file-level row is left).
+ * the ranges, with `fileChange` when old row 0 is among them.
  */
 function entryOf(
 	path: string,
@@ -67,11 +66,13 @@ function entryOf(
 	if (opts.rest) return { path, rest: true, ...test };
 	const old = inclusive(rows.old);
 	const fresh = inclusive(rows.new);
-	if (old.length + fresh.length === 0) return null;
+	const fileChange = rows.old[0]?.[0] === 0;
+	if (old.length + fresh.length === 0 && !fileChange) return null;
 	return {
 		path,
 		...(old.length > 0 ? { old } : {}),
 		...(fresh.length > 0 ? { new: fresh } : {}),
+		...(fileChange ? { fileChange: true } : {}),
 		...test,
 	};
 }
@@ -151,9 +152,8 @@ export function moveOf(
 /**
  * What a page's "Move to chapter" control moves of the file, or null when
  * there's no control: the head the split was read on is unknown (a write
- * would be refused), or the page holds none of the file's rows a move can
- * name (a cut file's file-level row alone, which only `whole` or `rest`
- * carry). A control is never shown that a pick can't act on.
+ * would be refused), or the page holds none of the file's rows. A control
+ * is never shown that a pick can't act on.
  */
 export function controlMove(
 	model: SplitModel,

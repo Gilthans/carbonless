@@ -52,6 +52,7 @@ const PLACE_BODY = z.strictObject({
 							rest: z.boolean().optional(),
 							old: CHAPTER_RANGES,
 							new: CHAPTER_RANGES,
+							fileChange: z.boolean().optional(),
 							test: z.boolean().optional(),
 						}),
 					)

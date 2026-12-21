@@ -1,8 +1,10 @@
 /**
  * The chapters tools' file entries as rows of a diff (CAR-34, spec "The
- * agent (MCP)"): `{path, whole}`, `{path, rest}`, or `{path, old, new}`
- * with inclusive line ranges as `diff` shows them. crb stores rows, never
- * the entries: a range takes only the changed lines inside it.
+ * agent (MCP)"): `{path, whole}`, `{path, rest}`, or `{path, old, new,
+ * fileChange}` with inclusive line ranges as `diff` shows them and
+ * `fileChange` naming the file-level row (a rename, mode or binary change:
+ * old-side row 0). crb stores rows, never the entries: a range takes only
+ * the changed lines inside it.
  */
 
 import {
@@ -90,23 +92,32 @@ type Form =
 	| { kind: "rest" }
 	| { kind: "ranges"; old: LineRanges; new: LineRanges };
 
+/** Old-side row 0 (the file-level row) added to an entry's old ranges. */
+const withFileLevel = (old: LineRanges): LineRanges => union(FILE_LEVEL, old);
+
 /** The entry's one form, or null for a bad entry. Untrusted input. */
 function formOf(entry: FileEntry): Form | null {
 	const e = entry as unknown as Record<string, unknown>;
 	if (typeof e !== "object" || e === null) return null;
 	if (typeof e.path !== "string" || e.path === "") return null;
-	for (const flag of ["whole", "rest", "test"]) {
+	for (const flag of ["whole", "rest", "test", "fileChange"]) {
 		if (e[flag] !== undefined && typeof e[flag] !== "boolean") return null;
 	}
-	const ranged = e.old !== undefined || e.new !== undefined;
+	const fileChange = e.fileChange === true;
+	const ranged = e.old !== undefined || e.new !== undefined || fileChange;
 	const forms = [e.whole === true, e.rest === true, ranged].filter(Boolean);
 	if (forms.length !== 1) return null;
 	if (e.whole === true) return { kind: "whole" };
 	if (e.rest === true) return { kind: "rest" };
 	const old = e.old === undefined ? [] : pairs(e.old);
 	const fresh = e.new === undefined ? [] : pairs(e.new);
-	if (!old || !fresh || old.length + fresh.length === 0) return null;
-	return { kind: "ranges", old, new: fresh };
+	if (!old || !fresh) return null;
+	if (old.length + fresh.length === 0 && !fileChange) return null;
+	return {
+		kind: "ranges",
+		old: fileChange ? withFileLevel(old) : old,
+		new: fresh,
+	};
 }
 
 /** A chapter's part of a file in one call: its rows, test flag and the index of its first entry that takes a row. */

@@ -121,13 +121,19 @@ export interface ReviewChaptersInfo {
 	splitting?: true;
 }
 
-/** A file entry as a tool or a route takes it: exactly one of whole, rest, or line ranges (numbers as `diff` shows them, both ends included). */
+/**
+ * A file entry as a tool or a route takes it: exactly one of whole, rest, or
+ * line ranges (numbers as `diff` shows them, both ends included) with
+ * `fileChange`, the file-level row (a rename, mode or binary change), alone
+ * or beside them.
+ */
 export interface FileEntry {
 	path: string;
 	whole?: boolean;
 	rest?: boolean;
 	old?: [number, number][];
 	new?: [number, number][];
+	fileChange?: boolean;
 	test?: boolean;
 }
 

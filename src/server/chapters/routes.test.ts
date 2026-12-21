@@ -320,6 +320,30 @@ describe("the reviewer's chapters writes", () => {
 			expect(await tip()).toBe(before);
 		});
 
+		it("takes fileChange on an entry: a boolean reaches the writer, which refuses it on a file with no file-level change; anything else is the schema's 400", async () => {
+			const { second } = await setTwo();
+			const spy = vi.spyOn(ReviewChapters.prototype, "place");
+			const before = await tip();
+			const bad = await place({
+				head: pr.head(),
+				moves: [{ chapter: second, files: [{ path: "a.txt", fileChange: 1 }] }],
+			});
+			expect(bad.statusCode, bad.body).toBe(400);
+			expect(spy).not.toHaveBeenCalled();
+			const res = await place({
+				head: pr.head(),
+				moves: [
+					{ chapter: second, files: [{ path: "a.txt", fileChange: true }] },
+				],
+			});
+			expect(res.statusCode, res.body).toBe(400);
+			expect((res.json() as { error: string }).error).toMatch(
+				/matches nothing|no changed line/i,
+			);
+			expect(spy).toHaveBeenCalledOnce();
+			expect(await tip()).toBe(before);
+		});
+
 		it("refuses a head that isn't a commit id, a chapter that isn't an id, and a path with .., a NUL or 5,000 characters, before the store or git", async () => {
 			const { second } = await setTwo();
 			const spy = vi.spyOn(ReviewChapters.prototype, "place");
