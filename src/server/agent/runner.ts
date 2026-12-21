@@ -414,6 +414,17 @@ interface Hand {
 }
 
 /**
+ * The status's `waiting`: the threads whose last message is a human's.
+ * The raw fold, not GitHub-joined: an orphan still has subject "thread"
+ * here, so its own resolve counts (isAgentQuestion would ignore it).
+ */
+export function waitingCount(threads: AgentThreadFold[]): number {
+	return threads.filter(
+		(t) => t.waiting && (t.anchor.subject === "review" || !t.resolved),
+	).length;
+}
+
+/**
  * The reviewer's spawned agent for one review: it launches the configured
  * command, admits it to the review's join broker (pre-approved), tells it
  * to attach through crb's MCP, and wakes it over ACP when a question
@@ -519,11 +530,7 @@ export class AgentRunner {
 		let threadsRev: string | undefined;
 		try {
 			const read = await this.#deps.store.readWithRevision();
-			// The raw fold, not GitHub-joined: an orphan still has subject "thread"
-			// here, so its own resolve counts (isAgentQuestion would ignore it).
-			waiting = read.threads.filter(
-				(t) => t.waiting && (t.anchor.subject === "review" || !t.resolved),
-			).length;
+			waiting = waitingCount(read.threads);
 			threadsRev = read.revision;
 		} catch (error) {
 			// The count is a hint; the ref may be unreadable a moment. Only

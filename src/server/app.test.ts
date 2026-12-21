@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFakeAcp, writeAcpScenario } from "../../test/fake-acp/scenario";
 import { writeFileAtomic } from "../../test/fake-gh/atomic.mjs";
 import {
+	letThrough,
 	prView,
 	release,
 	reviewThread,
@@ -46,7 +47,9 @@ import type {
 	SessionInfo,
 } from "../shared/types";
 import { trackedRequests } from "./activity";
+import { agentsDir } from "./agent/checkout";
 import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { ACP_ON_FILE } from "./agent/join";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
 import { clonePath } from "./clone";
@@ -2859,6 +2862,334 @@ describe("API", () => {
 					stderr: "",
 				});
 			});
+		});
+	});
+
+	describe("the agent while its review reopens (CAR-593)", () => {
+		let fake: ReturnType<typeof useFakeAcp>;
+		beforeEach(() => {
+			fake = useFakeAcp(pr.repo.path, {
+				agent: { name: "fake-acp", version: "1.0.0" },
+				answers: [{ text: "Two writers race." }],
+			});
+			setServerMcp({ url: `http://${host}/mcp`, key: null });
+		});
+		afterEach(async () => {
+			await registry.closeAll();
+			fake.restore();
+			setServerMcp(null);
+		});
+		/** As a restart does: the next request reopens the review, its PR read held. */
+		const reopenHeld = async () => {
+			await registry.reset();
+			pr.scenario({ hold: ["prView"] });
+			let done = false;
+			const session = inject("/api/session").then((res) => {
+				done = true;
+				return res;
+			});
+			return { session, done: () => done };
+		};
+		const releaseOpen = () => release(process.env.CRB_FAKE_GH ?? "", "prView");
+
+		it("an agent at rest: its status answers at once, as the session does once open", async () => {
+			// A question waiting (nothing spawns it), so the count and the
+			// threads' rev say something.
+			const asked = await post("/api/agent/threads", {
+				clientId: "q1",
+				text: "Why?",
+				span: {
+					subject: "line",
+					path: "a.txt",
+					commit: pr.head(),
+					side: "RIGHT",
+					line: 2,
+					startSide: "RIGHT",
+					startLine: 2,
+				},
+			});
+			expect(asked.statusCode, asked.body).toBe(200);
+			const before: AgentStatus = await get("/api/agent");
+			expect(before).toMatchObject({
+				state: "off",
+				configured: true,
+				waiting: 1,
+				threadsRev: expect.stringMatching(/^[0-9a-f]{40}$/),
+			});
+			const open = await reopenHeld();
+			let during: AgentStatus;
+			try {
+				during = await get("/api/agent");
+				// Answered while the open still waits for GitHub.
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			expect((await open.session).statusCode).toBe(200);
+			const after: AgentStatus = await get("/api/agent");
+			// The same answer (`since` is when each was made).
+			const { since: _d, ...sameDuring } = during;
+			const { since: _a, ...sameAfter } = after;
+			const { since: _b, ...sameBefore } = before;
+			expect(sameDuring).toEqual(sameAfter);
+			expect(sameAfter).toEqual(sameBefore);
+		});
+
+		it("an agent to start (its spawn flag set): its status waits for the open", async () => {
+			const open = await reopenHeld();
+			const dir = join(agentsDir(), id);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, ACP_ON_FILE), new Date().toISOString());
+			let agentDone = false;
+			let status: Promise<{ statusCode: number; json: () => AgentStatus }>;
+			try {
+				status = inject("/api/agent").then((res) => {
+					agentDone = true;
+					return res;
+				});
+				// A reopen read asked after it answers; the status still waits.
+				expect(await get("/api/glossary")).toBeTruthy();
+				expect(agentDone).toBe(false);
+				expect(open.done()).toBe(false);
+			} finally {
+				releaseOpen();
+			}
+			const res = await status;
+			expect(res.statusCode).toBe(200);
+			expect(res.json()).toMatchObject({ spawned: true, configured: true });
+			expect((await open.session).statusCode).toBe(200);
+		});
+	});
+
+	describe("the head check of a review closed as idle (CAR-593)", () => {
+		let now = 1_000_000;
+		/** A registry whose clock the test moves: its idle close is the test's to make. */
+		const useRegistry = async (closedHeads?: number) => {
+			await app.close();
+			await registry.closeAll();
+			now = 1_000_000;
+			registry = new SessionRegistry({
+				idleMs: 60_000,
+				now: () => now,
+				...(closedHeads === undefined ? {} : { closedHeads }),
+			});
+			({ id } = await registry.open({ pr: pr.arg }));
+			app = await buildApp(registry, { accessKey: null });
+			await app.listen({ port: 0, host: "127.0.0.1" });
+			const address = app.server.address();
+			if (!address || typeof address === "string") throw new Error("no port");
+			host = `127.0.0.1:${address.port}`;
+			await firstHeadCheck();
+		};
+		/**
+		 * Its commit count in, then 30 idle minutes (here, 61 s). A count
+		 * still being made keeps nothing: that answer needs the session.
+		 */
+		const idleClose = async () => {
+			await expect
+				.poll(async () => {
+					const info: SessionInfo = await get("/api/session");
+					return [
+						info.snapshotCommits,
+						...info.patchsets.map((p) => p.commits),
+					].includes(null);
+				})
+				.toBe(false);
+			now += 61_000;
+			await registry.sweep();
+			expect(registry.peek(id)).toBeUndefined();
+		};
+		/** The PR as GitHub answers it now, with `over` on its view. */
+		const ghView = (over: Record<string, unknown>) =>
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({
+							headRefOid: pr.head(),
+							baseRefName: "main",
+							...over,
+						}),
+					},
+				},
+			});
+		beforeEach(async () => {
+			await useRegistry();
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("answers from GitHub's PR read, without reopening it; a moved head reopens it", async () => {
+			const opens = vi.spyOn(Session, "open");
+			const info: SessionInfo = await get("/api/head");
+			expect(info).toMatchObject({
+				currentHead: pr.head(),
+				snapshotHead: pr.head(),
+				headMoved: false,
+				head: { oid: pr.head(), commits: 0 },
+			});
+			expect(opens).not.toHaveBeenCalled();
+			expect(registry.peek(id)).toBeUndefined();
+			// Again: still no open (nor a use that would keep one).
+			expect(await get("/api/head")).toEqual(info);
+			expect(opens).not.toHaveBeenCalled();
+			// A new head needs its fetch: the check opens the review.
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			const moved: SessionInfo = await get("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+			// No patch set started: the reopened review is on the new head.
+			expect(moved).toMatchObject({
+				currentHead: newHead,
+				snapshotHead: newHead,
+			});
+			expect(registry.peek(id)).toBeDefined();
+		});
+
+		it("answers while a reopen of it is held, without waiting for it", async () => {
+			let release = () => {};
+			const gate = new Promise<void>((done) => {
+				release = done;
+			});
+			const open = Session.open.bind(Session);
+			const opens = vi
+				.spyOn(Session, "open")
+				.mockImplementation(async (...args) => {
+					await gate;
+					return open(...args);
+				});
+			let sessionDone = false;
+			let session: Promise<{ statusCode: number }> | null = null;
+			try {
+				session = inject("/api/session").then((res) => {
+					sessionDone = true;
+					return res;
+				});
+				await expect.poll(() => opens.mock.calls.length).toBe(1);
+				const info: SessionInfo = await get("/api/head");
+				expect(info).toMatchObject({
+					currentHead: pr.head(),
+					headMoved: false,
+				});
+				expect(sessionDone).toBe(false);
+				// Only the held reopen: the check started none.
+				expect(opens).toHaveBeenCalledTimes(1);
+			} finally {
+				release();
+			}
+			expect((await session)?.statusCode).toBe(200);
+		});
+
+		// Each fact the kept answer stands on: one that moved opens the
+		// review (its merge base, commits or ended banner need the session).
+		it.each<[string, () => Record<string, unknown>]>([
+			["a base retarget", () => ({ baseRefName: "release" })],
+			[
+				"a base oid moved under the same name",
+				() => ({ baseRefOid: pr.mergeBase }),
+			],
+			["merged", () => ({ state: "MERGED", mergedAt: "2026-01-06T10:00:00Z" })],
+			["closed", () => ({ state: "CLOSED", closedAt: "2026-01-06T10:00:00Z" })],
+		])("%s opens it", async (_what, over) => {
+			ghView(over());
+			const opens = vi.spyOn(Session, "open");
+			await inject("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("an ended PR closed again at another time opens it", async () => {
+			// A patch set started: an ended review keeps it (an unstarted one
+			// reopens as it ended, so keeps nothing).
+			const [key = ""] = keys(await get("/api/review"));
+			const marked = await post("/api/review/states", {
+				revision: await revision(),
+				changes: [{ key, state: "reviewed" }],
+			});
+			expect(marked.statusCode, marked.body).toBe(200);
+			// The reopen's own check (the open's read answers it).
+			await firstHeadCheck();
+			ghView({ state: "CLOSED", closedAt: "2026-01-06T10:00:00Z" });
+			expect((await get("/api/head")).ended).toMatchObject({
+				at: "2026-01-06T10:00:00Z",
+			});
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+			const opens = vi.spyOn(Session, "open");
+			await get("/api/head");
+			expect(opens).not.toHaveBeenCalled();
+			// Reopened and closed again on the same head: only the time moved.
+			ghView({ state: "CLOSED", closedAt: "2026-01-08T10:00:00Z" });
+			expect((await get("/api/head")).ended).toMatchObject({
+				at: "2026-01-08T10:00:00Z",
+			});
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("an unstarted review whose head moved while open opens on its next check", async () => {
+			// Open again, on this head; the PR moves on; the open session's
+			// check sees it (it never moves an open snapshot).
+			await get("/api/session");
+			await firstHeadCheck();
+			const oldHead = pr.head();
+			const newHead = pr.moveHead({ "later.txt": "later\n" });
+			expect(await get("/api/head")).toMatchObject({
+				snapshotHead: oldHead,
+				currentHead: newHead,
+				headMoved: true,
+				head: { oid: newHead },
+			});
+			await idleClose();
+			// A reopen lands on the new head: answering the old snapshot would
+			// leave the page's marks refused as stale.
+			const opens = vi.spyOn(Session, "open");
+			expect(await get("/api/head")).toMatchObject({
+				snapshotHead: newHead,
+				headMoved: false,
+			});
+			expect(opens).toHaveBeenCalledTimes(1);
+		});
+
+		it("a check whose read lands after the review opened answers from the session", async () => {
+			pr.scenario({ hold: ["prView"] });
+			const views = () => (pr.ghLog().match(/^pr view /gm) ?? []).length;
+			const before = views();
+			let check: Promise<{ statusCode: number; json: () => SessionInfo }>;
+			try {
+				check = inject("/api/head");
+				await expect.poll(views).toBeGreaterThan(before);
+				// The reviewer acts meanwhile: the review opens (its own reads
+				// go through) and a mark starts patch set 1.
+				letThrough(process.env.CRB_FAKE_GH ?? "", "prView");
+				const [key = ""] = keys(await get("/api/review"));
+				const marked = await post("/api/review/states", {
+					revision: await revision(),
+					changes: [{ key, state: "reviewed" }],
+				});
+				expect(marked.statusCode, marked.body).toBe(200);
+			} finally {
+				release(process.env.CRB_FAKE_GH ?? "", "prView");
+			}
+			const res = await check;
+			expect(res.statusCode).toBe(200);
+			// Never the closed-time info (no patch set): it would undo the mark's.
+			expect(res.json().patchset).toBe(1);
+		});
+
+		it("keeps none past its cap, and none after a reset or closeAll", async () => {
+			await registry.reset();
+			expect(registry.hasClosedHead(id)).toBe(false);
+			const opens = vi.spyOn(Session, "open");
+			await get("/api/head");
+			expect(opens).toHaveBeenCalledTimes(1);
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(true);
+			await registry.closeAll();
+			expect(registry.hasClosedHead(id)).toBe(false);
+			// A cap of 0: the oldest close (this one) goes at once.
+			await useRegistry(0);
+			await idleClose();
+			expect(registry.hasClosedHead(id)).toBe(false);
 		});
 	});
 
