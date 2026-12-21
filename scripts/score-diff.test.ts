@@ -83,6 +83,12 @@ describe("score-diff: the format", () => {
 								path: "a.ts",
 								views: { ignoreWhitespace: true },
 							},
+							{ folded: { new: 2, lines: 2 }, path: "a.ts" },
+							{
+								folded: { new: 2, lines: -1 },
+								path: "a.ts",
+								views: { ignoreWhitespace: true },
+							},
 						],
 						views: { ignoreWhitespace: ["yes"] },
 						tags: [1],
@@ -97,10 +103,12 @@ describe("score-diff: the format", () => {
 			"cases[4] (x): views: ignoreWhitespace: a list of booleans",
 			"cases[4] (x): expect[0]: path: needed unless the case has exactly one path",
 			"cases[4] (x): expect[1]: pair: [old line, new line]",
-			"cases[4] (x): expect[2]: needs exactly one of pair, noPair, tilde, words",
+			"cases[4] (x): expect[2]: needs exactly one of pair, noPair, tilde, words, folded",
 			"cases[4] (x): expect[3]: words: one of old or new, a line number",
 			"cases[4] (x): expect[4]: views: layout: unified or side-by-side",
 			'cases[4] (x): expect[5]: tilde: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })',
+			'cases[4] (x): expect[7]: folded: only in views with Ignore whitespace on (views: { "ignoreWhitespace": true })',
+			"cases[4] (x): expect[8]: folded: lines, a count",
 			"cases[4] (x): tags must be strings",
 		]);
 	});
@@ -221,7 +229,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			-    3    ✓│ ⇥if (a⟦ && b⟧) {  ⇄+3
 			+        3 │ ⇥if (a) {  ⇄-3
 			+        4 │ ⇥⇥if (b) {
-			── piece 2, of cluster 1, owns 2, rest 2, whitespace only, folded ──
+			── piece 2, of cluster 1, owns 2, rest 2, whitespace only, folded: 4 lines ──
 			~    4   5✓│ ⇥⇥⇥f();
 			~    5   6✓│ ⇥⇥⇥h();
 			── piece 3, of cluster 1, owns 1 ──
@@ -301,7 +309,7 @@ describe("score-diff: the seed corpus, replayed through the page's code", () => 
 			-    3     │ app.on("job", ⟦async ⟧(job) => {  ⇄+3
 			+        3 │ app.on("job", (job) => {  ⇄-3
 			+        4 │ ⇥void (async () => {
-			── cluster 2, whitespace only, folded ──
+			── cluster 2, whitespace only, folded: 20 lines ──
 			~    4   5 │ ⇥⇥const id = job.id;
 			~    5   6 │ ⇥⇥log("start", id);
 			~    6   7 │ ⇥⇥const input = await load(id);

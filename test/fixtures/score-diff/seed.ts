@@ -1,8 +1,8 @@
 /**
  * The seed corpus's throwaway repository (corpus.json beside it): one
  * history, base → ps1 → ps2, each file a synthetic version of a reported
- * bad diff (CAR-429, CAR-442, CAR-220, CAR-221, CAR-88). Tagged `base`,
- * `ps1` and `ps2`. A file a case reads as a full diff changes in ps2 only.
+ * bad diff (CAR-429, CAR-442, CAR-220, CAR-221, CAR-88, CAR-574). Tagged
+ * `base`, `ps1` and `ps2`. A file a case reads as a full diff changes in ps2 only.
  * No reviewer's code: CAR-88's Clear/Touch is the owner's, approved for the
  * gallery verbatim (docs/superpowers/specs/2026-11-08-inline-diff-step2-design.md,
  * appendix case 6); the rest is made up in the tickets' shapes.
@@ -260,6 +260,61 @@ const carry = {
 	]),
 };
 
+// CAR-574: PS1 adds a 24-line method; PS2 joins its four-line call into
+// one line and puts a raise before it, whose closing paren is the call's,
+// a level deeper. With PS1 marked, that paren is a whitespace-only piece
+// of the method's whole cluster: its fold counts its own two lines.
+const wsFold = {
+	base: text([
+		"class Store:",
+		"    def __init__(self, items):",
+		"        self.items = items",
+	]),
+	ps1: text([
+		"class Store:",
+		"    def __init__(self, items):",
+		"        self.items = items",
+		"",
+		"    async def move(self, ids, to_time):",
+		"        if not ids:",
+		"            return 0",
+		'        query = {"id": {"$in": ids}}',
+		"        found = await self.items.count(query)",
+		"        if found == 0:",
+		"            return 0",
+		'        stamp = {"$set": {"time": to_time}}',
+		"        await self.items.update_many(",
+		"            query,",
+		"            stamp",
+		"        )",
+		"        moved = await self.items.count(",
+		'            {"time": to_time}',
+		"        )",
+		"        if moved != found:",
+		'            raise ValueError("partial move")',
+		'        self.log("moved", moved)',
+		"        return moved",
+		"",
+		"    def log(self, *args):",
+		"        print(*args)",
+		"",
+	]),
+	get ps2() {
+		const lines = this.ps1.split("\n");
+		const at = lines.indexOf("        await self.items.update_many(");
+		lines.splice(
+			at,
+			4,
+			"        if len(ids) > 100:",
+			"            raise ValueError(",
+			'                "too many"',
+			"            )",
+			"        await self.items.update_many(query, stamp)",
+		);
+		return lines.join("\n");
+	},
+};
+
 // A binary file the full diff lists without lines.
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
 const PNG2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 4, 5, 6]);
@@ -278,6 +333,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car130/wrap.py": wrap.base,
 			"revert/mode.ts": reverted.base,
 			"carry/list.ts": carry.base,
+			"car574/store.py": wsFold.base,
 		},
 		binary: { "bin/logo.png": PNG },
 	},
@@ -288,6 +344,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car442/limits.ts": car442.ps1,
 			"revert/mode.ts": reverted.ps1,
 			"carry/list.ts": carry.ps1,
+			"car574/store.py": wsFold.ps1,
 		},
 	},
 	{
@@ -302,6 +359,7 @@ export const SEED_COMMITS: FixtureCommit[] = [
 			"car130/wrap.py": wrap.ps2,
 			"revert/mode.ts": reverted.base,
 			"carry/list.ts": carry.ps2,
+			"car574/store.py": wsFold.ps2,
 		},
 		binary: { "bin/logo.png": PNG2 },
 	},
