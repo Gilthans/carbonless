@@ -107,15 +107,17 @@ describe("shiftSource (CAR-600)", () => {
 					}
 					// Through a variable of the same file: data-testid={name}
 					// (or testId={name}) and `const name = `…``.
+					const templates = new Map<string, string>();
+					for (const d of src.matchAll(
+						/(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*`([^`]*)`/g,
+					)) {
+						templates.set(d[1] ?? "", d[2] ?? "");
+					}
 					for (const m of src.matchAll(
 						/(?:data-testid|testId)=\{([A-Za-z_$][\w$]*)\}/g,
 					)) {
-						const name = (m[1] ?? "").replace(/\$/g, "\\$");
-						const decl = new RegExp(
-							`(?:const|let)\\s+${name}\\s*=\\s*\`([^\`]*)\``,
-						);
-						const d = decl.exec(src);
-						if (d) add(d[1]);
+						const t = templates.get(m[1] ?? "");
+						if (t !== undefined) add(t);
 					}
 				}
 			}

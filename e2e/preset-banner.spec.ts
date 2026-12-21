@@ -340,6 +340,11 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	).toBeVisible();
 	await expect(page.getByTestId("files-list-loading")).toHaveCount(0);
 	await artifacts.release();
+	// The address's file opens itself; only then is the box clicked for
+	// (an Expand racing that opening could close it again).
+	await expect(
+		fileSection(page, "a.txt").getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
 	await expect(await firstClusterBox(page)).toBeDisabled();
 	const link = page
 		.getByTestId("read-only-note")
