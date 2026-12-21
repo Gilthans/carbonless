@@ -1142,6 +1142,11 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 		for (const card of ["A", "B"]) {
 			expect(button(card, "Mark remaining reviewed")).toBeDisabled();
 			expect(button(card, "Cross off file")).toBeDisabled();
+			// Its lines are unread: never "nothing to read" (review T5, 3).
+			for (const name of ["Mark remaining reviewed", "Cross off file"])
+				expect(button(card, name)).not.toHaveAccessibleDescription(
+					"Nothing to read since PS1",
+				);
 		}
 	});
 
@@ -1184,8 +1189,8 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 		await user.click(button("A", "Mark remaining reviewed"));
 		await waitFor(() => expect(posts()).toHaveLength(1));
 		// A's lines to reviewed; B's stay reviewed: the whole cluster agrees.
-		expect(posts()[0]).toEqual([
-			expect.objectContaining({ key: "cut", state: "reviewed" }),
-		]);
+		// Exactly that: no line range of B's sent under another state.
+		expect(posts()).toHaveLength(1);
+		expect(posts()[0]).toEqual([{ key: "cut", state: "reviewed" }]);
 	});
 });

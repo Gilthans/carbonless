@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { expect, test } from "./agent-ui";
 import {
 	card,
@@ -24,6 +25,7 @@ import {
 	marksReady,
 	marksStored,
 	progress,
+	tapFilesButton,
 } from "./files-ui";
 import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
@@ -99,7 +101,10 @@ async function sinceOf(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	push: { message: string; files: Record<string, string>; delete?: string[] },
 	opts: {
-		before?: () => Promise<unknown>;
+		before?: (at: {
+			p: Awaited<ReturnType<Fixtures["pr"]>>;
+			head: string;
+		}) => Promise<unknown>;
 		off?: boolean;
 		/** Another PR and split than `fixture` and THREE; `read`: files marked read at PS 1. */
 		fixture?: Parameters<Fixtures["pr"]>[0];
@@ -132,7 +137,7 @@ async function sinceOf(
 	}
 	if (!opts.off) await chaptersOnAtLoad(page);
 	const head = p.moveHead(push);
-	await opts.before?.();
+	await opts.before?.({ p, head });
 	if (opts.splitAfter) {
 		await page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`));
 		const f = fileSection(page, opts.splitAfter);
@@ -1111,13 +1116,29 @@ test("an earlier patch set's since page: its split as it ended, compared with th
 	await fileAction(b3, "Mark remaining reviewed");
 	await marksStored(page);
 	let writes = 0;
+	const splitsRead = new Set<string>();
+	const compared: string[] = [];
+	await page.route("**/api/r/*/rereview?*", (route) => {
+		const q = new URL(route.request().url()).searchParams;
+		compared.push(`${q.get("from")}>${q.get("to") ?? q.get("head")}`);
+		return route.continue();
+	});
 	await page.route(/\/review\/states|\/chapters/, (route) => {
-		if (route.request().method() !== "GET") writes += 1;
+		const req = route.request();
+		if (req.method() !== "GET") writes += 1;
+		const ps = new URL(req.url()).searchParams.get("patchset");
+		if (/\/chapters/.test(req.url()) && ps !== null) splitsRead.add(ps);
 		return route.continue();
 	});
 	await page.goto(reviewPage(url, "files", `?ps=2&from=1&chapter=${core}`));
 	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
 	await expect(page.getByTestId("read-only-note")).toContainText("PS2");
+	// PS 2's split as it ended (never PS 3's nor the head's), compared with
+	// PS 1. PS 1's split is read only when the answer places something by
+	// it (taken-back lines), which this push has none of.
+	await expect.poll(() => [...splitsRead]).toContain("2");
+	expect([...splitsRead].filter((ps) => ps !== "1")).toEqual(["2"]);
+	expect(compared).toContain("1>2");
 	const b2 = card(page, core, "src/b.ts");
 	await expect(b2).toBeVisible();
 	if ((await cardToggle(b2).getAttribute("aria-expanded")) !== "true")
@@ -1133,4 +1154,263 @@ test("an earlier patch set's since page: its split as it ended, compared with th
 	await expect(page).toHaveURL(new RegExp(`chapter=${ids.get("Rest")}`));
 	await expect(page).toHaveURL(/ps=2/);
 	expect(writes).toBe(0);
+});
+
+const W = lines(10, "omega");
+const X = lines(40, "xi");
+const Y = lines(20, "upsilon");
+const V = lines(10, "vau");
+const U = lines(10, "upsilon-u");
+/** w.ts: line 2; x.ts: 3 and 30; y.ts: 2 and 8; v.ts and u.ts: 4. */
+const NEST_FIXTURE = {
+	base: {
+		"src/w.ts": text(W),
+		"src/x.ts": text(X),
+		"src/y.ts": text(Y),
+		"src/v.ts": text(V),
+		"src/u.ts": text(U),
+	},
+	files: [
+		{
+			message: "four files",
+			files: {
+				"src/w.ts": edit(W, [2]),
+				"src/x.ts": edit(X, [3, 30]),
+				"src/y.ts": edit(Y, [2, 8]),
+				"src/v.ts": edit(V, [4]),
+				"src/u.ts": edit(U, [4]),
+			},
+		},
+	],
+};
+const LONG_INTRO = Array.from(
+	{ length: 40 },
+	(_, i) => `Paragraph ${i + 1} of a long intro.`,
+).join("\n\n");
+/**
+ * Core, two subchapters: One (w.ts, x.ts's line 3) and Two (x.ts's rest,
+ * y.ts), so x.ts has two cards on Core's page; Quiet (v.ts, u.ts), with
+ * nothing new after the push and an intro taller than the screen. Made on
+ * the pushed head (its rows are the head's: a carry leaves reworked rows
+ * Unplaced), after v.ts is read at PS 1 and u.ts on the head.
+ */
+const NEST: SplitChapter[] = [
+	{
+		title: "Core",
+		chapters: [
+			{
+				title: "One",
+				files: [
+					whole("src/w.ts"),
+					{ path: "src/x.ts", old: [[3, 3]], new: [[3, 3]] },
+				],
+			},
+			{
+				title: "Two",
+				files: [{ path: "src/x.ts", rest: true }, whole("src/y.ts")],
+			},
+		],
+	},
+	{
+		title: "Quiet",
+		intro: LONG_INTRO,
+		files: [whole("src/v.ts"), whole("src/u.ts")],
+	},
+];
+const v2 = (ls: string[], at: number[]) =>
+	ls.map((l, i) => (at.includes(i + 1) ? `${l} v2` : l));
+/**
+ * w.ts's line 2, x.ts's 3 and 30, y.ts's 2 again; y.ts's line 15
+ * (unchanged before, a base row) removed; y.ts's 8 and v.ts unchanged.
+ */
+const NEST_PUSH = {
+	message: "again",
+	files: {
+		"src/w.ts": text(v2(W, [2])),
+		"src/x.ts": text(v2(X, [3, 30])),
+		"src/y.ts": text(
+			v2(Y, [2])
+				.map((l, i) => (i === 7 ? `${l} v1` : l))
+				.filter((_, i) => i !== 14),
+		),
+	},
+};
+const NESTED = {
+	fixture: NEST_FIXTURE,
+	split: NEST,
+	read: ["src/v.ts"],
+	splitAfter: "src/u.ts",
+};
+const opened = (page: Page) =>
+	page.locator('section[data-card] > header button[aria-expanded="true"]');
+
+test("a Threads-tab pick on a since page reads the file's since hunks first: a line of a file's second card opens that card; a line unchanged since PS1 opens All at its thread", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, NEST_PUSH, {
+		...NESTED,
+		chapter: "Core",
+		// On PS 1 (the page's poll is held by the clock): x.ts's line 31, a
+		// context line of the hunk only x.ts's second card draws; y.ts's
+		// line 8, unchanged since PS 1.
+		fixture: {
+			...NEST_FIXTURE,
+			threads: [
+				reviewThread({ path: "src/x.ts", line: 31 }, [
+					threadComment({ login: "rev1", text: "On x31" }),
+				]),
+				reviewThread({ path: "src/y.ts", line: 8 }, [
+					threadComment({ login: "rev1", text: "On y8" }),
+				]),
+			],
+		},
+	});
+	const core = ids.get("Core") as string;
+	const one = ids.get("One") as string;
+	const two = ids.get("Two") as string;
+	// The arrival opens w.ts: x.ts's and y.ts's since hunks are unread.
+	await expect(cardToggle(card(page, one, "src/w.ts"))).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	const narrow = (page.viewportSize()?.width ?? 1280) < 768;
+	const threadRow = async (name: RegExp) => {
+		let scope = page.locator("body");
+		if (narrow) {
+			await tapFilesButton(page);
+			scope = page.getByRole("dialog", { name: "Files" });
+		}
+		await scope
+			.getByRole("tablist", { name: "Sidebar" })
+			.getByRole("tab", { name: /^Threads/ })
+			.click();
+		await scope.getByRole("button", { name }).click();
+	};
+	await threadRow(/^src\/x\.ts:31/);
+	const x2 = card(page, two, "src/x.ts");
+	await expect(cardToggle(x2)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(opened(page)).toHaveCount(1);
+	await expect(
+		x2.getByTestId("files-thread").filter({ hasText: "On x31" }),
+	).toBeVisible();
+	expect(new URL(page.url()).searchParams.get("chapter")).toBe(core);
+	await threadRow(/^src\/y\.ts:8/);
+	await expect(page).not.toHaveURL(/chapter=/, GIT_WAIT);
+	const y = fileSection(page, "src/y.ts");
+	await expect(cardToggle(y)).toHaveAttribute("aria-expanded", "true");
+	await expect(
+		y.getByTestId("files-thread").filter({ hasText: "On y8" }),
+	).toBeVisible();
+});
+
+test("arriving at a since page: a subchapter's address at its section; a folded top card opens nothing; nothing left shows the foot; turning the since view on arrives too", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { head, url, ids } = await sinceOf({ page, pr, agentCrb }, NEST_PUSH, {
+		...NESTED,
+		chapter: "Two",
+	});
+	const core = ids.get("Core") as string;
+	const one = ids.get("One") as string;
+	const two = ids.get("Two") as string;
+	const quiet = ids.get("Quiet") as string;
+	// Two's address: its first card with something new, not One's.
+	const x2 = card(page, two, "src/x.ts");
+	await expect(cardToggle(x2)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(opened(page)).toHaveCount(1);
+	// Nothing new on Quiet's page: the foot, under an intro taller than the screen.
+	await page.goto(
+		reviewPage(url, "files", `?head=${head}&from=1&chapter=${quiet}`),
+	);
+	await expect(sincePage(page)).toHaveAttribute("data-state", "none", GIT_WAIT);
+	await expect(foot(page)).toBeInViewport();
+	// Core's top card folded: coming back opens nothing, also once unfolded.
+	await chapterItem(page, 1).click();
+	await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+	const fold = chapterCard(page, 1).getByRole("button", { name: /^Fold / });
+	await fold.click();
+	await chapterItem(page, 2).click();
+	await expect(page).toHaveURL(new RegExp(`chapter=${quiet}`));
+	await chapterItem(page, 1).click();
+	await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new");
+	await chapterCard(page, 1)
+		.getByRole("button", { name: /^Unfold / })
+		.click();
+	await expect(card(page, one, "src/w.ts")).toBeVisible();
+	await expect(opened(page)).toHaveCount(0);
+	// Core's page on the full diff, its card closed by hand; the since view
+	// turned on there arrives at its first card with something new.
+	await page.goto(
+		reviewPage(url, "files", `?head=${head}&from=branch&chapter=${core}`),
+	);
+	const w = card(page, one, "src/w.ts");
+	await expect(cardToggle(w)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await cardToggle(w).click();
+	await expect(opened(page)).toHaveCount(0);
+	await page.getByTestId("ps-dot-ps1").click();
+	await page
+		.getByRole("dialog", { name: /details/ })
+		.getByRole("button", { name: "Comparison Base" })
+		.click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(cardToggle(w)).toHaveAttribute("aria-expanded", "true");
+	await expect(opened(page)).toHaveCount(1);
+});
+
+test("a link to a removed line lands on the since page's card that draws it, its file's hunks read with the comparison", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { head, url, ids } = await sinceOf({ page, pr, agentCrb }, NEST_PUSH, {
+		...NESTED,
+		chapter: "Core",
+	});
+	const core = ids.get("Core") as string;
+	const two = ids.get("Two") as string;
+	const hunkReads: string[] = [];
+	page.on("request", (req) => {
+		if (/\/files\/\d+\/hunks\?/.test(req.url())) hunkReads.push(req.url());
+	});
+	// y.ts's line 15, removed since PS1, by its base row.
+	await page.goto(
+		reviewPage(
+			url,
+			"files",
+			`?head=${head}&from=1&chapter=${core}&path=src/y.ts&line=15&side=LEFT`,
+		),
+	);
+	const y = card(page, two, "src/y.ts");
+	await expect(cardToggle(y)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(opened(page)).toHaveCount(1);
+	await expect(y.locator('button[data-pick="LEFT:15"]')).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+	expect(hunkReads.length).toBeGreaterThan(0);
+	for (const read of hunkReads)
+		expect(new URL(read).searchParams.get("from")).toBe("1");
 });

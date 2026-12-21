@@ -15,6 +15,7 @@ import type { Unit } from "../files/unit";
 import type { FootNext } from "./ChapterFoot";
 import {
 	type FilePart,
+	nextUnread,
 	pageSections,
 	type Section,
 	type SplitModel,
@@ -205,13 +206,15 @@ export const sincePartLeft =
  * reading order (wrapping) whose since parts have something left
  * (`left`): one with nothing new, or emptied with nothing to read, is
  * passed over; then Unplaced when it has a part; undefined when nothing
- * is left (Final Verdict).
+ * is left (Final Verdict). `readOnly` (an earlier patch set): never
+ * undefined while the split has another page.
  */
 export function sinceNextUnread(
 	model: SplitModel,
 	since: Pick<SinceModel, "parts">,
 	page: string,
 	left: (part: SincePart) => boolean,
+	readOnly = false,
 ): string | undefined {
 	const order = [...model.chapters.map((c) => c.chapter.id), UNPLACED];
 	const from = order.indexOf(page);
@@ -220,6 +223,10 @@ export function sinceNextUnread(
 		const parts = since.parts(id);
 		if (parts.length > 0 && parts.some(left)) return id;
 	}
+	// An earlier patch set marks nothing: its foot goes on in the split's
+	// order, as step 2's does, never to Final Verdict (even when no chapter
+	// has since parts, a push that only rebased).
+	if (readOnly) return nextUnread(model, page, () => true);
 	return undefined;
 }
 
@@ -244,7 +251,7 @@ export function sinceFootNext(
 }
 
 /** An outline's row on a since page: the part, counted by what is new in it. */
-export type OutlinePart = FilePart & { progress?: Progress };
+type OutlinePart = FilePart & { progress?: Progress };
 
 /**
  * A since page's outline (CAR-538): its sections in the page's order

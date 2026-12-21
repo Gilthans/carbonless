@@ -2227,10 +2227,17 @@ export function FilesPage() {
 	// page's first card the view goes to it. A landing wins. All's first
 	// showing is today's: nothing opens.
 	const arrivedAt = useRef<string | null>(null);
-	const pageKey = pageWaits || !data ? null : (onPage ?? "");
+	// A since page is a page of its own (CAR-538): turning the since view
+	// on from a chapter's page arrives there, as its address does.
+	const pageKey =
+		pageWaits || !data
+			? null
+			: sincePage !== null
+				? `since\n${sincePage}`
+				: (page ?? "");
 	// A subchapter's address arrives at its section (spec "Addresses and
 	// links"): the section's card under the bar, its first unread card open.
-	const arrivalSection = page !== null ? choice.section : null;
+	const arrivalSection = onPage !== null ? choice.section : null;
 	const arrivalKey =
 		pageKey === null || arrivalSection === null
 			? pageKey
@@ -2264,9 +2271,17 @@ export function FilesPage() {
 			!arriving && sinceShown
 				? sinceShown.filter((c) => section === null || c.section === section)
 				: null;
+		// The walk's fold test: the card's section and the top card.
 		const sinceFirst = sinceArriving?.find(
-			(c) => sinceLeft(c.part) && !sinceFolded(c.section),
+			(c) =>
+				sinceLeft(c.part) &&
+				!sinceFolded(c.section) &&
+				(sincePage === null || !sinceFolded(sincePage)),
 		);
+		// Nothing left on the since page: nothing opens, the foot shows
+		// (as the walk ends).
+		const sinceDone =
+			sinceShown !== null && !sinceShown.some((c) => sinceLeft(c.part));
 		const target = arriving
 			? arrivalCard(arriving, data?.files ?? [], left, startsFoldedOf)
 			: sinceFirst
@@ -2287,7 +2302,20 @@ export function FilesPage() {
 				section === null
 					? null
 					: document.querySelector(`[data-section="${CSS.escape(section)}"]`);
-			if (sectionEl) {
+			const foot =
+				sinceDone && section === null
+					? document.getElementById("files-chapter-foot")
+					: null;
+			if (foot) {
+				window.scrollTo({
+					top:
+						foot.getBoundingClientRect().top +
+						window.scrollY -
+						appHeader -
+						barHeight -
+						VERDICT_GAP,
+				});
+			} else if (sectionEl) {
 				window.scrollTo({
 					top:
 						sectionEl.getBoundingClientRect().top +
@@ -2816,11 +2844,43 @@ export function FilesPage() {
 		at: RowPlace;
 	} | null>(null);
 	const threadAt = cursor?.pr === cursorKey ? cursor.at : null;
+	// A pick on a since page waits for its file's since hunks (CAR-538): a
+	// card is told by the lines it draws, never guessed before they are
+	// read. A later pick drops an earlier one's wait.
+	const jumpWait = useRef(0);
+	const jumpLatest = useRef<(row: PanelRow) => void>(() => {});
 	/** A row picked: its conversation's card, open and in view. */
 	const jumpTo = (row: PanelRow) => {
 		setCursor({ pr: cursorKey, at: placeOf(row) });
 		setMovedOn(null);
 		if (sheetOpen) setSheetOpen(false);
+		const seq = ++jumpWait.current;
+		const waitIndex =
+			sinceView0 && !pageView && data && row.line !== null
+				? focusWorld.fileOf(row.path)
+				: undefined;
+		if (
+			waitIndex !== undefined &&
+			data &&
+			sinceView0?.cardFor(waitIndex) !== undefined
+		) {
+			const query = hunksQuery(data.revision, waitIndex, sinceFrom);
+			if (hunksCache.getQueryData(query.queryKey) === undefined) {
+				setHunksFor(waitIndex);
+				const again = () => {
+					if (jumpWait.current !== seq) return;
+					setHunksFor((h) => (h === waitIndex ? null : h));
+					// The page as it is now: the read is in the cache.
+					jumpLatest.current(row);
+				};
+				hunksCache.fetchQuery(query).then(again, again);
+				return;
+			}
+		}
+		planJump(row);
+	};
+	/** A pick once what tells its card is known. */
+	const planJump = (row: PanelRow) => {
 		// Its file opens (as a pick does); the card opens wherever it is (a
 		// line, a hidden run, the file bubble, the lists after the files)
 		// and scrolls in (threadFocus). "Needs eyes" lets the file show
@@ -2860,6 +2920,7 @@ export function FilesPage() {
 			threadFocus.request({ ...plan.request, scope: comparisonKey });
 		}
 	};
+	jumpLatest.current = planJump;
 	/** j/k on the Threads tab: the next or previous row, as a click on it. */
 	const stepThreads = (dir: 1 | -1) => {
 		const to = stepRow(panelOrder(peopleRows, aiRows, sidebar), threadAt, dir);
@@ -3817,7 +3878,13 @@ export function FilesPage() {
 						}
 					}
 					// The foot (step 2's): Next by what is new in each chapter.
-					const nextPage = sinceNextUnread(split, sm, sincePage, footSinceLeft);
+					const nextPage = sinceNextUnread(
+						split,
+						sm,
+						sincePage,
+						footSinceLeft,
+						readOnly,
+					);
 					return (
 						<section
 							aria-label="Chapter, since"

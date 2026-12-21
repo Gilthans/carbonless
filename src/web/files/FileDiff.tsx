@@ -2035,7 +2035,9 @@ export function FileDiff(props: {
 									cross={crossToggle}
 									review={reviewToggle}
 									readOnly={readOnly}
-									idle={idle}
+									// A card that draws nothing still has lines to read: no
+									// "nothing to read" tip there, its controls' own (CAR-538).
+									idle={drawsNothing && left ? undefined : idle}
 									ignoreClicksUntil={ignoreMarksUntil}
 									pending={marksPending}
 									resetPending={carriesWait === "pending"}
@@ -2456,8 +2458,8 @@ function FileMarkActions(props: {
 	cross: { undo: boolean; none: boolean };
 	review: { undo: boolean; none: boolean };
 	readOnly?: boolean;
-	/** The tooltip when there is nothing to do. */
-	idle: ReactNode;
+	/** The tooltip when there is nothing to do (undefined: the action's own). */
+	idle?: ReactNode;
 	ignoreClicksUntil?: number;
 	/** What the marks would mark is on its way (the since view's answer). */
 	pending?: boolean;
@@ -2499,7 +2501,7 @@ function FileMarkActions(props: {
 					tooltip={
 						readOnly
 							? lockedTip
-							: cross.none
+							: cross.none && idle !== undefined
 								? idle
 								: "Mark all unreviewed clusters as not needing review"
 					}
@@ -2534,7 +2536,7 @@ function FileMarkActions(props: {
 					tooltip={
 						readOnly
 							? lockedTip
-							: review.none
+							: review.none && idle !== undefined
 								? idle
 								: "Mark all unreviewed clusters as reviewed"
 					}

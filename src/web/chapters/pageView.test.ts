@@ -298,6 +298,13 @@ describe("a since page's Next (CAR-538)", () => {
 		});
 		expect(sinceNextUnread(model(), since, A, () => true)).toBe(B);
 		expect(sinceNextUnread(model(), since, B, () => true)).toBe(A);
+		// No chapter has since parts (a push that only rebased): still the
+		// split's next page (review T5, 2).
+		const empty = sinceOf({});
+		expect(sinceNextUnread(model(), empty, A, () => true, true)).toBe(B);
+		expect(sinceNextUnread(model(), empty, B, () => true, true)).toBe(UNPLACED);
+		expect(sinceNextUnread(model(), empty, UNPLACED, () => true, true)).toBe(A);
+		expect(sinceNextUnread(model(), empty, A, () => true)).toBeUndefined();
 	});
 
 	it("names Next as the full diff's foot does, counted by the since view; Unplaced named though the full diff has none", () => {

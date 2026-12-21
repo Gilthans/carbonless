@@ -15,7 +15,7 @@ import type { SincePart } from "./sinceModel";
 import { sinceRuns } from "./sinceRuns";
 
 /** A since page's card. */
-export interface SinceCard {
+interface SinceCard {
 	id: CardId;
 	index: number;
 	part: SincePart;
@@ -26,7 +26,7 @@ export interface SinceCard {
 }
 
 /** A file's since hunks, as the hunks read gives them (with `from`). */
-export interface SinceHunks {
+interface SinceHunks {
 	hunks: readonly Pick<DisplayHunk, "lines">[];
 	pieces?: readonly SincePiece[];
 }
