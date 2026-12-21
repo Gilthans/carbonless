@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentStatus } from "../../shared/agent";
 import type { PrOverview } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
-import { takeChaptersAsk } from "../agent/chaptersAsk";
+import {
+	chaptersAskPage,
+	dropChaptersAsk,
+	takeChaptersAsk,
+	useChaptersAskPage,
+} from "../agent/chaptersAsk";
 import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
@@ -34,7 +39,7 @@ import {
 
 afterEach(() => {
 	cleanup();
-	takeChaptersAsk("");
+	dropChaptersAsk();
 	resetAgentDrafts();
 	closeReviewDrawer();
 	takeComposerCaret();
@@ -90,19 +95,43 @@ describe("askInConversation", () => {
 	it("with the page's revision, marks the ask: a send that still holds its sentence carries the revision, once", () => {
 		setAgentDraft(DRAFT_KEY, "migrations first");
 		askInConversation(splitAsk(), undefined, "rev-2");
-		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY))).toEqual({
+		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY), "rev-2")).toEqual({
 			revision: "rev-2",
 		});
-		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY))).toBeUndefined();
+		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY), "rev-2")).toBeUndefined();
 	});
 
 	it("a send whose sentence the reviewer deleted, and a question typed without a button, carry none", () => {
 		askInConversation(placeAsk(), undefined, "rev-2");
-		expect(takeChaptersAsk("Something else entirely")).toBeUndefined();
+		expect(takeChaptersAsk("Something else entirely", "rev-2")).toBeUndefined();
 		// The mark is gone with that send: the ask's words typed later start nothing.
-		expect(takeChaptersAsk(placeAsk())).toBeUndefined();
+		expect(takeChaptersAsk(placeAsk(), "rev-2")).toBeUndefined();
 		askInConversation(placeAsk());
-		expect(takeChaptersAsk(placeAsk())).toBeUndefined();
+		expect(takeChaptersAsk(placeAsk(), "rev-2")).toBeUndefined();
+	});
+
+	it("a send from a page other than the one the ask was made on starts nothing, and takes the mark (CAR-539)", () => {
+		askInConversation(splitAsk(), undefined, "rev-B");
+		// The reviewer went on to another head's page (or Overview) and sent there.
+		expect(takeChaptersAsk(splitAsk(), "rev-C")).toBeUndefined();
+		expect(takeChaptersAsk(splitAsk(), "rev-B")).toBeUndefined();
+		// No page that makes asks on screen (another tab): nothing starts.
+		askInConversation(splitAsk(), undefined, "rev-B");
+		expect(takeChaptersAsk(splitAsk(), undefined)).toBeUndefined();
+	});
+
+	it("the page on screen is the last one mounted, until it leaves; leaving the review drops the mark", () => {
+		const files = renderHook(({ rev }) => useChaptersAskPage(rev), {
+			initialProps: { rev: "rev-B" as string | undefined },
+		});
+		expect(chaptersAskPage()).toBe("rev-B");
+		files.rerender({ rev: "rev-C" });
+		expect(chaptersAskPage()).toBe("rev-C");
+		files.unmount();
+		expect(chaptersAskPage()).toBeUndefined();
+		askInConversation(splitAsk(), undefined, "rev-B");
+		dropChaptersAsk();
+		expect(takeChaptersAsk(splitAsk(), "rev-B")).toBeUndefined();
 	});
 
 	it("leaves another thread's draft alone", () => {
@@ -161,7 +190,7 @@ describe("useAsk", () => {
 			client.setQueryData(agentStatusQuery.queryKey, noAgent);
 		});
 		await waitFor(() => expect(hook.result.current.waiting).toBe(false));
-		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY))).toEqual({
+		expect(takeChaptersAsk(agentDraftText(DRAFT_KEY), "rev-3")).toEqual({
 			revision: "rev-3",
 		});
 	});

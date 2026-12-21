@@ -24,6 +24,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useMemo, useState } from "react";
 import type { PageChapter } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
+import { useChaptersAskPage } from "../agent/chaptersAsk";
 import { CURRENT_REVIEW, sessionQuery } from "../api";
 import { Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, pagePercent } from "../files/unit";
@@ -57,6 +58,8 @@ export function HowToRead() {
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const shown = state.kind === "ready" ? state.model.split.patchset : null;
 	const asking = useAsk();
+	// A chapters ask made here starts this page's head only (CAR-539).
+	useChaptersAskPage(data?.revision);
 	// The asks (CAR-539) only where the review takes the reviewer's writes:
 	// no chapters at all as of a cutoff or as someone else ("off"), none on
 	// an earlier review.

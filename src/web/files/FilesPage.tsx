@@ -32,6 +32,7 @@ import {
 	useAgentOn,
 	useAgentPlacementsFor,
 } from "../agent/api";
+import { useChaptersAskPage } from "../agent/chaptersAsk";
 import { ShowVersionProvider } from "../agent/commentOnGithub";
 import {
 	AgentPlacingProvider,
@@ -1106,6 +1107,8 @@ export function FilesPage() {
 	// nothing; only where the review takes the reviewer's writes.
 	// Before the agent status is read the press waits on the button's spinner.
 	const placeAsking = useAsk();
+	// A chapters ask made here starts this page's head only (CAR-539).
+	useChaptersAskPage(data?.revision);
 	const askPlace = readOnly
 		? undefined
 		: () => void placeAsking.ask(placeAsk(), data?.revision);

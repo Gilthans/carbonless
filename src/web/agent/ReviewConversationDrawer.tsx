@@ -31,7 +31,11 @@ import { pressAgentChip } from "./AgentChip";
 import { AgentMessageItems, agentName, useAnswering } from "./AgentThreadCard";
 import { askReview, replyAgent, useAgentWrites } from "./agentWrites";
 import { agentStatusQuery, postAgentCancel, useAgentOn } from "./api";
-import { takeChaptersAsk } from "./chaptersAsk";
+import {
+	chaptersAskPage,
+	dropChaptersAsk,
+	takeChaptersAsk,
+} from "./chaptersAsk";
 import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
@@ -150,7 +154,14 @@ export function ReviewConversationDrawer() {
 	// Never outlives its review: leaving it (App unmounts) or another
 	// review (App keys this by the review) closes it, so coming back never
 	// opens it, or takes focus, by itself.
-	useEffect(() => () => closeReviewDrawer(), []);
+	// A chapters ask's mark (CAR-539) belongs to its review: gone with it.
+	useEffect(
+		() => () => {
+			closeReviewDrawer();
+			dropChaptersAsk();
+		},
+		[],
+	);
 	if (!open || !on) return null;
 	return <Drawer />;
 }
@@ -415,8 +426,9 @@ function Composer(props: {
 	const send = () => {
 		if (blank || tooLong) return;
 		// A chapters button's ask still in the text (CAR-539): crb starts
-		// the page's head's patch set before the agent is handed it.
-		const ask = takeChaptersAsk(text);
+		// the page's head's patch set before the agent is handed it; only
+		// when sent from the page it was made on.
+		const ask = takeChaptersAsk(text, chaptersAskPage());
 		if (props.thread) {
 			replyAgent(client, props.thread.id, text, newClientId(), view, ask);
 		} else {
