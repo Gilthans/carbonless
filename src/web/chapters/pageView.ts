@@ -6,15 +6,23 @@
 
 import type { SinceUnit } from "../../shared/pieces";
 import { countedProgress, reviewProgress } from "../../shared/progress";
+import { sinceProgress } from "../../shared/rereview/sinceProgress";
 import type { FileView, Progress } from "../../shared/types";
 import type { CardId } from "../files/cards";
 import { fileLeft, nextFile } from "../files/fileFinish";
-import { countedUnits } from "../files/since";
+import { countedUnits, goneFileView } from "../files/since";
 import type { Unit } from "../files/unit";
 import type { FootNext } from "./ChapterFoot";
-import { type FilePart, pageSections, type SplitModel } from "./model";
-import { chapterName, pageItems, progressWords } from "./names";
+import {
+	type FilePart,
+	pageSections,
+	type Section,
+	type SplitModel,
+	UNPLACED,
+} from "./model";
+import { chapterName, findChapter, pageItems, progressWords } from "./names";
 import { firstUnread, type PageCard } from "./pageCards";
+import type { SinceModel, SincePart } from "./sinceModel";
 
 /**
  * Whether a part has something left, as the bar counts: with "Ignore
@@ -178,4 +186,119 @@ export function footNext(
 				words,
 			}
 		: { title: chapterName(null), words };
+}
+
+/**
+ * Whether a since part has something left to read, as the since bar
+ * counts (with "Ignore whitespace" on, its whitespace-only units aren't
+ * left) (CAR-538).
+ */
+export const sincePartLeft =
+	(ignoreWs: boolean) =>
+	(part: Pick<SincePart, "units">): boolean =>
+		countedUnits(part.units, ignoreWs).units.some(
+			(u) => u.state === "unreviewed",
+		);
+
+/**
+ * A since page's "Next" (CAR-538): after `page`, the next chapter in
+ * reading order (wrapping) whose since parts have something left
+ * (`left`): one with nothing new, or emptied with nothing to read, is
+ * passed over; then Unplaced when it has a part; undefined when nothing
+ * is left (Final Verdict).
+ */
+export function sinceNextUnread(
+	model: SplitModel,
+	since: Pick<SinceModel, "parts">,
+	page: string,
+	left: (part: SincePart) => boolean,
+): string | undefined {
+	const order = [...model.chapters.map((c) => c.chapter.id), UNPLACED];
+	const from = order.indexOf(page);
+	for (let k = 1; k <= order.length; k++) {
+		const id = order[(from + k) % order.length] as string;
+		const parts = since.parts(id);
+		if (parts.length > 0 && parts.some(left)) return id;
+	}
+	return undefined;
+}
+
+/**
+ * The since foot's "Next": `next` named as the full diff's foot names it,
+ * counted by what is new in it (SinceModel.progress).
+ */
+export function sinceFootNext(
+	model: SplitModel,
+	since: Pick<SinceModel, "progress">,
+	next: string | undefined,
+	unit: Unit,
+	ignoreWs: boolean,
+): FootNext | null {
+	if (next === undefined) return null;
+	const words = progressWords(since.progress(next, unit, ignoreWs), unit);
+	// Unplaced in the since view only (taken-back lines): named all the same.
+	const named =
+		footNext(model, next, unit) ??
+		(next === UNPLACED ? { title: chapterName(null), words } : null);
+	return named && { ...named, words };
+}
+
+/** An outline's row on a since page: the part, counted by what is new in it. */
+export type OutlinePart = FilePart & { progress?: Progress };
+
+/**
+ * A since page's outline (CAR-538): its sections in the page's order
+ * (each chapter as its parts first come, as the page draws its cards),
+ * each counted by SinceModel.progress; a row per since part, its file's
+ * kind, test flag, cut and +/− from the viewed split's part (step 2's
+ * row), its lines and meter from the part's own units. A part the full
+ * diff hasn't (a gone file, taken-back lines) is a whole file's row with
+ * no +/−.
+ */
+export function sinceOutlineSections(
+	model: SplitModel,
+	since: Pick<SinceModel, "parts" | "progress">,
+	page: string,
+	files: readonly FileView[],
+	unit: Unit,
+	ignoreWs: boolean,
+): Section[] {
+	const out: (Section & { parts: OutlinePart[] })[] = [];
+	for (const p of since.parts(page)) {
+		let section = out.find((s) => s.id === p.chapter);
+		if (!section) {
+			section = {
+				id: p.chapter,
+				chapter:
+					p.chapter === UNPLACED
+						? null
+						: (findChapter(model, p.chapter) ?? null),
+				parts: [],
+				progress: since.progress(p.chapter, unit, ignoreWs),
+			};
+			out.push(section);
+		}
+		const units = countedUnits(p.units, ignoreWs).units;
+		const full = model.partsOf(p.index).find((x) => x.chapter === p.chapter);
+		const base: FilePart = full ?? {
+			chapter: p.chapter,
+			index: p.index,
+			pieces: [],
+			whole: [],
+			counted:
+				files.find((f) => f.index === p.index) ??
+				goneFileView({ index: p.index, path: p.path }),
+			lines: 0,
+			added: 0,
+			removed: 0,
+			entire: true,
+			others: [],
+		};
+		section.parts.push({
+			...base,
+			lines: units.reduce((t, u) => t + u.lines, 0),
+			progress: sinceProgress(units),
+		});
+	}
+	return out;
 }

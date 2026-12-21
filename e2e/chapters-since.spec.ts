@@ -8,9 +8,12 @@ import {
 	chaptersOnAtLoad,
 	elsewhereRow,
 	joinAgent,
+	outline,
+	outlineRow,
 	type SplitChapter,
 	splitWith,
 	strip,
+	withOutline,
 } from "./chapters-ui";
 import {
 	clicksReady,
@@ -140,7 +143,7 @@ async function sinceOf(
 	}
 	const chapter = opts.chapter ? `&chapter=${ids.get(opts.chapter)}` : "";
 	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=1${chapter}`));
-	return { head, url: s.url, ids };
+	return { head, url: s.url, ids, p };
 }
 
 /** A route held until released; counts what it held. */
@@ -881,4 +884,253 @@ test("Unplaced's since page holds a taken-back change and new lines no chapter h
 	await marksStored(page);
 	await expect(unplaced(page)).toHaveAttribute("data-done", "true");
 	await expectNoPageOverflow(page);
+});
+
+// Step 2's page on the since page (CAR-538, Task 5). b.ts gains line 10
+// (Core's), a.ts gains line 10 between Rest's rows 3 and 15 (Rest's);
+// Gamma has nothing new.
+const TWO_PUSH = {
+	message: "two chapters",
+	files: { "src/b.ts": edit(B, [5, 10, 15]), "src/a.ts": edit(A, [3, 10, 15]) },
+};
+const foot = (page: Page) => page.getByTestId("chapter-foot");
+const footNext = (page: Page) => page.getByTestId("chapter-foot-next");
+
+test("a since page arrives on its first unread card; once read the foot's Next passes over a chapter with nothing new, then Final Verdict", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Core",
+	});
+	const core = ids.get("Core") as string;
+	const rest = ids.get("Rest") as string;
+	const b = card(page, core, "src/b.ts");
+	await expect(cardToggle(b)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(footNext(page)).toHaveAccessibleName(/^Next: 3 Rest, /);
+	await marksReady(page, b);
+	await fileAction(b, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "false");
+	await expect(foot(page)).toBeInViewport();
+	// Gamma (nothing new) is passed over.
+	await clicksReady(page, foot(page));
+	await footNext(page).click();
+	await expect(page).toHaveURL(new RegExp(`chapter=${rest}`));
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new");
+	const d = card(page, rest, "src/a.ts");
+	await expect(cardToggle(d)).toHaveAttribute("aria-expanded", "true");
+	await marksReady(page, d);
+	await fileAction(d, "Mark remaining reviewed");
+	await marksStored(page);
+	await expect(footNext(page)).toHaveAccessibleName("Final Verdict");
+	await expectNoPageOverflow(page);
+});
+
+const findBox = (page: Page) => page.getByTestId("find-box");
+const findCount = (page: Page) => page.getByTestId("find-count");
+const findElsewhere = (page: Page) => page.getByTestId("find-elsewhere");
+const counted = (at: number, of: number) =>
+	new RegExp(`^(${at} of ${of}|${at}/${of})$`);
+
+async function find(page: Page, term: string, isMobile: boolean) {
+	if (isMobile)
+		await page.getByRole("button", { name: "Find in PR", exact: true }).click();
+	else await page.keyboard.press("ControlOrMeta+f");
+	await findBox(page).fill(term);
+	await expect(
+		page.getByRole("status", { name: "Searching files…" }),
+	).toHaveCount(0);
+}
+
+test("Find on a since page counts its cards' hits, a removed line's too, and the rest as elsewhere; the press opens All on the hit and Back returns", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Core",
+	});
+	const core = ids.get("Core") as string;
+	await expect(card(page, core, "src/b.ts")).toBeVisible(GIT_WAIT);
+	// "beta 10": b.ts's removed line and its new one, both Core's.
+	await find(page, "beta 10", isMobile);
+	await expect(findCount(page)).toHaveText(counted(1, 2), {
+		useInnerText: true,
+	});
+	await expect(findElsewhere(page)).toHaveCount(0);
+	// "10 v1": b.ts's here, a.ts's (Rest's) elsewhere.
+	await findBox(page).fill("10 v1");
+	await expect(findElsewhere(page)).toHaveAccessibleName(
+		"1 more in the rest of the PR · search All",
+	);
+	await expect(findCount(page)).toHaveText(counted(1, 1), {
+		useInnerText: true,
+	});
+	await findBox(page).press("Enter");
+	await expect(
+		card(page, core, "src/b.ts").locator("tr[data-find-current]"),
+	).toBeVisible();
+	await findElsewhere(page).click();
+	await expect(page).not.toHaveURL(/chapter=/);
+	await expect(page).toHaveURL(/from=1/);
+	await expect(findCount(page)).toHaveText(/^\d of 2$|^\d\/2$/, {
+		useInnerText: true,
+	});
+	await page.goBack();
+	await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
+	await expect(findElsewhere(page)).toHaveAccessibleName(
+		"1 more in the rest of the PR · search All",
+	);
+});
+
+test("a link to a line lands on the since page's card that shows it; a line the page doesn't show opens All; a path with markup stays text", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { head, url, ids } = await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Rest",
+	});
+	const rest = ids.get("Rest") as string;
+	const at = (q: string) =>
+		page.goto(reviewPage(url, "files", `?head=${head}&from=1&${q}`));
+	await at(`chapter=${rest}&path=src/a.ts&line=10&side=RIGHT`);
+	const d = card(page, rest, "src/a.ts");
+	await expect(cardToggle(d)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(page).toHaveURL(new RegExp(`chapter=${rest}`));
+	// b.ts's line 10 is Core's: All lands on it.
+	await at(`chapter=${rest}&path=src/b.ts&line=10&side=RIGHT`);
+	await expect(page).not.toHaveURL(/chapter=/, GIT_WAIT);
+	await expect(cardToggle(fileSection(page, "src/b.ts"))).toHaveAttribute(
+		"aria-expanded",
+		"true",
+	);
+	// A path with markup: nothing of it is drawn as HTML.
+	await at(
+		`chapter=${rest}&path=${encodeURIComponent("<img src=x onerror=alert(1)>")}&line=1`,
+	);
+	await expect(sincePage(page)).toBeVisible();
+	await expect(page.locator("img[src=x]")).toHaveCount(0);
+});
+
+test("a since page's outline lists its cards counted by what is new; a pick opens the card", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Rest",
+	});
+	const rest = ids.get("Rest") as string;
+	const d = card(page, rest, "src/a.ts");
+	// The arrival opened it; closed, the outline's pick opens it again.
+	await expect(cardToggle(d)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await cardToggle(d).click();
+	await expect(cardToggle(d)).toHaveAttribute("aria-expanded", "false");
+	await withOutline(page, async () => {
+		await expect(outlineRow(page, "src/d.ts")).toHaveCount(0);
+		const row = outlineRow(page, "src/a.ts");
+		await expect(row).toHaveAccessibleName(
+			/^src\/a\.ts, 2 lines here, 0% reviewed$/,
+		);
+		await row.click();
+	});
+	await expect(cardToggle(d)).toHaveAttribute("aria-expanded", "true");
+	await expectNoPageOverflow(page);
+});
+
+test("while the answer is held a since page's outline is a skeleton and it has no foot; then both", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.skip(
+		isMobile,
+		"The left panel's outline; the phone's sheet is the outline test's.",
+	);
+	let gate: Awaited<ReturnType<typeof hold>> | undefined;
+	await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Rest",
+		before: async () => {
+			gate = await hold(page, REREVIEW);
+		},
+	});
+	await expectLoadingThen({
+		loading: page.getByTestId("chapter-outline-loading"),
+		empty: [foot(page), outline(page)],
+		release: () => gate?.release(),
+		result: outlineRow(page, "src/a.ts"),
+		timeout: GIT_WAIT.timeout,
+	});
+	await expect(footNext(page)).toHaveAccessibleName(/^Next: 1 Core, /);
+});
+
+test("an earlier patch set's since page: its split as it ended, compared with the one before; nothing on it writes", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url, ids, p } = await sinceOf({ page, pr, agentCrb }, TWO_PUSH, {
+		chapter: "Core",
+	});
+	const core = ids.get("Core") as string;
+	// A mark here starts PS 2.
+	const b = card(page, core, "src/b.ts");
+	await expect(cardToggle(b)).toHaveAttribute(
+		"aria-expanded",
+		"true",
+		GIT_WAIT,
+	);
+	await marksReady(page, b);
+	await fileAction(b, "Mark remaining reviewed");
+	await marksStored(page);
+	// Another push, and a mark on it: PS 3.
+	const head3 = p.moveHead({
+		message: "a third",
+		files: { "src/b.ts": edit(B, [5, 10, 12, 15]) },
+	});
+	await page.goto(reviewPage(url, "files", `?head=${head3}&from=branch`));
+	const b3 = fileSection(page, "src/b.ts");
+	await clicksReady(page, fileActionButton(b3, "Mark remaining reviewed"));
+	await fileAction(b3, "Mark remaining reviewed");
+	await marksStored(page);
+	let writes = 0;
+	await page.route(/\/review\/states|\/chapters/, (route) => {
+		if (route.request().method() !== "GET") writes += 1;
+		return route.continue();
+	});
+	await page.goto(reviewPage(url, "files", `?ps=2&from=1&chapter=${core}`));
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(page.getByTestId("read-only-note")).toContainText("PS2");
+	const b2 = card(page, core, "src/b.ts");
+	await expect(b2).toBeVisible();
+	if ((await cardToggle(b2).getAttribute("aria-expanded")) !== "true")
+		await cardToggle(b2).click();
+	const box = b2
+		.getByRole("checkbox", { name: /Mark cluster reviewed/ })
+		.first();
+	await expect(box).toBeDisabled();
+	await box.click({ force: true });
+	// Everything read, yet the foot goes on in the split's order.
+	await expect(footNext(page)).toHaveAccessibleName(/^Next: 3 Rest, /);
+	await footNext(page).click();
+	await expect(page).toHaveURL(new RegExp(`chapter=${ids.get("Rest")}`));
+	await expect(page).toHaveURL(/ps=2/);
+	expect(writes).toBe(0);
 });
