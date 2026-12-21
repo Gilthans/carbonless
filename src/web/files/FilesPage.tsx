@@ -3667,8 +3667,47 @@ export function FilesPage() {
 								sinceChapters.since.partsAfter(file.index, clusters, marks)
 						: undefined
 				}
-				chapterLabel={sincePart ? chapterLabel : undefined}
-				onChapter={sincePart ? onChapterOf(file.path) : undefined}
+				chapterLabel={sincePart || sinceChapters ? chapterLabel : undefined}
+				onChapter={
+					sincePart
+						? onChapterOf(file.path)
+						: sinceChapters
+							? // All's piece chips: the chapter's since page at the file
+								// (a gone file's line numbers aren't the page's cards').
+								(chapter) => {
+									const to = namesModel?.pageOf(chapter);
+									if (to === undefined) return;
+									go(to, {
+										...(to === chapter ? {} : { section: chapter }),
+										landing: { path: file.path },
+									});
+								}
+							: undefined
+				}
+				// All in the since view (CAR-539): its chips, as a kept file's.
+				sinceChaptersOf={
+					sinceChapters && !sincePart
+						? (k) => sinceChapters.since.chapterOfPiece(file.index, k)
+						: undefined
+				}
+				extra={
+					sinceChapters && !sincePart ? (
+						<FileChapterChips
+							index={file.index}
+							part={null}
+							model={sinceChapters.model}
+							since={sinceChapters.since}
+							onPage={(to, section) =>
+								go(to, {
+									...(section ? { section } : {}),
+									landing: { path: file.path },
+								})
+							}
+							unit={unit}
+							ignoreWs={ignoreWs}
+						/>
+					) : undefined
+				}
 			/>
 		);
 	/** The head a split's text was written on, when that isn't the patch set shown. */

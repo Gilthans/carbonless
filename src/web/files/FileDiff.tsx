@@ -2685,9 +2685,13 @@ export function GoneFile(props: {
 	sincePart?: SincePart;
 	sinceParts?: readonly SincePart[];
 	sinceAfter?: SincePartFile["after"];
-	/** With a part: a fold row's chapter, and opening it (FileDiff's). */
+	/** With a part, or on All's since chips: a chapter's number and title, and opening it (FileDiff's). */
 	chapterLabel?: (chapter: string) => { number?: string; title: string };
 	onChapter?: (chapter: string, first: RunStart) => void;
+	/** All in the since view with a split (CAR-539): a since piece's chapters (DiffBody's), as a kept file's. */
+	sinceChaptersOf?: (piece: number) => readonly string[];
+	/** Beside the path: the file's chapter chips (FilesPage), as a kept file's header has them. */
+	extra?: ReactNode;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2953,8 +2957,9 @@ export function GoneFile(props: {
 				sincePart={part}
 				sinceParts={part ? props.sinceParts : undefined}
 				sincePieces={part ? pieces : undefined}
-				chapterLabel={part ? props.chapterLabel : undefined}
-				onChapter={part ? props.onChapter : undefined}
+				sinceChaptersOf={part ? undefined : props.sinceChaptersOf}
+				chapterLabel={props.chapterLabel}
+				onChapter={props.onChapter}
 			/>
 		</TableContext.Provider>
 	);
@@ -3006,6 +3011,11 @@ export function GoneFile(props: {
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
+				{props.extra && (
+					<span data-testid="file-extra" className="flex shrink-0 items-center">
+						{props.extra}
+					</span>
+				)}
 				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
 					done={partShown > 0 && !left}

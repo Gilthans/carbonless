@@ -833,6 +833,54 @@ test("All in the since view: a file's header and each since piece carry their ch
 	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
 });
 
+test("All in the since view: a removed file's header and each of its pieces carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const title = "<i>Core</i>";
+	const split = GONE_SPLIT.map((c) =>
+		c.title === "Core" ? { ...c, title } : c,
+	);
+	await sinceOf({ page, pr, agentCrb }, PUT_BACK, {
+		split,
+		read: ["src/a.ts"],
+	});
+	const a = fileSection(page, "src/a.ts");
+	await expect(a).toHaveAttribute("data-gone-file", "src/a.ts", GIT_WAIT);
+	const head = a.getByTestId("file-chapter-chip");
+	// Core's, Rest's, and Unplaced's (the lines put back are in no chapter).
+	await expect(head).toHaveCount(3, GIT_WAIT);
+	await expect(head.first()).toHaveAccessibleName(new RegExp(`^1 ${title}, `));
+	await expect(head.nth(1)).toHaveAccessibleName(/^2 Rest, /);
+	await expect(head.nth(2)).toHaveAccessibleName(/^Unplaced, /);
+	await cardToggle(a).click();
+	await marksReady(page, a);
+	const pieces = a.getByTestId("chapter-run-chip");
+	await expect(pieces.first()).toBeVisible();
+	const names = await pieces.evaluateAll((els) =>
+		els.map((el) => el.getAttribute("aria-label")),
+	);
+	expect(names).toContain(`Chapter 1, ${title}`);
+	expect(names).toContain("Chapter 2, Rest");
+	await expect(a.locator("i")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	await pieces
+		.and(page.getByRole("button", { name: "Chapter 2, Rest" }))
+		.first()
+		.click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Rest/);
+	// Back on All, the header's chip opens Core's.
+	await strip(page).getByTestId("chapter-strip-all").click();
+	await fileSection(page, "src/a.ts")
+		.getByTestId("file-chapter-chip")
+		.first()
+		.click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+});
+
 /** THREE without d.ts: d.ts is Unplaced. */
 const NO_D: SplitChapter[] = THREE.map((c) =>
 	c.title === "Rest" ? { ...c, files: [whole("src/a.ts")] } : c,
