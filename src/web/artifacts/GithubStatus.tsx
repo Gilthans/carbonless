@@ -12,10 +12,11 @@ import { safeHref } from "../ui";
  * (CAR-575): a read that failed (a quiet icon; it is tried again on the
  * next cycle) and every artifact or version left out, each with why. Text
  * from GitHub (names, creators) renders as text only. The first read under
- * way shows nowhere here: a section made for it would push the files down
- * and away again when GitHub has no artifacts, so its spinner is the
+ * way makes no section here: it would push the files down and away again
+ * when GitHub has no artifacts. Its spinners are in place instead: the
  * progress bar's (busy, and counting nothing, until the answer is in:
- * `useArtifactFiles`' `pending`).
+ * `useArtifactFiles`' `pending`) and the tree's, laid over the first row's
+ * end ("Loading GitHub artifacts", `importing`), which moves nothing.
  */
 
 /** Whether there is anything to say (the section shows even with no artifacts). */

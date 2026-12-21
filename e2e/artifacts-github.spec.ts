@@ -25,6 +25,7 @@ import {
  */
 
 const FOLDER = "Review Artifacts";
+const GH_LOADING = "Loading GitHub artifacts";
 const PERF = "github/perf-bot/Perf Report.md";
 const VISUAL = "github/github-actions[bot]/Visual Diff.html";
 
@@ -166,11 +167,52 @@ test("loading: a spinner where they will appear while GitHub's answer is held, n
 		loading: progress(page).and(page.locator('[aria-busy="true"]')),
 		// No empty answer meanwhile: no complete-looking bar, no "no files".
 		empty: [counted, page.getByText("This PR changes no files.")],
-		release: () => release(p.scenarioPath, "artifacts"),
+		// The tree has a spinner of its own meanwhile, and still no section.
+		release: () =>
+			withTree(page, async (tree) => {
+				await expect(
+					tree.getByRole("status", { name: GH_LOADING }),
+				).toBeVisible();
+				await expect(tree).toHaveAttribute("aria-busy", "true");
+				await expect(tree.getByTestId("tree-artifacts-title")).toHaveCount(0);
+				release(p.scenarioPath, "artifacts");
+				// The answer: the section is made, the spinner is gone.
+				await expect(tree.getByTestId("tree-artifacts-title")).toBeVisible();
+				await expect(
+					tree.getByRole("status", { name: GH_LOADING }),
+				).toHaveCount(0);
+			}),
 		result: rowOf(page, PERF),
 	});
 	await expect(progress(page)).toBeVisible();
 	await expect(counted).toBeVisible();
+});
+
+test("loading: the tree's spinner moves nothing, with or without artifacts on GitHub", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// GitHub has none: the section never appears, so the files stay put.
+	const p = await pr({ scenario: { hold: ["artifacts"] } });
+	onGithub(p, { items: [] });
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "files"));
+	await withTree(page, async (tree) => {
+		await expect(tree.getByRole("status", { name: GH_LOADING })).toBeVisible();
+		await expect(tree.getByTestId("tree-artifacts-title")).toHaveCount(0);
+		const first = tree.locator("ul li").first();
+		await expect(first).toBeVisible();
+		const before = await first.boundingBox();
+		release(p.scenarioPath, "artifacts");
+		await expect(tree.getByRole("status", { name: GH_LOADING })).toHaveCount(0);
+		// No answer ever made the files move: not down for a section that
+		// never came, nor back up.
+		await expect(tree.getByTestId("tree-artifacts-title")).toHaveCount(0);
+		const after = await first.boundingBox();
+		expect(after?.y).toBe(before?.y);
+		expect(after?.x).toBe(before?.x);
+	});
 });
 
 test("a new version on GitHub shows after a refresh, and a delete on GitHub leaves 'Removed on GitHub'", async ({

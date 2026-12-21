@@ -2265,6 +2265,7 @@ export function FilesPage() {
 								artifacts.pending && artifacts.had && !artifacts.importing,
 							failed: artifacts.error?.message ?? null,
 							github: artifacts.github,
+							importing: artifacts.importing,
 						}
 					: undefined
 			}

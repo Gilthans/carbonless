@@ -253,8 +253,9 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   Files changed, the tree and the Overview's Review files button: an imported
   file could add unreviewed lines, so a bar must not read complete before
   it. No section is made for that wait: a PR with no artifacts would see the
-  files pushed down and back up (a layout shift on every first open), so the
-  bar's spinner is the one in place. "No artifacts" shows only once GitHub
+  files pushed down and back up (a layout shift on every first open), so
+  the spinners are the ones in place and move nothing: the bar's, and the
+  tree's, laid over its first row's end ("Loading GitHub artifacts"). "No artifacts" shows only once GitHub
   has said so. An error is its own quiet icon; a version or artifact left
   out is a row with its reason.
 - **Left to later steps.** Pushing a local version to GitHub, the sync switch,

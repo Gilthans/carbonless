@@ -910,6 +910,12 @@ export interface TreeArtifacts {
 	failed: string | null;
 	/** GitHub's artifacts (CAR-575): the first read under way, failed, or left out. */
 	github?: GithubArtifactsState;
+	/**
+	 * GitHub's artifacts are being read for the first time (CAR-575): no
+	 * section is made for it (it would push the files down and back up), so
+	 * the tree's own spinner, laid over the first row's end, is the one here.
+	 */
+	importing?: boolean;
 }
 
 /**
@@ -1262,19 +1268,26 @@ export function FileTree(props: {
 			)}
 		</div>
 	);
+	const importing = artifacts?.importing === true;
+	const treeBusy = props.threadsLoading || importing || props.agentLoading;
 	const treeNav = (
 		<nav
 			aria-label="Files"
-			aria-busy={props.threadsLoading || props.agentLoading || undefined}
+			aria-busy={treeBusy || undefined}
 			data-testid="file-tree"
 			className="relative"
 		>
-			{(props.threadsLoading || props.agentLoading) && (
+			{treeBusy && (
 				// Laid over the first row's end, so the tree doesn't move when
-				// it goes; taps go through to the row under it.
+				// it goes; taps go through to the row under it. One at a time:
+				// comments, then GitHub's artifacts, then agent threads.
 				<Spinner
 					label={
-						props.threadsLoading ? "Loading comments" : "Placing agent threads"
+						props.threadsLoading
+							? "Loading comments"
+							: importing
+								? "Loading GitHub artifacts"
+								: "Placing agent threads"
 					}
 					className="pointer-events-none absolute top-0 right-0 z-[5] h-6 rounded-full border border-line bg-raised px-1 shadow-control"
 				/>

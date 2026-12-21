@@ -1724,6 +1724,7 @@ describe("FileTree's Review Artifacts section (CAR-438)", () => {
 		files: FileView[];
 		pending?: boolean;
 		failed?: string | null;
+		importing?: boolean;
 	}) =>
 		render(
 			<FileTree
@@ -1777,6 +1778,26 @@ describe("FileTree's Review Artifacts section (CAR-438)", () => {
 		expect(screen.getByTestId("tree-artifacts-title").textContent).toContain(
 			"Review Artifacts",
 		);
+	});
+
+	it("GitHub's first read: a spinner over the tree, no section made for it (nothing moves)", () => {
+		tree({ files: [], importing: true });
+		expect(
+			within(screen.getByTestId("file-tree")).getByRole("status", {
+				name: "Loading GitHub artifacts",
+			}),
+		).toBeTruthy();
+		expect(screen.getByTestId("file-tree").getAttribute("aria-busy")).toBe(
+			"true",
+		);
+		expect(screen.queryByTestId("tree-artifacts-title")).toBeNull();
+		expect(screen.queryByTestId("tree-artifacts")).toBeNull();
+		cleanup();
+		tree({ files: [] });
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(
+			screen.getByTestId("file-tree").getAttribute("aria-busy"),
+		).toBeNull();
 	});
 
 	it("without artifacts and Advanced off: no titles, the tree as ever", () => {
