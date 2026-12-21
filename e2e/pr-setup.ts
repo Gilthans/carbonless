@@ -130,6 +130,8 @@ export function crbEnv(workdir: string): NodeJS.ProcessEnv {
 		// The run's trace has no page spans: their posts would add requests
 		// tests count (browser-trace.spec.ts turns them on for itself).
 		CRB_TRACE_BROWSER: "0",
+		// A read's retry after a 5xx (gh.ts spawnRead) waits this, not ~1 s.
+		CRB_GH_RETRY_MS: "5",
 	});
 }
 

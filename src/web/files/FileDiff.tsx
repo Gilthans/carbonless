@@ -118,6 +118,7 @@ import { PicadoMeter } from "./PicadoMeter";
 import { WhitespaceLeftOut, whitespaceLeftOutLabel } from "./ProgressBar";
 import {
 	type RendererFile,
+	type RendererId,
 	rendererChoices,
 	rendererFileIn,
 	rendererPicks,
@@ -135,7 +136,11 @@ import {
 	MarkdownView,
 } from "./renderers/markdown/MarkdownView";
 import { MermaidParts } from "./renderers/mermaid/MermaidView";
-import { TableContext, TableHeader } from "./renderers/table/TableCells";
+import {
+	TableContext,
+	TableHeader,
+	type TableState,
+} from "./renderers/table/TableCells";
 import { useTableState } from "./renderers/table/useTable";
 import {
 	imageModesOf,
@@ -919,11 +924,13 @@ export function FileDiff(props: {
 		...documentContextQuery(revision, file.index, documentLength, props.since),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
-	const hunksPending =
-		renderer !== "image" &&
-		(hunks.isPending ||
-			(markdown && documentLength > 0 && documentLines.isPending) ||
-			table.state?.status === "pending");
+	const hunksPending = bodyPending({
+		renderer,
+		hunks,
+		documentLength,
+		documentLines,
+		table: table.state,
+	});
 	const hunkData = linesHidden ? null : (hunks.data ?? null);
 	// A card that shows a part (CAR-537): which rows it draws, for its
 	// threads, once the hunks are in (DiffBody draws the same). Not again
@@ -2557,6 +2564,29 @@ function FileMarkActions(props: {
 }
 
 /**
+ * Whether an open file's body (its lines, or what shows instead: the
+ * Rendered view's document, the Table view's table) is still on its way.
+ * Its arrival restarts a move-on's wait for marks (useMarksWait). One
+ * check for FileDiff and GoneFile, so the two can't drift (CAR-564).
+ */
+function bodyPending(args: {
+	renderer: RendererId;
+	hunks: { isPending: boolean };
+	documentLength: number;
+	documentLines: { isPending: boolean };
+	table: TableState | null;
+}): boolean {
+	if (args.renderer === "image") return false;
+	return (
+		args.hunks.isPending ||
+		(args.renderer === "markdown" &&
+			args.documentLength > 0 &&
+			args.documentLines.isPending) ||
+		args.table?.status === "pending"
+	);
+}
+
+/**
  * `data-marks-from`, for tests to wait on: when the file takes marks
  * again, or "pending" while it's open with its body still on its way,
  * since the body's arrival restarts the wait (useMarksWait). Never a time
@@ -2718,10 +2748,16 @@ export function GoneFile(props: {
 		),
 		enabled: expanded && markdown && hunks.isSuccess && documentLength > 0,
 	});
+	// The same check as FileDiff's: a Table view's table too (CAR-564).
 	const bodyIn =
 		expanded &&
-		!hunks.isPending &&
-		!(markdown && documentLength > 0 && documentLines.isPending);
+		!bodyPending({
+			renderer,
+			hunks,
+			documentLength,
+			documentLines,
+			table: table.state,
+		});
 	const ignoreMarksUntil = useMarksWait(props.ignoreMarksUntil, bodyIn);
 	// Rendered places the file's threads itself, as FileDiff does: each
 	// under the block holding its line (the hunks and the document), a line

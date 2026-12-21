@@ -276,15 +276,16 @@ with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
-## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+## Why did opening or refreshing a PR fail with "GitHub stopped sending the PR"?
 
 crb fetches the PR's head and base branch from GitHub when a review opens,
-on Refresh, and when it checks for a new head. That fetch usually takes a
-few seconds; one that runs 5 minutes is stopped (git and what it started),
-so a stalled GitHub never holds the review, or the repo's other reviews,
-until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
-limit counts from when git starts, not while it waits for another fetch of
-the same repo to finish.
+on Refresh, and when it checks for a new head, and clones a repo the first
+time one of its PRs opens. A fetch or clone that receives nothing for 30 s
+is stopped (git and what it started) and tried once more at once; only a
+second stall shows this error. A slow fetch that keeps receiving is never
+stopped, however long it takes. Nothing is lost: Retry (or Refresh)
+fetches again. The 30 s count from when git starts, not while it waits for
+another fetch of the same repo to finish.
 
 ## Why does crb show an update command instead of an Update button?
 

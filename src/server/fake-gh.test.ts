@@ -394,9 +394,10 @@ describe("fake gh", () => {
 				"clone",
 				"acme/widget",
 				join(tmp, "c.git"),
+				"--no-upstream",
 				"--",
 				"--bare",
-				"--quiet",
+				"--progress",
 			],
 			{ env: testGitEnv() },
 		);

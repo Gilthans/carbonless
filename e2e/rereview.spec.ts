@@ -22,6 +22,7 @@ import {
 } from "./files-ui";
 import {
 	type Crb,
+	expandFile,
 	expect,
 	expectLoadingThen,
 	type Pr,
@@ -108,11 +109,11 @@ async function reviewAll(page: Page) {
 	for (const path of ["src/core.ts", "src/util.ts"]) {
 		const section = fileSection(page, path);
 		const expandButton = section.getByRole("button", { name: "Expand file" });
-		if (await expandButton.isVisible()) await expand(page, path);
-		else {
-			await expect(section.getByTestId("diff-line").first()).toBeVisible();
-			await marksReady(page, section);
-		}
+		// Opened here, or by the previous file's move-on (its marks wait a
+		// moment): marksReady covers both.
+		await expandFile(section);
+		await expect(section.getByTestId("diff-line").first()).toBeVisible();
+		await marksReady(page, section);
 		const all = boxes(section);
 		const n = await all.count();
 		for (let i = 0; i < n - 1; i++) {
@@ -5043,13 +5044,7 @@ test("a comment on a line the since view shows removed goes on its base line: Gi
 	// the file's header there, without a Refresh (placed anew).
 	await toFullDiff(page);
 	const full = fileSection(page, REMOVED);
-	const expandFull = full.getByRole("button", { name: "Expand file" });
-	await expect(
-		full.getByTestId("diff-line").first().or(expandFull),
-	).toBeVisible(GIT_WAIT);
-	if (await expandFull.isVisible()) {
-		await full.getByRole("button", { name: "Expand file" }).click();
-	}
+	await expandFile(full, GIT_WAIT);
 	await expect(
 		full
 			.getByTestId("unplaced-thread")
