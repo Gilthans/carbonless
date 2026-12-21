@@ -35,7 +35,21 @@ pushes master or tags by hand. `package.json`'s `version` on master is the
    (machine-specific steps: CLAUDE.local.md). The coordinator checks it
    moved and sends the owner the link.
 3. **Promote → release**, only on the owner's word, in three steps:
-   - `pnpm release promote [<rc tag>] [--next patch|minor|major]` first
+   - **Before promoting, see the open Dependabot PRs through** (CAR-611;
+     the owner: "We should make it part of the pre-version process"):
+     ask `@dependabot rebase` on one that is behind or conflicting, wait
+     for its CI, `pnpm release merge-ok <pr>`, and merge it on the owner's
+     word (asking for a release gives it). Then promote the newest RC,
+     which has them. `pnpm release promote` checks this itself, read-only:
+     while any PR by `app/dependabot` is open it refuses, listing each
+     (number, title, age, and its state: checks red / running / green,
+     draft, conflicting, behind master), and starts nothing. `--skip-dependabot
+     "<why>"` promotes anyway: the PRs left open and the reason go to the
+     run as its input `dependabot`, and promote-check's summary shows them.
+     A hotfix's promote (`--hotfix`) checks the same, with the same flag.
+     A failed read of the PRs refuses too: unknown is never none.
+   - `pnpm release promote [<rc tag>] [--next patch|minor|major]
+     [--skip-dependabot "<why>"]` first
      collects the release's notes for exactly that RC (the previous
      release's tag up to the RC's commit) from Linear and the PR
      descriptions, refusing while any ticket or ticket-less PR there has
@@ -101,7 +115,9 @@ the newest tags, what the next merge will publish and, during the freeze
 below, which PR must merge first (`frozen:  merge #N next: X.Y+1.0 first`).
 It also lists the withdrawn versions (`withdrawn: X.Y.Z (<reason>)`) and
 each hotfix whose fix master still lacks (`hotfix:  vX.Y.Z: master lacks
-#N (CAR-N)`; "Withdraw and hotfix" below).
+#N (CAR-N)`; "Withdraw and hotfix" below), and the open Dependabot PRs
+with their age and state (`dependabot: N open`, one line each; promote
+refuses while any is open, step 3 above).
 
 **Withdrawing a bad version** (a vulnerability, a serious bug; CAR-212),
 the owner's alone, like publish: `pnpm release withdraw <version>...
@@ -161,7 +177,9 @@ Promote refuses a branch they don't protect.
    comes from the PR's base, the hotfix branch's old tree, and its
    environment is master-only): promote checks the notes instead.
 4. **Promote** (an agent may, on the owner's word): `pnpm release promote
-   --hotfix X.Y.Z`. It refuses unless the branch's head is on top of the
+   --hotfix X.Y.Z`. It refuses while Dependabot PRs are open, as an RC's
+   promote, unless `--skip-dependabot "<why>"` (a fix that can't wait
+   usually can't wait for them either), before it starts anything. It refuses unless the branch's head is on top of the
    newest release tag (`X.Y.Z` the version step 2 made, not released),
    master's next release is after it, the rulesets protect the branch,
    every first-parent commit since the start tag is the merge of a PR

@@ -17,6 +17,13 @@ import { GIT_TEST_TIMEOUTS } from "../test/git-fixture";
 import { checkCiPassed } from "./ci-passed.mjs";
 import { rcMoveTo } from "./rc-fixup.mjs";
 import {
+	ageOf,
+	type DependabotPull,
+	dependabotState,
+	dependabotStatus,
+	skipReason,
+} from "./release-dependabot.js";
+import {
 	bump,
 	checkRcPublish,
 	compareVersions,
@@ -148,6 +155,8 @@ function fakeIo(
 		"gh api repos/owner/repo/compare/": "ahead\n",
 		"git status --porcelain": "",
 		"git diff --quiet origin/master": "",
+		// No open Dependabot PR (CAR-611).
+		"gh pr list --repo owner/repo --author app/dependabot": "[]",
 	};
 	const io: Io = {
 		repo: "owner/repo",
@@ -904,6 +913,163 @@ describe("pnpm release", () => {
 			}),
 		).rejects.toThrow("doesn't cover CAR-1");
 		expect(refused.calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
+	});
+
+	describe("open Dependabot PRs (CAR-611)", () => {
+		const DEPENDABOT = "gh pr list --repo owner/repo --author app/dependabot";
+		const pull = (
+			number: number,
+			over: Partial<DependabotPull> = {},
+		): DependabotPull => ({
+			number,
+			title: `Bump dep${number} from 1.0.0 to 1.0.1`,
+			url: `https://github.com/owner/repo/pull/${number}`,
+			createdAt: "2026-11-01T10:00:00Z",
+			isDraft: false,
+			mergeStateStatus: "CLEAN",
+			mergeable: "MERGEABLE",
+			statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+			...over,
+		});
+		const OPEN = JSON.stringify([
+			pull(52, {
+				createdAt: "2026-11-04T05:00:00Z",
+				mergeStateStatus: "BEHIND",
+				statusCheckRollup: [
+					{ status: "COMPLETED", conclusion: "SUCCESS" },
+					{ status: "IN_PROGRESS", conclusion: "" },
+				],
+			}),
+			pull(47, {
+				mergeable: "CONFLICTING",
+				mergeStateStatus: "DIRTY",
+				statusCheckRollup: [
+					{ status: "COMPLETED", conclusion: "FAILURE" },
+					{ state: "SUCCESS" },
+				],
+			}),
+		]);
+
+		it("promote asks gh only for Dependabot's open PRs, read-only, and goes on when there are none", async () => {
+			const { io, calls } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				"gh workflow run": "https://github.com/owner/repo/actions/runs/42\n",
+			});
+			await promote(io, undefined, "minor", NO_CHECK);
+			expect(calls).toContain(
+				`${DEPENDABOT} --state open --limit 100 --json number,title,url,createdAt,isDraft,mergeStateStatus,mergeable,statusCheckRollup`,
+			);
+			expect(calls).toContain(
+				"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f rc=v0.1.0-rc.3 -f next=minor",
+			);
+			// Nothing but the dispatch writes.
+			expect(
+				calls.filter(
+					(c) => c.startsWith("gh") && !/^gh (pr list|workflow run) /.test(c),
+				),
+			).toEqual([]);
+		});
+
+		it("promote refuses while any is open, listing each with its age and state, before the notes or the dispatch", async () => {
+			const { io, calls } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				[DEPENDABOT]: OPEN,
+			});
+			let notesAsked = false;
+			const error = await promote(io, undefined, "minor", async () => {
+				notesAsked = true;
+				return undefined;
+			}).catch((e: Error) => e);
+			expect(error).toBeInstanceOf(Error);
+			expect((error as Error).message.split("\n")).toEqual([
+				"2 open Dependabot PRs on owner/repo:",
+				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
+				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
+				"See them through first (@dependabot rebase when behind or conflicting, CI green, pnpm release merge-ok <pr>, merge), then promote again.",
+				'To promote with them open: --skip-dependabot "<why>".',
+			]);
+			expect(notesAsked).toBe(false);
+			expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
+		});
+
+		it("--skip-dependabot promotes anyway, with the reason and the PRs left open as the run's input", async () => {
+			const { io, calls, lines } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				[DEPENDABOT]: OPEN,
+				"gh workflow run": "https://github.com/owner/repo/actions/runs/42\n",
+			});
+			await promote(
+				io,
+				undefined,
+				"minor",
+				async () => "H4sIN",
+				"vite 8 needs a migration",
+			);
+			expect(calls).toContain(
+				"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f rc=v0.1.0-rc.3 -f next=minor -f notes=H4sIN -f dependabot=#47, #52 left open: vite 8 needs a migration",
+			);
+			expect(lines[0]).toBe(
+				"dependabot: promoting with #47, #52 open: vite 8 needs a migration",
+			);
+		});
+
+		it("a failed gh read refuses the promote: unknown is never none", async () => {
+			const { io, calls } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				[DEPENDABOT]: { code: 1, stderr: "HTTP 502" },
+			});
+			await expect(promote(io, undefined, "minor", NO_CHECK)).rejects.toThrow(
+				"HTTP 502",
+			);
+			expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
+		});
+
+		it("status lists them; none says none; a failed read says unknown", async () => {
+			const listed = fakeIo({ [DEPENDABOT]: OPEN });
+			await dependabotStatus(listed.io);
+			expect(listed.lines).toEqual([
+				"dependabot: 2 open (see them through before promoting)",
+				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
+				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
+			]);
+			const none = fakeIo({});
+			await dependabotStatus(none.io);
+			expect(none.lines).toEqual(["dependabot: no open PRs"]);
+			const failed = fakeIo({ [DEPENDABOT]: { code: 1, stderr: "HTTP 502" } });
+			await dependabotStatus(failed.io);
+			expect(failed.lines).toEqual([
+				expect.stringMatching(/^dependabot: unknown \(.*HTTP 502\)$/),
+			]);
+		});
+
+		it("a state in a few words, and a short age", () => {
+			expect(dependabotState(pull(1))).toBe("checks green");
+			expect(dependabotState(pull(1, { statusCheckRollup: [] }))).toBe(
+				"no checks",
+			);
+			expect(
+				dependabotState(
+					pull(1, {
+						isDraft: true,
+						statusCheckRollup: [{ state: "PENDING" }],
+					}),
+				),
+			).toBe("checks running, draft");
+			expect(
+				dependabotState(pull(1, { statusCheckRollup: [{ state: "ERROR" }] })),
+			).toBe("checks red");
+			const now = new Date("2026-11-04T10:00:00Z");
+			expect(ageOf("2026-11-04T09:15:00Z", now)).toBe("45m");
+			expect(ageOf("2026-11-02T11:00:00Z", now)).toBe("47h");
+			expect(ageOf("2026-11-01T10:00:00Z", now)).toBe("3d");
+		});
+
+		it("--skip-dependabot needs a reason", () => {
+			expect(skipReason(" vite 8 ")).toBe("vite 8");
+			expect(() => skipReason(undefined)).toThrow("needs a reason");
+			expect(() => skipReason("  ")).toThrow("needs a reason");
+			expect(() => skipReason("--next")).toThrow("needs a reason");
+		});
 	});
 
 	describe("next", () => {
