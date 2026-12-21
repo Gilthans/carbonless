@@ -275,6 +275,7 @@ test("seeded region threads: each on its side, side by side too; one from an old
 	);
 	if (isMobile) {
 		for (const badge of await section.getByTestId("image-region-badge").all()) {
+			await badge.evaluate((n) => n.scrollIntoView({ block: "center" }));
 			expect(await tapHeight(badge)).toBeGreaterThanOrEqual(40);
 		}
 	}
@@ -287,22 +288,23 @@ test("the since view draws and shows region boxes too: a box drawn there posts o
 	startCrb,
 }) => {
 	const p = await pr(changed);
+	const ps1 = p.repo.shas.at(-1) ?? "";
+	// A box drawn on PS1's image, read from the start.
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [regionThread("On PS1", `new@${ps1}:0,0,20,20`, ps1)];
+	});
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const first = await openImage(page);
 	await fileActionButton(first, "Mark remaining reviewed").click();
 	await expect(fileActionButton(first, "Unmark reviewed")).toBeVisible();
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
-	const ps1 = p.repo.shas.at(-1) ?? "";
 	const ps2 = p.moveHead({
 		message: "recolor again",
 		files: {},
 		binary: { [PNG]: png(200, 100, BLUE) },
-	});
-	p.editScenario((sc) => {
-		const graph = sc.prs[p.number]?.graphql;
-		if (!graph) throw new Error("no PR in the scenario");
-		graph.reviewThreads = [regionThread("On PS1", `new@${ps1}:0,0,20,20`, ps1)];
 	});
 	await page.reload();
 	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
