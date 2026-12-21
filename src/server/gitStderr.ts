@@ -38,7 +38,7 @@ const REF_UPDATED = /^ [*+\-t ] .*-> (?!FETCH_HEAD\b)\S/;
  * 100% (9/9)", "Unpacking objects: …"); null when it says neither (a
  * fetch that brought nothing says nothing).
  */
-export function receivedObjects(line: string): number | null {
+function receivedObjects(line: string): number | null {
 	const m =
 		/^(?:remote: )?Total (\d+) \(delta/.exec(line) ??
 		/^(?:Receiving|Unpacking) objects:\s+\d+% \(\d+\/(\d+)\)/.exec(line);
