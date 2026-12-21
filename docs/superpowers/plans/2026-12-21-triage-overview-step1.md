@@ -50,13 +50,13 @@ The later steps get plans of their own once this one merges: 2 the analysis (sto
   - `type TriageEvent = TriagePathEvent` (step 2 adds `triage-set`, `triage-edit`, `triage-suggestion`)
   - `isTriageEvent(e: CrbEvent): e is TriageEvent`
 - Produces (`src/server/triage/store.ts`): `triageRef(reviewId, slug): string` = `refs/crb/reviews/${reviewId}/reviewers/${slug}/triage`; `class TriageStore` with the same surface as `ChaptersStore` (`events()`, `read()`, `revision()`, `append(build)`), refusing non-triage events.
-- Produces (`src/server/triage/fold.ts`): `foldTriage(events: CrbEvent[]): TriageView` with `landing` = `"files"` when the latest `triage-path` is `quick` or `prepare`, else `"overview"`.
+- Produces (`src/server/triage/fold.ts`): `foldTriage(events: CrbEvent[]): TriageView` with `landing` = `"files"` when the latest `triage-path` is `quick` or `prepare`, else `"overview"`, whatever its head (owner decision 22: a new push after Quick still opens Files changed). Order by `(ts, id)`, then JSON text, the first of each id kept.
 
 - [ ] **Step 1: Write the failing tests**
 
 `events.triage.test.ts`, modelled on `events.chapters.test.ts`:
-- `"a triage-path round-trips unchanged"`: `parseEvent` of a valid event (head 40 hex, path `"quick"`) deep-equals the input.
-- `"dropped on read: by ai, an unknown path, a head that isn't 40 hex"`: each parses to `null`.
+- `"a triage-path round-trips unchanged"`: `parseEvent` of a valid event (a 40-hex head, and again with a 64-hex one; path `"quick"`) deep-equals the input.
+- `"dropped on read: by ai, an unknown path, a head that isn't an OID, a mark key, a ts past 2^47"`: each parses to `null` (the spec's Storage, "Write rules"); `validateForWrite` refuses the same.
 - `"refused on write when not by a human"`: the write check throws `/must be written by a human/`.
 - `"is no activity"`: `isActivity(triagePath)` is `false`.
 
@@ -69,6 +69,8 @@ The later steps get plans of their own once this one merges: 2 the analysis (sto
 `fold.test.ts`:
 - `"no path: lands on the overview"` → `{ landing: "overview", path: null }`.
 - `"quick, then prepare: lands on files"`; `"send-back last: lands on the overview"`.
+- `"quick on one head, the review now at another: still lands on files"` (owner decision 22).
+- `"any read order folds the same"`: two events with one `ts` fold by id, and a duplicate id keeps the first.
 - `"ignores events of other refs' types"`: a `chapters-set` and a `line-marks` mixed in change nothing.
 
 Also add to the progress fold's tests (`src/server/review/fold.test.ts`) `"drops triage events before comparing ids"`, mirroring the chapters case.
@@ -88,7 +90,7 @@ Run: the command of Step 2. Expected: PASS.
 
 - [ ] **Step 5: Docs and commit**
 
-Add a "Triage ref" section to `docs/review-data-storage.md` after "Chapters ref", in the same shape: the ref path, why it is its own ref (never pushed or fetched, GitDB 3/5/16), the two folds never meeting, no activity, and an events table with `triage-path` (human; `head`, `path`) noting that step 2 adds the analysis events. Add the ref to the layout list near line 112.
+Add a "Triage ref" section to `docs/review-data-storage.md` after "Chapters ref", taken from the spec's "Storage" section, with the parts step 1 builds: the ref and why it is its own, when there is none, the folds never meeting, the events table with `triage-path` only (no `post` yet), the write rules that apply to it, and the landing. Say that step 2 adds the analysis events. Add the ref to the layout list near line 112, and `triage` to the lists in "Compaction" and "Sync with the remote". Add `triage` to `EVENT_REF` in `src/server/review/compact.ts`, with a test in its test file that a triage ref of a closed PR is compacted.
 
 ```bash
 git commit --only -m "Triage ref: the reviewer's chosen path (CAR-604)" -- src/shared/triage.ts src/server/triage src/server/review/events.ts src/server/review/events.triage.test.ts src/server/review/fold.ts src/server/review/fold.test.ts src/server/glossary/books.ts docs/review-data-storage.md
@@ -104,7 +106,7 @@ git commit --only -m "Triage ref: the reviewer's chosen path (CAR-604)" -- src/s
 
 **Interfaces:**
 - Consumes: `TriageStore`, `foldTriage`, `TriageView`, `Path` (Task 1).
-- Produces (server): `GET /api/r/:id/triage` → `TriageView`; as of a cutoff or as `--viewer` → `{ landing: "details", path: null }`. `POST /api/r/:id/triage/path` with `{ head: string; path: Path }` → 204; 400 on a bad body (head not 40 hex, unknown path); 409 when the review has no triage store (as-of, viewer).
+- Produces (server): `GET /api/r/:id/triage` → `TriageView`; as of a cutoff or as `--viewer` → `{ landing: "details", path: null }`. `POST /api/r/:id/triage/path` with `{ head: string; path: Path }` → 204; 400 on a bad body (head not an OID, unknown path); 409 when the review has no triage store (as-of, viewer, an earlier review), when the session is pinned to another head, or when `head` isn't the review's head (the answer names it).
 - Produces (web, `src/web/api.ts`): `triageQuery` (`queryOptions`, key `["triage"]` under the bound review, as `overviewQuery` is) and `recordPath(body: { head: string; path: Path }): Promise<void>`, which also sets `triageQuery`'s data so a later landing reads it without a refetch.
 
 - [ ] **Step 1: Write the failing tests**
