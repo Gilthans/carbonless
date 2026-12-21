@@ -41,7 +41,7 @@ const STATUS: Record<string, FileStatus> = {
 	T: "type-changed",
 };
 
-export interface RawEntry {
+interface RawEntry {
 	oldMode: string;
 	newMode: string;
 	oldOid: string;
@@ -99,12 +99,12 @@ function parseRawTokens(
 }
 
 /** `git diff --raw -z` output's records. */
-export function parseRaw(output: string): RawEntry[] {
+function parseRaw(output: string): RawEntry[] {
 	const tokens = output.split("\0");
 	return parseRawTokens((i) => tokens[i]).entries;
 }
 
-export interface NumstatEntry {
+interface NumstatEntry {
 	additions: number;
 	deletions: number;
 	binary: boolean;
@@ -142,17 +142,11 @@ function parseNumstatTokens(
 	return { entries, next: i };
 }
 
-/** `git diff --numstat -z` output's records. */
-export function parseNumstat(output: string): NumstatEntry[] {
-	const tokens = output.split("\0");
-	return parseNumstatTokens((i) => tokens[i]).entries;
-}
-
 /**
  * A comparison's files from its raw records and numstat counts, which
  * must be one per file, in the same order.
  */
-export function changedFiles(
+function changedFiles(
 	rawEntries: RawEntry[],
 	stats: NumstatEntry[],
 ): ChangedFile[] {
