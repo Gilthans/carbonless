@@ -394,9 +394,20 @@ export function App() {
 	// Writes into the session cache (so only once the session has loaded, or
 	// its answer could overwrite ours); a failed check leaves the last answer.
 	useQuery({ ...headQuery, enabled: session.isSuccess });
-	// What the merge block offers, read once the review is open (CAR-454):
+	// What the merge block offers (CAR-454), asked alongside the session
+	// (CAR-594: the server answers it with the open, or a reopen's reads):
 	// one poll for the pages that show it (Overview, Files, Final Verdict).
-	useQuery({ ...mergeQuery, enabled: session.isSuccess });
+	const merge = useQuery(mergeQuery);
+	// A read that failed before the session answered (the open it waited
+	// on failed, then was retried) is asked again once it has: once.
+	const failedEarly =
+		session.isSuccess &&
+		merge.isError &&
+		merge.errorUpdatedAt < session.dataUpdatedAt;
+	const refetchMerge = merge.refetch;
+	useEffect(() => {
+		if (failedEarly) void refetchMerge();
+	}, [failedEarly, refetchMerge]);
 	const refresh = useMutation({
 		mutationFn: postRefresh,
 		// A Refresh supersedes a re-read under way: it reads GitHub anew.

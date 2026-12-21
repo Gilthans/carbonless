@@ -18,6 +18,7 @@ import {
 	firstErrorLine,
 	StderrReader,
 } from "./gitStderr.js";
+import { mergeFactsOf } from "./merge.js";
 import { mapOverview } from "./overview.js";
 import { type HeadSpec, needsCommentPages, pickHead } from "./pinnedHead.js";
 import { slugify } from "./slug.js";
@@ -1018,6 +1019,17 @@ const endPage = (
 const COMMIT_CHECKS = `statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes { ${checkFields(false)} } } }`;
 
 /**
+ * The merge read's light fields (MERGE_FACTS_QUERY's, without the commit
+ * messages, the queue entry or the checks' rollup), read with the overview
+ * (not as of a cutoff) so the page can keep the merge block's place until
+ * its own read answers (CAR-594, PrOverview.mergeHint).
+ */
+const MERGE_HINT_REPO =
+	"mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerPermission";
+const MERGE_HINT_PR =
+	"mergeStateStatus headRefOid viewerDidAuthor reviewDecision isMergeQueueEnabled isInMergeQueue viewerCanDeleteHeadRef headRef { id }";
+
+/**
  * The overview's whole first paint in one round trip (fetchOverview): the
  * PR's fields, its description as GitHub renders it (HTML comments
  * dropped, emoji and images resolved), its requested reviewers (users
@@ -1031,9 +1043,9 @@ const COMMIT_CHECKS = `statusCheckRollup { contexts(first: 100) { pageInfo { has
 const overviewQuery = (
 	asOf: boolean,
 ) => `query PrOverview($owner: String!, $name: String!, $number: Int!${asOf ? ", $oid: GitObjectID!" : ""}) {
-  repository(owner: $owner, name: $name) {
+  repository(owner: $owner, name: $name) {${asOf ? "" : `\n    ${MERGE_HINT_REPO}`}
     pullRequest(number: $number) {
-      number title url ${AUTHOR} body bodyHTML state isDraft createdAt updatedAt baseRefName headRefName mergeable
+      number title url ${AUTHOR} body bodyHTML state isDraft createdAt updatedAt baseRefName headRefName mergeable${asOf ? "" : ` ${MERGE_HINT_PR}`}
       reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { name slug } } } }
       ${endPage("comments", "comments", "first", OVERVIEW_NODES.comments)}
       ${endPage("commentsLast", "comments", "last", OVERVIEW_NODES.comments)}
@@ -1470,7 +1482,7 @@ export async function fetchOverview(
 				.filter((r) => ["User", "Team"].includes(String(rec(r).__typename))),
 			statusCheckRollup: asOf ? [] : contexts,
 		};
-		return mapOverview(
+		const fields = mapOverview(
 			view,
 			{
 				bodyHTML: p.bodyHTML,
@@ -1481,6 +1493,10 @@ export async function fetchOverview(
 			viewer,
 			asOf?.at,
 		);
+		if (asOf) return fields;
+		// The merge block's likely offer, from the facts read here (CAR-594).
+		const { offer, yours } = mergeFactsOf(repo, {});
+		return { ...fields, mergeHint: { offer, yours } };
 	});
 }
 

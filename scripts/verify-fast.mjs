@@ -75,8 +75,8 @@ const E2E_MAP = [
 	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
 	// the session, gh.ts and the fake gh stay unmapped: every page.
 	[
-		/^src\/(shared|server)\/merge(\.test)?\.ts$|^src\/web\/merge\/|^e2e\/merge\.spec\.ts$/,
-		["merge"],
+		/^src\/(shared|server)\/merge(\.test)?\.ts$|^src\/web\/merge\/|^e2e\/merge(-slot)?\.spec\.ts$/,
+		["merge", "merge-slot"],
 	],
 	// Preset gallery cases (CAR-334): the command, its pure core, the cases,
 	// and the e2e helper building them against the fake gh.
