@@ -201,9 +201,20 @@ export type TrialOutcome =
 	| { kind: "failed"; error: string; stderr: string }
 	| { kind: "elsewhere" };
 
+/** A second Spawn while one is tried (another tab): refused, nothing run. */
+export const SPAWN_BUSY: Extract<TrialOutcome, { kind: "failed" }> = {
+	kind: "failed",
+	error: "Another Spawn is already starting this review's agent",
+	stderr: "",
+};
+
 /** A Spawn's config being started for the first time. */
 interface Trial {
 	config: AgentConfig;
+	/** The config's key (JSON): the round started for it has it. */
+	key: string;
+	/** Its accept (the saves) is under way: only #settleTrial answers it now. */
+	accepting?: true;
 	/** Once it is up: saves the config, sets the flag; the config as saved. */
 	accept(agent: AgentIdentity): Promise<AgentConfig>;
 	done(outcome: TrialOutcome): void;
@@ -520,6 +531,8 @@ export class AgentRunner {
 	#seen: number | undefined;
 	/** A Spawn whose config is started before it is saved (CAR-599). */
 	#trial: Trial | null = null;
+	/** The config key the current #ensure round started with. */
+	#roundKey: string | null | undefined;
 
 	constructor(deps: RunnerDeps) {
 		this.#deps = deps;
@@ -758,15 +771,23 @@ export class AgentRunner {
 				stderr: "",
 			});
 		}
+		// One at a time: a second Spawn (another tab) while one starts is
+		// refused, so what is saved is always what ran.
+		if (this.#trial) return Promise.resolve(SPAWN_BUSY);
 		return new Promise<TrialOutcome>((resolve) => {
-			this.#trial?.done({
-				kind: "failed",
-				error: "Another Spawn replaced this one",
-				stderr: "",
-			});
-			this.#trial = { config, accept, done: resolve };
+			this.#trial = {
+				config,
+				key: JSON.stringify(config),
+				accept,
+				done: resolve,
+			};
 			this.asked();
 		});
+	}
+
+	/** A Spawn's trial is under way (until it is answered). */
+	trying(): boolean {
+		return this.#trial !== null;
 	}
 
 	/**
@@ -777,12 +798,25 @@ export class AgentRunner {
 	async #settleTrial(agent: AcpAgent | null): Promise<AcpAgent | null> {
 		const trial = this.#trial;
 		if (!trial) return agent;
+		// A round begun before the Spawn (another config): not this trial's
+		// answer. Its agent goes; the next round starts the trial's.
+		if (
+			this.#roundKey !== trial.key ||
+			(agent && this.#proc?.key !== trial.key)
+		) {
+			if (agent) await this.#stopProc();
+			this.#again = true;
+			return null;
+		}
 		if (agent) {
 			let saved: AgentConfig;
+			// From here only this answers it (close and another Spawn wait),
+			// so the answer is what is on disk.
+			trial.accepting = true;
 			try {
 				saved = await trial.accept(agent.info);
 			} catch (error) {
-				this.#trial = null;
+				if (this.#trial === trial) this.#trial = null;
 				trial.done({
 					kind: "failed",
 					error: (error as Error).message,
@@ -799,16 +833,22 @@ export class AgentRunner {
 			if (proc && proc.key === this.#key) proc.key = key;
 			this.#key = key;
 			this.#config = saved;
-			this.#trial = null;
+			if (this.#trial === trial) this.#trial = null;
 			trial.done({ kind: "started", agent: agent.info });
 			return agent;
 		}
-		this.#trial = null;
+		this.#failTrial(trial);
+		return null;
+	}
+
+	/** `trial`'s round ended with no agent: answered by the state it left. */
+	#failTrial(trial: Trial): void {
+		if (this.#trial === trial) this.#trial = null;
 		if (this.#state === "elsewhere") {
 			// Not tried here; with no flag, nothing is held elsewhere for it.
 			this.#set("off");
 			trial.done({ kind: "elsewhere" });
-			return null;
+			return;
 		}
 		const failed: TrialOutcome = {
 			kind: "failed",
@@ -822,13 +862,15 @@ export class AgentRunner {
 		// check (with no flag, the runner winds down).
 		this.#set("off");
 		trial.done(failed);
-		return null;
 	}
 
-	/** A trial left unsettled (the pump threw, the review closed): failed. */
+	/**
+	 * A trial left unsettled (the pump threw, the review closed): failed.
+	 * One whose accept is under way is #settleTrial's to answer.
+	 */
 	#dropTrial(error: string): void {
 		const trial = this.#trial;
-		if (!trial) return;
+		if (!trial || trial.accepting) return;
 		this.#trial = null;
 		trial.done({ kind: "failed", error, stderr: "" });
 	}
@@ -1175,13 +1217,14 @@ export class AgentRunner {
 		while (this.#again && !this.#closed) {
 			this.#again = false;
 			const agent = await this.#settleTrial(await this.#ensure());
-			if (agent) await this.#work(agent);
+			if (agent && this.#closed === null) await this.#work(agent);
 		}
 	}
 
 	/** The running agent, spawned (and admitted) if it should run; null when it can't or shouldn't. */
 	async #ensure(): Promise<AcpAgent | null> {
 		await this.#readConfig();
+		this.#roundKey = this.#key;
 		if (this.#closed !== null) return null;
 		if (this.#off()) {
 			await this.#stopProc();
@@ -1266,10 +1309,17 @@ export class AgentRunner {
 		// is cloned while the agent starts (CAR-599): the agent's cwd is the
 		// tree's parent, and no turn starts before both are done.
 		const at = this.#deps.facts.review().head.commit || this.#deps.head;
-		const making: Promise<{ checkout: Checkout } | { error: Error }> = this
-			.#checkout
-			? Promise.resolve({ checkout: this.#checkout })
-			: createCheckout(this.#deps.cacheClone, this.#deps.reviewId, at).then(
+		const kept = this.#checkout;
+		// A start that fails stops the clone: no tree is left for it.
+		const cloning = new AbortController();
+		const making: Promise<{ checkout: Checkout } | { error: Error }> = kept
+			? Promise.resolve({ checkout: kept })
+			: createCheckout(
+					this.#deps.cacheClone,
+					this.#deps.reviewId,
+					at,
+					cloning.signal,
+				).then(
 					(checkout) => ({ checkout }),
 					(error: unknown) => ({ error: error as Error }),
 				);
@@ -1316,17 +1366,29 @@ export class AgentRunner {
 			},
 			(error: unknown) => ({ error }),
 		);
-		const [made, started] = await Promise.all([making, spawned]);
+		const started = await spawned;
+		if ("error" in started) {
+			if (this.#proc === proc) this.#proc = null;
+			if (!proc.stopping) this.#set("error", startError(started.error));
+			// A Spawn's failed start is answered now, not once the clone ends;
+			// the clone stops, and a tree it made this round goes.
+			const trial = this.#trial;
+			if (trial && !trial.accepting && trial.key === key) {
+				this.#failTrial(trial);
+			}
+			cloning.abort();
+			const made = await making;
+			if ("checkout" in made && made.checkout !== kept) {
+				await made.checkout.remove().catch(() => {});
+			}
+			return null;
+		}
+		const agent = started.agent;
+		const made = await making;
 		if ("checkout" in made) {
 			if (!this.#checkout) this.#checkoutAt = at;
 			this.#checkout = made.checkout;
 		}
-		if ("error" in started) {
-			if (this.#proc === proc) this.#proc = null;
-			if (!proc.stopping) this.#set("error", startError(started.error));
-			return null;
-		}
-		const agent = started.agent;
 		if ("error" in made) {
 			if (this.#proc === proc) this.#proc = null;
 			const crashed = proc.stopping;

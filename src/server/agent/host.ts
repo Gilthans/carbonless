@@ -141,6 +141,7 @@ import {
 	type RunnerFacts,
 	type SelfMcp,
 	type SinceHunk,
+	SPAWN_BUSY,
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
@@ -190,6 +191,7 @@ export type HostRunner = Pick<
 	| "chaptersTurn"
 	| "skills"
 	| "trial"
+	| "trying"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -1211,6 +1213,11 @@ export class AgentHost {
 		check: () => Promise<AgentCheck>,
 	): Promise<AgentCheck> {
 		await this.#restored;
+		// Another Spawn being tried (another tab): this one waits for nothing
+		// and runs nothing, so what is saved is what that one ran.
+		if (this.runner.trying()) {
+			return { ok: false, error: SPAWN_BUSY.error, stderr: "" };
+		}
 		if (!this.join.spawned() && !this.join.isJoined()) {
 			const outcome = await this.runner.trial(agent, async () => {
 				const saved = await save();

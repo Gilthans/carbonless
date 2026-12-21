@@ -920,6 +920,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
 			trial: async () => ({ kind: "failed", error: "stub", stderr: "" }),
+			trying: () => false,
 			pastLimit: vi.fn(() => false),
 			touched: vi.fn<() => void>(),
 			chaptersTurn: vi.fn<() => void>(),

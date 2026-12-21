@@ -2343,7 +2343,6 @@ describe("API", () => {
 				["POST", "/api/agent/spawn", { command: "x" }],
 				["POST", "/api/agent/detach", {}],
 				["PUT", "/api/config/agent", null],
-				["POST", "/api/config/agent/check", { command: "x" }],
 				["PUT", "/api/questions/span", { questions: ["x"] }],
 				["DELETE", "/api/questions/span", null],
 			] as const) {
@@ -2894,7 +2893,13 @@ describe("API", () => {
 				expect(storedEnv()).toEqual(stored.env);
 			});
 
-			it("check runs with the stored value behind a mask", async () => {
+			/** A Spawn from the setup modal, the review's agent off first. */
+			const spawn = async (payload: unknown) => {
+				expect((await post("/api/agent/detach")).statusCode).toBe(200);
+				return post("/api/agent/spawn", payload);
+			};
+
+			it("Spawn runs with the stored value behind a mask", async () => {
 				// The stored CRB_FAKE_ACP names a scenario of its own: the
 				// agent says its name only if it got the stored path, not the mask.
 				const dir = join(pr.repo.path, "stored-acp");
@@ -2907,10 +2912,7 @@ describe("API", () => {
 					JSON.stringify({ agent: { ...stored, env: { CRB_FAKE_ACP: path } } }),
 				);
 				const check = (env: Record<string, string>) =>
-					raw("/api/config/agent/check", {
-						method: "POST",
-						payload: { ...stored, env },
-					});
+					spawn({ ...stored, env });
 				expect((await check({ CRB_FAKE_ACP: AGENT_ENV_MASK })).json()).toEqual({
 					ok: true,
 					agent: { name: "stored-acp", version: "2.0.0" },
@@ -2920,33 +2922,6 @@ describe("API", () => {
 				expect(refused.json()).toEqual({
 					error: "agent.env.OTHER has no stored value to keep; enter it again",
 				});
-			});
-
-			it("check's stderr has the env's values masked", async () => {
-				const dir = join(pr.repo.path, "leaky-acp");
-				mkdirSync(dir, { recursive: true });
-				const path = writeAcpScenario(dir, {
-					agent: { name: "leaky", version: "1.0.0" },
-					initializeError: "Invalid API key",
-					stderrEnv: "ANTHROPIC_API_KEY",
-				});
-				const env = { ANTHROPIC_API_KEY: SECRET, CRB_FAKE_ACP: path };
-				writeFileSync(file(), JSON.stringify({ agent: { ...stored, env } }));
-				const res = await raw("/api/config/agent/check", {
-					method: "POST",
-					payload: {
-						...stored,
-						env: {
-							ANTHROPIC_API_KEY: AGENT_ENV_MASK,
-							CRB_FAKE_ACP: AGENT_ENV_MASK,
-						},
-					},
-				});
-				expect(res.statusCode, res.body).toBe(200);
-				expect(res.body).not.toContain(SECRET);
-				expect(res.json().stderr).toContain(
-					`ANTHROPIC_API_KEY=${AGENT_ENV_MASK}`,
-				);
 			});
 
 			it("POST agent/spawn: a start that fails answers as a failed check (env masked); config.json and the flag untouched (CAR-599)", async () => {
@@ -3021,9 +2996,9 @@ describe("API", () => {
 						"agent.env.ANTHROPIC_API_KEY has no stored value to keep; enter it again",
 				});
 				expect(storedEnv()).toEqual(stored.env);
-				const checked = await raw("/api/config/agent/check", {
-					method: "POST",
-					payload: { ...other, env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK } },
+				const checked = await spawn({
+					...other,
+					env: { ANTHROPIC_API_KEY: AGENT_ENV_MASK },
 				});
 				expect(checked.statusCode).toBe(400);
 				expect((await put(other)).statusCode).toBe(200);
@@ -3079,12 +3054,9 @@ describe("API", () => {
 				}
 			});
 
-			it("check names the agent, or says why not", async () => {
+			it("Spawn names the agent, or says why not", async () => {
 				const check = (command: string) =>
-					raw("/api/config/agent/check", {
-						method: "POST",
-						payload: { command, args: [], env: {}, leash: "open" },
-					});
+					spawn({ command, args: [], env: {}, leash: "open" });
 				expect((await check("claude-agent-acp")).json()).toEqual({
 					ok: true,
 					agent: { name: "fake-acp", version: "1.0.0" },

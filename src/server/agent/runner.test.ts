@@ -64,6 +64,8 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
 const checkoutGate = vi.hoisted(() => ({
 	hold: null as Promise<void> | null,
 	entered: 0,
+	/** The next checkout fails with this (after its hold), once. */
+	fail: null as Error | null,
 }));
 vi.mock("./checkout.js", async (importOriginal) => {
 	const real = await importOriginal<typeof import("./checkout.js")>();
@@ -73,6 +75,11 @@ vi.mock("./checkout.js", async (importOriginal) => {
 			async (...args: Parameters<typeof real.createCheckout>) => {
 				checkoutGate.entered++;
 				if (checkoutGate.hold) await checkoutGate.hold;
+				const fail = checkoutGate.fail;
+				if (fail) {
+					checkoutGate.fail = null;
+					throw fail;
+				}
 				return real.createCheckout(...args);
 			},
 		),
@@ -2280,6 +2287,153 @@ describe("AgentHost with a real runner: Spawn starts the agent once (CAR-599)", 
 		// What the separate check showed before (CAR-143): the same words.
 		const today = await checkAgent(sent, dir());
 		expect(out).toEqual(today);
+	});
+
+	/** A save held until `release()`: the accept's window. */
+	const heldSave = (save: () => Promise<AgentConfig>) => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		let entered = false;
+		return {
+			save: async () => {
+				entered = true;
+				await gate;
+				return save();
+			},
+			entered: () => entered,
+			release,
+		};
+	};
+	const other: AgentConfig = { ...AGENT, args: ["--other"] };
+
+	it("a second Spawn while one starts is refused at once; what is saved is what ran", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const first = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(spawns()).toHaveLength(1));
+		const second = await h.spawnWith(other, save, () => check(other, dir()));
+		expect(second).toEqual({
+			ok: false,
+			error: "Another Spawn is already starting this review's agent",
+			stderr: "",
+		});
+		releaseAcp(scenarioPath, "initialize");
+		expect((await first).ok).toBe(true);
+		expect(saves).toEqual([AGENT]);
+		expect(spawns()).toHaveLength(1);
+		expect(spawns()[0]?.params).toMatchObject({ argv: [] });
+		expect(check).not.toHaveBeenCalled();
+	});
+
+	it("a second Spawn during the first's save is refused at once; the first answers started", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		const held = heldSave(save);
+		const first = h.spawnWith(sent, held.save, () => check(sent, dir()));
+		try {
+			await wait(() => expect(held.entered()).toBe(true));
+			const second = await h.spawnWith(other, save, () => check(other, dir()));
+			expect(second).toEqual({
+				ok: false,
+				error: "Another Spawn is already starting this review's agent",
+				stderr: "",
+			});
+		} finally {
+			held.release();
+		}
+		expect((await first).ok).toBe(true);
+		expect(saves).toEqual([AGENT]);
+		expect(exists(join(dir(), "acp-on"))).toBe(true);
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("the review closing during the save: answered started, as the saved config and flag say", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		const held = heldSave(save);
+		const first = h.spawnWith(sent, held.save, () => check(sent, dir()));
+		let closing: Promise<void> = Promise.resolve();
+		try {
+			await wait(() => expect(held.entered()).toBe(true));
+			closing = runner.close();
+		} finally {
+			held.release();
+		}
+		expect((await first).ok).toBe(true);
+		await closing;
+		expect(saves).toHaveLength(1);
+		expect(exists(join(dir(), "acp-on"))).toBe(true);
+	});
+
+	it("the review closing while the agent starts: answered failed, nothing saved, no flag, no process", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const first = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(spawns()).toHaveLength(1));
+		await runner.close();
+		expect(await first).toEqual({
+			ok: false,
+			error: "The review closed",
+			stderr: "",
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		const pid = spawns()[0]?.pid as number;
+		await wait(() => expect(() => process.kill(pid, 0)).toThrow());
+	});
+
+	it("the clone fails with the agent up: answered with the checkout's error, the agent stopped, nothing saved, no flag", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		checkoutGate.fail = new Error("disk full");
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toEqual({
+			ok: false,
+			error: "Could not make the agent's checkout: disk full",
+			stderr: "",
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		await runner.settled();
+		expect((await h.status()).state).toBe("off");
+		expect(spawns()).toHaveLength(1);
+		const pid = spawns()[0]?.pid as number;
+		await wait(() => expect(() => process.kill(pid, 0)).toThrow());
+		await wait(() => expect(exists(join(dir(), "claim.json"))).toBe(false));
+	});
+
+	it("a start that fails is answered while the clone is still held, and leaves no tree", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		try {
+			const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+			expect(out).toMatchObject({ ok: false, stderr: "Not logged in" });
+			expect(checkoutGate.entered).toBe(1);
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		await runner.settled();
+		expect(saves).toEqual([]);
+		expect(exists(tree())).toBe(false);
+	});
+
+	it("an agent whose session/new fails (its stderr written): the protocol error and stderr, nothing saved", async () => {
+		scenario({ sessionNewError: "Invalid API key", stderr: "auth: no key" });
+		const { h, saves, save, check } = firstSpawn();
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toMatchObject({
+			ok: false,
+			error: expect.stringContaining("Invalid API key"),
+			stderr: expect.stringContaining("auth: no key"),
+		});
+		expect(saves).toEqual([]);
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		expect(check).not.toHaveBeenCalled();
 	});
 
 	it("with the flag already set (or a session joined): checked once, then saved and started, as before", async () => {

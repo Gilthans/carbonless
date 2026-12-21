@@ -2061,9 +2061,10 @@ export async function buildApp(
 			),
 	);
 
-	// The setup modal: what is configured, save the agent, or try it once.
+	// The setup modal: what is configured, or save the agent (Spawn tries
+	// it: POST /api/r/:id/agent/spawn).
 	// The env's values never reach the page (they hold tokens): it gets
-	// AGENT_ENV_MASK for each, and a Save or Check carrying the mask (or no
+	// AGENT_ENV_MASK for each, and a Save or Spawn carrying the mask (or no
 	// env) keeps the stored value (CAR-59).
 	app.get("/api/config/agent", () => agentConfigForPage());
 	app.put("/api/config/agent", async (request) => {
@@ -2081,17 +2082,6 @@ export async function buildApp(
 	});
 	// Which one-time setups this machine has done (folded in the modal).
 	app.get("/api/config/agent/setup", () => readSetupDone());
-	app.post("/api/config/agent/check", async (request) => {
-		const sent = parseAgentConfig(request.body, false);
-		if (!sent) throw new BadRequestError("Expected an agent");
-		let agent: AgentConfig;
-		try {
-			agent = restoreAgentEnv(sent, (await agentConfig()).agent);
-		} catch (error) {
-			throw new BadRequestError((error as Error).message);
-		}
-		return checkAgent(agent, agentsDir());
-	});
 
 	// The one-tap questions (CAR-204): this machine's, every repo's.
 	app.get("/api/questions", () => readQuestions());

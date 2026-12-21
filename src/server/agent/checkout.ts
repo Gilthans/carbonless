@@ -44,6 +44,8 @@ export async function createCheckout(
 	cacheClone: string,
 	reviewId: string,
 	head: string,
+	/** Stops it (the agent's start failed, CAR-599): its partial tree removed. */
+	signal?: AbortSignal,
 ): Promise<Checkout> {
 	if (!OID.test(head)) throw new Error(`Invalid head: ${head}`);
 	const dir = checkoutDir(reviewId);
@@ -51,29 +53,40 @@ export async function createCheckout(
 	await mkdir(dir, { recursive: true });
 	// A tree left by a crashed server: start afresh.
 	await rm(tree, { recursive: true, force: true });
-	await runGit(dir, [
-		"clone",
-		"--quiet",
-		"--shared",
-		"--no-checkout",
-		"--",
-		cacheClone,
-		"tree",
-	]);
-	await runGit(tree, ["checkout", "--quiet", "--detach", head]);
-	const url = (
-		await runGit(cacheClone, ["remote", "get-url", "origin"], {
-			allowFailure: true,
-		})
-	).trim();
-	if (url) await runGit(tree, ["remote", "set-url", "origin", url]);
-	else await runGit(tree, ["remote", "remove", "origin"]);
-	for (const [key, value] of [
-		["commit.gpgsign", "false"],
-		["user.name", "carbonless agent"],
-		["user.email", "agent@crb"],
-	] as const) {
-		await runGit(tree, ["config", key, value]);
+	const git = (cwd: string, args: string[], allowFailure = false) => {
+		if (signal?.aborted) throw new Error("The checkout was stopped");
+		return runGit(cwd, args, {
+			...(signal ? { signal } : {}),
+			...(allowFailure ? { allowFailure } : {}),
+		});
+	};
+	try {
+		await git(dir, [
+			"clone",
+			"--quiet",
+			"--shared",
+			"--no-checkout",
+			"--",
+			cacheClone,
+			"tree",
+		]);
+		await git(tree, ["checkout", "--quiet", "--detach", head]);
+		const url = (
+			await git(cacheClone, ["remote", "get-url", "origin"], true)
+		).trim();
+		if (url) await git(tree, ["remote", "set-url", "origin", url]);
+		else await git(tree, ["remote", "remove", "origin"]);
+		for (const [key, value] of [
+			["commit.gpgsign", "false"],
+			["user.name", "carbonless agent"],
+			["user.email", "agent@crb"],
+		] as const) {
+			await git(tree, ["config", key, value]);
+		}
+		if (signal?.aborted) throw new Error("The checkout was stopped");
+	} catch (error) {
+		if (signal?.aborted) await rm(tree, { recursive: true, force: true });
+		throw error;
 	}
 	return {
 		dir,
