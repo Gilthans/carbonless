@@ -393,7 +393,7 @@ describe("pnpm release promote --hotfix", () => {
 			"a security fix can't wait",
 		);
 		expect(writes(skipped.calls)).toEqual([
-			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f dependabot=#41 left open: a security fix can't wait",
+			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f dependabot=#41 left open: a security fix can\\'t wait",
 		]);
 	});
 

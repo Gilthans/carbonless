@@ -65,7 +65,12 @@ const RED = new Set([
 ]);
 const GREEN = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
-/** Its checks in a word or two: red, running, green, or none. */
+const RUNNING = new Set(["", "PENDING", "EXPECTED"]);
+
+/**
+ * Its checks in a word or two: red, running, green, none, or (a completed
+ * check whose conclusion is none of those, such as STALE) "checks: stale".
+ */
 function checksOf(pull: DependabotPull): string {
 	const checks = pull.statusCheckRollup ?? [];
 	if (checks.length === 0) return "no checks";
@@ -73,12 +78,16 @@ function checksOf(pull: DependabotPull): string {
 		(c.conclusion || c.state || "").toUpperCase(),
 	);
 	if (results.some((r) => RED.has(r))) return "checks red";
-	const done = checks.every(
+	const running = checks.some(
 		(c, i) =>
-			GREEN.has(results[i] ?? "") &&
-			(c.status === undefined || c.status.toUpperCase() === "COMPLETED"),
+			(c.status !== undefined && c.status.toUpperCase() !== "COMPLETED") ||
+			RUNNING.has(results[i] ?? ""),
 	);
-	return done ? "checks green" : "checks running";
+	if (running) return "checks running";
+	const other = results.find((r) => !GREEN.has(r));
+	return other === undefined
+		? "checks green"
+		: `checks: ${other.toLowerCase()}`;
 }
 
 /** Its state in a few words: checks, then draft, conflicting, behind master. */
@@ -122,7 +131,12 @@ export async function dependabotGate(
 	skip: string | undefined,
 ): Promise<string | undefined> {
 	const pulls = await openDependabotPulls(io);
-	if (pulls.length === 0) return undefined;
+	if (pulls.length === 0) {
+		if (skip !== undefined) {
+			io.log("dependabot: none open (--skip-dependabot ignored)");
+		}
+		return undefined;
+	}
 	const lines = dependabotLines(pulls, io.now()).map((l) => `  ${l}`);
 	if (skip === undefined) {
 		throw new Error(
@@ -137,7 +151,23 @@ export async function dependabotGate(
 	const numbers = pulls.map((p) => `#${p.number}`).join(", ");
 	io.log(`dependabot: promoting with ${numbers} open: ${skip}`);
 	for (const line of lines) io.log(line);
-	return `${numbers} left open: ${skip}`;
+	// The run's summary is markdown: the reason shows as typed, never as
+	// markup (a `<!--` that would hide the rest, a link, a heading).
+	return `${numbers} left open: ${summaryText(skip)}`;
+}
+
+/**
+ * Text that GitHub's markdown (a step summary) shows exactly as typed:
+ * `&`, `<` and `>` as entities, every other ASCII punctuation mark
+ * backslash-escaped, line breaks as spaces.
+ */
+export function summaryText(text: string): string {
+	return text
+		.replace(/\s+/g, " ")
+		.replace(/[!"#$%'()*+,\-./:;=?@[\\\]^_`{|}~]/g, (c) => `\\${c}`)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;");
 }
 
 /** `pnpm release status`'s line(s); a failure reads as unknown, never as none. */

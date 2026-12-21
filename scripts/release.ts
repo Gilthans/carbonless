@@ -103,7 +103,7 @@ import {
 	type NoteKind,
 	type ReleaseNotesFile,
 } from "../src/shared/releaseNotes.js";
-import { dependabotStatus, skipReason } from "./release-dependabot.js";
+import { parsePromoteArgs, releaseStatus } from "./release-cli.js";
 import {
 	checkExtensionZip,
 	extensionPlan,
@@ -113,7 +113,6 @@ import {
 } from "./release-extension.js";
 import {
 	hotfixStart,
-	hotfixStatus,
 	missingOnMaster,
 	portPr,
 	promoteHotfix,
@@ -140,7 +139,6 @@ import {
 	type Runner,
 	rcToPublish,
 	resolvePromote,
-	status,
 	tarballDigests,
 	withGitHead,
 	withVersion,
@@ -181,7 +179,7 @@ import {
 	workflowText,
 	writeNotes,
 } from "./release-notes.js";
-import { withdraw, withdrawnStatus } from "./release-withdraw.js";
+import { withdraw } from "./release-withdraw.js";
 
 const runner: Runner = (cmd, args, opts) =>
 	new Promise((resolve, reject) => {
@@ -389,10 +387,7 @@ async function main(argv: string[]) {
 		case "local":
 			return localCommand(rest, usage);
 		case "status":
-			await status(io);
-			await withdrawnStatus(io);
-			await hotfixStatus(io);
-			await dependabotStatus(io);
+			await releaseStatus(io);
 			return;
 		case "hotfix": {
 			if (rest.length > 1 || rest[0]?.startsWith("-")) usage();
@@ -417,40 +412,23 @@ async function main(argv: string[]) {
 			return;
 		}
 		case "promote": {
-			let tag: string | undefined;
-			let kind: Kind = "minor";
-			let hotfix: string | undefined;
-			let skipDependabot: string | undefined;
-			for (let i = 0; i < rest.length; i++) {
-				const a = rest[i] ?? "";
-				if (a === "--next") kind = kindArg(rest[++i]);
-				else if (a === "--skip-dependabot") {
-					skipDependabot = skipReason(rest[++i]);
-				} else if (a.startsWith("--skip-dependabot=")) {
-					skipDependabot = skipReason(a.slice(18));
-				} else if (a.startsWith("--next=")) kind = kindArg(a.slice(7));
-				else if (a === "--hotfix") hotfix = rest[++i] ?? usage();
-				else if (!tag && !a.startsWith("-")) tag = a;
-				else usage();
-			}
-			if (hotfix !== undefined) {
-				// A hotfix has no RC tag and opens no "next" PR.
-				if (tag || rest.some((a) => a.startsWith("--next"))) usage();
+			const args = parsePromoteArgs(rest) ?? usage();
+			if (args.hotfix !== undefined) {
 				await promoteHotfix(
 					io,
-					hotfix,
+					args.hotfix,
 					(branch, sha, release) =>
 						hotfixNotes(io, release, branch, sha, findLinear()),
-					skipDependabot,
+					args.skipDependabot,
 				);
 				return;
 			}
 			await promote(
 				io,
-				tag,
-				kind,
+				args.tag,
+				args.kind,
 				(rc, release) => promoteNotes(io, release, rc, findLinear()),
-				skipDependabot,
+				args.skipDependabot,
 			);
 			return;
 		}

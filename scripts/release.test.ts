@@ -16,12 +16,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../test/git-fixture";
 import { checkCiPassed } from "./ci-passed.mjs";
 import { rcMoveTo } from "./rc-fixup.mjs";
+import { parsePromoteArgs, releaseStatus } from "./release-cli.js";
 import {
 	ageOf,
 	type DependabotPull,
 	dependabotState,
 	dependabotStatus,
 	skipReason,
+	summaryText,
 } from "./release-dependabot.js";
 import {
 	bump,
@@ -1062,6 +1064,131 @@ describe("pnpm release", () => {
 			expect(ageOf("2026-11-04T09:15:00Z", now)).toBe("45m");
 			expect(ageOf("2026-11-02T11:00:00Z", now)).toBe("47h");
 			expect(ageOf("2026-11-01T10:00:00Z", now)).toBe("3d");
+		});
+
+		it("a completed check with another conclusion says which, never running", () => {
+			expect(
+				dependabotState(
+					pull(1, {
+						statusCheckRollup: [
+							{ status: "COMPLETED", conclusion: "SUCCESS" },
+							{ status: "COMPLETED", conclusion: "STALE" },
+						],
+					}),
+				),
+			).toBe("checks: stale");
+			// Still running wins over an odd conclusion elsewhere.
+			expect(
+				dependabotState(
+					pull(1, {
+						statusCheckRollup: [
+							{ status: "COMPLETED", conclusion: "STALE" },
+							{ status: "QUEUED", conclusion: "" },
+						],
+					}),
+				),
+			).toBe("checks running");
+		});
+
+		it("--skip-dependabot with none open goes on, and says it was ignored", async () => {
+			const { io, calls, lines } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				"gh workflow run": "https://github.com/owner/repo/actions/runs/42\n",
+			});
+			await promote(io, undefined, "minor", NO_CHECK, "why not");
+			expect(lines[0]).toBe(
+				"dependabot: none open (--skip-dependabot ignored)",
+			);
+			expect(calls).toContain(
+				"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f rc=v0.1.0-rc.3 -f next=minor",
+			);
+		});
+
+		it("the reason reaches the run's markdown summary escaped, as typed", async () => {
+			const { io, calls } = fakeIo({
+				"git ls-remote": lsRemote("v0.1.0-rc.3"),
+				[DEPENDABOT]: OPEN,
+				"gh workflow run": "https://github.com/owner/repo/actions/runs/42\n",
+			});
+			await promote(
+				io,
+				undefined,
+				"minor",
+				NO_CHECK,
+				"<!-- hide the rest\n# [x](https://e.vil) & <b>",
+			);
+			const input = calls
+				.find((c) => c.startsWith("gh workflow run"))
+				?.split(" -f dependabot=")[1];
+			expect(input).toBe(
+				"#47, #52 left open: &lt;\\!\\-\\- hide the rest \\# \\[x\\]\\(https\\:\\/\\/e\\.vil\\) &amp; &lt;b&gt;",
+			);
+			expect(input).not.toContain("<");
+			expect(summaryText("a_b*c`d|e")).toBe("a\\_b\\*c\\`d\\|e");
+		});
+
+		it("promote's arguments: the reason in either form, with --next or --hotfix", () => {
+			expect(parsePromoteArgs([])).toEqual({ kind: "minor" });
+			expect(
+				parsePromoteArgs([
+					"v0.1.0-rc.3",
+					"--next",
+					"patch",
+					"--skip-dependabot",
+					"x y",
+				]),
+			).toEqual({ tag: "v0.1.0-rc.3", kind: "patch", skipDependabot: "x y" });
+			expect(parsePromoteArgs(["--skip-dependabot=x", "--next=major"])).toEqual(
+				{
+					kind: "major",
+					skipDependabot: "x",
+				},
+			);
+			expect(
+				parsePromoteArgs(["--hotfix", "0.4.1", "--skip-dependabot", "urgent"]),
+			).toEqual({ kind: "minor", hotfix: "0.4.1", skipDependabot: "urgent" });
+			expect(
+				parsePromoteArgs(["--skip-dependabot=urgent", "--hotfix", "0.4.1"]),
+			).toEqual({ kind: "minor", hotfix: "0.4.1", skipDependabot: "urgent" });
+			// Without a reason: refused, never read as the next flag.
+			expect(() => parsePromoteArgs(["--skip-dependabot"])).toThrow(
+				"needs a reason",
+			);
+			expect(() =>
+				parsePromoteArgs(["--skip-dependabot", "--hotfix", "0.4.1"]),
+			).toThrow("needs a reason");
+			expect(() => parsePromoteArgs(["--skip-dependabot="])).toThrow(
+				"needs a reason",
+			);
+			// Usage errors.
+			expect(
+				parsePromoteArgs(["--hotfix", "0.4.1", "--next", "patch"]),
+			).toBeNull();
+			expect(parsePromoteArgs(["--hotfix", "0.4.1", "v0.1.0-rc.3"])).toBeNull();
+			expect(parsePromoteArgs(["--hotfix"])).toBeNull();
+			expect(parsePromoteArgs(["--next", "huge"])).toBeNull();
+			expect(parsePromoteArgs(["--bogus"])).toBeNull();
+		});
+
+		it("pnpm release status ends with the open Dependabot PRs", async () => {
+			const { io, lines } = fakeIo({
+				"gh api repos/owner/repo/contents/package.json?ref=master":
+					contents("0.2.0"),
+				"git ls-remote": lsRemote("v0.1.0", "v0.2.0-rc.1"),
+				"npm view": npmView({ latest: "0.1.0", rc: "0.2.0-rc.1" }, [
+					"0.1.0",
+					"0.2.0-rc.1",
+				]),
+				"git fetch": "",
+				[DEPENDABOT]: OPEN,
+			});
+			await releaseStatus(io);
+			expect(lines.slice(-3)).toEqual([
+				"dependabot: 2 open (see them through before promoting)",
+				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
+				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
+			]);
+			expect(lines[0]).toBe("master:  next release 0.2.0");
 		});
 
 		it("--skip-dependabot needs a reason", () => {
