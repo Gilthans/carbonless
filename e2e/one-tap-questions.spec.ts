@@ -12,7 +12,7 @@ import {
 	test,
 } from "./agent-ui";
 import { expectNoPageOverflow, marksReady } from "./files-ui";
-import { installClock } from "./fixtures";
+import { expandFile, installClock } from "./fixtures";
 
 // Its own crb serve: Settings writes the server's config.json.
 test.use({ crbServer: "own" });
@@ -300,11 +300,7 @@ test("the lists reach the chips, full and since views: the pen opens its list an
 	await drawerBox.fill("");
 	await reviewDrawer(page).getByRole("button", { name: "Close" }).click();
 	// The page came back: the file as it was, or folded again.
-	const expand = section.getByRole("button", { name: "Expand file" });
-	await expect(
-		section.getByTestId("diff-line").first().or(expand),
-	).toBeVisible();
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	// The selection's draft is still in its box.
 	await expect(composerBox).toHaveValue("selection draft");
 	await composerBox.fill("");

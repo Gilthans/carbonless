@@ -50,6 +50,7 @@
 				"test/fake-gh/trace.mjs",
 				"test/keep-alive.mjs",
 				"test/module-log.mjs",
+				"test/stall-gh.mjs",
 				"test/stall-remote.mjs"
 			],
 			"project": [

@@ -8,6 +8,7 @@ import {
 } from "../test/fake-gh/scenario";
 import { fileSection, openFiles } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	installClock,
 	type Pr,
@@ -360,11 +361,7 @@ test("a refused new comment survives a reload: its composer and the chip come ba
 	expect(await reload(page)).toBe(true);
 	await expect(chip(page)).toHaveAccessibleName("1 not posted");
 	const section = fileSection(page, "new.txt");
-	const toggle = section.getByRole("button", {
-		name: /(Expand|Collapse) file/,
-	});
-	if ((await toggle.getAttribute("aria-expanded")) !== "true")
-		await toggle.click();
+	await expandFile(section);
 	await expect(
 		section.getByTestId("new-thread").getByRole("textbox", { name: "Comment" }),
 	).toHaveValue("A file remark");

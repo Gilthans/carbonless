@@ -120,6 +120,8 @@ const clip = (text: string) =>
 export function stepLabel(name: string, attrs: StepAttrs = {}): string {
 	if (isPhase(name))
 		return clip((PHASES[name] as (a: StepAttrs) => string)(attrs));
+	// A read's pause before its one retry after a 5xx or the network (gh.ts).
+	if (name === "gh retry wait") return "Retrying GitHub…";
 	if (name.startsWith("gh api ")) {
 		return clip(`GitHub: api ${apiLabel(name.slice(7))}`);
 	}

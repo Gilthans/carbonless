@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import {
+	type BoundTimers,
 	killTreesSync,
 	killWindowsTree,
 	LOOK_SCRIPT,
@@ -479,6 +480,12 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 	});
 });
 
+/** The (faked) global timers of the moment: a test of runBounded's own bound. */
+const fakeTimers = (): BoundTimers => ({
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+});
+
 describe("killing a tree (any platform)", () => {
 	it("a sweep that hangs is cut short, killed and logged; the caller goes on", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -493,7 +500,8 @@ describe("killing a tree (any platform)", () => {
 					"-e",
 					`require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${HANG}`,
 				],
-				{ timeoutMs: 20_000, log: (l) => lines.push(l) },
+				// The bound itself under test: on the fake clock.
+				{ timeoutMs: 20_000, log: (l) => lines.push(l), timers: fakeTimers() },
 			).then(() => {
 				settled = true;
 			});
@@ -860,6 +868,7 @@ describe("a tree whose root exited by itself (any platform, CAR-411)", () => {
 		const lines: string[] = [];
 		const run = runBounded(process.execPath, ["-e", HANG], {
 			timeoutMs: 5_000,
+			timers: fakeTimers(),
 			capture: true,
 			what: "the look at an agent's process tree",
 			log: (l) => lines.push(l),

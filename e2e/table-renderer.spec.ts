@@ -13,7 +13,7 @@ import {
 	progress,
 	sideBySide,
 } from "./files-ui";
-import { expect, expectLoadingThen, test } from "./fixtures";
+import { expandFile, expect, expectLoadingThen, test } from "./fixtures";
 
 /*
  * The Table view (CAR-437): a .csv or .tsv opens as a table of cells over
@@ -97,8 +97,7 @@ const headerCells = (section: Locator, side = "pair") =>
 
 async function openTable(page: Page, path = CSV) {
 	const section = fileSection(page, path);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	await shownAs(section, "table");
 	await expect(section.locator("[data-csv-cells]").first()).toBeVisible(
 		GIT_WAIT,
@@ -640,8 +639,7 @@ test("loading the table shows a skeleton on each row, never empty cells", async 
 	});
 	await openFiles(page, s.url);
 	const section = fileSection(page, CSV);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	await expectLoadingThen({
 		loading: section.getByTestId("table-pending").first(),
 		empty: [section.locator("[data-csv-cells]")],
@@ -684,8 +682,7 @@ test("a .csv that doesn't parse, or one over the size cap, stays in Text with Ta
 		[HUGE, "Too large to render"],
 	] as const) {
 		const section = fileSection(page, path);
-		const expand = section.getByRole("button", { name: "Expand file" });
-		if (await expand.isVisible()) await expand.click();
+		await expandFile(section);
 		const table = section
 			.getByRole("group", { name: "View" })
 			.getByRole("button", { name: `Table: ${why}` });
