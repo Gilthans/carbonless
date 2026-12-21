@@ -262,9 +262,17 @@ image file has no line comments: for SVG in Image view, line threads show in
 Text view. Image view lists them under the file header, as binary files do
 today (`noLines`).
 
-### Later: region comments
+### Region comments
 
-Mockup section 4, built later. The design to leave room for:
+Mockup section 4, built in CAR-165 (2026-12): the toolbar's "Comment on
+a region" toggles draw mode; a drag on the image draws the box (Slider:
+the side under the press, left of the handle the before image; Fade: the
+more opaque side, after at 50%; side by side and single: the image
+dragged on), and the file comment's composer opens with it. Each thread's
+box shows numbered on its side (the file's thread list numbers it the
+same), its badge brings up the thread, and pointing at the thread lights
+the box. An Ask-agent question on a box carries it in its file anchor
+(`region`), and the agent is told what it frames. The design it follows:
 
 - The reviewer drags a box on either side. On GitHub it's a file comment. The
   existing hidden marker (`src/server/marker.ts`) gains a field:

@@ -109,6 +109,7 @@ import {
 	type ImageState,
 	ViewBox,
 } from "./renderers/image/ImageView";
+import { type ImageRegions, numberRegions } from "./renderers/image/regions";
 import { keepPlace } from "./renderers/keepPlace";
 import type { ImageFile } from "./renderers/markdown/images";
 import {
@@ -1382,6 +1383,32 @@ export function FileDiff(props: {
 	const agentFileItems = useAgentComposers().filter(
 		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
 	);
+	// Region comments on an image (CAR-165): its file threads with a box,
+	// numbered by when they were made (the image's badges and the list's
+	// chips alike), the boxes being written, and the commit each side shows.
+	const regionThreads = numberRegions(header.map((h) => h.thread));
+	const regionDrafts = [...shownFileItems, ...agentFileItems].flatMap((i) =>
+		i.span.region ? [i.span.region] : [],
+	);
+	const viewedSet = session?.patchsets.find((p) => p.revision === revision);
+	const regions: ImageRegions | undefined = linesHidden
+		? {
+				threads: regionThreads,
+				drafts: regionDrafts,
+				commits: {
+					old:
+						props.since !== undefined
+							? earlierHead
+							: (viewedSet?.mergeBase ?? session?.snapshotBase),
+					new: viewedSet?.head ?? (snapshotHead || undefined),
+				},
+				draw:
+					fileComment.ok === true
+						? (region) => openComposer({ ...fileComment.span, region })
+						: fileComment.ok,
+			}
+		: undefined;
+	const regionOf = new Map(regionThreads.map((t) => [t.id, t]));
 	const agentComposers = agentFileItems.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
 			{agentFileItems.map((c) => (
@@ -1491,6 +1518,7 @@ export function FileDiff(props: {
 											key={h.thread.id || `#${i}`}
 											readId={props.threads?.readId ?? ""}
 											thread={h.thread}
+											region={regionOf.get(h.thread.id)}
 											unplaced={h.reason === "unplaced"}
 											notHere={
 												h.notHere && {
@@ -1856,6 +1884,7 @@ export function FileDiff(props: {
 								sideBySide={sideBySideOn}
 								view={viewSwitch(imageModes)}
 								onState={setImageState}
+								{...(regions ? { regions } : {})}
 							/>
 						}
 						below={body(true)}

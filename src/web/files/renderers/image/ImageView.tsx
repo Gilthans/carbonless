@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import type { ImageRegion } from "../../../../shared/imageRegion";
 import { imageTypeOf, isImagePath } from "../../../../shared/imageTypes";
 import type { FileView } from "../../../../shared/types";
 import { blobUrl, rereadReview } from "../../../api";
@@ -8,6 +9,7 @@ import { reloadStale, STALE_MESSAGE } from "../../useSetStates";
 import { ImageCompare } from "./ImageCompare";
 import { dimsText, ImageSingle, type Tone } from "./ImageSingle";
 import { type DimsSide, ImageToolbar } from "./ImageToolbar";
+import type { ImageRegions } from "./regions";
 import { bytesPair, formatBytes } from "./stage";
 import { type ImageSide, useImageSide } from "./useImageSide";
 
@@ -90,6 +92,8 @@ interface ImageProps {
 	 * waiting for a tap, can't show, stale, shown): nothing moves.
 	 */
 	view?: ReactNode;
+	/** Region comments (CAR-165): the file's boxes, and drawing a new one. */
+	regions?: ImageRegions;
 }
 
 /**
@@ -137,6 +141,24 @@ export function ImageParts(
 	});
 	const mode = imageMode.use();
 	const [actual, setActual] = useState(false);
+	// Draw mode (CAR-165): a drag on the image draws a box to comment on.
+	const regions = props.regions;
+	const canDraw = regions !== undefined && typeof regions.draw !== "string";
+	const [drawingOn, setDrawing] = useState(false);
+	const drawing = drawingOn && canDraw;
+	useEffect(() => {
+		if (!drawing) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setDrawing(false);
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [drawing]);
+	const onDrawn = (region: ImageRegion) => {
+		setDrawing(false);
+		if (regions && typeof regions.draw !== "string") regions.draw(region);
+	};
+	const regionProps = { regions, drawing, onDrawn };
 
 	const stale = before.state === "stale" || after.state === "stale";
 	useEffect(() => {
@@ -245,6 +267,15 @@ export function ImageParts(
 			bytes={once ? bytesPair(undefined, file.newSize) : bytes}
 			actual={actual}
 			onActual={setActual}
+			{...(regions
+				? {
+						draw: {
+							on: drawing,
+							onToggle: () => setDrawing(!drawing),
+							off: typeof regions.draw === "string" ? regions.draw : undefined,
+						},
+					}
+				: {})}
 		/>,
 		// The stage's box: side by side goes by its width, not the rows'.
 		<div className="@container border-line border-b">
@@ -255,6 +286,7 @@ export function ImageParts(
 						after={shownAfter}
 						mode={mode}
 						actual={actual}
+						{...regionProps}
 					/>
 				)}
 				{compare && props.sideBySide && (
@@ -268,6 +300,8 @@ export function ImageParts(
 							tone="del"
 							caption={caption("before", shownBefore, oldBytes)}
 							actual={actual}
+							regionSide="old"
+							{...regionProps}
 						/>
 						<ImageSingle
 							side={shownAfter}
@@ -275,6 +309,8 @@ export function ImageParts(
 							tone="add"
 							caption={caption("after", shownAfter, file.newSize)}
 							actual={actual}
+							regionSide="new"
+							{...regionProps}
 						/>
 					</div>
 				)}
@@ -296,6 +332,8 @@ export function ImageParts(
 									}
 								: {})}
 							actual={actual}
+							regionSide={shownAfter ? "new" : "old"}
+							{...regionProps}
 						/>
 					</div>
 				)}

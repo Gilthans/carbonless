@@ -1,5 +1,8 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import type { ImageRegion, RegionSide } from "../../../../shared/imageRegion";
 import { readyGeometry, Stage, StageImage } from "./ImageSingle";
+import { boxesOn, DrawLayer, type ImageRegions, RegionLayer } from "./regions";
+import type { Size } from "./stage";
 import type { ImageSide } from "./useImageSide";
 
 export type CompareMode = "slider" | "fade";
@@ -17,8 +20,12 @@ export function ImageCompare(props: {
 	after: ImageSide;
 	mode: CompareMode;
 	actual: boolean;
+	/** Region comments (CAR-165): the boxes to draw, and draw mode. */
+	regions?: ImageRegions | undefined;
+	drawing?: boolean;
+	onDrawn?: (region: ImageRegion) => void;
 }) {
-	const { before, after, mode } = props;
+	const { before, after, mode, regions } = props;
 	const [split, setSplit] = useState(50);
 	const [fade, setFade] = useState(50);
 	const geometry = readyGeometry(before, after);
@@ -29,6 +36,21 @@ export function ImageCompare(props: {
 	// above it, in a row of their own.
 	const small = useSmallStage(box);
 	const tagsAbove = ready && slider && small;
+	// Boxes and drawing need pixel sizes (an SVG with none has no boxes).
+	const sized = geometry?.sized === true;
+	const sizeOf = (s: ImageSide): Size | undefined =>
+		sized && s.size && s.size.w > 0 && s.size.h > 0 ? s.size : undefined;
+	const oldBoxes = boxesOn(regions, "old", sizeOf(before));
+	const newBoxes = boxesOn(regions, "new", sizeOf(after));
+	// Fade: the more opaque side's boxes (after at 50%).
+	const fadeSide: RegionSide = fade < 50 ? "old" : "new";
+	const beforeClip = { clipPath: `inset(0 ${100 - split}% 0 0)` };
+	const afterClip = { clipPath: `inset(0 0 0 ${split}%)` };
+	const drawOn = (side: RegionSide) => {
+		const size = sizeOf(side === "old" ? before : after);
+		const commit = regions?.commits[side];
+		return size && commit ? { side, size, commit } : null;
+	};
 	return (
 		<div ref={box} className="grid w-full min-w-0 justify-items-center gap-1">
 			{tagsAbove && (
@@ -126,6 +148,31 @@ export function ImageCompare(props: {
 							/>
 						)}
 					</>
+				)}
+				{ready && sized && props.drawing && props.onDrawn && (
+					<DrawLayer
+						geometry={geometry}
+						sideAt={(x) =>
+							drawOn(slider ? (x * 100 < split ? "old" : "new") : fadeSide)
+						}
+						onDrawn={props.onDrawn}
+					/>
+				)}
+				{ready && sized && (slider || fadeSide === "old") && (
+					<RegionLayer
+						boxes={oldBoxes}
+						geometry={geometry}
+						side="old"
+						{...(slider ? { style: beforeClip } : {})}
+					/>
+				)}
+				{ready && sized && (slider || fadeSide === "new") && (
+					<RegionLayer
+						boxes={newBoxes}
+						geometry={geometry}
+						side="new"
+						{...(slider ? { style: afterClip } : {})}
+					/>
 				)}
 			</Stage>
 			{ready && !slider && (

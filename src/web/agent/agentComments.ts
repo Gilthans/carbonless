@@ -228,7 +228,13 @@ function ownPlace(args: {
 			changed: false,
 			target:
 				a.subject === "file"
-					? { path: a.path, commit: head, subject: "file" }
+					? {
+							path: a.path,
+							commit: head,
+							subject: "file",
+							// Asked on a box on an image: the comment is on it too (CAR-165).
+							...(a.region ? { region: a.region } : {}),
+						}
 					: lineTarget(a.path, head, a, a),
 		};
 	}

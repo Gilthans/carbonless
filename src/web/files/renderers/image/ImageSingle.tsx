@@ -1,5 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
+import type { ImageRegion, RegionSide } from "../../../../shared/imageRegion";
 import { Spinner } from "../../../Spinner";
+import { boxesOn, DrawLayer, type ImageRegions, RegionLayer } from "./regions";
 import {
 	PLACEHOLDER_RATIO,
 	type Rect,
@@ -142,11 +144,20 @@ export function ImageSingle(props: {
 	label?: string;
 	caption?: { name: string; text: string };
 	actual: boolean;
+	/** Region comments (CAR-165): which side this image is, its boxes, draw mode. */
+	regionSide?: RegionSide;
+	regions?: ImageRegions | undefined;
+	drawing?: boolean;
+	onDrawn?: (region: ImageRegion) => void;
 }) {
 	const geometry =
 		props.side.state === "ready"
 			? stageGeometry(props.side.size ?? null, null, Number.POSITIVE_INFINITY)
 			: null;
+	const side = props.regionSide;
+	const size = geometry?.sized && props.side.size ? props.side.size : undefined;
+	const commit = side && props.regions?.commits[side];
+	const boxes = side ? boxesOn(props.regions, side, size) : [];
 	return (
 		<figure className="m-0 grid min-w-0 content-start gap-1.5">
 			{props.label && props.tone && (
@@ -165,6 +176,21 @@ export function ImageSingle(props: {
 					geometry={geometry}
 					rect={geometry?.before}
 				/>
+				{geometry &&
+					side &&
+					size &&
+					commit &&
+					props.drawing &&
+					props.onDrawn && (
+						<DrawLayer
+							geometry={geometry}
+							sideAt={() => ({ side, size, commit })}
+							onDrawn={props.onDrawn}
+						/>
+					)}
+				{geometry && side && (
+					<RegionLayer boxes={boxes} geometry={geometry} side={side} />
+				)}
 			</Stage>
 			{props.caption && (
 				<figcaption className="flex flex-wrap gap-2 font-mono text-faint text-xs tabular-nums">

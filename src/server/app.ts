@@ -32,6 +32,7 @@ import {
 } from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
 import type { MyBook } from "../shared/glossary.js";
+import { asRegion } from "../shared/imageRegion.js";
 import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
 import {
 	type LayoutEdit,
@@ -2618,7 +2619,13 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 						? { startCol: span.startCol, endCol: span.endCol }
 						: {}),
 				}
-			: { subject: "file" as const };
+			: {
+					subject: "file" as const,
+					// A box on an image (CAR-165), checked by newThreadProblem.
+					...(span.region !== undefined && span.region !== null
+						? { region: asRegion(span.region) }
+						: {}),
+				};
 	return {
 		...common,
 		span: {

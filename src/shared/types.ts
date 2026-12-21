@@ -1,3 +1,4 @@
+import type { ImageRegion } from "./imageRegion.js";
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
@@ -655,6 +656,12 @@ export interface ReviewThread {
 	/** On lines (`anchor`, null when the host gave no line) or on the whole file. */
 	subject: "line" | "file";
 	/**
+	 * A file comment on a region of an image (CAR-165): the box carbonless's
+	 * marker on the opener carries, parsed strictly (shared/imageRegion.ts).
+	 * Absent on any other thread, or when the marker's region doesn't parse.
+	 */
+	region?: ImageRegion;
+	/**
 	 * Who the thread waits on, as the host spells their logins: everyone
 	 * who commented plus the PR author, minus the latest (human) commenter;
 	 * bots and pending comments left out; empty once resolved. As of a
@@ -848,6 +855,8 @@ export interface NewThreadRequest {
 	/** subject "line" only: the span's columns, both or neither. */
 	startCol?: number | null;
 	endCol?: number | null;
+	/** subject "file" only: a box on one side of an image, carried by the marker (CAR-165). */
+	region?: ImageRegion;
 	/**
 	 * Started from this agent conversation (its id, a lowercase ULID): once
 	 * GitHub has the thread, the conversation becomes its (agent-thread-linked).

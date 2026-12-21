@@ -188,7 +188,10 @@ describe("RENDERERS", () => {
 			anchors: ["file", "lines"],
 		});
 		expect(by.binary).toMatchObject({ units: "whole-file", anchors: ["file"] });
-		expect(by.image).toMatchObject({ units: "whole-file", anchors: ["file"] });
+		expect(by.image).toMatchObject({
+			units: "whole-file",
+			anchors: ["file", "region"],
+		});
 	});
 });
 

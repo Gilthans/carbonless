@@ -33,6 +33,7 @@ import {
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
+import { regionWords } from "../../shared/imageRegion.js";
 import { fileLayout, type LayoutEdit } from "../../shared/layout.js";
 import {
 	all,
@@ -3110,6 +3111,10 @@ async function sessionSpanTurn(
 	]);
 	const notice = joinNotices([
 		unmarkedNotice(view),
+		// Asked on a box drawn on an image (CAR-165): what it frames.
+		a.subject === "file" && a.region
+			? `The question is about a region of ${a.path}: ${regionWords(a.region)} (\`anchor.region\`, in the image's own pixels).`
+			: undefined,
 		sinceNotice,
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`

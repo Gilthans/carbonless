@@ -9,6 +9,7 @@ import { SkeletonBar } from "../../../Spinner";
 import { Tooltip } from "../../../Tooltip";
 import { ICON_BUTTON, VIEW_BAR } from "../ViewSwitch";
 import { dimsText, TONE_TEXT, type Tone } from "./ImageSingle";
+import { RegionIcon } from "./regions";
 import type { Size } from "./stage";
 
 /** One side's dimensions in the toolbar: its size, or pending. */
@@ -33,7 +34,13 @@ export function ImageToolbar(props: {
 	failed?: string;
 	actual?: boolean;
 	onActual?: (actual: boolean) => void;
+	/**
+	 * Comment on a region (CAR-165): draw mode's toggle; `off` says why it
+	 * can't be used (no comments here), shown disabled.
+	 */
+	draw?: { on: boolean; onToggle: () => void; off?: string | undefined };
 }) {
+	const draw = props.draw;
 	const pending = props.dims.some((d) => d.size === undefined);
 	const known = props.dims.filter((d) => dimsText(d.size) !== "");
 	return (
@@ -71,6 +78,35 @@ export function ImageToolbar(props: {
 					</span>
 				)}
 			</span>
+			{draw && (
+				<Tooltip
+					content={
+						draw.off ??
+						(draw.on
+							? "Drag a box on the image (Esc to stop)"
+							: "Comment on a region")
+					}
+					describe={draw.off !== undefined}
+					dismissKey={draw.on}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							data-testid="image-draw"
+							aria-label="Comment on a region"
+							aria-pressed={draw.on}
+							aria-disabled={draw.off !== undefined || undefined}
+							onClick={() => {
+								if (draw.off === undefined) draw.onToggle();
+							}}
+							className={`${ICON_BUTTON} rounded-md aria-disabled:cursor-not-allowed aria-disabled:text-faint aria-disabled:hover:bg-transparent`}
+						>
+							<RegionIcon />
+						</button>
+					)}
+				</Tooltip>
+			)}
 			{props.onActual && (
 				<Tooltip
 					content={props.actual ? "Fit to width" : "Actual size (1:1)"}

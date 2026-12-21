@@ -31,6 +31,7 @@ import {
 	GLOSSARY_LIMITS,
 	glossaryProblem,
 } from "../../shared/glossary.js";
+import { asRegion } from "../../shared/imageRegion.js";
 import {
 	type LayoutCut,
 	type LayoutJoin,
@@ -1924,7 +1925,11 @@ function parseAnchor(raw: unknown): AgentAnchor | null {
 	if (subject === "review") return { subject };
 	if (!isStr(path) || typeof commit !== "string") return null;
 	if (commit !== "" && !COMMIT.test(commit)) return null;
-	if (subject === "file") return { subject, path, commit };
+	if (subject === "file") {
+		// A box on an image (CAR-165): one that doesn't read is dropped, the anchor kept.
+		const region = raw.region === undefined ? null : asRegion(raw.region);
+		return { subject, path, commit, ...(region ? { region } : {}) };
+	}
 	if (subject === "thread") return parseThreadAnchor(raw, path, commit);
 	if (subject !== "line") return null;
 	const { side, line, startSide, startLine, startCol, endCol } = raw;

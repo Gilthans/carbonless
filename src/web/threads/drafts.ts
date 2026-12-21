@@ -1,5 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
+import { asRegion } from "../../shared/imageRegion";
 import type { NewThreadRequest } from "../../shared/types";
 import type { LineTexts } from "./draftMove";
 
@@ -146,7 +147,10 @@ function isNew(d: Partial<Draft>): boolean {
 		!optNumber(c.line) ||
 		!optCol(c.startCol) ||
 		!optCol(c.endCol) ||
-		(c.agentThread !== undefined && typeof c.agentThread !== "string")
+		(c.agentThread !== undefined && typeof c.agentThread !== "string") ||
+		// A box on an image (CAR-165): a file comment's, exactly one.
+		(c.region !== undefined &&
+			(c.subject !== "file" || asRegion(c.region) === null))
 	) {
 		return false;
 	}

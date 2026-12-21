@@ -437,8 +437,8 @@ export function mapThreads(
 		);
 		// A span inside the lines: from carbonless's marker on the opener,
 		// when it was made on these very lines.
-		const cols =
-			lines && loaded ? spanCols(parseMarker(str(first.body)), lines) : null;
+		const marker = loaded ? parseMarker(str(first.body)) : null;
+		const cols = lines && marker ? spanCols(marker, lines) : null;
 		const anchor = lines && cols ? { ...lines, ...cols } : lines;
 		const code = threadCode(first, anchor, loaded);
 		// Older answers have no subjectType: no line there meant the file.
@@ -552,6 +552,8 @@ export function mapThreads(
 			anchor,
 			commit: commitOf(first),
 			subject: onFile ? "file" : "line",
+			// A box on an image (CAR-165): a file comment's only.
+			...(onFile && marker?.region ? { region: marker.region } : {}),
 			attention,
 			yourTurn: attention.some((login) => slugify(login) === viewer),
 			viewerCan: {
