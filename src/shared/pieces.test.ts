@@ -15,6 +15,7 @@ import {
 	keptCarry,
 	lineIndex,
 	lineRuns,
+	markRest,
 	partlyCrossed,
 	partlyMarked,
 	pieceRanges,
@@ -268,6 +269,64 @@ describe("pieces of a cluster", () => {
 		).toBe(false);
 		expect(partlyCrossed(view())).toBe(false);
 		expect(partlyCrossed(view({ state: "crossed-off" }))).toBe(false);
+	});
+
+	it("the full diff's Mark remaining reviewed reviews only unmarked lines: a carried cross-off stays crossed off and carried (CAR-557)", () => {
+		const k = cluster.key;
+		// PS1 crossed off; PS2 grew it: two lines carried crossed off.
+		const carried = view({
+			crossedLines: [[3, 5]],
+			linesCarried: { from: 1, lines: [[3, 5]] },
+		});
+		expect(markRest([carried])).toEqual([
+			{
+				key: k,
+				state: "unreviewed",
+				reviewedLines: [
+					[0, 3],
+					[5, 12],
+				],
+				crossedLines: [[3, 5]],
+			},
+		]);
+		// Crossed off by hand, one piece at a time: the same, by lines.
+		expect(markRest([view({ crossedLines: [[7, 10]] })])).toEqual([
+			{
+				key: k,
+				state: "unreviewed",
+				reviewedLines: [
+					[0, 7],
+					[10, 12],
+				],
+				crossedLines: [[7, 10]],
+			},
+		]);
+		// Partly reviewed alone: reviewed whole, as before.
+		expect(markRest([view({ reviewedLines: [[0, 2]] })])).toEqual([
+			{ key: k, state: "reviewed" },
+		]);
+		// Unmarked: a whole mark; marked whole: untouched.
+		expect(
+			markRest([
+				view(),
+				view({ key: "x", state: "reviewed" }),
+				view({ key: "y", state: "crossed-off" }),
+			]),
+		).toEqual([{ key: k, state: "reviewed" }]);
+		// A file-level cluster: a whole mark.
+		expect(markRest([{ ...view(), kind: "file", lines: 0 }])).toEqual([
+			{ key: k, state: "reviewed" },
+		]);
+		// Nothing left unmarked (a carry-shaped view): no change.
+		expect(
+			markRest([
+				view({
+					reviewedLines: [[0, 3]],
+					crossedLines: [[3, 12]],
+					linesCarried: { from: 1, lines: [[3, 12]] },
+				}),
+			]),
+		).toEqual([]);
 	});
 
 	it("the since view of a partly carried cross-off: each shown piece marks only its lines, the carried cross-offs stay crossed off (CAR-513)", () => {

@@ -7,7 +7,7 @@
  * (principle 2).
  */
 import { type LineRanges, normalize, subtract, union } from "../lineRanges.js";
-import { changeFor, marksOf } from "../pieces.js";
+import { changeFor, markRest, marksOf } from "../pieces.js";
 import type {
 	ClusterView,
 	FileView,
@@ -170,9 +170,11 @@ export function resolveMark(view: ReviewView, mark: Mark): Resolved {
 					: {};
 			return {
 				changes: files.flatMap((f) =>
-					f.clusters
-						.filter((c) => c.state === "unreviewed")
-						.map((c) => ({ key: c.key, state, ...reason })),
+					state === "reviewed"
+						? markRest(f.clusters)
+						: f.clusters
+								.filter((c) => c.state === "unreviewed")
+								.map((c) => ({ key: c.key, state, ...reason })),
 				),
 			};
 		}

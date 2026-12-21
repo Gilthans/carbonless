@@ -4516,6 +4516,128 @@ test("a cluster crossed off in PS1 and carried in part shows partly crossed off 
 	await expect(since.getByRole("checkbox", { checked: true })).toHaveCount(0);
 });
 
+test("Mark remaining reviewed keeps a carried cross-off crossed off and reviews the rest; Unmark reviewed brings back the partly crossed-off cluster (CAR-557)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await grownSince(page, pr, startCrb, "cross");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	const rest = full.getByRole("checkbox", { name: "Cross off the rest" });
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	const mark = fileActionButton(full, "Mark remaining reviewed");
+	await clicksReady(page, mark);
+	await mark.click();
+	// Done: the file closes, every line marked, the blank still crossed off.
+	await expect(full.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText(/\b(\d+) \/ \1 lines reviewed/);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	const changed = full.locator(
+		'[data-testid="diff-line"]:not([data-kind="context"])',
+	);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	await expect(blankRow(full)).not.toHaveAttribute("data-reviewed");
+	await expect(full.locator('[data-crossed="true"]')).toHaveCount(1);
+	for (const row of await changed.all()) {
+		if ((await row.getAttribute("data-new-no")) === "5") continue;
+		await expect(row).toHaveAttribute("data-reviewed", "true");
+	}
+	// A reload reads the same from the stored marks.
+	await reloadClosed(page);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(blankRow(full)).toHaveAttribute(
+		"data-crossed",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(blankRow(full)).not.toHaveAttribute("data-reviewed");
+	// Unmark reviewed undoes it exactly: partly crossed off again.
+	await resetFile(page, full, "Unmark reviewed");
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	await expect(full.locator('[data-reviewed="true"]')).toHaveCount(0);
+});
+
+test("in the since view, Mark remaining reviewed keeps a carried cross-off crossed off too; Unmark reviewed brings back the partly crossed-off cluster (CAR-557)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// The since view with an interdiff (sinceMarkRest): a guard that it
+	// keeps the carried cross-off as the full diff now does.
+	const since = await grownSince(page, pr, startCrb, "cross");
+	const mark = fileActionButton(since, "Mark remaining reviewed");
+	await clicksReady(page, mark);
+	await mark.click();
+	await expect(fileActionButton(since, "Unmark reviewed")).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(blankRow(full)).toHaveAttribute(
+		"data-crossed",
+		"true",
+		GIT_WAIT,
+	);
+	await expect(blankRow(full)).not.toHaveAttribute("data-reviewed");
+	await expect(
+		full.locator('[data-testid="diff-line"][data-new-no="4"]'),
+	).toHaveAttribute("data-reviewed", "true");
+	// Unmark reviewed in the since view: its pieces to read again, the
+	// carried cross-off still crossed off.
+	await toSince(page);
+	const toggle = since.getByRole("button", {
+		name: /^(Expand|Collapse) file$/,
+	});
+	await expect(toggle).toBeVisible();
+	if ((await toggle.getAttribute("aria-label")) === "Expand file") {
+		await toggle.click();
+	}
+	await resetFile(page, since, "Unmark reviewed");
+	await expect(boxes(since)).toHaveCount(2, GIT_WAIT);
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(since.getByRole("checkbox", { checked: true })).toHaveCount(0);
+	await toFullDiff(page);
+	const rest = full.getByRole("checkbox", { name: "Cross off the rest" });
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	await expect(blankRow(full)).toHaveAttribute("data-crossed", "true");
+	await expect(full.locator('[data-reviewed="true"]')).toHaveCount(0);
+});
+
+test("Cross off file on a partly crossed-off cluster crosses it off whole, and Undo cross-off undoes it (CAR-557)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await grownSince(page, pr, startCrb, "cross");
+	await toFullDiff(page);
+	const full = fileSection(page, GROWN);
+	const rest = full.getByRole("checkbox", { name: "Cross off the rest" });
+	await expect(rest).toHaveAttribute("aria-checked", "mixed", GIT_WAIT);
+	const cross = fileActionButton(full, "Cross off file");
+	await clicksReady(page, cross);
+	await cross.click();
+	await expect(full.getByRole("button", { name: "Expand file" })).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/crossed off, 0 reviewed/,
+	);
+	await full.getByRole("button", { name: "Expand file" }).click();
+	await expect(
+		full.getByRole("checkbox", { name: "Undo cross-off" }),
+	).toHaveCount(1);
+	await resetFile(page, full, "Undo cross-off");
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(fileActionButton(full, "Cross off file")).toBeVisible();
+	await expect(full.locator('[data-crossed="true"]')).toHaveCount(0);
+	await expect(full.locator('[data-reviewed="true"]')).toHaveCount(0);
+});
+
 /**
  * CAR-216 / CAR-444 (gallery #58): the base's blank after `count: int` is
  * PS1's line 6, context there. PS2 inserts `Totals`, which starts like the
