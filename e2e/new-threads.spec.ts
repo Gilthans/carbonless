@@ -110,9 +110,21 @@ async function selectText(
 	to: number,
 ) {
 	const cell = `[data-path="${path}"] tr[data-new-no="${n}"] > [data-code-cell][data-side="RIGHT"] [data-code]`;
-	// The highlighting replaces the line's text nodes when it arrives (late
-	// on a loaded machine), which would drop a selection made before it.
+	// The highlighting redraws the line when it arrives (late on a loaded
+	// machine): the selection survives it (CAR-591), but a test reading the
+	// bar's geometry wants the final line.
 	await page.locator(`${cell} span[style]`).first().waitFor();
+	await selectNow(page, path, n, from, to);
+}
+
+/** selectText without waiting for the line's highlighting. */
+async function selectNow(
+	page: Page,
+	path: string,
+	n: number,
+	from: number,
+	to: number,
+) {
 	await page.evaluate(
 		({ path, n, from, to }) => {
 			const code = document.querySelector(
@@ -201,6 +213,54 @@ test("select a span and comment: it posts, and the span is painted after a reloa
 		)
 		.toBe("name.trim()");
 	await expect(row(again, "RIGHT", 3)).toHaveAttribute("data-commented", "");
+});
+
+test("a selection made while the line's highlighting loads survives its arrival (CAR-591)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// The TypeScript grammar's chunk is held: the line shows as plain text
+	// until it's let through, then is redrawn with colored tokens.
+	let release: () => void = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/assets/typescript-*.js", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await pr(fixture);
+	const s = await startCrb();
+	const section = await openFile(page, s.url, GREET);
+	const line = row(section, "RIGHT", 3).locator("[data-code]");
+	await expect(line).toHaveText("const trimmed = name.trim();");
+	await expect(line.locator("span[style]")).toHaveCount(0);
+	await selectNow(page, GREET, 3, 16, 27);
+	const selected = () => page.evaluate(() => String(document.getSelection()));
+	await expect.poll(selected).toBe("name.trim()");
+	const comment = bar(page).getByRole("button", { name: "Comment" });
+	await expect(comment).toBeVisible();
+	const before = await page.evaluate(() => ({
+		y: window.scrollY,
+		focus: document.activeElement?.outerHTML.slice(0, 80),
+	}));
+	release();
+	await expect(line.locator("span[style]").first()).toBeVisible();
+	// Still selected, the bar still on it; the page didn't move and focus
+	// stayed where it was.
+	expect(await selected()).toBe("name.trim()");
+	await expect(comment).toBeVisible();
+	expect(
+		await page.evaluate(() => ({
+			y: window.scrollY,
+			focus: document.activeElement?.outerHTML.slice(0, 80),
+		})),
+	).toEqual(before);
+	await comment.click();
+	await expect(
+		section.getByTestId("new-thread").getByTestId("new-thread-quote"),
+	).toHaveText("name.trim()");
 });
 
 test("a comment on its way shows the viewer's GitHub avatar, not their initial (CAR-529)", async ({
