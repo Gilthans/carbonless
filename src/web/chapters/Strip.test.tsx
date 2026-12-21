@@ -121,9 +121,13 @@ describe("Strip", () => {
 	it("Unplaced holding only a file-level change is still in the strip, with no line count", () => {
 		show(ready({ hold: "all" }));
 		const unplaced = screen.getByTestId("chapter-strip-unplaced");
-		expect(unplaced).toHaveAccessibleName("Unplaced, 0% reviewed");
+		// No line count: the file it holds, as the bar says it (CAR-532).
+		expect(unplaced).toHaveAccessibleName("Unplaced, 0% reviewed, 1 file left");
 		expect(unplaced).toHaveAttribute("data-warn", "true");
-		expect(unplaced.textContent).not.toMatch(/\d/);
+		expect(unplaced.textContent).not.toMatch(/\d+ \/|^\D*0/);
+		expect(
+			within(unplaced).getByTestId("chapter-strip-hidden-left"),
+		).toHaveTextContent("1 file left");
 	});
 
 	it("a read Unplaced keeps the warning colour and gets the tick", () => {
@@ -238,6 +242,48 @@ describe("Strip", () => {
 		expect(within(done).getByTestId("chapter-strip-tally")).toHaveTextContent(
 			`${n} / ${n}`,
 		);
+	});
+
+	it("every counted line read with a rename left: a chapter, Unplaced and All say the files left in place of the tally, never N / N (CAR-532)", async () => {
+		// 12 lines all read, one rename (no lines) left unread.
+		const hidden: Progress = {
+			clusters: { total: 3, reviewed: 2, crossedOff: 0 },
+			lines: { total: 12, reviewed: 12, crossedOff: 0 },
+			files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+		};
+		const base = piecesModel();
+		const model = {
+			...base,
+			all: hidden,
+			chapters: base.chapters.map((c, i) =>
+				i === 0 ? { ...c, progress: hidden } : c,
+			),
+			...(base.unplaced
+				? { unplaced: { ...base.unplaced, progress: hidden } }
+				: {}),
+		};
+		show({ kind: "ready", model, splitting: false }, CH2);
+		const all = screen.getByTestId("chapter-strip-all");
+		const [ch1] = screen.getAllByTestId("chapter-strip-item") as [HTMLElement];
+		const unplaced = screen.getByTestId("chapter-strip-unplaced");
+		for (const el of [all, ch1, unplaced]) {
+			expect(within(el).queryByTestId("chapter-strip-tally")).toBeNull();
+			expect(within(el).queryByTestId("chapter-strip-count")).toBeNull();
+			expect(el.textContent).not.toMatch(/12 \/ 12/);
+			expect(
+				within(el).getByTestId("chapter-strip-hidden-left"),
+			).toHaveTextContent("1 file left");
+			expect(el.getAttribute("aria-label")).toMatch(/, 1 file left$/);
+			expect(el).not.toHaveAttribute("data-done");
+		}
+		// The tip agrees with the name.
+		const user = userEvent.setup();
+		for (let i = 0; i < 10 && document.activeElement !== ch1; i++)
+			await user.tab();
+		expect(ch1).toHaveFocus();
+		expect(
+			document.querySelector('[role="tooltip"]:not([hidden])'),
+		).toHaveTextContent("1 Routes · 1 file left");
 	});
 
 	it("a finished chapter that is the current one keeps its title", () => {
@@ -385,6 +431,46 @@ describe("Strip", () => {
 				within(ch1 as HTMLElement).getByTestId("chapter-strip-tally"),
 			).toHaveTextContent("7 / 7");
 			expect(names()).toContain("1 Routes, reviewed");
+		});
+
+		it("every new line read with a rename left: the chapter, Unplaced and All say the files left, never a muted N / N or 0 lines to read (CAR-532)", () => {
+			const hidden: Progress = {
+				clusters: { total: 2, reviewed: 1, crossedOff: 0 },
+				lines: { total: 7, reviewed: 7, crossedOff: 0 },
+				files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+			};
+			render(
+				<Strip
+					state={sinceState({
+						[CH1]: { progress: hidden },
+						[UNPLACED]: { progress: hidden },
+					})}
+					page={null}
+					unit="lines"
+					onPage={vi.fn()}
+					all={hidden}
+				/>,
+			);
+			expect(names()).toEqual([
+				"All, 1 file left",
+				"1 Routes, 1 file left",
+				"2 Panel, nothing new since PS1",
+				"Housekeeping, nothing new since PS1",
+				"Unplaced, 1 file left",
+			]);
+			const all = screen.getByTestId("chapter-strip-all");
+			const [ch1] = screen.getAllByTestId("chapter-strip-item") as [
+				HTMLElement,
+			];
+			const unplaced = screen.getByTestId("chapter-strip-unplaced");
+			for (const el of [all, ch1, unplaced]) {
+				expect(within(el).queryByTestId("chapter-strip-tally")).toBeNull();
+				expect(el.textContent).not.toMatch(/7 \/ 7/);
+				expect(
+					within(el).getByTestId("chapter-strip-hidden-left"),
+				).toHaveTextContent("1 file left");
+				expect(el).not.toHaveAttribute("data-done");
+			}
 		});
 
 		it("an emptied chapter is dimmed and struck, with its count until the removal is read", () => {

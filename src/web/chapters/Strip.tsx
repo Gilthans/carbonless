@@ -15,7 +15,7 @@ import {
 } from "@primer/octicons-react";
 import type { ReactNode } from "react";
 import type { Progress } from "../../shared/types";
-import { barCount, Meter } from "../files/ProgressBar";
+import { barCount, hiddenLeftNote, Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, type Unit, unitWord } from "../files/unit";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -138,6 +138,9 @@ export function Strip(props: {
 	// count's place, never the full diff's numbers (principle 8).
 	const allPending = since !== undefined && props.all === undefined;
 	const allLeft = leftOf(all, props.unit);
+	// Every counted line read, a rename or mode change still left: its note
+	// in place of the tally, never a finished-looking "N / N" (principle 2).
+	const allHidden = allPending ? null : hiddenLeftNote(all, props.unit);
 	return (
 		<nav
 			aria-label="Chapters"
@@ -169,10 +172,10 @@ export function Strip(props: {
 					allPending
 						? "All, counting"
 						: since
-							? `All, ${allLeft > 0 ? toRead(allLeft, props.unit) : progressWords(all, props.unit)}`
-							: `All, ${progressWords(all, props.unit)}`
+							? `All, ${allLeft > 0 ? toRead(allLeft, props.unit) : (allHidden ?? progressWords(all, props.unit))}`
+							: `All, ${progressWords(all, props.unit)}${allHidden ? `, ${allHidden}` : ""}`
 				}
-				tip="Every file"
+				tip={allHidden ? `Every file · ${allHidden}` : "Every file"}
 				current={props.page === null}
 				progress={all}
 				unit={props.unit}
@@ -196,6 +199,8 @@ export function Strip(props: {
 						>
 							{count(allLeft)}
 						</span>
+					) : allHidden ? (
+						<HiddenNote text={allHidden} className="min-w-10" />
 					) : (
 						// The skeleton's slot: the count lands where it was.
 						<Tally
@@ -282,6 +287,37 @@ function Tally(props: { text: string; className?: string }) {
 	);
 }
 
+/**
+ * Changes the unit can't count (a rename, a mode change) left with every
+ * counted one read: the bar's note (CAR-532), in the tally's place.
+ */
+function HiddenNote(props: { text: string; className?: string }) {
+	return (
+		<span
+			data-testid="chapter-strip-hidden-left"
+			className={`flex shrink-0 items-center gap-0.5 text-xs whitespace-nowrap text-warn ${props.className ?? ""}`}
+		>
+			<AlertIcon size={12} aria-hidden />
+			{props.text}
+		</span>
+	);
+}
+
+/**
+ * The look with the bar's note (CAR-532) where something is left that the
+ * unit doesn't count: in its name, its tip, and in place of its count.
+ */
+function withHidden(look: Look, progress: Progress, unit: Unit): Look {
+	const hidden = hiddenLeftNote(progress, unit);
+	if (!hidden) return look;
+	return {
+		...look,
+		name: look.name.includes(hidden) ? look.name : `${look.name}, ${hidden}`,
+		tip: `${look.tip} · ${hidden}`,
+		hidden,
+	};
+}
+
 function Book() {
 	return (
 		<span className="flex h-10 w-10 shrink-0 items-center justify-center text-muted">
@@ -308,12 +344,21 @@ export interface Look {
 	 * every chapter shows its progress count), where no `count` is shown.
 	 */
 	tally?: string;
+	/**
+	 * Left that the unit doesn't count (a rename, a mode change: the bar's
+	 * "1 file left"): shown in place of `count` and `tally`.
+	 */
+	hidden?: string;
 	/** What it says rests on the compared split, which couldn't be read: an alert, never "nothing new". */
 	failed?: boolean;
 }
 
 /** An item of the full diff's strip. */
 function fullLook(item: PageItem, unit: Unit): Look {
+	return withHidden(fullLookOf(item, unit), item.progress, unit);
+}
+
+function fullLookOf(item: PageItem, unit: Unit): Look {
 	const words = progressWords(item.progress, unit);
 	if (item.id === UNPLACED)
 		return {
@@ -440,11 +485,24 @@ function sinceLook(
 	unit: Unit,
 	comparedFailed = false,
 ): Look {
+	const look = sinceLookOf(item, since, at, unit, comparedFailed);
+	// It couldn't be read: the alert says so, never a note on missing data.
+	if (look.failed) return look;
+	return withHidden(look, item.progress, unit);
+}
+
+function sinceLookOf(
+	item: PageItem,
+	since: SinceModel,
+	at: { from: number; to: number },
+	unit: Unit,
+	comparedFailed: boolean,
+): Look {
 	const left = leftOf(item.progress, unit);
 	const done = finished(item.progress);
 	if (item.id === UNPLACED)
 		return {
-			name: `Unplaced, ${left > 0 ? toRead(left, unit) : progressWords(item.progress, unit)}`,
+			name: `Unplaced, ${left > 0 ? toRead(left, unit) : (hiddenLeftNote(item.progress, unit) ?? progressWords(item.progress, unit))}`,
 			tip: "In no chapter",
 			done,
 			dim: false,
@@ -488,7 +546,7 @@ function sinceLook(
 		};
 	}
 	return {
-		name: `${name}, ${done ? progressWords(item.progress, unit) : toRead(left, unit)}`,
+		name: `${name}, ${done ? progressWords(item.progress, unit) : left > 0 ? toRead(left, unit) : (hiddenLeftNote(item.progress, unit) ?? progressWords(item.progress, unit))}`,
 		tip: name,
 		done,
 		dim: false,
@@ -584,7 +642,8 @@ function PageButton(props: {
 						{title}
 					</span>
 				)}
-				{look.count !== undefined && (
+				{look.hidden !== undefined && <HiddenNote text={look.hidden} />}
+				{look.hidden === undefined && look.count !== undefined && (
 					<span
 						data-testid="chapter-strip-count"
 						className={`shrink-0 text-xs tabular-nums ${look.countNew ? "font-semibold text-warn" : ""}`}
@@ -592,9 +651,9 @@ function PageButton(props: {
 						{count(look.count)}
 					</span>
 				)}
-				{look.count === undefined && look.tally !== undefined && (
-					<Tally text={look.tally} />
-				)}
+				{look.hidden === undefined &&
+					look.count === undefined &&
+					look.tally !== undefined && <Tally text={look.tally} />}
 			</span>
 		</Item>
 	);

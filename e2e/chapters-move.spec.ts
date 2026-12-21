@@ -529,6 +529,27 @@ test("a page that holds only a renamed file's file-level row moves that row alon
 	expect(await allProgress(open, page)).toBe(before);
 });
 
+test("a chapter whose lines are all read, a renamed file's rename still unread, says the file left in the strip, never a finished-looking N / N", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	// One: a.ts (marked) and c.ts's rename; Two: c.ts's lines.
+	const { open, id } = await setup({ page, pr, agentCrb }, RENAME_CUT, {
+		fixture: RENAMED,
+		mark: "src/a.ts",
+	});
+	await open(`chapter=${id("Two")}`);
+	const one = chapterItem(page, 1);
+	await expect(one.getByTestId("chapter-strip-hidden-left")).toHaveText(
+		"1 file left",
+	);
+	await expect(one.getByTestId("chapter-strip-tally")).toHaveCount(0);
+	await expect(one).toHaveAccessibleName(/^1 One, .*, 1 file left$/);
+	await expect(one).not.toHaveAttribute("data-done");
+	await expectNoPageOverflow(page);
+});
+
 test("Undo after a whole move from All of a renamed file cut across chapters puts every row back, the file-level row too", async ({
 	page,
 	pr,
