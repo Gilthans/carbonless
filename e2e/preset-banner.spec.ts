@@ -299,6 +299,14 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0);
 	// Tab A's reads of the session the Reset closes answer 410 until it reloads.
 	expectConsoleError(/410/);
+	// And its agent's status poll (on focus, once tab B closes) 404: the
+	// earlier review has no agent. Only that read may (seen in CAR-600's
+	// flake-check, 2 in 10 phone runs).
+	const notFound: string[] = [];
+	page.on("response", (r) => {
+		if (r.status() === 404) notFound.push(new URL(r.url()).pathname);
+	});
+	const agentGone = expectConsoleError(/status of 404/);
 	// Tab B resets.
 	const other = await context.newPage();
 	await other.goto(s.url);
@@ -324,6 +332,8 @@ test("the review a Reset replaced: its marks locked, a link to the current revie
 		"Earlier review · read-only",
 		GIT_WAIT,
 	);
+	agentGone();
+	expect(notFound.filter((path) => !path.endsWith("/agent"))).toEqual([]);
 	await expect(page.getByTestId("files-list-loading")).toBeVisible();
 	await expect(fileSection(page, "a.txt")).toHaveCount(0);
 	await artifacts.release();
