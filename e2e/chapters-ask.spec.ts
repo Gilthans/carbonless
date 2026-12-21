@@ -488,6 +488,61 @@ test("Remove chapters that fails after its menu closed: the spark turns to an al
 	expect(deletes).toBe(2);
 });
 
+test("Remove chapters whose answer comes after the poll's re-read saw the split gone: the tab that removed it shows no gone hint", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { url, ids } = await setup({ page, pr, agentCrb }, { split: true });
+	await page.goto(reviewPage(url, "files", `chapter=${ids.get("One")}`));
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	// The server stores the removal; its answer is held.
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	let stored = false;
+	let removed = false;
+	page.on("requestfinished", (r) => {
+		if (r.method() === "DELETE") removed = true;
+	});
+	await page.route(isRemove, async (route) => {
+		if (route.request().method() !== "DELETE") return route.continue();
+		const response = await route.fetch();
+		stored = true;
+		await held;
+		await route.fulfill({ response });
+	});
+	// Whether the hint ever shows, however briefly.
+	await page.evaluate(() => {
+		const w = window as unknown as { __goneHint?: boolean };
+		w.__goneHint = false;
+		new MutationObserver(() => {
+			if (document.querySelector('[data-testid="chapter-gone-hint"]'))
+				w.__goneHint = true;
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	const hintShown = () =>
+		page.evaluate(
+			() => (window as unknown as { __goneHint?: boolean }).__goneHint,
+		);
+	await spark(page).click();
+	await removeItem(page).click();
+	await removeItem(page).click();
+	await expect.poll(() => stored).toBe(true);
+	// The status poll sees the chapters moved and reads them again: none.
+	await expect(async () => {
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(strip(page)).toHaveCount(0, { timeout: 2_000 });
+	}).toPass();
+	await expect(page).not.toHaveURL(/chapter=/);
+	expect(await hintShown(), "the gone hint, before the answer").toBe(false);
+	release();
+	await expect.poll(() => removed).toBe(true);
+	await expect(page.getByTestId("chapter-gone-hint")).toHaveCount(0);
+	expect(await hintShown(), "the gone hint").toBe(false);
+});
+
 test("on an earlier patch set: no spark, no Place them", async ({
 	page,
 	pr,

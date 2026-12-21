@@ -26,6 +26,7 @@ import { chaptersOn } from "../viewSettings";
 import { CHAPTERS_KEY, chaptersQuery } from "./api";
 import { type SplitModel, splitModel } from "./model";
 import { type SinceModel, sinceModel } from "./sinceModel";
+import { removalOut } from "./usePage";
 
 export type ChaptersState =
 	/** The switch is off, or the session has no chapters. */
@@ -203,18 +204,24 @@ export function useRemoveChapters(onRemoved?: () => void) {
 	const client = useQueryClient();
 	return useMutation({
 		mutationFn: async (head: string) => {
-			await fetchJson<unknown>(reviewApiPath("/api/chapters"), {
-				method: "DELETE",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ head }),
-			});
-			// Stored: the page leaves a chapter's page before the split goes.
-			onRemoved?.();
-			await Promise.all([
-				client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
-				client.invalidateQueries({ queryKey: REVIEW_KEY }),
-				client.invalidateQueries({ queryKey: CHAPTERS_KEY }),
-			]);
+			// Out: a split gone meanwhile (the poll's re-read first) is ours.
+			const done = removalOut();
+			try {
+				await fetchJson<unknown>(reviewApiPath("/api/chapters"), {
+					method: "DELETE",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ head }),
+				});
+				// Stored: the page leaves a chapter's page before the split goes.
+				onRemoved?.();
+				await Promise.all([
+					client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
+					client.invalidateQueries({ queryKey: REVIEW_KEY }),
+					client.invalidateQueries({ queryKey: CHAPTERS_KEY }),
+				]);
+			} finally {
+				done();
+			}
 		},
 	});
 }

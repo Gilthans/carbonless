@@ -12,8 +12,8 @@
  * split lacks it, and then the address drops it and the hint stays
  * MISSING_HINT_MS. With no split every named chapter is gone (a split
  * removed in another tab, CAR-539): All, the hint, and the address drops
- * it; the tab that removed it has left the page first, so it shows no
- * hint. With the switch off or a failed read, the address keeps
+ * it; the tab that removed it shows no hint, whether its answer or the
+ * poll's re-read comes first (removalOut). With the switch off or a failed read, the address keeps
  * `chapter` and the page is All.
  */
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
@@ -33,6 +33,23 @@ import {
 import { useReviewId } from "../reviewId";
 import { type SplitModel, UNPLACED } from "./model";
 import type { ChaptersState } from "./useChapters";
+
+/**
+ * The removals of the split this tab has out (CAR-539): a split gone while
+ * one is out is this tab's doing, even when the status poll's re-read
+ * lands before the DELETE's answer, so it shows no gone hint.
+ */
+let removalsOut = 0;
+/** One removal out, until the returned call. */
+export function removalOut(): () => void {
+	removalsOut++;
+	let done = false;
+	return () => {
+		if (done) return;
+		done = true;
+		removalsOut--;
+	};
+}
 
 /** The page Files changed shows: null is All. */
 export interface PageChoice {
@@ -188,7 +205,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	// A chapter that is gone: All, the hint, and the address drops it.
 	useEffect(() => {
 		if (!active || !resolved.gone || !onFiles()) return;
-		setHint(true);
+		if (removalsOut === 0) setHint(true);
 		kept.current = null;
 		setRestoring(null);
 		void navigate({
@@ -260,7 +277,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	return {
 		page: resolved.page,
 		section: resolved.section,
-		gone: resolved.gone || (hint && named === null),
+		gone: (resolved.gone && removalsOut === 0) || (hint && named === null),
 		go,
 	};
 }
