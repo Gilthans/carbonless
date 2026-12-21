@@ -11,7 +11,8 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import type { PlaceBody } from "../../shared/chapters";
 import type { RereviewAnswer, ReviewView } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
 import {
@@ -237,3 +238,54 @@ export function removeFailure(error: unknown): {
 		return { text: "The PR has a new head · reload", retry: false };
 	return { text: "Couldn't remove chapters", retry: true };
 }
+
+/**
+ * "Move to chapter" and its Undo (CAR-539): `POST /api/chapters/place`
+ * with the reviewer's moves. Settles once the page has read the agent
+ * status and the split again (the `chaptersRev` the poll reads), so the
+ * file leaves the page as the spinner goes and a second tab follows on its
+ * poll. `onStored` runs once the write is stored. A refusal changes
+ * nothing on the page. Never a mark: a move writes no state.
+ */
+export function useMoveLines(onStored?: (body: PlaceBody) => void) {
+	const client = useQueryClient();
+	const stored = useRef(onStored);
+	stored.current = onStored;
+	return useMutation({
+		mutationFn: async (body: PlaceBody) => {
+			await fetchJson<unknown>(reviewApiPath("/api/chapters/place"), {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+			// Stored: before the page reads the split again (the file may
+			// leave the page, and what offered the move with it).
+			stored.current?.(body);
+			await Promise.all([
+				client.invalidateQueries({ queryKey: agentStatusQuery.queryKey }),
+				client.invalidateQueries({ queryKey: CHAPTERS_KEY }),
+			]);
+		},
+	});
+}
+
+/**
+ * A refused or failed move in the page's words, never the server's
+ * (written for agents): a newer patch set, another head, a read-only
+ * review, anything else. `retry`: whether pressing again can help.
+ */
+export function moveFailure(error: unknown): { text: string; retry: boolean } {
+	const code = errorCode(error);
+	if (code === "behind")
+		return { text: "A newer patch set is out · reload", retry: false };
+	if (code === "head")
+		return { text: "The PR has a new head · reload", retry: false };
+	if (code === "read-only")
+		return { text: "This review is read-only now · reload", retry: false };
+	return { text: "Couldn't move", retry: true };
+}
+
+const errorCode = (error: unknown): unknown =>
+	error instanceof ApiError
+		? (error.body as { code?: unknown } | null | undefined)?.code
+		: undefined;

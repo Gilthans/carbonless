@@ -62,6 +62,7 @@ import { ChapterFoot } from "../chapters/ChapterFoot";
 import { ChapterList } from "../chapters/ChapterList";
 import { ChapterOutline } from "../chapters/ChapterOutline";
 import { FileChapterChips } from "../chapters/FileChapterChips";
+import { MoveToChapter } from "../chapters/MoveToChapter";
 import {
 	type FilePart,
 	nextUnread,
@@ -69,6 +70,7 @@ import {
 	pageParts as partsOfPage,
 	UNPLACED,
 } from "../chapters/model";
+import { MoveUndoToast } from "../chapters/moveUndo";
 import { findChapter } from "../chapters/names";
 import { pageCards } from "../chapters/pageCards";
 import {
@@ -3471,6 +3473,24 @@ export function FilesPage() {
 			.find((x) => x.chapter === sincePart.chapter);
 		return p ? { additions: p.added, deletions: p.removed } : undefined;
 	};
+	/**
+	 * "Move to chapter" (CAR-539) on a file's header: the file as the
+	 * viewed patch set has it (the since view's cards are the interdiff's),
+	 * the rows `on` holds of it. None where the review takes no writes.
+	 */
+	const moveControl = (file: FileView, on: string | null) => {
+		const viewed = data?.files.find((f) => f.index === file.index);
+		if (!readyModel || !viewed) return null;
+		return (
+			<MoveToChapter
+				model={readyModel}
+				file={viewed}
+				page={on}
+				head={session?.snapshotHead}
+				readOnly={readOnly}
+			/>
+		);
+	};
 	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
 	const fileDiffOf = (
 		file: FileView,
@@ -3511,36 +3531,46 @@ export function FilesPage() {
 				onChapter={onChapterOf(file.path)}
 				extra={
 					model ? (
-						<FileChapterChips
-							index={file.index}
-							part={part}
-							model={model}
-							// The scissors: that chapter's page, on the file's card.
-							onPage={(to, section) =>
-								go(to, {
-									...(section ? { section } : {}),
-									landing: { path: file.path },
-								})
-							}
-							unit={unit}
-						/>
+						<>
+							<FileChapterChips
+								index={file.index}
+								part={part}
+								model={model}
+								// The scissors: that chapter's page, on the file's card.
+								onPage={(to, section) =>
+									go(to, {
+										...(section ? { section } : {}),
+										landing: { path: file.path },
+									})
+								}
+								unit={unit}
+							/>
+							{moveControl(file, page)}
+						</>
 					) : sinceChapters && !sincePart ? (
-						// All in the since view (CAR-538): the chapters of what is
-						// new in the file, each opening its since page.
-						<FileChapterChips
-							index={file.index}
-							part={null}
-							model={sinceChapters.model}
-							since={sinceChapters.since}
-							onPage={(to, section) =>
-								go(to, {
-									...(section ? { section } : {}),
-									landing: { path: file.path },
-								})
-							}
-							unit={unit}
-							ignoreWs={ignoreWs}
-						/>
+						<>
+							{/* All in the since view (CAR-538): the chapters of what
+							    is new in the file, each opening its since page. */}
+							<FileChapterChips
+								index={file.index}
+								part={null}
+								model={sinceChapters.model}
+								since={sinceChapters.since}
+								onPage={(to, section) =>
+									go(to, {
+										...(section ? { section } : {}),
+										landing: { path: file.path },
+									})
+								}
+								unit={unit}
+								ignoreWs={ignoreWs}
+							/>
+							{moveControl(file, null)}
+						</>
+					) : sinceChapters ? (
+						// A since page (CAR-538): the move takes the file's rows
+						// of that page in the viewed patch set (principle 9).
+						moveControl(file, sincePage)
 					) : undefined
 				}
 				revision={data.revision}
@@ -3956,6 +3986,7 @@ export function FilesPage() {
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
 									<h2 className="sr-only">Files changed</h2>
+									<MoveUndoToast />
 									{/* The graph needs the session alone: it never waits for the diff. */}
 									{session &&
 										(session.preset ? (
