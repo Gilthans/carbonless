@@ -41,6 +41,7 @@ import { GhError, WriteRefusedError } from "./errors";
 import {
 	deleteComment,
 	fetchComment,
+	fetchMergeRead,
 	fetchOverview,
 	fetchPrMeta,
 	fetchThread,
@@ -54,6 +55,7 @@ import {
 	runGh,
 	slugify,
 } from "./gh";
+import { mergeFactsOf } from "./merge";
 
 /** The gh login's slug, from `gh api user` (the fake's `user`). */
 const viewerSlug = async (): Promise<string> =>
@@ -170,6 +172,59 @@ describe("fake gh", () => {
 			baseBranch: "main",
 			headRepo: "acme/widget",
 		});
+	});
+
+	it("serves the overview's merge hint as the merge read says it (CAR-594)", async () => {
+		const answer = (view: Record<string, unknown>, over = {}) => {
+			scenario({ prs: { "12": { view: prView(view) } }, ...over });
+			return Promise.all([
+				fetchOverview(ref, "me"),
+				fetchMergeRead(ref).then((r) => mergeFactsOf(r, {})),
+			]);
+		};
+		const yours = { author: { login: "Octo_Cat", __typename: "User" } };
+		// The viewer's own ready PR: the block's Merge, as the merge read's.
+		let [o, facts] = await answer({
+			...yours,
+			mergeable: "MERGEABLE",
+			mergeStateStatus: "CLEAN",
+		});
+		expect(o.mergeHint).toEqual({ offer: "merge", yours: true });
+		expect(facts).toMatchObject({ offer: "merge", yours: true });
+		// Someone else's: the same offer, not theirs.
+		[o] = await answer({ mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" });
+		expect(o.mergeHint).toEqual({ offer: "merge", yours: false });
+		// Blocked (the fake's default) and a draft: none.
+		[o] = await answer({ ...yours, mergeable: "MERGEABLE" });
+		expect(o.mergeHint).toEqual({ offer: null, yours: true });
+		[o] = await answer({ ...yours, isDraft: true, mergeStateStatus: "CLEAN" });
+		expect(o.mergeHint?.offer).toBeNull();
+		// The queue, and a merged PR whose branch is left.
+		[o, facts] = await answer(
+			{ ...yours, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" },
+			{ mergeRepo: { mergeQueue: true } },
+		);
+		expect(o.mergeHint?.offer).toBe("enqueue");
+		expect(facts.offer).toBe("enqueue");
+		[o, facts] = await answer({ ...yours, state: "MERGED" });
+		expect(o.mergeHint?.offer).toBe("delete-branch");
+		expect(facts.offer).toBe("delete-branch");
+		[o] = await answer({ ...yours, state: "MERGED", headDeleted: true });
+		expect(o.mergeHint?.offer).toBeNull();
+		// As of a cutoff: no hint (nothing is offered then).
+		scenario({
+			prs: {
+				"12": {
+					view: prView({ ...yours, mergeStateStatus: "CLEAN" }),
+				},
+			},
+			commits: { ["0".repeat(40)]: { contexts: [] } },
+		});
+		const asOf = await fetchOverview(ref, "me", {
+			at: "2030-01-01T00:00:00Z",
+			head: "0".repeat(40),
+		});
+		expect(asOf).not.toHaveProperty("mergeHint");
 	});
 
 	it("pages GraphQL connections by the scenario page size and serves bodyHTML", async () => {

@@ -32,6 +32,7 @@ import {
 	ApiError,
 	fetchMergeFacts,
 	mergeQuery,
+	overviewQuery,
 	postMerge,
 	postMergePrefs,
 	refreshReview,
@@ -45,7 +46,7 @@ import {
 } from "../files/comparison";
 import { parseFilesSearch } from "../files/landing";
 import { useReviewId } from "../reviewId";
-import { Spinner } from "../Spinner";
+import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 
 const BUTTON =
@@ -83,8 +84,15 @@ export function MergeBlock(props: {
 	className?: string;
 }) {
 	const shown = useMergeShown();
+	const slot = useMergeSlot(props.page);
 	if (!shown || !mergeBlockOn(props.page, shown.facts.yours)) {
-		return <>{props.replaces}</>;
+		return slot ? (
+			<div className={props.className}>
+				<MergeBlockLoading />
+			</div>
+		) : (
+			(props.replaces ?? null)
+		);
 	}
 	const { facts, shownHead } = shown;
 	const block = (
@@ -139,6 +147,53 @@ function useMergeShown(): { facts: MergeFacts; shownHead: string } | null {
 			facts.headOid,
 		),
 	};
+}
+
+/**
+ * Whether the block's place is kept by its frame (CAR-594): on the
+ * Overview and Files changed, while the merge read is out and the
+ * overview's read says the block will likely show (PrOverview.mergeHint),
+ * or once it has said so while the session is still on its way. Never
+ * after the read failed (nothing then, never a frame for good), and the
+ * empty place only once it answered no. The Final Verdict keeps its
+ * GitHub line meanwhile.
+ */
+function useMergeSlot(page: MergePage): boolean {
+	const merge = useQuery(mergeQuery);
+	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+	if (page === "verdict" || merge.isError) return false;
+	if (merge.data) {
+		return merge.data.offer !== null && mergeBlockOn(page, merge.data.yours);
+	}
+	const hint = overview?.mergeHint;
+	return (
+		overview?.writes === "on" &&
+		hint?.offer != null &&
+		mergeBlockOn(page, hint.yours)
+	);
+}
+
+/** The block's frame while its read is out: its one row, to the pixel. */
+function MergeBlockLoading() {
+	return (
+		<section
+			aria-label="Merge"
+			aria-busy="true"
+			data-testid="merge-block-loading"
+			className="rounded-xl border border-line bg-surface"
+		>
+			<div className="flex items-center gap-2 px-2 py-1.5 sm:px-3">
+				<span className="-mx-2 flex h-10 w-10 shrink-0 items-center justify-center">
+					<Spinner label="Loading merge" size={16} />
+				</span>
+				<SkeletonBar className="w-32 max-w-[40%]" />
+				<div
+					aria-hidden
+					className="skeleton-sweep ml-auto h-10 w-28 shrink-0 rounded-md bg-overlay"
+				/>
+			</div>
+		</section>
+	);
 }
 
 /** Files changed's address (`/r/<id>/files`). */
