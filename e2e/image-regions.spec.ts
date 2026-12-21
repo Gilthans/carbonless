@@ -15,7 +15,7 @@ import {
 	tapHeight,
 } from "./files-ui";
 import { expect, type Pr, reloadClosed, test } from "./fixtures";
-import { GREEN, png, RED } from "./images";
+import { BLUE, GREEN, png, RED } from "./images";
 
 /*
  * Region comments on an image (CAR-165, spec "Later: region comments"):
@@ -297,7 +297,7 @@ test("the since view draws and shows region boxes too: a box drawn there posts o
 	const ps2 = p.moveHead({
 		message: "recolor again",
 		files: {},
-		binary: { [PNG]: png(200, 100, RED) },
+		binary: { [PNG]: png(200, 100, BLUE) },
 	});
 	p.editScenario((sc) => {
 		const graph = sc.prs[p.number]?.graphql;

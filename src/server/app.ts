@@ -1412,7 +1412,10 @@ export async function buildApp(
 								startCol: r.startCol ?? null,
 								endCol: r.endCol ?? null,
 							}
-						: {};
+						: // A box on an image (CAR-165), checked by newThreadProblem.
+							r.region
+							? { region: r.region }
+							: {};
 				// Started from an agent conversation: GitHub has the thread, so
 				// the conversation becomes its (a resend links nothing new),
 				// once its id is known (a just-posted one's after the answer,
