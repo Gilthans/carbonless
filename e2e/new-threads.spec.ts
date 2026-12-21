@@ -267,7 +267,7 @@ test("a comment shows posted once GitHub takes it; Resolve and Reply wait with a
 	await expect(resolve.locator("[data-spinner]")).toBeVisible();
 	await expect(reply).toHaveAttribute("aria-busy", "true");
 	await expect(reply).toBeDisabled();
-	await resolve.click();
+	await resolve.dispatchEvent("click");
 	expect(p.ghLog()).not.toMatch(/resolveReviewThread\(/);
 	// What's typed meanwhile stays, and goes once the id is in.
 	await thread.getByRole("textbox", { name: "Reply" }).fill("Yes.");

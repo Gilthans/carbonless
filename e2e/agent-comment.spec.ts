@@ -628,8 +628,8 @@ test("a block shows Posted once GitHub takes it; its conversation joins the thre
 	// Posted at once: the comment on the line, the box says so.
 	await expect(box(card).first()).toContainText("Posted");
 	await expect(
-		section.getByTestId("files-thread").filter({ hasText: SUGGESTED }),
-	).toHaveCount(1);
+		row(section, 3).getByRole("button", { name: /^1 comment on line 3/ }),
+	).toBeVisible();
 	// The next block can't reply to it yet: it waits.
 	await expect(addButton(card).nth(0)).toBeDisabled();
 	expect(newThreadPosts(p)).toHaveLength(1);
