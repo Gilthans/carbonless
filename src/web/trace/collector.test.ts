@@ -433,6 +433,28 @@ describe("Collector", () => {
 		expect(lcps(fg)).toMatchObject([{ startMs: ORIGIN, endMs: ORIGIN + 90 }]);
 	});
 
+	it("LCP: a page hidden before the bundle ran (the browser's visibility-state record), shown by then, sends no LCP after that hide; one never hidden keeps its own (CAR-592)", () => {
+		const lcps = (f: ReturnType<typeof fakeEnv>) =>
+			f.spans().filter((s) => s.name === "browser.lcp");
+		// Opened in the background, shown before the collector started: now
+		// visible, but the browser recorded the hide at 0.
+		const early = fakeEnv();
+		const b = new Collector({ ...early.env, firstHidden: () => 0 }, "/");
+		early.at(120_000);
+		b.lcp(120_010);
+		b.flush("final");
+		expect(lcps(early)).toEqual([]);
+		// The record says never hidden: hidden() isn't asked.
+		const never = fakeEnv();
+		never.hide(true);
+		const c = new Collector({ ...never.env, firstHidden: () => null }, "/");
+		c.lcp(80);
+		c.flush("final");
+		expect(lcps(never)).toMatchObject([
+			{ startMs: ORIGIN, endMs: ORIGIN + 80 },
+		]);
+	});
+
 	it("a page complete sends what waits at once, without waiting for the timer", () => {
 		const f = fakeEnv();
 		const c = new Collector(f.env, `/r/${REV}/verdict`);

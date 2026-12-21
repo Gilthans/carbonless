@@ -59,6 +59,13 @@ export interface TraceEnv {
 	setTimer(fn: () => void, ms: number): unknown;
 	/** Whether the page is hidden now (document.visibilityState). */
 	hidden(): boolean;
+	/**
+	 * When the page was first hidden since navigation started (ms since the
+	 * start: the first `hidden` visibility-state entry); null when it never
+	 * was, undefined where the browser doesn't say (then hidden() at the
+	 * collector's start stands in).
+	 */
+	firstHidden?(): number | null | undefined;
 }
 
 /** How often a batch goes out (ms) while spans wait. */
@@ -191,7 +198,15 @@ export class Collector {
 
 	constructor(env: TraceEnv, path: string) {
 		this.#env = env;
-		this.#firstHidden = env.hidden() ? 0 : Number.POSITIVE_INFINITY;
+		// Hidden before this bundle ran (a tab opened in the background, then
+		// shown) counts too: the browser's own record of it, where it keeps one.
+		const known = env.firstHidden?.();
+		this.#firstHidden =
+			known === undefined
+				? env.hidden()
+					? 0
+					: Number.POSITIVE_INFINITY
+				: (known ?? Number.POSITIVE_INFINITY);
 		this.traceId = env.randomHex(16);
 		this.rootId = env.randomHex(8);
 		this.#pageKey = path;
