@@ -562,7 +562,7 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 		expect(calls).toHaveLength(1);
 	});
 
-	it("never found as GitHub kept failing: asked a bounded number of times, then the stand-in leaves with why, nothing to post again (CAR-603)", async () => {
+	it("never found as GitHub kept failing: asked a bounded number of times, then the stand-in leaves with why, its text back under the same id (CAR-603)", async () => {
 		const w = setupPending();
 		await posted(w);
 		for (let i = 0; i < 40 && finds.length > i; i++) {
@@ -575,11 +575,39 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 		expect(finds).toHaveLength(asked);
 		expect(swaps).toEqual(["posted:c1 -> none"]);
 		expect(log.at(-1)).toBe("release none");
-		expect(drafts.get()).toEqual([]);
+		// Its text back under its own id: Retry looks first, never twice.
+		expect(drafts.newThread("c1")).toMatchObject({ text: "x" });
 		expect(w.state().threads.get("new:c1")?.refused[0]).toMatchObject({
 			action: "New comment",
 		});
 		expect(calls).toHaveLength(1);
+		w.retry("new:c1");
+		expect(calls[1]?.req).toMatchObject({ clientId: "c1", retry: true });
+	});
+
+	it("not found by its marker (GitHub's list lagging after a restart): never said deleted; its text back under the same id, so Retry goes as a retry that looks first (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.resolve(null);
+		await flush();
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		expect(drafts.newThread("c1")).toMatchObject({
+			text: "x",
+			create: { ...TARGET, agentThread: CONV, clientId: "c1" },
+		});
+		expect(drafts.newThread("c2")).toBeUndefined();
+		const refusal = w.state().threads.get("new:c1")?.refused[0];
+		expect(refusal?.error.message).toBe(
+			"Posted, but crb couldn't find it on GitHub yet",
+		);
+		w.retry("new:c1");
+		expect(calls).toHaveLength(2);
+		expect(calls[1]?.req).toMatchObject({
+			clientId: "c1",
+			retry: true,
+			body: "x",
+		});
 	});
 
 	it("a new thread carrying no conversation holds nothing", async () => {

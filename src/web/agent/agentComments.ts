@@ -790,10 +790,11 @@ export async function postAgentComment(
 					throw error;
 				}
 				if (!found) {
-					// Gone from GitHub before it was found: refused, the box back.
+					// Not found by its marker (GitHub's list may lag after a
+					// restart): in doubt, the press kept, so the next one is a
+					// retry that looks first (never posting it twice).
 					drop();
-					answered = false;
-					throw new ApiError(410, "GitHub no longer has this comment");
+					throw new Error("Posted, but crb couldn't find it on GitHub yet");
 				}
 				try {
 					replacePending(client, pendingId, found);

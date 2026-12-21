@@ -1432,11 +1432,13 @@ export class ThreadWrites {
 
 	/**
 	 * A just-posted thread couldn't be found (CAR-603): the stand-in
-	 * leaves and the page reads GitHub's threads again; why is listed
-	 * (RefusedWrites). Gone from GitHub (deleted before it was found):
-	 * its text is back as a new draft, to post again on the reviewer's
-	 * Retry. Else (crb refused, or GitHub kept not listing it) it's likely
-	 * on GitHub: nothing to send again.
+	 * leaves, why is listed (RefusedWrites), and its text is back in its
+	 * draft under the same client id, so Retry goes as a retry: the server
+	 * looks for it by its marker first (one GitHub lists by then is found,
+	 * never posted twice; one deleted meanwhile is posted again). GitHub
+	 * having said the thread is gone (`gone`, read by GitHub's id), the
+	 * text goes under a new client id instead: the same one would only
+	 * find that thread again.
 	 */
 	#unfound(
 		op: Extract<Op, { kind: "create" }>,
@@ -1451,7 +1453,7 @@ export class ThreadWrites {
 			// Showing it failed; the notice below says why all the same.
 		}
 		const code = error instanceof ApiError ? error.write?.code : undefined;
-		const gone = error === null || code === "gone";
+		const gone = code === "gone";
 		const {
 			clientId: _,
 			body,
@@ -1460,14 +1462,7 @@ export class ThreadWrites {
 			...target
 		} = sent.req;
 		const clientId = gone ? (this.#deps.newId ?? newClientId)() : op.clientId;
-		if (gone) {
-			this.#deps.drafts.setNew(
-				clientId,
-				target,
-				body,
-				sent.draft.create?.texts,
-			);
-		}
+		this.#deps.drafts.setNew(clientId, target, body, sent.draft.create?.texts);
 		const laneId = newThreadKey(clientId);
 		this.#refuse(laneId, this.#lane(laneId), {
 			key: "create",
@@ -1475,7 +1470,9 @@ export class ThreadWrites {
 			error: new Error(
 				gone
 					? "GitHub no longer has this comment"
-					: `Posted, but not found: ${asError(error).message}`,
+					: error === null
+						? "Posted, but crb couldn't find it on GitHub yet"
+						: `Posted, but crb couldn't find it on GitHub yet: ${asError(error).message}`,
 			),
 		});
 		this.#changed();

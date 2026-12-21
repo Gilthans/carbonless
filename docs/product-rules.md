@@ -718,9 +718,10 @@ GitHub's answer to the post (CAR-603); its thread's id comes from a read
 after it, about a second later. Until then Resolve, Reply and the agent
 handle show a spinner in place and a press waits; a conversation it
 carries joins the thread once the id is in (a reload meanwhile waits for
-it). Not found (deleted on GitHub meanwhile, or GitHub not listing it
-after the retries): the thread leaves the page and the refusal says why;
-deleted, its text is back as a draft.
+it). Not found (GitHub not listing it after the retries, or deleted
+meanwhile): the thread leaves the page, the refusal says why, and its
+text is back as a draft whose Retry looks for it on GitHub first (never
+posting it twice); one GitHub said is gone posts anew.
 **A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
 "A merged PR should still be viewable, with a big banner (like the merge
 one)"). Its review opens from Home (every row links to its review, never
