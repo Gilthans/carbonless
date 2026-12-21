@@ -873,9 +873,12 @@ describe("merging through the session (fake gh)", () => {
 			headOid: pr.head(),
 			method: "MERGE",
 		});
+		// A read of GitHub before the merge (the resolve's own re-reads may
+		// land among these calls too).
 		const made = calls().slice(from);
-		expect(isRead(made[0] ?? "")).toBe(true);
-		expect(made.findIndex(isMerge)).toBeGreaterThan(0);
+		const read = made.findIndex(isRead);
+		expect(read).toBeGreaterThanOrEqual(0);
+		expect(made.findIndex(isMerge)).toBeGreaterThan(read);
 	});
 
 	it("an older read landing after a newer one never replaces it (CAR-598)", async () => {
