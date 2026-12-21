@@ -353,7 +353,7 @@ export function splitPatch(patch: Buffer): Map<string, Buffer> {
  * must add up to the file's numstat counts (taken with the same diff
  * options and zero context), or this throws: a cluster can never go missing.
  */
-export function clustersFromSection(
+function clustersFromSection(
 	section: Buffer,
 	file: ChangedFile,
 	encoding?: TextEncoding,

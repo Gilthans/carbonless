@@ -2,31 +2,31 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createDiffFixture } from "../../../test/diff-fixture";
-import { createSeedRepo } from "../../../test/fixtures/score-diff/seed";
+import { createDiffFixture } from "../../../test/diff-fixture.js";
+import { createSeedRepo } from "../../../test/fixtures/score-diff/seed.js";
 import {
 	createGitFixture,
 	GIT_TEST_TIMEOUTS,
 	type GitFixture,
 	testGitEnv,
-} from "../../../test/git-fixture";
+} from "../../../test/git-fixture.js";
 import {
 	legacyBuildAllClusters,
 	legacyListChangedFiles,
-} from "../../../test/legacy-diff";
+	legacyU0Patch,
+} from "../../../test/legacy-diff.js";
 import {
 	createMethodologyRepo,
 	METHODOLOGIES,
-} from "../../../test/methodology-fixture";
+} from "../../../test/methodology-fixture.js";
 import {
 	REINDENT_NEW,
 	REINDENT_OLD,
 	WRAP_NEW,
 	WRAP_OLD,
-} from "../../../test/whitespace-fixture";
-import { runGitBuffer } from "../git";
-import { comparisonClusters } from "./clusters";
-import { DIFF_ARGS, diffComparison, parseComparison } from "./files";
+} from "../../../test/whitespace-fixture.js";
+import { comparisonClusters } from "./clusters.js";
+import { diffComparison, parseComparison } from "./files.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS. The matrix's repos take a while.
 vi.setConfig({ ...GIT_TEST_TIMEOUTS, testTimeout: 120_000 });
@@ -61,14 +61,7 @@ async function expectSame(
 		[],
 		paths,
 	);
-	const patch = await runGitBuffer(repo, [
-		...DIFF_ARGS,
-		"-U0",
-		base,
-		head,
-		"--",
-		...paths,
-	]);
+	const patch = await legacyU0Patch(repo, base, head, paths);
 	const now = await diffComparison(repo, base, head, paths);
 	expect(now.files, label).toStrictEqual(files);
 	expect(now.patch.equals(patch), `${label}: patch bytes`).toBe(true);
