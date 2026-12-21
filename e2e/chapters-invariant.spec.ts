@@ -2012,7 +2012,9 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 	isMobile,
 }) => {
 	test.skip(isMobile, "the walk doesn't depend on width");
-	test.slow();
+	// About ten pages opened and read: 1.1 to 1.6 minutes on the loaded
+	// devbox (three at once), over test.slow()'s 90 s; as the since walk.
+	test.setTimeout(240_000);
 	const seed = Number(process.env.CRB_WALK_SEED ?? Date.now() % 2 ** 31);
 	test.info().annotations.push({ type: "seed", description: String(seed) });
 	const random = seeded(seed);
