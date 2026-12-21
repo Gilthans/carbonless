@@ -83,7 +83,7 @@ export interface MergeMessage {
  * - null: nothing (closed, a draft, conflicting, blocked, behind, no
  *   permission, as of a cutoff, or GitHub couldn't be read).
  */
-type MergeOffer = "merge" | "enqueue" | "queued" | "delete-branch";
+export type MergeOffer = "merge" | "enqueue" | "queued" | "delete-branch";
 
 export interface MergeFacts {
 	offer: MergeOffer | null;

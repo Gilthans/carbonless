@@ -1,5 +1,6 @@
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
+import type { MergeOffer } from "./merge.js";
 import type { SincePiece } from "./pieces.js";
 import type { DroppedMark } from "./preset/file.js";
 import type { MovedInfo } from "./rereview/moves.js";
@@ -523,6 +524,14 @@ export interface PrOverview {
 	}[];
 	/** As-of mode: the cutoff everything here is filtered to. */
 	asOf?: string;
+	/**
+	 * What the merge block will likely offer (CAR-594): GitHub's merge facts
+	 * as this read saw them (merge.ts mergeFactsOf, the viewer's choices
+	 * aside), so the page keeps the block's place until `/merge` answers.
+	 * Only a guess for its place: what the block shows is `/merge`'s.
+	 * Absent as of a cutoff.
+	 */
+	mergeHint?: { offer: MergeOffer | null; yours: boolean };
 	/**
 	 * "on", or why this session can't write to GitHub: an as-of view, or
 	 * `--viewer` someone other than the gh login.

@@ -57,6 +57,40 @@ function mergeStateOf(s, pr, fallback) {
 	return open ? "BLOCKED" : (pr.view?.mergeStateStatus ?? fallback);
 }
 
+/**
+ * The merge facts both reads take from the scenario (`mergeRepo` and the
+ * PR's view): the merge read's (PrMergeFacts) and the overview's light
+ * copy of them (gh.ts MERGE_HINT_REPO, MERGE_HINT_PR).
+ */
+function mergeFactsOfPr(s, pr, n) {
+	const v = pr.view ?? {};
+	const r = s.mergeRepo ?? {};
+	const state = v.state ?? "OPEN";
+	return {
+		repo: {
+			mergeCommitAllowed: r.mergeCommitAllowed ?? true,
+			squashMergeAllowed: r.squashMergeAllowed ?? true,
+			rebaseMergeAllowed: r.rebaseMergeAllowed ?? true,
+			viewerDefaultMergeMethod: r.viewerDefaultMergeMethod ?? "MERGE",
+			viewerPermission: r.viewerPermission ?? "WRITE",
+		},
+		pr: {
+			state,
+			isDraft: v.isDraft ?? false,
+			mergeable: v.mergeable ?? "UNKNOWN",
+			mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
+			headRefOid: v.headRefOid,
+			isMergeQueueEnabled: r.mergeQueue === true,
+			isInMergeQueue: v.isInMergeQueue === true,
+			viewerCanDeleteHeadRef:
+				state === "MERGED" && !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
+			headRef: v.headDeleted ? null : { id: `REF_fake_${n}` },
+			viewerDidAuthor: (v.author?.login ?? "").toLowerCase() === s.user.login.toLowerCase(),
+			reviewDecision: v.reviewDecision ?? null,
+		},
+	};
+}
+
 export async function fakeGh(io) {
 	try {
 		await call(io);
@@ -1708,7 +1742,12 @@ async function call(io) {
 					headRefName: v.headRefName ?? "",
 					mergeable: v.mergeable ?? "UNKNOWN",
 				};
-				const pull = Object.fromEntries(Object.entries(fieldsOfPr).filter(([k]) => asked(k)));
+				// The merge block's hint (not as of a cutoff): its facts as the
+				// merge read's, only those asked.
+				const merge = mergeFactsOfPr(s, pr, Number(f.number));
+				const pull = Object.fromEntries(
+					Object.entries({ ...merge.pr, ...fieldsOfPr }).filter(([k]) => asked(k)),
+				);
 				Object.assign(pull, {
 					reviewRequests: {
 						nodes: (v.reviewRequests ?? []).map(({ asCodeOwner, ...r }) => ({ requestedReviewer: r })),
@@ -1719,6 +1758,11 @@ async function call(io) {
 					reviewsLast: endOf(reviews.map(withId("reviewsLast", "PRR")), "last"),
 				});
 				const repository = { pullRequest: pull };
+				// The repository's own fields, when asked (before pullRequest).
+				const repoOwn = q.slice(q.indexOf("repository("), q.indexOf("pullRequest(number"));
+				for (const [k, value] of Object.entries(merge.repo)) {
+					if (new RegExp(`\\b${k}\\b`).test(repoOwn)) repository[k] = value;
+				}
 				if (f.oid) {
 					// Else the head of a PR: its statusCheckRollup.
 					const headOf = Object.values(s.prs).find((p) => p.view?.headRefOid === f.oid);
@@ -1745,34 +1789,20 @@ async function call(io) {
 				const n = Number(f.number);
 				const title = v.title ?? "";
 				const head = v.headRefName ?? "feature";
-				const state = v.state ?? "OPEN";
 				const deleteOnMerge = r.deleteBranchOnMerge === true;
+				const facts = mergeFactsOfPr(s, pr, n);
 				print({
 					data: {
 						repository: {
-							mergeCommitAllowed: r.mergeCommitAllowed ?? true,
-							squashMergeAllowed: r.squashMergeAllowed ?? true,
-							rebaseMergeAllowed: r.rebaseMergeAllowed ?? true,
-							viewerDefaultMergeMethod: r.viewerDefaultMergeMethod ?? "MERGE",
-							viewerPermission: r.viewerPermission ?? "WRITE",
+							...facts.repo,
 							deleteBranchOnMerge: deleteOnMerge,
 							pullRequest: {
 								id: `PR_fake_${n}`,
-								state,
-								isDraft: v.isDraft ?? false,
-								mergeable: v.mergeable ?? "UNKNOWN",
-								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
-								headRefOid: v.headRefOid,
-								isMergeQueueEnabled: r.mergeQueue === true,
-								isInMergeQueue: v.isInMergeQueue === true,
+								...facts.pr,
 								mergeQueueEntry: v.isInMergeQueue
 									? { position: v.queuePosition ?? 1, state: "QUEUED" }
 									: null,
-								viewerCanDeleteHeadRef:
-									state === "MERGED" && !v.headDeleted && (r.viewerPermission ?? "WRITE") !== "READ",
 								headRef: v.headDeleted ? null : { id: `REF_fake_${n}`, name: head },
-								viewerDidAuthor: (v.author?.login ?? "").toLowerCase() === s.user.login.toLowerCase(),
-								reviewDecision: v.reviewDecision ?? null,
 								headChecks: {
 									nodes: [
 										{
