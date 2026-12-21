@@ -844,6 +844,100 @@ describe("merging through the session (fake gh)", () => {
 		expect(made.findIndex(isRead)).toBeGreaterThanOrEqual(0);
 	});
 
+	it("a read that started before a resolve landed is never the one a merge goes on (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		const sc = stored();
+		const thread = { ...reviewThread({ isResolved: false }), id: "RT_598" };
+		pr.scenario({
+			...sc,
+			prs: {
+				12: {
+					...(sc.prs[12] as NonNullable<Scenario["prs"][string]>),
+					graphql: { reviewThreads: [thread] },
+				},
+			},
+			hold: ["mergeFacts"],
+		});
+		const before = calls().filter(isRead).length;
+		// A poll's read is out at GitHub when the resolve lands.
+		const early = session.mergeFacts();
+		await vi.waitFor(() =>
+			expect(calls().filter(isRead)).toHaveLength(before + 1),
+		);
+		await session.setThreadResolved("RT_598", true);
+		release(path, "mergeFacts");
+		expect((await early).offer).toBe("merge");
+		const from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		const made = calls().slice(from);
+		expect(isRead(made[0] ?? "")).toBe(true);
+		expect(made.findIndex(isMerge)).toBeGreaterThan(0);
+	});
+
+	it("an older read landing after a newer one never replaces it (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		// A poll reads while GitHub still says blocked, and is held there.
+		ready({}, { mergeStateStatus: "BLOCKED" });
+		pr.scenario({ ...stored(), hold: ["mergeFacts"] });
+		const before = calls().filter(isRead).length;
+		const poll = session.mergeFacts();
+		await vi.waitFor(() =>
+			expect(calls().filter(isRead)).toHaveLength(before + 1),
+		);
+		// GitHub would merge now: the first click's check reads it and lands first.
+		pr.scenario({
+			...stored(),
+			prs: {
+				12: {
+					...(stored().prs[12] as NonNullable<Scenario["prs"][string]>),
+					view: { ...stored().prs[12]?.view, mergeStateStatus: "CLEAN" },
+				},
+			},
+		});
+		letThrough(path, "mergeFacts");
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		release(path, "mergeFacts");
+		expect((await poll).offer).toBeNull();
+		// The merge goes on the newer read: no read first.
+		const from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(isMerge(calls()[from] ?? "")).toBe(true);
+	});
+
+	it("after a merge that may have landed, the next ask never joins a read from before it (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		pr.scenario({
+			...stored(),
+			hold: ["mergeFacts"],
+			failNext: { op: "merge", status: 502 },
+		});
+		const reads = () => calls().filter(isRead).length;
+		const before = reads();
+		// A poll's read is out at GitHub, from before the merge.
+		const early = session.mergeFacts();
+		await vi.waitFor(() => expect(reads()).toBe(before + 1));
+		const err = await session
+			.merge({ action: "merge", headOid: pr.head(), method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(WriteRefusedError);
+		// The page's ask after the failure reads GitHub anew.
+		letThrough(path, "mergeFacts");
+		await session.mergeFacts();
+		expect(reads()).toBe(before + 2);
+		release(path, "mergeFacts");
+		await early;
+	});
+
 	it("offers and writes nothing viewing as someone else (no write is theirs)", async () => {
 		const past = await Session.open(pr.arg, process.cwd(), () => {}, {
 			viewer: "someone-else",

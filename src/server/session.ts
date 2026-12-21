@@ -3862,8 +3862,13 @@ export class Session {
 		const known =
 			ids?.pr && read && !facts.error ? { facts, ids, read, at } : null;
 		// Only a read that started after the last merge-affecting write
-		// counts as what GitHub says now.
-		if (known && generation === this.#mergeGeneration) {
+		// counts as what GitHub says now, and never over one that started
+		// after it (a poll landing after the first click's check).
+		if (
+			known &&
+			generation === this.#mergeGeneration &&
+			(this.#mergeKnown === null || this.#mergeKnown.at <= at)
+		) {
 			this.#mergeKnown = known;
 		}
 		return { facts, known };
@@ -3991,9 +3996,11 @@ export class Session {
 						break;
 				}
 			} finally {
-				// Refused (the head moved, …) or landed: the next merge reads
-				// GitHub first.
+				// Refused (the head moved, …), landed or maybe landed: the next
+				// merge reads GitHub first, and the next ask never joins a read
+				// that started before the write.
 				this.#forgetMergeRead();
+				this.#mergeRead = null;
 			}
 			this.#verdictRead = null;
 			// What GitHub says now: merged, queued, or the branch gone.
