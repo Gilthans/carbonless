@@ -144,7 +144,7 @@ function clockOf(v: unknown): ClockPair | undefined {
  * file, already on the wall clock), then onto ours by `here`, this
  * process's pair taken now.
  */
-export function onOurClock<
+function onOurClock<
 	T extends { steps: TimedStep[]; exitMs?: number; clock?: ClockPair },
 >(t: T, here: ClockPair): T {
 	const theirs = t.clock ?? { monoMs: 0, wallMs: 0 };
@@ -162,7 +162,7 @@ export function onOurClock<
 }
 
 /** This process's span clock and the wall clock, now. */
-export const ourClock = (): ClockPair => ({
+const ourClock = (): ClockPair => ({
 	monoMs: tracer().now(),
 	wallMs: Date.now(),
 });
