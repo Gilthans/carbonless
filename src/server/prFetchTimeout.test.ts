@@ -13,6 +13,7 @@ import {
 import { closeCatFiles } from "./catFile";
 import {
 	clonePath,
+	ensureCommit,
 	FetchStallError,
 	fetchPr,
 	forgetFetchHistory,
@@ -331,6 +332,41 @@ describe("a PR fetch GitHub stalls on", () => {
 		await settled(fetch);
 		expect(fetch.error).not.toBeNull();
 		expect(fetch.error).not.toBeInstanceOf(FetchStallError);
+		await cleanedUp([stall]);
+	});
+
+	it("the repo lock's waiters wait for a fetch that keeps making progress, past the lock's old 120 s, until it ends (CAR-596)", async () => {
+		// Date too: the lock's wait reads it.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const fetch = watch(fetchPr(clone, meta(1, head)));
+		await connected(1);
+		const [stall = 0] = stalls();
+		const waiter = watch(withRepoLock(clone, async () => "got it"));
+		// A commit the clone lacks: its fetch waits for the lock too.
+		const commit = watch(ensureCommit(clone, "f".repeat(40)));
+		// 8 steps of 25 s, a progress update after each: 200 s in all.
+		for (let step = 0; step < 8; step++) {
+			const before = stallWatchCount();
+			vi.advanceTimersByTime(25_000);
+			for (const socket of sockets) socket.write("t");
+			await vi.waitFor(
+				() => expect(stallWatchCount()).toBeGreaterThan(before),
+				{ timeout: 5000 },
+			);
+		}
+		expect(fetch.done).toBe(false);
+		expect(waiter.done).toBe(false);
+		expect(commit.done).toBe(false);
+		// GitHub stops, and answers the retry: the fetch ends, the waiters go on.
+		git(clone, "remote", "set-url", "origin", origin.path);
+		stallWindow();
+		await settled(fetch);
+		expect(fetch.error).toBeNull();
+		await settled(waiter);
+		expect(waiter.error).toBeNull();
+		await settled(commit);
+		expect(commit.error).toBeNull();
+		expect(stalls()).toHaveLength(1);
 		await cleanedUp([stall]);
 	});
 

@@ -21,6 +21,7 @@ import type { PrMeta } from "./gh.js";
 import { GhStalledError, runGh } from "./gh.js";
 import type { GitResult } from "./git.js";
 import { GitError, inheritedEnv, runGit, runGitFull } from "./git.js";
+import { AFTER_TRANSFER_STALL_MS } from "./gitStderr.js";
 import { cacheDir } from "./paths.js";
 import { errorLine } from "./scrub.js";
 import { type SpanContext, tracer } from "./trace.js";
@@ -64,8 +65,19 @@ const GITHUB_NAME = /^[A-Za-z0-9._-]+$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface LockOptions {
-	/** How long to wait for another holder before giving up. */
+	/**
+	 * How long to wait for another holder before giving up. A holder in
+	 * this process while its stall-watched git or gh runs (followed)
+	 * doesn't count against it: the wait goes on while that process does,
+	 * and gets this long again from its end (CAR-596).
+	 */
 	timeoutMs?: number;
+	/**
+	 * Fails with a seen holder's clone failure (cloneFailed) rather than
+	 * cloning again under the lock (CAR-596): a second open of a repo
+	 * whose first clone GitHub stalled on twice, or gh couldn't make.
+	 */
+	adoptCloneFailure?: boolean;
 	/** A lock whose mtime is older than this belongs to a hung or dead holder. */
 	staleMs?: number;
 	/** How often the holder refreshes the lock's mtime. */
@@ -145,6 +157,47 @@ async function removeIfUnchanged(lock: string, content: string) {
 /** This process's holder of each repo lock: what a waiter shows. */
 const lockHolders = new Map<string, Activity>();
 
+/** This process's hold of a repo lock, as its waiters see it (CAR-596). */
+interface RepoHold {
+	/** The lock's content while it is this hold's. */
+	content: string;
+	/** Its stall-watched gits and gh clones running now (followed). */
+	watched: number;
+	/** Its clone's failure, for the waiters that adopt it (cloneFailed). */
+	cloneFailure: Error | null;
+}
+
+/** This process's holds, by repo. */
+const repoHolds = new Map<string, RepoHold>();
+
+/**
+ * Runs `run`, one stall-watched git or gh (CAR-447: a first clone, an
+ * init-only repo's fill, a PR fetch) under `path`'s lock this process
+ * holds, as followed work: the lock's waiters wait while it runs,
+ * however long, since its watch kills it once it goes silent. Only the
+ * watched process: a local step around it (a config read, a cat-file,
+ * an rm) that hangs still ends a waiter's wait at its timeoutMs.
+ */
+export async function followed<T>(
+	path: string,
+	run: () => Promise<T>,
+): Promise<T> {
+	const hold = repoHolds.get(path);
+	if (!hold) return run();
+	hold.watched++;
+	try {
+		return await run();
+	} finally {
+		hold.watched--;
+	}
+}
+
+/** Notes that the clone under `path`'s lock failed (adoptCloneFailure). */
+function cloneFailed(path: string, error: Error): void {
+	const hold = repoHolds.get(path);
+	if (hold) hold.cloneFailure ??= error;
+}
+
 /** The holders that give way to a waiter (LockOptions.onWaiter), by repo. */
 const yielders = new Map<string, () => void>();
 
@@ -173,10 +226,14 @@ export async function withRepoLock<T>(
 		...LOCK_DEFAULTS,
 		...options,
 	};
+	const adopt = options.adoptCloneFailure ?? false;
 	const lock = `${path}.lock`;
 	const mine = `${hostname()} ${process.pid} ${randomUUID()}\n`;
 	await mkdir(dirname(lock), { recursive: true });
-	const deadline = Date.now() + timeoutMs;
+	let deadline = Date.now() + timeoutMs;
+	// This process's holds it waited behind: one whose clone failed, an
+	// adopting waiter fails so too.
+	const seen = new Set<RepoHold>();
 	// Waiting for another holder: what it does now, when it is this
 	// process's (activity.ts); another crb's reads as the lock's wait.
 	let endWait: (() => void) | null = null;
@@ -184,6 +241,9 @@ export async function withRepoLock<T>(
 	let refusals = 0;
 	try {
 		for (;;) {
+			if (adopt) {
+				for (const hold of seen) if (hold.cloneFailure) throw hold.cloneFailure;
+			}
 			const created = await tryCreate(lock, mine);
 			if (created === true) break;
 			refusals = created === false ? 0 : refusals + 1;
@@ -212,6 +272,16 @@ export async function withRepoLock<T>(
 				await removeIfUnchanged(lock, content);
 				continue;
 			}
+			// This process's hold, while the lock is still its own (not
+			// removed as stale, nor taken by another crb since): while its
+			// stall-watched git or gh runs, which that watch kills once it
+			// goes silent, the wait follows it rather than a clock. Any
+			// other holder, or a lock that's no longer the hold's, is timed.
+			const hold = repoHolds.get(path);
+			if (hold && content === hold.content) {
+				seen.add(hold);
+				if (hold.watched > 0) deadline = Date.now() + timeoutMs;
+			}
 			if (Date.now() >= deadline) {
 				// Refused at the deadline: said as such, not as a lock to
 				// delete (maintenance, which never waits, reads it as busy).
@@ -236,6 +306,8 @@ export async function withRepoLock<T>(
 	// waits on it, so it shows it too.
 	const holder = new Activity();
 	lockHolders.set(path, holder);
+	const hold: RepoHold = { content: mine, watched: 0, cloneFailure: null };
+	repoHolds.set(path, hold);
 	lockUsed.set(path, Date.now());
 	const { onWaiter } = options;
 	if (onWaiter) yielders.set(path, onWaiter);
@@ -250,6 +322,7 @@ export async function withRepoLock<T>(
 		return await waitOn(runIn(holder, fn), () => holder);
 	} finally {
 		if (lockHolders.get(path) === holder) lockHolders.delete(path);
+		if (repoHolds.get(path) === hold) repoHolds.delete(path);
 		if (onWaiter && yielders.get(path) === onWaiter) yielders.delete(path);
 		lockUsed.set(path, Date.now());
 		clearInterval(heartbeat);
@@ -355,30 +428,36 @@ export async function ensureClone(
 	// Checked already: no lock, so an open never waits behind another's
 	// fetch here (CAR-416).
 	if (checkedClones.has(path) && (await exists(path))) return path;
-	await withRepoLock(path, async () => {
-		if (await exists(path)) {
-			// Clones made before auto gc was turned off.
-			await disableAutoGc(path);
-			if (await isInitOnly(path)) {
-				await asCloning(owner, repo, async () => {
-					onClone();
-					await fillInitOnly(owner, repo, path);
-				});
+	await withRepoLock(
+		path,
+		async () => {
+			if (await exists(path)) {
+				// Clones made before auto gc was turned off.
+				await disableAutoGc(path);
+				if (await isInitOnly(path)) {
+					await asCloning(owner, repo, async () => {
+						onClone();
+						await fillInitOnly(owner, repo, path);
+					});
+				}
+				checkedClones.add(path);
+				return;
 			}
-			checkedClones.add(path);
-			return;
-		}
-		// Clone next to the target and rename on success, so a crash mid-clone
-		// never leaves something at `path` that looks like a complete clone.
-		await asCloning(owner, repo, async () => {
-			onClone();
-			await cloneAside(owner, repo, path, async (partial) => {
-				await disableAutoGc(partial);
-				await rename(partial, path);
+			// Clone next to the target and rename on success, so a crash mid-clone
+			// never leaves something at `path` that looks like a complete clone.
+			await asCloning(owner, repo, async () => {
+				onClone();
+				await cloneAside(owner, repo, path, async (partial) => {
+					await disableAutoGc(partial);
+					await rename(partial, path);
+				});
 			});
-		});
-		checkedClones.add(path);
-	});
+			checkedClones.add(path);
+		},
+		// Another open's clone of it failed (GitHub stalled on it twice, a
+		// repo gh can't see): this one fails so too, not cloning again.
+		{ adoptCloneFailure: true },
+	);
 	return path;
 }
 
@@ -471,27 +550,30 @@ async function cloneAside(
 		await rm(partial, { recursive: true, force: true });
 		const noUpstream = ghHasNoUpstream ? ["--no-upstream"] : [];
 		try {
-			await runGh(
-				[
-					"repo",
-					"clone",
-					`${owner}/${repo}`,
-					partial,
-					...noUpstream,
-					// `--progress`, not `--quiet`: its updates are the stall watch's.
-					"--",
-					"--bare",
-					"--progress",
-				],
-				{
-					cwd: dirname(path),
-					// gh runs git; GIT_DIR and friends must not redirect the clone.
-					env: inheritedEnv(),
-					// A first clone of a big repo can take long: no total limit.
-					timeoutMs: 0,
-					stallMs: PR_FETCH_STALL_MS,
-					what: `${owner}/${repo}`,
-				},
+			// The lock's waiters (a second open of the repo) follow it.
+			await followed(path, () =>
+				runGh(
+					[
+						"repo",
+						"clone",
+						`${owner}/${repo}`,
+						partial,
+						...noUpstream,
+						// `--progress`, not `--quiet`: its updates are the stall watch's.
+						"--",
+						"--bare",
+						"--progress",
+					],
+					{
+						cwd: dirname(path),
+						// gh runs git; GIT_DIR and friends must not redirect the clone.
+						env: inheritedEnv(),
+						// A first clone of a big repo can take long: no total limit.
+						timeoutMs: 0,
+						stallMs: PR_FETCH_STALL_MS,
+						what: `${owner}/${repo}`,
+					},
+				),
 			);
 		} catch (error) {
 			// A gh before 2.88 has no --no-upstream: as before, without it.
@@ -503,14 +585,20 @@ async function cloneAside(
 		}
 	};
 	try {
-		await clone().catch((error) => {
-			if (!(error instanceof GhStalledError)) throw error;
-			return clone().catch((again) => {
-				throw again instanceof GhStalledError
-					? new FetchStallError("the repo")
-					: again;
+		await clone()
+			.catch((error) => {
+				if (!(error instanceof GhStalledError)) throw error;
+				return clone().catch((again) => {
+					throw again instanceof GhStalledError
+						? new FetchStallError("the repo")
+						: again;
+				});
+			})
+			.catch((error: Error) => {
+				// A second open waiting for it fails so too (CAR-596).
+				cloneFailed(path, error);
+				throw error;
 			});
-		});
 		await use(partial);
 	} finally {
 		await rm(partial, { recursive: true, force: true });
@@ -535,14 +623,23 @@ const NO_UPSTREAM_UNKNOWN = /unknown flag: --no-upstream/;
  */
 async function fillInitOnly(owner: string, repo: string, path: string) {
 	await cloneAside(owner, repo, path, async (partial) => {
-		await runGit(path, [
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			partial,
-			"+refs/heads/*:refs/heads/*",
-			"+refs/tags/*:refs/tags/*",
-		]);
+		// Local, so never GitHub's stall: watched with the window git's own
+		// work gets (AFTER_TRANSFER_STALL_MS), which a second open waiting
+		// for the repo follows (CAR-596), as it does the clone before it.
+		await followed(path, () =>
+			runGitFull(
+				path,
+				[
+					"fetch",
+					"--progress",
+					"--no-tags",
+					partial,
+					"+refs/heads/*:refs/heads/*",
+					"+refs/tags/*:refs/tags/*",
+				],
+				{ stallMs: AFTER_TRANSFER_STALL_MS, waitForExit: true },
+			),
+		);
 		const head = (
 			await runGit(partial, ["symbolic-ref", "HEAD"], { allowFailure: true })
 		).trim();
@@ -676,15 +773,20 @@ async function fetchOrigin(
 	].map((t) => `--negotiation-tip=${t}`);
 	const quiet = await noFetchHead(path);
 	const run = async (env: Record<string, string>) => {
-		const result = await runGitFull(
-			path,
-			[...fetchArgs, ...quiet, ...negotiation, "origin", ...refspecs],
-			{
-				env: { GIT_TERMINAL_PROMPT: "0", ...env },
-				allowFailure: true,
-				...runOpts,
-			},
-		);
+		const fetch = () =>
+			runGitFull(
+				path,
+				[...fetchArgs, ...quiet, ...negotiation, "origin", ...refspecs],
+				{
+					env: { GIT_TERMINAL_PROMPT: "0", ...env },
+					allowFailure: true,
+					...runOpts,
+				},
+			);
+		// Stall-watched: the repo lock's waiters follow it (CAR-596).
+		const result = await (opts.stallMs === undefined
+			? fetch()
+			: followed(path, fetch));
 		// A tip that matches nothing yet (no refs/remotes in a fresh clone,
 		// a review without patch sets) is only a warning: never the error.
 		return { ...result, stderr: result.stderr.replace(TIP_WARNING, "") };
