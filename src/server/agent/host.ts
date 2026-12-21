@@ -1103,7 +1103,12 @@ export class AgentHost {
 	 * chapters write lands on the head the reviewer is on. A start moves
 	 * `layoutRev`, as a chapters write that started one does, so open
 	 * pages read the patch sets again. A refused start sends the
-	 * question all the same.
+	 * question all the same. A store write that fails after it (the open's
+	 * 409 when the review conversation exists, a lost ref race) leaves the
+	 * patch set started: harmless to coverage (a start carries marks as a
+	 * first mark does), and `layoutRev` has already moved, so open pages
+	 * learn of it. Kept first so the agent is never handed the question
+	 * before the patch set it is about.
 	 */
 	async #startAsked(ask: ChaptersAsk | undefined): Promise<void> {
 		if (!ask || !this.session?.startPatchset) return;

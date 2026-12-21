@@ -747,9 +747,11 @@ export class Session {
 	/**
 	 * Starts the snapshot `revision`'s patch set when it is none yet, as a
 	 * chapters write does (#startChapters): a chapters ask was sent
-	 * (CAR-539, design call 10). True when this call started it. Never
-	 * throws: a refusal (an earlier review, no chapters here, a revision
-	 * the review has moved off) starts nothing.
+	 * (CAR-539, design call 10). True when this call started it, or when
+	 * it threw after its start landed (a race #writeOn adopts): either way
+	 * the review has a patch set open pages must learn of. Never throws: a
+	 * refusal (an earlier review, no chapters here, a revision the review
+	 * has moved off) starts nothing.
 	 */
 	async startPatchset(revision: string): Promise<boolean> {
 		if (!this.#chapters) return false;
@@ -764,7 +766,14 @@ export class Session {
 					`crb: a chapters ask's patch set wasn't started: ${(error as Error).message}`,
 				);
 			}
-			return false;
+			// The start may have landed before the throw: then it is one.
+			try {
+				return (await this.#progress()).patchsets.some(
+					(p) => p.revision === revision,
+				);
+			} catch {
+				return false;
+			}
 		}
 	}
 

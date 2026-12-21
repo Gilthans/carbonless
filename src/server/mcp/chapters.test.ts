@@ -824,6 +824,43 @@ describe("/mcp chapters tools (CAR-536)", () => {
 			expect((await status()).layoutRev).toBe("1");
 		});
 
+		it("a send that fails after its start (the review conversation exists: 409) leaves the patch set started, and open pages learn of it by layoutRev", async () => {
+			const first = await ask("Hello", {});
+			expect(first.statusCode, first.body).toBe(200);
+			const res = await ask(
+				"Split this PR into chapters.",
+				{ chaptersAsk: { revision: await revision() } },
+				"q2",
+			);
+			expect(res.statusCode, res.body).toBe(409);
+			expect(await patchset()).toBe(1);
+			expect((await status()).layoutRev).toBe("1");
+		});
+
+		it("a start that lands and then throws (a lost race) still tells open pages by layoutRev; the send goes", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const s = await session();
+			const reviews = (
+				s as unknown as {
+					reviews: { ensurePatchset: (...args: unknown[]) => Promise<unknown> };
+				}
+			).reviews;
+			const real = reviews.ensurePatchset.bind(reviews);
+			vi.spyOn(reviews, "ensurePatchset").mockImplementationOnce(
+				async (...args: unknown[]) => {
+					await real(...args);
+					throw new Error("lost a race");
+				},
+			);
+			const res = await ask("Split this PR into chapters.", {
+				chaptersAsk: { revision: await revision() },
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			expect(await patchset()).toBe(1);
+			expect((await status()).layoutRev).toBe("1");
+			expect(warn).toHaveBeenCalledWith(expect.stringMatching(/lost a race/));
+		});
+
 		it("a plain question starts nothing", async () => {
 			const start = vi.spyOn(await session(), "startPatchset");
 			const res = await ask("Split this PR into chapters.", {});
