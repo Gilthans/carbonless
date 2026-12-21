@@ -75,6 +75,7 @@ import {
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
+	type AgentSinceFile,
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
@@ -786,6 +787,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			sinceFile: (view) => this.agentSinceFile(view),
 			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
 			thread: async (id, maxAgeMs) => {
@@ -2581,6 +2583,62 @@ export class Session {
 			interdiff: interdiff.answer.interdiff,
 			files,
 			hunks: async (index) => interdiff.changed(index),
+		};
+	}
+
+	/**
+	 * The since view a question was asked in (its target and earlier patch
+	 * set), for the agent's hunk (CAR-590): the commits and merge bases the
+	 * anchor is placed by, and one file's since hunks, the page's
+	 * (#interdiffOf's `changed`, as `diff` reads them), computed for that
+	 * file only. Nothing is written. Throws when it can't be served.
+	 */
+	async agentSinceFile(view: {
+		target: AgentViewTarget;
+		since: number;
+	}): Promise<AgentSinceFile> {
+		const { target, since } = await this.#agentComparison({ view });
+		if (since === null) throw new Error("not a since view");
+		const interdiff = await this.#interdiffOf(since.number, target.revision);
+		const answered = interdiff.answer.files;
+		const indexOf = (path: string, on: "head" | "earlier"): number | null => {
+			if (on === "head") {
+				return (
+					target.files.find((f) => f.path === path)?.index ??
+					answered.find((f) => f.path === path)?.index ??
+					null
+				);
+			}
+			// Its path at the earlier patch set: the interdiff's old path, else its own.
+			const indexes = new Set([
+				...target.files.map((f) => f.index),
+				...answered.map((f) => f.index),
+			]);
+			const pathOf = new Map([
+				...answered.map((f) => [f.index, f.path] as const),
+				...target.files.map((f) => [f.index, f.path] as const),
+			]);
+			for (const index of [...indexes].sort((a, b) => a - b)) {
+				let oldPath: string | undefined;
+				try {
+					oldPath = interdiff.facts(index).oldPath;
+				} catch {
+					continue;
+				}
+				if ((oldPath ?? pathOf.get(index)) === path) return index;
+			}
+			return null;
+		};
+		return {
+			head: target.head,
+			base: since.head,
+			mergeBase: target.base,
+			sinceMergeBase: since.mergeBase,
+			interdiff: interdiff.answer.interdiff,
+			hunks: async (path, on) => {
+				const index = indexOf(path, on);
+				return index === null ? null : interdiff.changed(index);
+			},
 		};
 	}
 

@@ -122,6 +122,7 @@ import {
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
+	type AgentSinceFile,
 	type AtHead,
 	analyse,
 	atHead,
@@ -138,6 +139,7 @@ import {
 	AgentRunner,
 	type RunnerFacts,
 	type SelfMcp,
+	type SinceHunk,
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
@@ -2960,9 +2962,15 @@ async function sessionSpanTurn(
 	const a = thread.anchor as AgentSpanAnchor;
 	const { patchsets } = facts.views();
 	const opened = anchorOpened(thread);
+	// The anchor with its LEFT end, if any, as its side: a range from a
+	// removed line to an added one has LEFT lines too (CAR-590).
+	const leftish =
+		a.subject === "line" && a.startSide === "LEFT"
+			? { ...a, side: "LEFT" as const }
+			: a;
 	// A head no patch set has: its own merge base (CAR-315).
 	const { heads, errors } = await headBases(
-		[{ anchor: a, opened }],
+		[{ anchor: leftish, opened }],
 		review,
 		patchsets,
 		(head) => facts.headBase(head),
@@ -2978,19 +2986,81 @@ async function sessionSpanTurn(
 		recordedBase(a, opened) ??
 		heads.get(a.commit) ??
 		null;
-	const [anchored, hunk] = await Promise.all([
-		facts.anchored(told).catch(() => null),
-		facts.hunk(a, base).then(
-			(text) => ({ text }),
-			(error: unknown) => ({ text: null, error: oneError(error) }),
-		),
-	]);
 	// The comparison the reviewer asked in (CAR-576): the view of their
 	// latest message, as diff, progress and file read it by default.
 	const asked = thread.messages.findLast((m) => m.by === "human")?.view;
 	const view = asked ? numberedView(asked, patchsets) : undefined;
+	const fullHunk = () =>
+		facts.hunk(a, base).then(
+			(text): { text: string | null; error?: string } => ({ text }),
+			(error: unknown) => ({ text: null, error: oneError(error) }),
+		);
+	const full = `${base ?? "its merge base"}..${a.commit || "an unknown commit"}`;
+	// The merge base the anchor's LEFT lines are numbered in (as told);
+	// unknown for one opened in a since view recorded before CAR-276 (no
+	// `base`: its LEFT lines may be a patch set's).
+	const openedIn = thread.messages.find((m) => m.by === "human")?.view;
+	const leftBase =
+		openedIn && "patchset" in openedIn.from && openedIn.base === undefined
+			? null
+			: (() => {
+					const left = anchorFor(leftish, review, patchsets, opened, heads);
+					return left.subject === "line" &&
+						left.side === "LEFT" &&
+						OID.test(left.commit)
+						? left.commit
+						: null;
+				})();
+	// Asked in a since view: that view's hunk (CAR-590, principle 9); the
+	// full diff's only when it has none there or can't be read, and then
+	// the notice says so.
+	const [anchored, { hunk, sinceNotice }] = await Promise.all([
+		facts.anchored(told).catch(() => null),
+		(async () => {
+			const since =
+				asked && "patchset" in asked.from ? asked.from.patchset : null;
+			if (!asked || since === null || a.subject !== "line") {
+				return { hunk: await fullHunk(), sinceNotice: undefined };
+			}
+			let got: SinceHunk;
+			try {
+				if (!facts.sinceHunk) {
+					throw new Error("only the full diff can be read here");
+				}
+				got = await facts.sinceHunk(a, {
+					target: asked.target,
+					since,
+					leftBase,
+				});
+			} catch (error) {
+				// Never fails the turn: the full diff's hunk, said so.
+				return {
+					hunk: await fullHunk(),
+					sinceNotice: `What changed since patch set ${since} can't be read now (${oneError(error)}): \`hunk\` is the full diff's (${full}) instead.`,
+				};
+			}
+			if ("text" in got) {
+				return {
+					hunk: { text: got.text },
+					sinceNotice: got.cut
+						? `The anchored range touches ${got.cut.of} hunks of the since view: \`hunk\` has the first ${got.cut.shown}; diff reads them all.`
+						: undefined,
+				};
+			}
+			return {
+				hunk: await fullHunk(),
+				sinceNotice:
+					"unchanged" in got
+						? `The anchored lines didn't change since patch set ${since} (the since view the reviewer asked in shows none of them): \`hunk\` is the full diff's (${full}) instead.`
+						: "unplaced" in got
+							? `These lines can't be placed in the since view from patch set ${since} that the reviewer asked in: \`hunk\` is the full diff's (${full}) instead.`
+							: `The question was asked in the since view of ${asked?.right}, which this conversation's anchor isn't on: \`hunk\` is the full diff's it was opened on (${full}).`,
+			};
+		})(),
+	]);
 	const notice = joinNotices([
 		unmarkedNotice(view),
+		sinceNotice,
 		thread.orphaned
 			? `The GitHub thread this conversation was about is gone (deleted, or no longer listed): it is a regular conversation on the thread's last known lines (${a.path} at ${a.commit || "an unknown commit"}).`
 			: undefined,
@@ -3500,6 +3570,8 @@ function sinceOf(
 const MAX_ANCHORED = 256 * 1024;
 /** Lines of the hunk kept on each side of the anchor. */
 const HUNK_CONTEXT = 20;
+/** A since-view range's hunks are cut past this many lines (all together), said so. */
+const SINCE_HUNK_LINES = 400;
 
 /** What a Session hands its agent: its clone, its review and its live views. */
 export interface ReviewAgentSource {
@@ -3552,6 +3624,11 @@ export interface ReviewAgentSource {
 	}>;
 	/** A comparison's files and hunks for `diff`. */
 	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
+	/** The since view a question was asked in, for its hunk (Session.agentSinceFile, CAR-590). */
+	sinceFile?(view: {
+		target: AgentViewTarget;
+		since: number;
+	}): Promise<AgentSinceFile>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's. */
@@ -3791,6 +3868,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		}),
 		anchored: (anchor) => anchoredFile(src, anchor),
 		hunk: (anchor, mergeBase) => anchorHunk(src, anchor, mergeBase),
+		sinceHunk: (anchor, ask) => sinceAnchorHunk(src, anchor, ask),
 		headBase: async (head) => {
 			const s = src.snapshot();
 			if (head === s.head) return s.base;
@@ -3959,18 +4037,44 @@ export async function anchorHunk(
 		const from = anchor.startSide === anchor.side ? anchor.startLine : 1;
 		return no !== undefined && no >= from && no <= anchor.line;
 	};
+	return hunkAround(hunks, touches);
+}
+
+/**
+ * The first of `hunks` with a line `touches` picks, as unified diff text:
+ * HUNK_CONTEXT lines each side of the picked ones (hunkSlice); null when
+ * no hunk has such a line.
+ */
+function hunkAround(
+	hunks: readonly { lines: DiffLine[] }[],
+	touches: (l: DiffLine) => boolean,
+): string | null {
 	const hunk = hunks.find((h) => h.lines.some(touches));
 	if (!hunk) return null;
 	// GitHub's order: a cut hunk's clusters each list removed-then-added.
 	const ordered = inGitOrder(hunk.lines);
-	const first = ordered.findIndex(touches);
-	const last = ordered.findLastIndex(touches);
+	return hunkSlice(
+		ordered,
+		ordered.findIndex(touches),
+		ordered.findLastIndex(touches),
+	);
+}
+
+/**
+ * Lines `first`..`last` of a hunk (in git's order) and HUNK_CONTEXT lines
+ * each side, as unified diff text numbered as the lines are (oldNo, newNo).
+ */
+function hunkSlice(
+	ordered: readonly DiffLine[],
+	first: number,
+	last: number,
+): string {
 	const lines = ordered.slice(
 		Math.max(0, first - HUNK_CONTEXT),
 		last + HUNK_CONTEXT + 1,
 	);
 	const start = (side: "LEFT" | "RIGHT") =>
-		lines.find((l) => numberOf(l, side) !== undefined)?.[
+		lines.find((l) => (side === "LEFT" ? l.oldNo : l.newNo) !== undefined)?.[
 			side === "LEFT" ? "oldNo" : "newNo"
 		] ?? 0;
 	const count = (side: "LEFT" | "RIGHT") =>
@@ -3979,4 +4083,160 @@ export async function anchorHunk(
 	const header = `@@ -${start("LEFT")},${count("LEFT")} +${start("RIGHT")},${count("RIGHT")} @@`;
 	const signs = signsOf(lines);
 	return [header, ...lines.map((l, i) => `${signs[i]}${l.text}`)].join("\n");
+}
+
+/**
+ * How one side of an anchor is found among the since view's rows: the
+ * number a row has there (none: not a line of that side), and what it
+ * means when no row has the anchored ones: `unchanged` only where the
+ * since view's absence proves it, else `unplaced`.
+ */
+interface SinceSide {
+	numberOf: (l: DiffLine) => number | undefined;
+	absent: "unchanged" | "unplaced";
+}
+
+/**
+ * The since view's hunk around a stored line anchor (CAR-590), for a
+ * question asked in it: the hunk the page shows for the anchor in the
+ * interdiff from patch set `ask.since` to `ask.target` (Session.agentSinceFile:
+ * the page's own hunks, as `diff` reads them), with its numbers (old side
+ * in the earlier patch set rebased onto the head's base, new side in the
+ * head). Each end of the anchor is found by its own side, as the page
+ * names lines:
+ * - on the since view's head, a RIGHT line by its number there; a LEFT
+ *   one (a base line removed since) by its base number (`baseNo`), only
+ *   when the anchor's LEFT lines are numbered in the head's merge base
+ *   (`ask.leftBase`; null: not known, e.g. a view recorded before
+ *   CAR-276), and none found there is `unplaced`, never `unchanged` (a
+ *   base line the patch set replaced shows as its line, not the base's);
+ * - on the earlier patch set's head (its RIGHT side), with no rebase
+ *   between the two (one merge base) by the old number, which is that
+ *   commit's; after one, only a line no base has (`psNo`, CAR-233) or a
+ *   gone file's (`psKept`).
+ * Anything else can't be placed (`unplaced`). A range on one side gives
+ * every since hunk it touches (past SINCE_HUNK_LINES, the first ones,
+ * `cut`); a range from one side to the other, the
+ * hunk holding both ends, else `unplaced`. `unchanged` only when the
+ * since view proves it (no row has the lines where it would show them);
+ * `elsewhere` for an anchor on neither commit. Throws when the since view
+ * can't be read (no source, the engine failed, an unknown patch set):
+ * never another comparison's hunk.
+ */
+export async function sinceAnchorHunk(
+	src: Pick<ReviewAgentSource, "sinceFile">,
+	anchor: AgentAnchor,
+	ask: { target: AgentViewTarget; since: number; leftBase: string | null },
+): Promise<SinceHunk> {
+	if (anchor.subject !== "line" || !isSafePath(anchor.path)) {
+		return { unplaced: true };
+	}
+	if (!src.sinceFile) throw new Error("only the full diff can be read here");
+	const c = await src.sinceFile({ target: ask.target, since: ask.since });
+	if (c.interdiff === "unavailable") {
+		throw new Error(
+			`crb couldn't build what changed since patch set ${ask.since}`,
+		);
+	}
+	const on =
+		anchor.commit === c.head
+			? "head"
+			: anchor.commit === c.base
+				? "earlier"
+				: null;
+	if (on === null) return { elsewhere: true };
+	const rebased = c.sinceMergeBase !== c.mergeBase;
+	const sideOf = (side: "LEFT" | "RIGHT"): SinceSide | null => {
+		if (on === "head") {
+			if (side === "RIGHT") {
+				return {
+					numberOf: (l) => (l.kind === "del" ? undefined : l.newNo),
+					absent: "unchanged",
+				};
+			}
+			// Numbered in another merge base (a retarget), or not known.
+			if (ask.leftBase === null || ask.leftBase !== c.mergeBase) return null;
+			return {
+				numberOf: (l) =>
+					l.kind === "del" ? (l.baseNo ?? undefined) : undefined,
+				// No proof: a base line the patch set had already replaced, and
+				// the head replaced again, shows only as the patch set's line
+				// (`baseNo` null), so its absence says nothing.
+				absent: "unplaced",
+			};
+		}
+		// The earlier patch set's LEFT side is none of the since view's.
+		if (side === "LEFT") return null;
+		if (!rebased) {
+			return {
+				numberOf: (l) => (l.kind === "add" ? undefined : l.oldNo),
+				absent: "unchanged",
+			};
+		}
+		return {
+			numberOf: (l) =>
+				l.kind === "del" ? l.psNo : l.kind === "context" ? l.psKept : undefined,
+			absent: "unplaced",
+		};
+	};
+	const end = sideOf(anchor.side);
+	const start = sideOf(anchor.startSide);
+	if (!end || !start) return { unplaced: true };
+	const file = await c.hunks(anchor.path, on);
+	if (!file) {
+		// A head the since view has no file for at that path: none of it
+		// changed since. The earlier head's path may be one the head moved.
+		return on === "head" &&
+			end.absent === "unchanged" &&
+			start.absent === "unchanged"
+			? { unchanged: true }
+			: { unplaced: true };
+	}
+	const hunks = file.hunks.map((h) => inGitOrder(h.lines));
+	if (anchor.startSide === anchor.side) {
+		const touches = (l: DiffLine) => {
+			const no = end.numberOf(l);
+			return no !== undefined && no >= anchor.startLine && no <= anchor.line;
+		};
+		// Every since hunk the range touches, up to SINCE_HUNK_LINES lines.
+		const texts = hunks
+			.filter((lines) => lines.some(touches))
+			.map((lines) =>
+				hunkSlice(
+					lines,
+					lines.findIndex(touches),
+					lines.findLastIndex(touches),
+				),
+			);
+		if (texts.length > 0) {
+			const kept: string[] = [];
+			let size = 0;
+			for (const t of texts) {
+				const n = t.split("\n").length;
+				if (kept.length > 0 && size + n > SINCE_HUNK_LINES) break;
+				kept.push(t);
+				size += n;
+			}
+			return {
+				text: kept.join("\n"),
+				...(kept.length < texts.length
+					? { cut: { shown: kept.length, of: texts.length } }
+					: {}),
+			};
+		}
+		return end.absent === "unchanged"
+			? { unchanged: true }
+			: { unplaced: true };
+	}
+	// One end on each side: the hunk holding both, each by its own side.
+	for (const lines of hunks) {
+		const first = lines.findIndex(
+			(l) => start.numberOf(l) === anchor.startLine,
+		);
+		const last = lines.findLastIndex((l) => end.numberOf(l) === anchor.line);
+		if (first >= 0 && last >= first) {
+			return { text: hunkSlice(lines, first, last) };
+		}
+	}
+	return { unplaced: true };
 }
