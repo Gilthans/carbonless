@@ -68,6 +68,7 @@ import {
 	partRuns,
 	partShown,
 	type RunStart,
+	sincePartPlaces,
 } from "../chapters/partRuns";
 import type { SincePart } from "../chapters/sinceModel";
 import {
@@ -1541,7 +1542,14 @@ export function FileDiff(props: {
 	// line or hidden-lines row the card doesn't draw (partShown) is the
 	// other card's; before, one on a changed line another part owns
 	// (partMayShow). File threads, unplaced ones and those still placing
-	// show on every card of the file, as today.
+	// show on every card of the file, as today. A since page's card
+	// (CAR-539) places a line by what the since model knows of its part's
+	// lines (sincePartPlaces); a line that can't be placed so counts on the
+	// file's first card alone, never on two cards and never on none.
+	// The file's first card in the since view: its first part's.
+	const sinceFirstCard =
+		sinceSent !== undefined &&
+		(props.sinceParts?.[0]?.chapter ?? sinceSent.chapter) === sinceSent.chapter;
 	const partHere = <T extends Placeable & { id?: string }>(
 		threads: T[],
 		placed: FilePlacement<T> | null,
@@ -1571,6 +1579,20 @@ export function FileDiff(props: {
 				return true;
 			}
 			if (t.subject === "file" || !t.anchor) return true;
+			if (sinceSent) {
+				// Anchored on another commit: its line isn't the head's.
+				const placed =
+					t.commit === snapshotHead
+						? sincePartPlaces(
+								file.clusters,
+								sinceSent,
+								props.sincePieces ?? [],
+								t.anchor.side,
+								t.anchor.line,
+							)
+						: undefined;
+				return placed ?? sinceFirstCard;
+			}
 			// Anchored on another commit (outdated, or an agent conversation
 			// asked on an earlier one): its line number isn't the viewed
 			// head's, so it counts on every card until the hunks place it.
