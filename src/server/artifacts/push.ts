@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	type ArtifactFileView,
 	type ArtifactSync,
@@ -13,34 +12,53 @@ import { slugify } from "../slug.js";
 import {
 	API_VERSION,
 	fetchArtifactList,
-	fetchArtifactVersions,
 	isRateLimit,
+	readArtifactVersions,
 } from "./github.js";
 import type { ArtifactLinks, ArtifactStore } from "./store.js";
+import { syncHash as hashOf } from "./syncHash.js";
 
 /**
  * Pushing the reviewer's artifacts to the PR's GitHub artifacts (CAR-613,
  * step 2 of the two-way sync CAR-560; docs/superpowers/specs/2026-12-04-
  * review-artifacts-design.md, "GitHub artifacts (push)"). Only a path the
  * reviewer turned sync on for (their click, `artifact-sync`) is written,
- * only its Markdown, only as the viewer's own artifact (GitHub keys one by
- * creator and name), and never deleted from here.
+ * only its Markdown, only versions the reviewer attached (never their
+ * agent's: AI text goes public only on a click), only as the viewer's own
+ * artifact (GitHub keys one by creator and name), and never deleted from
+ * here.
  *
  * No outbox: each push reconciles against GitHub. It reads the linked
  * artifact's newest version first and writes only when GitHub lacks the
- * newest local version (by its text) and holds nothing newer of its own.
- * After a write that may have landed (a 5xx, a lost answer, the rate
- * limit) it reads back before anything is sent again, so a version is
- * never posted twice, and two crb servers of the same reviewer converge.
+ * newest local version (by its text) and holds nothing newer of its own
+ * (an edit on GitHub is never overwritten by an older version: the toggle
+ * says "changed", and the pull imports that text). After a write that may
+ * have landed (a 5xx, a lost answer, the rate limit) it reads back before
+ * anything is sent again, so a retry never posts a version twice. Two crb
+ * servers of the same reviewer converge, but a narrow window remains, not
+ * closed (GitHub has no conditional write): both reading GitHub's newest
+ * before either writes, both post the same new version.
  */
 
 /** The first wait after a push GitHub may take later, then doubled up to the max. */
 export const RETRY_FIRST_MS = 30_000;
 const RETRY_MAX_MS = 10 * 60_000;
+/** How many pages of 100 the search for an artifact by name reads at most. */
+const FIND_PAGES = 20;
 
 const NO_ACCESS = "No write access to the PR's artifacts";
 const UNAVAILABLE = "GitHub is unavailable; tried again later";
 const DELETED = "Deleted on GitHub; a new version pushes it again";
+/** Only what the reviewer attaches syncs: an agent's file waits for theirs. */
+export const AGENT_ONLY = "Only files you attach sync, not your agent's";
+
+/**
+ * Per review, viewer and path: the versions a PUT was denied (404) for, in
+ * this process. A session that starts again doesn't send them again; a new
+ * version or a toggle does. A restart of crb serve forgets it: one PUT
+ * then, answered 404 again.
+ */
+const deniedVersions = new Map<string, string>();
 
 /** What the push needs of its surroundings. */
 export interface PushIo {
@@ -57,8 +75,16 @@ export interface PushIo {
 	later?: (run: () => void, ms: number) => () => void;
 }
 
-/** Why a path is pushed: a new version or the toggle (`change`), or a check (session start, Refresh). */
-type Why = "change" | "check";
+/**
+ * Why a path is pushed: the reviewer attached a new version (`version`:
+ * their newest word, sent even over an edit on GitHub), turned it on
+ * (`change`), or a check (session start, Refresh, a retry).
+ */
+type Why = "version" | "change" | "check";
+const WEIGHT: Record<Why, number> = { version: 2, change: 1, check: 0 };
+
+/** A 404 on the artifacts list: no artifacts for this viewer here at all. */
+class NoArtifactsAccess extends Error {}
 
 /** One side's GitHub artifact as last read: its newest version. */
 interface Latest {
@@ -72,17 +98,14 @@ type Put =
 	| { kind: "denied" }
 	/** GitHub refused the content (a 4xx with a reason): not sent again as is. */
 	| { kind: "refused"; reason: string }
-	/** A 5xx, the rate limit or no answer: it may have landed; read back. */
+	/** A 408, 429, 5xx, the rate limit or no answer: it may have landed; read back. */
 	| { kind: "unknown"; reason: string };
 
-/** The text a hash compares: line ends and trailing blanks don't count (GitHub may change them). */
-const norm = (text: string) => text.replace(/\r\n?/g, "\n").trimEnd();
-const hashOf = (text: string) =>
-	createHash("sha256").update(norm(text)).digest("hex");
-
 /**
- * The newest local version of each side of `path`, the viewer's own (never
- * an import, never another reviewer's), from `versions` (oldest first).
+ * The newest local version of each side of `path` that syncs: the viewer's
+ * own (never an import, never another reviewer's), attached by the
+ * reviewer themselves (never their agent's), from `versions` (oldest
+ * first).
  */
 export function newestOwn(
 	versions: readonly ArtifactVersion[],
@@ -93,6 +116,7 @@ export function newestOwn(
 	let base: ArtifactVersion | null = null;
 	for (const v of versions) {
 		if (v.path !== path || v.origin || v.reviewer !== viewer) continue;
+		if (v.attacher !== "human") continue;
 		if (v.side === "head") head = v;
 		else base = v;
 	}
@@ -102,8 +126,9 @@ export function newestOwn(
 /**
  * Each of the viewer's own artifact paths in `files` (an artifacts view's)
  * and its sync: the toggle and what the pushes are doing (`push`), or why
- * it can't sync (not Markdown, no valid name). Another reviewer's files and
- * imports have none (an import is GitHub's own: the page locks its toggle).
+ * it can't sync (not Markdown, only their agent's, no valid name). Another
+ * reviewer's files and imports have none (an import is GitHub's own: the
+ * page locks its toggle).
  */
 export function syncStates(
 	files: readonly ArtifactFileView[],
@@ -111,8 +136,12 @@ export function syncStates(
 	links: ArtifactLinks,
 	push: Pick<GithubArtifactPush, "stateOf" | "notice">,
 ): ArtifactSync[] {
-	// Per path: the media type of the viewer's newest version shown.
-	const types = new Map<string, { type: string; at: string }>();
+	// Per path: the viewer's newest version shown (its media type, whether
+	// it is their agent's), and whether any shown is the reviewer's own.
+	const paths = new Map<
+		string,
+		{ type: string; at: string; agent: boolean; human: boolean }
+	>();
 	for (const file of files) {
 		const a = file.artifact;
 		const shown = [
@@ -125,16 +154,25 @@ export function syncStates(
 		];
 		for (const v of shown) {
 			if (!v || v.origin || v.reviewer !== viewer) continue;
-			const was = types.get(v.path);
-			if (!was || was.at < v.at)
-				types.set(v.path, { type: v.mediaType, at: v.at });
+			const was = paths.get(v.path);
+			const human = (was?.human ?? false) || v.attacher === "human";
+			if (!was || was.at < v.at) {
+				paths.set(v.path, {
+					type: v.mediaType,
+					at: v.at,
+					agent: v.attacher !== "human",
+					human,
+				});
+			} else {
+				was.human = human;
+			}
 		}
 	}
-	return [...types].map(([path, { type }]): ArtifactSync => {
+	return [...paths].map(([path, { type, agent, human }]): ArtifactSync => {
 		const link = links.paths.get(path);
 		const name = link?.name ?? null;
 		const number = link ? (links.numbers.get(link.name) ?? null) : null;
-		const at = { path, name, number };
+		const at = { path, name, number, ...(agent ? { agentNewer: true } : {}) };
 		if (type !== "text/markdown") {
 			return {
 				...at,
@@ -146,6 +184,7 @@ export function syncStates(
 			push.notice(path);
 			return { ...at, ...push.stateOf(path) };
 		}
+		if (!human) return { ...at, state: "unsupported", reason: AGENT_ONLY };
 		if (!link) {
 			const made = githubArtifactName(path, links.names);
 			if ("refused" in made) {
@@ -161,7 +200,7 @@ export function syncStates(
  * first creates it). The name is URL-encoded into the path and the body is
  * JSON on stdin: neither reaches a shell, a URL unescaped or argv as text.
  */
-async function putArtifact(
+export async function putArtifact(
 	ref: PrRef,
 	name: string,
 	body: string,
@@ -219,7 +258,8 @@ async function putArtifact(
 		return { kind: "unknown", reason: UNAVAILABLE };
 	}
 	if (status === 404 || status === 403) return { kind: "denied" };
-	if (status === 429 || status >= 500) {
+	// 408 (GitHub stopped waiting), 429 and 5xx: tried again, as runWrite does.
+	if (status === 408 || status === 429 || status >= 500) {
 		return { kind: "unknown", reason: UNAVAILABLE };
 	}
 	let message = "";
@@ -235,9 +275,11 @@ async function putArtifact(
 	};
 }
 
-/** A push's outcome on one side. */
+/** A push's outcome on one side, or the path's. */
 type Outcome =
 	| { kind: "ok" }
+	/** GitHub's newest is newer text none of ours: not overwritten. */
+	| { kind: "changed" }
 	| { kind: "failed"; reason: string; retrying: boolean };
 
 /**
@@ -258,6 +300,8 @@ export class GithubArtifactPush {
 	/** Per path: the retry waiting, and how many tries have failed in a row. */
 	#retry = new Map<string, { cancel: () => void; tries: number }>();
 	#checked = false;
+	/** Per path: bumped by each toggle off, so a push under way sees it. */
+	#generation = new Map<string, number>();
 	constructor(private readonly io: PushIo) {}
 
 	/** Whether a push or check of `path` is waiting or under way. */
@@ -265,17 +309,25 @@ export class GithubArtifactPush {
 		return this.#dirty.has(path) || this.#current === path;
 	}
 
+	/** `path`'s key in deniedVersions. */
+	#deniedKey(path: string): string {
+		const { ref, viewer } = this.io;
+		return JSON.stringify([ref.owner, ref.repo, ref.number, viewer, path]);
+	}
+
 	/**
 	 * What `path` (synced on) is doing: pushing (or not yet checked this
-	 * session: never "in sync" before GitHub said so), in sync, or failed.
+	 * session: never "in sync" before GitHub said so), in sync, changed on
+	 * GitHub, or failed.
 	 */
 	stateOf(path: string): ArtifactSyncState {
 		if (this.#busy(path)) return { state: "pushing" };
 		const s = this.#status.get(path);
 		if (!s) return { state: "pushing" };
-		return s.kind === "ok"
-			? { state: "ok" }
-			: { state: "failed", reason: s.reason, retrying: s.retrying };
+		if (s.kind === "failed") {
+			return { state: "failed", reason: s.reason, retrying: s.retrying };
+		}
+		return { state: s.kind };
 	}
 
 	/**
@@ -318,16 +370,22 @@ export class GithubArtifactPush {
 		this.#kick();
 	}
 
-	/** `path` has a new version, or was just turned on: push it (after the one running). */
-	changed(path: string): void {
+	/**
+	 * `path` was just turned on (`change`), or the reviewer attached a new
+	 * version of it (`version`): push it (after the one running).
+	 */
+	changed(path: string, why: "change" | "version" = "change"): void {
+		deniedVersions.delete(this.#deniedKey(path));
 		this.#cancelRetry(path);
 		this.#status.delete(path);
-		this.#dirty.set(path, "change");
+		const was = this.#dirty.get(path);
+		if (!was || WEIGHT[was] < WEIGHT[why]) this.#dirty.set(path, why);
 		this.#kick();
 	}
 
 	/** `path` was turned off: nothing more is pushed for it (GitHub's copy stays). */
 	forget(path: string): void {
+		this.#generation.set(path, (this.#generation.get(path) ?? 0) + 1);
 		this.#cancelRetry(path);
 		this.#dirty.delete(path);
 		this.#status.delete(path);
@@ -366,14 +424,17 @@ export class GithubArtifactPush {
 				outcome = await this.#push(path, why);
 			} catch (error) {
 				if (this.io.signal.aborted) return;
-				outcome = {
-					kind: "failed",
-					reason:
-						error instanceof GhError
-							? UNAVAILABLE
-							: `Couldn't push: ${error instanceof Error ? error.message : String(error)}`,
-					retrying: true,
-				};
+				outcome =
+					error instanceof NoArtifactsAccess
+						? { kind: "failed", reason: NO_ACCESS, retrying: false }
+						: {
+								kind: "failed",
+								reason:
+									error instanceof GhError
+										? UNAVAILABLE
+										: `Couldn't push: ${error instanceof Error ? error.message : String(error)}`,
+								retrying: true,
+							};
 			}
 			this.#current = null;
 			// Changed again while it ran: the next round says.
@@ -383,9 +444,11 @@ export class GithubArtifactPush {
 				continue;
 			}
 			this.#status.set(path, outcome);
-			if (outcome.kind === "ok") this.#cancelRetry(path);
-			else if (outcome.retrying) this.#scheduleRetry(path);
-			else this.#cancelRetry(path);
+			if (outcome.kind === "failed" && outcome.retrying) {
+				this.#scheduleRetry(path);
+			} else {
+				this.#cancelRetry(path);
+			}
 		}
 	}
 
@@ -413,11 +476,23 @@ export class GithubArtifactPush {
 	/** Pushes `path`'s sides; null when it is no longer synced. */
 	async #push(path: string, why: Why): Promise<Outcome | null> {
 		const { store, viewer } = this.io;
+		const generation = this.#generation.get(path) ?? 0;
 		const links = await store.links();
 		const link = links.paths.get(path);
 		if (!link?.on) return null;
 		const versions = await store.read();
 		const newest = newestOwn(versions, path, viewer);
+		const ids = [newest.head?.id, newest.base?.id].join();
+		// Denied for these very versions before (this process): a check
+		// doesn't send them again; a new version or a toggle does.
+		if (why === "check" && deniedVersions.get(this.#deniedKey(path)) === ids) {
+			return { kind: "failed", reason: NO_ACCESS, retrying: false };
+		}
+		// Still on, right before a write: a toggle off since (here, or in
+		// the ref from another session of the reviewer's) stops it.
+		const stillOn = async () =>
+			(this.#generation.get(path) ?? 0) === generation &&
+			(await store.links()).paths.get(path)?.on === true;
 		const sides: [ArtifactVersion | null, string][] = [
 			[newest.head, link.name],
 			[newest.base, githubBaseName(link.name)],
@@ -440,16 +515,35 @@ export class GithubArtifactPush {
 					v.side === version.side &&
 					v.id !== version.id,
 			);
-			const side = await this.#side(name, version, earlier, links, why);
-			// The worse of the two: a retry waiting beats a failure for good.
-			if (side.kind === "failed" && (result.kind === "ok" || side.retrying)) {
+			const side = await this.#side(
+				name,
+				version,
+				earlier,
+				links,
+				why,
+				stillOn,
+			);
+			if (side === null) return null;
+			// The worse of the two: a failure (a retry waiting the worst),
+			// then a change on GitHub, then in sync.
+			if (
+				(side.kind === "failed" &&
+					(result.kind !== "failed" || side.retrying)) ||
+				(side.kind === "changed" && result.kind === "ok")
+			) {
 				result = side;
 			}
+		}
+		if (result.kind === "failed" && result.reason === NO_ACCESS) {
+			deniedVersions.set(this.#deniedKey(path), ids);
 		}
 		return result;
 	}
 
-	/** One side: GitHub's newest version of `name`, then a write when it lacks `version`. */
+	/**
+	 * One side: GitHub's newest version of `name`, then a write when it
+	 * lacks `version`. Null when the path was turned off before the write.
+	 */
 	async #side(
 		name: string,
 		version: ArtifactVersion,
@@ -457,11 +551,15 @@ export class GithubArtifactPush {
 		earlier: readonly ArtifactVersion[],
 		links: ArtifactLinks,
 		why: Why,
-	): Promise<Outcome> {
+		/** Whether the path is still synced on: asked right before the write. */
+		stillOn: () => Promise<boolean>,
+	): Promise<Outcome | null> {
 		const { ref, signal, store } = this.io;
 		const body = new TextDecoder().decode(await this.io.blob(version.blob));
 		const known = links.numbers.get(name) ?? null;
 		let number = known;
+		// A 403 on either read throws (GhError): tried again later, never
+		// taken for "deleted".
 		let latest = number === null ? null : await this.#latest(number);
 		if (latest === null) {
 			// Not linked yet, or gone: an artifact of ours by this name may
@@ -482,15 +580,17 @@ export class GithubArtifactPush {
 			const there = hashOf(latest.body);
 			if (there === hashOf(body)) return { kind: "ok" };
 			// GitHub's newest is an earlier one of ours: ours is newer, sent.
-			// One that is none of ours (another server of the reviewer's with
-			// a version not here yet, or an edit on GitHub) is not overwritten
-			// by an older one: it stays unless ours is from a later second
-			// (GitHub's times have no milliseconds).
-			if (!(await this.#isOurs(there, earlier))) {
+			// One that is none of ours (an edit on GitHub, or another server
+			// of the reviewer's with a version not here yet) is not
+			// overwritten by an older one: it stays, said ("changed"), until
+			// the reviewer attaches a new version, or unless ours is from a
+			// later second (GitHub's times have no milliseconds).
+			if (why !== "version" && !(await this.#isOurs(there, earlier))) {
 				const ours = Math.floor(Date.parse(version.at) / 1000) * 1000;
-				if (!(ours > Date.parse(latest.at))) return { kind: "ok" };
+				if (!(ours > Date.parse(latest.at))) return { kind: "changed" };
 			}
 		}
+		if (!(await stillOn())) return null;
 		const put = await putArtifact(ref, name, body, this.io.head(), signal);
 		if (put.kind === "ok") {
 			const n = put.number ?? (await this.#find(name));
@@ -527,27 +627,46 @@ export class GithubArtifactPush {
 		return false;
 	}
 
-	/** GitHub's newest version of artifact `number`, or null when it is gone. */
+	/**
+	 * GitHub's newest version of artifact `number`, or null when it is gone
+	 * (404). Not readable (a 403) throws: it proves nothing, tried again.
+	 */
 	async #latest(number: number): Promise<Latest | null> {
-		const got = await fetchArtifactVersions(
+		const got = await readArtifactVersions(
 			this.io.ref,
 			number,
 			this.io.signal,
 			1,
 		);
-		const v = got?.versions.at(-1);
+		if (got.kind === "unavailable") {
+			throw new GhError("GitHub didn't let us read the artifact (403)");
+		}
+		const v = got.kind === "ok" ? got.versions.at(-1) : undefined;
 		return v ? { body: v.body, at: v.at } : null;
 	}
 
-	/** The number of the viewer's own artifact named `name` on the PR, or null. */
+	/**
+	 * The number of the viewer's own artifact named `name` on the PR, or
+	 * null, every page of the list read (at most FIND_PAGES). A 403 throws
+	 * (tried again); a 404 is no artifacts for this viewer here at all.
+	 */
 	async #find(name: string): Promise<number | null> {
-		const list = await fetchArtifactList(this.io.ref, {
-			signal: this.io.signal,
-		});
-		if (list.kind !== "ok") return null;
-		const mine = list.artifacts.find(
-			(a) => a.name === name && slugify(a.creator) === this.io.viewer,
-		);
-		return mine?.number ?? null;
+		for (let page = 1; page <= FIND_PAGES; page++) {
+			const list = await fetchArtifactList(this.io.ref, {
+				signal: this.io.signal,
+				page,
+			});
+			if (list.kind === "unavailable") {
+				if (list.status === 404) throw new NoArtifactsAccess();
+				throw new GhError("GitHub didn't let us read the artifacts (403)");
+			}
+			if (list.kind !== "ok") return null;
+			const mine = list.artifacts.find(
+				(a) => a.name === name && slugify(a.creator) === this.io.viewer,
+			);
+			if (mine) return mine.number;
+			if (!list.more) return null;
+		}
+		return null;
 	}
 }

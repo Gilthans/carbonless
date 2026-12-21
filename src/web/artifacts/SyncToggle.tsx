@@ -5,7 +5,7 @@ import {
 	type Icon,
 } from "@primer/octicons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type ArtifactSync, displayLabel } from "../../shared/artifacts";
 import { ARTIFACTS_KEY, postArtifactSync } from "../api";
 import { ConfirmPopover } from "../ConfirmPopover";
@@ -17,8 +17,9 @@ import { Tooltip } from "../Tooltip";
  * file header's icon slot. A toggle in one fixed box, showing exactly one
  * of: off (grey; a click asks first, as the file becomes visible to
  * everyone who can see the PR), on and in sync (full colour), pushing (the
- * shared spinner, in place: nothing moves) and failed (an alert, its
- * reason in the tooltip; yellow while it is tried again on its own). Turning
+ * shared spinner, in place: nothing moves), failed (an alert, its
+ * reason in the tooltip; yellow while it is tried again on its own) and
+ * changed on GitHub (an alert: GitHub's newer text, not overwritten). Turning
  * it off asks nothing. An import from GitHub is on and locked; a file that
  * can't sync (not Markdown, as someone else, read-only) says why, disabled.
  */
@@ -119,10 +120,18 @@ export function syncLook(props: {
 		case "ok":
 			return {
 				icon: CloudIcon,
-				label: `Synced to GitHub${name}`,
+				label: `Synced to GitHub${name}${sync.agentNewer ? "; your agent's newer version isn't sent" : ""}`,
 				tone: "text-accent",
 				click: "off",
 				state: "on",
+			};
+		case "changed":
+			return {
+				icon: AlertIcon,
+				label: `Changed on GitHub${name}: kept until your next version`,
+				tone: "text-warn",
+				click: "off",
+				state: "changed",
 			};
 		case "failed":
 			return {
@@ -152,6 +161,12 @@ export function SyncToggle(props: {
 		},
 		onSettled: () => client.invalidateQueries({ queryKey: ARTIFACTS_KEY }),
 	});
+	// A refusal is about the state it was clicked in: a new one clears it.
+	const { reset } = toggle;
+	const state = props.sync?.state;
+	useEffect(() => {
+		if (state !== undefined) reset();
+	}, [state, reset]);
 	const look = syncLook({
 		...props,
 		turning: toggle.isPending ? (toggle.variables ?? null) : null,
@@ -185,13 +200,14 @@ export function SyncToggle(props: {
 						aria-pressed={on}
 						aria-disabled={look.click === null || undefined}
 						aria-busy={look.icon === "spinner" || undefined}
-						// On touch the hit area is 40px, more below than above: the header's
-						// icons sit near the top of a card that clips (phone).
+						// On touch the hit area is 40px tall (more below than above: the
+						// header's icons sit near the top of a card that clips) and 24px
+						// wide, the icon and half of each 8px gap: never over a neighbour.
 						onClick={() => {
 							if (look.click === "on") setAsking(true);
 							else if (look.click === "off") toggle.mutate(false);
 						}}
-						className={`relative inline-flex shrink-0 items-center rounded-sm pointer-coarse:after:absolute pointer-coarse:after:-top-2 pointer-coarse:after:left-1/2 pointer-coarse:after:z-[1] pointer-coarse:after:h-10 pointer-coarse:after:w-10 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:content-[''] focus-visible:outline-2 focus-visible:outline-accent ${look.click === null ? "cursor-default" : "hover:text-ink"} ${look.tone}`}
+						className={`relative inline-flex shrink-0 items-center rounded-sm pointer-coarse:after:absolute pointer-coarse:after:-top-2 pointer-coarse:after:left-1/2 pointer-coarse:after:z-[1] pointer-coarse:after:h-10 pointer-coarse:after:w-6 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:content-[''] focus-visible:outline-2 focus-visible:outline-accent ${look.click === null ? "cursor-default" : "hover:text-ink"} ${look.tone}`}
 					>
 						{box}
 					</button>

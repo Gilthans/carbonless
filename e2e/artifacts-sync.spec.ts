@@ -5,7 +5,12 @@ import {
 	release,
 	type Scenario,
 } from "../test/fake-gh/scenario";
-import { expectNoPageOverflow, openFiles, tapHeight } from "./files-ui";
+import {
+	expectNoPageOverflow,
+	openFiles,
+	tapHeight,
+	tapWidth,
+} from "./files-ui";
 import { expect, expectLoadingThen, type Pr, test } from "./fixtures";
 
 /*
@@ -90,6 +95,24 @@ test("off by default and grey; on after its confirm, the file is on the PR's Git
 	// Principle 5: a finger-sized target on touch.
 	if (test.info().project.name === "phone") {
 		expect(await tapHeight(toggle)).toBeGreaterThanOrEqual(40);
+		// Never over a neighbour: no more than the icon and half of each
+		// gap, and a tap on the next icon hits that icon, not the toggle
+		// (which turns off with no confirm).
+		expect(await tapWidth(toggle)).toBeLessThanOrEqual(24);
+		const icons = rowOf(page, NOTES).getByTestId("artifact-icons");
+		const strays = await icons.evaluate((box) => {
+			const sync = box.querySelector("[data-testid=artifact-sync]");
+			return [...box.children].flatMap((child) => {
+				if (child.contains(sync)) return [];
+				const r = child.getBoundingClientRect();
+				const hit = document.elementFromPoint(
+					r.left + r.width / 2,
+					r.top + r.height / 2,
+				);
+				return sync?.contains(hit) ? [child.outerHTML.slice(0, 80)] : [];
+			});
+		});
+		expect(strays).toEqual([]);
 	}
 	// The confirm says who will see it, and nothing is sent before it.
 	await toggle.click();

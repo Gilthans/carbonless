@@ -1441,13 +1441,15 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   visible on GitHub). The latest per path wins; `name` is the GitHub name it
   syncs as, chosen when it is first turned on and kept after (so a path's
   GitHub artifact never changes), its base side syncing as
-  `githubBaseName(name)` (`report (base).md`). `artifact-linked` records a
+  `githubBaseName(name)` (`report - base.md`). `artifact-linked` records a
   name's artifact number once a push or a read has learned it (`auto` only;
   the latest per name wins: an artifact deleted on GitHub and pushed again
   gets a new number). Every name ever linked, on or off, is the viewer's own
-  on GitHub: the pull never imports an artifact of the viewer's login with
-  such a name or number (it is that link's GitHub side), and an import made
-  before the link reached this machine is not shown beside its file. Why
+  on GitHub: the pull never imports a version of an artifact of the viewer's
+  login with such a name or number whose text is one of the viewer's own
+  versions of their synced paths (it is that link's GitHub side; any other
+  text, an edit on GitHub, imports as usual), and such an import made before
+  the link reached this machine is not shown beside its file. Why
   here, in the artifacts ref (`docs/gitdb-design-principles.md`): it is the
   reviewer's own data about their own files (principle 1: one writer per
   ref), it must reach their other machines with the files it belongs to (the

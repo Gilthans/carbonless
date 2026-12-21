@@ -1398,18 +1398,25 @@ export const artifactsQuery = (since: number | null) =>
 			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
 		// GitHub's artifacts are read in the background (CAR-575), and the
 		// synced ones pushed there (CAR-613): asked again while a read or a
-		// push is under way, and then not at all.
+		// push is under way, more slowly while a failed push waits to be
+		// tried again on its own (its outcome then shows), and then not at all.
 		refetchInterval: (query) => {
 			const data = query.state.data;
 			const busy =
 				data?.github.busy ||
 				data?.sync?.some((s) => s.state === "pushing") === true;
-			return busy ? GITHUB_ARTIFACTS_POLL_MS : false;
+			if (busy) return GITHUB_ARTIFACTS_POLL_MS;
+			const retrying = data?.sync?.some(
+				(s) => s.state === "failed" && s.retrying,
+			);
+			return retrying ? SYNC_RETRY_POLL_MS : false;
 		},
 	});
 
 /** How often the artifacts are asked again while GitHub's are being read. */
 const GITHUB_ARTIFACTS_POLL_MS = 1000;
+/** How often while a failed push waits for its retry (30 s at first, up to 10 min). */
+const SYNC_RETRY_POLL_MS = 15_000;
 
 /**
  * Marks on artifact lines; `revision` is ArtifactsResponse.revision (409

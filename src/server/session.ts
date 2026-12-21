@@ -82,7 +82,7 @@ import {
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
-import { GithubArtifactPull } from "./artifacts/github.js";
+import { fetchArtifactList, GithubArtifactPull } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -90,7 +90,12 @@ import {
 	foldArtifactMarks,
 	withCarries,
 } from "./artifacts/marks.js";
-import { GithubArtifactPush, newestOwn, syncStates } from "./artifacts/push.js";
+import {
+	AGENT_ONLY,
+	GithubArtifactPush,
+	newestOwn,
+	syncStates,
+} from "./artifacts/push.js";
 import {
 	type ResolvedArtifacts,
 	resolveArtifacts,
@@ -107,8 +112,10 @@ import {
 import {
 	type ArtifactAuthor,
 	ArtifactLimitError,
+	type ArtifactLinks,
 	ArtifactStore,
 } from "./artifacts/store.js";
+import { syncHash } from "./artifacts/syncHash.js";
 import {
 	type HandoffDeps,
 	type KeepDeps,
@@ -4755,6 +4762,33 @@ export class Session {
 	#githubPush: GithubArtifactPush | null = null;
 
 	/**
+	 * The viewer's artifacts on the PR now (CAR-613), every page; none when
+	 * GitHub can't say (offline, no access): the imports then are what is
+	 * known.
+	 */
+	async #githubArtifactsOfViewer(): Promise<{ name: string; body: string }[]> {
+		const out: { name: string; body: string }[] = [];
+		try {
+			for (let page = 1; page <= 20; page++) {
+				const list = await fetchArtifactList(this.#ref(), {
+					signal: this.#stop.signal,
+					page,
+				});
+				if (list.kind !== "ok") break;
+				for (const a of list.artifacts) {
+					if (slugify(a.creator) === this.viewer) {
+						out.push({ name: a.name, body: a.body });
+					}
+				}
+				if (!list.more) break;
+			}
+		} catch {
+			// Not known: the imports say what they can.
+		}
+		return out;
+	}
+
+	/**
 	 * The review's pushes to GitHub's PR artifacts (CAR-613): none where
 	 * the session writes no artifacts (as of a cutoff, as someone else).
 	 */
@@ -4793,19 +4827,36 @@ export class Session {
 			const versions = await store.read();
 			const { head, base } = newestOwn(versions, path, this.viewer);
 			const newest = head ?? base;
-			if (!newest) throw new ArtifactLimitError(`No artifact at ${path}`);
+			if (!newest) {
+				const any = versions.some(
+					(v) => v.path === path && !v.origin && v.reviewer === this.viewer,
+				);
+				throw new ArtifactLimitError(
+					any ? AGENT_ONLY : `No artifact at ${path}`,
+				);
+			}
 			if (newest.mediaType !== "text/markdown") {
 				throw new ArtifactLimitError("Only Markdown syncs to GitHub");
 			}
 			let name = was?.name;
 			if (!name) {
 				// Names taken: other links', and the viewer's own on GitHub
-				// (imported), so a push never adds to an artifact it isn't.
+				// (imported, and listed there now: one not imported yet), so
+				// a push never adds to an artifact made by hand.
 				const taken = new Set(links.names);
 				for (const v of versions) {
 					if (v.origin && slugify(v.origin.creator) === this.viewer) {
 						taken.add(v.origin.name);
 					}
+				}
+				// One with this path's own text is ours (another machine of the
+				// reviewer's pushed it): adopted, not avoided.
+				const mine = await this.#ownSyncHashes(
+					{ paths: new Map([[path, { on: true, name: "" }]]) },
+					versions,
+				);
+				for (const a of await this.#githubArtifactsOfViewer()) {
+					if (!mine.has(syncHash(a.body))) taken.add(a.name);
 				}
 				const made = githubArtifactName(path, taken);
 				if ("refused" in made) throw new ArtifactLimitError(made.refused);
@@ -4840,14 +4891,53 @@ export class Session {
 			viewer: this.viewer,
 			// What the viewer's toggles push is theirs, never imported (CAR-613).
 			own: async () => {
-				const links = await this.#artifactStore?.links();
+				const store = this.#artifactStore;
+				if (!store) {
+					return { names: new Set(), numbers: new Set(), hashes: new Set() };
+				}
+				const links = await store.links();
 				return {
-					names: links?.names ?? new Set<string>(),
-					numbers: new Set(links?.numbers.values() ?? []),
+					names: links.names,
+					numbers: new Set(links.numbers.values()),
+					hashes: await this.#ownSyncHashes(links, await store.read()),
 				};
 			},
 		});
 		return this.#githubArtifacts;
+	}
+
+	/** Per blob: its text's syncHash (blobs never change). */
+	#syncHashes = new Map<string, Promise<string>>();
+
+	#syncHashOf(oid: string): Promise<string> {
+		let hash = this.#syncHashes.get(oid);
+		if (!hash) {
+			hash = this.#artifactIoOf()
+				.read(oid)
+				.then((bytes) => syncHash(new TextDecoder().decode(bytes)));
+			// A failed read is tried again next time.
+			hash.catch(() => this.#syncHashes.delete(oid));
+			this.#syncHashes.set(oid, hash);
+		}
+		return hash;
+	}
+
+	/**
+	 * The texts (syncHash) of the viewer's own versions of the paths they
+	 * synced (CAR-613): GitHub's versions of their linked artifacts with
+	 * one of these are their own pushes.
+	 */
+	async #ownSyncHashes(
+		links: Pick<ArtifactLinks, "paths">,
+		versions: readonly ArtifactVersion[],
+	): Promise<Set<string>> {
+		const out = new Set<string>();
+		for (const v of versions) {
+			if (v.origin || v.reviewer !== this.viewer) continue;
+			if (!links.paths.has(v.path)) continue;
+			out.add(await this.#syncHashOf(v.blob));
+		}
+		return out;
 	}
 
 	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
@@ -4928,9 +5018,13 @@ export class Session {
 			},
 			by,
 		);
-		// A new version of a synced path goes to GitHub on its own (CAR-613).
-		const link = (await this.#artifactStore.links()).paths.get(version.path);
-		if (link?.on) this.#githubPusher()?.changed(version.path);
+		// A new version of a synced path goes to GitHub on its own (CAR-613),
+		// the reviewer's only: an agent's waits for theirs (AI text goes
+		// public only on a click).
+		if (version.attacher === "human") {
+			const link = (await this.#artifactStore.links()).paths.get(version.path);
+			if (link?.on) this.#githubPusher()?.changed(version.path, "version");
+		}
 		return version;
 	}
 
@@ -5139,21 +5233,37 @@ export class Session {
 		const gone = this.#githubArtifacts?.removed;
 		// The viewer's own synced artifacts on GitHub (CAR-613) are their
 		// files' GitHub side: an import of one made before the link was
-		// known here (another machine of theirs pushed it) is that same
-		// text twice, and is not shown beside the file it came from.
-		const links = slugs.includes(this.viewer)
-			? await new ArtifactStore(refs, this.reviewId, this.viewer).links()
-			: null;
-		const linkedNumbers = new Set(links?.numbers.values() ?? []);
-		const synced = (o: NonNullable<ArtifactVersion["origin"]>) =>
-			linkedNumbers.has(o.number) ||
-			(slugify(o.creator) === this.viewer && Boolean(links?.names.has(o.name)));
+		// known here (another machine of theirs pushed it) whose text is one
+		// of the viewer's own versions is that same text twice, and is not
+		// shown beside the file it came from. Any other text there (an edit
+		// on GitHub) is shown, as any import.
+		const mine = slugs.indexOf(this.viewer);
+		const hidden = new Set<string>();
+		if (mine >= 0) {
+			const links = await new ArtifactStore(
+				refs,
+				this.reviewId,
+				this.viewer,
+			).links();
+			const linkedNumbers = new Set(links.numbers.values());
+			const synced = (o: NonNullable<ArtifactVersion["origin"]>) =>
+				linkedNumbers.has(o.number) ||
+				(slugify(o.creator) === this.viewer && links.names.has(o.name));
+			const versions = all[mine] ?? [];
+			const candidates = versions.filter((v) => v.origin && synced(v.origin));
+			if (candidates.length > 0) {
+				const own = await this.#ownSyncHashes(links, versions);
+				for (const v of candidates) {
+					if (own.has(await this.#syncHashOf(v.blob))) hidden.add(v.id);
+				}
+			}
+		}
 		const out: ArtifactVersion[] = [];
 		slugs.forEach((slug, i) => {
 			for (const v of all[i] ?? []) {
 				if (!v.origin) {
 					out.push(v);
-				} else if (slug === this.viewer && !synced(v.origin)) {
+				} else if (slug === this.viewer && !hidden.has(v.id)) {
 					// Gone from GitHub: ours stays, marked.
 					out.push(
 						gone?.has(v.origin.number)

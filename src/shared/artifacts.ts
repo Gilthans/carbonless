@@ -255,27 +255,30 @@ export const githubMediaType = (type: GithubArtifactType): string =>
 	type === "generic" ? "text/markdown" : "text/plain";
 
 /**
- * GitHub's limits on an artifact's name (the spike, 2026-12-16): letters,
- * digits, spaces and `. - _` (Unicode letters and digits too), starting and
- * ending with a letter or digit, at most 231 characters, never a `/`. The
- * parentheses are only ever our own suffixes (` (2)`, ` (base)`).
+ * GitHub's limits on an artifact's name: at most 231 characters, and the
+ * whole name matching `GITHUB_NAME`, GitHub's own rule (from its 422 on a
+ * real PR, 2026-12-21): a letter or digit (each with any combining marks
+ * after it) at both ends, and between them only runs of ` . _ -`. Nothing
+ * else: no parentheses, no `/`, no other punctuation or symbol.
  */
 export const GITHUB_NAME_MAX = 231;
-const NAME_OK = /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M} ._()-]*[\p{L}\p{N}])?$/u;
-/** A character a name may hold as it is (what isn't becomes `_`). */
-const NAME_CHAR = /[\p{L}\p{N}\p{M} ._-]/u;
+export const GITHUB_NAME =
+	/^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$/u;
 const ALNUM = /[\p{L}\p{N}]/u;
-/** The suffix of a two-sided artifact's base side: `report (base).md`. */
-const BASE_SUFFIX = " (base)";
+const MARK = /\p{M}/u;
+const SEPARATOR = /[ ._-]/u;
+/** The base side of a two-sided artifact, before the extension: `report - base.md`. */
+const BASE_SUFFIX = " - base";
 /** Room kept for the suffixes, so a cut stem never has to be cut again. */
-const SUFFIX_ROOM = BASE_SUFFIX.length + " (99)".length;
+const SUFFIX_ROOM = BASE_SUFFIX.length + " 99".length;
+/** How many numbered names a colliding path tries (` 2` … ` 99`). */
+const MAX_SUFFIX = 99;
 
-/** Whether `name` is one GitHub takes as an artifact's name (GITHUB_NAME_MAX). */
+/** Whether `name` is one GitHub takes as an artifact's name (`GITHUB_NAME`). */
 export const isGithubArtifactName = (name: unknown): name is string =>
 	typeof name === "string" &&
 	name.length <= GITHUB_NAME_MAX &&
-	!name.includes("/") &&
-	NAME_OK.test(name);
+	GITHUB_NAME.test(name);
 
 /** `name` split at its extension (`.md`): the stem and the extension, dot included. */
 function splitExt(name: string): [string, string] {
@@ -289,8 +292,8 @@ function splitExt(name: string): [string, string] {
 
 /**
  * The name of the base side of a two-sided artifact whose head side is
- * `name`: ` (base)` before the extension (`report (base).md`), so the name
- * still ends with a letter or digit.
+ * `name`: ` - base` before the extension (`report - base.md`), so it still
+ * matches `GITHUB_NAME` when `name` does.
  */
 export function githubBaseName(name: string): string {
 	const [stem, ext] = splitExt(name);
@@ -298,13 +301,41 @@ export function githubBaseName(name: string): string {
 }
 
 /**
+ * `text` as GitHub's name characters: letters, digits and their marks kept;
+ * ` . _ -` kept between them (whitespace collapsed to one space); anything
+ * else (parentheses, `/`, symbols, emoji) a space; a mark with no letter or
+ * digit before it dropped; separators at either end trimmed. Its code
+ * points, empty when nothing is left.
+ */
+function nameChars(text: string): string[] {
+	const out: string[] = [];
+	for (const c of text) {
+		const prev = out.at(-1);
+		if (ALNUM.test(c)) out.push(c);
+		else if (MARK.test(c)) {
+			if (prev !== undefined && (ALNUM.test(prev) || MARK.test(prev))) {
+				out.push(c);
+			}
+		} else {
+			const sep = SEPARATOR.test(c) && c !== " " ? c : " ";
+			// One space per run of whitespace or dropped characters.
+			if (sep === " " && prev === " ") continue;
+			if (prev !== undefined) out.push(sep);
+		}
+	}
+	while (out.length > 0 && SEPARATOR.test(out.at(-1) ?? "")) out.pop();
+	return out;
+}
+
+/**
  * The GitHub name a local artifact path syncs as (CAR-613): its segments
- * joined with ` - `, the extension kept, any character GitHub refuses as
- * `_`, cut to fit (with room for the suffixes), and ` (2)`, ` (3)`… before
- * the extension when it or its base name is `taken` (another linked
- * artifact's, or one of the viewer's own on GitHub). Deterministic: the
- * same path and `taken` give the same name. Null with why when no valid
- * name can be made (no letter or digit in it, every suffix taken).
+ * joined with ` - `, the extension kept, made of GitHub's name characters
+ * (`nameChars`), cut to fit (with room for the suffixes), and ` 2`, ` 3`…
+ * before the extension when it or its base name is `taken` (another linked
+ * artifact's name or base name, or one of the viewer's own on GitHub).
+ * Every name it gives, and its base name, matches `GITHUB_NAME`.
+ * Deterministic: the same path and `taken` give the same name. A refusal
+ * with why when no valid name can be made.
  */
 export function githubArtifactName(
 	path: string,
@@ -313,35 +344,29 @@ export function githubArtifactName(
 	const segments = path.split("/").filter((s) => s !== "");
 	const last = segments.pop() ?? "";
 	const [lastStem, ext] = splitExt(last);
-	const raw = [...segments, lastStem].join(" - ");
-	const clean = [...raw]
-		.map((c) => (NAME_CHAR.test(c) ? c : "_"))
-		.join("")
-		.replace(/\s+/g, " ");
-	// From the first letter or digit to the last: a name starts and ends with one.
-	const chars = [...clean];
-	const first = chars.findIndex((c) => ALNUM.test(c));
-	if (first < 0) return { refused: "Name has no letter or digit" };
-	let end = chars.length;
-	while (end > first && !ALNUM.test(chars[end - 1] ?? "")) end--;
+	const stems = [...segments, lastStem]
+		.map((s) => nameChars(s).join(""))
+		.filter((s) => s !== "");
+	if (stems.length === 0) return { refused: "Name has no letter or digit" };
 	const room = GITHUB_NAME_MAX - ext.length - SUFFIX_ROOM;
-	let stemChars = chars.slice(first, end).slice(0, room);
-	// A cut may end on a space or a dash: back to the last letter or digit.
-	while (stemChars.length > 0 && !ALNUM.test(stemChars.at(-1) ?? "")) {
-		stemChars = stemChars.slice(0, -1);
+	let chars = [...stems.join(" - ")];
+	if (chars.length > room || chars.join("").length > room) {
+		chars = chars.slice(0, room);
+		while (chars.join("").length > room) chars = chars.slice(0, -1);
+		while (chars.length > 0 && !ALNUM.test(chars.at(-1) ?? "")) {
+			// A cut ends on a letter or digit (its marks after it go too).
+			chars = chars.slice(0, -1);
+		}
 	}
-	const stem = stemChars.join("");
-	const free = (name: string) =>
-		!taken.has(name) && !taken.has(githubBaseName(name));
-	for (let n = 1; n < 100; n++) {
-		const name = `${stem}${n === 1 ? "" : ` (${n})`}${ext}`;
-		if (
-			!isGithubArtifactName(name) ||
-			!isGithubArtifactName(githubBaseName(name))
-		) {
+	const stem = chars.join("");
+	if (stem === "") return { refused: "Name has no letter or digit" };
+	for (let n = 1; n <= MAX_SUFFIX; n++) {
+		const name = `${stem}${n === 1 ? "" : ` ${n}`}${ext}`;
+		const base = githubBaseName(name);
+		if (!isGithubArtifactName(name) || !isGithubArtifactName(base)) {
 			return { refused: "Name can't be made valid on GitHub" };
 		}
-		if (free(name)) return { name };
+		if (!taken.has(name) && !taken.has(base)) return { name };
 	}
 	return { refused: "Too many artifacts with this name" };
 }
@@ -363,6 +388,12 @@ export type ArtifactSyncState =
 	 * GitHub refused it) until a new version or a toggle.
 	 */
 	| { state: "failed"; reason: string; retrying: boolean }
+	/**
+	 * On, and GitHub's newest version is text none of the reviewer's (an
+	 * edit on GitHub): not overwritten, and imported like any GitHub
+	 * version, until the reviewer attaches a newer one.
+	 */
+	| { state: "changed" }
 	/** Can't sync, said why (not Markdown, no valid name): the toggle disabled. */
 	| { state: "unsupported"; reason: string };
 
@@ -373,6 +404,11 @@ export type ArtifactSync = ArtifactSyncState & {
 	name: string | null;
 	/** Its number on GitHub once known: its page is `<PR url>/artifacts/<number>`. */
 	number: number | null;
+	/**
+	 * The newest version is the reviewer's agent's: never pushed (only
+	 * what the reviewer attaches goes to GitHub), said on the toggle.
+	 */
+	agentNewer?: boolean;
 };
 
 /** What GitHub's artifacts are doing for this review (GET /artifacts). */

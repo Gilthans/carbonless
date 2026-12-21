@@ -75,6 +75,23 @@ describe("syncLook (CAR-613)", () => {
 		).toBe("text-warn");
 	});
 
+	it("changed on GitHub is its own state, never 'in sync'", () => {
+		expect(look(sync({ state: "changed", name: "notes.md" }))).toMatchObject({
+			state: "changed",
+			label: 'Changed on GitHub as "notes.md": kept until your next version',
+			tone: "text-warn",
+			click: "off",
+		});
+	});
+
+	it("an agent's newer version, never sent, is said on an in-sync toggle", () => {
+		expect(
+			look(sync({ state: "ok", name: "notes.md", agentNewer: true })).label,
+		).toBe(
+			"Synced to GitHub as \"notes.md\"; your agent's newer version isn't sent",
+		);
+	});
+
 	it("an import is on and locked; a file that can't sync says why, disabled", () => {
 		expect(look(undefined, { imported: true })).toMatchObject({
 			state: "locked",
@@ -190,6 +207,42 @@ describe("SyncToggle", () => {
 			expect(posts(calls)).toEqual([
 				expect.objectContaining({ body: { path: "notes.md", on: false } }),
 			]),
+		);
+	});
+
+	it("a refused toggle's message goes once the state changes", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({ error: "Name has no letter or digit" }),
+						{
+							status: 400,
+							headers: { "content-type": "application/json" },
+						},
+					),
+			),
+		);
+		const client = new QueryClient({
+			defaultOptions: { mutations: { retry: false } },
+		});
+		const view = (s: ArtifactSync) => (
+			<QueryClientProvider client={client}>
+				<SyncToggle sync={s} imported={false} writable />
+			</QueryClientProvider>
+		);
+		const { rerender } = render(view(sync()));
+		const user = userEvent.setup();
+		await user.click(screen.getByTestId("artifact-sync"));
+		await user.click(screen.getByTestId("artifact-sync-yes"));
+		const toggle = screen.getByTestId("artifact-sync");
+		await vi.waitFor(() =>
+			expect(toggle.getAttribute("data-state")).toBe("failed"),
+		);
+		rerender(view(sync({ state: "ok", name: "notes.md" })));
+		await vi.waitFor(() =>
+			expect(toggle.getAttribute("data-state")).toBe("on"),
 		);
 	});
 

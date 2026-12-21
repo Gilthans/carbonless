@@ -650,7 +650,7 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 			expect(links.numbers).toEqual(new Map([["perf - a.md", 7]]));
 			// Off or on, the names stay the viewer's (never imported).
 			expect(links.names).toEqual(
-				new Set(["perf - a.md", "perf - a (base).md"]),
+				new Set(["perf - a.md", "perf - a - base.md"]),
 			);
 		});
 

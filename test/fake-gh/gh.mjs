@@ -1560,15 +1560,13 @@ async function call(io) {
 		pr.artifacts = JSON.parse(readFileSync(scenarioPath, "utf8")).prs[n]?.artifacts;
 		const art = pr.artifacts ?? { items: [] };
 		if (art.writeDenied || art.unavailable) failWith(404);
-		// GitHub's rules on a name (the spike): letters, digits, spaces and
-		// `. - _`, starting and ending with a letter or digit, at most 231, no
-		// `/`. Parentheses (crb's ` (2)` and ` (base)`) are taken here: not
-		// yet checked against GitHub itself.
+		// GitHub's rule on a name, as its 422 states it (a real PR,
+		// 2026-12-21): a letter or digit (with its combining marks) at both
+		// ends, only runs of ` . _ -` between them, at most 231 characters.
 		if (
 			typeof name !== "string" ||
 			name.length > 231 ||
-			name.includes("/") ||
-			!/^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M} ._()-]*[\p{L}\p{N}])?$/u.test(name)
+			!/^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$/u.test(name)
 		) {
 			answer(422, "Unprocessable Entity", { message: "Validation Failed", errors: [{ field: "name", code: "invalid" }], status: "422" });
 		}
@@ -1617,7 +1615,8 @@ async function call(io) {
 	if (restArtifacts && args[0] === "api" && !s.loggedOut) {
 		const [, n, number, query] = restArtifacts;
 		const params = new URLSearchParams(query ?? "");
-		if (number === undefined ? params.get("commit_oid") !== "all" || params.get("per_page") !== "100" : params.size !== 1 || !params.get("per_page")) unsupported();
+		const listPage = params.get("page") === null ? 1 : Number(params.get("page"));
+		if (number === undefined ? params.get("commit_oid") !== "all" || params.get("per_page") !== "100" || !(Number.isSafeInteger(listPage) && listPage >= 2) && params.get("page") !== null || params.size !== (params.get("page") === null ? 2 : 3) : params.size !== 1 || !params.get("per_page")) unsupported();
 		let version = false;
 		let ifNoneMatch = null;
 		const flags = args.slice(2);
@@ -1654,10 +1653,10 @@ async function call(io) {
 		const tag = (value) => `W/"${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}"`;
 		if (number === undefined) {
 			const sorted = items.slice().sort((a, b) => a.number - b.number);
-			// One page of 100; a Link header with rel="next" says there is more.
-			const more = sorted.length > 100;
+			// Pages of 100 (`page`, from 1); a Link header with rel="next" says there is more.
+			const more = sorted.length > listPage * 100;
 			const body = sorted
-				.slice(0, 100)
+				.slice((listPage - 1) * 100, listPage * 100)
 				.map((a) => ({
 					id: 100000 + a.number,
 					number: a.number,
@@ -1672,7 +1671,7 @@ async function call(io) {
 				}));
 			const etag = tag(body);
 			if (ifNoneMatch === etag) out(304, "Not Modified", etag);
-			out(200, "OK", etag, body, more ? [`Link: <https://api.github.com/repositories/1/pulls/${n}/artifacts?commit_oid=all&per_page=100&page=2>; rel="next"`] : []);
+			out(200, "OK", etag, body, more ? [`Link: <https://api.github.com/repositories/1/pulls/${n}/artifacts?commit_oid=all&per_page=100&page=${listPage + 1}>; rel="next"`] : []);
 		}
 		const a = items.find((x) => x.number === Number(number));
 		if (!a) out(404, "Not Found", null, { message: "Not Found", status: "404" });

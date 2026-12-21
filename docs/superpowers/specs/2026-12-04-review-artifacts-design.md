@@ -307,6 +307,11 @@ the toggle within the viewport (ConfirmPopover), its buttons 40px tall:
  ▸ …/notes.md   👤 ◌      ← pushing: the spinner where the cloud was
 ```
 
+The tap area is 40px tall but only 24px wide on touch (the icon and half of
+each 8px gap): it never covers a neighbouring icon, so a tap meant for one
+can't turn sync off (which asks nothing). A fifth state, **changed** (the
+alert in yellow), is below under "Reconcile".
+
 Also disabled, said in the tooltip, never hidden: an import ("From GitHub:
 always synced", the cloud in full colour, locked), a type that can't sync
 ("Can't sync: Only Markdown syncs to GitHub"), a path whose name can't be
@@ -316,8 +321,11 @@ as someone else: "Read-only here").
 **What is pushed.** Turning it on (the confirm is the only text: one
 sentence, Cancel focused, Escape cancels) writes an `artifact-sync` event
 (the toggle, the GitHub name) and starts a push at once; while it runs the
-toggle reads "pushing", never "in sync". From then on every new local version
-of that path (the reviewer's or their agent's) is pushed with no click. Only
+toggle reads "pushing", never "in sync". From then on every new version of
+that path the reviewer attaches is pushed with no click. Never their agent's
+(AI text goes public only on a click, as with suggested comments; ruled
+2026-12-21, open with the owner): the toggle says "your agent's newer version
+isn't sent", and a path only the agent attached can't be turned on. Only
 Markdown (`generic`); images are step 4 and HTML is not in the allow-list.
 `PUT repos/{o}/{r}/pulls/{n}/artifacts/{url-encoded name}` with JSON
 `{type: "generic", body, commit_oid}` on stdin (`gh api -i … --input -`), the
@@ -326,54 +334,77 @@ review's current head as `commit_oid` (a label, principle 7). The answer's
 the pushes, and leaves GitHub's copy as it is: nothing is deleted from here,
 ever, also when the file is removed here.
 
-**Names.** One pure function, `githubArtifactName` (`src/shared/artifacts.ts`):
-the path's segments joined with ` - `, the extension kept, any character
-GitHub refuses (it takes letters, digits, spaces and `. - _`) as `_`, trimmed
-to start and end with a letter or digit, cut to fit 231 with room for the
-suffixes; a collision with another link's name or base name, or with an
-artifact of the viewer's already on GitHub (imported), gets ` (2)`, ` (3)`
-before the extension. The name is stored when the sync is first turned on and
-kept after, so it is stable across runs, renames of the rule, and toggles. The
-base side syncs as `<stem> (base)<ext>` (`report (base).md`). A path with no
-letter or digit is refused with its reason on the toggle. The parentheses of
-the suffixes are checked by the fake gh only; if GitHub refuses them, the
-push fails visibly with GitHub's reason.
+**Names.** One pure function, `githubArtifactName` (`src/shared/artifacts.ts`),
+whose every name matches GitHub's own rule (`GITHUB_NAME`, from its 422 on a
+real PR, 2026-12-21: `^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$`, at most
+231 characters): a letter or digit, with its combining marks, at both ends,
+and only runs of ` . _ -` between. The path's segments are joined with
+` - `, the extension kept; any other character (parentheses, `/`, symbols,
+emoji, control and bidi characters) is a space, whitespace runs collapse to
+one, a mark with no letter or digit before it is dropped, separators at
+either end are trimmed (`docs/.hidden` → `docs - hidden`), and the name is
+cut to fit with room for the suffixes. A collision with another link's name
+or base name, or with an artifact of the viewer's already on GitHub
+(imported), gets ` 2`, ` 3`… before the extension (`plan 2.md`), the first
+whose name and base name are both free. The name is stored when the sync is
+first turned on and kept after, so it is stable across runs and toggles. The
+base side syncs as `<stem> - base<ext>` (`report - base.md`). A path with no
+letter or digit (`🚀.md`, `___.md`) is refused, and so is one whose ` 2`…` 99`
+are all taken, with the reason on the toggle. The fake gh enforces the same
+rule (422 otherwise), so no test passes on a name GitHub refuses.
 
 **Reconcile, no outbox** (`src/server/artifacts/push.ts`). A push reads the
 linked artifact's newest version first (the number, else the viewer's
-artifact of that name in the list) and writes only when GitHub lacks the
-newest local version's text (line ends and trailing blanks don't count). When
-GitHub's newest is none of the reviewer's local versions (another server of
-theirs with a version not here yet, or an edit on GitHub), it is not
-overwritten by an older local one: only by one from a later second (GitHub's
-times have no milliseconds). So two crb servers of the same reviewer
-converge: each one's check finds GitHub holding its newest or something
-newer, and sends nothing. One push runs per review at a time; paths changed
-meanwhile push once after it, their newest version only (versions saved in
-quick succession may never reach GitHub: its history is not a copy of ours).
-Each session checks its synced paths once (the first read of the artifacts)
-and on Refresh. Known gap: two servers that both hold the same new version
-and push it within the same second can both write it (GitHub has no
-conditional write); each server only learns of the other's version through
-the review data's own sync, minutes apart in practice.
+artifact of that name, every page of the list) and writes only when GitHub
+lacks the newest local version's text (line ends and trailing blanks don't
+count). When GitHub's newest is none of the reviewer's local versions (an
+edit on GitHub, or another server of theirs with a version not here yet), a
+check or a toggle doesn't overwrite it: the toggle reads **changed** ("Changed
+on GitHub: kept until your next version", the alert icon in yellow, never
+"in sync"), and the pull imports that text (a version of a linked artifact
+is skipped only when its text is one of the reviewer's own). Only a version
+the reviewer attaches after it goes over it (or one from a later second than
+GitHub's, which has no milliseconds). Right before every write the link is
+read again: a toggle off while a push reads GitHub stops it. One push runs
+per review at a time; paths changed meanwhile push once after it, their
+newest version only (versions saved in quick succession may never reach
+GitHub: its history is not a copy of ours). Each session checks its synced
+paths once (the first read of the artifacts) and on Refresh. Two crb servers
+of the same reviewer converge, with a window narrowed, not closed: two that
+both hold the same new version and both read GitHub before either writes
+both post it (GitHub has no conditional write). And two paths turned on at
+once on two machines, before their review data meets, can take the same
+name and push into one GitHub artifact (each machine only knows its own
+links; GitHub's list, read when a sync is turned on, avoids every name
+already there).
 
 **Failures** are per artifact and quiet (principle 6): never a toast, never a
-failed review, and never a change to the local version. A 404 (or a 403 that
-is not the rate limit) is "No write access to the PR's artifacts"; a 4xx with
-a reason is "GitHub refused it: …"; both stay failed until a new version or a
-toggle (a Refresh doesn't retry them). A 5xx, the rate limit or a lost answer
-is read back first (the spike: a large write may answer 503 and land), then
-tried again after 30 s, doubling up to 10 min. An artifact of ours deleted on
-GitHub is not pushed again by a check, only by a new version.
+failed review, and never a change to the local version. A 404 on the write
+(or a 403 that is not the rate limit) is "No write access to the PR's
+artifacts"; a 4xx with a reason is "GitHub refused it: …"; both stay failed
+until a new version or a toggle (a Refresh doesn't retry them, and a session
+that starts again in the same crb serve doesn't send a denied version again;
+a restart of crb serve sends it once more). A 408, a 5xx, the rate limit or
+a lost answer is read back first (the spike: a large write may answer 503 and
+land), then tried again after 30 s, doubling up to 10 min; a 403 on a read
+proves nothing and is tried again the same way. While a retry waits the page
+asks again every 15 s, so its outcome shows. An artifact of ours deleted on
+GitHub (a 404 on its read, and not in the list) is not pushed again by a
+check, only by a new version.
 
 **Own pushes never come back as imports.** The toggle's event names the
 GitHub name before anything is sent, and the pull reads the links after its
-list: an artifact of the viewer's login with a linked name or number is the
-link's GitHub side, never imported, and adds no version and changes no mark
-(principle 2 is unaffected: pushing changes nothing local). An artifact of
-the same login that is not linked (made by hand on GitHub) imports as before.
-One imported before the link reached this machine (another machine pushed
-it) is not shown beside its file once the link arrives.
+list: a version of an artifact of the viewer's login with a linked name or
+number whose text is one of the reviewer's own versions of their synced
+paths is the link's GitHub side, never imported, and adds no version and
+changes no mark (principle 2 is unaffected: pushing changes nothing local).
+Any other text there (an edit on GitHub) imports as any GitHub version, and
+so does an artifact of the same login that is not linked (made by hand).
+Turning a sync on reads GitHub's list and takes another name (` 2`) beside an
+artifact of the viewer's that isn't theirs by text, so one made by hand and
+not imported yet is never adopted. One imported before the link reached this
+machine (another machine pushed it), whose text is the reviewer's own, is not
+shown beside its file once the link arrives.
 
 **Storage.** The `artifact-sync` and `artifact-linked` events in the
 reviewer's artifacts ref (`docs/review-data-storage.md`, "Sync links", with
