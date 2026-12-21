@@ -3,6 +3,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
+	fileProgress,
 	fileSection,
 	marksReady,
 	openFiles,
@@ -2931,4 +2932,48 @@ test("the since view: in a .md file put back to base since, Rendered turns Comme
 	const comment = bar.getByRole("button", { name: "Comment" });
 	await expect(comment).toHaveAttribute("aria-disabled", "true");
 	await expect(comment).toHaveAccessibleDescription("File no longer in the PR");
+});
+
+test("the since view counts a paragraph changed since in Rendered as in Text, and a tick on its block moves the counts (CAR-556)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget
+	// on a loaded machine.
+	test.slow();
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	await sincePs1(page, p, [README, NOTES], {
+		message: "rework",
+		files: { [README]: PS2 },
+	});
+	const bar = progress(page);
+	const section = fileSection(page, README);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	await expect(section.getByTestId("md-doc")).toBeVisible(GIT_WAIT);
+	await shownAs(section, "markdown");
+	await marksReady(page, section);
+	// The intro and Para D, each one line old and one new: 4 lines to read,
+	// on the bar and the file's header; its tree row needs eyes (its
+	// numbers are the full diff's, as for any file).
+	await expect(bar).toContainText("0 / 4 lines reviewed", GIT_WAIT);
+	await expect(bar).toHaveAttribute("aria-valuetext", /, 4 to read$/);
+	await expect(fileProgress(section)).toContainText("0 / 4 lines");
+	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+	// Text counts the same lines.
+	await viewButton(section, "Text").click();
+	await shownAs(section, "text");
+	await expect(bar).toContainText("0 / 4 lines reviewed");
+	await viewButton(section, "Rendered").click();
+	await shownAs(section, "markdown");
+	// A tick on the reworked paragraph's block: its lines count reviewed.
+	await renderedBox(section, "Para D").click();
+	await expect(renderedBox(section, "Para D")).toBeChecked();
+	await expect(bar).toContainText("2 / 4 lines reviewed");
+	await expect(bar).toHaveAttribute("aria-valuetext", /, 2 to read$/);
+	await expect(fileProgress(section)).toContainText("2 / 4 lines");
+	await readmeRow(page, (row) => expect(row).toContainText("needs eyes"));
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 });
