@@ -2070,8 +2070,13 @@ export function FileDiff(props: {
 									review={reviewToggle}
 									readOnly={readOnly}
 									// A card that draws nothing still has lines to read: no
-									// "nothing to read" tip there, its controls' own (CAR-538).
-									idle={drawsNothing && left ? undefined : idle}
+									// "nothing to read" tip there, but why its marks are off
+									// (CAR-539).
+									idle={
+										drawsNothing && left
+											? `No interdiff from PS${since}: read these lines on the full diff`
+											: idle
+									}
 									ignoreClicksUntil={ignoreMarksUntil}
 									pending={marksPending}
 									resetPending={carriesWait === "pending"}

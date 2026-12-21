@@ -434,6 +434,59 @@ test("a chapter's since page shows what is new in it; its mark all reads it and 
 	);
 });
 
+test("a since page with no interdiff: the chapter's card draws no lines, its bulk marks are off and say why, the strip still counts it, nothing reads as reviewed", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, PUSH, {
+		chapter: "Core",
+		// The engine couldn't build the interdiff: its answer says so, and
+		// the since hunks are empty (the server's own shape then).
+		before: async () => {
+			await page.route(REREVIEW, async (route) => {
+				const res = await route.fetch();
+				const body = await res.json();
+				await route.fulfill({
+					response: res,
+					json: { ...body, interdiff: "unavailable" },
+				});
+			});
+			await page.route(/\/files\/\d+\/hunks\?.*from=1/, async (route) => {
+				const res = await route.fetch();
+				const body = await res.json();
+				await route.fulfill({
+					response: res,
+					json: { ...body, hunks: [], pieces: [] },
+				});
+			});
+		},
+	});
+	await expect(sincePage(page)).toBeVisible(GIT_WAIT);
+	const b = sinceCard(page, "src/b.ts");
+	await expect(b).toBeVisible(GIT_WAIT);
+	// The page's arrival opens it (never toggled here: a tap racing the
+	// arrival would close it).
+	await arrivedOpen(b);
+	// No lines drawn: neither the push's nor PS 1's.
+	await expect(b.getByText(/beta \d+ v1/)).toHaveCount(0);
+	for (const action of ["Mark remaining reviewed", "Cross off file"]) {
+		const button = fileActionButton(b, action);
+		await expect(button).toBeDisabled();
+		await expect(button).toHaveAccessibleDescription(/interdiff/i);
+	}
+	// The strip counts it; nothing reads as reviewed.
+	await expect(chapterItem(page, 1)).toHaveAccessibleName(
+		/^1 Core, \d+ lines? to read$/,
+	);
+	await expect(chapterItem(page, 1)).not.toHaveAttribute("data-done", "true");
+	await expect(b.getByRole("checkbox", { checked: true })).toHaveCount(0);
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/^0%, 0 \/ \d+ lines? reviewed/,
+	);
+});
+
 test("a chapter with nothing new says so and reads the whole chapter on the full diff; the since view comes back on the chapter", async ({
 	page,
 	pr,
