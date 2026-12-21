@@ -333,3 +333,82 @@ describe("an update's trace (CAR-460)", () => {
 		).toBeNull();
 	});
 });
+
+describe("on the server's clock (CAR-592)", () => {
+	/** The wall clock as the new crb reads it, 2 s after its start. */
+	const WALL = 1_900_000_000_000;
+	const here = { monoMs: STARTED + 2_000, wallMs: WALL };
+	/** The old crb's span clock: weeks of running left it 5 min behind the wall clock. */
+	const OLD = STARTED - 300_000;
+	const old = (ms: number) => OLD + ms;
+
+	it("moves the old crb's and the helper's steps onto this process's clock by each file's clock pair: the restart gap reads true", async () => {
+		// The old crb exited 1.5 s before the new one started (wall).
+		write(files().crb, {
+			...CRB,
+			steps: [
+				{ name: "grace", startMs: old(-8_000), endMs: old(-2_000) },
+				{ name: "shutdown", startMs: old(-1_900), endMs: old(-1_500) },
+			],
+			exitMs: old(-1_500),
+			clock: { monoMs: old(-1_500), wallMs: WALL - 3_500 },
+		});
+		// The helper's clock: its own, a minute off the wall clock.
+		write(files().helper, {
+			...HELPER,
+			steps: [{ name: "install", startMs: 60_000, endMs: 64_000 }],
+			clock: { monoMs: 64_000, wallMs: WALL - 2_200 },
+		});
+		const t = await takeUpdateTrace(files(), STARTED, here);
+		expect(t?.crb?.clock).toBeUndefined();
+		expect(
+			t?.crb?.steps.map((s) => [
+				s.name,
+				s.startMs - STARTED,
+				s.endMs - STARTED,
+			]),
+		).toEqual([
+			["grace", -8_000, -2_000],
+			["shutdown", -1_900, -1_500],
+		]);
+		expect((t?.crb?.exitMs ?? 0) - STARTED).toBe(-1_500);
+		expect(
+			t?.helper?.steps.map((s) => [s.startMs - STARTED, s.endMs - STARTED]),
+		).toEqual([[-4_200, -200]]);
+		const traced = keeping();
+		recordUpdateTrace(traced, null, t as NonNullable<typeof t>, {
+			startedMs: STARTED,
+			listenedMs: LISTENED,
+			version: "0.6.0-rc.18",
+		});
+		const gap = traced.spans.find((s) => s.name === "update: restart gap");
+		expect([gap?.startMs, gap?.endMs]).toEqual([STARTED - 1_500, STARTED]);
+	});
+
+	it("an older build's file (no clock pair, wall-clock times) is moved by this process's pair alone", async () => {
+		write(files().crb, {
+			...CRB,
+			exitMs: WALL - 3_500,
+			steps: [{ name: "shutdown", startMs: WALL - 3_900, endMs: WALL - 3_500 }],
+		});
+		const t = await takeUpdateTrace(files(), STARTED, here);
+		expect((t?.crb?.exitMs ?? 0) - STARTED).toBe(-1_500);
+		expect(t?.crb?.steps[0]?.startMs).toBe(STARTED - 1_900);
+	});
+
+	it("a malformed clock pair is dropped (the times then read as wall-clock ones)", () => {
+		for (const clock of [
+			{ monoMs: "1", wallMs: 2 },
+			{ monoMs: -1, wallMs: 2 },
+			7,
+		]) {
+			expect(
+				parseCrbTrace(JSON.stringify({ ...CRB, clock }))?.clock,
+			).toBeUndefined();
+		}
+		expect(
+			parseCrbTrace(JSON.stringify({ ...CRB, clock: { monoMs: 5, wallMs: 9 } }))
+				?.clock,
+		).toEqual({ monoMs: 5, wallMs: 9 });
+	});
+});

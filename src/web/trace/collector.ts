@@ -59,6 +59,13 @@ export interface TraceEnv {
 	setTimer(fn: () => void, ms: number): unknown;
 	/** Whether the page is hidden now (document.visibilityState). */
 	hidden(): boolean;
+	/**
+	 * When the page was first hidden since navigation started (ms since the
+	 * start: the first `hidden` visibility-state entry); null when it never
+	 * was, undefined where the browser doesn't say (then hidden() at the
+	 * collector's start stands in).
+	 */
+	firstHidden?(): number | null | undefined;
 }
 
 /** How often a batch goes out (ms) while spans wait. */
@@ -182,9 +189,24 @@ export class Collector {
 	/** The page's late milestones are no longer looked for (given up). */
 	#lateClosed = false;
 	#lcpSent = false;
+	/**
+	 * When the page was first hidden (ms since its start): 0 when it started
+	 * hidden (a background tab), never yet: Infinity. A paint after it isn't
+	 * the page's LCP, which then reads minutes (CAR-592; web-vitals' rule).
+	 */
+	#firstHidden: number;
 
 	constructor(env: TraceEnv, path: string) {
 		this.#env = env;
+		// Hidden before this bundle ran (a tab opened in the background, then
+		// shown) counts too: the browser's own record of it, where it keeps one.
+		const known = env.firstHidden?.();
+		this.#firstHidden =
+			known === undefined
+				? env.hidden()
+					? 0
+					: Number.POSITIVE_INFINITY
+				: (known ?? Number.POSITIVE_INFINITY);
 		this.traceId = env.randomHex(16);
 		this.rootId = env.randomHex(8);
 		this.#pageKey = path;
@@ -325,6 +347,7 @@ export class Collector {
 	/** The page's visibility changed: a page ever hidden says so. */
 	visibility(): void {
 		if (!this.#env.hidden()) return;
+		this.#firstHidden = Math.min(this.#firstHidden, this.#env.now());
 		this.#page.hidden = true;
 		this.#hides++;
 	}
@@ -405,9 +428,13 @@ export class Collector {
 		this.span("browser.lcp", 0, this.#lcp, undefined, this.rootId);
 	}
 
-	/** The latest largest-contentful-paint candidate (ms since the start). */
+	/**
+	 * The latest largest-contentful-paint candidate (ms since the start):
+	 * none from a page that started hidden, nor painted after it was first
+	 * hidden (CAR-592).
+	 */
 	lcp(at: number): void {
-		if (!this.#lcpSent) this.#lcp = at;
+		if (!this.#lcpSent && at < this.#firstHidden) this.#lcp = at;
 	}
 
 	longTask(start: number, duration: number): void {
