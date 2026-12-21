@@ -1769,6 +1769,31 @@ export async function buildApp(
 					return { ok: true };
 				},
 			);
+			// The setup modal's Spawn (CAR-599): its config started once, as
+			// the real agent, and saved only once it is up; a start that fails
+			// answers as a failed Check (its error and stderr), nothing saved.
+			review.post("/agent/spawn", async (request) => {
+				const sent = parseAgentConfig(request.body, false);
+				if (!sent) throw new BadRequestError("Expected an agent");
+				let agent: AgentConfig;
+				try {
+					agent = restoreAgentEnv(sent, (await agentConfig()).agent);
+				} catch (error) {
+					throw new BadRequestError((error as Error).message);
+				}
+				return agentOf(request).spawnWith(
+					agent,
+					async () => {
+						const c = await updateConfig((config) => ({ ...config, agent }));
+						noteAgentConfigSaved();
+						// Spawn's one-time setup is behind it: the modal folds it.
+						await markSetupDone("spawn");
+						if (!c.agent) throw new Error("The agent wasn't saved");
+						return c.agent;
+					},
+					() => checkAgent(agent, agentsDir()),
+				);
+			});
 			// The reviewer's Spawn (Start): this review's ACP buddy on.
 			review.post("/agent/start", async (request) => {
 				await agentOf(request).startAcp();

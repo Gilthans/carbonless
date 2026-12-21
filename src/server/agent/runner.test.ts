@@ -31,7 +31,7 @@ import { missingCommits } from "../clone.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
-import { AcpAgent } from "./acp.js";
+import { AcpAgent, checkAgent } from "./acp.js";
 import { agentsDir, createCheckout } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import {
@@ -2176,6 +2176,125 @@ describe("AgentHost with a real runner: Spawn and Detach", () => {
 		expect(s.spawned).toBeUndefined();
 		expect(s.via).toBe("mcp");
 		expect(s.joined?.name).toBe("outside");
+	});
+});
+
+describe("AgentHost with a real runner: Spawn starts the agent once (CAR-599)", () => {
+	/** A first Spawn: no config saved yet, no flag. */
+	const firstSpawn = () => {
+		config = { agent: null, problems: [] };
+		makeRunner();
+		rmSync(join(dir(), "acp-on"), { force: true });
+		const saves: AgentConfig[] = [];
+		const save = async () => {
+			// As config.json gives it back: its own key order.
+			const saved: AgentConfig = { ...AGENT };
+			saves.push(saved);
+			config = { agent: saved, problems: [] };
+			return saved;
+		};
+		const check = vi.fn(checkAgent);
+		return { h: host as AgentHost, saves, save, check };
+	};
+	/** The modal's config: the same agent, its keys in another order. */
+	const sent: AgentConfig = {
+		leash: "open",
+		env: {},
+		args: [],
+		command: AGENT.command,
+	};
+
+	it("one process: the checkout is cloned while the agent starts; saved and flagged only once it is up; config.json's read then restarts nothing", async () => {
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		try {
+			const spawning = h.spawnWith(sent, save, () => check(sent, dir()));
+			// The checkout is held: the agent has started all the same.
+			await wait(() => expect(checkoutGate.entered).toBe(1));
+			await wait(() => expect(spawns()).toHaveLength(1));
+			const held = await h.status();
+			expect(held.spawned).toBeUndefined();
+			expect(held.state).toBe("starting");
+			expect(saves).toEqual([]);
+			expect(exists(join(dir(), "acp-on"))).toBe(false);
+			open();
+			expect(await spawning).toEqual({
+				ok: true,
+				agent: { name: "fake-acp", version: "1.0.0" },
+			});
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		expect(saves).toHaveLength(1);
+		expect(check).not.toHaveBeenCalled();
+		const s = await until((x) => x.state === "ready" && x.via === "acp");
+		expect(s.spawned).toBe(true);
+		expect(exists(join(tree(), ".git"))).toBe(true);
+		await ask("why?");
+		await answered(1);
+		await runner.settled();
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("the start held at its handshake: the checkout is made meanwhile, and nothing is saved until it answers", async () => {
+		scenario({ hold: ["initialize"] });
+		const { h, saves, save, check } = firstSpawn();
+		const spawning = h.spawnWith(sent, save, () => check(sent, dir()));
+		await wait(() => expect(exists(join(tree(), ".git"))).toBe(true));
+		expect(spawns()).toHaveLength(1);
+		expect(saves).toEqual([]);
+		expect((await h.status()).spawned).toBeUndefined();
+		releaseAcp(scenarioPath, "initialize");
+		expect((await spawning).ok).toBe(true);
+		expect(saves).toHaveLength(1);
+		expect(spawns()).toHaveLength(1);
+	});
+
+	it("an agent that fails to start: the error and stderr a Check gave, nothing saved, no flag, nothing left running; one process", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		const out = await h.spawnWith(sent, save, () => check(sent, dir()));
+		expect(out).toEqual({
+			ok: false,
+			error: expect.stringContaining("while starting"),
+			stderr: "Not logged in",
+		});
+		expect(saves).toEqual([]);
+		expect(check).not.toHaveBeenCalled();
+		expect(exists(join(dir(), "acp-on"))).toBe(false);
+		await runner.settled();
+		const s = await h.status();
+		expect(s.spawned).toBeUndefined();
+		expect(s.state).toBe("off");
+		expect(s.via).toBeUndefined();
+		expect(config.agent).toBeNull();
+		await wait(() => expect(exists(join(dir(), "claim.json"))).toBe(false));
+		expect(spawns()).toHaveLength(1);
+		const pid = spawns()[0]?.pid as number;
+		expect(() => process.kill(pid, 0)).toThrow();
+		// What the separate check showed before (CAR-143): the same words.
+		const today = await checkAgent(sent, dir());
+		expect(out).toEqual(today);
+	});
+
+	it("with the flag already set (or a session joined): checked once, then saved and started, as before", async () => {
+		const { h, saves, save } = firstSpawn();
+		await h.join.setSpawned(true);
+		const check = vi.fn(async () => ({
+			ok: true as const,
+			agent: { name: "checked", version: "1" },
+		}));
+		const out = await h.spawnWith(sent, save, check);
+		expect(out).toEqual({ ok: true, agent: { name: "checked", version: "1" } });
+		expect(check).toHaveBeenCalledTimes(1);
+		expect(saves).toHaveLength(1);
+		await until((x) => x.state === "ready" && x.via === "acp");
+		expect(spawns()).toHaveLength(1);
 	});
 });
 

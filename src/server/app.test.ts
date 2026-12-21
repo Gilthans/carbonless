@@ -2340,6 +2340,7 @@ describe("API", () => {
 					{ approve: true },
 				],
 				["POST", "/api/agent/start", {}],
+				["POST", "/api/agent/spawn", { command: "x" }],
 				["POST", "/api/agent/detach", {}],
 				["PUT", "/api/config/agent", null],
 				["POST", "/api/config/agent/check", { command: "x" }],
@@ -2946,6 +2947,65 @@ describe("API", () => {
 				expect(res.json().stderr).toContain(
 					`ANTHROPIC_API_KEY=${AGENT_ENV_MASK}`,
 				);
+			});
+
+			it("POST agent/spawn: a start that fails answers as a failed check (env masked); config.json and the flag untouched (CAR-599)", async () => {
+				expect((await post("/api/agent/detach")).statusCode).toBe(200);
+				const dir = join(pr.repo.path, "leaky-spawn");
+				mkdirSync(dir, { recursive: true });
+				const path = writeAcpScenario(dir, {
+					agent: { name: "leaky", version: "1.0.0" },
+					initializeError: "Invalid API key",
+					stderrEnv: "ANTHROPIC_API_KEY",
+				});
+				const env = { ANTHROPIC_API_KEY: SECRET, CRB_FAKE_ACP: path };
+				writeFileSync(file(), JSON.stringify({ agent: { ...stored, env } }));
+				const before = readFileSync(file(), "utf8");
+				const res = await post("/api/agent/spawn", {
+					...stored,
+					args: ["--fresh"],
+					env: {
+						ANTHROPIC_API_KEY: AGENT_ENV_MASK,
+						CRB_FAKE_ACP: AGENT_ENV_MASK,
+					},
+				});
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.body).not.toContain(SECRET);
+				expect(res.json()).toMatchObject({
+					ok: false,
+					error: expect.stringContaining("while starting"),
+				});
+				expect(res.json().stderr).toContain(
+					`ANTHROPIC_API_KEY=${AGENT_ENV_MASK}`,
+				);
+				expect(readFileSync(file(), "utf8")).toBe(before);
+				const status = await get("/api/agent");
+				expect(status.spawned).toBeUndefined();
+				expect(status.state).toBe("off");
+			});
+
+			it("POST agent/spawn: up, the config is saved and the flag set; a mask refused", async () => {
+				expect((await post("/api/agent/detach")).statusCode).toBe(200);
+				rmSync(file(), { force: true });
+				const agent = {
+					command: "claude-agent-acp",
+					args: [],
+					env: {},
+					leash: "open",
+				};
+				const masked = await post("/api/agent/spawn", {
+					...agent,
+					env: { X: AGENT_ENV_MASK },
+				});
+				expect(masked.statusCode).toBe(400);
+				const res = await post("/api/agent/spawn", agent);
+				expect(res.statusCode, res.body).toBe(200);
+				expect(res.json()).toEqual({
+					ok: true,
+					agent: { name: "fake-acp", version: "1.0.0" },
+				});
+				expect(JSON.parse(readFileSync(file(), "utf8")).agent).toEqual(agent);
+				expect((await get("/api/agent")).spawned).toBe(true);
 			});
 
 			it("another command starts with no env: none kept, a mask refused", async () => {

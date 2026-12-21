@@ -4,6 +4,7 @@ import {
 	AGENT_PAGE_IDLE_MS,
 	AGENT_TURN_MS,
 	type AgentAnchor,
+	type AgentCheck,
 	type AgentConfig,
 	type AgentIdentity,
 	type AgentMessage,
@@ -188,6 +189,7 @@ export type HostRunner = Pick<
 	| "touched"
 	| "chaptersTurn"
 	| "skills"
+	| "trial"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -1191,6 +1193,40 @@ export class AgentHost {
 		if (!this.join.isSpawned()) this.join.leave("disconnected");
 		await this.join.setSpawned(true);
 		this.runner.asked();
+	}
+
+	/**
+	 * The setup modal's Spawn with `agent` (CAR-599): the agent starts
+	 * once, as the real one, before anything is saved. Up: `save` stores
+	 * the config (and the setup's fold), the flag is set, and it answers
+	 * as it would have after a Check and a Start. Failed: the error and
+	 * stderr a Check shows, and nothing saved, no flag, nothing running.
+	 * With the flag already set or a session joined (or the review's agent
+	 * held by another server), as before: `check` once, then saved and
+	 * started (a joined session leaves only on success).
+	 */
+	async spawnWith(
+		agent: AgentConfig,
+		save: () => Promise<AgentConfig>,
+		check: () => Promise<AgentCheck>,
+	): Promise<AgentCheck> {
+		await this.#restored;
+		if (!this.join.spawned() && !this.join.isJoined()) {
+			const outcome = await this.runner.trial(agent, async () => {
+				const saved = await save();
+				await this.join.setSpawned(true);
+				return saved;
+			});
+			if (outcome.kind === "started") return { ok: true, agent: outcome.agent };
+			if (outcome.kind === "failed") {
+				return { ok: false, error: outcome.error, stderr: outcome.stderr };
+			}
+		}
+		const checked = await check();
+		if (!checked.ok) return checked;
+		await save();
+		await this.startAcp();
+		return checked;
 	}
 
 	/**

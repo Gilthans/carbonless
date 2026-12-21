@@ -23,6 +23,16 @@ export interface Checkout {
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /**
+ * The review's agent dir, `<agentsDir()>/<review id>`: the agent's cwd and
+ * its checkout's parent. Known before the checkout is made, so the agent
+ * starts while its tree is cloned (CAR-599).
+ */
+export function checkoutDir(reviewId: string): string {
+	if (!isLowerUlid(reviewId)) throw new Error(`Invalid review id: ${reviewId}`);
+	return join(agentsDir(), reviewId);
+}
+
+/**
  * A shared clone of the cache clone (`--shared --no-checkout`: objects
  * through alternates, so the base commit is there too), detached at `head`,
  * with `origin` the cache clone's origin URL (GitHub's; none if it has
@@ -35,9 +45,8 @@ export async function createCheckout(
 	reviewId: string,
 	head: string,
 ): Promise<Checkout> {
-	if (!isLowerUlid(reviewId)) throw new Error(`Invalid review id: ${reviewId}`);
 	if (!OID.test(head)) throw new Error(`Invalid head: ${head}`);
-	const dir = join(agentsDir(), reviewId);
+	const dir = checkoutDir(reviewId);
 	const tree = join(dir, "tree");
 	await mkdir(dir, { recursive: true });
 	// A tree left by a crashed server: start afresh.

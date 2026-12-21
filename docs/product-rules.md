@@ -1750,6 +1750,13 @@ question would be on someone else's behalf, or about a past moment.
   question, a config save or a crb restart. Detach clears it, stops the
   agent, removes its checkout and releases the review's claim (spec
   2026-11-12, agent setup modal).
+- **Spawn starts the agent once (CAR-599).** The setup modal's Spawn
+  starts the real agent with the modal's config, its checkout cloned
+  meanwhile; only once it is up are the config saved and the flag set.
+  A start that fails shows in the modal as a failed Check did (its error
+  and stderr), with nothing saved, no flag and nothing left running.
+  With the flag already set or a session joined, Spawn still checks
+  first, then saves and starts.
 - **One buddy per review, and the ACP buddy stays off once replaced.**
   Approving a join clears the spawn flag (before `joined.json` is
   written) and stops the ACP buddy. When the joined session leaves
