@@ -283,7 +283,10 @@ export class TreeSweep {
 			if (!m) continue;
 			const p = table.find((q) => q.pid === pid);
 			if (p && Math.abs(p.born - m.born) <= 1) found.push(pid);
-			else m.limit = p ? Math.min(p.born, now) : now + SLACK_MS;
+			// Never wider than a kill already recorded (a wrapper's git, gone
+			// with the wrapper's job at its kill).
+			else
+				m.limit = Math.min(m.limit, p ? Math.min(p.born, now) : now + SLACK_MS);
 		}
 		this.#again.clear();
 		for (const p of table) {
@@ -352,7 +355,8 @@ export class TreeSweep {
 	killed(pids: number[], at: number): void {
 		for (const pid of pids) {
 			const m = this.#mine.get(pid);
-			if (m) m.limit = at + SLACK_MS;
+			// Never later than a kill already recorded for it.
+			if (m) m.limit = Math.min(m.limit, at + SLACK_MS);
 		}
 	}
 }
@@ -473,6 +477,15 @@ async function sweepLoop(
 				// child, nor its wrapper's git's (its job took git with it).
 				sweep.killed([pid, ...(options.byHandle.also ?? [])], deps.now());
 				stats.killed++;
+			} else if (
+				options.byHandle?.also?.includes(pid) &&
+				pids.includes(options.byHandle.pid)
+			) {
+				// A wrapper's git taken with the wrapper: its job takes it as
+				// the wrapper dies. Not by pid; a later look takes it again
+				// only if it still runs as it was (its kill time stays the
+				// wrapper's).
+				sweep.unconfirmed([pid]);
 			} else if (took <= FRESH_LOOK_MS) {
 				deps.terminate(pid);
 				done.push(pid);

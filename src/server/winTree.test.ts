@@ -752,6 +752,44 @@ describe("the rules of a tree kill, on fixed process tables (any platform, CAR-4
 		});
 	});
 
+	it("a known wrapper's git goes with the wrapper's kill: never by pid nor by a checked kill, and its window ends at that kill, whatever later looks find (re-review probe F)", async () => {
+		const child = fakeRoot(); // no exit event comes
+		const run = await killOn(
+			child,
+			[
+				[P(10, 1, 1_003), P(11, 10, 1_050), P(12, 11, 1_200)],
+				// git's pid went to R, which started S and exited.
+				() => [P(30, 11, Date.now() + 5_000)],
+				[],
+			],
+			{
+				lookMs: [3_000, 100, 100],
+				killMs: [4_000],
+				wrapped: true,
+				roots: [{ pid: 11, since: 1_000, live: true, bornBy: 1_100 }],
+			},
+		);
+		expect(child.kill).toHaveBeenCalledTimes(1);
+		expect(run.checked.map((p) => p.pid)).toEqual([12]);
+		expect(run.terminated).toEqual([]);
+		expect(run.outcome).toMatchObject({ fallback: "none", wrapped: "known" });
+	});
+
+	it("a known wrapper's git that outlived the wrapper's kill is taken again while it runs as it was", async () => {
+		const child = fakeRoot();
+		const run = await killOn(
+			child,
+			[[P(10, 1, 1_003), P(11, 10, 1_050)], [P(11, 10, 1_050)], []],
+			{
+				lookMs: [3_000, 100, 100],
+				wrapped: true,
+				roots: [{ pid: 11, since: 1_000, live: true, bornBy: 1_100 }],
+			},
+		);
+		expect(run.checked).toEqual([]);
+		expect(run.terminated).toEqual([11]);
+	});
+
 	it("a fresh look's pids are terminated at once, no checked kill", async () => {
 		const child = fakeRoot();
 		const run = await killOn(child, [[P(10, 1, 1_003), P(11, 10, 1_200)], []], {
