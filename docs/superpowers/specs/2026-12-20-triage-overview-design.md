@@ -90,8 +90,10 @@ that fills it"). From top to bottom it holds:
 13. **The dimensions are square tiles side by side:** "square side-by-side
     bullets, so they can fit together in a line (up to 5, more than that get
     a new line)".
-14. **The agent's suggestion shows only at the end,** beside the buttons,
-    not under the summary.
+14. **The agent's suggestion is only the "Suggested" mark on its button.**
+    Not under the summary, and no "Suggests …" line above the buttons
+    ("unnecessary, remove that line", 2026-12-21). The reason is the mark's
+    tooltip.
 15. **Before an analysis there is one button, "Analyze with your agent",**
     and nothing else. With no agent connected it opens the agent setup
     modal. "The analyze request should appear as a normal 'next' request
@@ -107,6 +109,9 @@ that fills it"). From top to bottom it holds:
     on Home.
 20. **After Send Back, the review returns to Home.** Moving straight on
     between review sessions comes later (CAR-610).
+21. **Each dimension has a question-mark popup explaining what it is.**
+    The design was approved with these two changes (2026-12-21: "Other than
+    that looks good, let's move forward").
 
 ## Calls made here, for the owner to check
 
@@ -303,8 +308,10 @@ In order:
 4. **Summary:** the paragraph alone.
 5. **Dimensions:** square tiles side by side, up to five a row; a sixth
    starts a new row (decision 13). A tile has a top bar in the score's
-   colour, the name (its tooltip is the dimension's question), the score
-   as a large number, and the headline. Clicking a tile opens its details
+   colour, the name, a **?** icon, the score as a large number, and the
+   headline. The **?** (click or hover; an accessible button) opens a
+   popup with the dimension's name, its question and the scale ("1 let it
+   loose · 5 keep it on a leash"), decision 21. Clicking a tile opens its details
    (Markdown) under its row, full width, with the question and the pencil.
    The score is set by hand in the opened details (1 to 5). A score
    changed by hand shows a person icon on the tile, and its tooltip gives
@@ -327,10 +334,9 @@ In order:
      shows under it (call 21).
    - **A comment box at the end,** "Ask <author> for something else…",
      adds an ask (Enter or the + button), as other comment boxes do.
-8. **The suggestion and the buttons:** a **Suggests <path>** chip with the
-   agent's reason on one line (decision 14). Then four large buttons. The
-   recommended one carries the brand gradient (`cta`) and a "Suggested"
-   mark; the others are outlined.
+8. **The buttons:** four large buttons. The recommended one carries the
+   brand gradient (`cta`) and a "Suggested" mark whose tooltip is the
+   agent's reason (decision 14); the others are outlined.
    - **Send Back** shows the number of asks and "Request changes".
    - **Prepare For Review** shows the number of asks and "chapters,
      glossary".

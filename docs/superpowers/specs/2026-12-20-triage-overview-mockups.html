@@ -256,6 +256,11 @@ h1.t .grow { flex: 1; }
 .tile .ts { white-space: nowrap; }
 .tile .ts .delta { font-size: 11px; vertical-align: middle; }
 .tile .th { -webkit-line-clamp: 3; }
+.tile .tn .qm { margin-left: auto; color: var(--muted); flex: none; }
+.tile.qopen { overflow: visible; z-index: 3; }
+.qpop { position: absolute; top: 30px; left: 8px; width: 240px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); box-shadow: 0 12px 34px rgba(0,0,0,.6); padding: 10px 12px; display: grid; gap: 4px; font-size: 12px; color: var(--ink-soft); z-index: 4; }
+.qpop b { color: var(--ink); font-size: 13px; }
+.qpop .sc { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -283,6 +288,7 @@ h1.t .grow { flex: 1; }
 <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
 <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 <symbol id="comment" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.6M12 16.8v.4"/></symbol>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 <symbol id="files" viewBox="0 0 24 24"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></symbol>
 <symbol id="gavel" viewBox="0 0 24 24"><path d="M14 4l6 6M11 7l6 6M12.5 5.5l-6 6M3 21l7-7"/></symbol>
@@ -297,7 +303,7 @@ h1.t .grow { flex: 1; }
 
 <!-- ============ 1 ============ -->
 <h2>1 · Overview, analyzed (desktop)</h2>
-<p>Top to bottom: the header and status row (from GitHub), the analysis line, the summary, the dimensions as tiles (Monitoring opened), valuable and safe evidence with sources, the asks as the comments the author will get, then the agent's suggestion and the four buttons. Fixability carries the person icon: the reviewer set it to 2 by hand (the agent said 3).</p>
+<p>Top to bottom: the header and status row (from GitHub), the analysis line, the summary, the dimensions as tiles (Monitoring opened), valuable and safe evidence with sources, the asks as the comments the author will get, then the four buttons, the agent's suggestion marked on one of them (its reason in the tooltip). Fixability carries the person icon: the reviewer set it to 2 by hand (the agent said 3).</p>
 <div class="scroll"><div class="frames">
 <div class="frame desk">
 <div class="cap"><b>Overview</b> analyzed, Prepare For Review suggested</div>
@@ -339,11 +345,11 @@ h1.t .grow { flex: 1; }
 		<div class="card">
 			<div class="lbl">Dimensions</div>
 			<div class="tiles new-o">
-				<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
-				<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span><span class="th">The backoff schedule is a pure function with table tests</span></div>
-				<div class="tile s3 open"><span class="tn">Monitoring</span><span class="ts">3</span><span class="th">A retry counter is added; nothing alerts when a delivery gives up</span></div>
-				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
-				<div class="tile s3"><span class="tn">Comprehension debt</span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
+				<div class="tile s4 qopen"><span class="tn">Blast radius<svg class="i sm qm"><use href="#help"/></svg></span><div class="qpop"><b>Blast radius</b><span>If this breaks, who gets hurt, and how badly?</span><span class="sc"><span class="ok">1</span> let it loose · <span class="bad">5</span> keep it on a leash</span></div><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
+				<div class="tile s2"><span class="tn">Verifiability<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span><span class="th">The backoff schedule is a pure function with table tests</span></div>
+				<div class="tile s3 open"><span class="tn">Monitoring<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">3</span><span class="th">A retry counter is added; nothing alerts when a delivery gives up</span></div>
+				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg><svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
+				<div class="tile s3"><span class="tn">Comprehension debt<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
 				<div class="tdet"><b>Monitoring</b> <span class="muted">· If it breaks, will we know before the customer tells us?</span><span class="pencil ib" style="margin-top:-6px"><svg class="i"><use href="#pencil"/></svg></span><p>A <code>webhook_retry_total</code> counter is added (<span class="lnk">src/metrics.ts:41</span>), and the dashboard shows it. Nothing alerts when a delivery gives up after the sixth try, so a receiver that is down for hours shows only on the dashboard.</p><p>A storm of retries against a struggling receiver would also look like normal traffic.</p></div>
 			</div>
 		</div>
@@ -389,7 +395,6 @@ h1.t .grow { flex: 1; }
 			<div class="composer"><span class="grow">Ask maya-k for something else…</span><span class="ib o" title="Add to the list"><svg class="i"><use href="#plus"/></svg></span></div>
 		</div>
 
-		<div class="reco"><span class="sugg"><svg class="i sm"><use href="#spark"/></svg>Suggests Prepare For Review</span>Touches every webhook; the evidence is good, but nothing alerts when a delivery gives up.</div>
 		<div class="btns four">
 			<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks · Request changes</span></div>
 			<div class="big cta"><span class="tag"><svg class="i sm"><use href="#spark"/></svg>Suggested</span><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare For Review</span><span class="bs">3 asks · chapters, glossary</span></div>
@@ -398,7 +403,7 @@ h1.t .grow { flex: 1; }
 		</div>
 	</div>
 </div>
-<div class="note">Hover a tile's name for its question; click a tile to open its details under the row (a sixth dimension starts a new row). The bubbles are exactly what gets posted: click one to edit it in place (the third is being edited). The teal line under a bubble is the agent's reason, never posted. Send Back posts at once, with no dialog.</div>
+<div class="note">Each tile's ? opens what the dimension asks (open on Blast radius). Click a tile to open its details under the row (a sixth dimension starts a new row). The bubbles are exactly what gets posted: click one to edit it in place (the third is being edited). The teal line under a bubble is the agent's reason, never posted. Send Back posts at once, with no dialog.</div>
 </div>
 </div></div>
 
@@ -520,12 +525,12 @@ h1.t .grow { flex: 1; }
 		<div class="card">
 			<div class="lbl">Dimensions</div>
 			<div class="tiles">
-				<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span></div>
-				<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span></div>
-				<div class="tile s3 open"><span class="tn">Monitoring</span><span class="ts">3</span></div>
+				<div class="tile s4"><span class="tn">Blast radius<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">4</span></div>
+				<div class="tile s2"><span class="tn">Verifiability<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span></div>
+				<div class="tile s3 open"><span class="tn">Monitoring<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">3</span></div>
 				<div class="tdet"><b>Counter added; no alert on give-up.</b><p>Nothing alerts when a delivery gives up after the sixth try.</p></div>
-				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span></div>
-				<div class="tile s3"><span class="tn">Compre&shy;hension debt</span><span class="ts">3</span></div>
+				<div class="tile s2"><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg><svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span></div>
+				<div class="tile s3"><span class="tn">Compre&shy;hension debt<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">3</span></div>
 			</div>
 		</div>
 	</div>
@@ -548,7 +553,6 @@ h1.t .grow { flex: 1; }
 			<div class="bub"><div class="bw"><div class="bb">Add a test for a receiver that keeps answering 503.</div></div></div>
 			<div class="composer"><span class="grow">Ask maya-k…</span><span class="ib o"><svg class="i"><use href="#plus"/></svg></span></div>
 		</div>
-		<div class="reco" style="font-size:13px"><span class="sugg"><svg class="i sm"><use href="#spark"/></svg>Suggests Prepare</span>No alert when a delivery gives up.</div>
 		<div class="btns">
 			<div class="big"><svg class="i lg ic"><use href="#back"/></svg><span class="bt">Send Back</span><span class="bs">3 asks</span></div>
 			<div class="big cta"><span class="tag"><svg class="i sm"><use href="#spark"/></svg>Suggested</span><svg class="i lg ic"><use href="#book"/></svg><span class="bt">Prepare For Review</span><span class="bs">3 asks · chapters, glossary</span></div>
@@ -613,11 +617,11 @@ h1.t .grow { flex: 1; }
 	<div class="card">
 		<div class="lbl">Dimensions</div>
 		<div class="tiles">
-			<div class="tile s4"><span class="tn">Blast radius</span><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
-			<div class="tile s2"><span class="tn">Verifiability</span><span class="ts">2</span><span class="th">Table tests, plus a 503 cutoff test</span></div>
-			<div class="tile s2"><span class="tn">Monitoring</span><span class="ts">2 <span class="delta dn" title="3 before">↓3</span></span><span class="th">Alert on give-up in staging</span></div>
-			<div class="tile s2 open"><span class="sgdot" title="1 suggestion"></span><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
-			<div class="tile s3"><span class="tn">Comprehension debt</span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
+			<div class="tile s4"><span class="tn">Blast radius<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">4</span><span class="th">Every outbound webhook, for every customer</span></div>
+			<div class="tile s2"><span class="tn">Verifiability<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span><span class="th">Table tests, plus a 503 cutoff test</span></div>
+			<div class="tile s2"><span class="tn">Monitoring<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2 <span class="delta dn" title="3 before">↓3</span></span><span class="th">Alert on give-up in staging</span></div>
+			<div class="tile s2 open"><span class="sgdot" title="1 suggestion"></span><span class="tn">Fixability <svg class="i sm hand"><use href="#person"/></svg><svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">2</span><span class="th">Behind a flag: turning it off stops new retries at once</span></div>
+			<div class="tile s3"><span class="tn">Comprehension debt<svg class="i sm qm"><use href="#help"/></svg></span><span class="ts">3</span><span class="th">A new queue state machine in the core delivery path</span></div>
 		</div>
 		<div class="sgrow"><span class="ag"><svg class="i sm"><use href="#spark"/></svg>Fixability: suggests</span><span class="tile-mini s3">3</span><span class="why">PS3 adds a migration that moves queued deliveries to a new table; turning the flag off no longer undoes it.</span><span class="ib o"><svg class="i"><use href="#check"/></svg>Accept</span><span class="ib"><svg class="i"><use href="#x"/></svg>Dismiss</span></div>
 	</div>
