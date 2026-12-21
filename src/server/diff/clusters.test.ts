@@ -7,7 +7,7 @@ import { hunkCut } from "../../shared/whitespace.js";
 import type { LineCluster } from "./clusters.js";
 import {
 	addedCut,
-	buildAllClusters,
+	comparisonClusters,
 	fileLevelCluster,
 	headersFor,
 	parseU0Patch,
@@ -15,7 +15,7 @@ import {
 	splitCluster,
 	splitPatch,
 } from "./clusters.js";
-import { type ChangedFile, listChangedFiles } from "./files.js";
+import { type ChangedFile, diffComparison } from "./files.js";
 
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -512,7 +512,7 @@ describe("headersFor", () => {
 	});
 });
 
-describe("buildAllClusters: a change can never go missing (principle 2)", () => {
+describe("comparisonClusters: a change can never go missing (principle 2)", () => {
 	it("throws when the parsed lines don't add up to the listing's counts, or a listed file has no section", async () => {
 		const fx = createGitFixture([
 			{ message: "base", files: { "a.txt": "one\ntwo\n" } },
@@ -520,22 +520,24 @@ describe("buildAllClusters: a change can never go missing (principle 2)", () => 
 		]);
 		try {
 			const [base, head] = fx.shas as [string, string];
-			const listed = await listChangedFiles(fx.path, base, head);
-			expect(await buildAllClusters(fx.path, base, head, listed)).toHaveLength(
-				1,
+			const { files: listed, patch } = await diffComparison(
+				fx.path,
+				base,
+				head,
 			);
+			expect(comparisonClusters({ files: listed, patch })).toHaveLength(1);
 			const [a] = listed as [ChangedFile];
 			for (const wrong of [
 				{ ...a, deletions: a.deletions + 1 },
 				{ ...a, additions: a.additions + 1 },
 			]) {
-				await expect(
-					buildAllClusters(fx.path, base, head, [wrong]),
-				).rejects.toThrow(/Could not extract line clusters/);
+				expect(() => comparisonClusters({ files: [wrong], patch })).toThrow(
+					/Could not extract line clusters/,
+				);
 			}
-			await expect(
-				buildAllClusters(fx.path, base, head, [a, { ...a, path: "b.txt" }]),
-			).rejects.toThrow(/no section for b\.txt/);
+			expect(() =>
+				comparisonClusters({ files: [a, { ...a, path: "b.txt" }], patch }),
+			).toThrow(/no section for b\.txt/);
 		} finally {
 			fx.cleanup();
 		}
