@@ -4,6 +4,7 @@ import type { ReviewThread } from "../../shared/types";
 import { overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { blockerCount, blockers } from "./blockers";
+import { useMergedOverview } from "./mergedOverview";
 import { VerdictCard } from "./VerdictCard";
 
 /**
@@ -23,7 +24,8 @@ export function FilesVerdict(props: {
 	const sessionRead = useQuery({ ...sessionQuery, enabled: false });
 	const overviewRead = useQuery({ ...overviewQuery, enabled: false });
 	const session = sessionRead.data;
-	const overview = overviewRead.data;
+	// Merged at once from the merge's answer (CAR-572).
+	const overview = useMergedOverview(overviewRead.data);
 	// A read that failed is no read on its way: nothing then, as before
 	// the frame (the session's error and Retry are the header's), never a
 	// spinner for good (CAR-600).

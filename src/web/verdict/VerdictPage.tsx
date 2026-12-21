@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
-import { mergeQuery, overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { overviewQuery, sessionQuery, verdictQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { MergeBlock } from "../merge/MergeBlock";
 import { PresetBanner } from "../overview/PresetBanner";
@@ -40,6 +40,7 @@ import {
 	type GithubStatus,
 	githubStatus,
 } from "./blockers";
+import { useMergedOverview } from "./mergedOverview";
 import { VerdictCard } from "./VerdictCard";
 
 const TONE_TEXT = {
@@ -258,14 +259,7 @@ function Blockers(props: {
 	session: SessionInfo;
 	threads: ReturnType<typeof useThreads>;
 }) {
-	const { facts } = props;
-	// GitHub's answer to a merge says merged before the overview's read
-	// catches up: never "blocked" in between (CAR-572).
-	const merged = useQuery(mergeQuery).data?.merged;
-	const overview: PrOverview =
-		merged && props.overview.state === "OPEN"
-			? { ...props.overview, state: "MERGED" }
-			: props.overview;
+	const { facts, overview } = props;
 	const rows = blockers(
 		facts,
 		overview,
@@ -449,7 +443,8 @@ export function VerdictPage() {
 	const overview = useQuery(overviewQuery);
 	const facts = useQuery(verdictQuery);
 	const threads = useThreads(overview.data?.readId);
-	const pr = overview.data;
+	// Merged at once from the merge's answer (CAR-572).
+	const pr = useMergedOverview(overview.data);
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>
