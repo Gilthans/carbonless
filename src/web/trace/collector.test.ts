@@ -361,7 +361,7 @@ describe("Collector", () => {
 		const c = new Collector(f.env, "/");
 		c.longTask(100, 80.6);
 		c.layoutShift(150, 0.01);
-		c.layoutShift(160, 0.3);
+		c.layoutShift(160, 0.3, "div in files-loading");
 		c.endPage("left");
 		c.longTask(300, 90); // after: not the load's
 		c.flush();
@@ -372,6 +372,11 @@ describe("Collector", () => {
 			"browser.page",
 		]);
 		expect(f.spans()[0]?.attrs).toMatchObject({ duration_ms: 81 });
+		// What moved (CAR-600).
+		expect(f.spans()[1]?.attrs).toMatchObject({
+			value: 0.3,
+			source: "div in files-loading",
+		});
 		expect(f.spans()[2]?.attrs).toMatchObject({ cls: 0.31 });
 	});
 

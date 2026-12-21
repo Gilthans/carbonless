@@ -126,7 +126,7 @@ import {
 } from "./landing";
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
-import { PatchsetGraph } from "./PatchsetGraph";
+import { PatchsetGraph, PatchsetGraphLoading } from "./PatchsetGraph";
 import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
@@ -634,9 +634,17 @@ function useDiffThreads(
  * The page's frame while the diff loads (principle 8): the progress bar's
  * row with a spinner, and file cards' headers, never "no files" or 0%.
  */
-function FilesSkeleton() {
+function FilesSkeleton(props: { first: boolean }) {
 	return (
-		<div data-testid="files-loading" aria-busy="true" className="space-y-3">
+		// On the page's first load a screen tall (as App's main while the PR
+		// loads, CAR-549): what is under the page waits below the fold, never
+		// jumps down (CAR-600). Not on a later comparison's: the reader's
+		// scroll stays where it was.
+		<div
+			data-testid="files-loading"
+			aria-busy="true"
+			className={`space-y-3 ${props.first ? "min-h-svh" : ""}`}
+		>
 			<div className="flex min-h-10 items-center gap-3 border-b border-line py-2">
 				<Spinner label="Loading the diff" />
 				<SkeletonBar className="flex-1" />
@@ -647,6 +655,30 @@ function FilesSkeleton() {
 					aria-hidden
 					className="flex min-h-12 items-center rounded-lg border border-line bg-surface px-3"
 				>
+					<SkeletonBar className={w} />
+				</div>
+			))}
+		</div>
+	);
+}
+
+/**
+ * The files list's frame under the bar while the review's artifacts load
+ * (CAR-600): file cards' headers, a screen tall, never "no files".
+ */
+function FilesListLoading() {
+	return (
+		<div
+			data-testid="files-list-loading"
+			aria-busy="true"
+			className="mt-4 min-h-svh space-y-3"
+		>
+			{["w-1/2", "w-2/3", "w-2/5"].map((w, i) => (
+				<div
+					key={w}
+					className="flex min-h-12 items-center gap-3 rounded-lg border border-line bg-surface px-3"
+				>
+					{i === 0 && <Spinner label="Loading review artifacts" size={14} />}
 					<SkeletonBar className={w} />
 				</div>
 			))}
@@ -905,7 +937,8 @@ export function FilesPage() {
 		moveScroll.current = null;
 	}, []);
 	// The comparison (the graph's markers): which review to show.
-	const session = useQuery(sessionQuery).data;
+	const sessionRead = useQuery(sessionQuery);
+	const session = sessionRead.data;
 	const comparison = useComparison(session);
 	// Another comparison numbers its lines otherwise: a pick (and with it
 	// the address's line) doesn't carry over, nor a landing.
@@ -969,6 +1002,10 @@ export function FilesPage() {
 			: undefined;
 	const data = sinceView.shown;
 	revisionNow.current = data?.revision;
+	// Whether a review was ever shown here: only the first load's frame is
+	// a screen tall (FilesSkeleton).
+	const shownOnce = useRef(false);
+	if (data) shownOnce.current = true;
 	// The review's artifacts (CAR-438; the owner, 2026-12-09): files of
 	// this page, first, under a Review Artifacts pseudo-folder, counted in
 	// its one bar. Their since view is on the comparison's patch set too.
@@ -980,6 +1017,10 @@ export function FilesPage() {
 			? sinceView.since
 			: null;
 	const artifacts = useArtifactFiles(artSince);
+	// The list keeps the artifacts' place (they go first) until they load,
+	// only for a review the review's answer says has some: one without any
+	// never waits for their read (CAR-600).
+	const artifactsWait = !artifacts.answered && servedRaw?.hasArtifacts === true;
 	const artView = artifacts.view;
 	const artRevision = artView?.revision;
 	const artFiles = useMemo(() => treeOrder(artifacts.files), [artifacts.files]);
@@ -1086,7 +1127,11 @@ export function FilesPage() {
 	// The card on screen.
 	const [current, setCurrent] = useCurrentFile(
 		diffs,
-		data ? `${data.revision}:${data.files.length + artFiles.length}` : "",
+		// The list mounts once it stops waiting for the artifacts (CAR-600):
+		// observe it then.
+		data && !artifactsWait
+			? `${data.revision}:${data.files.length + artFiles.length}`
+			: "",
 		stackTop + barHeight,
 		active,
 		cardOf,
@@ -2555,7 +2600,9 @@ export function FilesPage() {
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
 									<h2 className="sr-only">Files changed</h2>
-									{/* The graph needs the session alone: it never waits for the diff. */}
+									{/* The graph needs the session alone: it never waits for the diff.
+									    Its frame holds its place until then (CAR-600). */}
+									{sessionRead.isPending && <PatchsetGraphLoading />}
 									{session &&
 										(session.preset ? (
 											// A preset's stamp beside the graph (CAR-334).
@@ -2577,7 +2624,7 @@ export function FilesPage() {
 											/>
 										))}
 									{(review.isPending || (served && !servedRaw)) && (
-										<FilesSkeleton />
+										<FilesSkeleton first={!shownOnce.current} />
 									)}
 									{review.isError && <ErrorMessage error={review.error} />}
 									{data && (
@@ -2763,15 +2810,21 @@ export function FilesPage() {
 													)}
 												</p>
 											)}
-											{data.files.length === 0 &&
-											gone.length === 0 &&
-											artFiles.length === 0 ? (
+											{artifactsWait ? (
+												// The artifacts come first in the list: a review with some
+												// waits for them, so they never push the files down, and
+												// never reads "no files" meanwhile (CAR-600).
+												<FilesListLoading />
+											) : data.files.length === 0 &&
+												gone.length === 0 &&
+												artFiles.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
 														<SkullGlyph className="mr-1.5" />
 														This PR changes no files.
 													</p>
-													{notInComparison}
+													{/* Room for the placing spinner, laid over its gap. */}
+													<div className="mt-3">{notInComparison}</div>
 													<FilesVerdict
 														threads={allThreads}
 														settled={firstOpenSettled}

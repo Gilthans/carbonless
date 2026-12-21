@@ -89,6 +89,8 @@ export function useArtifactFiles(
 	const served = query.data;
 	const last = useRef<{ had: boolean } | null>(null);
 	if (served) last.current = { had: served.files.length > 0 };
+	const failed = useRef(false);
+	if (query.isError) failed.current = true;
 	const view = useMemo(() => {
 		if (!served) return undefined;
 		const overlaid = overlayReview(served, pending) as ArtifactsResponse;
@@ -114,7 +116,9 @@ export function useArtifactFiles(
 		// blinks to a skeleton, and so never moves the page, on every mark
 		// that starts a patch set.
 		pending: query.isPending,
-		answered: last.current !== null || query.isError,
+		// A failure counts too, for good: a read asked again after it (a new
+		// reader's mount) is pending, never "not answered yet" (CAR-600).
+		answered: last.current !== null || failed.current,
 		had: last.current?.had ?? false,
 		error: query.error,
 	};

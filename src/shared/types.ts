@@ -362,6 +362,12 @@ export interface ReviewView {
 	progress: Progress;
 	/** The patch set's marks on since-only pieces (never in `progress`). */
 	sinceMarks?: SinceMark[];
+	/**
+	 * GET /review only: whether the review has review artifacts (any
+	 * reviewer's ref). The Files list keeps their place until they load
+	 * only then, and never waits for a review without any (CAR-600).
+	 */
+	hasArtifacts?: boolean;
 }
 
 export interface StateChange {

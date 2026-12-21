@@ -4749,6 +4749,21 @@ export class Session {
 	}
 
 	/** Every attacher's live versions of this review (one ref each). */
+	/**
+	 * Whether any reviewer's artifacts ref exists for this review: the
+	 * Files page's cue (the review's answer, `hasArtifacts`) to keep the
+	 * list's place for them until they load, and not to wait without any
+	 * (CAR-600). One ref listing, nothing read.
+	 */
+	async hasArtifacts(): Promise<boolean> {
+		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
+		const tips = await new RefStore(this.repo).tips([prefix]);
+		return [...tips.keys()].some((ref) => {
+			const m = /^([^/]+)\/artifacts$/.exec(ref.slice(prefix.length));
+			return ref.startsWith(prefix) && Boolean(m?.[1] && isSlug(m[1]));
+		});
+	}
+
 	async #artifactVersions(): Promise<ArtifactVersion[]> {
 		const refs = new RefStore(this.repo);
 		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;

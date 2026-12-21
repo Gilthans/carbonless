@@ -54,6 +54,7 @@ import {
 	HUNKS_BATCH,
 	type NewThreadRequest,
 	type ReplyRequest,
+	type ReviewView,
 	type SinceMark,
 	type StateChange,
 	type ThreadsStage,
@@ -1161,18 +1162,23 @@ export async function buildApp(
 			// viewed (its first lasting action starts the patch set).
 			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
 				"/review",
-				(request) => {
+				async (request): Promise<ReviewView> => {
 					const { patchset, head } = request.query;
 					if (patchset !== undefined && head !== undefined) {
 						throw new BadRequestError("patchset and head can't be combined");
 					}
-					if (patchset !== undefined) {
-						return sessionOf(request).reviewAt(patchsetParam(patchset));
-					}
-					if (head !== undefined) {
-						return sessionOf(request).viewHead(oidParam("head", head));
-					}
-					return sessionOf(request).review();
+					const session = sessionOf(request);
+					// Beside the view: whether the review has artifacts, so the
+					// page keeps their place only then (CAR-600).
+					const [view, hasArtifacts] = await Promise.all([
+						patchset !== undefined
+							? session.reviewAt(patchsetParam(patchset))
+							: head !== undefined
+								? session.viewHead(oidParam("head", head))
+								: session.review(),
+						session.hasArtifacts(),
+					]);
+					return { ...view, hasArtifacts };
 				},
 			);
 			// The engine's answer for patch set `from` to patch set `to` (its

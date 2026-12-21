@@ -90,14 +90,21 @@ export function NotInComparison(props: {
 	}
 	if (props.threads.length === 0 && !props.pending) return null;
 	if (props.threads.length === 0) {
+		// Laid over the gap above the next card, taking no room: most
+		// reviews have nothing here, and its going then moves nothing
+		// (CAR-600).
 		return (
 			<section
 				aria-label="Not in this comparison"
 				aria-busy="true"
-				data-testid="not-in-comparison-loading"
-				className="flex min-h-10 items-center px-1"
+				className="relative m-0! h-0"
 			>
-				<Spinner label="Placing threads" size={12} />
+				<span
+					data-testid="not-in-comparison-loading"
+					className="absolute -top-3 left-1 flex h-3 items-center"
+				>
+					<Spinner label="Placing threads" size={12} />
+				</span>
 			</section>
 		);
 	}
