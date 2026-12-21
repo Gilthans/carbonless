@@ -828,6 +828,15 @@ head branch (`deleteRef`), each on one press of its button
   its answer. While a write is out, the button shows the spinner in
   place of its icon and the bar is `aria-busy`. The button keeps its width
   armed or not.
+- **One GitHub call per merge** (CAR-598). The merge goes on the ids of the
+  last merge read (the first click's) without reading again, when that
+  read started at most 60 s before, after any write that could change it
+  (a verdict, a resolve, an earlier merge write), and offered exactly
+  this action on exactly the head sent; otherwise it reads GitHub first.
+  A branch delete always reads first. The page shows GitHub's answer to
+  the merge at once (merged, Delete branch or nothing left; queued), and
+  the merge facts are read again behind it; the Final Verdict's line says
+  Merged from that answer, before the PR's own read catches up (CAR-572).
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
   `rebaseMergeAllowed`): a menu only with more than one. The first default
   is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the

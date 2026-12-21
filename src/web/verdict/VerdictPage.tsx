@@ -40,6 +40,7 @@ import {
 	type GithubStatus,
 	githubStatus,
 } from "./blockers";
+import { useMergedOverview } from "./mergedOverview";
 import { VerdictCard } from "./VerdictCard";
 
 const TONE_TEXT = {
@@ -442,7 +443,8 @@ export function VerdictPage() {
 	const overview = useQuery(overviewQuery);
 	const facts = useQuery(verdictQuery);
 	const threads = useThreads(overview.data?.readId);
-	const pr = overview.data;
+	// Merged at once from the merge's answer (CAR-572).
+	const pr = useMergedOverview(overview.data);
 	return (
 		<div data-testid="verdict-page" className="mx-auto max-w-3xl space-y-5">
 			<h1 className="sr-only">Final verdict</h1>

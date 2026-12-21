@@ -171,7 +171,7 @@ export const STREAM_MIN_BYTES = 1024 * 1024;
 
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
-import { noMerge, saveMergePrefs } from "./merge.js";
+import { mergeFactsAfter, noMerge, saveMergePrefs } from "./merge.js";
 import {
 	findThread,
 	type NewThreadTarget,
@@ -185,7 +185,11 @@ import {
 } from "./overviewRead.js";
 import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { type MergeIds, readMergeFacts } from "./reopenReads.js";
+import {
+	type MergeIds,
+	type MergeRead,
+	readMergeFacts,
+} from "./reopenReads.js";
 import {
 	BackgroundCounts,
 	type CountAnswer,
@@ -323,6 +327,28 @@ type Link = (answer: NewThreadAnswer) => Promise<NewThreadAnswer>;
 const VERDICTS = "verdicts";
 /** The merge banner's writes, one at a time (CAR-454). */
 const MERGES = "merges";
+
+/**
+ * How long a merge read is trusted for a merge without reading GitHub
+ * again first (CAR-598): the first click's check reads it at most
+ * MERGE_ARM_MS before the confirm, so a merge from the banner always
+ * finds one this recent; older (a page left open), it reads first.
+ */
+export const MERGE_FACTS_TRUST_MS = 60_000;
+
+/** A merge read that answered: its facts, GitHub's ids and answer, when it started. */
+interface MergeKnown {
+	facts: MergeFacts;
+	ids: MergeIds;
+	read: MergeRead;
+	at: number;
+}
+
+/** A merge read's answer: the banner's facts, and what a merge can go on. */
+interface MergeReadAnswer {
+	facts: MergeFacts;
+	known: MergeKnown | null;
+}
 
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
@@ -3781,6 +3807,10 @@ export class Session {
 	 * nothing either, with why (never an HTTP failure: the banner is extra).
 	 */
 	mergeFacts(fresh = false): Promise<MergeFacts> {
+		return this.#mergeReadShared(fresh).then((r) => r.facts);
+	}
+
+	#mergeReadShared(fresh: boolean): Promise<MergeReadAnswer> {
 		if (this.closed) {
 			return Promise.reject(new SessionClosedError("The session is closed"));
 		}
@@ -3798,26 +3828,29 @@ export class Session {
 		return read;
 	}
 
-	#mergeRead: Promise<MergeFacts> | null = null;
+	#mergeRead: Promise<MergeReadAnswer> | null = null;
 
 	/**
 	 * A write that can change whether the PR may merge (a required
 	 * conversation resolution or approval, CAR-526): once it's settled, the page's next
 	 * merge read asks GitHub anew instead of joining one that started
-	 * before GitHub had it.
+	 * before GitHub had it, and a merge reads GitHub first (CAR-598).
 	 */
 	#mergeAffecting<T>(write: Promise<T>): Promise<T> {
 		const settled = () => {
 			this.#mergeRead = null;
+			this.#forgetMergeRead();
 		};
 		void write.then(settled, settled);
 		return write;
 	}
 
-	async #readMergeFacts(): Promise<MergeFacts> {
-		if (this.writes() !== "on") return noMerge();
+	async #readMergeFacts(): Promise<MergeReadAnswer> {
+		if (this.writes() !== "on") return { facts: noMerge(), known: null };
+		const generation = this.#mergeGeneration;
+		const at = Date.now();
 		// The same read a reopening review answers with (reopenReads.ts).
-		const { facts, ids } = await readMergeFacts(
+		const { facts, ids, read } = await readMergeFacts(
 			this.#ref(),
 			this.viewer,
 			this.#stop.signal,
@@ -3826,12 +3859,57 @@ export class Session {
 				? new SessionClosedError("The session is closed")
 				: error;
 		});
-		if (ids) this.#mergeIds = ids;
-		return facts;
+		const known =
+			ids?.pr && read && !facts.error ? { facts, ids, read, at } : null;
+		// Only a read that started after the last merge-affecting write
+		// counts as what GitHub says now, and never over one that started
+		// after it (a poll landing after the first click's check).
+		if (
+			known &&
+			generation === this.#mergeGeneration &&
+			(this.#mergeKnown === null || this.#mergeKnown.at <= at)
+		) {
+			this.#mergeKnown = known;
+		}
+		return { facts, known };
 	}
 
-	/** The PR's node id and its head branch's, from the last merge read. */
-	#mergeIds: MergeIds | null = null;
+	/**
+	 * The last merge read's facts, ids and GitHub's answer (CAR-598): what
+	 * the page was shown, which a merge may go on without reading again.
+	 */
+	#mergeKnown: MergeKnown | null = null;
+	/** Bumped by every write that may change the merge facts. */
+	#mergeGeneration = 0;
+
+	#forgetMergeRead() {
+		this.#mergeKnown = null;
+		this.#mergeGeneration++;
+	}
+
+	/**
+	 * The last merge read, when a merge request may go on it without
+	 * reading GitHub first (CAR-598): it started at most
+	 * MERGE_FACTS_TRUST_MS ago, after any write that could change it, and
+	 * offered exactly this request's action on exactly its head. GitHub
+	 * still checks the head (expectedHeadOid) and whether it may merge; a
+	 * branch delete always reads first (GitHub checks no head for it).
+	 */
+	#trustedMergeRead(req: MergeRequest): MergeKnown | null {
+		const known = this.#mergeKnown;
+		if (!known || Date.now() - known.at > MERGE_FACTS_TRUST_MS) return null;
+		const offer =
+			req.action === "merge"
+				? "merge"
+				: req.action === "enqueue"
+					? "enqueue"
+					: req.action === "dequeue"
+						? "queued"
+						: null;
+		if (offer === null || known.facts.offer !== offer) return null;
+		if ("headOid" in req && known.facts.headOid !== req.headOid) return null;
+		return known;
+	}
 
 	/** Remembers the viewer's merge choices on this repo (merge.ts). */
 	async setMergePrefs(prefs: MergePrefs): Promise<void> {
@@ -3846,8 +3924,12 @@ export class Session {
 	 * One merge write on the reviewer's click (CAR-454): merge (with the
 	 * head the page shows as GitHub's expectedHeadOid, so it never merges
 	 * a head they haven't seen), add to or remove from the merge queue, or
-	 * delete the merged head branch. Ids come from a fresh merge read,
-	 * never from the page. Nothing is retried. Answers the facts after it.
+	 * delete the merged head branch. Ids come from GitHub's merge read,
+	 * never from the page: the last one when it is recent and offered this
+	 * on this head (#trustedMergeRead), else a fresh one first. Nothing is
+	 * retried. Answers the facts after it: a merge or an enqueue from
+	 * GitHub's answer to it, with a new read started behind (CAR-598);
+	 * the others from a new read.
 	 */
 	merge(req: MergeRequest): Promise<MergeFacts> {
 		return this.#threadExclusive(MERGES, async () => {
@@ -3855,48 +3937,79 @@ export class Session {
 			if (this.writes() !== "on") {
 				throw new WriteRefusedError("This view doesn't write", "writes-off");
 			}
-			const before = await this.mergeFacts(true);
-			const ids = this.#mergeIds;
-			if (before.error || !ids?.pr) {
-				throw new GhError(before.error ?? "GitHub couldn't be read");
+			let known = this.#trustedMergeRead(req);
+			if (!known) {
+				const fresh = await this.#mergeReadShared(true);
+				if (!fresh.known) {
+					throw new GhError(fresh.facts.error ?? "GitHub couldn't be read");
+				}
+				known = fresh.known;
 			}
+			const { facts: before, ids, read } = known;
 			const { owner, repo } = this.#ref();
-			switch (req.action) {
-				case "merge":
-					await postMergeWrite(
-						mergeWriteArgs.merge(ids.pr, req.headOid, req.method, req.message),
-						"the merge",
-					);
-					await saveMergePrefs(this.viewer, owner, repo, {
-						method: req.method,
-						edit: req.message !== undefined,
-					}).catch(() => {});
-					break;
-				case "enqueue":
-					await postMergeWrite(
-						mergeWriteArgs.enqueue(ids.pr, req.headOid),
-						"adding the PR to the merge queue",
-					);
-					break;
-				case "dequeue":
-					await postMergeWrite(
-						mergeWriteArgs.dequeue(ids.pr),
-						"removing the PR from the merge queue",
-					);
-					break;
-				case "delete-branch":
-					if (before.offer !== "delete-branch" || !ids.headRef) {
-						throw new WriteRefusedError("The branch can't be deleted", "gone");
-					}
-					await postMergeWrite(
-						mergeWriteArgs.deleteRef(ids.headRef),
-						"deleting the branch",
-					);
-					break;
+			let answer: Record<string, unknown> | null = null;
+			let prefs = read.prefs;
+			try {
+				switch (req.action) {
+					case "merge":
+						answer = await postMergeWrite(
+							mergeWriteArgs.merge(
+								ids.pr,
+								req.headOid,
+								req.method,
+								req.message,
+							),
+							"the merge",
+						);
+						prefs = {
+							...prefs,
+							method: req.method,
+							edit: req.message !== undefined,
+						};
+						await saveMergePrefs(this.viewer, owner, repo, prefs).catch(
+							() => {},
+						);
+						break;
+					case "enqueue":
+						answer = await postMergeWrite(
+							mergeWriteArgs.enqueue(ids.pr, req.headOid),
+							"adding the PR to the merge queue",
+						);
+						break;
+					case "dequeue":
+						await postMergeWrite(
+							mergeWriteArgs.dequeue(ids.pr),
+							"removing the PR from the merge queue",
+						);
+						break;
+					case "delete-branch":
+						if (before.offer !== "delete-branch" || !ids.headRef) {
+							throw new WriteRefusedError(
+								"The branch can't be deleted",
+								"gone",
+							);
+						}
+						await postMergeWrite(
+							mergeWriteArgs.deleteRef(ids.headRef),
+							"deleting the branch",
+						);
+						break;
+				}
+			} finally {
+				// Refused (the head moved, …), landed or maybe landed: the next
+				// merge reads GitHub first, and the next ask never joins a read
+				// that started before the write.
+				this.#forgetMergeRead();
+				this.#mergeRead = null;
 			}
-			// What GitHub says now: merged, queued, or the branch gone.
 			this.#verdictRead = null;
-			return this.mergeFacts(true);
+			// What GitHub says now: merged, queued, or the branch gone.
+			const after = mergeFactsAfter(read.repository, prefs, req.action, answer);
+			if (!after) return this.mergeFacts(true);
+			// GitHub's answer says it: the page has it at once, and the
+			// banner's next ask joins this read (never waited for here).
+			this.mergeFacts(true).catch(() => {});
+			return after;
 		});
 	}
 

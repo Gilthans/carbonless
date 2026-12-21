@@ -71,6 +71,7 @@ export function noMerge(error?: string): MergeFacts {
 		queue: null,
 		branch: null,
 		final: false,
+		merged: false,
 		yours: false,
 		...(error ? { error } : {}),
 	};
@@ -127,6 +128,7 @@ export function mergeFactsOf(
 	};
 	const state = pr.state;
 	if (state === "MERGED") {
+		base.merged = true;
 		const deletable =
 			pr.viewerCanDeleteHeadRef === true &&
 			typeof headRef.id === "string" &&
@@ -168,6 +170,61 @@ export function mergeFactsOf(
 	if (!READY_STATES.has(status)) return base;
 	if (methods.length === 0 || !base.headOid) return base;
 	return { ...base, offer: "merge" };
+}
+
+/**
+ * The banner's facts right after a merge write, from GitHub's answer to it
+ * (CAR-598) over the merge read the write went on: a merge's answer
+ * carries the PR's state, head and branch; an enqueue's, its queue entry.
+ * Null when the answer doesn't say enough (then the caller reads GitHub
+ * again) or for a write whose answer says nothing of the PR.
+ */
+export function mergeFactsAfter(
+	repository: unknown,
+	prefs: MergePrefs,
+	action: "merge" | "enqueue" | "dequeue" | "delete-branch",
+	payload: Record<string, unknown> | null,
+): MergeFacts | null {
+	const repo = obj(repository);
+	const before = obj(repo.pullRequest);
+	if (action === "merge") {
+		const after = obj(payload?.pullRequest);
+		// Only GitHub's word that it merged: anything else, read again.
+		if (after.state !== "MERGED") return null;
+		return mergeFactsOf(
+			{
+				...repo,
+				pullRequest: {
+					...before,
+					state: "MERGED",
+					...(typeof after.headRefOid === "string"
+						? { headRefOid: after.headRefOid }
+						: {}),
+					viewerCanDeleteHeadRef: after.viewerCanDeleteHeadRef === true,
+					headRef: after.headRef ?? null,
+					isInMergeQueue: false,
+					mergeQueueEntry: null,
+				},
+			},
+			prefs,
+		);
+	}
+	if (action === "enqueue") {
+		const entry = payload?.mergeQueueEntry;
+		if (entry === null || typeof entry !== "object") return null;
+		return mergeFactsOf(
+			{
+				...repo,
+				pullRequest: {
+					...before,
+					isInMergeQueue: true,
+					mergeQueueEntry: entry,
+				},
+			},
+			prefs,
+		);
+	}
+	return null;
 }
 
 /**

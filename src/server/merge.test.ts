@@ -17,8 +17,13 @@ import {
 } from "../shared/merge";
 import { WriteRefusedError } from "./errors";
 import { mergeWriteArgs } from "./gh";
-import { mergeFactsOf, readMergePrefs, saveMergePrefs } from "./merge";
-import { Session } from "./session";
+import {
+	mergeFactsAfter,
+	mergeFactsOf,
+	readMergePrefs,
+	saveMergePrefs,
+} from "./merge";
+import { MERGE_FACTS_TRUST_MS, Session } from "./session";
 
 const HEAD = "a".repeat(40);
 
@@ -232,6 +237,67 @@ describe("shownHeadFor: the head a merge expects", () => {
 		expect(shownHeadFor(A, upper, B)).toBe(A);
 		expect(shownHeadFor(A, upper, upper)).toBe(A);
 		expect(shownHeadFor(A, "c".repeat(40), B)).toBe(A);
+	});
+});
+
+describe("mergeFactsAfter: the facts from GitHub's answer to a write (CAR-598)", () => {
+	const merged = (pr: Record<string, unknown>) => ({
+		pullRequest: { state: "MERGED", headRefOid: HEAD, ...pr },
+	});
+	it("a merge GitHub says merged: merged, Delete branch while it may", () => {
+		expect(
+			mergeFactsAfter(
+				read(),
+				{},
+				"merge",
+				merged({
+					viewerCanDeleteHeadRef: true,
+					headRef: { id: "REF_1", name: "feature" },
+				}),
+			),
+		).toMatchObject({
+			offer: "delete-branch",
+			branch: "feature",
+			merged: true,
+			final: false,
+			yours: false,
+		});
+		// The branch gone with the merge (or not the viewer's to delete): final.
+		expect(
+			mergeFactsAfter(
+				read(),
+				{},
+				"merge",
+				merged({ viewerCanDeleteHeadRef: false, headRef: null }),
+			),
+		).toMatchObject({ offer: null, merged: true, final: true });
+	});
+
+	it("an answer that doesn't say merged, or none: null (read GitHub again)", () => {
+		expect(
+			mergeFactsAfter(read(), {}, "merge", {
+				pullRequest: { state: "OPEN" },
+			}),
+		).toBeNull();
+		expect(mergeFactsAfter(read(), {}, "merge", null)).toBeNull();
+		expect(mergeFactsAfter(read(), {}, "merge", {})).toBeNull();
+		expect(mergeFactsAfter(read(), {}, "dequeue", {})).toBeNull();
+		expect(mergeFactsAfter(read(), {}, "delete-branch", {})).toBeNull();
+	});
+
+	it("an enqueue: queued at GitHub's position", () => {
+		expect(
+			mergeFactsAfter(read({ isMergeQueueEnabled: true }), {}, "enqueue", {
+				mergeQueueEntry: { position: 3, state: "QUEUED" },
+			}),
+		).toMatchObject({
+			offer: "queued",
+			queue: { position: 3, state: "QUEUED" },
+			merged: false,
+		});
+		expect(
+			mergeFactsAfter(read({ isMergeQueueEnabled: true }), {}, "enqueue", {}),
+		).toBeNull();
 	});
 });
 
@@ -635,6 +701,244 @@ describe("merging through the session (fake gh)", () => {
 			"enqueue",
 			"dequeue",
 		]);
+	});
+
+	/**
+	 * The gh calls logged, in order: one line each, but a GraphQL query's
+	 * own lines (indented, or its closing brace) go on the call's.
+	 */
+	const calls = () =>
+		pr
+			.ghLog()
+			.split("\n")
+			.filter((l) => /^[a-z]/i.test(l));
+	const isRead = (l: string) => l.includes("query PrMergeFacts");
+	const isMerge = (l: string) => l.includes("mutation PrMerge");
+
+	it("merges on the page's last read: the merge is its one gh call before the answer, the read after runs behind (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		// The read after the merge is held: the answer never waits for it.
+		pr.scenario({ ...stored(), hold: ["mergeFacts"] });
+		const from = calls().length;
+		const after = await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(after).toMatchObject({
+			offer: "delete-branch",
+			branch: "feature/cache",
+			merged: true,
+		});
+		const made = calls().slice(from);
+		expect(made.length).toBeGreaterThan(0);
+		expect(isMerge(made[0] ?? "")).toBe(true);
+		// Nothing but the held read after it.
+		expect(made.slice(1).every(isRead)).toBe(true);
+		expect(stored().mergeWrites?.map((w) => w.op)).toEqual(["merge"]);
+		// The read behind it starts on its own; the banner's next ask joins it.
+		await vi.waitFor(() =>
+			expect(calls().slice(from).filter(isRead)).toHaveLength(1),
+		);
+		const next = session.mergeFacts();
+		release(path, "mergeFacts");
+		expect(await next).toMatchObject({
+			offer: "delete-branch",
+			merged: true,
+		});
+		expect(calls().slice(from).filter(isRead)).toHaveLength(1);
+	});
+
+	it("a head moved since the page's read: GitHub refuses it as stale, nothing merges, nothing read first (CAR-598)", async () => {
+		const seen = pr.head();
+		expect(await session.mergeFacts(true)).toMatchObject({
+			offer: "merge",
+			headOid: seen,
+		});
+		pr.moveHead({ "b.txt": "b\n" });
+		ready();
+		const from = calls().length;
+		const err = await session
+			.merge({ action: "merge", headOid: seen, method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(WriteRefusedError);
+		expect((err as WriteRefusedError).code).toBe("stale");
+		expect(stored().mergeWrites ?? []).toEqual([]);
+		expect(stored().prs[12]?.view.state).toBe("OPEN");
+		const made = calls().slice(from);
+		expect(made).toHaveLength(1);
+		expect(isMerge(made[0] ?? "")).toBe(true);
+		// The next try reads GitHub first: the refusal spent the last read.
+		const again = calls().length;
+		await session
+			.merge({ action: "merge", headOid: seen, method: "MERGE" })
+			.catch(() => {});
+		expect(isRead(calls()[again] ?? "")).toBe(true);
+	});
+
+	it("no read of the page's to go on: reads GitHub first, then merges (CAR-598)", async () => {
+		const from = calls().length;
+		const after = await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(after.merged).toBe(true);
+		const made = calls().slice(from);
+		expect(isRead(made[0] ?? "")).toBe(true);
+		expect(isMerge(made[1] ?? "")).toBe(true);
+	});
+
+	it("a read too old, or one that didn't offer a merge: reads GitHub first (CAR-598)", async () => {
+		// Didn't offer it (blocked then); GitHub would now.
+		ready({}, { mergeStateStatus: "BLOCKED" });
+		expect((await session.mergeFacts(true)).offer).toBeNull();
+		ready();
+		let from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(isRead(calls()[from] ?? "")).toBe(true);
+		expect(stored().mergeWrites?.map((w) => w.op)).toEqual(["merge"]);
+		// Offered it, but longer ago than it's trusted.
+		ready({ mergeWrites: [] }, { state: "OPEN" });
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		const now = Date.now.bind(Date);
+		const clock = vi
+			.spyOn(Date, "now")
+			.mockImplementation(() => now() + MERGE_FACTS_TRUST_MS + 1_000);
+		try {
+			from = calls().length;
+			await session.merge({
+				action: "merge",
+				headOid: pr.head(),
+				method: "MERGE",
+			});
+		} finally {
+			clock.mockRestore();
+		}
+		expect(isRead(calls()[from] ?? "")).toBe(true);
+		expect(isMerge(calls()[from + 1] ?? "")).toBe(true);
+	});
+
+	it("a verdict since the page's read: the merge reads GitHub first (CAR-598)", async () => {
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		await session.submitVerdict({
+			clientId: "v598",
+			event: "APPROVE",
+			commit: pr.head(),
+			attemptedAt: new Date().toISOString(),
+			retry: false,
+		});
+		const from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		const made = calls().slice(from);
+		expect(made.findIndex(isRead)).toBeLessThan(made.findIndex(isMerge));
+		expect(made.findIndex(isRead)).toBeGreaterThanOrEqual(0);
+	});
+
+	it("a read that started before a resolve landed is never the one a merge goes on (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		const sc = stored();
+		const thread = { ...reviewThread({ isResolved: false }), id: "RT_598" };
+		pr.scenario({
+			...sc,
+			prs: {
+				12: {
+					...(sc.prs[12] as NonNullable<Scenario["prs"][string]>),
+					graphql: { reviewThreads: [thread] },
+				},
+			},
+			hold: ["mergeFacts"],
+		});
+		const before = calls().filter(isRead).length;
+		// A poll's read is out at GitHub when the resolve lands.
+		const early = session.mergeFacts();
+		await vi.waitFor(() =>
+			expect(calls().filter(isRead)).toHaveLength(before + 1),
+		);
+		await session.setThreadResolved("RT_598", true);
+		release(path, "mergeFacts");
+		expect((await early).offer).toBe("merge");
+		const from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		// A read of GitHub before the merge (the resolve's own re-reads may
+		// land among these calls too).
+		const made = calls().slice(from);
+		const read = made.findIndex(isRead);
+		expect(read).toBeGreaterThanOrEqual(0);
+		expect(made.findIndex(isMerge)).toBeGreaterThan(read);
+	});
+
+	it("an older read landing after a newer one never replaces it (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		// A poll reads while GitHub still says blocked, and is held there.
+		ready({}, { mergeStateStatus: "BLOCKED" });
+		pr.scenario({ ...stored(), hold: ["mergeFacts"] });
+		const before = calls().filter(isRead).length;
+		const poll = session.mergeFacts();
+		await vi.waitFor(() =>
+			expect(calls().filter(isRead)).toHaveLength(before + 1),
+		);
+		// GitHub would merge now: the first click's check reads it and lands first.
+		pr.scenario({
+			...stored(),
+			prs: {
+				12: {
+					...(stored().prs[12] as NonNullable<Scenario["prs"][string]>),
+					view: { ...stored().prs[12]?.view, mergeStateStatus: "CLEAN" },
+				},
+			},
+		});
+		letThrough(path, "mergeFacts");
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		release(path, "mergeFacts");
+		expect((await poll).offer).toBeNull();
+		// The merge goes on the newer read: no read first.
+		const from = calls().length;
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(isMerge(calls()[from] ?? "")).toBe(true);
+	});
+
+	it("after a merge that may have landed, the next ask never joins a read from before it (CAR-598)", async () => {
+		const path = process.env.CRB_FAKE_GH ?? "";
+		expect((await session.mergeFacts(true)).offer).toBe("merge");
+		pr.scenario({
+			...stored(),
+			hold: ["mergeFacts"],
+			failNext: { op: "merge", status: 502 },
+		});
+		const reads = () => calls().filter(isRead).length;
+		const before = reads();
+		// A poll's read is out at GitHub, from before the merge.
+		const early = session.mergeFacts();
+		await vi.waitFor(() => expect(reads()).toBe(before + 1));
+		const err = await session
+			.merge({ action: "merge", headOid: pr.head(), method: "MERGE" })
+			.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(WriteRefusedError);
+		// The page's ask after the failure reads GitHub anew.
+		letThrough(path, "mergeFacts");
+		await session.mergeFacts();
+		expect(reads()).toBe(before + 2);
+		release(path, "mergeFacts");
+		await early;
 	});
 
 	it("offers and writes nothing viewing as someone else (no write is theirs)", async () => {

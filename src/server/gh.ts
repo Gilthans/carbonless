@@ -3230,11 +3230,17 @@ function graphqlArgs(query: string, vars: Record<string, string>): string[] {
 	return args;
 }
 
+/**
+ * What a merge's answer carries of the PR (CAR-598): enough for the
+ * banner's facts after it (merge.ts mergeFactsAfter) without another read.
+ */
+const MERGED_PR =
+	"pullRequest { state headRefOid viewerCanDeleteHeadRef headRef { id name } }";
 const MERGE_MUTATION = `mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
-  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method }) { pullRequest { state } }
+  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method }) { ${MERGED_PR} }
 }`;
 const MERGE_MESSAGE_MUTATION = `mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!, $title: String!, $body: String!) {
-  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method, commitHeadline: $title, commitBody: $body }) { pullRequest { state } }
+  mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head, mergeMethod: $method, commitHeadline: $title, commitBody: $body }) { ${MERGED_PR} }
 }`;
 const ENQUEUE_MUTATION = `mutation PrEnqueue($id: ID!, $head: GitObjectID!) {
   enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position state } }
@@ -3274,10 +3280,23 @@ export const mergeWriteArgs = {
  * One merge write (merge, enqueue, dequeue, delete the branch), as the gh
  * login: GitHub's refusal is a WriteRefusedError with its message (a moved
  * head "stale"); a GhError when it may have landed (never retried here).
+ * Answers the mutation's payload (`mergePullRequest`'s, …), or null when
+ * GitHub's answer can't be read (the write landed all the same).
  */
 export async function postMergeWrite(
 	args: string[],
 	what: string,
-): Promise<void> {
-	await runWrite(args, what, mergeRefusal);
+): Promise<Record<string, unknown> | null> {
+	const out = await runWrite(args, what, mergeRefusal);
+	try {
+		const data = rec(rec(JSON.parse(out)).data);
+		const payload = Object.values(data)[0];
+		return payload !== null &&
+			typeof payload === "object" &&
+			!Array.isArray(payload)
+			? (payload as Record<string, unknown>)
+			: null;
+	} catch {
+		return null;
+	}
 }
