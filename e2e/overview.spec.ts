@@ -781,8 +781,11 @@ test("Refresh reloads the PR from GitHub", async ({ page, pr, startCrb }) => {
 	);
 	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
 	await page.getByRole("button", { name: "Refresh" }).click();
+	// The new file's line is counted (3 lines before, 4 after). The count
+	// shows once GitHub's artifacts have answered too (never a count without
+	// them), so the earlier 3 is no longer on screen to match by accident.
 	await expect(page.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 3",
+		"0 / 4",
 	);
 });
 

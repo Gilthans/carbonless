@@ -88,6 +88,10 @@ describe("shiftSource (CAR-600)", () => {
 			"ps-dot-*",
 			"ps-node-*",
 			"*-hint",
+			// GitHub's artifacts' rows: the prefix is the tree's or the list's own.
+			"*-status",
+			"*-error",
+			"*-skipped",
 		]);
 		const web = join(import.meta.dirname, "..");
 		const found: string[] = [];

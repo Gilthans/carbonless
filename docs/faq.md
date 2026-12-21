@@ -522,6 +522,17 @@ changed since then like the PR's files: the version each side had at that
 patch set against the one now. Marks you make there are the since view's
 own.
 
+## Why do GitHub's PR artifacts show up in Review Artifacts, and what does "Removed on GitHub" mean?
+
+Artifacts on the PR on GitHub (the author's, CI's, Copilot's) are imported on
+their own (CAR-575) and shown in Files changed beside yours, with a GitHub icon
+that links to that artifact there. They start unreviewed and count in the
+bar like any file; an HTML artifact is shown as its source and never run. A new
+version on GitHub appears after the next refresh. If it is deleted on GitHub,
+your copy stays, with its marks, and says "Removed on GitHub". One that is
+too big, or has a name that can't be a path, is listed under the title with its
+reason. Nothing is written back to GitHub.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`

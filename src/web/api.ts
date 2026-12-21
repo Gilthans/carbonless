@@ -517,6 +517,9 @@ export const headQuery = queryOptions({
 	queryFn: async ({ client }) => {
 		const info = await fetchHead();
 		client.setQueryData(sessionQuery.queryKey, info);
+		// The artifacts on GitHub move with the PR: asked on the same cycle
+		// (the server reads them at most every 30 s, and a 304 is free).
+		void client.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 		return info;
 	},
 	// Focus switching must not spam gh.
@@ -1393,7 +1396,14 @@ export const artifactsQuery = (since: number | null) =>
 		queryKey: artifactsKey(since),
 		queryFn: () =>
 			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
+		// GitHub's artifacts are read in the background (CAR-575): asked
+		// again while a read is under way, and then not at all.
+		refetchInterval: (query) =>
+			query.state.data?.github.busy ? GITHUB_ARTIFACTS_POLL_MS : false,
 	});
+
+/** How often the artifacts are asked again while GitHub's are being read. */
+const GITHUB_ARTIFACTS_POLL_MS = 1000;
 
 /**
  * Marks on artifact lines; `revision` is ArtifactsResponse.revision (409
@@ -1494,6 +1504,8 @@ export function afterRefresh(client: QueryClient) {
 	return Promise.all([
 		client.invalidateQueries({ queryKey: overviewQuery.queryKey }),
 		client.invalidateQueries({ queryKey: REVIEW_KEY }),
+		// GitHub's artifacts too: the server reads them again at once.
+		client.invalidateQueries({ queryKey: ARTIFACTS_KEY }),
 		// Read only once the tab has shown (refetched only if so).
 		client.invalidateQueries({ queryKey: verdictQuery.queryKey }),
 		client.invalidateQueries({ queryKey: mergeQuery.queryKey }),

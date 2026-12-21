@@ -16,6 +16,7 @@ export function response(
 		attacher: "octo",
 		shared: false,
 		writable: true,
+		github: { state: "ok", busy: false, error: null, url: null, skipped: [] },
 		...more,
 	};
 }
