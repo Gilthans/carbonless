@@ -19,10 +19,17 @@ const textOf = (text: string, by: TextBy): TextOf => ({
 	patchset: by.patchset,
 });
 
-/** The split of `ctx.head` that `events` fold to, for the page; null for none. */
+/**
+ * The split of `ctx.head` that `events` fold to, for the page; null for
+ * none. `pushed`: the chapters the push emptied (held a row when the
+ * patch set before the head ended, none as the carry left the head; none
+ * for PS1): a leaf of them that holds none now is `emptied` (CAR-538),
+ * computed here, never stored.
+ */
 export function pageOf(
 	ctx: SplitContext,
 	events: readonly CrbEvent[],
+	pushed: ReadonlySet<string> = new Set(),
 ): SplitPage | null {
 	const split = splitOf(ctx, events);
 	if (!split) return null;
@@ -30,6 +37,7 @@ export function pageOf(
 	const numbers = chapterNumbers(read.chapters);
 	const chapterOf = (c: ChapterState): PageChapter => {
 		const number = numbers.get(c.id);
+		const files = (read.holds.get(c.id) ?? []).map((h) => ({ ...h }));
 		return {
 			id: c.id,
 			...(number !== undefined ? { number } : {}),
@@ -37,7 +45,10 @@ export function pageOf(
 			intro: textOf(c.intro, c.introBy),
 			...(c.closed ? { closed: true as const } : {}),
 			...(c.housekeeping ? { housekeeping: true as const } : {}),
-			files: (read.holds.get(c.id) ?? []).map((h) => ({ ...h })),
+			files,
+			...(files.length === 0 && pushed.has(c.id)
+				? { emptied: true as const }
+				: {}),
 		};
 	};
 	const chapters: PageChapter[] = [];
@@ -45,11 +56,13 @@ export function pageOf(
 		if (c.parent !== null) continue;
 		const subs = read.chapters.filter((s) => s.parent === c.id);
 		const top = chapterOf(c);
-		chapters.push(
-			subs.length > 0
-				? { ...top, files: [], chapters: subs.map(chapterOf) }
-				: top,
-		);
+		if (subs.length === 0) {
+			chapters.push(top);
+			continue;
+		}
+		// A parent holds no row: never emptied, its leaves say it.
+		const { emptied: _, ...parent } = top;
+		chapters.push({ ...parent, files: [], chapters: subs.map(chapterOf) });
 	}
 	return {
 		revision: ctx.head.revision,

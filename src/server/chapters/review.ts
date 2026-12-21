@@ -22,6 +22,7 @@ import { oneError } from "../oneError.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,
+	isChaptersEvent,
 	newEvent,
 } from "../review/events.js";
 import type { PatchsetRecord } from "../review/fold.js";
@@ -414,7 +415,80 @@ export class ReviewChapters {
 			fold,
 		};
 		await this.#readAhead(ctx, events, false);
-		return pageOf(ctx, this.#owed(ctx, events).events);
+		const owed = this.#owed(ctx, events).events;
+		return pageOf(ctx, owed, await this.#emptiedByPush(ctx, events, owed));
+	}
+
+	/**
+	 * The chapters the push emptied (CAR-538): each held a row when the
+	 * patch set before `ctx.head` ended (as a read of that patch set shows
+	 * it, its carry computed when it owes one) and holds none in the head's
+	 * split as the carry left it, before the head's own events. A chapter
+	 * the head's own events emptied (a place, an arrange) is not one; one
+	 * they refilled holds rows, so it isn't emptied either. None for PS1,
+	 * and none when it can't be read (logged; no chapter then reads
+	 * emptied: the flag never hides or marks a line).
+	 */
+	async #emptiedByPush(
+		ctx: SplitContext,
+		events: readonly CrbEvent[],
+		owed: readonly CrbEvent[],
+	): Promise<Set<string>> {
+		const number = ctx.records.find(
+			(r) => r.revision === ctx.head.revision,
+		)?.number;
+		if (number === undefined) return new Set();
+		const prev = ctx.records
+			.filter((r) => r.number < number)
+			.reduce<PatchsetRecord | null>(
+				(best, r) => (best && best.number > r.number ? best : r),
+				null,
+			);
+		if (!prev) return new Set();
+		try {
+			const before: SplitContext = {
+				head: {
+					revision: prev.revision,
+					commit: prev.head,
+					patchset: prev.number,
+				},
+				rows:
+					ctx.carry.rows.get(prev.revision) ?? (await this.source.rows(prev)),
+				records: ctx.records,
+				carry: { rows: new Map(), maps: new Map() },
+				fold: ctx.fold,
+			};
+			// The head's carries already hold the patch set's when it owed one.
+			let folded = ctx.fold(owed).get(prev.revision);
+			if (!folded?.carried && (folded?.own ?? 0) === 0) {
+				await this.#readAhead(before, events, false);
+				folded = ctx.fold(this.#owed(before, events).events).get(prev.revision);
+			}
+			const split = folded?.split;
+			if (!split) return new Set();
+			const held = new Set<string>();
+			for (const [id, files] of readSplit(split, before.rows).holds) {
+				if (files.length > 0) held.add(id);
+			}
+			if (held.size === 0) return held;
+			// The head's split as the carry left it: its own events dropped
+			// but its carries (the first from its predecessor applies first).
+			const carriedOnly = owed.filter(
+				(e) =>
+					!isChaptersEvent(e) ||
+					e.patchset !== ctx.head.revision ||
+					e.type === "chapters-carried",
+			);
+			const after = ctx.fold(carriedOnly).get(ctx.head.revision)?.split;
+			if (!after) return new Set();
+			for (const [id, files] of readSplit(after, ctx.rows).holds) {
+				if (files.length > 0) held.delete(id);
+			}
+			return held;
+		} catch (error) {
+			logEmptiedFailure(error);
+			return new Set();
+		}
 	}
 
 	/**
@@ -639,4 +713,27 @@ function onRecords(
 			},
 		],
 	};
+}
+
+/**
+ * Why the emptied chapters weren't read, as one line of at most a few
+ * hundred characters; it never throws (a value whose message throws is
+ * logged as that), so the read goes on answering.
+ */
+function logEmptiedFailure(error: unknown): void {
+	let line: string;
+	try {
+		const cause =
+			error instanceof Error && error.cause !== undefined
+				? ` (${oneError(error.cause)})`
+				: "";
+		line = `${oneError(error)}${cause}`;
+	} catch {
+		line = "an error that can't be read";
+	}
+	try {
+		console.warn(`crb: which chapters the push emptied wasn't read: ${line}`);
+	} catch {
+		// Nothing more to do: the read answers without the flag.
+	}
 }

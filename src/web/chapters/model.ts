@@ -103,7 +103,7 @@ export interface SplitModel {
 }
 
 /** A chapter of the split in reading order, and the page that shows it. */
-interface Placed {
+export interface Placed {
 	chapter: PageChapter;
 	page: string;
 	/** Its position in reading order: a part's owner. */
@@ -205,6 +205,14 @@ function indexOf(split: SplitPage): SplitIndex {
 	indexes.set(split, out);
 	return out;
 }
+
+/**
+ * The split's chapters in the model's own reading order (each top-level
+ * one, then its subchapters; housekeeping last), once per split object:
+ * every chapter a part names is here.
+ */
+export const readingOrder = (split: SplitPage): readonly Placed[] =>
+	indexOf(split).placed;
 
 /** A pair of integers, start before end: anything else in a hold names no row. */
 const isRange = (r: unknown): r is [number, number] =>

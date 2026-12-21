@@ -1254,6 +1254,13 @@ export interface TimelineView {
  */
 export type ClusterKind = "carried" | "reworked" | "new" | "gone";
 
+/** Where a gone cluster was: its file's path and rows in the compared patch set's own diff (RereviewAnswer). */
+export interface GoneWas {
+	path: string;
+	old: [number, number];
+	new: [number, number];
+}
+
 /**
  * The engine's answer for one comparison, patch set `from` to the snapshot
  * of `toHead` (`GET /rereview?from=&to=`): the shape, whether the
@@ -1285,6 +1292,14 @@ export interface RereviewAnswer {
 			kind: ClusterKind;
 			/** carried and gone: the patch set the cluster is from. */
 			from?: number;
+			/**
+			 * gone, always (CAR-538): the cluster's rows in the compared patch
+			 * set's own diff against its base, as a chapter's FileHold numbers
+			 * them (half-open; old in that base, new in that head, 1-based;
+			 * file-level: old [0, 1]); a side with no lines is the empty range
+			 * where the cluster sits. `path`: the file's path there.
+			 */
+			was?: GoneWas;
 			/** carried: the state carried, and the rule it carried under. */
 			state?: "reviewed" | "crossed-off";
 			rule?: "exact" | "rename";
