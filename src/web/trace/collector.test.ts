@@ -408,6 +408,31 @@ describe("Collector", () => {
 		).toMatchObject({ startMs: ORIGIN, endMs: ORIGIN + 90 });
 	});
 
+	it("LCP leaves out a page that started hidden (a background tab), and paints after the first hide (CAR-592)", () => {
+		const lcps = (f: ReturnType<typeof fakeEnv>) =>
+			f.spans().filter((s) => s.name === "browser.lcp");
+		// Opened in the background: its paint comes minutes later.
+		const bg = fakeEnv();
+		bg.hide(true);
+		const b = new Collector(bg.env, "/");
+		bg.at(240_000);
+		bg.hide(false);
+		b.visibility();
+		b.lcp(240_050);
+		b.flush("final");
+		expect(lcps(bg)).toEqual([]);
+		// Shown, then hidden: a candidate from before the hide holds, none after.
+		const fg = fakeEnv();
+		const c = new Collector(fg.env, "/");
+		c.lcp(90);
+		fg.at(500);
+		fg.hide(true);
+		c.visibility();
+		c.lcp(600_000);
+		c.flush("final");
+		expect(lcps(fg)).toMatchObject([{ startMs: ORIGIN, endMs: ORIGIN + 90 }]);
+	});
+
 	it("a page complete sends what waits at once, without waiting for the timer", () => {
 		const f = fakeEnv();
 		const c = new Collector(f.env, `/r/${REV}/verdict`);
