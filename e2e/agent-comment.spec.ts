@@ -205,8 +205,13 @@ test("the record of a post lost: Posted holds across a reload and the record is 
 	await page.route(RECORD, (route) =>
 		route.fulfill({ status: 500, body: '{"error":"down"}' }),
 	);
+	// Its record goes once GitHub's id for the thread is in (CAR-603).
+	const refused = page.waitForResponse(
+		(r) => /\/agent\/threads\/[^/]+\/posted$/.test(r.url()) && !r.ok(),
+	);
 	await addButton(card).click();
 	await expect(box(card)).toContainText("Posted");
+	await refused;
 	await page.unroute(RECORD);
 	// Reloaded: still Posted (the browser's copy, the record held a moment
 	// so it shows on its line first), and the record is written.
