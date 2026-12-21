@@ -26,6 +26,7 @@ import { moveCardReply } from "../agent/agentWrites";
 import { setLinkProblem } from "../agent/linkProblems";
 import { prepareLanding } from "../agent/pendingThread";
 import { holdWhilePosting } from "../agent/postingHold";
+import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
 import {
 	AGENT_PLACEMENTS_KEY,
 	AGENT_THREADS_KEY,
@@ -1313,9 +1314,11 @@ export class ThreadWrites {
 	) {
 		const { drafts } = this.#deps;
 		let answer: NewThreadAnswer;
+		let carried: string | undefined;
 		try {
 			const draft = drafts.newThread(op.clientId);
 			const c = draft?.create;
+			carried = c?.agentThread;
 			if (!draft || !c || op.discarded) throw new Error("Discarded");
 			if (!this.#deps.create) throw new Error("Can't start threads here");
 			const { clientId: _, createdAt: __, sending, ...target } = c;
@@ -1349,9 +1352,12 @@ export class ThreadWrites {
 		};
 		const drop = () => drafts.discard(laneId);
 		// GitHub took it, its thread's id still on its way (CAR-603): shown
-		// posted now, its conversation held until the thread is found.
-		if (answer.pending) void this.#identify(op, answer.thread.id);
-		else letGo(op, answer);
+		// posted now, its conversation on it (where the pending thread was)
+		// and held until GitHub's thread is found and takes its place.
+		if (answer.pending) {
+			void this.#identify(op, answer.thread.id);
+			if (carried && op.release) answer = { ...answer, agentThread: carried };
+		} else letGo(op, answer);
 		if (this.#deps.landTogether) {
 			this.#deps.landTogether(answer, created, drop);
 		} else {
@@ -1921,6 +1927,14 @@ export function replacePending(
 		drafts.setText(pendingId, "");
 		if (!drafts.text(answer.thread.id).trim()) {
 			drafts.setText(answer.thread.id, typed);
+		}
+	}
+	// What was asked of its agent meanwhile, too.
+	const asked = agentDraftText(pendingId);
+	if (asked) {
+		setAgentDraft(pendingId, "");
+		if (!agentDraftText(answer.thread.id).trim()) {
+			setAgentDraft(answer.thread.id, asked);
 		}
 	}
 	addThread(client, answer);

@@ -878,7 +878,7 @@ export interface NewThreadAnswer {
 }
 
 /** A just-posted thread's id until GitHub's is known (NewThreadAnswer.pending). */
-export const PENDING_THREAD = "posted:";
+const PENDING_THREAD = "posted:";
 export const pendingThreadId = (clientId: string) =>
 	`${PENDING_THREAD}${clientId}`;
 /** Whether `id` is a just-posted thread's stand-in id, GitHub's not known yet. */
