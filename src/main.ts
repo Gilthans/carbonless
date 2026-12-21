@@ -52,6 +52,11 @@ Serve options:
 
 // A shutdown for a gone owner that hangs (an open stream, an agent) ends here.
 const OWNER_GONE_EXIT_MS = 10_000;
+// Every shutdown ends by here, whatever its steps do (each has its own cap,
+// serve.ts's SHUTDOWN_CAPS: these are their sum and a margin).
+const SHUTDOWN_EXIT_MS = 45_000;
+// The timed gits' (and on Windows, their trees') kill: one blocking look.
+const STOP_GITS_MS = 5_000;
 
 const SERVE_ONLY = ["port", "host", "api-only", "new-key"] as const;
 const CLIENT_ONLY = ["open", "head", "as-of", "viewer"] as const;
@@ -185,10 +190,27 @@ async function serve(values: {
 		// A second Ctrl-C means "now": don't wait for anything.
 		if (closing) process.exit(1);
 		closing = true;
-		// Timed gits run in their own process groups: Ctrl-C missed them.
-		killDetachedGits();
+		setTimeout(() => {
+			console.error("crb: shutdown took too long; exiting");
+			process.exit(code);
+		}, SHUTDOWN_EXIT_MS).unref();
 		try {
-			await server?.close();
+			await server?.close({
+				after: [
+					{
+						// Timed gits run in their own process groups: Ctrl-C missed
+						// them. After the writes: none of theirs is cut.
+						name: "stop gits",
+						capMs: STOP_GITS_MS,
+						run: killDetachedGits,
+					},
+					{
+						name: "flush telemetry",
+						capMs: STOP_GITS_MS,
+						run: () => tracer().flush(),
+					},
+				],
+			});
 			process.exit(code);
 		} catch (error) {
 			console.error(`crb: shutdown failed: ${(error as Error).message}`);

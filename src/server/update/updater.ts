@@ -86,9 +86,11 @@ export const CHECK_EVERY_MS = 60 * 60_000;
 export const CHECK_FRESH_MS = 30_000;
 
 /**
- * How long crb keeps answering "restarting" before it stops: every open
- * page polls /api/update more often than this while an update is on offer
- * (UPDATE_WATCH_MS), so each shows the update and waits to reload.
+ * How long crb keeps answering "restarting" before it stops, at most:
+ * every open page polls /api/update more often than this while an update
+ * is on offer (UPDATE_WATCH_MS), so each shows the update and waits to
+ * reload. It ends sooner, once every page that polled lately has seen
+ * "restarting" and no request is under way (CAR-601).
  */
 const RESTART_GRACE_MS = 6_000;
 
@@ -191,7 +193,7 @@ export interface UpdaterOptions {
 	exists?: (file: string) => boolean;
 	/** Where the restarted crb logs (serve.log in the state dir). */
 	serveLog?: string;
-	/** RESTART_GRACE_MS, shorter in tests. */
+	/** RESTART_GRACE_MS, other in tests. */
 	graceMs?: number;
 	/** Where the helper's result is left for the next crb. */
 	resultFile?: string;
@@ -998,33 +1000,43 @@ export class Updater {
 	}
 
 	/**
-	 * Exits after RESTART_GRACE_MS, once no request is under way (at most
+	 * Exits once every page that polled lately has seen "restarting" (or
+	 * after RESTART_GRACE_MS: CAR-601) and no request is under way (at most
 	 * DRAIN_MS more): a reply posted while a service's install ran gets its
 	 * answer, never cut off (and sent again as a duplicate).
 	 */
 	#exitSoon(code: number): void {
 		const graceStartMs = Date.now();
-		const drainUntil =
-			graceStartMs +
-			(this.#o.graceMs ?? RESTART_GRACE_MS) +
-			(this.#o.drainMs ?? DRAIN_MS);
+		// On the pages' polls' clock (the same, but for a test's).
+		const pagesSince = this.idle.now();
+		const graceUntil = graceStartMs + (this.#o.graceMs ?? RESTART_GRACE_MS);
+		const drainUntil = graceUntil + (this.#o.drainMs ?? DRAIN_MS);
 		let drainStartMs: number | null = null;
 		let inFlight = 0;
 		const exitWhenDrained = () => {
+			const now = Date.now();
 			if (drainStartMs === null) {
-				drainStartMs = Date.now();
+				const behind = this.idle.pagesBehind(pagesSince);
+				if (now < graceUntil && behind > 0) {
+					setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
+					return;
+				}
+				drainStartMs = now;
 				inFlight = this.idle.inFlight();
 				this.#step({
 					name: "grace",
 					startMs: graceStartMs,
 					endMs: drainStartMs,
+					// Pages yet to see "restarting" when the grace ran out (0:
+					// every one saw it), and whether it did.
+					attrs: { "pages.behind": behind, "grace.full": now >= graceUntil },
 				});
 			}
-			if (this.idle.inFlight() === 0 || Date.now() >= drainUntil) {
+			if (this.idle.inFlight() === 0 || now >= drainUntil) {
 				this.#step({
 					name: "drain",
 					startMs: drainStartMs,
-					endMs: Date.now(),
+					endMs: now,
 					attrs: { "requests.in_flight": inFlight },
 				});
 				this.#leaveTrace();
@@ -1033,7 +1045,17 @@ export class Updater {
 			}
 			setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
 		};
-		setTimeout(exitWhenDrained, this.#o.graceMs ?? RESTART_GRACE_MS).unref();
+		// Not at once: the answer that says "restarting" (the Update's own)
+		// goes out first.
+		setTimeout(exitWhenDrained, DRAIN_POLL_MS).unref();
+	}
+
+	/**
+	 * A step of crb's shutdown (serve.ts's close), in the update's trace:
+	 * which one a slow restart spent its time on (CAR-601).
+	 */
+	shutdownStep(step: TimedStep): void {
+		if (this.#state === "restarting") this.#step(step);
 	}
 
 	#step(step: TimedStep): void {

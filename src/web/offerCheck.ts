@@ -4,15 +4,31 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback } from "react";
-import type { CheckRequest, UpdateInfo } from "../shared/update";
+import {
+	type CheckRequest,
+	TAB_HEADER,
+	type UpdateInfo,
+} from "../shared/update";
 import { fetchJson } from "./api";
 import type { TooltipTriggerProps } from "./Tooltip";
 
 /** The update on offer and crb's update state (`/api/update`). */
 export const UPDATE_KEY = ["update"] as const;
 
+/** This page's id: in its busy reports, and on its update polls (TAB_HEADER). */
+export const TAB = (() => {
+	try {
+		return globalThis.crypto.randomUUID();
+	} catch {
+		return `tab-${Math.random().toString(36).slice(2)}`;
+	}
+})();
+
 export const fetchUpdate = () =>
-	fetchJson<UpdateInfo>("/api/update", { cache: "no-store" });
+	fetchJson<UpdateInfo>("/api/update", {
+		cache: "no-store",
+		headers: { [TAB_HEADER]: TAB },
+	});
 
 /** The offer's soft check under way (outside UPDATE_KEY: never one of its reads). */
 export const OFFER_CHECK_KEY = ["update-offer-check"] as const;

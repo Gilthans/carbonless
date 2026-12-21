@@ -15,7 +15,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { BusyReport, UpdateInfo } from "../shared/update";
+import { type BusyReport, TAB_HEADER, type UpdateInfo } from "../shared/update";
 import { ApiError, fetchJson } from "./api";
 import { useTypedUnsent, useUnsaved } from "./files/useSetStates";
 import {
@@ -23,6 +23,7 @@ import {
 	checkOffer,
 	fetchUpdate,
 	OFFER_CHECK_KEY,
+	TAB,
 	UPDATE_KEY,
 	useOfferCheck,
 } from "./offerCheck";
@@ -71,15 +72,6 @@ const INSTALLED_SEEN = "crb:update-installed-seen";
  * src/server/update/idle.ts).
  */
 export const BUSY_REPORT_MS = 30_000;
-
-/** This page's id in its busy reports. */
-const TAB = (() => {
-	try {
-		return globalThis.crypto.randomUUID();
-	} catch {
-		return `tab-${Math.random().toString(36).slice(2)}`;
-	}
-})();
 
 function readDismissed(key = DISMISSED): string | null {
 	try {
@@ -456,7 +448,7 @@ function Toast(props: {
 		try {
 			const answer = await fetchJson<UpdateInfo>("/api/update", {
 				method: "POST",
-				headers: { "content-type": "application/json" },
+				headers: { "content-type": "application/json", [TAB_HEADER]: TAB },
 				body: JSON.stringify({ version }),
 			});
 			client.setQueryData(UPDATE_KEY, answer);

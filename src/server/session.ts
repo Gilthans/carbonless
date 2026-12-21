@@ -670,6 +670,7 @@ export class Session {
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+		Session.#unsettled.add(this);
 	}
 
 	/** The reviewer's artifacts ref's store; none as of a cutoff or as --viewer someone else. */
@@ -910,6 +911,8 @@ export class Session {
 
 	/** Sessions not closed yet (closeAll). */
 	static readonly #open = new Set<Session>();
+	/** Sessions whose close hasn't finished: their writes may still run. */
+	static readonly #unsettled = new Set<Session>();
 	#closed: Promise<void> | null = null;
 	/** Stops the session's own reads (Refresh, head check) on close. */
 	readonly #stop = new AbortController();
@@ -942,8 +945,44 @@ export class Session {
 			// Then the saves the answers didn't wait for: only now, as a job
 			// that ended above may just have started one.
 			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
-		})();
+		})().finally(() => Session.#unsettled.delete(this));
 		return this.#closed;
+	}
+
+	/**
+	 * Once the review data writes under way have ended (CAR-601): marks
+	 * and every other write of the queue, GitHub writes by thread, the
+	 * old marks' conversion, compaction, the seen note. Writes started
+	 * while it waits are waited for too. crb's shutdown waits for these
+	 * whatever else of a close (an agent, a read) it cuts short.
+	 */
+	async #writesSettled(): Promise<void> {
+		for (;;) {
+			const queue = this.#queue;
+			const threads = [...this.#threadWrites.values()];
+			const compaction = this.#compaction;
+			const conversion = this.#conversion;
+			await Promise.allSettled([
+				queue,
+				...threads,
+				compaction,
+				conversion,
+				seenSettled(this.id),
+			]);
+			if (
+				queue === this.#queue &&
+				compaction === this.#compaction &&
+				conversion === this.#conversion &&
+				[...this.#threadWrites.values()].every((t) => threads.includes(t))
+			) {
+				return;
+			}
+		}
+	}
+
+	/** Every session's writes under way, open or closing (#writesSettled). */
+	static async writesSettled(): Promise<void> {
+		await Promise.all([...Session.#unsettled].map((s) => s.#writesSettled()));
 	}
 
 	/** Closes every open session (crb's shutdown; test fixtures' cleanup). */

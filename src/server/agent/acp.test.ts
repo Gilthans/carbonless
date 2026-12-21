@@ -25,6 +25,7 @@ import {
 	AgentStartError,
 	agentEnv,
 	checkAgent,
+	killAgents,
 	redactSecrets,
 	StderrTail,
 	stderrForPage,
@@ -622,6 +623,26 @@ describe("AcpAgent", () => {
 					expect.not.objectContaining({ detached: true }),
 				);
 			}
+		}));
+
+	it("killAgents (crb's shutdown, once it stops waiting for a close: CAR-601) kills the agent and its own processes now", () =>
+		realTreeKill(async () => {
+			scenario({ child: true });
+			const { agent, seen } = await spawn();
+			const child = acpLog(logPath).find((e) => e.method === "child")
+				?.params as { pid: number };
+			expect(alive(child.pid)).toBe(true);
+			killAgents();
+			await vi.waitFor(() => expect(seen.exits).toHaveLength(1), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			await vi.waitFor(() => expect(alive(child.pid)).toBe(false), {
+				timeout: 20_000,
+				interval: 20,
+			});
+			// Its close after finds it gone.
+			await agent.close();
 		}));
 
 	it("a start stopped mid-handshake kills the agent's own processes (Windows: through killWindowsTree, its sweep given to onSweep)", () =>
