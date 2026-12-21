@@ -2422,6 +2422,35 @@ describe("AgentHost with a real runner: Spawn starts the agent once (CAR-599)", 
 		expect(exists(tree())).toBe(false);
 	});
 
+	it("a retry with the same config while the failed start's clone winds up: its own start, its own answer", async () => {
+		scenario({ initializeError: "Not logged in" });
+		const { h, saves, save, check } = firstSpawn();
+		let open: () => void = () => {};
+		checkoutGate.hold = new Promise<void>((r) => {
+			open = r;
+		});
+		checkoutGate.entered = 0;
+		let retry: ReturnType<typeof h.spawnWith> | undefined;
+		try {
+			const failed = await h.spawnWith(sent, save, () => check(sent, dir()));
+			expect(failed).toMatchObject({ ok: false, stderr: "Not logged in" });
+			// Logged in now; Spawn again before the first clone has wound up.
+			scenario();
+			retry = h.spawnWith(sent, save, () => check(sent, dir()));
+			await wait(() => expect(runner.trying()).toBe(true));
+		} finally {
+			checkoutGate.hold = null;
+			open();
+		}
+		expect(await retry).toEqual({
+			ok: true,
+			agent: { name: "fake-acp", version: "1.0.0" },
+		});
+		expect(spawns()).toHaveLength(2);
+		expect(saves).toEqual([AGENT]);
+		expect(check).not.toHaveBeenCalled();
+	});
+
 	it("an agent whose session/new fails (its stderr written): the protocol error and stderr, nothing saved", async () => {
 		scenario({ sessionNewError: "Invalid API key", stderr: "auth: no key" });
 		const { h, saves, save, check } = firstSpawn();

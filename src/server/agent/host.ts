@@ -1221,7 +1221,14 @@ export class AgentHost {
 		if (!this.join.spawned() && !this.join.isJoined()) {
 			const outcome = await this.runner.trial(agent, async () => {
 				const saved = await save();
-				await this.join.setSpawned(true);
+				try {
+					await this.join.setSpawned(true);
+				} catch (error) {
+					// Said as it is: config.json has it, the review doesn't.
+					throw new Error(
+						`The agent started and its config was saved, but this review's spawn flag couldn't be set: ${(error as Error).message}`,
+					);
+				}
 				return saved;
 			});
 			if (outcome.kind === "started") return { ok: true, agent: outcome.agent };

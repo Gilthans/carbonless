@@ -1786,8 +1786,9 @@ export async function buildApp(
 					async () => {
 						const c = await updateConfig((config) => ({ ...config, agent }));
 						noteAgentConfigSaved();
-						// Spawn's one-time setup is behind it: the modal folds it.
-						await markSetupDone("spawn");
+						// Spawn's one-time setup is behind it: the modal folds it
+						// (a fold only: its write failing fails nothing).
+						await markSetupDone("spawn").catch(() => {});
 						if (!c.agent) throw new Error("The agent wasn't saved");
 						return c.agent;
 					},

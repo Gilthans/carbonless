@@ -531,8 +531,12 @@ export class AgentRunner {
 	#seen: number | undefined;
 	/** A Spawn whose config is started before it is saved (CAR-599). */
 	#trial: Trial | null = null;
-	/** The config key the current #ensure round started with. */
-	#roundKey: string | null | undefined;
+	/**
+	 * The trial the current #ensure round started for (null: none). Only
+	 * that round answers it: a retry's new trial, even with the same
+	 * config, is never settled by an earlier round still winding up.
+	 */
+	#roundTrial: Trial | null = null;
 
 	constructor(deps: RunnerDeps) {
 		this.#deps = deps;
@@ -798,10 +802,11 @@ export class AgentRunner {
 	async #settleTrial(agent: AcpAgent | null): Promise<AcpAgent | null> {
 		const trial = this.#trial;
 		if (!trial) return agent;
-		// A round begun before the Spawn (another config): not this trial's
-		// answer. Its agent goes; the next round starts the trial's.
+		// A round begun before this Spawn (another config, or an earlier
+		// Spawn's): not this trial's answer. Its agent goes; the next round
+		// starts the trial's.
 		if (
-			this.#roundKey !== trial.key ||
+			this.#roundTrial !== trial ||
 			(agent && this.#proc?.key !== trial.key)
 		) {
 			if (agent) await this.#stopProc();
@@ -1224,7 +1229,8 @@ export class AgentRunner {
 	/** The running agent, spawned (and admitted) if it should run; null when it can't or shouldn't. */
 	async #ensure(): Promise<AcpAgent | null> {
 		await this.#readConfig();
-		this.#roundKey = this.#key;
+		const roundTrial = this.#trial;
+		this.#roundTrial = roundTrial;
 		if (this.#closed !== null) return null;
 		if (this.#off()) {
 			await this.#stopProc();
@@ -1373,7 +1379,7 @@ export class AgentRunner {
 			// A Spawn's failed start is answered now, not once the clone ends;
 			// the clone stops, and a tree it made this round goes.
 			const trial = this.#trial;
-			if (trial && !trial.accepting && trial.key === key) {
+			if (trial && !trial.accepting && trial === roundTrial) {
 				this.#failTrial(trial);
 			}
 			cloning.abort();
