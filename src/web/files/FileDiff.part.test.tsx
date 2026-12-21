@@ -1027,6 +1027,84 @@ describe("FileDiff with a part: which threads a card shows (CAR-537)", () => {
 		expect(onLine("U", 5)).toBe(false);
 	});
 
+	it("a since page's cards before their hunks are in (CAR-539): a thread counts on one card of the file, a since-only line's on the part that holds it, one no part places on the first card; the counts add up to the file's threads", () => {
+		const sincePieces: SincePiece[] = [
+			{
+				hunk: 0,
+				line: 1,
+				key: "c1",
+				owns: [[0, 2]],
+				old: [[3, 4]],
+				new: [[3, 4]],
+			},
+			{
+				hunk: 0,
+				line: 4,
+				key: "c2",
+				owns: [[0, 2]],
+				old: [[5, 6]],
+				new: [[5, 6]],
+			},
+			// Since-only: head lines 10 and 11, no cluster's.
+			{ hunk: 1, line: 1, owns: null, old: [], new: [[10, 12]] },
+		];
+		const part = (
+			chapter: string,
+			key: string,
+			whole: number[],
+		): SincePart => ({
+			chapter,
+			index: 0,
+			path: "src/a.ts",
+			pieces: [{ key, owns: [[0, 2]] }],
+			whole,
+			rests: [],
+			units: [
+				{
+					index: 0,
+					path: "src/a.ts",
+					kind: "reworked",
+					lines: 2,
+					state: "unreviewed",
+					open: 2,
+					cluster: key,
+				},
+			],
+		});
+		const SA = part("A", "c1", []);
+		const SB = part("B", "c2", [2]);
+		const all = [
+			thread("TA", 3),
+			thread("TB", 5),
+			// The since-only lines: B's.
+			thread("TS", 10),
+			thread("TS2", 11),
+			// A context line and a gap's: no part places them.
+			thread("TC", 4),
+			thread("TG", 15),
+		];
+		setup(
+			fileOf([c1, c2, c3]),
+			[
+				{ card: "A", sincePart: SA },
+				{ card: "B", sincePart: SB },
+			],
+			{
+				threads: { ...threads, threads: all },
+				since: 1,
+				interdiff: true,
+				sinceParts: [SA, SB],
+				sincePieces,
+			},
+			{ hunks: threeHunks },
+		);
+		// No hunks in the cache: both cards closed, nothing read.
+		// A: TA, TC, TG (the first card). B: TB, TS, TS2.
+		expect(headerCount("A")).toBe(3);
+		expect(headerCount("B")).toBe(3);
+		expect(headerCount("A") + headerCount("B")).toBe(all.length);
+	});
+
 	it("before the hunks are in, a thread anchored on another commit counts on every card", async () => {
 		const earlier = "e".repeat(40);
 		const outdated = {

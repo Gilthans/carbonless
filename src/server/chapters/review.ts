@@ -87,6 +87,13 @@ export class ReviewChapters {
 	readonly #tips = new WeakMap<readonly CrbEvent[], string>();
 	/** One fold, of the events read at one tip over one list of patch sets. */
 	#folded: { key: string; value: Folded } | null = null;
+	/**
+	 * The chapters a push emptied (#emptiedByPush), by the ref's tip, the
+	 * patch sets and the pair read: the previous patch set's rows, its
+	 * split's read and the folds are done once per pair. Only one tip's
+	 * are kept: a chapters write or a new patch set drops them.
+	 */
+	#emptied: { tip: string; byPair: Map<string, Set<string>> } | null = null;
 
 	/** The ref's events, remembered with their tip. */
 	async #events(): Promise<CrbEvent[]> {
@@ -416,7 +423,32 @@ export class ReviewChapters {
 		};
 		await this.#readAhead(ctx, events, false);
 		const owed = this.#owed(ctx, events).events;
-		return pageOf(ctx, owed, await this.#emptiedByPush(ctx, events, owed));
+		return pageOf(ctx, owed, await this.#emptiedOnce(ctx, events, owed));
+	}
+
+	/** #emptiedByPush, kept per ref tip, patch sets and head (a failure isn't kept). */
+	async #emptiedOnce(
+		ctx: SplitContext,
+		events: readonly CrbEvent[],
+		owed: readonly CrbEvent[],
+	): Promise<Set<string>> {
+		const tip = this.#tips.get(events);
+		if (tip === undefined) return this.#emptiedByPush(ctx, events, owed);
+		const pair = `${ctx.head.revision}\0${ctx.records
+			.map((r) => `${r.number}:${r.revision}`)
+			.join(",")}`;
+		if (this.#emptied?.tip !== tip) {
+			this.#emptied = { tip, byPair: new Map() };
+		}
+		const kept = this.#emptied;
+		const had = kept.byPair.get(pair);
+		if (had) return had;
+		let failed = false;
+		const out = await this.#emptiedByPush(ctx, events, owed, () => {
+			failed = true;
+		});
+		if (!failed && this.#emptied === kept) kept.byPair.set(pair, out);
+		return out;
 	}
 
 	/**
@@ -433,6 +465,7 @@ export class ReviewChapters {
 		ctx: SplitContext,
 		events: readonly CrbEvent[],
 		owed: readonly CrbEvent[],
+		onFailure?: () => void,
 	): Promise<Set<string>> {
 		const number = ctx.records.find(
 			(r) => r.revision === ctx.head.revision,
@@ -487,6 +520,7 @@ export class ReviewChapters {
 			return held;
 		} catch (error) {
 			logEmptiedFailure(error);
+			onFailure?.();
 			return new Set();
 		}
 	}

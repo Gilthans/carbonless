@@ -43,7 +43,7 @@ const ready = (
 ): ChaptersState => ({ kind: "ready", model: piecesModel(opts), splitting });
 
 describe("Strip", () => {
-	it("draws nothing with the switch off, or with no split and no agent at work", () => {
+	it("draws nothing with no chapters, or with no split and no agent at work", () => {
 		expect(show({ kind: "off" }).container).toBeEmptyDOMElement();
 		cleanup();
 		expect(
@@ -121,9 +121,13 @@ describe("Strip", () => {
 	it("Unplaced holding only a file-level change is still in the strip, with no line count", () => {
 		show(ready({ hold: "all" }));
 		const unplaced = screen.getByTestId("chapter-strip-unplaced");
-		expect(unplaced).toHaveAccessibleName("Unplaced, 0% reviewed");
+		// No line count: the file it holds, as the bar says it (CAR-532).
+		expect(unplaced).toHaveAccessibleName("Unplaced, 0% reviewed, 1 file left");
 		expect(unplaced).toHaveAttribute("data-warn", "true");
-		expect(unplaced.textContent).not.toMatch(/\d/);
+		expect(unplaced.textContent).not.toMatch(/\d+ \/|^\D*0/);
+		expect(
+			within(unplaced).getByTestId("chapter-strip-hidden-left"),
+		).toHaveTextContent("1 file left");
 	});
 
 	it("a read Unplaced keeps the warning colour and gets the tick", () => {
@@ -178,7 +182,9 @@ describe("Strip", () => {
 		show(ready({ reviewed: ["k1", "t1"] }), CH2);
 		const done = screen.getByRole("button", { name: "1 Routes, reviewed" });
 		expect(done).toHaveAttribute("data-done", "true");
-		expect(done).toHaveTextContent(/^1$/);
+		// The tick, the number and its count: no title.
+		expect(within(done).queryByTestId("chapter-strip-title")).toBeNull();
+		expect(within(done).getByTestId("chapter-strip-tally")).toBeVisible();
 		const current = screen.getByRole("button", { name: /^2 Panel/ });
 		const title = within(current).getByTestId("chapter-strip-title");
 		expect(title).toHaveTextContent("Panel");
@@ -189,6 +195,95 @@ describe("Strip", () => {
 				"chapter-strip-title",
 			),
 		).toHaveClass("truncate");
+	});
+
+	it("every chapter and All show reviewed of total in the bar's unit, as the bar writes it; a finished one keeps its tick and its count; the count is never truncated", () => {
+		const view = show(ready(), CH2);
+		const tally = (el: HTMLElement) =>
+			within(el).getByTestId("chapter-strip-tally").textContent;
+		const all = screen.getByTestId("chapter-strip-all");
+		const [ch1, ch2] = screen.getAllByTestId("chapter-strip-item") as [
+			HTMLElement,
+			HTMLElement,
+		];
+		const model = piecesModel();
+		const top = (i: number) => model.chapters[i]?.progress as Progress;
+		const line = (p: Progress) =>
+			`${p.lines.reviewed} / ${p.lines.total - p.lines.crossedOff}`;
+		expect(tally(all)).toBe(line(model.all));
+		// Not only the current one: every chapter.
+		expect(tally(ch1)).toBe(line(top(0)));
+		expect(tally(ch2)).toBe(line(top(1)));
+		expect(within(ch1).getByTestId("chapter-strip-tally")).toHaveClass(
+			"shrink-0",
+		);
+		expect(within(ch1).getByTestId("chapter-strip-title")).toHaveClass(
+			"truncate",
+		);
+		// In the bar's unit: files.
+		view.rerender(
+			<Strip
+				state={ready()}
+				page={CH2}
+				unit="files"
+				onPage={vi.fn()}
+				onList={vi.fn()}
+			/>,
+		);
+		expect(tally(ch1)).toBe(
+			`${top(0).files.reviewed} / ${top(0).files.total - top(0).files.crossedOff}`,
+		);
+		cleanup();
+		show(ready({ reviewed: ["k1", "t1"] }), CH2);
+		const done = screen.getByRole("button", { name: "1 Routes, reviewed" });
+		expect(done).toHaveAttribute("data-done", "true");
+		const n = piecesModel({ reviewed: ["k1", "t1"] }).chapters[0]?.progress
+			.lines.total;
+		expect(within(done).getByTestId("chapter-strip-tally")).toHaveTextContent(
+			`${n} / ${n}`,
+		);
+	});
+
+	it("every counted line read with a rename left: a chapter, Unplaced and All say the files left in place of the tally, never N / N (CAR-532)", async () => {
+		// 12 lines all read, one rename (no lines) left unread.
+		const hidden: Progress = {
+			clusters: { total: 3, reviewed: 2, crossedOff: 0 },
+			lines: { total: 12, reviewed: 12, crossedOff: 0 },
+			files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+		};
+		const base = piecesModel();
+		const model = {
+			...base,
+			all: hidden,
+			chapters: base.chapters.map((c, i) =>
+				i === 0 ? { ...c, progress: hidden } : c,
+			),
+			...(base.unplaced
+				? { unplaced: { ...base.unplaced, progress: hidden } }
+				: {}),
+		};
+		show({ kind: "ready", model, splitting: false }, CH2);
+		const all = screen.getByTestId("chapter-strip-all");
+		const [ch1] = screen.getAllByTestId("chapter-strip-item") as [HTMLElement];
+		const unplaced = screen.getByTestId("chapter-strip-unplaced");
+		for (const el of [all, ch1, unplaced]) {
+			expect(within(el).queryByTestId("chapter-strip-tally")).toBeNull();
+			expect(within(el).queryByTestId("chapter-strip-count")).toBeNull();
+			expect(el.textContent).not.toMatch(/12 \/ 12/);
+			expect(
+				within(el).getByTestId("chapter-strip-hidden-left"),
+			).toHaveTextContent("1 file left");
+			expect(el.getAttribute("aria-label")).toMatch(/, 1 file left$/);
+			expect(el).not.toHaveAttribute("data-done");
+		}
+		// The tip agrees with the name.
+		const user = userEvent.setup();
+		for (let i = 0; i < 10 && document.activeElement !== ch1; i++)
+			await user.tab();
+		expect(ch1).toHaveFocus();
+		expect(
+			document.querySelector('[role="tooltip"]:not([hidden])'),
+		).toHaveTextContent("1 Routes · 1 file left");
 	});
 
 	it("a finished chapter that is the current one keeps its title", () => {
@@ -222,8 +317,9 @@ describe("Strip", () => {
 	it("on a phone, chapters other than the current one show their number alone", () => {
 		phone();
 		show(ready(), CH1);
+		// Its number and its count, no title.
 		expect(screen.getByRole("button", { name: /^2 Panel/ })).toHaveTextContent(
-			/^2$/,
+			/^2\d+ \/ \d+$/,
 		);
 		expect(screen.getByRole("button", { name: /^1 Routes/ })).toHaveTextContent(
 			"1Routes",
@@ -330,7 +426,51 @@ describe("Strip", () => {
 			expect(
 				within(ch1 as HTMLElement).queryByTestId("chapter-strip-count"),
 			).toBeNull();
+			// Its count stays: what is new, all read.
+			expect(
+				within(ch1 as HTMLElement).getByTestId("chapter-strip-tally"),
+			).toHaveTextContent("7 / 7");
 			expect(names()).toContain("1 Routes, reviewed");
+		});
+
+		it("every new line read with a rename left: the chapter, Unplaced and All say the files left, never a muted N / N or 0 lines to read (CAR-532)", () => {
+			const hidden: Progress = {
+				clusters: { total: 2, reviewed: 1, crossedOff: 0 },
+				lines: { total: 7, reviewed: 7, crossedOff: 0 },
+				files: { total: 2, reviewed: 1, crossedOff: 0, done: 1 },
+			};
+			render(
+				<Strip
+					state={sinceState({
+						[CH1]: { progress: hidden },
+						[UNPLACED]: { progress: hidden },
+					})}
+					page={null}
+					unit="lines"
+					onPage={vi.fn()}
+					all={hidden}
+				/>,
+			);
+			expect(names()).toEqual([
+				"All, 1 file left",
+				"1 Routes, 1 file left",
+				"2 Panel, nothing new since PS1",
+				"Housekeeping, nothing new since PS1",
+				"Unplaced, 1 file left",
+			]);
+			const all = screen.getByTestId("chapter-strip-all");
+			const [ch1] = screen.getAllByTestId("chapter-strip-item") as [
+				HTMLElement,
+			];
+			const unplaced = screen.getByTestId("chapter-strip-unplaced");
+			for (const el of [all, ch1, unplaced]) {
+				expect(within(el).queryByTestId("chapter-strip-tally")).toBeNull();
+				expect(el.textContent).not.toMatch(/7 \/ 7/);
+				expect(
+					within(el).getByTestId("chapter-strip-hidden-left"),
+				).toHaveTextContent("1 file left");
+				expect(el).not.toHaveAttribute("data-done");
+			}
 		});
 
 		it("an emptied chapter is dimmed and struck, with its count until the removal is read", () => {
@@ -493,6 +633,35 @@ describe("Strip", () => {
 			expect(
 				within(ch1() as HTMLElement).getByTestId("chapter-strip-count"),
 			).toHaveTextContent("2");
+		});
+
+		it("All's count while the since view's progress is on its way: a skeleton, never the full diff's numbers; then the count, in the same place", () => {
+			const state = sinceState({ [CH1]: { progress: prog(7) } });
+			const view = render(
+				<Strip state={state} page={null} unit="lines" onPage={vi.fn()} />,
+			);
+			const all = screen.getByTestId("chapter-strip-all");
+			expect(
+				within(all).getByTestId("chapter-strip-tally-loading"),
+			).toBeInTheDocument();
+			expect(within(all).queryByTestId("chapter-strip-tally")).toBeNull();
+			expect(within(all).queryByTestId("chapter-strip-count")).toBeNull();
+			expect(all.textContent).not.toMatch(/\d/);
+			view.rerender(
+				<Strip
+					state={state}
+					page={null}
+					unit="lines"
+					onPage={vi.fn()}
+					all={prog(10, 10)}
+				/>,
+			);
+			expect(
+				within(all).queryByTestId("chapter-strip-tally-loading"),
+			).toBeNull();
+			expect(within(all).getByTestId("chapter-strip-tally")).toHaveTextContent(
+				"10 / 10",
+			);
 		});
 
 		it("the failed answer: the error without Retry", () => {

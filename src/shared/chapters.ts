@@ -121,6 +121,37 @@ export interface ReviewChaptersInfo {
 	splitting?: true;
 }
 
+/**
+ * A file entry as a tool or a route takes it: exactly one of whole, rest, or
+ * line ranges (numbers as `diff` shows them, both ends included) with
+ * `fileChange`, the file-level row (a rename, mode or binary change), alone
+ * or beside them.
+ */
+export interface FileEntry {
+	path: string;
+	whole?: boolean;
+	rest?: boolean;
+	old?: [number, number][];
+	new?: [number, number][];
+	fileChange?: boolean;
+	test?: boolean;
+}
+
+/**
+ * `POST /api/r/:id/chapters/place` (CAR-539): the reviewer moves lines, as
+ * `place_lines` does; `chapter: null` is Unplaced. `head` is the commit
+ * the page read the split of. Answers `{ split }`, as the GET does.
+ */
+export interface PlaceBody {
+	head: string;
+	moves: { chapter: string | null; files: FileEntry[] }[];
+}
+
+/** `DELETE /api/r/:id/chapters` (CAR-539): the reviewer removes the split. Answers `{ split: null }`. */
+export interface RemoveBody {
+	head: string;
+}
+
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /**

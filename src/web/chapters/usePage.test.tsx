@@ -266,10 +266,32 @@ describe("usePage", () => {
 		expect(router.history.length).toBe(before + 1);
 	});
 
-	it("with the switch off, no split, or a failed read, the address keeps chapter and the page is All", async () => {
+	it("with no split (removed in another tab, CAR-539) a named chapter is gone: All, the hint, and the address drops it; Unplaced too", async () => {
+		for (const named of [A, UNPLACED]) {
+			const router = await setup(`/r/RV1/files?chapter=${named}&ps=2`, ready());
+			expect(choice.page).not.toBeNull();
+			set({ chapters: { kind: "none", splitting: false } });
+			await settle();
+			expect(page()).toEqual({ page: null, section: null, gone: true });
+			expect(chapterIn(router)).toBeUndefined();
+			expect(searchOf(router)).toEqual({ ps: 2 });
+			cleanup();
+		}
+	});
+
+	it("the tab that removed the split went to All first: no hint", async () => {
+		const router = await setup(`/r/RV1/files?chapter=${A}`, ready());
+		act(() => choice.go(null, { replace: true }));
+		await settle();
+		set({ chapters: { kind: "none", splitting: false } });
+		await settle();
+		expect(page()).toEqual({ page: null, section: null, gone: false });
+		expect(chapterIn(router)).toBeUndefined();
+	});
+
+	it("with no chapters or a failed read, the address keeps chapter and the page is All", async () => {
 		for (const chapters of [
 			{ kind: "off" },
-			{ kind: "none", splitting: false },
 			{ kind: "failed", retry: () => {} },
 		] satisfies ChaptersState[]) {
 			const router = await setup(`/r/RV1/files?chapter=${A}`, chapters);
@@ -361,7 +383,7 @@ describe("usePage", () => {
 		expect(chapterIn(router)).toBeUndefined();
 	});
 
-	it("the switch is not a tab: turned on again it shows the address's page, never a chapter a link dropped meanwhile", async () => {
+	it("chapters off is not a tab: on again it shows the address's page, never a chapter a link dropped meanwhile", async () => {
 		// FilesPage's call: inactive while the switch is off.
 		const router = await setup(`/r/RV1/files?chapter=${A}&ps=2`, ready());
 		expect(choice.page).toBe(A);

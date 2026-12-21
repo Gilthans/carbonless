@@ -12,8 +12,6 @@ import {
 	card,
 	cardToggle,
 	chapterItem,
-	chaptersOn,
-	chaptersOnAtLoad,
 	elsewhereRow,
 	joinAgent,
 	type SplitChapter,
@@ -90,7 +88,7 @@ const SPLIT: SplitChapter[] = [
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/** A PR on its own crb with the split stored, the switch on; `edit` changes the scenario first. */
+/** A PR on its own crb with the split stored; `edit` changes the scenario first. */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	edit?: (p: Awaited<ReturnType<Fixtures["pr"]>>) => void,
@@ -103,7 +101,6 @@ async function withSplit(
 	await expect(progress(page)).toBeVisible();
 	const agent = await joinAgent(page, s.url);
 	const ids = await splitWith(agent, SPLIT);
-	await chaptersOnAtLoad(page);
 	const id = (title: string) => {
 		const v = ids.get(title);
 		if (!v) throw new Error(`No chapter "${title}"`);
@@ -121,7 +118,9 @@ const params = (page: Page) =>
 
 /** The cards open on the page. */
 const opened = (page: Page) =>
-	page.locator('section[data-card] > header button[aria-expanded="true"]');
+	page.locator(
+		'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
+	);
 
 /** The card is the page's only open one. */
 async function openAlone(page: Page, el: Locator) {
@@ -351,31 +350,6 @@ test("a code reference in an agent's reply on a chapter's page: a line the page 
 	const c = fileSection(page, "src/c.ts");
 	await openAlone(page, c);
 	await picked(c, "RIGHT", 2);
-});
-
-// Its own test: with the part above, one test ran past its limit on a
-// loaded machine (CAR-537's flake-check).
-test("a code reference in an agent's reply: with the switch off, the address still naming a chapter, no link carries chapter", async ({
-	page,
-	pr,
-	agentCrb,
-	isMobile,
-}) => {
-	const { core, links } = await withReply({ page, pr, agentCrb }, isMobile);
-	await expect(strip(page)).toBeVisible();
-	await chaptersOn(page, false);
-	await expect(strip(page)).toHaveCount(0);
-	expect(params(page).chapter).toBe(core);
-	await links();
-	const hrefs = await reviewDrawer(page)
-		.locator(
-			'a[data-testid="agent-code-link"], a[data-testid="agent-conversation-link"]',
-		)
-		.evaluateAll((els) => els.map((el) => el.getAttribute("href") ?? ""));
-	expect(hrefs).toHaveLength(3);
-	for (const href of hrefs) {
-		expect(new URL(href, page.url()).searchParams.get("chapter")).toBeNull();
-	}
 });
 
 test("the scissors' chip on All for the second section of a file's page opens that section's card", async ({

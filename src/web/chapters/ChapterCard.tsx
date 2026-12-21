@@ -13,6 +13,7 @@ import {
 	ChevronDownIcon,
 	ChevronRightIcon,
 	IterationsIcon,
+	SparkleFillIcon,
 	ToolsIcon,
 } from "@primer/octicons-react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -22,8 +23,10 @@ import { size } from "../../shared/lineRanges";
 import type { FileView, Progress } from "../../shared/types";
 import { HiddenLeft, hiddenLeftNote, Meter } from "../files/ProgressBar";
 import { clustersLeft, pageCounts, type Unit, unitWord } from "../files/unit";
+import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
+import { ASK_WAIT_LABEL } from "./asks";
 import { ChapterText } from "./ChapterText";
 import { type FilePart, UNPLACED } from "./model";
 import { chapterName, count, progressWords, warns } from "./names";
@@ -63,6 +66,8 @@ export function cardSize(
 export const startsFolded = (chapter: PageChapter | null): boolean =>
 	chapter?.closed === true;
 
+const AT_WORK = "Your agent hasn't reached these lines yet";
+
 const CLOSED_TIP =
 	"One pattern, checked across every line · its files start closed";
 
@@ -87,6 +92,10 @@ export function ChapterCard(props: {
 	madeOn?: number;
 	/** Unplaced: the agent is still at work on the split. */
 	splitting?: boolean;
+	/** Unplaced, where the review takes the reviewer's asks: "Place them" fills the conversation's box. */
+	onPlace?: () => void;
+	/** A press of "Place them" waits for the agent status: its spinner. */
+	placing?: boolean;
 }) {
 	const { chapter, size: sz, progress, unit, folded } = props;
 	const phone = !useMedia(NOT_PHONE);
@@ -192,10 +201,38 @@ export function ChapterCard(props: {
 						{props.madeOn !== undefined && (
 							<> · The split is from PS {props.madeOn}</>
 						)}
-						{props.splitting && (
-							<> · Your agent hasn't reached these lines yet</>
-						)}
+						{props.splitting && !props.onPlace && <> · {AT_WORK}</>}
 					</p>
+				)}
+				{!chapter && props.onPlace && (
+					// The ask, or while the agent works the line that says so,
+					// in one slot of the button's height: nothing moves.
+					<div className="flex min-h-10 items-center">
+						{props.splitting ? (
+							<Spinner label={AT_WORK} testId="chapter-card-placing">
+								<span className="text-sm">{AT_WORK}</span>
+							</Spinner>
+						) : (
+							<button
+								type="button"
+								onClick={props.onPlace}
+								data-testid="chapter-card-place"
+								aria-busy={props.placing || undefined}
+								className="inline-flex h-10 items-center gap-2 rounded-lg border border-agent-edge bg-agent px-3 text-sm font-medium text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								{props.placing ? (
+									<Spinner label={ASK_WAIT_LABEL} size={14} />
+								) : (
+									<SparkleFillIcon
+										size={14}
+										aria-hidden
+										className="shrink-0 text-agent-ink"
+									/>
+								)}
+								Place them
+							</button>
+						)}
+					</div>
 				)}
 				{text && text.text.trim() !== "" && (
 					<Intro

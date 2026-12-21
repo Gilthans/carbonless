@@ -4239,7 +4239,9 @@ export function DiffBody(props: {
 			props.readOnly,
 		);
 		return (
-			<tbody key={cluster.key} className="group">
+			// data-file-level: a file-level change's row (old row 0), which
+			// tests count as a changed row.
+			<tbody key={cluster.key} className="group" data-file-level="">
 				{inconclusive && (
 					<KindRow
 						columns={columns}

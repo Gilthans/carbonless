@@ -153,7 +153,7 @@ export function sinceCardsShown<C extends { index: number; gone: boolean }>(
  * A since page's bar note (CAR-538): how many whitespace-only units its
  * chapter leaves out with "Ignore whitespace" on, as its progress counts
  * them (the chapter's units alone, never the whole view's); undefined
- * with the switch off.
+ * with no chapters.
  */
 export function sinceChapterLeftOut(
 	parts: readonly { units: readonly SinceUnit[] }[],

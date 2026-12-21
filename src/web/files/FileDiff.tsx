@@ -68,6 +68,7 @@ import {
 	partRuns,
 	partShown,
 	type RunStart,
+	sincePartPlaces,
 } from "../chapters/partRuns";
 import type { SincePart } from "../chapters/sinceModel";
 import {
@@ -1541,7 +1542,14 @@ export function FileDiff(props: {
 	// line or hidden-lines row the card doesn't draw (partShown) is the
 	// other card's; before, one on a changed line another part owns
 	// (partMayShow). File threads, unplaced ones and those still placing
-	// show on every card of the file, as today.
+	// show on every card of the file, as today. A since page's card
+	// (CAR-539) places a line by what the since model knows of its part's
+	// lines (sincePartPlaces); a line that can't be placed so counts on the
+	// file's first card alone, never on two cards and never on none.
+	// The file's first card in the since view: its first part's.
+	const sinceFirstCard =
+		sinceSent !== undefined &&
+		(props.sinceParts?.[0]?.chapter ?? sinceSent.chapter) === sinceSent.chapter;
 	const partHere = <T extends Placeable & { id?: string }>(
 		threads: T[],
 		placed: FilePlacement<T> | null,
@@ -1571,6 +1579,20 @@ export function FileDiff(props: {
 				return true;
 			}
 			if (t.subject === "file" || !t.anchor) return true;
+			if (sinceSent) {
+				// Anchored on another commit: its line isn't the head's.
+				const placed =
+					t.commit === snapshotHead
+						? sincePartPlaces(
+								file.clusters,
+								sinceSent,
+								props.sincePieces ?? [],
+								t.anchor.side,
+								t.anchor.line,
+							)
+						: undefined;
+				return placed ?? sinceFirstCard;
+			}
 			// Anchored on another commit (outdated, or an agent conversation
 			// asked on an earlier one): its line number isn't the viewed
 			// head's, so it counts on every card until the hunks place it.
@@ -1983,6 +2005,7 @@ export function FileDiff(props: {
 								type="button"
 								aria-expanded={expanded}
 								aria-label={expanded ? "Collapse file" : "Expand file"}
+								data-file-toggle
 								onClick={() => {
 									// Just opened by a move-on under the pointer: a double
 									// click's second click mustn't close it unseen.
@@ -2047,8 +2070,13 @@ export function FileDiff(props: {
 									review={reviewToggle}
 									readOnly={readOnly}
 									// A card that draws nothing still has lines to read: no
-									// "nothing to read" tip there, its controls' own (CAR-538).
-									idle={drawsNothing && left ? undefined : idle}
+									// "nothing to read" tip there, but why its marks are off
+									// (CAR-539).
+									idle={
+										drawsNothing && left
+											? `No interdiff from PS${since}: read these lines on the full diff`
+											: idle
+									}
 									ignoreClicksUntil={ignoreMarksUntil}
 									pending={marksPending}
 									resetPending={carriesWait === "pending"}
@@ -2684,9 +2712,13 @@ export function GoneFile(props: {
 	sincePart?: SincePart;
 	sinceParts?: readonly SincePart[];
 	sinceAfter?: SincePartFile["after"];
-	/** With a part: a fold row's chapter, and opening it (FileDiff's). */
+	/** With a part, or on All's since chips: a chapter's number and title, and opening it (FileDiff's). */
 	chapterLabel?: (chapter: string) => { number?: string; title: string };
 	onChapter?: (chapter: string, first: RunStart) => void;
+	/** All in the since view with a split (CAR-539): a since piece's chapters (DiffBody's), as a kept file's. */
+	sinceChaptersOf?: (piece: number) => readonly string[];
+	/** Beside the path: the file's chapter chips (FilesPage), as a kept file's header has them. */
+	extra?: ReactNode;
 }) {
 	const [ownExpanded, setOwnExpanded] = useState(false);
 	const expanded = props.expanded ?? ownExpanded;
@@ -2952,8 +2984,9 @@ export function GoneFile(props: {
 				sincePart={part}
 				sinceParts={part ? props.sinceParts : undefined}
 				sincePieces={part ? pieces : undefined}
-				chapterLabel={part ? props.chapterLabel : undefined}
-				onChapter={part ? props.onChapter : undefined}
+				sinceChaptersOf={part ? undefined : props.sinceChaptersOf}
+				chapterLabel={props.chapterLabel}
+				onChapter={props.onChapter}
 			/>
 		</TableContext.Provider>
 	);
@@ -2994,6 +3027,7 @@ export function GoneFile(props: {
 					type="button"
 					aria-expanded={expanded}
 					aria-label={expanded ? "Collapse file" : "Expand file"}
+					data-file-toggle
 					onClick={() => setExpanded(!expanded)}
 					className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
 				>
@@ -3004,6 +3038,11 @@ export function GoneFile(props: {
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
+				{props.extra && (
+					<span data-testid="file-extra" className="flex shrink-0 items-center">
+						{props.extra}
+					</span>
+				)}
 				{/* A finish blooms on its toggle, as on a file's header. */}
 				<FileBloom
 					done={partShown > 0 && !left}

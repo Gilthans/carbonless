@@ -32,6 +32,7 @@ import {
 	useAgentOn,
 	useAgentPlacementsFor,
 } from "../agent/api";
+import { useChaptersAskPage } from "../agent/chaptersAsk";
 import { ShowVersionProvider } from "../agent/commentOnGithub";
 import {
 	AgentPlacingProvider,
@@ -55,12 +56,14 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
+import { placeAsk, useAsk } from "../chapters/asks";
 import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
 import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
 import { ChapterList } from "../chapters/ChapterList";
 import { ChapterOutline } from "../chapters/ChapterOutline";
 import { FileChapterChips } from "../chapters/FileChapterChips";
+import { MoveToChapter } from "../chapters/MoveToChapter";
 import {
 	type FilePart,
 	nextUnread,
@@ -68,6 +71,7 @@ import {
 	pageParts as partsOfPage,
 	UNPLACED,
 } from "../chapters/model";
+import { MoveUndoToast } from "../chapters/moveUndo";
 import { findChapter } from "../chapters/names";
 import { pageCards } from "../chapters/pageCards";
 import {
@@ -1099,6 +1103,15 @@ export function FilesPage() {
 	// replaced): every mark locked, as an earlier patch set's.
 	const earlierReview = session?.earlierReview ?? null;
 	const readOnly = readOnlyOf !== null || earlierReview !== null;
+	// "Place them" (CAR-539): fills the review conversation's box, sends
+	// nothing; only where the review takes the reviewer's writes.
+	// Before the agent status is read the press waits on the button's spinner.
+	const placeAsking = useAsk();
+	// A chapters ask made here starts this page's head only (CAR-539).
+	useChaptersAskPage(data?.revision);
+	const askPlace = readOnly
+		? undefined
+		: () => void placeAsking.ask(placeAsk(), data?.revision);
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the
@@ -1624,7 +1637,7 @@ export function FilesPage() {
 		requestAnimationFrame(async () => {
 			if (focus) {
 				headerOf(card)
-					?.querySelector<HTMLElement>("button[aria-expanded]")
+					?.querySelector<HTMLElement>("button[data-file-toggle]")
 					?.focus({ preventScroll: true });
 			}
 			if (move) {
@@ -3270,7 +3283,7 @@ export function FilesPage() {
 		}
 		// The clicked control is gone; keep focus in the header.
 		headerOf(card)
-			?.querySelector<HTMLElement>("button[aria-expanded]")
+			?.querySelector<HTMLElement>("button[data-file-toggle]")
 			?.focus({ preventScroll: true });
 		finished(card);
 	}, [
@@ -3394,7 +3407,17 @@ export function FilesPage() {
 		setListOpen(null);
 	}
 	const openList = useCallback(() => setListOpen("chip"), []);
-	const openStripList = useCallback(() => setListOpen("strip"), []);
+	// The chip and the strip's list button toggle it (CAR-539, the owner:
+	// "the chapters combobox should close if clicked again"); the list's
+	// press outside leaves them to it (ChapterList).
+	const toggleChipList = useCallback(
+		() => setListOpen((o) => (o === "chip" ? null : "chip")),
+		[],
+	);
+	const openStripList = useCallback(
+		() => setListOpen((o) => (o === "strip" ? null : "strip")),
+		[],
+	);
 	const { go } = choice;
 	// Given to each card as the model gives them: one function per file
 	// and model, never rebuilt per render.
@@ -3463,6 +3486,24 @@ export function FilesPage() {
 			.find((x) => x.chapter === sincePart.chapter);
 		return p ? { additions: p.added, deletions: p.removed } : undefined;
 	};
+	/**
+	 * "Move to chapter" (CAR-539) on a file's header: the file as the
+	 * viewed patch set has it (the since view's cards are the interdiff's),
+	 * the rows `on` holds of it. None where the review takes no writes.
+	 */
+	const moveControl = (file: FileView, on: string | null) => {
+		const viewed = data?.files.find((f) => f.index === file.index);
+		if (!readyModel || !viewed) return null;
+		return (
+			<MoveToChapter
+				model={readyModel}
+				file={viewed}
+				page={on}
+				head={session?.snapshotHead}
+				readOnly={readOnly}
+			/>
+		);
+	};
 	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
 	const fileDiffOf = (
 		file: FileView,
@@ -3503,36 +3544,46 @@ export function FilesPage() {
 				onChapter={onChapterOf(file.path)}
 				extra={
 					model ? (
-						<FileChapterChips
-							index={file.index}
-							part={part}
-							model={model}
-							// The scissors: that chapter's page, on the file's card.
-							onPage={(to, section) =>
-								go(to, {
-									...(section ? { section } : {}),
-									landing: { path: file.path },
-								})
-							}
-							unit={unit}
-						/>
+						<>
+							<FileChapterChips
+								index={file.index}
+								part={part}
+								model={model}
+								// The scissors: that chapter's page, on the file's card.
+								onPage={(to, section) =>
+									go(to, {
+										...(section ? { section } : {}),
+										landing: { path: file.path },
+									})
+								}
+								unit={unit}
+							/>
+							{moveControl(file, page)}
+						</>
 					) : sinceChapters && !sincePart ? (
-						// All in the since view (CAR-538): the chapters of what is
-						// new in the file, each opening its since page.
-						<FileChapterChips
-							index={file.index}
-							part={null}
-							model={sinceChapters.model}
-							since={sinceChapters.since}
-							onPage={(to, section) =>
-								go(to, {
-									...(section ? { section } : {}),
-									landing: { path: file.path },
-								})
-							}
-							unit={unit}
-							ignoreWs={ignoreWs}
-						/>
+						<>
+							{/* All in the since view (CAR-538): the chapters of what
+							    is new in the file, each opening its since page. */}
+							<FileChapterChips
+								index={file.index}
+								part={null}
+								model={sinceChapters.model}
+								since={sinceChapters.since}
+								onPage={(to, section) =>
+									go(to, {
+										...(section ? { section } : {}),
+										landing: { path: file.path },
+									})
+								}
+								unit={unit}
+								ignoreWs={ignoreWs}
+							/>
+							{moveControl(file, null)}
+						</>
+					) : sinceChapters ? (
+						// A since page (CAR-538): the move takes the file's rows
+						// of that page in the viewed patch set (principle 9).
+						moveControl(file, sincePage)
 					) : undefined
 				}
 				revision={data.revision}
@@ -3629,8 +3680,47 @@ export function FilesPage() {
 								sinceChapters.since.partsAfter(file.index, clusters, marks)
 						: undefined
 				}
-				chapterLabel={sincePart ? chapterLabel : undefined}
-				onChapter={sincePart ? onChapterOf(file.path) : undefined}
+				chapterLabel={sincePart || sinceChapters ? chapterLabel : undefined}
+				onChapter={
+					sincePart
+						? onChapterOf(file.path)
+						: sinceChapters
+							? // All's piece chips: the chapter's since page at the file
+								// (a gone file's line numbers aren't the page's cards').
+								(chapter) => {
+									const to = namesModel?.pageOf(chapter);
+									if (to === undefined) return;
+									go(to, {
+										...(to === chapter ? {} : { section: chapter }),
+										landing: { path: file.path },
+									});
+								}
+							: undefined
+				}
+				// All in the since view (CAR-539): its chips, as a kept file's.
+				sinceChaptersOf={
+					sinceChapters && !sincePart
+						? (k) => sinceChapters.since.chapterOfPiece(file.index, k)
+						: undefined
+				}
+				extra={
+					sinceChapters && !sincePart ? (
+						<FileChapterChips
+							index={file.index}
+							part={null}
+							model={sinceChapters.model}
+							since={sinceChapters.since}
+							onPage={(to, section) =>
+								go(to, {
+									...(section ? { section } : {}),
+									landing: { path: file.path },
+								})
+							}
+							unit={unit}
+							ignoreWs={ignoreWs}
+						/>
+					) : undefined
+				}
 			/>
 		);
 	/** The head a split's text was written on, when that isn't the patch set shown. */
@@ -3665,6 +3755,9 @@ export function FilesPage() {
 									? { madeOn: model.split.madeOn }
 									: {}),
 								splitting: chapters.kind === "ready" && chapters.splitting,
+								...(askPlace
+									? { onPlace: askPlace, placing: placeAsking.waiting }
+									: {}),
 							}
 						: {})}
 				/>
@@ -3804,6 +3897,14 @@ export function FilesPage() {
 							onFold={() => foldSince(sid)}
 							commit={textCommit(chapterOf(sid)?.intro.patchset)}
 							sub={sub}
+							{...(sid === UNPLACED
+								? {
+										splitting: chapters.kind === "ready" && chapters.splitting,
+										...(askPlace
+											? { onPlace: askPlace, placing: placeAsking.waiting }
+											: {}),
+									}
+								: {})}
 						/>
 					);
 					const shownCards = sinceShown ?? [];
@@ -3937,6 +4038,7 @@ export function FilesPage() {
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
 									<h2 className="sr-only">Files changed</h2>
+									<MoveUndoToast />
 									{/* The graph needs the session alone: it never waits for the diff. */}
 									{session &&
 										(session.preset ? (
@@ -4012,6 +4114,14 @@ export function FilesPage() {
 													}
 													all={viewProgress ?? undefined}
 													ignoreWs={ignoreWs}
+													{...(readOnly
+														? {}
+														: {
+																// Removed (CAR-539): All, the address without
+																// `chapter`, and no "gone" hint.
+																onRemoved: () =>
+																	choice.go(null, { replace: true }),
+															})}
 												/>
 												{listOpen === "strip" && chapterList}
 											</div>
@@ -4054,7 +4164,7 @@ export function FilesPage() {
 														<ChapterChip
 															model={model}
 															page={page}
-															onOpen={openList}
+															onOpen={toggleChipList}
 															unit={unit}
 														>
 															{listOpen === "chip" && chapterList}

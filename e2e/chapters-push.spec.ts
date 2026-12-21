@@ -12,8 +12,6 @@ import {
 	cardToggle,
 	chapterCard,
 	chapterItem,
-	chaptersOn,
-	chaptersOnAtLoad,
 	chip,
 	joinAgent,
 	type SplitChapter,
@@ -105,8 +103,8 @@ const TWO: SplitChapter[] = [
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /**
- * A PR on its own crb, an agent joined, a split stored on PS 1, the switch
- * on: the Files page opened afresh.
+ * A PR on its own crb, an agent joined, a split stored on PS 1: the Files
+ * page opened afresh.
  */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
@@ -120,7 +118,6 @@ async function withSplit(
 	await expect(progress(page)).toBeVisible();
 	const agent = await joinAgent(page, s.url);
 	const ids = chapters ? await splitWith(agent, chapters) : new Map();
-	await chaptersOnAtLoad(page);
 	const open = async (search = "") => {
 		await page.goto(reviewPage(s.url, "files", search));
 		await expect(progress(page)).toBeVisible(GIT_WAIT);
@@ -568,7 +565,6 @@ test.describe("on crb's own serve", () => {
 			],
 		});
 		const s = await agentCrb({ spawn: false });
-		await chaptersOnAtLoad(page);
 		await page.goto(reviewPage(s.url, "files"));
 		await expect(progress(page)).toBeVisible();
 		const agent = await joinAgent(page, s.url);
@@ -794,7 +790,17 @@ test.describe("on crb's own serve", () => {
 		// A chapter's page counts the chapter: the PR's "to read" isn't there.
 		await expect(chip(page)).toHaveAccessibleName(/^1 A chapter title/);
 		const chapterWith = await measure();
-		await chaptersOn(page, false);
+		// Without the chip: the review's answer as one with no chapters.
+		await page.route(
+			(url) => /\/review$/.test(url.pathname),
+			async (route) => {
+				const res = await route.fetch();
+				const body = await res.json();
+				delete body.chapters;
+				await route.fulfill({ response: res, json: body });
+			},
+		);
+		await open(`?head=${head}&from=branch`);
 		await expect(chip(page)).toHaveCount(0);
 		await expect(toRead).toBeVisible(GIT_WAIT);
 		const without = await measure();
@@ -833,7 +839,6 @@ test.describe("on crb's own serve", () => {
 		);
 		const agent = await joinAgent(page, s.url);
 		const ids = await splitWith(agent, TWO);
-		await chaptersOnAtLoad(page);
 		// A mark starts PS 1.
 		await marksReady(page, a);
 		await boxes(a).first().click();

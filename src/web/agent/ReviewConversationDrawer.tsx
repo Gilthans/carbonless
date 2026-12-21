@@ -32,8 +32,15 @@ import { AgentMessageItems, agentName, useAnswering } from "./AgentThreadCard";
 import { askReview, replyAgent, useAgentWrites } from "./agentWrites";
 import { agentStatusQuery, postAgentCancel, useAgentOn } from "./api";
 import {
+	chaptersAskPage,
+	dropChaptersAsk,
+	takeChaptersAsk,
+} from "./chaptersAsk";
+import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
+	takeComposerCaret,
+	useComposerCaretRequests,
 	useReviewDrawerOpen,
 } from "./drawerStore";
 import { END_PIN, useEndPin } from "./endPin";
@@ -61,7 +68,7 @@ import {
 export { DRAWER_WIDTH };
 
 /** The draft store's key for the review conversation's composer (no GitHub thread id looks like it). */
-const DRAFT_KEY = ":review";
+export const DRAFT_KEY = ":review";
 /** The shortcut that toggles the drawer. */
 const DRAWER_KEYS = "Shift+a";
 
@@ -147,7 +154,14 @@ export function ReviewConversationDrawer() {
 	// Never outlives its review: leaving it (App unmounts) or another
 	// review (App keys this by the review) closes it, so coming back never
 	// opens it, or takes focus, by itself.
-	useEffect(() => () => closeReviewDrawer(), []);
+	// A chapters ask's mark (CAR-539) belongs to its review: gone with it.
+	useEffect(
+		() => () => {
+			closeReviewDrawer();
+			dropChaptersAsk();
+		},
+		[],
+	);
 	if (!open || !on) return null;
 	return <Drawer />;
 }
@@ -213,6 +227,11 @@ function Drawer() {
 		// composer (openSetupOverDrawer), which counts as the open's focus.
 		if (isAgentSetupOpen()) {
 			focused.current ??= "composer";
+			return;
+		}
+		// An ask button's text put the caret in the composer: it keeps it.
+		if (focused.current === null && document.activeElement === box.current) {
+			focused.current = "composer";
 			return;
 		}
 		if (empty && pending.length === 0 && focused.current !== "composer") {
@@ -388,26 +407,34 @@ function Composer(props: {
 		?.patchsets.length;
 	const list = reviewQuestionList(viewedPatchset(view.target, patchsets));
 	const caretToEnd = useRef(false);
+	// An ask button's text (CAR-539) asks for the caret from outside.
+	const caretRequests = useComposerCaretRequests();
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once the tapped question is in the box.
 	useLayoutEffect(() => {
 		const el = box.current;
-		if (!caretToEnd.current || !el) return;
+		if (!el) return;
+		const asked = takeComposerCaret();
+		if (!caretToEnd.current && !asked) return;
 		caretToEnd.current = false;
 		el.focus({ preventScroll: true });
 		el.setSelectionRange(el.value.length, el.value.length);
-	}, [text]);
+	}, [text, caretRequests]);
 	const pick = (question: string) => {
 		caretToEnd.current = true;
 		setText(withQuestion(text, question));
 	};
 	const send = () => {
 		if (blank || tooLong) return;
+		// A chapters button's ask still in the text (CAR-539): crb starts
+		// the page's head's patch set before the agent is handed it; only
+		// when sent from the page it was made on.
+		const ask = takeChaptersAsk(text, chaptersAskPage());
 		if (props.thread) {
-			replyAgent(client, props.thread.id, text, newClientId(), view);
+			replyAgent(client, props.thread.id, text, newClientId(), view, ask);
 		} else {
 			// Its state shows from the write itself (useAgentWrites), not
 			// from this promise: a refusal stays on the item until Retry.
-			void askReview(client, text, newClientId(), view);
+			void askReview(client, text, newClientId(), view, ask);
 		}
 		setText("");
 	};

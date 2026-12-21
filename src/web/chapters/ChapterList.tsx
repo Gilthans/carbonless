@@ -37,7 +37,7 @@ import {
 import type { Look } from "./Strip";
 
 const ROW =
-	"flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:bg-overlay";
+	"flex min-h-10 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-ink hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:bg-overlay disabled:cursor-default disabled:hover:bg-transparent";
 
 export function ChapterList(props: {
 	model: SplitModel;
@@ -97,15 +97,17 @@ export function ChapterList(props: {
 		};
 	}, [phone]);
 
-	// The popover closes on a click or focus outside it (but on the chip,
-	// which toggles it itself) and on Escape from anywhere. The sheet is
+	// The popover closes on a click or focus outside it (but on the chip
+	// and the strip's list button, which toggle it themselves) and on
+	// Escape from anywhere. The sheet is
 	// modal: its own Escape, backdrop and Close.
 	useEffect(() => {
 		if (phone) return;
 		const outside = (event: Event) => {
 			const target = event.target as Element | null;
 			if (dialog.current?.contains(target)) return;
-			if (target?.closest?.("[data-chapter-chip]")) return;
+			if (target?.closest?.("[data-chapter-chip], [data-chapter-list-opener]"))
+				return;
 			close.current();
 		};
 		const onEscape = (event: KeyboardEvent) => {
@@ -282,7 +284,8 @@ export function ChapterList(props: {
 	);
 }
 
-function Row(props: {
+/** A row of the list (the move picker's too, MoveToChapter). */
+export function Row(props: {
 	name: string;
 	current: boolean;
 	progress: Progress;
@@ -298,6 +301,8 @@ function Row(props: {
 	struck?: boolean;
 	/** Nothing to read: dimmed. */
 	dim?: boolean;
+	/** Can't be picked (the move picker: where the lines are, or a move out). */
+	disabled?: boolean;
 	children: ReactNode;
 }) {
 	return (
@@ -305,6 +310,7 @@ function Row(props: {
 			type="button"
 			aria-label={props.name}
 			aria-current={props.current ? "page" : undefined}
+			disabled={props.disabled}
 			onClick={props.onClick}
 			data-dim={props.dim || undefined}
 			className={`${ROW} ${props.warn ? "text-warn" : ""} ${props.dim ? "opacity-50" : ""}`}

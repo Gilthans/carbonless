@@ -17,6 +17,7 @@ import {
 	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
+	type ChaptersAsk,
 	COMMENT_POSTS,
 	type CommentPosts,
 	isAgentQuestion,
@@ -402,6 +403,8 @@ export interface SessionFacts {
 	layout?: ReviewAgentSource["layout"];
 	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** Starts a snapshot's patch set for a chapters ask sent (Session.startPatchset): true when it started; never throws. */
+	startPatchset?(revision: string): Promise<boolean>;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -1036,6 +1039,7 @@ export class AgentHost {
 		else if (req.thread !== undefined) {
 			anchor = await this.#threadAnchor(req.thread);
 		} else anchor = { subject: "review" };
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store
 			.open({
 				anchor,
@@ -1081,6 +1085,7 @@ export class AgentHost {
 				);
 			}
 		}
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store.message(thread, {
 			by: "human",
 			text: req.text,
@@ -1089,6 +1094,25 @@ export class AgentHost {
 		});
 		await this.#asked();
 		return this.#view(await this.#joinedOne(t));
+	}
+
+	/**
+	 * A chapters ask sent (CAR-539, design call 10): starts the page's
+	 * snapshot's patch set when it is none yet, before the question is
+	 * stored and so before the agent can be handed it, so the agent's
+	 * chapters write lands on the head the reviewer is on. A start moves
+	 * `layoutRev`, as a chapters write that started one does, so open
+	 * pages read the patch sets again. A refused start sends the
+	 * question all the same. A store write that fails after it (the open's
+	 * 409 when the review conversation exists, a lost ref race) leaves the
+	 * patch set started: harmless to coverage (a start carries marks as a
+	 * first mark does), and `layoutRev` has already moved, so open pages
+	 * learn of it. Kept first so the agent is never handed the question
+	 * before the patch set it is about.
+	 */
+	async #startAsked(ask: ChaptersAsk | undefined): Promise<void> {
+		if (!ask || !this.session?.startPatchset) return;
+		if (await this.session.startPatchset(ask.revision)) this.#layoutRev++;
 	}
 
 	/**
@@ -3536,6 +3560,8 @@ export interface ReviewAgentSource {
 	glossary?: ReviewGlossary;
 	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** A chapters ask's start of the viewed head's patch set (Session.startPatchset, CAR-539). */
+	startPatchset?(revision: string): Promise<boolean>;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3887,6 +3913,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.chapters ? { chapters: src.chapters } : {}),
+			...(src.startPatchset ? { startPatchset: src.startPatchset } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),

@@ -324,6 +324,30 @@ describe("agent writes", () => {
 		expect(getAgentWrites().pending.size).toBe(0);
 	});
 
+	it("a chapters ask carries its revision: askReview's opening, its 409 resend as a message, and a reply", async () => {
+		const existing: AgentThread = {
+			...thread("R0", "first tab"),
+			anchor: { subject: "review" },
+		};
+		fetchMock
+			.mockResolvedValueOnce(
+				answer(409, { error: "There is one already", thread: "R0" }),
+			)
+			.mockResolvedValueOnce(answer(200, existing))
+			.mockResolvedValueOnce(answer(200, existing));
+		const ask = { revision: "rev-2" };
+		const got = askReview(client, "Split.", "c3", undefined, ask);
+		await vi.runAllTimersAsync();
+		await got;
+		replyAgent(client, "R0", "Place.", "c4", undefined, ask);
+		await vi.runAllTimersAsync();
+		expect(bodies().map((b) => b.body)).toEqual([
+			{ clientId: "c3", text: "Split.", review: true, chaptersAsk: ask },
+			{ clientId: "c3", text: "Split.", chaptersAsk: ask },
+			{ clientId: "c4", text: "Place.", chaptersAsk: ask },
+		]);
+	});
+
 	it("askReview: a refusal stays on the item and rejects; a second press while out sends nothing", async () => {
 		fetchMock.mockResolvedValue(answer(400, { error: "text is too long" }));
 		const first = askReview(client, "x", "c1");

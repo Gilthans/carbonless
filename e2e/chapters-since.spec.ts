@@ -6,7 +6,6 @@ import {
 	cardToggle,
 	chapterCard,
 	chapterItem,
-	chaptersOnAtLoad,
 	elsewhereRow,
 	joinAgent,
 	outline,
@@ -32,7 +31,7 @@ import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 /**
  * Review chapters, step 3 (CAR-538): the strip in the since view counts
  * what is new in each chapter; a chapter with nothing new, one the push
- * emptied, the held reads, the switch off and the phone. Every split is
+ * emptied, the held reads and the phone. Every split is
  * made through the agent's MCP tools, on invented files.
  */
 const GIT_WAIT = { timeout: 30_000 };
@@ -88,13 +87,11 @@ const TAKE_BACK = { message: "take c back", files: {}, delete: ["src/c.ts"] };
 
 const REREVIEW = "**/api/r/*/rereview?*";
 const COMPARED = "**/api/r/*/chapters?patchset=1*";
-const CHAPTERS = /\/api\/r\/[^/]+\/chapters/;
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /**
- * A PR on its own crb, an agent joined, THREE stored on PS 1, the switch
- * on (unless `off`), then `push` and the since view of the new head
+ * A PR on its own crb, an agent joined, THREE stored on PS 1, then `push` and the since view of the new head
  * opened, after `before` (routes to hold).
  */
 async function sinceOf(
@@ -105,7 +102,6 @@ async function sinceOf(
 			p: Awaited<ReturnType<Fixtures["pr"]>>;
 			head: string;
 		}) => Promise<unknown>;
-		off?: boolean;
 		/** Another PR and split than `fixture` and THREE; `read`: files marked read at PS 1. */
 		fixture?: Parameters<Fixtures["pr"]>[0];
 		split?: SplitChapter[];
@@ -135,7 +131,6 @@ async function sinceOf(
 		await expect(fileActionButton(c, "Unmark reviewed")).toBeVisible();
 		await marksStored(page);
 	}
-	if (!opts.off) await chaptersOnAtLoad(page);
 	const head = p.moveHead(push);
 	await opts.before?.({ p, head });
 	if (opts.splitAfter) {
@@ -317,30 +312,6 @@ test("a compared split that can't be read: the taken-back lines are Unplaced, an
 	await expect(unplaced(page)).toHaveCount(0);
 });
 
-test("with the switch off the since view reads no chapters and has no strip", async ({
-	page,
-	pr,
-	agentCrb,
-}) => {
-	let reads = 0;
-	await sinceOf({ page, pr, agentCrb }, TAKE_BACK, {
-		off: true,
-		before: () =>
-			page.route(CHAPTERS, (route) => {
-				reads++;
-				return route.continue();
-			}),
-	});
-	await expect(fileSection(page, "src/b.ts")).toBeVisible(GIT_WAIT);
-	await expect(progress(page)).toHaveAttribute(
-		"aria-valuenow",
-		/^\d+$/,
-		GIT_WAIT,
-	);
-	await expect(strip(page)).toHaveCount(0);
-	expect(reads).toBe(0);
-});
-
 test("on a phone the since strip, wider than the screen, scrolls inside itself, its items 40 px tall, the page never sideways; its tips show on a tap", async ({
 	page,
 	pr,
@@ -460,6 +431,59 @@ test("a chapter's since page shows what is new in it; its mark all reads it and 
 	await expect(progress(page)).toHaveAttribute(
 		"aria-valuetext",
 		/\b2 \/ 2 lines/,
+	);
+});
+
+test("a since page with no interdiff: the chapter's card draws no lines, its bulk marks are off and say why, the strip still counts it, nothing reads as reviewed", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await sinceOf({ page, pr, agentCrb }, PUSH, {
+		chapter: "Core",
+		// The engine couldn't build the interdiff: its answer says so, and
+		// the since hunks are empty (the server's own shape then).
+		before: async () => {
+			await page.route(REREVIEW, async (route) => {
+				const res = await route.fetch();
+				const body = await res.json();
+				await route.fulfill({
+					response: res,
+					json: { ...body, interdiff: "unavailable" },
+				});
+			});
+			await page.route(/\/files\/\d+\/hunks\?.*from=1/, async (route) => {
+				const res = await route.fetch();
+				const body = await res.json();
+				await route.fulfill({
+					response: res,
+					json: { ...body, hunks: [], pieces: [] },
+				});
+			});
+		},
+	});
+	await expect(sincePage(page)).toBeVisible(GIT_WAIT);
+	const b = sinceCard(page, "src/b.ts");
+	await expect(b).toBeVisible(GIT_WAIT);
+	// The page's arrival opens it (never toggled here: a tap racing the
+	// arrival would close it).
+	await arrivedOpen(b);
+	// No lines drawn: neither the push's nor PS 1's.
+	await expect(b.getByText(/beta \d+ v1/)).toHaveCount(0);
+	for (const action of ["Mark remaining reviewed", "Cross off file"]) {
+		const button = fileActionButton(b, action);
+		await expect(button).toBeDisabled();
+		await expect(button).toHaveAccessibleDescription(/interdiff/i);
+	}
+	// The strip counts it; nothing reads as reviewed.
+	await expect(chapterItem(page, 1)).toHaveAccessibleName(
+		/^1 Core, \d+ lines? to read$/,
+	);
+	await expect(chapterItem(page, 1)).not.toHaveAttribute("data-done", "true");
+	await expect(b.getByRole("checkbox", { checked: true })).toHaveCount(0);
+	await expect(progress(page)).toHaveAttribute(
+		"aria-valuetext",
+		/^0%, 0 \/ \d+ lines? reviewed/,
 	);
 });
 
@@ -862,6 +886,54 @@ test("All in the since view: a file's header and each since piece carry their ch
 	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
 });
 
+test("All in the since view: a removed file's header and each of its pieces carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const title = "<i>Core</i>";
+	const split = GONE_SPLIT.map((c) =>
+		c.title === "Core" ? { ...c, title } : c,
+	);
+	await sinceOf({ page, pr, agentCrb }, PUT_BACK, {
+		split,
+		read: ["src/a.ts"],
+	});
+	const a = fileSection(page, "src/a.ts");
+	await expect(a).toHaveAttribute("data-gone-file", "src/a.ts", GIT_WAIT);
+	const head = a.getByTestId("file-chapter-chip");
+	// Core's, Rest's, and Unplaced's (the lines put back are in no chapter).
+	await expect(head).toHaveCount(3, GIT_WAIT);
+	await expect(head.first()).toHaveAccessibleName(new RegExp(`^1 ${title}, `));
+	await expect(head.nth(1)).toHaveAccessibleName(/^2 Rest, /);
+	await expect(head.nth(2)).toHaveAccessibleName(/^Unplaced, /);
+	await cardToggle(a).click();
+	await marksReady(page, a);
+	const pieces = a.getByTestId("chapter-run-chip");
+	await expect(pieces.first()).toBeVisible();
+	const names = await pieces.evaluateAll((els) =>
+		els.map((el) => el.getAttribute("aria-label")),
+	);
+	expect(names).toContain(`Chapter 1, ${title}`);
+	expect(names).toContain("Chapter 2, Rest");
+	await expect(a.locator("i")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+	await pieces
+		.and(page.getByRole("button", { name: "Chapter 2, Rest" }))
+		.first()
+		.click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Rest/);
+	// Back on All, the header's chip opens Core's.
+	await strip(page).getByTestId("chapter-strip-all").click();
+	await fileSection(page, "src/a.ts")
+		.getByTestId("file-chapter-chip")
+		.first()
+		.click();
+	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+});
+
 /** THREE without d.ts: d.ts is Unplaced. */
 const NO_D: SplitChapter[] = THREE.map((c) =>
 	c.title === "Rest" ? { ...c, files: [whole("src/a.ts")] } : c,
@@ -1250,7 +1322,9 @@ const NESTED = {
 	splitAfter: "src/u.ts",
 };
 const opened = (page: Page) =>
-	page.locator('section[data-card] > header button[aria-expanded="true"]');
+	page.locator(
+		'section[data-card] > header button[data-file-toggle][aria-expanded="true"]',
+	);
 
 test("a Threads-tab pick on a since page reads the file's since hunks first: a line of a file's second card opens that card; a line unchanged since PS1 opens All at its thread", async ({
 	page,

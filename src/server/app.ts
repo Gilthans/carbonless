@@ -20,6 +20,7 @@ import {
 	type AgentPostedRequest,
 	type AgentSkills,
 	type AgentView,
+	type ChaptersAsk,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
@@ -106,7 +107,13 @@ import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
-import { ChaptersCarryError } from "./chapters/types.js";
+import type { ReviewChapters } from "./chapters/review.js";
+import {
+	ChaptersBehindError,
+	ChaptersCarryError,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+} from "./chapters/types.js";
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
@@ -280,6 +287,9 @@ class NoAgentError extends Error {}
 
 /** A review with no glossary: --viewer, --as-of (HTTP 404, code "no-glossary"). */
 class NoGlossaryError extends Error {}
+
+/** A review with no chapters: as of a cutoff, as someone else, an earlier review (HTTP 404, code "no-chapters"). */
+class NoChaptersError extends Error {}
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
@@ -718,6 +728,29 @@ export async function buildApp(
 		// goes to the failure log only (failureLine). Never `{ split: null }`,
 		// which reads as no split.
 		if (error instanceof ChaptersCarryError) return send(500, error.message);
+		// The reviewer's chapters writes (CAR-539), as the tools mean them:
+		// another head or a newer patch set is 409, with the head it is now;
+		// a refused entry 400, with the check's text.
+		if (error instanceof ChaptersHeadError) {
+			return reply
+				.status(409)
+				.send({ error: error.message, code: "head", now: error.now });
+		}
+		if (error instanceof ChaptersBehindError) {
+			return reply.status(409).send({
+				error: error.message,
+				code: "behind",
+				latest: error.latest,
+			});
+		}
+		if (error instanceof ChaptersRefusedError) {
+			return send(400, error.message);
+		}
+		if (error instanceof NoChaptersError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-chapters" });
+		}
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
 		}
@@ -1193,6 +1226,29 @@ export async function buildApp(
 					return { split: chapters ? await chapters.page(target) : null };
 				},
 			);
+			// The reviewer's own chapters writes (CAR-539), through the
+			// functions the agent's tools call, as `human`: a move of a
+			// file's lines to a chapter or to Unplaced (`chapter: null`),
+			// and the removal of the split. Only on the review's head (409
+			// otherwise); a write on a head that is no patch set yet starts
+			// it, as the tools' does. Never a mark: the body's schema takes
+			// no other key. Answers the split as the GET does.
+			review.post("/chapters/place", async (request) => {
+				const body = await parsePlaceBody(request.body);
+				const chapters = chaptersWritesOf(request);
+				await chapters.place(body, { kind: "human" });
+				return { split: await chapters.page() };
+			});
+			review.delete("/chapters", async (request) => {
+				const { head } = await parseRemoveBody(request.body);
+				// A set with no chapters, no overview and no flow removes
+				// the split; one with none to remove is refused.
+				await chaptersWritesOf(request).set(
+					{ head, overview: "", flow: [], chapters: [], replace: true },
+					{ kind: "human" },
+				);
+				return { split: null };
+			});
 			// The engine's answer for patch set `from` to patch set `to` (its
 			// pinned snapshot) or to `head` (its snapshot against the base
 			// tip): `{ pending: true }` until it is computed (Session.rereview).
@@ -2340,6 +2396,33 @@ function agentOf(request: FastifyRequest): AgentHost {
 	return agent;
 }
 
+/** The review's chapters; a NoChaptersError for one that has none. */
+function chaptersOf(request: FastifyRequest): ReviewChapters {
+	const chapters = sessionOf(request).chapters;
+	if (!chapters) {
+		throw new NoChaptersError(
+			"No chapters here: this review is as of a past moment, as someone else, or an earlier review",
+		);
+	}
+	return chapters;
+}
+
+/**
+ * The review's chapters for the reviewer's own writes: refused, as a mark
+ * is, once the review stopped taking writes after it opened (a Reset to
+ * preset moved the PR to a new review; `chapters` was made before).
+ */
+function chaptersWritesOf(request: FastifyRequest): ReviewChapters {
+	const chapters = chaptersOf(request);
+	if (sessionOf(request).writes() !== "on") {
+		throw new WriteRefusedError(
+			"This review is read-only now; reload",
+			"read-only",
+		);
+	}
+	return chapters;
+}
+
 /** The review's glossary; a NoGlossaryError for one that has none. */
 function glossaryOf(request: FastifyRequest): ReviewGlossary {
 	const glossary = sessionOf(request).glossary;
@@ -2522,10 +2605,12 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 		throw new BadRequestError("span, thread or review, one of them");
 	}
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	const common = {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
 	if (b.review !== undefined) {
 		if (b.review !== true) throw new BadRequestError("review must be true");
@@ -2584,11 +2669,36 @@ function parseAgentMessage(body: unknown): AgentMessageRequest {
 	const problem = clientIdProblem(b.clientId) ?? agentTextProblem(b.text);
 	if (problem) throw new BadRequestError(problem);
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	return {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
+}
+
+/**
+ * A question's `chaptersAsk` (CAR-539): absent, or `{revision}`, the page's
+ * snapshot, a lookup key only (never a git argument). 400 otherwise.
+ */
+function parseChaptersAsk(raw: unknown): ChaptersAsk | undefined {
+	if (raw === undefined) return undefined;
+	const r = (typeof raw === "object" && raw !== null ? raw : null) as Record<
+		string,
+		unknown
+	> | null;
+	const revision = r?.revision;
+	if (
+		!r ||
+		Object.keys(r).length !== 1 ||
+		typeof revision !== "string" ||
+		revision === "" ||
+		revision.length > 200
+	) {
+		throw new BadRequestError("chaptersAsk must be {revision}");
+	}
+	return { revision };
 }
 
 /** POST agent/threads/:tid/posted's body; 400 when anything is off. */
@@ -2767,6 +2877,24 @@ function oidParam(name: string, raw: unknown): string {
 		throw new BadRequestError(`${name} must be a commit id`);
 	}
 	return raw;
+}
+
+/**
+ * The reviewer's chapters write bodies, checked by their own module, loaded
+ * on the first write: zod is among what no page needs at start
+ * (serveStartup.test.ts). A BadRequestError names the first problem.
+ */
+async function parsePlaceBody(body: unknown) {
+	const { checkPlaceBody } = await import("./chapters/bodies.js");
+	const checked = checkPlaceBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+async function parseRemoveBody(body: unknown) {
+	const { checkRemoveBody } = await import("./chapters/bodies.js");
+	const checked = checkRemoveBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
 }
 
 /** The longest path a layout write names (a lookup key, never a git argument). */

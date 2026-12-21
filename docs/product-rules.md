@@ -624,6 +624,14 @@ stored.**
   A chapters event forged into another ref is dropped there before its
   id is compared, so it can't take a real event's place.
 
+- **A hand change never marks.** The reviewer's own changes (Move to
+  chapter and its Undo, Remove chapters; CAR-539) write the same events
+  an agent's do: rows move between chapters and Unplaced, no mark moves,
+  and All and the PR's progress are the same after. A forged request can
+  at worst leave lines Unplaced. `e2e/chapters-move.spec.ts` checks All's
+  progress around every move, and the invariant spec walks moves, undos
+  and a removal against git's rows and the marks made before.
+
 - **A split the page can't read hides nothing.** An event the server
   can't read (not JSON, the wrong shape, over a limit, a broken tree
   rule, an agent's with no agent, one for a patch set the review lacks)
@@ -637,13 +645,13 @@ ones included, partition the rows), the progress fold's test of
 chapters events forged into the progress ref, and "chapters change no
 mark and no progress" (`src/server/chapters/review.test.ts`: every
 write, marks forged into the chapters ref, a carry). Storage:
-`docs/review-data-storage.md`, "Chapters ref". The split shows behind
-the Chapters switch (Settings, off by default). In the browser,
+`docs/review-data-storage.md`, "Chapters ref". The split shows wherever
+one exists (there is no switch). In the browser,
 `e2e/chapters-invariant.spec.ts` commits forged events into the
 chapters ref, walks All, every page the strip offers and Unplaced, and
 checks that each changed line git reports is on exactly one page, under
-a box, unreviewed, with the server's count unchanged; with the switch
-off the page is All as with no ref.
+a box, unreviewed, with the server's count unchanged; All with a split
+is All without one, chips aside.
 
 **The since view holds to the same rule.** Every line of what changed
 since an earlier patch set is on exactly one chapter's page or on

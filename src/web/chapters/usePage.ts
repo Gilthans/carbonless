@@ -10,8 +10,11 @@
  * shows again from another tab. While the split is on its way a named
  * chapter is neither All nor gone (principle 8); `gone` only once a ready
  * split lacks it, and then the address drops it and the hint stays
- * MISSING_HINT_MS. With the switch off or with no
- * split, the address keeps `chapter` and the page is All.
+ * MISSING_HINT_MS. With no split every named chapter is gone (a split
+ * removed in another tab, CAR-539): All, the hint, and the address drops
+ * it; the tab that removed it shows no hint, whether its answer or the
+ * poll's re-read comes first (removalOut). With the switch off or a failed read, the address keeps
+ * `chapter` and the page is All.
  */
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import {
@@ -30,6 +33,23 @@ import {
 import { useReviewId } from "../reviewId";
 import { type SplitModel, UNPLACED } from "./model";
 import type { ChaptersState } from "./useChapters";
+
+/**
+ * The removals of the split this tab has out (CAR-539): a split gone while
+ * one is out is this tab's doing, even when the status poll's re-read
+ * lands before the DELETE's answer, so it shows no gone hint.
+ */
+let removalsOut = 0;
+/** One removal out, until the returned call. */
+export function removalOut(): () => void {
+	removalsOut++;
+	let done = false;
+	return () => {
+		if (done) return;
+		done = true;
+		removalsOut--;
+	};
+}
 
 /** The page Files changed shows: null is All. */
 export interface PageChoice {
@@ -139,7 +159,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 		return at.pathname.replace(/\/$/, "") === `/r/${id}/files`;
 	}, [router, id]);
 
-	// The switch is not a tab: turned off, the chapter left is forgotten,
+	// Chapters off (no chapters for the session) is not a tab: off, the chapter left is forgotten,
 	// so turning it on again shows the page the address names (a link
 	// followed meanwhile may have dropped it), never the one left before.
 	const off = chapters.kind === "off";
@@ -185,7 +205,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	// A chapter that is gone: All, the hint, and the address drops it.
 	useEffect(() => {
 		if (!active || !resolved.gone || !onFiles()) return;
-		setHint(true);
+		if (removalsOut === 0) setHint(true);
 		kept.current = null;
 		setRestoring(null);
 		void navigate({
@@ -257,7 +277,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 	return {
 		page: resolved.page,
 		section: resolved.section,
-		gone: resolved.gone || (hint && named === null),
+		gone: (resolved.gone && removalsOut === 0) || (hint && named === null),
 		go,
 	};
 }
@@ -265,9 +285,10 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 /**
  * The page a named chapter opens. While the split is on its way, what the
  * last ready split resolved it to, else the name as given (neither All nor
- * gone: the page waits); with no split to read it by (off, none,
- * failed), All. Unplaced is always a page (with nothing unplaced it has
- * no cards); gone is only a chapter id the ready split lacks.
+ * gone: the page waits); with no split (none) every name is gone; with
+ * no split to read it by (off, failed), All. Unplaced is a page while a
+ * split is (with nothing unplaced it has no cards); gone is a chapter id
+ * the ready split lacks, or any name once there is no split.
  */
 function resolve(
 	named: string | null,
@@ -281,6 +302,7 @@ function resolve(
 			? before
 			: { page: named, section: null, gone: false };
 	}
+	if (chapters.kind === "none") return GONE;
 	if (chapters.kind !== "ready") return ALL;
 	return byModel(named, chapters.model);
 }
@@ -290,8 +312,9 @@ function byModel(
 	model: SplitModel,
 ): { page: string | null; section: string | null; gone: boolean } {
 	const page = named === UNPLACED ? UNPLACED : model.pageOf(named);
-	if (page === undefined) return { page: null, section: null, gone: true };
+	if (page === undefined) return GONE;
 	return { page, section: page === named ? null : named, gone: false };
 }
 
 const ALL = { page: null, section: null, gone: false };
+const GONE = { page: null, section: null, gone: true };
