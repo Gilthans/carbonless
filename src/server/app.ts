@@ -52,6 +52,7 @@ import {
 	COMMENTS_BATCH,
 	type EditRequest,
 	HUNKS_BATCH,
+	type NewThreadAnswer,
 	type NewThreadRequest,
 	type ReplyRequest,
 	type SinceMark,
@@ -1393,7 +1394,47 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread(
+				// Started from an agent conversation: GitHub has the thread, so
+				// the conversation becomes its (a resend links nothing new),
+				// once its id is known (a just-posted one's after the answer,
+				// CAR-603). A link that fails leaves the conversation on its
+				// span, still shown, and the answer says why; GitHub's thread
+				// stands either way.
+				const link = async (
+					answer: NewThreadAnswer,
+				): Promise<NewThreadAnswer> => {
+					const github = answer.thread.id;
+					if (r.agentThread === undefined || github === "") return answer;
+					try {
+						await agentOf(request).link(r.agentThread, github, {
+							path: r.path,
+							commit: r.commit,
+							subject: r.subject,
+							...(r.subject === "line"
+								? {
+										side: r.side,
+										line: r.line,
+										startSide: r.startSide ?? r.side,
+										startLine: r.startLine ?? r.line,
+									}
+								: {}),
+						});
+						return { ...answer, agentThread: r.agentThread };
+					} catch (error) {
+						request.log.warn(
+							{ err: error },
+							"agent conversation not linked to its new thread",
+						);
+						return {
+							...answer,
+							agentLinkProblem: {
+								thread: r.agentThread,
+								reason: linkProblemOf(error),
+							},
+						};
+					}
+				};
+				return sessionOf(request).startThread(
 					{
 						clientId: r.clientId,
 						body: r.body,
@@ -1406,41 +1447,8 @@ export async function buildApp(
 						...(r.earlier === true ? { earlier: true } : {}),
 					},
 					options.home,
+					link,
 				);
-				// Started from an agent conversation: GitHub has the thread, so
-				// the conversation becomes its (a resend links nothing new). A
-				// link that fails leaves the conversation on its span, still
-				// shown, and the answer says why; GitHub's thread stands either way.
-				const github = answer.thread.id;
-				if (r.agentThread === undefined || github === "") return answer;
-				try {
-					await agentOf(request).link(r.agentThread, github, {
-						path: r.path,
-						commit: r.commit,
-						subject: r.subject,
-						...(r.subject === "line"
-							? {
-									side: r.side,
-									line: r.line,
-									startSide: r.startSide ?? r.side,
-									startLine: r.startLine ?? r.line,
-								}
-							: {}),
-					});
-					return { ...answer, agentThread: r.agentThread };
-				} catch (error) {
-					request.log.warn(
-						{ err: error },
-						"agent conversation not linked to its new thread",
-					);
-					return {
-						...answer,
-						agentLinkProblem: {
-							thread: r.agentThread,
-							reason: linkProblemOf(error),
-						},
-					};
-				}
 			});
 			// The thread a post under a client id started, found, never posted
 			// (CAR-502): a box that can't post, for a press cut short.
@@ -1632,7 +1640,13 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", (request) => agentOf(request).threadsRead());
+			// A thread just posted from a conversation joins it once found
+			// (CAR-603): a reload's read waits for that.
+			review.get("/agent/threads", async (request) => {
+				const agent = agentOf(request);
+				await sessionOf(request).threadsFound();
+				return agent.threadsRead();
+			});
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(

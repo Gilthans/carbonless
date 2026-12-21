@@ -103,6 +103,24 @@ describe("API", () => {
 	const post = (url: string, payload?: unknown) =>
 		inject(url, { method: "POST", payload: payload as object });
 	/**
+	 * POST threads, then a just-posted thread's full answer (CAR-603: the
+	 * post answers `pending` at once) as the page finds it.
+	 */
+	const postThread = async (
+		payload: { clientId: string } & Record<string, unknown>,
+	) => {
+		const res = await post("/api/threads", payload);
+		if (res.statusCode !== 200 || res.json().pending !== true) return res;
+		const found = await inject(
+			`/api/threads/started/${encodeURIComponent(payload.clientId)}`,
+		);
+		return {
+			statusCode: found.statusCode,
+			body: found.body,
+			json: () => found.json().answer,
+		};
+	};
+	/**
 	 * The page's first head check, which the open's read may answer
 	 * (HEAD_REUSE_MS): the checks after it ask GitHub.
 	 */
@@ -1154,7 +1172,8 @@ describe("API", () => {
 			});
 			await get("/api/overview?maxAge=0");
 		};
-		const start = (payload: unknown) => post("/api/threads", payload);
+		const start = (payload: unknown) =>
+			postThread(payload as { clientId: string } & Record<string, unknown>);
 		const ok = () => ({
 			clientId: "n1",
 			body: "Why?",
@@ -1654,19 +1673,19 @@ describe("API", () => {
 					(t) => [t.id, t.anchor],
 				);
 			// Refused (the PR moved on): no link.
-			const stale = await post("/api/threads", {
+			const stale = await postThread({
 				...comment,
 				clientId: "n0",
 				commit: "f".repeat(40),
 			});
 			expect(stale.statusCode).toBe(409);
 			expect(await anchorNow()).toEqual([[opened.id, span()]]);
-			const bad = await post("/api/threads", {
+			const bad = await postThread({
 				...comment,
 				agentThread: "NOT-A-ULID",
 			});
 			expect(bad.statusCode).toBe(400);
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(200);
 			expect(res.json()).toMatchObject({
 				thread: { id: "T12-0" },
@@ -1678,7 +1697,7 @@ describe("API", () => {
 			];
 			expect(await anchorNow()).toEqual([linked]);
 			// A resend finds the thread posted and links nothing new.
-			const again = await post("/api/threads", { ...comment, retry: true });
+			const again = await postThread({ ...comment, retry: true });
 			expect(again.statusCode, again.body).toBe(200);
 			expect(again.json().agentThread).toBe(opened.id);
 			expect(await anchorNow()).toEqual([linked]);
@@ -1690,6 +1709,109 @@ describe("API", () => {
 			});
 			expect(there.statusCode).toBe(409);
 			expect(there.json()).toMatchObject({ thread: opened.id });
+		});
+
+		it("POST threads answers once GitHub took the comment, its thread's id read after (held): the conversation joins once it's in, a reload's reads wait for it (CAR-603)", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+			});
+			const { readId } = await get("/api/overview?maxAge=0");
+			await get(`/api/threads?read=${readId}&stage=summary`);
+			const opened: AgentThread = (await ask()).json();
+			const path = process.env.CRB_FAKE_GH ?? "";
+			// GitHub's GraphQL list of threads (where the new one's id is) held.
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			writeFileAtomic(path, JSON.stringify({ ...s, hold: ["threads"] }));
+			const comment = {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			};
+			const res = await post("/api/threads", comment);
+			expect(res.statusCode, res.body).toBe(200);
+			// GitHub's answer to the post: the comment, its thread a stand-in.
+			expect(res.json()).toMatchObject({
+				pending: true,
+				thread: {
+					id: "posted:n1",
+					path: "a.txt",
+					line: 2,
+					body: "Why a lock?",
+					resolved: false,
+				},
+				comments: {
+					threadId: "posted:n1",
+					comments: [{ body: "Why a lock?" }],
+				},
+				url: expect.stringMatching(/#discussion_r\d+$/),
+			});
+			expect(res.json()).not.toHaveProperty("agentThread");
+			// Asked while held: each waits, none answers yet.
+			let found: { statusCode: number; json: () => unknown } | null = null;
+			const finding = inject("/api/threads/started/n1").then((r) => {
+				found = r;
+				return r;
+			});
+			let listed = false;
+			const threads = inject(`/api/threads?read=${readId}&stage=summary`).then(
+				(r) => {
+					listed = true;
+					return r;
+				},
+			);
+			let read = false;
+			const agentRead = inject("/api/agent/threads").then((r) => {
+				read = true;
+				return r;
+			});
+			// A resend while it's being found answers with it, posting nothing.
+			const resend = post("/api/threads", { ...comment, retry: true });
+			await vi.waitFor(() =>
+				expect(pr.ghLog()).toMatch(/reviewThreads\(last:/),
+			);
+			expect(found).toBeNull();
+			expect(listed).toBe(false);
+			expect(read).toBe(false);
+			release(path, "threads");
+			const answer = (await finding).json() as {
+				answer: { thread: { id: string }; agentThread?: string };
+			};
+			expect(answer.answer).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect((await resend).json()).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect(
+				((await threads).json() as { threads: { id: string }[] }).threads.map(
+					(t) => t.id,
+				),
+			).toEqual(["T12-0"]);
+			expect(
+				((await agentRead).json() as { threads: AgentThread[] }).threads.map(
+					(t) => t.anchor,
+				),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
 		});
 
 		it("POST threads whose link fails: GitHub keeps the thread (200), the conversation stays where it was, the answer says why", async () => {
@@ -1716,7 +1838,7 @@ describe("API", () => {
 				agentThread: opened.id,
 			};
 			// Another span than the conversation's (a whole-file comment).
-			const other = await post("/api/threads", {
+			const other = await postThread({
 				...base,
 				clientId: "n1",
 				subject: "file",
@@ -1730,10 +1852,10 @@ describe("API", () => {
 			expect(await anchors()).toEqual([span()]);
 			// Moved already: a second thread from it can't take it.
 			const line = { ...base, subject: "line", side: "RIGHT", line: 2 };
-			const first = await post("/api/threads", { ...line, clientId: "n2" });
+			const first = await postThread({ ...line, clientId: "n2" });
 			expect(first.json().agentThread).toBe(opened.id);
 			const firstId = first.json().thread.id;
-			const second = await post("/api/threads", { ...line, clientId: "n3" });
+			const second = await postThread({ ...line, clientId: "n3" });
 			expect(second.statusCode, second.body).toBe(200);
 			expect(second.json().agentLinkProblem).toEqual({
 				thread: opened.id,
@@ -1862,7 +1984,7 @@ describe("API", () => {
 
 		it("POST threads from a conversation on an earlier patch set's line: posted on that patch set's commit as a direct comment there is (its checks), the conversation joins it (CAR-264)", async () => {
 			const { h1, opened, comment } = await earlierConversation();
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(200);
 			expect(res.json().agentThread).toBe(opened.id);
 			// On PS1's commit, its RIGHT line, as an earlier comment: the
@@ -1887,7 +2009,7 @@ describe("API", () => {
 			forcePush();
 			const before = storedThreads().length;
 			const sent = commentPosts().length;
-			const res = await post("/api/threads", comment);
+			const res = await postThread(comment);
 			expect(res.statusCode, res.body).toBe(400);
 			expect(res.json().error).toMatch(/no longer in the PR/);
 			expect(commentPosts()).toHaveLength(sent);
@@ -1902,7 +2024,7 @@ describe("API", () => {
 			editScenario((s) => {
 				s.hold = ["comment"];
 			});
-			const out = post("/api/threads", comment);
+			const out = postThread(comment);
 			// The post is out (held at GitHub): the PR is force-pushed meanwhile.
 			await vi.waitFor(() => expect(commentPosts()).toHaveLength(1), {
 				timeout: 10_000,

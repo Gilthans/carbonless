@@ -609,6 +609,44 @@ test("a posted block joins its conversation to the new thread: one thread on the
 	expect(replyPosts(p)).toHaveLength(1);
 });
 
+test("a block shows Posted once GitHub takes it; its conversation joins the thread once GitHub's id for it is in, the next block waiting till then (CAR-603)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: TWO }] },
+	});
+	const { section, card } = await askLine3(page, s.url);
+	await expect(box(card)).toHaveCount(2);
+	// GitHub's list of threads (where the new one's id is read) held.
+	p.editScenario((sc) => {
+		sc.hold = ["threads"];
+	});
+	await addButton(card).first().click();
+	// Posted at once: the comment on the line, the box says so.
+	await expect(box(card).first()).toContainText("Posted");
+	await expect(
+		section.getByTestId("files-thread").filter({ hasText: SUGGESTED }),
+	).toHaveCount(1);
+	// The next block can't reply to it yet: it waits.
+	await expect(addButton(card).nth(0)).toBeDisabled();
+	expect(newThreadPosts(p)).toHaveLength(1);
+	release(p.scenarioPath, "threads");
+	// Joined: the conversation in GitHub's thread, the next block replies.
+	const thread = section.getByTestId("files-thread");
+	const panel = thread.getByTestId("thread-agent-panel");
+	await expect(panel).toHaveAttribute("data-open", "true");
+	await expect(section.getByTestId("agent-thread")).toHaveCount(0);
+	await expect(
+		box(panel).nth(1).getByTestId("agent-comment-target"),
+	).toHaveText("Reply");
+	await expect(thread).toHaveCount(1);
+	expect(newThreadPosts(p)).toHaveLength(1);
+	expect(storedThreads(p)).toHaveLength(1);
+});
+
 test("the joined thread deleted on GitHub: the conversation shows on its lines again", async ({
 	page,
 	pr,

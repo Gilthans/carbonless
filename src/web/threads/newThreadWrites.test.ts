@@ -436,6 +436,68 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 		expect(log).toEqual([`hold ${CONV}`, "release none"]);
 	});
 
+	it("answered pending (GitHub took it, its id on its way): lands the stand-in at once, keeps the hold, finds the thread (again after a failure), then lets go and swaps it in (CAR-603)", async () => {
+		const finds: {
+			resolve: (a: NewThreadAnswer | null) => void;
+			reject: (e: unknown) => void;
+		}[] = [];
+		const swaps: string[] = [];
+		calls = [];
+		created = [];
+		log = [];
+		drafts = new DraftStore(() => undefined);
+		const w = new ThreadWrites({
+			reply: never,
+			resolve: never,
+			edit: never,
+			remove: never,
+			gone: () => {},
+			theirs: () => {},
+			applied: () => {},
+			drafts,
+			knownComments: () => [],
+			create: (req) =>
+				new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
+			created: (a) => created.push(a),
+			find: (clientId) => {
+				log.push(`find ${clientId}`);
+				return new Promise((resolve, reject) =>
+					finds.push({ resolve, reject }),
+				);
+			},
+			identified: (pendingId, a) =>
+				swaps.push(`${pendingId} -> ${a ? a.thread.id : "none"}`),
+			hold: (conversation) => {
+				log.push(`hold ${conversation}`);
+				return (a) => log.push(`release ${a ? a.thread.id : "none"}`);
+			},
+			landTogether: (a, done, drop) => {
+				log.push(`land ${a.thread.id}`);
+				done();
+				drop();
+			},
+		});
+		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
+		w.createThread("c1");
+		calls[0]?.resolve({ ...answer("posted:c1"), pending: true });
+		await flush();
+		// Shown posted, its draft gone; the conversation still held.
+		expect(log).toEqual([`hold ${CONV}`, "find c1", "land posted:c1"]);
+		expect(created.map((a) => a.thread.id)).toEqual(["posted:c1"]);
+		expect(drafts.newThread("c1")).toBeUndefined();
+		finds[0]?.reject(new ApiError(502, "Bad gateway"));
+		await flush();
+		expect(swaps).toEqual([]);
+		await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0);
+		expect(log.at(-1)).toBe("find c1");
+		finds[1]?.resolve({ ...answer("T9"), agentThread: CONV });
+		await flush();
+		expect(log.slice(-1)).toEqual(["release T9"]);
+		expect(swaps).toEqual(["posted:c1 -> T9"]);
+		// Never posted again.
+		expect(calls).toHaveLength(1);
+	});
+
 	it("a new thread carrying no conversation holds nothing", async () => {
 		const w = setupHold();
 		drafts.setNew("c1", TARGET, "x");

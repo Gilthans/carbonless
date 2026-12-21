@@ -314,6 +314,8 @@ function CommentBox(props: {
 				body,
 				place,
 				...(resend ? { resend } : {}),
+				// GitHub took it: Posted now, its thread's id on its way.
+				onPosted: setPostedNow,
 			}).then(
 				({ githubThread, recorded, ...p }) => {
 					setPostedNow(p);
