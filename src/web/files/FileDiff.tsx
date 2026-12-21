@@ -1390,7 +1390,7 @@ export function FileDiff(props: {
 	const regionDrafts = [...shownFileItems, ...agentFileItems].flatMap((i) =>
 		i.span.region ? [i.span.region] : [],
 	);
-	const viewedSet = session?.patchsets.find((p) => p.revision === revision);
+	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
 	const regions: ImageRegions | undefined = linesHidden
 		? {
 				threads: regionThreads,
