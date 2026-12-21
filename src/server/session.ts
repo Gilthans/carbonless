@@ -112,6 +112,7 @@ import {
 	ensureClone,
 	ensureCommit,
 	fetchPr,
+	localPr,
 	lsRemoteBranch,
 	prefetchPr,
 } from "./clone.js";
@@ -234,6 +235,7 @@ import {
 	ReviewService,
 	StaleSnapshotError,
 } from "./review/reviews.js";
+import { errorLine } from "./scrub.js";
 import {
 	copySeen,
 	readSeen,
@@ -397,6 +399,16 @@ export interface SessionOptions {
 interface Endpoints {
 	mergeBase: string;
 	head: string;
+}
+
+/**
+ * The PR's fetch an open starts (fetchPr): stopped by `stop`; `settled`
+ * once it has ended. An open from the clone (CAR-597) hands it over to
+ * its session, whose close stops it; an open that fails stops it.
+ */
+interface OpenFetch {
+	stop: AbortController;
+	settled: Promise<unknown>;
 }
 
 /**
@@ -610,6 +622,11 @@ export class Session {
 	#conversion: Promise<void> = Promise.resolve();
 	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
 	#compaction: Promise<void> = Promise.resolve();
+	/**
+	 * The open's fetch, when the open didn't wait for it (CAR-597,
+	 * #followOpenFetch): close stops it and waits for it.
+	 */
+	#openFetch: OpenFetch | null = null;
 
 	private constructor(
 		private readonly repo: string,
@@ -923,8 +940,10 @@ export class Session {
 			Session.#open.delete(this);
 			for (const read of this.#live) read.abort();
 			this.#dropEarly();
-			// A Refresh or head check under way: its gh and fetch too.
+			// A Refresh or head check under way: its gh and fetch too, and
+			// the open's fetch it didn't wait for.
 			this.#stop.abort();
+			this.#openFetch?.stop.abort();
 			this.#threadCode.close();
 			await Promise.all([
 				...[...this.#live].map((r) => r.settled),
@@ -935,6 +954,7 @@ export class Session {
 				this.#queue,
 				this.#compaction,
 				this.#conversion,
+				this.#openFetch?.settled,
 				this.writeFollowUps(),
 				// Its process, checkout and claim.
 				this.#agent?.close(),
@@ -1003,8 +1023,15 @@ export class Session {
 		// The PR's review negotiates with its patch set heads (CAR-416).
 		const findReview = (path: string) =>
 			new ReviewService(new RefStore(path)).findReview(ref);
+		// Its fetch, the early one too: an open from the clone leaves it to
+		// the session (CAR-597); a failed open stops it.
+		const fetch: OpenFetch = {
+			stop: new AbortController(),
+			settled: Promise.resolve(),
+		};
 		const prefetch = prefetchPr(ref.owner, ref.repo, ref.number, {
 			review: findReview,
+			signal: fetch.stop.signal,
 		}).catch(() => null);
 		// The login is the server's (ViewerCache), read only when it has none.
 		const viewerRead = (options.viewers ?? new ViewerCache()).me();
@@ -1026,16 +1053,18 @@ export class Session {
 				viewerRead,
 				progress,
 				options,
+				fetch,
 			);
 			const read = await early;
 			if (read) session.#offerEarly(read);
 			return session;
 		} catch (error) {
 			// Nobody will take it over: its gh calls stop, and the open ends
-			// only once none runs.
+			// only once none runs. Its fetch too.
+			fetch.stop.abort();
 			const read = await early;
 			read?.abort();
-			await read?.settled;
+			await Promise.all([read?.settled, fetch.settled]);
 			throw error;
 		}
 	}
@@ -1048,6 +1077,7 @@ export class Session {
 		viewerRead: Promise<{ slug: string; avatarUrl: string }>,
 		progress: (message: string) => void,
 		options: SessionOptions,
+		openFetch: OpenFetch,
 	): Promise<Session> {
 		// Named phases: a span each when tracing, and the step a request
 		// waiting on the open shows (activity.ts).
@@ -1109,7 +1139,17 @@ export class Session {
 			pinned: pinned ?? undefined,
 			prefetched,
 			review: prefetched?.review ?? ownReview,
+			signal: openFetch.stop.signal,
 		});
+		openFetch.settled = fetching.catch(() => {});
+		// When GitHub's head and base are in the clone already (a reopen
+		// after the idle close, most often), the open needn't wait for the
+		// fetch (CAR-597): it opens on them, decided from GitHub's facts and
+		// object presence alone (principle 7), and the fetch goes on behind
+		// it. One that finds another merge base tells the page as a head
+		// check does (#followOpenFetch). Never as of a cutoff or on a pinned
+		// head: those wait as before.
+		const local = asOf || pinned ? Promise.resolve(null) : localPr(repo, meta);
 		// A started review's patch set is in the clone already: its reads
 		// and snapshot need nothing of the fetch, so they run beside it
 		// (CAR-459), where they used to wait for it. An open that fails
@@ -1138,7 +1178,8 @@ export class Session {
 			(s) => (s ? readSeen(s.reviewId) : null),
 			() => null,
 		);
-		const [fetchedAt] = await Promise.allSettled([fetching]);
+		const fromClone = await local;
+		const [fetchedAt] = await Promise.allSettled([fromClone ?? fetching]);
 		const [startedAt] = await Promise.allSettled([waitOn(started, () => side)]);
 		if (fetchedAt.status === "rejected") throw fetchedAt.reason;
 		const fetched = fetchedAt.value;
@@ -1243,6 +1284,9 @@ export class Session {
 			headInfo,
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
+		if (fromClone) {
+			session.#followOpenFetch(openFetch, fetching, meta, fetched.mergeBase);
+		}
 		session.#viewerAvatarUrl = viewerAvatarUrl;
 		// The banner's facts: from the tags whenever the review holds any,
 		// whatever the marker, the PR's state or the config say now.
@@ -1268,6 +1312,60 @@ export class Session {
 		// view of the past or a pinned head (dev modes).
 		else if (!asOf && !pinned) session.#convertOldMarks();
 		return session;
+	}
+
+	/**
+	 * Follows the open's fetch when the review opened from the clone
+	 * without waiting for it (CAR-597): a head check of the same facts
+	 * waits for it rather than fetch again (#fetchedHeads), and so does
+	 * the page's first one, which the open's read answers (checkHead's
+	 * reuseOpen). The head was GitHub's already; if the fetch finds
+	 * another merge base (the base branch's tip moved past what GitHub
+	 * gave), info().head says so as after a head check, and the review
+	 * stays where it opened. A failure leaves the review as it is: it
+	 * stands on GitHub's facts in the clone. It is traced, and the next
+	 * head check fetches again, failing as any would.
+	 */
+	#followOpenFetch(
+		openFetch: OpenFetch,
+		fetching: Promise<Endpoints>,
+		meta: PrMeta,
+		openedOn: string,
+	): void {
+		const key = Session.headKey(meta);
+		const pending = fetching.then(({ mergeBase }) => ({ mergeBase }));
+		this.#fetchedHeads.set(key, pending);
+		const span = tracer().start("crb: open fetch", { pr: meta.number });
+		const settled = pending.then(
+			async ({ mergeBase }) => {
+				const moved = mergeBase !== openedOn;
+				span.end({ moved });
+				if (!moved || this.closed || this.#meta !== meta) return;
+				const head = await this.#headInfo(meta, mergeBase);
+				// A newer check may have answered meanwhile.
+				if (this.#meta === meta) {
+					this.#head = head;
+					this.#headFor = key;
+				}
+			},
+			(error: Error) => {
+				if (this.#fetchedHeads.get(key) === pending) {
+					this.#fetchedHeads.delete(key);
+				}
+				// Scrubbed (scrub.ts): git's stderr may name a remote's credentials.
+				const line = errorLine(error.message) ?? "the fetch failed";
+				span.end({ moved: false }, line);
+				if (!this.closed) {
+					console.warn(
+						`crb: PR #${meta.number} was fetched after its review opened, and that failed: ${line}`,
+					);
+				}
+			},
+		);
+		this.#openFetch = {
+			stop: openFetch.stop,
+			settled: settled.catch(() => {}),
+		};
 	}
 
 	/**
@@ -4934,6 +5032,9 @@ export class Session {
 			const openAt = this.#openHeadAt;
 			this.#openHeadAt = null;
 			if (openAt !== null && Date.now() - openAt <= HEAD_REUSE_MS) {
+				// An open from the clone: once its fetch has said whether the
+				// merge base moved (CAR-597).
+				await this.#openFetch?.settled;
 				return this.info();
 			}
 		}

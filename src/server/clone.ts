@@ -1093,6 +1093,41 @@ export async function fetchPr(
 }
 
 /**
+ * The comparison endpoints fetchPr would give, from the clone alone, when
+ * it has both GitHub facts they stand on: the PR's head (`headOid`) and
+ * the commit GitHub takes its base at (`baseOid`: `baseRefOid`) as
+ * commits (CAR-597). Null when either is missing, GitHub gave no base
+ * oid, or they share no history: the open then waits for fetchPr as
+ * before. Decided from GitHub's facts and object presence only, never
+ * from history shape (principle 7): merge-base(baseOid, head) → head,
+ * which is fetchPr's own answer for a merged or closed PR (its frozen
+ * base) and, for an open one, the comparison against the base GitHub
+ * gave; the fetch run beside it confirms it (Session.open).
+ */
+export async function localPr(
+	path: string,
+	meta: PrMeta,
+	signal?: AbortSignal,
+): Promise<{ baseTip: string; head: string; mergeBase: string } | null> {
+	const { headOid: head, baseOid } = meta;
+	if (!baseOid || !OID.test(head) || !OID.test(baseOid)) return null;
+	const commit = (oid: string) =>
+		readObject(path, oid, signal).then(
+			(o) => o?.type === "commit",
+			() => false,
+		);
+	const [hasHead, hasBase] = await Promise.all([commit(head), commit(baseOid)]);
+	if (!hasHead || !hasBase) return null;
+	const mergeBase = (
+		await runGit(path, ["merge-base", baseOid, head], {
+			allowFailure: true,
+			signal,
+		}).catch(() => "")
+	).trim();
+	return OID.test(mergeBase) ? { baseTip: baseOid, head, mergeBase } : null;
+}
+
+/**
  * A merged or closed PR's `baseRefOid` (`baseOid`), when the clone has it
  * (it normally does: the base branch's history holds it) or it can be
  * fetched by OID; null otherwise.
