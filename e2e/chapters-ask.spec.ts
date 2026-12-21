@@ -568,6 +568,79 @@ test("on an earlier patch set: no spark, no Place them", async ({
 	await expect(spark(page)).toHaveCount(0);
 });
 
+/** The reviewer's patch sets, as the server has them. */
+const patchsetCount = (page: Page) =>
+	page.evaluate(async () => {
+		const id = /\/r\/([^/]+)/.exec(location.pathname)?.[1];
+		const r = await fetch(`/api/r/${id}/session${location.search}`);
+		const s = (await r.json()) as { patchsets?: unknown[] };
+		return s.patchsets?.length ?? 0;
+	});
+
+/** Sends the box and waits for the server's answer to it (the question stored). */
+async function sendAndLand(page: Page) {
+	const landed = page.waitForResponse(
+		(r) =>
+			r.request().method() === "POST" &&
+			/\/agent\/threads$/.test(new URL(r.url()).pathname),
+	);
+	await reviewDrawer(page)
+		.getByRole("button", { name: "Send to agent" })
+		.click();
+	expect((await landed).status()).toBe(200);
+}
+
+/** After a push, the new head viewed (no patch set yet), Split again from the spark's menu. */
+async function splitAgainOnNewHead(
+	fx: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+) {
+	const { page } = fx;
+	const { p, url } = await setup(fx, { split: true });
+	const head = p.moveHead({
+		message: "a push",
+		files: { "src/b.ts": edit(B, [5, 10, 15]) },
+	});
+	await page.goto(reviewPage(url, "files", `?head=${head}&from=branch`));
+	await expect(spark(page)).toBeVisible();
+	expect(await patchsetCount(page)).toBe(1);
+	await expect(page.getByTestId("ps-node-ps2")).toHaveCount(0);
+	await spark(page).click();
+	await menu(page).getByRole("button", { name: "Split again" }).click();
+	await expect(reviewDrawer(page)).toBeVisible();
+	await expect(box(page)).toHaveValue(againAsk(0));
+	return { head };
+}
+
+test("after a push, Split again sent from the new head's page starts that head's patch set before the agent gets it, and the page stays on that head (now PS2)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { head } = await splitAgainOnNewHead({ page, pr, agentCrb });
+	await sendAndLand(page);
+	await expect(page.getByTestId("ps-node-ps2")).toBeVisible();
+	expect(await patchsetCount(page)).toBe(2);
+	// The page stays on that head, now PS2 (as after a first mark).
+	await expect(page).toHaveURL(/[?&]ps=2\b/);
+	await expect(page.getByTestId("ps-dot-ps2")).toHaveAttribute(
+		"data-viewing",
+		"true",
+	);
+	expect(head).toMatch(/^[0-9a-f]{40}$/);
+});
+
+test("after a push, Split again with its sentence deleted before sending starts nothing", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await splitAgainOnNewHead({ page, pr, agentCrb });
+	await box(page).fill("What changed in b.ts?");
+	await sendAndLand(page);
+	expect(await patchsetCount(page)).toBe(1);
+	await expect(page.getByTestId("ps-node-ps2")).toHaveCount(0);
+});
+
 test("phone: the spark and its sheet's items are 40px tap targets, Place them too, and nothing scrolls sideways", async ({
 	page,
 	pr,

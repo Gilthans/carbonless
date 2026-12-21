@@ -13,7 +13,7 @@ import {
 	useQuery,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-import type { AgentThread, AgentView } from "../../shared/agent";
+import type { AgentThread, AgentView, ChaptersAsk } from "../../shared/agent";
 import { ApiError } from "../api";
 import type { CodeSpan } from "../files/selectionActions";
 import { isTransient, RETRY_DELAYS_MS } from "../files/stateSync";
@@ -41,6 +41,8 @@ export interface AgentWrite {
 	review?: true;
 	/** The comparison on screen when it was sent. */
 	view?: Omit<AgentView, "left" | "right">;
+	/** A chapters ask (CAR-539): crb starts this snapshot's patch set first. */
+	chaptersAsk?: ChaptersAsk;
 	text: string;
 	/** Refused: why, until a retry or a drop. */
 	error?: ApiError | Error;
@@ -196,7 +198,10 @@ function send(client: QueryClient, clientId: string): void {
 	const item = state.pending.get(clientId);
 	if (!item) return;
 	let write: Promise<AgentThread>;
-	const view = item.view ? { view: item.view } : {};
+	const view = {
+		...(item.view ? { view: item.view } : {}),
+		...(item.chaptersAsk ? { chaptersAsk: item.chaptersAsk } : {}),
+	};
 	if (item.thread !== undefined) {
 		write = postAgentMessage(item.thread, {
 			clientId,
@@ -366,6 +371,7 @@ export function askReview(
 	text: string,
 	clientId: string,
 	view?: Omit<AgentView, "left" | "right">,
+	chaptersAsk?: ChaptersAsk,
 ): Promise<AgentThread> {
 	const landed = new Promise<AgentThread>((resolve, reject) => {
 		waiters.set(clientId, [
@@ -376,7 +382,13 @@ export function askReview(
 	// The item shows a refusal; a caller that doesn't await isn't an
 	// unhandled rejection.
 	landed.catch(() => {});
-	start(client, clientId, { review: true, text, view, retrying: false });
+	start(client, clientId, {
+		review: true,
+		text,
+		view,
+		...(chaptersAsk ? { chaptersAsk } : {}),
+		retrying: false,
+	});
 	return landed;
 }
 
@@ -387,8 +399,15 @@ export function replyAgent(
 	text: string,
 	clientId: string,
 	view?: Omit<AgentView, "left" | "right">,
+	chaptersAsk?: ChaptersAsk,
 ): void {
-	start(client, clientId, { thread, text, view, retrying: false });
+	start(client, clientId, {
+		thread,
+		text,
+		view,
+		...(chaptersAsk ? { chaptersAsk } : {}),
+		retrying: false,
+	});
 }
 
 /** Sends a refused (or waiting) write again, now. */

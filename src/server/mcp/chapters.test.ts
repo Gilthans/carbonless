@@ -784,6 +784,116 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		return thread;
 	};
 
+	describe("a chapters ask sent (CAR-539, design call 10)", () => {
+		const revision = async () =>
+			((await api("/review")).json() as { revision: string }).revision;
+		const patchset = async () =>
+			((await api("/review")).json() as { patchset: number | null }).patchset;
+		const ask = (
+			text: string,
+			extra: Record<string, unknown>,
+			clientId = "q1",
+		) =>
+			api("/agent/threads", "POST", { clientId, text, review: true, ...extra });
+
+		it("starts the page's head's patch set before the agent is handed the question, once; open pages learn of it by layoutRev", async () => {
+			const a = await joined();
+			expect(await patchset()).toBeNull();
+			const start = vi.spyOn(await session(), "startPatchset");
+			const rev = await revision();
+			const res = await ask("Split this PR into chapters.", {
+				chaptersAsk: { revision: rev },
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			expect(await patchset()).toBe(1);
+			expect((await status()).layoutRev).toBe("1");
+			// The agent is handed it on the patch set: its chapters read says so.
+			const thread = res.json() as AgentThread;
+			expect((await a.ok<{ thread: string }>("next")).thread).toBe(thread.id);
+			expect((await a.ok<View>("chapters")).head.patchset).toBe(1);
+			// Already a patch set: another ask starts nothing, layoutRev stays.
+			const again = await api(`/agent/threads/${thread.id}/messages`, "POST", {
+				clientId: "q2",
+				text: "Place the unplaced lines into chapters.",
+				chaptersAsk: { revision: rev },
+			});
+			expect(again.statusCode, again.body).toBe(200);
+			expect(start).toHaveBeenCalledTimes(2);
+			expect(await start.mock.results[1]?.value).toBe(false);
+			expect(await patchset()).toBe(1);
+			expect((await status()).layoutRev).toBe("1");
+		});
+
+		it("a plain question starts nothing", async () => {
+			const start = vi.spyOn(await session(), "startPatchset");
+			const res = await ask("Split this PR into chapters.", {});
+			expect(res.statusCode, res.body).toBe(200);
+			const thread = res.json() as AgentThread;
+			const more = await api(`/agent/threads/${thread.id}/messages`, "POST", {
+				clientId: "q2",
+				text: "And?",
+			});
+			expect(more.statusCode, more.body).toBe(200);
+			expect(start).not.toHaveBeenCalled();
+			expect(await patchset()).toBeNull();
+			expect((await status()).layoutRev).toBeUndefined();
+		});
+
+		it("a refused start never fails the send: a revision the review is off, an earlier review", async () => {
+			const warn = vi.spyOn(console, "warn");
+			const stale = await ask("Split this PR into chapters.", {
+				chaptersAsk: { revision: "gone" },
+			});
+			expect(stale.statusCode, stale.body).toBe(200);
+			expect(await patchset()).toBeNull();
+			// An earlier review of the PR (a Reset to preset left it): read-only.
+			const s = await session();
+			(s as unknown as { options: { review?: string } }).options.review = id;
+			const thread = (stale.json() as AgentThread).id;
+			const earlier = await api(`/agent/threads/${thread}/messages`, "POST", {
+				clientId: "q2",
+				text: "Split this PR into chapters.",
+				chaptersAsk: { revision: await revision() },
+			});
+			expect(earlier.statusCode, earlier.body).toBe(200);
+			(s as unknown as { options: { review?: string } }).options.review =
+				undefined;
+			expect(await patchset()).toBeNull();
+			expect((await status()).layoutRev).toBeUndefined();
+			// Refusals are expected: nothing logged as a failure.
+			expect(warn).not.toHaveBeenCalledWith(
+				expect.stringMatching(/chapters ask/),
+			);
+		});
+
+		it("as someone else, Session.startPatchset starts nothing", async () => {
+			const other = await registry.open({ pr: pr.arg, viewer: "someone-else" });
+			const s = (await registry.get(other.id)) as Session;
+			expect(s.chapters).toBeNull();
+			expect(await s.startPatchset(await revision())).toBe(false);
+			expect(await patchset()).toBeNull();
+		});
+
+		it("a chaptersAsk that isn't {revision} is a 400, nothing stored or started", async () => {
+			for (const chaptersAsk of [
+				null,
+				"r",
+				{},
+				{ revision: "" },
+				{ revision: 7 },
+				{ revision: "r".repeat(201) },
+				{ revision: "r", more: 1 },
+			]) {
+				const res = await ask("Split.", { chaptersAsk });
+				expect(res.statusCode, JSON.stringify(chaptersAsk)).toBe(400);
+			}
+			expect((await api("/agent/threads")).json()).toMatchObject({
+				threads: [],
+			});
+			expect(await patchset()).toBeNull();
+		});
+	});
+
 	it("a chapters call marks the turn, and chapters alone doesn't", async () => {
 		const a = await joined();
 		const thread = await question(a);

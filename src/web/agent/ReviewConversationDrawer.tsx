@@ -31,6 +31,7 @@ import { pressAgentChip } from "./AgentChip";
 import { AgentMessageItems, agentName, useAnswering } from "./AgentThreadCard";
 import { askReview, replyAgent, useAgentWrites } from "./agentWrites";
 import { agentStatusQuery, postAgentCancel, useAgentOn } from "./api";
+import { takeChaptersAsk } from "./chaptersAsk";
 import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
@@ -413,12 +414,15 @@ function Composer(props: {
 	};
 	const send = () => {
 		if (blank || tooLong) return;
+		// A chapters button's ask still in the text (CAR-539): crb starts
+		// the page's head's patch set before the agent is handed it.
+		const ask = takeChaptersAsk(text);
 		if (props.thread) {
-			replyAgent(client, props.thread.id, text, newClientId(), view);
+			replyAgent(client, props.thread.id, text, newClientId(), view, ask);
 		} else {
 			// Its state shows from the write itself (useAgentWrites), not
 			// from this promise: a refusal stays on the item until Retry.
-			void askReview(client, text, newClientId(), view);
+			void askReview(client, text, newClientId(), view, ask);
 		}
 		setText("");
 	};

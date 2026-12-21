@@ -20,6 +20,7 @@ import {
 	type AgentPostedRequest,
 	type AgentSkills,
 	type AgentView,
+	type ChaptersAsk,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
@@ -2604,10 +2605,12 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 		throw new BadRequestError("span, thread or review, one of them");
 	}
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	const common = {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
 	if (b.review !== undefined) {
 		if (b.review !== true) throw new BadRequestError("review must be true");
@@ -2666,11 +2669,36 @@ function parseAgentMessage(body: unknown): AgentMessageRequest {
 	const problem = clientIdProblem(b.clientId) ?? agentTextProblem(b.text);
 	if (problem) throw new BadRequestError(problem);
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	return {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
+}
+
+/**
+ * A question's `chaptersAsk` (CAR-539): absent, or `{revision}`, the page's
+ * snapshot, a lookup key only (never a git argument). 400 otherwise.
+ */
+function parseChaptersAsk(raw: unknown): ChaptersAsk | undefined {
+	if (raw === undefined) return undefined;
+	const r = (typeof raw === "object" && raw !== null ? raw : null) as Record<
+		string,
+		unknown
+	> | null;
+	const revision = r?.revision;
+	if (
+		!r ||
+		Object.keys(r).length !== 1 ||
+		typeof revision !== "string" ||
+		revision === "" ||
+		revision.length > 200
+	) {
+		throw new BadRequestError("chaptersAsk must be {revision}");
+	}
+	return { revision };
 }
 
 /** POST agent/threads/:tid/posted's body; 400 when anything is off. */

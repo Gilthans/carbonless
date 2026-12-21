@@ -201,7 +201,12 @@ function Menu(props: {
 	// spinner, the menu open; it closes as the ask goes.
 	const asked = useRef(false);
 	const splitAgain = () => {
-		if (asking.ask(splitAgainAsk(props.model.split.corrections)))
+		if (
+			asking.ask(
+				splitAgainAsk(props.model.split.corrections),
+				props.model.split.revision,
+			)
+		)
 			props.onClose();
 		else asked.current = true;
 	};

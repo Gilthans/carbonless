@@ -1108,7 +1108,7 @@ export function FilesPage() {
 	const placeAsking = useAsk();
 	const askPlace = readOnly
 		? undefined
-		: () => void placeAsking.ask(placeAsk());
+		: () => void placeAsking.ask(placeAsk(), data?.revision);
 	// The tree's "needs eyes" filter: fully carried files hidden (never clusters).
 	const [eyesOnly, setEyesOnly] = useState(false);
 	// Bumped on each opening of a file (a pick, a link, its header): the

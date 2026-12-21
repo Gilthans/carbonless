@@ -66,7 +66,7 @@ export function HowToRead() {
 			state={state}
 			{...(writable
 				? {
-						onAsk: (text: string) => void asking.ask(text),
+						onAsk: (text: string) => void asking.ask(text, data?.revision),
 						asking: asking.waiting,
 					}
 				: {})}

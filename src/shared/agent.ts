@@ -419,12 +419,24 @@ export interface OpenAgentThreadRequest {
 	/** The review conversation (at most one per review: 409 names the one there). */
 	review?: true;
 	view?: Omit<AgentView, "left" | "right">;
+	chaptersAsk?: ChaptersAsk;
 }
 
 export interface AgentMessageRequest {
 	clientId: string;
 	text: string;
 	view?: Omit<AgentView, "left" | "right">;
+	chaptersAsk?: ChaptersAsk;
+}
+
+/**
+ * A chapters ask sent (CAR-539, design call 10): the question still holds
+ * the sentence a chapters button put in the box. crb starts the patch set
+ * of `revision` (the page's snapshot) before the question is handed out,
+ * as a first mark would; a refused start never fails the send.
+ */
+export interface ChaptersAsk {
+	revision: string;
 }
 
 export interface AgentSeenRequest {

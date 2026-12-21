@@ -744,6 +744,30 @@ export class Session {
 		return started;
 	}
 
+	/**
+	 * Starts the snapshot `revision`'s patch set when it is none yet, as a
+	 * chapters write does (#startChapters): a chapters ask was sent
+	 * (CAR-539, design call 10). True when this call started it. Never
+	 * throws: a refusal (an earlier review, no chapters here, a revision
+	 * the review has moved off) starts nothing.
+	 */
+	async startPatchset(revision: string): Promise<boolean> {
+		if (!this.#chapters) return false;
+		try {
+			return await this.#startChapters(revision);
+		} catch (error) {
+			if (
+				!(error instanceof WriteRefusedError) &&
+				!(error instanceof StaleSnapshotError)
+			) {
+				console.warn(
+					`crb: a chapters ask's patch set wasn't started: ${(error as Error).message}`,
+				);
+			}
+			return false;
+		}
+	}
+
 	/** The reviewer's agent; none as of a cutoff or as --viewer someone else. */
 	readonly #agent: AgentHost | null;
 	/** The reviewer's agent threads ref's store (the agent host's too). */
@@ -758,6 +782,7 @@ export class Session {
 			store: this.#threadStore,
 			...(this.#glossary ? { glossary: this.#glossary } : {}),
 			...(this.#chapters ? { chapters: this.#chapters } : {}),
+			startPatchset: (revision) => this.startPatchset(revision),
 			repo: this.repo,
 			reviewId: this.reviewId,
 			viewer: this.viewer,
