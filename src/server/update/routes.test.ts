@@ -454,6 +454,67 @@ describe("/api/update", () => {
 		expect(updater.idle.inFlight()).toBe(0);
 	});
 
+	it("an update poll with its page's tab id (x-crb-tab) says the page saw the state; one without, or with a bad id, says nothing (CAR-601)", async () => {
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: false,
+			install: null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await app(updater);
+		for (const tab of [undefined, "<b>", "x".repeat(65)]) {
+			const headers: Record<string, string> = { host };
+			if (tab !== undefined) headers["x-crb-tab"] = tab;
+			expect((await a.inject({ url: "/api/update", headers })).statusCode).toBe(
+				200,
+			);
+		}
+		expect(updater.idle.pagesBehind(updater.idle.now() + 1)).toBe(0);
+		await a.inject({
+			url: "/api/update",
+			headers: { host, "x-crb-tab": "tab-1" },
+		});
+		expect(updater.idle.pagesBehind(updater.idle.now() + 1)).toBe(1);
+	});
+
+	it("an agent's MCP call (POST /mcp) counts as under way until its response ends: an update's drain waits for it (CAR-601)", async () => {
+		const updater = new Updater({
+			build: { version: "0.2.0", commit: "a".repeat(40) },
+			enabled: false,
+			install: null,
+			exit: () => {},
+			port: () => 4747,
+		});
+		const a = await buildApp(new SessionRegistry(), {
+			accessKey: null,
+			updater,
+		});
+		apps.push(a);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		// The call held before the MCP route runs (its tool's write).
+		a.addHook("preHandler", async (request) => {
+			if (request.url === "/mcp") await gate;
+		});
+		await a.listen({ port: 0, host: "127.0.0.1" });
+		const address = a.server.address();
+		if (!address || typeof address === "string") throw new Error("no port");
+		host = `127.0.0.1:${address.port}`;
+		const call = a.inject({
+			method: "POST",
+			url: "/mcp",
+			headers: { host, "content-type": "application/json" },
+			payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+		});
+		await expect.poll(() => updater.idle.inFlight()).toBe(1);
+		open();
+		await call;
+		await expect.poll(() => updater.idle.inFlight()).toBe(0);
+	});
+
 	it("check now is refused from another site", async () => {
 		let asked = 0;
 		const updater = {

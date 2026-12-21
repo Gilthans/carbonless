@@ -670,6 +670,7 @@ export class Session {
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+		Session.#unsettled.add(this);
 	}
 
 	/** The reviewer's artifacts ref's store; none as of a cutoff or as --viewer someone else. */
@@ -910,6 +911,8 @@ export class Session {
 
 	/** Sessions not closed yet (closeAll). */
 	static readonly #open = new Set<Session>();
+	/** Sessions whose close hasn't finished: their writes may still run. */
+	static readonly #unsettled = new Set<Session>();
 	#closed: Promise<void> | null = null;
 	/** Stops the session's own reads (Refresh, head check) on close. */
 	readonly #stop = new AbortController();
@@ -942,8 +945,60 @@ export class Session {
 			// Then the saves the answers didn't wait for: only now, as a job
 			// that ended above may just have started one.
 			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
-		})();
+		})().finally(() => {
+			// Closed, but writes it never waited for (a GitHub write, an
+			// agent's define or reply) may still run: crb's shutdown still
+			// waits for them (writesSettled), until they end.
+			void this.#writesSettled().finally(() => Session.#unsettled.delete(this));
+		});
 		return this.#closed;
+	}
+
+	/**
+	 * Once the review data writes under way have ended (CAR-601): marks
+	 * and every other write of the queue, GitHub writes by thread, the
+	 * old marks' conversion, compaction, the seen note, and the agent
+	 * threads', glossary's, chapters' and artifacts' stores, and a new
+	 * thread's id read with its agent link (CAR-603). Writes started
+	 * while it waits are waited for too. crb's shutdown waits for these
+	 * whatever else of a close (an agent, a read) it cuts short.
+	 */
+	async #writesSettled(): Promise<void> {
+		for (;;) {
+			const queue = this.#queue;
+			const threads = [...this.#threadWrites.values()];
+			const compaction = this.#compaction;
+			const conversion = this.#conversion;
+			await Promise.allSettled([
+				queue,
+				...threads,
+				compaction,
+				conversion,
+				seenSettled(this.id),
+				// The stores that keep their own write chains: an agent's
+				// define, split, artifact and reply land here, not in #queue.
+				this.#threadStore.settled(),
+				this.#glossary?.review.settled(),
+				this.#chapters?.settled(),
+				this.#artifactStore?.settled(),
+				// A just-posted thread's id read, and the agent link after it
+				// (CAR-603): cut, the conversation would stay unjoined.
+				this.threadsFound(),
+			]);
+			if (
+				queue === this.#queue &&
+				compaction === this.#compaction &&
+				conversion === this.#conversion &&
+				[...this.#threadWrites.values()].every((t) => threads.includes(t))
+			) {
+				return;
+			}
+		}
+	}
+
+	/** Every session's writes under way, open or closing (#writesSettled). */
+	static async writesSettled(): Promise<void> {
+		await Promise.all([...Session.#unsettled].map((s) => s.#writesSettled()));
 	}
 
 	/** Closes every open session (crb's shutdown; test fixtures' cleanup). */

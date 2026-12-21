@@ -30,6 +30,7 @@ import {
 } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
+import { quietFor } from "../../test/sleep";
 import {
 	AGENT_ENV_MASK,
 	type AgentStatus,
@@ -48,7 +49,7 @@ import type {
 } from "../shared/types";
 import { trackedRequests } from "./activity";
 import { agentsDir } from "./agent/checkout";
-import { agentConfigSaveCount, setServerMcp } from "./agent/host";
+import { AgentHost, agentConfigSaveCount, setServerMcp } from "./agent/host";
 import { ACP_ON_FILE } from "./agent/join";
 import { forgetLatestSkills, noteLatestSkills } from "./agent/latestSkills";
 import { buildApp, prTitle, withPrTitle } from "./app";
@@ -1815,6 +1816,67 @@ describe("API", () => {
 					.split("\n")
 					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
 			).toHaveLength(1);
+		});
+
+		it("crb's shutdown waits for a just-posted thread's id read and its agent link (CAR-601, CAR-603): a restart never leaves the conversation unjoined", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+			});
+			const { readId } = await get("/api/overview?maxAge=0");
+			await get(`/api/threads?read=${readId}&stage=summary`);
+			const opened: AgentThread = (await ask()).json();
+			// The link, once the id is in, waits for the test's cue: only the
+			// just-posted thread's answer on its way holds it.
+			let reached = false;
+			let open = () => {};
+			const held = new Promise<void>((r) => {
+				open = r;
+			});
+			const real = AgentHost.prototype.link;
+			vi.spyOn(AgentHost.prototype, "link").mockImplementation(async function (
+				this: AgentHost,
+				...args
+			) {
+				reached = true;
+				await held;
+				return real.apply(this, args);
+			});
+			const res = await post("/api/threads", {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			});
+			expect(res.statusCode, res.body).toBe(200);
+			await vi.waitFor(() => expect(reached).toBe(true));
+			let settled = false;
+			const writes = Session.writesSettled().then(() => {
+				settled = true;
+			});
+			// Past every other write: only the link holds it.
+			await quietFor(300, "the shutdown's wait ending before the link");
+			expect(settled).toBe(false);
+			open();
+			await writes;
+			vi.mocked(AgentHost.prototype.link).mockRestore();
+			expect(
+				(
+					(await inject("/api/agent/threads")).json() as {
+						threads: AgentThread[];
+					}
+				).threads.map((t) => t.anchor),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
 		});
 
 		it("the background read of a just-posted thread's id fails: the find answers it unlinked, and a resend with the conversation (the page's) links it, posting nothing (CAR-603)", async () => {

@@ -15,6 +15,7 @@ import {
 	IdleWatch,
 	ignoredRequest,
 	MAX_TABS,
+	PAGE_FRESH_MS,
 	QUIET_MS,
 } from "./idle";
 import type { Install } from "./install";
@@ -536,5 +537,96 @@ describe("auto-install (CAR-423)", () => {
 		for (const url of ["/api/r/abc/review", "/api/home", "/api/updates"]) {
 			expect(ignoredRequest(url)).toBe(false);
 		}
+	});
+});
+
+describe("the restart's grace (CAR-601)", () => {
+	/** An updater under a service manager whose install succeeds at once. */
+	const restarting = (over: Partial<UpdaterOptions> = {}) => {
+		const exits: number[] = [];
+		const made = updater({
+			autoInstall: false,
+			service: async () => ({ manager: "systemd (crb.service)", exitCode: 75 }),
+			run: async () => ({ code: 0, output: "" }),
+			exit: (code) => exits.push(code),
+			graceMs: 60_000,
+			drainMs: 60_000,
+			...over,
+		});
+		return { ...made, exits };
+	};
+
+	it("ends at once when no open page is behind and no request is under way", async () => {
+		const { u, exits } = restarting();
+		await u.start();
+		await u.settled();
+		await u.update("0.3.0");
+		// Not the 60 s grace: no page to wait for.
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("waits for a page that polled lately to see restarting, then exits", async () => {
+		const { u, exits, idle, c } = restarting();
+		await u.start();
+		await u.settled();
+		idle.pagePolled("tab-a");
+		c.t += 1_000;
+		await u.update("0.3.0");
+		await expect.poll(() => u.info().state).toBe("restarting");
+		await quietFor(300, "an exit before the page saw restarting");
+		expect(exits).toEqual([]);
+		// Its next poll answers "restarting".
+		idle.pagePolled("tab-a");
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("doesn't wait for a page whose last poll is older than PAGE_FRESH_MS (closed, hidden)", async () => {
+		const { u, exits, idle, c } = restarting();
+		await u.start();
+		await u.settled();
+		idle.pagePolled("gone");
+		c.t += PAGE_FRESH_MS + 1;
+		await u.update("0.3.0");
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("a page that never polls again holds the exit for the grace at most", async () => {
+		const { u, exits, idle, c } = restarting({ graceMs: 50 });
+		await u.start();
+		await u.settled();
+		idle.pagePolled("asleep");
+		c.t += 1_000;
+		await u.update("0.3.0");
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("a held write delays the exit until it finishes, even with every page caught up", async () => {
+		const { u, exits, idle } = restarting();
+		await u.start();
+		await u.settled();
+		// A mark under way while npm installs.
+		const mark = idle.request();
+		await u.update("0.3.0");
+		await expect.poll(() => u.info().state).toBe("restarting");
+		await quietFor(300, "an exit while the mark is under way");
+		expect(exits).toEqual([]);
+		mark();
+		await expect.poll(() => exits).toEqual([75]);
+		u.stop();
+	});
+
+	it("pages: remembered at most MAX_TABS, the oldest forgotten first; behind only when fresh and before", () => {
+		const { c, idle } = clock();
+		for (let i = 0; i <= MAX_TABS; i++) idle.pagePolled(`tab-${i}`);
+		c.t += 1;
+		expect(idle.pagesBehind(idle.now())).toBe(MAX_TABS);
+		idle.pagePolled("tab-1");
+		expect(idle.pagesBehind(idle.now())).toBe(MAX_TABS - 1);
+		c.t += PAGE_FRESH_MS + 1;
+		expect(idle.pagesBehind(idle.now())).toBe(0);
 	});
 });

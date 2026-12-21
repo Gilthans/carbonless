@@ -67,6 +67,7 @@ import {
 	type BusyReport,
 	type ChannelRequest,
 	type CheckRequest,
+	TAB_HEADER,
 	TAB_ID,
 	type UpdateInfo,
 	type UpdateRequest,
@@ -481,17 +482,28 @@ function trackActivity(app: FastifyInstance): void {
 /**
  * Feeds the updater's IdleWatch (CAR-423): every API request from its
  * start to its response or abort, but the pages' update polls and the
- * like (ignoredRequest), which never keep an auto-install waiting.
+ * like (ignoredRequest), which never keep an auto-install waiting; and
+ * every agent's MCP call (POST /mcp: a define, split or reply), so an
+ * update's drain waits for it too (CAR-601).
  */
 function watchIdle(
 	app: FastifyInstance,
 	idle: { request: () => () => void },
 ): void {
 	const ends = new WeakMap<object, () => void>();
-	app.addHook("onRequest", (request, _reply, done) => {
+	app.addHook("onRequest", (request, reply, done) => {
 		const url = request.url;
 		if (url.startsWith("/api/") && !ignoredRequest(url)) {
 			ends.set(request, idle.request());
+		} else if (
+			request.method === "POST" &&
+			(url === "/mcp" || url.startsWith("/mcp?"))
+		) {
+			// Its route hijacks the reply (no onResponse): it ends with the
+			// raw response, however that ends.
+			const end = idle.request();
+			reply.raw.once("finish", end);
+			reply.raw.once("close", end);
 		}
 		done();
 	});
@@ -846,12 +858,22 @@ export async function buildApp(
 		return send(500, "Internal server error", false);
 	});
 
+	// A page that just got the update's state (its tab id, TAB_HEADER): an
+	// update's restart waits only for the open pages yet to (CAR-601).
+	const pagePolled = (request: FastifyRequest) => {
+		const tab = request.headers[TAB_HEADER];
+		if (typeof tab === "string" && TAB_ID.test(tab)) {
+			options.updater?.idle.pagePolled(tab);
+		}
+	};
 	// boot: which crb process answers (an updating page's wait, CAR-177).
 	app.get("/api/version", async () => ({ ...BUILD, boot: BOOT_ID }));
 	// A newer crb on npm, and an update's progress (src/server/update).
-	app.get("/api/update", async (_request, reply) => {
+	app.get("/api/update", async (request, reply) => {
 		reply.header("cache-control", "no-store");
-		return options.updater?.info() ?? noUpdate();
+		const info = options.updater?.info() ?? noUpdate();
+		pagePolled(request);
+		return info;
 	});
 	app.post("/api/update", async (request, reply) => {
 		const body = request.body as Partial<UpdateRequest> | undefined;
@@ -859,7 +881,9 @@ export async function buildApp(
 			throw new BadRequestError("Expected { version }");
 		}
 		if (!options.updater) throw new UpdateRefusedError("No updates here");
-		return reply.status(202).send(await options.updater.update(body.version));
+		const info = await options.updater.update(body.version);
+		pagePolled(request);
+		return reply.status(202).send(info);
 	});
 	// Global settings' channel switch (CAR-376): saved to config.json,
 	// followed at once; its answer the fresh info, after the new channel's
