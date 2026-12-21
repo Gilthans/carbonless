@@ -945,10 +945,12 @@ export class Session {
 			// Then the saves the answers didn't wait for: only now, as a job
 			// that ended above may just have started one.
 			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
-			// And every write of its stores (an agent's define, split, reply):
-			// it stays in #unsettled, for crb's shutdown, until they end.
-			await this.#writesSettled();
-		})().finally(() => Session.#unsettled.delete(this));
+		})().finally(() => {
+			// Closed, but writes it never waited for (a GitHub write, an
+			// agent's define or reply) may still run: crb's shutdown still
+			// waits for them (writesSettled), until they end.
+			void this.#writesSettled().finally(() => Session.#unsettled.delete(this));
+		});
 		return this.#closed;
 	}
 
