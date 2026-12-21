@@ -1,6 +1,6 @@
 /**
- * The page's one way to a split (CAR-537): the Chapters switch, the read
- * and the model, as one state that names every case the page tells apart.
+ * The page's one way to a split (CAR-537): the read and the model
+ * (always on: the switch is gone, CAR-539), as one state that names every case the page tells apart.
  * Loading never looks empty: `none` only when the review (or the read)
  * said there is no split. A split is drawn only over review data of its
  * own `revision`: while they differ, the state is `loading`.
@@ -22,14 +22,13 @@ import {
 	type ReviewTarget,
 	reviewApiPath,
 } from "../api";
-import { chaptersOn } from "../viewSettings";
 import { CHAPTERS_KEY, chaptersQuery } from "./api";
 import { type SplitModel, splitModel } from "./model";
 import { type SinceModel, sinceModel } from "./sinceModel";
 import { removalOut } from "./usePage";
 
 export type ChaptersState =
-	/** The switch is off, or the session has no chapters. */
+	/** The session has no chapters (as of a cutoff, as someone else, an earlier review). */
 	| { kind: "off" }
 	| { kind: "none"; splitting: boolean }
 	| { kind: "loading"; splitting: boolean }
@@ -102,7 +101,6 @@ export function useChapters(view: {
 	/** The since view; null on the full diff. */
 	since: ChaptersSince | null;
 }): ChaptersState {
-	const on = chaptersOn.use();
 	const status = useQuery({ ...agentStatusQuery, enabled: false }).data;
 	const info = view.data?.chapters;
 	// The status's once it has arrived, the review's before.
@@ -114,7 +112,7 @@ export function useChapters(view: {
 	// The review said a split, or the ref moved since the review was read.
 	const ask =
 		info !== undefined && (info.split || (rev !== info.rev && rev !== ""));
-	const enabled = on && ask;
+	const enabled = ask;
 	const read = useQuery({
 		...chaptersQuery(view.target, rev, view.data?.revision ?? ""),
 		enabled,
@@ -162,7 +160,6 @@ export function useChapters(view: {
 				: undefined,
 		[model, answer, data, comparedReady, compared],
 	);
-	if (!on) return { kind: "off" };
 	if (!view.data) return { kind: "loading", splitting };
 	if (!info) return { kind: "off" };
 	if (!ask) return NONE(splitting);

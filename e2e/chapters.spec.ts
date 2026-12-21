@@ -6,8 +6,6 @@ import {
 	cardToggle,
 	chapterCard,
 	chapterItem,
-	chaptersOn,
-	chaptersOnAtLoad,
 	chip,
 	elsewhereRow,
 	joinAgent,
@@ -138,15 +136,16 @@ type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /**
  * A PR on its own crb, an agent joined, a split stored: the Files page
- * opened afresh (`search` added), with the switch on unless `off`.
+ * opened afresh (`search` added).
  */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	chapters: SplitChapter[],
 	opts: {
-		off?: boolean;
 		search?: string;
 		repo?: Parameters<Fixtures["pr"]>[0];
+		/** Run on the page before the split is stored. */
+		before?: () => Promise<void>;
 	} = {},
 ) {
 	await installClock(page);
@@ -154,9 +153,9 @@ async function withSplit(
 	const s = await agentCrb({ spawn: false });
 	await page.goto(reviewPage(s.url, "files"));
 	await expect(progress(page)).toBeVisible();
+	await opts.before?.();
 	const agent = await joinAgent(page, s.url);
 	const ids = await splitWith(agent, chapters);
-	if (!opts.off) await chaptersOnAtLoad(page);
 	const open = async (search = opts.search ?? "", ready = true) => {
 		await page.goto(reviewPage(s.url, "files", search));
 		if (ready) await expect(progress(page)).toBeVisible();
@@ -192,32 +191,36 @@ test.describe("on crb's own serve", () => {
 	// The agent joins crb's own server.
 	test.use({ crbServer: "own" });
 
-	test("with the switch off, a stored split shows nothing and is never read; Settings turns it on", async ({
+	test("a review with no split shows no strip, no chip and no chips, and reads no chapters", async ({
 		page,
 		pr,
 		agentCrb,
 	}) => {
+		// Any request about chapters: the split's read, the compared one's.
 		let reads = 0;
-		await page.route(isChaptersRead, (route) => {
-			reads += 1;
-			return route.continue();
-		});
-		const { open } = await withSplit({ page, pr, agentCrb }, TWO, {
-			off: true,
-		});
+		await page.route(
+			(url) => /\/chapters(\/|$)/.test(url.pathname),
+			(route) => {
+				reads += 1;
+				return route.continue();
+			},
+		);
+		await installClock(page);
+		await pr(fixture);
+		const s = await agentCrb({ spawn: false });
+		await page.goto(reviewPage(s.url, "files"));
+		await lines13(page);
+		await joinAgent(page, s.url);
+		await page.goto(reviewPage(s.url, "files"));
 		await lines13(page);
 		await expect(fileSection(page, "src/a.ts")).toBeVisible();
 		await expect(strip(page)).toHaveCount(0);
 		await expect(chip(page)).toHaveCount(0);
 		await expect(page.getByTestId("file-chapter-chips")).toHaveCount(0);
-		await open();
-		await lines13(page);
+		// Past the agent's poll: still nothing read.
+		await page.clock.fastForward(AGENT_POLL_MS);
+		await expect(strip(page)).toHaveCount(0);
 		expect(reads).toBe(0);
-		// The switch, in Settings after Advanced.
-		await chaptersOn(page);
-		await expect(chapterItem(page, 1)).toBeVisible();
-		expect(reads).toBeGreaterThan(0);
-		await expect(chip(page)).toBeVisible();
 	});
 
 	test("the strip counts each chapter; a chapter's page shows its card, its files in the split's order and its counts, through a reload and the tabs", async ({
@@ -714,12 +717,6 @@ test.describe("on crb's own serve", () => {
 		pr,
 		agentCrb,
 	}) => {
-		const long = "A chapter title of about sixty characters, to fill the chip";
-		const { ids } = await withSplit(
-			{ page, pr, agentCrb },
-			[{ ...(TWO[0] as SplitChapter), title: long }, TWO[1] as SplitChapter],
-			{ off: true },
-		);
 		const phone = test.info().project.name === "phone";
 		const widths = phone
 			? [page.viewportSize()?.width ?? 0]
@@ -732,8 +729,19 @@ test.describe("on crb's own serve", () => {
 			return height();
 		};
 		const without: number[] = [];
-		for (const w of widths) without.push(await sized(w));
-		await chaptersOn(page);
+		const long = "A chapter title of about sixty characters, to fill the chip";
+		const { ids } = await withSplit(
+			{ page, pr, agentCrb },
+			[{ ...(TWO[0] as SplitChapter), title: long }, TWO[1] as SplitChapter],
+			{
+				// Measured before the split exists: no chip.
+				before: async () => {
+					await expect(chip(page)).toHaveCount(0);
+					for (const w of widths) without.push(await sized(w));
+					if (!phone) await page.setViewportSize({ width: 1280, height: 900 });
+				},
+			},
+		);
 		// All with the chip (and "to read" when a patch set was read
 		// before: it needs a push, G2's tests).
 		await expect(chip(page)).toHaveAccessibleName(/^All, /);
@@ -783,31 +791,6 @@ test.describe("on crb's own serve", () => {
 				() => (window as unknown as { __xss?: number }).__xss,
 			),
 		).toBeUndefined();
-	});
-
-	test("with the switch off the address's chapter is never written back: leave for Overview and come back, the page is All", async ({
-		page,
-		pr,
-		agentCrb,
-	}) => {
-		const { ids, open } = await withSplit({ page, pr, agentCrb }, TWO, {
-			off: true,
-		});
-		await open(`chapter=${id(ids, "Core")}`);
-		await expect(fileSection(page, "src/a.ts")).toBeVisible();
-		await lines13(page);
-		await page.getByRole("link", { name: "Overview" }).first().click();
-		await expect(page).not.toHaveURL(/\/files/);
-		const written: string[] = [];
-		page.on("framenavigated", (frame) => {
-			if (frame === page.mainFrame()) written.push(frame.url());
-		});
-		await page.getByRole("link", { name: "Files changed" }).first().click();
-		await expect(page).toHaveURL(/\/files/);
-		await expect(fileSection(page, "src/a.ts")).toBeVisible();
-		await lines13(page);
-		await expect(strip(page)).toHaveCount(0);
-		expect(written.filter((u) => /[?&]chapter=/.test(u))).toEqual([]);
 	});
 
 	test("nothing on the bar moves when the split lands or the page changes: the unit picker keeps its place", async ({
@@ -1163,7 +1146,6 @@ test.describe("on crb's own serve", () => {
 		await installClock(page);
 		await pr(withLong);
 		const s = await agentCrb({ spawn: false });
-		await chaptersOnAtLoad(page);
 		await page.goto(reviewPage(s.url, "files"));
 		await expect(progress(page)).toBeVisible();
 		const agent = await joinAgent(page, s.url);
@@ -1204,7 +1186,6 @@ test.describe("on crb's own serve", () => {
 		await installClock(page);
 		await pr(fixture);
 		const s = await agentCrb({ spawn: false });
-		await chaptersOnAtLoad(page);
 		await page.goto(reviewPage(s.url, "files"));
 		await expect(progress(page)).toBeVisible();
 		const agent = await joinAgent(page, s.url);

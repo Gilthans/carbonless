@@ -3,7 +3,6 @@ import { expect, test } from "./agent-ui";
 import {
 	card,
 	cardToggle,
-	chaptersOnAtLoad,
 	joinAgent,
 	type SplitChapter,
 	splitWith,
@@ -71,11 +70,11 @@ const FLOW = [
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/** A PR on its own crb, an agent joined and (unless `none`) a split stored; Overview opened with the switch on (unless `off`). */
+/** A PR on its own crb, an agent joined and (unless `none`) a split stored; Overview opened. */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	chapters: SplitChapter[] | null,
-	opts: { off?: boolean; flow?: typeof FLOW; hold?: boolean } = {},
+	opts: { flow?: typeof FLOW; hold?: boolean } = {},
 ) {
 	await installClock(page);
 	await pr(fixture);
@@ -90,7 +89,6 @@ async function withSplit(
 			flow: opts.flow ?? FLOW,
 		});
 	}
-	if (!opts.off) await chaptersOnAtLoad(page);
 	const overview = () => page.goto(s.url);
 	return { s, ids, overview };
 }
@@ -209,29 +207,7 @@ test.describe("on crb's own serve", () => {
 		await expect(next(page)).toHaveText("Start with chapter 1");
 	});
 
-	test("with the switch off there is no section and no chapters request", async ({
-		page,
-		pr,
-		agentCrb,
-	}) => {
-		let reads = 0;
-		await page.route(isChaptersRead, (route) => {
-			reads++;
-			return route.continue();
-		});
-		const { overview } = await withSplit({ page, pr, agentCrb }, SPLIT, {
-			off: true,
-		});
-		await overview();
-		await reviewIn(page);
-		await expect(
-			page.getByRole("region", { name: "What it does" }),
-		).toBeVisible();
-		await expect(howTo(page)).toHaveCount(0);
-		expect(reads).toBe(0);
-	});
-
-	test("the switch on with no split shows the section with Split into chapters alone, and reads no chapters", async ({
+	test("with no split, the section shows with Split into chapters alone, and reads no chapters", async ({
 		page,
 		pr,
 		agentCrb,

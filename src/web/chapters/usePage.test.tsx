@@ -289,7 +289,7 @@ describe("usePage", () => {
 		expect(chapterIn(router)).toBeUndefined();
 	});
 
-	it("with the switch off or a failed read, the address keeps chapter and the page is All", async () => {
+	it("with no chapters or a failed read, the address keeps chapter and the page is All", async () => {
 		for (const chapters of [
 			{ kind: "off" },
 			{ kind: "failed", retry: () => {} },
@@ -383,7 +383,7 @@ describe("usePage", () => {
 		expect(chapterIn(router)).toBeUndefined();
 	});
 
-	it("the switch is not a tab: turned on again it shows the address's page, never a chapter a link dropped meanwhile", async () => {
+	it("chapters off is not a tab: on again it shows the address's page, never a chapter a link dropped meanwhile", async () => {
 		// FilesPage's call: inactive while the switch is off.
 		const router = await setup(`/r/RV1/files?chapter=${A}&ps=2`, ready());
 		expect(choice.page).toBe(A);

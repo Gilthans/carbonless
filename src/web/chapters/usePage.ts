@@ -159,7 +159,7 @@ export function usePage(chapters: ChaptersState, active: boolean): PageChoice {
 		return at.pathname.replace(/\/$/, "") === `/r/${id}/files`;
 	}, [router, id]);
 
-	// The switch is not a tab: turned off, the chapter left is forgotten,
+	// Chapters off (no chapters for the session) is not a tab: off, the chapter left is forgotten,
 	// so turning it on again shows the page the address names (a link
 	// followed meanwhile may have dropped it), never the one left before.
 	const off = chapters.kind === "off";

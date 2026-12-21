@@ -10,7 +10,6 @@ import {
 	cardToggle,
 	chapterCard,
 	chapterItem,
-	chaptersOnAtLoad,
 	chip,
 	elsewhereRow,
 	joinAgent,
@@ -806,7 +805,6 @@ async function forged(
 	const ref = chaptersRef(p, s.served);
 	forge(ref);
 	if (dropped) ref.commit([moveGone(ref, valid.get("Core") ?? "")]);
-	await chaptersOnAtLoad(page);
 	await open();
 	// The strip: a valid split (the kept one) and Unplaced when it holds
 	// rows. A forged set wrongly kept shows its title here.
@@ -863,33 +861,6 @@ test.describe("a forged split can't hide a line", () => {
 			KEPT,
 			true,
 		));
-
-	test("with the switch off the page is the same as with no ref, and the chapters are never read", async ({
-		page,
-		pr,
-		agentCrb,
-	}) => {
-		let reads = 0;
-		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
-			reads += 1;
-			return route.continue();
-		});
-		const { p, s, open, agent, serverLines } = await opened({
-			page,
-			pr,
-			agentCrb,
-		});
-		const before = await allSnapshot(page);
-		await splitWith(agent, VALID);
-		const ref = chaptersRef(p, s.served);
-		ref.commit(CASES.flatMap((c) => c.lines(ref)));
-		await open();
-		expect(await allSnapshot(page)).toEqual(before);
-		await expect(strip(page)).toHaveCount(0);
-		await expect(chip(page)).toHaveCount(0);
-		expect(reads).toBe(0);
-		expect(await serverLines()).toMatchObject({ total: ROWS, reviewed: 0 });
-	});
 });
 
 /**
@@ -957,7 +928,6 @@ test("All with and without a split: the same rows, boxes and counts, the chips a
 			],
 		},
 	]);
-	await chaptersOnAtLoad(page);
 	await open();
 	await expect(chapterItem(page, 2)).toBeVisible();
 	await expect(strip(page).getByTestId("chapter-strip-unplaced")).toBeVisible();
@@ -1001,7 +971,6 @@ test("a mark on a chapter's page marks only what it shows: Mark remaining on a c
 		},
 	]);
 	const id = (t: string) => ids.get(t) as string;
-	await chaptersOnAtLoad(page);
 	// Core: Mark remaining on a.ts's card marks its line 3 alone.
 	await open(`chapter=${id("Core")}`);
 	const a = card(page, id("Core"), "src/a.ts");
@@ -1119,7 +1088,6 @@ test("a split's words are text everywhere they show: the strip, the chip, the li
 		{ overview: EVIL_MD(5), flow: [{ step: EVIL(6), chapter: "1" }] },
 	);
 	expect(ids.size).toBeGreaterThan(0);
-	await chaptersOnAtLoad(page);
 	await open();
 	// The strip, and All's chips on the cut file.
 	await expect(chapterItem(page, 1)).toHaveAccessibleName(
@@ -1452,11 +1420,9 @@ const basePush =
  * A PR on its own crb: PS 1's split by the agent, a.ts, b.ts and c.ts
  * read there, the push, f.ts read on the head (PS 2 starts), PS 2's split
  * committed with PS 1's ids (Top over Core, Rest; e.ts held by none).
- * `on`: the switch.
  */
 async function sinceSetup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
-	on = true,
 	push: (p: Pr) => Pushed = plainPush,
 ) {
 	await installClock(page);
@@ -1542,7 +1508,6 @@ async function sinceSetup(
 		patchset: ps2,
 	};
 	ref.commit([ps2Valid]);
-	if (on) await chaptersOnAtLoad(page);
 	const since = `?head=${head}&from=1`;
 	const open = (search = "") => go(`${since}${search ? `&${search}` : ""}`);
 	return {
@@ -1563,13 +1528,6 @@ const toReadOf = (label: string) =>
 
 /** The strip's All: what the since view has to read, as its label counts. */
 const stripAll = (page: Page) => strip(page).getByTestId("chapter-strip-all");
-
-/** The graph's to-read (the head's, the switch off). */
-async function allToRead(page: Page) {
-	const t = page.getByTestId("to-read").filter({ hasText: /\d+ to read/ });
-	await expect(t).toBeVisible({ timeout: 30_000 });
-	return Number((await t.innerText()).match(/(\d+) to read/)?.[1]);
-}
 
 /** The strip's items and Unplaced, as `{ id, label, done }` (ids by clicking each). */
 async function sinceStrip(page: Page) {
@@ -1923,39 +1881,6 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 		expect(byPage.get("unplaced") ?? []).toContain("src/b.ts o5");
 	});
 
-	test("with the switch off the since view is today's, and the chapters are never read", async ({
-		page,
-		pr,
-		agentCrb,
-		isMobile,
-	}) => {
-		test.skip(isMobile, "the walk doesn't depend on width");
-		// Counted from before the page's first load: the setup's too.
-		let reads = 0;
-		await page.route(/\/api\/r\/[^/]+\/chapters(\?|$)/, (route) => {
-			reads += 1;
-			return route.continue();
-		});
-		const { ref, open, ps1, ps2, sinceRows } = await sinceSetup(
-			{ page, pr, agentCrb },
-			false,
-		);
-		await open();
-		const changed = new Set(sinceRows.map((r) => r.split(" ")[0] as string));
-		const before = await pageRows(page, "before", changed);
-		const toRead = await allToRead(page);
-		for (const ps of [ps1, ps2])
-			ref.commit([{ ...wouldWin(ref, "Forged"), patchset: ps }]);
-		await open();
-		const after = await pageRows(page, "after", changed);
-		expect(after.rows.sort()).toEqual(before.rows.sort());
-		expect(after.rows.sort()).toEqual(sinceRows);
-		expect(await allToRead(page)).toBe(toRead);
-		await expect(strip(page)).toHaveCount(0);
-		await expect(chip(page)).toHaveCount(0);
-		expect(reads).toBe(0);
-	});
-
 	// Principle 7: the push after the split lands on a moved base. The
 	// since view's old side is PS 1 rebased onto it (the virtual rebase),
 	// so a.ts's and b.ts's numbers moved by the base's two lines; the
@@ -1970,7 +1895,6 @@ test.describe("a forged split can't hide a since line (CAR-538)", () => {
 			test.skip(isMobile, "the pages' rows don't depend on width");
 			const { open, ids, sinceRows } = await sinceSetup(
 				{ page, pr, agentCrb },
-				true,
 				basePush(how),
 			);
 			// The sentinel: the reference is numbered below the base's lines.
@@ -2117,7 +2041,6 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 	const before = await serverLines();
 	expect(before).toMatchObject({ reviewed: 2 });
 	const ids = await splitWith(agent, WALK_SPLIT);
-	await chaptersOnAtLoad(page);
 	const pages = [null, ids.get("Core"), ids.get("Rest"), "unplaced"];
 	const own = pages.filter((x): x is string => typeof x === "string");
 	const steps: string[] = [];

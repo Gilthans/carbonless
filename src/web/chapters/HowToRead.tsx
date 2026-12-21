@@ -5,8 +5,8 @@
  * and subchapter with its lines and progress, and a link to the first
  * chapter with something unread (Final Verdict once nothing is). Loading
  * never looks empty: skeletons while the split is on its way, a spinner
- * while the agent splits, a failed read with Retry; no section with no
- * split or with the switch off. Titles and steps are untrusted text, drawn
+ * while the agent splits, a failed read with Retry; no section where the
+ * session has no chapters. Titles and steps are untrusted text, drawn
  * as text nodes; the overview goes through ChapterText's sanitizer.
  */
 import {

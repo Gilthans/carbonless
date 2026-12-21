@@ -9,7 +9,6 @@ import {
 	test,
 } from "./agent-ui";
 import {
-	chaptersOnAtLoad,
 	type Joined,
 	joinAgent,
 	type SplitChapter,
@@ -74,10 +73,10 @@ type Pr = Awaited<ReturnType<Fixtures["pr"]>>;
 
 test.use({ crbServer: "own" });
 
-/** A PR on its own crb, the switch on; `split`: an agent joined and SPLIT stored. */
+/** A PR on its own crb; `split`: an agent joined and SPLIT stored. */
 async function setup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
-	opts: { split?: boolean; off?: boolean } = {},
+	opts: { split?: boolean } = {},
 ) {
 	await installClock(page);
 	const p = await pr(fixture);
@@ -90,7 +89,6 @@ async function setup(
 		agent = await joinAgent(page, s.url);
 		ids = await splitWith(agent, SPLIT);
 	}
-	if (!opts.off) await chaptersOnAtLoad(page);
 	return { p, url: s.url, agent, ids };
 }
 
@@ -196,22 +194,6 @@ test("no split: Overview's Split into chapters opens the conversation with the a
 	await expect(progress(page)).toBeVisible();
 	await expect(strip(page)).toHaveCount(0);
 	sends.check();
-});
-
-test("with the switch off: no Split into chapters", async ({
-	page,
-	pr,
-	agentCrb,
-}) => {
-	const { url } = await setup({ page, pr, agentCrb }, { off: true });
-	await page.goto(url);
-	await expect(
-		page.getByRole("link", { name: /Review files .*lines/ }),
-	).toBeVisible();
-	await expect(
-		page.getByRole("button", { name: "Split into chapters" }),
-	).toHaveCount(0);
-	await expect(howTo(page)).toHaveCount(0);
 });
 
 test("with a split: Split again on Overview and in the spark's menu counts the reviewer's corrections; nothing sent", async ({
@@ -674,7 +656,6 @@ test("Remove chapters in another tab: the tab on a chapter's page opens All with
 	await page.goto(reviewPage(url, "files", `chapter=${ids.get("One")}`));
 	await expect(strip(page)).toHaveAttribute("data-state", "ready");
 	const other = await page.context().newPage();
-	await chaptersOnAtLoad(other);
 	await other.goto(reviewPage(url, "files", `chapter=${ids.get("Two")}`));
 	await expect(strip(other)).toHaveAttribute("data-state", "ready");
 	await spark(other).click();

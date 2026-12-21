@@ -17,7 +17,6 @@ import { reviewProgress } from "../../shared/progress";
 import type { RereviewAnswer, ReviewView } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
 import type { ReviewTarget } from "../api";
-import { chaptersOn } from "../viewSettings";
 import { chaptersQuery } from "./api";
 import { UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
@@ -68,14 +67,11 @@ beforeEach(() => {
 			return held.response;
 		}),
 	);
-	chaptersOn.set(true);
 });
 
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
-	chaptersOn.set(false);
-	chaptersOn.reset();
 	localStorage.clear();
 });
 
@@ -107,14 +103,25 @@ const current: ReviewTarget = { kind: "current" };
 const kind = (s: ChaptersState) => s.kind;
 
 describe("useChapters", () => {
-	it("off makes no request", async () => {
-		chaptersOn.set(false);
+	it("a stored switch from an earlier build changes nothing", async () => {
+		localStorage.setItem("crb.chapters", "off");
 		const { result } = setup({
 			target: current,
 			data: review({ rev: "a", split: true }),
 			since: null,
 		});
-		expect(result.current).toEqual({ kind: "off" });
+		await waitFor(() => expect(calls).toHaveLength(1));
+		act(() => calls[0]?.release({ split: SPLIT }));
+		await waitFor(() => expect(result.current.kind).toBe("ready"));
+	});
+
+	it("a review with no split makes no request", async () => {
+		const { result } = setup({
+			target: current,
+			data: review({ rev: "a", split: false }),
+			since: null,
+		});
+		expect(result.current.kind).toBe("none");
 		await act(async () => {});
 		expect(calls).toHaveLength(0);
 	});
@@ -669,14 +676,6 @@ describe("useChapters", () => {
 			await waitFor(() => expect(calls).toHaveLength(1));
 			act(() => calls[0]?.release({ split: SPLIT }));
 			await waitFor(() => expect(result.current).toEqual({ kind: "failed" }));
-		});
-
-		it("with the switch off: off, with no request", async () => {
-			chaptersOn.set(false);
-			const { result } = setup({ target: current, data, since: since(GONE) });
-			expect(result.current).toEqual({ kind: "off" });
-			await act(async () => {});
-			expect(calls).toHaveLength(0);
 		});
 
 		it("the since model is built once per split, answer, view and compared split", async () => {

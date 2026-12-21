@@ -341,7 +341,7 @@ describe("HowToReadView", () => {
 	});
 
 	it.each([
-		["the switch off", { kind: "off" }],
+		["no chapters", { kind: "off" }],
 		["no split", { kind: "none", splitting: false }],
 		["the since view", { kind: "since" }],
 	] as [string, ChaptersState][])("no section with %s", async (_, state) => {

@@ -1,9 +1,9 @@
 /**
  * Review chapters (CAR-537) in e2e tests: a split made through the agent's
- * MCP tools, the Chapters switch, and the page's chapter pieces.
+ * MCP tools and the page's chapter pieces.
  */
 import type { Locator, Page } from "@playwright/test";
-import { setSwitch, tapFilesButton } from "./files-ui";
+import { tapFilesButton } from "./files-ui";
 import { expect } from "./fixtures";
 import { callTool, join } from "./mcp-tools";
 
@@ -84,20 +84,6 @@ const withIntro = (c: SplitChapter): SplitChapter => ({
 	intro: c.intro ?? `About ${c.title}.`,
 	...(c.chapters ? { chapters: c.chapters.map(withIntro) } : {}),
 });
-
-/** The Chapters switch, through Settings. */
-export const chaptersOn = (page: Page, on = true) =>
-	setSwitch(page, "Chapters", on);
-
-/** The Chapters switch, on before the page loads (tests not about the switch). */
-export const chaptersOnAtLoad = (page: Page) =>
-	page.addInitScript(() => {
-		try {
-			localStorage.setItem("crb.chapters", "on");
-		} catch {
-			// No storage: the test fails on the missing strip.
-		}
-	});
 
 export const strip = (page: Page) => page.getByTestId("chapter-strip");
 

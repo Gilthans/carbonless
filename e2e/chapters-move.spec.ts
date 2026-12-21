@@ -3,7 +3,6 @@ import { expect, test } from "./agent-ui";
 import {
 	card,
 	chapterItem,
-	chaptersOnAtLoad,
 	joinAgent,
 	type SplitChapter,
 	splitWith,
@@ -107,11 +106,11 @@ type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 test.use({ crbServer: "own" });
 
-/** A PR on its own crb, an agent joined, `split` stored, the switch on (unless `off`). */
+/** A PR on its own crb, an agent joined, `split` stored. */
 async function setup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	split: SplitChapter[] = SPLIT,
-	opts: { off?: boolean; mark?: string; fixture?: typeof RENAMED } = {},
+	opts: { mark?: string; fixture?: typeof RENAMED } = {},
 ) {
 	await installClock(page);
 	const p = await pr(opts.fixture ?? fixture);
@@ -130,7 +129,6 @@ async function setup(
 		await fileAction(f, "Mark remaining reviewed");
 		await marksStored(page);
 	}
-	if (!opts.off) await chaptersOnAtLoad(page);
 	const id = (title: string) => {
 		const v = ids.get(title);
 		if (!v) throw new Error(`no chapter ${title}`);
@@ -571,19 +569,9 @@ test("a chapter title holding markup and bidi characters shows as text in the li
 	expect(await page.evaluate(() => "__moved" in window)).toBe(false);
 });
 
-test("no control with the switch off, nor on an earlier patch set", async ({
-	page,
-	pr,
-	agentCrb,
-}) => {
-	const { p, open } = await setup({ page, pr, agentCrb }, SPLIT, { off: true });
-	await open();
-	await expect(fileSection(page, "src/a.ts")).toBeVisible();
-	await expect(
-		page.getByRole("button", { name: "Move to chapter" }),
-	).toHaveCount(0);
+test("no control on an earlier patch set", async ({ page, pr, agentCrb }) => {
+	const { p, open } = await setup({ page, pr, agentCrb }, SPLIT);
 	// A push and a mark: PS 2; PS 1 is an earlier patch set.
-	await chaptersOnAtLoad(page);
 	const head = p.moveHead({
 		message: "a push",
 		files: { "src/b.ts": edit(B, [5, 10, 15]) },

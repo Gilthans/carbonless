@@ -43,7 +43,7 @@ const ready = (
 ): ChaptersState => ({ kind: "ready", model: piecesModel(opts), splitting });
 
 describe("Strip", () => {
-	it("draws nothing with the switch off, or with no split and no agent at work", () => {
+	it("draws nothing with no chapters, or with no split and no agent at work", () => {
 		expect(show({ kind: "off" }).container).toBeEmptyDOMElement();
 		cleanup();
 		expect(

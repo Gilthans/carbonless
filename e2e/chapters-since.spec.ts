@@ -6,7 +6,6 @@ import {
 	cardToggle,
 	chapterCard,
 	chapterItem,
-	chaptersOnAtLoad,
 	elsewhereRow,
 	joinAgent,
 	outline,
@@ -32,7 +31,7 @@ import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 /**
  * Review chapters, step 3 (CAR-538): the strip in the since view counts
  * what is new in each chapter; a chapter with nothing new, one the push
- * emptied, the held reads, the switch off and the phone. Every split is
+ * emptied, the held reads and the phone. Every split is
  * made through the agent's MCP tools, on invented files.
  */
 const GIT_WAIT = { timeout: 30_000 };
@@ -88,13 +87,11 @@ const TAKE_BACK = { message: "take c back", files: {}, delete: ["src/c.ts"] };
 
 const REREVIEW = "**/api/r/*/rereview?*";
 const COMPARED = "**/api/r/*/chapters?patchset=1*";
-const CHAPTERS = /\/api\/r\/[^/]+\/chapters/;
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
 /**
- * A PR on its own crb, an agent joined, THREE stored on PS 1, the switch
- * on (unless `off`), then `push` and the since view of the new head
+ * A PR on its own crb, an agent joined, THREE stored on PS 1, then `push` and the since view of the new head
  * opened, after `before` (routes to hold).
  */
 async function sinceOf(
@@ -105,7 +102,6 @@ async function sinceOf(
 			p: Awaited<ReturnType<Fixtures["pr"]>>;
 			head: string;
 		}) => Promise<unknown>;
-		off?: boolean;
 		/** Another PR and split than `fixture` and THREE; `read`: files marked read at PS 1. */
 		fixture?: Parameters<Fixtures["pr"]>[0];
 		split?: SplitChapter[];
@@ -135,7 +131,6 @@ async function sinceOf(
 		await expect(fileActionButton(c, "Unmark reviewed")).toBeVisible();
 		await marksStored(page);
 	}
-	if (!opts.off) await chaptersOnAtLoad(page);
 	const head = p.moveHead(push);
 	await opts.before?.({ p, head });
 	if (opts.splitAfter) {
@@ -315,30 +310,6 @@ test("a compared split that can't be read: the taken-back lines are Unplaced, an
 		GIT_WAIT,
 	);
 	await expect(unplaced(page)).toHaveCount(0);
-});
-
-test("with the switch off the since view reads no chapters and has no strip", async ({
-	page,
-	pr,
-	agentCrb,
-}) => {
-	let reads = 0;
-	await sinceOf({ page, pr, agentCrb }, TAKE_BACK, {
-		off: true,
-		before: () =>
-			page.route(CHAPTERS, (route) => {
-				reads++;
-				return route.continue();
-			}),
-	});
-	await expect(fileSection(page, "src/b.ts")).toBeVisible(GIT_WAIT);
-	await expect(progress(page)).toHaveAttribute(
-		"aria-valuenow",
-		/^\d+$/,
-		GIT_WAIT,
-	);
-	await expect(strip(page)).toHaveCount(0);
-	expect(reads).toBe(0);
 });
 
 test("on a phone the since strip, wider than the screen, scrolls inside itself, its items 40 px tall, the page never sideways; its tips show on a tap", async ({

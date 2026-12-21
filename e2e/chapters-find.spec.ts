@@ -3,7 +3,6 @@ import { expect, test } from "./agent-ui";
 import {
 	card,
 	cardToggle,
-	chaptersOnAtLoad,
 	joinAgent,
 	type SplitChapter,
 	splitWith,
@@ -81,7 +80,7 @@ const SPLIT: SplitChapter[] = [CORE, REST];
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/** A PR on its own crb with the split stored, the switch on. */
+/** A PR on its own crb with the split stored. */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	split: SplitChapter[] = SPLIT,
@@ -94,7 +93,6 @@ async function withSplit(
 	await expect(progress(page)).toBeVisible();
 	const agent = await joinAgent(page, s.url);
 	const ids = await splitWith(agent, split);
-	await chaptersOnAtLoad(page);
 	const id = (title: string) => {
 		const v = ids.get(title);
 		if (!v) throw new Error(`No chapter "${title}"`);

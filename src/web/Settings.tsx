@@ -1,4 +1,4 @@
-import { BookIcon, GearIcon, ToolsIcon } from "@primer/octicons-react";
+import { GearIcon, ToolsIcon } from "@primer/octicons-react";
 import { Link, useRouter } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { FiligreeLabel } from "./brand/Filigree";
@@ -9,7 +9,6 @@ import { Tooltip, TooltipLayer, type TooltipTriggerProps } from "./Tooltip";
 import { NOT_PHONE, useMedia } from "./useMedia";
 import {
 	advanced,
-	chaptersOn,
 	ignoreWhitespace,
 	showInvisibles,
 	sideBySide,
@@ -91,7 +90,6 @@ function SettingsList({ phone }: { phone: boolean }) {
 	const whitespace = ignoreWhitespace.use();
 	const split = sideBySide.use();
 	const adv = advanced.use();
-	const chapters = chaptersOn.use();
 	return (
 		<div className="space-y-1">
 			<SwitchRow
@@ -118,13 +116,6 @@ function SettingsList({ phone }: { phone: boolean }) {
 				tooltip="This enables features you usually won't use, and clutter the UX, but instead delegate to your AI, e.g. splitting clusters manually"
 				checked={adv}
 				onChange={advanced.set}
-			/>
-			<SwitchRow
-				label="Chapters"
-				icon={<BookIcon />}
-				tooltip="Read the PR by the chapters your agent split it into"
-				checked={chapters}
-				onChange={chaptersOn.set}
 			/>
 		</div>
 	);

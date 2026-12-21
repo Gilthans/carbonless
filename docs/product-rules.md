@@ -645,13 +645,13 @@ ones included, partition the rows), the progress fold's test of
 chapters events forged into the progress ref, and "chapters change no
 mark and no progress" (`src/server/chapters/review.test.ts`: every
 write, marks forged into the chapters ref, a carry). Storage:
-`docs/review-data-storage.md`, "Chapters ref". The split shows behind
-the Chapters switch (Settings, off by default). In the browser,
+`docs/review-data-storage.md`, "Chapters ref". The split shows wherever
+one exists (there is no switch). In the browser,
 `e2e/chapters-invariant.spec.ts` commits forged events into the
 chapters ref, walks All, every page the strip offers and Unplaced, and
 checks that each changed line git reports is on exactly one page, under
-a box, unreviewed, with the server's count unchanged; with the switch
-off the page is All as with no ref.
+a box, unreviewed, with the server's count unchanged; All with a split
+is All without one, chips aside.
 
 **The since view holds to the same rule.** Every line of what changed
 since an earlier patch set is on exactly one chapter's page or on

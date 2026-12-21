@@ -1869,8 +1869,8 @@ control or direction character; `via` kept only as `acp` or `mcp`.
 (`chapters-guide.md` in crb's config folder), read from that one path only
 (a link is followed). With no file it answers the default. A file it
 can't use (not a regular file, over 64 KiB, empty, not UTF-8) answers the
-default with a note that names the file only. Nothing shows on the page
-yet: the split shows from a later step, behind the Chapters switch.
+default with a note that names the file only. The page shows the split
+wherever one exists (there is no switch).
 
 **Carry** (`carryHolds`, `src/server/chapters/carry.ts`). When a patch set
 starts and its predecessor has a split, crb computes the carry with the
