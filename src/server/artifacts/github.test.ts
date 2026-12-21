@@ -344,7 +344,8 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 					artifacts: { items: [report()] },
 				},
 			},
-			failNext: { op: "artifacts", status: 502, times: 1 },
+			// A 5xx on a read is retried once (CAR-547): both tries fail.
+			failNext: { op: "artifacts", status: 502, times: 2 },
 		});
 		const view = await pulled();
 		expect(view.github.state).toBe("error");
@@ -571,7 +572,8 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 					artifacts: { items: [report()] },
 				},
 			},
-			failNext: { op: "artifacts", status: 502, times: 1 },
+			// A 5xx on a read is retried once (CAR-547): both tries fail.
+			failNext: { op: "artifacts", status: 502, times: 2 },
 		});
 		const bad = await refreshed();
 		expect(bad.github.state).toBe("error");
