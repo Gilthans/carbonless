@@ -1814,6 +1814,64 @@ describe("API", () => {
 			).toHaveLength(1);
 		});
 
+		it("the background read of a just-posted thread's id fails: the find answers it unlinked, and a resend with the conversation (the page's) links it, posting nothing (CAR-603)", async () => {
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+						graphql: { reviewThreads: [], reviews: [] },
+					},
+				},
+				failGraphql: "reviewThreads(last:",
+			});
+			await get("/api/overview?maxAge=0");
+			const opened: AgentThread = (await ask()).json();
+			const comment = {
+				clientId: "n1",
+				body: "Why a lock?",
+				attemptedAt: new Date().toISOString(),
+				retry: false,
+				path: "a.txt",
+				commit: pr.head(),
+				subject: "line",
+				side: "RIGHT",
+				line: 2,
+				agentThread: opened.id,
+			};
+			const res = await post("/api/threads", comment);
+			expect(res.statusCode, res.body).toBe(200);
+			expect(res.json().pending).toBe(true);
+			// The id read fails: so does a find meanwhile (a 5xx, asked again).
+			const failed = await inject("/api/threads/started/n1");
+			expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+			const path = process.env.CRB_FAKE_GH ?? "";
+			const s = JSON.parse(readFileSync(path, "utf8")) as Scenario;
+			delete s.failGraphql;
+			writeFileAtomic(path, JSON.stringify(s));
+			// Found now, but the find never links.
+			const found = await inject("/api/threads/started/n1");
+			expect(found.json().answer.thread.id).toBe("T12-0");
+			expect(found.json().answer).not.toHaveProperty("agentThread");
+			// The page's resend: the post found, the conversation linked.
+			const again = await post("/api/threads", { ...comment, retry: true });
+			expect(again.statusCode, again.body).toBe(200);
+			expect(again.json()).toMatchObject({
+				thread: { id: "T12-0" },
+				agentThread: opened.id,
+			});
+			expect(
+				((await get("/api/agent/threads")).threads as AgentThread[]).map(
+					(t) => t.anchor,
+				),
+			).toEqual([{ ...span(), subject: "thread", thread: "T12-0" }]);
+			expect(
+				pr
+					.ghLog()
+					.split("\n")
+					.filter((l) => /^api -X POST \S+\/pulls\/12\/comments /.test(l)),
+			).toHaveLength(1);
+		});
+
 		it("POST threads whose link fails: GitHub keeps the thread (200), the conversation stays where it was, the answer says why", async () => {
 			pr.scenario({
 				prs: {

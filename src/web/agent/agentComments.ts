@@ -29,7 +29,7 @@ import {
 	agentCommentClientId,
 } from "../../shared/agent";
 import type { ThreadPlacement } from "../../shared/rereview/placement";
-import type { ThreadComments } from "../../shared/types";
+import type { NewThreadAnswer, ThreadComments } from "../../shared/types";
 import {
 	ApiError,
 	commentsQuery,
@@ -768,16 +768,38 @@ export async function postAgentComment(
 					text: opener?.body?.trim() ? opener.body : body,
 				});
 				const pendingId = answer.thread.id;
-				const found = await untilFound(
-					async (id) => (await findThread(id)).answer,
-					clientId,
-				);
+				const drop = () => {
+					try {
+						replacePending(client, pendingId, null);
+					} catch {
+						// Showing it failed; the box says why all the same.
+					}
+				};
+				let found: NewThreadAnswer | null;
+				try {
+					found = await untilFound(
+						async () => (await findThread(clientId)).answer,
+					);
+				} catch (error) {
+					// Not found (crb refused, or GitHub kept not listing it):
+					// in doubt, the press kept (a reload looks for it again).
+					drop();
+					const code =
+						error instanceof ApiError ? error.write?.code : undefined;
+					if (code === "gone") answered = false;
+					throw error;
+				}
+				if (!found) {
+					// Gone from GitHub before it was found: refused, the box back.
+					drop();
+					answered = false;
+					throw new ApiError(410, "GitHub no longer has this comment");
+				}
 				try {
 					replacePending(client, pendingId, found);
 				} catch {
 					// Showing it failed; GitHub has it all the same.
 				}
-				if (!found) throw new Error("GitHub no longer has this comment");
 				answer = found;
 			}
 			const opener = answer.comments.comments[0];

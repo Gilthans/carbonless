@@ -436,17 +436,21 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 		expect(log).toEqual([`hold ${CONV}`, "release none"]);
 	});
 
-	it("answered pending (GitHub took it, its id on its way): lands the stand-in at once, keeps the hold, finds the thread (again after a failure), then lets go and swaps it in (CAR-603)", async () => {
-		const finds: {
-			resolve: (a: NewThreadAnswer | null) => void;
-			reject: (e: unknown) => void;
-		}[] = [];
-		const swaps: string[] = [];
+	interface Find {
+		resolve: (a: NewThreadAnswer | null) => void;
+		reject: (e: unknown) => void;
+	}
+	let finds: Find[];
+	let swaps: string[];
+	/** ThreadWrites whose finds (CAR-603) wait for the test, as its posts do. */
+	function setupPending() {
+		finds = [];
+		swaps = [];
 		calls = [];
 		created = [];
 		log = [];
 		drafts = new DraftStore(() => undefined);
-		const w = new ThreadWrites({
+		return new ThreadWrites({
 			reply: never,
 			resolve: never,
 			edit: never,
@@ -456,6 +460,7 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 			applied: () => {},
 			drafts,
 			knownComments: () => [],
+			newId: () => "c2",
 			create: (req) =>
 				new Promise((resolve, reject) => calls.push({ req, resolve, reject })),
 			created: (a) => created.push(a),
@@ -477,10 +482,18 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 				drop();
 			},
 		});
+	}
+	/** Posted, answered pending: the stand-in shown, its find out. */
+	async function posted(w: ThreadWrites) {
 		drafts.setNew("c1", { ...TARGET, agentThread: CONV }, "x");
 		w.createThread("c1");
 		calls[0]?.resolve({ ...answer("posted:c1"), pending: true });
 		await flush();
+	}
+
+	it("answered pending (GitHub took it, its id on its way): lands the stand-in at once, keeps the hold, finds the thread (again after a failure), then lets go and swaps it in (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
 		// Shown posted, its draft gone; the conversation still held.
 		expect(log).toEqual([`hold ${CONV}`, "find c1", "land posted:c1"]);
 		expect(created.map((a) => a.thread.id)).toEqual(["posted:c1"]);
@@ -495,6 +508,77 @@ describe("ThreadWrites: the hold on a conversation a new thread carries (CAR-492
 		expect(log.slice(-1)).toEqual(["release T9"]);
 		expect(swaps).toEqual(["posted:c1 -> T9"]);
 		// Never posted again.
+		expect(calls).toHaveLength(1);
+	});
+
+	it("found without its conversation's link (the server's id read failed): sent again as a retry with the conversation, which links it (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.resolve(answer("T9"));
+		await flush();
+		expect(calls).toHaveLength(2);
+		expect(calls[1]?.req).toMatchObject({
+			clientId: "c1",
+			agentThread: CONV,
+			retry: true,
+			body: "x",
+		});
+		// Still held, nothing swapped until the link is in.
+		expect(swaps).toEqual([]);
+		calls[1]?.resolve({ ...answer("T9"), agentThread: CONV });
+		await flush();
+		expect(log.at(-1)).toBe("release T9");
+		expect(swaps).toEqual(["posted:c1 -> T9"]);
+	});
+
+	it("deleted on GitHub before it was found: the stand-in leaves, the hold is let go, its text back as a draft, and why is listed (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		finds[0]?.reject(
+			new ApiError(
+				404,
+				"Posted, but the thread is gone from GitHub",
+				undefined,
+				{
+					code: "gone",
+				},
+			),
+		);
+		await flush();
+		// A refusal isn't asked again.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(finds).toHaveLength(1);
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		expect(drafts.newThread("c2")).toMatchObject({
+			text: "x",
+			create: { ...TARGET, agentThread: CONV, clientId: "c2" },
+		});
+		expect(drafts.newThread("c2")?.create?.sending).toBeUndefined();
+		expect(w.state().threads.get("new:c2")?.refused[0]).toMatchObject({
+			action: "New comment",
+			error: new Error("GitHub no longer has this comment"),
+		});
+		expect(calls).toHaveLength(1);
+	});
+
+	it("never found as GitHub kept failing: asked a bounded number of times, then the stand-in leaves with why, nothing to post again (CAR-603)", async () => {
+		const w = setupPending();
+		await posted(w);
+		for (let i = 0; i < 40 && finds.length > i; i++) {
+			finds[i]?.reject(new ApiError(502, "Bad gateway"));
+			await vi.advanceTimersByTimeAsync(60_000);
+		}
+		const asked = finds.length;
+		expect(asked).toBeLessThan(40);
+		await vi.advanceTimersByTimeAsync(600_000);
+		expect(finds).toHaveLength(asked);
+		expect(swaps).toEqual(["posted:c1 -> none"]);
+		expect(log.at(-1)).toBe("release none");
+		expect(drafts.get()).toEqual([]);
+		expect(w.state().threads.get("new:c1")?.refused[0]).toMatchObject({
+			action: "New comment",
+		});
 		expect(calls).toHaveLength(1);
 	});
 

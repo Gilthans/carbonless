@@ -250,6 +250,12 @@ test("a comment shows posted once GitHub takes it; Resolve and Reply wait with a
 		.getByTestId("new-thread")
 		.getByRole("textbox", { name: "Comment" });
 	await box.fill("Faster?");
+	// Every resolve the page sends, through to after the release.
+	let resolves = 0;
+	await page.route(/\/api\/r\/[^/]+\/threads\/[^/]+\/resolved$/, (route) => {
+		resolves++;
+		return route.continue();
+	});
 	// GitHub's list of threads (where the new one's id is read) held.
 	p.editScenario((sc) => {
 		sc.hold = ["threads"];
@@ -268,7 +274,6 @@ test("a comment shows posted once GitHub takes it; Resolve and Reply wait with a
 	await expect(reply).toHaveAttribute("aria-busy", "true");
 	await expect(reply).toBeDisabled();
 	await resolve.dispatchEvent("click");
-	expect(p.ghLog()).not.toMatch(/resolveReviewThread\(/);
 	// What's typed meanwhile stays, and goes once the id is in.
 	await thread.getByRole("textbox", { name: "Reply" }).fill("Yes.");
 	release(p.scenarioPath, "threads");
@@ -279,6 +284,9 @@ test("a comment shows posted once GitHub takes it; Resolve and Reply wait with a
 	await expect.poll(() => stored(p)[0]?.comments.nodes.length).toBe(2);
 	await thread.getByTestId("resolve-button").first().click();
 	await expect.poll(() => p.ghLog()).toMatch(/resolveReviewThread\(/);
+	// The press while it waited sent nothing: only the one after.
+	expect(resolves).toBe(1);
+	expect(p.ghLog().match(/resolveReviewThread\(/g)).toHaveLength(1);
 	// Posted once.
 	expect(stored(p)).toHaveLength(1);
 });

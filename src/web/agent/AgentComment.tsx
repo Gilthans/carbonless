@@ -327,6 +327,8 @@ function CommentBox(props: {
 					}
 				},
 				(error: unknown) => {
+					// Shown Posted early (onPosted), its thread then not found.
+					setPostedNow(undefined);
 					if (error instanceof AgentCommentError && error.inDoubt) {
 						setPhase({ kind: "doubt" });
 						return;
