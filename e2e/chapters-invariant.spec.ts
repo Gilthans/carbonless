@@ -2025,6 +2025,27 @@ const WALK_SPLIT: SplitChapter[] = [
 ];
 
 /**
+ * A chapter's page arrives (a frame after it shows): it opens its first
+ * card with a row to read (in the walk all but b.ts's are unread), whose
+ * lines then load. Wait for both: a toggle read races that open, and the
+ * lines growing above a popover move the page (scroll anchoring), which
+ * closes it.
+ */
+async function arrived(page: Page, where: string) {
+	const paths = await cards(page).evaluateAll((els) =>
+		els.map((e) => e.getAttribute("aria-label") ?? ""),
+	);
+	if (paths.some((p) => p !== "src/b.ts"))
+		await expect(
+			cards(page).locator(
+				':scope > header button[data-file-toggle][aria-expanded="true"]',
+			),
+			`${where}: the arrival opens a card`,
+		).toHaveCount(1);
+	await expect(page.getByTestId("diff-loading")).toHaveCount(0);
+}
+
+/**
  * Every changed row on exactly one of the chapters' pages or Unplaced: the
  * rows each page draws (walk's per-page pattern), together, are git's,
  * none missing, none twice. A hand change can break this; All can't show it.
@@ -2042,18 +2063,7 @@ async function partitioned(
 		await expect(chapterCard(page, 1)).toBeVisible();
 		await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
 		expect(params(page).chapter, `${where}: ${id}'s page is gone`).toBe(id);
-		// The arrival opens the first card with a row to read (all but
-		// b.ts's are unread): wait for it, or reading a toggle races it.
-		const paths = await cards(page).evaluateAll((els) =>
-			els.map((e) => e.getAttribute("aria-label") ?? ""),
-		);
-		if (paths.some((p) => p !== "src/b.ts"))
-			await expect(
-				cards(page).locator(
-					':scope > header button[data-file-toggle][aria-expanded="true"]',
-				),
-				`${where}: ${id}: the arrival opens a card`,
-			).toHaveCount(1);
+		await arrived(page, `${where}: ${id}`);
 		byPage.push(...(await pageRows(page, `${where}: ${id}`)).rows);
 	}
 	expect(byPage.sort(), `${where}: the pages' rows`).toEqual(git);
@@ -2118,6 +2128,13 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 		const on = pick(pages);
 		await open(on ? `chapter=${on}` : "");
 		await expect(strip(page)).toHaveAttribute("data-state", "ready");
+		if (on) {
+			await expect(chapterCard(page, 1)).toBeVisible();
+			await expect(page.getByTestId("chapter-page-loading")).toHaveCount(0);
+			await arrived(page, `${on}, ${replay()}`);
+		} else {
+			await expect(page.getByTestId("diff-loading")).toHaveCount(0);
+		}
 		const buttons = page.getByRole("button", {
 			name: "Move to chapter",
 			exact: true,
@@ -2128,6 +2145,21 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 			continue;
 		}
 		const k = Math.floor(random() * n);
+		// In view first, and past the scroll event that brings it there:
+		// the click's own scroll fires it a frame later, after the list
+		// opened, and the list closes on a scroll.
+		await buttons.nth(k).evaluate(
+			(el) =>
+				new Promise<void>((done) => {
+					const y = window.scrollY;
+					el.scrollIntoView({ block: "center" });
+					if (window.scrollY === y) return done();
+					document.addEventListener("scroll", () => done(), {
+						once: true,
+						capture: true,
+					});
+				}),
+		);
 		await buttons.nth(k).click();
 		const list = page.getByTestId("move-to-chapter-list");
 		await expect(list).toBeVisible();
