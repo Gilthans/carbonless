@@ -11,8 +11,10 @@ import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import type { SplitPage } from "../../shared/chapters.js";
 import type { ReviewView } from "../../shared/types.js";
 import { buildApp } from "../app.js";
+import { buildSnapshot } from "../diff/snapshot.js";
 import { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
+import { ReviewService } from "../review/reviews.js";
 import type { Session } from "../session.js";
 import { ReviewChapters } from "./review.js";
 import { ChaptersStore } from "./store.js";
@@ -190,30 +192,44 @@ describe("the reviewer's chapters writes", () => {
 			expect(await marks()).toEqual(before);
 		});
 
-		it("lands beside an agent's write on the same store: both stored, no line in two chapters", async () => {
-			const { first, second } = await setTwo();
-			const chapters = await chaptersOf();
-			const [mine, theirs] = await Promise.all([
-				place({
+		it("a move built on the split the agent has just replaced names a chapter the new split lacks: refused, nothing stored, no line in two chapters", async () => {
+			const { second } = await setTwo();
+			// The agent replaces the split after the reviewer's page read it.
+			const replaced = await (await chaptersOf()).set(
+				{
 					head: pr.head(),
-					moves: [{ chapter: second, files: [{ path: "a.txt", whole: true }] }],
-				}),
-				chapters.place(
-					{
-						head: pr.head(),
-						moves: [
-							{ chapter: first, files: [{ path: "new.txt", whole: true }] },
-						],
-					},
-					ai,
-				),
-			]);
-			expect(mine.statusCode, mine.body).toBe(200);
-			expect(theirs.stored).toBe(true);
+					overview: "One.",
+					flow: [],
+					chapters: [
+						{
+							title: "All",
+							intro: "",
+							files: [
+								{ path: "a.txt", whole: true },
+								{ path: "new.txt", whole: true },
+							],
+						},
+					],
+					replace: true,
+				},
+				ai,
+			);
+			expect(replaced.stored).toBe(true);
+			const after = await tip();
+			const res = await place({
+				head: pr.head(),
+				moves: [{ chapter: second, files: [{ path: "a.txt", whole: true }] }],
+			});
+			expect(res.statusCode, res.body).toBe(400);
+			expect((res.json() as { error: string }).error).toMatch(
+				/not in the split/,
+			);
+			expect(await tip()).toBe(after);
 			const { split } = await get<{ split: SplitPage }>("/chapters");
-			expect(filesOf(split, first)).toEqual(["new.txt"]);
-			expect(filesOf(split, second)).toEqual(["a.txt"]);
-			expect(split.corrections).toBe(1);
+			expect(split.chapters.map((c) => c.files.map((f) => f.path))).toEqual([
+				["a.txt", "new.txt"],
+			]);
+			expect(split.corrections).toBe(0);
 		});
 
 		it("refuses what the split or the diff doesn't have, and a stale head, storing nothing", async () => {
@@ -337,6 +353,40 @@ describe("the reviewer's chapters writes", () => {
 			expect(await tip()).toBe(before);
 		});
 
+		it("on a session behind a newer patch set: 409 behind, naming the latest, nothing stored", async () => {
+			const { second } = await setTwo();
+			const first = pr.head();
+			const s = await session();
+			// Another crb on the clone starts patch set 2.
+			const next = pr.moveHead({ "added.txt": "added\n" });
+			await s.checkHead();
+			const clone = (s as unknown as { repo: string }).repo;
+			const slug = (s as unknown as { viewer: string }).viewer;
+			await new ReviewService(new RefStore(clone)).ensurePatchset(
+				id,
+				slug,
+				await buildSnapshot(clone, pr.mergeBase, next),
+				{
+					since: 1,
+					shape: "S1",
+					baseBranch: "main",
+					interdiff: "available",
+					carried: [],
+				},
+			);
+			const before = await tip();
+			const moved = await place({
+				head: first,
+				moves: [{ chapter: second, files: [{ path: "a.txt", whole: true }] }],
+			});
+			expect(moved.statusCode, moved.body).toBe(409);
+			expect(moved.json()).toMatchObject({ code: "behind", latest: 2 });
+			const removed = await remove({ head: first });
+			expect(removed.statusCode, removed.body).toBe(409);
+			expect(removed.json()).toMatchObject({ code: "behind", latest: 2 });
+			expect(await tip()).toBe(before);
+		});
+
 		it("with no split, is refused and stores nothing", async () => {
 			const res = await place({
 				head: pr.head(),
@@ -415,6 +465,24 @@ describe("the reviewer's chapters writes", () => {
 		expect(moved.json()).toMatchObject({ code: "no-chapters" });
 		const removed = await remove({ head: pr.head() }, other.id);
 		expect(removed.statusCode, removed.body).toBe(404);
+		expect(await tip()).toBe(before);
+	});
+
+	it("after a Reset to preset moved the PR on, the old review refuses both writes as it refuses a mark, storing nothing", async () => {
+		const { second } = await setTwo();
+		const before = await tip();
+		// resetToPreset's flag (#resetAway) turns writes() to "old-review"
+		// after the session (and its chapters) were made.
+		vi.spyOn(await session(), "writes").mockReturnValue("old-review");
+		const moved = await place({
+			head: pr.head(),
+			moves: [{ chapter: second, files: [{ path: "a.txt", whole: true }] }],
+		});
+		expect(moved.statusCode, moved.body).toBe(409);
+		expect(moved.json()).toMatchObject({ code: "read-only" });
+		const removed = await remove({ head: pr.head() });
+		expect(removed.statusCode, removed.body).toBe(409);
+		expect(removed.json()).toMatchObject({ code: "read-only" });
 		expect(await tip()).toBe(before);
 	});
 

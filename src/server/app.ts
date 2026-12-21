@@ -1240,7 +1240,7 @@ export async function buildApp(
 			// no other key. Answers the split as the GET does.
 			review.post("/chapters/place", async (request) => {
 				const body = parsePlaceBody(request.body);
-				const chapters = chaptersOf(request);
+				const chapters = chaptersWritesOf(request);
 				await chapters.place(body, { kind: "human" });
 				return { split: await chapters.page() };
 			});
@@ -1248,7 +1248,7 @@ export async function buildApp(
 				const { head } = parseRemoveBody(request.body);
 				// A set with no chapters, no overview and no flow removes
 				// the split; one with none to remove is refused.
-				await chaptersOf(request).set(
+				await chaptersWritesOf(request).set(
 					{ head, overview: "", flow: [], chapters: [], replace: true },
 					{ kind: "human" },
 				);
@@ -2407,6 +2407,22 @@ function chaptersOf(request: FastifyRequest): ReviewChapters {
 	if (!chapters) {
 		throw new NoChaptersError(
 			"No chapters here: this review is as of a past moment, as someone else, or an earlier review",
+		);
+	}
+	return chapters;
+}
+
+/**
+ * The review's chapters for the reviewer's own writes: refused, as a mark
+ * is, once the review stopped taking writes after it opened (a Reset to
+ * preset moved the PR to a new review; `chapters` was made before).
+ */
+function chaptersWritesOf(request: FastifyRequest): ReviewChapters {
+	const chapters = chaptersOf(request);
+	if (sessionOf(request).writes() !== "on") {
+		throw new WriteRefusedError(
+			"This review is read-only now; reload",
+			"read-only",
 		);
 	}
 	return chapters;
