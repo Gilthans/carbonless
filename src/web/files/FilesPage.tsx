@@ -126,7 +126,7 @@ import {
 } from "./landing";
 import { setPicks, usePicks } from "./linePicks";
 import { NotInComparison } from "./NotInComparison";
-import { PatchsetGraph } from "./PatchsetGraph";
+import { PatchsetGraph, PatchsetGraphLoading } from "./PatchsetGraph";
 import { PresetStamp } from "./PresetStamp";
 import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
@@ -636,7 +636,13 @@ function useDiffThreads(
  */
 function FilesSkeleton() {
 	return (
-		<div data-testid="files-loading" aria-busy="true" className="space-y-3">
+		// A screen tall (as App's main while the PR loads, CAR-549): what is
+		// under the page waits below the fold, never jumps down (CAR-600).
+		<div
+			data-testid="files-loading"
+			aria-busy="true"
+			className="min-h-svh space-y-3"
+		>
 			<div className="flex min-h-10 items-center gap-3 border-b border-line py-2">
 				<Spinner label="Loading the diff" />
 				<SkeletonBar className="flex-1" />
@@ -647,6 +653,30 @@ function FilesSkeleton() {
 					aria-hidden
 					className="flex min-h-12 items-center rounded-lg border border-line bg-surface px-3"
 				>
+					<SkeletonBar className={w} />
+				</div>
+			))}
+		</div>
+	);
+}
+
+/**
+ * The files list's frame under the bar while the review's artifacts load
+ * (CAR-600): file cards' headers, a screen tall, never "no files".
+ */
+function FilesListLoading() {
+	return (
+		<div
+			data-testid="files-list-loading"
+			aria-busy="true"
+			className="mt-4 min-h-svh space-y-3"
+		>
+			{["w-1/2", "w-2/3", "w-2/5"].map((w, i) => (
+				<div
+					key={w}
+					className="flex min-h-12 items-center gap-3 rounded-lg border border-line bg-surface px-3"
+				>
+					{i === 0 && <Spinner label="Loading review artifacts" size={14} />}
 					<SkeletonBar className={w} />
 				</div>
 			))}
@@ -905,7 +935,8 @@ export function FilesPage() {
 		moveScroll.current = null;
 	}, []);
 	// The comparison (the graph's markers): which review to show.
-	const session = useQuery(sessionQuery).data;
+	const sessionRead = useQuery(sessionQuery);
+	const session = sessionRead.data;
 	const comparison = useComparison(session);
 	// Another comparison numbers its lines otherwise: a pick (and with it
 	// the address's line) doesn't carry over, nor a landing.
@@ -2555,7 +2586,9 @@ export function FilesPage() {
 									style={{ "--files-bar": `${barHeight}px` } as CSSProperties}
 								>
 									<h2 className="sr-only">Files changed</h2>
-									{/* The graph needs the session alone: it never waits for the diff. */}
+									{/* The graph needs the session alone: it never waits for the diff.
+									    Its frame holds its place until then (CAR-600). */}
+									{sessionRead.isPending && <PatchsetGraphLoading />}
 									{session &&
 										(session.preset ? (
 											// A preset's stamp beside the graph (CAR-334).
@@ -2763,15 +2796,21 @@ export function FilesPage() {
 													)}
 												</p>
 											)}
-											{data.files.length === 0 &&
-											gone.length === 0 &&
-											artFiles.length === 0 ? (
+											{!artifacts.answered ? (
+												// The artifacts come first in the list (and the tree): it
+												// waits for them, so they never push the files down, and
+												// never reads "no files" meanwhile (CAR-600).
+												<FilesListLoading />
+											) : data.files.length === 0 &&
+												gone.length === 0 &&
+												artFiles.length === 0 ? (
 												<>
 													<p className="mt-4 text-muted">
 														<SkullGlyph className="mr-1.5" />
 														This PR changes no files.
 													</p>
-													{notInComparison}
+													{/* Room for the placing spinner, laid over its gap. */}
+													<div className="mt-3">{notInComparison}</div>
 													<FilesVerdict
 														threads={allThreads}
 														settled={firstOpenSettled}
