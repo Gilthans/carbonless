@@ -21,7 +21,14 @@ import {
 	DotFillIcon,
 	ToolsIcon,
 } from "@primer/octicons-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import type { PageChapter, PlaceBody } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
@@ -174,16 +181,22 @@ function Picker(props: {
 	const [at, setAt] = useState<{ top: number; right: number } | null>(null);
 	const [last, setLast] = useState<string | null>(null);
 
-	// Under the button, its right edge on the button's.
-	useLayoutEffect(() => {
-		if (phone) return;
-		const r = props.anchor.current?.getBoundingClientRect();
-		if (!r) return;
+	// Under the button, its right edge on the button's. False once the
+	// button has left the viewport (or the page).
+	const place = useCallback(() => {
+		const button = props.anchor.current;
+		if (!button?.isConnected) return false;
+		const r = button.getBoundingClientRect();
+		if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
 		setAt({
 			top: r.bottom + 4,
 			right: Math.max(8, window.innerWidth - r.right),
 		});
-	}, [phone, props.anchor]);
+		return true;
+	}, [props.anchor]);
+	useLayoutEffect(() => {
+		if (!phone) place();
+	}, [phone, place]);
 
 	// Focus back on the button when it closes, however it closes.
 	useEffect(() => {
@@ -208,8 +221,10 @@ function Picker(props: {
 	}, [phone]);
 
 	// The popover closes on a press or focus outside it (but on the
-	// button, which toggles it), on Escape and on a scroll (it is fixed);
-	// the sheet is modal: its own Escape and backdrop.
+	// button, which toggles it), on Escape, and on a scroll that takes the
+	// button out of view; any other scroll (the page's own anchoring as a
+	// card's lines load above) keeps it under the button (it is fixed).
+	// The sheet is modal: its own Escape and backdrop.
 	useEffect(() => {
 		if (phone) return;
 		const outside = (event: Event) => {
@@ -225,7 +240,7 @@ function Picker(props: {
 		};
 		const onScroll = (event: Event) => {
 			if (dialog.current?.contains(event.target as Node | null)) return;
-			close.current();
+			if (!place()) close.current();
 		};
 		document.addEventListener("pointerdown", outside);
 		document.addEventListener("focusin", outside);
@@ -240,7 +255,7 @@ function Picker(props: {
 			document.removeEventListener("keydown", onEscape);
 			document.removeEventListener("scroll", onScroll, { capture: true });
 		};
-	}, [phone]);
+	}, [phone, place]);
 
 	const here = props.from.length === 1 ? props.from[0] : null;
 	const pick = (to: string) => {

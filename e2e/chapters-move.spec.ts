@@ -394,14 +394,54 @@ test("while the move is out the control spins and the list can't be picked again
 
 /**
  * Closes an open popover or sheet as the reviewer might while a write is
- * out. A scroll: the event the popover listens for (the fixture's page
- * may be too short to scroll); the phone's sheet is modal, a scroll
+ * out. A scroll: one that takes the button out of view (the fixture's
+ * page is lengthened so it can); the phone's sheet is modal, a scroll
  * doesn't close it.
  */
 async function closeBy(page: Page, how: "Escape" | "a scroll") {
 	if (how === "Escape") await page.keyboard.press("Escape");
-	else await page.evaluate(() => document.dispatchEvent(new Event("scroll")));
+	else await scrollAway(page);
 }
+
+/** Scrolls the page a few screens down, past every card (the page lengthened first). */
+async function scrollAway(page: Page) {
+	await page.evaluate(() => {
+		document.body.style.paddingBottom = `${innerHeight * 4}px`;
+		window.scrollTo(0, document.documentElement.scrollHeight);
+	});
+}
+
+test("the list stays open, under its button, through a scroll that keeps the button in view (the page's own anchoring as lines load), and closes once the button leaves the view", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.skip(
+		test.info().project.name === "phone",
+		"the phone's sheet is modal: a scroll doesn't close it",
+	);
+	const { open, id } = await setup({ page, pr, agentCrb });
+	await open(`chapter=${id("One")}`);
+	const a = card(page, id("One"), "src/a.ts");
+	const button = moveButton(a);
+	await button.click();
+	await expect(list(page)).toBeVisible();
+	// A scroll of a few pixels, as anchoring makes when lines load above.
+	await page.evaluate(() => {
+		document.body.style.paddingBottom = `${innerHeight * 4}px`;
+		window.scrollBy(0, 30);
+	});
+	await expect
+		.poll(async () => {
+			const b = await button.boundingBox();
+			const l = await list(page).boundingBox();
+			return b && l ? Math.round(l.y - (b.y + b.height)) : null;
+		})
+		.toBe(4);
+	await expect(list(page)).toBeVisible();
+	await scrollAway(page);
+	await expect(list(page)).toHaveCount(0);
+});
 
 for (const how of ["Escape", "a scroll"] as const) {
 	test(`the list closed by ${how} while the move is out: the control keeps its spinner and doesn't open again, one move goes out, then it lands with its Undo`, async ({
