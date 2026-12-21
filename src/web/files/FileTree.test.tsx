@@ -487,6 +487,84 @@ describe("FileTree", () => {
 		await userEvent.click(screen.getByRole("button", { name: /two\.ts/ }));
 		expect(onSelect).toHaveBeenCalledWith(1);
 	});
+
+	it("lists the since view's gone files in a section after the files: one deleted since as deleted, the base's muted and named so, each picked like any (CAR-565)", async () => {
+		const onSelect = vi.fn();
+		const deleted: FileView = {
+			...file(10, "src/old/extra.go", ["unreviewed"]),
+			status: "deleted",
+			additions: 0,
+			deletions: 2,
+		};
+		const base: FileView = {
+			...file(11, "kb/head.go", ["unreviewed"]),
+			status: "deleted",
+			additions: 0,
+			deletions: 1,
+		};
+		const { rerender } = render(
+			<FileTree
+				files={files}
+				unit="lines"
+				current={null}
+				onSelect={onSelect}
+				sinceLoading
+			/>,
+		);
+		// The answer on its way: a spinner over the tree, no section yet.
+		const tree = screen.getByTestId("file-tree");
+		expect(tree).toHaveAttribute("aria-busy", "true");
+		expect(
+			within(tree).getByRole("status", { name: "Computing what changed" }),
+		).toBeTruthy();
+		expect(screen.queryByTestId("tree-gone")).toBeNull();
+		rerender(
+			<FileTree
+				files={files}
+				unit="lines"
+				current={null}
+				onSelect={onSelect}
+				gone={{
+					files: [deleted, base],
+					from: 5,
+					base: (f) => f.index === 11,
+				}}
+			/>,
+		);
+		expect(screen.getByTestId("file-tree")).not.toHaveAttribute("aria-busy");
+		const section = screen.getByTestId("tree-gone");
+		expect(within(section).getByTestId("tree-gone-title")).toHaveTextContent(
+			"Gone since PS5",
+		);
+		// After the files' rows: the tree's last rows are the section's.
+		const names = (root: HTMLElement) =>
+			within(root)
+				.getAllByTestId("tree-name")
+				.map((n) => n.textContent);
+		const own = names(section);
+		expect(own).toContain("extra.go");
+		expect(own).toContain("head.go");
+		expect(names(screen.getByTestId("file-tree")).slice(-own.length)).toEqual(
+			own,
+		);
+		expect(names(screen.getByTestId("file-tree"))[0]).not.toBe(own[0]);
+		const extra = within(section).getByRole("button", { name: /extra\.go/ });
+		const kindOf = (row: HTMLElement) => within(row).getByTestId("change-kind");
+		expect(kindOf(extra)).toHaveAttribute("data-kind", "deleted");
+		expect(kindOf(extra)).toHaveAccessibleName("Deleted");
+		expect(kindOf(extra)).toHaveClass("text-bad");
+		expect(within(extra).getByTestId("change-count")).toHaveTextContent(
+			"+0 −2",
+		);
+		const head = within(section).getByRole("button", { name: /head\.go/ });
+		expect(kindOf(head)).toHaveAccessibleName("Deleted by the base");
+		expect(kindOf(head)).toHaveClass("text-muted");
+		expect(kindOf(head)).not.toHaveClass("text-bad");
+		// Unreviewed: its meter isn't full.
+		expect(numbers(extra)).not.toBe("done");
+		await userEvent.click(extra);
+		expect(onSelect).toHaveBeenCalledWith(10);
+	});
 });
 
 describe("tooltip paths", () => {

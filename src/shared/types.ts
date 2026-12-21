@@ -1350,6 +1350,22 @@ export interface RereviewAnswer {
 		 * compared patch set is the full diff's alone (CAR-444).
 		 */
 		fileLevelSince?: true;
+		/**
+		 * A file only the interdiff has (past the snapshot's files): how the
+		 * interdiff changes it, as a full diff's file says it (CAR-565: one
+		 * deleted since is listed as deleted). `base`: neither the compared
+		 * patch set's diff nor the snapshot's changes the path, so its change
+		 * is the base's (the old base's history was rewritten: a stacked
+		 * parent squashed or force-pushed), not the author's. Absent on the
+		 * snapshot's files and without an interdiff.
+		 */
+		gone?: {
+			status: FileStatus;
+			oldPath?: string;
+			additions: number;
+			deletions: number;
+			base?: true;
+		};
 	}[];
 	/** Files with a reworked or new cluster (or a conflict), and those clusters. */
 	toRead: {

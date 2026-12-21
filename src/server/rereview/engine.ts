@@ -807,6 +807,44 @@ function walkBack(
 }
 
 /**
+ * How the interdiff changes a file only it has (RereviewAnswer's `gone`,
+ * CAR-565): its status and line counts, as a full diff's file has them, so
+ * one deleted since is listed as deleted. `base` when the author changed
+ * the path at neither end (`authors`: both diffs' paths and old paths) and
+ * no cluster of it is gone: the interdiff shows a change of the base's,
+ * left in by a rewritten old base, not the author's (it stays to read, as
+ * such a change in a file of the snapshot does). None without the file in
+ * the interdiff.
+ */
+function goneOf(
+	interdiff: Interdiff,
+	path: string,
+	hasGone: boolean,
+	authors: ReadonlySet<string>,
+): RereviewAnswer["files"][number]["gone"] {
+	if (interdiff.status !== "available") return undefined;
+	const file = interdiff.files.find((f) => f.path === path);
+	if (!file) return undefined;
+	let additions = 0;
+	let deletions = 0;
+	for (const c of file.clusters) {
+		additions += c.newCount;
+		deletions += c.oldCount;
+	}
+	const base =
+		!hasGone &&
+		!authors.has(path) &&
+		(file.oldPath === undefined || !authors.has(file.oldPath));
+	return {
+		status: file.status,
+		...(file.oldPath !== undefined ? { oldPath: file.oldPath } : {}),
+		additions,
+		deletions,
+		...(base ? { base: true as const } : {}),
+	};
+}
+
+/**
  * The answer and the patch set start the traced landings give under the
  * marks as they stand now: carries by the pure rule, every cluster of
  * the target by kind, gone clusters under their file (or, for a file only
@@ -913,12 +951,23 @@ export function answerRereview(
 	for (const path of goneByPath.keys()) {
 		if (!listed.has(path) && !extra.includes(path)) extra.push(path);
 	}
+	// The paths the author changed at either end (either diff's file, by
+	// its path or a rename's old one): a file only the interdiff has that
+	// neither touches changed with the base alone (goneOf).
+	const authors = new Set<string>();
+	for (const f of [...ps.snapshot.files, ...target.files]) {
+		authors.add(f.path);
+		if (f.oldPath !== undefined) authors.add(f.oldPath);
+	}
 	extra.forEach((path, i) => {
+		const clusters = goneByPath.get(path) ?? [];
+		const gone = goneOf(interdiff, path, clusters.length > 0, authors);
 		files.push({
 			index: target.files.length + i,
 			path,
 			conflict: conflicted.has(path),
-			clusters: goneByPath.get(path) ?? [],
+			clusters,
+			...(gone ? { gone } : {}),
 		});
 	});
 	let toReadFiles = 0;

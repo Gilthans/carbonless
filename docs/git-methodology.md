@@ -60,6 +60,14 @@ history.
   removal (reverted, deleted) and absorbed when it shows nothing of it
   (its change is in the base now: a stacked parent landed, S8), which is
   neither shown nor counted.
+  A file only the interdiff has (everything of it undone, or deleted
+  since) is listed after the files, in the diff and in the tree's "Gone
+  since PSn" section, with its kind of change (deleted, say). When the
+  author changed its path at neither end (neither the patch set's diff nor
+  the head's has it), its change is the base's: a rewritten old base (a
+  stacked parent squashed or force-pushed) left it in `H1'`. It stays to
+  read, as such a change inside a file of the diff does, but its kind is
+  muted and named "by the base", never the author's (CAR-565).
   The commit count on the connector is the new head's first-parent commits
   since the old head, or since the merge base after a force-push. When no
   virtual rebase can be built (unrelated histories, a shallow clone), the

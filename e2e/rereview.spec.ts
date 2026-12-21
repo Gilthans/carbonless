@@ -12,6 +12,7 @@ import {
 	ignoreWhitespace,
 	marksReady,
 	openFiles,
+	pickInTree,
 	progress,
 	resetFile,
 	rowTop,
@@ -3924,6 +3925,97 @@ test("a file deleted since the last review keeps its header's ✓ and ⊘: ✓ m
 		fileActionButton(fileSection(page, "src/extra.ts"), "Undo cross-off"),
 	).toBeVisible(GIT_WAIT);
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "100");
+});
+
+test("a file deleted since the compared patch set is listed in the tree as deleted, after the files, and opens to its deletion; the full diff lists it nowhere (CAR-565)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// A review, a push and the engine's answer: past the default budget on a loaded machine.
+	test.slow();
+	const p = await pr(extraFixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	// PS1: core.ts reviewed, extra.ts left unread (the owner's case).
+	const review = fileActionButton(
+		fileSection(page, "src/core.ts"),
+		"Mark remaining reviewed",
+	);
+	await clicksReady(page, review);
+	await review.click();
+	await expect(
+		fileActionButton(fileSection(page, "src/core.ts"), "Unmark reviewed"),
+	).toBeVisible();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	p.moveHead({ message: "drop extra", files: {}, delete: ["src/extra.ts"] });
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	await toast(page).getByRole("button", { name: "View" }).click();
+	await expect(
+		node(page, "ps1").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	const extra = fileSection(page, "src/extra.ts");
+	await expect(extra).toHaveAttribute(
+		"data-gone-file",
+		"src/extra.ts",
+		GIT_WAIT,
+	);
+	// Its header says deleted, with its counts, as a full diff's does.
+	await expect(
+		extra.locator("header").getByTestId("change-kind"),
+	).toHaveAttribute("data-kind", "deleted");
+	await expect(extra.locator("header").getByTestId("change-count")).toHaveText(
+		"+0 −3",
+	);
+	// Its lines count to read: the deletion is new since PS1.
+	await expect(progress(page)).toContainText("0 / 3 lines reviewed");
+	await expect(toRead(page)).toHaveText(/3 to read/);
+	await withTree(page, async (tree) => {
+		const gone = tree.getByTestId("tree-gone");
+		await expect(gone.getByTestId("tree-gone-title")).toHaveText(
+			"Gone since PS1",
+		);
+		const row = gone.getByRole("button", { name: /extra\.ts/ });
+		await expect(row.getByTestId("change-kind")).toHaveAttribute(
+			"data-kind",
+			"deleted",
+		);
+		await expect(row.getByTestId("tree-eyes")).toHaveAttribute(
+			"data-eyes",
+			"read",
+		);
+		// After every file of the snapshot, the last row of the tree.
+		await expect(tree.getByTestId("tree-name").last()).toHaveText("extra.ts");
+	});
+	await expectNoPageOverflow(page);
+	// Picked in the tree: it opens to its deletion, markable.
+	await pickInTree(page, /extra\.ts/);
+	await expect(
+		extra.getByRole("button", { name: "Collapse file" }),
+	).toBeVisible();
+	await expect(
+		extra.getByTestId("diff-line").filter({ hasText: "extra 2" }),
+	).toBeVisible(GIT_WAIT);
+	const mark = fileActionButton(extra, "Mark remaining reviewed");
+	await clicksReady(page, mark);
+	await mark.click();
+	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
+	await expect(progress(page)).toContainText("3 / 3 lines reviewed");
+	await withTree(page, async (tree) => {
+		await expect(
+			tree.getByTestId("tree-gone").getByRole("button", { name: /extra\.ts/ }),
+		).toHaveAttribute("data-finished", "true");
+	});
+	// The full diff: no gone files, nothing listed after its files.
+	await baseOn(page, "branch", "[");
+	await expect(page.locator("[data-gone-file]")).toHaveCount(0);
+	await withTree(page, async (tree) => {
+		await expect(tree.getByTestId("tree-gone")).toHaveCount(0);
+		await expect(tree.getByRole("button", { name: /extra\.ts/ })).toHaveCount(
+			0,
+		);
+	});
 });
 
 test("a file undone since the last review shows no chip for a zero count: none for an unreviewed file's undone edit, and none once its gone work is marked (CAR-319)", async ({
