@@ -45,15 +45,18 @@ function shapeOf(note: SpawnNote): string {
 export function countSpawns(): {
 	shapes: string[];
 	calls: string[];
+	argv: string[][];
 	stop: () => void;
 } {
 	const shapes: string[] = [];
 	const calls: string[] = [];
+	const argv: string[][] = [];
 	const stop = onSpawn((note) => {
 		shapes.push(shapeOf(note));
 		calls.push(`${note.tool} ${note.args.join(" ")}`.slice(0, 300));
+		argv.push([note.tool, ...note.args]);
 	});
-	return { shapes, calls, stop };
+	return { shapes, calls, argv, stop };
 }
 
 /** Shapes counted: `{ "git rev-parse": 3, ... }`. */
@@ -212,6 +215,8 @@ export interface StepCount {
 	shapes: string[];
 	/** Each process's whole command line (cut at 300 characters). */
 	calls: string[];
+	/** Each process's tool and arguments, whole. */
+	argv: string[][];
 }
 
 /** A server (registry, app and Home) on the current XDG dirs. */
@@ -279,7 +284,12 @@ async function pageReads(
 			return out;
 		} finally {
 			await counter.stop();
-			steps.push({ step: name, shapes: counter.shapes, calls: counter.calls });
+			steps.push({
+				step: name,
+				shapes: counter.shapes,
+				calls: counter.calls,
+				argv: counter.argv,
+			});
 		}
 	};
 	const { id } = (await step("open (POST /api/reviews)", () =>
