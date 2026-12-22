@@ -42,8 +42,8 @@ existing patch set graph, comments on the image, and ticks it reviewed.
   design round.
 - **Per-region review units** (each changed area ticked separately). It
   builds on changed-pixels.
-- **Region comments** (drag a box on the image). See "Later: region
-  comments" for the format to leave room for.
+- **Region comments** (drag a box on the image): built later, in CAR-165.
+  See "Region comments".
 - **Git LFS images.** Until then, an LFS pointer shows as the small text
   file it is (today's behavior), with an LFS icon.
 - **Markdown and other renderers.** The seam must fit them. They aren't
@@ -74,7 +74,7 @@ A renderer is a module in `src/web/files/renderers/` with:
 | `Single` | one version of the file (one side of side-by-side, and the only view of an added or deleted file) |
 | `Compare` | two versions in one view (the unified view) |
 | `units` | how the reviewer ticks: `"lines"` (today's clusters, partial ticks, carries) or `"whole-file"` (one control that ticks every cluster of the file) |
-| `anchors` | comment anchors it offers: `"file"`, `"lines"`, later `"region"` |
+| `anchors` | comment anchors it offers: `"file"`, `"lines"`, `"region"` (an image's, CAR-165) |
 
 Resolution order for a file: the reviewer's override, then the first
 renderer that claims the file, then `text`. The text renderer wraps today's
@@ -262,9 +262,21 @@ image file has no line comments: for SVG in Image view, line threads show in
 Text view. Image view lists them under the file header, as binary files do
 today (`noLines`).
 
-### Later: region comments
+### Region comments
 
-Mockup section 4, built later. The design to leave room for:
+Mockup section 4, built in CAR-165 (2026-12): the toolbar's "Comment on
+a region" toggles draw mode; a drag on the image draws the box (Slider:
+the side under the press, left of the handle the before image; Fade: the
+more opaque side, after at 50%; side by side and single: the image
+dragged on), and the file comment's composer opens with it. Each thread's
+box shows numbered on its side (the file's thread list numbers it the
+same), its badge brings up the thread, and pointing at the thread lights
+the box. An Ask-agent question on a box carries it in its file anchor
+(`region`), and the agent is told what it frames. A box shows on the side showing the very commit it was drawn on, solid
+(in the since view a box drawn on the after image at PS1 is on the before
+image, PS1's); only when neither side shows that commit does it go on the
+side it was drawn on, dashed and flagged "may be outdated". The design it
+follows:
 
 - The reviewer drags a box on either side. On GitHub it's a file comment. The
   existing hidden marker (`src/server/marker.ts`) gains a field:
@@ -272,7 +284,13 @@ Mockup section 4, built later. The design to leave room for:
   image's own pixel coordinates.
 - crb draws the box on the image. File comments without a region attach to
   the whole image. A box drawn on an older version shows on the newer one at
-  the same coordinates, flagged as possibly outdated.
+  the same coordinates, flagged as possibly outdated (unless a side shows
+  that older version itself: there it is, solid).
+- Edge case: the since view's before image is the compared patch set's,
+  and a box drawn there names that patch set's head. When that patch set
+  was rebased and the base changed the image too, the image shown (its
+  rebased form) can differ from the head's: the box names the head, its
+  pixels those of the image shown. Rare; accepted.
 - The marker parser already skips unknown `key=value` words. Phase 1 adds a
   test that pins this down, so a later `region=` can't break older builds.
 

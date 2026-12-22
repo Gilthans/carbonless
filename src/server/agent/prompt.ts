@@ -5,6 +5,7 @@ import {
 	type AgentView,
 	SUGGEST_RESOLVE,
 } from "../../shared/agent.js";
+import type { ImageRegion } from "../../shared/imageRegion.js";
 import { openedOn } from "../../shared/rereview/openedOn.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
 
@@ -134,6 +135,8 @@ export interface GithubThreadFacts {
 	placement?: ThreadPlacement;
 	/** The code the thread was opened on, as diff text; null when unknown. */
 	code?: string | null;
+	/** A file comment on a box of an image (CAR-165): the box, from crb's marker. */
+	region?: ImageRegion;
 }
 
 /** A relative path inside a tree: no leading `/`, no `..` segment, no NUL. */

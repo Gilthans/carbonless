@@ -109,6 +109,11 @@ import {
 	type ImageState,
 	ViewBox,
 } from "./renderers/image/ImageView";
+import {
+	type ImageRegions,
+	numberRegions,
+	regionDraw,
+} from "./renderers/image/regions";
 import { keepPlace } from "./renderers/keepPlace";
 import type { ImageFile } from "./renderers/markdown/images";
 import {
@@ -342,7 +347,8 @@ function emptyTip(text: string) {
  * not.
  */
 function useFileComment(file: FileView, commit: string, readOnly = false) {
-	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+	const read = useQuery({ ...overviewQuery, enabled: false });
+	const overview = read.data;
 	const span: CodeSpan = { path: file.path, commit, subject: "file" };
 	const ok = overview
 		? commentAvailable(span, {
@@ -352,7 +358,7 @@ function useFileComment(file: FileView, commit: string, readOnly = false) {
 				readOnly,
 			})
 		: "Comment on file";
-	return { span, ok };
+	return { span, ok, loaded: overview !== undefined, failed: read.isError };
 }
 
 /**
@@ -1382,6 +1388,54 @@ export function FileDiff(props: {
 	const agentFileItems = useAgentComposers().filter(
 		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
 	);
+	// Region comments on an image (CAR-165): its file threads with a box,
+	// numbered by when they were made (the image's badges and the list's
+	// chips alike), the boxes being written, and the commit each side shows.
+	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
+	const regionCommits = {
+		old:
+			props.since !== undefined
+				? earlierHead
+				: (viewedSet?.mergeBase ?? session?.snapshotBase),
+		new: viewedSet?.head ?? (snapshotHead || undefined),
+	};
+	// The images the view shows (ImageParts): one for an added, deleted or
+	// unchanged-content file in the full diff, else both.
+	const regionShown: readonly ("old" | "new")[] =
+		props.since !== undefined
+			? ["old", "new"]
+			: file.status === "added" || file.sameBlob === true
+				? ["new"]
+				: file.status === "deleted"
+					? ["old"]
+					: ["old", "new"];
+	const regionThreads = numberRegions(
+		header.map((h) => h.thread),
+		{ commits: regionCommits, shown: regionShown },
+	);
+	const regionDrafts = [...shownFileItems, ...agentFileItems].flatMap((i) =>
+		i.span.region ? [i.span.region] : [],
+	);
+	const regions: ImageRegions | undefined = linesHidden
+		? {
+				threads: regionThreads,
+				drafts: regionDrafts,
+				// Asked on a box, still a conversation of its own: its box stays.
+				asked: (agentAll ?? []).flatMap((t) =>
+					!t.resolved &&
+					t.anchor.subject === "file" &&
+					t.anchor.path === file.path &&
+					t.anchor.region
+						? [{ id: t.id, region: t.anchor.region }]
+						: [],
+				),
+				commits: regionCommits,
+				draw: regionDraw(fileComment, (region) =>
+					openComposer({ ...fileComment.span, region }),
+				),
+			}
+		: undefined;
+	const regionOf = new Map(regionThreads.map((t) => [t.id, t]));
 	const agentComposers = agentFileItems.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
 			{agentFileItems.map((c) => (
@@ -1491,6 +1545,7 @@ export function FileDiff(props: {
 											key={h.thread.id || `#${i}`}
 											readId={props.threads?.readId ?? ""}
 											thread={h.thread}
+											region={regionOf.get(h.thread.id)}
 											unplaced={h.reason === "unplaced"}
 											notHere={
 												h.notHere && {
@@ -1856,6 +1911,7 @@ export function FileDiff(props: {
 								sideBySide={sideBySideOn}
 								view={viewSwitch(imageModes)}
 								onState={setImageState}
+								{...(regions ? { regions } : {})}
 							/>
 						}
 						below={body(true)}

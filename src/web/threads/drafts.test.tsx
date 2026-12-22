@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DraftStore, draftsFor, draftsKey, unsent, useDraft } from "./drafts";
+import { spanOfDraft, targetOf } from "./newThreads";
 
 const KEY = draftsKey({ owner: "o", repo: "r", number: 7 });
 
@@ -158,6 +159,37 @@ describe("drafts", () => {
 		const mixed = new DraftStore(() => storage);
 		mixed.bind(KEY);
 		expect(mixed.get()).toEqual([{ threadId: "T1", text: "ok" }]);
+	});
+
+	it("a file comment's image region survives a reload; a stored draft with a bad one is dropped (CAR-165)", () => {
+		const storage = memoryStorage();
+		const region = {
+			side: "old" as const,
+			commit: "c".repeat(40),
+			x: 1,
+			y: 2,
+			w: 3,
+			h: 4,
+		};
+		const span = {
+			path: "img/a.png",
+			commit: "d".repeat(40),
+			subject: "file" as const,
+			region,
+		};
+		const before = new DraftStore(() => storage);
+		before.bind(KEY);
+		before.setNew("c1", targetOf(span), "Here");
+		const after = new DraftStore(() => storage);
+		after.bind(KEY);
+		const [d] = after.get();
+		expect(d && spanOfDraft(d)).toEqual(span);
+		const stored = JSON.parse(storage.getItem(KEY) ?? "[]");
+		stored[0].create.region = { ...region, side: "middle" };
+		storage.setItem(KEY, JSON.stringify(stored));
+		const bad = new DraftStore(() => storage);
+		bad.bind(KEY);
+		expect(bad.get()).toEqual([]);
 	});
 
 	it("two tabs keep each other's drafts and never bring back a confirmed reply", () => {

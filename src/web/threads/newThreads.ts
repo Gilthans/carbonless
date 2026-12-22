@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { sameRegion } from "../../shared/imageRegion";
 import type { CodeSpan } from "../files/selectionActions";
 import type { Draft, NewTarget } from "./drafts";
 
@@ -127,7 +128,8 @@ export function sameSpan(a: CodeSpan, b: CodeSpan): boolean {
 		a.side === b.side &&
 		a.line === b.line &&
 		(a.startCol ?? null) === (b.startCol ?? null) &&
-		(a.endCol ?? null) === (b.endCol ?? null)
+		(a.endCol ?? null) === (b.endCol ?? null) &&
+		sameRegion(a.region, b.region)
 	);
 }
 
@@ -135,7 +137,13 @@ export function sameSpan(a: CodeSpan, b: CodeSpan): boolean {
 export function targetOf(span: CodeSpan, agentThread?: string): NewTarget {
 	const link = agentThread ? { agentThread } : {};
 	if (span.subject === "file") {
-		return { path: span.path, commit: span.commit, subject: "file", ...link };
+		return {
+			path: span.path,
+			commit: span.commit,
+			subject: "file",
+			...(span.region ? { region: span.region } : {}),
+			...link,
+		};
 	}
 	const cols =
 		span.startCol != null && span.endCol != null
@@ -163,6 +171,7 @@ export function spanOfDraft(d: Draft): CodeSpan | null {
 		path: c.path,
 		commit: c.commit,
 		subject: c.subject,
+		...(c.subject === "file" && c.region ? { region: c.region } : {}),
 		...(c.subject === "line"
 			? {
 					startSide: c.startSide,

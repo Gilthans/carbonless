@@ -1,9 +1,16 @@
+import {
+	type ImageRegion,
+	parseRegion,
+	regionText,
+} from "../shared/imageRegion.js";
 import type { CodeAnchor } from "../shared/types.js";
 
 /**
  * The hidden marker carbonless appends to a thread's opening comment on
  * GitHub: `<!-- crb:v1 id=<clientId> -->`, with a span `span=<startLine>:
- * <startCol>-<line>:<endCol>` (the lines posted). GitHub hides an HTML
+ * <startCol>-<line>:<endCol>` (the lines posted), or a file comment's
+ * image region `region=<old|new>@<commit>:<x>,<y>,<w>,<h>` (CAR-165,
+ * shared/imageRegion.ts). GitHub hides an HTML
  * comment when it renders the body; the source keeps it. It carries the
  * write's client id (a retry finds the comment by it) and the span's
  * columns, which GitHub has no field for. Server only: every body the
@@ -23,6 +30,8 @@ export interface Marker {
 	id: string;
 	/** The span; null without one, or one that doesn't parse. */
 	span: MarkerSpan | null;
+	/** An image region (a file comment's box); null without one, or one that doesn't parse. */
+	region: ImageRegion | null;
 }
 
 /** Client ids a marker can carry: no spaces, nothing that could end the comment. */
@@ -56,12 +65,17 @@ function trailing(
 const SPAN = /^(\d{1,9}):(\d{1,9})-(\d{1,9}):(\d{1,9})$/;
 
 /** The marker for a new thread's opener, to append to its body. */
-export function markerFor(clientId: string, span?: MarkerSpan | null): string {
+export function markerFor(
+	clientId: string,
+	span?: MarkerSpan | null,
+	region?: ImageRegion | null,
+): string {
 	if (!MARKER_ID.test(clientId)) throw new Error("Not a marker id");
 	const s = span
 		? ` span=${span.startLine}:${span.startCol}-${span.line}:${span.endCol}`
 		: "";
-	return `\n\n<!-- crb:v1 id=${clientId}${s} -->`;
+	const r = region ? ` region=${regionText(region)}` : "";
+	return `\n\n<!-- crb:v1 id=${clientId}${s}${r} -->`;
 }
 
 /**
@@ -74,6 +88,7 @@ function parsed(inner: string): Marker | null {
 	if (words[0] !== "v1") return null;
 	let id: string | null = null;
 	let span: MarkerSpan | null = null;
+	let region: ImageRegion | null = null;
 	for (const word of words.slice(1)) {
 		// The first "=" only: a value may hold more.
 		const at = word.indexOf("=");
@@ -81,6 +96,7 @@ function parsed(inner: string): Marker | null {
 		const key = word.slice(0, at);
 		const value = word.slice(at + 1);
 		if (key === "id" && MARKER_ID.test(value)) id = value;
+		if (key === "region") region = parseRegion(value);
 		if (key === "span") {
 			const s = SPAN.exec(value);
 			if (s) {
@@ -98,7 +114,7 @@ function parsed(inner: string): Marker | null {
 			}
 		}
 	}
-	return id === null ? null : { id, span };
+	return id === null ? null : { id, span, region };
 }
 
 /** Where carbonless's own trailing marker starts in `text`, and it parsed; null without one. */

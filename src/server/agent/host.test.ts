@@ -5209,6 +5209,39 @@ describe("authorOf", () => {
 });
 
 describe("threadFacts", () => {
+	it("a file comment on a box of an image tells the agent the box, after its conversation joined the thread too (CAR-165)", () => {
+		const region = {
+			side: "new" as const,
+			commit: "c".repeat(40),
+			x: 1,
+			y: 2,
+			w: 3,
+			h: 4,
+		};
+		const read = (more: object) =>
+			threadFacts(
+				{
+					thread: {
+						path: "img/a.png",
+						line: null,
+						commit: "c".repeat(40),
+						createdAt: "2026-11-02T00:00:00.000Z",
+						outdated: false,
+						resolved: false,
+						anchor: null,
+						code: null,
+						...more,
+					},
+					comments: [],
+					openerRestId: null,
+				},
+				"https://github.com/o/r/pull/1",
+				() => "other",
+			);
+		expect(read({ region }).region).toEqual(region);
+		expect(read({})).not.toHaveProperty("region");
+	});
+
 	it("is the thread's comments with roles, its span columns, a link to its first comment and its code as diff text", () => {
 		const facts = threadFacts(
 			{

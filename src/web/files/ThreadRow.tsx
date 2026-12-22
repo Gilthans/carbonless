@@ -5,7 +5,13 @@ import {
 	HistoryIcon,
 } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
-import { type CSSProperties, type ReactNode, useContext, useRef } from "react";
+import {
+	type CSSProperties,
+	type FocusEvent,
+	type ReactNode,
+	useContext,
+	useRef,
+} from "react";
 import type { SpanAgentThread } from "../../shared/agent";
 import type { ThreadPlacement } from "../../shared/rereview/placement";
 import type { DiffSide, ReviewThread } from "../../shared/types";
@@ -16,6 +22,7 @@ import { useLandWhere } from "../agent/pendingThread";
 import { useAgentPlacing } from "../agent/placeable";
 import { ThreadAgentContext, useThreadAgent } from "../agent/threadAgent";
 import { Badge, LabeledIcon } from "../overview/parts";
+import { Tooltip } from "../Tooltip";
 import { Conversation } from "../threads/Conversation";
 import { Avatar } from "../threads/people";
 import { ThreadStatus } from "../threads/ThreadStatus";
@@ -29,6 +36,12 @@ import {
 	throughLeft,
 	useGroupThrough,
 } from "./GroupBracket";
+import {
+	RegionIcon,
+	type RegionThread,
+	regionHighlight,
+	regionLabel,
+} from "./renderers/image/regions";
 import { StackControls } from "./stickyControls";
 import {
 	ChangedChip,
@@ -69,8 +82,14 @@ export function ThreadBlock(props: {
 	notHere?: NotHereAt;
 	/** Resolve was pressed on it (not Unresolve), from the button `from`. */
 	onResolved?: (thread: ReviewThread, from: Element) => void;
+	/**
+	 * A comment on a region of an image (CAR-165): its number, as the
+	 * image's badge shows it. Its chip marks it apart from whole-file
+	 * comments, and pointing at the card lights its box.
+	 */
+	region?: RegionThread | undefined;
 }) {
-	const { thread, onResolved } = props;
+	const { thread, onResolved, region } = props;
 	const { placements, moves } = usePlacementInfo();
 	const placement = placements?.get(thread.id);
 	const onToggle =
@@ -102,6 +121,19 @@ export function ThreadBlock(props: {
 				data-testid="files-thread"
 				aria-label={`${thread.resolved ? "Resolved" : "Unresolved"} thread by ${thread.author}`}
 				className="min-w-0 overflow-hidden rounded-lg border border-edge bg-surface"
+				{...(region
+					? {
+							"data-region": region.n,
+							onMouseEnter: () => regionHighlight.set(thread.id),
+							onMouseLeave: () => regionHighlight.clear(thread.id),
+							onFocus: () => regionHighlight.set(thread.id),
+							onBlur: (e: FocusEvent<HTMLElement>) => {
+								if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+									regionHighlight.clear(thread.id);
+								}
+							},
+						}
+					: {})}
 			>
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band px-2.5 py-1 text-xs text-muted">
 					{movable && (
@@ -138,6 +170,7 @@ export function ThreadBlock(props: {
 					>
 						{thread.resolved ? "Resolved" : "Unresolved"}
 					</span>
+					{region && <RegionChip region={region} />}
 					{props.unplaced &&
 						(props.notHere ? (
 							<NotHereNote
@@ -550,5 +583,26 @@ function AgentChanged(props: {
 			/>
 			{props.children}
 		</div>
+	);
+}
+
+/** A region thread's mark in the list: the box icon and its badge's number. */
+function RegionChip({ region }: { region: RegionThread }) {
+	const label = regionLabel(region);
+	return (
+		<Tooltip content={label} describe={false}>
+			{(trigger) => (
+				<span
+					{...trigger}
+					role="img"
+					aria-label={label}
+					data-testid="thread-region"
+					className="flex items-center gap-1 rounded font-semibold text-ink-soft tabular-nums"
+				>
+					<RegionIcon className="text-warn" />
+					{region.n}
+				</span>
+			)}
+		</Tooltip>
 	);
 }

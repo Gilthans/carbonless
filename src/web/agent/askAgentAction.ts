@@ -137,7 +137,12 @@ export function useAgentComposers(): readonly AgentComposerItem[] {
 /** The span as the server stores it; null when a line span lacks its ends. */
 export function anchorOf(span: CodeSpan): AgentSpanAnchor | null {
 	if (span.subject === "file") {
-		return { subject: "file", path: span.path, commit: span.commit };
+		return {
+			subject: "file",
+			path: span.path,
+			commit: span.commit,
+			...(span.region ? { region: span.region } : {}),
+		};
 	}
 	const { side, line } = span;
 	if (side === undefined || line === undefined) return null;
@@ -158,7 +163,12 @@ export function anchorOf(span: CodeSpan): AgentSpanAnchor | null {
 /** A stored anchor as a span (to place and quote a thread). */
 export function spanOfAnchor(anchor: AgentSpanAnchor): CodeSpan {
 	if (anchor.subject === "file") {
-		return { path: anchor.path, commit: anchor.commit, subject: "file" };
+		return {
+			path: anchor.path,
+			commit: anchor.commit,
+			subject: "file",
+			...(anchor.region ? { region: anchor.region } : {}),
+		};
 	}
 	if (anchor.subject === "thread") {
 		// The span GitHub gave the thread; without lines, its file.
