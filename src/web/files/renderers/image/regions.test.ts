@@ -6,6 +6,7 @@ import {
 	numberRegions,
 	placeRegion,
 	regionDraw,
+	regionLabel,
 } from "./regions";
 import { stageGeometry } from "./stage";
 
@@ -218,6 +219,21 @@ describe("region boxes on the stage (CAR-165)", () => {
 		});
 	});
 
+	it("a thread's labels name the image its box is on: a since-view box drawn on the after image at PS1 reads 'on the before image'", () => {
+		const [t] = numberRegions([thread("t", "1", { commit: OLD })], {
+			commits: { old: OLD, new: OID },
+			shown: ["old", "new"],
+		});
+		expect(t?.shownOn).toBe("old");
+		expect(t && regionLabel(t)).toBe("Region 1 on the before image");
+		// Neither side its commit: its own side.
+		const [u] = numberRegions([thread("u", "1", { commit: THIRD })], {
+			commits: { old: OLD, new: OID },
+			shown: ["old", "new"],
+		});
+		expect(u && regionLabel(u)).toBe("Region 1 on the after image");
+	});
+
 	it("draw mode's start: only when a comment can be made; while that is read, it says so, never a reason that isn't one", () => {
 		const start = () => {};
 		expect(regionDraw({ ok: true, loaded: true }, start)).toBe(start);
@@ -227,5 +243,9 @@ describe("region boxes on the stage (CAR-165)", () => {
 		expect(regionDraw({ ok: "Writing is off", loaded: true }, start)).toBe(
 			"Writing is off",
 		);
+		// The read failed: never "Loading…".
+		expect(
+			regionDraw({ ok: "Comment on file", loaded: false, failed: true }, start),
+		).toBe("The PR didn't load: refresh to comment");
 	});
 });

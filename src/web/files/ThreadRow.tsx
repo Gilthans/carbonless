@@ -40,6 +40,7 @@ import {
 	RegionIcon,
 	type RegionThread,
 	regionHighlight,
+	regionLabel,
 } from "./renderers/image/regions";
 import { StackControls } from "./stickyControls";
 import {
@@ -587,17 +588,14 @@ function AgentChanged(props: {
 
 /** A region thread's mark in the list: the box icon and its badge's number. */
 function RegionChip({ region }: { region: RegionThread }) {
-	const side = region.region.side === "old" ? "before" : "after";
+	const label = regionLabel(region);
 	return (
-		<Tooltip
-			content={`Region ${region.n} on the ${side} image`}
-			describe={false}
-		>
+		<Tooltip content={label} describe={false}>
 			{(trigger) => (
 				<span
 					{...trigger}
 					role="img"
-					aria-label={`Region ${region.n} on the ${side} image`}
+					aria-label={label}
 					data-testid="thread-region"
 					className="flex items-center gap-1 rounded font-semibold text-ink-soft tabular-nums"
 				>

@@ -347,7 +347,8 @@ function emptyTip(text: string) {
  * not.
  */
 function useFileComment(file: FileView, commit: string, readOnly = false) {
-	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+	const read = useQuery({ ...overviewQuery, enabled: false });
+	const overview = read.data;
 	const span: CodeSpan = { path: file.path, commit, subject: "file" };
 	const ok = overview
 		? commentAvailable(span, {
@@ -357,7 +358,7 @@ function useFileComment(file: FileView, commit: string, readOnly = false) {
 				readOnly,
 			})
 		: "Comment on file";
-	return { span, ok, loaded: overview !== undefined };
+	return { span, ok, loaded: overview !== undefined, failed: read.isError };
 }
 
 /**
@@ -1390,11 +1391,31 @@ export function FileDiff(props: {
 	// Region comments on an image (CAR-165): its file threads with a box,
 	// numbered by when they were made (the image's badges and the list's
 	// chips alike), the boxes being written, and the commit each side shows.
-	const regionThreads = numberRegions(header.map((h) => h.thread));
+	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
+	const regionCommits = {
+		old:
+			props.since !== undefined
+				? earlierHead
+				: (viewedSet?.mergeBase ?? session?.snapshotBase),
+		new: viewedSet?.head ?? (snapshotHead || undefined),
+	};
+	// The images the view shows (ImageParts): one for an added, deleted or
+	// unchanged-content file in the full diff, else both.
+	const regionShown: readonly ("old" | "new")[] =
+		props.since !== undefined
+			? ["old", "new"]
+			: file.status === "added" || file.sameBlob === true
+				? ["new"]
+				: file.status === "deleted"
+					? ["old"]
+					: ["old", "new"];
+	const regionThreads = numberRegions(
+		header.map((h) => h.thread),
+		{ commits: regionCommits, shown: regionShown },
+	);
 	const regionDrafts = [...shownFileItems, ...agentFileItems].flatMap((i) =>
 		i.span.region ? [i.span.region] : [],
 	);
-	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
 	const regions: ImageRegions | undefined = linesHidden
 		? {
 				threads: regionThreads,
@@ -1408,13 +1429,7 @@ export function FileDiff(props: {
 						? [{ id: t.id, region: t.anchor.region }]
 						: [],
 				),
-				commits: {
-					old:
-						props.since !== undefined
-							? earlierHead
-							: (viewedSet?.mergeBase ?? session?.snapshotBase),
-					new: viewedSet?.head ?? (snapshotHead || undefined),
-				},
+				commits: regionCommits,
 				draw: regionDraw(fileComment, (region) =>
 					openComposer({ ...fileComment.span, region }),
 				),

@@ -11,11 +11,11 @@ import { dimsText, ImageSingle, type Tone } from "./ImageSingle";
 import { type DimsSide, ImageToolbar } from "./ImageToolbar";
 import type { ImageRegions } from "./regions";
 
-const BOTH = ["old", "new"] as const;
-
 import { bytesPair, formatBytes } from "./stage";
 import { type ImageSide, useImageSide } from "./useImageSide";
 
+/** Side by side: both images, so a box can go to either (placeRegion). */
+const BOTH = ["old", "new"] as const;
 /**
  * The image renderer's view (spec "Unified view", "Side-by-side view",
  * "Edge cases"): its parts (ImageParts) in a ViewBox over `below`,

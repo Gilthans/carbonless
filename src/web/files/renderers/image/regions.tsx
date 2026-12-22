@@ -41,6 +41,8 @@ export interface RegionThread {
 	n: number;
 	region: ImageRegion;
 	resolved: boolean;
+	/** The image its box is on in this view (placeRegion): what its labels name. */
+	shownOn: RegionSide;
 }
 
 /** One box as drawn on a side's image: clamped to it. */
@@ -215,7 +217,7 @@ export function RegionLayer(props: {
 				const on = t !== undefined && t.id === highlight;
 				const tone =
 					b.kind === "agent"
-						? "outline-agent"
+						? "outline-agent-ink"
 						: !t
 							? "outline-accent"
 							: t.resolved
@@ -261,7 +263,7 @@ function RegionBadge(props: {
 	drawing: boolean;
 }) {
 	const { thread } = props;
-	const tip = `Region ${thread.n} on the ${sideName(props.side)} image${
+	const tip = `${regionLabel({ n: thread.n, shownOn: props.side })}${
 		props.outdated ? " · may be outdated" : ""
 	}`;
 	return (
@@ -422,6 +424,7 @@ export function numberRegions(
 		createdAt: string;
 		resolved: boolean;
 	}[],
+	view?: { commits: ImageRegions["commits"]; shown: readonly RegionSide[] },
 ): RegionThread[] {
 	return threads
 		.filter((t) => t.subject === "file" && t.region !== undefined)
@@ -429,23 +432,35 @@ export function numberRegions(
 			(a, b) =>
 				a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
 		)
-		.map((t, i) => ({
-			id: t.id,
-			n: i + 1,
-			region: t.region as ImageRegion,
-			resolved: t.resolved,
-		}));
+		.map((t, i) => {
+			const region = t.region as ImageRegion;
+			const at = view && placeRegion(region, view.commits, view.shown);
+			return {
+				id: t.id,
+				n: i + 1,
+				region,
+				resolved: t.resolved,
+				shownOn: at?.side ?? region.side,
+			};
+		});
+}
+
+/** "Region 2 on the before image": the image its box is on (placeRegion), as its badge and list chip both say. */
+export function regionLabel(t: Pick<RegionThread, "n" | "shownOn">): string {
+	return `Region ${t.n} on the ${sideName(t.shownOn)} image`;
 }
 
 /**
  * Draw mode's start for the file comment's state (FileDiff useFileComment):
- * `start` when a comment can be made; else why not, and while that is
- * still being read, that it is (never a reason that isn't one).
+ * `start` when a comment can be made; else why not; while that is still
+ * being read, that it is; and when the read failed, that it did (never a
+ * reason that isn't one, nor loading for an error).
  */
 export function regionDraw(
-	comment: { ok: true | string; loaded: boolean },
+	comment: { ok: true | string; loaded: boolean; failed?: boolean },
 	start: (region: ImageRegion) => void,
 ): ImageRegions["draw"] {
 	if (comment.ok === true) return start;
-	return comment.loaded ? comment.ok : "Loading…";
+	if (comment.loaded) return comment.ok;
+	return comment.failed ? "The PR didn't load: refresh to comment" : "Loading…";
 }
