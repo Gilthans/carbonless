@@ -33,7 +33,7 @@ import {
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
-import { regionWords } from "../../shared/imageRegion.js";
+import { type ImageRegion, regionWords } from "../../shared/imageRegion.js";
 import { fileLayout, type LayoutEdit } from "../../shared/layout.js";
 import {
 	all,
@@ -3113,7 +3113,7 @@ async function sessionSpanTurn(
 		unmarkedNotice(view),
 		// Asked on a box drawn on an image (CAR-165): what it frames.
 		a.subject === "file" && a.region
-			? `The question is about a region of ${a.path}: ${regionWords(a.region)} (\`anchor.region\`, in the image's own pixels).`
+			? regionNotice(a.path, a.region)
 			: undefined,
 		sinceNotice,
 		thread.orphaned
@@ -3235,6 +3235,8 @@ async function sessionThreadTurn(
 		gone
 			? `The GitHub thread (${anchor.path}) is gone: it is no longer listed on GitHub.`
 			: undefined,
+		// A comment on a box of an image (CAR-165): what it frames.
+		github?.region ? regionNotice(anchor.path, github.region) : undefined,
 		checked
 			? `carbonless couldn't check GitHub for the PR's newest head (${checked}): \`current\` is the head as last read.`
 			: undefined,
@@ -3489,6 +3491,11 @@ export function fileClusters(f: FileView): FileClustersOut | null {
 }
 
 /** The notices that are set, one per line; undefined when none is. */
+/** What a question on a box of an image is about (CAR-165). */
+function regionNotice(path: string, region: ImageRegion): string {
+	return `The question is about a region of ${path}: ${regionWords(region)} (in the image's own pixels).`;
+}
+
 function joinNotices(parts: (string | undefined)[]): string | undefined {
 	return parts.filter(Boolean).join("\n") || undefined;
 }
@@ -3749,6 +3756,7 @@ export interface AgentThreadRead {
 		| "resolved"
 		| "anchor"
 		| "code"
+		| "region"
 	>;
 	comments: Pick<ThreadComment, "author" | "publishedAt" | "body">[];
 	/** The opening comment's REST id (its `#discussion_r` link); null when GitHub gave none. */
@@ -3809,6 +3817,7 @@ export function threadFacts(
 			body: stripMarker(c.body),
 		})),
 		...(placement ? { placement } : {}),
+		...(t.region ? { region: t.region } : {}),
 		code: windowText(t.code),
 	};
 }

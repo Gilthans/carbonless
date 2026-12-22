@@ -109,7 +109,11 @@ import {
 	type ImageState,
 	ViewBox,
 } from "./renderers/image/ImageView";
-import { type ImageRegions, numberRegions } from "./renderers/image/regions";
+import {
+	type ImageRegions,
+	numberRegions,
+	regionDraw,
+} from "./renderers/image/regions";
 import { keepPlace } from "./renderers/keepPlace";
 import type { ImageFile } from "./renderers/markdown/images";
 import {
@@ -353,7 +357,7 @@ function useFileComment(file: FileView, commit: string, readOnly = false) {
 				readOnly,
 			})
 		: "Comment on file";
-	return { span, ok };
+	return { span, ok, loaded: overview !== undefined };
 }
 
 /**
@@ -1395,6 +1399,15 @@ export function FileDiff(props: {
 		? {
 				threads: regionThreads,
 				drafts: regionDrafts,
+				// Asked on a box, still a conversation of its own: its box stays.
+				asked: (agentAll ?? []).flatMap((t) =>
+					!t.resolved &&
+					t.anchor.subject === "file" &&
+					t.anchor.path === file.path &&
+					t.anchor.region
+						? [{ id: t.id, region: t.anchor.region }]
+						: [],
+				),
 				commits: {
 					old:
 						props.since !== undefined
@@ -1402,10 +1415,9 @@ export function FileDiff(props: {
 							: (viewedSet?.mergeBase ?? session?.snapshotBase),
 					new: viewedSet?.head ?? (snapshotHead || undefined),
 				},
-				draw:
-					fileComment.ok === true
-						? (region) => openComposer({ ...fileComment.span, region })
-						: fileComment.ok,
+				draw: regionDraw(fileComment, (region) =>
+					openComposer({ ...fileComment.span, region }),
+				),
 			}
 		: undefined;
 	const regionOf = new Map(regionThreads.map((t) => [t.id, t]));

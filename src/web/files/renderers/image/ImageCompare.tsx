@@ -7,6 +7,8 @@ import type { ImageSide } from "./useImageSide";
 
 export type CompareMode = "slider" | "fade";
 
+const BOTH: readonly RegionSide[] = ["old", "new"];
+
 /**
  * Both versions on one stage (the unified view). Slider: after underneath,
  * before on top, each clipped at the handle; a range stretched over the
@@ -40,8 +42,8 @@ export function ImageCompare(props: {
 	const sized = geometry?.sized === true;
 	const sizeOf = (s: ImageSide): Size | undefined =>
 		sized && s.size && s.size.w > 0 && s.size.h > 0 ? s.size : undefined;
-	const oldBoxes = boxesOn(regions, "old", sizeOf(before));
-	const newBoxes = boxesOn(regions, "new", sizeOf(after));
+	const oldBoxes = boxesOn(regions, "old", sizeOf(before), BOTH);
+	const newBoxes = boxesOn(regions, "new", sizeOf(after), BOTH);
 	// Fade: the more opaque side's boxes (after at 50%).
 	const fadeSide: RegionSide = fade < 50 ? "old" : "new";
 	const beforeClip = { clipPath: `inset(0 ${100 - split}% 0 0)` };
@@ -163,6 +165,7 @@ export function ImageCompare(props: {
 						boxes={oldBoxes}
 						geometry={geometry}
 						side="old"
+						drawing={props.drawing}
 						{...(slider ? { style: beforeClip } : {})}
 					/>
 				)}
@@ -171,6 +174,7 @@ export function ImageCompare(props: {
 						boxes={newBoxes}
 						geometry={geometry}
 						side="new"
+						drawing={props.drawing}
 						{...(slider ? { style: afterClip } : {})}
 					/>
 				)}

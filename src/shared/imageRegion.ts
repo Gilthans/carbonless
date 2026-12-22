@@ -1,5 +1,5 @@
 /**
- * A region of an image (CAR-165, spec "Later: region comments"): a box the
+ * A region of an image (CAR-165, spec "Region comments"): a box the
  * reviewer drew on one side of an image file, in that image's own pixels.
  * On GitHub it is a file comment; carbonless's hidden marker carries the
  * box as `region=<old|new>@<commit>:<x>,<y>,<w>,<h>` (server marker.ts),

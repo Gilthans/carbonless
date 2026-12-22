@@ -10,6 +10,9 @@ import { ImageCompare } from "./ImageCompare";
 import { dimsText, ImageSingle, type Tone } from "./ImageSingle";
 import { type DimsSide, ImageToolbar } from "./ImageToolbar";
 import type { ImageRegions } from "./regions";
+
+const BOTH = ["old", "new"] as const;
+
 import { bytesPair, formatBytes } from "./stage";
 import { type ImageSide, useImageSide } from "./useImageSide";
 
@@ -301,6 +304,7 @@ export function ImageParts(
 							caption={caption("before", shownBefore, oldBytes)}
 							actual={actual}
 							regionSide="old"
+							regionSides={BOTH}
 							{...regionProps}
 						/>
 						<ImageSingle
@@ -310,6 +314,7 @@ export function ImageParts(
 							caption={caption("after", shownAfter, file.newSize)}
 							actual={actual}
 							regionSide="new"
+							regionSides={BOTH}
 							{...regionProps}
 						/>
 					</div>

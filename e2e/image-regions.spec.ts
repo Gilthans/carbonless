@@ -18,7 +18,7 @@ import { expect, type Pr, reloadClosed, test } from "./fixtures";
 import { BLUE, GREEN, png, RED } from "./images";
 
 /*
- * Region comments on an image (CAR-165, spec "Later: region comments"):
+ * Region comments on an image (CAR-165, spec "Region comments"):
  * draw mode drags a box on one side of the image; it posts as a GitHub
  * file comment whose hidden marker carries the box; crb draws each
  * thread's box again, numbered, on the side it was drawn on, dashed when
@@ -55,7 +55,9 @@ async function drag(
 	from: [number, number],
 	to: [number, number],
 ) {
-	await stage.scrollIntoViewIfNeeded();
+	// Centred: clear of the sticky bars over the top of the page (a phone's
+	// stack is taller than a small image's top rows).
+	await stage.evaluate((n) => n.scrollIntoView({ block: "center" }));
 	const box = await stage.boundingBox();
 	if (!box) throw new Error("no stage");
 	const at = ([x, y]: [number, number]) =>
@@ -172,7 +174,7 @@ test("draw a box on the after side, comment, and it posts a file comment whose m
 	await expectNoPageOverflow(page);
 });
 
-test("cancel removes the box being written; a tap in draw mode draws none", async ({
+test("cancel removes the box being written; a tap in draw mode draws none, a thin drag a thin box", async ({
 	page,
 	pr,
 	startCrb,
@@ -198,9 +200,15 @@ test("cancel removes the box being written; a tap in draw mode draws none", asyn
 	await composer.getByRole("button", { name: "Cancel" }).click();
 	await expect(section.getByTestId("new-thread")).toHaveCount(0);
 	await expect(section.getByTestId("image-region-draft")).toHaveCount(0);
+	// A thin drag (along a row) is a box all the same, a pixel high.
+	await drawButton(section).click();
+	await drag(page, stageOf(section), [0.05, 0.5], [0.35, 0.5]);
+	await expect(section.getByTestId("new-thread")).toContainText(
+		"region 60×1, before",
+	);
 });
 
-test("seeded region threads: each on its side, side by side too; one from an older commit dashed and flagged; a forged region stays a plain file comment", async ({
+test("seeded region threads: each on the side showing its commit, else its own, dashed; side by side too; a forged region stays a plain file comment; in draw mode a badge lets a drag start", async ({
 	page,
 	pr,
 	startCrb,
@@ -218,6 +226,9 @@ test("seeded region threads: each on its side, side by side too; one from an old
 			// Forged: not a region (no commit), and one wholly off the image.
 			regionThread("Forged", "new@HEAD:1,2,3,4", head),
 			regionThread("Off it", `new@${head}:900,900,10,10`, head),
+			// Drawn on the before image at the head (the since view's before
+			// side then): the after side shows that commit now.
+			regionThread("Old at head", `old@${head}:150,60,20,20`, head),
 		];
 	});
 	const s = await startCrb();
@@ -227,10 +238,25 @@ test("seeded region threads: each on its side, side by side too; one from an old
 		section.locator(
 			`[data-testid="image-regions"][data-side="${side}"] [data-testid="image-region"]`,
 		);
-	await expect(on("new")).toHaveCount(1);
+	const numbered = (n: number) =>
+		section.locator('[data-testid="image-region"]', {
+			has: page.getByRole("button", {
+				name: new RegExp(`^Region comment ${n}\\b`),
+			}),
+		});
+	await expect(on("new")).toHaveCount(2);
 	await expect(on("old")).toHaveCount(1);
-	expect(await placeOf(on("new"))).toEqual([10, 10, 20, 20]);
+	expect(await placeOf(numbered(1))).toEqual([10, 10, 20, 20]);
 	expect(await placeOf(on("old"))).toEqual([50, 50, 25, 25]);
+	// The box drawn on the head's before image is on the image showing the
+	// head now, the after one, solid.
+	await expect(
+		on("new").filter({
+			has: page.getByRole("button", { name: "Region comment 4" }),
+		}),
+	).toHaveCount(1);
+	await expect(numbered(4)).not.toHaveAttribute("data-outdated", "true");
+	expect(await placeOf(numbered(4))).toEqual([75, 60, 10, 20]);
 	// The base isn't that commit: may be outdated.
 	await expect(on("old")).toHaveAttribute("data-outdated", "true");
 	await expect(
@@ -238,16 +264,16 @@ test("seeded region threads: each on its side, side by side too; one from an old
 			name: "Region comment 2, may be outdated",
 		}),
 	).toBeVisible();
-	await expect(on("new")).not.toHaveAttribute("data-outdated", "true");
+	await expect(numbered(1)).not.toHaveAttribute("data-outdated", "true");
 	// Every thread is still listed: the forged and the off-image ones as
 	// plain file comments, numbered or not.
 	await section
-		.getByRole("button", { name: /^4 comments on this file/ })
+		.getByRole("button", { name: /^5 comments on this file/ })
 		.click();
 	const threads = section
 		.getByTestId("file-threads")
 		.getByTestId("files-thread");
-	await expect(threads).toHaveCount(4);
+	await expect(threads).toHaveCount(5);
 	await expect(
 		threads.filter({ hasText: "Forged" }).getByTestId("thread-region"),
 	).toHaveCount(0);
@@ -257,21 +283,22 @@ test("seeded region threads: each on its side, side by side too; one from an old
 
 	// Fade: the more opaque side's boxes only (after at 50%).
 	await section.getByRole("button", { name: "Fade", exact: true }).click();
-	await expect(on("new")).toHaveCount(1);
+	await expect(on("new")).toHaveCount(2);
 	await expect(on("old")).toHaveCount(0);
 
 	// Side by side: each image its own.
 	await sideBySide(page, true);
 	const pair = section.getByTestId("image-side-by-side");
 	await expect(pair).toBeVisible();
-	await expect(on("new")).toHaveCount(1);
+	await expect(on("new")).toHaveCount(2);
 	await expect(on("old")).toHaveCount(1);
-	expect(await placeOf(on("new"))).toEqual([10, 10, 20, 20]);
-	// Drawn on the before image of the pair.
+	expect(await placeOf(numbered(1))).toEqual([10, 10, 20, 20]);
+	// Draw mode: a drag that starts on a box's badge draws (on the after
+	// image of the pair), never opens the badge's thread.
 	await drawButton(section).click();
-	await drag(page, stageOf(section).first(), [0.1, 0.1], [0.3, 0.3]);
+	await drag(page, stageOf(section).nth(1), [0.12, 0.15], [0.5, 0.6]);
 	await expect(section.getByTestId("new-thread")).toContainText(
-		"region 40×20, before",
+		"region 76×45, after",
 	);
 	if (isMobile) {
 		for (const badge of await section.getByTestId("image-region-badge").all()) {
@@ -282,7 +309,7 @@ test("seeded region threads: each on its side, side by side too; one from an old
 	await expectNoPageOverflow(page);
 });
 
-test("the since view draws and shows region boxes too: a box drawn there posts on the head", async ({
+test("the since view draws and shows region boxes too: a box drawn at PS1 is on its before image, solid; boxes drawn there post on the head and on PS1", async ({
 	page,
 	pr,
 	startCrb,
@@ -330,11 +357,14 @@ test("the since view draws and shows region boxes too: a box drawn there posts o
 	}
 	await expect(stageOf(section).first()).toBeVisible();
 	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0);
-	// PS1's box: on the after image (PS2's), drawn on PS1: may be outdated.
-	const box = section.locator(
-		'[data-testid="image-regions"][data-side="new"] [data-testid="image-region"]',
-	);
-	await expect(box).toHaveAttribute("data-outdated", "true");
+	// PS1's box, drawn on its after image: on the before image, PS1's, solid.
+	const on = (side: string) =>
+		section.locator(
+			`[data-testid="image-regions"][data-side="${side}"] [data-testid="image-region"]`,
+		);
+	await expect(on("old")).toHaveCount(1);
+	await expect(on("new")).toHaveCount(0);
+	await expect(on("old")).not.toHaveAttribute("data-outdated", "true");
 	await drawButton(section).click();
 	await drag(page, stageOf(section), [0.6, 0.5], [0.9, 0.9]);
 	const composer = section.getByTestId("new-thread");
@@ -349,4 +379,140 @@ test("the since view draws and shows region boxes too: a box drawn there posts o
 			),
 		),
 	);
+	// The before image, PS1's: the box names PS1's head.
+	await drawButton(section).click();
+	await drag(page, stageOf(section), [0.1, 0.1], [0.3, 0.3]);
+	const before = section.getByTestId("new-thread");
+	await expect(before).toContainText("region 40×20, before");
+	await before.getByRole("textbox", { name: "Comment" }).fill("Before");
+	await before.getByRole("button", { name: "Comment" }).click();
+	await expect(section.getByTestId("new-thread")).toHaveCount(0);
+	expect(stored(p).map((t) => t.body)).toContainEqual(
+		expect.stringMatching(
+			new RegExp(
+				`^Before\\n\\n<!-- crb:v1 id=\\S+ region=old@${ps1}:20,10,40,20 -->$`,
+			),
+		),
+	);
+	await expect(on("old")).toHaveCount(2);
+});
+
+/** A one-finger swipe on the page from `from` to `to` (CSS px), as a phone sends it. */
+async function swipe(page: Page, from: [number, number], to: [number, number]) {
+	const cdp = await page.context().newCDPSession(page);
+	const steps = 12;
+	await cdp.send("Input.dispatchTouchEvent", {
+		type: "touchStart",
+		touchPoints: [{ x: from[0], y: from[1] }],
+	});
+	for (let i = 1; i <= steps; i++) {
+		await cdp.send("Input.dispatchTouchEvent", {
+			type: "touchMove",
+			touchPoints: [
+				{
+					x: from[0] + ((to[0] - from[0]) * i) / steps,
+					y: from[1] + ((to[1] - from[1]) * i) / steps,
+				},
+			],
+		});
+	}
+	await cdp.send("Input.dispatchTouchEvent", {
+		type: "touchEnd",
+		touchPoints: [],
+	});
+	await cdp.detach();
+}
+
+test("on a phone, a finger pans the page over the image, and in draw mode draws a box there instead", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "touch: the phone's");
+	await pr(changed);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	// Room to pan either way, wherever the image sits.
+	await page.evaluate(() => {
+		document.body.style.paddingBottom = "3000px";
+	});
+	const stage = stageOf(section);
+	await stage.evaluate((n) => n.scrollIntoView({ block: "center" }));
+	const box = await stage.boundingBox();
+	if (!box) throw new Error("no stage");
+	const top = () =>
+		page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+	const at = (x: number, y: number): [number, number] => [
+		box.x + x * box.width,
+		box.y + y * box.height,
+	];
+	// Not drawing: a vertical swipe on the image pans the page.
+	let before = await top();
+	// (Its touch also moves the slider's handle to 90%: the left is before.)
+	await swipe(page, at(0.9, 0.9), [at(0.9, 0.9)[0], at(0.9, 0.9)[1] - 150]);
+	await expect.poll(top).toBeGreaterThan(before + 20);
+	// The fling has stopped: the page holds still for ten frames.
+	await expect
+		.poll(() =>
+			page.evaluate(async () => {
+				const el = document.scrollingElement;
+				const start = el?.scrollTop ?? 0;
+				for (let i = 0; i < 10; i++) {
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+				return (el?.scrollTop ?? 0) === start;
+			}),
+		)
+		.toBe(true);
+	// Drawing: the same kind of swipe draws a box and leaves the page where it is.
+	await drawButton(section).click();
+	await expect(drawButton(section)).toHaveAttribute("aria-pressed", "true");
+	await stage.evaluate((n) => n.scrollIntoView({ block: "center" }));
+	const box2 = await stage.boundingBox();
+	if (!box2) throw new Error("no stage");
+	const at2 = (x: number, y: number): [number, number] => [
+		box2.x + x * box2.width,
+		box2.y + y * box2.height,
+	];
+	before = await top();
+	await swipe(page, at2(0.2, 0.2), at2(0.4, 0.6));
+	const composer = section.getByTestId("new-thread");
+	await expect(composer).toContainText("region 40×40, before");
+	expect(Math.abs((await top()) - before)).toBeLessThan(2);
+});
+
+test("a size-changed image: a box drawn on the smaller after image is in its pixels, placed in the larger stage pinned top-left", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		baseBinary: { [PNG]: png(200, 100, RED) },
+		files: [
+			{ message: "shrink", files: {}, binary: { [PNG]: png(100, 50, GREEN) } },
+		],
+	});
+	const head = p.repo.shas.at(-1) ?? "";
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	// Fade at 50%: the after image takes the drag.
+	await section.getByRole("button", { name: "Fade", exact: true }).click();
+	await drawButton(section).click();
+	// Across the after image's right edge (it is the stage's left half): clipped there.
+	await drag(page, stageOf(section), [0.1, 0.1], [0.7, 0.4]);
+	const composer = section.getByTestId("new-thread");
+	await expect(composer).toContainText("region 80×30, after");
+	await composer.getByRole("textbox", { name: "Comment" }).fill("Edge");
+	await composer.getByRole("button", { name: "Comment" }).click();
+	await expect(section.getByTestId("new-thread")).toHaveCount(0);
+	expect(stored(p)[0]?.body ?? "").toMatch(
+		new RegExp(`region=new@${head}:20,10,80,30 -->$`),
+	);
+	const region = section.locator(
+		'[data-testid="image-regions"][data-side="new"] [data-testid="image-region"]',
+	);
+	expect(await placeOf(region)).toEqual([10, 10, 40, 30]);
 });

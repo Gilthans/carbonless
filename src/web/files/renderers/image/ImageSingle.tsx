@@ -146,6 +146,8 @@ export function ImageSingle(props: {
 	actual: boolean;
 	/** Region comments (CAR-165): which side this image is, its boxes, draw mode. */
 	regionSide?: RegionSide;
+	/** The sides the view shows (a box goes where its commit is shown). */
+	regionSides?: readonly RegionSide[];
 	regions?: ImageRegions | undefined;
 	drawing?: boolean;
 	onDrawn?: (region: ImageRegion) => void;
@@ -157,7 +159,9 @@ export function ImageSingle(props: {
 	const side = props.regionSide;
 	const size = geometry?.sized && props.side.size ? props.side.size : undefined;
 	const commit = side && props.regions?.commits[side];
-	const boxes = side ? boxesOn(props.regions, side, size) : [];
+	const boxes = side
+		? boxesOn(props.regions, side, size, props.regionSides ?? [side])
+		: [];
 	return (
 		<figure className="m-0 grid min-w-0 content-start gap-1.5">
 			{props.label && props.tone && (
@@ -189,7 +193,12 @@ export function ImageSingle(props: {
 						/>
 					)}
 				{geometry && side && (
-					<RegionLayer boxes={boxes} geometry={geometry} side={side} />
+					<RegionLayer
+						boxes={boxes}
+						geometry={geometry}
+						side={side}
+						drawing={props.drawing}
+					/>
 				)}
 			</Stage>
 			{props.caption && (
