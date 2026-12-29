@@ -339,7 +339,12 @@ export class Collector {
 		this.#pageKey = path;
 		const { attrs, ended } = this.#page;
 		const to = routeOf(path);
-		if (attrs.route === "landing" && !ended && attrs.review === to.review) {
+		if (
+			attrs.route === "landing" &&
+			!ended &&
+			to.review !== undefined &&
+			attrs.review === to.review
+		) {
 			attrs.route = to.route;
 			return;
 		}

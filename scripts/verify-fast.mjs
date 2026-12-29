@@ -77,9 +77,10 @@ const E2E_MAP = [
 	],
 	// The agent's `review` lists the PR's stack (CAR-267).
 	[/^src\/(shared|server)\/stack\.ts$/, ["code-refs", "agent-reads"]],
-	// The triage Overview (CAR-604): the landing, its page and the path chosen.
+	// The triage Overview (CAR-604): its page and the path chosen. The landing
+	// (Landing.tsx), which every /r/<id> goes through, stays unmapped: all specs.
 	[
-		/^src\/(server|web)\/triage\/|^src\/shared\/triage\.ts$|^e2e\/triage-overview\.spec\.ts$/,
+		/^src\/server\/triage\/|^src\/web\/triage\/(?!Landing\.)|^src\/shared\/triage\.ts$|^e2e\/triage-overview\.spec\.ts$/,
 		["triage-overview"],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts

@@ -1,4 +1,4 @@
-import type { Page, Route } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { chip, test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
@@ -10,10 +10,13 @@ import { expect, expectLoadingThen, reviewPage } from "./fixtures";
  */
 
 const shots = process.env.DESIGN_SHOTS;
-async function shot(page: Page, name: string, isMobile: boolean) {
+/** The top of the screen: the header, or its row once docked. */
+async function shotHeader(page: Page, name: string, isMobile: boolean) {
 	if (!shots) return;
+	const width = page.viewportSize()?.width ?? 0;
 	await page.screenshot({
 		path: `${shots}/${name}-${isMobile ? "phone" : "desktop"}.png`,
+		clip: { x: 0, y: 0, width, height: 150 },
 	});
 }
 
@@ -129,40 +132,42 @@ test.describe("with an agent", () => {
 		for (const [i, name] of names.entries()) {
 			await expect(tabs(page).nth(i)).toHaveAccessibleName(name);
 		}
-		await shot(page, "tabs-top", isMobile);
 		await expectNoPageOverflow(page);
+		await shotHeader(page, "tabs-top", isMobile);
 		// Scrolled: the row sticks, the agent chip docked at its right end.
-		await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 		const row = page.getByTestId("app-header-row");
-		await expect(row.locator(chip(page))).toBeVisible();
-		await expectNoPageOverflow(page);
-		await shot(page, "tabs-docked", isMobile);
-		const details = tab(page, "Details");
-		if (isMobile) {
-			// An icon alone, its name in a tooltip.
-			await expect(details.getByText("Details")).toBeHidden();
-			await expect(details.locator("svg.octicon-info")).toBeVisible();
-			// Nothing overlaps: each control is a whole tap target.
-			for (const el of [...(await tabs(page).all()), chip(page)]) {
-				expect(await tapHeight(el)).toBeGreaterThanOrEqual(40);
-				expect(await tapWidth(el)).toBeGreaterThanOrEqual(40);
-			}
-			for (const name of ["Find in PR", "Refresh", "Settings"]) {
-				const button = row.getByRole("button", { name, exact: true });
-				expect(await tapHeight(button)).toBeGreaterThanOrEqual(40);
-			}
-			await page.keyboard.press("Tab");
-			await details.focus();
-			await expect(
-				page.locator("[role=tooltip]:not([hidden])", { hasText: /^Details$/ }),
-			).toBeVisible();
-			await expect(details).toHaveAccessibleName("Details");
-		} else {
-			// Its label shows: no tooltip.
-			await expect(details.getByText("Details")).toBeVisible();
-			await expect(
-				page.locator("[role=tooltip]", { hasText: /^Details$/ }),
-			).toHaveCount(0);
+		const dock = async () => {
+			await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+			await expect(row.locator(chip(page))).toBeVisible();
+			await expect(page.getByTestId("compact-home-link")).not.toHaveAttribute(
+				"inert",
+			);
+		};
+		await dock();
+		await expect.poll(async () => (await row.boundingBox())?.y).toBe(0);
+		await shotHeader(page, "tabs-docked", isMobile);
+		// On a phone all but the Overview are icons, named in a tooltip; on a
+		// desktop their labels show, with no tooltip.
+		await expect(tab(page, "Overview").getByText("Overview")).toBeVisible();
+		for (const [name, icon] of [
+			["Details", "info"],
+			["Files changed", "file-diff"],
+			["Final Verdict", "law"],
+		] as const) {
+			const label = tab(page, name).getByText(name, { exact: true });
+			const tip = page
+				.locator("[role=tooltip]")
+				.filter({ hasText: new RegExp(`^${name}$`) });
+			await expect(label).toBeVisible({ visible: !isMobile });
+			await expect(tab(page, name).locator(`svg.octicon-${icon}`)).toBeVisible({
+				visible: isMobile,
+			});
+			await expect(tip).toHaveCount(isMobile ? 1 : 0);
+			if (!isMobile) continue;
+			await page.keyboard.press("Shift");
+			await tab(page, name).focus();
+			await expect(tip).toBeVisible();
+			await expect(tab(page, name)).toHaveAccessibleName(name);
 		}
 		// Each opens its own address.
 		for (const [name, at] of [
@@ -174,19 +179,37 @@ test.describe("with an agent", () => {
 			await tab(page, name).click();
 			await expect.poll(() => path(page)).toBe(`${review(s.url)}/${at}`);
 			await expect(tab(page, name)).toHaveAttribute("aria-current", "page");
-			if (!isMobile) continue;
-			// The row fits with each tab current (its label is bolder), at both
-			// sides of the width where the labels change size. A low window, so
-			// even a short page scrolls until the chip docks.
-			for (const width of [409, 410, 360]) {
+			// The Overview's label is the row's only one, bolder while current:
+			// the row at its widest.
+			if (!isMobile || name !== "Overview") continue;
+			// Docked, at both sides of the width where the row tightens (388px):
+			// it fits, and every control is a whole tap target. Two are narrower
+			// than 40px, for want of room: Refresh (36px), and the mark below
+			// 388px (32px). A low window, so even a short page scrolls until the
+			// chip docks.
+			for (const width of [387, 388, 360]) {
 				await page.setViewportSize({ width, height: 200 });
-				await page.evaluate(() =>
-					window.scrollTo(0, document.body.scrollHeight),
-				);
-				await expect(row.locator(chip(page))).toBeVisible();
-				const box = await chip(page).boundingBox();
-				expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+				await dock();
 				await expectNoPageOverflow(page);
+				const button = (label: string) =>
+					row.getByRole("button", { name: label, exact: true });
+				const controls: [string, Locator, number][] = [
+					[
+						"Home",
+						page.getByTestId("compact-home-link"),
+						width < 388 ? 32 : 40,
+					],
+					...names.map((n): [string, Locator, number] => [n, tab(page, n), 40]),
+					["Find in PR", button("Find in PR"), 40],
+					["Refresh", button("Refresh"), 36],
+					["Settings", button("Settings"), 40],
+					["the agent chip", chip(page), 40],
+				];
+				for (const [what, el, wide] of controls) {
+					const said = `${what} at ${width}px`;
+					expect(await tapWidth(el), said).toBeGreaterThanOrEqual(wide);
+					expect(await tapHeight(el), said).toBeGreaterThanOrEqual(40);
+				}
 			}
 		}
 	});

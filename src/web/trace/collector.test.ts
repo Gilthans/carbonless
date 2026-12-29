@@ -176,6 +176,14 @@ describe("Collector", () => {
 		expect(pages[0]).toMatchObject({ startMs: ORIGIN, endMs: ORIGIN + 500 });
 	});
 
+	it("a malformed review address left for Home is not Home's span", () => {
+		const f = fakeEnv();
+		const c = new Collector(f.env, "/r/%zz");
+		f.at(300);
+		c.route("/");
+		expect(c.page).toEqual({ route: "home", start: 300 });
+	});
+
 	it("a route change ends the page left, incomplete; the next is an SPA move from its time", () => {
 		const f = fakeEnv();
 		const c = new Collector(f.env, `/r/${REV}/overview`);
