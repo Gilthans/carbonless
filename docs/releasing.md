@@ -53,8 +53,10 @@ pushes master or tags by hand. `package.json`'s `version` on master is the
      one's age, and the open Dependabot PR that updates it, or "no PR").
      `--skip-dependabot "<why>"` promotes anyway: the PRs and packages left
      open and the reason go to the run as its input `dependabot`, and
-     promote-check's summary shows them. A failed read refuses, with the
-     flag too: unknown is never none. A hotfix's promote (`--hotfix`)
+     promote-check's summary shows them. A failed or
+     unreadable answer refuses too: unknown is never none. With the flag,
+     promote goes on and records it, "alerts unknown (read failed)", so an
+     urgent hotfix can ship while GitHub's alerts are down. A hotfix's promote (`--hotfix`)
      checks the same, with the same flag.
 
      GitHub's alerts follow **master**, not the commit being promoted: one

@@ -22,7 +22,11 @@ export type DependabotPull = {
 	/** MERGEABLE, CONFLICTING, UNKNOWN. */
 	mergeable?: string;
 	statusCheckRollup?: {
-		/** CheckRun: status + conclusion; StatusContext: state. */
+		/** CheckRun: workflowName + name, status + conclusion; StatusContext: context, state. */
+		workflowName?: string;
+		name?: string;
+		context?: string;
+		startedAt?: string;
 		status?: string;
 		conclusion?: string;
 		state?: string;
@@ -32,7 +36,18 @@ export type DependabotPull = {
 const FIELDS =
 	"number,title,body,url,createdAt,isDraft,mergeStateStatus,mergeable,statusCheckRollup";
 
-/** The open PRs by Dependabot on io.repo, oldest first. */
+const isObject = (v: unknown): v is Record<string, unknown> =>
+	typeof v === "object" && v !== null;
+const isDate = (v: unknown) =>
+	typeof v === "string" && !Number.isNaN(Date.parse(v));
+
+const isPull = (v: unknown): v is DependabotPull =>
+	isObject(v) &&
+	typeof v.number === "number" &&
+	typeof v.title === "string" &&
+	isDate(v.createdAt);
+
+/** The open PRs by Dependabot on io.repo, oldest first; throws when unread. */
 async function openDependabotPulls(io: Io): Promise<DependabotPull[]> {
 	const args = [
 		"pr",
@@ -54,7 +69,10 @@ async function openDependabotPulls(io: Io): Promise<DependabotPull[]> {
 			`gh ${args.join(" ")} failed (${r.code}): ${r.stderr.trim() || r.stdout.trim()}`,
 		);
 	}
-	const pulls = JSON.parse(r.stdout) as DependabotPull[];
+	const pulls = JSON.parse(r.stdout) as unknown;
+	if (!Array.isArray(pulls) || !pulls.every(isPull)) {
+		throw new Error("GitHub's answer is not a list of PRs");
+	}
 	return [...pulls].sort((a, b) => a.number - b.number);
 }
 
@@ -70,12 +88,36 @@ const GREEN = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
 const RUNNING = new Set(["", "PENDING", "EXPECTED"]);
 
+type Check = NonNullable<DependabotPull["statusCheckRollup"]>[number];
+
+/**
+ * The newest run of each check: GitHub's rollup keeps the superseded ones (a
+ * cancelled run next to the one that replaced it). A run with no start time
+ * yet (absent, or year 1) is queued, so it is the newest.
+ */
+function newestChecks(checks: Check[]): Check[] {
+	const started = (c: Check) => {
+		const at = Date.parse(c.startedAt ?? "");
+		return at > 0 ? at : Number.POSITIVE_INFINITY;
+	};
+	const newest = new Map<string, Check>();
+	for (const [i, c] of checks.entries()) {
+		const name = c.name ?? c.context;
+		// One that can't be told apart by name is kept.
+		const key =
+			name === undefined ? `${i}` : JSON.stringify([c.workflowName, name]);
+		const known = newest.get(key);
+		if (!known || started(c) >= started(known)) newest.set(key, c);
+	}
+	return [...newest.values()];
+}
+
 /**
  * Its checks in a word or two: red, running, green, none, or (a completed
  * check whose conclusion is none of those, such as STALE) "checks: stale".
  */
 function checksOf(pull: DependabotPull): string {
-	const checks = pull.statusCheckRollup ?? [];
+	const checks = newestChecks(pull.statusCheckRollup ?? []);
 	if (checks.length === 0) return "no checks";
 	const results = checks.map((c) =>
 		(c.conclusion || c.state || "").toUpperCase(),
@@ -134,7 +176,29 @@ export type DependabotAlert = {
 	};
 };
 
-/** The open security alerts on io.repo (GitHub's view of master), every page. */
+function isAlert(v: unknown): v is DependabotAlert {
+	if (!isObject(v) || !isDate(v.created_at)) return false;
+	const vulnerability = v.security_vulnerability;
+	if (!isObject(vulnerability)) return false;
+	const {
+		package: pkg,
+		severity,
+		first_patched_version: fixed,
+	} = vulnerability;
+	return (
+		isObject(pkg) &&
+		typeof pkg.ecosystem === "string" &&
+		typeof pkg.name === "string" &&
+		typeof severity === "string" &&
+		(fixed === null ||
+			(isObject(fixed) && typeof fixed.identifier === "string"))
+	);
+}
+
+/**
+ * The open security alerts on io.repo (GitHub's view of master), every page;
+ * throws when unread. None open is one empty page (`[[]]`), never no page.
+ */
 async function openDependabotAlerts(io: Io): Promise<DependabotAlert[]> {
 	const args = [
 		"api",
@@ -149,10 +213,18 @@ async function openDependabotAlerts(io: Io): Promise<DependabotAlert[]> {
 		);
 	}
 	const pages = JSON.parse(r.stdout) as unknown;
-	if (!Array.isArray(pages) || !pages.every(Array.isArray)) {
-		throw new Error("GitHub's Dependabot alerts are not a list");
+	if (
+		!Array.isArray(pages) ||
+		pages.length === 0 ||
+		!pages.every(Array.isArray)
+	) {
+		throw new Error("GitHub's answer is not a list of alerts");
 	}
-	return pages.flat() as DependabotAlert[];
+	const alerts: unknown[] = pages.flat();
+	if (!alerts.every(isAlert)) {
+		throw new Error("GitHub's answer has an alert that can't be read");
+	}
+	return alerts;
 }
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
@@ -161,8 +233,19 @@ const severityRank = (s: string) => {
 	return i < 0 ? SEVERITIES.length : i;
 };
 
-const byVersion = (a: string, b: string) =>
-	a.localeCompare(b, "en", { numeric: true });
+/** Oldest version first; a pre-release (1.0.0-rc.1) before its release. */
+function byVersion(a: string, b: string): number {
+	const split = (v: string) => /^([^-+]*)(?:-([^+]*))?/.exec(v) ?? [];
+	const compare = (x: string, y: string) =>
+		x.localeCompare(y, "en", { numeric: true });
+	const [, coreA = "", preA] = split(a);
+	const [, coreB = "", preB] = split(b);
+	const core = compare(coreA, coreB);
+	if (core !== 0 || preA === preB) return core;
+	if (preA === undefined) return 1;
+	if (preB === undefined) return -1;
+	return compare(preA, preB);
+}
 
 /** What to update to: the highest fixed version of each major, oldest first. */
 function fixedIn(alerts: DependabotAlert[]): string {
@@ -203,11 +286,11 @@ type AlertedPackage = { name: string; line: string };
 /**
  * The alerts per package, the most severe first: "cross-spawn (critical, 3
  * alerts, fixed in 7.1.1, 28d, PR #375)", with the worst severity and the
- * oldest alert's age.
+ * oldest alert's age. `pulls` null (unread): "PR unknown", never "no PR".
  */
 function alertedPackages(
 	alerts: DependabotAlert[],
-	pulls: DependabotPull[],
+	pulls: DependabotPull[] | null,
 	now: Date,
 ): AlertedPackage[] {
 	const groups = new Map<string, DependabotAlert[]>();
@@ -224,7 +307,7 @@ function alertedPackages(
 					.map((a) => a.security_vulnerability.severity)
 					.sort((a, b) => severityRank(a) - severityRank(b))[0] ?? "";
 			const oldest = group.map((a) => a.created_at).sort()[0] ?? "";
-			const prs = pulls
+			const prs = (pulls ?? [])
 				.filter((p) => updates(p, name))
 				.map((p) => `PR #${p.number}`);
 			const parts = [
@@ -232,7 +315,7 @@ function alertedPackages(
 				...(group.length > 1 ? [`${group.length} alerts`] : []),
 				fixedIn(group),
 				ageOf(oldest, now),
-				prs.join(", ") || "no PR",
+				prs.join(", ") || (pulls ? "no PR" : "PR unknown"),
 			];
 			return { name, severity, line: `${name} (${parts.join(", ")})` };
 		})
@@ -245,33 +328,65 @@ function alertedPackages(
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
+/** Both reads; one that failed is null, its message in `failed`. */
+async function readBoth(io: Io) {
+	const [pulls, alerts] = await Promise.allSettled([
+		openDependabotPulls(io),
+		openDependabotAlerts(io),
+	]);
+	const failure = (r: PromiseSettledResult<unknown>) =>
+		r.status === "fulfilled"
+			? null
+			: r.reason instanceof Error
+				? r.reason.message
+				: String(r.reason);
+	return {
+		pulls: pulls.status === "fulfilled" ? pulls.value : null,
+		alerts: alerts.status === "fulfilled" ? alerts.value : null,
+		failed: { pulls: failure(pulls), alerts: failure(alerts) },
+	};
+}
+
 /**
  * Promote's check, before anything is dispatched: no PR or alert open →
- * undefined; some open → throws listing them, unless `skip` (the reason
- * given with --skip-dependabot) says why, when it returns the run's
- * `dependabot` input: the PRs and packages left open and that reason. A
- * failed read throws, whatever `skip` says: what stays open is unknown.
+ * undefined; some open, or a failed read → throws listing them, unless
+ * `skip` (the reason given with --skip-dependabot) says why to go on, when
+ * it returns the run's `dependabot` input: the PRs and packages left open,
+ * what is unknown because its read failed (never taken for none), and that
+ * reason.
  */
 export async function dependabotGate(
 	io: Io,
 	skip: string | undefined,
 ): Promise<string | undefined> {
-	const [pulls, alerts] = await Promise.all([
-		openDependabotPulls(io),
-		openDependabotAlerts(io),
-	]);
-	if (pulls.length === 0 && alerts.length === 0) {
+	const read = await readBoth(io);
+	const pulls = read.pulls ?? [];
+	const packages = alertedPackages(read.alerts ?? [], read.pulls, io.now());
+	const unknown = [
+		...(read.pulls ? [] : ["Dependabot PRs"]),
+		...(read.alerts ? [] : ["alerts"]),
+	].map((what) => `${what} unknown (read failed)`);
+	const failures = [
+		...(read.failed.pulls ? [`Dependabot PRs: ${read.failed.pulls}`] : []),
+		...(read.failed.alerts ? [`alerts: ${read.failed.alerts}`] : []),
+	];
+	if (unknown.length === 0 && pulls.length === 0 && packages.length === 0) {
 		if (skip !== undefined) {
 			io.log("dependabot: none open (--skip-dependabot ignored)");
 		}
 		return undefined;
 	}
 	const pullLines = dependabotLines(pulls, io.now()).map((l) => `  ${l}`);
-	const packages = alertedPackages(alerts, pulls, io.now());
 	const alertLines = packages.map((p) => `  ${p.line}`);
 	if (skip === undefined) {
 		throw new Error(
 			[
+				...(failures.length > 0
+					? [
+							`Can't tell what Dependabot has open on ${io.repo}:`,
+							...failures.map((f) => `  ${f}`),
+						]
+					: []),
 				...(pulls.length > 0
 					? [
 							`${count(pulls.length, "open Dependabot PR")} on ${io.repo}:`,
@@ -286,24 +401,32 @@ export async function dependabotGate(
 							"Get their fixes onto master first (with no PR: update the package by hand, and look at why Dependabot opened none), then promote an RC that has them.",
 						]
 					: []),
-				'To promote with them open: --skip-dependabot "<why>".',
+				'To promote anyway: --skip-dependabot "<why>".',
 			].join("\n"),
 		);
 	}
-	const open = (names: string[]) =>
-		[
+	const left = (names: string[]) => {
+		const open = [
 			...(pulls.length > 0
 				? [pulls.map((p) => `#${p.number}`).join(", ")]
 				: []),
 			...(names.length > 0 ? [`alerts on ${names.join(", ")}`] : []),
 		].join(" and ");
+		return [...(open ? [`${open} left open`] : []), ...unknown].join("; ");
+	};
 	const names = packages.map((p) => p.name);
-	io.log(`dependabot: promoting with ${open(names)} open: ${skip}`);
-	for (const line of [...pullLines, ...alertLines]) io.log(line);
+	io.log(`dependabot: promoting with ${left(names)}: ${skip}`);
+	for (const line of [
+		...failures.map((f) => `  ${f}`),
+		...pullLines,
+		...alertLines,
+	]) {
+		io.log(line);
+	}
 	// The run's summary is markdown: the reason and GitHub's package names
 	// show as typed, never as markup (a `<!--` that would hide the rest, a
 	// link, a heading).
-	return `${open(names.map(summaryText))} left open: ${summaryText(skip)}`;
+	return `${left(names.map(summaryText))}: ${summaryText(skip)}`;
 }
 
 /**
@@ -325,36 +448,23 @@ export function summaryText(text: string): string {
  * failed read says unknown, never none, and doesn't hide the other.
  */
 export async function dependabotStatus(io: Io): Promise<void> {
-	const [pulls, alerts] = await Promise.allSettled([
-		openDependabotPulls(io),
-		openDependabotAlerts(io),
-	]);
-	const unknown = (reason: unknown) =>
-		`unknown (${reason instanceof Error ? reason.message : reason})`;
-	if (pulls.status === "rejected") {
-		io.log(`dependabot: ${unknown(pulls.reason)}`);
-	} else if (pulls.value.length === 0) {
+	const { pulls, alerts, failed } = await readBoth(io);
+	if (!pulls) {
+		io.log(`dependabot: unknown (${failed.pulls})`);
+	} else if (pulls.length === 0) {
 		io.log("dependabot: no open PRs");
 	} else {
 		io.log(
-			`dependabot: ${count(pulls.value.length, "open PR")} (see them through before promoting)`,
+			`dependabot: ${count(pulls.length, "open PR")} (see them through before promoting)`,
 		);
-		for (const line of dependabotLines(pulls.value, io.now())) {
-			io.log(`  ${line}`);
-		}
+		for (const line of dependabotLines(pulls, io.now())) io.log(`  ${line}`);
 	}
-	if (alerts.status === "rejected") {
-		io.log(`alerts:  ${unknown(alerts.reason)}`);
-	} else if (alerts.value.length === 0) {
+	if (!alerts) {
+		io.log(`alerts:  unknown (${failed.alerts})`);
+	} else if (alerts.length === 0) {
 		io.log("alerts:  none open");
-	} else if (pulls.status === "rejected") {
-		// Which PR updates a package is unknown: name none rather than "no PR".
-		const packages = alertedPackages(alerts.value, [], io.now());
-		io.log(
-			`alerts:  open on ${packages.map((p) => p.name).join(", ")} (their PRs unknown)`,
-		);
 	} else {
-		const packages = alertedPackages(alerts.value, pulls.value, io.now());
+		const packages = alertedPackages(alerts, pulls, io.now());
 		io.log(
 			`alerts:  open on ${count(packages.length, "package")} (get the fixes onto master before promoting)`,
 		);

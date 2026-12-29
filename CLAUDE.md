@@ -435,7 +435,7 @@ installs the global `crb`; then `systemctl --user restart crb`.
    which must hold those merges, then minor) starts the promote run of
    `release.yml` and prints its link. It refuses while a Dependabot PR or
    alert is open, or can't be read (`--skip-dependabot "<why>"` overrides
-   open ones, recorded in the run's summary; `--hotfix` too). It checks CI
+   both, recorded in the run's summary; `--hotfix` too). It checks CI
    passed on the RC's commit (it doesn't run the suite again), packs
    `X.Y.Z`, smoke-tests that tarball and stages it on npm: hidden until the
    owner approves it with their two-factor.

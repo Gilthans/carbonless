@@ -1007,7 +1007,7 @@ describe("pnpm release", () => {
 				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
 				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
 				"See them through first (@dependabot rebase when behind or conflicting, CI green, pnpm release merge-ok <pr>, merge), then promote again.",
-				'To promote with them open: --skip-dependabot "<why>".',
+				'To promote anyway: --skip-dependabot "<why>".',
 			]);
 			expect(notesAsked).toBe(false);
 			expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
@@ -1030,7 +1030,7 @@ describe("pnpm release", () => {
 				"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f rc=v0.1.0-rc.3 -f next=minor -f notes=H4sIN -f dependabot=#47, #52 left open: vite 8 needs a migration",
 			);
 			expect(lines[0]).toBe(
-				"dependabot: promoting with #47, #52 open: vite 8 needs a migration",
+				"dependabot: promoting with #47, #52 left open: vite 8 needs a migration",
 			);
 		});
 
@@ -1087,6 +1087,53 @@ describe("pnpm release", () => {
 			expect(ageOf("2026-11-04T09:15:00Z", now)).toBe("45m");
 			expect(ageOf("2026-11-02T11:00:00Z", now)).toBe("47h");
 			expect(ageOf("2026-11-01T10:00:00Z", now)).toBe("3d");
+		});
+
+		it("only the newest run of each check counts: a superseded one stays in GitHub's rollup", () => {
+			const run = (conclusion: string, startedAt: string, over = {}) => ({
+				workflowName: "Release gate",
+				name: "release-gate",
+				status: conclusion ? "COMPLETED" : "QUEUED",
+				conclusion,
+				startedAt,
+				...over,
+			});
+			const state = (...statusCheckRollup: ReturnType<typeof run>[]) =>
+				dependabotState(pull(1, { statusCheckRollup }));
+			const cancelled = run("CANCELLED", "2026-11-04T08:00:00Z");
+			const passed = run("SUCCESS", "2026-11-04T09:00:00Z");
+			expect(state(cancelled, passed)).toBe("checks green");
+			expect(state(passed, cancelled)).toBe("checks green");
+			// The newest failing, or not started yet (gh's zero date), counts.
+			expect(state(passed, run("FAILURE", "2026-11-04T09:30:00Z"))).toBe(
+				"checks red",
+			);
+			expect(state(run("", "0001-01-01T00:00:00Z"), passed)).toBe(
+				"checks running",
+			);
+			// The same name in another workflow is another check.
+			expect(
+				state(
+					run("FAILURE", "2026-11-04T08:00:00Z", { workflowName: "CI" }),
+					passed,
+				),
+			).toBe("checks red");
+			// Commit statuses, by context.
+			const status = (state: string, startedAt: string) => ({
+				context: "ci/x",
+				state,
+				startedAt,
+			});
+			expect(
+				dependabotState(
+					pull(1, {
+						statusCheckRollup: [
+							status("FAILURE", "2026-11-04T08:00:00Z"),
+							status("SUCCESS", "2026-11-04T09:00:00Z"),
+						],
+					}),
+				),
+			).toBe("checks green");
 		});
 
 		it("a completed check with another conclusion says which, never running", () => {
@@ -1259,7 +1306,7 @@ describe("pnpm release", () => {
 					"1 package with open Dependabot security alerts on owner/repo:",
 					"  hono (low, fixed in 4.13.26, 3d, no PR)",
 					"Get their fixes onto master first (with no PR: update the package by hand, and look at why Dependabot opened none), then promote an RC that has them.",
-					'To promote with them open: --skip-dependabot "<why>".',
+					'To promote anyway: --skip-dependabot "<why>".',
 				]);
 				expect(notesAsked).toBe(false);
 				expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
@@ -1302,7 +1349,7 @@ describe("pnpm release", () => {
 					"#75, #76 and alerts on cross\\-spawn, glob, qs, hono left open: not reachable",
 				);
 				expect(both.lines[0]).toBe(
-					"dependabot: promoting with #75, #76 and alerts on cross-spawn, glob, qs, hono open: not reachable",
+					"dependabot: promoting with #75, #76 and alerts on cross-spawn, glob, qs, hono left open: not reachable",
 				);
 				expect(both.lines).toEqual(expect.arrayContaining(LINES));
 				const odd = await promoted(
@@ -1314,24 +1361,124 @@ describe("pnpm release", () => {
 				);
 			});
 
-			it("a failed or unreadable answer refuses, even with --skip-dependabot", async () => {
-				for (const [key, answer, message] of [
-					[ALERTS, { code: 1, stderr: "HTTP 403" }, "HTTP 403"],
-					[ALERTS, '[{"message":"Not Found"}]', "not a list"],
-					[ALERTS, "", "JSON"],
-					[DEPENDABOT, "", "JSON"],
-				] as const) {
-					for (const skip of [undefined, "why not"]) {
-						const { io, calls } = fakeIo({
-							"git ls-remote": lsRemote("v0.1.0-rc.3"),
-							[key]: answer,
-						});
-						await expect(
-							promote(io, undefined, "minor", NO_CHECK, skip),
-						).rejects.toThrow(message);
-						expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
-					}
+			// What isn't a readable answer, and what each says.
+			const UNREAD = [
+				[ALERTS, { code: 1, stderr: "HTTP 503" }, "HTTP 503"],
+				[ALERTS, "", "JSON"],
+				[ALERTS, '[{"message":"Not Found"}]', "not a list of alerts"],
+				// None open is one empty page: no page at all is no answer.
+				[ALERTS, "[]", "not a list of alerts"],
+				[ALERTS, "[[null]]", "an alert that can't be read"],
+				[ALERTS, "[[{}]]", "an alert that can't be read"],
+				[DEPENDABOT, { code: 1, stderr: "HTTP 503" }, "HTTP 503"],
+				[DEPENDABOT, "", "JSON"],
+				[DEPENDABOT, '""', "not a list of PRs"],
+				[DEPENDABOT, "[null]", "not a list of PRs"],
+				[DEPENDABOT, "[{}]", "not a list of PRs"],
+			] as const;
+
+			it("an unreadable answer refuses without the flag; with it, promote goes on and records it as unknown", async () => {
+				for (const [key, answer, message] of UNREAD) {
+					const over = {
+						"git ls-remote": lsRemote("v0.1.0-rc.3"),
+						"gh workflow run":
+							"https://github.com/owner/repo/actions/runs/42\n",
+						[key]: answer,
+					};
+					const refused = fakeIo(over);
+					await expect(
+						promote(refused.io, undefined, "minor", NO_CHECK),
+					).rejects.toThrow(message);
+					expect(refused.calls.some((c) => c.startsWith("gh workflow"))).toBe(
+						false,
+					);
+
+					const skipped = fakeIo(over);
+					await promote(skipped.io, undefined, "minor", NO_CHECK, "urgent");
+					const what = key === ALERTS ? "alerts" : "Dependabot PRs";
+					expect(
+						skipped.calls
+							.find((c) => c.startsWith("gh workflow run"))
+							?.split(" -f dependabot=")[1],
+					).toBe(`${what} unknown (read failed): urgent`);
+					expect(skipped.lines[0]).toBe(
+						`dependabot: promoting with ${what} unknown (read failed): urgent`,
+					);
+					expect(skipped.lines[1]).toContain(message);
 				}
+			});
+
+			it("one failed read doesn't hide what the other found open", async () => {
+				const promoted = async (over: Parameters<typeof fakeIo>[0]) => {
+					const { io, calls } = fakeIo({
+						"git ls-remote": lsRemote("v0.1.0-rc.3"),
+						"gh workflow run":
+							"https://github.com/owner/repo/actions/runs/42\n",
+						...over,
+					});
+					const error = await promote(io, undefined, "minor", NO_CHECK).catch(
+						(e: Error) => e,
+					);
+					await promote(io, undefined, "minor", NO_CHECK, "urgent");
+					return {
+						message: (error as Error).message,
+						input: calls
+							.find((c) => c.startsWith("gh workflow run"))
+							?.split(" -f dependabot=")[1],
+					};
+				};
+				const down = { code: 1, stderr: "HTTP 503" };
+				const noAlerts = await promoted({
+					[DEPENDABOT]: PULLS,
+					[ALERTS]: down,
+				});
+				expect(noAlerts.message).toContain("HTTP 503");
+				expect(noAlerts.message).toContain("#75 Bump cross-spawn");
+				expect(noAlerts.input).toBe(
+					"#75, #76 left open; alerts unknown (read failed): urgent",
+				);
+				const noPulls = await promoted({
+					[DEPENDABOT]: down,
+					[ALERTS]: JSON.stringify([[alert("hono", "low", "4.13.26")]]),
+				});
+				expect(noPulls.message).toContain(
+					"hono (low, fixed in 4.13.26, 3d, PR unknown)",
+				);
+				expect(noPulls.input).toBe(
+					"alerts on hono left open; Dependabot PRs unknown (read failed): urgent",
+				);
+				const neither = await promoted({ [DEPENDABOT]: down, [ALERTS]: down });
+				expect(neither.input).toBe(
+					"Dependabot PRs unknown (read failed); alerts unknown (read failed): urgent",
+				);
+			});
+
+			it("status says unknown for each unreadable answer", async () => {
+				for (const [key, answer, message] of UNREAD) {
+					const { io, lines } = fakeIo({ [key]: answer });
+					await dependabotStatus(io);
+					const line = lines.find((l) => l.includes("unknown ("));
+					expect(line).toMatch(
+						key === ALERTS ? /^alerts: {2}unknown/ : /^dependabot: unknown/,
+					);
+					expect(line).toContain(message);
+				}
+			});
+
+			it("a pre-release fix sorts below its release", async () => {
+				const fixes = async (...versions: string[]) => {
+					const { io, lines } = fakeIo({
+						[ALERTS]: JSON.stringify([
+							versions.map((v) => alert("hono", "low", v)),
+						]),
+					});
+					await dependabotStatus(io);
+					return /fixed in ([^,]+)/.exec(lines.at(-1) ?? "")?.[1];
+				};
+				expect(await fixes("5.0.0-rc.2", "5.0.0")).toBe("5.0.0");
+				expect(await fixes("5.0.0", "5.0.0-rc.2")).toBe("5.0.0");
+				expect(await fixes("5.0.0-rc.10", "5.0.0-rc.9")).toBe("5.0.0-rc.10");
+				expect(await fixes("5.0.1-rc.1", "5.0.0")).toBe("5.0.1-rc.1");
 			});
 
 			it("status lists them; a failed read of either says unknown and still shows the other", async () => {
@@ -1356,7 +1503,7 @@ describe("pnpm release", () => {
 				});
 				await dependabotStatus(noPulls.io);
 				expect(noPulls.lines.at(-1)).toBe(
-					"alerts:  open on cross-spawn, glob, qs, hono (their PRs unknown)",
+					"  hono (low, fixed in 4.13.26, 5h, PR unknown)",
 				);
 			});
 		});

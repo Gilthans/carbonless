@@ -75,7 +75,7 @@ on:
         required: false
         default: ""
       dependabot:
-        description: "promote: the Dependabot PRs and security alerts left open and why (pnpm release promote --skip-dependabot); empty = none was open"
+        description: "promote: the Dependabot PRs and security alerts left open or unknown, and why (pnpm release promote --skip-dependabot); empty = none was open"
         required: false
         default: ""
 
@@ -543,16 +543,17 @@ jobs:
         run: pnpm exec tsx scripts/release.ts ci:promote-plan "$RC_INPUT" "$HOTFIX_INPUT" | tee -a "$GITHUB_OUTPUT"
       - name: Dependabot PRs and alerts left open
         # CAR-611: pnpm release promote refuses while Dependabot PRs or
-        # security alerts are open, unless --skip-dependabot "<why>" says
-        # why; the summary records those PRs, the alerts' packages and that
-        # reason (escaped by scripts/release-dependabot.ts). The input reaches the shell as
-        # a variable, never pasted into the script.
+        # security alerts are open or can't be read, unless
+        # --skip-dependabot "<why>" says why; the summary records those PRs,
+        # the alerts' packages, what is unknown and that reason (escaped by
+        # scripts/release-dependabot.ts). The input reaches the shell as a
+        # variable, never pasted into the script.
         env:
           DEPENDABOT_INPUT: ${{ inputs.dependabot }}
         if: inputs.dependabot != ''
         run: |
           {
-            echo "### Promoted with Dependabot PRs or security alerts open"
+            echo "### Promoted with Dependabot PRs or security alerts open or unknown"
             echo
             printf '%s\n' "$DEPENDABOT_INPUT"
             echo
