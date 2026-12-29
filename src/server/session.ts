@@ -1468,14 +1468,16 @@ export class Session {
 	): void {
 		const key = Session.headKey(meta);
 		const pending = fetching.then(({ mergeBase }) => ({ mergeBase }));
-		this.#fetchedHeads.set(key, pending);
+		// Filed for an open PR only: the key has no PR state, and a merged
+		// or closed PR's answer is its frozen base, which a reopened one's
+		// head check must not take (it fetches, as before CAR-597).
+		if (meta.state === "OPEN") this.#fetchedHeads.set(key, pending);
 		this.#openUnconfirmed = true;
 		const span = tracer().start("crb: open fetch", { pr: meta.number });
 		const settled = pending.then(
 			async ({ mergeBase }) => {
 				const moved = mergeBase !== openedOn;
 				span.end({ moved });
-				this.#threadCode.forgetBaseTip();
 				if (moved && !this.closed && this.#meta === meta) {
 					const head = await this.#headInfo(meta, mergeBase);
 					// A newer check may have answered meanwhile.
@@ -1507,6 +1509,9 @@ export class Session {
 			settled: settled.catch(() => {}),
 			activity: openFetch.activity,
 		};
+		// Thread code's base branch tip (old-side anchors) as fetched: their
+		// panes stay pending meanwhile, nothing else waits.
+		this.#threadCode.waitForBase(() => this.#baseFetched());
 	}
 
 	/**
@@ -1913,7 +1918,19 @@ export class Session {
 			started.settled = (async () => {
 				try {
 					const target = await snapshot();
-					this.#jobs.set(`${since.revision}:${target.revision}`, started);
+					const built = `${since.revision}:${target.revision}`;
+					// A head's key from a merge base its build didn't use (one
+					// the fetch behind the open moved, CAR-597) would hand this
+					// answer to that other comparison: dropped. A `head:` key
+					// names the head alone, and stays.
+					if (
+						key !== built &&
+						!key.startsWith(`${since.revision}:head:`) &&
+						this.#jobs.get(key) === started
+					) {
+						this.#jobs.delete(key);
+					}
+					this.#jobs.set(built, started);
 					const traced = await this.#traced(since, target);
 					started.done = { target, traced };
 				} catch (error) {
@@ -5559,6 +5576,7 @@ export class Session {
 				this.#fetched(meta, fetched.mergeBase);
 				this.#head = await this.#headInfo(meta, fetched.mergeBase);
 				this.#headFor = Session.headKey(meta);
+				this.#openUnconfirmed = false;
 				await this.#rereadPreset(meta);
 				this.#checkPresetUpdated();
 				return this.info();
@@ -5671,6 +5689,8 @@ export class Session {
 		if (this.#meta === meta) {
 			this.#head = head;
 			this.#headFor = Session.headKey(meta);
+			// A fetch has confirmed the head's facts (CAR-597).
+			this.#openUnconfirmed = false;
 		}
 	}
 

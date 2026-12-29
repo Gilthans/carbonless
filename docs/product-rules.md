@@ -110,8 +110,10 @@ clone, decided from GitHub's facts and object presence only, and the
 fetch goes on behind it, still the shared, stall-watched one. An
 unstarted open PR always waits: `baseRefOid` can lag its branch, and its
 comparison is the fetched tip's. The page's first head check, a head
-view's snapshot and an agent's head anchor wait for the fetch behind the
-open; thread code re-reads the base branch's tip once it is in. A fetch
+view's snapshot, an agent's head anchor and a thread's old-side code
+pane (pending meanwhile; nothing else of the page waits) wait for the
+fetch behind the open, so nothing is built on the base from before it,
+and a head compared meanwhile never answers for a patch set. A fetch
 that finds another merge base shows on `info().head`, as a head check's
 would. A moved head, or a base the clone lacks, waits as before; a
 failed fetch behind the open leaves the review as it is (traced,
