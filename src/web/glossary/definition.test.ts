@@ -126,6 +126,190 @@ describe("definitionDom", () => {
 	});
 });
 
+describe("definitionDom with named links (a chapter's text, CAR-537)", () => {
+	const PATHS = new Set(["src/a.ts", "src/b c.ts", "javascript", "docs/b.md"]);
+	const named = (text: string) => definitionDom(text, PATHS, { links: true });
+	const refs = (text: string) =>
+		[...named(text).querySelectorAll(`a[${FILE_REF}]`)].map((a) => [
+			a.textContent,
+			JSON.parse(a.getAttribute(FILE_REF) ?? ""),
+			[...a.attributes].map((x) => x.name),
+		]);
+
+	it("a Markdown link to path:line or path:start-end of the PR is a file link labelled with its text", () => {
+		expect(
+			refs("See [foldBook](src/a.ts:12) and [the loop](src/a.ts:12-20)."),
+		).toEqual([
+			["foldBook", { path: "src/a.ts", start: 12, end: 12 }, [FILE_REF]],
+			["the loop", { path: "src/a.ts", start: 12, end: 20 }, [FILE_REF]],
+		]);
+		expect(refs("[spaced](<src/b c.ts:3>)")).toEqual([
+			["spaced", { path: "src/b c.ts", start: 3, end: 3 }, [FILE_REF]],
+		]);
+	});
+
+	it("keeps no address: the link holds only the checked ref", () => {
+		const dom = named('[x](src/a.ts:3 "a title")');
+		const a = dom.querySelector("a");
+		expect(a?.getAttribute("href")).toBeNull();
+		expect(a?.getAttribute("title")).toBeNull();
+		expect(dom.innerHTML).not.toMatch(/invalid|target=|rel=/);
+	});
+
+	it("any other target is handled as today: a path not in the diff, a bad number, another scheme", () => {
+		const dom = named(
+			[
+				"[gone](src/gone.ts:3)",
+				"[zero](src/a.ts:0)",
+				"[back](src/a.ts:9-3)",
+				"[huge](src/a.ts:99999999999999999999)",
+				"[bare](src/a.ts)",
+				"[neg](src/a.ts:-1)",
+				"[js](javascript:alert(1))",
+				"[js1](javascript:1x)",
+				"[ext](https://example.com/src/a.ts:3)",
+				"[rel](./src/a.ts:3)",
+			].join(" "),
+		);
+		expect(dom.querySelector(`a[${FILE_REF}]`)).toBeNull();
+		const links = [...dom.querySelectorAll("a")];
+		expect(links.map((a) => a.getAttribute("href"))).toEqual([
+			"https://example.com/src/a.ts:3",
+		]);
+		expect(dom.textContent).toContain(
+			"gone zero back huge bare neg js js1 ext rel",
+		);
+		expect(dom.innerHTML).not.toMatch(/javascript:|alert/);
+	});
+
+	it("a path named like a scheme links only as a checked line of that file", () => {
+		expect(refs("[s](javascript:1)")).toEqual([
+			["s", { path: "javascript", start: 1, end: 1 }, [FILE_REF]],
+		]);
+	});
+
+	it("a label holding HTML, a script or an image keeps only safe markup", () => {
+		const dom = named(
+			'[<img src=x onerror="alert(1)"><script>alert(2)</script>**bold** <a href="https://evil.example">in</a>](src/a.ts:4) [![alt text](src/a.ts:1)](src/a.ts:2)',
+		);
+		expect(dom.innerHTML).not.toMatch(/<script|onerror|<img|alert\(/);
+		const found = [...dom.querySelectorAll(`a[${FILE_REF}]`)].map((a) =>
+			JSON.parse(a.getAttribute(FILE_REF) ?? ""),
+		);
+		expect(found).toContainEqual({ path: "src/a.ts", start: 2, end: 2 });
+		expect(dom.textContent).toContain("alt text");
+		// A file link never holds another link.
+		expect(dom.querySelector(`a[${FILE_REF}] a`)).toBeNull();
+	});
+
+	it("a marker address the text writes itself is its text", () => {
+		const dom = named(
+			'[a](https://crb-ref.invalid/00/0) <a href="https://crb-ref.invalid/x/0">b</a> [c](src/a.ts:5)',
+		);
+		const links = [...dom.querySelectorAll("a")];
+		expect(links).toHaveLength(1);
+		expect(JSON.parse(links[0]?.getAttribute(FILE_REF) ?? "")).toEqual({
+			path: "src/a.ts",
+			start: 5,
+			end: 5,
+		});
+		expect(dom.textContent).toContain("a b c");
+	});
+
+	it("bidi and zero-width characters stay text inside the rendered block", () => {
+		const dom = named("abc\u202edef\u200b [x\u202e](src/a.ts:1)");
+		expect(dom.localName).toBe("div");
+		expect(dom.textContent).toContain("abc\u202edef\u200b");
+		expect(dom.querySelector(`a[${FILE_REF}]`)?.textContent).toBe("x\u202e");
+	});
+
+	it("a named link with no text of its own reads as its checked target", () => {
+		expect(
+			refs(
+				[
+					"[](src/a.ts:3)",
+					"[   ](src/a.ts:4-6)",
+					"[![](https://e.example/i.png)](src/a.ts:5)",
+					'[<a href="https://e.example">in</a>](src/a.ts:7)',
+				].join(" "),
+			).map(([text, ref]) => [text, ref]),
+		).toEqual([
+			["src/a.ts:3", { path: "src/a.ts", start: 3, end: 3 }],
+			["src/a.ts:4-6", { path: "src/a.ts", start: 4, end: 6 }],
+			["src/a.ts:5", { path: "src/a.ts", start: 5, end: 5 }],
+			["src/a.ts:7", { path: "src/a.ts", start: 7, end: 7 }],
+		]);
+	});
+
+	it("no placeholder address survives, even as text a raw textarea held", () => {
+		const dom = named("foo <textarea>[x](src/a.ts:1)</textarea> bar");
+		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
+		expect(dom.textContent).toContain("src/a.ts:1");
+	});
+
+	it("a filled label is text, whatever the file is named", () => {
+		const NAME = "x<a/href=https:/evil.example>y</a>.ts";
+		const dom = definitionDom(`[](${NAME}:3)`, new Set([NAME]), {
+			links: true,
+		});
+		const link = dom.querySelector(`a[${FILE_REF}]`);
+		expect(link?.textContent).toBe(`${NAME}:3`);
+		expect(link?.children).toHaveLength(0);
+		expect(dom.querySelector("a[href]")).toBeNull();
+	});
+
+	it("no attribute takes a file's path: a link whose address swallowed a named link is its text", () => {
+		const NAME = "a&bcc=evil@evil.example&x=";
+		const dom = definitionDom(
+			`<div><a href='mailto:team@good.example?subject=\n\n[x](${NAME}:1)\n\n<p>'>mail us</a></div>`,
+			new Set([NAME]),
+			{ links: true },
+		);
+		expect(dom.innerHTML).not.toMatch(/crb-ref\.invalid/i);
+		for (const el of dom.querySelectorAll("*")) {
+			for (const attr of el.attributes) {
+				if (attr.name !== FILE_REF) {
+					expect(attr.value, attr.name).not.toContain("evil@evil.example");
+				}
+			}
+		}
+		expect(dom.querySelector("a[href]")).toBeNull();
+		expect(dom.textContent).toContain("mail us");
+	});
+
+	it("a label that shows nothing reads as its checked target", () => {
+		const text = (md: string) =>
+			named(md).querySelector(`a[${FILE_REF}]`)?.textContent;
+		expect(text("[&#8203;](src/a.ts:3)")).toBe("src/a.ts:3");
+		expect(text("[\u200e\u2060\u00ad](src/a.ts:3)")).toBe("src/a.ts:3");
+		expect(text("[<svg>x</svg>](src/a.ts:3)")).toBe("src/a.ts:3");
+		// Something that prints stays the label.
+		expect(text("[\u{1F44D}](src/a.ts:3)")).toBe("\u{1F44D}");
+	});
+
+	it("a glossary definition renders as it does without the option", () => {
+		const text =
+			"[foldBook](src/a.ts:12), `src/a.ts:3` and [ext](https://example.com)";
+		const today = definitionDom(text, PATHS);
+		// As the glossary rendered it before named links (the commit before
+		// chapters' text).
+		const before =
+			'<p>foldBook, <a data-crb-ref="{&quot;path&quot;:&quot;src/a.ts&quot;,&quot;start&quot;:3,&quot;end&quot;:3}"><code>src/a.ts:3</code></a> and <a href="https://example.com/" target="_blank" rel="noreferrer noopener">ext</a></p>\n';
+		expect(today.innerHTML).toBe(before);
+		expect(definitionDom(text, PATHS, {}).innerHTML).toBe(before);
+		expect(
+			[...today.querySelectorAll(`a[${FILE_REF}]`)].map((a) => a.textContent),
+		).toEqual(["src/a.ts:3"]);
+		expect(today.textContent).toContain("foldBook,");
+		// Without the PR's files, no named link either.
+		expect(
+			definitionDom(text, new Set(), { links: true }).querySelector(
+				`a[${FILE_REF}]`,
+			),
+		).toBeNull();
+	});
+});
+
 describe("definitionLine", () => {
 	it("is the first line's text with the Markdown marks gone", () => {
 		expect(
