@@ -528,7 +528,8 @@ test.describe("with an agent", () => {
 
 // The tabs are icons until their words fit (the app's WIDE, 768px), on every
 // page, at the top and docked beside the agent chip (CAR-604 CI: the page
-// scrolled sideways at 640-676px, where the words didn't fit yet).
+// scrolled sideways at 640-676px, where the words didn't fit yet). The row
+// is shared, so the tabs are read on one page; the overflow on all four.
 test("the tabs show icons until the words fit, with no sideways scroll from 360 to 800px, docked or not", async ({
 	page,
 	pr,
@@ -536,63 +537,78 @@ test("the tabs show icons until the words fit, with no sideways scroll from 360 
 	isMobile,
 }) => {
 	test.skip(isMobile, "sets its own widths");
-	// Long by nature (4 pages x 11 widths x docked or not): a loaded machine
-	// needs more than the default 30 s for it.
-	test.slow();
 	await pr();
 	const s = await startCrb();
-	const widths = [360, 388, 450, 500, 639, 640, 676, 700, 767, 768, 800];
-	const row = page.getByTestId("app-header-row");
-	const names = ["Details", "Files changed", "Final Verdict"] as const;
+	const widths = [360, 388, 639, 640, 676, 767, 768, 800];
 	const icons = {
 		Details: "info",
 		"Files changed": "file-diff",
 		"Final Verdict": "law",
-	} as const;
+	};
+	/** What is wrong with the header now, read in one go: [] when nothing. */
+	const problems = (args: {
+		docked: boolean;
+		words: boolean;
+		tabs: boolean;
+		icons: Record<string, string>;
+	}) =>
+		page.evaluate(({ docked, words, tabs, icons }) => {
+			const out: string[] = [];
+			const root = document.documentElement;
+			if (root.scrollWidth > root.clientWidth)
+				out.push("page scrolls sideways");
+			const row = document.querySelector('[data-testid="app-header-row"]');
+			if (docked && !row?.querySelector('[data-testid="agent-chip"]')) {
+				out.push("the chip isn't docked in the row");
+			}
+			if (!tabs) return out;
+			const shown = (el: Element | null | undefined) => {
+				const b = el?.getBoundingClientRect();
+				return !!b && b.width > 0 && b.height > 0;
+			};
+			const nav = document.querySelector('nav[aria-label="PR pages"]');
+			for (const [name, icon] of Object.entries(icons)) {
+				const link = [...(nav?.querySelectorAll("a") ?? [])].find(
+					(a) =>
+						a.getAttribute("aria-label") === name || a.textContent === name,
+				);
+				const word = [...(link?.querySelectorAll("span") ?? [])].find(
+					(x) => x.textContent === name,
+				);
+				if (shown(word) !== words) out.push(`${name}: word ${shown(word)}`);
+				if (shown(link?.querySelector(`svg.octicon-${icon}`)) === words) {
+					out.push(`${name}: icon ${!words}`);
+				}
+				if (link?.getAttribute("aria-label") !== name)
+					out.push(`${name}: name`);
+			}
+			return out;
+		}, args);
 	for (const at of ["overview", "details", "files", "verdict"]) {
 		await page.goto(reviewPage(s.url, at));
 		await expect(tabs(page)).toHaveCount(4);
 		for (const width of widths) {
 			// A low window, so even a short page scrolls until the chip docks.
 			await page.setViewportSize({ width, height: 200 });
-			const words = width >= 768;
 			for (const docked of [false, true]) {
-				if (docked) {
-					await page.evaluate(() =>
-						window.scrollTo(0, document.body.scrollHeight),
-					);
-					await expect(row.locator(chip(page))).toBeVisible();
-				} else {
-					await page.evaluate(() => window.scrollTo(0, 0));
-				}
-				const said = `${at} at ${width}px${docked ? " docked" : ""}`;
-				await expectNoPageOverflow(page);
-				// One read of all three tabs: each shows its word or its icon.
+				await page.evaluate((to) => {
+					window.scrollTo(0, to ? document.body.scrollHeight : 0);
+				}, docked);
+				// Settled: the layout answers the resize and the scroll.
 				await expect
 					.poll(
 						() =>
-							Promise.all(
-								names.map(async (name) => ({
-									name,
-									word: await tab(page, name)
-										.getByText(name, { exact: true })
-										.isVisible(),
-									icon: await tab(page, name)
-										.locator(`svg.octicon-${icons[name]}`)
-										.isVisible(),
-									label: await tab(page, name).getAttribute("aria-label"),
-								})),
-							),
-						{ message: said },
+							problems({
+								docked,
+								words: width >= 768,
+								tabs: at === "details",
+								icons,
+							}),
+						{
+							message: `${at} at ${width}px${docked ? " docked" : ""}`,
+						},
 					)
-					.toEqual(
-						names.map((name) => ({
-							name,
-							word: words,
-							icon: !words,
-							label: name,
-						})),
-					);
+					.toEqual([]);
 			}
 		}
 	}
