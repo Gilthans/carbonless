@@ -163,7 +163,7 @@ test("no split: Overview's Split into chapters opens the conversation with the a
 	acpLogPath,
 }) => {
 	const { p, url } = await setup({ page, pr, agentCrb });
-	await page.goto(url);
+	await page.goto(reviewPage(url, "details"));
 	const button = howTo(page).getByRole("button", {
 		name: "Split into chapters",
 	});
@@ -211,7 +211,7 @@ test("with a split: Split again on Overview and in the spark's menu counts the r
 	await moveByApi(url, agent, {
 		moves: [{ chapter: ids.get("Two"), files: [whole("src/d.ts")] }],
 	});
-	await page.goto(url);
+	await page.goto(reviewPage(url, "details"));
 	const again = howTo(page).getByRole("button", { name: "Split again" });
 	await expect(again).toBeVisible();
 	const sends = watchSends(page, p, acpLogPath);
@@ -333,7 +333,7 @@ test("Remove chapters: a confirm a press elsewhere takes back, the spinner while
 	await expect(page).not.toHaveURL(/chapter=/);
 	await expect(page.getByTestId("chapter-gone-hint")).toHaveCount(0);
 	await expect(progress(page)).toHaveAttribute("aria-valuetext", before ?? "");
-	await page.goto(url);
+	await page.goto(reviewPage(url, "details"));
 	await expect(
 		howTo(page).getByRole("button", { name: "Split into chapters" }),
 	).toBeVisible();
@@ -694,7 +694,7 @@ test("an ask pressed before the agent status is read waits on its spinner, then 
 			await route.continue();
 		},
 	);
-	await page.goto(url);
+	await page.goto(reviewPage(url, "details"));
 	const button = howTo(page).getByRole("button", {
 		name: "Split into chapters",
 	});

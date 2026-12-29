@@ -17,7 +17,7 @@ import {
 import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
 /**
- * Review chapters, step 2 (CAR-537): Overview's "How to read it", the
+ * Review chapters, step 2 (CAR-537): Details' "How to read it", the
  * split of the review's head, read only. Every split is made through the
  * agent's MCP tools, on invented files.
  */
@@ -70,7 +70,7 @@ const FLOW = [
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/** A PR on its own crb, an agent joined and (unless `none`) a split stored; Overview opened. */
+/** A PR on its own crb, an agent joined and (unless `none`) a split stored; Details opened. */
 async function withSplit(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	chapters: SplitChapter[] | null,
@@ -89,7 +89,7 @@ async function withSplit(
 			flow: opts.flow ?? FLOW,
 		});
 	}
-	const overview = () => page.goto(s.url);
+	const overview = () => page.goto(reviewPage(s.url, "details"));
 	return { s, ids, overview };
 }
 
@@ -103,7 +103,7 @@ const howTo = (page: Page) =>
 	page.getByRole("region", { name: "How to read it" });
 const rows = (page: Page) => howTo(page).getByTestId("how-to-read-row");
 const next = (page: Page) => howTo(page).getByTestId("how-to-read-next");
-/** The review's progress has arrived on Overview (Review files' count). */
+/** The review's progress has arrived on Details (Review files' count). */
 const reviewIn = (page: Page) =>
 	expect(
 		page.getByRole("link", { name: /Review files .*lines/ }),

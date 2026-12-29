@@ -1156,8 +1156,8 @@ test("a split's words are text everywhere they show: the strip, the chip, the li
 	const foot = page.getByTestId("chapter-foot");
 	await foot.scrollIntoViewIfNeeded();
 	await inert(foot, "the foot");
-	// Overview's section.
-	await page.goto(s.url);
+	// Details's section.
+	await page.goto(reviewPage(s.url, "details"));
 	const howTo = page.locator('section[aria-label="How to read it"]');
 	await expect(howTo.getByTestId("how-to-read-overview")).toContainText(
 		"<img src=x onerror=window.__pwned=5>",
@@ -1165,7 +1165,7 @@ test("a split's words are text everywhere they show: the strip, the chip, the li
 	await expect(howTo.getByTestId("how-to-read-step").first()).toContainText(
 		"<img src=x onerror=window.__pwned=6>",
 	);
-	await inert(howTo, "Overview's section");
+	await inert(howTo, "Details's section");
 	await expect(howTo.locator('a[href^="https://example.com/5"]')).toHaveCount(
 		1,
 	);

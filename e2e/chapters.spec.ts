@@ -307,7 +307,7 @@ test.describe("on crb's own serve", () => {
 			"aria-valuetext",
 			/\b0 \/ 6 lines/,
 		);
-		await page.getByRole("link", { name: "Overview" }).first().click();
+		await page.getByRole("link", { name: "Details" }).first().click();
 		await expect(page).not.toHaveURL(/\/files/);
 		await page.getByRole("link", { name: "Files changed" }).first().click();
 		await expect(page).toHaveURL(new RegExp(`chapter=${core}`));
