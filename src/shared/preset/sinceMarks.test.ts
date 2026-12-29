@@ -223,6 +223,37 @@ describe("resolveSinceMark", () => {
 		).toEqual([{ key: "k1", state: "reviewed" }]);
 	});
 
+	it("review-remaining with no interdiff keeps a carried cross-off crossed off; cross-remaining still crosses off whole (CAR-557)", () => {
+		const partly = {
+			...k1,
+			crossedLines: [[1, 2]],
+			linesCarried: { from: 1, lines: [[1, 2]] },
+		} satisfies ClusterView;
+		const resolve = (d: "review-remaining" | "cross-remaining") =>
+			changes(
+				resolveSinceMark(
+					file([partly]),
+					{ do: d, since: 1, file: "src/k.ts" },
+					undefined,
+					"unavailable",
+				),
+			);
+		expect(resolve("review-remaining")).toEqual([
+			{
+				key: "k1",
+				state: "unreviewed",
+				reviewedLines: [
+					[0, 1],
+					[2, 4],
+				],
+				crossedLines: [[1, 2]],
+			},
+		]);
+		expect(resolve("cross-remaining")).toEqual([
+			{ key: "k1", state: "crossed-off" },
+		]);
+	});
+
 	it("drops a named line on an unavailable interdiff", () => {
 		expect(
 			resolveSinceMark(

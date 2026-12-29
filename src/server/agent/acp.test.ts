@@ -809,7 +809,7 @@ describe("AcpAgent", () => {
 			});
 			kills.mockImplementationOnce((...args) => {
 				const r = real(...args);
-				return { killed: r.killed, swept: r.swept.then(() => held) };
+				return { ...r, swept: r.swept.then(() => held) };
 			});
 			try {
 				await agent.close();
