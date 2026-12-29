@@ -32,6 +32,7 @@ import {
 	ApiError,
 	fetchMergeFacts,
 	mergeQuery,
+	mergeStillComputing,
 	overviewQuery,
 	postMerge,
 	postMergePrefs,
@@ -151,19 +152,25 @@ function useMergeShown(): { facts: MergeFacts; shownHead: string } | null {
 
 /**
  * Whether the block's place is kept by its frame (CAR-594): on the
- * Overview and Files changed, while the merge read is out and the
- * overview's read says the block will likely show (PrOverview.mergeHint),
- * or once it has said so while the session is still on its way. Never
- * after the read failed (nothing then, never a frame for good), and the
+ * Overview and Files changed, while the merge read is out (or GitHub is
+ * still computing and the page still asks again briefly) and the
+ * overview says the block will likely show (PrOverview.mergeHint), or
+ * once the read has said so while the session is still on its way. Never
+ * after a read failed, nor while one is asked again after a failure
+ * (nothing then, never a frame for good or one that flashes), and the
  * empty place only once it answered no. The Final Verdict keeps its
  * GitHub line meanwhile.
  */
 function useMergeSlot(page: MergePage): boolean {
 	const merge = useQuery(mergeQuery);
 	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
-	if (page === "verdict" || merge.isError) return false;
-	if (merge.data) {
-		return merge.data.offer !== null && mergeBlockOn(page, merge.data.yours);
+	if (page === "verdict") return false;
+	const facts = merge.data;
+	if (facts) {
+		if (facts.offer !== null) return mergeBlockOn(page, facts.yours);
+		if (!mergeStillComputing(facts)) return false;
+	} else if (merge.isError || merge.errorUpdateCount > 0) {
+		return false;
 	}
 	const hint = overview?.mergeHint;
 	return (

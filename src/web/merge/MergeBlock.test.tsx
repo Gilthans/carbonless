@@ -8,7 +8,7 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -71,6 +71,10 @@ function setup(opts: {
 	notYours?: boolean;
 	/** The Files page's read of GitHub's head is in (its diff loaded). */
 	seedHeadReview?: boolean;
+	/** crb's answer to the merge read (not the first click's). */
+	merge?: () => Promise<Response>;
+	/** The overview's guess at the block (PrOverview.mergeHint), seeded. */
+	hint?: { offer: MergeFacts["offer"]; yours: boolean };
 }) {
 	const calls: string[] = [];
 	vi.stubGlobal(
@@ -83,6 +87,7 @@ function setup(opts: {
 				return json(opts.fresh?.() ?? facts({ yours: !opts.notYours }));
 			}
 			if (url.startsWith("/api/merge")) {
+				if (opts.merge) return opts.merge();
 				return json(facts({ yours: !opts.notYours }));
 			}
 			if (url.startsWith("/api/review")) {
@@ -95,6 +100,12 @@ function setup(opts: {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
+	if (opts.hint) {
+		client.setQueryData(["overview"], {
+			writes: "on",
+			mergeHint: opts.hint,
+		} as never);
+	}
 	if (opts.seedHeadReview) {
 		client.setQueryData(reviewQuery({ kind: "head", oid: B }).queryKey, {
 			revision: "r",
@@ -210,6 +221,106 @@ describe("MergeBlock", () => {
 			snapshotHead: A,
 			seedHeadReview: true,
 		});
+		expect(await screen.findByTestId("merge-button")).toBeVisible();
+	});
+});
+
+/** A response the test sends when it chooses. */
+function held() {
+	let send: (r: Response) => void = () => {};
+	const response = new Promise<Response>((r) => {
+		send = r;
+	});
+	return { response, send };
+}
+
+const frame = () => screen.queryByTestId("merge-block-loading");
+
+describe("MergeBlock's frame while the merge read is out (CAR-594)", () => {
+	it("keeps the place the overview's guess says, until the answer", async () => {
+		const answer = held();
+		setup({
+			path: R,
+			snapshotHead: B,
+			merge: () => answer.response,
+			hint: { offer: "merge", yours: true },
+		});
+		expect(await screen.findByTestId("merge-block-loading")).toHaveAttribute(
+			"aria-busy",
+			"true",
+		);
+		answer.send(json(facts()));
+		expect(await screen.findByTestId("merge-button")).toBeVisible();
+		expect(frame()).toBeNull();
+	});
+
+	it("keeps no place when the guess is no block, or someone else's on the Overview", async () => {
+		const answer = held();
+		setup({
+			path: R,
+			snapshotHead: B,
+			merge: () => answer.response,
+			hint: { offer: "merge", yours: false },
+		});
+		await waitFor(() =>
+			expect(screen.queryByTestId("github-status")).toBeVisible(),
+		);
+		expect(frame()).toBeNull();
+	});
+
+	it("keeps the place while GitHub still computes and the page asks again; not past its tries", async () => {
+		const { client } = setup({
+			path: R,
+			snapshotHead: B,
+			merge: async () => json(facts({ offer: null, computing: true })),
+			hint: { offer: "merge", yours: true },
+		});
+		await waitFor(() =>
+			expect(client.getQueryState(["merge"])?.status).toBe("success"),
+		);
+		expect(await screen.findByTestId("merge-block-loading")).toBeVisible();
+		// Past the tries the page asks only at its slow pace: no frame.
+		act(() => {
+			client.setQueryData(["merge"], {
+				...facts({ offer: null, computing: true }),
+				computingTries: 7,
+			});
+		});
+		await waitFor(() => expect(frame()).toBeNull());
+	});
+
+	it("an answer of no block drops the place", async () => {
+		setup({
+			path: R,
+			snapshotHead: B,
+			merge: async () => json(facts({ offer: null })),
+			hint: { offer: "merge", yours: true },
+		});
+		expect(await screen.findByTestId("github-status")).toBeVisible();
+		expect(frame()).toBeNull();
+	});
+
+	it("after a failed read, no frame: not for good, nor while it is asked again", async () => {
+		let answer = held();
+		const { client } = setup({
+			path: R,
+			snapshotHead: B,
+			merge: () => answer.response,
+			hint: { offer: "merge", yours: true },
+		});
+		expect(await screen.findByTestId("merge-block-loading")).toBeVisible();
+		answer.send(new Response("{}", { status: 502 }));
+		await waitFor(() => expect(frame()).toBeNull());
+		// Asked again (a focus, its slow pace): pending again, no data.
+		answer = held();
+		act(() => {
+			void client.refetchQueries({ queryKey: ["merge"] });
+		});
+		await waitFor(() =>
+			expect(client.getQueryState(["merge"])?.fetchStatus).toBe("fetching"),
+		);
+		expect(frame()).toBeNull();
+		answer.send(json(facts()));
 		expect(await screen.findByTestId("merge-button")).toBeVisible();
 	});
 });

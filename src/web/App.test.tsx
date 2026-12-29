@@ -802,6 +802,54 @@ describe("App", () => {
 		);
 	});
 
+	for (const form of ["an HTTP error", "an answer carrying error"] as const) {
+		it(`a merge read that failed before the session (${form}) is asked again once Retry brings the PR (CAR-594)`, async () => {
+			let failed = true;
+			const facts = {
+				offer: "merge",
+				computing: false,
+				headOid: info.snapshotHead,
+				methods: ["MERGE"],
+				method: "MERGE",
+				edit: false,
+				messages: {},
+				queue: null,
+				branch: null,
+				final: false,
+				merged: false,
+				yours: true,
+			};
+			renderApp({
+				"/api/session": {
+					get status() {
+						return failed ? 502 : 200;
+					},
+					get body() {
+						return failed ? { error: "GitHub unreachable" } : info;
+					},
+				},
+				"/api/merge": {
+					get status() {
+						return failed && form === "an HTTP error" ? 502 : 200;
+					},
+					get body() {
+						if (!failed) return facts;
+						return form === "an HTTP error"
+							? { error: "GitHub unreachable" }
+							: { ...facts, offer: null, error: "GitHub unreachable" };
+					},
+				},
+			});
+			await screen.findByRole("alert");
+			await waitFor(() => expect(calls("/api/merge")).toBe(1));
+			failed = false;
+			fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+			expect(await screen.findByTestId("merge-block")).toBeInTheDocument();
+			// Once: its answer is in, nothing asks again.
+			expect(calls("/api/merge")).toBe(2);
+		});
+	}
+
 	it("a failed load says why with Retry; Retry is loading again, then the PR (CAR-432)", async () => {
 		const session = heldJson();
 		let failed = true;

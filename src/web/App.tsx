@@ -48,6 +48,7 @@ import {
 } from "./glossary/GlossaryDrawer";
 import { GlossaryMatchProvider } from "./glossary/useGlossaryIndex";
 import { EndedBanner } from "./merge/EndedBanner";
+import { useMergeReask } from "./merge/mergeReask";
 import { KeptPages, useActivePage } from "./pages";
 import { fullDate } from "./RelativeTime";
 import {
@@ -398,22 +399,9 @@ export function App() {
 	// (CAR-594: the server answers it with the open, or a reopen's reads):
 	// one poll for the pages that show it (Overview, Files, Final Verdict).
 	const merge = useQuery(mergeQuery);
-	// A read that failed before the session answered (the open it waited
-	// on failed, then was retried) is asked again once it has: once.
-	// Its first answer only: later session writes (the head check's, a
-	// Refresh) never ask a failed read again (its own pace does).
-	const sessionFirstAt = useRef(0);
-	if (session.isSuccess && sessionFirstAt.current === 0) {
-		sessionFirstAt.current = session.dataUpdatedAt;
-	}
-	const failedEarly =
-		session.isSuccess &&
-		merge.isError &&
-		merge.errorUpdatedAt < sessionFirstAt.current;
-	const refetchMerge = merge.refetch;
-	useEffect(() => {
-		if (failedEarly) void refetchMerge();
-	}, [failedEarly, refetchMerge]);
+	// A read that failed before the session's first answer is asked
+	// again once it has (mergeReask.ts).
+	useMergeReask(session, merge);
 	const refresh = useMutation({
 		mutationFn: postRefresh,
 		// A Refresh supersedes a re-read under way: it reads GitHub anew.

@@ -15,10 +15,11 @@ import {
 /*
  * The merge block keeps its place and is asked sooner (CAR-594): the
  * page asks `/merge` alongside `/session`, and while it is out the
- * overview's read (PrOverview.mergeHint) says whether the block will
- * likely show, so its frame holds the place: its arrival moves nothing.
- * The empty place shows only once `/merge` said so, and a failed read
- * leaves no frame spinning.
+ * overview (PrOverview.mergeHint: the server's last merge answer, else a
+ * guess from the overview's own facts) says whether the block will likely
+ * show, so its frame holds the place: its arrival moves nothing. The
+ * empty place shows only once `/merge` said so, and a failed read leaves
+ * no frame spinning.
  */
 
 /** What the block's arrival may move the page: about nothing. */
@@ -28,9 +29,19 @@ const LINES = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
 const text = (changed: Record<number, string>) =>
 	`${LINES.map((l, i) => changed[i + 1] ?? l).join("\n")}\n`;
 
-/** The viewer's (Octo_Cat's) own PR, ready to merge, unless `over` says. */
+/**
+ * The viewer's (Octo_Cat's) own PR, ready to merge and approved (the
+ * overview's guess: guessMergeHint), unless `over` says.
+ */
 function ready(over: PrOptions["overview"] = {}): PrOptions {
 	return {
+		reviews: [
+			{
+				author: { login: "rev1", __typename: "User" },
+				state: "APPROVED",
+				submittedAt: "2026-01-02T10:00:00Z",
+			},
+		],
 		files: [
 			{
 				message: "Change two lines",
@@ -45,6 +56,7 @@ function ready(over: PrOptions["overview"] = {}): PrOptions {
 			headRefName: "feature/cache",
 			mergeable: "MERGEABLE",
 			mergeStateStatus: "CLEAN",
+			statusCheckRollup: [],
 			...over,
 		},
 	};
@@ -182,10 +194,18 @@ for (const deleted of [false, true]) {
 			await expect(frame(page)).toHaveCount(0);
 			await expect(block(page)).toHaveCount(0);
 		} else {
+			// The overview's facts guess no block (most merged branches go):
+			// this first answer moves the page once.
+			await expect(frame(page)).toHaveCount(0);
+			await held.release();
+			await expect(block(page)).toHaveAttribute("aria-label", "Merged");
+			// Opened again, the server's last answer keeps the place.
+			await page.unrouteAll({ behavior: "wait" });
+			const again = await openOverview(page, s.url);
 			await expect(frame(page)).toBeVisible();
 			const kept = await height(frame(page));
 			await shiftPhase(page, "merge");
-			await held.release();
+			await again.release();
 			await expect(block(page)).toHaveAttribute("aria-label", "Merged");
 			await expect(frame(page)).toHaveCount(0);
 			expect(await height(block(page))).toBe(kept);

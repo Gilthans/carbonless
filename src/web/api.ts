@@ -1469,32 +1469,48 @@ const MERGE_COMPUTING_TRIES = 6;
 export const fetchMergeFacts = (fresh = false) =>
 	request<MergeFacts>(fresh ? "/api/merge?fresh=1" : "/api/merge");
 
+/**
+ * A merge answer as the page keeps it: GitHub's facts, and how many
+ * answers in a row (this one too) said GitHub is still computing.
+ */
+export type MergeAnswer = MergeFacts & { computingTries?: number };
+
+/**
+ * GitHub is still working out whether the PR can merge and the page is
+ * still asking again briefly (MERGE_COMPUTING_TRIES): its answer is on
+ * its way.
+ */
+export const mergeStillComputing = (facts: MergeAnswer | undefined) =>
+	facts?.computing === true &&
+	(facts.computingTries ?? 1) <= MERGE_COMPUTING_TRIES;
+
 export const mergeQuery = queryOptions({
 	queryKey: ["merge"],
-	queryFn: () => fetchMergeFacts(),
+	queryFn: async ({ client }): Promise<MergeAnswer> => {
+		const facts = await fetchMergeFacts();
+		const prev = client.getQueryData<MergeAnswer>(["merge"]);
+		return facts.computing
+			? {
+					...facts,
+					computingTries: prev?.computing ? (prev.computingTries ?? 1) + 1 : 1,
+				}
+			: facts;
+	},
 	staleTime: 30_000,
 	// Its own pace asks again; retries would only knock on a crb that is
 	// down (an update's restart) for seconds after.
 	retry: false,
+	// Nor each page that mounts after a failure (asked with the session
+	// now, CAR-594): a failure before the session's answer is asked again
+	// once it is in (mergeReask.ts), later ones at its own pace.
+	retryOnMount: false,
 	// Closed, or merged with nothing left to do: nothing can change.
 	refetchOnWindowFocus: (query) => !query.state.data?.final,
 	refetchInterval: (query) => {
 		if (query.state.data?.final) return false;
-		// Answers in a row that said "computing" (a settled one starts over).
-		if (!query.state.data?.computing) computingAnswers = 0;
-		else if (query.state.dataUpdatedAt !== computingAt) {
-			computingAt = query.state.dataUpdatedAt;
-			computingAnswers++;
-		}
-		return query.state.data?.computing &&
-			computingAnswers <= MERGE_COMPUTING_TRIES
-			? MERGE_COMPUTING_MS
-			: 300_000;
+		return mergeStillComputing(query.state.data) ? MERGE_COMPUTING_MS : 300_000;
 	},
 });
-// Module state: a page shows one review for its life (bindReview).
-let computingAnswers = 0;
-let computingAt = 0;
 
 /** One merge write on the reviewer's click: the facts after it. */
 export const postMerge = (req: MergeRequest) =>

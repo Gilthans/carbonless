@@ -514,6 +514,47 @@ describe("merging through the session (fake gh)", () => {
 		expect((await session.mergeFacts()).offer).toBeNull();
 	});
 
+	it("the overview's merge hint: a guess from its facts, then the last merge answer, never a merge read of its own (CAR-594)", async () => {
+		const reads = () =>
+			(pr.ghLog().match(/query PrMergeFacts\(/g) ?? []).length;
+		const overview = await session.overview();
+		// No approval yet: guessed blocked (the fake's PR isn't the viewer's).
+		expect(session.mergeHintFor(overview)).toEqual({
+			mergeHint: { offer: null, yours: false },
+		});
+		expect(reads()).toBe(0);
+		// The page's merge read answered: the next overview says what it said.
+		await session.mergeFacts();
+		expect(session.mergeHintFor(overview)).toEqual({
+			mergeHint: { offer: "merge", yours: false },
+		});
+		// A merge's answer counts too.
+		await session.merge({
+			action: "merge",
+			headOid: pr.head(),
+			method: "MERGE",
+		});
+		expect(session.mergeHintFor(overview).mergeHint?.offer).toBe(
+			"delete-branch",
+		);
+		// As of a cutoff: none.
+		expect(session.mergeHintFor({ ...overview, asOf: "2026-01-01" })).toEqual(
+			{},
+		);
+	});
+
+	it("an answer that couldn't read GitHub isn't kept as the hint (CAR-594)", async () => {
+		await session.mergeFacts();
+		session.rememberMerge({
+			...(await session.mergeFacts()),
+			offer: null,
+			error: "GitHub couldn't be read",
+		});
+		expect(
+			session.mergeHintFor(await session.overview()).mergeHint?.offer,
+		).toBe("merge");
+	});
+
 	it("refuses a head the reviewer hasn't seen as stale, writing nothing", async () => {
 		const seen = pr.head();
 		pr.moveHead({ "b.txt": "b\n" });

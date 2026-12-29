@@ -207,3 +207,38 @@ export function mergePrefsProblem(body: unknown): string | null {
 	}
 	return null;
 }
+
+/** What the merge block will likely offer (PrOverview.mergeHint). */
+export interface MergeHint {
+	offer: MergeOffer | null;
+	yours: boolean;
+}
+
+/**
+ * The overview's guess at the merge block (CAR-594), from facts the
+ * overview read already has (no field of its own: GitHub's merge state
+ * slows that read by a third). Only where the block's place is kept until
+ * `/merge` answers, never what it shows. Where the facts can't tell, it
+ * guesses the more common answer: open, not a draft, mergeable, approved
+ * with no change request standing and every check passing is "merge"
+ * (an unapproved PR is most often blocked on its review); merged is no
+ * block (most repos delete the branch, or the author does at once).
+ */
+export function guessMergeHint(o: {
+	state: "OPEN" | "CLOSED" | "MERGED";
+	isDraft: boolean;
+	mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+	youAuthor: boolean;
+	reviews: { opinion?: string }[];
+	checks: { status: "failing" | "pending" | "passing" }[];
+}): MergeHint {
+	const yours = o.youAuthor;
+	if (o.state !== "OPEN" || o.isDraft || o.mergeable !== "MERGEABLE") {
+		return { offer: null, yours };
+	}
+	const opinions = o.reviews.map((r) => r.opinion);
+	const approved =
+		opinions.includes("APPROVED") && !opinions.includes("CHANGES_REQUESTED");
+	const green = o.checks.every((c) => c.status === "passing");
+	return { offer: approved && green ? "merge" : null, yours };
+}
