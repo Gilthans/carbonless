@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prView } from "../../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
-import { countSpawns } from "../../../test/spawn-count";
+import { spawnsOf } from "../../../test/spawn-count";
 import { orderedRows } from "../../shared/displayOrder";
 import type { ReviewView, StateChange } from "../../shared/types";
 import { buildSnapshot } from "../diff/snapshot";
@@ -2344,15 +2344,9 @@ describe("the review's answers say whether their snapshot has a split", () => {
 	it("viewHead runs the processes it runs without a chapters ref", async () => {
 		const { s, ch } = await open();
 		const head = pr.head();
-		const count = async (run: () => Promise<unknown>) => {
-			const spawns = countSpawns();
-			try {
-				await run();
-			} finally {
-				spawns.stop();
-			}
-			return spawns.shapes;
-		};
+		// Its own: a snapshot's headings run may still be starting its git.
+		const count = async (run: () => Promise<unknown>) =>
+			(await spawnsOf(run)).shapes;
 		await s.viewHead(head);
 		const without = await count(() => s.viewHead(head));
 		await setTwo(ch, head);
@@ -2371,15 +2365,10 @@ describe("the review's answers say whether their snapshot has a split", () => {
 		const { s } = await open();
 		const view = await s.review();
 		const key = view.files[0]?.clusters[0]?.key ?? "";
-		const mark = (state: "reviewed" | "unreviewed") => async () => {
-			const spawns = countSpawns();
-			try {
-				await s.setStates(view.revision, [{ key, state }]);
-			} finally {
-				spawns.stop();
-			}
-			return spawns.shapes;
-		};
+		// Its own: the open's headings run may still be starting its git.
+		const mark = (state: "reviewed" | "unreviewed") => async () =>
+			(await spawnsOf(() => s.setStates(view.revision, [{ key, state }])))
+				.shapes;
 		// Patch set 1 started; then two marks, the second with the chapters
 		// read stubbed out: the same processes.
 		await mark("reviewed")();
