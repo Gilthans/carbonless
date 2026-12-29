@@ -1357,7 +1357,12 @@ async function call(io) {
 		}
 		print([list]);
 	}
-	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss) unsupported();
+	// A PR artifact's write (CAR-613), answered below.
+	const restArtifactPut =
+		args[0] === "api" && args[1] === "-X" && args[2] === "PUT"
+			? /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/artifacts\/([^/?]+)$/.exec(args[3] ?? "")
+			: null;
+	if (args[0] === "api" && args[1] === "-X" && !restReply && !restComment && !restCreate && !restReviewPost && !restDismiss && !restArtifactPut) unsupported();
 	if (restReply && !s.loggedOut) {
 		const [, owner, repo, n, id] = restReply;
 		if (args.slice(4).join(" ") !== "-H Accept: application/vnd.github.full+json --input -") {
@@ -1518,6 +1523,86 @@ async function call(io) {
 		exit(0);
 	}
 
+	// REST: a write of a PR artifact's version (CAR-613), as `gh api -X PUT
+	// repos/<o>/<r>/pulls/<n>/artifacts/<url-encoded name> -i -H
+	// X-GitHub-Api-Version: 2026-03-10 --input -` with `{type, body,
+	// commit_oid}`: 201 with the artifact when it is new (the viewer's,
+	// by name), 200 after; each write adds a version by the scenario's login.
+	// The answer carries no version number (as GitHub's). `writeDenied`
+	// answers 404 (a read-only viewer); failNext "artifact-push" fails it,
+	// after the write with `afterWrite` (a lost answer); hold "artifact-push".
+	if (restArtifactPut && !s.loggedOut) {
+		const [, n, encoded] = restArtifactPut;
+		if (args.slice(4).join(" ") !== "-i -H X-GitHub-Api-Version: 2026-03-10 --input -") unsupported();
+		let name = "";
+		try {
+			name = decodeURIComponent(encoded);
+		} catch {
+			unsupported();
+		}
+		// As the URL carries it: a name sent unencoded (a space, a `#`) is not
+		// what a real request would make of it.
+		if (encodeURIComponent(name) !== encoded) unsupported();
+		const req = JSON.parse(stdin());
+		const answer = (status, text, body) => {
+			writeOut(`HTTP/2.0 ${status} ${text}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify(body)}\n`);
+			if (status >= 300) fail(`gh: ${text} (HTTP ${status})`);
+			exit(0);
+		};
+		const failWith = (status, message) => answer(status, HTTP_MESSAGES[status] ?? "Error", { message: message ?? HTTP_MESSAGES[status] ?? "Error", status: String(status) });
+		const pr = s.prs[n];
+		if (!pr) failWith(404);
+		const f = failNextFor("artifact-push");
+		if (f && !f.afterWrite) failWith(f.status ?? 502, f.message);
+		await delay("artifact-push", 0);
+		// A write held meanwhile sees GitHub's artifacts as they are once it
+		// goes (a second writer's versions in between are kept, not undone).
+		pr.artifacts = JSON.parse(readFileSync(scenarioPath, "utf8")).prs[n]?.artifacts;
+		const art = pr.artifacts ?? { items: [] };
+		if (art.writeDenied || art.unavailable) failWith(404);
+		// GitHub's rule on a name, as its 422 states it (a real PR,
+		// 2026-12-21): a letter or digit (with its combining marks) at both
+		// ends, only runs of ` . _ -` between them, at most 231 characters.
+		if (
+			typeof name !== "string" ||
+			name.length > 231 ||
+			!/^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$/u.test(name)
+		) {
+			answer(422, "Unprocessable Entity", { message: "Validation Failed", errors: [{ field: "name", code: "invalid" }], status: "422" });
+		}
+		if ((req.type !== "generic" && req.type !== "embedded_html") || typeof req.body !== "string" || !(req.commit_oid === null || typeof req.commit_oid === "string")) {
+			answer(422, "Unprocessable Entity", { message: "Validation Failed", status: "422" });
+		}
+		if (Buffer.byteLength(req.body) > 15 * 1024 * 1024) {
+			answer(422, "Unprocessable Entity", { message: "body exceeds the size limit", status: "422" });
+		}
+		const login = s.user.login;
+		let item = art.items.find((a) => !a.deleted && a.creator.toLowerCase() === login.toLowerCase() && a.name === name);
+		const created = !item;
+		if (!item) {
+			const number = art.items.reduce((m, a) => Math.max(m, a.number), 0) + 1;
+			item = { number, creator: login, name, type: req.type, versions: [] };
+			art.items.push(item);
+		}
+		const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+		item.versions.push({ commit_oid: req.commit_oid, body: req.body, actor: login, created_at: now });
+		pr.artifacts = art;
+		save();
+		if (f?.afterWrite) failWith(f.status ?? 502);
+		answer(created ? 201 : 200, created ? "Created" : "OK", {
+			id: 100000 + item.number,
+			number: item.number,
+			type: item.type,
+			name: item.name,
+			body: req.body,
+			commit_oid: req.commit_oid,
+			creator: { login: item.creator, id: 1000 + item.creator.length },
+			updated_by_actor: { login, id: 1000 + login.length },
+			created_at: item.versions[0].created_at,
+			updated_at: now,
+		});
+	}
+
 	// REST: a PR's artifacts (CAR-575), as `gh api … -i` prints them (status
 	// line and headers, a blank line, the body; a 304, 403 and 404 exit 1
 	// with the answer on stdout, as gh does):
@@ -1530,7 +1615,8 @@ async function call(io) {
 	if (restArtifacts && args[0] === "api" && !s.loggedOut) {
 		const [, n, number, query] = restArtifacts;
 		const params = new URLSearchParams(query ?? "");
-		if (number === undefined ? params.get("commit_oid") !== "all" || params.get("per_page") !== "100" : params.size !== 1 || !params.get("per_page")) unsupported();
+		const listPage = params.get("page") === null ? 1 : Number(params.get("page"));
+		if (number === undefined ? params.get("commit_oid") !== "all" || params.get("per_page") !== "100" || !(Number.isSafeInteger(listPage) && listPage >= 2) && params.get("page") !== null || params.size !== (params.get("page") === null ? 2 : 3) : params.size !== 1 || !params.get("per_page")) unsupported();
 		let version = false;
 		let ifNoneMatch = null;
 		const flags = args.slice(2);
@@ -1567,10 +1653,10 @@ async function call(io) {
 		const tag = (value) => `W/"${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}"`;
 		if (number === undefined) {
 			const sorted = items.slice().sort((a, b) => a.number - b.number);
-			// One page of 100; a Link header with rel="next" says there is more.
-			const more = sorted.length > 100;
+			// Pages of 100 (`page`, from 1); a Link header with rel="next" says there is more.
+			const more = sorted.length > listPage * 100;
 			const body = sorted
-				.slice(0, 100)
+				.slice((listPage - 1) * 100, listPage * 100)
 				.map((a) => ({
 					id: 100000 + a.number,
 					number: a.number,
@@ -1585,7 +1671,7 @@ async function call(io) {
 				}));
 			const etag = tag(body);
 			if (ifNoneMatch === etag) out(304, "Not Modified", etag);
-			out(200, "OK", etag, body, more ? [`Link: <https://api.github.com/repositories/1/pulls/${n}/artifacts?commit_oid=all&per_page=100&page=2>; rel="next"`] : []);
+			out(200, "OK", etag, body, more ? [`Link: <https://api.github.com/repositories/1/pulls/${n}/artifacts?commit_oid=all&per_page=100&page=${listPage + 1}>; rel="next"`] : []);
 		}
 		const a = items.find((x) => x.number === Number(number));
 		if (!a) out(404, "Not Found", null, { message: "Not Found", status: "404" });

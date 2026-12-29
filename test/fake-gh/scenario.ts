@@ -32,6 +32,11 @@ export interface FakeArtifacts {
 	unavailable?: 403 | 404;
 	/** A 403 that is GitHub's rate limit (X-RateLimit-Remaining: 0), not "none for you". */
 	rateLimited?: boolean;
+	/**
+	 * Writes (PUT, CAR-613) answer 404 while reads work: a viewer with no
+	 * write access, as GitHub says it.
+	 */
+	writeDenied?: boolean;
 	items: {
 		number: number;
 		creator: string;
@@ -147,7 +152,9 @@ export interface Scenario {
 			| "requested_reviewers"
 			| "pull"
 			| "merge"
-			| "artifacts";
+			| "artifacts"
+			/** A PUT of a PR artifact's version (CAR-613); `afterWrite`: it lands, the answer is lost. */
+			| "artifact-push";
 		status?: number;
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
@@ -752,6 +759,8 @@ export type HoldOp =
 	| "requested_reviewers"
 	/** A PR's artifacts: the REST list and each artifact's versions (CAR-575). */
 	| "artifacts"
+	/** A PUT of a PR artifact's version (CAR-613), before it lands. */
+	| "artifact-push"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
 	| "pull"
 	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */

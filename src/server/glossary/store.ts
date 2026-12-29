@@ -307,6 +307,18 @@ export class GlossaryStore {
 	#writes: Promise<unknown> = Promise.resolve();
 
 	/**
+	 * Once its writes queued so far, and any queued meanwhile, have ended
+	 * (crb's shutdown waits for them: CAR-601).
+	 */
+	async settled(): Promise<void> {
+		let writes: Promise<unknown>;
+		do {
+			writes = this.#writes;
+			await writes;
+		} while (writes !== this.#writes);
+	}
+
+	/**
 	 * A review's glossary ref (`reviewId`), or any glossary-format ref
 	 * (`{ ref }`: a book's, CAR-377) the caller has checked.
 	 */
