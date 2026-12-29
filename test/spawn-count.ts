@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import {
 	mkdirSync,
@@ -58,6 +59,34 @@ export function countSpawns(): {
 		argv.push([note.tool, ...note.args]);
 	});
 	return { shapes, calls, argv, stop };
+}
+
+const counted = new AsyncLocalStorage<symbol>();
+
+/**
+ * `run`'s answer and the processes it started itself, by the async context
+ * each spawn runs in (git.ts keeps it through the queue for a slot).
+ * `countSpawns` counts everything in between instead: also what earlier
+ * work (a session's open, a request answered before its reads ended)
+ * starts late (CAR-618). Work `run` only joins isn't counted. Show with
+ * the same `run` that a process it does start is.
+ */
+export async function spawnsOf<T>(
+	run: () => PromiseLike<T>,
+): Promise<{ answer: T; calls: string[] }> {
+	const id = Symbol("spawnsOf");
+	const calls: string[] = [];
+	const stop = onSpawn((note) => {
+		if (counted.getStore() !== id) return;
+		calls.push(`${note.tool} ${note.args.join(" ")}`.slice(0, 300));
+	});
+	try {
+		// Awaited inside: app.inject() starts its request on `then`.
+		const answer = await counted.run(id, async () => await run());
+		return { answer, calls };
+	} finally {
+		stop();
+	}
 }
 
 /** Shapes counted: `{ "git rev-parse": 3, ... }`. */
