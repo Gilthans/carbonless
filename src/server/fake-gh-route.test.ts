@@ -150,6 +150,28 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"REST PR artifacts (CAR-575)",
+		[
+			"api",
+			`repos/${REPO}/pulls/7/artifacts?commit_oid=all&per_page=100`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+		],
+		[REPO],
+	],
+	[
+		"REST PR artifact's versions (CAR-575)",
+		[
+			"api",
+			`repos/${REPO}/pulls/7/artifacts/3?per_page=10`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+		],
+		[REPO],
+	],
+	[
 		"REST new thread",
 		["api", "-X", "POST", `repos/${REPO}/pulls/7/comments`, "--input", "-"],
 		[REPO],

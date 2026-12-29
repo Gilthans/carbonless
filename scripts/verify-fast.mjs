@@ -165,11 +165,13 @@ const E2E_MAP = [
 	// that serve them, run the spec too.
 	[
 		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
-		["artifacts"],
+		["artifacts", "artifacts-github"],
 	],
+	// GitHub's PR artifacts, pulled into them (CAR-575): its own spec.
+	[/^e2e\/artifacts-github\.spec\.ts$/, ["artifacts-github"]],
 	[
 		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
-		["artifacts"],
+		["artifacts", "artifacts-github"],
 	],
 	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
 	[

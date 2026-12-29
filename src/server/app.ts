@@ -52,8 +52,10 @@ import {
 	COMMENTS_BATCH,
 	type EditRequest,
 	HUNKS_BATCH,
+	type NewThreadAnswer,
 	type NewThreadRequest,
 	type ReplyRequest,
+	type ReviewView,
 	type SinceMark,
 	type StateChange,
 	type ThreadsStage,
@@ -310,6 +312,12 @@ const reopenings = new WeakMap<
  * ReopenReads (registry.reopening) instead of waiting for the open.
  */
 const REOPEN_READ = { config: { reopen: true } };
+
+/** Head checks of a review closed as idle (registry.hasClosedHead): no open. */
+const closedHeads = new WeakSet<FastifyRequest>();
+
+/** The head check's route option: a closed review answers without its open. */
+const CLOSED_HEAD_READ = { config: { closedHead: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -1079,9 +1087,15 @@ export async function buildApp(
 				async (request) => {
 					// A read that needs nothing of a reopening review's open
 					// answers without waiting for it (CAR-546).
-					const { reopen } = request.routeOptions.config as {
+					const { reopen, closedHead } = request.routeOptions.config as {
 						reopen?: boolean;
+						closedHead?: boolean;
 					};
+					// A closed review's head check (CAR-593): no open, no use.
+					if (closedHead && registry.hasClosedHead(request.params.id)) {
+						closedHeads.add(request);
+						return;
+					}
 					const opening = reopen
 						? registry.reopening(request.params.id)
 						: undefined;
@@ -1154,18 +1168,23 @@ export async function buildApp(
 			// viewed (its first lasting action starts the patch set).
 			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
 				"/review",
-				(request) => {
+				async (request): Promise<ReviewView> => {
 					const { patchset, head } = request.query;
 					if (patchset !== undefined && head !== undefined) {
 						throw new BadRequestError("patchset and head can't be combined");
 					}
-					if (patchset !== undefined) {
-						return sessionOf(request).reviewAt(patchsetParam(patchset));
-					}
-					if (head !== undefined) {
-						return sessionOf(request).viewHead(oidParam("head", head));
-					}
-					return sessionOf(request).review();
+					const session = sessionOf(request);
+					// Beside the view: whether the review has artifacts, so the
+					// page keeps their place only then (CAR-600).
+					const [view, hasArtifacts] = await Promise.all([
+						patchset !== undefined
+							? session.reviewAt(patchsetParam(patchset))
+							: head !== undefined
+								? session.viewHead(oidParam("head", head))
+								: session.review(),
+						session.hasArtifacts(),
+					]);
+					return { ...view, hasArtifacts };
 				},
 			);
 			// The reviewer's split of what a review read shows (CAR-537),
@@ -1423,7 +1442,47 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread(
+				// Started from an agent conversation: GitHub has the thread, so
+				// the conversation becomes its (a resend links nothing new),
+				// once its id is known (a just-posted one's after the answer,
+				// CAR-603). A link that fails leaves the conversation on its
+				// span, still shown, and the answer says why; GitHub's thread
+				// stands either way.
+				const link = async (
+					answer: NewThreadAnswer,
+				): Promise<NewThreadAnswer> => {
+					const github = answer.thread.id;
+					if (r.agentThread === undefined || github === "") return answer;
+					try {
+						await agentOf(request).link(r.agentThread, github, {
+							path: r.path,
+							commit: r.commit,
+							subject: r.subject,
+							...(r.subject === "line"
+								? {
+										side: r.side,
+										line: r.line,
+										startSide: r.startSide ?? r.side,
+										startLine: r.startLine ?? r.line,
+									}
+								: {}),
+						});
+						return { ...answer, agentThread: r.agentThread };
+					} catch (error) {
+						request.log.warn(
+							{ err: error },
+							"agent conversation not linked to its new thread",
+						);
+						return {
+							...answer,
+							agentLinkProblem: {
+								thread: r.agentThread,
+								reason: linkProblemOf(error),
+							},
+						};
+					}
+				};
+				return sessionOf(request).startThread(
 					{
 						clientId: r.clientId,
 						body: r.body,
@@ -1436,41 +1495,8 @@ export async function buildApp(
 						...(r.earlier === true ? { earlier: true } : {}),
 					},
 					options.home,
+					link,
 				);
-				// Started from an agent conversation: GitHub has the thread, so
-				// the conversation becomes its (a resend links nothing new). A
-				// link that fails leaves the conversation on its span, still
-				// shown, and the answer says why; GitHub's thread stands either way.
-				const github = answer.thread.id;
-				if (r.agentThread === undefined || github === "") return answer;
-				try {
-					await agentOf(request).link(r.agentThread, github, {
-						path: r.path,
-						commit: r.commit,
-						subject: r.subject,
-						...(r.subject === "line"
-							? {
-									side: r.side,
-									line: r.line,
-									startSide: r.startSide ?? r.side,
-									startLine: r.startLine ?? r.line,
-								}
-							: {}),
-					});
-					return { ...answer, agentThread: r.agentThread };
-				} catch (error) {
-					request.log.warn(
-						{ err: error },
-						"agent conversation not linked to its new thread",
-					);
-					return {
-						...answer,
-						agentLinkProblem: {
-							thread: r.agentThread,
-							reason: linkProblemOf(error),
-						},
-					};
-				}
 			});
 			// The thread a post under a client id started, found, never posted
 			// (CAR-502): a box that can't post, for a press cut short.
@@ -1638,7 +1664,22 @@ export async function buildApp(
 				);
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
-			review.get("/agent", (request) => agentOf(request).status());
+			// While the review reopens: at once when its agent is at rest
+			// (CAR-593); else once the open is in, as the session answers.
+			review.get<{ Params: { id: string } }>(
+				"/agent",
+				REOPEN_READ,
+				async (request) => {
+					const opening = reopenings.get(request);
+					if (!opening) return agentOf(request).status();
+					const resting = await opening.reads.agent();
+					if (resting) return resting;
+					const session = await opening.session;
+					// As the preHandler would have: the page is open.
+					registry.pageSeen(request.params.id);
+					return agentOfSession(session).status();
+				},
+			);
 			// The agent's own skills (CAR-251): the list the status names by
 			// its revision, read once the reviewer types `/`.
 			// With `rev` (the revision the page's status named), 409 when that
@@ -1662,7 +1703,13 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", (request) => agentOf(request).threadsRead());
+			// A thread just posted from a conversation joins it once found
+			// (CAR-603): a reload's read waits for that.
+			review.get("/agent/threads", async (request) => {
+				const agent = agentOf(request);
+				await sessionOf(request).threadsFound();
+				return agent.threadsRead();
+			});
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(
@@ -1752,6 +1799,32 @@ export async function buildApp(
 					return { ok: true };
 				},
 			);
+			// The setup modal's Spawn (CAR-599): its config started once, as
+			// the real agent, and saved only once it is up; a start that fails
+			// answers as a failed Check (its error and stderr), nothing saved.
+			review.post("/agent/spawn", async (request) => {
+				const sent = parseAgentConfig(request.body, false);
+				if (!sent) throw new BadRequestError("Expected an agent");
+				let agent: AgentConfig;
+				try {
+					agent = restoreAgentEnv(sent, (await agentConfig()).agent);
+				} catch (error) {
+					throw new BadRequestError((error as Error).message);
+				}
+				return agentOf(request).spawnWith(
+					agent,
+					async () => {
+						const c = await updateConfig((config) => ({ ...config, agent }));
+						noteAgentConfigSaved();
+						// Spawn's one-time setup is behind it: the modal folds it
+						// (a fold only: its write failing fails nothing).
+						await markSetupDone("spawn").catch(() => {});
+						if (!c.agent) throw new Error("The agent wasn't saved");
+						return c.agent;
+					},
+					() => checkAgent(agent, agentsDir()),
+				);
+			});
 			// The reviewer's Spawn (Start): this review's ACP buddy on.
 			review.post("/agent/start", async (request) => {
 				await agentOf(request).startAcp();
@@ -1911,8 +1984,23 @@ export async function buildApp(
 			review.post("/preset/reset", (request) =>
 				registry.resetToPreset(sessionOf(request).id),
 			);
-			review.get("/head", (request) =>
-				sessionOf(request).checkHead({ reuseOpen: true }),
+			// A review closed as idle answers from GitHub's PR read alone
+			// while nothing moved (CAR-593): a background tab's check never
+			// reopens it (a full fetch). A moved head opens it.
+			review.get<{ Params: { id: string } }>(
+				"/head",
+				CLOSED_HEAD_READ,
+				async (request) => {
+					const { id } = request.params;
+					if (!closedHeads.has(request)) {
+						return sessionOf(request).checkHead({ reuseOpen: true });
+					}
+					const info = await registry.headWhileClosed(id);
+					if (info) return info;
+					const session = await registry.get(id);
+					registry.pageSeen(id);
+					return session.checkHead({ reuseOpen: true });
+				},
 			);
 		}) satisfies FastifyPluginAsync,
 		{ prefix: "/api/r/:id" },
@@ -2004,9 +2092,10 @@ export async function buildApp(
 			),
 	);
 
-	// The setup modal: what is configured, save the agent, or try it once.
+	// The setup modal: what is configured, or save the agent (Spawn tries
+	// it: POST /api/r/:id/agent/spawn).
 	// The env's values never reach the page (they hold tokens): it gets
-	// AGENT_ENV_MASK for each, and a Save or Check carrying the mask (or no
+	// AGENT_ENV_MASK for each, and a Save or Spawn carrying the mask (or no
 	// env) keeps the stored value (CAR-59).
 	app.get("/api/config/agent", () => agentConfigForPage());
 	app.put("/api/config/agent", async (request) => {
@@ -2024,17 +2113,6 @@ export async function buildApp(
 	});
 	// Which one-time setups this machine has done (folded in the modal).
 	app.get("/api/config/agent/setup", () => readSetupDone());
-	app.post("/api/config/agent/check", async (request) => {
-		const sent = parseAgentConfig(request.body, false);
-		if (!sent) throw new BadRequestError("Expected an agent");
-		let agent: AgentConfig;
-		try {
-			agent = restoreAgentEnv(sent, (await agentConfig()).agent);
-		} catch (error) {
-			throw new BadRequestError((error as Error).message);
-		}
-		return checkAgent(agent, agentsDir());
-	});
 
 	// The one-tap questions (CAR-204): this machine's, every repo's.
 	app.get("/api/questions", () => readQuestions());
@@ -2331,7 +2409,12 @@ function linkProblemOf(error: unknown): string {
 
 /** The review's agent; a NoAgentError for one that has none. */
 function agentOf(request: FastifyRequest): AgentHost {
-	const agent = sessionOf(request).agent;
+	return agentOfSession(sessionOf(request));
+}
+
+/** The session's agent; a NoAgentError for one that has none. */
+function agentOfSession(session: Session): AgentHost {
+	const agent = session.agent;
 	if (!agent) {
 		throw new NoAgentError(
 			"No agent here: this review is as of a past moment or as someone else",

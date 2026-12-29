@@ -454,6 +454,38 @@ describe("AgentComment: posting", () => {
 		expect(sent[1]?.attemptedAt).toBe(sent[0]?.attemptedAt);
 	});
 
+	it("posted (pending, CAR-603) but its thread not found by its marker: in doubt, never refused, and the next press goes as a retry", async () => {
+		const user = userEvent.setup();
+		let n = 0;
+		answer = async (m, path) => {
+			if (m === "GET" && path.includes("/threads/started/")) {
+				return json({ answer: null });
+			}
+			if (!path.endsWith("/threads")) return json({ error: "down" }, 500);
+			n++;
+			if (n === 1) {
+				return json({
+					...newThreadAnswer("Why?"),
+					thread: { id: `posted:${CLIENT_ID}`, path: "src/x.ts" },
+					pending: true,
+				});
+			}
+			return json(newThreadAnswer("Why?"));
+		};
+		show("Why?");
+		await user.click(button());
+		expect((await screen.findByRole("alert")).textContent).toMatch(
+			/may have landed/i,
+		);
+		await user.click(button());
+		await screen.findByText("Posted");
+		const posts = calls.filter((c) => c.path.endsWith("/threads"));
+		expect(posts.map((p) => (p.body as { retry: boolean }).retry)).toEqual([
+			false,
+			true,
+		]);
+	});
+
 	it("a 2xx whose body isn't a thread: GitHub has it, so the press stays in doubt and the next goes as a retry (CAR-550)", async () => {
 		const user = userEvent.setup();
 		let n = 0;

@@ -365,6 +365,12 @@ export interface ReviewView {
 	sinceMarks?: SinceMark[];
 	/** Whether this snapshot has a split (CAR-537); absent where there are no chapters (as of a cutoff, as someone else, an earlier review). */
 	chapters?: ReviewChaptersInfo;
+	/**
+	 * GET /review only: whether the review has review artifacts (any
+	 * reviewer's ref). The Files list keeps their place until they load
+	 * only then, and never waits for a review without any (CAR-600).
+	 */
+	hasArtifacts?: boolean;
 }
 
 export interface StateChange {
@@ -869,7 +875,23 @@ export interface NewThreadAnswer {
 	agentThread?: string;
 	/** The request's `agentThread` stayed on its span: why, in a few words. */
 	agentLinkProblem?: { thread: string; reason: string };
+	/**
+	 * GitHub took the comment, its thread's id is still on its way
+	 * (CAR-603): `thread.id` and `comments.threadId` are
+	 * pendingThreadId(clientId) until the page finds the thread
+	 * (`GET threads/started/:clientId`), which answers it in full, any
+	 * agent conversation linked. Nothing that needs the id (Resolve, Reply,
+	 * an agent join) goes until then.
+	 */
+	pending?: true;
 }
+
+/** A just-posted thread's id until GitHub's is known (NewThreadAnswer.pending). */
+const PENDING_THREAD = "posted:";
+export const pendingThreadId = (clientId: string) =>
+	`${PENDING_THREAD}${clientId}`;
+/** Whether `id` is a just-posted thread's stand-in id, GitHub's not known yet. */
+export const isPendingThread = (id: string) => id.startsWith(PENDING_THREAD);
 
 /** A verdict the reviewer can send: one submitted review (Final Verdict). */
 export type VerdictEvent = "APPROVE" | "COMMENT" | "REQUEST_CHANGES";

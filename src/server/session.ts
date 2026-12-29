@@ -8,6 +8,7 @@ import {
 import type {
 	ArtifactsResponse,
 	ArtifactVersion,
+	GithubArtifactsState,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -75,9 +76,11 @@ import {
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
+	type AgentSinceFile,
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
+import { GithubArtifactPull } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -114,6 +117,7 @@ import {
 	lsRemoteBranch,
 	prefetchPr,
 } from "./clone.js";
+import { type ClosedHead, headFacts } from "./closedHead.js";
 import { touchesOldSide } from "./codeWindow.js";
 import { contextLines, inDiffHunks } from "./diff/hunks.js";
 import {
@@ -169,7 +173,7 @@ export const STREAM_MIN_BYTES = 1024 * 1024;
 
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
-import { noMerge, saveMergePrefs } from "./merge.js";
+import { mergeFactsAfter, noMerge, saveMergePrefs } from "./merge.js";
 import {
 	findThread,
 	type NewThreadTarget,
@@ -183,7 +187,11 @@ import {
 } from "./overviewRead.js";
 import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { type MergeIds, readMergeFacts } from "./reopenReads.js";
+import {
+	type MergeIds,
+	type MergeRead,
+	readMergeFacts,
+} from "./reopenReads.js";
 import {
 	BackgroundCounts,
 	type CountAnswer,
@@ -315,10 +323,34 @@ const UNFETCHABLE_MS = 5 * 60_000;
 
 /** The write queue new threads share (one PR's: one at a time). */
 const NEW_THREADS = "new-threads";
+/** A new thread's answer made whole once its id is known (Session.startThread). */
+type Link = (answer: NewThreadAnswer) => Promise<NewThreadAnswer>;
 /** The write queue verdicts share (one PR's: one at a time). */
 const VERDICTS = "verdicts";
 /** The merge banner's writes, one at a time (CAR-454). */
 const MERGES = "merges";
+
+/**
+ * How long a merge read is trusted for a merge without reading GitHub
+ * again first (CAR-598): the first click's check reads it at most
+ * MERGE_ARM_MS before the confirm, so a merge from the banner always
+ * finds one this recent; older (a page left open), it reads first.
+ */
+export const MERGE_FACTS_TRUST_MS = 60_000;
+
+/** A merge read that answered: its facts, GitHub's ids and answer, when it started. */
+interface MergeKnown {
+	facts: MergeFacts;
+	ids: MergeIds;
+	read: MergeRead;
+	at: number;
+}
+
+/** A merge read's answer: the banner's facts, and what a merge can go on. */
+interface MergeReadAnswer {
+	facts: MergeFacts;
+	known: MergeKnown | null;
+}
 
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
@@ -564,6 +596,8 @@ export class Session {
 	readonly #posted = new Map<string, PostedRecord>();
 	/** Client ids whose last attempt failed with its outcome unknown. */
 	readonly #inDoubt = new Set<string>();
+	/** Just-posted threads being found, by client id (CAR-603). */
+	readonly #identifying = new Map<string, Promise<NewThreadAnswer>>();
 	/** Comments this session deleted (GraphQL may list them a while yet). */
 	readonly #deletedComments = new Set<string>();
 	/** Threads this session started, by the client's id for each. */
@@ -578,6 +612,8 @@ export class Session {
 	readonly #verdictAttempts = new Map<string, number>();
 	/** The PR's head on GitHub as last checked (info().head). */
 	#head: SessionInfo["head"];
+	/** The headKey of the meta #head was made for (closedHead checks it). */
+	#headFor: string | null = null;
 	/** The base branch name the snapshot was compared against (the triple's third). */
 	#snapshotBase: string;
 	/** Merge bases by (head, base oid, base branch): one fetch per triple (#noteHead). */
@@ -625,6 +661,7 @@ export class Session {
 		this.#patchsets = progress.patchsets;
 		this.#lastSeen = lastSeen;
 		this.#head = head;
+		this.#headFor = head ? Session.headKey(meta) : null;
 		this.#snapshotBase = progress.patchset?.baseBranch ?? meta.baseBranch;
 		if (head) this.#fetched(meta, head.mergeBase);
 		this.#threadCode = new ThreadCodeSource(repo);
@@ -791,6 +828,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			sinceFile: (view) => this.agentSinceFile(view),
 			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
 			thread: async (id, maxAgeMs) => {
@@ -1391,6 +1429,45 @@ export class Session {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * What its page's head check answers once this review is closed as
+	 * idle (CAR-593): null when that answer needs the session (as of a
+	 * cutoff, an earlier review, a count still being made, a head check
+	 * whose fetch hadn't answered).
+	 */
+	closedHead(): ClosedHead | null {
+		if (this.options.asOf || this.options.review) return null;
+		const meta = this.#meta;
+		const head = this.#head;
+		const open = !this.pinned && meta.state === "OPEN";
+		// info().head stands on this meta's head and base (a moved base oid
+		// whose fetch failed left it on the old one).
+		if (open && (!head || this.#headFor !== Session.headKey(meta))) {
+			return null;
+		}
+		// The reopen must land where this review is: an unstarted review
+		// opens on the PR's head and base now, so one that moved (or one
+		// that ended, which reopens as it ended) answers from the session.
+		if (this.#patchsets.length === 0) {
+			if (!open) return null;
+			if (
+				meta.headOid !== this.#snapshot.head ||
+				head?.mergeBase !== this.#snapshot.base ||
+				meta.baseBranch !== this.#snapshotBase
+			) {
+				return null;
+			}
+		}
+		const info = this.info();
+		if (
+			info.snapshotCommits === null ||
+			info.patchsets.some((p) => p.commits === null)
+		) {
+			return null;
+		}
+		return { info, ref: this.#ref(), facts: headFacts(meta) };
 	}
 
 	/** The PR's preset marker when it counts here (CAR-334). */
@@ -2592,6 +2669,62 @@ export class Session {
 	}
 
 	/**
+	 * The since view a question was asked in (its target and earlier patch
+	 * set), for the agent's hunk (CAR-590): the commits and merge bases the
+	 * anchor is placed by, and one file's since hunks, the page's
+	 * (#interdiffOf's `changed`, as `diff` reads them), computed for that
+	 * file only. Nothing is written. Throws when it can't be served.
+	 */
+	async agentSinceFile(view: {
+		target: AgentViewTarget;
+		since: number;
+	}): Promise<AgentSinceFile> {
+		const { target, since } = await this.#agentComparison({ view });
+		if (since === null) throw new Error("not a since view");
+		const interdiff = await this.#interdiffOf(since.number, target.revision);
+		const answered = interdiff.answer.files;
+		const indexOf = (path: string, on: "head" | "earlier"): number | null => {
+			if (on === "head") {
+				return (
+					target.files.find((f) => f.path === path)?.index ??
+					answered.find((f) => f.path === path)?.index ??
+					null
+				);
+			}
+			// Its path at the earlier patch set: the interdiff's old path, else its own.
+			const indexes = new Set([
+				...target.files.map((f) => f.index),
+				...answered.map((f) => f.index),
+			]);
+			const pathOf = new Map([
+				...answered.map((f) => [f.index, f.path] as const),
+				...target.files.map((f) => [f.index, f.path] as const),
+			]);
+			for (const index of [...indexes].sort((a, b) => a - b)) {
+				let oldPath: string | undefined;
+				try {
+					oldPath = interdiff.facts(index).oldPath;
+				} catch {
+					continue;
+				}
+				if ((oldPath ?? pathOf.get(index)) === path) return index;
+			}
+			return null;
+		};
+		return {
+			head: target.head,
+			base: since.head,
+			mergeBase: target.base,
+			sinceMergeBase: since.mergeBase,
+			interdiff: interdiff.answer.interdiff,
+			hunks: async (path, on) => {
+				const index = indexOf(path, on);
+				return index === null ? null : interdiff.changed(index);
+			},
+		};
+	}
+
+	/**
 	 * The reviewer's coverage of a comparison, for the agent's `progress`
 	 * (CAR-451): the one `diff` would read for the same from/to
 	 * (#agentComparison), or a question's own view (`view`: its target,
@@ -3327,7 +3460,9 @@ export class Session {
 	threads(readId: string, stage: ThreadsStage): Promise<ThreadsView> {
 		const read = this.#reads.find((r) => r.id === readId);
 		if (!read) throw new UnknownReadError(`No read ${readId}`);
-		return read.threads(stage);
+		// A thread just posted is added once found (a reload's read lists it).
+		if (this.#identifying.size === 0) return read.threads(stage);
+		return this.threadsFound().then(() => read.threads(stage));
 	}
 
 	/**
@@ -3429,26 +3564,93 @@ export class Session {
 	startThread(
 		req: NewThreadRequest,
 		keep?: KeepDeps,
+		/**
+		 * The answer once its thread's id is known, made whole (the route's
+		 * agent link): a post's at once, a just-posted one's when found.
+		 */
+		link: Link = async (answer) => answer,
+	): Promise<NewThreadAnswer> {
+		// Posted already, its thread being found: a resend is answered by
+		// that, never waiting for the posts behind it (nor posting).
+		const known = this.#identifying.get(req.clientId);
+		if (known !== undefined) {
+			return known.catch(() => this.#startThread(req, keep, link));
+		}
+		return this.#startThread(req, keep, link);
+	}
+
+	#startThread(
+		req: NewThreadRequest,
+		keep: KeepDeps | undefined,
+		link: Link,
 	): Promise<NewThreadAnswer> {
 		return this.#mergeAffecting(
-			this.#threadExclusive(NEW_THREADS, () =>
-				startThread(
-					this.#commentTarget(this.#newThreadTarget(req.commit), keep),
+			this.#threadExclusive(NEW_THREADS, async () => {
+				const target = this.#commentTarget(
+					this.#newThreadTarget(req.commit),
+					keep,
+				);
+				const out = await startThread(
+					{
+						...target,
+						identify: (clientId, full) =>
+							this.#identify(clientId, full.then(link)),
+					},
 					req,
-				),
-			),
+				);
+				return out.pending ? out : link(out);
+			}),
 		);
+	}
+
+	/**
+	 * A just-posted thread's full answer on its way (CAR-603): served to
+	 * the page's findThread and to a resend until it settles; the session
+	 * closes after it. A failure leaves the next ask to find it again.
+	 */
+	#identify(clientId: string, full: Promise<NewThreadAnswer>): void {
+		this.#identifying.set(clientId, full);
+		const done = () => {
+			if (this.#identifying.get(clientId) === full) {
+				this.#identifying.delete(clientId);
+			}
+		};
+		void full.then(done, done);
+		this.#followUp(() => full);
+	}
+
+	/**
+	 * Once every just-posted thread being found is (or failed): a read of
+	 * the threads, or of the agent conversations, that a reload asks for
+	 * meanwhile lists it, its conversation joined (CAR-603).
+	 */
+	async threadsFound(): Promise<void> {
+		while (this.#identifying.size > 0) {
+			await Promise.allSettled([...this.#identifying.values()]);
+		}
 	}
 
 	/**
 	 * The thread a post under `clientId` started, or null (newThreads.ts,
 	 * findThread): after any new thread still being started, so a post
-	 * still on its way is found once it lands. It never posts.
+	 * still on its way is found once it lands. It never posts. One just
+	 * posted: its full answer once its id is in (CAR-603).
 	 */
 	findThread(clientId: string): Promise<NewThreadAnswer | null> {
-		return this.#threadExclusive(NEW_THREADS, () =>
-			findThread(this.#newThreadTarget(this.#snapshot.head), clientId),
-		);
+		const find = () =>
+			this.#threadExclusive(NEW_THREADS, () => {
+				const known = this.#identifying.get(clientId);
+				if (known !== undefined) {
+					return known.catch(() => this.#find(clientId));
+				}
+				return this.#find(clientId);
+			});
+		const known = this.#identifying.get(clientId);
+		return known !== undefined ? known.catch(find) : find();
+	}
+
+	#find(clientId: string): Promise<NewThreadAnswer | null> {
+		return findThread(this.#newThreadTarget(this.#snapshot.head), clientId);
 	}
 
 	/**
@@ -3614,6 +3816,10 @@ export class Session {
 	 * nothing either, with why (never an HTTP failure: the banner is extra).
 	 */
 	mergeFacts(fresh = false): Promise<MergeFacts> {
+		return this.#mergeReadShared(fresh).then((r) => r.facts);
+	}
+
+	#mergeReadShared(fresh: boolean): Promise<MergeReadAnswer> {
 		if (this.closed) {
 			return Promise.reject(new SessionClosedError("The session is closed"));
 		}
@@ -3631,26 +3837,29 @@ export class Session {
 		return read;
 	}
 
-	#mergeRead: Promise<MergeFacts> | null = null;
+	#mergeRead: Promise<MergeReadAnswer> | null = null;
 
 	/**
 	 * A write that can change whether the PR may merge (a required
 	 * conversation resolution or approval, CAR-526): once it's settled, the page's next
 	 * merge read asks GitHub anew instead of joining one that started
-	 * before GitHub had it.
+	 * before GitHub had it, and a merge reads GitHub first (CAR-598).
 	 */
 	#mergeAffecting<T>(write: Promise<T>): Promise<T> {
 		const settled = () => {
 			this.#mergeRead = null;
+			this.#forgetMergeRead();
 		};
 		void write.then(settled, settled);
 		return write;
 	}
 
-	async #readMergeFacts(): Promise<MergeFacts> {
-		if (this.writes() !== "on") return noMerge();
+	async #readMergeFacts(): Promise<MergeReadAnswer> {
+		if (this.writes() !== "on") return { facts: noMerge(), known: null };
+		const generation = this.#mergeGeneration;
+		const at = Date.now();
 		// The same read a reopening review answers with (reopenReads.ts).
-		const { facts, ids } = await readMergeFacts(
+		const { facts, ids, read } = await readMergeFacts(
 			this.#ref(),
 			this.viewer,
 			this.#stop.signal,
@@ -3659,12 +3868,57 @@ export class Session {
 				? new SessionClosedError("The session is closed")
 				: error;
 		});
-		if (ids) this.#mergeIds = ids;
-		return facts;
+		const known =
+			ids?.pr && read && !facts.error ? { facts, ids, read, at } : null;
+		// Only a read that started after the last merge-affecting write
+		// counts as what GitHub says now, and never over one that started
+		// after it (a poll landing after the first click's check).
+		if (
+			known &&
+			generation === this.#mergeGeneration &&
+			(this.#mergeKnown === null || this.#mergeKnown.at <= at)
+		) {
+			this.#mergeKnown = known;
+		}
+		return { facts, known };
 	}
 
-	/** The PR's node id and its head branch's, from the last merge read. */
-	#mergeIds: MergeIds | null = null;
+	/**
+	 * The last merge read's facts, ids and GitHub's answer (CAR-598): what
+	 * the page was shown, which a merge may go on without reading again.
+	 */
+	#mergeKnown: MergeKnown | null = null;
+	/** Bumped by every write that may change the merge facts. */
+	#mergeGeneration = 0;
+
+	#forgetMergeRead() {
+		this.#mergeKnown = null;
+		this.#mergeGeneration++;
+	}
+
+	/**
+	 * The last merge read, when a merge request may go on it without
+	 * reading GitHub first (CAR-598): it started at most
+	 * MERGE_FACTS_TRUST_MS ago, after any write that could change it, and
+	 * offered exactly this request's action on exactly its head. GitHub
+	 * still checks the head (expectedHeadOid) and whether it may merge; a
+	 * branch delete always reads first (GitHub checks no head for it).
+	 */
+	#trustedMergeRead(req: MergeRequest): MergeKnown | null {
+		const known = this.#mergeKnown;
+		if (!known || Date.now() - known.at > MERGE_FACTS_TRUST_MS) return null;
+		const offer =
+			req.action === "merge"
+				? "merge"
+				: req.action === "enqueue"
+					? "enqueue"
+					: req.action === "dequeue"
+						? "queued"
+						: null;
+		if (offer === null || known.facts.offer !== offer) return null;
+		if ("headOid" in req && known.facts.headOid !== req.headOid) return null;
+		return known;
+	}
 
 	/** Remembers the viewer's merge choices on this repo (merge.ts). */
 	async setMergePrefs(prefs: MergePrefs): Promise<void> {
@@ -3679,8 +3933,12 @@ export class Session {
 	 * One merge write on the reviewer's click (CAR-454): merge (with the
 	 * head the page shows as GitHub's expectedHeadOid, so it never merges
 	 * a head they haven't seen), add to or remove from the merge queue, or
-	 * delete the merged head branch. Ids come from a fresh merge read,
-	 * never from the page. Nothing is retried. Answers the facts after it.
+	 * delete the merged head branch. Ids come from GitHub's merge read,
+	 * never from the page: the last one when it is recent and offered this
+	 * on this head (#trustedMergeRead), else a fresh one first. Nothing is
+	 * retried. Answers the facts after it: a merge or an enqueue from
+	 * GitHub's answer to it, with a new read started behind (CAR-598);
+	 * the others from a new read.
 	 */
 	merge(req: MergeRequest): Promise<MergeFacts> {
 		return this.#threadExclusive(MERGES, async () => {
@@ -3688,48 +3946,79 @@ export class Session {
 			if (this.writes() !== "on") {
 				throw new WriteRefusedError("This view doesn't write", "writes-off");
 			}
-			const before = await this.mergeFacts(true);
-			const ids = this.#mergeIds;
-			if (before.error || !ids?.pr) {
-				throw new GhError(before.error ?? "GitHub couldn't be read");
+			let known = this.#trustedMergeRead(req);
+			if (!known) {
+				const fresh = await this.#mergeReadShared(true);
+				if (!fresh.known) {
+					throw new GhError(fresh.facts.error ?? "GitHub couldn't be read");
+				}
+				known = fresh.known;
 			}
+			const { facts: before, ids, read } = known;
 			const { owner, repo } = this.#ref();
-			switch (req.action) {
-				case "merge":
-					await postMergeWrite(
-						mergeWriteArgs.merge(ids.pr, req.headOid, req.method, req.message),
-						"the merge",
-					);
-					await saveMergePrefs(this.viewer, owner, repo, {
-						method: req.method,
-						edit: req.message !== undefined,
-					}).catch(() => {});
-					break;
-				case "enqueue":
-					await postMergeWrite(
-						mergeWriteArgs.enqueue(ids.pr, req.headOid),
-						"adding the PR to the merge queue",
-					);
-					break;
-				case "dequeue":
-					await postMergeWrite(
-						mergeWriteArgs.dequeue(ids.pr),
-						"removing the PR from the merge queue",
-					);
-					break;
-				case "delete-branch":
-					if (before.offer !== "delete-branch" || !ids.headRef) {
-						throw new WriteRefusedError("The branch can't be deleted", "gone");
-					}
-					await postMergeWrite(
-						mergeWriteArgs.deleteRef(ids.headRef),
-						"deleting the branch",
-					);
-					break;
+			let answer: Record<string, unknown> | null = null;
+			let prefs = read.prefs;
+			try {
+				switch (req.action) {
+					case "merge":
+						answer = await postMergeWrite(
+							mergeWriteArgs.merge(
+								ids.pr,
+								req.headOid,
+								req.method,
+								req.message,
+							),
+							"the merge",
+						);
+						prefs = {
+							...prefs,
+							method: req.method,
+							edit: req.message !== undefined,
+						};
+						await saveMergePrefs(this.viewer, owner, repo, prefs).catch(
+							() => {},
+						);
+						break;
+					case "enqueue":
+						answer = await postMergeWrite(
+							mergeWriteArgs.enqueue(ids.pr, req.headOid),
+							"adding the PR to the merge queue",
+						);
+						break;
+					case "dequeue":
+						await postMergeWrite(
+							mergeWriteArgs.dequeue(ids.pr),
+							"removing the PR from the merge queue",
+						);
+						break;
+					case "delete-branch":
+						if (before.offer !== "delete-branch" || !ids.headRef) {
+							throw new WriteRefusedError(
+								"The branch can't be deleted",
+								"gone",
+							);
+						}
+						await postMergeWrite(
+							mergeWriteArgs.deleteRef(ids.headRef),
+							"deleting the branch",
+						);
+						break;
+				}
+			} finally {
+				// Refused (the head moved, …), landed or maybe landed: the next
+				// merge reads GitHub first, and the next ask never joins a read
+				// that started before the write.
+				this.#forgetMergeRead();
+				this.#mergeRead = null;
 			}
-			// What GitHub says now: merged, queued, or the branch gone.
 			this.#verdictRead = null;
-			return this.mergeFacts(true);
+			// What GitHub says now: merged, queued, or the branch gone.
+			const after = mergeFactsAfter(read.repository, prefs, req.action, answer);
+			if (!after) return this.mergeFacts(true);
+			// GitHub's answer says it: the page has it at once, and the
+			// banner's next ask joins this read (never waited for here).
+			this.mergeFacts(true).catch(() => {});
+			return after;
 		});
 	}
 
@@ -4432,16 +4721,73 @@ export class Session {
 	 * Its progress is artifact lines only, never the Files numbers.
 	 */
 	async artifacts(since?: number): Promise<ArtifactsResponse> {
-		return this.#artifactsResponse((await this.#artifactsState(since)).view);
+		// GitHub's artifacts are read in the background (CAR-575), on the
+		// review's refresh cycle: this read answers with what is imported,
+		// and says whether a read is under way (the page asks again).
+		this.#githubPull()?.start();
+		// GitHub's state before the files: a pull that ends between the two
+		// then reads as busy (the page asks again), never as done with files
+		// that were read before its import.
+		const github = this.#githubState();
+		return this.#artifactsResponse(
+			(await this.#artifactsState(since)).view,
+			github,
+		);
 	}
 
-	#artifactsResponse(view: ArtifactsState["view"]): ArtifactsResponse {
+	#githubState(): GithubArtifactsState {
+		return (
+			this.#githubPull()?.state ?? {
+				// As of a cutoff or as someone else nothing is read: what is
+				// imported shows, and nothing is pending.
+				state: "ok",
+				busy: false,
+				error: null,
+				url: null,
+				skipped: [],
+			}
+		);
+	}
+
+	#artifactsResponse(
+		view: ArtifactsState["view"],
+		github: GithubArtifactsState,
+	): ArtifactsResponse {
 		return {
 			...view,
 			attacher: this.viewer,
 			shared: false,
 			writable: this.#artifactStore !== null,
+			github,
 		};
+	}
+
+	#githubArtifacts: GithubArtifactPull | null = null;
+
+	/**
+	 * The review's pull of GitHub's PR artifacts (CAR-575): none where the
+	 * session writes no artifacts (as of a cutoff, as someone else).
+	 */
+	#githubPull(): GithubArtifactPull | null {
+		if (!this.#artifactStore) return null;
+		this.#githubArtifacts ??= new GithubArtifactPull({
+			ref: this.#ref(),
+			store: this.#artifactStore,
+			head: () => this.#snapshot.head,
+			hasCommit: (oid) =>
+				runGit(this.repo, ["cat-file", "-e", `${oid}^{commit}`]).then(
+					() => true,
+					() => false,
+				),
+			prUrl: () => this.#meta.url,
+			signal: this.#stop.signal,
+		});
+		return this.#githubArtifacts;
+	}
+
+	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
+	githubArtifactsIdle(): Promise<void> {
+		return this.#githubArtifacts?.idle() ?? Promise.resolve();
 	}
 
 	/**
@@ -4459,11 +4805,14 @@ export class Session {
 	): Promise<ArtifactsResponse> {
 		if (!this.#artifactStore) return Promise.reject(new NoArtifactsError());
 		return this.#exclusive(async () => {
+			const github = this.#githubState();
 			const state = await this.#artifactsState(since);
 			if (state.view.revision !== revision) {
 				throw new StaleSnapshotError("The artifacts changed; reload them");
 			}
-			if (changes.length === 0) return this.#artifactsResponse(state.view);
+			if (changes.length === 0) {
+				return this.#artifactsResponse(state.view, github);
+			}
 			// Refused before anything is written (every bad change named).
 			artifactWrite(state.snapshot, state.marks, changes);
 			await this.reviews.recordArtifactMarks(
@@ -4481,7 +4830,10 @@ export class Session {
 					),
 				state.snapshot.marks,
 			);
-			return this.#artifactsResponse((await this.#artifactsState(since)).view);
+			return this.#artifactsResponse(
+				(await this.#artifactsState(since)).view,
+				github,
+			);
 		});
 	}
 
@@ -4682,6 +5034,21 @@ export class Session {
 	}
 
 	/** Every attacher's live versions of this review (one ref each). */
+	/**
+	 * Whether any reviewer's artifacts ref exists for this review: the
+	 * Files page's cue (the review's answer, `hasArtifacts`) to keep the
+	 * list's place for them until they load, and not to wait without any
+	 * (CAR-600). One ref listing, nothing read.
+	 */
+	async hasArtifacts(): Promise<boolean> {
+		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
+		const tips = await new RefStore(this.repo).tips([prefix]);
+		return [...tips.keys()].some((ref) => {
+			const m = /^([^/]+)\/artifacts$/.exec(ref.slice(prefix.length));
+			return ref.startsWith(prefix) && Boolean(m?.[1] && isSlug(m[1]));
+		});
+	}
+
 	async #artifactVersions(): Promise<ArtifactVersion[]> {
 		const refs = new RefStore(this.repo);
 		const prefix = `refs/crb/reviews/${this.reviewId}/reviewers/`;
@@ -4693,7 +5060,29 @@ export class Session {
 		const all = await Promise.all(
 			slugs.map((slug) => new ArtifactStore(refs, this.reviewId, slug).read()),
 		);
-		return all.flat();
+		// An import is the viewer's own: their pull wrote it, from GitHub's
+		// answer to them. Another reviewer's `auto` attach (their ref reaches
+		// this one from the shared remote) is a claim nothing here has
+		// checked, and it would read as GitHub's, with GitHub's mark and
+		// link; it is not shown. (Their own pull shows the same artifacts
+		// to them.)
+		const gone = this.#githubArtifacts?.removed;
+		const out: ArtifactVersion[] = [];
+		slugs.forEach((slug, i) => {
+			for (const v of all[i] ?? []) {
+				if (!v.origin) {
+					out.push(v);
+				} else if (slug === this.viewer) {
+					// Gone from GitHub: ours stays, marked.
+					out.push(
+						gone?.has(v.origin.number)
+							? { ...v, origin: { ...v.origin, removed: true } }
+							: v,
+					);
+				}
+			}
+		});
+		return out;
 	}
 
 	/**
@@ -4713,6 +5102,9 @@ export class Session {
 			this.#rereadOverview();
 			return Promise.resolve(this.info());
 		}
+		// A pull of GitHub's artifacts follows the move (below): the page's next
+		// read of them already says busy, so it keeps asking until it ends.
+		this.#githubArtifacts?.expect();
 		// GitHub is read while the snapshot moves; its code once it has.
 		// Shared: the read's code waits on it, showing its step (activity.ts).
 		const moved = shared(() =>
@@ -4743,17 +5135,23 @@ export class Session {
 				if (!progress.patchset && meta.state !== "OPEN") {
 					this.#patchset = null;
 					this.#head = null;
+					this.#headFor = null;
 					return this.info();
 				}
 				await this.#moveTo(progress, fetched);
 				this.#fetched(meta, fetched.mergeBase);
 				this.#head = await this.#headInfo(meta, fetched.mergeBase);
+				this.#headFor = Session.headKey(meta);
 				await this.#rereadPreset(meta);
 				this.#checkPresetUpdated();
 				return this.info();
 			}),
 		);
 		this.#rereadOverview(moved);
+		// GitHub's artifacts too, whatever the waits (CAR-575): once the
+		// snapshot has moved, so a version with no commit lands on the new head.
+		const settled = () => this.#githubArtifacts?.start(true);
+		moved.then(settled, settled);
 		return join(moved);
 	}
 
@@ -4821,6 +5219,7 @@ export class Session {
 	async #noteHead(meta: PrMeta): Promise<void> {
 		if (this.pinned || meta.state !== "OPEN") {
 			this.#head = null;
+			this.#headFor = null;
 			return;
 		}
 		const key = Session.headKey(meta);
@@ -4847,7 +5246,10 @@ export class Session {
 					}
 				: await this.#headInfo(meta, mergeBase);
 		// A newer check may have answered meanwhile.
-		if (this.#meta === meta) this.#head = head;
+		if (this.#meta === meta) {
+			this.#head = head;
+			this.#headFor = Session.headKey(meta);
+		}
 	}
 
 	/** Notes a fetch the session made anyway (open, refresh) under its triple. */
