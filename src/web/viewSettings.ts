@@ -149,6 +149,9 @@ export const advanced = viewSetting("crb.diff.advanced", false);
 /** "Side by side": old left, new right (src/web/files/sideBySide.ts). Off unless turned on. */
 export const sideBySide = viewSetting("crb.diff.sideBySide", false);
 
+/** "Chapters" (CAR-537): Files changed reads the PR by its chapters. Off unless turned on. */
+export const chaptersOn = viewSetting("crb.chapters", false);
+
 /** The find bar's "Match case" (Aa). Off unless turned on: case-insensitive, like the browser's find. */
 export const matchCase = viewSetting("crb.find.matchCase", false);
 

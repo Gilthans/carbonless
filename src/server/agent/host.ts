@@ -1056,7 +1056,7 @@ export class AgentHost {
 				}
 				throw error;
 			});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1093,7 +1093,7 @@ export class AgentHost {
 			clientId: req.clientId,
 			...(view ? { view } : {}),
 		});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1321,17 +1321,44 @@ export class AgentHost {
 		this.#chapters = handed;
 	}
 
-	/** The status with `splitting` while the marked hand-out is still the one answered. */
-	#withSplitting(s: AgentStatus): AgentStatus {
+	/**
+	 * The marked hand-out's thread while it is still the one held; "stale"
+	 * when the mark outlived it (answered, handed back or failed); null
+	 * with no mark. The one rule `splitting()` and the status share.
+	 */
+	#marked(): string | "stale" | null {
 		const mark = this.#chapters;
-		if (!mark) return s;
+		if (!mark) return null;
 		const handed = this.join.handedOut();
 		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
-			// Answered, handed back or failed: the mark goes with it.
+			return "stale";
+		}
+		return mark.thread;
+	}
+
+	/**
+	 * `splitting` as the status says it now, read without the rest of the
+	 * status (which reads the config and the threads ref, and can start
+	 * the agent), and clearing nothing: for the review's answer (CAR-537).
+	 * The status answers the hand-out while a spawned agent holds it, or
+	 * an invited session that isn't away.
+	 */
+	splitting(): boolean {
+		const thread = this.#marked();
+		if (thread === null || thread === "stale") return false;
+		return this.join.isSpawned() || this.join.view().presence !== "away";
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const thread = this.#marked();
+		if (thread === "stale") {
+			// The mark goes with the hand-out.
 			this.#chapters = null;
 			return s;
 		}
-		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
+		if (thread === null) return s;
+		return s.answering?.thread === thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1598,7 +1625,7 @@ export class AgentHost {
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
 		const rejected = spawned ? this.runner.takeNotice(thread.id) : undefined;
-		if (spawned) this.runner.handed(thread.id);
+		if (spawned) this.runner.handed(thread.id, asked);
 		const role = viewer ? await facts.authorOf(viewer) : undefined;
 		const requestText = (o: AgentOrigin) =>
 			threads
@@ -2797,13 +2824,13 @@ export class AgentHost {
 	}
 
 	/** A human asked: a joined session's watcher wakes, else the spawned agent (spawned, or woken over ACP). */
-	async #asked(): Promise<void> {
+	async #asked(question?: string): Promise<void> {
 		await this.#restored;
 		if (this.join.view().joined && !this.join.isSpawned()) {
 			// A message to the thread the ACP buddy still answers waits for
 			// that turn to end (buildAgentHost wakes the session then).
 			if ((await this.sessionWaiting()) > 0) this.join.wake();
-		} else this.runner.asked();
+		} else this.runner.asked(question);
 	}
 
 	/**
@@ -2939,6 +2966,13 @@ function threadForAgent(
  * The GitHub threads a thread conversation is on, first first: its own,
  * or for one joined to the threads its comments started (CAR-236), those.
  */
+/** The id of the thread's latest human message: the question just asked. */
+function lastAsk(t: {
+	messages: readonly { by: string; id: string }[];
+}): string | undefined {
+	return t.messages.findLast((m) => m.by === "human")?.id;
+}
+
 function githubThreadsOf(t: AgentThreadFold): string[] {
 	if (t.joins) return t.joins.threads;
 	return t.anchor.subject === "thread" ? [t.anchor.thread] : [];

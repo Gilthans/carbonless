@@ -29,12 +29,15 @@ import {
 } from "../../server/rereview/engine";
 import { gapBefore, orderedRows } from "../../shared/displayOrder";
 import { layoutViews, unitClusters } from "../../shared/layoutMarks";
+import { type LineRanges, union } from "../../shared/lineRanges";
+import { lineIndex } from "../../shared/pieces";
 import type {
 	DiffLine,
 	FileHunks,
 	FileView,
 	Snapshot,
 } from "../../shared/types";
+import { type FilePart, UNPLACED } from "../chapters/model";
 import { layoutOf } from "./layoutRuns";
 import { type KindEntry, sinceByFile } from "./since";
 
@@ -445,6 +448,139 @@ async function assertSeeded<T>(
 	}
 }
 
+/** Where each changed line is (by its order in the hunks): this card's chapter, another, Unplaced, or nowhere chapterOf knows. */
+type Where = "here" | "B" | "U" | "none";
+const whereArb = fc.array(
+	fc.constantFrom<Where>("here", "here", "B", "U", "none"),
+	{
+		minLength: 50,
+		maxLength: 50,
+	},
+);
+
+/** A chapter's part of the file, and chapterOf, from `where` (CAR-537). */
+function partFor(
+	file: FileView,
+	hunks: FileHunks,
+	where: Where[],
+): {
+	part: FilePart;
+	chapterOf: (side: "old" | "new", line: number) => string | undefined;
+	here: Set<string>;
+} {
+	const byKey = new Map(file.clusters.map((c) => [c.key, c]));
+	const owns = new Map<string, LineRanges>();
+	const chapters = new Map<string, string | undefined>();
+	const here = new Set<string>();
+	let at = 0;
+	for (const l of hunks.hunks.flatMap((h) => h.lines)) {
+		if (l.kind === "context") continue;
+		const w = where[at++ % where.length] as Where;
+		const c = l.clusterKey ? byKey.get(l.clusterKey) : undefined;
+		const i = c ? lineIndex(c, l) : undefined;
+		const place = l.kind === "del" ? `old:${l.oldNo}` : `new:${l.newNo}`;
+		if (w === "here" && c && i !== undefined) {
+			owns.set(c.key, union(owns.get(c.key) ?? [], [[i, i + 1]]));
+			here.add(`${l.kind}:${l.oldNo ?? ""}:${l.newNo ?? ""}`);
+		}
+		chapters.set(
+			place,
+			w === "here" ? "A" : w === "U" ? UNPLACED : w === "B" ? "B" : undefined,
+		);
+	}
+	const part = {
+		chapter: "A",
+		index: 0,
+		pieces: [...owns].map(([key, o]) => ({ key, owns: o })),
+		whole: [],
+		entire: false,
+		others: [],
+	} as unknown as FilePart;
+	return {
+		part,
+		chapterOf: (side, line) => chapters.get(`${side}:${line}`),
+		here,
+	};
+}
+
+/**
+ * A card that shows a part: every box marks its own run's lines alone; the
+ * rows drawn are the part's lines exactly; every other changed line is
+ * counted in a row that names where it is.
+ */
+async function checkPart(
+	file: FileView,
+	hunks: FileHunks,
+	where: Where[],
+): Promise<void> {
+	const { part, chapterOf, here } = partFor(file, hunks, where);
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(async () => new Response(JSON.stringify(hunks), { status: 200 })),
+	);
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	try {
+		render(
+			<QueryClientProvider client={client}>
+				<MarkableDiff
+					path={file.path}
+					clusters={file.clusters}
+					layout={file.layout}
+					store={new Map()}
+					part={part}
+					chapterOf={chapterOf}
+				/>
+			</QueryClientProvider>,
+		);
+		await waitFor(() =>
+			expect(document.querySelector('[aria-busy="true"]')).toBeNull(),
+		);
+		const units = collectUnits(document.body);
+		expect(unitProblems(units)).toEqual([]);
+		const drawn = Array.from(document.querySelectorAll(CHANGED_ROW)).map(
+			rowName,
+		);
+		expect(new Set(drawn).size).toBe(drawn.length);
+		expect(new Set(drawn)).toEqual(here);
+		const changed = hunks.hunks
+			.flatMap((h) => h.lines)
+			.filter((l) => l.kind !== "context").length;
+		const counted = Array.from(
+			document.querySelectorAll('[data-testid="part-elsewhere"] button'),
+		).reduce(
+			(n, b) => n + Number(/^(\d+) line/.exec(b.textContent ?? "")?.[1] ?? 0),
+			0,
+		);
+		expect(drawn.length + counted).toBe(changed);
+		for (const u of units) {
+			const before = statesOf(collectUnits(document.body));
+			const reviewedBefore = reviewedRows();
+			const box = collectUnits(document.body)[u.index]?.el.querySelector(
+				'input[type="checkbox"]',
+			) as HTMLInputElement;
+			act(() => {
+				fireEvent.click(box);
+			});
+			expect(
+				isolationProblems(
+					u.index,
+					before,
+					statesOf(collectUnits(document.body)),
+					"reviewed",
+				),
+			).toEqual([]);
+			expect(reviewedRows()).toEqual(
+				new Set([...reviewedBefore, ...rowsOf(u.bodies)]),
+			);
+		}
+	} finally {
+		cleanup();
+		vi.unstubAllGlobals();
+	}
+}
+
 const scripts = fc.tuple(
 	fc.array(opArb, { minLength: 14, maxLength: 14 }),
 	fc.array(opArb, { minLength: 20, maxLength: 20 }),
@@ -463,6 +599,24 @@ describe("every unit is markable on its own, over random PS1 → PS2 edits", () 
 				await check(v.file, v.full);
 			}),
 			{ numRuns: 40 },
+		);
+	});
+
+	// A chapter's part of the file (CAR-537): its runs' boxes, any layout
+	// stored (not drawn with a part), lines here and elsewhere at random.
+	it("a chapter's part of PS2's full diff", async () => {
+		await assertSeeded(
+			fc.asyncProperty(
+				scripts,
+				whereArb,
+				async ([ops1, ops2, layout], where) => {
+					const v = await views(ops1, ops2, layout);
+					fc.pre(v !== null);
+					if (!v) return;
+					await checkPart(v.file, v.full, where);
+				},
+			),
+			{ numRuns: 30 },
 		);
 	});
 

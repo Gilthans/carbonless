@@ -19,6 +19,15 @@ export const BUSY_TTL_MS = 3 * 60_000;
 export const MAX_TABS = 200;
 
 /**
+ * How recent a page's last update poll must be for an update's restart to
+ * wait for it to see "restarting" (CAR-601): a page with an update on
+ * offer polls every 5 s (UpdateToast's UPDATE_WATCH_MS), an updating one
+ * every second; a page older than this is closed, hidden or asleep, and
+ * learns of the restart when it is back (the new build's answers).
+ */
+export const PAGE_FRESH_MS = 12_000;
+
+/**
  * Requests that never keep an auto-install waiting: the pages' own polls
  * of the update (and their busy reports), the version an updating page
  * waits on, the page's trace spans and activity reads.
@@ -39,6 +48,8 @@ export class IdleWatch {
 	#overflowUntil = 0;
 	readonly #now: () => number;
 	readonly #listeners = new Set<() => void>();
+	/** Each page's last update poll (its tab id), at most MAX_TABS. */
+	readonly #polled = new Map<string, number>();
 
 	constructor(now: () => number = Date.now) {
 		this.#now = now;
@@ -79,6 +90,37 @@ export class IdleWatch {
 			if (until <= now) this.#busy.delete(tab);
 		}
 		return this.#busy.size + (this.#overflowUntil > now ? 1 : 0);
+	}
+
+	/**
+	 * A page (its tab id) asked for the update's state (CAR-601): it knows
+	 * the state as of now. Past MAX_TABS the oldest is forgotten.
+	 */
+	pagePolled(tab: string): void {
+		const now = this.#now();
+		this.#polled.delete(tab);
+		this.#polled.set(tab, now);
+		for (const [t, at] of this.#polled) {
+			if (this.#polled.size <= MAX_TABS && now - at <= PAGE_FRESH_MS) break;
+			this.#polled.delete(t);
+		}
+	}
+
+	/** Now, on the clock pagesBehind reads. */
+	now(): number {
+		return this.#now();
+	}
+
+	/**
+	 * The pages that polled within PAGE_FRESH_MS before `sinceMs` and not
+	 * since: open pages that have yet to see what changed at `sinceMs`.
+	 */
+	pagesBehind(sinceMs: number): number {
+		let behind = 0;
+		for (const at of this.#polled.values()) {
+			if (at < sinceMs && sinceMs - at <= PAGE_FRESH_MS) behind++;
+		}
+		return behind;
 	}
 
 	/** Requests under way. */

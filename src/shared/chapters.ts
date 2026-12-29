@@ -62,7 +62,66 @@ export interface FlowStep {
 	chapter?: string;
 }
 
+/** A text of a split as the page reads it, and who wrote it on which patch set. */
+export interface TextOf {
+	text: string;
+	by: "human" | "ai";
+	/** The patch set it was written on. */
+	patchset: number;
+}
+
+/** A chapter as the page reads it (CAR-537). */
+export interface PageChapter {
+	id: string;
+	/** "1", "2.3"; none for the housekeeping chapter and its subchapters. */
+	number?: string;
+	title: string;
+	intro: TextOf;
+	closed?: true;
+	housekeeping?: true;
+	/** Its own rows by file, in reading order: half-open ranges, changed rows of this patch set only. */
+	files: FileHold[];
+	/** Top level only. */
+	chapters?: PageChapter[];
+}
+
+/** A split as the page reads it (CAR-537): no Unplaced and no counts, which the page computes. */
+export interface SplitPage {
+	/** The snapshot this is the split of: the review's `revision`. */
+	revision: string;
+	/** Its patch set; null for a head that is none yet. */
+	patchset: number | null;
+	by: "human" | "ai";
+	/** The patch set the split was made on, and when (ms). */
+	madeOn: number;
+	at: number;
+	overview: TextOf;
+	/** `chapter` is an id. */
+	flow: FlowStep[];
+	chapters: PageChapter[];
+	corrections: number;
+}
+
+/**
+ * On the review's answer (CAR-537): whether the snapshot it shows has a
+ * split, so the page knows whether to ask for it. `rev` is the chapters
+ * ref's tip ("" with no ref); `splitting`, the agent status's.
+ */
+export interface ReviewChaptersInfo {
+	rev: string;
+	split: boolean;
+	splitting?: true;
+}
+
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
+
+/**
+ * A chapter id: a string that is a lowercase ULID (26 Crockford
+ * characters). The store refuses any other, the page places none other,
+ * and the address names only these.
+ */
+export const isChapterId = (value: unknown): value is string =>
+	typeof value === "string" && LOWER_ULID.test(value);
 
 const n = (count: number): string => count.toLocaleString("en-US");
 
@@ -77,6 +136,9 @@ const quoted = (text: string): string =>
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
+/** Characters that draw nothing (beside what trim removes): Unicode's default-ignorable ones (zero-width, bidirectional, variation selectors, tags, fillers…) and controls. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
+
 /** "a title of 121 characters: at most 120", or null. */
 function length(
 	what: string,
@@ -84,7 +146,8 @@ function length(
 	max: number,
 	min = 0,
 ): string | null {
-	if (min > 0 && text.trim().length === 0) {
+	// Only bidi, zero-width or control characters show nothing: empty.
+	if (min > 0 && text.replace(INVISIBLE, "").trim().length === 0) {
 		return `an empty ${what}: ${n(min)} to ${n(max)} characters`;
 	}
 	if (text.length > max) {
@@ -120,7 +183,7 @@ export function chaptersProblem(input: {
 		}
 		const byId = new Map<string, (typeof chapters)[number]>();
 		for (const c of chapters) {
-			if (!LOWER_ULID.test(c.id)) {
+			if (!isChapterId(c.id)) {
 				return `a chapter id that is not a lowercase ULID: ${quoted(c.id)}`;
 			}
 			if (byId.has(c.id)) return `the chapter id ${c.id} twice`;

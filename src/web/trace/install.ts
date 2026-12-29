@@ -220,6 +220,18 @@ function start(
 		},
 		setTimer: (fn, ms) => setTimeout(() => guard(fn), ms),
 		hidden: () => document.visibilityState === "hidden",
+		firstHidden: () => {
+			// Chrome's visibility-state entries (web-vitals' rule): when the
+			// page was first hidden since navigation started.
+			if (
+				!PerformanceObserver.supportedEntryTypes?.includes("visibility-state")
+			)
+				return undefined;
+			const hidden = performance
+				.getEntriesByType("visibility-state")
+				.find((e) => e.name === "hidden");
+			return hidden ? hidden.startTime : null;
+		},
 	};
 	const trace = new Collector(env, window.location.pathname);
 	const original = window.fetch;

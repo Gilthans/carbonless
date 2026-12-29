@@ -224,6 +224,7 @@ function setup(
 			readOnly?: boolean;
 			revision?: string;
 			since?: boolean;
+			chapterPage?: boolean;
 		};
 		/** The file shown (default `file()`). */
 		file?: FileView;
@@ -3044,6 +3045,23 @@ describe("Split cluster in the selection bar (CAR-240)", () => {
 		await loaded();
 		pick(4, 6);
 		await screen.findByTestId("selection-bar");
+		expect(scissors()).toBeNull();
+	});
+
+	it("not on a chapter's page, which draws no layout (CAR-537)", async () => {
+		advanced.set(true);
+		setup({ file: k, bar: { revision: "r1" } });
+		await loaded();
+		pick(4, 6);
+		await screen.findByTestId("selection-bar");
+		expect(scissors()).toBeInTheDocument();
+		cleanup();
+		setup({ file: k, bar: { revision: "r1", chapterPage: true } });
+		await loaded();
+		pick(4, 6);
+		const bar = await screen.findByTestId("selection-bar");
+		// The rest of the bar stays.
+		expect(within(bar).getByRole("button", { name: "Comment" })).toBeVisible();
 		expect(scissors()).toBeNull();
 	});
 

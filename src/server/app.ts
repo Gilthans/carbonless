@@ -67,6 +67,7 @@ import {
 	type BusyReport,
 	type ChannelRequest,
 	type CheckRequest,
+	TAB_HEADER,
 	TAB_ID,
 	type UpdateInfo,
 	type UpdateRequest,
@@ -108,6 +109,7 @@ import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
+import { ChaptersCarryError } from "./chapters/types.js";
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
@@ -481,17 +483,28 @@ function trackActivity(app: FastifyInstance): void {
 /**
  * Feeds the updater's IdleWatch (CAR-423): every API request from its
  * start to its response or abort, but the pages' update polls and the
- * like (ignoredRequest), which never keep an auto-install waiting.
+ * like (ignoredRequest), which never keep an auto-install waiting; and
+ * every agent's MCP call (POST /mcp: a define, split or reply), so an
+ * update's drain waits for it too (CAR-601).
  */
 function watchIdle(
 	app: FastifyInstance,
 	idle: { request: () => () => void },
 ): void {
 	const ends = new WeakMap<object, () => void>();
-	app.addHook("onRequest", (request, _reply, done) => {
+	app.addHook("onRequest", (request, reply, done) => {
 		const url = request.url;
 		if (url.startsWith("/api/") && !ignoredRequest(url)) {
 			ends.set(request, idle.request());
+		} else if (
+			request.method === "POST" &&
+			(url === "/mcp" || url.startsWith("/mcp?"))
+		) {
+			// Its route hijacks the reply (no onResponse): it ends with the
+			// raw response, however that ends.
+			const end = idle.request();
+			reply.raw.once("finish", end);
+			reply.raw.once("close", end);
 		}
 		done();
 	});
@@ -721,6 +734,10 @@ export async function buildApp(
 		if (error instanceof DeadMoveError || error instanceof MoveCapError) {
 			return send(409, error.message);
 		}
+		// One sentence; the engine's error (a path, git's text), its cause,
+		// goes to the failure log only (failureLine). Never `{ split: null }`,
+		// which reads as no split.
+		if (error instanceof ChaptersCarryError) return send(500, error.message);
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
 		}
@@ -846,12 +863,22 @@ export async function buildApp(
 		return send(500, "Internal server error", false);
 	});
 
+	// A page that just got the update's state (its tab id, TAB_HEADER): an
+	// update's restart waits only for the open pages yet to (CAR-601).
+	const pagePolled = (request: FastifyRequest) => {
+		const tab = request.headers[TAB_HEADER];
+		if (typeof tab === "string" && TAB_ID.test(tab)) {
+			options.updater?.idle.pagePolled(tab);
+		}
+	};
 	// boot: which crb process answers (an updating page's wait, CAR-177).
 	app.get("/api/version", async () => ({ ...BUILD, boot: BOOT_ID }));
 	// A newer crb on npm, and an update's progress (src/server/update).
-	app.get("/api/update", async (_request, reply) => {
+	app.get("/api/update", async (request, reply) => {
 		reply.header("cache-control", "no-store");
-		return options.updater?.info() ?? noUpdate();
+		const info = options.updater?.info() ?? noUpdate();
+		pagePolled(request);
+		return info;
 	});
 	app.post("/api/update", async (request, reply) => {
 		const body = request.body as Partial<UpdateRequest> | undefined;
@@ -859,7 +886,9 @@ export async function buildApp(
 			throw new BadRequestError("Expected { version }");
 		}
 		if (!options.updater) throw new UpdateRefusedError("No updates here");
-		return reply.status(202).send(await options.updater.update(body.version));
+		const info = await options.updater.update(body.version);
+		pagePolled(request);
+		return reply.status(202).send(info);
 	});
 	// Global settings' channel switch (CAR-376): saved to config.json,
 	// followed at once; its answer the fresh info, after the new channel's
@@ -1180,6 +1209,31 @@ export async function buildApp(
 						session.hasArtifacts(),
 					]);
 					return { ...view, hasArtifacts };
+				},
+			);
+			// The reviewer's split of what a review read shows (CAR-537),
+			// addressed as /review is: `{ split: null }` with none, and where
+			// there are no chapters (as of a cutoff, as someone else, an
+			// earlier review). An unknown patch set is /review's 404 with or
+			// without a chapters ref; a head is resolved only when there is
+			// one (a review without a split pays no git process), so with no
+			// ref any well-formed head is `{ split: null }`. Texts go as
+			// stored: the page renders them safe.
+			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
+				"/chapters",
+				async (request) => {
+					const { patchset, head } = request.query;
+					if (patchset !== undefined && head !== undefined) {
+						throw new BadRequestError("patchset and head can't be combined");
+					}
+					const target =
+						patchset !== undefined
+							? { patchset: patchsetParam(patchset) }
+							: head !== undefined
+								? { head: oidParam("head", head) }
+								: undefined;
+					const chapters = sessionOf(request).chapters;
+					return { split: chapters ? await chapters.page(target) : null };
 				},
 			);
 			// The engine's answer for patch set `from` to patch set `to` (its

@@ -316,6 +316,13 @@ const EARLY_READ_MS = 10_000;
  */
 export const HEAD_REUSE_MS = 10_000;
 
+/**
+ * The clock HEAD_REUSE_MS is judged by (the open's read and the first
+ * check): Date.now, a seam tests hold still so whether the first check
+ * reuses never depends on how long the machine took to get there (CAR-577).
+ */
+export const headReuseClock = { now: (): number => Date.now() };
+
 /** commentLeft for one snapshot: asked of GitHub, then known. */
 interface CommentLeft {
 	/** The snapshot's base and head. */
@@ -712,6 +719,7 @@ export class Session {
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
 		Session.#open.add(this);
+		Session.#unsettled.add(this);
 	}
 
 	/** The reviewer's artifacts ref's store; none as of a cutoff or as --viewer someone else. */
@@ -766,6 +774,11 @@ export class Session {
 				return traced.interdiff.status === "available"
 					? traced.layoutMaps
 					: null;
+			},
+			// Kept (#snapshots), so rows and maps find it by its id.
+			viewed: async (oid) => {
+				const snapshot = await this.#headSnapshot(oid);
+				return { revision: snapshot.revision, commit: snapshot.head };
 			},
 		});
 	}
@@ -952,6 +965,8 @@ export class Session {
 
 	/** Sessions not closed yet (closeAll). */
 	static readonly #open = new Set<Session>();
+	/** Sessions whose close hasn't finished: their writes may still run. */
+	static readonly #unsettled = new Set<Session>();
 	#closed: Promise<void> | null = null;
 	/** Stops the session's own reads (Refresh, head check) on close. */
 	readonly #stop = new AbortController();
@@ -984,8 +999,60 @@ export class Session {
 			// Then the saves the answers didn't wait for: only now, as a job
 			// that ended above may just have started one.
 			await Promise.all([this.#cache.settled(), seenSettled(this.id)]);
-		})();
+		})().finally(() => {
+			// Closed, but writes it never waited for (a GitHub write, an
+			// agent's define or reply) may still run: crb's shutdown still
+			// waits for them (writesSettled), until they end.
+			void this.#writesSettled().finally(() => Session.#unsettled.delete(this));
+		});
 		return this.#closed;
+	}
+
+	/**
+	 * Once the review data writes under way have ended (CAR-601): marks
+	 * and every other write of the queue, GitHub writes by thread, the
+	 * old marks' conversion, compaction, the seen note, and the agent
+	 * threads', glossary's, chapters' and artifacts' stores, and a new
+	 * thread's id read with its agent link (CAR-603). Writes started
+	 * while it waits are waited for too. crb's shutdown waits for these
+	 * whatever else of a close (an agent, a read) it cuts short.
+	 */
+	async #writesSettled(): Promise<void> {
+		for (;;) {
+			const queue = this.#queue;
+			const threads = [...this.#threadWrites.values()];
+			const compaction = this.#compaction;
+			const conversion = this.#conversion;
+			await Promise.allSettled([
+				queue,
+				...threads,
+				compaction,
+				conversion,
+				seenSettled(this.id),
+				// The stores that keep their own write chains: an agent's
+				// define, split, artifact and reply land here, not in #queue.
+				this.#threadStore.settled(),
+				this.#glossary?.review.settled(),
+				this.#chapters?.settled(),
+				this.#artifactStore?.settled(),
+				// A just-posted thread's id read, and the agent link after it
+				// (CAR-603): cut, the conversation would stay unjoined.
+				this.threadsFound(),
+			]);
+			if (
+				queue === this.#queue &&
+				compaction === this.#compaction &&
+				conversion === this.#conversion &&
+				[...this.#threadWrites.values()].every((t) => threads.includes(t))
+			) {
+				return;
+			}
+		}
+	}
+
+	/** Every session's writes under way, open or closing (#writesSettled). */
+	static async writesSettled(): Promise<void> {
+		await Promise.all([...Session.#unsettled].map((s) => s.#writesSettled()));
 	}
 
 	/** Closes every open session (crb's shutdown; test fixtures' cleanup). */
@@ -1102,7 +1169,7 @@ export class Session {
 			await Promise.all([
 				viewerRead,
 				fetchPrMeta(ref).then((m) => {
-					metaAt = Date.now();
+					metaAt = headReuseClock.now();
 					return m;
 				}),
 			]);
@@ -2217,7 +2284,9 @@ export class Session {
 	async viewHead(oid: string): Promise<ReviewView> {
 		const snapshot = await this.#headSnapshot(oid);
 		const progress = await this.#progress([snapshot.revision]);
-		const view = buildReviewView(snapshot, progress);
+		// A head that is no patch set: whether the latest has a split,
+		// which the carry then gives it.
+		const view = await this.#answer(snapshot, progress);
 		const since = progress.patchset;
 		if (view.patchset !== null || !since) return view;
 		const job = this.#jobs.get(`${since.revision}:${snapshot.revision}`);
@@ -3057,6 +3126,7 @@ export class Session {
 			pending = shared(async () => {
 				const cached = await this.#cache.get(key);
 				if (cached) return cached;
+				let done: Traced | undefined;
 				const traced = await phase("crb: since", {}, async () =>
 					traceRereview(
 						this.repo,
@@ -3064,8 +3134,19 @@ export class Session {
 						earlier,
 						this.#targetOf(target),
 						this.#stop.signal,
+						{
+							// Headings that came after the answer (CAR-559): kept
+							// again, with them, for the next restart.
+							// Never after close: its writes are settled by then.
+							onLateHeadings: () => {
+								if (done && !this.#stop.signal.aborted) {
+									this.#cache.setInBackground(key, done);
+								}
+							},
+						},
 					),
 				);
+				done = traced;
 				// A cache that can't be written costs the next restart a
 				// computation, never the answer, which doesn't wait on it.
 				this.#cache.setInBackground(key, traced);
@@ -4426,12 +4507,37 @@ export class Session {
 
 	async review(): Promise<ReviewView> {
 		const snapshot = this.#snapshot;
-		const view = buildReviewView(
+		const view = await this.#answer(
 			snapshot,
-			await this.#progress([snapshot.revision]),
+			this.#progress([snapshot.revision]),
 		);
 		if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 		return view;
+	}
+
+	/**
+	 * A ReviewView as every answer of one gives it: the three reads and the
+	 * two writes the page keeps as its review (CAR-537). `chapters` says
+	 * whether `snapshot` (the one the view is built from) has a split, and
+	 * whether the agent is splitting, read together; absent only where the
+	 * session has no chapters. With no chapters ref: one read of its tip.
+	 */
+	async #answer(
+		snapshot: Snapshot,
+		progress: ProgressState | Promise<ProgressState>,
+	): Promise<ReviewView> {
+		const chapters = this.#chapters;
+		const [state, info] = await Promise.all([
+			progress,
+			chapters?.info({ revision: snapshot.revision, commit: snapshot.head }),
+		]);
+		const view = buildReviewView(snapshot, state);
+		if (!info) return view;
+		const splitting = this.#agent?.splitting() === true;
+		return {
+			...view,
+			chapters: { ...info, ...(splitting ? { splitting: true } : {}) },
+		};
 	}
 
 	/**
@@ -4524,7 +4630,7 @@ export class Session {
 		);
 		if (!record) throw new RangeError(`No patch set ${patchset}`);
 		const snapshot = await this.#snapshotOf(record);
-		return buildReviewView(snapshot, await this.#progress([snapshot.revision]));
+		return this.#answer(snapshot, this.#progress([snapshot.revision]));
 	}
 
 	/** The patch set's snapshot: the current one, a kept one, or rebuilt. */
@@ -4667,7 +4773,9 @@ export class Session {
 					// never fails the write.
 					await this.#chapters?.carried();
 				}
-				const view = buildReviewView(snapshot, progress);
+				// After the carry (stored above): the answer says what the
+				// review read after it says.
+				const view = await this.#answer(snapshot, progress);
 				if (snapshot === this.#snapshot) this.#patchset = view.patchset;
 				return view;
 			} catch (error) {
@@ -5367,7 +5475,7 @@ export class Session {
 		if (options.reuseOpen) {
 			const openAt = this.#openHeadAt;
 			this.#openHeadAt = null;
-			if (openAt !== null && Date.now() - openAt <= HEAD_REUSE_MS) {
+			if (openAt !== null && headReuseClock.now() - openAt <= HEAD_REUSE_MS) {
 				return this.info();
 			}
 		}
