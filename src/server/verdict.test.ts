@@ -1314,8 +1314,11 @@ describe("the verdict, through the session and the fake gh", () => {
 		it("is never read on first open or with the overview", async () => {
 			await session.threads((await session.overview()).readId, "full");
 			await session.timeline((await session.overview()).readId);
+			// The verdict's read (its query, the rule's reads). The overview's
+			// own query carries the merge block's light facts, mergeStateStatus
+			// among them (CAR-594): that is not this read.
 			expect(pr.ghLog()).not.toMatch(
-				/mergeStateStatus|protection|rules\/branches/,
+				/state mergeStateStatus reviewDecision|protection|rules\/branches/,
 			);
 		});
 
@@ -1520,6 +1523,8 @@ describe("the verdict, through the session and the fake gh", () => {
 					},
 				},
 			});
+			// What this session reads (the shared one's reads before it aside).
+			const before = pr.ghLog().length;
 			const s = await Session.open(pr.arg, process.cwd(), () => {}, {
 				asOf: CUTOFF,
 			});
@@ -1554,7 +1559,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				// No patch set: nothing to compare the verdict with.
 				since: null,
 			});
-			expect(pr.ghLog()).not.toMatch(
+			expect(pr.ghLog().slice(before)).not.toMatch(
 				/mergeStateStatus|isRequired|protection|rules\/branches/,
 			);
 		});
