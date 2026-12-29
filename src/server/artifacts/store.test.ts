@@ -630,4 +630,96 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 			expect(await store.read()).toEqual([]);
 		});
 	});
+
+	describe("sync links (CAR-613)", () => {
+		it("folds each path's toggle and each name's number, the latest winning", async () => {
+			expect(await store.links()).toEqual({
+				paths: new Map(),
+				numbers: new Map(),
+				names: new Set(),
+			});
+			await store.setSync("perf/a.md", true, "perf - a.md");
+			await store.link("perf - a.md", 3);
+			await store.setSync("perf/a.md", false, "perf - a.md");
+			// Deleted on GitHub and pushed again: a new number.
+			await store.link("perf - a.md", 7);
+			const links = await store.links();
+			expect(links.paths).toEqual(
+				new Map([["perf/a.md", { on: false, name: "perf - a.md" }]]),
+			);
+			expect(links.numbers).toEqual(new Map([["perf - a.md", 7]]));
+			// Off or on, the names stay the viewer's (never imported).
+			expect(links.names).toEqual(
+				new Set(["perf - a.md", "perf - a - base.md"]),
+			);
+		});
+
+		it("writes nothing when nothing changes", async () => {
+			await store.setSync("a.md", true, "a.md");
+			await store.link("a.md", 1);
+			const tip = await refs.tip(ref);
+			await store.setSync("a.md", true, "a.md");
+			await store.link("a.md", 1);
+			expect(await refs.tip(ref)).toBe(tip);
+		});
+
+		it("refuses an unsafe path or a name GitHub wouldn't take", async () => {
+			await expect(store.setSync("../a.md", true, "a.md")).rejects.toThrow(
+				ArtifactLimitError,
+			);
+			await expect(store.setSync("a.md", true, "a/b.md")).rejects.toThrow(
+				ArtifactLimitError,
+			);
+			await expect(store.link(" a.md", 1)).rejects.toThrow(ArtifactLimitError);
+			await expect(store.link("a.md", 0)).rejects.toThrow(ArtifactLimitError);
+		});
+
+		it("only the reviewer turns a sync on, and only crb links a number: forged events are dropped on read", async () => {
+			const forged = async (event: object) => {
+				const oid = await refs.commitMessage(
+					await refs.tip(ref),
+					serializeCommitMessage("raw", [event as never]),
+					"dan",
+				);
+				await refs.transaction([
+					{ ref, newOid: oid, oldOid: await refs.tip(ref) },
+				]);
+			};
+			const sync = newEvent("artifact-sync", "dan", {
+				path: "a.md",
+				on: true,
+				name: "a.md",
+			});
+			const linked = newEvent(
+				"artifact-linked",
+				"dan",
+				{ name: "a.md", number: 2 },
+				"auto",
+			);
+			// An agent's toggle, a human's link, a bad name, a bad number.
+			await forged({ ...sync, by: "ai" });
+			await forged({ ...sync, by: "auto" });
+			await forged({ ...linked, by: "human" });
+			await forged({ ...sync, id: "01k9e6m2q8x4v7c3n5b0h1j2a1", name: "a/b" });
+			await forged({ ...linked, id: "01k9e6m2q8x4v7c3n5b0h1j2a2", number: -1 });
+			expect(await store.links()).toEqual({
+				paths: new Map(),
+				numbers: new Map(),
+				names: new Set(),
+			});
+			// The well-formed ones count (control).
+			await forged(sync);
+			await forged(linked);
+			const links = await store.links();
+			expect(links.paths.get("a.md")).toEqual({ on: true, name: "a.md" });
+			expect(links.numbers.get("a.md")).toBe(2);
+		});
+
+		it("links leave the versions as they are", async () => {
+			const v = await store.attach(text("a.md"));
+			await store.setSync("a.md", true, "a.md");
+			await store.link("a.md", 1);
+			expect(await store.read()).toEqual([v]);
+		});
+	});
 });

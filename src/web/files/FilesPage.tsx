@@ -4381,6 +4381,12 @@ export function FilesPage() {
 																							<ArtifactIcons
 																								file={file}
 																								githubUrl={artView?.github.url}
+																								sync={artView?.sync?.find(
+																									(x) =>
+																										x.path ===
+																										file.artifact.path,
+																								)}
+																								writable={artView?.writable}
 																							/>
 																						}
 																						notes={(sideBySide) => (

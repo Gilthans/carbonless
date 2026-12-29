@@ -22,6 +22,7 @@ import {
 	killWindowsTree,
 	type SpawnWindow,
 	type TreeRoot,
+	type TreeToKill,
 } from "./winTree.js";
 
 export class GitError extends Error {}
@@ -232,15 +233,33 @@ export function gitChildren(): string[] {
  * handle whatever it found (killTreesSync): none outlives crb.
  */
 export function killDetachedGits(): void {
-	if (process.platform === "win32")
-		killTreesSync(
-			[...detached].map((child) => ({
-				child,
-				spawned: startedAt.get(child) ?? Date.now(),
-			})),
-		);
+	if (process.platform === "win32") killTreesSync(takeDetachedTrees());
 	else for (const child of detached) void killGroup(child);
 	detached.clear();
+}
+
+/**
+ * The timed gits' trees, forgotten here (crb's exit looks for them no
+ * more): for a caller that kills them in its own look, with the agents'
+ * (killHelpers, Windows: CAR-601).
+ */
+export function takeDetachedTrees(): TreeToKill[] {
+	const trees = [...detached].map(exitTree);
+	detached.clear();
+	return trees;
+}
+
+/**
+ * A timed git's tree for a blocking look (killTreesSync): a low-priority
+ * wrapper's git a root too, once the wrapper said its pid (CAR-595).
+ */
+function exitTree(child: ChildProcess): TreeToKill {
+	const git = wrappers.get(child)?.git;
+	return {
+		child,
+		spawned: startedAt.get(child) ?? Date.now(),
+		...(git ? { roots: [git] } : {}),
+	};
 }
 
 /**
@@ -266,12 +285,7 @@ function trackDetached(child: ChildProcess, at: number): void {
 		// However crb ends (a signal handler's exit, an uncaught error). On
 		// Windows one look for these and the agents' trees together.
 		if (process.platform === "win32")
-			killTreesOnExit(() =>
-				[...detached].map((c) => ({
-					child: c,
-					spawned: startedAt.get(c) ?? Date.now(),
-				})),
-			);
+			killTreesOnExit(() => [...detached].map(exitTree));
 		else process.on("exit", killDetachedGits);
 	}
 }
