@@ -2,7 +2,7 @@
  * The triage ref's fold (CAR-604, spec "Storage", "Fold"). Step 1 reads
  * the path the reviewer chose and what it means for the landing.
  */
-import type { TriageView } from "../../shared/triage.js";
+import { landingAfter, type TriageView } from "../../shared/triage.js";
 import { type CrbEvent, isTriageEvent } from "../review/events.js";
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -34,8 +34,5 @@ export function foldTriage(events: readonly CrbEvent[]): TriageView {
 			};
 		}
 	}
-	// The head doesn't matter: a new push after Quick still opens Files
-	// changed (owner decision 22).
-	const landing = path?.path === "send-back" || !path ? "overview" : "files";
-	return { landing, path };
+	return { landing: landingAfter(path?.path ?? null), path };
 }

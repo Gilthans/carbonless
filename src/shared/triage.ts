@@ -16,3 +16,11 @@ export interface TriageView {
 	/** The latest path chosen, with the head it was chosen on; null with none. */
 	path: { path: Path; head: string; at: string } | null;
 }
+
+/**
+ * Where the last path chosen lands: Files changed once the reviewer took
+ * the PR on, else the Overview. The head doesn't matter: a new push after
+ * Quick still opens Files changed (owner decision 22).
+ */
+export const landingAfter = (path: Path | null): Landing =>
+	path === "quick" || path === "prepare" ? "files" : "overview";

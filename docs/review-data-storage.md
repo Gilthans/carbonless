@@ -2120,8 +2120,9 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   compare-and-swap), written by `src/server/triage/store.ts`.
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
-  there is no triage store: the Overview reads nothing there and writes
-  nothing.
+  there is no triage store: `GET /triage` answers that the review opens on
+  Details, and a write is refused (409). While a review reopens, the read
+  answers from the ref alone, without waiting for the open.
 - **The folds never meet.** The progress, chapters and glossary folds drop
   every triage event before they compare ids, and the triage fold drops
   every other event the same way. So an event forged into the wrong ref
@@ -2151,6 +2152,11 @@ carry, and `triage-posted`.
   (`MAX_CHAPTERS_TS`).
 - A `head` that is not an OID or a `path` that is not one of the three
   drops the event on read and is refused on write.
+- **Only on the review's head** (`ReviewTriage`,
+  `src/server/triage/review.ts`): a write names the `head` its caller saw,
+  checked inside the append's build against the head the review shows. Any
+  other is refused, naming the head it is now. A session pinned on a head
+  (`--head`) reads and never writes.
 
 **Fold and landing** (`foldTriage`, `src/server/triage/fold.ts`). Events apply
 by `(ts, id)`, then by their JSON text where two different events share
