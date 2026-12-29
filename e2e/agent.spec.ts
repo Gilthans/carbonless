@@ -2330,7 +2330,7 @@ test("at 360px with an unread answer, the chip's count badge stays on screen, at
 	const s = await agentCrb({ spawn: false });
 	await askReviewByApi(s.url, "What is the risk in this PR?");
 	await spawnAgent(s.url);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const badge = page.getByTestId("agent-chip-count");
 	await expect(badge).toHaveText("1");
 	const inside = async () => {
