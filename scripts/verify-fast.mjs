@@ -79,8 +79,9 @@ const E2E_MAP = [
 	[/^src\/(shared|server)\/stack\.ts$/, ["code-refs", "agent-reads"]],
 	// The triage Overview (CAR-604): its page and the path chosen. The landing
 	// (Landing.tsx), which every /r/<id> goes through, stays unmapped: all specs.
+	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/web\/triage\/(?!Landing\.)|^src\/shared\/triage\.ts$|^e2e\/triage-overview\.spec\.ts$/,
+		/^src\/server\/triage\/|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/triage\.ts$|^e2e\/triage-overview\.spec\.ts$/,
 		["triage-overview"],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts

@@ -3,6 +3,7 @@ import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { chip, test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
 import { expect, expectLoadingThen, reviewPage } from "./fixtures";
+import { holdApi } from "./layout-shift";
 
 /*
  * The triage Overview (CAR-604): where `/r/<id>` lands, and the review's
@@ -109,6 +110,260 @@ test("an old thread link opens the card on Details", async ({
 	await expect(card).toBeInViewport();
 	expect(path(page)).toBe(`${review(s.url)}/details`);
 	await expect(tab(page, "Details")).toHaveAttribute("aria-current", "page");
+});
+
+/** The PR of the Overview's own tests: red CI, a conflict, open threads. */
+const TITLE =
+	"Retry failed webhook deliveries with exponential backoff instead of dropping them, behind the webhook-retries flag";
+const PR = {
+	files: [
+		{
+			message: "Retry deliveries",
+			files: {
+				"a.txt": "1\n2\n3\n",
+				"src/webhooks/delivery.ts": "export const tries = 6;\n",
+			},
+		},
+	],
+	overview: {
+		title: TITLE,
+		headRefName:
+			"feature/webhooks/retry-failed-deliveries-with-exponential-backoff-and-a-cutoff",
+		mergeable: "CONFLICTING",
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "e2e-webhooks",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://ci.example/e2e",
+			},
+			{
+				__typename: "CheckRun",
+				name: "unit",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				detailsUrl: "https://ci.example/unit",
+			},
+		],
+	},
+	threads: threads.slice(0, 2),
+};
+const SIZE = /^2 files \+\d+ \u2212\d+$/;
+
+const overviewPage = (page: Page) =>
+	page.getByRole("region", { name: "Overview", exact: true });
+const statusRow = (page: Page) =>
+	overviewPage(page).getByRole("list", { name: "Status" });
+const quickReview = (page: Page) =>
+	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
+
+/** The whole window, as the reviewer sees it. */
+async function shotPage(page: Page, name: string, isMobile: boolean) {
+	if (!shots) return;
+	await page.screenshot({
+		path: `${shots}/${name}-${isMobile ? "phone" : "desktop"}.png`,
+	});
+}
+
+/** The paths the page asks the server to record from now on. */
+function recordedPaths(page: Page): unknown[] {
+	const sent: unknown[] = [];
+	page.on("request", (r) => {
+		if (r.method() === "POST" && r.url().includes("/triage/path")) {
+			sent.push(r.postDataJSON());
+		}
+	});
+	return sent;
+}
+
+test("the Overview: the header, the status row and Quick Review, down to 360px", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr(PR);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "overview"));
+	await expect(
+		overviewPage(page).getByRole("heading", { name: TITLE }),
+	).toBeVisible();
+	const row = statusRow(page);
+	await expect(row.getByText("1 failing")).toBeVisible();
+	await expect(row.getByText("Conflicts")).toBeVisible();
+	const unresolved = row.getByRole("link", { name: "2 unresolved threads" });
+	await expect(unresolved).toBeVisible();
+	// On a phone, the icon and the number.
+	await expect(unresolved).toHaveText(isMobile ? "2" : "2 unresolved", {
+		useInnerText: true,
+	});
+	await expect(row.getByRole("img", { name: SIZE })).toBeVisible();
+	const quick = quickReview(page);
+	await expect(quick.getByRole("img", { name: SIZE })).toBeVisible();
+	await expectNoPageOverflow(page);
+	await shotPage(page, "overview", isMobile);
+	expect(await tapHeight(unresolved)).toBeGreaterThanOrEqual(40);
+	const box = await quick.boundingBox();
+	expect(box?.height).toBeGreaterThanOrEqual(64);
+	const pageBox = await overviewPage(page).boundingBox();
+	if (isMobile) expect(box?.width).toBe(pageBox?.width);
+	await row.getByRole("button", { name: "1 failing" }).click();
+	await expect(
+		overviewPage(page).getByRole("link", { name: "e2e-webhooks" }),
+	).toHaveAttribute("href", "https://ci.example/e2e");
+	await expectNoPageOverflow(page);
+});
+
+test("the Overview while GitHub is read, then while the files are: skeletons, never none", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await pr(PR);
+	const s = await startCrb();
+	const overview = await holdApi(page, /^\/overview$/);
+	const threadReads = await holdApi(page, /^\/threads$/);
+	const files = await holdApi(page, /^\/review$/);
+	await page.goto(reviewPage(s.url, "overview"));
+	const none = overviewPage(page).getByText(
+		/\b0 files|No files|0 unresolved|No unresolved|No checks/,
+	);
+	await expect(quickReview(page)).toBeVisible();
+	const button = await quickReview(page).boundingBox();
+	await shotPage(page, "overview-loading", isMobile);
+	await expectLoadingThen({
+		loading: overviewPage(page).getByText("Loading the PR from GitHub…"),
+		empty: [none],
+		release: overview.release,
+		result: statusRow(page),
+	});
+	await shotPage(page, "overview-loading-size", isMobile);
+	await expectLoadingThen({
+		loading: statusRow(page).getByText("Loading the threads"),
+		empty: [none],
+		release: threadReads.release,
+		result: statusRow(page).getByRole("link", { name: "2 unresolved threads" }),
+	});
+	await expectLoadingThen({
+		loading: overviewPage(page).getByText("Loading the size").first(),
+		empty: [none],
+		release: files.release,
+		result: quickReview(page).getByRole("img", { name: SIZE }),
+	});
+	// The size came in the skeleton's place: the button is as it was.
+	const after = await quickReview(page).boundingBox();
+	expect([after?.width, after?.height]).toEqual([
+		button?.width,
+		button?.height,
+	]);
+});
+
+test("Quick Review lands on Files changed, and the review reopens there", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(PR);
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect.poll(() => path(page)).toBe(`${review(s.url)}/overview`);
+	const sent = recordedPaths(page);
+	const recorded = page.waitForResponse((r) =>
+		r.url().includes("/triage/path"),
+	);
+	await quickReview(page).click();
+	await expect(tab(page, "Files changed")).toHaveAttribute(
+		"aria-current",
+		"page",
+	);
+	expect(path(page)).toBe(`${review(s.url)}/files`);
+	expect((await recorded).status()).toBe(204);
+	expect(sent).toEqual([{ head: p.repo.shas.at(-1), path: "quick" }]);
+	await page.goto(s.url);
+	await expect(page.locator("[data-file-index]").first()).toBeVisible();
+	expect(path(page)).toBe(`${review(s.url)}/files`);
+});
+
+test("a Quick Review the server refuses still opens Files changed, saying so", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/status of 500/);
+	await pr(PR);
+	const s = await startCrb();
+	await page.route(
+		(url) => url.pathname.endsWith("/triage/path"),
+		(route) => route.fulfill({ status: 500, json: { error: "git failed" } }),
+	);
+	await page.goto(reviewPage(s.url, "overview"));
+	await quickReview(page).click();
+	await expect(tab(page, "Files changed")).toHaveAttribute(
+		"aria-current",
+		"page",
+	);
+	const toast = page.getByTestId("quick-review-failed");
+	await expect(toast).toBeVisible();
+	await expect(toast).toContainText("git failed");
+	await expect(page.locator("[data-file-index]").first()).toBeVisible();
+	await shotPage(page, "quick-review-failed", isMobile);
+	await toast.getByRole("button", { name: "Dismiss" }).click();
+	await expect(toast).toHaveCount(0);
+	await page.goto(s.url);
+	await expect(
+		quickReview(page).getByRole("img", { name: SIZE }),
+	).toBeVisible();
+	expect(path(page)).toBe(`${review(s.url)}/overview`);
+});
+
+test("a review pinned on a head: Quick Review opens Files changed and records nothing", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(PR);
+	const reviewed = p.repo.shas.at(-1) ?? "";
+	p.editScenario((s) => {
+		const graphql = s.prs[p.number]?.graphql;
+		if (!graphql) throw new Error("no graphql");
+		graphql.reviews = [
+			{
+				author: { login: "Octo_Cat", __typename: "User" },
+				state: "CHANGES_REQUESTED",
+				submittedAt: "2026-01-02T00:00:00Z",
+				commit: { oid: reviewed },
+			},
+		];
+	});
+	const s = await startCrb(undefined, ["--head", "reviewed"]);
+	const sent = recordedPaths(page);
+	await page.goto(reviewPage(s.url, "overview"));
+	await expect(quickReview(page).getByRole("img")).toBeVisible();
+	await quickReview(page).click();
+	await expect(tab(page, "Files changed")).toHaveAttribute(
+		"aria-current",
+		"page",
+	);
+	await expect(page.locator("[data-file-index]").first()).toBeVisible();
+	expect(sent).toEqual([]);
+	await expect(page.getByTestId("quick-review-failed")).toHaveCount(0);
+});
+
+test("the unresolved chip opens Details", async ({ page, pr, startCrb }) => {
+	await pr(PR);
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "overview"));
+	await statusRow(page)
+		.getByRole("link", { name: "2 unresolved threads" })
+		.click();
+	await expect.poll(() => path(page)).toBe(`${review(s.url)}/details`);
+	await expect(page.getByTestId("thread")).toHaveCount(2);
 });
 
 test.describe("with an agent", () => {

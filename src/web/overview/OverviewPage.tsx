@@ -6,20 +6,15 @@ import {
 	CodeReviewIcon,
 	CommentDiscussionIcon,
 	CommentIcon,
-	DotFillIcon,
 	EyeIcon,
 	FileDiffIcon,
-	GitMergeIcon,
-	GitPullRequestClosedIcon,
 	GitPullRequestDraftIcon,
 	HistoryIcon,
 	HubotIcon,
 	type Icon,
 	PencilIcon,
 	PeopleIcon,
-	QuestionIcon,
 	ReplyIcon,
-	XIcon,
 } from "@primer/octicons-react";
 import {
 	type UseQueryResult,
@@ -59,13 +54,7 @@ import {
 	ThreadAgentContext,
 	useThreadAgent,
 } from "../agent/threadAgent";
-import {
-	OVERVIEW_FRESH_MS,
-	overviewAge,
-	overviewQuery,
-	revalidateOverviewQuery,
-	sessionQuery,
-} from "../api";
+import { overviewAge, revalidateOverviewQuery, sessionQuery } from "../api";
 import {
 	useArtifactsCounted,
 	withArtifacts,
@@ -131,15 +120,17 @@ import {
 	useThreadComments,
 } from "../threads/useThreadComments";
 import { useThreads } from "../threads/useThreads";
-import { ErrorMessage, safeHref } from "../ui";
+import { ErrorMessage } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
+import { CheckList, ConflictsChip, useCiChips } from "./checks";
 import { createImageRefresher } from "./imageRefresh";
+import { OverviewStep } from "./OverviewStep";
 import { PresetBanner } from "./PresetBanner";
+import { PrHeader } from "./PrHeader";
 import {
 	Badge,
 	BotIcon,
 	Chip,
-	GithubLink,
 	headerLine,
 	LabeledIcon,
 	plural,
@@ -151,10 +142,10 @@ import { prefetchOrder, type ShownThreads } from "./prefetchOrder";
 import { Timeline } from "./Timeline";
 import { threadKeys } from "./threadKeys";
 import type { OverviewSearch } from "./threadLink";
+import { useOverview } from "./useOverview";
 import { WriteWarnings } from "./WriteWarnings";
 
 type Review = PrOverview["reviews"][number];
-type Check = PrOverview["checks"][number];
 type Thread = ReviewThread;
 
 /** A thread to bring into view; `seq` is new for each request. */
@@ -176,18 +167,10 @@ const threadAnchor = (id: string) => `thread-${id}`;
 const IMAGE_MAX_AGE_MS = 60_000;
 
 export function OverviewPage() {
-	const overview = useQuery(overviewQuery);
+	const { overview, updateError } = useOverview();
 	const queryClient = useQueryClient();
 	const data = overview.data;
 	const fetchedAt = data?.fetchedAt ?? "";
-	// The server keeps its last read: an old one shows at once and is read
-	// again meanwhile (the header's Refresh spins). Not as of a cutoff,
-	// where nothing changes. The age is by the server's clock.
-	const stale = !!data && !data.asOf && overviewAge(data) > OVERVIEW_FRESH_MS;
-	const revalidate = useQuery({
-		...revalidateOverviewQuery(fetchedAt, OVERVIEW_FRESH_MS),
-		enabled: stale,
-	});
 	const threads = useThreads(data?.readId);
 	// Where each unresolved thread sits in the session's snapshot: the
 	// cards' "changed since" and fate chips.
@@ -234,7 +217,7 @@ export function OverviewPage() {
 						overview={overview}
 						threads={threads}
 						onShown={onShown}
-						updateError={revalidate.isError ? revalidate.error : null}
+						updateError={updateError}
 					/>
 				</PlacementProvider>
 			</PeopleProvider>
@@ -343,24 +326,11 @@ function OverviewContent({
 /** The sections' frames while GitHub is read: grey bars where text will be. */
 function OverviewSkeleton() {
 	const bar = (width: string) => <SkeletonBar className={width} />;
-	// Once slow: what the overview's read waits on (CAR-296), laid over
-	// the first frame's bars (nothing moves as it comes and goes).
-	const { step } = useLoadingStep(
-		"overview",
-		(r) => r.method === "GET" && /\/overview(?:\?|$)/.test(r.path),
-		true,
-	);
 	// At least a screen tall: what sits under it (Review files, the
 	// footer) waits below the fold, not mid-screen to be pushed down.
 	return (
 		<div className="relative min-h-svh">
-			<p
-				aria-live="polite"
-				data-testid="overview-step"
-				className="absolute inset-x-px top-12 z-10 bg-surface px-4 py-1.5 text-xs break-words text-muted empty:p-0"
-			>
-				{step && <StepText step={step} />}
-			</p>
+			<OverviewStep className="top-12" />
 			<OverviewFrames bar={bar} />
 		</div>
 	);
@@ -391,24 +361,6 @@ function OverviewFrames({ bar }: { bar: (width: string) => ReactNode }) {
 				),
 			)}
 		</div>
-	);
-}
-
-function ExternalLink(props: {
-	href: string | undefined;
-	children: ReactNode;
-}) {
-	const href = safeHref(props.href);
-	if (!href) return <>{props.children}</>;
-	return (
-		<a
-			href={href}
-			target="_blank"
-			rel="noreferrer noopener"
-			className="text-link hover:underline"
-		>
-			{props.children}
-		</a>
 	);
 }
 
@@ -477,11 +429,6 @@ function progressText(progress: Progress): string {
 
 // ---- What it does ----
 
-const STATE_BADGE = {
-	MERGED: { tone: "purple", icon: GitMergeIcon, label: "Merged" },
-	CLOSED: { tone: "red", icon: GitPullRequestClosedIcon, label: "Closed" },
-} as const;
-
 function WhatItDoes({
 	pr,
 	threads,
@@ -489,72 +436,11 @@ function WhatItDoes({
 	pr: PrOverview;
 	threads: ThreadsView | undefined;
 }) {
-	const stateBadge = pr.state === "OPEN" ? undefined : STATE_BADGE[pr.state];
-	const updatedAt = lastUpdate(pr, threads);
 	return (
 		<Section label="What it does">
-			<div>
-				<div className="flex items-start gap-2">
-					<h3 className="min-w-0 flex-1 font-display text-lg font-semibold break-words">
-						{pr.title}
-					</h3>
-					<GithubLink url={pr.url} />
-				</div>
-				<p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-					{pr.isDraft && (
-						<Badge tone="gray" icon={GitPullRequestDraftIcon}>
-							Draft
-						</Badge>
-					)}
-					{stateBadge && (
-						<Badge tone={stateBadge.tone} icon={stateBadge.icon}>
-							{stateBadge.label}
-						</Badge>
-					)}
-					<span className="font-medium text-ink">{pr.author}</span>
-					<Tooltip
-						content={`Merge ${pr.headBranch} into ${pr.baseBranch}`}
-						describe={false}
-					>
-						{(trigger) => (
-							<code
-								{...trigger}
-								// Focusable so keyboard and touch users can read the tooltip.
-								// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-								tabIndex={0}
-								className="rounded bg-overlay px-1 text-ink-soft [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent"
-							>
-								{pr.baseBranch} ← {pr.headBranch}
-							</code>
-						)}
-					</Tooltip>
-					<span>
-						opened <RelativeTime iso={pr.createdAt} />
-					</span>
-					{updatedAt && updatedAt !== pr.createdAt && (
-						<span>
-							updated <RelativeTime iso={updatedAt} />
-						</span>
-					)}
-				</p>
-			</div>
+			<PrHeader pr={pr} threads={threads} heading="h3" state />
 			<Description pr={pr} />
 		</Section>
-	);
-}
-
-/**
- * When the PR was last updated: GitHub's time, or as of a cutoff the last
- * activity seen by then, the review threads' too once they are in.
- */
-function lastUpdate(pr: PrOverview, threads: ThreadsView | undefined): string {
-	if (!pr.asOf) return pr.updatedAt;
-	return (threads?.threads ?? []).reduce(
-		(latest, t) =>
-			Date.parse(t.lastActivityAt) > Date.parse(latest)
-				? t.lastActivityAt
-				: latest,
-		pr.updatedAt,
 	);
 }
 
@@ -952,74 +838,8 @@ function IsItReady({
  * chip opens the list of checks, failing first.
  */
 function Checks({ pr }: { pr: PrOverview }) {
-	const [open, setOpen] = useState(false);
-	const listId = useId();
 	const headingId = useId();
-	const { checks } = pr;
-	const count = (status: Check["status"]) =>
-		checks.filter((c) => c.status === status).length;
-	const failing = count("failing");
-	const pending = count("pending");
-	const passing = count("passing");
-	const toggle = {
-		expanded: open,
-		controls: listId,
-		onClick: () => setOpen((o) => !o),
-	};
-	const tip = open ? "Hide checks" : "Show checks";
-	const ci: ReactNode[] = [];
-	if (checks.length === 0) {
-		ci.push(
-			<Chip
-				key="none"
-				tone="gray"
-				icon={DotFillIcon}
-				tip="No CI checks reported"
-			>
-				No checks
-			</Chip>,
-		);
-	} else if (passing === checks.length) {
-		ci.push(
-			<Chip key="all" tone="green" icon={CheckIcon} tip={tip} toggle={toggle}>
-				{passing}/{checks.length} passing
-			</Chip>,
-		);
-	} else {
-		if (failing) {
-			ci.push(
-				<Chip key="failing" tone="red" icon={XIcon} tip={tip} toggle={toggle}>
-					{failing} failing
-				</Chip>,
-			);
-		}
-		if (pending) {
-			ci.push(
-				<Chip
-					key="pending"
-					tone="yellow"
-					icon={DotFillIcon}
-					tip={tip}
-					toggle={toggle}
-				>
-					{pending} pending
-				</Chip>,
-			);
-		}
-		if (passing) {
-			ci.push(
-				<Chip
-					key="passing"
-					tone="green"
-					icon={CheckIcon}
-					tip={tip}
-					toggle={toggle}
-				>
-					{passing} passing
-				</Chip>,
-			);
-		}
-	}
+	const ci = useCiChips(pr.checks);
 	return (
 		<div>
 			<div className="flex flex-wrap items-center gap-x-2">
@@ -1047,81 +867,21 @@ function Checks({ pr }: { pr: PrOverview }) {
 							<ConflictsChip pr={pr} />
 						</li>
 					)}
-					{ci.map((chip, i) => (
+					{ci.chips.map((chip, i) => (
 						// Fixed order: failing, pending, passing.
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
 						<li key={i}>{chip}</li>
 					))}
 				</ul>
 			</div>
-			{open && checks.length > 0 && (
-				<ul
-					id={listId}
+			{ci.open && (
+				<CheckList
+					id={ci.listId}
+					checks={pr.checks}
 					aria-labelledby={headingId}
-					className="mt-1 space-y-1 text-sm"
-				>
-					{checks.map((c) => (
-						<CheckItem key={`${c.status}:${c.name}`} check={c} />
-					))}
-				</ul>
+				/>
 			)}
 		</div>
-	);
-}
-
-function ConflictsChip({ pr }: { pr: PrOverview }) {
-	if (pr.mergeable === "CONFLICTING") {
-		return (
-			<Chip tone="red" icon={XIcon} tip={`Conflicts with ${pr.baseBranch}`}>
-				Conflicts
-			</Chip>
-		);
-	}
-	if (pr.mergeable === "MERGEABLE") {
-		return (
-			<Chip
-				tone="green"
-				icon={CheckIcon}
-				tip={`Merges cleanly into ${pr.baseBranch}`}
-			>
-				No conflicts
-			</Chip>
-		);
-	}
-	return (
-		<Chip
-			tone="gray"
-			icon={QuestionIcon}
-			tip={
-				pr.asOf
-					? "Unknown as of then"
-					: "GitHub hasn't worked out whether it merges cleanly"
-			}
-		>
-			Conflicts unknown
-		</Chip>
-	);
-}
-
-const CHECK_ICON = {
-	failing: { icon: XIcon, className: "text-bad" },
-	pending: { icon: DotFillIcon, className: "text-warn" },
-	passing: { icon: CheckIcon, className: "text-ok" },
-} as const;
-
-function CheckItem({ check }: { check: Check }) {
-	const icon = CHECK_ICON[check.status];
-	return (
-		<li data-testid="check" className="flex items-center gap-2">
-			<LabeledIcon
-				icon={icon.icon}
-				label={check.status}
-				className={icon.className}
-			/>
-			<span className="min-w-0 break-words">
-				<ExternalLink href={check.url}>{check.name}</ExternalLink>
-			</span>
-		</li>
 	);
 }
 

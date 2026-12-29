@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo, SessionInfo } from "../../shared/types";
 import { presetQuery, sessionQuery } from "../api";
+import { PageActive } from "../pageActive";
 import { PRESET_ICON_LABEL, PresetBanner, resetLanding } from "./PresetBanner";
 
 const applied: PresetInfo = {
@@ -255,6 +263,40 @@ describe("PresetBanner", () => {
 			screen.getByRole("status", { name: "Checking the preset" }),
 		).toBeTruthy();
 		expect(reset()).toBeNull();
+	});
+
+	it("on two kept pages, a newer session is asked about once, by the page showing", async () => {
+		const session = { viewer: "dan", patchsets: [], preset: applied };
+		fetchMock.mockImplementation(async () => Response.json(session));
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+		});
+		client.setQueryData(sessionQuery.queryKey, session as never, {
+			updatedAt: 1,
+		});
+		const pages = (showing: "a" | "b") => (
+			<QueryClientProvider client={client}>
+				{(["a", "b"] as const).map((page) => (
+					<PageActive key={page} value={page === showing}>
+						<PresetBanner />
+					</PageActive>
+				))}
+			</QueryClientProvider>
+		);
+		const { rerender } = render(pages("a"));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		fetchMock.mockClear();
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, { ...session } as never, {
+				updatedAt: 2,
+			});
+		});
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		// The other page's banner catches up when it shows.
+		rerender(pages("b"));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
 	it("renders a hostile name and dropped line as text", async () => {
