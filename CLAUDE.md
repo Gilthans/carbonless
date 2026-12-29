@@ -416,7 +416,8 @@ reach master only as PRs ("How we work"). After one merges:
 4. Stop the instances of branches that just merged.
 
 `pnpm release status` shows master's next version, `rc` and `latest` on npm
-and in tags, what the next merge publishes, and the open Dependabot PRs.
+and in tags, what the next merge publishes, and the open Dependabot PRs
+and security alerts.
 
 **By hand** (another machine, or main's follow paused): in a clean tree of the
 commit (`git worktree add --detach .worktrees/release <ref>`, `pnpm install
@@ -425,16 +426,19 @@ commit (`git worktree add --detach .worktrees/release <ref>`, `pnpm install
 installs the global `crb`; then `systemctl --user restart crb`.
 
 **Release:** only on the owner's word ("release", "promote"):
-1. First see the open Dependabot PRs through (`pnpm release status` lists
-   them): `@dependabot rebase` when stale, wait for CI, `pnpm release
-   merge-ok <pr>`, merge on the owner's word (asking for a release gives
-   it). Then `pnpm release promote [<rc tag>] [--next patch|minor|major]`
-   (default: the newest RC, then minor) starts the promote run of
-   `release.yml` and prints its link. It refuses while a Dependabot PR is
-   open (`--skip-dependabot "<why>"` overrides, recorded in the run's
-   summary; `--hotfix` too). It checks CI passed on the RC's commit (it doesn't run
-   the suite again), packs `X.Y.Z`, smoke-tests that tarball and stages it
-   on npm: hidden until the owner approves it with their two-factor.
+1. First see the open Dependabot PRs and security alerts through (`pnpm
+   release status` lists them): `@dependabot rebase` when stale, wait for
+   CI, `pnpm release merge-ok <pr>`, merge on the owner's word (asking for a
+   release gives it). An alert with no PR: update the package in a PR of
+   our own, and find out why Dependabot opened none. Then `pnpm release
+   promote [<rc tag>] [--next patch|minor|major]` (default: the newest RC,
+   which must hold those merges, then minor) starts the promote run of
+   `release.yml` and prints its link. It refuses while a Dependabot PR or
+   alert is open, or can't be read (`--skip-dependabot "<why>"` overrides
+   open ones, recorded in the run's summary; `--hotfix` too). It checks CI
+   passed on the RC's commit (it doesn't run the suite again), packs
+   `X.Y.Z`, smoke-tests that tarball and stages it on npm: hidden until the
+   owner approves it with their two-factor.
 2. When the run is green, send the owner its link and summary. **The owner**
    runs `pnpm release publish` on their machine: it checks the staged
    tarball is the one promote checked, approves it (`npm stage approve`;

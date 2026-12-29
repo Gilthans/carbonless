@@ -9,11 +9,13 @@
 //   pnpm release status                       master's next version, rc and latest on npm and in tags,
 //                                             the withdrawn versions, the hotfixes whose fix
 //                                             master still lacks, and the open Dependabot PRs
+//                                             and security alerts
 //   pnpm release promote [<rc tag>] [--next patch|minor|major] [--skip-dependabot "<why>"]
-//                                             refuses while Dependabot PRs are open (CAR-611),
-//                                             listing each with its age and state: see them
+//                                             refuses while Dependabot PRs or security alerts
+//                                             are open (CAR-611), listing each: see them
 //                                             through first; --skip-dependabot promotes anyway,
-//                                             the reason and the PRs left open in the run's summary; then
+//                                             the reason and what stays open in the run's
+//                                             summary; then
 //                                             collects the release's notes for exactly <rc tag>'s
 //                                             range from Linear (refusing while any is missing),
 //                                             then starts release.yml's promote with them: <rc
@@ -29,7 +31,8 @@
 //   pnpm release promote --hotfix X.Y.Z [--skip-dependabot "<why>"]
 //                                             ON THE OWNER'S WORD: promotes hotfix/X.Y.Z's head
 //                                             as promote does an RC (CI passed on the head, its
-//                                             PRs' notes from Linear, no open Dependabot PR);
+//                                             PRs' notes from Linear, no open Dependabot PR
+//                                             or alert);
 //                                             no RC on rc first
 //   pnpm release publish [<run-id>]
 //                                             THE OWNER ONLY: checks a promote run's staged

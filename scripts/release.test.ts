@@ -19,6 +19,7 @@ import { rcMoveTo } from "./rc-fixup.mjs";
 import { parsePromoteArgs, releaseStatus } from "./release-cli.js";
 import {
 	ageOf,
+	type DependabotAlert,
 	type DependabotPull,
 	dependabotState,
 	dependabotStatus,
@@ -157,8 +158,10 @@ function fakeIo(
 		"gh api repos/owner/repo/compare/": "ahead\n",
 		"git status --porcelain": "",
 		"git diff --quiet origin/master": "",
-		// No open Dependabot PR (CAR-611).
+		// No open Dependabot PR or alert (CAR-611).
 		"gh pr list --repo owner/repo --author app/dependabot": "[]",
+		"gh api --paginate --slurp repos/owner/repo/dependabot/alerts?state=open":
+			"[[]]",
 	};
 	const io: Io = {
 		repo: "owner/repo",
@@ -919,6 +922,22 @@ describe("pnpm release", () => {
 
 	describe("open Dependabot PRs (CAR-611)", () => {
 		const DEPENDABOT = "gh pr list --repo owner/repo --author app/dependabot";
+		const ALERTS =
+			"gh api --paginate --slurp repos/owner/repo/dependabot/alerts?state=open";
+		const alert = (
+			name: string,
+			severity: string,
+			fixed: string | null,
+			created_at = "2026-11-01T10:00:00Z",
+		): DependabotAlert => ({
+			number: 1,
+			created_at,
+			security_vulnerability: {
+				package: { ecosystem: "npm", name },
+				severity,
+				first_patched_version: fixed === null ? null : { identifier: fixed },
+			},
+		});
 		const pull = (
 			number: number,
 			over: Partial<DependabotPull> = {},
@@ -952,24 +971,24 @@ describe("pnpm release", () => {
 			}),
 		]);
 
-		it("promote asks gh only for Dependabot's open PRs, read-only, and goes on when there are none", async () => {
+		it("promote asks gh only for Dependabot's open PRs and alerts, read-only, and goes on when there are none", async () => {
 			const { io, calls } = fakeIo({
 				"git ls-remote": lsRemote("v0.1.0-rc.3"),
 				"gh workflow run": "https://github.com/owner/repo/actions/runs/42\n",
 			});
 			await promote(io, undefined, "minor", NO_CHECK);
 			expect(calls).toContain(
-				`${DEPENDABOT} --state open --limit 100 --json number,title,url,createdAt,isDraft,mergeStateStatus,mergeable,statusCheckRollup`,
+				`${DEPENDABOT} --state open --limit 100 --json number,title,body,url,createdAt,isDraft,mergeStateStatus,mergeable,statusCheckRollup`,
 			);
 			expect(calls).toContain(
 				"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f rc=v0.1.0-rc.3 -f next=minor",
 			);
-			// Nothing but the dispatch writes.
+			// Every page of the alerts. Nothing but the dispatch writes.
 			expect(
 				calls.filter(
 					(c) => c.startsWith("gh") && !/^gh (pr list|workflow run) /.test(c),
 				),
-			).toEqual([]);
+			).toEqual([`${ALERTS}&per_page=100`]);
 		});
 
 		it("promote refuses while any is open, listing each with its age and state, before the notes or the dispatch", async () => {
@@ -1029,18 +1048,22 @@ describe("pnpm release", () => {
 		it("status lists them; none says none; a failed read says unknown", async () => {
 			const listed = fakeIo({ [DEPENDABOT]: OPEN });
 			await dependabotStatus(listed.io);
-			expect(listed.lines).toEqual([
-				"dependabot: 2 open (see them through before promoting)",
+			expect(listed.lines.slice(0, 3)).toEqual([
+				"dependabot: 2 open PRs (see them through before promoting)",
 				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
 				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
 			]);
 			const none = fakeIo({});
 			await dependabotStatus(none.io);
-			expect(none.lines).toEqual(["dependabot: no open PRs"]);
+			expect(none.lines).toEqual([
+				"dependabot: no open PRs",
+				"alerts:  none open",
+			]);
 			const failed = fakeIo({ [DEPENDABOT]: { code: 1, stderr: "HTTP 502" } });
 			await dependabotStatus(failed.io);
 			expect(failed.lines).toEqual([
 				expect.stringMatching(/^dependabot: unknown \(.*HTTP 502\)$/),
+				"alerts:  none open",
 			]);
 		});
 
@@ -1170,7 +1193,7 @@ describe("pnpm release", () => {
 			expect(parsePromoteArgs(["--bogus"])).toBeNull();
 		});
 
-		it("pnpm release status ends with the open Dependabot PRs", async () => {
+		it("pnpm release status ends with the open Dependabot PRs and alerts", async () => {
 			const { io, lines } = fakeIo({
 				"gh api repos/owner/repo/contents/package.json?ref=master":
 					contents("0.2.0"),
@@ -1181,14 +1204,161 @@ describe("pnpm release", () => {
 				]),
 				"git fetch": "",
 				[DEPENDABOT]: OPEN,
+				[ALERTS]: JSON.stringify([[alert("hono", "low", "4.13.26")]]),
 			});
 			await releaseStatus(io);
-			expect(lines.slice(-3)).toEqual([
-				"dependabot: 2 open (see them through before promoting)",
+			expect(lines.slice(-5)).toEqual([
+				"dependabot: 2 open PRs (see them through before promoting)",
 				"  #47 Bump dep47 from 1.0.0 to 1.0.1 (3d, checks red, conflicting)",
 				"  #52 Bump dep52 from 1.0.0 to 1.0.1 (5h, checks running, behind master)",
+				"alerts:  open on 1 package (get the fixes onto master before promoting)",
+				"  hono (low, fixed in 4.13.26, 3d, no PR)",
 			]);
 			expect(lines[0]).toBe("master:  next release 0.2.0");
+		});
+
+		describe("open security alerts", () => {
+			// Two pages; cross-spawn's three alerts are one line.
+			const PAGES = JSON.stringify([
+				[
+					alert("hono", "low", "4.13.26", "2026-11-04T05:00:00Z"),
+					alert("cross-spawn", "high", "7.1.10"),
+					alert("cross-spawn", "critical", "7.1.9", "2026-10-31T10:00:00Z"),
+				],
+				[
+					alert("cross-spawn", "high", "6.0.8"),
+					alert("qs", "medium", null),
+					alert("glob", "medium", "14.0.6"),
+				],
+			]);
+			const PULLS = JSON.stringify([
+				pull(75, { title: "Bump cross-spawn from 7.0.6 to 7.1.10" }),
+				pull(76, {
+					title: "Bump the npm group with 2 updates",
+					body: "Bumps the npm group with 2 updates.\n\nUpdates `glob` from 14.0.1 to 14.0.6\nUpdates `vite` from 8.0.0 to 8.0.1\n",
+				}),
+			]);
+			const LINES = [
+				"  cross-spawn (critical, 3 alerts, fixed in 6.0.8 / 7.1.10, 4d, PR #75)",
+				"  glob (medium, fixed in 14.0.6, 3d, PR #76)",
+				"  qs (medium, no fix yet, 3d, no PR)",
+				"  hono (low, fixed in 4.13.26, 5h, no PR)",
+			];
+
+			it("an alert with no PR refuses the promote, before the notes or the dispatch", async () => {
+				const { io, calls } = fakeIo({
+					"git ls-remote": lsRemote("v0.1.0-rc.3"),
+					[ALERTS]: JSON.stringify([[alert("hono", "low", "4.13.26")]]),
+				});
+				let notesAsked = false;
+				const error = await promote(io, undefined, "minor", async () => {
+					notesAsked = true;
+					return undefined;
+				}).catch((e: Error) => e);
+				expect((error as Error).message.split("\n")).toEqual([
+					"1 package with open Dependabot security alerts on owner/repo:",
+					"  hono (low, fixed in 4.13.26, 3d, no PR)",
+					"Get their fixes onto master first (with no PR: update the package by hand, and look at why Dependabot opened none), then promote an RC that has them.",
+					'To promote with them open: --skip-dependabot "<why>".',
+				]);
+				expect(notesAsked).toBe(false);
+				expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
+			});
+
+			it("every page, grouped per package, the most severe first, each with the PR that updates it", async () => {
+				const { io } = fakeIo({
+					"git ls-remote": lsRemote("v0.1.0-rc.3"),
+					[DEPENDABOT]: PULLS,
+					[ALERTS]: PAGES,
+				});
+				const error = await promote(io, undefined, "minor", NO_CHECK).catch(
+					(e: Error) => e,
+				);
+				const message = (error as Error).message.split("\n");
+				expect(message[0]).toBe("2 open Dependabot PRs on owner/repo:");
+				const at = message.indexOf(
+					"4 packages with open Dependabot security alerts on owner/repo:",
+				);
+				expect(message.slice(at + 1, at + 5)).toEqual(LINES);
+			});
+
+			it("--skip-dependabot records the packages next to the PRs, escaped", async () => {
+				const promoted = async (pulls: string, alerts: string) => {
+					const { io, calls, lines } = fakeIo({
+						"git ls-remote": lsRemote("v0.1.0-rc.3"),
+						[DEPENDABOT]: pulls,
+						[ALERTS]: alerts,
+						"gh workflow run":
+							"https://github.com/owner/repo/actions/runs/42\n",
+					});
+					await promote(io, undefined, "minor", NO_CHECK, "not reachable");
+					const input = calls
+						.find((c) => c.startsWith("gh workflow run"))
+						?.split(" -f dependabot=")[1];
+					return { input, lines };
+				};
+				const both = await promoted(PULLS, PAGES);
+				expect(both.input).toBe(
+					"#75, #76 and alerts on cross\\-spawn, glob, qs, hono left open: not reachable",
+				);
+				expect(both.lines[0]).toBe(
+					"dependabot: promoting with #75, #76 and alerts on cross-spawn, glob, qs, hono open: not reachable",
+				);
+				expect(both.lines).toEqual(expect.arrayContaining(LINES));
+				const odd = await promoted(
+					"[]",
+					JSON.stringify([[alert("<!--@x/y", "low", "1.0.0")]]),
+				);
+				expect(odd.input).toBe(
+					"alerts on &lt;\\!\\-\\-\\@x\\/y left open: not reachable",
+				);
+			});
+
+			it("a failed or unreadable answer refuses, even with --skip-dependabot", async () => {
+				for (const [key, answer, message] of [
+					[ALERTS, { code: 1, stderr: "HTTP 403" }, "HTTP 403"],
+					[ALERTS, '[{"message":"Not Found"}]', "not a list"],
+					[ALERTS, "", "JSON"],
+					[DEPENDABOT, "", "JSON"],
+				] as const) {
+					for (const skip of [undefined, "why not"]) {
+						const { io, calls } = fakeIo({
+							"git ls-remote": lsRemote("v0.1.0-rc.3"),
+							[key]: answer,
+						});
+						await expect(
+							promote(io, undefined, "minor", NO_CHECK, skip),
+						).rejects.toThrow(message);
+						expect(calls.some((c) => c.startsWith("gh workflow"))).toBe(false);
+					}
+				}
+			});
+
+			it("status lists them; a failed read of either says unknown and still shows the other", async () => {
+				const listed = fakeIo({ [DEPENDABOT]: PULLS, [ALERTS]: PAGES });
+				await dependabotStatus(listed.io);
+				expect(listed.lines.slice(-5)).toEqual([
+					"alerts:  open on 4 packages (get the fixes onto master before promoting)",
+					...LINES,
+				]);
+				const noAlerts = fakeIo({
+					[DEPENDABOT]: PULLS,
+					[ALERTS]: { code: 1, stderr: "HTTP 403" },
+				});
+				await dependabotStatus(noAlerts.io);
+				expect(noAlerts.lines[0]).toMatch(/^dependabot: 2 open PRs/);
+				expect(noAlerts.lines.at(-1)).toMatch(
+					/^alerts: {2}unknown \(.*HTTP 403\)$/,
+				);
+				const noPulls = fakeIo({
+					[DEPENDABOT]: { code: 1, stderr: "HTTP 502" },
+					[ALERTS]: PAGES,
+				});
+				await dependabotStatus(noPulls.io);
+				expect(noPulls.lines.at(-1)).toBe(
+					"alerts:  open on cross-spawn, glob, qs, hono (their PRs unknown)",
+				);
+			});
 		});
 
 		it("--skip-dependabot needs a reason", () => {

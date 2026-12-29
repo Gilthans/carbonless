@@ -423,9 +423,9 @@ const RUN_URL = /https:\/\/github\.com\/\S+\/actions\/runs\/\d+/;
  * `pnpm release promote [<rc tag>] [--next kind]`. `check` runs before the
  * dispatch (the release notes, CAR-192/CAR-242: promoteNotes) and throws to
  * stop it; what it returns, when not empty, is the run's `notes` input.
- * Open Dependabot PRs refuse it first (CAR-611: dependabotGate), unless
- * `skipDependabot` says why; then their numbers and that reason are the
- * run's `dependabot` input, for its summary.
+ * Open Dependabot PRs and security alerts refuse it first (CAR-611:
+ * dependabotGate), unless `skipDependabot` says why; then what stays open
+ * and that reason are the run's `dependabot` input, for its summary.
  */
 export async function promote(
 	io: Io,

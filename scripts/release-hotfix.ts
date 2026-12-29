@@ -360,7 +360,7 @@ export async function promoteHotfix(
 	skipDependabot?: string,
 ): Promise<string> {
 	const plan = await resolveHotfix({ ...io, tags: "origin" }, version);
-	// CAR-611: open Dependabot PRs refuse it, as an RC's promote, before
+	// CAR-611: open Dependabot PRs and alerts refuse it, as an RC's promote, before
 	// anything (even a CI run) starts.
 	const dependabot = await dependabotGate(io, skipDependabot);
 	const runs = await must(io, "gh", [

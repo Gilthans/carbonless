@@ -337,6 +337,8 @@ describe("pnpm release promote --hotfix", () => {
 			}),
 			"gh workflow run": "https://github.com/owner/repo/actions/runs/99\n",
 			"gh pr list --repo owner/repo --author app/dependabot": "[]",
+			"gh api --paginate --slurp repos/owner/repo/dependabot/alerts?state=open":
+				"[[]]",
 			...over,
 		});
 
@@ -394,6 +396,41 @@ describe("pnpm release promote --hotfix", () => {
 		);
 		expect(writes(skipped.calls)).toEqual([
 			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f dependabot=#41 left open: a security fix can\\'t wait",
+		]);
+	});
+
+	it("refused while a security alert is open with no PR, before even a CI run starts; --skip-dependabot records its package (CAR-611)", async () => {
+		const open = {
+			"gh api --paginate --slurp repos/owner/repo/dependabot/alerts?state=open":
+				JSON.stringify([
+					[
+						{
+							number: 26,
+							created_at: "2026-11-24T10:00:00Z",
+							security_vulnerability: {
+								package: { ecosystem: "npm", name: "hono" },
+								severity: "low",
+								first_patched_version: { identifier: "4.13.26" },
+							},
+						},
+					],
+				]),
+		};
+		const refused = promoteIo({
+			...open,
+			"gh api repos/owner/repo/actions/workflows/ci.yml/runs": JSON.stringify({
+				workflow_runs: [],
+			}),
+		});
+		await expect(
+			promoteHotfix(refused.io, "0.4.1", async () => ""),
+		).rejects.toThrow("hono (low, fixed in 4.13.26, 3d, no PR)");
+		expect(writes(refused.calls)).toEqual([]);
+
+		const skipped = promoteIo(open);
+		await promoteHotfix(skipped.io, "0.4.1", async () => "", "urgent");
+		expect(writes(skipped.calls)).toEqual([
+			"gh workflow run release.yml --repo owner/repo --ref master -f mode=promote -f hotfix=hotfix/0.4.1 -f dependabot=alerts on hono left open: urgent",
 		]);
 	});
 
