@@ -30,6 +30,7 @@ import {
 	startServe,
 	stopChild,
 } from "./crb-process";
+import { trackWrites, WRITES_SETTLE_MS } from "./open-writes";
 import {
 	crbEnv,
 	createPr,
@@ -379,6 +380,8 @@ export const test = base.extend<
 		// Before the server's first gh call: its calls for this test's repo
 		// go to this test's scenario.
 		if (crbServer === "shared") sharedCrb.begin(shared);
+		// The page's writes to crb, for the wait before the reset (CAR-562).
+		const writes = trackWrites(context);
 		// The test hooks' token of the test's own crb serves.
 		const ownHooks = randomBytes(16).toString("hex");
 		const own = async (serve: string[]) => {
@@ -519,6 +522,20 @@ export const test = base.extend<
 				return { url, output, stop, cloneOf, homeAge, turnAge };
 			}),
 		);
+		// A test may end on a click whose save is still on its way: wait,
+		// bounded, for the page's writes to land before the reset, so a
+		// stalled runner's late save doesn't read as a leak (CAR-562). An
+		// idle page goes on at once; the canaries (expectCrbLeak) skip it.
+		let openWrites: string[] = [];
+		if (usedShared && _leaks.length === 0 && writes.list().length > 0) {
+			if (info.timeout > 0) info.setTimeout(info.timeout + WRITES_SETTLE_MS);
+			const settled = await base.step(
+				"teardown: settle writes",
+				() => writes.settled(WRITES_SETTLE_MS),
+				{ box: true },
+			);
+			if (!settled) openWrites = writes.list();
+		}
 		// Pages would keep polling the stopped server and log connection errors
 		// (on a shared one, reopen the review after the reset): every page of
 		// every context goes blank, or closes (a beforeunload prompt keeps it).
@@ -557,6 +574,11 @@ export const test = base.extend<
 		if (_leaks.length > 0 && !usedShared) {
 			problems.push(
 				"expectCrbLeak in a test that never opened on the shared crb serve",
+			);
+		}
+		if (problems.length > 0 && openWrites.length > 0) {
+			problems.push(
+				`the page's writes still open after ${WRITES_SETTLE_MS / 1000} s, at the reset: ${openWrites.join(", ")}`,
 			);
 		}
 		if (problems.length > 0) {
