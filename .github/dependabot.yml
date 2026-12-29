@@ -3,12 +3,18 @@
 # owner: the sweep merges security updates only
 # (docs/agents/dependabot-sweep.md).
 #
-# Security updates come from the repository's settings, not from this file.
-# None of the options below apply to them: `cooldown`, `schedule` and
-# `open-pull-requests-limit` are for version updates only, `update-types` in
-# `allow` "only affects version updates, not security updates", and the
-# groups say `applies-to: version-updates`. Before adding an option, look
-# for its shield icon (it changes security updates too):
+# Security updates come from the repository's settings, not from this file,
+# but some options here can change them too. Those used below leave them
+# alone:
+# - `schedule`, `cooldown` and `open-pull-requests-limit` are for version
+#   updates only, by GitHub's docs, and the groups say
+#   `applies-to: version-updates`.
+# - `allow`: the docs say that `update-types` doesn't affect security
+#   updates. They don't say it of `dependency-type: direct`; Dependabot's
+#   source does (allowed_update? skips that check for security updates):
+#   https://github.com/dependabot/dependabot-core/blob/main/updater/lib/dependabot/job.rb
+# Before adding an option, look for its shield icon (it changes security
+# updates too):
 # https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
 version: 2
 updates:
@@ -32,11 +38,14 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-patch
-    # Two PRs at most: what ships, and what builds and tests it.
+    # Two PRs at most: package.json's dependencies, and its devDependencies
+    # (which include what's bundled into the web UI: React, dompurify,
+    # mermaid, shiki). Every version update has to be in a group: the sweep
+    # tells routine updates from security updates by it (a test checks).
     groups:
-      runtime:
+      dependencies:
         applies-to: version-updates
         dependency-type: production
-      dev-tools:
+      dev-dependencies:
         applies-to: version-updates
         dependency-type: development

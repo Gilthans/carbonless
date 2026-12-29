@@ -131,11 +131,11 @@ export const metadataMajor = (messages = []) =>
 
 /**
  * What Dependabot's own commit metadata (the YAML block after
- * `updated-dependencies:`) says it updates: each package with its new
- * version, and whether it is a grouped update.
+ * `updated-dependencies:`) says: the packages it updates (one it removes
+ * has no version there), and whether it is a grouped update.
  */
 export function updatedDependencies(messages = []) {
-	const deps = [];
+	const names = [];
 	let grouped = false;
 	for (const m of messages) {
 		const block = String(m ?? "").split(/^updated-dependencies:[ \t]*$/m)[1];
@@ -143,36 +143,38 @@ export function updatedDependencies(messages = []) {
 		for (const line of block.split(/^\.\.\.[ \t]*$/m)[0].split("\n")) {
 			const [, key, value] =
 				/^[\s-]*(dependency-[a-z]+):\s*["']?([^\s"']+)/.exec(line) ?? [];
-			if (key === "dependency-name") deps.push({ name: value, version: null });
-			else if (key === "dependency-version" && deps.length > 0)
-				deps[deps.length - 1].version = value;
+			if (key === "dependency-name") names.push(value);
 			else if (key === "dependency-group") grouped = true;
 		}
 	}
-	return { deps, grouped };
+	return { names, grouped };
 }
 
 /**
  * Is a Dependabot PR a security update (the only kind the owner approved
  * merging, 2026-11-23) or a routine version update? "security" only when
  * it isn't grouped (.github/dependabot.yml groups every version update,
- * and no security update) and a package its commit metadata names reaches
- * the first patched version of an open alert. Anything else is "routine";
- * "unknown" when the alerts couldn't be read (null).
+ * and no security update) and, for an open alert of a package its commit
+ * metadata names, its head's lockfile has fewer versions in the alert's
+ * range than its merge-base's (`headLock`, `baseLock`: lockedVersions()).
+ * So a parent's bump that removes the vulnerable package counts, and a
+ * bump of an already safe copy doesn't. Anything else is "routine";
+ * "unknown" when the alerts or a lockfile it depends on couldn't be read
+ * (null).
  */
-export function updateKind({ title, messages, alerts }) {
-	const { deps, grouped } = updatedDependencies(messages);
+export function updateKind({ title, messages, alerts, baseLock, headLock }) {
+	const { names, grouped } = updatedDependencies(messages);
 	if (grouped || /\bthe \S+ group\b/.test(String(title ?? "")))
 		return "routine";
 	if (!alerts) return "unknown";
-	return deps.some((d) =>
-		alerts.some(
-			(a) =>
-				a.package === d.name &&
-				a.patched &&
-				d.version &&
-				cmpVersion(d.version, a.patched) >= 0,
-		),
+	// A range we can't read proves nothing here.
+	const named = alerts.filter(
+		(a) => names.includes(a.package) && rangeParts(a.range),
+	);
+	if (named.length === 0) return "routine";
+	if (!baseLock || !headLock) return "unknown";
+	return named.some(
+		(a) => vulnerableIn(headLock, a).length < vulnerableIn(baseLock, a).length,
 	)
 		? "security"
 		: "routine";
@@ -368,26 +370,37 @@ export function hasReleaseNote(body, note) {
 	return missingNoteLines(body, note).length === 0;
 }
 
+/** Compares two versions by semver's precedence. */
 const cmpVersion = (a, b) => {
 	const parse = (v) => {
 		const [, core, pre] = /^([^+-]*)(?:-([^+]*))?/.exec(String(v));
-		const nums = (x) => x.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
-		return { core: nums(core), pre: pre === undefined ? null : nums(pre) };
-	};
-	const cmp = (x, y) => {
-		for (let i = 0; i < Math.max(x.length, y.length); i++) {
-			const d = (x[i] ?? 0) - (y[i] ?? 0);
-			if (d) return d;
-		}
-		return 0;
+		return {
+			core: core.split(".").map((n) => Number.parseInt(n, 10) || 0),
+			pre: pre?.split("."),
+		};
 	};
 	const pa = parse(a);
 	const pb = parse(b);
-	const d = cmp(pa.core, pb.core);
-	if (d || (!pa.pre && !pb.pre)) return d;
+	for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+		const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+		if (d) return d;
+	}
 	// A prerelease comes before its release.
-	if (!pa.pre || !pb.pre) return pa.pre ? -1 : 1;
-	return cmp(pa.pre, pb.pre);
+	if (!pa.pre || !pb.pre) return (pa.pre ? 0 : 1) - (pb.pre ? 0 : 1);
+	for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+		const x = pa.pre[i];
+		const y = pb.pre[i];
+		if (x === y) continue;
+		if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+		const nx = /^\d+$/.test(x);
+		const ny = /^\d+$/.test(y);
+		if (nx && ny) {
+			const d = Number(x) - Number(y);
+			if (d) return d;
+		} else if (nx !== ny) return nx ? -1 : 1;
+		else return x < y ? -1 : 1;
+	}
+	return 0;
 };
 
 /** The versions pnpm-lock.yaml locks, by package; null when unreadable. */
@@ -404,20 +417,32 @@ export function lockedVersions(lock) {
 	return out;
 }
 
-/** Is `version` in an advisory's vulnerable range (">= 1.0.0, < 1.2.3")? */
-export function inVulnerableRange(version, range) {
+/** An advisory's range (">= 1.0.0, < 1.2.3") as [operator, version]s, or null. */
+function rangeParts(range) {
 	const parts = String(range ?? "")
 		.split(",")
-		.map((p) => /^\s*(>=|<=|>|<|=)\s*(\S+)\s*$/.exec(p));
+		.map((p) => /^\s*(>=|<=|>|<|=)\s*(\S+)\s*$/.exec(p)?.slice(1));
+	return parts.every(Boolean) ? parts : null;
+}
+
+/** Is `version` in an advisory's vulnerable range? */
+export function inVulnerableRange(version, range) {
+	const parts = rangeParts(range);
 	// A range we can't read: vulnerable, so the alert is still reported.
-	if (parts.some((p) => !p)) return true;
-	return parts.every(([, op, v]) => {
+	if (!parts) return true;
+	return parts.every(([op, v]) => {
 		const d = cmpVersion(version, v);
 		if (op === "=") return d === 0;
 		if (op[0] === ">") return op === ">=" ? d >= 0 : d > 0;
 		return op === "<=" ? d <= 0 : d < 0;
 	});
 }
+
+/** The versions of an alert's package a lockfile locks in its range. */
+const vulnerableIn = (lock, alert) =>
+	(lock?.get(alert.package) ?? []).filter((v) =>
+		inVulnerableRange(v, alert.range),
+	);
 
 /** The open Dependabot alerts, or why they couldn't be read. */
 export function readAlerts(read) {
@@ -456,33 +481,41 @@ const logText = (v, max = 100) =>
 /**
  * The log lines about open alerts: one for each that no open Dependabot PR
  * fixes (its update job failed, which GitHub shows only in the Actions
- * list; CAR-616). A PR fixes an alert when the lockfile at its head locks
- * no version in the vulnerable range any more. `masterLock` and the PRs'
- * `lock` are lockedVersions(), null when unreadable: then the line says
- * so, and the alert is still listed.
+ * list; CAR-616). A PR fixes an alert when its merge-base's lockfile locks
+ * a version in the vulnerable range and its head's locks none (a head that
+ * merely forked before master got the package fixes nothing). `masterLock`
+ * and the PRs' `base` and `head` are lockedVersions(), null when
+ * unreadable: a PR's then makes the line say so, and the alert is still
+ * listed.
  */
 export function alertReport({ alerts, error, masterLock, prs, now }) {
 	if (!alerts)
 		return [
-			`alerts without a PR: unknown, the open alerts could not be read (${logText(error, 300)})`,
+			`alerts without a PR: unknown, FAILED to read the open alerts (${logText(error, 300)})`,
 		];
 	if (alerts.length === 0) return ["alerts without a PR: none (no open alert)"];
 	const lines = [];
 	for (const a of alerts) {
-		const vulnerable = (lock) =>
-			(lock?.get(a.package) ?? []).filter((v) => inVulnerableRange(v, a.range));
-		const locked = vulnerable(masterLock);
+		const onMaster = masterLock?.get(a.package) ?? [];
+		const locked = vulnerableIn(masterLock, a);
+		const fixed = onMaster.length > 0 && locked.length === 0;
 		if (
-			locked.length > 0 &&
-			prs.some((p) => p.lock && vulnerable(p.lock).length === 0)
+			!fixed &&
+			prs.some(
+				(p) =>
+					p.base &&
+					p.head &&
+					vulnerableIn(p.base, a).length > 0 &&
+					vulnerableIn(p.head, a).length === 0,
+			)
 		)
 			continue;
-		const unread = prs.filter((p) => !p.lock || !masterLock);
+		const unread = fixed ? [] : prs.filter((p) => !p.base || !p.head);
 		const days = Math.floor((now - Date.parse(a.createdAt)) / 86_400_000);
 		lines.push(
 			[
-				`alert #${logText(a.number)} has no PR: ${logText(a.package)}`,
-				`locked ${logText(locked.join(", ") || a.locked)}`,
+				`alert #${logText(a.number)} ${fixed ? "is already fixed on master" : "has no PR"}: ${logText(a.package)}`,
+				`locked ${logText((fixed ? onMaster : locked).join(", ") || a.locked)}`,
 				`fixed in ${a.patched ? logText(a.patched) : "no version yet"}`,
 				logText(a.severity),
 				Number.isFinite(days) ? `open ${days}d` : "age unknown",
@@ -682,7 +715,7 @@ export function decide(f) {
 		return {
 			type: "wait",
 			reason:
-				"the open alerts could not be read, so it can't be told from a routine version update",
+				"the open alerts or its lockfile could not be read, so it can't be told from a routine version update",
 		};
 	if (f.update !== "security")
 		return {
@@ -1012,6 +1045,8 @@ function gatherFacts(n, ctx) {
 	const names = dependabotNames(pr.title, botMessages);
 	const bump = bumpFromTitle(pr.title);
 	let breaking = [];
+	let baseLock = null;
+	let headLock = null;
 	let mp = ["its head could not be read"];
 	if (BRANCH_RE.test(pr.headRefName) && SHA_RE.test(sha)) {
 		run("git", [
@@ -1031,6 +1066,8 @@ function gatherFacts(n, ctx) {
 		if (!heads.startsWith(sha))
 			throw new Error("the PR's head moved while reading it; next run");
 		const base = out("git", ["merge-base", "origin/master", sha]).trim();
+		baseLock = lockAt(base);
+		headLock = lockAt(sha);
 		const pkgAt = (rev) => {
 			const r = run("git", ["show", `${rev}:package.json`], {
 				allowFail: true,
@@ -1107,6 +1144,8 @@ function gatherFacts(n, ctx) {
 			title: pr.title,
 			messages: botMessages,
 			alerts: ctx.alerts,
+			baseLock,
+			headLock,
 		}),
 		manifestProblems: mp,
 		breaking,
@@ -1132,19 +1171,22 @@ function gatherFacts(n, ctx) {
 	};
 }
 
-/**
- * lockedVersions() at a commit, or null. `headRef`: a PR's branch, fetched
- * by its checked name first.
- */
-function lockAt(sha, headRef) {
+/** lockedVersions() at a commit already fetched, or null. */
+function lockAt(rev) {
+	const r = run("git", ["show", `${rev}:pnpm-lock.yaml`], { allowFail: true });
+	return r.status === 0 ? lockedVersions(r.stdout) : null;
+}
+
+/** The lockfiles at an open PR's merge-base and head, null when unreadable. */
+function prLocks({ number, headRefName, headRefOid: sha }) {
 	try {
-		if (headRef !== undefined) {
-			if (!BRANCH_RE.test(headRef) || !SHA_RE.test(sha)) return null;
-			run("git", ["fetch", "-q", "origin", `refs/heads/${headRef}`]);
-		}
-		return lockedVersions(out("git", ["show", `${sha}:pnpm-lock.yaml`]));
+		if (!BRANCH_RE.test(headRefName) || !SHA_RE.test(sha))
+			throw new Error("not a dependabot/ branch at a commit");
+		run("git", ["fetch", "-q", "origin", `refs/heads/${headRefName}`]);
+		const base = out("git", ["merge-base", "origin/master", sha]).trim();
+		return { number, base: lockAt(base), head: lockAt(sha) };
 	} catch {
-		return null;
+		return { number, base: null, head: null };
 	}
 }
 
@@ -1156,12 +1198,7 @@ function reportAlerts(found, prs) {
 	return alertReport({
 		...found,
 		masterLock: some ? lockAt("origin/master") : null,
-		prs: some
-			? prs.map((p) => ({
-					number: p.number,
-					lock: lockAt(p.headRefOid, p.headRefName),
-				}))
-			: [],
+		prs: some ? prs.map(prLocks) : [],
 		now: Date.now(),
 	});
 }

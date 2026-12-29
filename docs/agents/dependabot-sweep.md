@@ -27,7 +27,8 @@ That lets the sweep, and only the sweep, comment on, push fixes to and
 
 It covers *security update* PRs only. Routine version updates
 (`.github/dependabot.yml`, CAR-616: weekly, minor and patch, one PR for
-what ships and one for the dev tools) came later: the sweep never merges,
+`dependencies` and one for `devDependencies`, the bundled web UI's
+included) came later: the sweep never merges,
 rebases or edits them. They merge on the owner's word, like any other PR
 (they need a `Release note` line in the description first).
 
@@ -52,12 +53,16 @@ is the line between security and routine updates):
    3a. **Routine version update** → one fixed comment per PR (not per
    commit), then left to the owner. A PR is a security update only when it
    isn't grouped (Dependabot's `dependency-group:` commit metadata, or
-   "the … group" in its title) *and* a package in its commit metadata
-   (`dependency-name:` with `dependency-version:`) reaches the first
-   patched version of an open Dependabot alert. Everything else counts as
-   routine, a PR whose alert has closed meanwhile included. The
-   description is never read for this. When the open alerts can't be
-   read, the PR waits for a later run, without a comment.
+   "the … group" in its title) *and* a package its commit metadata names
+   (`dependency-name:`) has an open Dependabot alert with fewer versions
+   in the vulnerable range in the lockfile at the PR's head than where it
+   forked from master. So a parent's bump that removes the vulnerable
+   package counts; a bump of an already safe copy doesn't. Everything else
+   is routine, a PR whose alert has closed meanwhile included. The
+   description is never read for this. When the open alerts or the
+   lockfiles can't be read, the PR waits for a later run, without a
+   comment. Turning on GitHub's *grouped security updates* would therefore
+   send every security PR to the owner.
 4. **Workflows or release scripts**: a changed file under `.github/` or
    `scripts/release*` → comment for the owner, leave it.
 5. **Not a plain manifest update** → comment for the owner, leave it.
@@ -119,7 +124,8 @@ is the line between security and routine updates):
 Owner comments start with `Dependabot sweep:`, are fixed text (counts,
 run numbers and the sweep's own commit ids, never names, paths or text
 from the PR; the details go to the local log) and carry a hidden
-`<!-- crb-sweep:<reason>:<sha> -->` marker; the launcher doesn't post a
+`<!-- crb-sweep:<reason>:<sha> -->` marker (`<!-- crb-sweep:routine -->`,
+with no commit, for a routine update: once per PR); the launcher doesn't post a
 comment whose marker one of the owner's comments already has.
 
 **Alerts without a PR** (CAR-616). Dependabot can fail to open a PR for an
@@ -127,10 +133,12 @@ alert (a parent package holds the fix back, pnpm resolves another version
 than it asked for), and GitHub shows that only in its Actions list. So
 each run first logs a line for every open alert that no open Dependabot PR
 fixes, also when no PR is open at all: package, locked version, fixed
-version, severity, age. A PR fixes an alert when the lockfile at its head
-no longer locks a version in the vulnerable range, whatever the PR names.
-When the alerts can't be read, the line says `unknown` and the sweep goes
-on; when a PR's lockfile can't, the alert is listed with that said. This
+version, severity, age. A PR fixes an alert when the lockfile where it
+forked from master locks a version in the vulnerable range and the one at
+its head doesn't, whatever the PR names. An alert whose package has no
+vulnerable version left on master is listed as already fixed there
+(GitHub closes it soon). When the alerts can't be read, the line says
+`unknown, FAILED` and the sweep goes on; when a PR's lockfile can't, the alert is listed with that said. This
 writes nothing to GitHub. To fix one by hand: update the parent that holds
 it back, or let `pnpm update <package>` move it within the parent's range.
 

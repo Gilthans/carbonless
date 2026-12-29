@@ -47,13 +47,15 @@ export function breakingBumps(basePkg: unknown, headPkg: unknown): Bump[];
 export function dependabotNames(title: string, messages?: string[]): string[];
 export function metadataMajor(messages?: string[]): boolean;
 export function updatedDependencies(messages?: string[]): {
-	deps: { name: string; version: string | null }[];
+	names: string[];
 	grouped: boolean;
 };
 export function updateKind(o: {
 	title: string;
 	messages: string[];
 	alerts: Alert[] | null;
+	baseLock: Locked | null;
+	headLock: Locked | null;
 }): "security" | "routine" | "unknown";
 export function lockedVersions(lock: string | null | undefined): Locked | null;
 export function inVulnerableRange(version: string, range?: string): boolean;
@@ -65,7 +67,7 @@ export function alertReport(o: {
 	alerts: Alert[] | null;
 	error?: string;
 	masterLock: Locked | null;
-	prs: { number: number; lock: Locked | null }[];
+	prs: { number: number; base: Locked | null; head: Locked | null }[];
 	now: number;
 }): string[];
 export function manifestProblems(o: {
