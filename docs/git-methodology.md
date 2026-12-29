@@ -224,7 +224,7 @@ Every permutation proves:
     snapshot is PS1's own, so the move is placed as made), and still are
     after `reflog expire` + `gc --prune=now` and a fresh open (PS1's pins
     keep the move's snapshot);
-  - the Overview's timeline follows GitHub's facts: after a force-push
+  - Details' timeline follows GitHub's facts: after a force-push
     (`rebase`, `rebase-amend`, `stacked-squash`), the rebased commits
     (GitHub lists only those) sort by their new commit times, after the
     review of the first head, and the force-push follows them; a merge of

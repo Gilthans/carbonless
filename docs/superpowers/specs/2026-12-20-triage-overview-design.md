@@ -534,8 +534,9 @@ head:
 
 - `{artifact: path, side?: "base"|"head"}`: a review artifact attached at
   that commit.
-- `{file: path, lines?: [from, to]}`: a path in the PR's diff or head tree,
-  with lines inside the file.
+- `{file: path, range?: [from, to]}`: a path in the PR's diff or head tree,
+  with a line range inside the file. The key is `range`, not `lines`: a
+  `lines` key is refused anywhere in an event (no mark, below).
 - `{check: name}`: a CI check on the head.
 - `{description: quote}`: the quote appears in the PR description
   (whitespace-normalised).
@@ -578,7 +579,7 @@ head:
 type Score = 1 | 2 | 3 | 4 | 5;
 type Source =
   | { artifact: string; side?: "base" | "head" }
-  | { file: string; lines?: [number, number] }
+  | { file: string; range?: [number, number] }
   | { check: string }
   | { description: string }
   | { comment: string }
@@ -810,7 +811,8 @@ hand value and the analysis shown has another:
   the reviewer's value stays.
 
 **Path and landing.** The latest `triage-path` whose post did not fail
-sets the landing:
+sets the landing. Choosing again the path already latest, on the same head,
+writes nothing:
 
 - `quick` and `prepare` open Files changed.
 - `send-back` opens the Overview, with the "Sent back" line.

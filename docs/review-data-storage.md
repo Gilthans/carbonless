@@ -2118,6 +2118,9 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   reviewer's behalf (GitDB 16), as for chapters and agent threads. Events
   only (GitDB 5), in the commit format above (empty tree, slug identities,
   compare-and-swap), written by `src/server/triage/store.ts`.
+- **Choosing again writes nothing.** A path already the latest one on the
+  same head adds no commit (the ref's history is permanent); another path
+  or another head does.
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
   there is no triage store: `GET /triage` answers that the review opens on

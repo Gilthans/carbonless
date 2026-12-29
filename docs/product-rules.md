@@ -80,7 +80,7 @@ first clone failed fails with that clone's error rather than cloning again
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
-the open's patch sets), the glossary and the agent's status while the
+the open's patch sets), the glossary, the triage (the landing, from its ref alone) and the agent's status while the
 agent is at rest (no spawned agent to start, no joined session to
 restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
 A page's head check never reopens a review closed as idle while GitHub's

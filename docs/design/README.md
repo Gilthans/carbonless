@@ -734,10 +734,32 @@ config). Answering:
   Resolve; only a press resolves. 40px tall everywhere (the handle, and on
   a phone the counter).
 
+## Overview (CAR-604)
+
+The review's first tab, with Details (the old Overview), Files changed and
+Final Verdict after it. On a phone only Overview keeps its word (12px below
+388px); the other three are icons (info, file diff, scales) with their
+names in the tooltip and the accessible name, so the row holds the mark,
+four tabs, Find in PR, Refresh and Settings at 360px.
+
+- **Header card**: the PR's title, author and branches as Details shows
+  them. While the PR is read from GitHub the same card shows what the
+  session already knows and `SkeletonBar`s for the rest, wrapping as the
+  loaded one does, so the card keeps its height and nothing under it moves.
+- **Status row**: one line of chips (two on a phone) for where the PR
+  stands: draft, merged or closed, CI, merge state. A fixed minimum height
+  (`min-h-20`, `sm:min-h-10`), taller only when more chips than fit wrap;
+  held the same while loading.
+- **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
+  width on a phone, a zap icon with the PR's size in files and lines.
+  It opens Files changed at once and records the choice behind it; a
+  refused save shows a dismissable `bad` toast and Files changed stays.
+
 ## Final Verdict
 
-The third tab ("Verdict" on a phone, where "Final Verdict" and "Files
-changed" don't fit beside Refresh; the links keep their full names).
+The fourth tab (an icon, the scales, on a phone, where its label doesn't
+fit beside Refresh; the tooltip and the accessible name keep "Final
+Verdict").
 
 - **GitHub's status first**, one prominent box: "GitHub: ready to merge"
   (`ok`), "GitHub: blocked" (`bad`, with how many required rows), "GitHub:
@@ -821,7 +843,7 @@ earlier events" (the Load more button's style) sits above the rail.
     - ink on the CTA count chip;
     - reviewed lines.
   - Reviewed lines no longer use opacity.
-  - The compact mark sits in a fixed 28px slot that fades and scales, so the tabs don't shift.
+  - The compact mark sits in a fixed slot that fades and scales, so the tabs don't shift: 40px on a phone, 32px below 388px, 28px from `sm`.
   - Find in PR: `find-mark` (`--color-find`) and `find-current` (orange, `canvas` text) paint search hits; contrast-tested like `span-mark`.
 - **What's new (CAR-201).** The update toast's version link and Update
   became one What's new button; the modal holds the notes and Update.
