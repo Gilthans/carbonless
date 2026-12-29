@@ -579,7 +579,7 @@ export function createMcpServer(
 		"next",
 		{
 			description:
-				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. The envelope's view is the comparison the reviewer asked in (right: its head, which may be no patch set yet; left; base: its merge base). `{none: true, watch}` when nothing waits: then run that watch command in the background (the same one attach gave you; use it if you lost yours).",
+				"The oldest question waiting for you, handed to you until you reply (the same one again if you call it before replying): preamble, envelope, and for a question on code the anchored file and the diff hunk (null for a question about the whole review: read it with the other tools). The anchor's commit is the commit its side is on: for LEFT, the base side's. The envelope's view is the comparison the reviewer asked in (right: its head, which may be no patch set yet; left; base: its merge base). Asked in a since view, the hunk is that since view's (numbered as diff's since view), unless notice says it is the full diff's. `{none: true, watch}` when nothing waits: then run that watch command in the background (the same one attach gave you; use it if you lost yours).",
 			inputSchema: TOKEN,
 		},
 		({ token }) =>

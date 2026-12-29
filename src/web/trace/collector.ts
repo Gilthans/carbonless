@@ -418,13 +418,15 @@ export class Collector {
 		});
 	}
 
-	layoutShift(start: number, value: number): void {
+	/** `source`: what moved most, as shiftSource names it (no content). */
+	layoutShift(start: number, value: number, source?: string): void {
 		if (this.#page.ended) return;
 		this.#page.cls += value;
 		if (value < SHIFT_MIN) return;
 		this.span("browser.layout_shift", start, start, {
 			...this.#page.attrs,
 			value: Math.round(value * 1000) / 1000,
+			...(source && { source }),
 		});
 	}
 

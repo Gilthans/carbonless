@@ -6,32 +6,35 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { type AgentThread, linkedAnchor } from "../../shared/agent";
-import type {
-	EditRequest,
-	NewThreadAnswer,
-	NewThreadRequest,
-	ReplyRequest,
-	ResolveRequest,
-	ReviewThread,
-	ThreadComment,
-	ThreadComments,
-	ThreadGone,
-	ThreadsView,
-	ThreadUpdate,
-	VerdictAnswer,
-	VerdictEvent,
-	VerdictRequest,
+import {
+	type EditRequest,
+	isPendingThread,
+	type NewThreadAnswer,
+	type NewThreadRequest,
+	type ReplyRequest,
+	type ResolveRequest,
+	type ReviewThread,
+	type ThreadComment,
+	type ThreadComments,
+	type ThreadGone,
+	type ThreadsView,
+	type ThreadUpdate,
+	type VerdictAnswer,
+	type VerdictEvent,
+	type VerdictRequest,
 } from "../../shared/types";
 import { moveCardReply } from "../agent/agentWrites";
 import { setLinkProblem } from "../agent/linkProblems";
 import { prepareLanding } from "../agent/pendingThread";
 import { holdWhilePosting } from "../agent/postingHold";
+import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
 import {
 	AGENT_PLACEMENTS_KEY,
 	AGENT_THREADS_KEY,
 	ApiError,
 	commentsQuery,
 	deleteComment,
+	findThread,
 	mergeQuery,
 	overviewQuery,
 	patchComment,
@@ -59,6 +62,7 @@ import {
 	verdictKey,
 } from "../verdict/verdictDraft";
 import {
+	type Draft,
 	type DraftStore,
 	draftsFor,
 	draftsKey,
@@ -314,6 +318,17 @@ export interface ThreadWritesDeps {
 	/** A new thread's answer: into every thread list and its comments. */
 	created?: (answer: NewThreadAnswer) => void;
 	/**
+	 * The full answer of a post under `clientId` (`GET
+	 * threads/started/:clientId`): a just-posted thread's, once its id is
+	 * known (CAR-603); null when GitHub has no such comment.
+	 */
+	find?: (clientId: string) => Promise<NewThreadAnswer | null>;
+	/**
+	 * A just-posted thread (stand-in id `pendingId`) found: GitHub's
+	 * thread takes its place in the page; null, it's gone from GitHub.
+	 */
+	identified?: (pendingId: string, answer: NewThreadAnswer | null) => void;
+	/**
 	 * A new thread carrying agent conversation `conversation` goes out: the
 	 * page holds where that conversation shows until it lands (the answer,
 	 * right before `landTogether`) or leaves the line (refused, discarded:
@@ -484,7 +499,8 @@ export class ThreadWrites {
 
 	/** Posts `text` as a reply (blank text is never sent); the box clears. */
 	reply(threadId: string, text: string): void {
-		if (!text.trim()) return;
+		// Just posted, GitHub's id on its way (CAR-603): nothing to reply to yet.
+		if (!text.trim() || isPendingThread(threadId)) return;
 		const id = this.#newSending();
 		const { drafts } = this.#deps;
 		drafts.addSending(threadId, text, id);
@@ -594,6 +610,8 @@ export class ThreadWrites {
 	 * and what waited in line for it is dropped.
 	 */
 	setResolved(threadId: string, resolved: boolean): void {
+		// Just posted, GitHub's id on its way (CAR-603): nothing to resolve yet.
+		if (isPendingThread(threadId)) return;
 		const lane = this.#lane(threadId);
 		this.#settle(threadId, lane, "resolve");
 		const outResolve = lane.sending && lane.ops[0]?.kind === "resolve";
@@ -1301,9 +1319,12 @@ export class ThreadWrites {
 	) {
 		const { drafts } = this.#deps;
 		let answer: NewThreadAnswer;
+		let carried: string | undefined;
+		let sent: { req: NewThreadRequest; draft: Draft } | undefined;
 		try {
 			const draft = drafts.newThread(op.clientId);
 			const c = draft?.create;
+			carried = c?.agentThread;
 			if (!draft || !c || op.discarded) throw new Error("Discarded");
 			if (!this.#deps.create) throw new Error("Can't start threads here");
 			const { clientId: _, createdAt: __, sending, ...target } = c;
@@ -1317,6 +1338,7 @@ export class ThreadWrites {
 			if (c.agentThread && !op.release && this.#deps.hold) {
 				op.release = this.#deps.hold(c.agentThread);
 			}
+			sent = { req, draft };
 			const out = this.#deps.create(req);
 			drafts.markNewSent(op.clientId);
 			answer = await out;
@@ -1336,7 +1358,13 @@ export class ThreadWrites {
 			}
 		};
 		const drop = () => drafts.discard(laneId);
-		letGo(op, answer);
+		// GitHub took it, its thread's id still on its way (CAR-603): shown
+		// posted now, its conversation on it (where the pending thread was)
+		// and held until GitHub's thread is found and takes its place.
+		if (answer.pending) {
+			if (sent) void this.#identify(op, answer.thread.id, sent);
+			if (carried && op.release) answer = { ...answer, agentThread: carried };
+		} else letGo(op, answer);
 		if (this.#deps.landTogether) {
 			this.#deps.landTogether(answer, created, drop);
 		} else {
@@ -1356,6 +1384,98 @@ export class ThreadWrites {
 		this.#prune(laneId);
 		this.#changed();
 		this.#pump();
+	}
+
+	/**
+	 * Finds the thread a post GitHub took started (deps.find), asked again
+	 * after each of RETRY_DELAYS_MS (the last one over and over) until the
+	 * server answers: then GitHub's thread takes the stand-in's place, and
+	 * its agent conversation is let go, linked.
+	 */
+	async #identify(
+		op: Extract<Op, { kind: "create" }>,
+		pendingId: string,
+		sent: { req: NewThreadRequest; draft: Draft },
+	): Promise<void> {
+		const { find, create } = this.#deps;
+		if (!find) return letGo(op);
+		let found: NewThreadAnswer | null;
+		try {
+			found = await untilFound(() => find(op.clientId));
+		} catch (error) {
+			return this.#unfound(op, pendingId, sent, error);
+		}
+		if (!found) return this.#unfound(op, pendingId, sent, null);
+		// Found without the link its conversation asked for (the server's
+		// read of the id failed, or crb restarted meanwhile): sent again as
+		// a retry, which finds the post (never posting) and links it.
+		const asked = sent.req.agentThread;
+		if (asked && create && !found.agentThread && !found.agentLinkProblem) {
+			const known = found;
+			found = await untilFound(() =>
+				create({ ...sent.req, retry: true }),
+			).catch((error: unknown) => ({
+				...known,
+				agentLinkProblem: {
+					thread: asked,
+					reason: asError(error).message,
+				},
+			}));
+		}
+		letGo(op, found);
+		try {
+			this.#deps.identified?.(pendingId, found);
+		} catch {
+			// Showing it failed; GitHub has it all the same.
+		}
+	}
+
+	/**
+	 * A just-posted thread couldn't be found (CAR-603): the stand-in
+	 * leaves, why is listed (RefusedWrites), and its text is back in its
+	 * draft under the same client id, so Retry goes as a retry: the server
+	 * looks for it by its marker first (one GitHub lists by then is found,
+	 * never posted twice; one deleted meanwhile is posted again). GitHub
+	 * having said the thread is gone (`gone`, read by GitHub's id), the
+	 * text goes under a new client id instead: the same one would only
+	 * find that thread again.
+	 */
+	#unfound(
+		op: Extract<Op, { kind: "create" }>,
+		pendingId: string,
+		sent: { req: NewThreadRequest; draft: Draft },
+		error: unknown,
+	): void {
+		letGo(op);
+		try {
+			this.#deps.identified?.(pendingId, null);
+		} catch {
+			// Showing it failed; the notice below says why all the same.
+		}
+		const code = error instanceof ApiError ? error.write?.code : undefined;
+		const gone = code === "gone";
+		const {
+			clientId: _,
+			body,
+			attemptedAt: __,
+			retry: ___,
+			...target
+		} = sent.req;
+		const clientId = gone ? (this.#deps.newId ?? newClientId)() : op.clientId;
+		this.#deps.drafts.setNew(clientId, target, body, sent.draft.create?.texts);
+		const laneId = newThreadKey(clientId);
+		this.#refuse(laneId, this.#lane(laneId), {
+			key: "create",
+			action: "New comment",
+			error: new Error(
+				gone
+					? "GitHub no longer has this comment"
+					: error === null
+						? "Posted, but crb couldn't find it on GitHub yet"
+						: `Posted, but crb couldn't find it on GitHub yet: ${asError(error).message}`,
+			),
+		});
+		this.#changed();
 	}
 
 	/** A verdict's post: the press as kept, resent as it was. */
@@ -1837,6 +1957,69 @@ export function addThread(client: QueryClient, answer: NewThreadAnswer): void {
 	if (problem) setLinkProblem(problem.thread, problem.reason);
 }
 
+/** How many times a just-posted thread is looked for (untilFound): about 3 minutes. */
+const FIND_ATTEMPTS = RETRY_DELAYS_MS.length + 4;
+
+/**
+ * `ask()` until it answers (CAR-603), asked again after each of
+ * RETRY_DELAYS_MS (the last one over and over) while it fails as a
+ * retry may fix (unreachable, 5xx, GitHub not listing it yet), at most
+ * FIND_ATTEMPTS times; any other failure, or the last, rejects.
+ */
+export async function untilFound<T>(ask: () => Promise<T>): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await ask();
+		} catch (error) {
+			if (!isTransient(error) || attempt >= FIND_ATTEMPTS - 1) throw error;
+			const wait =
+				RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
+			await new Promise((resolve) => setTimeout(resolve, wait));
+		}
+	}
+}
+
+/**
+ * A just-posted thread found (CAR-603): GitHub's thread takes the place
+ * of its stand-in (pendingId) in every list, what's typed in its reply
+ * box moves to it, and it goes in as any new thread does (addThread).
+ * Null: GitHub has no such comment any more, the stand-in leaves.
+ */
+export function replacePending(
+	client: QueryClient,
+	pendingId: string,
+	answer: NewThreadAnswer | null,
+): void {
+	const real = answer?.thread;
+	client.setQueriesData<ThreadsView>({ queryKey: ["threads"] }, (view) => {
+		const at = view?.threads.findIndex((t) => t.id === pendingId) ?? -1;
+		if (!view || at < 0) return view;
+		const threads = view.threads.filter((t) => t.id !== pendingId);
+		if (real && !threads.some((t) => t.id === real.id)) {
+			threads.splice(at, 0, real);
+		}
+		return { ...view, threads };
+	});
+	if (!answer) return;
+	const drafts = draftsFor(client);
+	const typed = drafts.text(pendingId);
+	if (typed) {
+		drafts.setText(pendingId, "");
+		if (!drafts.text(answer.thread.id).trim()) {
+			drafts.setText(answer.thread.id, typed);
+		}
+	}
+	// What was asked of its agent meanwhile, too.
+	const asked = agentDraftText(pendingId);
+	if (asked) {
+		setAgentDraft(pendingId, "");
+		if (!agentDraftText(answer.thread.id).trim()) {
+			setAgentDraft(answer.thread.id, asked);
+		}
+	}
+	addThread(client, answer);
+}
+
 /** A thread's opener text fields, from its first comment. */
 const openerText = (c: ThreadComment) => ({
 	html: c.html,
@@ -2002,6 +2185,13 @@ export function threadWritesFor(client: QueryClient): ThreadWrites {
 				};
 			},
 			created: (answer) => addThread(client, answer),
+			find: async (clientId) => (await findThread(clientId)).answer,
+			identified: (pendingId, answer) => {
+				// Where its pending thread is right before the swap (one that
+				// carried a conversation GitHub's thread now holds).
+				if (answer?.agentThread) prepareLanding(answer.agentThread);
+				notifyManager.batch(() => replacePending(client, pendingId, answer));
+			},
 			// The draft goes in the same notify as the lists that show the
 			// thread: one render swaps the one for the other.
 			landTogether: (answer, created, drop) => {

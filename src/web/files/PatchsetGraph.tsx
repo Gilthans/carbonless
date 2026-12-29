@@ -23,7 +23,7 @@ import {
 } from "../api";
 import { SkullGlyph } from "../brand/Calavera";
 import { RelativeTime } from "../RelativeTime";
-import { Spinner } from "../Spinner";
+import { SkeletonBar, Spinner } from "../Spinner";
 import { useShortcut } from "../shortcuts";
 import { placeNear, Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import { useThreads } from "../threads/useThreads";
@@ -793,6 +793,45 @@ function countOf(
 	if (dot.kind === "snapshot" && dot.oid === session.snapshotHead)
 		return session.snapshotCommits;
 	return undefined;
+}
+
+/**
+ * The rail's frame while the session loads (CAR-600): the rail's own box
+ * and a dot's (its label's line, the dot, the markers' row), so the graph
+ * takes its place and moves nothing under it.
+ */
+export function PatchsetGraphLoading() {
+	const node = (label: string) => (
+		<div className="grid min-w-11 shrink-0 justify-items-center gap-0.5 sm:min-w-14">
+			<span className="grid min-w-10 justify-items-center gap-0.5">
+				<span className="text-[11px] text-transparent">{label}</span>
+				<span className="flex h-10 w-10 items-center justify-center">
+					<span className="block h-3.5 w-3.5 rounded-full bg-overlay" />
+				</span>
+			</span>
+			<span className="flex min-h-10 items-start sm:min-h-[18px]" />
+		</div>
+	);
+	return (
+		<div
+			aria-busy="true"
+			data-testid="psrail-loading"
+			className="flex items-start px-2 pt-3 pb-1 sm:px-4"
+		>
+			<span aria-hidden className="contents">
+				{node("main")}
+			</span>
+			<div className="flex h-[58px] min-w-[26px] basis-[26px] items-center justify-center pt-4 sm:min-w-[60px] sm:basis-[60px]">
+				<Spinner label="Loading the patch sets" size={14} />
+			</div>
+			<span aria-hidden className="contents">
+				{node("PS1")}
+			</span>
+			<div aria-hidden className="flex flex-1 items-center pt-[37px]">
+				<SkeletonBar className="h-0.5 w-16" />
+			</div>
+		</div>
+	);
 }
 
 /**
