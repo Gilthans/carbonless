@@ -57,7 +57,7 @@ async function show(p: PresetInfo) {
 	});
 	const review = createRoute({
 		getParentRoute: () => root,
-		path: "/r/$id",
+		path: "/r/$id/overview",
 		component: () => null,
 	});
 	const router = createRouter({
@@ -76,7 +76,7 @@ describe("PresetStamp", () => {
 	it("its tooltip is the banner's sentence, the case in gray below it (the owner, 2026-12-08)", async () => {
 		const stamp = await show(preset);
 		expect(stamp.getAttribute("aria-label")).toBe(GALLERY_TEXT);
-		expect(stamp.getAttribute("href")).toBe("/r/abc");
+		expect(stamp.getAttribute("href")).toBe("/r/abc/overview");
 		await userEvent.setup().tab();
 		expect(document.activeElement).toBe(stamp);
 		// aria-hidden: the stamp's label already says it (describe={false}).

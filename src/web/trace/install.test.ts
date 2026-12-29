@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createBrowserHistory } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	Collector,
@@ -68,15 +69,16 @@ const traced = () => {
 
 /** A router history whose moves the test makes. */
 function fakeHistory() {
-	const subs: (() => void)[] = [];
+	type Moved = (at: { location: { pathname: string } }) => void;
+	const subs: Moved[] = [];
 	return {
-		subscribe(fn: () => void) {
+		subscribe(fn: Moved) {
 			subs.push(fn);
 			return () => subs.splice(subs.indexOf(fn), 1);
 		},
 		move(path: string) {
 			window.history.pushState(null, "", path);
-			for (const fn of subs) fn();
+			for (const fn of subs) fn({ location: { pathname: path } });
 		},
 	};
 }
@@ -115,6 +117,20 @@ describe("installBrowserTrace", () => {
 		expect(installed?.on).toBe(true);
 	});
 
+	it("follows a move at once, though the router writes the address bar after telling it", () => {
+		traced();
+		window.history.replaceState(null, "", `/r/${REV}`);
+		const history = createBrowserHistory();
+		try {
+			installed = installBrowserTrace(history);
+			history.replace(`/r/${REV}/overview`);
+			expect(installed?.trace.page).toMatchObject({ route: "overview" });
+		} finally {
+			history.flush();
+			history.destroy();
+		}
+	});
+
 	it("an error in its own code turns tracing off, never the page's", async () => {
 		traced();
 		const history = fakeHistory();
@@ -145,7 +161,7 @@ describe("installBrowserTrace", () => {
 		// A page with no milestone ends at its first check: nothing to watch.
 		expect(installed?.trace.pageOpen).toBe(false);
 		expect(installed?.observing).toBe(false);
-		history.move(`/r/${REV}`);
+		history.move(`/r/${REV}/details`);
 		expect(installed?.observing).toBe(true);
 		document.body.innerHTML = `<h1 data-testid="header-title">t</h1><div data-trace="threads"></div>`;
 		await vi.runOnlyPendingTimersAsync();

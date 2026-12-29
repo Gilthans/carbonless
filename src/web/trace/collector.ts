@@ -95,8 +95,8 @@ export function routeOf(path: string): { route: string; review?: string } {
 		const sub = review[2]?.slice(1) ?? "";
 		const route =
 			sub === ""
-				? "overview"
-				: sub === "files" || sub === "verdict"
+				? "landing"
+				: ["overview", "details", "files", "verdict"].includes(sub)
 					? sub
 					: "review-other";
 		const id = review[1] as string;
@@ -329,10 +329,20 @@ export class Collector {
 		});
 	}
 
-	/** The address is `path` now: another page starts unless it's the same. */
+	/**
+	 * The address is `path` now: another page starts unless it's the same.
+	 * A landing (`/r/<id>`) is no page of its own: the review's page it goes
+	 * on to takes its span, so its load is timed from where it began.
+	 */
 	route(path: string): void {
 		if (path === this.#pageKey) return;
 		this.#pageKey = path;
+		const { attrs, ended } = this.#page;
+		const to = routeOf(path);
+		if (attrs.route === "landing" && !ended && attrs.review === to.review) {
+			attrs.route = to.route;
+			return;
+		}
 		this.endPage("left");
 		this.#page = this.#newPage(path, this.#env.now());
 	}

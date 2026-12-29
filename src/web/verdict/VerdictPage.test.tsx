@@ -254,7 +254,7 @@ const local = (input: RequestInfo | URL) =>
 	);
 
 function renderApp(routes: Partial<Routes> = {}, page = "/verdict") {
-	const path = `/r/${ID}${page === "/" ? "" : page}`;
+	const path = `/r/${ID}${page}`;
 	posted = [];
 	const all: Routes = {
 		"/api/session": ok(info),
@@ -307,7 +307,7 @@ afterEach(() => {
 
 describe("Final Verdict tab", () => {
 	it("isn't read on first open of another tab, only once it shows", async () => {
-		const { router } = renderApp({}, "/");
+		const { router } = renderApp({}, "/details");
 		await screen.findByRole("region", { name: "What it does" });
 		await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 		expect(verdictReads()).toBe(0);
@@ -347,12 +347,12 @@ describe("Final Verdict tab", () => {
 		expect(row("@acme/platform")).not.toHaveAttribute("data-required");
 		expect(row("e2e running")).not.toHaveAttribute("data-required");
 		expect(row("e2e running")).toHaveAttribute("data-tone", "warn");
-		// Own thread first, linking to its card on the Overview.
+		// Own thread first, linking to its card on Details.
 		const own = row("About t2");
 		expect(rows.indexOf(own)).toBeLessThan(rows.indexOf(row("About t1")));
 		expect(within(own).getByRole("link")).toHaveAttribute(
 			"href",
-			`/r/${ID}?thread=t2`,
+			`/r/${ID}/details?thread=t2`,
 		);
 		expect(row("Waiting on maya")).toBeTruthy();
 		expect(row("1 check passing")).toHaveAttribute("data-kind", "summary");

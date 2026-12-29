@@ -34,7 +34,7 @@ export function PresetStamp(props: { session: SessionInfo }): ReactNode {
 			{(trigger) => (
 				<Link
 					{...trigger}
-					to="/r/$id"
+					to="/r/$id/overview"
 					params={{ id }}
 					aria-label={label}
 					data-testid="preset-stamp"

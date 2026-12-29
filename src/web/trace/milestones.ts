@@ -6,7 +6,9 @@ import type { Collector } from "./collector";
  * or all at once, a review's threads before or after its diff.
  *
  * Per route, the milestones and which of them end the page's span:
- * - overview: header, threads (the list, its skeleton gone), threads_code
+ * - landing (`/r/<id>`): none; the page it goes on to takes its span.
+ * - overview: header.
+ * - details: header, threads (the list, its skeleton gone), threads_code
  *   (no thread's code still loading); ends at threads_code. A failed
  *   threads read (the list's data-state) is a milestone with an error,
  *   and the page ends failed, never complete.
@@ -44,11 +46,12 @@ export function checkMilestones(root: ParentNode, trace: Collector): void {
 		});
 	}
 	if (!trace.pageOpen) return;
-	if (route === "overview" || route === "files" || route === "verdict") {
+	if (route === "landing") return;
+	if (["overview", "details", "files", "verdict"].includes(route)) {
 		if (q(root, '[data-testid="header-title"]'))
 			trace.milestone("browser.ui.header");
 	}
-	if (route === "overview") {
+	if (route === "details") {
 		if (
 			q(root, '[data-trace="threads"]') &&
 			!q(root, '[data-testid="threads-loading"]')
@@ -87,7 +90,7 @@ export function checkMilestones(root: ParentNode, trace: Collector): void {
 			trace.endPage("complete");
 		return;
 	}
-	if (route === "verdict") {
+	if (route === "overview" || route === "verdict") {
 		if (trace.reached("browser.ui.header")) trace.endPage("complete");
 		return;
 	}

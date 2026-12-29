@@ -29,7 +29,7 @@ export interface BlockerRow {
 	at?: string;
 	/** Where to deal with it on GitHub (a check's run, the PR). */
 	href?: string;
-	/** The thread on the Overview. */
+	/** The thread on Details. */
 	threadId?: string;
 	/** `more`: the rows folded under "N more". */
 	more?: BlockerRow[];

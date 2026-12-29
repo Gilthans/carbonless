@@ -241,7 +241,7 @@ function renderOverview(
 	render(
 		<QueryClientProvider client={client}>
 			<RouterProvider
-				router={createAppRouter({ initialPath: `/r/${REVIEW}` })}
+				router={createAppRouter({ initialPath: `/r/${REVIEW}/details` })}
 			/>
 		</QueryClientProvider>,
 	);

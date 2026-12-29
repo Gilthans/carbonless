@@ -173,13 +173,13 @@ function show(ui: ReactNode, list = threads(), opts = { review: true }) {
 	});
 	const overview = createRoute({
 		getParentRoute: () => root,
-		path: "/r/$id",
+		path: "/r/$id/details",
 		validateSearch: parseOverviewSearch,
 		component: () => null,
 	});
 	const router = createRouter({
 		routeTree: root.addChildren([files, overview]),
-		history: createMemoryHistory({ initialEntries: ["/r/RV1"] }),
+		history: createMemoryHistory({ initialEntries: ["/r/RV1/details"] }),
 		parseSearch,
 		stringifySearch,
 	});
@@ -208,7 +208,7 @@ afterEach(() => {
 describe("conversationSearch and labels", () => {
 	const files = new Set(["a.txt"]);
 	const ps = [{ number: 3, head: H3 }];
-	it("code: Files changed at the range's first line, in its commit's patch set or head; a file: its path; a GitHub thread: the Overview's card", () => {
+	it("code: Files changed at the range's first line, in its commit's patch set or head; a file: its path; a GitHub thread: its card on Details", () => {
 		const [req, a, b, c] = threads() as AgentThread[];
 		expect(conversationSearch(req as AgentThread, files, ps, REQ_MSG)).toEqual({
 			to: "/r/$id/files",
@@ -232,7 +232,7 @@ describe("conversationSearch and labels", () => {
 			},
 		});
 		expect(conversationSearch(b as AgentThread, files, ps)).toEqual({
-			to: "/r/$id",
+			to: "/r/$id/details",
 			search: { thread: "PRRT_1", conversation: B },
 		});
 		expect(conversationSearch(c as AgentThread, files, ps)).toBeNull();
@@ -336,7 +336,7 @@ describe("ReRow", () => {
 		expect(isReviewDrawerOpen()).toBe(false);
 		await user.click(go);
 		expect(isReviewDrawerOpen()).toBe(true);
-		expect(router.state.location.pathname).toBe("/r/RV1");
+		expect(router.state.location.pathname).toBe("/r/RV1/details");
 		closeReviewDrawer();
 	});
 
@@ -551,7 +551,7 @@ describe("a landing no card takes (CAR-80 B)", () => {
 		const { result, rerender } = renderHook(() => usePendingLanding());
 		act(() => requestConversationOpen(A));
 		expect(result.current?.conversation).toBe(A);
-		history.push("/r/RV1");
+		history.push("/r/RV1/details");
 		rerender();
 		expect(result.current).toBeNull();
 		// The drop lands just after the render that saw the move.

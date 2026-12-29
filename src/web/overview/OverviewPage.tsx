@@ -288,7 +288,7 @@ function OverviewContent({
 			);
 		}
 		void navigate({
-			to: "/r/$id",
+			to: "/r/$id/details",
 			params: { id: reviewId },
 			search: {},
 			replace: true,

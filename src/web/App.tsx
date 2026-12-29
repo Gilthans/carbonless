@@ -67,16 +67,17 @@ import {
 	MoveSlot,
 	useHeight,
 } from "./sticky";
-import { Tooltip } from "./Tooltip";
+import { Tooltip, type TooltipTriggerProps } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
 import { ErrorMessage, ErrorWithRetry, safeHref } from "./ui";
 import { NOT_PHONE, useMedia } from "./useMedia";
 
-// Tight on a phone (px-1.5, and no gap in the row): at 360px the compact row
-// holds the mark, three tabs, the title, Find in PR, Refresh and Settings.
+// Tight on a phone (px-1.5, and no gap in the row), and tighter below 410px:
+// at 360px the compact row holds the mark, four tabs, Find in PR, Refresh,
+// Settings and the docked agent chip, each tab still a 40px tap target.
 const tabClass =
-	"group/tab relative isolate flex min-h-11 shrink-0 items-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
+	"group/tab relative isolate flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none max-[410px]:px-0.5 max-[410px]:text-xs sm:px-3";
 const activeTabClass = "font-semibold text-ink";
 // The active tab's underline: a brush stroke in the brand gradient, on the
 // header's border (CAR-408). Every tab holds one, shown only on the active
@@ -357,6 +358,34 @@ function useFindSwap(
 		keepReadingPlace(was);
 	}, [swapped]);
 	return { swapped, yielded: phone && swapped };
+}
+
+/**
+ * The Details tab (CAR-604): on a phone, whose row has no room for its
+ * label, an icon with the label in a tooltip.
+ */
+function DetailsTab(props: { id: string; phone: boolean }) {
+	const link = (trigger?: TooltipTriggerProps) => (
+		<Link
+			{...trigger}
+			to="/r/$id/details"
+			params={{ id: props.id }}
+			aria-label="Details"
+			activeOptions={{ includeSearch: false }}
+			className={tabClass}
+			activeProps={{ className: activeTabClass }}
+		>
+			<InfoIcon aria-hidden className="sm:hidden" />
+			<span className="hidden sm:inline">Details</span>
+			{tabBrush}
+		</Link>
+	);
+	if (!props.phone) return link();
+	return (
+		<Tooltip content="Details" describe={false}>
+			{link}
+		</Tooltip>
+	);
 }
 
 /** The title's frame while the PR loads, where it will show (principle 8). */
@@ -662,7 +691,7 @@ export function App() {
 						<div
 							ref={row}
 							data-testid="app-header-row"
-							className="mx-auto flex max-w-5xl items-center gap-0 px-2 sm:gap-2 sm:px-6"
+							className="mx-auto flex max-w-5xl items-center gap-0 px-2 max-[410px]:pl-0 sm:gap-2 sm:px-6"
 						>
 							{/*
 							 * The mark fades into the compact row as the header sticks
@@ -703,17 +732,18 @@ export function App() {
 									className="flex shrink-0 self-stretch"
 								>
 									<Link
-										to="/r/$id"
+										to="/r/$id/overview"
 										params={{ id }}
 										// Matched on the path only: a query (the first
 										// load's ?key=) must not unmark the tab.
-										activeOptions={{ exact: true, includeSearch: false }}
+										activeOptions={{ includeSearch: false }}
 										className={tabClass}
 										activeProps={{ className: activeTabClass }}
 									>
 										Overview
 										{tabBrush}
 									</Link>
+									<DetailsTab id={id} phone={phone} />
 									{/* Short labels on a phone, where the full ones don't fit. */}
 									<Link
 										to="/r/$id/files"
@@ -856,7 +886,7 @@ export function App() {
 								</GlossaryMatchProvider>
 							</MoveSlot.Provider>
 						</FindSlot.Provider>
-						{/* Only what isn't a kept page: not found. */}
+						{/* Only what isn't a kept page: the landing, not found. */}
 						<Outlet />
 					</main>
 					{/* Bottom padding keeps it clear of the floating Files button;

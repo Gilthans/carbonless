@@ -149,10 +149,13 @@ export interface Installed {
 	readonly observing: boolean;
 }
 
+/** The router's history: it says where a move goes before `window` does. */
+interface Moves {
+	subscribe(fn: (at: { location: { pathname: string } }) => void): () => void;
+}
+
 /** Starts the page's spans when the server traces; null when it doesn't. */
-export function installBrowserTrace(history?: {
-	subscribe(fn: () => void): () => void;
-}): Installed | null {
+export function installBrowserTrace(history?: Moves): Installed | null {
 	if (!tracingOn()) return null;
 	let on = true;
 	const cleanups: (() => void)[] = [];
@@ -187,7 +190,7 @@ export function installBrowserTrace(history?: {
 }
 
 function start(
-	history: { subscribe(fn: () => void): () => void } | undefined,
+	history: Moves | undefined,
 	guard: Guard,
 	stop: () => void,
 	cleanups: (() => void)[],
@@ -302,9 +305,9 @@ function start(
 		schedule();
 	};
 	pageStarted();
-	const unsubscribe = history?.subscribe(() =>
+	const unsubscribe = history?.subscribe(({ location }) =>
 		guard(() => {
-			trace.route(window.location.pathname);
+			trace.route(location.pathname);
 			if (watching(trace)) pageStarted();
 		}),
 	);

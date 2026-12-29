@@ -1,5 +1,5 @@
 /**
- * The Overview's search params: `thread`, a card to bring into view (the
+ * Details' search params: `thread`, a card to bring into view (the
  * Final Verdict tab's thread rows, an agent conversation link), and
  * `conversation` (with `message`), that thread's agent conversation to
  * open, and a message in it to outline.
