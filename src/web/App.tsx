@@ -400,10 +400,16 @@ export function App() {
 	const merge = useQuery(mergeQuery);
 	// A read that failed before the session answered (the open it waited
 	// on failed, then was retried) is asked again once it has: once.
+	// Its first answer only: later session writes (the head check's, a
+	// Refresh) never ask a failed read again (its own pace does).
+	const sessionFirstAt = useRef(0);
+	if (session.isSuccess && sessionFirstAt.current === 0) {
+		sessionFirstAt.current = session.dataUpdatedAt;
+	}
 	const failedEarly =
 		session.isSuccess &&
 		merge.isError &&
-		merge.errorUpdatedAt < session.dataUpdatedAt;
+		merge.errorUpdatedAt < sessionFirstAt.current;
 	const refetchMerge = merge.refetch;
 	useEffect(() => {
 		if (failedEarly) void refetchMerge();
