@@ -103,6 +103,22 @@ describe("triage routes", () => {
 		});
 	});
 
+	it("choosing the path already chosen on this head is 204 and writes nothing", async () => {
+		expect((await choose("quick")).statusCode).toBe(204);
+		const first = await triage();
+		const again = await choose("quick");
+		expect(again.statusCode, again.body).toBe(204);
+		// The path's `at` is its event's stamp: a new commit would move it.
+		expect(await triage()).toEqual(first);
+		// Another path is a new choice, and the same path again after it too.
+		expect((await choose("send-back")).statusCode).toBe(204);
+		const second = (await triage()).path;
+		expect(second.path).toBe("send-back");
+		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await triage()).path.path).toBe("quick");
+		expect((await triage()).path.at).not.toBe(first.path.at);
+	});
+
 	it("POST refuses a short head and an unknown path", async () => {
 		const head = pr.head();
 		for (const body of [
@@ -131,7 +147,10 @@ describe("triage routes", () => {
 				code: "triage-head",
 				head: pr.head(),
 			});
-			expect(res.json().error).toContain(pr.head());
+			// Words for the reviewer's toast: no OID in them (it is in `head`).
+			expect(res.json().error).toBe(
+				"The review moved to another version. Refresh and try again.",
+			);
 		}
 		expect(await triage()).toEqual(NEW);
 	});

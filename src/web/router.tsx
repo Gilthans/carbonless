@@ -178,6 +178,12 @@ const landingRoute = createRoute({
 	path: "/",
 	// Old thread links: the landing passes them on to Details.
 	validateSearch: parseOverviewSearch,
+	// The Overview is where it lands unless the triage says otherwise: its
+	// code loads beside the triage read, not after it. Not awaited: the
+	// redirect never waits for a page's code (the tab's own loader does).
+	loader: () => {
+		void TriagePage.preload?.();
+	},
 	component: Landing,
 });
 

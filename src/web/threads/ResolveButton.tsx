@@ -31,7 +31,7 @@ export function mayToggle(thread: ReviewThread): boolean {
  * Send. Flips at once and goes to GitHub through the thread's write queue.
  * Hidden where the viewer can't, or the session doesn't write. Never
  * touches review progress (principle 2): it's a GitHub action on a thread.
- * `compact`: the icon alone on a phone (a closed Overview card's Show more
+ * `compact`: the icon alone on a phone (a closed Details card's Show more
  * row, beside the toggle and the agent's handle), named and tipped.
  * `inline`: the icon alone at every width, as small as a diff row's bubble
  * pill beside it (a closed bubble, a Threads tab row, a closed unplaced
@@ -41,7 +41,7 @@ export function mayToggle(thread: ReviewThread): boolean {
 export function ResolveButton(props: {
 	/** The thread as the reviewer intends it (overlayThreads). */
 	thread: ReviewThread;
-	/** Told after each flip, with the new state and the button (the Overview's fade, Files changed's close). */
+	/** Told after each flip, with the new state and the button (Details' fade, Files changed's close). */
 	onToggle?: (resolved: boolean, from: Element) => void;
 	/** The thread's agent suggests resolving it: an `ok` ring. */
 	suggested?: boolean;

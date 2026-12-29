@@ -16,7 +16,8 @@ export class TriageHeadError extends Error {
 		/** The review's head now. */
 		readonly head: string,
 	) {
-		super(`That is not the review's head: it is now ${head}`);
+		// Shown to the reviewer as it is; the head itself is in the 409's `head`.
+		super("The review moved to another version. Refresh and try again.");
 	}
 }
 
@@ -49,8 +50,12 @@ export class ReviewTriage {
 	/** Records the path the reviewer chose on `head`, the head they saw. */
 	recordPath(head: string, path: Path): Promise<void> {
 		const { store, slug } = this.source;
-		return store.append(() => {
+		return store.append((existing) => {
 			this.#checkHead(head);
+			// Choosing again what is already chosen on this head changes nothing:
+			// no commit for it (the ref's history is permanent).
+			const latest = foldTriage(existing).path;
+			if (latest?.head === head && latest.path === path) return null;
 			const event = newEvent("triage-path", slug, { head, path }, "human");
 			return { summary: "crb: triage path", events: [event as TriageEvent] };
 		});

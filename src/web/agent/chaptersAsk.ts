@@ -24,7 +24,7 @@ export function dropChaptersAsk(): void {
 }
 
 /**
- * A page that makes chapters asks (Files changed, Overview) says which
+ * A page that makes chapters asks (Files changed, Details) says which
  * revision it shows while it is on screen: a send starts a patch set only
  * for the page the reviewer is on (CAR-539).
  */
@@ -48,7 +48,7 @@ export const chaptersAskPage = (): string | undefined => pages.at(-1);
  * still on screen (`page`, its revision), else none; the mark is taken
  * either way. A box the reviewer edited so the sentence is gone, a
  * question typed without a button, or a send from another page (another
- * head, Overview after Files changed's ?head=) starts nothing.
+ * head, Details after Files changed's ?head=) starts nothing.
  */
 export function takeChaptersAsk(
 	sent: string,

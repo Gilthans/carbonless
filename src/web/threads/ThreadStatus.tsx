@@ -12,7 +12,7 @@ export function ThreadStatus(props: {
 	thread: ReviewThread;
 	/**
 	 * Show the resolved check (default). Off where the resolved state is
-	 * already named beside it, as in the Overview card's header.
+	 * already named beside it, as in the Details card's header.
 	 */
 	mark?: boolean;
 	/**

@@ -374,7 +374,7 @@ export function ChangedSince({
 	/** A review thread, or an agent thread seen the same way. */
 	thread: Pick<ReviewThread, "createdAt" | "path" | "code">;
 	placement: Extract<ThreadPlacement, { kind: "changed" }>;
-	/** Its original code too (the Overview's card shows its own). */
+	/** Its original code too (Details' card shows its own). */
 	lines?: boolean;
 	/** The reviewer's move it was followed from (CAR-139): the moved-to lines are its original. */
 	moved?: MovedInfo;
@@ -556,7 +556,7 @@ function oldRows(
 /**
  * One unplaced thread's row: its fate in a sentence on the top line, the
  * code it was written on in a titled box, its first comment at once (as
- * the Overview's card shows it), and Show more for the replies and the
+ * Details' card shows it), and Show more for the replies and the
  * reply box.
  */
 export function UnplacedRow(props: {
@@ -884,7 +884,7 @@ function UnplacedReplies({
 }
 
 /**
- * A thread's first comment as the Overview's card shows it: its author,
+ * A thread's first comment as Details' card shows it: its author,
  * when, and its text as GitHub renders it (sanitized), on the author's
  * tint; its frame while the text is on its way.
  */
@@ -1109,7 +1109,7 @@ export function OpenedOnChip({ thread }: { thread: ReviewThread }) {
 
 /**
  * The placements of the session's own snapshot (its latest patch set, or
- * its head before any) for read `readId`: what the Overview's cards say.
+ * its head before any) for read `readId`: what Details' cards say.
  */
 export function useSessionPlacements(
 	readId: string | undefined,
@@ -1158,7 +1158,7 @@ export function useSessionPlacements(
 			readId: readId ?? null,
 			to,
 			moves,
-			// The Overview shows that a thread is moved, never the controls.
+			// Details shows that a thread is moved, never the controls.
 			moveTo: null,
 			viewedHead: session?.snapshotHead ?? null,
 			openedOn: (t: Pick<ReviewThread, "createdAt">) =>
