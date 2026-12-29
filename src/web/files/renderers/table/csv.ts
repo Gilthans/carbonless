@@ -405,6 +405,26 @@ export function rowName(
 		: { display: String(r.row), label: `${old}row ${r.row}` };
 }
 
+/**
+ * The lines of the row (record) line `lineNo` is on, on `side`: the first
+ * and last line holding that record (a quoted cell's line breaks make it
+ * several; the header row too). Null for a line the parse hasn't.
+ */
+export function rowLines(
+	table: CsvTable,
+	side: "old" | "new",
+	lineNo: number,
+): { first: number; last: number } | null {
+	const rows = table.rows[side];
+	const r = rows.get(lineNo);
+	if (!r) return null;
+	let first = lineNo;
+	while (rows.get(first - 1)?.row === r.row) first--;
+	let last = lineNo;
+	while (rows.get(last + 1)?.row === r.row) last++;
+	return { first, last };
+}
+
 /** How many lines a side's first record takes (0 for an empty side). */
 function recordLines(side: SideCells): number {
 	let n = 0;

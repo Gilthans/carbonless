@@ -116,7 +116,7 @@ export function changedLines(a: string[], b: string[]): Set<number> {
 export const AROUND = 4;
 
 /** A heading row (a hunk, a run, a file, a left-out hunks note): never folded. */
-const HEADING = /^(@@ |── |=== |… \d+ unchanged hunk)/;
+const HEADING = /^(@@ |── |=== |⋯ \d+ unchanged hunk)/;
 
 /**
  * A piece's or cluster's number on a run's heading shifts with the cut
@@ -180,12 +180,15 @@ export function foldPair(
 	return out;
 }
 
+const LEFT_OUT = /^⋯ \d+ unchanged hunks?$/;
+
 function pre(rows: readonly ShownRow[], sbs: boolean): string {
 	const body = rows
 		.map((row) => {
 			if ("fold" in row)
 				return `<span class="row r">⋯ ${row.fold} unchanged row(s)</span>`;
 			const { line } = row;
+			if (LEFT_OUT.test(line)) return `<span class="row r">${esc(line)}</span>`;
 			const ch = row.changed ? " c" : "";
 			if (sbs && line.includes(" │ ")) {
 				const at = line.indexOf(" │ ");
@@ -238,10 +241,19 @@ function hunksOf(text: string): string[] {
 	return out;
 }
 
+/** The line that stands for hunks both renderings have alike. */
+const leftOut = (n: number) => `⋯ ${n} unchanged hunk${n === 1 ? "" : "s"}`;
+
 /**
- * Before and after with the hunks both have alike left out (a line says
- * how many), so a page of a large file shows only what changed. Hunks
- * pair by position when both have as many, else nothing is left out.
+ * Before and after with the hunks both have alike left out, so a page of
+ * a large file shows only what changed: a line between the kept hunks
+ * says how many. The hunks line up by a longest common subsequence of
+ * their text (a piece's or cluster's number on a heading masked, as
+ * foldPair compares rows), so a hunk only one side has, or one split or
+ * merged (its parts differ from the other side's), stays on both sides
+ * with whatever stands opposite it: only a hunk both sides draw alike is
+ * left out. A file's `===` heading always stays (it says whose hunks
+ * follow).
  */
 export function changedHunks(
 	before: string,
@@ -249,27 +261,32 @@ export function changedHunks(
 ): [before: string, after: string] {
 	const b = hunksOf(before);
 	const a = hunksOf(after);
-	if (b.length !== a.length) return [before, after];
+	const maskHunk = (h: string) => h.split("\n").map(masked).join("\n");
+	const steps = align(b.map(maskHunk), a.map(maskHunk));
 	const keep: [string[], string[]] = [[], []];
 	let same = 0;
 	const flush = () => {
 		if (same === 0) return;
-		const note = `… ${same} unchanged hunk(s)`;
-		keep[0].push(note);
-		keep[1].push(note);
+		keep[0].push(leftOut(same));
+		keep[1].push(leftOut(same));
 		same = 0;
 	};
-	b.forEach((h, i) => {
-		const other = a[i] as string;
-		// A file's heading stays: it says whose hunks follow.
-		if (h === other && !h.startsWith("=== ")) {
-			same++;
-			return;
+	for (const s of steps) {
+		if ("a" in s && "b" in s) {
+			const h = b[s.a] as string;
+			if (!h.startsWith("=== ")) {
+				same++;
+				continue;
+			}
+			flush();
+			keep[0].push(h);
+			keep[1].push(a[s.b] as string);
+			continue;
 		}
 		flush();
-		keep[0].push(h);
-		keep[1].push(other);
-	});
+		if ("a" in s) keep[0].push(b[s.a] as string);
+		else keep[1].push(a[s.b] as string);
+	}
 	flush();
 	return [keep[0].join("\n"), keep[1].join("\n")];
 }
@@ -317,17 +334,22 @@ export function htmlReport(
 ): string {
 	const title = options.title ?? "Diff corpus comparison";
 	const count = (v: Verdict) => changes.filter((c) => c.verdict === v).length;
+	// A verdict's section shows when it has cases (worse and improved
+	// always, saying none found): its count jumps there.
+	const shown = (v: Verdict) =>
+		count(v) > 0 || v === "worse" || v === "improved";
+	const box = (k: string, n: number, href?: string) =>
+		href
+			? `<a class="count" href="#${href}"><b>${n}</b><span>${esc(k)}</span></a>`
+			: `<div class="count"><b>${n}</b><span>${esc(k)}</span></div>`;
 	const counts = [
-		["compared", options.compared],
-		["changed", changes.length],
-		...ORDER.map((v) => [TITLES[v].toLowerCase(), count(v)] as const),
-		...(options.counts ?? []),
-	]
-		.map(
-			([k, n]) =>
-				`<div class="count"><b>${n}</b><span>${esc(String(k))}</span></div>`,
-		)
-		.join("");
+		box("compared", options.compared),
+		box("changed", changes.length),
+		...ORDER.map((v) =>
+			box(TITLES[v].toLowerCase(), count(v), shown(v) ? v : undefined),
+		),
+		...(options.counts ?? []).map(([k, n]) => box(k, n)),
+	].join("");
 	const groups = ORDER.map((v) => {
 		const featured = options.featured?.size ? options.featured : undefined;
 		const list = changes
@@ -344,8 +366,8 @@ export function htmlReport(
 					)
 					.join("\n")
 			: `<p class="none">None found (${options.compared} compared).</p>`;
-		if (!list.length && v !== "worse" && v !== "improved") return "";
-		return `<h2 class="${v}"><span class="dot" aria-hidden="true"></span>${TITLES[v]} <small>${list.length}</small></h2>\n${body}`;
+		if (!shown(v)) return "";
+		return `<h2 class="${v}" id="${v}"><span class="dot" aria-hidden="true"></span>${TITLES[v]} <small>${list.length}</small></h2>\n${body}`;
 	}).join("\n");
 	return `<!doctype html>
 <html lang="en">
@@ -398,6 +420,11 @@ h4 { margin: 12px 0 4px; font: 600 13px ui-monospace, monospace; color: var(--mu
 .count { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; min-width: 88px; }
 .count b { display: block; font-size: 1.2rem; }
 .count span { color: var(--muted); font-size: 13px; }
+a.count { color: inherit; text-decoration: none; min-height: 40px; }
+a.count:hover { border-color: var(--accent); }
+a.count:hover span { color: var(--accent); text-decoration: underline; }
+a.count:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h2 { scroll-margin-top: 8px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; background: var(--unreviewed); }
 .improved .dot { background: var(--ok); }
 .worse .dot { background: var(--bad); }

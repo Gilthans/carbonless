@@ -701,6 +701,35 @@ test("a held merge shows the spinner in place of the icon, the bar busy", async 
 	await expect(spinner).toHaveCount(0);
 });
 
+test("after a merge, the Final Verdict says Merged at once, never GitHub's line from before it, while the PR's read catches up (CAR-572)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// The branch goes with the merge: nothing left to offer, GitHub's line shows.
+	const p = await pr(
+		ready({ scenario: { mergeRepo: { deleteBranchOnMerge: true } } }),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(mergeButton(page)).toHaveText("Merge");
+	// The PR's read after the merge (the page's Refresh) is held at GitHub:
+	// its overview still says open.
+	p.editScenario((sc) => {
+		sc.hold = ["prView"];
+	});
+	await confirmMerge(page);
+	await expect.poll(() => writes(p).map((w) => w.op)).toEqual(["merge"]);
+	const status = vis(page, "github-status");
+	await expect(status).toHaveAttribute("data-tone", "done");
+	await expect(status).toHaveText("Merged");
+	await expect(bar(page)).toHaveCount(0);
+	release(p.scenarioPath, "prView");
+	await expect(page.getByText("Merged", { exact: true }).first()).toBeVisible();
+	await expect(status).toHaveText("Merged");
+});
+
 test("resolving the last open conversation shows the block without a reload; unresolving takes it away (CAR-526)", async ({
 	page,
 	pr,

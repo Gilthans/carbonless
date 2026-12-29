@@ -5,9 +5,12 @@ import {
 	type AgentViewTarget,
 	agentCommentOf,
 } from "../shared/agent.js";
-import type {
-	ArtifactsResponse,
-	ArtifactVersion,
+import {
+	type ArtifactsResponse,
+	type ArtifactVersion,
+	type GithubArtifactsState,
+	githubArtifactName,
+	isArtifactPath,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -79,6 +82,7 @@ import {
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
+import { fetchArtifactList, GithubArtifactPull } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -86,6 +90,12 @@ import {
 	foldArtifactMarks,
 	withCarries,
 } from "./artifacts/marks.js";
+import {
+	AGENT_ONLY,
+	GithubArtifactPush,
+	newestOwn,
+	syncStates,
+} from "./artifacts/push.js";
 import {
 	type ResolvedArtifacts,
 	resolveArtifacts,
@@ -99,7 +109,13 @@ import {
 	artifactSide,
 	gitArtifactIo,
 } from "./artifacts/snapshot.js";
-import { type ArtifactAuthor, ArtifactStore } from "./artifacts/store.js";
+import {
+	type ArtifactAuthor,
+	ArtifactLimitError,
+	type ArtifactLinks,
+	ArtifactStore,
+} from "./artifacts/store.js";
+import { syncHash } from "./artifacts/syncHash.js";
 import {
 	type HandoffDeps,
 	type KeepDeps,
@@ -171,7 +187,7 @@ export const STREAM_MIN_BYTES = 1024 * 1024;
 
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
-import { noMerge, saveMergePrefs } from "./merge.js";
+import { mergeFactsAfter, noMerge, saveMergePrefs } from "./merge.js";
 import {
 	findThread,
 	type NewThreadTarget,
@@ -185,7 +201,11 @@ import {
 } from "./overviewRead.js";
 import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
-import { type MergeIds, readMergeFacts } from "./reopenReads.js";
+import {
+	type MergeIds,
+	type MergeRead,
+	readMergeFacts,
+} from "./reopenReads.js";
 import {
 	BackgroundCounts,
 	type CountAnswer,
@@ -323,6 +343,28 @@ type Link = (answer: NewThreadAnswer) => Promise<NewThreadAnswer>;
 const VERDICTS = "verdicts";
 /** The merge banner's writes, one at a time (CAR-454). */
 const MERGES = "merges";
+
+/**
+ * How long a merge read is trusted for a merge without reading GitHub
+ * again first (CAR-598): the first click's check reads it at most
+ * MERGE_ARM_MS before the confirm, so a merge from the banner always
+ * finds one this recent; older (a page left open), it reads first.
+ */
+export const MERGE_FACTS_TRUST_MS = 60_000;
+
+/** A merge read that answered: its facts, GitHub's ids and answer, when it started. */
+interface MergeKnown {
+	facts: MergeFacts;
+	ids: MergeIds;
+	read: MergeRead;
+	at: number;
+}
+
+/** A merge read's answer: the banner's facts, and what a merge can go on. */
+interface MergeReadAnswer {
+	facts: MergeFacts;
+	known: MergeKnown | null;
+}
 
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
@@ -3781,6 +3823,10 @@ export class Session {
 	 * nothing either, with why (never an HTTP failure: the banner is extra).
 	 */
 	mergeFacts(fresh = false): Promise<MergeFacts> {
+		return this.#mergeReadShared(fresh).then((r) => r.facts);
+	}
+
+	#mergeReadShared(fresh: boolean): Promise<MergeReadAnswer> {
 		if (this.closed) {
 			return Promise.reject(new SessionClosedError("The session is closed"));
 		}
@@ -3798,26 +3844,29 @@ export class Session {
 		return read;
 	}
 
-	#mergeRead: Promise<MergeFacts> | null = null;
+	#mergeRead: Promise<MergeReadAnswer> | null = null;
 
 	/**
 	 * A write that can change whether the PR may merge (a required
 	 * conversation resolution or approval, CAR-526): once it's settled, the page's next
 	 * merge read asks GitHub anew instead of joining one that started
-	 * before GitHub had it.
+	 * before GitHub had it, and a merge reads GitHub first (CAR-598).
 	 */
 	#mergeAffecting<T>(write: Promise<T>): Promise<T> {
 		const settled = () => {
 			this.#mergeRead = null;
+			this.#forgetMergeRead();
 		};
 		void write.then(settled, settled);
 		return write;
 	}
 
-	async #readMergeFacts(): Promise<MergeFacts> {
-		if (this.writes() !== "on") return noMerge();
+	async #readMergeFacts(): Promise<MergeReadAnswer> {
+		if (this.writes() !== "on") return { facts: noMerge(), known: null };
+		const generation = this.#mergeGeneration;
+		const at = Date.now();
 		// The same read a reopening review answers with (reopenReads.ts).
-		const { facts, ids } = await readMergeFacts(
+		const { facts, ids, read } = await readMergeFacts(
 			this.#ref(),
 			this.viewer,
 			this.#stop.signal,
@@ -3826,12 +3875,57 @@ export class Session {
 				? new SessionClosedError("The session is closed")
 				: error;
 		});
-		if (ids) this.#mergeIds = ids;
-		return facts;
+		const known =
+			ids?.pr && read && !facts.error ? { facts, ids, read, at } : null;
+		// Only a read that started after the last merge-affecting write
+		// counts as what GitHub says now, and never over one that started
+		// after it (a poll landing after the first click's check).
+		if (
+			known &&
+			generation === this.#mergeGeneration &&
+			(this.#mergeKnown === null || this.#mergeKnown.at <= at)
+		) {
+			this.#mergeKnown = known;
+		}
+		return { facts, known };
 	}
 
-	/** The PR's node id and its head branch's, from the last merge read. */
-	#mergeIds: MergeIds | null = null;
+	/**
+	 * The last merge read's facts, ids and GitHub's answer (CAR-598): what
+	 * the page was shown, which a merge may go on without reading again.
+	 */
+	#mergeKnown: MergeKnown | null = null;
+	/** Bumped by every write that may change the merge facts. */
+	#mergeGeneration = 0;
+
+	#forgetMergeRead() {
+		this.#mergeKnown = null;
+		this.#mergeGeneration++;
+	}
+
+	/**
+	 * The last merge read, when a merge request may go on it without
+	 * reading GitHub first (CAR-598): it started at most
+	 * MERGE_FACTS_TRUST_MS ago, after any write that could change it, and
+	 * offered exactly this request's action on exactly its head. GitHub
+	 * still checks the head (expectedHeadOid) and whether it may merge; a
+	 * branch delete always reads first (GitHub checks no head for it).
+	 */
+	#trustedMergeRead(req: MergeRequest): MergeKnown | null {
+		const known = this.#mergeKnown;
+		if (!known || Date.now() - known.at > MERGE_FACTS_TRUST_MS) return null;
+		const offer =
+			req.action === "merge"
+				? "merge"
+				: req.action === "enqueue"
+					? "enqueue"
+					: req.action === "dequeue"
+						? "queued"
+						: null;
+		if (offer === null || known.facts.offer !== offer) return null;
+		if ("headOid" in req && known.facts.headOid !== req.headOid) return null;
+		return known;
+	}
 
 	/** Remembers the viewer's merge choices on this repo (merge.ts). */
 	async setMergePrefs(prefs: MergePrefs): Promise<void> {
@@ -3846,8 +3940,12 @@ export class Session {
 	 * One merge write on the reviewer's click (CAR-454): merge (with the
 	 * head the page shows as GitHub's expectedHeadOid, so it never merges
 	 * a head they haven't seen), add to or remove from the merge queue, or
-	 * delete the merged head branch. Ids come from a fresh merge read,
-	 * never from the page. Nothing is retried. Answers the facts after it.
+	 * delete the merged head branch. Ids come from GitHub's merge read,
+	 * never from the page: the last one when it is recent and offered this
+	 * on this head (#trustedMergeRead), else a fresh one first. Nothing is
+	 * retried. Answers the facts after it: a merge or an enqueue from
+	 * GitHub's answer to it, with a new read started behind (CAR-598);
+	 * the others from a new read.
 	 */
 	merge(req: MergeRequest): Promise<MergeFacts> {
 		return this.#threadExclusive(MERGES, async () => {
@@ -3855,48 +3953,79 @@ export class Session {
 			if (this.writes() !== "on") {
 				throw new WriteRefusedError("This view doesn't write", "writes-off");
 			}
-			const before = await this.mergeFacts(true);
-			const ids = this.#mergeIds;
-			if (before.error || !ids?.pr) {
-				throw new GhError(before.error ?? "GitHub couldn't be read");
+			let known = this.#trustedMergeRead(req);
+			if (!known) {
+				const fresh = await this.#mergeReadShared(true);
+				if (!fresh.known) {
+					throw new GhError(fresh.facts.error ?? "GitHub couldn't be read");
+				}
+				known = fresh.known;
 			}
+			const { facts: before, ids, read } = known;
 			const { owner, repo } = this.#ref();
-			switch (req.action) {
-				case "merge":
-					await postMergeWrite(
-						mergeWriteArgs.merge(ids.pr, req.headOid, req.method, req.message),
-						"the merge",
-					);
-					await saveMergePrefs(this.viewer, owner, repo, {
-						method: req.method,
-						edit: req.message !== undefined,
-					}).catch(() => {});
-					break;
-				case "enqueue":
-					await postMergeWrite(
-						mergeWriteArgs.enqueue(ids.pr, req.headOid),
-						"adding the PR to the merge queue",
-					);
-					break;
-				case "dequeue":
-					await postMergeWrite(
-						mergeWriteArgs.dequeue(ids.pr),
-						"removing the PR from the merge queue",
-					);
-					break;
-				case "delete-branch":
-					if (before.offer !== "delete-branch" || !ids.headRef) {
-						throw new WriteRefusedError("The branch can't be deleted", "gone");
-					}
-					await postMergeWrite(
-						mergeWriteArgs.deleteRef(ids.headRef),
-						"deleting the branch",
-					);
-					break;
+			let answer: Record<string, unknown> | null = null;
+			let prefs = read.prefs;
+			try {
+				switch (req.action) {
+					case "merge":
+						answer = await postMergeWrite(
+							mergeWriteArgs.merge(
+								ids.pr,
+								req.headOid,
+								req.method,
+								req.message,
+							),
+							"the merge",
+						);
+						prefs = {
+							...prefs,
+							method: req.method,
+							edit: req.message !== undefined,
+						};
+						await saveMergePrefs(this.viewer, owner, repo, prefs).catch(
+							() => {},
+						);
+						break;
+					case "enqueue":
+						answer = await postMergeWrite(
+							mergeWriteArgs.enqueue(ids.pr, req.headOid),
+							"adding the PR to the merge queue",
+						);
+						break;
+					case "dequeue":
+						await postMergeWrite(
+							mergeWriteArgs.dequeue(ids.pr),
+							"removing the PR from the merge queue",
+						);
+						break;
+					case "delete-branch":
+						if (before.offer !== "delete-branch" || !ids.headRef) {
+							throw new WriteRefusedError(
+								"The branch can't be deleted",
+								"gone",
+							);
+						}
+						await postMergeWrite(
+							mergeWriteArgs.deleteRef(ids.headRef),
+							"deleting the branch",
+						);
+						break;
+				}
+			} finally {
+				// Refused (the head moved, …), landed or maybe landed: the next
+				// merge reads GitHub first, and the next ask never joins a read
+				// that started before the write.
+				this.#forgetMergeRead();
+				this.#mergeRead = null;
 			}
-			// What GitHub says now: merged, queued, or the branch gone.
 			this.#verdictRead = null;
-			return this.mergeFacts(true);
+			// What GitHub says now: merged, queued, or the branch gone.
+			const after = mergeFactsAfter(read.repository, prefs, req.action, answer);
+			if (!after) return this.mergeFacts(true);
+			// GitHub's answer says it: the page has it at once, and the
+			// banner's next ask joins this read (never waited for here).
+			this.mergeFacts(true).catch(() => {});
+			return after;
 		});
 	}
 
@@ -4572,16 +4701,249 @@ export class Session {
 	 * Its progress is artifact lines only, never the Files numbers.
 	 */
 	async artifacts(since?: number): Promise<ArtifactsResponse> {
-		return this.#artifactsResponse((await this.#artifactsState(since)).view);
+		// GitHub's artifacts are read in the background (CAR-575), on the
+		// review's refresh cycle: this read answers with what is imported,
+		// and says whether a read is under way (the page asks again).
+		this.#githubPull()?.start();
+		// The synced ones are checked against GitHub once per session
+		// (CAR-613): each reads "pushing" until GitHub has said.
+		this.#githubPusher()
+			?.start()
+			.catch(() => {});
+		// GitHub's state before the files: a pull that ends between the two
+		// then reads as busy (the page asks again), never as done with files
+		// that were read before its import.
+		const github = this.#githubState();
+		return this.#artifactsResponse(
+			(await this.#artifactsState(since)).view,
+			github,
+		);
 	}
 
-	#artifactsResponse(view: ArtifactsState["view"]): ArtifactsResponse {
+	#githubState(): GithubArtifactsState {
+		return (
+			this.#githubPull()?.state ?? {
+				// As of a cutoff or as someone else nothing is read: what is
+				// imported shows, and nothing is pending.
+				state: "ok",
+				busy: false,
+				error: null,
+				url: null,
+				skipped: [],
+			}
+		);
+	}
+
+	async #artifactsResponse(
+		view: ArtifactsState["view"],
+		github: GithubArtifactsState,
+	): Promise<ArtifactsResponse> {
+		const push = this.#githubPusher();
+		const sync =
+			push && this.#artifactStore
+				? syncStates(
+						view.files,
+						this.viewer,
+						await this.#artifactStore.links(),
+						push,
+					)
+				: [];
 		return {
 			...view,
 			attacher: this.viewer,
 			shared: false,
 			writable: this.#artifactStore !== null,
+			github,
+			sync,
 		};
+	}
+
+	#githubArtifacts: GithubArtifactPull | null = null;
+	#githubPush: GithubArtifactPush | null = null;
+
+	/**
+	 * The viewer's artifacts on the PR now (CAR-613), every page; none when
+	 * GitHub can't say (offline, no access): the imports then are what is
+	 * known.
+	 */
+	async #githubArtifactsOfViewer(): Promise<{ name: string; body: string }[]> {
+		const out: { name: string; body: string }[] = [];
+		try {
+			for (let page = 1; page <= 20; page++) {
+				const list = await fetchArtifactList(this.#ref(), {
+					signal: this.#stop.signal,
+					page,
+				});
+				if (list.kind !== "ok") break;
+				for (const a of list.artifacts) {
+					if (slugify(a.creator) === this.viewer) {
+						out.push({ name: a.name, body: a.body });
+					}
+				}
+				if (!list.more) break;
+			}
+		} catch {
+			// Not known: the imports say what they can.
+		}
+		return out;
+	}
+
+	/**
+	 * The review's pushes to GitHub's PR artifacts (CAR-613): none where
+	 * the session writes no artifacts (as of a cutoff, as someone else).
+	 */
+	#githubPusher(): GithubArtifactPush | null {
+		const store = this.#artifactStore;
+		if (!store) return null;
+		this.#githubPush ??= new GithubArtifactPush({
+			ref: this.#ref(),
+			store,
+			viewer: this.viewer,
+			head: () => this.#snapshot.head,
+			blob: (oid) => this.#artifactIoOf().read(oid),
+			signal: this.#stop.signal,
+		});
+		return this.#githubPush;
+	}
+
+	/**
+	 * Turns the sync of the viewer's artifact `path` with the PR's GitHub
+	 * artifacts on or off (CAR-613): the reviewer's explicit action (the
+	 * toggle, after its confirm). On, its versions are pushed from now on,
+	 * the first at once; off, nothing more is pushed and GitHub's copy
+	 * stays. Only Markdown, only a path the viewer has versions of, and a
+	 * name GitHub takes (ArtifactLimitError otherwise, said on the toggle).
+	 */
+	async setArtifactSync(path: string, on: boolean): Promise<ArtifactsResponse> {
+		const store = this.#artifactStore;
+		const push = this.#githubPusher();
+		if (!store || !push) throw new NoArtifactsError();
+		if (!isArtifactPath(path)) {
+			throw new ArtifactLimitError(`Unsafe artifact path: ${path}`);
+		}
+		const links = await store.links();
+		const was = links.paths.get(path);
+		if (on) {
+			const versions = await store.read();
+			const { head, base } = newestOwn(versions, path, this.viewer);
+			const newest = head ?? base;
+			if (!newest) {
+				const any = versions.some(
+					(v) => v.path === path && !v.origin && v.reviewer === this.viewer,
+				);
+				throw new ArtifactLimitError(
+					any ? AGENT_ONLY : `No artifact at ${path}`,
+				);
+			}
+			if (newest.mediaType !== "text/markdown") {
+				throw new ArtifactLimitError("Only Markdown syncs to GitHub");
+			}
+			let name = was?.name;
+			if (!name) {
+				// Names taken: other links', and the viewer's own on GitHub
+				// (imported, and listed there now: one not imported yet), so
+				// a push never adds to an artifact made by hand.
+				const taken = new Set(links.names);
+				for (const v of versions) {
+					if (v.origin && slugify(v.origin.creator) === this.viewer) {
+						taken.add(v.origin.name);
+					}
+				}
+				// One with this path's own text is ours (another machine of the
+				// reviewer's pushed it): adopted, not avoided.
+				const mine = await this.#ownSyncHashes(
+					{ paths: new Map([[path, { on: true, name: "" }]]) },
+					versions,
+				);
+				for (const a of await this.#githubArtifactsOfViewer()) {
+					if (!mine.has(syncHash(a.body))) taken.add(a.name);
+				}
+				const made = githubArtifactName(path, taken);
+				if ("refused" in made) throw new ArtifactLimitError(made.refused);
+				name = made.name;
+			}
+			await store.setSync(path, true, name);
+			push.changed(path);
+		} else if (was) {
+			await store.setSync(path, false, was.name);
+			push.forget(path);
+		}
+		return this.artifacts();
+	}
+
+	/**
+	 * The review's pull of GitHub's PR artifacts (CAR-575): none where the
+	 * session writes no artifacts (as of a cutoff, as someone else).
+	 */
+	#githubPull(): GithubArtifactPull | null {
+		if (!this.#artifactStore) return null;
+		this.#githubArtifacts ??= new GithubArtifactPull({
+			ref: this.#ref(),
+			store: this.#artifactStore,
+			head: () => this.#snapshot.head,
+			hasCommit: (oid) =>
+				runGit(this.repo, ["cat-file", "-e", `${oid}^{commit}`]).then(
+					() => true,
+					() => false,
+				),
+			prUrl: () => this.#meta.url,
+			signal: this.#stop.signal,
+			viewer: this.viewer,
+			// What the viewer's toggles push is theirs, never imported (CAR-613).
+			own: async () => {
+				const store = this.#artifactStore;
+				if (!store) {
+					return { names: new Set(), numbers: new Set(), hashes: new Set() };
+				}
+				const links = await store.links();
+				return {
+					names: links.names,
+					numbers: new Set(links.numbers.values()),
+					hashes: await this.#ownSyncHashes(links, await store.read()),
+				};
+			},
+		});
+		return this.#githubArtifacts;
+	}
+
+	/** Per blob: its text's syncHash (blobs never change). */
+	#syncHashes = new Map<string, Promise<string>>();
+
+	#syncHashOf(oid: string): Promise<string> {
+		let hash = this.#syncHashes.get(oid);
+		if (!hash) {
+			hash = this.#artifactIoOf()
+				.read(oid)
+				.then((bytes) => syncHash(new TextDecoder().decode(bytes)));
+			// A failed read is tried again next time.
+			hash.catch(() => this.#syncHashes.delete(oid));
+			this.#syncHashes.set(oid, hash);
+		}
+		return hash;
+	}
+
+	/**
+	 * The texts (syncHash) of the viewer's own versions of the paths they
+	 * synced (CAR-613): GitHub's versions of their linked artifacts with
+	 * one of these are their own pushes.
+	 */
+	async #ownSyncHashes(
+		links: Pick<ArtifactLinks, "paths">,
+		versions: readonly ArtifactVersion[],
+	): Promise<Set<string>> {
+		const out = new Set<string>();
+		for (const v of versions) {
+			if (v.origin || v.reviewer !== this.viewer) continue;
+			if (!links.paths.has(v.path)) continue;
+			out.add(await this.#syncHashOf(v.blob));
+		}
+		return out;
+	}
+
+	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
+	async githubArtifactsIdle(): Promise<void> {
+		await (this.#githubArtifacts?.idle() ?? Promise.resolve());
+		await (this.#githubPush?.idle() ?? Promise.resolve());
 	}
 
 	/**
@@ -4599,11 +4961,14 @@ export class Session {
 	): Promise<ArtifactsResponse> {
 		if (!this.#artifactStore) return Promise.reject(new NoArtifactsError());
 		return this.#exclusive(async () => {
+			const github = this.#githubState();
 			const state = await this.#artifactsState(since);
 			if (state.view.revision !== revision) {
 				throw new StaleSnapshotError("The artifacts changed; reload them");
 			}
-			if (changes.length === 0) return this.#artifactsResponse(state.view);
+			if (changes.length === 0) {
+				return this.#artifactsResponse(state.view, github);
+			}
 			// Refused before anything is written (every bad change named).
 			artifactWrite(state.snapshot, state.marks, changes);
 			await this.reviews.recordArtifactMarks(
@@ -4621,7 +4986,10 @@ export class Session {
 					),
 				state.snapshot.marks,
 			);
-			return this.#artifactsResponse((await this.#artifactsState(since)).view);
+			return this.#artifactsResponse(
+				(await this.#artifactsState(since)).view,
+				github,
+			);
 		});
 	}
 
@@ -4642,7 +5010,7 @@ export class Session {
 	): Promise<ArtifactVersion> {
 		if (!this.#artifactStore) throw new NoArtifactsError();
 		const { commit, side, ...rest } = input;
-		return this.#artifactStore.attach(
+		const version = await this.#artifactStore.attach(
 			{
 				...rest,
 				side,
@@ -4650,6 +5018,14 @@ export class Session {
 			},
 			by,
 		);
+		// A new version of a synced path goes to GitHub on its own (CAR-613),
+		// the reviewer's only: an agent's waits for theirs (AI text goes
+		// public only on a click).
+		if (version.attacher === "human") {
+			const link = (await this.#artifactStore.links()).paths.get(version.path);
+			if (link?.on) this.#githubPusher()?.changed(version.path, "version");
+		}
+		return version;
 	}
 
 	#artifactIo: ArtifactIo | null = null;
@@ -4848,7 +5224,56 @@ export class Session {
 		const all = await Promise.all(
 			slugs.map((slug) => new ArtifactStore(refs, this.reviewId, slug).read()),
 		);
-		return all.flat();
+		// An import is the viewer's own: their pull wrote it, from GitHub's
+		// answer to them. Another reviewer's `auto` attach (their ref reaches
+		// this one from the shared remote) is a claim nothing here has
+		// checked, and it would read as GitHub's, with GitHub's mark and
+		// link; it is not shown. (Their own pull shows the same artifacts
+		// to them.)
+		const gone = this.#githubArtifacts?.removed;
+		// The viewer's own synced artifacts on GitHub (CAR-613) are their
+		// files' GitHub side: an import of one made before the link was
+		// known here (another machine of theirs pushed it) whose text is one
+		// of the viewer's own versions is that same text twice, and is not
+		// shown beside the file it came from. Any other text there (an edit
+		// on GitHub) is shown, as any import.
+		const mine = slugs.indexOf(this.viewer);
+		const hidden = new Set<string>();
+		if (mine >= 0) {
+			const links = await new ArtifactStore(
+				refs,
+				this.reviewId,
+				this.viewer,
+			).links();
+			const linkedNumbers = new Set(links.numbers.values());
+			const synced = (o: NonNullable<ArtifactVersion["origin"]>) =>
+				linkedNumbers.has(o.number) ||
+				(slugify(o.creator) === this.viewer && links.names.has(o.name));
+			const versions = all[mine] ?? [];
+			const candidates = versions.filter((v) => v.origin && synced(v.origin));
+			if (candidates.length > 0) {
+				const own = await this.#ownSyncHashes(links, versions);
+				for (const v of candidates) {
+					if (own.has(await this.#syncHashOf(v.blob))) hidden.add(v.id);
+				}
+			}
+		}
+		const out: ArtifactVersion[] = [];
+		slugs.forEach((slug, i) => {
+			for (const v of all[i] ?? []) {
+				if (!v.origin) {
+					out.push(v);
+				} else if (slug === this.viewer && !hidden.has(v.id)) {
+					// Gone from GitHub: ours stays, marked.
+					out.push(
+						gone?.has(v.origin.number)
+							? { ...v, origin: { ...v.origin, removed: true } }
+							: v,
+					);
+				}
+			}
+		});
+		return out;
 	}
 
 	/**
@@ -4868,6 +5293,9 @@ export class Session {
 			this.#rereadOverview();
 			return Promise.resolve(this.info());
 		}
+		// A pull of GitHub's artifacts follows the move (below): the page's next
+		// read of them already says busy, so it keeps asking until it ends.
+		this.#githubArtifacts?.expect();
 		// GitHub is read while the snapshot moves; its code once it has.
 		// Shared: the read's code waits on it, showing its step (activity.ts).
 		const moved = shared(() =>
@@ -4911,6 +5339,12 @@ export class Session {
 			}),
 		);
 		this.#rereadOverview(moved);
+		// GitHub's artifacts too, whatever the waits (CAR-575): once the
+		// snapshot has moved, so a version with no commit lands on the new head.
+		const settled = () => this.#githubArtifacts?.start(true);
+		moved.then(settled, settled);
+		// And where each synced artifact stands there (CAR-613).
+		this.#githubPush?.check().catch(() => {});
 		return join(moved);
 	}
 

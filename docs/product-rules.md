@@ -733,6 +733,31 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A review artifact goes to the PR's GitHub artifacts only once the reviewer
+turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
+sounds good"; "The button can be a toggle (greyed out when sync disabled,
+full color when it's on, and clicking prompts you if you want to activate
+sync)"). That click, after a confirm that says everyone who can see the PR
+will see it, is the explicit action; the pushes after it are its consequence:
+the newest version at once, then each new version the reviewer attaches,
+with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown, never
+a mark or coverage (`src/server/artifacts/push.ts`). Never their agent's
+version: AI text goes public only on a click, as with suggested comments
+(the toggle says when the agent's newer version isn't sent). Nothing else
+writes, and nothing is ever deleted: turning sync off (also while a push is
+under way: it is checked right before the write), or removing the file here,
+leaves GitHub's copy as it is. An edit made on GitHub is never overwritten
+by an older version and never hidden: the toggle reads "Changed on GitHub"
+and the pull imports that text, until the reviewer attaches a new version. A
+failed push is quiet and per artifact, never a toast or a failed review: no
+write access (404) or a refusal shows an alert on the toggle and is tried
+again only on a new version or a toggle; a 408, 5xx, the rate limit or a 403
+on a read is tried again later with a backoff, after reading back what
+landed, so a retry never posts a version twice (two servers of the reviewer
+pushing the same new version at once still can: narrowed, not closed, as
+GitHub has no conditional write). Artifacts
+imported from GitHub show it on and locked ("Artifacts coming from github
+are always on and can't be turned off").
 A new thread shows Posted as soon as GitHub takes the comment, from
 GitHub's answer to the post (CAR-603); its thread's id comes from a read
 after it, about a second later. Until then Resolve, Reply and the agent
@@ -828,6 +853,15 @@ head branch (`deleteRef`), each on one press of its button
   its answer. While a write is out, the button shows the spinner in
   place of its icon and the bar is `aria-busy`. The button keeps its width
   armed or not.
+- **One GitHub call per merge** (CAR-598). The merge goes on the ids of the
+  last merge read (the first click's) without reading again, when that
+  read started at most 60 s before, after any write that could change it
+  (a verdict, a resolve, an earlier merge write), and offered exactly
+  this action on exactly the head sent; otherwise it reads GitHub first.
+  A branch delete always reads first. The page shows GitHub's answer to
+  the merge at once (merged, Delete branch or nothing left; queued), and
+  the merge facts are read again behind it; the Final Verdict's line says
+  Merged from that answer, before the PR's own read catches up (CAR-572).
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
   `rebaseMergeAllowed`): a menu only with more than one. The first default
   is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
@@ -1755,6 +1789,13 @@ question would be on someone else's behalf, or about a past moment.
   question, a config save or a crb restart. Detach clears it, stops the
   agent, removes its checkout and releases the review's claim (spec
   2026-11-12, agent setup modal).
+- **Spawn starts the agent once (CAR-599).** The setup modal's Spawn
+  starts the real agent with the modal's config, its checkout cloned
+  meanwhile; only once it is up are the config saved and the flag set.
+  A start that fails shows in the modal as a failed Check did (its error
+  and stderr), with nothing saved, no flag and nothing left running.
+  With the flag already set or a session joined, Spawn still checks
+  first, then saves and starts.
 - **One buddy per review, and the ACP buddy stays off once replaced.**
   Approving a join clears the spawn flag (before `joined.json` is
   written) and stops the ACP buddy. When the joined session leaves

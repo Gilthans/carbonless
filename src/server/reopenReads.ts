@@ -1,5 +1,5 @@
 import type { AgentStatus } from "../shared/agent.js";
-import type { MergeFacts } from "../shared/merge.js";
+import type { MergeFacts, MergePrefs } from "../shared/merge.js";
 import type { VerdictFacts } from "../shared/types.js";
 import { restingAgentStatus } from "./agent/restingStatus.js";
 import {
@@ -22,6 +22,12 @@ export interface MergeIds {
 	headRef: string | null;
 }
 
+/** What a merge read got: GitHub's repository node and the viewer's choices. */
+export interface MergeRead {
+	repository: Record<string, unknown>;
+	prefs: MergePrefs;
+}
+
 /**
  * What the merge banner offers now (merge.ts mergeFactsOf), from a new
  * GitHub read: the viewer's choices on the repo beside it. A failed read
@@ -32,7 +38,7 @@ export async function readMergeFacts(
 	ref: PrRef,
 	viewer: string,
 	signal?: AbortSignal,
-): Promise<{ facts: MergeFacts; ids: MergeIds | null }> {
+): Promise<{ facts: MergeFacts; ids: MergeIds | null; read?: MergeRead }> {
 	try {
 		const [repository, prefs] = await Promise.all([
 			fetchMergeRead(ref, { signal }),
@@ -46,6 +52,7 @@ export async function readMergeFacts(
 				pr: typeof pr.id === "string" ? pr.id : "",
 				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,
 			},
+			read: { repository, prefs },
 		};
 	} catch (error) {
 		if (signal?.aborted) throw error;

@@ -1406,9 +1406,58 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 
 | Type | By | Payload |
 |---|---|---|
-| `artifact-attached` | human or ai | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required) |
+| `artifact-attached` | human, ai or auto | `commit` (the PR commit), `side` (`base` or `head`), `path`, `blob` (OID), `mediaType`, `size`; ai: `agent` `{name, version, via?, machine?}` (required); auto (an import from GitHub, CAR-575): `origin` (required, and only then) |
 | `artifact-removed` | human or ai | `version` (the id of an `artifact-attached`); ai: `agent` |
+| `artifact-sync` | human only | `path`, `on` (boolean), `name` (the GitHub name it syncs as) |
+| `artifact-linked` | auto only | `name`, `number` (the artifact's number on the PR) |
 
+- **Imports from GitHub** (CAR-575, "GitHub artifacts (pull)" in the spec): the
+  PR's artifacts on GitHub are written into the viewer's own artifacts ref as
+  ordinary versions, by `auto` (the engine; an event from before this field
+  reads as nothing to an older crb, which does not take `auto` here), each with
+  an `origin` `{source: "github", number, creator, version, actor, at, name,
+  type, commit}`: the artifact's number on the PR (never reused), its creator,
+  the version's number, who made it, GitHub's time, the artifact's name and
+  type (`generic` or `embedded_html`), and the commit GitHub names (a label
+  only: GitHub never checks it). `(number, version)` is the idempotency key: a
+  pull imports a version once, however often it runs, and a version the
+  reviewer removed is never brought back. The path is
+  `github/<creator>/<name>` plus `.md` (`generic`) or `.html`
+  (`embedded_html`), side `head`, media type `text/markdown` or `text/plain`
+  (HTML is stored and shown as source text, never as HTML: the allow-list
+  leaves HTML out). The commit is GitHub's when the review's clone holds it,
+  else the head at the time (the version is as of when the review first saw
+  it). Origin text is GitHub's and untrusted: a creator, actor or name with a
+  control or bidi character, or one that cannot be a safe path, is dropped on
+  read and skipped on write. The ETag, what was seen and what was skipped are
+  the server's memory (in process), not review data; "Removed on GitHub" is
+  derived at read time (an imported number the PR's list no longer holds). Two
+  reviewers importing the same version show it once (read time, by
+  `(number, version)`).
+- **Sync links** (CAR-613, "GitHub artifacts (push)" in the spec): the
+  reviewer's toggle on a path is an `artifact-sync` event in the same ref,
+  written only by the reviewer's click (`human`; an agent's or `auto`'s is
+  dropped on read and refused on write: nothing but the reviewer makes a file
+  visible on GitHub). The latest per path wins; `name` is the GitHub name it
+  syncs as, chosen when it is first turned on and kept after (so a path's
+  GitHub artifact never changes), its base side syncing as
+  `githubBaseName(name)` (`report - base.md`). `artifact-linked` records a
+  name's artifact number once a push or a read has learned it (`auto` only;
+  the latest per name wins: an artifact deleted on GitHub and pushed again
+  gets a new number). Every name ever linked, on or off, is the viewer's own
+  on GitHub: the pull never imports a version of an artifact of the viewer's
+  login with such a name or number whose text is one of the viewer's own
+  versions of their synced paths (it is that link's GitHub side; any other
+  text, an edit on GitHub, imports as usual), and such an import made before
+  the link reached this machine is not shown beside its file. Why
+  here, in the artifacts ref (`docs/gitdb-design-principles.md`): it is the
+  reviewer's own data about their own files (principle 1: one writer per
+  ref), it must reach their other machines with the files it belongs to (the
+  toggle is the same everywhere: a cache would not travel), and it is a few
+  events of a few dozen bytes (principle 5: append-only, folded on read; no
+  tree change, so each is one small commit and no new ref). What each push is
+  doing (pushing, failed, retrying) is the server's memory, not review data:
+  each push reconciles against GitHub, so there is no outbox to keep.
 - **Fold:** events deduplicated by id and sorted by (ts, id). An attach counts
   only when the ref's tip tree holds that blob, with that size, at
   `<id>/<path>`: a missing or mismatched file drops the version (it is never
@@ -1416,7 +1465,10 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 - **Limits** (`ARTIFACT_LIMITS`, `src/shared/artifacts.ts`): path 200
   characters, a segment 100, a file 5 MiB, 25 MiB per reviewer per review
   (summed over one artifacts ref's attaches, so a review with several
-  attachers can hold more). A removed version still counts toward it: its
+  attachers can hold more; imports from GitHub count apart, up to
+  `importBytes` 10 MiB and 300 versions, so they never take room from the
+  reviewer's own uploads; at most 20 distinct claimed commits are pinned, the
+  rest go on the head). A removed version still counts toward it: its
   blob stays in the tip tree (a remove adds no file and drops none), and
   compaction keeps that tree. A media type from the extension's allow-list
   only (raster images, SVG, Markdown, plain text, JSON, CSV), and the bytes
@@ -1478,7 +1530,8 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   from an earlier head or base of the review, badged.
 - **Privacy and sync:** the artifacts ref and its pins are shared (an
   allow-list entry in "Sync with the remote"; the glossary stays excluded).
-  Until sync is built every version reads "not shared".
+  What reaches the PR's GitHub artifacts is only what the reviewer turned
+  sync on for (`artifact-sync`), from then on.
 - **Size**, measured 2026-12-07 (a scratch script driving `ArtifactStore` on a
   bare repo; this machine, loaded): 10 attachments of a distinct 50 KiB text
   file (log-like lines), then 3 versions of a 200 KiB text file with a line
@@ -1507,6 +1560,36 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   | Fixed cost of an attachment, no payload (10 one-byte files: 31 objects, 2 refs) | 4 KiB packed, about 0.4 KiB each (132 KiB loose, 4 KiB blocks) |
   | A typical review: two 60 KiB PNGs (incompressible) and a 2 KiB report | 122 KiB packed for 122 KiB of payload: the payload, plus almost nothing |
   | A review with no artifacts | no ref, no object: reading an empty store writes nothing (no write on view) |
+
+  **Imports from GitHub** (CAR-575), measured 2026-12-20 the same way (a scratch
+  script, `importVersions` on a bare repo, `git gc --prune=now`, `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | A typical PR: Copilot's 4.7 KB summary, a 1.5 KB and a 1.7 KB version of an assessment, a 30 KB CI report (4 versions, 38 KB of Markdown) | +5 KiB packed, one commit, the artifacts ref and one pin ref |
+  | A heavy one: three 1 MiB HTML pages of base64 images (incompressible) | +692 KiB packed: the payload, plus almost nothing |
+  | Fixed cost, no payload: 10 one-byte imports in one commit | 3 KiB packed, no ref of their own |
+  | Cold `read()` of 17 versions | 13 ms wall |
+
+  Imports are capped (`ARTIFACT_LIMITS`): 10 MiB and 300 versions per review, 30
+  artifacts, the newest 10 versions of each per pull, 5 MiB a file, 20 distinct
+  claimed commits pinned (the rest on the head); what is over is listed as
+  skipped with why, never dropped silently. A review of a PR with no
+  artifacts on GitHub writes nothing (no ref, no object).
+
+  **Sync links** (CAR-613), measured 2026-12-21 the same way (a scratch
+  script, `setSync` and `link` on a bare repo after the attaches,
+  `git gc --prune=now`, `size-pack`):
+
+  | Case | Value |
+  |---|---|
+  | A typical review: 2 Markdown files turned on once, each linked | +1 KiB packed (16 KiB loose), no new ref |
+  | A heavy one: 20 files, each toggled 10 times, each linked (220 events) | +30 KiB packed, no new ref |
+  | Cold `links()` of the heavy one | 4 ms wall |
+
+  An event per click (a toggle that changes nothing writes nothing) and one
+  per number learned, each a commit with the tip's tree: no blob, no tree, no
+  pin.
 
   Method (a scratch script, not kept): a bare repo from `createBareRepo`, a
   `RefStore` and an `ArtifactStore` for one review and slug, one commit to pin;
