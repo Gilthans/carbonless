@@ -3,7 +3,6 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { compileCacheEntries } from "./server/compileCache.js";
-import { killDetachedGits } from "./server/git.js";
 import { watchOwner } from "./server/owner.js";
 import { stateDir } from "./server/paths.js";
 import {
@@ -52,6 +51,10 @@ Serve options:
 
 // A shutdown for a gone owner that hangs (an open stream, an agent) ends here.
 const OWNER_GONE_EXIT_MS = 10_000;
+// Every shutdown ends by here, whatever its steps do: their caps
+// (serve.ts's SHUTDOWN_CAPS, 42 s, and FLUSH_TELEMETRY_MS) sum to 47 s.
+const SHUTDOWN_EXIT_MS = 55_000;
+const FLUSH_TELEMETRY_MS = 5_000;
 
 const SERVE_ONLY = ["port", "host", "api-only", "new-key"] as const;
 const CLIENT_ONLY = ["open", "head", "as-of", "viewer"] as const;
@@ -185,10 +188,20 @@ async function serve(values: {
 		// A second Ctrl-C means "now": don't wait for anything.
 		if (closing) process.exit(1);
 		closing = true;
-		// Timed gits run in their own process groups: Ctrl-C missed them.
-		killDetachedGits();
+		setTimeout(() => {
+			console.error("crb: shutdown took too long; exiting");
+			process.exit(code);
+		}, SHUTDOWN_EXIT_MS).unref();
 		try {
-			await server?.close();
+			await server?.close({
+				after: [
+					{
+						name: "flush telemetry",
+						capMs: FLUSH_TELEMETRY_MS,
+						run: () => tracer().flush(),
+					},
+				],
+			});
 			process.exit(code);
 		} catch (error) {
 			console.error(`crb: shutdown failed: ${(error as Error).message}`);
