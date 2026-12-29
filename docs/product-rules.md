@@ -644,6 +644,14 @@ stored.**
   A chapters event forged into another ref is dropped there before its
   id is compared, so it can't take a real event's place.
 
+- **A hand change never marks.** The reviewer's own changes (Move to
+  chapter and its Undo, Remove chapters; CAR-539) write the same events
+  an agent's do: rows move between chapters and Unplaced, no mark moves,
+  and All and the PR's progress are the same after. A forged request can
+  at worst leave lines Unplaced. `e2e/chapters-move.spec.ts` checks All's
+  progress around every move, and the invariant spec walks moves, undos
+  and a removal against git's rows and the marks made before.
+
 - **A split the page can't read hides nothing.** An event the server
   can't read (not JSON, the wrong shape, over a limit, a broken tree
   rule, an agent's with no agent, one for a patch set the review lacks)
@@ -657,13 +665,31 @@ ones included, partition the rows), the progress fold's test of
 chapters events forged into the progress ref, and "chapters change no
 mark and no progress" (`src/server/chapters/review.test.ts`: every
 write, marks forged into the chapters ref, a carry). Storage:
-`docs/review-data-storage.md`, "Chapters ref". The split shows behind
-the Chapters switch (Settings, off by default). In the browser,
+`docs/review-data-storage.md`, "Chapters ref". The split shows wherever
+one exists (there is no switch). In the browser,
 `e2e/chapters-invariant.spec.ts` commits forged events into the
 chapters ref, walks All, every page the strip offers and Unplaced, and
 checks that each changed line git reports is on exactly one page, under
-a box, unreviewed, with the server's count unchanged; with the switch
-off the page is All as with no ref.
+a box, unreviewed, with the server's count unchanged; All with a split
+is All without one, chips aside.
+
+**The since view holds to the same rule.** Every line of what changed
+since an earlier patch set is on exactly one chapter's page or on
+Unplaced, and on All. A since line goes with the chapter that holds its
+rows on the head; a change the push took back (no row on the head) with
+the chapter its rows had in the compared patch set, by the answer's
+`was`; anything else is Unplaced. The compared split and `was` are as
+untrusted as the viewed split: a forged one can move a line between
+chapters and Unplaced, never out of the view. A card's bulk mark covers only the lines it draws: without an
+interdiff a card draws none, so its marks are off. Missing data (a
+compared split that can't be read, no interdiff) never reads "nothing
+new". Tests: `src/web/chapters/sinceModel.property.test.ts` (for any
+split, compared split and answer, forged ones included, every since
+piece is placed once and the pages add up to the since view) and the
+invariant spec's "a forged split can't hide a since line" (forged
+viewed and compared splits and `was`, a rebased and a merged-base push:
+each page walked against git's since rows). Without an interdiff:
+`sinceModel.test.ts` and `FileDiff.part.test.tsx`, units only.
 
 ## A chapter's page marks only what it shows
 

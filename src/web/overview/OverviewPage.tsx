@@ -315,7 +315,7 @@ function OverviewContent({
 					{/* Ready to merge: above What it does (CAR-454). */}
 					<MergeBlock page="overview" />
 					<WhatItDoes pr={overview.data} threads={threads.view} />
-					{/* Chapters (CAR-537): nothing with the switch off. */}
+					{/* Chapters (CAR-537): the split, or the ask for one. */}
 					<HowToRead />
 					<WhosOnIt pr={overview.data} threads={threads.view} />
 					<IsItReady

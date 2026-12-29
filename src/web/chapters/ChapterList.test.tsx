@@ -9,9 +9,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reviewProgress } from "../../shared/progress";
 import { ChapterList } from "./ChapterList";
 import { UNPLACED } from "./model";
 import { CH1, CH2, piecesModel, SUB } from "./piecesFixture";
+import { sinceRows, sinceSectionLook } from "./Strip";
+import type { SinceModel } from "./sinceModel";
 import { phone } from "./testMedia";
 
 afterEach(() => {
@@ -207,5 +210,54 @@ describe("ChapterList", () => {
 		expect(row).toHaveAccessibleName("Unplaced, 3 lines, reviewed");
 		expect(row).toHaveClass("text-warn");
 		expect(row.querySelector(".text-ok")).not.toBeNull();
+	});
+
+	describe("the since view's subchapter rows (CAR-538)", () => {
+		/** Nothing new anywhere (no units): the compared split read, or not. */
+		const nothing = {
+			progress: () => reviewProgress([]),
+			state: () => "none",
+			emptied: () => false,
+		} as unknown as SinceModel;
+		const at = { from: 1, to: 2 };
+		function showSince(comparedFailed: boolean) {
+			const model = piecesModel();
+			render(
+				<ChapterList
+					model={model}
+					page={CH1}
+					here={null}
+					unit="lines"
+					onPage={() => {}}
+					onClose={() => {}}
+					since={{
+						rows: sinceRows(model, nothing, at, "lines", false, comparedFailed),
+						all: reviewProgress([]),
+						sectionOf: (s) =>
+							sinceSectionLook(s, nothing, at, "lines", false, comparedFailed),
+					}}
+				/>,
+			);
+			return within(screen.getByTestId("chapter-list-sections"));
+		}
+
+		it("the compared split failed: a subchapter row says so, with no meter, never nothing to read", () => {
+			const sections = showSince(true);
+			const row = sections.getByRole("button", {
+				name: "1.1 Tools, PS1's chapters couldn't be read",
+			});
+			expect(row.getAttribute("aria-label")).not.toContain("nothing");
+			expect(row.querySelector("[data-part=reviewed]")).toBeNull();
+			expect(row).not.toHaveAttribute("data-dim");
+		});
+
+		it("nothing new: the strip's words, dimmed, no meter", () => {
+			const sections = showSince(false);
+			const row = sections.getByRole("button", {
+				name: "1.1 Tools, nothing new since PS1",
+			});
+			expect(row).toHaveAttribute("data-dim", "true");
+			expect(row.querySelector("[data-part=reviewed]")).toBeNull();
+		});
 	});
 });

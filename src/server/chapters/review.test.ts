@@ -20,6 +20,7 @@ import {
 	ReviewChapters,
 } from "./review";
 import { ChaptersStore } from "./store";
+import type { ChaptersSource } from "./types";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -1983,6 +1984,209 @@ describe("the page's read", () => {
 		expect(stored).toMatchObject({ revision: view.revision, patchset: 2 });
 		expect(holdsOf(stored)).toEqual(holdsOf(page));
 		expect(await ch.page({ head: next })).toEqual(stored);
+	});
+
+	/** a.txt as the base has it, with these 1-based lines changed as the PR changes them. */
+	const aWith = (...changed: number[]) =>
+		`${Array.from({ length: 30 }, (_, i) =>
+			changed.includes(i + 1) ? `line ${i + 1} changed` : `line ${i + 1}`,
+		).join("\n")}\n`;
+	/** Starts the viewed head's patch set with a mark on a.txt's first cluster. */
+	const startOn = async (s: Session, view: ReviewView) => {
+		const a = view.files.find((f) => f.path === "a.txt");
+		const after = await s.setStates(view.revision, [
+			{ key: a?.clusters[0]?.key ?? "", state: "reviewed" },
+		]);
+		expect(after.patchset).toBe(2);
+	};
+	const emptiedOf = (page: Awaited<ReturnType<ReviewChapters["page"]>>) =>
+		page?.chapters.map((c) => [
+			c.title,
+			c.emptied ?? false,
+			...(c.chapters ?? []).map((sub) => [sub.title, sub.emptied ?? false]),
+		]);
+
+	it("a chapter the push emptied reads emptied (carried, stored, by patch set); one that keeps a row, one written empty and PS1 never do (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head(), {
+			chapters: [
+				...twoChapters(),
+				{ title: "Empty", intro: "Nothing yet.", files: [] },
+			],
+		});
+		const ps1 = await ch.page();
+		expect(emptiedOf(ps1)).toEqual([
+			["The change", false],
+			["The rest", false],
+			["Empty", false],
+		]);
+		// The push takes line 2 back: chapter 1 loses its only row.
+		const next = pr.moveHead({ "a.txt": aWith(26) });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		const carried = await ch.page({ head: next });
+		expect(emptiedOf(carried)).toEqual([
+			["The change", true],
+			["The rest", false],
+			["Empty", false],
+		]);
+		// Emptied is a flag on an empty chapter, never on one with a row.
+		expect(carried?.chapters[0]?.files).toEqual([]);
+		expect(carried?.chapters[1]?.files.length).toBeGreaterThan(0);
+		await startOn(s, view);
+		const tips = crbRefs(s);
+		const stored = await ch.page();
+		expect(crbRefs(s)).toEqual(tips);
+		expect(stored?.patchset).toBe(2);
+		expect(emptiedOf(stored)).toEqual(emptiedOf(carried));
+		expect(await ch.page({ patchset: 2 })).toEqual(stored);
+		expect(await ch.page({ head: next })).toEqual(stored);
+		// PS1 as it ended: nothing emptied.
+		expect(await ch.page({ patchset: 1 })).toEqual(ps1);
+	});
+
+	it("a second read past PS1 with nothing changed reads the previous patch set's rows no more; a chapters write or a new patch set reads them again (CAR-539)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		const ps1 = pr.head();
+		const next = pr.moveHead({ "a.txt": aWith(26) });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		await startOn(s, view);
+		const source = (ch as unknown as { source: ChaptersSource }).source;
+		const rows = vi.spyOn(source, "rows");
+		/** source.rows calls for PS1 (the previous patch set) since the last look. */
+		const prevReads = () => {
+			const n = rows.mock.calls.filter(([r]) => r.head === ps1).length;
+			rows.mockClear();
+			return n;
+		};
+		const first = await ch.page();
+		expect(prevReads()).toBeGreaterThan(0);
+		expect(await ch.page()).toEqual(first);
+		expect(prevReads()).toBe(0);
+		// The same pair read for the patch set by number: nothing again.
+		expect(await ch.page({ patchset: 2 })).toEqual(first);
+		expect(prevReads()).toBe(0);
+		// A chapters write moves the ref's tip: read again.
+		const chapters = first?.chapters ?? [];
+		await ch.arrange(
+			{
+				head: next,
+				chapters: [
+					{ id: chapters[0]?.id },
+					{ id: chapters[1]?.id, title: "Renamed" },
+				],
+			},
+			ai,
+		);
+		const edited = await ch.page();
+		expect(edited?.chapters[1]?.title).toBe("Renamed");
+		expect(prevReads()).toBeGreaterThan(0);
+		await ch.page();
+		expect(prevReads()).toBe(0);
+		// A new patch set: its pair (PS2, PS3) is read, and PS1's no more.
+		const third = pr.moveHead({ "a.txt": aWith(2, 26) });
+		await s.checkHead();
+		const v3 = await s.viewHead(third);
+		const marked = await s.setStates(v3.revision, [
+			{
+				key: v3.files.find((f) => f.path === "a.txt")?.clusters[0]?.key ?? "",
+				state: "reviewed",
+			},
+		]);
+		expect(marked.patchset).toBe(3);
+		const ps2 = next;
+		await ch.page();
+		expect(
+			rows.mock.calls.filter(([r]) => r.head === ps2).length,
+		).toBeGreaterThan(0);
+		rows.mockClear();
+		await ch.page();
+		expect(rows.mock.calls.filter(([r]) => r.head === ps2).length).toBe(0);
+	});
+
+	it("a carried chapter the agent empties on the new patch set is not emptied: the push didn't do it (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		// The push keeps both of a.txt's changes and adds a file.
+		const next = pr.moveHead({ "a.txt": aWith(2, 26), "b.txt": "b\n" });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		await startOn(s, view);
+		const [one, rest] = (await ch.page())?.chapters ?? [];
+		expect(one?.files.length).toBeGreaterThan(0);
+		await ch.place(
+			{
+				head: next,
+				moves: [
+					{
+						chapter: rest?.id ?? "",
+						files: [{ path: "a.txt", old: [[1, 10]], new: [[1, 10]] }],
+					},
+				],
+			},
+			ai,
+		);
+		const stored = await ch.page();
+		expect(stored?.chapters[0]?.files).toEqual([]);
+		expect(emptiedOf(stored)).toEqual([
+			["The change", false],
+			["The rest", false],
+		]);
+		expect(await ch.page({ patchset: 2 })).toEqual(stored);
+		expect(await ch.page({ head: next })).toEqual(stored);
+	});
+
+	it("a chapter the push emptied and the agent refilled is not emptied (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await setTwo(ch, pr.head());
+		// The push takes line 2 back: chapter 1 loses its only row.
+		const next = pr.moveHead({ "a.txt": aWith(26) });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		await startOn(s, view);
+		const before = await ch.page();
+		expect(emptiedOf(before)).toEqual([
+			["The change", true],
+			["The rest", false],
+		]);
+		await ch.place(
+			{
+				head: next,
+				moves: [
+					{
+						chapter: before?.chapters[0]?.id ?? "",
+						files: [{ path: "a.txt", old: [[20, 30]], new: [[20, 30]] }],
+					},
+				],
+			},
+			ai,
+		);
+		const stored = await ch.page();
+		expect(stored?.chapters[0]?.files.length).toBeGreaterThan(0);
+		expect(emptiedOf(stored)).toEqual([
+			["The change", false],
+			["The rest", false],
+		]);
+		expect(await ch.page({ patchset: 2 })).toEqual(stored);
+		expect(await ch.page({ head: next })).toEqual(stored);
+	});
+
+	it("a parent whose leaves the push emptied: the leaves say it, the parent doesn't (CAR-538)", async () => {
+		const { s, ch } = await open();
+		await nested(ch);
+		const next = pr.moveHead({ "a.txt": aWith(2), "new.txt": null });
+		await s.checkHead();
+		const view = await s.viewHead(next);
+		const want = [
+			["The change", false],
+			["Two parts", false, ["Line 26", true], ["New", true]],
+		];
+		expect(emptiedOf(await ch.page({ head: next }))).toEqual(want);
+		await startOn(s, view);
+		expect(emptiedOf(await ch.page())).toEqual(want);
+		expect(emptiedOf(await ch.page({ patchset: 2 }))).toEqual(want);
 	});
 
 	it("the review's reads say whether their snapshot has a split", async () => {

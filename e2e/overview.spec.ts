@@ -362,6 +362,8 @@ test("human and bot reviews sit inside Is it ready, count resolved threads and l
 		);
 	expect(top).toEqual([
 		"What it does",
+		// Chapters, always on: the ask for a split.
+		"How to read it",
 		"Who's on it",
 		"Is it ready",
 		"Timeline",

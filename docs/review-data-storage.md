@@ -1726,8 +1726,13 @@ The reviewer's split of a review into chapters (CAR-34, spec
 `docs/superpowers/specs/2026-12-14-review-chapters-design.md`): an
 ordered tree of chapters, two levels deep, each with a title, an intro
 and the rows it holds, plus an overview and a flow. An agent records it
-through the MCP chapters tools (CAR-536); the reviewer's hand edits, from
-a later step, will use the same events. One ref per reviewer per review, beside the glossary:
+through the MCP chapters tools (CAR-536); the reviewer's hand edits use
+the same events, by `human` (CAR-539): "Move to chapter" and its Undo are
+a `rows-placed` each (`POST /api/r/:id/chapters/place`, as `place_lines`
+takes it), "Remove chapters" a `chapters-set` with no chapters (`DELETE
+/api/r/:id/chapters`). Both are refused, as a mark is, once the review
+takes no writes, and on a head or patch set other than the session's.
+Each `human` change to a split counts as one of its `corrections`. One ref per reviewer per review, beside the glossary:
 
 ```
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters
@@ -1762,8 +1767,8 @@ old?, new?, test?}` with at least one side, each a non-empty range set
 (new-side lines from 1). A side with more ranges than one range set
 takes (`MAX_RANGES`, 1,000) is spread over several entries of the same
 path, which every reader unions. Nothing stored names a function or a hunk: the
-tools' entries (`whole`, inclusive ranges, `rest`) become rows when crb
-writes.
+tools' entries (`whole`, inclusive ranges with `fileChange` for old-side
+line 0, `rest`) become rows when crb writes.
 
 **Events.** Each has `v`, `type`, `id`, `ts`, `by` and `patchset` (the
 patch set's snapshot id, as `line-marks` does). An agent's (`by: "ai"`)
@@ -1947,8 +1952,8 @@ control or direction character; `via` kept only as `acp` or `mcp`.
 (`chapters-guide.md` in crb's config folder), read from that one path only
 (a link is followed). With no file it answers the default. A file it
 can't use (not a regular file, over 64 KiB, empty, not UTF-8) answers the
-default with a note that names the file only. Nothing shows on the page
-yet: the split shows from a later step, behind the Chapters switch.
+default with a note that names the file only. The page shows the split
+wherever one exists (there is no switch).
 
 **Carry** (`carryHolds`, `src/server/chapters/carry.ts`). When a patch set
 starts and its predecessor has a split, crb computes the carry with the
@@ -2018,6 +2023,19 @@ no git process runs. The tools' `chapters` read goes the same way on the
 session's head: on a head that is no patch set it answers what the page
 does (the carry with `head.patchset: null` and `split.computed`), or the
 same error.
+
+A leaf the push emptied (it held rows when the patch set before ended,
+none as the carry left this one) is `emptied` in the page's read, also
+on `?patchset=` and `?head=`: computed on read, never stored. Never on
+PS1, a parent, or a chapter this patch set's own events emptied.
+
+The since view places a change the push took back by the compared
+patch set's split: each `gone` cluster of the re-review answer
+(`GET /api/r/:id/rereview`) carries `was`, its rows in that patch set's
+own diff against its base, numbered as a chapter's `FileHold` (half-open,
+1-based; a side with no lines is the empty range where the cluster sits;
+file-level: old `[0, 1]`) with the file's path there. It is computed by
+the engine, never stored.
 
 **What a review read says:** every `ReviewView` (the review, a patch
 set, a head, and each write's answer) carries `chapters`: `{ rev, split,

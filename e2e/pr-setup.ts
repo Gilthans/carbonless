@@ -81,6 +81,8 @@ export interface Pr {
 	forceHead: (commit: FixtureCommit, onto?: string) => string;
 	/** Force-pushes the PR back to `sha` (an earlier head), with the timeline event. */
 	rewindHead: (sha: string) => void;
+	/** Pushes `sha`, a commit made by hand on the PR's head (a merge of its base), as its head: no force-push. */
+	pushHead: (sha: string) => void;
 	/** The PR's head as the fake gh reports it now. */
 	head: () => string;
 	/** The PR's merge base (its base branch's commit). */
@@ -243,6 +245,11 @@ export function createPr(
 			forcePushed(before, head);
 			write();
 			return head;
+		},
+		pushHead: (sha) => {
+			head = sha;
+			git("update-ref", `refs/pull/${number}/head`, head);
+			write();
 		},
 		rewindHead: (sha) => {
 			const before = head;

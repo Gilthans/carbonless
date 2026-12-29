@@ -158,6 +158,20 @@ export const compactCount = (n: number) =>
 	n < 1000 ? String(n) : compactFormat.format(n).toLowerCase();
 
 /**
+ * The bar's count in its unit: "reviewed / shown" (crossed-off left out),
+ * compact when asked (a phone's bar; the chapters' strip, CAR-539).
+ */
+export function barCount(
+	progress: Progress,
+	unit: Unit,
+	compact: boolean,
+): string {
+	const counts = pageCounts(progress, unit);
+	const fmt = (n: number) => (compact ? compactCount(n) : String(n));
+	return `${fmt(counts.reviewed)} / ${fmt(counts.total - counts.crossedOff)}`;
+}
+
+/**
  * Counts shown compact (a phone's "1.2k / 5.7k"): the exact text in a
  * tooltip, on tap or focus. Exact counts are shown as they are.
  */
@@ -428,7 +442,7 @@ export function ProgressBar(props: {
 									}
 									exact={summary}
 								>
-									{fmt(counts.reviewed)} / {fmt(shown)}
+									{barCount(progress, unit, phone)}
 									{/* The picker beside it names the unit on a phone. */}
 									<span className="hidden sm:inline"> {word} reviewed</span>
 								</ExactOnTap>

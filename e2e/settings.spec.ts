@@ -138,13 +138,13 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await gear.click();
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	const switches = dialog.getByRole("switch");
-	await expect(switches).toHaveCount(5);
+	await expect(switches).toHaveCount(4);
 	await expect(switches.nth(2)).toHaveAccessibleName("Side by side");
 	await expect(switches.nth(3)).toHaveAccessibleName(
 		"Enable Advanced Features",
 	);
-	// Chapters (CAR-537), after Advanced.
-	await expect(switches.nth(4)).toHaveAccessibleName("Chapters");
+	// No Chapters switch: chapters are always on.
+	await expect(dialog.getByRole("switch", { name: "Chapters" })).toHaveCount(0);
 	expect((await switches.nth(3).boundingBox())?.height).toBeGreaterThanOrEqual(
 		40,
 	);

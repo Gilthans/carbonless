@@ -588,6 +588,26 @@ Presets apply only on carbonless's own playground repos, and on repos you
 list as `presets.repos` in your config: on any other repo the marker is
 ignored.
 
+## Why is a line under Unplaced in the chapters?
+
+A split names the lines each chapter holds; every changed line no
+chapter holds is on **Unplaced**, so nothing is left out of the review.
+After a push, the new lines the split can't place for sure wait there
+(a new file, a new function at a chapter's edge) until the agent places
+them. In the since view a change the push took back goes with the
+chapter it had in the earlier patch set; when no chapter held it there,
+it is on Unplaced too.
+
+## How do I move a file to another chapter, or remove a split?
+
+A file's header has **Move to chapter** (the book and arrow): pick a
+chapter or Unplaced. On a chapter's page it moves the file's lines in that
+chapter, on Unplaced its unplaced lines, on All the whole file. Undo
+stays offered for 10 seconds. Moving changes no mark: a line you reviewed
+stays reviewed in its new chapter. **Remove chapters**, in the strip's
+spark menu, takes the split away after a second press; All is unchanged,
+and your agent can split the PR again.
+
 ## Setting up an agent
 
 Ask agent sends your question about a span of the diff to your own coding

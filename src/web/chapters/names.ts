@@ -8,6 +8,7 @@ import type { Progress } from "../../shared/types";
 import {
 	clustersLeft,
 	nothingLeft,
+	pageCounts,
 	pagePercent,
 	type Unit,
 } from "../files/unit";
@@ -96,4 +97,24 @@ export function placedWords(model: SplitModel): string {
 		? model.unplaced.parts.reduce((t, p) => t + p.lines, 0)
 		: 0;
 	return `${count(total - out)} of ${count(total)} lines placed`;
+}
+
+/**
+ * The push emptied it (CAR-538), as SinceModel.emptied reads it: a leaf
+ * the read marks emptied; a parent whose subchapters are all emptied (at
+ * least one), and itself too when it holds rows of its own.
+ */
+export function emptiedChapter(chapter: PageChapter): boolean {
+	const subs = chapter.chapters ?? [];
+	if (subs.length === 0) return chapter.emptied === true;
+	return (
+		subs.every((s) => s.emptied === true) &&
+		(chapter.files.length === 0 || chapter.emptied === true)
+	);
+}
+
+/** What is left to read of a page's progress, in `unit`. */
+export function leftOf(progress: Progress, unit: Unit): number {
+	const c = pageCounts(progress, unit);
+	return Math.max(0, c.total - c.reviewed - c.crossedOff);
 }
