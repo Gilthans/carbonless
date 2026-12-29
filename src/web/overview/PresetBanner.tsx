@@ -135,17 +135,19 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 	const active = usePageActive();
 	// A newer session (Refresh, the head check) may say more (a rebuilt
 	// preset): its facts read again, never on the first mount. Every kept
-	// page has a banner: the one showing asks, a hidden one once it shows.
+	// page has a banner: the one showing asks. A hidden one asks once it
+	// shows, unless an answer newer than the session is already in.
 	const sessionAt = session.dataUpdatedAt;
 	const seenAt = useRef(sessionAt);
+	const freshAt = fresh.dataUpdatedAt;
 	const refetch = fresh.refetch;
 	const hasPreset = Boolean(session.data?.preset);
 	useEffect(() => {
 		if (!active || seenAt.current === sessionAt) return;
 		seenAt.current = sessionAt;
 		// Only a review with a preset asks (refetch ignores `enabled`).
-		if (hasPreset) void refetch();
-	}, [active, sessionAt, refetch, hasPreset]);
+		if (hasPreset && freshAt <= sessionAt) void refetch();
+	}, [active, sessionAt, freshAt, refetch, hasPreset]);
 	const [asking, setAsking] = useState(false);
 	const resetButton = useRef<HTMLButtonElement>(null);
 	const reset = useMutation({

@@ -262,6 +262,62 @@ test("the Overview while GitHub is read, then while the files are: skeletons, ne
 	]);
 });
 
+/** A PR of ordinary length: nothing in its header wraps on a desktop. */
+const SHORT = {
+	overview: {
+		title: "Retry failed deliveries",
+		headRefName: "webhook-retries",
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "unit",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				detailsUrl: "https://ci.example/unit",
+			},
+		],
+	},
+};
+
+for (const [length, options] of [
+	["long", PR],
+	["short", SHORT],
+] as const) {
+	test(`Quick Review stays where it is as the PR loads (a ${length} title and branch)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		await pr(options);
+		const s = await startCrb();
+		const reads = [
+			await holdApi(page, /^\/overview$/),
+			await holdApi(page, /^\/threads$/),
+			await holdApi(page, /^\/review$/),
+		];
+		await page.goto(reviewPage(s.url, "overview"));
+		await expect(
+			overviewPage(page).getByText("Loading the PR from GitHub…"),
+		).toBeVisible();
+		await expect(page.getByTestId("header-title")).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => {}));
+		const top = async () => (await quickReview(page).boundingBox())?.y;
+		const before = await top();
+		const loaded = [
+			statusRow(page),
+			statusRow(page).getByRole("link", { name: /unresolved/ }),
+			quickReview(page).getByRole("img", { name: /file/ }),
+		];
+		for (const [i, read] of reads.entries()) {
+			await read.release();
+			await expect(loaded[i] as Locator).toBeVisible();
+			expect(await top()).toBe(before);
+		}
+	});
+}
+
 test("Quick Review lands on Files changed, and the review reopens there", async ({
 	page,
 	pr,

@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { recordPath, sessionQuery, triageQuery } from "../api";
+import { ApiError, recordPath, sessionQuery, triageQuery } from "../api";
 import { useReviewId } from "../reviewId";
 import { ErrorToast } from "../Toasts";
 import { ErrorMessage } from "../ui";
@@ -25,7 +25,7 @@ import { SizeLine, useSize } from "./SizeLine";
 async function recordQuick(client: QueryClient): Promise<void> {
 	const session = await client.ensureQueryData(sessionQuery).catch(() => null);
 	// No session: no head to record on, and the page's header says why.
-	if (!session || session.pinnedHead !== null) return;
+	if (!session || session.pinnedHead !== null || session.asOf !== null) return;
 	const triage = await client.ensureQueryData(triageQuery).catch(() => null);
 	if (triage?.landing === "details") return;
 	client.setQueryData(triageQuery.queryKey, {
@@ -36,9 +36,15 @@ async function recordQuick(client: QueryClient): Promise<void> {
 		await recordPath(client, { head: session.snapshotHead, path: "quick" });
 	} catch (error) {
 		void client.resetQueries({ queryKey: triageQuery.queryKey });
-		throw error;
+		// It can't write after all, which the failed landing read didn't say.
+		if (!noTriage(error)) throw error;
 	}
 }
+
+/** The server's refusal of a write to a review with no triage. */
+const noTriage = (error: unknown) =>
+	error instanceof ApiError &&
+	(error.body as { code?: unknown } | null)?.code === "no-triage";
 
 /** Quick Review: opens Files changed, where the review opens from then on. */
 export function QuickReview(): ReactNode {
@@ -54,6 +60,10 @@ export function QuickReview(): ReactNode {
 				to="/r/$id/files"
 				params={{ id }}
 				onClick={() => record.mutate()}
+				// A middle click opens it in a new tab, as Ctrl-click does.
+				onAuxClick={(e) => {
+					if (e.button === 1) record.mutate();
+				}}
 				className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-line-strong bg-surface px-4 py-2.5 text-ink transition-colors hover:bg-overlay focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:w-64"
 			>
 				<ZapIcon size={20} aria-hidden className="shrink-0 text-ink-soft" />

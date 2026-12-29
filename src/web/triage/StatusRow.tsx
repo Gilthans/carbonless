@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { PrOverview, ThreadsView } from "../../shared/types";
 import { CheckList, ConflictsChip, useCiChips } from "../overview/checks";
 import { StateBadge } from "../overview/PrHeader";
-import { Badge } from "../overview/parts";
+import { Badge, Chip } from "../overview/parts";
 import { useReviewId } from "../reviewId";
 import { SkeletonBar } from "../Spinner";
 import { Tooltip } from "../Tooltip";
@@ -12,6 +12,12 @@ import { SizeLine, useSize } from "./SizeLine";
 
 /** A chip's place in the row: 40px tall, as the chips with a tooltip are. */
 const SLOT = "inline-flex min-h-10 items-center gap-2";
+
+/**
+ * The row's height, loading or loaded: one line of chips, two on a phone.
+ * More chips than fit make it taller.
+ */
+export const STATUS_HEIGHT = "min-h-20 sm:min-h-10";
 
 /**
  * Where the PR stands, in one row of chips: draft, merged or closed; CI (a
@@ -35,7 +41,7 @@ export function StatusRow({
 		<div>
 			<ul
 				aria-label="Status"
-				className="flex min-w-0 flex-wrap items-center gap-x-2"
+				className={`flex min-w-0 flex-wrap content-start items-center gap-x-2 ${STATUS_HEIGHT}`}
 			>
 				{(pr.isDraft || pr.state !== "OPEN") && (
 					<li className={SLOT}>
@@ -71,11 +77,16 @@ export function StatusRow({
 				{(size || !error) && (
 					<li className={SLOT}>
 						{size ? (
-							<Badge tone="gray" icon={FileDiffIcon}>
+							<Chip
+								tone="gray"
+								icon={FileDiffIcon}
+								tip="Files and lines changed"
+							>
 								<SizeLine size={size} />
-							</Badge>
+							</Chip>
 						) : (
-							<SizeLine size={null} />
+							// As wide as a large PR's chip: "128 files +12345 −6789".
+							<SizeLine size={null} bar="w-50" />
 						)}
 					</li>
 				)}

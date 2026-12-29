@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import {
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -187,7 +188,10 @@ describe("TriagePage", () => {
 		).toHaveAttribute("href", `/r/${REVIEW}/details`);
 		expect(row.getByText("Conflicts")).toBeInTheDocument();
 		expect(row.getByRole("button", { name: "1 passing" })).toBeInTheDocument();
-		expect(row.getByRole("img", { name: SIZE })).toBeInTheDocument();
+		const size = row.getByRole("img", { name: SIZE });
+		expect(size.closest("[aria-describedby]")).toHaveAccessibleDescription(
+			"Files and lines changed",
+		);
 		expect(await quick()).toHaveAccessibleName(`Quick Review ${SIZE}`);
 	});
 
@@ -240,6 +244,33 @@ describe("TriagePage", () => {
 		});
 	});
 
+	it("while the PR is read: what the session knows shows, the rest is bars", async () => {
+		const pr = heldJson();
+		open({
+			"/api/overview": () => pr.response,
+			"/api/session": () =>
+				Response.json({
+					...info,
+					pr: { ...info.pr, baseBranch: "main", headBranch: "cache" },
+				}),
+		});
+		expect(
+			await screen.findByRole("heading", { level: 2, name: overview.title }),
+		).toBeInTheDocument();
+		expect(within(page()).getByText("main ← cache")).toBeInTheDocument();
+		expect(
+			within(page()).getByRole("link", { name: "View on GitHub" }),
+		).toHaveAttribute("href", overview.url);
+		expect(
+			screen
+				.getByText("Loading the PR from GitHub…")
+				.closest("[aria-busy=true]"),
+		).not.toBeNull();
+		expect(status()).toBeNull();
+		pr.release(overview);
+		await waitFor(() => expect(status()).toBeInTheDocument());
+	});
+
 	it("while the threads are read: a skeleton, never none", async () => {
 		const read = heldJson();
 		// Every stage waits on the one answer.
@@ -267,7 +298,7 @@ describe("TriagePage", () => {
 		expect(screen.queryByText("Loading the size")).toBeNull();
 	});
 
-	it("the PR, its threads or its files can't be read: the error, and Quick Review works", async () => {
+	it("the PR and its files can't be read: the errors, and Quick Review works", async () => {
 		const fail = (error: string) => () =>
 			Response.json({ error }, { status: 502 });
 		const { router } = open({
@@ -336,6 +367,52 @@ describe("Quick Review", () => {
 		triage.release(NEW);
 		await waitFor(() => expect(posts).toHaveLength(1));
 		await waitFor(() => expect(landing(client)).toBe("files"));
+	});
+
+	it("a middle click records as a click does; a right click doesn't", async () => {
+		const { posts } = open();
+		const link = await quick();
+		await userEvent.pointer({ keys: "[MouseRight]", target: link });
+		fireEvent(link, new MouseEvent("auxclick", { bubbles: true, button: 2 }));
+		expect(posts).toEqual([]);
+		fireEvent(link, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+		await waitFor(() => expect(posts).toHaveLength(1));
+	});
+
+	it("as of a cutoff, its landing unread: records nothing, says nothing", async () => {
+		const { client, posts } = open({
+			"/api/session": () =>
+				Response.json({ ...info, asOf: "2026-01-03T00:00:00Z" }),
+			"/api/triage": () =>
+				Response.json({ error: "git failed" }, { status: 500 }),
+		});
+		await userEvent.click(await quick());
+		expect(await screen.findByText("The files")).toBeInTheDocument();
+		await waitFor(() => expect(client.isMutating()).toBe(0));
+		expect(posts).toEqual([]);
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("as another viewer, its landing unread: the server's refusal is silent, and the landing is read again", async () => {
+		let reads = 0;
+		const { client, posts } = open({
+			"/api/triage": () =>
+				++reads < 3
+					? Response.json({ error: "git failed" }, { status: 500 })
+					: Response.json({ landing: "details", path: null }),
+			"/api/triage/path": () =>
+				Response.json(
+					{ error: "This review has no triage", code: "no-triage" },
+					{ status: 409 },
+				),
+		});
+		await waitFor(() => expect(reads).toBe(1));
+		await userEvent.click(await quick());
+		expect(await screen.findByText("The files")).toBeInTheDocument();
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await waitFor(() => expect(client.isMutating()).toBe(0));
+		expect(screen.queryByRole("alert")).toBeNull();
+		await waitFor(() => expect(landing(client)).toBe("details"));
 	});
 
 	it.each([

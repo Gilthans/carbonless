@@ -10,12 +10,19 @@ export function useSize(): { size: PrSize | null; error: Error | null } {
 }
 
 /** The size, its added and deleted lines in their colors; a bar until it is in. */
-export function SizeLine({ size }: { size: PrSize | null }): ReactNode {
+export function SizeLine({
+	size,
+	bar = "w-40",
+}: {
+	size: PrSize | null;
+	/** The bar's width. */
+	bar?: string;
+}): ReactNode {
 	if (!size) {
 		return (
 			<span aria-busy="true" className="inline-flex h-4 items-center">
 				<span className="sr-only">Loading the size</span>
-				<SkeletonBar className="w-32" />
+				<SkeletonBar className={bar} />
 			</span>
 		);
 	}

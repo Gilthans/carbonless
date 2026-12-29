@@ -53,16 +53,74 @@ function lastUpdate(pr: PrOverview, threads: ThreadsView | undefined): string {
 	);
 }
 
+/** The PR's title, with its GitHub link beside it. */
+export function PrTitle({
+	title,
+	url,
+	heading: Title,
+}: {
+	title: string;
+	url: string;
+	/** The title's level on its page. */
+	heading: "h2" | "h3";
+}): ReactNode {
+	return (
+		<div className="flex items-start gap-2">
+			<Title className="min-w-0 flex-1 font-display text-lg font-semibold break-words">
+				{title}
+			</Title>
+			<GithubLink url={url} />
+		</div>
+	);
+}
+
+/** The header's second line: who, which branches and when. */
+export function PrMetaLine(props: { children: ReactNode }): ReactNode {
+	return (
+		<p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+			{props.children}
+		</p>
+	);
+}
+
+export function PrAuthor({ login }: { login: string }): ReactNode {
+	return <span className="font-medium text-ink">{login}</span>;
+}
+
+/** "main ← feature": what merges into what. */
+export function PrBranches({
+	base,
+	head,
+}: {
+	base: string;
+	head: string;
+}): ReactNode {
+	return (
+		<Tooltip content={`Merge ${head} into ${base}`} describe={false}>
+			{(trigger) => (
+				<code
+					{...trigger}
+					// Focusable so keyboard and touch users can read the tooltip.
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+					tabIndex={0}
+					className="rounded bg-overlay px-1 text-ink-soft [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent"
+				>
+					{base} ← {head}
+				</code>
+			)}
+		</Tooltip>
+	);
+}
+
 /** The PR's title and its GitHub link, then who, which branches and when. */
 export function PrHeader({
 	pr,
 	threads,
-	heading: Title,
+	heading,
 	state = false,
 }: {
 	pr: PrOverview;
 	threads: ThreadsView | undefined;
-	/** The title's level on its page. */
 	heading: "h2" | "h3";
 	/** The state badge leads the second line (the Overview's status row has it). */
 	state?: boolean;
@@ -70,31 +128,11 @@ export function PrHeader({
 	const updatedAt = lastUpdate(pr, threads);
 	return (
 		<div>
-			<div className="flex items-start gap-2">
-				<Title className="min-w-0 flex-1 font-display text-lg font-semibold break-words">
-					{pr.title}
-				</Title>
-				<GithubLink url={pr.url} />
-			</div>
-			<p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
+			<PrTitle title={pr.title} url={pr.url} heading={heading} />
+			<PrMetaLine>
 				{state && <StateBadge pr={pr} />}
-				<span className="font-medium text-ink">{pr.author}</span>
-				<Tooltip
-					content={`Merge ${pr.headBranch} into ${pr.baseBranch}`}
-					describe={false}
-				>
-					{(trigger) => (
-						<code
-							{...trigger}
-							// Focusable so keyboard and touch users can read the tooltip.
-							// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-							tabIndex={0}
-							className="rounded bg-overlay px-1 text-ink-soft [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent"
-						>
-							{pr.baseBranch} ← {pr.headBranch}
-						</code>
-					)}
-				</Tooltip>
+				<PrAuthor login={pr.author} />
+				<PrBranches base={pr.baseBranch} head={pr.headBranch} />
 				<span>
 					opened <RelativeTime iso={pr.createdAt} />
 				</span>
@@ -103,7 +141,7 @@ export function PrHeader({
 						updated <RelativeTime iso={updatedAt} />
 					</span>
 				)}
-			</p>
+			</PrMetaLine>
 		</div>
 	);
 }

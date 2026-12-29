@@ -39,6 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -266,14 +267,17 @@ describe("PresetBanner", () => {
 	});
 
 	it("on two kept pages, a newer session is asked about once, by the page showing", async () => {
+		// The clock moves only as an answer comes: one second later each.
+		vi.useFakeTimers({ toFake: ["Date"], now: 1_000 });
 		const session = { viewer: "dan", patchsets: [], preset: applied };
-		fetchMock.mockImplementation(async () => Response.json(session));
+		fetchMock.mockImplementation(async () => {
+			vi.setSystemTime(Date.now() + 1_000);
+			return Response.json(session);
+		});
 		const client = new QueryClient({
 			defaultOptions: { queries: { retry: false, staleTime: Infinity } },
 		});
-		client.setQueryData(sessionQuery.queryKey, session as never, {
-			updatedAt: 1,
-		});
+		client.setQueryData(sessionQuery.queryKey, session as never);
 		const pages = (showing: "a" | "b") => (
 			<QueryClientProvider client={client}>
 				{(["a", "b"] as const).map((page) => (
@@ -287,16 +291,15 @@ describe("PresetBanner", () => {
 		await waitFor(() => expect(client.isFetching()).toBe(0));
 		fetchMock.mockClear();
 		act(() => {
-			client.setQueryData(sessionQuery.queryKey, { ...session } as never, {
-				updatedAt: 2,
-			});
+			vi.setSystemTime(Date.now() + 1_000);
+			client.setQueryData(sessionQuery.queryKey, { ...session } as never);
 		});
 		await waitFor(() => expect(client.isFetching()).toBe(0));
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		// The other page's banner catches up when it shows.
+		// The other page's banner has that answer when it shows.
 		rerender(pages("b"));
 		await waitFor(() => expect(client.isFetching()).toBe(0));
-		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
 	it("renders a hostile name and dropped line as text", async () => {

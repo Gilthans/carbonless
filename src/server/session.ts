@@ -1523,8 +1523,9 @@ export class Session {
 
 	info(): SessionInfo {
 		const { owner, repo, number, title, url, headOid } = this.#meta;
+		const { baseBranch, headBranch } = this.#meta;
 		return {
-			pr: { owner, repo, number, title, url },
+			pr: { owner, repo, number, title, url, baseBranch, headBranch },
 			ended: this.#ended(),
 			viewer: this.viewer,
 			viewerAvatarUrl: this.#viewerAvatarUrl,

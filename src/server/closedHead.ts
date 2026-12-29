@@ -41,9 +41,8 @@ export async function answerClosedHead(
 ): Promise<SessionInfo | null> {
 	const meta = await fetchPrMeta(kept.ref, { signal });
 	if (headFacts(meta) !== kept.facts) return null;
-	// The title may change without moving anything.
-	return {
-		...kept.info,
-		pr: { ...kept.info.pr, title: meta.title, url: meta.url },
-	};
+	// The title may change, or the head branch be renamed, without moving
+	// anything.
+	const { title, url, headBranch } = meta;
+	return { ...kept.info, pr: { ...kept.info.pr, title, url, headBranch } };
 }
