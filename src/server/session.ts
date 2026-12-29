@@ -1255,6 +1255,12 @@ export class Session {
 		);
 		openFetch.activity = fetchWork;
 		openFetch.settled = fetching.catch(() => {});
+		// What the clone holds as the fetch starts (CAR-597): read now, so
+		// that fetch landing first can't be taken for the clone's answer.
+		const inClone =
+			asOf || pinned || options.review
+				? Promise.resolve(null)
+				: localPr(repo, meta, openFetch.stop.signal);
 		// A started review's patch set is in the clone already: its reads
 		// and snapshot need nothing of the fetch, so they run beside it
 		// (CAR-459), where they used to wait for it. An open that fails
@@ -1295,12 +1301,10 @@ export class Session {
 		// base. So do a view as of a cutoff, a pinned head and an earlier
 		// review.
 		const local = (async () => {
-			if (asOf || pinned || options.review) return null;
-			if (!over) {
-				const s = await started.catch(() => null);
-				if (!s?.built) return null;
-			}
-			return localPr(repo, meta, openFetch.stop.signal);
+			const answer = await inClone;
+			if (!answer || over) return answer;
+			const s = await started.catch(() => null);
+			return s?.built ? answer : null;
 		})();
 		const fromClone = await waitOn(local, () => side);
 		const [fetchedAt] = await Promise.allSettled([

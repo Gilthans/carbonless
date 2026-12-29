@@ -1431,18 +1431,59 @@ describe("opening a review", () => {
 			});
 			return { held, opening, opened: () => done };
 		};
-		/** Asserts the open waits for the held fetch, then lets it go. */
-		const waitsForFetch = async (o: ReturnType<typeof openHeld>) => {
+		/**
+		 * Asserts the open waited for the held fetch (it never took the
+		 * clone's answer: no `crb: open fetch` span), then lets it go.
+		 */
+		const waitsForFetch = async (
+			make: () => ReturnType<typeof openHeld>,
+			started = true,
+		) => {
+			const dir = mkdtempSync(join(tmpdir(), "crb-open-waits-"));
+			const KEY = Symbol.for("carbonless.tracer");
+			const gl = globalThis as { [KEY]?: Tracer };
+			const saved = gl[KEY];
+			const traced = createTracer({
+				dir,
+				service: "open-waits",
+				flushOnExit: false,
+				flushAfterMs: 0,
+			});
+			gl[KEY] = traced;
+			// The started review's snapshot build: it starts once the open
+			// has read the clone (localPr, beside the fetch), so released
+			// after it, the fetch can't land before that read.
+			clearSnapshotCaches();
+			const spawns = countSpawns();
 			try {
-				await o.held.waiting;
-				await expect
-					.poll(() => pendingPrAsks(clonePath("acme", "widget")))
-					.toBeGreaterThan(0);
-				expect(o.opened()).toBe(false);
+				const o = make();
+				try {
+					await o.held.waiting;
+					if (started) {
+						await expect
+							.poll(() => spawns.shapes.includes("git diff"))
+							.toBe(true);
+					}
+					await expect
+						.poll(() => pendingPrAsks(clonePath("acme", "widget")))
+						.toBeGreaterThan(0);
+					expect(o.opened()).toBe(false);
+				} finally {
+					o.held.release();
+				}
+				const s = await o.opening;
+				spawns.stop();
+				traced.flush();
+				const names = readdirSync(dir).length
+					? spansIn(dir).map((x) => x.name)
+					: [];
+				expect(names).not.toContain("crb: open fetch");
+				return s;
 			} finally {
-				o.held.release();
+				spawns.stop();
+				gl[KEY] = saved;
+				rmSync(dir, { recursive: true, force: true });
 			}
-			return o.opening;
 		};
 
 		beforeEach(() => {
@@ -1493,7 +1534,7 @@ describe("opening a review", () => {
 			// head didn't move, and GitHub's base oid still says the old main.
 			await visit(false);
 			pr.moveMain();
-			const s = await waitsForFetch(openHeld());
+			const s = await waitsForFetch(() => openHeld(), false);
 			// references.updated: the merge base as fetched, not the stale one.
 			expect(s.info().snapshotHead).toBe(pr.head());
 			expect(s.info().snapshotBase).toBe(pr.head());
@@ -1522,14 +1563,14 @@ describe("opening a review", () => {
 			await visit(true);
 			const head = pr.moveHead({ "later.txt": "later\n" });
 			facts(pr.mergeBase);
-			const s = await waitsForFetch(openHeld());
+			const s = await waitsForFetch(() => openHeld());
 			expect(s.info().currentHead).toBe(head);
 			await s.close();
 			calls.log.length = 0;
 
 			// The head in the clone now; main moved on GitHub past it.
 			facts(pushMain());
-			const t = await waitsForFetch(openHeld());
+			const t = await waitsForFetch(() => openHeld());
 			expect(t.info().currentHead).toBe(head);
 			await t.close();
 			calls.log.length = 0;
@@ -1538,7 +1579,7 @@ describe("opening a review", () => {
 			// in the clone, its ref isn't.
 			g("update-ref", "refs/heads/other", pr.mergeBase);
 			facts(pr.mergeBase, { baseRefName: "other" });
-			const u = await waitsForFetch(openHeld());
+			const u = await waitsForFetch(() => openHeld());
 			expect(u.info().currentHead).toBe(head);
 			await u.close();
 		});
@@ -1590,7 +1631,11 @@ describe("opening a review", () => {
 				const warned = warn.mock.calls.map((c) => String(c[0])).join("\n");
 				expect(warned).toContain("fatal: unable to access");
 				expect(warned).not.toContain(secret);
-				// Unconfirmed: a closed review's head check must reopen it.
+				// Unconfirmed: a closed review's head check must reopen it, once
+				// its counts are in too (closedHead's other wait).
+				await expect
+					.poll(() => s.info().patchsets.every((p) => p.commits !== null))
+					.toBe(true);
 				expect(s.closedHead()).toBeNull();
 				// The next check fetches again, and fails as any head check would.
 				const before = fetches().length;
