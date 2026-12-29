@@ -84,6 +84,31 @@ test("a review and Home record their spans, the server's requests under the page
 	const crb = await startCrb();
 	// The harness's traceparent (the test's) would stand in for the page's.
 	await context.setExtraHTTPHeaders({});
+	// The page outlives crb.stop() below and keeps posting its spans (a
+	// fetch's span ends at its paint, after the page's complete batch: CI
+	// saw one sent as crb stopped, a refused connection in the console,
+	// CAR-605). The test passes the page's batches on itself: crb stops once
+	// those under way have their answer, and a later one is answered here.
+	let stopping = false;
+	const relaying = new Set<Promise<void>>();
+	await page.route("**/api/trace", async (route) => {
+		// A page closed meanwhile takes no answer: nothing to do then.
+		if (stopping) return route.fulfill({ status: 204 }).catch(() => {});
+		const relay = route
+			.fetch()
+			.then(
+				(response) => route.fulfill({ response }),
+				() => route.fulfill({ status: 204 }),
+			)
+			.catch(() => {});
+		relaying.add(relay);
+		await relay.finally(() => relaying.delete(relay));
+	});
+	const stopCrb = async () => {
+		stopping = true;
+		await Promise.all(relaying);
+		await crb.stop();
+	};
 	const dir = join(workdir, "trace");
 	// The page posts its spans every FLUSH_MS: each page's land before the
 	// next (a beacon on leaving isn't something a test can wait for).
@@ -122,7 +147,7 @@ test("a review and Home record their spans, the server's requests under the page
 		3,
 	);
 	// Its exit writes the server's buffered request spans.
-	await crb.stop();
+	await stopCrb();
 	const spans = readSpans(dir);
 	const browser = spans.filter((s) => s.name.startsWith("browser."));
 	const roots = browser.filter((s) => s.name === "browser.navigation");

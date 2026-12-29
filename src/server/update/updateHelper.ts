@@ -328,8 +328,14 @@ function openServeLog(file: string): number {
 	return fd;
 }
 
+/**
+ * The helper's span clock (CAR-592): monotonic, as crb's Tracer.now(); its
+ * file pairs it with the wall clock for the next crb.
+ */
+const mono = () => performance.timeOrigin + performance.now();
+
 export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
-	const startedMs = Date.now();
+	const startedMs = mono();
 	// Its steps, for the next crb's update trace (updateTrace.ts).
 	const steps: {
 		name: string;
@@ -343,7 +349,11 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 		try {
 			writeTraceFile(
 				config.trace,
-				`${JSON.stringify({ to: config.version, steps })}\n`,
+				`${JSON.stringify({
+					to: config.version,
+					steps,
+					clock: { monoMs: mono(), wallMs: Date.now() },
+				})}\n`,
 			);
 		} catch {
 			// Only the trace is lost.
@@ -392,7 +402,7 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 	steps.push({
 		name: "wait for crb",
 		startMs: startedMs,
-		endMs: Date.now(),
+		endMs: mono(),
 		...(exited ? {} : { error: "crb did not exit" }),
 	});
 	if (!exited) {
@@ -407,13 +417,13 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 		});
 	}
 	stamp(`running ${config.display}`);
-	const installMs = Date.now();
+	const installMs = mono();
 	const { code, output } = await runCommand(config.install, log);
 	stamp(`install exited with ${code}`);
 	steps.push({
 		name: "install",
 		startMs: installMs,
-		endMs: Date.now(),
+		endMs: mono(),
 		attrs: { "install.exit_code": code },
 		...(code === 0 ? {} : { error: `install exited with ${code}` }),
 	});
@@ -427,12 +437,12 @@ export async function runHelper(config: HelperConfig): Promise<UpdateResult> {
 	const r = config.relaunch;
 	if (!r) leaveTrace();
 	if (r) {
-		const findMs = Date.now();
+		const findMs = mono();
 		const found = code === 0 ? findInstalled(r, config.version) : null;
 		steps.push({
 			name: "find install",
 			startMs: findMs,
-			endMs: Date.now(),
+			endMs: mono(),
 			attrs: { found: found !== null },
 		});
 		// Before the new crb starts: it reads the file once it listens.

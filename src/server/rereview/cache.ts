@@ -26,6 +26,8 @@ export class RereviewCache<T> {
 	readonly #memory = new Map<string, T>();
 	/** Disk writes setInBackground started that haven't ended. */
 	readonly #writing = new Set<Promise<void>>();
+	/** Each key's last background write: the next one starts after it. */
+	readonly #lastWrite = new Map<string, Promise<void>>();
 
 	constructor(private readonly dir: string = rereviewCacheDir()) {}
 
@@ -77,14 +79,24 @@ export class RereviewCache<T> {
 
 	/**
 	 * set, without waiting for the disk: the memory copy is there at once,
-	 * and a failed write only costs the next restart a computation. An
-	 * answer never waits on it (on Windows a busy file can hold a save for
+	 * and a failed write only costs the next restart a computation. Writes
+	 * of one key go one after another, in call order. An answer never
+	 * waits on it (on Windows a busy file can hold a save for
 	 * seconds, CAR-181).
 	 */
 	setInBackground(key: string, value: T): void {
-		const done = this.set(key, value).catch(() => {});
+		this.#memory.set(key, value);
+		// After the key's last write, never beside it: two writes of one
+		// key can land out of order (a rename's retries on Windows), and
+		// the later value (say, with its late headings, CAR-559) must win.
+		const before = this.#lastWrite.get(key) ?? Promise.resolve();
+		const done = before.then(() => this.set(key, value)).catch(() => {});
+		this.#lastWrite.set(key, done);
 		this.#writing.add(done);
-		void done.then(() => this.#writing.delete(done));
+		void done.then(() => {
+			this.#writing.delete(done);
+			if (this.#lastWrite.get(key) === done) this.#lastWrite.delete(key);
+		});
 	}
 
 	/** Resolves once every setInBackground write has ended. */
