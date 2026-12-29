@@ -236,6 +236,61 @@ test("a comment on its way shows the viewer's GitHub avatar, not their initial (
 	).toBeVisible();
 });
 
+test("a comment shows posted once GitHub takes it; Resolve and Reply wait with a spinner for its thread's id, then work (CAR-603)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	const section = await openFile(page, s.url, GREET);
+	await selectText(page, GREET, 3, 16, 27);
+	await bar(page).getByRole("button", { name: "Comment" }).click();
+	const box = section
+		.getByTestId("new-thread")
+		.getByRole("textbox", { name: "Comment" });
+	await box.fill("Faster?");
+	// Every resolve the page sends, through to after the release.
+	let resolves = 0;
+	await page.route(/\/api\/r\/[^/]+\/threads\/[^/]+\/resolved$/, (route) => {
+		resolves++;
+		return route.continue();
+	});
+	// GitHub's list of threads (where the new one's id is read) held.
+	p.editScenario((sc) => {
+		sc.hold = ["threads"];
+	});
+	await box.press("Control+Enter");
+	const thread = section
+		.getByTestId("files-thread")
+		.filter({ hasText: "Faster?" });
+	await expect(thread).toBeVisible();
+	await expect(section.getByTestId("new-thread")).toHaveCount(0);
+	const resolve = thread.getByTestId("resolve-button").first();
+	const reply = thread.getByRole("button", { name: "Reply", exact: true });
+	// Waiting for the id: a spinner in their icons' place, a press waits.
+	await expect(resolve).toHaveAttribute("aria-busy", "true");
+	await expect(resolve.locator("[data-spinner]")).toBeVisible();
+	await expect(reply).toHaveAttribute("aria-busy", "true");
+	await expect(reply).toBeDisabled();
+	await resolve.dispatchEvent("click");
+	// What's typed meanwhile stays, and goes once the id is in.
+	await thread.getByRole("textbox", { name: "Reply" }).fill("Yes.");
+	release(p.scenarioPath, "threads");
+	await expect(resolve).not.toHaveAttribute("aria-busy", "true");
+	await expect(reply).toBeEnabled();
+	await reply.click();
+	await expect(thread.getByText("Yes.", { exact: true })).toBeVisible();
+	await expect.poll(() => stored(p)[0]?.comments.nodes.length).toBe(2);
+	await thread.getByTestId("resolve-button").first().click();
+	await expect.poll(() => p.ghLog()).toMatch(/resolveReviewThread\(/);
+	// The press while it waited sent nothing: only the one after.
+	expect(resolves).toBe(1);
+	expect(p.ghLog().match(/resolveReviewThread\(/g)).toHaveLength(1);
+	// Posted once.
+	expect(stored(p)).toHaveLength(1);
+});
+
 test("pick lines by their numbers and comment on them", async ({
 	page,
 	pr,

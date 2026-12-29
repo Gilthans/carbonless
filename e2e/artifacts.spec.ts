@@ -568,6 +568,45 @@ test("loading: the bar counts nothing until the artifacts answer, a busy bar mea
 	await expect(counted).toBeVisible();
 });
 
+test("artifacts that fail to load: the list's frame gives way to the PR's files and the artifacts' error, never a frame for good (CAR-600)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/500/);
+	await pr();
+	const s = await startCrb();
+	await attach(s.url, "base", REPORT, BASE_REPORT);
+	await attach(s.url, "head", REPORT, HEAD_REPORT);
+	// Every read of them held, then each answered 500 (a later one at once).
+	const held: Route[] = [];
+	let failing = false;
+	const fail = (route: Route) =>
+		route.fulfill({
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "artifacts unreadable" }),
+		});
+	await page.route("**/api/r/*/artifacts**", (route) => {
+		if (route.request().method() !== "GET") void route.continue();
+		else if (failing) void fail(route);
+		else held.push(route);
+	});
+	await page.goto(reviewPage(s.url, "files"));
+	// The review has artifacts: the list keeps their place while they load.
+	await expect(page.getByTestId("files-list-loading")).toBeVisible();
+	await expect(fileSection(page, "a.txt")).toHaveCount(0);
+	await expect.poll(() => held.length).toBeGreaterThan(0);
+	failing = true;
+	for (const route of held.splice(0)) await fail(route);
+	// Failed: the PR's files, the artifacts' error, and no frame (it never
+	// comes back while a read of them is asked again).
+	await expect(fileSection(page, "a.txt")).toBeVisible();
+	await expect(page.getByTestId("files-list-loading")).toHaveCount(0);
+	await expect(page.getByText("artifacts unreadable").first()).toBeVisible();
+});
+
 test("at 360px nothing scrolls sideways and the controls are 40px tall", async ({
 	page,
 	pr,

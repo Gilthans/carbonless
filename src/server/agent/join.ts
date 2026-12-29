@@ -165,7 +165,7 @@ interface Lease {
 const MAX_IDENTITY = 80;
 /** Answered requests remembered for a late `attach({request})`. */
 const MAX_FINISHED = 20;
-const JOINED_FILE = "joined.json";
+export const JOINED_FILE = "joined.json";
 /** The review's ACP spawn flag (an empty file): see JoinBroker.spawned. */
 export const ACP_ON_FILE = "acp-on";
 const nextUlid = monotonicFactory();

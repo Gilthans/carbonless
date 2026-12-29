@@ -205,8 +205,13 @@ test("the record of a post lost: Posted holds across a reload and the record is 
 	await page.route(RECORD, (route) =>
 		route.fulfill({ status: 500, body: '{"error":"down"}' }),
 	);
+	// Its record goes once GitHub's id for the thread is in (CAR-603).
+	const refused = page.waitForResponse(
+		(r) => /\/agent\/threads\/[^/]+\/posted$/.test(r.url()) && !r.ok(),
+	);
 	await addButton(card).click();
 	await expect(box(card)).toContainText("Posted");
+	await refused;
 	await page.unroute(RECORD);
 	// Reloaded: still Posted (the browser's copy, the record held a moment
 	// so it shows on its line first), and the record is written.
@@ -607,6 +612,44 @@ test("a posted block joins its conversation to the new thread: one thread on the
 	await expect(box(again.panel).nth(1)).toContainText("Posted");
 	expect(newThreadPosts(p)).toHaveLength(1);
 	expect(replyPosts(p)).toHaveLength(1);
+});
+
+test("a block shows Posted once GitHub takes it; its conversation joins the thread once GitHub's id for it is in, the next block waiting till then (CAR-603)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await agentCrb({
+		scenario: { agent: AGENT, answers: [{ text: TWO }] },
+	});
+	const { section, card } = await askLine3(page, s.url);
+	await expect(box(card)).toHaveCount(2);
+	// GitHub's list of threads (where the new one's id is read) held.
+	p.editScenario((sc) => {
+		sc.hold = ["threads"];
+	});
+	await addButton(card).first().click();
+	// Posted at once: the comment on the line, the box says so.
+	await expect(box(card).first()).toContainText("Posted");
+	await expect(
+		row(section, 3).getByRole("button", { name: /^1 comment on line 3/ }),
+	).toBeVisible();
+	// The next block can't reply to it yet: it waits.
+	await expect(addButton(card).nth(0)).toBeDisabled();
+	expect(newThreadPosts(p)).toHaveLength(1);
+	release(p.scenarioPath, "threads");
+	// Joined: the conversation in GitHub's thread, the next block replies.
+	const thread = section.getByTestId("files-thread");
+	const panel = thread.getByTestId("thread-agent-panel");
+	await expect(panel).toHaveAttribute("data-open", "true");
+	await expect(section.getByTestId("agent-thread")).toHaveCount(0);
+	await expect(
+		box(panel).nth(1).getByTestId("agent-comment-target"),
+	).toHaveText("Reply");
+	await expect(thread).toHaveCount(1);
+	expect(newThreadPosts(p)).toHaveLength(1);
+	expect(storedThreads(p)).toHaveLength(1);
 });
 
 test("the joined thread deleted on GitHub: the conversation shows on its lines again", async ({

@@ -15,7 +15,9 @@ import {
 } from "../../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
+	type ArtifactOrigin,
 	isArtifactMediaType,
+	isArtifactOrigin,
 	isArtifactPath,
 } from "../../shared/artifacts.js";
 import {
@@ -608,6 +610,13 @@ interface ArtifactAttachedEvent extends EventBase {
 	size: number;
 	/** Required when by === "ai". */
 	agent?: AgentIdentity;
+	/**
+	 * Set on (and only on) a version crb imported from the PR's artifacts on
+	 * GitHub (CAR-575), written by "auto": where it came from, and the key a
+	 * pull never imports twice by. A reader before this field drops such an
+	 * event (it does not take "auto"), so an old crb shows no imports.
+	 */
+	origin?: ArtifactOrigin;
 }
 
 /**
@@ -634,7 +643,7 @@ interface ArtifactRemovedEvent extends EventBase {
 }
 
 export type ArtifactEvent = (ArtifactAttachedEvent | ArtifactRemovedEvent) & {
-	by: "human" | "ai";
+	by: "human" | "ai" | "auto";
 };
 
 interface BookDeletedEvent extends EventBase {
@@ -1732,9 +1741,7 @@ function parseEvent(raw: unknown): CrbEvent | null {
 				: parseGlossaryEvent(raw, { ...base, by: base.by });
 		case "artifact-attached":
 		case "artifact-removed":
-			return base.by === "auto"
-				? null
-				: parseArtifactEvent(raw, { ...base, by: base.by });
+			return parseArtifactEvent(raw, base);
 		case "book-named":
 		case "book-deleted":
 		case "book-restored":
@@ -2283,10 +2290,17 @@ function parseArtifactEvent(
 	if (base.by === "ai" && !extras.agent) return null;
 	const agent = base.by === "ai" && extras.agent ? { agent: extras.agent } : {};
 	if (raw.type === "artifact-removed") {
+		// The engine never removes a version: only the reviewer or their agent.
+		if (base.by === "auto") return null;
 		const { version } = raw;
 		if (typeof version !== "string" || !LOWER_ULID.test(version)) return null;
 		return { ...base, type: "artifact-removed", version, ...agent };
 	}
+	// "auto" writes an import and nothing else; an import is always "auto"
+	// (a human's or agent's attach never claims to come from GitHub).
+	const imported = raw.origin !== undefined;
+	if (imported !== (base.by === "auto")) return null;
+	if (imported && !isArtifactOrigin(raw.origin)) return null;
 	const { commit, side, path, blob, mediaType, size } = raw;
 	if (typeof commit !== "string" || !OID.test(commit)) return null;
 	if (side !== "base" && side !== "head") return null;
@@ -2311,6 +2325,7 @@ function parseArtifactEvent(
 		mediaType,
 		size,
 		...agent,
+		...(imported ? { origin: raw.origin as ArtifactOrigin } : {}),
 	};
 }
 
