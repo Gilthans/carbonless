@@ -23,6 +23,7 @@ import type { UpdateNotes } from "../../shared/whatsNew.js";
 import { writeFileAtomic } from "../atomicFile.js";
 import { ConfigUnreadableError } from "../config.js";
 import { cacheDir, stateDir } from "../paths.js";
+import { tracer } from "../trace.js";
 import { BOOT_ID, type BuildInfo } from "../version.js";
 import { IdleWatch } from "./idle.js";
 import {
@@ -218,6 +219,13 @@ export interface UpdaterOptions {
 	autoTickMs?: number;
 	/** DRAIN_MS, shorter in tests. */
 	drainMs?: number;
+	/**
+	 * The clock the update's steps are timed by (default: the tracer's,
+	 * monotonic like every other server span: CAR-592), and the wall clock
+	 * the file pairs it with for the next crb (default Date.now).
+	 */
+	clock?: () => number;
+	wallClock?: () => number;
 	/**
 	 * Runs `fn` when this process exits (default: process's `exit` event):
 	 * the update's trace notes when the old crb ended (CAR-460).
@@ -901,7 +909,7 @@ export class Updater {
 			env: this.#o.env ?? process.env,
 		});
 		const display = this.#command(version);
-		const clickedMs = Date.now();
+		const clickedMs = this.#stepNow();
 		const trace: CrbTrace = {
 			from: this.#o.build.version,
 			to: version,
@@ -926,7 +934,7 @@ export class Updater {
 				trace.steps.push({
 					name: "install",
 					startMs: clickedMs,
-					endMs: Date.now(),
+					endMs: this.#stepNow(),
 					attrs: { "install.pm": install.pm, "install.exit_code": code },
 				});
 				if (code === 0) {
@@ -988,7 +996,7 @@ export class Updater {
 			trace.steps.push({
 				name: "start helper",
 				startMs: clickedMs,
-				endMs: Date.now(),
+				endMs: this.#stepNow(),
 			});
 			this.#trace = trace;
 			this.#state = "restarting";
@@ -1006,7 +1014,7 @@ export class Updater {
 	 * answer, never cut off (and sent again as a duplicate).
 	 */
 	#exitSoon(code: number): void {
-		const graceStartMs = Date.now();
+		const graceStartMs = this.#stepNow();
 		// On the pages' polls' clock (the same, but for a test's).
 		const pagesSince = this.idle.now();
 		const graceUntil = graceStartMs + (this.#o.graceMs ?? RESTART_GRACE_MS);
@@ -1014,7 +1022,7 @@ export class Updater {
 		let drainStartMs: number | null = null;
 		let inFlight = 0;
 		const exitWhenDrained = () => {
-			const now = Date.now();
+			const now = this.#stepNow();
 			if (drainStartMs === null) {
 				const behind = this.idle.pagesBehind(pagesSince);
 				if (now < graceUntil && behind > 0) {
@@ -1058,6 +1066,11 @@ export class Updater {
 		if (this.#state === "restarting") this.#step(step);
 	}
 
+	/** Now, on the steps' clock (UpdaterOptions.clock). */
+	#stepNow(): number {
+		return (this.#o.clock ?? (() => tracer().now()))();
+	}
+
 	#step(step: TimedStep): void {
 		this.#trace?.steps.push(step);
 	}
@@ -1073,6 +1086,12 @@ export class Updater {
 		if (!trace) return;
 		const file = crbTraceFile(dirname(this.#resultFile));
 		const write = () => {
+			// Its clock as of now, against the wall clock: how the next crb
+			// moves the steps onto its own (updateTrace.ts, CAR-592).
+			trace.clock = {
+				monoMs: this.#stepNow(),
+				wallMs: (this.#o.wallClock ?? Date.now)(),
+			};
 			try {
 				mkdirSync(dirname(file), { recursive: true });
 				writeTraceFile(file, `${JSON.stringify(trace)}\n`);
@@ -1081,7 +1100,7 @@ export class Updater {
 			}
 		};
 		write();
-		const exitRequestedMs = Date.now();
+		const exitRequestedMs = this.#stepNow();
 		try {
 			(this.#o.onProcessExit ?? ((fn) => process.once("exit", fn)))(() => {
 				// What Node would write after this listener anyway (cli.ts
@@ -1092,7 +1111,7 @@ export class Updater {
 				} catch {
 					// Only the next start is slower.
 				}
-				const exitMs = Date.now();
+				const exitMs = this.#stepNow();
 				trace.steps.push({
 					name: "shutdown",
 					startMs: exitRequestedMs,

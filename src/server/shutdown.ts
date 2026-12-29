@@ -17,7 +17,7 @@ export interface ShutdownStep {
 	capMs: number;
 }
 
-/** One step as it went: wall-clock times (the update's trace), and how. */
+/** One step as it went: its times (the update's trace), and how. */
 export interface ShutdownTiming {
 	name: string;
 	startMs: number;
@@ -36,7 +36,7 @@ export interface ShutdownOptions {
 	onStep?: (timing: ShutdownTiming) => void;
 	/** Resolves after `ms` (tests hold it); default an unref'd timer. */
 	after?: (ms: number) => Promise<void>;
-	/** The wall clock the timings read (default Date.now). */
+	/** The clock the timings read (default the tracer's, as every span: CAR-592). */
 	now?: () => number;
 }
 
@@ -55,7 +55,7 @@ export async function runShutdown(
 	const traced = opts.tracer ?? tracer();
 	const log = opts.log ?? (() => {});
 	const after = opts.after ?? realAfter;
-	const now = opts.now ?? Date.now;
+	const now = opts.now ?? (() => tracer().now());
 	const root = traced.start("crb serve: shutdown", { steps: steps.length });
 	const timings: ShutdownTiming[] = [];
 	for (const step of steps) {
