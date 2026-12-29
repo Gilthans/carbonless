@@ -16,12 +16,15 @@ import { foldChapters } from "../chapters/fold.js";
 import { ChaptersStore, chaptersRef } from "../chapters/store.js";
 import { foldGlossary, GlossaryStore, glossaryRef } from "../glossary/store.js";
 import { onSpawn } from "../spawnWatch.js";
+import { foldTriage } from "../triage/fold.js";
+import { TriageStore, triageRef } from "../triage/store.js";
 import { compactReview, RECOMPACT_AFTER } from "./compact.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,
 	newEvent,
 	parseEventLines,
+	type TriageEvent,
 } from "./events.js";
 import {
 	foldProgress as foldByLine,
@@ -264,6 +267,21 @@ async function seedReview(marks: number): Promise<string> {
 			) as ChaptersEvent,
 		],
 	}));
+	// A chosen path, twice, in the triage ref.
+	const triage = new TriageStore(store, id, "dan");
+	for (const path of ["quick", "send-back"]) {
+		await triage.append(() => ({
+			summary: "path",
+			events: [
+				newEvent(
+					"triage-path",
+					"dan",
+					{ head: "1".repeat(40), path } as never,
+					"human",
+				) as unknown as TriageEvent,
+			],
+		}));
+	}
 	// Patch set pins: refs to PR commits, never event refs.
 	const pinned = await store.commitMessage(null, "a PR commit\n", "dan");
 	git("update-ref", `refs/crb/reviews/${id}/reviewers/dan/patchsets/1`, pinned);
@@ -286,6 +304,7 @@ async function readAll(id: string) {
 			await fresh.readEvents(chaptersRef(id, "dan")),
 			(await progress("dan")).patchsets,
 		),
+		triage: foldTriage(await fresh.readEvents(triageRef(id, "dan"))),
 		// Thread moves and their undos, as the page reads them.
 		moves: await new AgentThreadStore(fresh, id, "dan").moves(),
 		reviews: await listReviews(repo),
@@ -314,6 +333,7 @@ const eventRefs = (id: string) => [
 	agentThreadsRef(id, "dan"),
 	glossaryRef(id, "dan"),
 	chaptersRef(id, "dan"),
+	triageRef(id, "dan"),
 ];
 
 describe("compactReview", () => {
@@ -332,6 +352,7 @@ describe("compactReview", () => {
 		expect(before.dan.patchsets).toHaveLength(2);
 		expect(before.threads[0]?.messages).toHaveLength(3);
 		expect(before.glossary.map((e) => e.term)).toEqual(["Role", "Shard"]);
+		expect(before.triage.path?.path).toBe("send-back");
 		expect(before.chapters.get(REV1)?.split?.chapters[0]?.title).toBe(
 			"The one",
 		);

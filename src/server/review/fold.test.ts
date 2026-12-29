@@ -1520,6 +1520,44 @@ describe("lines-carried (CAR-195)", () => {
 	});
 });
 
+describe("triage events in the progress ref (CAR-604)", () => {
+	it("drops triage events before comparing ids", () => {
+		const raw = (type: string, ts: number, extra: object) => ({
+			v: 1,
+			id: "01jf00000000000000000000aa",
+			ts,
+			by: "human",
+			actor: "dan",
+			type,
+			...extra,
+		});
+		const started = raw("patchset-started", 10, {
+			patchset: 1,
+			revision: REV,
+			mergeBase: "1".repeat(40),
+			head: "1".repeat(40),
+		});
+		// A triage-path with the patch set's id, sorting before it.
+		const forged = raw("triage-path", 5, {
+			head: "1".repeat(40),
+			path: "quick",
+		});
+		const read = (list: object[]): CrbEvent[] =>
+			parseEventLines(
+				`s\n\n${list.map((e) => JSON.stringify(e)).join("\n")}\n`,
+			);
+		expect(read([forged]).map((e) => e.type)).toEqual(["triage-path"]);
+		const alone = foldProgress(read([started]));
+		expect(alone.patchsets).toHaveLength(1);
+		for (const order of [
+			[forged, started],
+			[started, forged],
+		]) {
+			expect(foldProgress(read(order))).toEqual(alone);
+		}
+	});
+});
+
 describe("chapters events in the progress ref (CAR-536)", () => {
 	// A chapters event is no progress: forged into the progress ref with a
 	// real event's id, it must not take that event's place in the fold's
