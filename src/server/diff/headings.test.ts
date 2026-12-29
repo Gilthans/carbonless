@@ -15,6 +15,7 @@ import {
 	buildAllHeadings,
 	decodeHeading,
 	type GitHunkHeading,
+	headingsOn,
 	parseHeadings,
 	withHeadings,
 } from "./headings.js";
@@ -332,6 +333,32 @@ describe("withHeadings", () => {
 				"utf8",
 			)[0]?.heading,
 		).toBe(evil);
+	});
+});
+
+describe("headingsOn the new side (the since view's, CAR-559)", () => {
+	const hunk = (oldStart: number, newStart: number, newCount = 4) => ({
+		oldStart,
+		oldCount: 4,
+		newStart,
+		newCount,
+		lines: [],
+	});
+	const byNew = new Map([[12, "def labour(self):"]]);
+
+	it("takes the heading starting on the same NEW line, whatever the old start", () => {
+		expect(headingsOn([hunk(5, 12)], byNew, "new")[0]?.heading).toBe(
+			"def labour(self):",
+		);
+		expect(headingsOn([hunk(12, 5)], byNew, "new")[0]).not.toHaveProperty(
+			"heading",
+		);
+	});
+
+	it("an empty new side (a deleted file) has none", () => {
+		expect(headingsOn([hunk(5, 12, 0)], byNew, "new")[0]).not.toHaveProperty(
+			"heading",
+		);
 	});
 });
 
