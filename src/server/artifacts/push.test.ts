@@ -911,6 +911,23 @@ describe("pushing review artifacts to the PR's GitHub artifacts (CAR-613)", () =
 			second.stop();
 		});
 
+		it("turned off elsewhere while a retry waits: nothing is pending after it", async () => {
+			const { push, store, timers, fire, stop } = await pushWith();
+			await synced(store, "one\n");
+			editScenario((s) => {
+				s.failNext = { op: "artifact-push", status: 502 };
+			});
+			await push.start();
+			await push.idle();
+			expect(push.pending).toBe(true);
+			// Another machine of the reviewer's: the link alone changes.
+			await store.setSync("notes.md", false, "notes.md");
+			await fire();
+			expect(timers).toHaveLength(0);
+			expect(push.pending).toBe(false);
+			stop();
+		});
+
 		it("a 404 schedules nothing; turning off cancels a retry", async () => {
 			const { push, store, timers, stop } = await pushWith();
 			await synced(store, "one\n");

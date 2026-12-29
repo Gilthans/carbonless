@@ -338,6 +338,9 @@ export class GithubArtifactPull {
 	#skipped: GithubSkipped[] = [];
 	#removed = new Set<number>();
 	#etag: string | null = null;
+	/** The ETag of the last list GitHub answered, kept or not (`changes`). */
+	#listed: string | null = null;
+	#changes = 0;
 	/** Per artifact number: the `updated_at` fully dealt with this session. */
 	#settled = new Map<number, string>();
 	#running: Promise<void> | null = null;
@@ -360,6 +363,16 @@ export class GithubArtifactPull {
 			url: url ? url.replace(/\/+$/, "") : null,
 			skipped: this.#skipped,
 		};
+	}
+
+	/**
+	 * How many times GitHub's list has read changed this session, whoever
+	 * asked for the pull: an answer (not a 304) with another ETag than the
+	 * last one's. A list asked again in full for an artifact that couldn't
+	 * be read is not a change.
+	 */
+	get changes(): number {
+		return this.#changes;
 	}
 
 	/** The numbers of imported artifacts GitHub no longer lists. */
@@ -438,6 +451,8 @@ export class GithubArtifactPull {
 			return;
 		}
 		this.#quietUntil = 0;
+		if (!list.etag || list.etag !== this.#listed) this.#changes++;
+		this.#listed = list.etag;
 		const imported = await this.#import(list);
 		// With no next page the list is whole: what it lacks was deleted.
 		if (!list.more) {

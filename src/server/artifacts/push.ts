@@ -332,13 +332,26 @@ export class GithubArtifactPush {
 
 	/**
 	 * Checks every synced path once this session (the first read of the
-	 * artifacts): a restart finds where each stands, and pushes a version
-	 * a server that stopped never sent.
+	 * artifacts, or the first background tick): a restart finds where each
+	 * stands, and pushes a version a server that stopped never sent. True
+	 * when this call was that check.
 	 */
-	async start(): Promise<void> {
-		if (this.#checked || this.io.signal.aborted) return;
+	async start(): Promise<boolean> {
+		if (this.#checked || this.io.signal.aborted) return false;
 		this.#checked = true;
 		await this.check();
+		return true;
+	}
+
+	/**
+	 * Whether a push or check is waiting or under way, or a failed one waits
+	 * to be tried again (CAR-617: the session is held open for it). A failure
+	 * that isn't retried (no write access, refused) is not.
+	 */
+	get pending(): boolean {
+		return (
+			this.#running !== null || this.#dirty.size > 0 || this.#retry.size > 0
+		);
 	}
 
 	/**
@@ -440,6 +453,8 @@ export class GithubArtifactPush {
 			// Changed again while it ran: the next round says.
 			if (this.#dirty.has(path)) continue;
 			if (!outcome) {
+				// Turned off elsewhere: no retry of it waits any more.
+				this.#cancelRetry(path);
 				this.#status.delete(path);
 				continue;
 			}

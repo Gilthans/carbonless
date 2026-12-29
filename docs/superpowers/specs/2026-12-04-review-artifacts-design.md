@@ -182,7 +182,8 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   refresh cycle: the first read of the artifacts view starts a pull in the
   background, the head check (every 5 minutes and when the page regains
   focus) and Refresh read again (Refresh at once, the others at most every
-  30 s). No new server (principle 4); reads only.
+  30 s). With no page looking, the background sync (step 3, below) pulls
+  every minute. No new server (principle 4); reads only.
 - **API.** `gh api repos/{o}/{r}/pulls/{n}/artifacts?commit_oid=all&per_page=100`
   with `X-GitHub-Api-Version: 2026-03-10`, then one
   `…/artifacts/{number}` for each artifact that is new or whose `updated_at`
@@ -260,8 +261,10 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   has said so. An error is its own quiet icon; a version or artifact left
   out is a row with its reason.
 - **Left to later steps.** Pushing a local version to GitHub and the sync
-  switch (step 2, below), the background loop for reviews not on screen, images (artifact bodies are
-  text; images are user-assets on GitHub), versions beyond the newest ten, placing a version on a commit the clone fetches later (it stays on the head it was first seen on).
+  switch (step 2, below), the background loop for reviews not on screen
+  (step 3, below), images (artifact bodies are text; images are user-assets
+  on GitHub), versions beyond the newest ten, placing a version on a commit
+  the clone fetches later (it stays on the head it was first seen on).
 
 ## GitHub artifacts (push)
 
@@ -369,7 +372,8 @@ read again: a toggle off while a push reads GitHub stops it. One push runs
 per review at a time; paths changed meanwhile push once after it, their
 newest version only (versions saved in quick succession may never reach
 GitHub: its history is not a copy of ours). Each session checks its synced
-paths once (the first read of the artifacts) and on Refresh. Two crb servers
+paths once (the first read of the artifacts, or the first background tick),
+on Refresh, and when a tick finds GitHub's list changed. Two crb servers
 of the same reviewer converge, with a window narrowed, not closed: two that
 both hold the same new version and both read GitHub before either writes
 both post it (GitHub has no conditional write). And two paths turned on at
@@ -422,6 +426,61 @@ pull of GitHub's artifacts every 30 s (the pull's own minimum gap).
 **Storage.** The `artifact-sync` and `artifact-linked` events in the
 reviewer's artifacts ref (`docs/review-data-storage.md`, "Sync links", with
 the measured size: +1 KiB packed for a typical review, no new ref).
+
+## GitHub artifacts (background sync)
+
+CAR-617, step 3 of the two-way sync (CAR-560): both directions go on while
+no page is looking. The owner (2026-12-16): "let's aim to go directly for two
+way sync (that would ideally happen in the background)".
+
+**When the sync runs.** `crb serve` ticks every minute
+(`src/server/artifacts/tick.ts`), one tick for the whole server, over the
+reviews it has open: those a page, `crb <pr>` or a joined agent used in the
+last 30 minutes, and those held for a push (below). For each
+(`Session.syncArtifacts`):
+
+- **Pull.** As a page's read starts it: the list with its ETag (a 304 costs
+  no rate limit and nothing else happens), at least 30 s apart, quiet for
+  10 minutes when unavailable.
+- **Push.** The synced paths are checked once per session, and again when
+  GitHub's list has changed (an answer with another ETag than the last,
+  whoever asked for it), never on every tick: a check is a GET per synced
+  side. A list asked again only for an artifact that couldn't be read is
+  not a change.
+
+A tick is no use of a review (it never keeps an idle one open), opens and
+reopens none, reads no PR facts and fetches nothing. It skips a PR that
+isn't open (GitHub's state as the session last read it; its pushes and
+retries behave as with a page) and a session that writes no artifacts (as of
+a cutoff, as `--viewer` someone else, a review a Reset replaced). It never
+overlaps itself, one review's failure stops no other's, and it stops with
+`crb serve`; a session's close waits for its pull and push to end. It is off
+under the test harness, as maintenance is. Cost follows the open reviews,
+never the stored ones (principle 3): one `gh` call a minute each while
+nothing changes. It writes to GitHub only what a sync turned on already
+sends: never an agent's version, never a path that is off.
+
+**An unfinished push holds its review open.** While a push (or a check) is
+under way, or a failed one waits to retry, the session is kept past the 30
+idle minutes, up to 24 hours after its last use, and closed at the next
+sweep once the push has ended. A failure that isn't retried (no write
+access, refused) holds nothing. The whole session is held, the simplest
+shape: its memory is an open review's; its `cat-file` process and a spawned
+agent end on their own idle times.
+
+**Known limits.**
+
+- A closed review syncs when next opened: nothing reopens it, and a server
+  start opens none.
+- A push waiting at a server restart (an update's too), or still failing 24
+  hours after the review's last use, is sent when the review is next opened
+  and its artifacts read.
+- The PR's state is the one the session last read: a PR merged after its
+  page closed is ticked until the review closes.
+- A list that changes on GitHub checks every synced path, crb's own push
+  included.
+- An artifact that keeps failing to read is asked for on every tick (one
+  list and one GET a minute) while the review is open.
 
 Release note (new): Review artifacts. Attach screenshots, metrics and reports
 to any commit, shown first in Files changed.

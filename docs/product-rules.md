@@ -755,7 +755,11 @@ again only on a new version or a toggle; a 408, 5xx, the rate limit or a 403
 on a read is tried again later with a backoff, after reading back what
 landed, so a retry never posts a version twice (two servers of the reviewer
 pushing the same new version at once still can: narrowed, not closed, as
-GitHub has no conditional write). Artifacts
+GitHub has no conditional write). Those pushes and retries go on with no
+page (CAR-617): `crb serve` checks the open reviews' synced artifacts on
+its own, and keeps a review with an unfinished push open for up to 24 hours
+after its last use. A closed review is never reopened for it: what it still
+owes is sent when it is next opened. Artifacts
 imported from GitHub show it on and locked ("Artifacts coming from github
 are always on and can't be turned off").
 A new thread shows Posted as soon as GitHub takes the comment, from
