@@ -15,6 +15,7 @@ const PHASES = [
 	"setup.first_load",
 	"setup.other",
 	"body",
+	"teardown.settle_writes",
 	"teardown.crb_reset",
 	"teardown.crb_stop",
 	"teardown.other",
