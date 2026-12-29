@@ -172,6 +172,21 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"REST PR artifact write (CAR-613)",
+		[
+			"api",
+			"-X",
+			"PUT",
+			`repos/${REPO}/pulls/7/artifacts/perf%20-%20report.md`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+			"--input",
+			"-",
+		],
+		[REPO],
+	],
+	[
 		"REST new thread",
 		["api", "-X", "POST", `repos/${REPO}/pulls/7/comments`, "--input", "-"],
 		[REPO],

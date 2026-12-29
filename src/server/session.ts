@@ -5,10 +5,12 @@ import {
 	type AgentViewTarget,
 	agentCommentOf,
 } from "../shared/agent.js";
-import type {
-	ArtifactsResponse,
-	ArtifactVersion,
-	GithubArtifactsState,
+import {
+	type ArtifactsResponse,
+	type ArtifactVersion,
+	type GithubArtifactsState,
+	githubArtifactName,
+	isArtifactPath,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
@@ -80,7 +82,7 @@ import {
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
-import { GithubArtifactPull } from "./artifacts/github.js";
+import { fetchArtifactList, GithubArtifactPull } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -88,6 +90,12 @@ import {
 	foldArtifactMarks,
 	withCarries,
 } from "./artifacts/marks.js";
+import {
+	AGENT_ONLY,
+	GithubArtifactPush,
+	newestOwn,
+	syncStates,
+} from "./artifacts/push.js";
 import {
 	type ResolvedArtifacts,
 	resolveArtifacts,
@@ -101,7 +109,13 @@ import {
 	artifactSide,
 	gitArtifactIo,
 } from "./artifacts/snapshot.js";
-import { type ArtifactAuthor, ArtifactStore } from "./artifacts/store.js";
+import {
+	type ArtifactAuthor,
+	ArtifactLimitError,
+	type ArtifactLinks,
+	ArtifactStore,
+} from "./artifacts/store.js";
+import { syncHash } from "./artifacts/syncHash.js";
 import {
 	type HandoffDeps,
 	type KeepDeps,
@@ -4691,6 +4705,11 @@ export class Session {
 		// review's refresh cycle: this read answers with what is imported,
 		// and says whether a read is under way (the page asks again).
 		this.#githubPull()?.start();
+		// The synced ones are checked against GitHub once per session
+		// (CAR-613): each reads "pushing" until GitHub has said.
+		this.#githubPusher()
+			?.start()
+			.catch(() => {});
 		// GitHub's state before the files: a pull that ends between the two
 		// then reads as busy (the page asks again), never as done with files
 		// that were read before its import.
@@ -4715,20 +4734,142 @@ export class Session {
 		);
 	}
 
-	#artifactsResponse(
+	async #artifactsResponse(
 		view: ArtifactsState["view"],
 		github: GithubArtifactsState,
-	): ArtifactsResponse {
+	): Promise<ArtifactsResponse> {
+		const push = this.#githubPusher();
+		const sync =
+			push && this.#artifactStore
+				? syncStates(
+						view.files,
+						this.viewer,
+						await this.#artifactStore.links(),
+						push,
+					)
+				: [];
 		return {
 			...view,
 			attacher: this.viewer,
 			shared: false,
 			writable: this.#artifactStore !== null,
 			github,
+			sync,
 		};
 	}
 
 	#githubArtifacts: GithubArtifactPull | null = null;
+	#githubPush: GithubArtifactPush | null = null;
+
+	/**
+	 * The viewer's artifacts on the PR now (CAR-613), every page; none when
+	 * GitHub can't say (offline, no access): the imports then are what is
+	 * known.
+	 */
+	async #githubArtifactsOfViewer(): Promise<{ name: string; body: string }[]> {
+		const out: { name: string; body: string }[] = [];
+		try {
+			for (let page = 1; page <= 20; page++) {
+				const list = await fetchArtifactList(this.#ref(), {
+					signal: this.#stop.signal,
+					page,
+				});
+				if (list.kind !== "ok") break;
+				for (const a of list.artifacts) {
+					if (slugify(a.creator) === this.viewer) {
+						out.push({ name: a.name, body: a.body });
+					}
+				}
+				if (!list.more) break;
+			}
+		} catch {
+			// Not known: the imports say what they can.
+		}
+		return out;
+	}
+
+	/**
+	 * The review's pushes to GitHub's PR artifacts (CAR-613): none where
+	 * the session writes no artifacts (as of a cutoff, as someone else).
+	 */
+	#githubPusher(): GithubArtifactPush | null {
+		const store = this.#artifactStore;
+		if (!store) return null;
+		this.#githubPush ??= new GithubArtifactPush({
+			ref: this.#ref(),
+			store,
+			viewer: this.viewer,
+			head: () => this.#snapshot.head,
+			blob: (oid) => this.#artifactIoOf().read(oid),
+			signal: this.#stop.signal,
+		});
+		return this.#githubPush;
+	}
+
+	/**
+	 * Turns the sync of the viewer's artifact `path` with the PR's GitHub
+	 * artifacts on or off (CAR-613): the reviewer's explicit action (the
+	 * toggle, after its confirm). On, its versions are pushed from now on,
+	 * the first at once; off, nothing more is pushed and GitHub's copy
+	 * stays. Only Markdown, only a path the viewer has versions of, and a
+	 * name GitHub takes (ArtifactLimitError otherwise, said on the toggle).
+	 */
+	async setArtifactSync(path: string, on: boolean): Promise<ArtifactsResponse> {
+		const store = this.#artifactStore;
+		const push = this.#githubPusher();
+		if (!store || !push) throw new NoArtifactsError();
+		if (!isArtifactPath(path)) {
+			throw new ArtifactLimitError(`Unsafe artifact path: ${path}`);
+		}
+		const links = await store.links();
+		const was = links.paths.get(path);
+		if (on) {
+			const versions = await store.read();
+			const { head, base } = newestOwn(versions, path, this.viewer);
+			const newest = head ?? base;
+			if (!newest) {
+				const any = versions.some(
+					(v) => v.path === path && !v.origin && v.reviewer === this.viewer,
+				);
+				throw new ArtifactLimitError(
+					any ? AGENT_ONLY : `No artifact at ${path}`,
+				);
+			}
+			if (newest.mediaType !== "text/markdown") {
+				throw new ArtifactLimitError("Only Markdown syncs to GitHub");
+			}
+			let name = was?.name;
+			if (!name) {
+				// Names taken: other links', and the viewer's own on GitHub
+				// (imported, and listed there now: one not imported yet), so
+				// a push never adds to an artifact made by hand.
+				const taken = new Set(links.names);
+				for (const v of versions) {
+					if (v.origin && slugify(v.origin.creator) === this.viewer) {
+						taken.add(v.origin.name);
+					}
+				}
+				// One with this path's own text is ours (another machine of the
+				// reviewer's pushed it): adopted, not avoided.
+				const mine = await this.#ownSyncHashes(
+					{ paths: new Map([[path, { on: true, name: "" }]]) },
+					versions,
+				);
+				for (const a of await this.#githubArtifactsOfViewer()) {
+					if (!mine.has(syncHash(a.body))) taken.add(a.name);
+				}
+				const made = githubArtifactName(path, taken);
+				if ("refused" in made) throw new ArtifactLimitError(made.refused);
+				name = made.name;
+			}
+			await store.setSync(path, true, name);
+			push.changed(path);
+		} else if (was) {
+			await store.setSync(path, false, was.name);
+			push.forget(path);
+		}
+		return this.artifacts();
+	}
 
 	/**
 	 * The review's pull of GitHub's PR artifacts (CAR-575): none where the
@@ -4747,13 +4888,62 @@ export class Session {
 				),
 			prUrl: () => this.#meta.url,
 			signal: this.#stop.signal,
+			viewer: this.viewer,
+			// What the viewer's toggles push is theirs, never imported (CAR-613).
+			own: async () => {
+				const store = this.#artifactStore;
+				if (!store) {
+					return { names: new Set(), numbers: new Set(), hashes: new Set() };
+				}
+				const links = await store.links();
+				return {
+					names: links.names,
+					numbers: new Set(links.numbers.values()),
+					hashes: await this.#ownSyncHashes(links, await store.read()),
+				};
+			},
 		});
 		return this.#githubArtifacts;
 	}
 
+	/** Per blob: its text's syncHash (blobs never change). */
+	#syncHashes = new Map<string, Promise<string>>();
+
+	#syncHashOf(oid: string): Promise<string> {
+		let hash = this.#syncHashes.get(oid);
+		if (!hash) {
+			hash = this.#artifactIoOf()
+				.read(oid)
+				.then((bytes) => syncHash(new TextDecoder().decode(bytes)));
+			// A failed read is tried again next time.
+			hash.catch(() => this.#syncHashes.delete(oid));
+			this.#syncHashes.set(oid, hash);
+		}
+		return hash;
+	}
+
+	/**
+	 * The texts (syncHash) of the viewer's own versions of the paths they
+	 * synced (CAR-613): GitHub's versions of their linked artifacts with
+	 * one of these are their own pushes.
+	 */
+	async #ownSyncHashes(
+		links: Pick<ArtifactLinks, "paths">,
+		versions: readonly ArtifactVersion[],
+	): Promise<Set<string>> {
+		const out = new Set<string>();
+		for (const v of versions) {
+			if (v.origin || v.reviewer !== this.viewer) continue;
+			if (!links.paths.has(v.path)) continue;
+			out.add(await this.#syncHashOf(v.blob));
+		}
+		return out;
+	}
+
 	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
-	githubArtifactsIdle(): Promise<void> {
-		return this.#githubArtifacts?.idle() ?? Promise.resolve();
+	async githubArtifactsIdle(): Promise<void> {
+		await (this.#githubArtifacts?.idle() ?? Promise.resolve());
+		await (this.#githubPush?.idle() ?? Promise.resolve());
 	}
 
 	/**
@@ -4820,7 +5010,7 @@ export class Session {
 	): Promise<ArtifactVersion> {
 		if (!this.#artifactStore) throw new NoArtifactsError();
 		const { commit, side, ...rest } = input;
-		return this.#artifactStore.attach(
+		const version = await this.#artifactStore.attach(
 			{
 				...rest,
 				side,
@@ -4828,6 +5018,14 @@ export class Session {
 			},
 			by,
 		);
+		// A new version of a synced path goes to GitHub on its own (CAR-613),
+		// the reviewer's only: an agent's waits for theirs (AI text goes
+		// public only on a click).
+		if (version.attacher === "human") {
+			const link = (await this.#artifactStore.links()).paths.get(version.path);
+			if (link?.on) this.#githubPusher()?.changed(version.path, "version");
+		}
+		return version;
 	}
 
 	#artifactIo: ArtifactIo | null = null;
@@ -5033,12 +5231,39 @@ export class Session {
 		// link; it is not shown. (Their own pull shows the same artifacts
 		// to them.)
 		const gone = this.#githubArtifacts?.removed;
+		// The viewer's own synced artifacts on GitHub (CAR-613) are their
+		// files' GitHub side: an import of one made before the link was
+		// known here (another machine of theirs pushed it) whose text is one
+		// of the viewer's own versions is that same text twice, and is not
+		// shown beside the file it came from. Any other text there (an edit
+		// on GitHub) is shown, as any import.
+		const mine = slugs.indexOf(this.viewer);
+		const hidden = new Set<string>();
+		if (mine >= 0) {
+			const links = await new ArtifactStore(
+				refs,
+				this.reviewId,
+				this.viewer,
+			).links();
+			const linkedNumbers = new Set(links.numbers.values());
+			const synced = (o: NonNullable<ArtifactVersion["origin"]>) =>
+				linkedNumbers.has(o.number) ||
+				(slugify(o.creator) === this.viewer && links.names.has(o.name));
+			const versions = all[mine] ?? [];
+			const candidates = versions.filter((v) => v.origin && synced(v.origin));
+			if (candidates.length > 0) {
+				const own = await this.#ownSyncHashes(links, versions);
+				for (const v of candidates) {
+					if (own.has(await this.#syncHashOf(v.blob))) hidden.add(v.id);
+				}
+			}
+		}
 		const out: ArtifactVersion[] = [];
 		slugs.forEach((slug, i) => {
 			for (const v of all[i] ?? []) {
 				if (!v.origin) {
 					out.push(v);
-				} else if (slug === this.viewer) {
+				} else if (slug === this.viewer && !hidden.has(v.id)) {
 					// Gone from GitHub: ours stays, marked.
 					out.push(
 						gone?.has(v.origin.number)
@@ -5118,6 +5343,8 @@ export class Session {
 		// snapshot has moved, so a version with no commit lands on the new head.
 		const settled = () => this.#githubArtifacts?.start(true);
 		moved.then(settled, settled);
+		// And where each synced artifact stands there (CAR-613).
+		this.#githubPush?.check().catch(() => {});
 		return join(moved);
 	}
 
