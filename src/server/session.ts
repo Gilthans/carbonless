@@ -3918,9 +3918,11 @@ export class Session {
 	/** The last merge answer GitHub gave (not an error), for mergeHintFor. */
 	#lastMerge: MergeFacts | null = null;
 
-	/** Keeps `facts` as the last merge answer (not an error) for mergeHintFor. */
+	/** Keeps `facts` as the last merge answer (not an error, not computing) for mergeHintFor. */
 	rememberMerge(facts: MergeFacts): MergeFacts {
-		if (!facts.error) this.#lastMerge = facts;
+		// Not an error, nor GitHub still computing (no block, though it
+		// hasn't decided): the earlier answer, or the guess, stays.
+		if (!facts.error && !facts.computing) this.#lastMerge = facts;
 		return facts;
 	}
 

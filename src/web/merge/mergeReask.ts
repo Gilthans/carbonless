@@ -48,6 +48,7 @@ export function useMergeReask(
 	const failedEarly = mergeFailedEarly(merge, sessionFirstAt.current);
 	const refetch = merge.refetch;
 	useEffect(() => {
-		if (failedEarly) void refetch();
+		// Joins an ask already out (a page opening asks too).
+		if (failedEarly) void refetch({ cancelRefetch: false });
 	}, [failedEarly, refetch]);
 }

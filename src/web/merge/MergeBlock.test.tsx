@@ -141,7 +141,7 @@ function setup(opts: {
 			</QueryClientProvider>
 		</StrictMode>,
 	);
-	return { calls, client };
+	return { calls, client, router };
 }
 
 afterEach(() => {
@@ -287,6 +287,55 @@ describe("MergeBlock's frame while the merge read is out (CAR-594)", () => {
 			});
 		});
 		await waitFor(() => expect(frame()).toBeNull());
+	});
+
+	it("a computing answer, then asks that fail over HTTP: the frame goes, never spinning for good", async () => {
+		let fail = false;
+		const { client } = setup({
+			path: R,
+			snapshotHead: B,
+			merge: async () =>
+				fail
+					? new Response("{}", { status: 502 })
+					: json(facts({ offer: null, computing: true })),
+			hint: { offer: "merge", yours: true },
+		});
+		expect(await screen.findByTestId("merge-block-loading")).toBeVisible();
+		fail = true;
+		act(() => {
+			void client.refetchQueries({ queryKey: ["merge"] });
+		});
+		await waitFor(() =>
+			expect(client.getQueryState(["merge"])?.status).toBe("error"),
+		);
+		await waitFor(() => expect(frame()).toBeNull());
+	});
+
+	it("a page opened after a failed read asks it again, once; the failure's own page doesn't keep asking", async () => {
+		let fail = true;
+		const { calls, client, router } = setup({
+			path: R,
+			snapshotHead: B,
+			merge: async () =>
+				fail ? new Response("{}", { status: 502 }) : json(facts()),
+		});
+		await waitFor(() =>
+			expect(client.getQueryState(["session"])?.status).toBe("success"),
+		);
+		await waitFor(() =>
+			expect(client.getQueryState(["merge"])?.status).toBe("error"),
+		);
+		const asks = () => calls.filter((u) => u === "/api/merge").length;
+		const before = asks();
+		fail = false;
+		await act(() =>
+			router.navigate({
+				to: "/r/$id/files",
+				params: { id: "01testreview0000000000000a" },
+			}),
+		);
+		expect(await screen.findByTestId("merge-button")).toBeVisible();
+		expect(asks()).toBe(before + 1);
 	});
 
 	it("an answer of no block drops the place", async () => {

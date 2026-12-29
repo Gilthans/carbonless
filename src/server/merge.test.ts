@@ -543,6 +543,27 @@ describe("merging through the session (fake gh)", () => {
 		);
 	});
 
+	it("an answer that says GitHub is still computing isn't kept as the hint: the earlier one, or the guess, stays (CAR-594)", async () => {
+		const overview = await session.overview();
+		const computing = {
+			...(await session.mergeFacts()),
+			offer: null,
+			computing: true,
+		};
+		// The earlier answer stays.
+		session.rememberMerge(computing);
+		expect(session.mergeHintFor(overview).mergeHint?.offer).toBe("merge");
+		// With none before it, the guess.
+		const fresh = await Session.open(pr.arg, process.cwd());
+		fresh.rememberMerge(computing);
+		expect(fresh.mergeHintFor(overview)).toEqual({
+			mergeHint: { offer: null, yours: false },
+		});
+		fresh.rememberMerge({ ...computing, computing: false, offer: "merge" });
+		expect(fresh.mergeHintFor(overview).mergeHint?.offer).toBe("merge");
+		await fresh.close();
+	});
+
 	it("an answer that couldn't read GitHub isn't kept as the hint (CAR-594)", async () => {
 		await session.mergeFacts();
 		session.rememberMerge({

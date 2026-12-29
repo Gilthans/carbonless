@@ -86,6 +86,7 @@ export function MergeBlock(props: {
 }) {
 	const shown = useMergeShown();
 	const slot = useMergeSlot(props.page);
+	useMergeAskOnOpen();
 	if (!shown || !mergeBlockOn(props.page, shown.facts.yours)) {
 		return slot ? (
 			<div className={props.className}>
@@ -165,11 +166,14 @@ function useMergeSlot(page: MergePage): boolean {
 	const merge = useQuery(mergeQuery);
 	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
 	if (page === "verdict") return false;
+	// The last ask failed: nothing (an older "computing" answer never
+	// holds the frame through failed asks again).
+	if (merge.isError) return false;
 	const facts = merge.data;
 	if (facts) {
 		if (facts.offer !== null) return mergeBlockOn(page, facts.yours);
 		if (!mergeStillComputing(facts)) return false;
-	} else if (merge.isError || merge.errorUpdateCount > 0) {
+	} else if (merge.errorUpdateCount > 0) {
 		return false;
 	}
 	const hint = overview?.mergeHint;
@@ -178,6 +182,25 @@ function useMergeSlot(page: MergePage): boolean {
 		hint?.offer != null &&
 		mergeBlockOn(page, hint.yours)
 	);
+}
+
+/**
+ * A page with the block, opened once the session is in, asks a failed
+ * merge read again, as every page that mounts did before CAR-594
+ * (mergeQuery's retryOnMount is off: before the session's answer, the
+ * re-ask is useMergeReask's alone, once). Joins a read already out.
+ */
+function useMergeAskOnOpen() {
+	const merge = useQuery(mergeQuery);
+	const sessionIn = useQuery({ ...sessionQuery, enabled: false }).isSuccess;
+	const done = useRef(false);
+	const failed = merge.isError;
+	const refetch = merge.refetch;
+	useEffect(() => {
+		if (done.current || !sessionIn) return;
+		done.current = true;
+		if (failed) void refetch({ cancelRefetch: false });
+	}, [sessionIn, failed, refetch]);
 }
 
 /** The block's frame while its read is out: its one row, to the pixel. */
