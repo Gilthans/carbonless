@@ -54,8 +54,8 @@ import type {
 	Snapshot,
 } from "../../shared/types.js";
 import { matchDisplayHunk, whitespaceLines } from "../../shared/whitespace.js";
-import { buildAllClusters } from "../diff/clusters.js";
-import { listChangedFiles } from "../diff/files.js";
+import { comparisonClusters } from "../diff/clusters.js";
+import { diffComparison } from "../diff/files.js";
 import { headingsOn } from "../diff/headings.js";
 import { buildDisplayHunks, contextLines, inDiffHunks } from "../diff/hunks.js";
 import { within } from "../diff/snapshot.js";
@@ -347,16 +347,10 @@ export async function diffMap(
 	const map = new Map<string, DiffEntry>();
 	if (old === fresh || paths.size === 0) return map;
 	const pathspec = [...paths].map(literal);
-	const changed = await listChangedFiles(repo, old, fresh, pathspec);
+	const comparison = await diffComparison(repo, old, fresh, pathspec);
+	const changed = comparison.files;
 	if (changed.length === 0) return map;
-	const clusters = await buildAllClusters(
-		repo,
-		old,
-		fresh,
-		changed,
-		[],
-		pathspec,
-	);
+	const clusters = comparisonClusters(comparison);
 	changed.forEach((f, i) => {
 		map.set(f.path, {
 			...(f.oldPath === undefined ? {} : { oldPath: f.oldPath }),

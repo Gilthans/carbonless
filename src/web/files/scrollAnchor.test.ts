@@ -271,3 +271,80 @@ describe("captureAnchor / restoreAnchor", () => {
 		expect(scrollBy).not.toHaveBeenCalled();
 	});
 });
+
+describe("by card (data-card, as the page draws its sections)", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	/** Sections of one file, each a card with the same row numbers. */
+	function cardsPage(cards: string[]) {
+		const root = document.createElement("div");
+		for (const card of cards) {
+			const section = document.createElement("section");
+			section.setAttribute("data-card", card);
+			section.setAttribute("data-file-index", "3");
+			section.innerHTML = `<header></header><table><tbody>
+				<tr data-testid="diff-line" data-old-no="5" data-new-no="5"></tr>
+			</tbody></table>`;
+			root.append(section);
+		}
+		return root;
+	}
+	const sectionOf = (root: Element, card: string) =>
+		[...root.querySelectorAll("section")].find(
+			(s) => s.getAttribute("data-card") === card,
+		) as Element;
+	const rowOf = (root: Element, card: string) =>
+		sectionOf(root, card).querySelector("tr") as Element;
+
+	it("two cards of one file: each row's selectors find its own card's row only", () => {
+		const root = cardsPage(["01j0:3", "01j1:3"]);
+		for (const card of ["01j0:3", "01j1:3"]) {
+			for (const selector of selectorsOf(rowOf(root, card))) {
+				expect([...root.querySelectorAll(selector)]).toEqual([
+					rowOf(root, card),
+				]);
+			}
+			expect(selectorsOf(sectionOf(root, card))).toHaveLength(1);
+			const [own] = selectorsOf(sectionOf(root, card));
+			expect([...root.querySelectorAll(own as string)]).toEqual([
+				sectionOf(root, card),
+			]);
+		}
+	});
+
+	it("a replaced row of the second card is found again in the second card", () => {
+		const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+		const root = cardsPage(["01j0:3", "01j1:3"]);
+		const [first, second] = [...root.querySelectorAll("section")];
+		if (!first || !second) throw new Error("no sections");
+		place(first, -900, 40);
+		place(rowOf(root, "01j0:3"), -850);
+		place(second, -400, 40);
+		place(rowOf(root, "01j1:3"), 110);
+		const anchor = captureAnchor(root, 100);
+		expect(anchor?.el).toBe(rowOf(root, "01j1:3"));
+		if (!anchor) throw new Error("no anchor");
+		// Both cards' rows are rebuilt; the first card's row lands at 300.
+		for (const card of ["01j0:3", "01j1:3"]) {
+			const tbody = sectionOf(root, card).querySelector("tbody");
+			if (!tbody) throw new Error("no rows");
+			tbody.innerHTML = `<tr data-testid="diff-line" data-old-no="5" data-new-no="5"></tr>`;
+		}
+		place(rowOf(root, "01j0:3"), 300);
+		place(rowOf(root, "01j1:3"), 150);
+		restoreAnchor(anchor, root);
+		expect(scrollBy).toHaveBeenCalledWith(0, 40);
+	});
+
+	it("a card id with a colon, a quote, a backslash and a newline selects its own section and nothing else", () => {
+		const hostile = 'a:"],[data-x="1\\\n';
+		const root = cardsPage([hostile, "a", "1"]);
+		for (const el of [sectionOf(root, hostile), rowOf(root, hostile)]) {
+			const selectors = selectorsOf(el);
+			for (const selector of selectors) {
+				expect(() => root.querySelectorAll(selector)).not.toThrow();
+			}
+			expect([...root.querySelectorAll(selectors[0] as string)]).toEqual([el]);
+		}
+	});
+});

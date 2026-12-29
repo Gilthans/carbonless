@@ -1,4 +1,4 @@
-import type { Locator, Page, Route } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import {
 	type HoldOp,
 	release,
@@ -12,6 +12,7 @@ import { fileSection, marksReady, marksStored, openFiles } from "./files-ui";
 import { expect, test } from "./fixtures";
 import {
 	describeShifts,
+	holdApi,
 	layoutShifts,
 	recordLayoutShifts,
 	shiftPhase,
@@ -49,34 +50,6 @@ const thread = (line: number, login: string, bot = false, commit?: string) =>
 			].join("\n"),
 		}),
 	]);
-
-/**
- * Holds the page's requests to the review's `/api/<path>` until the
- * returned release() lets them (and later ones) go.
- */
-async function holdApi(
-	page: Page,
-	path: RegExp,
-): Promise<{ held: () => number; release: () => Promise<void> }> {
-	const routes: Route[] = [];
-	let holding = true;
-	await page.route(
-		(url) =>
-			/^\/api\/r\/[^/]+\//.test(url.pathname) &&
-			path.test(url.pathname.replace(/^\/api\/r\/[^/]+/, "")),
-		(route) => {
-			if (holding) routes.push(route);
-			else void route.continue();
-		},
-	);
-	return {
-		held: () => routes.length,
-		release: async () => {
-			holding = false;
-			for (const r of routes.splice(0)) await r.continue();
-		},
-	};
-}
 
 /** The gh answers the overview waits on after the open, released in turn. */
 const LATE: HoldOp[] = ["threads", "threadContent", "comments", "timeline"];

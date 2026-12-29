@@ -21,9 +21,9 @@ import { RefConflictError, RefStore } from "./refStore.js";
  * marks, carries, placements, agent threads) gives the same answer.
  */
 
-/** The refs holding events: meta, and each reviewer's progress, agent threads, glossary and artifacts. Never a patch set's or an artifact's pins. */
+/** The refs holding events: meta, and each reviewer's progress, agent threads, glossary, chapters and artifacts. Never a patch set's or an artifact's pins. */
 const EVENT_REF =
-	/^refs\/crb\/reviews\/[0-9a-hjkmnp-tv-z]{26}\/(?:meta|reviewers\/([a-z0-9-]{1,64})\/(?:progress|agent\/threads|glossary|artifacts))$/;
+	/^refs\/crb\/reviews\/[0-9a-hjkmnp-tv-z]{26}\/(?:meta|reviewers\/([a-z0-9-]{1,64})\/(?:progress|agent\/threads|glossary|chapters|artifacts))$/;
 const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 
 /** Tries per ref: each lost compare-and-swap race reads the new tip and builds again. */

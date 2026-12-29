@@ -1,8 +1,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { clusterLines } from "../../shared/clusterLines.js";
 import type { Cluster } from "../../shared/types.js";
 import {
-	clusterLines,
 	entryOf,
 	type FileMarks,
 	indexOf,

@@ -703,15 +703,31 @@ test("the open file's comments are read first", async ({
 			asked.push((url.searchParams.get("ids") ?? "").split(","));
 		}
 	});
+	// The link lands once the artifacts are in: held until the first
+	// comments read is out, that read can't know the open file from the
+	// landing (CAR-566: on a slow machine the threads came in first).
+	let releaseArtifacts = () => {};
+	const artifactsHeld = new Promise<void>((resolve) => {
+		releaseArtifacts = resolve;
+	});
+	await page.route(/\/api\/r\/[^/]+\/artifacts(\?.*)?$/, async (route) => {
+		await artifactsHeld;
+		await route.fallback();
+	});
 	// util.ts (file 1) is opened by the link; core.ts (file 0) comes after it.
 	await page.goto(
 		reviewPage(s.url, "files", `?path=${encodeURIComponent(UTIL)}&line=3`),
 	);
 	await expect.poll(() => asked.length).toBeGreaterThan(0);
+	releaseArtifacts();
 	const ids = asked.flat();
 	// T<n>-5 is util.ts's file comment.
 	expect(ids[0]).toBe(`T${p.number}-5`);
 	await expect.poll(() => asked.flat()).toContain(`T${p.number}-0`);
+	// The link still lands on util.ts.
+	await expect(row(fileSection(page, UTIL), "new", 3)).toHaveAttribute(
+		"data-landed",
+	);
 });
 
 test("a commented range is marked on added rows too, unlike a landed line", async ({
@@ -941,6 +957,30 @@ test("review threads that couldn't be read are flagged, not shown as none", asyn
 			name: /^Review threads couldn't be read/,
 		}),
 	).toBeVisible();
+});
+
+test("review threads GitHub keeps failing with a 5xx say GitHub is unavailable, not logged out (CAR-547)", async ({
+	page,
+	pr,
+	startCrb,
+	expectConsoleError,
+}) => {
+	expectConsoleError(/50\d|Failed to load resource/);
+	await setup(pr, {
+		unavailable: { match: "reviewThreads", times: "always" },
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const failed = page.getByTestId("threads-failed").getByRole("img", {
+		name: /^Review threads couldn't be read/,
+	});
+	// As the failGraphql test above: the open's clone and fetch come first,
+	// then the threads' read fails twice (a try and its retry).
+	await expect(failed).toBeVisible({ timeout: 20_000 });
+	await expect(failed).toHaveAccessibleName(
+		/GitHub is unavailable \(HTTP 504\)/,
+	);
+	await expect(failed).not.toHaveAccessibleName(/logged in/);
 });
 
 test("a thread on a file's last line opens below its no-newline marker", async ({

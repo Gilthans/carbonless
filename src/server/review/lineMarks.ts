@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { clusterLines, type SideRanges } from "../../shared/clusterLines.js";
 import {
 	type LineRanges,
 	MAX_RANGES,
@@ -348,27 +349,6 @@ export function fileMarksOf(marks: PatchsetMarks, path: string): FileMarks {
 		marks.set(path, file);
 	}
 	return file;
-}
-
-/** Real line ranges per side. */
-export interface SideRanges {
-	old: LineRanges;
-	new: LineRanges;
-}
-
-/**
- * A cluster's lines by real number: its removed lines on the old side
- * from `oldStart`, its added ones on the new side from `newStart`; a
- * file-level cluster is old-side line 0.
- */
-export function clusterLines(c: Cluster): SideRanges {
-	if (c.kind === "file") return { old: [[0, 1]], new: [] };
-	const r = c.removed.length;
-	const a = c.added.length;
-	return {
-		old: r > 0 ? [[c.oldStart, c.oldStart + r]] : [],
-		new: a > 0 ? [[c.newStart, c.newStart + a]] : [],
-	};
 }
 
 /** A cluster's line-index ranges (lineRanges.ts) as real lines. */

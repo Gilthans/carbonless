@@ -24,6 +24,7 @@ import {
 	withTree,
 } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	installClock,
 	type PrOptions,
@@ -316,8 +317,7 @@ test("the page meter shows its state at once on load and with reduced motion", a
 
 	// Reduced motion: the reviewer's own mark, still no steps.
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	const expandAgain = section.getByRole("button", { name: "Expand file" });
-	if (await expandAgain.isVisible()) await expandAgain.click();
+	await expandFile(section);
 	await boxes.last().click();
 	await expect(progress(page)).toHaveAttribute("aria-valuenow", "71");
 	// Five lines of seven.

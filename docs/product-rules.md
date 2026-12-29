@@ -63,9 +63,31 @@ such commits took 10.7 s one by one on a real PR).
 Opening a review fetches the PR's refs beside `gh pr view`, against the base
 it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
-(CAR-416). Opens of one repo's PRs at once share fetches: those asked while
-one runs go together in the next, so N opens take two fetches in a row, not
-N behind the repo lock. Fetches get gh's token once (`gh auth token`, read
+(CAR-416). Opens of one repo's PRs at once share fetches, and none queues
+behind another (CAR-546): those asked together, or before the running
+fetch's git starts, go in one; one asked later joins a running fetch that
+has its refs (fetching again of its own if that one missed a newer head),
+else starts the next fetch at once, beside it, under the same repo lock
+hold (it leaves out a base branch the running one brings, and waits for
+that one too). Each waiting open's trace has its wait, `crb: fetch wait`,
+linked to the `crb: fetch pr` that served it. An open waiting for the repo
+lock behind this crb's first clone, init-only fill or PR fetch waits as
+long as that stall-watched git or gh runs (its watch ends it if it goes
+silent), not the lock's 120 s, which still bounds any other holder and
+the local steps around it; a second open of a repo whose
+first clone failed fails with that clone's error rather than cloning again
+(CAR-596). A review reopening (crb
+restarted, or the review closed as idle) answers the reads that need
+nothing of its open while the open runs: the merge block's facts, the
+Final Verdict's GitHub facts (what changed since your verdict still needs
+the open's patch sets), the glossary and the agent's status while the
+agent is at rest (no spawned agent to start, no joined session to
+restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
+A page's head check never reopens a review closed as idle while GitHub's
+head, base and state are as the review last saw them: it answers from one
+`gh pr view` with the info the review closed with (`src/server/closedHead.ts`);
+a moved head reopens it, as its merge base and commits need the fetch
+(CAR-593). Fetches get gh's token once (`gh auth token`, read
 again after a refused fetch, and beside a fetch once 10 minutes old, never
 before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
@@ -86,7 +108,9 @@ feels fine here and takes 4-5 s there (CAR-320). No request may start a
 number of gits that grows with the PR (files, threads, commits) or the
 review (patch sets, refs): object reads go through one long-running `git
 cat-file --batch` per clone (`src/server/catFile.ts`), threads' code takes
-one `git diff` per commit pair, ref tips come through that same
+one `git diff` per commit pair, a comparison's file list, line counts
+and clusters come from one `git diff --raw --numstat --patch` (CAR-602;
+`spawnCounts.test.ts`, "one git diff per comparison"), ref tips come through that same
 cat-file (`readRef`, CAR-326), and patch sets' commit counts come from
 one `rev-list`. `pnpm spawn-counts`
 prints the processes behind each of the page's first reads, and
@@ -308,7 +332,12 @@ or one marked a piece at a time in the since view, shows partly marked
 the way it was marked (CAR-513): cross-offs alone read **partly crossed
 off** (a crossed mixed box, "Cross off the
 rest"), and its box crosses off the rest, never reviews it; with any line
-reviewed it reads partly reviewed, and its box reviews it whole.
+reviewed it reads partly reviewed, and its box reviews it whole. The
+file's "Mark remaining reviewed" reviews only the lines left unmarked:
+a cross-off (carried or the reviewer's) stays crossed off and a carry
+stays carried (CAR-557), and "Unmark reviewed" afterwards leaves the
+cross-offs as they were. "Cross off file" still crosses off each
+unreviewed cluster whole, which its "Undo cross-off" resets.
 
 ## Interdiffs are first-class
 
@@ -586,6 +615,64 @@ forged-layout e2e and the MCP test that checks no mark changes.
   clusters (each its own box and rail, the seam where two touch), with no
   divider or control of its own; authorship is data, never shown.
 
+## A split can't hide a change
+
+An agent can split a review into chapters (CAR-34): an order to read the
+PR in, each chapter holding some of its changed lines. The owner, on the
+prototype (2026-12-09): "Working in this order would've been a godsend."
+A split is an order, never a filter.
+
+**Every changed line of the comparison is held by exactly one chapter or
+is Unplaced, unreviewed until a human marks it, whatever split is
+stored.**
+
+- **Rows come from git.** A chapter names rows (file, side, line). A row
+  that is not a changed row of the patch set is dropped on read, so no
+  line can be invented.
+- **Unplaced is computed, never stored:** the diff's rows minus the rows
+  a chapter holds. The latest placement of a row wins; a row one event
+  gives to two chapters is held by neither.
+- **A split holds no state.** A chapters event can't carry a mark
+  (refused on write, dropped on read), no chapters tool writes one, and
+  every reviewed count comes from the line marks. The review's progress is the
+  same with or without the chapters ref.
+- **A bad event can't take a row out of the review.** A row no chapter
+  validly holds is Unplaced. A missing or corrupt event leaves its rows
+  where the events before it put them. A forged one can do no more than a
+  real one: move a row between chapters and Unplaced, never out of the
+  review.
+  A chapters event forged into another ref is dropped there before its
+  id is compared, so it can't take a real event's place.
+
+Tests that try to break it: the fold's property test
+(`src/server/chapters/fold.property.test.ts`: any stored events, forged
+ones included, partition the rows), the progress fold's test of
+chapters events forged into the progress ref, and "chapters change no
+mark and no progress" (`src/server/chapters/review.test.ts`: every
+write, marks forged into the chapters ref, a carry). Storage:
+`docs/review-data-storage.md`, "Chapters ref". The split shows from a
+later step, behind the Chapters switch.
+
+## After a push nothing is guessed
+
+When a patch set starts after a push, a split is carried by one rule, as it
+was measured on real pushes and splits ("After a push" in the chapters
+spec), and nothing wider:
+
+- **A line the push left alone keeps its chapter** (the interdiff's line
+  maps carry it onto a changed line of the new patch set).
+- **A new line joins a chapter only between two such lines of it**: the
+  nearest kept lines before and after it in the file are both that
+  chapter's. Never a chapter in the closed view (a chapter flagged
+  `closed`: edits that all follow one pattern the agent checked): its
+  line says what was checked, and a line that came later was not, so the
+  closed view never gains a line by itself.
+- **The rest waits in Unplaced**: a new file, a new function at a
+  chapter's edge, a line between two chapters' lines.
+
+Wider rules ("the file's kept lines are all in one chapter", "the
+nearest kept line's chapter") were measured wrong, so none is applied.
+
 ## Verify against a real PR, not only fixtures
 
 Synthetic fixtures prove behaviour; a real PR proves the assumptions about the
@@ -609,6 +696,21 @@ box focused reaches the browser's find, and in a comment box the key stays
 the browser's.
 On a phone there's no keyboard: the help isn't offered there.
 
+## GitHub's trouble reads as GitHub's
+
+A gh read that GitHub answers with a 5xx, or that can't reach GitHub (the
+network, as Go prints it on Linux, macOS and Windows), is tried once more
+after about a second (CAR-547), within the one read's time limit, while the
+page keeps showing it loading ("Retrying GitHub…" beside the spinner); each
+try is its own span in the trace, with gh's whole line. Writes are never
+retried this way: one may have landed. A failure that stays says what
+happened, briefly and without addresses, "GitHub is unavailable (HTTP 504)"
+or "GitHub is unreachable (connection reset)", never "gh is not logged
+in": that message is only for gh saying the
+login is missing or invalid, not for `gh auth status` failing because
+GitHub couldn't answer it (gh reports that as an invalid token too;
+`src/server/gh.ts`, `transientFailure`).
+
 ## Writing to GitHub
 
 carbonless writes to GitHub only on the reviewer's explicit action, as the
@@ -631,6 +733,40 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A review artifact goes to the PR's GitHub artifacts only once the reviewer
+turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
+sounds good"; "The button can be a toggle (greyed out when sync disabled,
+full color when it's on, and clicking prompts you if you want to activate
+sync)"). That click, after a confirm that says everyone who can see the PR
+will see it, is the explicit action; the pushes after it are its consequence:
+the newest version at once, then each new version the reviewer attaches,
+with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown, never
+a mark or coverage (`src/server/artifacts/push.ts`). Never their agent's
+version: AI text goes public only on a click, as with suggested comments
+(the toggle says when the agent's newer version isn't sent). Nothing else
+writes, and nothing is ever deleted: turning sync off (also while a push is
+under way: it is checked right before the write), or removing the file here,
+leaves GitHub's copy as it is. An edit made on GitHub is never overwritten
+by an older version and never hidden: the toggle reads "Changed on GitHub"
+and the pull imports that text, until the reviewer attaches a new version. A
+failed push is quiet and per artifact, never a toast or a failed review: no
+write access (404) or a refusal shows an alert on the toggle and is tried
+again only on a new version or a toggle; a 408, 5xx, the rate limit or a 403
+on a read is tried again later with a backoff, after reading back what
+landed, so a retry never posts a version twice (two servers of the reviewer
+pushing the same new version at once still can: narrowed, not closed, as
+GitHub has no conditional write). Artifacts
+imported from GitHub show it on and locked ("Artifacts coming from github
+are always on and can't be turned off").
+A new thread shows Posted as soon as GitHub takes the comment, from
+GitHub's answer to the post (CAR-603); its thread's id comes from a read
+after it, about a second later. Until then Resolve, Reply and the agent
+handle show a spinner in place and a press waits; a conversation it
+carries joins the thread once the id is in (a reload meanwhile waits for
+it). Not found (GitHub not listing it after the retries, or deleted
+meanwhile): the thread leaves the page, the refusal says why, and its
+text is back as a draft whose Retry looks for it on GitHub first (never
+posting it twice); one GitHub said is gone posts anew.
 **A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
 "A merged PR should still be viewable, with a big banner (like the merge
 one)"). Its review opens from Home (every row links to its review, never
@@ -717,6 +853,15 @@ head branch (`deleteRef`), each on one press of its button
   its answer. While a write is out, the button shows the spinner in
   place of its icon and the bar is `aria-busy`. The button keeps its width
   armed or not.
+- **One GitHub call per merge** (CAR-598). The merge goes on the ids of the
+  last merge read (the first click's) without reading again, when that
+  read started at most 60 s before, after any write that could change it
+  (a verdict, a resolve, an earlier merge write), and offered exactly
+  this action on exactly the head sent; otherwise it reads GitHub first.
+  A branch delete always reads first. The page shows GitHub's answer to
+  the merge at once (merged, Delete branch or nothing left; queued), and
+  the merge facts are read again behind it; the Final Verdict's line says
+  Merged from that answer, before the PR's own read catches up (CAR-572).
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
   `rebaseMergeAllowed`): a menu only with more than one. The first default
   is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
@@ -832,7 +977,9 @@ head branch (`deleteRef`), each on one press of its button
   posted it for is answered as it is. Not covered: the post lands, its
   record isn't written, crb restarts (or the review's session closes,
   after 30 minutes idle), and a device that kept nothing
-  presses before the pressing page writes the record. A reply always goes
+  presses before the pressing page writes the record. The record names
+  the new thread, so it is written once GitHub's id for it is in, about a
+  second after GitHub's answer (CAR-603): that window is a little wider. A reply always goes
   as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for
   exactly what may have landed. Posted shows only after GitHub's answer, and
@@ -1642,6 +1789,13 @@ question would be on someone else's behalf, or about a past moment.
   question, a config save or a crb restart. Detach clears it, stops the
   agent, removes its checkout and releases the review's claim (spec
   2026-11-12, agent setup modal).
+- **Spawn starts the agent once (CAR-599).** The setup modal's Spawn
+  starts the real agent with the modal's config, its checkout cloned
+  meanwhile; only once it is up are the config saved and the flag set.
+  A start that fails shows in the modal as a failed Check did (its error
+  and stderr), with nothing saved, no flag and nothing left running.
+  With the flag already set or a session joined, Spawn still checks
+  first, then saves and starts.
 - **One buddy per review, and the ACP buddy stays off once replaced.**
   Approving a join clears the spawn flag (before `joined.json` is
   written) and stops the ACP buddy. When the joined session leaves
@@ -1720,7 +1874,9 @@ conversation, a thread conversation, an Ask agent box on a selection, in
 the since view too) lists the conversation's agent's own skills (CAR-251).
 The skills live in the agent and run with its own skill mechanism: crb
 never stores, rewrites or expands a skill's text, and has no skill store
-of its own.
+of its own. The chapters guide (CAR-34), which an agent reads before it
+splits a review, is crb's instructions for its own tools, like the
+glossary's, and is not a skill: crb still stores, expands and runs none.
 
 The list comes from the agent: a spawned agent's ACP
 `available_commands_update` (read whenever it arrives, between turns

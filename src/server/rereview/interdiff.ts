@@ -1,6 +1,6 @@
 import type { Cluster, FileStatus } from "../../shared/types.js";
-import { buildAllClusters } from "../diff/clusters.js";
-import { type ChangedFile, listChangedFiles } from "../diff/files.js";
+import { comparisonClusters } from "../diff/clusters.js";
+import { type ChangedFile, diffComparison } from "../diff/files.js";
 import {
 	buildNewSideHeadings,
 	decodedHeadings,
@@ -89,8 +89,13 @@ async function diffFiles(
 	signal: AbortSignal | undefined,
 	named: boolean,
 ): Promise<{ files: InterdiffFile[]; headings: Promise<boolean> }> {
-	const changed = await listChangedFiles(repo, old, fresh, paths);
-	// One run for every file's headings, beside the clusters' (no run per hunk).
+	const comparison = await diffComparison(repo, old, fresh, paths);
+	const changed = comparison.files;
+	// The headings need a run of their own: the comparison's is `-U0`, old
+	// side first, without the funcname attributes, while these are the
+	// `-U3` hunks' headings searched in the NEW side's file (git searches
+	// its first file: a reversed diff). One run for every file, beside the
+	// rest (no run per hunk), never waited for here.
 	const headingRun: Promise<GitHunkHeading[][] | null> = named
 		? buildNewSideHeadings(repo, old, fresh, changed, paths, signal).catch(
 				() => null,
@@ -108,13 +113,9 @@ async function diffFiles(
 	const texts = changed.map((f) =>
 		isText(f) ? fileText(bytesOf(f.oldOid), bytesOf(f.newOid)) : null,
 	);
-	const clusters = await buildAllClusters(
-		repo,
-		old,
-		fresh,
-		changed,
+	const clusters = comparisonClusters(
+		comparison,
 		texts.map((t) => t?.encoding),
-		paths,
 	);
 	const files: InterdiffFile[] = changed.map((f, i) => {
 		const text = texts[i];

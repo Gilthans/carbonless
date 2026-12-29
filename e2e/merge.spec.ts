@@ -701,6 +701,35 @@ test("a held merge shows the spinner in place of the icon, the bar busy", async 
 	await expect(spinner).toHaveCount(0);
 });
 
+test("after a merge, the Final Verdict says Merged at once, never GitHub's line from before it, while the PR's read catches up (CAR-572)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	// The branch goes with the merge: nothing left to offer, GitHub's line shows.
+	const p = await pr(
+		ready({ scenario: { mergeRepo: { deleteBranchOnMerge: true } } }),
+	);
+	const s = await startCrb();
+	await installClock(page);
+	await page.goto(reviewPage(s.url, "verdict"));
+	await expect(mergeButton(page)).toHaveText("Merge");
+	// The PR's read after the merge (the page's Refresh) is held at GitHub:
+	// its overview still says open.
+	p.editScenario((sc) => {
+		sc.hold = ["prView"];
+	});
+	await confirmMerge(page);
+	await expect.poll(() => writes(p).map((w) => w.op)).toEqual(["merge"]);
+	const status = vis(page, "github-status");
+	await expect(status).toHaveAttribute("data-tone", "done");
+	await expect(status).toHaveText("Merged");
+	await expect(bar(page)).toHaveCount(0);
+	release(p.scenarioPath, "prView");
+	await expect(page.getByText("Merged", { exact: true }).first()).toBeVisible();
+	await expect(status).toHaveText("Merged");
+});
+
 test("resolving the last open conversation shows the block without a reload; unresolving takes it away (CAR-526)", async ({
 	page,
 	pr,
@@ -780,4 +809,71 @@ test("resolving the last open conversation shows the block without a reload; unr
 	await expect(mergeButton(page)).toBeVisible();
 	release(p.scenarioPath, "mergeFacts");
 	await expect(bar(page)).toHaveCount(0);
+});
+
+test("a review reopening (closed as idle, or crb restarted): the block's next read answers while the open waits (CAR-546)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+	expectConsoleError,
+}) => {
+	// The reopened review doesn't know the old session's overview read: the
+	// page's next read of it is gone (410), as after any restart.
+	expectConsoleError(/410/);
+	const p = await pr(ready());
+	const s = await startCrb();
+	await installClock(page);
+	// The page's requests out now: the reset below waits for none of them
+	// (one the reset's close cut off would fail, as across a restart).
+	let out = 0;
+	page.on("request", () => {
+		out++;
+	});
+	page.on("requestfinished", () => {
+		out--;
+	});
+	page.on("requestfailed", () => {
+		out--;
+	});
+	await page.goto(s.url);
+	await expect(mergeButton(page)).toBeVisible();
+	await expect.poll(() => out).toBe(0);
+	// The server closes every session, as a restart would: the page's next
+	// read reopens the review. Its PR read is held, so the open waits.
+	await sharedCrb.reset();
+	p.editScenario((sc) => {
+		(sc.prs[p.number]?.view as Record<string, unknown>).mergeStateStatus =
+			"BLOCKED";
+		sc.hold = ["prView"];
+	});
+	// The review's own read of itself waits for the open.
+	const opened = page.evaluate(() =>
+		fetch(`${location.pathname.replace(/^\/r\//, "/api/r/")}/session`).then(
+			(r) => r.status,
+		),
+	);
+	let open = false;
+	void opened.then(() => {
+		open = true;
+	});
+	// The block's own pace (5 minutes): its read answers, the open still held.
+	const read = page.waitForResponse(
+		(r) =>
+			r.request().method() === "GET" &&
+			new URL(r.url()).pathname.endsWith("/merge"),
+	);
+	await page.clock.fastForward(300_000);
+	// GitHub's new facts, read: nothing to merge, and no error in their place.
+	const facts = (await (await read).json()) as {
+		offer: unknown;
+		error?: string;
+	};
+	expect(facts.error).toBeUndefined();
+	expect(facts.offer).toBeNull();
+	await expect(bar(page)).toHaveCount(0);
+	expect(open).toBe(false);
+	release(p.scenarioPath, "prView");
+	expect(await opened).toBe(200);
+	await expect(page.getByTestId("header-title-row")).toBeVisible();
 });

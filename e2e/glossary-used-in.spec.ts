@@ -10,7 +10,7 @@ import {
 	tapHeight,
 	tapWidth,
 } from "./files-ui";
-import { expectLoadingThen, type PrOptions } from "./fixtures";
+import { expandFile, expectLoadingThen, type PrOptions } from "./fixtures";
 
 /*
  * Used in (CAR-382,
@@ -111,10 +111,8 @@ async function openAll(page: Page, isMobile: boolean) {
 
 /** The file's section with its lines shown: opened when it came collapsed. */
 async function expanded(section: Locator, wait = {}) {
-	const expand = section.getByRole("button", { name: "Expand file" });
 	const line = section.getByTestId("diff-line").first();
-	await expect(expand.or(line).first()).toBeVisible(wait);
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section, wait);
 	await expect(line).toBeVisible(wait);
 	return section;
 }

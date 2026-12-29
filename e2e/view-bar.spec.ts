@@ -8,7 +8,7 @@ import {
 	tapFilesButton,
 	tapHeight,
 } from "./files-ui";
-import { expect, reloadClosed, reviewPage, test } from "./fixtures";
+import { expandFile, expect, reloadClosed, reviewPage, test } from "./fixtures";
 import { BLUE, GREEN, png as pngImage, RED } from "./images";
 
 /*
@@ -607,8 +607,7 @@ test("the since view: in a .md file put back to base since (a gone file), switch
 	await openFiles(page, s.url);
 	for (const path of [DOC, KEEP]) {
 		const section = fileSection(page, path);
-		const expand = section.getByRole("button", { name: "Expand file" });
-		if (await expand.isVisible()) await expand.click();
+		await expandFile(section);
 		await marksReady(page, section);
 		await section
 			.getByRole("button", { name: "Mark remaining reviewed" })

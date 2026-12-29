@@ -20,7 +20,7 @@
 	},
 	"scripts": {
 		"dev": "node scripts/dev.mjs",
-		"build": "node scripts/dist-lock.mjs sh -c 'rm -rf dist && tsc -p tsconfig.build.json && node scripts/build-info.mjs && node scripts/extension-notes.mjs && vite build'",
+		"build": "node scripts/dist-lock.mjs sh -c 'rm -rf dist && tsc -p tsconfig.build.json && node scripts/build-assets.mjs && node scripts/build-info.mjs && node scripts/extension-notes.mjs && vite build'",
 		"build:extension": "pnpm --filter carbonless-extension build",
 		"start": "node dist/cli.js",
 		"typecheck": "tsc -p tsconfig.json && tsc -p extension/tsconfig.json",
@@ -83,7 +83,7 @@
 		"@types/react-dom": "^19.3.0",
 		"@vitejs/plugin-react": "^6.1.2",
 		"diff-match-patch": "^1.0.5",
-		"dompurify": "3.4.17",
+		"dompurify": "3.5.0",
 		"fast-check": "4.10.2",
 		"github-markdown-css": "5.9.0",
 		"jsdom": "^30.1.3",

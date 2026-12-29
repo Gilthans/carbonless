@@ -62,7 +62,16 @@ const FORMS: [string, string[], string[] | "none"][] = [
 	],
 	[
 		"repo clone",
-		["repo", "clone", REPO, "/c/widget.git", "--", "--bare", "--quiet"],
+		[
+			"repo",
+			"clone",
+			REPO,
+			"/c/widget.git",
+			"--no-upstream",
+			"--",
+			"--bare",
+			"--progress",
+		],
 		[REPO],
 	],
 	["pr view", ["pr", "view", "7", "-R", REPO, "--json", "title"], [REPO]],
@@ -138,6 +147,43 @@ const FORMS: [string, string[], string[] | "none"][] = [
 	[
 		"REST PR commits (CAR-233)",
 		["api", `repos/${REPO}/pulls/7/commits`, "--paginate", "--jq", ".[].sha"],
+		[REPO],
+	],
+	[
+		"REST PR artifacts (CAR-575)",
+		[
+			"api",
+			`repos/${REPO}/pulls/7/artifacts?commit_oid=all&per_page=100`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+		],
+		[REPO],
+	],
+	[
+		"REST PR artifact's versions (CAR-575)",
+		[
+			"api",
+			`repos/${REPO}/pulls/7/artifacts/3?per_page=10`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+		],
+		[REPO],
+	],
+	[
+		"REST PR artifact write (CAR-613)",
+		[
+			"api",
+			"-X",
+			"PUT",
+			`repos/${REPO}/pulls/7/artifacts/perf%20-%20report.md`,
+			"-i",
+			"-H",
+			"X-GitHub-Api-Version: 2026-03-10",
+			"--input",
+			"-",
+		],
 		[REPO],
 	],
 	[

@@ -38,6 +38,7 @@ function keeper(): Tracer {
 				set(more) {
 					all = { ...all, ...more };
 				},
+				link() {},
 				end(more, error) {
 					ended.push({ name, attrs: { ...all, ...more }, error });
 				},
@@ -49,7 +50,7 @@ function keeper(): Tracer {
 		current: () => null,
 		setDefaultParent() {},
 		root() {
-			return { context: null, set() {}, end() {} };
+			return { context: null, set() {}, link() {}, end() {} };
 		},
 		now: () => Date.now(),
 		flush() {},

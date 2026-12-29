@@ -168,9 +168,10 @@ the new crb reads and removes both, and ignores a malformed one, one over
 | --- | --- |
 | `update: install` | a service's install, run by the old crb while it serves |
 | `update: start helper` | starting the helper (no service) |
-| `update: grace` | the old crb still answering "restarting", so open pages see it (6 s) |
+| `update: grace` | the old crb still answering "restarting" until every page that polled lately has seen it (6 s at most; `pages.behind` when it ran out, `grace.full`) |
 | `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
 | `update: shutdown` | from the old crb's exit call to its process's exit hook, Node's compile-cache flush included |
+| `update: stop background`, `close listener`, `close sessions`, `flush writes`, `stop helpers` (agents a cut close left, timed gits), `flush telemetry` | the shutdown's steps (`src/server/shutdown.ts`, caps in `serve.ts`'s `SHUTDOWN_CAPS`); `shutdown.cut` when one ran past its cap and was left to die with the process. The old crb's own trace has them as `crb serve: shutdown` with `shutdown: <step>` spans |
 | `update: helper wait for crb` | the helper waiting for the old crb's process to end |
 | `update: helper install` | the helper's install (`install.exit_code`) |
 | `update: helper find install` | finding the new version's `cli.js` (`found`) |
@@ -223,6 +224,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | --- | --- |
 | `gh <cmd>` (`gh pr view`) | `GitHub: <cmd>` (`GitHub: pr view`) |
 | `gh api <path>` | `GitHub: api <path>`, any segment but crb's API words as `…` |
+| `gh retry wait` (a read's pause before its retry, CAR-547) | `Retrying GitHub…` |
 | `git <cmd>` | `git <cmd>` |
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
@@ -273,7 +275,7 @@ One trace per page load (`src/web/trace/`), the size of its loads:
 | `browser.page` | a page shown (the first from the document's start, each later route from its move) to its last milestone (`complete: true`); left first, `complete: false` at the move; failed (a threads or Home repo read), `complete: false` with an error; given up after 5 minutes, `abandoned: true`, ending at its last milestone reached. `route` (`home`, `overview`, `files`, `verdict`, `settings`, `opening`), `review` (its id), `spa` (a move in the app: its shell, the header, was already up), `restored` (back from the back-forward cache), `hidden`, `cls` |
 | `browser.ui.*` | a milestone, from the page's start to when it is on screen: `header`; overview `threads` (the list, skeleton gone; an error when the read failed) and `threads_code` (no thread's code pending); files `first_file` (the first file with nothing busy, where the page ends) and `diff_rows` (the first diff line on screen); Home `home_rows`, `home_done`, and per view repo `repo_rows`, `repo_done` (`repo.index`: its place in the view, never its name) |
 | `browser.fetch` | an API request, from `fetch` to its headers; `api` (a template: `/api/r/:id/threads`), `stage`, `status`, `body_ms` (to its body read), `painted_ms` (to the frame after) |
-| `browser.longtask`, `browser.layout_shift` | while a page loads: a long task (`duration_ms`); a layout shift of 0.05 or more (`value`; every shift counts in its page's `cls`) |
+| `browser.longtask`, `browser.layout_shift` | while a page loads: a long task (`duration_ms`); a layout shift of 0.05 or more (`value`; `source`, what moved farthest: its tag and nearest test id, never its text, `src/web/trace/shiftSource.ts`; every shift counts in its page's `cls`) |
 | `browser.lcp` | 0 to the largest contentful paint, once the first page is complete or the page goes away |
 | `browser.dropped` | written by the server: `count` spans of the page it turned away (its budget), so the gap shows |
 

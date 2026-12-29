@@ -517,6 +517,9 @@ export const headQuery = queryOptions({
 	queryFn: async ({ client }) => {
 		const info = await fetchHead();
 		client.setQueryData(sessionQuery.queryKey, info);
+		// The artifacts on GitHub move with the PR: asked on the same cycle
+		// (the server reads them at most every 30 s, and a 304 is free).
+		void client.invalidateQueries({ queryKey: ARTIFACTS_KEY });
 		return info;
 	},
 	// Focus switching must not spam gh.
@@ -1393,7 +1396,27 @@ export const artifactsQuery = (since: number | null) =>
 		queryKey: artifactsKey(since),
 		queryFn: () =>
 			request<ArtifactsResponse>(`/api/artifacts${sinceSearch(since)}`),
+		// GitHub's artifacts are read in the background (CAR-575), and the
+		// synced ones pushed there (CAR-613): asked again while a read or a
+		// push is under way, more slowly while a failed push waits to be
+		// tried again on its own (its outcome then shows), and then not at all.
+		refetchInterval: (query) => {
+			const data = query.state.data;
+			const busy =
+				data?.github.busy ||
+				data?.sync?.some((s) => s.state === "pushing") === true;
+			if (busy) return GITHUB_ARTIFACTS_POLL_MS;
+			const retrying = data?.sync?.some(
+				(s) => s.state === "failed" && s.retrying,
+			);
+			return retrying ? SYNC_RETRY_POLL_MS : false;
+		},
 	});
+
+/** How often the artifacts are asked again while GitHub's are being read. */
+const GITHUB_ARTIFACTS_POLL_MS = 1000;
+/** How often while a failed push waits for its retry (30 s at first, up to 10 min). */
+const SYNC_RETRY_POLL_MS = 15_000;
 
 /**
  * Marks on artifact lines; `revision` is ArtifactsResponse.revision (409
@@ -1408,6 +1431,13 @@ export const postArtifactStates = (
 		revision,
 		changes,
 	});
+
+/**
+ * Turns the sync of the viewer's artifact `path` with the PR's GitHub
+ * artifacts on or off (CAR-613): the toggle, after its confirm.
+ */
+export const postArtifactSync = (path: string, on: boolean) =>
+	post<ArtifactsResponse>("/api/artifacts/sync", { path, on });
 
 /** Attaches `file` at `path` on the base or head side (multipart). */
 export const postArtifact = (req: {
@@ -1494,6 +1524,8 @@ export function afterRefresh(client: QueryClient) {
 	return Promise.all([
 		client.invalidateQueries({ queryKey: overviewQuery.queryKey }),
 		client.invalidateQueries({ queryKey: REVIEW_KEY }),
+		// GitHub's artifacts too: the server reads them again at once.
+		client.invalidateQueries({ queryKey: ARTIFACTS_KEY }),
 		// Read only once the tab has shown (refetched only if so).
 		client.invalidateQueries({ queryKey: verdictQuery.queryKey }),
 		client.invalidateQueries({ queryKey: mergeQuery.queryKey }),
