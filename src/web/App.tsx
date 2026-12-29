@@ -78,9 +78,9 @@ import { Tooltip, type TooltipTriggerProps } from "./Tooltip";
 import { EDITOR_KEYS } from "./threads/ReplyBox";
 import { useThreadWritesSetup } from "./threads/threadWrites";
 import { ErrorMessage, ErrorWithRetry, safeHref } from "./ui";
-import { NOT_PHONE, useMedia } from "./useMedia";
+import { NOT_PHONE, useMedia, WIDE } from "./useMedia";
 
-// Tight on a phone (px-1.5, and no gap in the row), whose compact row holds
+// Tight below `sm` (px-1.5, and no gap in the row), whose compact row holds
 // the mark, four tabs, Find in PR, Refresh, Settings and the docked agent chip.
 const tabClass =
 	"group/tab relative isolate flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-t-md px-1.5 text-sm font-medium whitespace-nowrap text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none sm:px-3";
@@ -373,16 +373,17 @@ function useFindSwap(
 }
 
 /**
- * A tab that is an icon on a phone, whose row has no room for its label,
- * with the label in a tooltip.
+ * A tab that is an icon below the app's WIDE (768px), whose row has no room
+ * for its label (four words, the mark and the buttons need ~676px), with the
+ * label in a tooltip. The tooltip's condition is the classes' breakpoint.
  */
 function IconTab(props: {
 	to: "/r/$id/details" | "/r/$id/files" | "/r/$id/verdict";
 	id: string;
 	label: string;
 	icon: Icon;
-	phone: boolean;
 }) {
+	const icon = !useMedia(WIDE);
 	const link = (trigger?: TooltipTriggerProps) => (
 		<Link
 			{...trigger}
@@ -393,12 +394,12 @@ function IconTab(props: {
 			className={tabClass}
 			activeProps={{ className: activeTabClass }}
 		>
-			<props.icon aria-hidden className="sm:hidden" />
-			<span className="hidden sm:inline">{props.label}</span>
+			<props.icon aria-hidden className="md:hidden" />
+			<span className="hidden md:inline">{props.label}</span>
 			{tabBrush}
 		</Link>
 	);
-	if (!props.phone) return link();
+	if (!icon) return link();
 	return (
 		<Tooltip content={props.label} describe={false}>
 			{link}
@@ -762,21 +763,18 @@ export function App() {
 										id={id}
 										label="Details"
 										icon={InfoIcon}
-										phone={phone}
 									/>
 									<IconTab
 										to="/r/$id/files"
 										id={id}
 										label="Files changed"
 										icon={FileDiffIcon}
-										phone={phone}
 									/>
 									<IconTab
 										to="/r/$id/verdict"
 										id={id}
 										label="Final Verdict"
 										icon={LawIcon}
-										phone={phone}
 									/>
 								</nav>
 							</div>

@@ -737,10 +737,12 @@ config). Answering:
 ## Overview (CAR-604)
 
 The review's first tab, with Details (the old Overview), Files changed and
-Final Verdict after it. On a phone only Overview keeps its word (12px below
-388px); the other three are icons (info, file diff, scales) with their
-names in the tooltip and the accessible name, so the row holds the mark,
-four tabs, Find in PR, Refresh and Settings at 360px.
+Final Verdict after it. Below 768px (`md`, the app's WIDE) only Overview
+keeps its word (12px below 388px); the other three are icons (info, file
+diff, scales) with their names
+in the tooltip and the accessible name, so the row holds the mark,
+four tabs, Find in PR, Refresh and Settings at 360px, and the words
+(about 676px of row) never scroll the page sideways at 640 to 767px.
 
 - **Header card**: the PR's title, author and branches as Details shows
   them. While the PR is read from GitHub the same card shows what the
@@ -757,7 +759,7 @@ four tabs, Find in PR, Refresh and Settings at 360px.
 
 ## Final Verdict
 
-The fourth tab (an icon, the scales, on a phone, where its label doesn't
+The fourth tab (an icon, the scales, below 768px, where its label doesn't
 fit beside Refresh; the tooltip and the accessible name keep "Final
 Verdict").
 
