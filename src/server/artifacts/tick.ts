@@ -23,8 +23,9 @@ export interface SyncedReview {
 }
 
 /**
- * Starts the ticks: every SYNC_EVERY_MS, over the reviews `open` lists then,
- * never two at once, one's failure none of the others'. The timer doesn't
+ * Starts the ticks: every SYNC_EVERY_MS, over the reviews `open` lists then.
+ * A review's sync never overlaps itself (still under way, it is skipped), and
+ * a slow or failed one delays none of the others'. The timer doesn't
  * keep the process alive; after `stop` nothing more is started (a review's
  * gh under way ends with its close).
  */
@@ -33,30 +34,31 @@ export function startArtifactSync(o: {
 	open: () => readonly { session: SyncedReview }[];
 	log?: (message: string) => void;
 }): {
-	/** One tick (the running one, while one is): resolves once it has ended. */
+	/** One tick: resolves once each open review's sync has ended. */
 	tick(): Promise<void>;
 	stop(): void;
 } {
 	const stopping = new AbortController();
-	let running: Promise<void> | null = null;
+	/** The syncs under way, by review. */
+	const running = new Map<SyncedReview, Promise<void>>();
 	const failed = (error: unknown) =>
 		o.log?.(
 			`artifact sync failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	const tick = (): Promise<void> => {
 		if (stopping.signal.aborted) return Promise.resolve();
-		running ??= Promise.all(
-			o
-				.open()
-				.map(({ session }) =>
-					session.syncArtifacts(stopping.signal).catch(failed),
-				),
-		)
-			.then(() => {})
-			.finally(() => {
-				running = null;
-			});
-		return running;
+		const runs = o.open().map(({ session }) => {
+			let run = running.get(session);
+			if (!run) {
+				run = session
+					.syncArtifacts(stopping.signal)
+					.catch(failed)
+					.finally(() => running.delete(session));
+				running.set(session, run);
+			}
+			return run;
+		});
+		return Promise.all(runs).then(() => {});
 	};
 	const timer = setInterval(() => void tick().catch(failed), SYNC_EVERY_MS);
 	timer.unref();

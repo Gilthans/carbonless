@@ -911,6 +911,68 @@ describe("pushing review artifacts to the PR's GitHub artifacts (CAR-613)", () =
 			second.stop();
 		});
 
+		/** gh signed in as `login` from now on (`gh auth switch`). */
+		const signIn = (login: string) =>
+			editScenario((s) => {
+				s.user = { ...s.user, login };
+			});
+		const otherAccount = {
+			state: "failed",
+			reason: "gh is signed in as another account",
+			retrying: false,
+		};
+
+		it("gh signed in as another account when a retry fires: nothing written, nothing held; back again, a Refresh pushes it", async () => {
+			const { push, store, timers, fire, stop } = await pushWith();
+			await synced(store, "one\n");
+			editScenario((s) => {
+				s.failNext = { op: "artifact-push", status: 502 };
+			});
+			await push.start();
+			await push.idle();
+			expect(push.pending).toBe(true);
+			const sent = puts().length;
+			signIn("Octo-Cat-Work");
+			await fire();
+			expect(puts()).toHaveLength(sent);
+			expect(bodies("notes.md")).toEqual([]);
+			expect(push.stateOf("notes.md")).toEqual(otherAccount);
+			expect(push.pending).toBe(false);
+			expect(timers).toHaveLength(0);
+			// Still the other account: a Refresh writes nothing either.
+			await push.check();
+			await push.idle();
+			expect(puts()).toHaveLength(sent);
+			signIn("Octo_Cat");
+			await push.check();
+			await push.idle();
+			expect(bodies("notes.md")).toEqual(["one\n"]);
+			expect(push.stateOf("notes.md")).toEqual({ state: "ok" });
+			stop();
+		});
+
+		it("another account that can't even read the artifacts: said as that, not 'no write access', and tried again", async () => {
+			const { push, store, stop } = await pushWith();
+			await synced(store, "one\n");
+			signIn("someone-else");
+			editGithub((a) => {
+				a.unavailable = 404;
+			});
+			await push.start();
+			await push.idle();
+			expect(push.stateOf("notes.md")).toEqual(otherAccount);
+			expect(push.pending).toBe(false);
+			expect(puts()).toEqual([]);
+			signIn("Octo_Cat");
+			editGithub((a) => {
+				delete a.unavailable;
+			});
+			await push.check();
+			await push.idle();
+			expect(bodies("notes.md")).toEqual(["one\n"]);
+			stop();
+		});
+
 		it("turned off elsewhere while a retry waits: nothing is pending after it", async () => {
 			const { push, store, timers, fire, stop } = await pushWith();
 			await synced(store, "one\n");

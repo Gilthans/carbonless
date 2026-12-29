@@ -53,6 +53,9 @@ const report = (number: number, name: string): Item => ({
 	],
 });
 
+/** `s` seconds from now, as GitHub names a time (epoch seconds). */
+const inSeconds = (s: number) => Math.floor(Date.now() / 1000) + s;
+
 /** gh's calls about the PR's artifacts, one per line. */
 const artifactCalls = (pr: PrFixture) =>
 	pr
@@ -252,6 +255,11 @@ describe("the background sync of the open reviews' artifacts (CAR-617)", () => {
 		await synced();
 		pass(SYNC_EVERY_MS);
 		await sync.tick();
+		await vi.waitFor(
+			() =>
+				expect(artifactCalls(pr).some((l) => / -X PUT /.test(l))).toBe(true),
+			{ timeout: 10_000 },
+		);
 		pass(IDLE);
 		expect(await isOpen()).toBe(true);
 		release(process.env.CRB_FAKE_GH ?? "", "artifact-push");
@@ -268,6 +276,127 @@ describe("the background sync of the open reviews' artifacts (CAR-617)", () => {
 		expect(artifactCalls(pr).some((l) => / -X PUT /.test(l))).toBe(true);
 		pass(IDLE);
 		expect(await isOpen()).toBe(false);
+	});
+
+	/** Reads of one artifact's newest version: a push's check of a side. */
+	const checks = () =>
+		artifactCalls(pr).filter((l) => /\?per_page=1 /.test(l)).length;
+	/** `notes.md`'s sync as a page would show it. */
+	const syncState = async () =>
+		(await session.artifacts()).sync.find((s) => s.path === "notes.md");
+	/** GitHub's read of the viewer's own artifact fails from now on. */
+	const failOurRead = () =>
+		editGithub((a) => {
+			const ours = a.items.find((x) => x.name === "notes.md");
+			if (!ours) throw new Error("no artifact of ours");
+			ours.failRead = "http";
+		});
+
+	it("a check that only failed to read GitHub owes nothing: the idle review closes", async () => {
+		await synced();
+		await tick();
+		await tick();
+		failOurRead();
+		editGithub((a) => a.items.push(report(9, "Other")));
+		await tick();
+		expect(await syncState()).toMatchObject({
+			state: "failed",
+			retrying: true,
+		});
+		pass(IDLE);
+		expect(await isOpen()).toBe(false);
+	});
+
+	it("a version attached while GitHub can't be read is owed: it holds", async () => {
+		await synced();
+		await tick();
+		await tick();
+		failOurRead();
+		await session.attachArtifact({
+			side: "head",
+			path: "notes.md",
+			content: new TextEncoder().encode("two\n"),
+			mediaType: "text/markdown",
+		});
+		await session.githubArtifactsIdle();
+		pass(IDLE);
+		expect(await isOpen()).toBe(true);
+	});
+
+	it("the first tick after a page's read doesn't check again what that read checked", async () => {
+		// GitHub holds what there is already: the check writes nothing.
+		editGithub((a) =>
+			a.items.push({
+				number: 5,
+				creator: "Octo_Cat",
+				name: "notes.md",
+				type: "generic",
+				versions: [
+					{
+						commit_oid: null,
+						body: "one\n",
+						actor: "Octo_Cat",
+						created_at: "2026-12-15T10:00:00Z",
+					},
+				],
+			}),
+		);
+		await synced();
+		pass(SYNC_EVERY_MS);
+		await session.artifacts();
+		await session.githubArtifactsIdle();
+		const before = checks();
+		expect(before).toBeGreaterThan(0);
+		await tick();
+		expect(checks()).toBe(before);
+	});
+
+	it("after a first list that failed, the answer is a change: checked", async () => {
+		editGithub((a) => {
+			a.unavailable = 404;
+		});
+		// No synced path yet: the session's first check reads nothing.
+		await tick();
+		// Turned on, with a version, as from another machine: not sent.
+		await synced();
+		editGithub((a) => {
+			delete a.unavailable;
+		});
+		pass(10 * 60_000);
+		await tick();
+		expect(bodies()).toEqual(["one\n"]);
+	});
+
+	it("a failing list isn't asked again for 10 minutes; a Refresh asks", async () => {
+		editGithub((_, s) => {
+			s.failNext = { op: "artifacts", status: 502, times: 1000 };
+		});
+		await tick();
+		const asked = artifactCalls(pr).length;
+		expect(asked).toBeGreaterThan(0);
+		for (let i = 0; i < 9; i++) await tick();
+		expect(artifactCalls(pr)).toHaveLength(asked);
+		await session.refresh();
+		await session.githubArtifactsIdle();
+		const refreshed = artifactCalls(pr).length;
+		expect(refreshed).toBeGreaterThan(asked);
+		// The Refresh's failure starts its own wait.
+		for (let i = 0; i < 10; i++) await tick();
+		expect(artifactCalls(pr).length).toBeGreaterThan(refreshed);
+	});
+
+	it.each([
+		["x-ratelimit-reset", () => ({ rateLimitReset: inSeconds(20 * 60) })],
+		["retry-after", () => ({ retryAfter: 20 * 60 })],
+	])("a rate-limited list waits for the time %s names", async (_, named) => {
+		editGithub((a) => Object.assign(a, { rateLimited: true }, named()));
+		await tick();
+		const asked = artifactCalls(pr).length;
+		for (let i = 0; i < 18; i++) await tick();
+		expect(artifactCalls(pr)).toHaveLength(asked);
+		await tick();
+		await tick();
+		expect(artifactCalls(pr).length).toBeGreaterThan(asked);
 	});
 
 	it("skips a merged or closed PR, as the session last read it", async () => {
@@ -379,26 +508,30 @@ describe("startArtifactSync's ticks", () => {
 		return { session: { syncArtifacts }, end: () => end() };
 	};
 
-	it("every minute, never two at once; none after stop", async () => {
+	it("every minute; a review still syncing is skipped and delays no other; none after stop", async () => {
 		vi.useFakeTimers();
-		const a = review();
-		const sync = startArtifactSync({ open: () => [a] });
-		const calls = () => a.session.syncArtifacts.mock.calls.length;
+		const slow = review();
+		const quick = { session: { syncArtifacts: vi.fn(async () => {}) } };
+		const sync = startArtifactSync({ open: () => [slow, quick] });
+		const calls = () => [
+			slow.session.syncArtifacts.mock.calls.length,
+			quick.session.syncArtifacts.mock.calls.length,
+		];
 		await vi.advanceTimersByTimeAsync(SYNC_EVERY_MS - 1);
-		expect(calls()).toBe(0);
+		expect(calls()).toEqual([0, 0]);
 		await vi.advanceTimersByTimeAsync(1);
-		expect(calls()).toBe(1);
-		// Still running: the next is skipped.
+		expect(calls()).toEqual([1, 1]);
+		// The slow one is still under way: not again, and the other isn't held.
 		await vi.advanceTimersByTimeAsync(SYNC_EVERY_MS);
-		expect(calls()).toBe(1);
-		a.end();
+		expect(calls()).toEqual([1, 2]);
+		slow.end();
 		await vi.advanceTimersByTimeAsync(SYNC_EVERY_MS);
-		expect(calls()).toBe(2);
-		a.end();
+		expect(calls()).toEqual([2, 3]);
+		slow.end();
 		sync.stop();
 		await vi.advanceTimersByTimeAsync(5 * SYNC_EVERY_MS);
 		await sync.tick();
-		expect(calls()).toBe(2);
+		expect(calls()).toEqual([2, 3]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 

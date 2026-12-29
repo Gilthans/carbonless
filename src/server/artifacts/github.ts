@@ -33,6 +33,10 @@ export const API_VERSION = "2026-03-10";
 const MIN_PULL_GAP_MS = 30_000;
 /** After GitHub says it has no artifacts for this viewer, quiet for this long. */
 const UNAVAILABLE_BACKOFF_MS = 10 * 60_000;
+/** After a read of GitHub fails, when it names no time to come back. */
+const FAILED_BACKOFF_MS = 10 * 60_000;
+/** The longest a time GitHub names is waited (its limits reset hourly). */
+const NAMED_BACKOFF_MAX_MS = 60 * 60_000;
 
 /** The list's page size (more is said by the Link header). */
 const LIST_PAGE = 100;
@@ -82,7 +86,32 @@ interface Answer {
 }
 
 /** GitHub's rate limit (a 403 that is not "none for you"): tried again later. */
-class RateLimited extends GhError {}
+class RateLimited extends GhError {
+	constructor(
+		message: string,
+		/** The answer's header lines: they say when to come back. */
+		private readonly head: string,
+	) {
+		super(message);
+	}
+
+	/** When GitHub says to ask again (epoch ms), or null when it doesn't. */
+	until(now: number): number | null {
+		const after = /^retry-after:[ \t]*(\d+)/im.exec(this.head)?.[1];
+		if (after) return now + Number(after) * 1000;
+		if (!/^x-ratelimit-remaining:[ \t]*0[ \t]*$/im.test(this.head)) return null;
+		const reset = /^x-ratelimit-reset:[ \t]*(\d+)/im.exec(this.head)?.[1];
+		return reset ? Number(reset) * 1000 : null;
+	}
+}
+
+/** Until when a failed read keeps the pull quiet. */
+function quietAfter(error: GhError, now: number): number {
+	const named = error instanceof RateLimited ? error.until(now) : null;
+	return named !== null && named > now
+		? Math.min(named, now + NAMED_BACKOFF_MAX_MS)
+		: now + FAILED_BACKOFF_MS;
+}
 
 /** Whether a 403 is the rate limit: its headers or its message say so. */
 export const isRateLimit = (head: string, body: string): boolean =>
@@ -128,6 +157,7 @@ async function read(
 	if (status === 403 && isRateLimit(head, body)) {
 		throw new RateLimited(
 			"GitHub's rate limit is reached; it is tried again later",
+			head,
 		);
 	}
 	return { status, etag, head, body };
@@ -338,8 +368,13 @@ export class GithubArtifactPull {
 	#skipped: GithubSkipped[] = [];
 	#removed = new Set<number>();
 	#etag: string | null = null;
-	/** The ETag of the last list GitHub answered, kept or not (`changes`). */
-	#listed: string | null = null;
+	/**
+	 * The ETag of the last list GitHub answered, kept or not (`changes`);
+	 * undefined before the first.
+	 */
+	#listed: string | null | undefined;
+	/** A list failed or was unavailable before the first answer. */
+	#missed = false;
 	#changes = 0;
 	/** Per artifact number: the `updated_at` fully dealt with this session. */
 	#settled = new Map<number, string>();
@@ -369,7 +404,8 @@ export class GithubArtifactPull {
 	 * How many times GitHub's list has read changed this session, whoever
 	 * asked for the pull: an answer (not a 304) with another ETag than the
 	 * last one's. A list asked again in full for an artifact that couldn't
-	 * be read is not a change.
+	 * be read is not a change, and nor is the first answer (the push checks
+	 * then anyway), unless one failed before it.
 	 */
 	get changes(): number {
 		return this.#changes;
@@ -392,8 +428,9 @@ export class GithubArtifactPull {
 	/**
 	 * Starts a pull unless one is running (it then reads once more after
 	 * it, with `force`), or the last was under MIN_PULL_GAP_MS ago, or
-	 * GitHub said there are none for this viewer a while ago. `force` (a
-	 * Refresh) ignores both waits.
+	 * GitHub said a while ago there are none for this viewer, or a read
+	 * failed (until the time its rate limit names, else 10 minutes).
+	 * `force` (a Refresh) ignores the waits.
 	 */
 	start(force = false): void {
 		if (force) this.#expected = false;
@@ -429,12 +466,18 @@ export class GithubArtifactPull {
 			if (this.io.signal.aborted) return;
 			this.#state = "error";
 			this.#error = error instanceof Error ? error.message : String(error);
+			if (this.#listed === undefined) this.#missed = true;
+			// GitHub's reads only: a store that failed is tried next cycle.
+			if (error instanceof GhError) {
+				this.#quietUntil = quietAfter(error, this.#now());
+			}
 		}
 	}
 
 	async #pull(): Promise<void> {
 		const { ref, signal } = this.io;
 		const list = await fetchArtifactList(ref, { etag: this.#etag, signal });
+		this.#quietUntil = 0;
 		if (list.kind === "unchanged") {
 			// The 304 proves the last good answer still holds: an error since
 			// (a read that failed) is over, whatever it was.
@@ -448,10 +491,14 @@ export class GithubArtifactPull {
 			this.#state = "unavailable";
 			this.#etag = null;
 			this.#quietUntil = this.#now() + UNAVAILABLE_BACKOFF_MS;
+			if (this.#listed === undefined) this.#missed = true;
 			return;
 		}
-		this.#quietUntil = 0;
-		if (!list.etag || list.etag !== this.#listed) this.#changes++;
+		const changed =
+			this.#listed === undefined
+				? this.#missed
+				: !list.etag || list.etag !== this.#listed;
+		if (changed) this.#changes++;
 		this.#listed = list.etag;
 		const imported = await this.#import(list);
 		// With no next page the list is whole: what it lacks was deleted.

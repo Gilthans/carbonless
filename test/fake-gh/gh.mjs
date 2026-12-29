@@ -1642,7 +1642,7 @@ async function call(io) {
 		};
 		const art = pr.artifacts ?? { items: [] };
 		if (art.rateLimited) {
-			out(403, "Forbidden", null, { message: "API rate limit exceeded for user ID 1.", status: "403" }, ["X-RateLimit-Limit: 5000", "X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 1893456000"]);
+			out(403, "Forbidden", null, { message: "API rate limit exceeded for user ID 1.", status: "403" }, ["X-RateLimit-Limit: 5000", "X-RateLimit-Remaining: 0", `X-RateLimit-Reset: ${art.rateLimitReset ?? 1893456000}`, ...(art.retryAfter ? [`Retry-After: ${art.retryAfter}`] : [])]);
 		}
 		if (art.unavailable) {
 			out(art.unavailable, HTTP_MESSAGES[art.unavailable] ?? "Not Found", null, { message: HTTP_MESSAGES[art.unavailable] ?? "Not Found", status: String(art.unavailable) });
