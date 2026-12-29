@@ -19,6 +19,7 @@ import {
 	isArtifactMediaType,
 	isArtifactOrigin,
 	isArtifactPath,
+	isGithubArtifactName,
 } from "../../shared/artifacts.js";
 import {
 	type ChapterEntry,
@@ -646,6 +647,37 @@ export type ArtifactEvent = (ArtifactAttachedEvent | ArtifactRemovedEvent) & {
 	by: "human" | "ai" | "auto";
 };
 
+/**
+ * The reviewer's sync toggle on one artifact path (CAR-613), in the same
+ * ref: on, it pushes the path's versions to the PR's GitHub artifacts as
+ * `name` (and the base side as githubBaseName(name)); off, it stops. The
+ * latest per path wins. Only ever the reviewer's own click (by "human"):
+ * an agent never makes a file visible on GitHub.
+ */
+interface ArtifactSyncEvent extends EventBase {
+	type: "artifact-sync";
+	path: string;
+	on: boolean;
+	/** The GitHub name it syncs as (isGithubArtifactName), kept across toggles. */
+	name: string;
+}
+
+/**
+ * A synced name's artifact number on GitHub (CAR-613), learned from a push
+ * or a read (by "auto"): the pull recognises that artifact as the link's
+ * GitHub side, never imports it. The latest per name wins (an artifact
+ * deleted on GitHub and pushed again gets a new number).
+ */
+interface ArtifactLinkedEvent extends EventBase {
+	type: "artifact-linked";
+	name: string;
+	number: number;
+}
+
+type ArtifactLinkEvent =
+	| (ArtifactSyncEvent & { by: "human" })
+	| (ArtifactLinkedEvent & { by: "auto" });
+
 interface BookDeletedEvent extends EventBase {
 	type: "book-deleted";
 	agent?: AgentIdentity;
@@ -783,6 +815,7 @@ export type CrbEvent =
 	| AgentEvent
 	| GlossaryEvent
 	| ArtifactEvent
+	| ArtifactLinkEvent
 	| BookEvent
 	| GlossaryBookEvent
 	| ChaptersEvent;
@@ -1742,6 +1775,20 @@ function parseEvent(raw: unknown): CrbEvent | null {
 		case "artifact-attached":
 		case "artifact-removed":
 			return parseArtifactEvent(raw, base);
+		case "artifact-sync": {
+			// Fail safe: only the reviewer's own toggle shares a file.
+			if (base.by !== "human") return null;
+			const { path, on, name } = raw;
+			if (!isArtifactPath(path) || typeof on !== "boolean") return null;
+			if (!isGithubArtifactName(name)) return null;
+			return { ...base, by: "human", type: "artifact-sync", path, on, name };
+		}
+		case "artifact-linked": {
+			if (base.by !== "auto") return null;
+			const { name, number } = raw;
+			if (!isGithubArtifactName(name) || !isPosInt(number)) return null;
+			return { ...base, by: "auto", type: "artifact-linked", name, number };
+		}
 		case "book-named":
 		case "book-deleted":
 		case "book-restored":

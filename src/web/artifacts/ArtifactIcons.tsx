@@ -1,6 +1,5 @@
 import {
 	AlertIcon,
-	CloudOfflineIcon,
 	DashIcon,
 	PersonIcon,
 	QuestionIcon,
@@ -10,11 +9,13 @@ import {
 import type {
 	ArtifactFileView,
 	ArtifactShown,
+	ArtifactSync,
 	ArtifactVersion,
 } from "../../shared/artifacts";
 import { type Unit, unitWord } from "../files/unit";
 import { LabeledIcon } from "../overview/parts";
 import { GithubMark } from "./GithubStatus";
+import { SyncToggle } from "./SyncToggle";
 
 /**
  * What a review artifact adds to Files changed's file header (CAR-438):
@@ -22,7 +23,7 @@ import { GithubMark } from "./GithubStatus";
  * can't say (the owner, 2026-12-09: "an icon saying who uploaded it; if
  * it's outdated, an icon for that, saying which patchset/commit this was
  * created on"): who attached it, a side carried from an earlier commit,
- * a version not shared, an unreadable file, a side unchanged since the
+ * its sync with GitHub (a toggle, CAR-613), an unreadable file, a side unchanged since the
  * since view's patch set. Comparing other versions is the patch set
  * graph's. Every text from an attacher renders as text.
  */
@@ -239,6 +240,10 @@ export function ArtifactIcons(props: {
 	file: ArtifactFileView;
 	/** The PR's page on GitHub (ArtifactsResponse.github.url): the artifact's is under it. */
 	githubUrl?: string | null;
+	/** This path's sync with GitHub (ArtifactsResponse.sync); none: not the viewer's. */
+	sync?: ArtifactSync;
+	/** ArtifactsResponse.writable: false as of a cutoff or as someone else. */
+	writable?: boolean;
 }) {
 	const { file } = props;
 	const { artifact } = file;
@@ -287,13 +292,12 @@ export function ArtifactIcons(props: {
 						</span>
 					),
 			)}
-			{sides.some(({ version }) => !version.shared) && (
-				<LabeledIcon
-					icon={CloudOfflineIcon}
-					label="Not shared"
-					className="text-faint"
-				/>
-			)}
+			{/* The sync toggle's slot (CAR-613): one fixed box, whatever it shows. */}
+			<SyncToggle
+				sync={props.sync}
+				imported={sides.some(({ version }) => version.origin !== undefined)}
+				writable={props.writable ?? true}
+			/>
 			{since?.unchanged && (
 				<LabeledIcon
 					icon={DashIcon}
