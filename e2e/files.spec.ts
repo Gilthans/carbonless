@@ -956,7 +956,7 @@ test("a write from a tab on an old snapshot reloads it", async ({
 
 	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
 	const other = await context.newPage();
-	await other.goto(s.url);
+	await other.goto(reviewPage(s.url, "details"));
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
 		"0 / 8",
@@ -2712,7 +2712,7 @@ test("the review title has a splash from both sides, under a band (CAR-388)", as
 	await expectNoPageOverflow(page);
 	// Seeded by the review: the same on another tab and after a reload.
 	const drawn = (await sides()).map((side) => side.html);
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(splashes).toHaveCount(2);
 	expect((await sides()).map((side) => side.html)).toEqual(drawn);
 	await page.reload();

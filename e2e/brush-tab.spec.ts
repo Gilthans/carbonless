@@ -6,7 +6,7 @@ import { expect, type PrOptions, reviewPage, test } from "./fixtures";
  * tab, decoration only, beneath the focus ring, and in its place when the
  * header sticks.
  */
-const TABS = ["Overview", "Files changed", "Final Verdict"] as const;
+const TABS = ["Overview", "Details", "Files changed", "Final Verdict"] as const;
 
 const text = (lines: string[]) => `${lines.join("\n")}\n`;
 const long = Array.from({ length: 300 }, (_, i) => `long ${i + 1}`);
@@ -78,10 +78,14 @@ test("the active tab wears the brush stroke, the others don't, also with the hea
 	await expectActive(page, "Final Verdict");
 
 	await nav(page).getByRole("link", { name: "Overview" }).click();
+	await expect(page.locator('[data-page="/overview"]')).toBeVisible();
+	await expectActive(page, "Overview");
+
+	await nav(page).getByRole("link", { name: "Details" }).click();
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toContainText("Add widgets");
-	await expectActive(page, "Overview");
+	await expectActive(page, "Details");
 
 	// Stuck (compact) header: the compact row is live, the stroke still
 	// under the active tab, nothing overflows.
@@ -90,7 +94,7 @@ test("the active tab wears the brush stroke, the others don't, also with the hea
 	await expect(page.getByTestId("compact-home-link")).not.toHaveAttribute(
 		"inert",
 	);
-	await expectActive(page, "Overview");
+	await expectActive(page, "Details");
 	expect(
 		await page.evaluate(
 			() => document.documentElement.scrollWidth - window.innerWidth,

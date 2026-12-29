@@ -56,7 +56,7 @@ test("the canvas has the pattern; Overview's cards and text keep their own backi
 	await installAlpha(page);
 	await pr(fixture);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByRole("link", { name: /Review files/ })).toBeVisible();
 	await expectPattern(page);
 	const cards = page.locator("main section");
@@ -124,7 +124,7 @@ test("Files changed has no pattern, full diff and since view; leaving it brings 
 	await expectPlain(page);
 
 	// Another page, the kept Files page hidden: the pattern is back.
-	await page.getByRole("link", { name: "Overview" }).first().click();
+	await page.getByRole("link", { name: "Details" }).first().click();
 	await expect(page.getByRole("link", { name: /Review files/ })).toBeVisible();
 	await expect(page.locator("html")).not.toHaveAttribute("data-plain-canvas");
 	await expectPattern(page);

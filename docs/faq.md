@@ -34,7 +34,7 @@ differences and be covered by tests for them.
 
 ## Why does a thread's code look different from GitHub's?
 
-The code beside a review thread on the Overview is the PR's own diff of that
+The code beside a review thread on Details is the PR's own diff of that
 file, at the commit the comment was made on, from carbonless's clone: the
 commented lines, marked, and three rows before and after them. GitHub's thread
 shows the diff hunk it stored with the comment, which ends at the commented line
@@ -605,7 +605,7 @@ this crb; they aren't synced to other machines.
 Its description names a **preset** (CAR-334): a gallery or scratch PR built
 to show a case (`scripts/gallery/README.md`). On your first open, crb
 starts the preset's patch sets and makes its marks for you, so everyone
-with the link sees the same starting point. The Overview's banner says so
+with the link sees the same starting point. The banner on Overview and Details says so
 ("This is a gallery PR, with simulated actions…"), as do the Files page
 and Final Verdict, and a stamp sits beside the patch set graph. Everything is
 yours to change; **Reset to preset** brings back the starting point (a new

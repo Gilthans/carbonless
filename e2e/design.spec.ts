@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { fileSection, openFiles, tapFilesButton } from "./files-ui";
-import { expect, type PrOptions, test } from "./fixtures";
+import { expect, type PrOptions, reviewPage, test } from "./fixtures";
 
 /*
  * Screenshots for design review, not assertions: runs only with
@@ -182,7 +182,7 @@ test("design screenshots", async ({ page, pr, startCrb, isMobile }) => {
 	await pr(fixture);
 	const s = await startCrb();
 
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByRole("region", { name: "Is it ready" })).toBeVisible();
 	await shot(page, "overview", isMobile, true);
 	// The checks list open, and the long thread expanded.

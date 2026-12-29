@@ -795,12 +795,12 @@ test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
 	await goHome(page, crb.url);
 	await box.fill(`https://github.com/${OWNER_REPO}/pull/${PR_NUMBER}`);
 	await box.press("Enter");
-	await expect(page).toHaveURL(new RegExp(`${reviewPath}$`));
+	await expect(page).toHaveURL(new RegExp(`${reviewPath}/overview$`));
 
 	await goHome(page, crb.url);
 	await box.fill(`${OWNER_REPO}#${PR_NUMBER}`);
 	await box.press("Enter");
-	await expect(page).toHaveURL(new RegExp(`${reviewPath}$`));
+	await expect(page).toHaveURL(new RegExp(`${reviewPath}/overview$`));
 
 	await goHome(page, crb.url);
 	await box.click();
@@ -828,13 +828,13 @@ test("opens a PR by URL, by owner/repo#n and by repo then title words", async ({
 			page.context().waitForEvent("page"),
 			click(),
 		]);
-		await expect(tab).toHaveURL(new RegExp(`${reviewPath}$`));
+		await expect(tab).toHaveURL(new RegExp(`${reviewPath}/overview$`));
 		await tab.close();
 		expect(page.url()).toBe(homeUrl);
 		await expect(result).toBeVisible();
 	}
 	await box.press("Enter");
-	await expect(page).toHaveURL(new RegExp(`${reviewPath}$`));
+	await expect(page).toHaveURL(new RegExp(`${reviewPath}/overview$`));
 });
 
 test("a bare number lists that PR in each view repo; Enter opens the chosen one; an unknown one spins, then shows", async ({
@@ -881,7 +881,7 @@ test("a bare number lists that PR in each view repo; Enter opens the chosen one;
 	await expect(rows.nth(1)).toContainText("Add widget cache");
 	await box.press("ArrowDown");
 	await box.press("Enter");
-	await expect(page).toHaveURL(new RegExp(`${reviewPath}$`));
+	await expect(page).toHaveURL(new RegExp(`${reviewPath}/overview$`));
 
 	await goHome(page, crb.url);
 	made.editScenario((s) => {
@@ -1006,7 +1006,7 @@ test("a PR chosen in the open box shows at once, loading, then becomes its revie
 		"Opening",
 	);
 	release(made.scenarioPath, "prView");
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview$/);
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText(second);
 	const review = page.url();
 	// One review: the other tab lands on the same one.
@@ -1097,7 +1097,7 @@ test("opening a PR of a repo crb never cloned says so beside the spinner while i
 	await expect(notice).toBeEmpty();
 	await expect(opening).toBeVisible();
 	answerOpen();
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview$/);
 	await expect(notice).toHaveCount(0);
 	await page.unroute("**/api/reviews");
 
@@ -1135,7 +1135,7 @@ test("opening a PR of a repo crb never cloned says so beside the spinner while i
 	await expectNoPageOverflow(page);
 	await page.clock.resume();
 	release(made.scenarioPath, "prView");
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview$/);
 	await expect(notice).toHaveCount(0);
 });
 
@@ -2485,7 +2485,7 @@ test("back on Home from a PR, its rows show at once while they refresh, by Back 
 	const openWidget = async () => {
 		await expect(loading).toBeHidden();
 		await page.getByRole("link", { name: /Add widget cache/ }).click();
-		await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+		await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview$/);
 		await expect(
 			page.getByRole("link", { name: "Files changed" }),
 		).toBeVisible();
@@ -2867,7 +2867,7 @@ test("at desktop width: every title in full, and the header names the columns in
 	});
 	const origin = new URL(crb.url).origin;
 	await page.goto(`${origin}/pr/${OWNER_REPO}/${PR_NUMBER}?head=${head}`);
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/overview$/);
 	await openFiles(page, page.url(), "Lines");
 	await markNewTxtReviewed(page);
 	await goHome(page, crb.url);

@@ -562,7 +562,7 @@ test("an image whose review moved on (another tab's Refresh) stays loading while
 	// Another tab moves the review to a new snapshot.
 	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
 	const other = await context.newPage();
-	await other.goto(s.url);
+	await other.goto(reviewPage(s.url, "details"));
 	await other.getByRole("button", { name: "Refresh" }).click();
 	await expect(other.getByRole("link", { name: /Review files/ })).toContainText(
 		"0 / 1 line",

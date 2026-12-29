@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { openFiles } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import { expect, type Pr, type PrOptions, reviewPage, test } from "./fixtures";
 
 /** One open thread on new.txt, so the Overview has a reply box. */
 const fixture: PrOptions = {
@@ -55,7 +55,7 @@ test("? opens the shortcuts help on Overview and Files changed; Escape closes it
 	test.skip(isMobile, "no keyboard on a phone: the help isn't offered");
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "Human reviews" }),
 	).toBeVisible();
@@ -100,7 +100,7 @@ test("Settings' Keyboard shortcuts entry opens the help, focus back on the gear"
 	test.skip(isMobile, "no keyboard on a phone: the help isn't offered");
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const gear = page
 		.getByTestId("app-header-row")
 		.getByRole("button", { name: "Settings" });
@@ -139,7 +139,7 @@ test("typing ? in a reply box types it, and doesn't open the help", async ({
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread")
@@ -163,7 +163,7 @@ test("on a phone, Settings has no shortcuts entry and nothing scrolls sideways",
 	await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await page
 		.getByTestId("app-header-row")
 		.getByRole("button", { name: "Settings" })
@@ -185,7 +185,7 @@ test("the shortcuts help: its title and groups between hidden flourishes, clear 
 	test.skip(isMobile, "no keyboard on a phone: the help isn't offered");
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "Human reviews" }),
 	).toBeVisible();

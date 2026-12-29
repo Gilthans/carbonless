@@ -80,7 +80,7 @@ test("the address follows the file and the picked lines without history entries;
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr(fixture);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await page.getByRole("link", { name: "Files changed" }).click();
 	await expect(page).toHaveURL(/\/files(\?|$)/);
 	// The file opened is in the address (the owner: "it should point at
@@ -152,7 +152,7 @@ test("the address follows the file and the picked lines without history entries;
 	}
 	await expect.poll(() => params(page).path).toBe(B);
 	await page.goBack();
-	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}\/details$/);
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -242,7 +242,7 @@ test("a thread's link to the line already in the address lands again; Back to an
 	await page.goto(reviewPage(s.url, "files"));
 	await pickInTree(page, /a\.ts/);
 	await expect.poll(() => params(page).path).toBe(A);
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	const link = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread")
@@ -264,7 +264,7 @@ test("a thread's link to the line already in the address lands again; Back to an
 	await expect(row).not.toHaveAttribute("data-landed");
 	// Away and the same link again: it lands again.
 	await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await link.click();
 	await expect(row).toHaveAttribute("data-landed");
 	await expect(row).toBeInViewport();

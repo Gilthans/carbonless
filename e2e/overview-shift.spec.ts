@@ -9,7 +9,7 @@ import {
 	timelineReview,
 } from "../test/fake-gh/scenario";
 import { fileSection, marksReady, marksStored, openFiles } from "./files-ui";
-import { expect, test } from "./fixtures";
+import { expect, reviewPage, test } from "./fixtures";
 import {
 	describeShifts,
 	holdApi,
@@ -186,7 +186,7 @@ for (const v of VARIANTS) {
 		const session = await holdApi(page, /^\/session$/);
 		const overview = await holdApi(page, /^\/overview$/);
 		const s = await startCrb();
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		await fontsReady(page);
 		const step = async (
 			phase: string,
@@ -330,7 +330,7 @@ test("on a re-review, a rewritten thread's fate line arrives without moving the 
 	const session = await holdApi(page, /^\/session$/);
 	const overview = await holdApi(page, /^\/overview$/);
 	const placements = await holdApi(page, /^\/placements$/);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await fontsReady(page);
 	await expect.poll(session.held).toBeGreaterThan(0);
 	await shiftPhase(page, "session");

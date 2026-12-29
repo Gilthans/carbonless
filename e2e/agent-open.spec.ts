@@ -14,7 +14,7 @@ import {
 	test,
 } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
-import { installClock, type Pr, type PrOptions } from "./fixtures";
+import { installClock, type Pr, type PrOptions, reviewPage } from "./fixtures";
 
 // Its own crb serve: the agent's config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -193,7 +193,7 @@ test("a thread that already has a conversation: the agent's message goes at its 
 			],
 		},
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await card.getByTestId("thread-agent-button").click();
 	const panel = card.getByTestId("thread-agent-panel");
@@ -329,7 +329,7 @@ test("from the review conversation the agent opens on a thread suggesting to res
 			],
 		},
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await chip(page).click();
 	const box = reviewDrawer(page).getByRole("textbox", { name: "Ask agent" });
 	await box.fill(ASKED);
@@ -357,7 +357,7 @@ test("from the review conversation the agent opens on a thread suggesting to res
 	await expect(resolve).toHaveClass(/ring-ok/);
 	// Stored, not just on screen: loaded afresh (the Overview without the
 	// cite's link, so the panel starts closed), the suggestion still stands.
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const handle = card.getByTestId("thread-agent-button");
 	await expect(handle).toHaveAttribute("aria-pressed", "false");
 	// Opening marks it seen and slides the panel in: both settle before the

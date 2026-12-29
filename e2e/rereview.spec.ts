@@ -2242,7 +2242,7 @@ test("threads: a rewritten line is changed with the code it was written on, a de
 	await expectNoPageOverflow(page);
 
 	// The Overview: the opened-on chip, the changed chip and its fate line.
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	const card = page
 		.getByTestId("thread")
 		.filter({ hasText: "Why change core 5?" });

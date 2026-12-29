@@ -126,7 +126,13 @@ export async function reloadClosed(page: Page): Promise<void> {
 
 export function reviewPage(url: string, page: string, search = ""): string {
 	const u = new URL(url);
-	u.pathname = `${u.pathname.replace(/\/$/, "")}/${page}`;
+	// Of the review's address or of one of its pages (`page.url()` after the
+	// landing): either way the page asked for.
+	const base = u.pathname.replace(
+		/\/(overview|details|files|verdict)?\/?$/,
+		"",
+	);
+	u.pathname = page ? `${base}/${page}` : base;
 	const params = new URLSearchParams(search);
 	for (const [k, v] of params) u.searchParams.set(k, v);
 	return u.href;

@@ -14,6 +14,7 @@ import {
 	installClock,
 	type Pr,
 	type PrOptions,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -186,7 +187,7 @@ test("edit from an Overview card: shown at once, marked edited, still there afte
 	// GitHub answers the edit only once the test has seen it saving.
 	const p = await setup(pr, { hold: ["edit"] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	// Closed: no Edit (it's inside Show more).
 	await expect(c.getByRole("button", { name: "Edit" })).toHaveCount(0);
@@ -237,7 +238,7 @@ test("`<` as typed: a reply reads List<String> and <T> on GitHub and here, and e
 	const typed = "List<String> and <T>";
 	const p = await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	const reply = c.getByRole("textbox", { name: "Reply" });
@@ -282,7 +283,7 @@ test("an edit in progress survives a reload, opens its card and is listed in Dra
 }) => {
 	const p = await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await c.getByRole("button", { name: "Edit" }).click();
@@ -318,7 +319,7 @@ test("a reload in a delete's undo window asks first, and a dismissed ask stays",
 	const p = await setup(pr);
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await confirmDelete(page, c.getByRole("button", { name: "Delete" }));
@@ -353,7 +354,7 @@ test("delete from an Overview card: Undo sends nothing; then the card fades and 
 	const p = await setup(pr);
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	const del = c.getByRole("button", { name: "Delete" });
@@ -417,7 +418,7 @@ test("leaving the page with the delete confirmation open leaves the other page u
 	const p = await setup(pr);
 	const s = await startCrb();
 	await openFiles(page, s.url);
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await c.getByRole("button", { name: "Delete" }).click();
@@ -428,7 +429,7 @@ test("leaving the page with the delete confirmation open leaves the other page u
 	// Nothing modal is left: Files changed takes clicks and Tab.
 	await expect(page.locator("dialog[open]")).toHaveCount(0);
 	// (A dialog left modal would block the click until the test times out.)
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(page).not.toHaveURL(/\/files/);
 	await expect(c.getByTestId("thread-body")).toContainText("My take");
 	expect(stored(p, 0).removed).toBe(false);
@@ -444,7 +445,7 @@ test("deleting an opener with replies leaves [deleted] as a normal comment, whic
 	const p = await setup(pr);
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "b.txt");
 	await openCard(c);
 	// The opener's Delete (rev1's reply has none).
@@ -542,7 +543,7 @@ test("changed on GitHub meanwhile: refused with the draft kept, then Save anyway
 	expectConsoleError(/409/);
 	const p = await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await c.getByRole("button", { name: "Edit" }).click();
@@ -582,7 +583,7 @@ test("no Edit or Delete as of a cutoff", async ({ page, pr, startCrb }) => {
 		sc.commits = { [p.repo.shas.at(-1) ?? ""]: { contexts: null } };
 	});
 	const s = await startCrb(undefined, ["--as-of", "2026-01-05T00:00:00Z"]);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	// The viewer's own opener alone: nothing to open to.
 	await expect(card(page, "new.txt")).toBeVisible();
 	await expect(card(page, "new.txt").getByTestId("thread-more")).toHaveCount(0);

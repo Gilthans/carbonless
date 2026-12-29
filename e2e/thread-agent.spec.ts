@@ -17,7 +17,7 @@ import {
 	topIn,
 } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
-import type { Pr, PrOptions } from "./fixtures";
+import { type Pr, type PrOptions, reviewPage } from "./fixtures";
 
 // Its own crb serve: the agent's config, its fake ACP env and checkouts.
 test.use({ crbServer: "own" });
@@ -134,7 +134,7 @@ test("open a conversation from an Overview thread, get an answer, see the counte
 			hold: ["prompt"],
 		},
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	// No conversation yet: the dashed "Ask agent", the box replies.
 	await expect(agentButton(card)).toHaveAccessibleName("Ask agent");
@@ -231,7 +231,7 @@ test("a failed read: the panel keeps the error with a spinner in Retry's slot wh
 		scenario: { agent: AGENT, answers: [{ text: "Stored answer." }] },
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	let card = overviewCard(page);
 	await openPanel(card);
 	await sendToAgent(card, "Anything?");
@@ -527,7 +527,7 @@ test("Resolve By Agent Suggestion resolves the GitHub thread (the fake gh record
 			answers: [{ text: "Fixed here, in PS 1.\n[suggest-resolve]" }],
 		},
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	await sendToAgent(card, "Is this resolved?");
@@ -634,7 +634,7 @@ test("no horizontal page scroll at 360px with the panel open", async ({
 		},
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	await sendToAgent(card, "Wide answer?");
@@ -797,7 +797,7 @@ test("the agent opener is a handle at the card's bottom beside Resolve, the pane
 		},
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	// Ask agent: the dashed handle, at the card's bottom.
 	await expect(agentButton(card)).toHaveAccessibleName("Ask agent");
@@ -922,7 +922,7 @@ test("at 360px a long Show more toggle and a two-digit handle share their row wi
 				})
 			: route.fallback(),
 	);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	const toggle = card.getByTestId("thread-more");
 	await expect(toggle).toHaveAccessibleName(/^Show more, 4 replies, 1 pending/);
@@ -969,7 +969,7 @@ test("scrolled up, an answer streaming in keeps what you read in place; at the e
 		},
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	const scroller = panel(card).getByTestId("thread-agent-scroll");
@@ -1043,7 +1043,7 @@ test("a suggested comment mid-view stays put through Write, typing and Preview (
 		},
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	await sendToAgent(card, "What should I ask?");
@@ -1112,7 +1112,7 @@ test("scrolled up, the resolve suggestion going from an earlier answer keeps wha
 		},
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	await sendToAgent(card, "Is this resolved?");
@@ -1162,7 +1162,7 @@ test("the thread's agent panel follows its newest answer through any scroll but 
 		scenario: { agent: AGENT, answers: [{ text: tall("End one.") }] },
 	});
 	await holdSeen(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = overviewCard(page);
 	await openPanel(card);
 	const scroller = panel(card).getByTestId("thread-agent-scroll");

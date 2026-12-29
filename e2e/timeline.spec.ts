@@ -7,7 +7,7 @@ import {
 	timelineFact,
 	timelineReview,
 } from "../test/fake-gh/scenario";
-import { expect, test } from "./fixtures";
+import { expect, reviewPage, test } from "./fixtures";
 
 const sha = (c: string) => c.repeat(40);
 const LONG_PATH = "src/some/very/long/directory/name/that/keeps/going/file.ts";
@@ -91,7 +91,7 @@ test("the Timeline: runs oldest first, each opening into its items", async ({
 }) => {
 	await pr(fixture(prNumber));
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const section = page.getByRole("region", { name: "Timeline" });
 	const rows = section.getByTestId("timeline-event");
 	await expect(rows).toHaveCount(4);
@@ -165,7 +165,7 @@ test("the Timeline loads on its own: the rest of the page doesn't wait for it", 
 		scenario: { hold: ["timeline"] },
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const section = page.getByRole("region", { name: "Timeline" });
 	await expect(section.getByTestId("timeline-loading")).toBeVisible();
 	await expect(

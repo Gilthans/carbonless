@@ -20,6 +20,7 @@ import {
 	type Pr,
 	type PrOptions,
 	reloadClosed,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -139,7 +140,7 @@ test("reply from an Overview card: shown at once, still there after a reload", a
 	// GitHub answers the reply once the test has seen it sending.
 	const p = await setup(pr, { hold: ["reply"] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	const box = await openReply(c);
 	// One line until focused, then it grows.
@@ -184,7 +185,7 @@ test("a reply is answered while GitHub's read-back of the thread is held (CAR-41
 }) => {
 	const p = await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	const box = await openReply(c);
 	// The page's comments are in: from here only the write's re-read reads them.
@@ -226,7 +227,7 @@ test("a short card's toggle says Reply; on a phone the closed box, Resolve and t
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	const more = c.getByTestId("thread-more");
 	// Nothing more to read: it opens only to the box and Resolve.
@@ -310,7 +311,7 @@ test("reply with Write / Preview: the toggle above Send, level with the box; pre
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	const p = await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	const box = await openReply(c);
 	const rect = async (l: Locator) => {
@@ -743,7 +744,7 @@ test("resolve from an Overview card fades, then moves; unresolve brings it back"
 	await setup(pr);
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	// Closed, Resolve is on the card's Show more row; opened, the actions
 	// row has it beside Send (one at a time).
@@ -810,7 +811,7 @@ test("undo during the fade keeps the card", async ({ page, pr, startCrb }) => {
 	await setup(pr);
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await c.getByRole("button", { name: "Resolve" }).click();
@@ -830,7 +831,7 @@ test("switching to Resolved during the fade: the card is there at once, not fadi
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await c.getByRole("button", { name: "Resolve", exact: true }).click();
@@ -868,7 +869,7 @@ test("a failing reply keeps its text, with Retry", async ({
 	expectConsoleError(/403/);
 	const p = await setup(pr, { failNext: { op: "reply", status: 403 } });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	const box = await openReply(c);
 	await box.fill("Try again");
@@ -907,7 +908,7 @@ test("a pending review shows the warning and refuses replies with the link", asy
 		},
 	]);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const who = page.getByRole("region", { name: "Who's on it" });
 	const warning = who.getByTestId("pending-review-warning");
 	await expect(warning).toContainText("Pending review on GitHub");
@@ -962,7 +963,7 @@ test("no reply box or resolve toggle as of a cutoff", async ({
 		sc.commits = { [p.repo.shas.at(-1) ?? ""]: { contexts: null } };
 	});
 	const s = await startCrb(undefined, ["--as-of", "2026-01-05T00:00:00Z"]);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "new.txt");
 	await expect(c).toBeVisible();
 	await expect(c.getByRole("button", { name: "Resolve" })).toHaveCount(0);
@@ -979,7 +980,7 @@ test("a reload with an unconfirmed reply posts it once", async ({
 	const p = await setup(pr, { hold: ["reply"] });
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const asked: string[] = [];
 	page.on("dialog", (d) => {
 		asked.push(d.type());
@@ -1029,7 +1030,7 @@ test("the Drafts filter lists a thread with a draft, kept across a reload", asyn
 }) => {
 	await setup(pr);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const c = card(page, "a.txt");
 	const box = await openReply(c);
 	await box.fill("Thinking about it");

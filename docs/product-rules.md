@@ -912,7 +912,7 @@ head branch (`deleteRef`), each on one press of its button
   "It should appear above "What it does" in Overview, under the progress
   bar in "Files changed", and instead of the "GitHub: ready to merge" in
   the Final Verdict screen. It should be a block, not an actual banner at
-  the top"): above What it does on the Overview, under the progress bar on
+  the top"): above What it does on Details (the Overview shows it too), under the progress bar on
   Files changed (the since view too), and in the Final Verdict's GitHub
   line's place, which shows as before whenever there is nothing to merge
   (a merged PR's Delete branch shows under it). The PR's author sees it on
@@ -1125,7 +1125,7 @@ head branch (`deleteRef`), each on one press of its button
 - **Resolve is one click away wherever a review thread shows** (the
   owner, 2026-12-14: "All comment threads should have "Resolve" just 1
   click away"; CAR-525), Unresolve on a resolved one: never expanding,
-  opening a menu or going to the thread first. Overview's closed card
+  opening a menu or going to the thread first. Details' closed card
   has it on its Show more row; a closed bubble of one thread (a diff
   line, a hidden-lines row, file comments, a rendered Markdown block) has
   it as an icon just before the bubble (just below it in a Markdown
@@ -1266,7 +1266,7 @@ head branch (`deleteRef`), each on one press of its button
   pending review"). carbonless shows that as a refusal (409 `pending-review`)
   with a link to the PR's files page on GitHub, where the review can be
   submitted or discarded, keeps the draft, and never retries it on its own.
-  The Overview warns up front (`PrOverview.pendingReview`, from the reviews
+  Details warns up front (`PrOverview.pendingReview`, from the reviews
   it reads).
 - **Never twice.** The server runs one write per thread at a time, so a
   resend waits for the attempt still running. Each reply carries a
@@ -1445,11 +1445,11 @@ clusters should be removed as well. Lines and files should be the only
 metric." The unit picker offers Lines and Files; a `clusters` choice kept
 from before reads as Lines. No count of clusters is shown anywhere (the
 tree's change counts, file headers, the since chips, the patch set
-graph's cards, the verdict's since line, Overview, Home). Where a count of
+graph's cards, the verdict's since line, Overview, Details, Home). Where a count of
 clusters carried something lines can't (changes without changed lines,
 like a rename or a mode change, left unreviewed after every line is),
 it is said in files ("2 files left" beside a warning sign, a file's
-"not done"), and Home, Overview and the verdict's meter count files
+"not done"), and Home, Details and the verdict's meter count files
 then, so nothing unreviewed looks done (principle 2). A comparison's
 "N to read" in lines never reads 0 while such a change is to read: the
 files holding them are counted instead.
@@ -1514,7 +1514,7 @@ header that left one out (a file without any never shows it; a header
 that reads done because of one always does). The tree's rows count the
 same way but show no `~`: the header's is enough (owner 2026-11-18).
 This is no AI decision: nothing is marked reviewed, and turning the
-switch off shows what is still unreviewed. The Overview's progress, the
+switch off shows what is still unreviewed. Details' progress, the
 verdict (its "You reviewed" line and its meter of what changed since your
 verdict) and the since view (its bar, each file's header, chips and dot,
 "Nothing to read since", the move-on; `SinceUnit.whitespaceOnly`)
@@ -1773,7 +1773,7 @@ question would be on someone else's behalf, or about a past moment.
   "Moved by you on PS2, followed here") and, for a GitHub thread, where
   GitHub shows it ("GitHub: line 88", "GitHub: outdated"), with a 40px
   Undo in Files changed; the Threads tab lists it at its moved place with
-  a pin cue, the Overview shows the chip only. A move never writes to
+  a pin cue, Details shows the chip only. A move never writes to
   GitHub (a reply goes to the thread as ever, with nothing added), never
   starts a patch set, never touches coverage, counts or bubbles' totals,
   and never hides a thread: every thread keeps exactly one placement, and
@@ -2061,7 +2061,7 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   repo or PR. Elsewhere it is ignored and nothing is fetched.
 - **Always telegraphed.** The banner ("This is a gallery PR, with simulated
   actions. No actions can be made on your behalf in other places.", the
-  owner's words of 2026-12-07; on the Overview, under the Files page's
+  owner's words of 2026-12-07; on Overview and Details, under the Files page's
   progress bar and on Final Verdict, one component and one state) is on
   every review that holds a preset's writes, and isn't dismissable; a stamp
   sits beside the patch set graph. Every event a preset writes carries

@@ -2,7 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { DEMO_PR, demoThreads } from "../test/fake-gh/demo-threads";
 import { lineOf } from "../test/fake-gh/showcase";
 import { fileSection, openFiles } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import { expect, type Pr, type PrOptions, reviewPage, test } from "./fixtures";
 
 /**
  * Who is who in the threads demo's threads (two people ping-ponging, a
@@ -89,7 +89,7 @@ test("avatars, and a tint per person the same in every thread", async ({
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr, page);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const ttl = card(page, `src/cache.ts:${TTL}`);
 	// Closed: the opener's avatar in the header, the rest behind Show more.
 	await expect(

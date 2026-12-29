@@ -261,7 +261,7 @@ test("/pr/<owner>/<repo>/<n> opens the PR's review, or says why it can't", async
 	const s = await startCrb();
 	const origin = new URL(s.url).origin;
 	await page.goto(`${origin}/pr/${p.ownerRepo}/${p.number}`);
-	await expect(page).toHaveURL(s.url);
+	await expect(page).toHaveURL(`${s.url}/overview`);
 	await expect(title(page)).toHaveText("Add widget cache");
 	await page.goto(`${origin}/pr/${p.ownerRepo}/99`);
 	await expect(page.getByTestId("not-found")).toContainText("not found");

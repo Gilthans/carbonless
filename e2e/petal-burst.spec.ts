@@ -125,7 +125,7 @@ test("a reply's press bursts from its button while GitHub's answer is held; once
 	const s = await startCrb();
 	await installClock(page);
 	await countBursts(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const { c, box, send } = await openReply(page);
 	await box.fill("Thanks");
 	// Loaded, the card opened, typed in: nothing yet.
@@ -239,7 +239,7 @@ test("a refused reply burst once, on its press; the refusal throws none", async 
 	});
 	const s = await startCrb();
 	await countBursts(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const { box, send } = await openReply(page);
 	await box.fill("Refused");
 	await send.click();
@@ -258,7 +258,7 @@ test("under reduced motion a reply's press throws no burst", async ({
 	const s = await startCrb();
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await countBursts(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const { c, box, send } = await openReply(page);
 	await box.fill("Quietly");
 	await send.click();

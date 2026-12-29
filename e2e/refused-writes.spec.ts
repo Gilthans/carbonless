@@ -13,6 +13,7 @@ import {
 	installClock,
 	type Pr,
 	type PrOptions,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -236,7 +237,7 @@ for (const kind of KINDS) {
 		});
 		const s = await startCrb();
 		await installClock(page);
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		await kind.write(page);
 		// Newly refused: the chip, its list open.
 		await expect(chip(page)).toHaveAccessibleName("1 not posted");
@@ -266,7 +267,7 @@ test("the chip stays put while the page scrolls, on both pages; Drop asks, then 
 		failNext: { op: "reply", status: 403, message: "Not allowed here" },
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await KINDS[0]?.write(page);
 	await expect(item(page)).toContainText("Refused reply");
 	await shot(page, "refused-list", isMobile);
@@ -310,7 +311,7 @@ test("the chip stays put while the page scrolls, on both pages; Drop asks, then 
 	expect(await reload(page)).toBe(false);
 	await expect(chip(page)).toHaveCount(0);
 	// The text is gone with it.
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	const c = card(page, "new.txt");
 	await openCard(c);
 	await expect(c.getByRole("textbox", { name: "Reply" })).toHaveValue("");
@@ -329,7 +330,7 @@ test("a refused delete survives a reload, and its Retry deletes it", async ({
 	});
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await KINDS[3]?.write(page);
 	await expect(item(page)).toContainText("Delete · new.txt:1");
 	// The comment shows again, its text in the list.
@@ -355,7 +356,7 @@ test("a refused new comment survives a reload: its composer and the chip come ba
 		failNext: { op: "comment", status: 403, message: "Not allowed here" },
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await KINDS[4]?.write(page);
 	await expect(item(page)).toContainText("New comment · new.txt");
 	expect(await reload(page)).toBe(true);

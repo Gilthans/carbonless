@@ -3,7 +3,7 @@ import { DEMO_PR, demoThreads } from "../test/fake-gh/demo-threads";
 import { timelineCommit } from "../test/fake-gh/scenario";
 import { lineOf } from "../test/fake-gh/showcase";
 import { expectNoPageOverflow } from "./files-ui";
-import { expect, type Pr, type PrOptions, test } from "./fixtures";
+import { expect, type Pr, type PrOptions, reviewPage, test } from "./fixtures";
 import { expectHalos } from "./halo-ui";
 
 /**
@@ -49,7 +49,7 @@ test("avatars in threads and the timeline wear a halo that moves nothing", async
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await setup(pr, page);
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const ttl = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread")

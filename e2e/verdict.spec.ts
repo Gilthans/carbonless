@@ -210,7 +210,7 @@ test("the tab isn't read on first open of the Overview, only once shown; it list
 			verdictReads.push(r.url());
 		}
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "Human reviews" }).getByTestId("thread"),
 	).toHaveCount(2);
@@ -283,7 +283,7 @@ test("approve with no message: You approved, and the Overview's reviewer list sh
 		.toEqual(["APPROVED"]);
 	// No message: no body sent.
 	expect(submitted(p)[0]?.body ?? "").toBe("");
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(
 		page
 			.getByRole("region", { name: "Who's on it" })
@@ -557,6 +557,7 @@ test("the three tabs, the agent chip and Refresh fit at 360px with no horizontal
 	for (const el of [
 		page.getByTestId("app-header-row").getByTestId("agent-chip"),
 		nav.getByRole("link", { name: "Overview" }),
+		nav.getByRole("link", { name: "Details" }),
 		nav.getByRole("link", { name: "Files changed" }),
 		nav.getByRole("link", { name: "Final Verdict" }),
 		page.getByRole("button", { name: "Refresh" }),

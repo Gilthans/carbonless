@@ -16,6 +16,7 @@ import {
 	expect,
 	expectLoadingThen,
 	installClock,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -57,7 +58,7 @@ test("shows what the PR does, who's on it and whether it's ready", async ({
 		threads: [botThreadNoReply, humanThreadWithReply],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toContainText("Add widgets");
@@ -100,7 +101,7 @@ test("shows the description as GitHub renders it, and who started reviewing", as
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const what = page.getByRole("region", { name: "What it does" });
 	await expect(what.getByRole("heading", { name: "Why" })).toBeVisible();
 	await expect(what.locator("strong")).toHaveText("widgets");
@@ -138,7 +139,7 @@ test("a long description folds: Show more, Show less", async ({
 		bodyHTML: points.map((p) => `<p dir="auto">${p}</p>`).join("\n"),
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const what = page.getByRole("region", { name: "What it does" });
 	const body = what.getByTestId("description");
 	await expect(body.getByText("Point 1:")).toBeVisible();
@@ -190,7 +191,7 @@ test("says you're reviewing when only you have", async ({
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const who = page.getByRole("region", { name: "Who's on it" });
 	await expect(who).toContainText("You're reviewing this change");
 	await expect(who).not.toContainText("No one else has started reviewing");
@@ -207,7 +208,7 @@ test.describe("in Israel's time zone", () => {
 		const updated = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
 		const p = await pr({ overview: { updatedAt: updated } });
 		const s = await startCrb();
-		await page.goto(s.url);
+		await page.goto(reviewPage(s.url, "details"));
 		const what = page.getByRole("region", { name: "What it does" });
 		const github = what.getByRole("link", { name: "View on GitHub" });
 		await expect(github).toHaveAttribute(
@@ -275,7 +276,7 @@ test("a thread previews its first comment as GitHub renders it, clipped, with a 
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const bots = page.getByRole("region", { name: "Bot reviews" });
 	// Short: shown in full as GitHub's HTML; the toggle holds only the reply
 	// box and Resolve, and says so.
@@ -328,7 +329,7 @@ test("human and bot reviews sit inside Is it ready, count resolved threads and l
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const bots = page.getByRole("region", { name: "Bot reviews" });
 	await expect(humans.getByRole("list", { name: "Thread counts" })).toHaveText(
@@ -399,7 +400,7 @@ test("with no resolved threads, Resolved still opens and says so", async ({
 }) => {
 	await pr({ threads: [humanThreadWithReply] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const choice = humans.getByRole("radiogroup", { name: "Threads shown" });
 	await choice.getByText("0 resolved").click();
@@ -419,7 +420,7 @@ test("with no resolved threads, Resolved still opens and says so", async ({
 test("section headings are centered bands", async ({ page, pr, startCrb }) => {
 	await pr();
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	for (const name of ["What it does", "Who's on it", "Is it ready"]) {
 		const heading = page.getByRole("heading", { level: 2, name });
 		await expect(heading).toHaveCSS("text-align", "center");
@@ -452,7 +453,7 @@ test("threads come latest activity first, five at a time", async ({
 		),
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const paths = humans.getByTestId("thread").locator("code").first();
 	await expect(humans.getByTestId("thread")).toHaveCount(5);
@@ -561,7 +562,7 @@ test("a thread shows the code it was written on beside the comment, stacked on a
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const [thread, fileThread] = [
 		humans.getByTestId("thread").first(),
@@ -665,7 +666,7 @@ test("checks are one row of chips; a CI chip opens the list, failing first", asy
 		},
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const ready = page.getByRole("region", { name: "Is it ready" });
 	const row = ready.getByRole("list", { name: "Readiness" });
 	await expect(row.getByRole("listitem")).toHaveText([
@@ -702,7 +703,7 @@ test("all-passing CI is one chip", async ({ page, pr, startCrb }) => {
 	});
 	await pr({ overview: { statusCheckRollup: [pass("a"), pass("b")] } });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const row = page
 		.getByRole("region", { name: "Is it ready" })
 		.getByRole("list", { name: "Readiness" });
@@ -739,7 +740,7 @@ test("the Overview stays inside a 360px screen", async ({
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByRole("region", { name: "Bot reviews" })).toBeVisible();
 	await expect(page.getByTestId("thread-code")).toBeVisible();
 	const { scrollWidth, clientWidth } = await page.evaluate(() => ({
@@ -756,7 +757,7 @@ test("Review files opens the files tab, which survives a reload", async ({
 }) => {
 	await pr();
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const review = page.getByRole("link", { name: /Review files/ });
 	await expect(review).toContainText("0 / 3 lines");
 	await review.click();
@@ -768,7 +769,7 @@ test("Review files opens the files tab, which survives a reload", async ({
 	await expect(
 		page.getByRole("link", { name: "Files changed" }),
 	).toHaveAttribute("aria-current", "page");
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -777,7 +778,7 @@ test("Review files opens the files tab, which survives a reload", async ({
 test("Refresh reloads the PR from GitHub", async ({ page, pr, startCrb }) => {
 	const p = await pr({ overview: { title: "First title" } });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
 		"First title",
 	);
@@ -798,7 +799,7 @@ test("no element on the Overview page uses a native title tooltip", async ({
 }) => {
 	await pr({});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -814,7 +815,7 @@ test("the logo shares the title's line, both pages end with a footer, and Review
 }) => {
 	await pr();
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const title = page.getByRole("heading", { level: 1 });
 	await expect(title).toBeVisible();
 	const logo = page.locator("header img").first();
@@ -870,7 +871,7 @@ test("an opened long range scrolls inside its pane to the marked lines, never th
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread");
@@ -918,7 +919,7 @@ test("the page never waits for the threads: lists, then cards, fill in as they c
 		s.hold = ["threads", "threadContent"];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const ready = page.getByRole("region", { name: "Is it ready" });
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	// Everything but the threads, with each list's frame.
@@ -989,7 +990,7 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 				),
 			sel,
 		);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	// The threads' skeleton: the brand sweep, hidden, moving.
 	const skeleton = page
 		.getByTestId("threads-loading")
@@ -1070,7 +1071,7 @@ test("review threads GitHub answers once with a 5xx still show, loading through 
 		s.hold = ["threads"];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	await expectLoadingThen({
 		loading: page.getByTestId("threads-loading").first(),
 		release: () => release(p.scenarioPath, "threads"),
@@ -1114,7 +1115,7 @@ test("a thread's code still on its way says, once slow, what it waits on over it
 	// The page's clock held from the start: only the test moves it.
 	await installClock(page);
 	await page.clock.pauseAt(Date.now() + 1_000);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const frame = humans.getByTestId("thread-code-loading");
 	const step = humans.getByTestId("thread-code-step");
@@ -1185,7 +1186,7 @@ test("a line comment GitHub kept no hunk for shows its code from the clone; a fi
 		];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const threads = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread");
@@ -1247,7 +1248,7 @@ test("a thread's code comes from the clone, three rows before and after its line
 		];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const threads = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread");
@@ -1339,7 +1340,7 @@ test("a thread whose code can't be shown to be what the commenter saw has a red 
 		];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const card = (text: string) =>
 		page
 			.getByRole("region", { name: "Human reviews" })
@@ -1440,7 +1441,7 @@ test("a thread's file:line opens Files changed at that line, highlighted; a move
 	});
 	const s = await startCrb();
 	await installClock(page);
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const threads = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread");
@@ -1460,7 +1461,7 @@ test("a thread's file:line opens Files changed at that line, highlighted; a move
 	await passLanding(page);
 	await expect(row).not.toHaveAttribute("data-landed");
 
-	await page.getByRole("link", { name: "Overview" }).click();
+	await page.getByRole("link", { name: "Details" }).click();
 	await threads.nth(1).getByRole("link", { name: "b.txt:10" }).click();
 	await expect(section.getByTestId("landing-hint")).toHaveText(
 		"Line 10 is from another commit",
@@ -1507,7 +1508,7 @@ test("a thread card: status, author and times on a tinted header, then file:line
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const band = humans.getByTestId("thread-group-band");
 	await expect(band).toContainText("Human reviews");
@@ -1620,7 +1621,7 @@ test("suggested changes show as mini diffs of the commented lines, highlighted l
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = page
 		.getByRole("region", { name: "Human reviews" })
 		.getByTestId("thread");
@@ -1720,7 +1721,7 @@ test("card shows the comment count and opens to every reply", async ({
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr({ threads: [threeComments, viewersTurn] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = card(page, "src/cache.ts");
 	await expect(
 		thread.getByTestId("thread-head").getByRole("img", { name: "3 comments" }),
@@ -1765,7 +1766,7 @@ test("your turn dot shows only where the viewer is in the attention set", async 
 }) => {
 	await pr({ threads: [threeComments, viewersTurn] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const turn = card(page, "src/turn.ts").getByTestId("thread-head");
 	await expect(turn.getByRole("img", { name: "Your turn" })).toBeVisible();
 	await expect(
@@ -1786,7 +1787,7 @@ test("resolved thread is marked resolved in its header", async ({
 }) => {
 	await pr({ threads: [threeComments, resolvedThread] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	await humans
 		.getByRole("radiogroup", { name: "Threads shown" })
@@ -1833,7 +1834,7 @@ test("slow comments show a spinner, then the replies", async ({
 		s.hold = ["comments"];
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = card(page, "src/cache.ts");
 	await thread.getByRole("button", { name: "2 replies" }).click();
 	await expect(
@@ -1862,7 +1863,7 @@ test("a thread deleted after the list was read: the comments answer says deleted
 	});
 	const answered = page.waitForResponse((r) => r.url().includes("/comments?"));
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = card(page, "src/cache.ts");
 	await thread.getByRole("button", { name: "2 replies" }).click();
 	await expect(
@@ -1908,7 +1909,7 @@ test("comments are read before a card is opened", async ({
 	const first = page.waitForRequest((r) => r.url().includes("/comments?"));
 	const answered = page.waitForResponse((r) => r.url().includes("/comments?"));
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	// Asked for with nothing clicked, the listed (unresolved) thread first.
 	const ids = new URL((await first).url()).searchParams.get("ids")?.split(",");
 	expect(ids?.[0]).toBe(`T${p.number}-1`);
@@ -1939,7 +1940,7 @@ test("the viewer's own pending reply gets a toggle, marked pending", async ({
 		],
 	});
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const thread = card(page, "src/draft.ts");
 	// Published, the thread has one comment; the draft is the viewer's own.
 	await expect(
@@ -1992,7 +1993,7 @@ test("a closed card's Resolve, at the end of its Show more row, resolves without
 		)?.isResolved;
 	};
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const card = humans.getByTestId("thread").filter({ hasText: "src/cache.ts" });
 	const more = card.getByTestId("thread-more");
@@ -2045,7 +2046,7 @@ test("each section label sits between two hidden flourishes, on one line", async
 	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
 	await pr({ overview: { title: "Add widgets" } });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	for (const label of [
 		"What it does",
 		"Who's on it",
@@ -2097,7 +2098,7 @@ test("empty answers on the Overview carry the skull glyph, their text unchanged"
 }) => {
 	await pr({ overview: { body: "" }, bodyHTML: "", threads: [] });
 	const s = await startCrb();
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const what = page.getByRole("region", { name: "What it does" });
 	const who = page.getByRole("region", { name: "Who's on it" });
 	const bots = page.getByRole("region", { name: "Bot reviews" });

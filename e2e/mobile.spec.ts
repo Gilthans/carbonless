@@ -16,6 +16,7 @@ import {
 	expect,
 	expectFiligree,
 	type PrOptions,
+	reviewPage,
 	test,
 } from "./fixtures";
 
@@ -67,14 +68,17 @@ async function settled(page: Page) {
 	);
 }
 
-async function noPageScrollOverviewAndFiles(
+async function noPageScrollOverviewDetailsAndFiles(
 	page: Page,
 	s: Crb,
 	phoneWidth: number | undefined,
 ) {
 	const width = phoneWidth ?? page.viewportSize()?.width ?? 1280;
 	await page.setViewportSize({ width, height: 800 });
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "overview"));
+	await expect(page.locator('[data-page="/overview"]')).toBeVisible();
+	await expectNoPageOverflow(page);
+	await page.goto(reviewPage(s.url, "details"));
 	await expect(
 		page.getByRole("region", { name: "What it does" }),
 	).toBeVisible();
@@ -130,7 +134,7 @@ for (const { width, project } of [
 	{ width: 412, project: "phone" },
 	{ width: undefined, project: "chromium" },
 ]) {
-	test(`no horizontal page scroll on the overview and files pages (${width ? `${width}px` : "desktop"})`, async ({
+	test(`no horizontal page scroll on the overview, details and files pages (${width ? `${width}px` : "desktop"})`, async ({
 		page,
 		pr,
 		startCrb,
@@ -138,7 +142,7 @@ for (const { width, project } of [
 		test.skip(testInfo.project.name !== project);
 		await pr(fixture);
 		const s = await startCrb();
-		await noPageScrollOverviewAndFiles(page, s, width);
+		await noPageScrollOverviewDetailsAndFiles(page, s, width);
 	});
 }
 
@@ -178,7 +182,7 @@ test("GitHub-rendered descriptions and threads never widen the page", async ({
 		width: testInfo.project.name === "phone" ? 360 : 1280,
 		height: 800,
 	});
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const what = page.getByRole("region", { name: "What it does" });
 	await expect(what.getByAltText("big screenshot")).toBeVisible();
 	await expectNoPageOverflow(page);
@@ -601,7 +605,7 @@ test("an opened thread card fits a 360px screen; its toggle and buttons are 40px
 	});
 	const s = await startCrb();
 	await page.setViewportSize({ width: 360, height: 780 });
-	await page.goto(s.url);
+	await page.goto(reviewPage(s.url, "details"));
 	const humans = page.getByRole("region", { name: "Human reviews" });
 	const toggle = humans.getByRole("button", { name: "Show more, 1 reply" });
 	expect((await toggle.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(40);
