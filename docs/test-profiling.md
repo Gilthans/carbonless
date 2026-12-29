@@ -162,7 +162,13 @@ crb's `crb serve: listening` (also an OTLP link). The old crb and the
 helper keep their steps' times in `update-trace.json` and
 `update-trace-helper.json` in the state dir (`src/server/update/updateTrace.ts`);
 the new crb reads and removes both, and ignores a malformed one, one over
-64 KB, or one whose last time is over 10 minutes before its start. Its spans:
+64 KB, or one whose last time is over 10 minutes before its start. The
+times are on each writer's span clock (monotonic, as every server span),
+and each file has a `clock` pair (that clock and the wall clock, read
+together at its last write). The new crb moves them onto its own clock
+through the wall clock read on both sides of the restart, so the
+restart gap is right even when the old crb's clock has drifted over a
+long run. Its spans:
 
 | span | what |
 | --- | --- |
@@ -276,7 +282,7 @@ One trace per page load (`src/web/trace/`), the size of its loads:
 | `browser.ui.*` | a milestone, from the page's start to when it is on screen: `header`; overview `threads` (the list, skeleton gone; an error when the read failed) and `threads_code` (no thread's code pending); files `first_file` (the first file with nothing busy, where the page ends) and `diff_rows` (the first diff line on screen); Home `home_rows`, `home_done`, and per view repo `repo_rows`, `repo_done` (`repo.index`: its place in the view, never its name) |
 | `browser.fetch` | an API request, from `fetch` to its headers; `api` (a template: `/api/r/:id/threads`), `stage`, `status`, `body_ms` (to its body read), `painted_ms` (to the frame after) |
 | `browser.longtask`, `browser.layout_shift` | while a page loads: a long task (`duration_ms`); a layout shift of 0.05 or more (`value`; `source`, what moved farthest: its tag and nearest test id, never its text, `src/web/trace/shiftSource.ts`; every shift counts in its page's `cls`) |
-| `browser.lcp` | 0 to the largest contentful paint, once the first page is complete or the page goes away |
+| `browser.lcp` | 0 to the largest contentful paint, once the first page is complete or the page goes away; none for a page that started hidden, and no paint after the page was first hidden counts |
 | `browser.dropped` | written by the server: `count` spans of the page it turned away (its budget), so the gap shows |
 
 Filter before aggregating: `hidden: true` (the page was in a background
