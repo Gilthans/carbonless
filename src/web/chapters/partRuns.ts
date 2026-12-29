@@ -13,7 +13,7 @@
  */
 
 import { union } from "../../shared/lineRanges";
-import { lineIndex } from "../../shared/pieces";
+import { lineIndex, type SincePiece } from "../../shared/pieces";
 import type { ClusterView, DiffLine, DisplayHunk } from "../../shared/types";
 import { type FilePart, type PartPiece, UNPLACED } from "./model";
 
@@ -266,6 +266,16 @@ export function partMayShow(
 	side: "LEFT" | "RIGHT",
 	line: number,
 ): boolean {
+	return partOwnsLine(clusters, part, side, line) ?? true;
+}
+
+/** Whether the part owns this changed line of the file; undefined for a line no cluster changes. */
+function partOwnsLine(
+	clusters: readonly ClusterView[],
+	part: Pick<FilePart, "pieces">,
+	side: "LEFT" | "RIGHT",
+	line: number,
+): boolean | undefined {
 	const at =
 		side === "LEFT"
 			? { kind: "del" as const, oldNo: line }
@@ -275,5 +285,38 @@ export function partMayShow(
 		if (index === undefined) continue;
 		return part.pieces.some((p) => p.key === c.key && inRanges(p.owns, index));
 	}
-	return true;
+	return undefined;
+}
+
+/**
+ * A since page's card before its hunks are in (CAR-539): whether a thread
+ * on the viewed head's line shows on the card, by what the since model
+ * knows of the part's lines. A changed line of the file: the part's when
+ * it owns it. A head line of a since piece (`pieces`, the answer's): the
+ * part's when it holds that piece whole, or the piece's rest and the line
+ * is in it. Undefined where neither places it (a context line, a base
+ * line no cluster changes): the caller counts it on the file's first card
+ * alone, so it counts once, never nowhere.
+ */
+export function sincePartPlaces(
+	clusters: readonly ClusterView[],
+	part: Pick<FilePart, "pieces"> & {
+		whole: readonly number[];
+		rests: readonly number[];
+	},
+	pieces: readonly SincePiece[],
+	side: "LEFT" | "RIGHT",
+	line: number,
+): boolean | undefined {
+	const owned = partOwnsLine(clusters, part, side, line);
+	if (owned !== undefined) return owned;
+	if (side !== "RIGHT") return undefined;
+	for (let k = 0; k < pieces.length; k++) {
+		const piece = pieces[k] as SincePiece;
+		if (piece.owns === null && inRanges(piece.new, line))
+			return part.whole.includes(k);
+		if (piece.rest && inRanges(piece.rest.new, line))
+			return part.rests.includes(k);
+	}
+	return undefined;
 }

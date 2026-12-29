@@ -81,6 +81,14 @@ export interface PageChapter {
 	housekeeping?: true;
 	/** Its own rows by file, in reading order: half-open ranges, changed rows of this patch set only. */
 	files: FileHold[];
+	/**
+	 * A leaf that holds no row here, held one when the previous patch set
+	 * ended and held none as the carry left this one: the push emptied it
+	 * (CAR-538). Never on PS1, a parent, a chapter written with no rows, or
+	 * one this patch set's own events emptied. Computed on read, never
+	 * stored.
+	 */
+	emptied?: true;
 	/** Top level only. */
 	chapters?: PageChapter[];
 }
@@ -111,6 +119,37 @@ export interface ReviewChaptersInfo {
 	rev: string;
 	split: boolean;
 	splitting?: true;
+}
+
+/**
+ * A file entry as a tool or a route takes it: exactly one of whole, rest, or
+ * line ranges (numbers as `diff` shows them, both ends included) with
+ * `fileChange`, the file-level row (a rename, mode or binary change), alone
+ * or beside them.
+ */
+export interface FileEntry {
+	path: string;
+	whole?: boolean;
+	rest?: boolean;
+	old?: [number, number][];
+	new?: [number, number][];
+	fileChange?: boolean;
+	test?: boolean;
+}
+
+/**
+ * `POST /api/r/:id/chapters/place` (CAR-539): the reviewer moves lines, as
+ * `place_lines` does; `chapter: null` is Unplaced. `head` is the commit
+ * the page read the split of. Answers `{ split }`, as the GET does.
+ */
+export interface PlaceBody {
+	head: string;
+	moves: { chapter: string | null; files: FileEntry[] }[];
+}
+
+/** `DELETE /api/r/:id/chapters` (CAR-539): the reviewer removes the split. Answers `{ split: null }`. */
+export interface RemoveBody {
+	head: string;
 }
 
 const LOWER_ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;

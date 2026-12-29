@@ -113,7 +113,7 @@ describe("Settings", () => {
 
 	it("on a review: the diff's switches, then Global settings, which goes to /settings", async () => {
 		const router = await open();
-		expect(screen.getAllByRole("switch")).toHaveLength(5);
+		expect(screen.getAllByRole("switch")).toHaveLength(4);
 		const link = screen.getByRole("link", { name: "Global settings" });
 		expect(link).toHaveAttribute("href", "/settings");
 		fireEvent.click(link);

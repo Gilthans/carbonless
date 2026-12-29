@@ -1,15 +1,26 @@
 import { describe, expect, it } from "vitest";
+import type { SinceUnit } from "../../shared/pieces";
+import { reviewProgress } from "../../shared/progress";
 import type { ClusterView } from "../../shared/types";
+import type { CardId } from "../files/cards";
 import { nextUnread, splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { pageCards } from "./pageCards";
 import {
 	afterFinish,
+	afterSinceFinish,
 	arrivalCard,
 	footNext,
 	pageProgress,
 	partLeft,
+	sinceCardsShown,
+	sinceChapterLeftOut,
+	sinceFootNext,
+	sinceNextUnread,
+	sinceOutlineSections,
+	sincePartLeft,
 } from "./pageView";
+import type { SincePart } from "./sinceModel";
 
 const A = ID("a");
 const A1 = ID("a1");
@@ -114,6 +125,44 @@ describe("pageView", () => {
 		expect(second?.part && partLeft(true)(second.part)).toBe(false);
 	});
 
+	it("afterSinceFinish walks the since page's cards in page order, a file's second card included, wrapping, none at the end", () => {
+		const card = (id: string, section: string) => ({
+			id: id as CardId,
+			section,
+		});
+		// b.ts in the parent's section and again in its subchapter's.
+		const cards = [
+			card("a", "P"),
+			card("b1", "P"),
+			card("b2", "S"),
+			card("c", "S"),
+		];
+		const leftIn =
+			(...ids: string[]) =>
+			(c: { id: CardId }) =>
+				ids.includes(c.id);
+		const open = () => false;
+		expect(
+			afterSinceFinish(cards, "b1" as CardId, leftIn("a", "b2"), open),
+		).toBe("b2");
+		expect(afterSinceFinish(cards, "c" as CardId, leftIn("a"), open)).toBe("a");
+		expect(
+			afterSinceFinish(cards, "c" as CardId, leftIn("c"), open),
+		).toBeUndefined();
+		// A folded section's cards are no candidates.
+		expect(
+			afterSinceFinish(
+				cards,
+				"a" as CardId,
+				leftIn("b2", "c"),
+				(s) => s === "S",
+			),
+		).toBeUndefined();
+		expect(
+			afterSinceFinish(cards, "x" as CardId, leftIn("a"), open),
+		).toBeUndefined();
+	});
+
 	it("afterFinish opens the next unread card of the page, one file's second card included", () => {
 		const read = files({ c1: reviewed });
 		const model = splitModel(theSplit(), read);
@@ -165,5 +214,183 @@ describe("pageView", () => {
 			words: "0% reviewed",
 		});
 		expect(footNext(model, undefined, "lines")).toBeNull();
+	});
+});
+
+describe("a since page's cards and bar note (CAR-538)", () => {
+	const card = (index: number, gone = false) => ({ index, gone });
+	it("follows the file list's filter: only the files it shows, and the gone files shown", () => {
+		const cards = [card(0), card(1), card(2), card(5, true), card(6, true)];
+		expect(
+			sinceCardsShown(cards, [{ index: 2 }, { index: 0 }], [{ index: 6 }]),
+		).toEqual([card(0), card(2), card(6, true)]);
+	});
+
+	it("the bar's whitespace note is the chapter's units alone, and only with Ignore whitespace on", () => {
+		const unit = (whitespaceOnly: boolean): SinceUnit => ({
+			index: 0,
+			path: "a",
+			kind: "reworked",
+			lines: 1,
+			state: "unreviewed",
+			open: 1,
+			cluster: whitespaceOnly ? "kw" : "kn",
+			...(whitespaceOnly ? { whitespaceOnly: true as const } : {}),
+		});
+		const chapter = [{ units: [unit(true), unit(false)] }];
+		expect(sinceChapterLeftOut(chapter, true)).toBe(1);
+		expect(sinceChapterLeftOut(chapter, false)).toBeUndefined();
+		expect(sinceChapterLeftOut([], true)).toBe(0);
+	});
+});
+
+describe("a since page's Next (CAR-538)", () => {
+	const unit = (
+		state: SinceUnit["state"],
+		whitespaceOnly = false,
+	): SinceUnit => ({
+		index: 0,
+		path: "a",
+		kind: "reworked",
+		lines: 1,
+		state,
+		open: state === "unreviewed" ? 1 : 0,
+		cluster: "k",
+		...(whitespaceOnly ? { whitespaceOnly: true as const } : {}),
+	});
+	const part = (units: SinceUnit[]) => ({ units }) as unknown as SincePart;
+	const sinceOf = (by: Record<string, SincePart[]>) => ({
+		parts: (id: string) => by[id] ?? [],
+		progress: () => reviewProgress(files()),
+	});
+	const model = () => splitModel(theSplit(), files());
+	const left = sincePartLeft(false);
+
+	it("goes to the next chapter with something to read, passing over nothing new and emptied-and-read, then Unplaced, then none", () => {
+		const m = model();
+		// A: nothing new (no parts); B: emptied, its removed lines read.
+		const since = sinceOf({
+			[B]: [part([unit("reviewed")])],
+			[UNPLACED]: [part([unit("unreviewed")])],
+		});
+		expect(sinceNextUnread(m, since, A, left)).toBe(UNPLACED);
+		// Unplaced read too: nothing is left (Final Verdict).
+		const done = sinceOf({ [B]: [part([unit("reviewed")])] });
+		expect(sinceNextUnread(m, done, A, left)).toBeUndefined();
+		// B has something: from A to B; from Unplaced, wrapping, to B.
+		const b = sinceOf({ [B]: [part([unit("unreviewed")])] });
+		expect(sinceNextUnread(m, b, A, left)).toBe(B);
+		expect(sinceNextUnread(m, b, UNPLACED, left)).toBe(B);
+	});
+
+	it("with Ignore whitespace on a whitespace-only unit leaves nothing to read", () => {
+		const since = sinceOf({ [B]: [part([unit("unreviewed", true)])] });
+		expect(
+			sinceNextUnread(model(), since, A, sincePartLeft(true)),
+		).toBeUndefined();
+		expect(sinceNextUnread(model(), since, A, sincePartLeft(false))).toBe(B);
+	});
+
+	it("an earlier patch set's foot (everything left) goes on in the split's order, never to Final Verdict", () => {
+		const since = sinceOf({
+			[A]: [part([unit("reviewed")])],
+			[B]: [part([unit("reviewed")])],
+		});
+		expect(sinceNextUnread(model(), since, A, () => true)).toBe(B);
+		expect(sinceNextUnread(model(), since, B, () => true)).toBe(A);
+		// No chapter has since parts (a push that only rebased): still the
+		// split's next page (review T5, 2).
+		const empty = sinceOf({});
+		expect(sinceNextUnread(model(), empty, A, () => true, true)).toBe(B);
+		expect(sinceNextUnread(model(), empty, B, () => true, true)).toBe(UNPLACED);
+		expect(sinceNextUnread(model(), empty, UNPLACED, () => true, true)).toBe(A);
+		expect(sinceNextUnread(model(), empty, A, () => true)).toBeUndefined();
+	});
+
+	it("names Next as the full diff's foot does, counted by the since view; Unplaced named though the full diff has none", () => {
+		const m = model();
+		const since = sinceOf({});
+		expect(sinceFootNext(m, since, B, "lines", false)).toEqual({
+			number: "2",
+			title: "The b file",
+			words: "0% reviewed",
+		});
+		const placed = splitModel(
+			split([
+				chapter(A, [
+					{
+						path: "src/a.ts",
+						old: [[10, 12]],
+						new: [
+							[10, 13],
+							[31, 33],
+						],
+					},
+					{ path: "src/b.ts", old: [[5, 6]], new: [[5, 6]] },
+					{ path: "src/c.ts", new: [[1, 3]] },
+				]),
+			]),
+			files(),
+		);
+		expect(placed.unplaced).toBeFalsy();
+		expect(sinceFootNext(placed, since, UNPLACED, "lines", false)).toEqual({
+			title: "Unplaced",
+			words: "0% reviewed",
+		});
+		expect(sinceFootNext(m, since, undefined, "lines", false)).toBeNull();
+	});
+});
+
+describe("a since page's outline (CAR-538)", () => {
+	const unit = (state: SinceUnit["state"], lines: number): SinceUnit => ({
+		index: 0,
+		path: "src/a.ts",
+		kind: "reworked",
+		lines,
+		state,
+		open: state === "unreviewed" ? lines : 0,
+		cluster: "k",
+	});
+	const sp = (
+		chapter: string,
+		index: number,
+		path: string,
+		units: SinceUnit[],
+	): SincePart => ({
+		chapter,
+		index,
+		path,
+		pieces: [],
+		whole: [],
+		rests: [],
+		units,
+	});
+	it("lists the page's sections in its order, each row counted by its own units; a gone file is a whole file's row", () => {
+		const m = splitModel(theSplit(), files());
+		const parts = [
+			sp(A1, 0, "src/a.ts", [unit("unreviewed", 2), unit("reviewed", 1)]),
+			sp(A2, 0, "src/a.ts", [unit("unreviewed", 1)]),
+			sp(A2, 9, "src/gone.ts", [unit("unreviewed", 4)]),
+		];
+		const since = {
+			parts: (id: string) => (id === A ? parts : []),
+			progress: () => reviewProgress([]),
+		};
+		const out = sinceOutlineSections(m, since, A, files(), "lines", false);
+		expect(out.map((s) => s.id)).toEqual([A1, A2]);
+		expect(out[0]?.chapter?.id).toBe(A1);
+		const [a1] = out[0]?.parts ?? [];
+		expect(a1?.lines).toBe(3);
+		expect(a1?.entire).toBe(false);
+		const rows = out[1]?.parts ?? [];
+		expect(rows.map((r) => [r.index, r.lines])).toEqual([
+			[0, 1],
+			[9, 4],
+		]);
+		expect(rows[1]?.counted.path).toBe("src/gone.ts");
+		expect(rows[1]?.added).toBe(0);
+		// A row's meter counts its units: 2 of 3 lines left on A1's.
+		const p = (a1 as { progress?: { lines: { total: number } } }).progress;
+		expect(p?.lines.total).toBe(3);
 	});
 });

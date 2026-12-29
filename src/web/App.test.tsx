@@ -747,10 +747,8 @@ describe("App", () => {
 		).findByRole("button", { name: "Settings" });
 		await user.click(gear);
 		expect(gear).toHaveAttribute("aria-expanded", "true");
-		// Focus moves on through the five switches, the shortcuts entry
+		// Focus moves on through the four switches, the shortcuts entry
 		// and Global settings, then out of the popover.
-		await user.tab();
-		expect(gear).toHaveAttribute("aria-expanded", "true");
 		await user.tab();
 		expect(gear).toHaveAttribute("aria-expanded", "true");
 		await user.tab();

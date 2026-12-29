@@ -17,6 +17,7 @@ import {
 } from "@primer/octicons-react";
 import type { ReactNode } from "react";
 import { reviewProgress } from "../../shared/progress";
+import type { Progress } from "../../shared/types";
 import type { CardId } from "../files/cards";
 import { ChangeKindIcon } from "../files/changeKind";
 import { useFolds } from "../files/folderFold";
@@ -146,7 +147,8 @@ export function ChapterOutline(props: {
 }
 
 function FileRow(props: {
-	part: FilePart;
+	/** A since page's row carries its own progress (CAR-538). */
+	part: FilePart & { progress?: Progress };
 	current: boolean;
 	unit: Unit;
 	onClick: () => void;
@@ -154,7 +156,7 @@ function FileRow(props: {
 	const { part, unit } = props;
 	const path = part.counted.path;
 	const base = path.slice(path.lastIndexOf("/") + 1);
-	const progress = reviewProgress([part.counted]);
+	const progress = part.progress ?? reviewProgress([part.counted]);
 	const done = finished(progress);
 	const words = progressWords(progress, unit);
 	const name = `${path}, ${count(part.lines)} ${part.lines === 1 ? "line" : "lines"} here${part.test ? ", a test" : ""}${part.entire ? "" : ", cut"}, ${words}`;

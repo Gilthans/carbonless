@@ -259,7 +259,7 @@ export const openSetupOverDrawer = (): void =>
 	openAgentSetupOver(drawerFocusTarget);
 
 /** Opens what the status says: the drawer, with the setup over it when no agent is connected. */
-const openForStatus = (status: AgentStatus | undefined): void => {
+export const openForStatus = (status: AgentStatus | undefined): void => {
 	openReviewDrawer();
 	if (!chipOpensDrawer(status)) {
 		// Away: the rejoin view is Invite's.
