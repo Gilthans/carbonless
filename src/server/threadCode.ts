@@ -287,6 +287,12 @@ export class ThreadCodeSource {
 		this.#stop.abort();
 	}
 
+	/** Re-dates the base branch: its ref moved (a fetch behind the open, CAR-597). */
+	forgetBaseTip(): void {
+		this.#tips.clear();
+		this.#chains.clear();
+	}
+
 	/** Lets a Refresh retry what failed, and re-date the base branch. */
 	forgetFailures(): void {
 		this.#commits.forgetFailures();
