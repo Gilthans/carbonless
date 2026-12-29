@@ -69,7 +69,11 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 	 * onto a moved main (its merge base M2); `earlier` H2 pushed, then H3
 	 * on top (H2 an earlier commit, no longer GitHub's head).
 	 */
-	const setUp = async (how: "push" | "rebase" | "earlier") => {
+	const setUp = async (
+		how: "push" | "rebase" | "earlier",
+		/** More edits to H2's a.txt, after the others (CAR-590). */
+		extra: (lines: string[]) => void = () => {},
+	) => {
 		const s = await Session.open(pr.arg, process.cwd());
 		const key = s.snapshot().files[0]?.clusters[0]?.key;
 		if (!key) throw new Error("no cluster");
@@ -97,6 +101,7 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 					l[1] = line2;
 					l[5] = "line 6 from main";
 					l[25] = "line 26 changed";
+					extra(l);
 				}),
 				"PR rebased",
 			);
@@ -112,6 +117,7 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 				"a.txt": numbered((l) => {
 					l[1] = line2;
 					l[25] = "line 26 changed";
+					extra(l);
 				}),
 				"only-h2.txt": "new in H2\n",
 			});
@@ -209,11 +215,22 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 					expect(env.notice).toContain(
 						`viewing ${h2}, which isn't a patch set yet`,
 					);
+					// Only base line 2 asked in the since view falls back, said
+					// so: PS1 replaced it and H2 replaced it again, so the since
+					// view can't place it (never "didn't change", CAR-590).
+					expect(
+						(env.notice ?? "").includes(
+							"These lines can't be placed in the since view from patch set 1",
+						),
+					).toBe(since && side === "LEFT");
+					expect(env.notice ?? "").not.toContain("didn't change");
 					expect(q?.anchoredFile?.commit).toBe(side === "LEFT" ? m2 : h2);
+					// The since view's hunk for the added line (CAR-590); base
+					// line 2, which the since view doesn't show, the full diff's.
 					expect(q?.hunk?.split("\n")).toEqual([
 						"@@ -1,5 +1,5 @@",
 						" line 1",
-						"-line 2",
+						since && side === "RIGHT" ? "-line 2 changed" : "-line 2",
 						`+${line2}`,
 						" line 3",
 						" line 4",
@@ -342,6 +359,277 @@ describe("a question on a head no patch set has (CAR-576)", () => {
 		await expect(
 			host.sessionFile(token, { path: "a.txt", startLine: 2, endLine: 2 }),
 		).resolves.toMatchObject({ commit: h1, text: "line 2 changed" });
+		await s.close();
+	});
+	/**
+	 * A question asked in the since view from patch set 1 gets that since
+	 * view's hunk (CAR-590), with the page's numbers: H2 changes line 2
+	 * again (PS1 changed it), keeps PS1's line 26 and removes base line 28,
+	 * which PS1 kept. `patchset`: H2 is patch set 2 (marked), else no
+	 * patch set yet.
+	 */
+	const sinceCases = [...cases, ["a newer patch set", "patchset"]] as const;
+	describe.each(sinceCases)("CAR-590, the since view's hunk: %s", (_, how) => {
+		it("the first turn and a follow-up get the since view's hunk, for a RIGHT line, a base line removed since, a line only patch set 1 had, and the full diff's, said so, for lines unchanged since", async () => {
+			const { s, host, token, h1, h2, line2 } = await setUp(
+				how === "patchset" ? "push" : how,
+				(l) => {
+					// PS1 changed line 26: H2 changes it again.
+					l[25] = "line 26 again";
+					l.splice(27, 1);
+				},
+			);
+			if (how === "patchset") {
+				const shown = await s.viewHead(h2);
+				const key = shown.files.find((f) => f.path === "only-h2.txt")
+					?.clusters[0]?.key;
+				if (!key) throw new Error("no cluster");
+				await s.setStates(shown.revision, [{ key, state: "reviewed" }]);
+				expect(s.info().patchsets.map((p) => p.head)).toEqual([h1, h2]);
+			}
+			const view = {
+				target: how === "patchset" ? { patchset: 2 } : { head: h2 },
+				from: { patchset: 1 },
+			};
+			const line = (
+				commit: string,
+				side: "LEFT" | "RIGHT",
+				from: number,
+				to = from,
+			) => ({
+				subject: "line" as const,
+				path: "a.txt",
+				commit,
+				side,
+				line: to,
+				startSide: side,
+				startLine: from,
+			});
+			const sinceLine2 = [
+				"@@ -1,5 +1,5 @@",
+				" line 1",
+				"-line 2 changed",
+				`+${line2}`,
+				" line 3",
+				" line 4",
+				" line 5",
+			];
+			const since28 = [
+				"@@ -23,8 +23,7 @@",
+				" line 23",
+				" line 24",
+				" line 25",
+				"-line 26 changed",
+				"+line 26 again",
+				" line 27",
+				"-line 28",
+				" line 29",
+				" line 30",
+			];
+			const asks = [
+				// An added line, and a range over it.
+				{ span: line(h2, "RIGHT", 2), hunk: sinceLine2 },
+				{ span: line(h2, "RIGHT", 1, 3), hunk: sinceLine2 },
+				// A base line removed since, by its base number, and a LEFT
+				// range ending on it.
+				{ span: line(h2, "LEFT", 28), hunk: since28 },
+				{ span: line(h2, "LEFT", 27, 28), hunk: since28 },
+				// From the removed line to the next added-side row (RIGHT 28,
+				// "line 29"): its own hunk, never line 2's.
+				{
+					span: { ...line(h2, "RIGHT", 28), startSide: "LEFT" as const },
+					hunk: since28,
+				},
+				// A line only patch set 1 had, on its commit (CAR-233).
+				{ span: line(h1, "RIGHT", 2), hunk: sinceLine2 },
+				// A line patch set 1 kept that H2 removes, on H1: by its
+				// number there when no rebase is between them.
+				...(how === "rebase"
+					? []
+					: [{ span: line(h1, "RIGHT", 28), hunk: since28 }]),
+			];
+			const before = where(s);
+			for (const [i, ask] of asks.entries()) {
+				const x = await host.open({
+					clientId: `since-${i}`,
+					text: "Why?",
+					span: ask.span,
+					view,
+				});
+				for (const turn of ["first", "follow-up"]) {
+					if (turn === "follow-up") {
+						await host.message(x.id, {
+							clientId: `since-${i}-again`,
+							text: "And?",
+							view,
+						});
+					}
+					const q = await host.sessionNext(token);
+					expect(q?.thread).toBe(x.id);
+					expect(q?.hunk?.split("\n"), `${i} ${turn}`).toEqual(ask.hunk);
+					const notice =
+						(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+					expect(notice).not.toContain("full diff's");
+					await host.sessionReply(token, {
+						thread: x.id,
+						replyTo: q?.replyTo as string,
+						text: "Because.",
+					});
+				}
+			}
+			// Lines the since view can't place: the earlier head's LEFT
+			// side, and after a rebase a line patch set 1 kept: the full
+			// diff's hunk, said neutrally (never "didn't change").
+			const unplaced = [
+				{ span: line(h1, "LEFT", 26), has: "-line 26\n+line 26 changed" },
+				...(how === "rebase"
+					? [{ span: line(h1, "RIGHT", 28), has: "+line 26 changed" }]
+					: []),
+			];
+			for (const [i, u] of unplaced.entries()) {
+				const x = await host.open({
+					clientId: `unplaced-${i}`,
+					text: "Why?",
+					span: u.span,
+					view,
+				});
+				const q = await host.sessionNext(token);
+				expect(q?.thread).toBe(x.id);
+				const notice =
+					(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+				expect(notice).toContain(
+					"These lines can't be placed in the since view from patch set 1",
+				);
+				expect(notice).not.toContain("didn't change");
+				expect(q?.hunk).toContain(u.has);
+				await host.sessionReply(token, {
+					thread: x.id,
+					replyTo: q?.replyTo as string,
+					text: "Because.",
+				});
+			}
+			// Base line 26, which PS1 changed and H2 changed again: the since
+			// view shows only PS1's line there, so it can't place base 26;
+			// the full diff's hunk, said neutrally, never "didn't change".
+			const again = await host.open({
+				clientId: "since-again",
+				text: "Why?",
+				span: line(h2, "LEFT", 26),
+				view,
+			});
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(again.id);
+			const notice =
+				(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+			expect(notice).toContain(
+				"These lines can't be placed in the since view from patch set 1",
+			);
+			expect(notice).not.toContain("didn't change");
+			expect(q?.hunk).toContain("-line 26\n+line 26 again");
+			expect(q?.hunk).toContain("-line 28");
+			await host.sessionReply(token, {
+				thread: again.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+			// The same line asked in the full view: the full diff's, no notice.
+			await host.message(again.id, {
+				clientId: "since-again-full",
+				text: "And in the full view?",
+				view: { target: view.target, from: { branch: true } },
+			});
+			const full = await host.sessionNext(token);
+			expect(full?.hunk).toBe(q?.hunk);
+			expect(
+				(full?.envelope as { notice?: string } | undefined)?.notice ?? "",
+			).not.toContain("since view");
+			await host.sessionReply(token, {
+				thread: again.id,
+				replyTo: full?.replyTo as string,
+				text: "Because.",
+			});
+			// A head line nothing changed (line 15): the since view proves it
+			// unchanged since, and says so (the full diff has no hunk there).
+			const kept = await host.open({
+				clientId: "since-kept",
+				text: "Why?",
+				span: line(h2, "RIGHT", 15),
+				view,
+			});
+			const k = await host.sessionNext(token);
+			expect(k?.thread).toBe(kept.id);
+			expect(
+				(k?.envelope as { notice?: string } | undefined)?.notice,
+			).toContain("The anchored lines didn't change since patch set 1");
+			expect(k?.hunk).toBeNull();
+			// Asking marked nothing and started no patch set.
+			expect(where(s)).toEqual(before);
+			await s.close();
+		});
+	});
+	it("CAR-590: a file renamed since patch set 1: an anchor on its old path at patch set 1 and on its new path at the head get the same since hunk; the new path at patch set 1 can't be placed", async () => {
+		const { s, host, token, h1, h2 } = await setUp("push");
+		// H3 renames a.txt (as H2 had it) to b.txt and changes line 10.
+		const text = numbered((l) => {
+			l[1] = "line 2 again";
+			l[9] = "line 10 renamed";
+			l[25] = "line 26 changed";
+		});
+		const h3 = pr.moveHead({ "a.txt": null, "b.txt": text });
+		expect(h3).not.toBe(h2);
+		await s.checkHead();
+		await s.viewHead(h3);
+		const view = { target: { head: h3 }, from: { patchset: 1 } };
+		const at = (path: string, commit: string) => ({
+			subject: "line" as const,
+			path,
+			commit,
+			side: "RIGHT" as const,
+			line: 2,
+			startSide: "RIGHT" as const,
+			startLine: 2,
+		});
+		const sinceLine2 = [
+			"@@ -1,5 +1,5 @@",
+			" line 1",
+			"-line 2 changed",
+			"+line 2 again",
+			" line 3",
+			" line 4",
+			" line 5",
+		];
+		const before = where(s);
+		const asks = [
+			{ span: at("a.txt", h1), hunk: sinceLine2 },
+			{ span: at("b.txt", h3), hunk: sinceLine2 },
+			{ span: at("b.txt", h1), hunk: null },
+		];
+		for (const [i, a] of asks.entries()) {
+			const x = await host.open({
+				clientId: `rename-${i}`,
+				text: "Why?",
+				span: a.span,
+				view,
+			});
+			const q = await host.sessionNext(token);
+			expect(q?.thread).toBe(x.id);
+			const notice =
+				(q?.envelope as { notice?: string } | undefined)?.notice ?? "";
+			if (a.hunk) {
+				expect(q?.hunk?.split("\n"), `${i}`).toEqual(a.hunk);
+				expect(notice).not.toContain("full diff's");
+			} else {
+				expect(notice).toContain(
+					"These lines can't be placed in the since view from patch set 1",
+				);
+			}
+			await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Because.",
+			});
+		}
+		expect(where(s)).toEqual(before);
 		await s.close();
 	});
 });

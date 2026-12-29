@@ -21,6 +21,7 @@ import {
 	killTreesSync,
 	killWindowsTree,
 	type SpawnWindow,
+	type TreeRoot,
 } from "./winTree.js";
 
 export class GitError extends Error {}
@@ -130,9 +131,17 @@ function killGroup(child: ChildProcess): Promise<void> {
 	if (process.platform === "win32") {
 		// No process groups: the tree goes (a repack's pack-objects, an
 		// alias's shell), else they outlive git holding the clone's files.
+		// A low-priority wrapper's git is a root too, once it said its pid.
+		const wrapper = wrappers.get(child);
 		const { killed, swept } = killWindowsTree(
 			child,
 			startedAt.get(child) ?? Date.now(),
+			wrapper
+				? {
+						wrapped: true,
+						...(wrapper.git ? { roots: [wrapper.git] } : {}),
+					}
+				: {},
 		);
 		if (!killed) child.kill("SIGKILL");
 		return swept;
@@ -148,6 +157,14 @@ function killGroup(child: ChildProcess): Promise<void> {
 
 /** When each timed git started: its Windows tree's spawn window. */
 const startedAt = new WeakMap<ChildProcess, SpawnWindow>();
+
+/**
+ * Windows' low-priority wrappers (lowPriorityCommand), with their git once
+ * the wrapper reported its pid (WRAPPER_PID_FD): a root of the tree's
+ * sweep, live, started by the time the report came. Killed first, the
+ * wrapper's job takes git, and git's children are found under its pid.
+ */
+const wrappers = new WeakMap<ChildProcess, { git?: TreeRoot }>();
 
 /**
  * Timed gits still running. They are in their own process groups, so a
@@ -260,13 +277,45 @@ function trackDetached(child: ChildProcess, at: number): void {
 }
 
 /**
+ * The wrapper's fd that crb reads its git's pid from (one line), when crb
+ * opened it; written once git started, then closed.
+ */
+export const WRAPPER_PID_FD = 3;
+
+/**
+ * Reads the git pid a wrapper says (WRAPPER_PID_FD) into `wrappers`: a
+ * live root from the wrapper's spawn, started by the time it was read.
+ */
+function trackWrapper(child: ChildProcess, since: number): void {
+	const entry: { git?: TreeRoot } = {};
+	wrappers.set(child, entry);
+	const fd = child.stdio[WRAPPER_PID_FD] as Readable | null | undefined;
+	if (!fd) return;
+	let text = "";
+	fd.on("data", (d: Buffer) => {
+		text += d.toString();
+		const m = /^(\d+)\r?\n/.exec(text);
+		if (m && !entry.git)
+			entry.git = {
+				pid: Number(m[1]),
+				since,
+				live: true,
+				bornBy: Date.now(),
+			};
+	});
+	fd.on("error", () => {});
+}
+
+/**
  * Windows: sets its own priority, then runs the command it is given with
- * this process's stdio and exits with its code (lowPriorityCommand).
+ * this process's stdio and exits with its code (lowPriorityCommand). Says
+ * its child's pid on WRAPPER_PID_FD when crb opened one (CAR-595).
  */
 const LOW_PRIORITY_WRAPPER = [
 	'try { require("node:os").setPriority(19); } catch {}',
 	"const [command, ...args] = process.argv.slice(1);",
 	'const c = require("node:child_process").spawn(command, args, { stdio: "inherit", windowsHide: true });',
+	`if (c.pid !== undefined) try { const fs = require("node:fs"); fs.writeSync(${WRAPPER_PID_FD}, c.pid + "\\n"); fs.closeSync(${WRAPPER_PID_FD}); } catch {}`,
 	'c.on("error", (e) => { process.stderr.write(e.message + "\\n"); process.exit(127); });',
 	'c.on("exit", (code) => process.exit(code ?? 1));',
 ].join("\n");
@@ -289,13 +338,20 @@ export function lowPriorityCommand(
 	gitArgs: string[],
 	platform: NodeJS.Platform = process.platform,
 	env: NodeJS.ProcessEnv = {},
-): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+): {
+	command: string;
+	args: string[];
+	env: NodeJS.ProcessEnv;
+	/** The wrapper's: where it says its git's pid, when opened. */
+	pidFd?: number;
+} {
 	if (platform === "win32") {
 		const { NODE_OPTIONS: _crbs, ...rest } = env;
 		return {
 			command: process.execPath,
 			args: ["-e", LOW_PRIORITY_WRAPPER, "--", "git", ...gitArgs],
 			env: rest,
+			pidFd: WRAPPER_PID_FD,
 		};
 	}
 	if (niceMissing) return { command: "git", args: gitArgs, env };
@@ -536,7 +592,7 @@ function startGit(
 		!opts.attached;
 	let endStep = () => {};
 	let span: ReturnType<typeof traced.start> | null = null;
-	let run: { command: string; args: string[]; env: NodeJS.ProcessEnv };
+	let run: ReturnType<typeof lowPriorityCommand>;
 	let spawnedAt = 0;
 	let child: ChildProcess & {
 		stdin: NonNullable<ChildProcess["stdin"]>;
@@ -568,9 +624,13 @@ function startGit(
 			? lowPriorityCommand(gitArgs, process.platform, env)
 			: { command: "git", args: gitArgs, env };
 		spawnedAt = Date.now();
+		// A watched wrapper's git is a root of its tree's sweep (Windows).
+		const pidFd = watched && run.pidFd !== undefined;
 		child = spawn(run.command, run.args, {
 			env: run.env,
-			stdio: ["pipe", "pipe", "pipe"],
+			stdio: pidFd
+				? ["pipe", "pipe", "pipe", "pipe"]
+				: ["pipe", "pipe", "pipe"],
 			// A timed git gets its own process group, so the timeout kills its
 			// children too (a credential helper, an alias, a remote helper).
 			// An untimed one stays in ours and goes with a Ctrl-C; a timed one
@@ -591,6 +651,7 @@ function startGit(
 	child.once("exit", release);
 	child.once("error", release);
 	if (watched) trackDetached(child, spawnedAt);
+	if (watched && run.pidFd !== undefined) trackWrapper(child, spawnedAt);
 	running.set(child, args);
 	child.on("close", () => running.delete(child));
 	child.on("error", () => running.delete(child));

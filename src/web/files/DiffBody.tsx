@@ -130,7 +130,7 @@ import {
 	READ_ONLY_TIP,
 	UNTICK_TO_CROSS,
 } from "./ClusterControls";
-import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
+import { type CellLine, CODE_CELL, cellLine, LINE_CELL } from "./codeSpan";
 import { contextRanges, rangesKeyOf } from "./contextRanges";
 import { FullDiffLink, type FullDiffTarget } from "./FullDiffLink";
 import {
@@ -160,10 +160,14 @@ import {
 import {
 	codeCellsIn,
 	getPicks,
+	type PickedLine,
 	type Picks,
 	picked,
 	pickKey,
 	pickRange,
+	pickRecords,
+	type RecordOf,
+	samePicks,
 	setPicks,
 	usePicks,
 	useSplitPreview,
@@ -174,6 +178,7 @@ import {
 	cellsOf,
 	isHeaderLine,
 	pairShowsChange,
+	rowLines,
 	rowName,
 } from "./renderers/table/csv";
 import {
@@ -347,6 +352,15 @@ function LeadSlot(props: { lead: FileLead; centred: boolean }) {
  */
 const leadText = (lead: FileLead | undefined, centred: boolean) =>
 	`px-2 ${lead && centred ? LEAD_LINE : ""}`;
+
+/**
+ * Whether the file bubble takes a row of its own (LeadRow) above the label
+ * row it would sit on mid-row (`centred`, unified): on a phone, when the
+ * label carries a hunk's heading. Beside the centred bubble the label has
+ * the left half only, and that leaves the name no room (CAR-558).
+ */
+const ownLead = (centred: boolean, wide: boolean, heading?: string) =>
+	centred && !wide && !!heading;
 
 /**
  * A file-level label ("Renamed from …", a mode change) and the file's
@@ -1330,6 +1344,8 @@ function CodeCell(props: {
 			{...(tableCells || tableState?.status === "pending"
 				? {}
 				: { [CODE_CELL]: "" })}
+			// Its line, as picks and the bar find it, in either view (LINE_CELL).
+			data-line-cell=""
 			data-side={props.side}
 			data-len={line.text.length}
 			data-hunk={props.hunk}
@@ -2466,9 +2482,29 @@ function MergedCells(props: {
 			<td
 				data-testid="code"
 				data-side={right ? "RIGHT" : "LEFT"}
+				// The row's line, as picks and the bar find it (LINE_CELL,
+				// CAR-516): a pair's or an unchanged line's RIGHT one, as Text.
+				data-line-cell=""
+				data-hunk={props.hunk}
+				data-order={(right ?? left)?.order}
+				data-len={(right ?? left)?.line.text.length}
+				data-pair={lineKind === "pair" ? "" : undefined}
 				data-csv-raw={asText && table ? "" : undefined}
 				className={`whitespace-pre ${bubblePad(count)} ${bg} ${mark}`}
 			>
+				{lineKind === "pair" && left && (
+					// The pair's removed line, for picks (CAR-516): a pick of the
+					// row takes both its lines, as Split and the rest need.
+					<span
+						hidden
+						data-line-cell=""
+						data-pair=""
+						data-side="LEFT"
+						data-hunk={props.hunk}
+						data-order={left.order}
+						data-len={left.line.text.length}
+					/>
+				)}
 				{count > 0 && (
 					<BubbleSlot>
 						{rb.lead}
@@ -4007,7 +4043,7 @@ export function DiffBody(props: {
 			});
 			const agentKey = agentKeys[0];
 			const agentOpen = agentKeys.some((k) => openAgent.has(k));
-			const runLead = lead?.();
+			const lead0 = lead?.();
 			const where =
 				run.from === run.to
 					? `on hidden line ${run.from}`
@@ -4021,6 +4057,23 @@ export function DiffBody(props: {
 					? hunkAt(gap.index)?.heading
 					: undefined;
 			if (heading) headedOnGap.add(gap.index);
+			// On a phone, a heading needs the room: the file bubble takes a
+			// row of its own above (ownLead). By the hunk's heading, not the
+			// row's: kept through a partial load or a failed one, so the row
+			// never jumps under the finger, and the full load's code-first
+			// LeadRow takes its place at the same height.
+			const own = lead0 && ownLead(centred, wide, hunkAt(gap.index)?.heading);
+			if (lead0 && own) {
+				rows.push(
+					<LeadRow
+						key={`gap${gap.index}:${run.from}:lead`}
+						lead={lead0}
+						columns={columns}
+						centred
+					/>,
+				);
+			}
+			const runLead = own ? undefined : lead0;
 			const bubbles =
 				(runThreads.length > 0 ? bubbleSlotsOf(runThreads) : 0) +
 				(runAgent.length > 0 ? 1 : 0);
@@ -5013,8 +5066,8 @@ function landingCell(root: Element, at: LineRef) {
 	);
 	const cell =
 		row?.querySelector(
-			`[${CODE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
-		) ?? row?.querySelector(`[${CODE_CELL}]`);
+			`[${LINE_CELL}][data-side="${at.old ? "LEFT" : "RIGHT"}"]`,
+		) ?? row?.querySelector(`[${LINE_CELL}]`);
 	return cell ? cellLine(cell) : null;
 }
 
@@ -5100,6 +5153,8 @@ function repick(
 	at: LineRef,
 	landing: Landing,
 	left: SinceLeft | undefined,
+	/** The Table view's rows (tableRecords): picked as a number picks them. */
+	recordOf: RecordOf | null,
 ): Set<string> {
 	const alone = new Set([landedKey(at)]);
 	const from = landingCell(root, at);
@@ -5114,7 +5169,10 @@ function repick(
 			? endAt
 			: shownRow(index, landing, "last", left)?.at;
 	const to = (shownEnd && landingCell(root, shownEnd)) ?? from;
-	const picks = pickRange(codeCellsIn(root), picked(from), picked(to));
+	const cells = codeCellsIn(root);
+	const picks = recordOf
+		? pickRecords(cells, picked(from), picked(to), recordOf)
+		: pickRange(cells, picked(from), picked(to));
 	if (!picks) return alone;
 	setPicks({ ...picks, quiet: true });
 	return new Set(
@@ -5152,12 +5210,18 @@ function useLanding(
 	earlyNow.current = early;
 	const notHereNow = useRef(notHere);
 	notHereNow.current = notHere;
+	// The Table view picks whole rows, a changed row's both lines (CAR-516),
+	// and lands once its rows are drawn: while it parses they aren't yet.
+	const tableState = useContext(TableContext);
+	const recordNow = useRef<RecordOf | null>(null);
+	recordNow.current = tableRecords(tableState);
+	const drawn = ready && tableState?.status !== "pending";
 	// Until the landing below has run (it sets state when it does).
 	const pending =
-		landing !== undefined && ready && done.current !== landing.seq;
+		landing !== undefined && drawn && done.current !== landing.seq;
 	useEffect(() => {
 		const el = root.current;
-		if (!landing || !ready || !el || done.current === landing.seq) return;
+		if (!landing || !drawn || !el || done.current === landing.seq) return;
 		done.current = landing.seq;
 		const section = el.closest("section");
 		const scrollTo = (target: Element, margin: number) =>
@@ -5235,13 +5299,15 @@ function useLanding(
 		// line found on its row (earlierRow: the compared patch set's own
 		// line, as a gone file's mostly are, CAR-515) is picked alone: its
 		// range's end isn't numbered for this view.
-		// The landed tint covers the picked lines: a range's every row.
+		// The landed tint covers the picked lines: a range's every row; in
+		// the Table view a row's every line (CAR-516).
 		const keys = repick(
 			el,
 			index,
 			at,
 			landing.moved ? { ...landing, end: undefined } : landing,
 			leftNow.current,
+			recordNow.current,
 		);
 		setLanded({ keys, phase: "on" });
 		// The highlight's time counts from when the page is next idle: the
@@ -5264,7 +5330,7 @@ function useLanding(
 			window.clearTimeout(end);
 			setLanded(null);
 		};
-	}, [root, landing, ready]);
+	}, [root, landing, drawn]);
 	return { hint, landed, pending };
 }
 
@@ -5382,7 +5448,7 @@ function HunkRows(props: {
 		mark: (lv: LayoutView, action: "toggle" | "crossOff") => void;
 	};
 }) {
-	const { threads, hunk, ignoreWhitespace, shape, lead } = props;
+	const { threads, hunk, ignoreWhitespace, shape } = props;
 	const { view } = shape;
 	// Each line's index in the hunk: GitHub's order (codeSpan.ts spanOfRange, linePicks.ts pickRange).
 	const orderOf = useMemo(() => {
@@ -5483,8 +5549,11 @@ function HunkRows(props: {
 		(n, run) => n + (run.side?.length ?? run.rows.length),
 		0,
 	);
-	// Unified, the file bubble is centred on rows that aren't code (FileBubbleSlot).
+	// Unified, the file bubble is centred on rows that aren't code
+	// (FileBubbleSlot); on a phone, on a row of its own above a heading's.
 	const centred = view === "unified";
+	const ownRow = ownLead(centred, useMedia(NOT_PHONE), props.heading);
+	const lead = ownRow ? undefined : props.lead;
 	// The colour of the last row of the run drawn so far, when nothing
 	// follows it (the seams, below); null at the hunk's top.
 	let above: string | null = null;
@@ -5530,6 +5599,9 @@ function HunkRows(props: {
 	return (
 		<>
 			<tbody>
+				{ownRow && props.lead && (
+					<LeadRow lead={props.lead} columns={columns} centred />
+				)}
 				{/* Not code: a selection across hunks leaves the header out. */}
 				<tr
 					data-testid="hunk-header"
@@ -6212,12 +6284,13 @@ function usePicker(
 	// The file's code cells top down, one per line and side: a context line
 	// shown twice (side by side) is one pick.
 	const cells = useCallback(() => codeCellsIn(scroller.current), [scroller]);
+	const recordOf = tableRecords(useContext(TableContext));
 	const targetOf = (el: Element) => {
 		const row = el.closest("tr");
 		const side = el.closest("td")?.getAttribute("data-side");
 		const cell =
-			row?.querySelector(`[${CODE_CELL}][data-side="${side}"]`) ??
-			row?.querySelector(`[${CODE_CELL}]`);
+			row?.querySelector(`[${LINE_CELL}][data-side="${side}"]`) ??
+			row?.querySelector(`[${LINE_CELL}]`);
 		return cell ? cellLine(cell) : null;
 	};
 	// Side by side, picks with the number column their focus was picked
@@ -6227,6 +6300,12 @@ function usePicker(
 		next && view === "side-by-side"
 			? { ...next, column: sideOf(column) }
 			: next;
+	// The Table view picks whole rows (CAR-516): a number picks its row's
+	// every line (a quoted cell's line breaks), a range widens to rows.
+	const range = (anchor: PickedLine, focus: PickedLine) =>
+		recordOf
+			? pickRecords(cells(), anchor, focus, recordOf)
+			: pickRange(cells(), anchor, focus);
 	const pickTo = (t: CellLine, extend: boolean, column: Element) => {
 		const cur = getPicks();
 		const mine = cur?.path === t.path ? cur : null;
@@ -6238,20 +6317,15 @@ function usePicker(
 			// A link's pick: a click on it brings the bar, the pick kept.
 			setPicks({ ...mine, quiet: undefined });
 		} else if (extend && mine) {
-			setPicks(
-				withColumn(pickRange(cells(), mine.anchor, picked(t)), column) ?? mine,
-			);
-		} else if (
-			mine?.lines.length === 1 &&
-			pickKey(mine.anchor) === pickKey(t)
-		) {
+			setPicks(withColumn(range(mine.anchor, picked(t)), column) ?? mine);
+		} else if (mine && samePicks(mine, range(picked(t), picked(t)))) {
 			// Its number again clears it; a context line's other number
 			// (side by side) moves it to that column (none yet: its focus's).
 			const moved = withColumn(mine, column);
 			const was = mine.column ?? mine.focus.side;
 			setPicks(!moved?.column || moved.column === was ? null : moved);
 		} else {
-			setPicks(withColumn(pickRange(cells(), picked(t), picked(t)), column));
+			setPicks(withColumn(range(picked(t), picked(t)), column));
 		}
 		// Picked lines, not text: one or the other makes the span.
 		window.getSelection()?.removeAllRanges();
@@ -6286,10 +6360,7 @@ function usePicker(
 			const cur = getPicks();
 			if (!t || cur?.path !== t.path) return;
 			setPicks(
-				withColumn(
-					pickRange(cells(), cur.anchor, picked(t)),
-					e.currentTarget,
-				) ?? cur,
+				withColumn(range(cur.anchor, picked(t)), e.currentTarget) ?? cur,
 			);
 		},
 		onClick: (e) => {
@@ -6352,10 +6423,22 @@ function usePicker(
 			if (!from || !to) return;
 			const cur = getPicks();
 			const anchor = cur?.path === from.path ? cur.anchor : picked(from);
-			setPicks(withColumn(pickRange(cells(), anchor, picked(to)), next));
+			setPicks(withColumn(range(anchor, picked(to)), next));
 		},
 		onFocus: (stop) => setFocused({ shown, stop }),
 	};
+}
+
+/**
+ * How the Table view picks (CAR-516): a line's whole row once the table is
+ * parsed (none while it is: a changed row still both its lines); null
+ * outside the Table view, where a number picks its line.
+ */
+function tableRecords(state: TableState | null): RecordOf | null {
+	if (!state) return null;
+	if (state.status !== "ready") return () => null;
+	const { table } = state;
+	return (l) => rowLines(table, l.side === "LEFT" ? "old" : "new", l.line);
 }
 
 /**

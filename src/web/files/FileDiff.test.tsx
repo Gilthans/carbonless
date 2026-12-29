@@ -513,6 +513,67 @@ describe("FileDiff", () => {
 		);
 	});
 
+	it.each([
+		["the full diff", {}],
+		[
+			"a since view with no interdiff",
+			{ since: 1, sincePieces: [], sinceInterdiff: "unavailable" as const },
+		],
+	])(
+		"in %s, Mark remaining reviewed keeps a carried cross-off crossed off; Cross off file crosses off whole (CAR-557)",
+		async (_, extra) => {
+			const partly = cluster("k1", {
+				lines: 4,
+				newCount: 3,
+				added: ["a", "b", "c"],
+				crossedLines: [[1, 2]],
+				linesCarried: { from: 1, lines: [[1, 2]] },
+			});
+			const f = file([partly, cluster("k2")]);
+			const { posts, user } = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"lines",
+				extra,
+			);
+			await user.click(
+				screen.getByRole("button", { name: "Mark remaining reviewed" }),
+			);
+			await waitFor(() =>
+				expect(posts()[0]?.body.changes).toEqual([
+					{
+						key: "k1",
+						state: "unreviewed",
+						reviewedLines: [
+							[0, 1],
+							[2, 4],
+						],
+						crossedLines: [[1, 2]],
+					},
+					{ key: "k2", state: "reviewed" },
+				]),
+			);
+			cleanup();
+			const crossed = setup(
+				f,
+				() => ({ status: 200, body: view(f) }),
+				hunks,
+				"lines",
+				extra,
+			);
+			await crossed.user.click(
+				screen.getByRole("button", { name: "Cross off file" }),
+			);
+			await waitFor(() =>
+				expect(crossed.posts()[0]?.body.changes).toEqual([
+					{ key: "k1", state: "crossed-off" },
+					{ key: "k2", state: "crossed-off" },
+				]),
+			);
+		},
+	);
+
 	describe("in the since view, the file's pieces no cluster owns (CAR-155)", () => {
 		// A gone cluster's removed lines, and a cluster's own piece.
 		const gonePiece: SincePiece = {

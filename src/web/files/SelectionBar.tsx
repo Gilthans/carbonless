@@ -21,8 +21,8 @@ import { Tooltip } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { advanced, sideBySide } from "../viewSettings";
 import {
-	CODE_CELL,
 	cellLine,
+	LINE_CELL,
 	type NoLine,
 	noLineIn,
 	onGithub,
@@ -30,6 +30,7 @@ import {
 	spanOfRange,
 } from "./codeSpan";
 import {
+	anchorLines,
 	getPicks,
 	type Picks,
 	pickKey,
@@ -67,7 +68,7 @@ function tableRows(path: string): SplitLine[][] {
 	for (const tr of document.querySelectorAll('tr[data-testid="diff-line"]')) {
 		if (tr.closest("[data-path]")?.getAttribute("data-path") !== path) continue;
 		out.push(
-			[...tr.querySelectorAll(`[${CODE_CELL}]`)].flatMap((cell) => {
+			[...tr.querySelectorAll(`[${LINE_CELL}]`)].flatMap((cell) => {
 				const c = cellLine(cell);
 				if (!c) return [];
 				return [
@@ -472,13 +473,16 @@ const ofPicks = (
 	commit: string,
 	earlier?: string,
 ): BarTarget | null => {
-	const head = picks.lines[0];
-	const tail = picks.lines[picks.lines.length - 1];
+	// A unified Table pair row's removed line is picked with it, the
+	// comment on its added one (anchorLines, CAR-516).
+	const own = anchorLines(picks.lines);
+	const head = own[0];
+	const tail = own[own.length - 1];
 	if (!head || !tail) return null;
 	const rowOf = (line: number, side: string) =>
 		document
 			.querySelector(
-				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${CODE_CELL}][data-side="${side}"]`,
+				`[data-path="${CSS.escape(picks.path)}"] tr[data-${side === "LEFT" ? "old" : "new"}-no="${line}"] > [${LINE_CELL}][data-side="${side}"]`,
 			)
 			?.closest("tr") ?? null;
 	const firstRow = rowOf(head.line, head.side);
@@ -498,7 +502,7 @@ const ofPicks = (
 		span,
 		inDiff: onGithub(head) && onGithub(tail),
 		sameAsBase: !!(head.offGithub || tail.offGithub),
-		noLine: noLineIn(picks.lines, earlier),
+		noLine: noLineIn(own, earlier),
 		first,
 		last,
 		box: new DOMRect(

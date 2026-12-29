@@ -70,11 +70,24 @@ has its refs (fetching again of its own if that one missed a newer head),
 else starts the next fetch at once, beside it, under the same repo lock
 hold (it leaves out a base branch the running one brings, and waits for
 that one too). Each waiting open's trace has its wait, `crb: fetch wait`,
-linked to the `crb: fetch pr` that served it. A review reopening (crb
+linked to the `crb: fetch pr` that served it. An open waiting for the repo
+lock behind this crb's first clone, init-only fill or PR fetch waits as
+long as that stall-watched git or gh runs (its watch ends it if it goes
+silent), not the lock's 120 s, which still bounds any other holder and
+the local steps around it; a second open of a repo whose
+first clone failed fails with that clone's error rather than cloning again
+(CAR-596). A review reopening (crb
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
-the open's patch sets) and the glossary (`src/server/reopenReads.ts`). Fetches get gh's token once (`gh auth token`, read
+the open's patch sets), the glossary and the agent's status while the
+agent is at rest (no spawned agent to start, no joined session to
+restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
+A page's head check never reopens a review closed as idle while GitHub's
+head, base and state are as the review last saw them: it answers from one
+`gh pr view` with the info the review closed with (`src/server/closedHead.ts`);
+a moved head reopens it, as its merge base and commits need the fetch
+(CAR-593). Fetches get gh's token once (`gh auth token`, read
 again after a refused fetch, and beside a fetch once 10 minutes old, never
 before one) as a header for the remote's host, rather than through the
 credential helper, which cost a 401 round trip and two gh processes per
@@ -95,7 +108,9 @@ feels fine here and takes 4-5 s there (CAR-320). No request may start a
 number of gits that grows with the PR (files, threads, commits) or the
 review (patch sets, refs): object reads go through one long-running `git
 cat-file --batch` per clone (`src/server/catFile.ts`), threads' code takes
-one `git diff` per commit pair, ref tips come through that same
+one `git diff` per commit pair, a comparison's file list, line counts
+and clusters come from one `git diff --raw --numstat --patch` (CAR-602;
+`spawnCounts.test.ts`, "one git diff per comparison"), ref tips come through that same
 cat-file (`readRef`, CAR-326), and patch sets' commit counts come from
 one `rev-list`. `pnpm spawn-counts`
 prints the processes behind each of the page's first reads, and
@@ -317,7 +332,12 @@ or one marked a piece at a time in the since view, shows partly marked
 the way it was marked (CAR-513): cross-offs alone read **partly crossed
 off** (a crossed mixed box, "Cross off the
 rest"), and its box crosses off the rest, never reviews it; with any line
-reviewed it reads partly reviewed, and its box reviews it whole.
+reviewed it reads partly reviewed, and its box reviews it whole. The
+file's "Mark remaining reviewed" reviews only the lines left unmarked:
+a cross-off (carried or the reviewer's) stays crossed off and a carry
+stays carried (CAR-557), and "Unmark reviewed" afterwards leaves the
+cross-offs as they were. "Cross off file" still crosses off each
+unreviewed cluster whole, which its "Undo cross-off" resets.
 
 ## Interdiffs are first-class
 
@@ -792,6 +812,15 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A new thread shows Posted as soon as GitHub takes the comment, from
+GitHub's answer to the post (CAR-603); its thread's id comes from a read
+after it, about a second later. Until then Resolve, Reply and the agent
+handle show a spinner in place and a press waits; a conversation it
+carries joins the thread once the id is in (a reload meanwhile waits for
+it). Not found (GitHub not listing it after the retries, or deleted
+meanwhile): the thread leaves the page, the refusal says why, and its
+text is back as a draft whose Retry looks for it on GitHub first (never
+posting it twice); one GitHub said is gone posts anew.
 **A merged or closed PR stays viewable** (CAR-527; the owner, 2026-12-14:
 "A merged PR should still be viewable, with a big banner (like the merge
 one)"). Its review opens from Home (every row links to its review, never
@@ -878,6 +907,15 @@ head branch (`deleteRef`), each on one press of its button
   its answer. While a write is out, the button shows the spinner in
   place of its icon and the bar is `aria-busy`. The button keeps its width
   armed or not.
+- **One GitHub call per merge** (CAR-598). The merge goes on the ids of the
+  last merge read (the first click's) without reading again, when that
+  read started at most 60 s before, after any write that could change it
+  (a verdict, a resolve, an earlier merge write), and offered exactly
+  this action on exactly the head sent; otherwise it reads GitHub first.
+  A branch delete always reads first. The page shows GitHub's answer to
+  the merge at once (merged, Delete branch or nothing left; queued), and
+  the merge facts are read again behind it; the Final Verdict's line says
+  Merged from that answer, before the PR's own read catches up (CAR-572).
 - **Methods are the repo's** (`mergeCommitAllowed`, `squashMergeAllowed`,
   `rebaseMergeAllowed`): a menu only with more than one. The first default
   is GitHub's for the viewer (`viewerDefaultMergeMethod`), then the
@@ -993,7 +1031,9 @@ head branch (`deleteRef`), each on one press of its button
   posted it for is answered as it is. Not covered: the post lands, its
   record isn't written, crb restarts (or the review's session closes,
   after 30 minutes idle), and a device that kept nothing
-  presses before the pressing page writes the record. A reply always goes
+  presses before the pressing page writes the record. The record names
+  the new thread, so it is written once GitHub's id for it is in, about a
+  second after GitHub's answer (CAR-603): that window is a little wider. A reply always goes
   as a retry (it looks in its own thread only). Once a press is out, its
   text is fixed (the box reads only) until GitHub answers: a retry looks for
   exactly what may have landed. Posted shows only after GitHub's answer, and
@@ -1803,6 +1843,13 @@ question would be on someone else's behalf, or about a past moment.
   question, a config save or a crb restart. Detach clears it, stops the
   agent, removes its checkout and releases the review's claim (spec
   2026-11-12, agent setup modal).
+- **Spawn starts the agent once (CAR-599).** The setup modal's Spawn
+  starts the real agent with the modal's config, its checkout cloned
+  meanwhile; only once it is up are the config saved and the flag set.
+  A start that fails shows in the modal as a failed Check did (its error
+  and stderr), with nothing saved, no flag and nothing left running.
+  With the flag already set or a session joined, Spawn still checks
+  first, then saves and starts.
 - **One buddy per review, and the ACP buddy stays off once replaced.**
   Approving a join clears the spawn flag (before `joined.json` is
   written) and stops the ACP buddy. When the joined session leaves

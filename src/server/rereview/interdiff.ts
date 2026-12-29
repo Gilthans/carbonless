@@ -1,6 +1,6 @@
 import type { Cluster, FileStatus } from "../../shared/types.js";
-import { buildAllClusters } from "../diff/clusters.js";
-import { type ChangedFile, listChangedFiles } from "../diff/files.js";
+import { comparisonClusters } from "../diff/clusters.js";
+import { type ChangedFile, diffComparison } from "../diff/files.js";
 import {
 	cutsMarkdown,
 	fileText,
@@ -55,7 +55,8 @@ async function diffFiles(
 	fresh: string,
 	paths: string[] = [],
 ): Promise<InterdiffFile[]> {
-	const changed = await listChangedFiles(repo, old, fresh, paths);
+	const comparison = await diffComparison(repo, old, fresh, paths);
+	const changed = comparison.files;
 	const isText = (f: ChangedFile) => !f.binary && !f.submodule;
 	const blobs = await readBlobs(
 		repo,
@@ -68,13 +69,9 @@ async function diffFiles(
 	const texts = changed.map((f) =>
 		isText(f) ? fileText(bytesOf(f.oldOid), bytesOf(f.newOid)) : null,
 	);
-	const clusters = await buildAllClusters(
-		repo,
-		old,
-		fresh,
-		changed,
+	const clusters = comparisonClusters(
+		comparison,
 		texts.map((t) => t?.encoding),
-		paths,
 	);
 	return changed.map((f, i) => {
 		const text = texts[i];

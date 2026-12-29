@@ -1,7 +1,7 @@
 import { AlertIcon, SparkleFillIcon } from "@primer/octicons-react";
 import type { MouseEvent, ReactNode } from "react";
 import type { AgentThread } from "../../shared/agent";
-import type { ReviewThread } from "../../shared/types";
+import { isPendingThread, type ReviewThread } from "../../shared/types";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { useAgentOn } from "./api";
@@ -32,8 +32,9 @@ const keepFocus = (e: MouseEvent) => e.preventDefault();
  * (never "Ask agent" that would then turn into a count); an alert in
  * `bad` when they couldn't be read, still pressable (it reads them again,
  * and opens the panel when closed; open, it stays open), kept while they
- * are read again with a spinner in the alert's place, a press ignored. Absent on a thread with no id, a deleted one,
- * and where the session doesn't write.
+ * are read again with a spinner in the alert's place, a press ignored. A spinner too on a thread just posted until
+ * GitHub's id for it is in (CAR-603). Absent on a thread with no id, a
+ * deleted one, and where the session doesn't write.
  */
 export function ThreadAgentButton(props: {
 	thread: ReviewThread;
@@ -49,14 +50,19 @@ export function ThreadAgentButton(props: {
 	const read = useAgentThreadsRead();
 	const ref = useThreadAgentContext()?.buttonRef;
 	if (!agentFor(props.thread, on)) return null;
-	if (read.state === "loading" && !conversation) {
+	// Just posted, GitHub's id for it on its way: nothing to ask on yet.
+	const posting = isPendingThread(props.thread.id);
+	if (posting || (read.state === "loading" && !conversation)) {
 		return (
 			<span
 				data-testid="thread-agent-loading"
 				aria-busy="true"
 				className={`${handle} border-line`}
 			>
-				<Spinner label="Loading agent messages" size={14} />
+				<Spinner
+					label={posting ? "Waiting for GitHub" : "Loading agent messages"}
+					size={14}
+				/>
 			</span>
 		);
 	}

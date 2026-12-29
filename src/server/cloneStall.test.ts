@@ -24,6 +24,7 @@ import {
 	withRepoLock,
 } from "./clone";
 import { ghRunning } from "./gh";
+import { stallWatchCount } from "./git";
 
 /*
  * CAR-447: a repo's first clone (`gh repo clone`) that makes no progress
@@ -209,6 +210,61 @@ describe.skipIf(process.platform === "win32")(
 			await expect(
 				withRepoLock(path(), async () => "free", { timeoutMs: 0 }),
 			).resolves.toBe("free");
+		});
+
+		/**
+		 * CAR-596: a second open of the repo waits for the first one's
+		 * clone while it makes progress, past the lock's old 120 s, on a
+		 * clock that moves Date too (the lock's deadline reads it).
+		 */
+		const progressFor = async (ms: number, waiter: { done: boolean }) => {
+			for (let moved = 0; moved < ms; moved += 20_000) {
+				const before = stallWatchCount();
+				vi.advanceTimersByTime(20_000);
+				for (const socket of sockets) socket.write("t");
+				// The update reached crb (it restarted the watch).
+				await vi.waitFor(
+					() => expect(stallWatchCount()).toBeGreaterThan(before),
+					{ timeout: 5000 },
+				);
+				expect(waiter.done).toBe(false);
+			}
+		};
+
+		it("a second open waits for a clone that keeps making progress, past the old 120 s, then has it", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			writeFileSync(join(dir, "stalls"), "1");
+			const first = watch(ensureClone("acme", "stallwidget"));
+			await connected(1);
+			const second = watch(ensureClone("acme", "stallwidget"));
+			await progressFor(200_000, second);
+			expect(first.done).toBe(false);
+			// GitHub stops: its retry clones, and the second open has it.
+			await stallUntil(() => lines("clones").length === 2 || first.done);
+			await until(() => first.done && second.done);
+			expect(first.error).toBeNull();
+			expect(second.error).toBeNull();
+			expect(lines("clones")).toHaveLength(2);
+			expect(existsSync(join(path(), "HEAD"))).toBe(true);
+			await treesGone();
+		});
+
+		it("a second open waiting for a clone GitHub stalls on twice fails with its stall error, cloning nothing itself", async () => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			writeFileSync(join(dir, "stalls"), "3");
+			const first = watch(ensureClone("acme", "stallwidget"));
+			await connected(1);
+			const second = watch(ensureClone("acme", "stallwidget"));
+			await stallUntil(() => lines("clones").length === 2 || first.done);
+			await connected(2);
+			await stallUntil(() => first.done);
+			expect(first.error).toBeInstanceOf(FetchStallError);
+			await until(() => second.done);
+			expect(second.error).toBe(first.error);
+			// No third clone: the second open took the first's word for it.
+			expect(lines("clones")).toHaveLength(2);
+			expect(existsSync(`${path()}.lock`)).toBe(false);
+			await treesGone();
 		});
 
 		// Last: crb remembers, for the rest of the process, that gh lacks the flag.

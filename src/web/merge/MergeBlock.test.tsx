@@ -46,6 +46,7 @@ const facts = (over: Partial<MergeFacts> = {}): MergeFacts => ({
 	queue: null,
 	branch: null,
 	final: false,
+	merged: false,
 	yours: true,
 	...over,
 });

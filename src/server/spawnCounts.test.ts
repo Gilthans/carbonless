@@ -81,3 +81,47 @@ describe.skipIf(table)("spawn counts don't grow with other reviews", () => {
 		}
 	});
 });
+
+describe.skipIf(table)("one git diff per comparison", () => {
+	// CAR-602: a comparison's file list, line counts and patch come from one
+	// `git diff --raw --numstat --patch` (they were three processes, each
+	// ~300 ms to start on Windows). A comparison diff is DIFF_ARGS with a
+	// listing or a -U0 patch (not the headings' -U3, nor a blob pair's
+	// --text): every one is the combined form, none runs twice in a step,
+	// and the since read runs exactly one.
+	const isComparison = (argv: string[]) =>
+		argv[0] === "git" &&
+		argv.includes("--dst-prefix=b/") &&
+		!argv.includes("--text") &&
+		(argv.includes("--raw") ||
+			argv.includes("--numstat") ||
+			argv.includes("-U0"));
+	const comparisons = (step: StepCount) =>
+		step.argv.filter(isComparison).map((a) => a.join(" "));
+
+	it("an open, its placements and the since read run one git diff per comparison", async () => {
+		const counts = await measureOpen({ files: 6, threads: 3 });
+		for (const phase of ["first", "restart"] as const) {
+			for (const step of counts[phase]) {
+				const diffs = comparisons(step);
+				for (const d of diffs) {
+					expect(d, `${phase} ${step.step}`).toMatch(
+						/ --raw --numstat --patch -U0 -z /,
+					);
+				}
+				expect(new Set(diffs).size, `${phase} ${step.step}`).toBe(diffs.length);
+			}
+			const at = (name: string) =>
+				counts[phase].find((s) => s.step === name) as StepCount;
+			// The head's snapshot; at a restart with a started review, the
+			// first patch set's too: one diff each (three before CAR-602).
+			expect(comparisons(at("open (POST /api/reviews)")), phase).toHaveLength(
+				phase === "first" ? 1 : 2,
+			);
+		}
+		const since = counts.restart.find(
+			(s) => s.step === "since view (rereview)",
+		) as StepCount;
+		expect(comparisons(since)).toHaveLength(1);
+	});
+});

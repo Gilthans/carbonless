@@ -94,6 +94,30 @@ export interface AgentProgressRead {
 	carries?: "unavailable";
 }
 
+/**
+ * The since view a question was asked in, for its hunk (Session.agentSinceFile,
+ * CAR-590): its two commits and merge bases, and one file's hunks as the
+ * page shows them, read for that file alone.
+ */
+export interface AgentSinceFile {
+	/** The since view's head (its new side). */
+	head: string;
+	/** The earlier patch set's head. */
+	base: string;
+	/** The head's merge base: what a LEFT line's base number (`baseNo`) is in. */
+	mergeBase: string;
+	/** The earlier patch set's merge base (the same as `mergeBase`: no rebase between them). */
+	sinceMergeBase: string;
+	interdiff: "available" | "unavailable";
+	/**
+	 * The since view's hunks of the file at `path` on the head (`on`
+	 * "head"), or at `path` on the earlier patch set's head (`on`
+	 * "earlier": the file whose old path in the interdiff is it); null when
+	 * the since view has no such file.
+	 */
+	hunks(path: string, on: "head" | "earlier"): Promise<FileHunks | null>;
+}
+
 /** A `diff` request the agent made that can't be served as made (the tool's `invalid`). */
 export class AgentDiffRequestError extends Error {}
 

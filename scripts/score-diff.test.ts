@@ -7,6 +7,7 @@ import { createSeedRepo } from "../test/fixtures/score-diff/seed";
 import { GIT_TEST_TIMEOUTS, type GitFixture } from "../test/git-fixture";
 import {
 	type CaseRun,
+	type Change,
 	carriedClusters,
 	comparedCount,
 	compareRuns,
@@ -754,16 +755,132 @@ describe("score-diff: a since piece's state", () => {
 });
 
 describe("score-diff: the page's hunks", () => {
+	const h = (n: number, body: string) => `@@ -${n},1 +${n},1 @@\n${body}`;
+
 	it("leaves out the hunks before and after share, saying how many", () => {
-		const h = (n: number, body: string) => `@@ -${n},1 +${n},1 @@\n${body}`;
 		const before = [h(1, "a"), h(5, "b"), h(9, "c"), h(12, "d")].join("\n");
 		const after = [h(1, "a"), h(5, "B"), h(9, "c"), h(12, "d")].join("\n");
 		expect(changedHunks(before, after)).toEqual([
-			["… 1 unchanged hunk(s)", h(5, "b"), "… 2 unchanged hunk(s)"].join("\n"),
-			["… 1 unchanged hunk(s)", h(5, "B"), "… 2 unchanged hunk(s)"].join("\n"),
+			["⋯ 1 unchanged hunk", h(5, "b"), "⋯ 2 unchanged hunks"].join("\n"),
+			["⋯ 1 unchanged hunk", h(5, "B"), "⋯ 2 unchanged hunks"].join("\n"),
 		]);
-		// Hunks that don't line up: all of it.
-		expect(changedHunks(before, h(1, "a"))).toEqual([before, h(1, "a")]);
+		// Nothing alike: all of it.
+		expect(changedHunks(h(1, "a"), h(1, "A"))).toEqual([h(1, "a"), h(1, "A")]);
+	});
+
+	it("keeps both sides of a hunk split or merged, leaving out only the hunks alike around it", () => {
+		// After splits before's second hunk in two: neither part is alike,
+		// so both sides keep them; the first and last hunks are alike.
+		const before = [h(1, "a"), h(5, "b\nc"), h(20, "z")].join("\n");
+		const after = [h(1, "a"), h(5, "b"), h(6, "c"), h(20, "z")].join("\n");
+		expect(changedHunks(before, after)).toEqual([
+			["⋯ 1 unchanged hunk", h(5, "b\nc"), "⋯ 1 unchanged hunk"].join("\n"),
+			["⋯ 1 unchanged hunk", h(5, "b"), h(6, "c"), "⋯ 1 unchanged hunk"].join(
+				"\n",
+			),
+		]);
+		// Merged back: the mirror image.
+		expect(changedHunks(after, before)).toEqual([
+			["⋯ 1 unchanged hunk", h(5, "b"), h(6, "c"), "⋯ 1 unchanged hunk"].join(
+				"\n",
+			),
+			["⋯ 1 unchanged hunk", h(5, "b\nc"), "⋯ 1 unchanged hunk"].join("\n"),
+		]);
+		// A hunk only one side has stays, the rest alike left out.
+		expect(changedHunks([h(1, "a"), h(9, "c")].join("\n"), h(1, "a"))).toEqual([
+			["⋯ 1 unchanged hunk", h(9, "c")].join("\n"),
+			"⋯ 1 unchanged hunk",
+		]);
+	});
+
+	it("takes a hunk whose headings differ only by a piece's number as alike, and keeps a file's heading", () => {
+		const piece = (n: number) =>
+			`@@ -1,1 +1,1 @@\n── piece ${n} ──\n-    1     │ x`;
+		const before = ["=== a.ts ===", piece(1), h(9, "c")].join("\n");
+		const after = ["=== a.ts ===", piece(2), h(9, "C")].join("\n");
+		expect(changedHunks(before, after)).toEqual([
+			["=== a.ts ===", "⋯ 1 unchanged hunk", h(9, "c")].join("\n"),
+			["=== a.ts ===", "⋯ 1 unchanged hunk", h(9, "C")].join("\n"),
+		]);
+	});
+
+	it("draws the left-out note as a quiet row on the page, and only the changed hunks", () => {
+		const page = htmlReport(
+			[
+				{
+					id: "c",
+					verdict: "improved",
+					why: "",
+					tags: [],
+					views: [
+						{
+							view: "full/nows/uni",
+							before: [h(1, "same one"), h(5, "old"), h(9, "same two")].join(
+								"\n",
+							),
+							after: [h(1, "same one"), h(5, "new"), h(9, "same two")].join(
+								"\n",
+							),
+						},
+					],
+					statsBefore: zeroStats(),
+					statsAfter: zeroStats(),
+				},
+			],
+			{ compared: 1 },
+		);
+		expect(page).toContain('<span class="row r">⋯ 1 unchanged hunk</span>');
+		expect(page).not.toContain("same one");
+		expect(page).not.toContain("same two");
+		expect(page).toContain(">old<");
+		expect(page).toContain(">new<");
+	});
+});
+
+describe("score-diff: the page's counts", () => {
+	it("link each verdict shown to its section, and leave a hidden one and the other counts plain", () => {
+		const change = (id: string, verdict: Change["verdict"]): Change => ({
+			id,
+			verdict,
+			why: "",
+			tags: [],
+			views: [],
+			statsBefore: zeroStats(),
+			statsAfter: zeroStats(),
+		});
+		const page = htmlReport(
+			[
+				change("a", "improved"),
+				change("b", "unclear"),
+				change("c", "improved"),
+			],
+			{ compared: 5, counts: [["lost lines", 0]] },
+		);
+		expect(page).toContain(
+			'<a class="count" href="#improved"><b>2</b><span>improved</span></a>',
+		);
+		expect(page).toContain(
+			'<a class="count" href="#unclear"><b>1</b><span>unclear</span></a>',
+		);
+		// Worse has no cases but its section says none found: it links there.
+		expect(page).toContain(
+			'<a class="count" href="#worse"><b>0</b><span>worse</span></a>',
+		);
+		expect(page).toMatch(/<h2 class="worse" id="worse">[\s\S]*?None found/);
+		// Unlabelled has no section: a plain count.
+		expect(page).toContain(
+			'<div class="count"><b>0</b><span>unlabelled</span></div>',
+		);
+		expect(page).not.toContain('id="unlabelled"');
+		for (const v of ["improved", "unclear"])
+			expect(page).toContain(`<h2 class="${v}" id="${v}">`);
+		expect(page).toContain(
+			'<div class="count"><b>5</b><span>compared</span></div>',
+		);
+		expect(page).toContain(
+			'<div class="count"><b>0</b><span>lost lines</span></div>',
+		);
+		expect(page).toContain("a.count:focus-visible");
 	});
 });
 
@@ -944,17 +1061,17 @@ describe("score-diff: the page's folding", () => {
 	it("never folds a single row, a heading or a left-out hunks note", () => {
 		const shared = rows(AROUND + 1);
 		const before = [
-			"… 3 unchanged hunk(s)",
+			"⋯ 3 unchanged hunks",
 			"── piece 1 ──",
 			...shared,
 			"-  99     │ gone",
 		].join("\n");
-		const after = ["… 3 unchanged hunk(s)", "── piece 1 ──", ...shared].join(
+		const after = ["⋯ 3 unchanged hunks", "── piece 1 ──", ...shared].join(
 			"\n",
 		);
 		const [b, a] = foldPair(before, after);
 		expect(text(b).slice(0, 2)).toEqual([
-			"… 3 unchanged hunk(s)",
+			"⋯ 3 unchanged hunks",
 			"── piece 1 ──",
 		]);
 		// The first shared row is AROUND + 1 from the change: one row alone stays a row.
