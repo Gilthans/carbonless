@@ -129,6 +129,55 @@ export function dependabotNames(title, messages = []) {
 export const metadataMajor = (messages = []) =>
 	messages.some((m) => /update-type:\s*version-update:semver-major/.test(m));
 
+/**
+ * What Dependabot's own commit metadata (the YAML block after
+ * `updated-dependencies:`) says it updates: each package with its new
+ * version, and whether it is a grouped update.
+ */
+export function updatedDependencies(messages = []) {
+	const deps = [];
+	let grouped = false;
+	for (const m of messages) {
+		const block = String(m ?? "").split(/^updated-dependencies:[ \t]*$/m)[1];
+		if (block === undefined) continue;
+		for (const line of block.split(/^\.\.\.[ \t]*$/m)[0].split("\n")) {
+			const [, key, value] =
+				/^[\s-]*(dependency-[a-z]+):\s*["']?([^\s"']+)/.exec(line) ?? [];
+			if (key === "dependency-name") deps.push({ name: value, version: null });
+			else if (key === "dependency-version" && deps.length > 0)
+				deps[deps.length - 1].version = value;
+			else if (key === "dependency-group") grouped = true;
+		}
+	}
+	return { deps, grouped };
+}
+
+/**
+ * Is a Dependabot PR a security update (the only kind the owner approved
+ * merging, 2026-11-23) or a routine version update? "security" only when
+ * it isn't grouped (.github/dependabot.yml groups every version update,
+ * and no security update) and a package its commit metadata names reaches
+ * the first patched version of an open alert. Anything else is "routine";
+ * "unknown" when the alerts couldn't be read (null).
+ */
+export function updateKind({ title, messages, alerts }) {
+	const { deps, grouped } = updatedDependencies(messages);
+	if (grouped || /\bthe \S+ group\b/.test(String(title ?? "")))
+		return "routine";
+	if (!alerts) return "unknown";
+	return deps.some((d) =>
+		alerts.some(
+			(a) =>
+				a.package === d.name &&
+				a.patched &&
+				d.version &&
+				cmpVersion(d.version, a.patched) >= 0,
+		),
+	)
+		? "security"
+		: "routine";
+}
+
 const LOCK_HOST = "registry.npmjs.org";
 const stable = (v) =>
 	Array.isArray(v)
@@ -320,18 +369,137 @@ export function hasReleaseNote(body, note) {
 }
 
 const cmpVersion = (a, b) => {
-	const pa = String(a)
-		.split(/[.+-]/)
-		.map((x) => Number.parseInt(x, 10) || 0);
-	const pb = String(b)
-		.split(/[.+-]/)
-		.map((x) => Number.parseInt(x, 10) || 0);
-	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-		const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-		if (d) return d;
-	}
-	return 0;
+	const parse = (v) => {
+		const [, core, pre] = /^([^+-]*)(?:-([^+]*))?/.exec(String(v));
+		const nums = (x) => x.split(/[.-]/).map((n) => Number.parseInt(n, 10) || 0);
+		return { core: nums(core), pre: pre === undefined ? null : nums(pre) };
+	};
+	const cmp = (x, y) => {
+		for (let i = 0; i < Math.max(x.length, y.length); i++) {
+			const d = (x[i] ?? 0) - (y[i] ?? 0);
+			if (d) return d;
+		}
+		return 0;
+	};
+	const pa = parse(a);
+	const pb = parse(b);
+	const d = cmp(pa.core, pb.core);
+	if (d || (!pa.pre && !pb.pre)) return d;
+	// A prerelease comes before its release.
+	if (!pa.pre || !pb.pre) return pa.pre ? -1 : 1;
+	return cmp(pa.pre, pb.pre);
 };
+
+/** The versions pnpm-lock.yaml locks, by package; null when unreadable. */
+export function lockedVersions(lock) {
+	const section = /^packages:\n([\s\S]*?)(?=^\S|(?![\s\S]))/m.exec(
+		String(lock ?? ""),
+	);
+	if (!section) return null;
+	const out = new Map();
+	for (const m of section[1].matchAll(
+		/^ {2}'?((?:@[^/@\s']+\/)?[^/@\s']+)@([^\s:'(]+)[^\n]*:/gm,
+	))
+		out.set(m[1], [...(out.get(m[1]) ?? []), m[2]]);
+	return out;
+}
+
+/** Is `version` in an advisory's vulnerable range (">= 1.0.0, < 1.2.3")? */
+export function inVulnerableRange(version, range) {
+	const parts = String(range ?? "")
+		.split(",")
+		.map((p) => /^\s*(>=|<=|>|<|=)\s*(\S+)\s*$/.exec(p));
+	// A range we can't read: vulnerable, so the alert is still reported.
+	if (parts.some((p) => !p)) return true;
+	return parts.every(([, op, v]) => {
+		const d = cmpVersion(version, v);
+		if (op === "=") return d === 0;
+		if (op[0] === ">") return op === ">=" ? d >= 0 : d > 0;
+		return op === "<=" ? d <= 0 : d < 0;
+	});
+}
+
+/** The open Dependabot alerts, or why they couldn't be read. */
+export function readAlerts(read) {
+	try {
+		const pages = read([
+			"api",
+			"--paginate",
+			"--slurp",
+			"repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100",
+		]);
+		if (!Array.isArray(pages) || !pages.every(Array.isArray))
+			throw new Error("not a list of alerts");
+		return {
+			alerts: pages.flat().map((a) => ({
+				number: a.number,
+				package: a.dependency?.package?.name,
+				ghsa: a.security_advisory?.ghsa_id,
+				patched: a.security_vulnerability?.first_patched_version?.identifier,
+				range: a.security_vulnerability?.vulnerable_version_range,
+				severity: a.security_vulnerability?.severity,
+				locked: a.dependency?.version_requirement,
+				createdAt: a.created_at,
+			})),
+		};
+	} catch (e) {
+		return { alerts: null, error: String(e?.message ?? e) };
+	}
+}
+
+/** Text from GitHub made fit for one log line. */
+const logText = (v, max = 100) =>
+	String(v ?? "")
+		.replace(/[^A-Za-z0-9 @/._+~^<>=:,;()'"|{}?&-]/g, "")
+		.slice(0, max) || "unknown";
+
+/**
+ * The log lines about open alerts: one for each that no open Dependabot PR
+ * fixes (its update job failed, which GitHub shows only in the Actions
+ * list; CAR-616). A PR fixes an alert when the lockfile at its head locks
+ * no version in the vulnerable range any more. `masterLock` and the PRs'
+ * `lock` are lockedVersions(), null when unreadable: then the line says
+ * so, and the alert is still listed.
+ */
+export function alertReport({ alerts, error, masterLock, prs, now }) {
+	if (!alerts)
+		return [
+			`alerts without a PR: unknown, the open alerts could not be read (${logText(error, 300)})`,
+		];
+	if (alerts.length === 0) return ["alerts without a PR: none (no open alert)"];
+	const lines = [];
+	for (const a of alerts) {
+		const vulnerable = (lock) =>
+			(lock?.get(a.package) ?? []).filter((v) => inVulnerableRange(v, a.range));
+		const locked = vulnerable(masterLock);
+		if (
+			locked.length > 0 &&
+			prs.some((p) => p.lock && vulnerable(p.lock).length === 0)
+		)
+			continue;
+		const unread = prs.filter((p) => !p.lock || !masterLock);
+		const days = Math.floor((now - Date.parse(a.createdAt)) / 86_400_000);
+		lines.push(
+			[
+				`alert #${logText(a.number)} has no PR: ${logText(a.package)}`,
+				`locked ${logText(locked.join(", ") || a.locked)}`,
+				`fixed in ${a.patched ? logText(a.patched) : "no version yet"}`,
+				logText(a.severity),
+				Number.isFinite(days) ? `open ${days}d` : "age unknown",
+				...(unread.length > 0
+					? [
+							`unknown whether ${unread.map((p) => `#${p.number}`).join(", ")} fixes it (lockfile not read)`,
+						]
+					: []),
+			].join(" | "),
+		);
+	}
+	return lines.length > 0
+		? lines
+		: [
+				`alerts without a PR: none (an open PR fixes each of the ${alerts.length} open)`,
+			];
+}
 
 /**
  * The release note line. A bump that closes open Dependabot alerts
@@ -508,6 +676,21 @@ export function decide(f) {
 			key: `sweep-fix:${sha}`,
 			comment: `the sweep pushed a fix at ${sweepShas[sweepShas.length - 1].sha.slice(0, 7)}; review and merge it.`,
 			reason: `the sweep pushed a fix at ${sweepShas[sweepShas.length - 1].sha.slice(0, 7)}; review and merge it`,
+		};
+	// The owner's standing approval covers security updates only (CAR-616).
+	if (f.update === "unknown")
+		return {
+			type: "wait",
+			reason:
+				"the open alerts could not be read, so it can't be told from a routine version update",
+		};
+	if (f.update !== "security")
+		return {
+			type: "owner",
+			key: "routine", // once per PR: Dependabot rebases these often
+			comment:
+				"it isn't known to be a security update, and routine version updates merge only on the owner's word.",
+			reason: "a routine version update: the owner merges it",
 		};
 	const prot = matching(pr.files ?? []);
 	if (prot.length > 0)
@@ -920,6 +1103,11 @@ function gatherFacts(n, ctx) {
 		},
 		commits,
 		sweepShas: ctx.state.sweepShas ?? [],
+		update: updateKind({
+			title: pr.title,
+			messages: botMessages,
+			alerts: ctx.alerts,
+		}),
 		manifestProblems: mp,
 		breaking,
 		names,
@@ -942,6 +1130,40 @@ function gatherFacts(n, ctx) {
 		bump,
 		commented: (key) => mine.some((c) => c.body.includes(marker(key))),
 	};
+}
+
+/**
+ * lockedVersions() at a commit, or null. `headRef`: a PR's branch, fetched
+ * by its checked name first.
+ */
+function lockAt(sha, headRef) {
+	try {
+		if (headRef !== undefined) {
+			if (!BRANCH_RE.test(headRef) || !SHA_RE.test(sha)) return null;
+			run("git", ["fetch", "-q", "origin", `refs/heads/${headRef}`]);
+		}
+		return lockedVersions(out("git", ["show", `${sha}:pnpm-lock.yaml`]));
+	} catch {
+		return null;
+	}
+}
+
+/** alertReport() on what's open now: read before the sweep merges any. */
+function reportAlerts(found, prs) {
+	const some = (found.alerts ?? []).length > 0;
+	if (some)
+		run("git", ["fetch", "-q", "origin", "master"], { allowFail: true });
+	return alertReport({
+		...found,
+		masterLock: some ? lockAt("origin/master") : null,
+		prs: some
+			? prs.map((p) => ({
+					number: p.number,
+					lock: lockAt(p.headRefOid, p.headRefName),
+				}))
+			: [],
+		now: Date.now(),
+	});
 }
 
 const marker = (key) => `<!-- crb-sweep:${key} -->`;
@@ -1414,6 +1636,18 @@ function main(argv) {
 	}
 	const root = out("git", ["rev-parse", "--show-toplevel"]).trim();
 	process.chdir(root);
+	const open = ghJson([
+		"pr",
+		"list",
+		"--author",
+		"app/dependabot",
+		"--state",
+		"open",
+		"--limit",
+		"100",
+		"--json",
+		"number,headRefName,headRefOid",
+	]);
 	let numbers;
 	if (fake !== undefined) {
 		numbers = fake.split(/\s+/).filter(Boolean);
@@ -1422,24 +1656,7 @@ function main(argv) {
 			return 2;
 		}
 	} else {
-		numbers = ghJson([
-			"pr",
-			"list",
-			"--author",
-			"app/dependabot",
-			"--state",
-			"open",
-			"--limit",
-			"100",
-			"--json",
-			"number",
-		])
-			.map((p) => String(p.number))
-			.sort((a, b) => a - b);
-	}
-	if (numbers.length === 0) {
-		say("no open Dependabot PRs; nothing to do");
-		return 0;
+		numbers = open.map((p) => String(p.number)).sort((a, b) => a - b);
 	}
 	const home = homedir();
 	const stateDir = join(
@@ -1448,12 +1665,33 @@ function main(argv) {
 		"dependabot-sweep",
 	);
 	const stateFile = join(stateDir, "state.json");
+	const stamp = new Date().toISOString().replace(/[:.]/g, "").slice(0, 15);
+	const lines = [];
+	const log = (line) => {
+		say(line);
+		lines.push(line);
+	};
+	const saveLog = () => {
+		if (dryRun) return;
+		mkdirSync(stateDir, { recursive: true });
+		appendFileSync(
+			join(stateDir, `${stamp.slice(0, 10)}.log`),
+			`${stamp}\n${lines.join("\n")}\n`,
+		);
+	};
+	const found = readAlerts(ghJson);
+	for (const line of reportAlerts(found, open)) log(line);
+	if (numbers.length === 0) {
+		say("no open Dependabot PRs; nothing to do");
+		saveLog();
+		return 0;
+	}
 	const instructionsPath = "docs/agents/dependabot-sweep.md";
 	const ctx = {
 		root,
 		home,
 		stateDir,
-		stamp: new Date().toISOString().replace(/[:.]/g, "").slice(0, 15),
+		stamp,
 		timeout: process.env.CRB_SWEEP_TIMEOUT || "90m",
 		state: loadState(stateFile),
 		saveState: () => {
@@ -1467,16 +1705,7 @@ function main(argv) {
 		// The local fix agent is off unless CRB_SWEEP_AGENT=on: a failure the
 		// update caused then gets an owner comment instead.
 		agentEnabled: agentEnabledFrom(process.env).on,
-		alerts: (
-			ghJson([
-				"api",
-				"repos/{owner}/{repo}/dependabot/alerts?state=open&per_page=100",
-			]) ?? []
-		).map((a) => ({
-			package: a.dependency?.package?.name,
-			ghsa: a.security_advisory?.ghsa_id,
-			patched: a.security_vulnerability?.first_patched_version?.identifier,
-		})),
+		alerts: found.alerts,
 		// Code scanning tools master's rules require results from.
 		scanTools: (
 			ghJson(["api", "repos/{owner}/{repo}/rules/branches/master"]) ?? []
@@ -1500,7 +1729,6 @@ function main(argv) {
 			cleanupAll();
 			process.exit(143);
 		});
-	const lines = [];
 	let failed = false;
 	try {
 		for (const n of numbers) {
@@ -1521,17 +1749,12 @@ function main(argv) {
 				failed = true;
 				line = `#${n} | error: ${e.message}`;
 			}
-			say(line);
-			lines.push(line);
+			log(line);
 		}
 	} finally {
 		cleanupAll();
 	}
-	if (!dryRun)
-		appendFileSync(
-			join(stateDir, `${ctx.stamp.slice(0, 10)}.log`),
-			`${ctx.stamp}\n${lines.join("\n")}\n`,
-		);
+	saveLog();
 	if (failed) say("FAILED: one or more PRs hit an error (above)");
 	return failed ? 1 : 0;
 }

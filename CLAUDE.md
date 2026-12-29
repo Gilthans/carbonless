@@ -574,9 +574,11 @@ branch (PRs only), and never create or move a `v*` tag.
   the cases stay readable. Nowhere else.
 - Exception to the merge and comment rules above: only the daily
   Dependabot sweep (`scripts/dependabot-sweep.mjs`) may comment on, push
-  fixes to and `--admin`-merge PRs authored by `dependabot[bot]`, under
-  the conditions in `docs/agents/dependabot-sweep.md` (CAR-273). Other
-  sessions still need the owner's word.
+  fixes to and `--admin`-merge security update PRs authored by
+  `dependabot[bot]`, under the conditions in
+  `docs/agents/dependabot-sweep.md` (CAR-273). Routine version updates
+  (`.github/dependabot.yml`), and any other session, still need the
+  owner's word.
 - Every edge case we find or fix gets a gallery PR (its own `base/<case>`
   and `case/<case>` branches, a description of what to look at, a row in
   the gallery README). A case over several pushes is a preset

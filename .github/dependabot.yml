@@ -1,0 +1,42 @@
+# Routine version updates (CAR-616), so our direct dependencies stay current
+# and rarely hold a security fix of a transitive one back. They wait for the
+# owner: the sweep merges security updates only
+# (docs/agents/dependabot-sweep.md).
+#
+# Security updates come from the repository's settings, not from this file.
+# None of the options below apply to them: `cooldown`, `schedule` and
+# `open-pull-requests-limit` are for version updates only, `update-types` in
+# `allow` "only affects version updates, not security updates", and the
+# groups say `applies-to: version-updates`. Before adding an option, look
+# for its shield icon (it changes security updates too):
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+version: 2
+updates:
+  # pnpm goes by "npm". The root covers the whole pnpm workspace: Dependabot
+  # reads pnpm-workspace.yaml, so extension/ isn't listed (it has no lockfile
+  # of its own).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # A release has to be out for a week first (supply-chain attacks are
+    # mostly found within days).
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    # Majors are left out: they are updated by hand. This is `allow` and not
+    # `ignore` because GitHub documents that it leaves security updates alone.
+    # Direct dependencies only: for npm, Dependabot can't do more.
+    allow:
+      - dependency-type: direct
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    # Two PRs at most: what ships, and what builds and tests it.
+    groups:
+      runtime:
+        applies-to: version-updates
+        dependency-type: production
+      dev-tools:
+        applies-to: version-updates
+        dependency-type: development

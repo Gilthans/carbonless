@@ -1,9 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GIT_TEST_TIMEOUTS, testGitEnv } from "../test/git-fixture";
 import {
 	AGENT_ACK,
 	agentArgs,
 	agentChangeProblems,
 	agentEnabledFrom,
+	alertReport,
 	breakingBumps,
 	bumpFromTitle,
 	classifyJob,
@@ -11,7 +25,9 @@ import {
 	decide,
 	dependabotNames,
 	hasReleaseNote,
+	inVulnerableRange,
 	isScanRefusal,
+	lockedVersions,
 	manifestProblems,
 	metadataMajor,
 	missingNoteLines,
@@ -19,6 +35,7 @@ import {
 	needsExtensionNote,
 	otherNoteLines,
 	parseResult,
+	readAlerts,
 	recordRebase,
 	releaseNote,
 	runError,
@@ -28,6 +45,8 @@ import {
 	sandboxArgs,
 	scanWorkflowBusy,
 	scrub,
+	updatedDependencies,
+	updateKind,
 } from "./dependabot-sweep.mjs";
 import { notesNeeded, prBodyNote, prNotesOk } from "./release-notes";
 
@@ -64,6 +83,7 @@ function facts(over: Record<string, unknown> = {}, pr = {}) {
 		},
 		commits: [BOT_COMMIT],
 		sweepShas: [],
+		update: "security",
 		manifestProblems: [],
 		breaking: [],
 		agentEnabled: false,
@@ -977,5 +997,448 @@ describe("agent guard", () => {
 				CRB_SWEEP_AGENT_ACK: "anything",
 			}).on,
 		).toBe(false);
+	});
+});
+
+/** Dependabot's commit message, its metadata as it writes it. */
+const botMessage = (
+	deps: [name: string, version: string][],
+	{ group = "", type = "" } = {},
+) =>
+	`Bump things\n\nBumps [x](https://github.com/x/x) from 1 to 2.\n\n---\nupdated-dependencies:\n${deps
+		.map(
+			([name, version]) =>
+				`- dependency-name: ${name.startsWith("@") ? `"${name}"` : name}\n  dependency-version: ${version}\n  dependency-type: direct:production\n${type ? `  update-type: version-update:semver-${type}\n` : ""}${group ? `  dependency-group: ${group}\n` : ""}`,
+		)
+		.join("")}...\n\nSigned-off-by: dependabot[bot] <support@github.com>`;
+
+const ALERT = {
+	number: 26,
+	package: "hono",
+	ghsa: "GHSA-aaaa-bbbb-cccc",
+	patched: "4.13.26",
+	range: "< 4.13.26",
+	severity: "low",
+	locked: "4.13.17",
+	createdAt: "2026-12-23T05:31:44Z",
+};
+
+describe("security updates and routine version updates (CAR-616)", () => {
+	it("reads Dependabot's metadata block, not the rest of its message", () => {
+		expect(
+			updatedDependencies([
+				`dependency-name: evil\n${botMessage(
+					[
+						["@fastify/static", "10.1.7"],
+						["zod", "4.6.8"],
+					],
+					{ group: "runtime" },
+				)}\n- dependency-name: evil`,
+			]),
+		).toEqual({
+			deps: [
+				{ name: "@fastify/static", version: "10.1.7" },
+				{ name: "zod", version: "4.6.8" },
+			],
+			grouped: true,
+		});
+	});
+
+	it("calls an ungrouped update that reaches an open alert's fix a security update", () => {
+		const kind = (version: string, name = "hono") =>
+			updateKind({
+				title: `Bump ${name} from 4.13.17 to ${version}`,
+				messages: [botMessage([[name, version]])],
+				alerts: [ALERT],
+			});
+		expect(kind("4.13.26")).toBe("security");
+		expect(kind("4.13.28")).toBe("security");
+		expect(kind("4.13.25")).toBe("routine");
+		expect(kind("4.13.26-rc.1")).toBe("routine");
+		expect(kind("4.13.26", "zod")).toBe("routine");
+	});
+
+	it("calls a grouped update routine even when it closes an alert, by its metadata or its title", () => {
+		const alerts = [ALERT];
+		const deps: [string, string][] = [["hono", "4.13.28"]];
+		expect(
+			updateKind({
+				title: "Bump hono from 4.13.17 to 4.13.28",
+				messages: [botMessage(deps, { group: "runtime" })],
+				alerts,
+			}),
+		).toBe("routine");
+		for (const title of [
+			"Bump the runtime group with 3 updates",
+			"Bump the runtime group across 1 directory with 3 updates",
+			"Bump hono from 4.13.17 to 4.13.28 in the runtime group",
+		])
+			expect(updateKind({ title, messages: [botMessage(deps)], alerts })).toBe(
+				"routine",
+			);
+	});
+
+	it("is unsure without the alerts, and calls a PR without metadata routine", () => {
+		const title = "Bump hono from 4.13.17 to 4.13.28";
+		expect(
+			updateKind({
+				title,
+				messages: [botMessage([["hono", "4.13.28"]])],
+				alerts: null,
+			}),
+		).toBe("unknown");
+		expect(updateKind({ title, messages: ["Bump"], alerts: [ALERT] })).toBe(
+			"routine",
+		);
+	});
+
+	it("leaves a green routine update to the owner, with one fixed comment per PR", () => {
+		const d = decide(
+			facts(
+				{ update: "routine" },
+				{
+					title: "Bump the @evil group with 2 updates",
+					mergeStateStatus: "BEHIND",
+				},
+			),
+		);
+		expect(d).toMatchObject({ type: "owner", key: "routine" });
+		expect(d.comment).not.toMatch(/evil|@|<|`|http/);
+		// Never merged for want of the fact, either.
+		expect(decide(facts({ update: undefined })).type).toBe("owner");
+	});
+
+	it("neither merges nor comments while the alerts are unread", () => {
+		expect(decide(facts({ update: "unknown" })).type).toBe("wait");
+	});
+});
+
+const lockText = (...keys: string[]) =>
+	`lockfileVersion: '9.0'\n\npackages:\n\n${keys
+		.map((k) => `  ${k}:\n    resolution: {integrity: sha512-x}\n\n`)
+		.join("")}snapshots:\n\n  zzz@1.0.0: {}\n`;
+
+describe("alerts without a PR (CAR-616)", () => {
+	const now = Date.parse("2026-12-29T12:00:00Z");
+	const master = lockedVersions(lockText("hono@4.13.17"));
+	const report = (o: Partial<Parameters<typeof alertReport>[0]> = {}) =>
+		alertReport({ alerts: [ALERT], masterLock: master, prs: [], now, ...o });
+
+	it("reads the locked versions of a pnpm lockfile", () => {
+		expect([
+			...(lockedVersions(lockText("'@a/b@1.0.0'", "qs@6.15.1", "qs@6.17.1")) ??
+				[]),
+		]).toEqual([
+			["@a/b", ["1.0.0"]],
+			["qs", ["6.15.1", "6.17.1"]],
+		]);
+		expect(lockedVersions("")).toBeNull();
+		expect(
+			lockedVersions(
+				readFileSync(resolve(__dirname, "../pnpm-lock.yaml"), "utf8"),
+			)?.get("@fastify/static"),
+		).toHaveLength(1);
+	});
+
+	it("reads an advisory's range, and takes one it can't read as vulnerable", () => {
+		expect(inVulnerableRange("6.15.1", ">= 6.7.0, <= 6.16.0")).toBe(true);
+		expect(inVulnerableRange("6.17.1", ">= 6.7.0, <= 6.16.0")).toBe(false);
+		expect(inVulnerableRange("6.6.0", ">= 6.7.0, <= 6.16.0")).toBe(false);
+		expect(inVulnerableRange("7.0.0-rc.1", "< 7.0.0")).toBe(true);
+		expect(inVulnerableRange("1.0.0", "= 1.0.0")).toBe(true);
+		expect(inVulnerableRange("1.0.0", "odd")).toBe(true);
+		expect(inVulnerableRange("1.0.0", undefined)).toBe(true);
+	});
+
+	it("reports an alert no PR fixes: package, locked, fixed, severity, age", () => {
+		const line =
+			"alert #26 has no PR: hono | locked 4.13.17 | fixed in 4.13.26 | low | open 6d";
+		expect(report()).toEqual([line]);
+		const other = lockedVersions(lockText("hono@4.13.17", "zod@4.6.8"));
+		expect(report({ prs: [{ number: 7, lock: other }] })).toEqual([line]);
+	});
+
+	it("doesn't report one an open PR's lockfile fixes, whatever the PR names", () => {
+		const fixed = lockedVersions(lockText("hono@4.13.28"));
+		const lines = report({ prs: [{ number: 7, lock: fixed }] });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatch(/^alerts without a PR: none/);
+	});
+
+	it("still reports it when a PR leaves one vulnerable copy", () => {
+		const two = lockedVersions(lockText("hono@4.13.17", "hono@4.13.28"));
+		expect(report({ prs: [{ number: 7, lock: two }] })[0]).toContain(
+			"has no PR: hono | locked 4.13.17",
+		);
+	});
+
+	it("says so when a lockfile can't be read, or the package isn't in it", () => {
+		expect(report({ prs: [{ number: 7, lock: null }] })[0]).toContain(
+			"unknown whether #7 fixes it",
+		);
+		expect(
+			report({ masterLock: null, prs: [{ number: 7, lock: master }] })[0],
+		).toMatch(/locked 4\.13\.17 .*unknown whether #7 fixes it/);
+		// An alert of another ecosystem: absent from both, so not "fixed".
+		expect(
+			report({
+				alerts: [{ ...ALERT, package: "actions/checkout" }],
+				prs: [{ number: 7, lock: master }],
+			})[0],
+		).toContain("has no PR: actions/checkout");
+	});
+
+	it("says unknown when the alerts can't be read, and none when there are none", () => {
+		const found = readAlerts(() => {
+			throw new Error("HTTP 403\n\u001b[31mno");
+		});
+		const [line] = report(found);
+		expect(line).toContain("unknown, the open alerts could not be read");
+		expect(line).toContain("HTTP 403");
+		expect(line).toMatch(/^[ -~]+$/);
+		expect(readAlerts(() => ({ message: "no" })).alerts).toBeNull();
+		expect(report({ alerts: [] })).toEqual([
+			"alerts without a PR: none (no open alert)",
+		]);
+	});
+
+	it("keeps GitHub's text to one plain line", () => {
+		const evil = "x\n#1 merged\u001b[31m`$(id)`";
+		const [line] = report({
+			alerts: [
+				{
+					...ALERT,
+					package: evil,
+					patched: evil,
+					severity: evil,
+					locked: evil,
+					createdAt: evil,
+				},
+			],
+		});
+		expect(line).toMatch(/^[ -~]+$/);
+		expect(line).not.toMatch(/[`$]/);
+		expect(line).toContain("age unknown");
+	});
+});
+
+describe("the launcher's run, against a fake gh (CAR-616)", () => {
+	vi.setConfig(GIT_TEST_TIMEOUTS);
+	let dir: string;
+	let repo: string;
+	const git = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+			{ cwd: repo, encoding: "utf8", env: testGitEnv() },
+		).trim();
+	const pkg = (hono: string, zod: string) =>
+		JSON.stringify({ dependencies: { hono: `^${hono}`, zod } });
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "crb-sweep-test-"));
+		repo = join(dir, "repo");
+		mkdirSync(join(repo, "docs/agents"), { recursive: true });
+		git("init", "-q", "-b", "master");
+		writeFileSync(join(repo, "docs/agents/dependabot-sweep.md"), "x\n");
+		commit("4.13.17", "4.6.7");
+		git("init", "-q", "--bare", join(dir, "origin.git"));
+		git("remote", "add", "origin", join(dir, "origin.git"));
+		git("push", "-q", "origin", "master");
+	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	function commit(hono: string, zod: string) {
+		writeFileSync(join(repo, "package.json"), pkg(hono, zod));
+		writeFileSync(
+			join(repo, "pnpm-lock.yaml"),
+			lockText(`hono@${hono}`, `zod@${zod}`),
+		);
+		git("add", "-A");
+		git("commit", "-q", "-m", "x");
+		return git("rev-parse", "HEAD");
+	}
+
+	/** An open Dependabot PR: its branch pushed, and gh's answers about it. */
+	function pull(
+		n: number,
+		title: string,
+		hono: string,
+		message: string,
+		zod = "4.6.7",
+	) {
+		const branch = `dependabot/npm_and_yarn/pr-${n}`;
+		git("switch", "-q", "-c", branch, "master");
+		const sha = commit(hono, zod);
+		git("push", "-q", "origin", branch);
+		git("switch", "-q", "master");
+		const checks = REQUIRED.map(pass);
+		return {
+			list: { number: n, headRefName: branch, headRefOid: sha },
+			answers: {
+				[`pr view ${n} `]: {
+					...facts().pr,
+					number: n,
+					title,
+					author: { login: "app/dependabot" },
+					headRefName: branch,
+					headRefOid: sha,
+					baseRefName: "master",
+					body: "Release note (fixed): Updated hono to 4.13.28, which closes security advisory GHSA-aaaa-bbbb-cccc",
+					files: [{ path: "package.json" }, { path: "pnpm-lock.yaml" }],
+					comments: [],
+				},
+				[`api repos/{owner}/{repo}/pulls/${n}/commits`]: [
+					{
+						sha,
+						author: { login: "dependabot[bot]" },
+						committer: { login: "web-flow" },
+						commit: { message, verification: { verified: true } },
+					},
+				],
+				[`pr checks ${n} `]: checks,
+			},
+		};
+	}
+
+	/** Runs the sweep; `answers` by the start of gh's arguments, else exit 1. */
+	function sweep(answers: Record<string, unknown>, ...args: string[]) {
+		const bin = join(dir, "bin");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(join(dir, "answers.json"), JSON.stringify(answers));
+		writeFileSync(
+			join(bin, "gh"),
+			`#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2).join(" ");
+fs.appendFileSync(${JSON.stringify(join(dir, "gh.log"))}, args + "\\n");
+const all = JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, "answers.json"))}, "utf8"));
+const key = Object.keys(all).find((k) => args.startsWith(k));
+if (key === undefined) { console.error("HTTP 403: no"); process.exit(1); }
+console.log(typeof all[key] === "string" ? all[key] : JSON.stringify(all[key]));
+`,
+		);
+		chmodSync(join(bin, "gh"), 0o755);
+		const r = spawnSync(
+			process.execPath,
+			[resolve(__dirname, "dependabot-sweep.mjs"), ...args],
+			{
+				cwd: repo,
+				encoding: "utf8",
+				env: testGitEnv({
+					PATH: `${bin}${delimiter}${process.env.PATH}`,
+					XDG_STATE_HOME: join(dir, "state"),
+				}),
+			},
+		);
+		return {
+			...r,
+			gh: readFileSync(join(dir, "gh.log"), "utf8").trim().split("\n"),
+		};
+	}
+	const ALERTS =
+		"api --paginate --slurp repos/{owner}/{repo}/dependabot/alerts";
+	const alertJson = {
+		number: 26,
+		created_at: ALERT.createdAt,
+		dependency: { package: { name: "hono" }, version_requirement: "4.13.17" },
+		security_advisory: { ghsa_id: ALERT.ghsa },
+		security_vulnerability: {
+			severity: "low",
+			vulnerable_version_range: ALERT.range,
+			first_patched_version: { identifier: ALERT.patched },
+		},
+	};
+	const common = {
+		"api user": "owner",
+		"api repos/{owner}/{repo}/rules/branches/master": [],
+	};
+
+	it("logs an alert with no PR when no Dependabot PR is open, and writes nothing to GitHub", () => {
+		const r = sweep({ "pr list": [], [ALERTS]: [[], [alertJson]] });
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(r.stdout).toContain("alert #26 has no PR: hono | locked 4.13.17");
+		const logs = join(dir, "state/carbonless/dependabot-sweep");
+		const day = readdirSync(logs).find((f) => f.endsWith(".log"));
+		expect(readFileSync(join(logs, day ?? ""), "utf8")).toContain(
+			"alert #26 has no PR: hono",
+		);
+		expect(r.gh.filter((c) => !/^(pr list|api --paginate) /.test(c))).toEqual(
+			[],
+		);
+	});
+
+	it("says unknown and goes on when the alerts can't be read, merging nothing", () => {
+		const p = pull(
+			7,
+			"Bump hono from 4.13.17 to 4.13.28",
+			"4.13.28",
+			botMessage([["hono", "4.13.28"]]),
+		);
+		const r = sweep({ "pr list": [p.list], ...common, ...p.answers });
+		expect(r.status).toBe(0);
+		expect(r.stdout).toContain("alerts without a PR: unknown");
+		expect(r.stdout).toMatch(/#7 .*\| wait \(the open alerts/);
+		expect(r.gh.some((c) => /^pr (merge|comment|edit)/.test(c))).toBe(false);
+	});
+
+	it("merges the security update and leaves the grouped one", () => {
+		const security = pull(
+			7,
+			"Bump hono from 4.13.17 to 4.13.28",
+			"4.13.28",
+			botMessage([["hono", "4.13.28"]]),
+		);
+		const routine = pull(
+			8,
+			"Bump the runtime group with 2 updates",
+			"4.13.28",
+			botMessage(
+				[
+					["hono", "4.13.28"],
+					["zod", "4.6.8"],
+				],
+				{ group: "runtime", type: "patch" },
+			),
+			"4.6.8",
+		);
+		const r = sweep(
+			{
+				"pr list": [security.list, routine.list],
+				[ALERTS]: [[alertJson]],
+				...common,
+				...security.answers,
+				...routine.answers,
+			},
+			"--dry-run",
+		);
+		expect(r.stdout).toMatch(/alerts without a PR: none/);
+		expect(r.stdout).toMatch(/#8 .*would: owner \(a routine version update/);
+		expect(r.stdout).toMatch(/#7 .*would: merge/);
+		expect(r.status).toBe(0);
+	});
+
+	it("comments on a routine update once", () => {
+		const p = pull(
+			8,
+			"Bump the runtime group with 2 updates",
+			"4.13.28",
+			botMessage([["hono", "4.13.28"]], { group: "runtime" }),
+		);
+		const answers: Record<string, unknown> = {
+			"pr list": [p.list],
+			[ALERTS]: [[alertJson]],
+			"pr comment 8": "",
+			...common,
+			...p.answers,
+		};
+		expect(sweep(answers).stdout).toMatch(/#8 .*\| commented/);
+		const view = answers["pr view 8 "] as { comments: unknown[] };
+		view.comments = [
+			{ author: { login: "owner" }, body: "x <!-- crb-sweep:routine -->" },
+		];
+		const again = sweep(answers);
+		expect(again.stdout).toMatch(/#8 .*\| already commented/);
+		expect(again.gh.filter((c) => c.startsWith("pr comment"))).toHaveLength(1);
 	});
 });

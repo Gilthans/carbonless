@@ -13,7 +13,13 @@ export interface Alert {
 	package: string;
 	ghsa: string;
 	patched: string;
+	number?: number;
+	range?: string;
+	severity?: string;
+	locked?: string;
+	createdAt?: string;
 }
+export type Locked = Map<string, string[]>;
 export interface Action {
 	type:
 		| "skip"
@@ -40,6 +46,28 @@ export function isBreaking(from: string, to: string): boolean;
 export function breakingBumps(basePkg: unknown, headPkg: unknown): Bump[];
 export function dependabotNames(title: string, messages?: string[]): string[];
 export function metadataMajor(messages?: string[]): boolean;
+export function updatedDependencies(messages?: string[]): {
+	deps: { name: string; version: string | null }[];
+	grouped: boolean;
+};
+export function updateKind(o: {
+	title: string;
+	messages: string[];
+	alerts: Alert[] | null;
+}): "security" | "routine" | "unknown";
+export function lockedVersions(lock: string | null | undefined): Locked | null;
+export function inVulnerableRange(version: string, range?: string): boolean;
+export function readAlerts(read: (args: string[]) => unknown): {
+	alerts: Alert[] | null;
+	error?: string;
+};
+export function alertReport(o: {
+	alerts: Alert[] | null;
+	error?: string;
+	masterLock: Locked | null;
+	prs: { number: number; lock: Locked | null }[];
+	now: number;
+}): string[];
 export function manifestProblems(o: {
 	files: string[];
 	basePkg: unknown;
