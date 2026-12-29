@@ -40,6 +40,7 @@ import {
 import { clearSnapshotCaches } from "./diff/snapshot";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
 import { ghRunning, type PrMeta } from "./gh";
+import { gitChildren } from "./git";
 import { Session } from "./session";
 import { createTracer, type Tracer } from "./trace";
 
@@ -1658,18 +1659,26 @@ describe("opening a review", () => {
 			}
 		});
 
-		it("close() stops the open's fetch it didn't wait for: no git of it runs on", async () => {
+		it("close() stops the open's fetch it didn't wait for, within crb's shutdown: no wait on its git, not a write, no git of it runs on (CAR-601)", async () => {
 			await visit(true);
 			const held = holdFetches();
 			const s = await Session.open(pr.arg, process.cwd());
 			await held.waiting;
 			const fetch = fetches()[0];
-			// Its git is held at the gate: close stops it and waits.
-			const closing = s.close();
-			await expect.poll(() => fetch?.signal?.aborted).toBe(true);
-			held.release();
-			await closing;
-			expect(pendingPrAsks(clonePath("acme", "widget"))).toBe(0);
+			try {
+				// Its git is held at the gate: close stops it, and neither the
+				// close nor the shutdown's wait for writes waits for that git.
+				await s.close();
+				expect(fetch?.signal?.aborted).toBe(true);
+				await Session.writesSettled();
+				expect(pendingPrAsks(clonePath("acme", "widget"))).toBe(0);
+			} finally {
+				held.release();
+			}
+			// Let go, the stopped git ends at once: none left running.
+			await expect
+				.poll(() => gitChildren().filter((c) => c.includes(" fetch ")))
+				.toEqual([]);
 		});
 
 		it("localPr gives nothing for a base name fetchPr refuses, or a missing head", async () => {
