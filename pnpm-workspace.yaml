@@ -2,3 +2,12 @@ packages:
   - extension
 allowBuilds:
   esbuild: true
+# Security fixes (CAR-615) that the parent's own range keeps out. Dev only:
+# both reach us through Stryker (`pnpm mutation`).
+overrides:
+  # Stryker (up to 10.3.0) wants minimatch ~10.2.4; the fixes are in
+  # 11.0.8. Remove once @stryker-mutator/core takes minimatch ^11.0.8.
+  "@stryker-mutator/core>minimatch": ^11.0.8
+  # typed-rest-client 2.3.1 pins qs 6.15.1; the fix is in 6.16.1. Remove once
+  # @stryker-mutator/core takes typed-rest-client 3 (qs ^6.16.1).
+  "typed-rest-client>qs": ^6.16.1
