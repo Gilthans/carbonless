@@ -262,14 +262,18 @@ describe("a PR fetch GitHub stalls on", () => {
 		// Settled only once git had exited: none runs.
 		expect(gitChildren()).toEqual([]);
 		await vi.waitFor(() => expect(existsSync(`${clone}.lock`)).toBe(false));
-		// Free to take, without a wait of its own. Looked at again for
-		// waitFor's 1 s: on Windows a lock file just removed may refuse its
-		// next create (EPERM) a moment longer, though it no longer shows
-		// (lockCreateBusy). crb's opens wait that out; no wait means a throw.
-		await vi.waitFor(async () =>
-			expect(
-				await withRepoLock(clone, async () => "free", { timeoutMs: 0 }),
-			).toBe("free"),
+		// Free to take, without a wait of its own. Looked at again for 5 s:
+		// on Windows a lock file just removed may refuse its next create
+		// (EPERM) a moment longer, though it no longer shows (lockCreateBusy),
+		// and crb's opens take such refusals for about that long
+		// (LOCK_DEFAULTS.maxRefusals in clone.ts): no stricter here. A lock
+		// never let go still fails.
+		await vi.waitFor(
+			async () =>
+				expect(
+					await withRepoLock(clone, async () => "free", { timeoutMs: 0 }),
+				).toBe("free"),
+			{ timeout: 5000 },
 		);
 		// What git started (the remote's command) went with it: its
 		// connection closed. Its end on a loaded runner: past waitFor's
