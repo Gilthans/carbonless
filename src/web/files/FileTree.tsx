@@ -1151,6 +1151,12 @@ export function FileTree(props: {
 	 * the tree as ever.
 	 */
 	artifacts?: TreeArtifacts;
+	/**
+	 * A chapter's page (CAR-537): its outline takes the folders' place in
+	 * the Files tab (the folders' tools go with them); the Threads tab is
+	 * unchanged.
+	 */
+	outline?: ReactNode;
 }) {
 	const { files, current, filter, tabs, artifacts } = props;
 	const ids = useId();
@@ -1226,7 +1232,7 @@ export function FileTree(props: {
 	const artifactsPart = artifacts && (
 		<ArtifactsPart artifacts={artifacts} tree={artTree} level={level} />
 	);
-	const folderTools = (allFolders.length > 0 || filter) && (
+	const folderTools = !props.outline && (allFolders.length > 0 || filter) && (
 		<div
 			role="toolbar"
 			aria-label="Folders"
@@ -1270,7 +1276,7 @@ export function FileTree(props: {
 	);
 	const importing = artifacts?.importing === true;
 	const treeBusy = props.threadsLoading || importing || props.agentLoading;
-	const treeNav = (
+	const treeNav = props.outline ?? (
 		<nav
 			aria-label="Files"
 			aria-busy={treeBusy || undefined}

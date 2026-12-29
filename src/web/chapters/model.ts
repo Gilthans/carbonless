@@ -55,6 +55,9 @@ export interface FilePart {
 	 */
 	counted: FileView;
 	lines: number;
+	/** Of `lines`: added and removed (a piece owns a cluster's removed lines first). */
+	added: number;
+	removed: number;
 	test?: true;
 	/** The part is every changed row of the file. */
 	entire: boolean;
@@ -286,7 +289,7 @@ function reindex(marks: LineRanges, owns: LineRanges): LineRanges {
  * are all marked is done whatever another chapter's lines of the cluster
  * are.
  */
-function pieceView(c: ClusterView, owns: LineRanges): ClusterView {
+export function pieceView(c: ClusterView, owns: LineRanges): ClusterView {
 	const { reviewed, crossed } = marksOf(c);
 	const shape = {
 		key: c.key,
@@ -394,6 +397,8 @@ function placeFile(index: SplitIndex, file: FileView): FilePlacement {
 			whole: b.whole,
 			counted: { ...plain, clusters, ...fileFlags(clusters) },
 			lines: b.added + b.removed,
+			added: b.added,
+			removed: b.removed,
 			...(tests.has(owner) ? { test: true as const } : {}),
 			entire: owners.length === 1,
 			others: owners
@@ -515,6 +520,14 @@ export function pageSections(model: SplitModel, page: string): Section[] {
 	if (page === UNPLACED) return model.unplaced ? [model.unplaced] : [];
 	return model.chapters.find((c) => c.chapter.id === page)?.sections ?? [];
 }
+
+/**
+ * Every part a page shows, its subchapters' too: what its top card
+ * counts (its size, as its progress), whether or not the chapter has
+ * rows of its own.
+ */
+export const pageParts = (model: SplitModel, page: string): FilePart[] =>
+	pageSections(model, page).flatMap((s) => s.parts);
 
 /**
  * The next page with something left after `page`, in the strip's order,

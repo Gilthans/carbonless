@@ -342,18 +342,19 @@ export interface PageCard { id: CardId; index: number; section: string | null; p
 /** The page's cards in order: All (page null) is one per file, `fileCard(index)`; a chapter's page is one per part, section by section, `` `${section id}:${file index}` ``. */
 export function pageCards(model: SplitModel | null, page: string | null, files: readonly FileView[]): { cards: PageCard[] } & PageCards;
 /** The first card with something left, or undefined. */
-export function firstUnread(cards: readonly PageCard[], files: readonly FileView[]): PageCard | undefined;
+export function firstUnread(cards: readonly PageCard[], files: readonly FileView[], left?: (part: FilePart) => boolean): PageCard | undefined;   // left: as nextUnread's
 ```
 
 **Requirements (spec "Addresses and links"):**
 - `chapter=<id>` opens that chapter's page; a subchapter's id opens its parent's page at that section; `chapter=unplaced` opens Unplaced. With no `chapter`, All.
 - The page's own address writes keep `chapter` (`withAddress` keeps it beside `ps`, `head`, `from`). Coming back to the Files tab returns to the chapter left (kept as `useComparison` keeps the comparison). Switching patch sets keeps it.
 - Going to a page is a history entry: Back and Forward move between pages.
+- `chapter=unplaced` opens Unplaced also when nothing is unplaced (a page with no cards); only a chapter id the ready split lacks is gone.
 - A chapter that is gone opens All and shows a hint for 8 s (`MISSING_HINT_MS`, as a missing path does): "That chapter is gone". The address drops it.
 - While the chapters state is `loading`, a named chapter is neither gone nor All: the page waits (the strip's skeleton shows).
 - With the switch off, or in a view with no chapters, `chapter` stays in the address and the page is All.
 
-- A card's id comes from its section and its file, never from a position, so it holds while a split grows (Review Focus 2). `cardFor(index, side, line)` answers the card whose part holds that row, the file's first card with no line, and undefined when the page shows nothing of the file. On All, and with no model, the cards are `ONE_CARD_PER_FILE`'s.
+- A card's id comes from its section and its file, never from a position, so it holds while a split grows (Review Focus 2). `cardFor(index, side, line)` answers the card whose part holds that row, the file's first card with no line, and undefined when the page shows nothing of the file. A line that is no changed row answers the first card, in reading order, whose part has a changed row in the hunk that holds the line; undefined when no part of the page has one there, or when no hunk holds the line. On All, and with no model, the cards are `ONE_CARD_PER_FILE`'s.
 
 - [ ] **Step 1:** Tests: the parse keeps a ULID and `unplaced` and drops anything else (`../x`, an uppercase id, an empty string, a number); `withAddress` keeps `chapter`; `usePage`: each rule above, with a split given as a model; `pageCards`: All is one card per file; a page with one file in two sections has two cards with different ids, and `cardFor` picks by the line; a context line's card is the file's first; the ids are the same after a chapter is added before the page's; `firstUnread` skips finished parts.
 - [ ] **Step 2:** Implement.

@@ -1,7 +1,9 @@
 import {
 	AlertIcon,
 	ChevronDownIcon,
+	ChevronRightIcon,
 	ChevronUpIcon,
+	FileDirectoryIcon,
 	XIcon,
 } from "@primer/octicons-react";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -60,6 +62,12 @@ export function FindBar(props: {
 	focusSeq: number;
 	matchCase: boolean;
 	onMatchCase: (on: boolean) => void;
+	/**
+	 * On a chapter's page (CAR-537): the hits the rest of the PR has, and
+	 * the press that searches All. Its button shows from 1 on.
+	 */
+	elsewhere?: number;
+	onElsewhere?: () => void;
 }) {
 	const box = useRef<HTMLInputElement>(null);
 	useShortcutHelp([
@@ -76,6 +84,10 @@ export function FindBar(props: {
 	}, [props.focusSeq]);
 
 	const stepless = !props.count || props.count.of === 0;
+	const elsewhere = props.onElsewhere ? (props.elsewhere ?? 0) : 0;
+	// Nothing on this page, more elsewhere: a step continues on All.
+	const onlyElsewhere = elsewhere > 0 && props.count?.of === 0;
+	const elsewhereLabel = `${elsewhere} more in the rest of the PR · search All`;
 	const failedLabel = `${props.failed} ${props.failed === 1 ? "file" : "files"} couldn't be searched · Retry`;
 	const caseLabel = "Match case";
 
@@ -104,7 +116,8 @@ export function FindBar(props: {
 						if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 						if (e.key === "Enter") {
 							e.preventDefault();
-							if (e.shiftKey) props.onPrevious();
+							if (onlyElsewhere) props.onElsewhere?.();
+							else if (e.shiftKey) props.onPrevious();
 							else props.onNext();
 						} else if (e.key === "Escape") {
 							e.preventDefault();
@@ -136,7 +149,7 @@ export function FindBar(props: {
 			<span
 				data-testid="find-count"
 				aria-live="polite"
-				className="mr-auto min-w-[7ch] shrink-0 pl-1 text-sm text-muted tabular-nums sm:mr-0 sm:min-w-[10ch] sm:pl-0 sm:text-right"
+				className={`${elsewhere > 0 ? "" : "mr-auto "}min-w-[7ch] shrink-0 pl-1 text-sm text-muted tabular-nums sm:mr-0 sm:min-w-[10ch] sm:pl-0 sm:text-right`}
 			>
 				{/* Nothing found while files are still on their way is no answer yet: the spinner alone. */}
 				{props.count && !(props.searching && props.count.of === 0) && (
@@ -153,6 +166,33 @@ export function FindBar(props: {
 			<span className="flex h-4 w-4 shrink-0 items-center justify-center">
 				{props.searching && props.count && <Spinner label="Searching files…" />}
 			</span>
+			{elsewhere > 0 && (
+				<Tooltip content={elsewhereLabel} describe={false}>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label={elsewhereLabel}
+							data-testid="find-elsewhere"
+							onClick={props.onElsewhere}
+							className={`mr-auto flex h-10 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-semibold whitespace-nowrap tabular-nums transition-colors hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:mr-3 ${
+								onlyElsewhere ? "bg-overlay text-ink" : "text-link"
+							}`}
+						>
+							<FileDirectoryIcon size={14} aria-hidden />
+							<span>
+								+{elsewhere}
+								<span className="hidden sm:inline"> elsewhere</span>
+							</span>
+							<ChevronRightIcon
+								size={14}
+								aria-hidden
+								className="hidden sm:inline"
+							/>
+						</button>
+					)}
+				</Tooltip>
+			)}
 			{props.failed > 0 && (
 				<IconButton label={failedLabel} onClick={props.onRetry}>
 					<AlertIcon aria-hidden className="text-warn" />

@@ -136,6 +136,9 @@ const quoted = (text: string): string =>
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
 
+/** Characters that draw nothing (beside what trim removes): Unicode's default-ignorable ones (zero-width, bidirectional, variation selectors, tags, fillers…) and controls. */
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
+
 /** "a title of 121 characters: at most 120", or null. */
 function length(
 	what: string,
@@ -143,7 +146,8 @@ function length(
 	max: number,
 	min = 0,
 ): string | null {
-	if (min > 0 && text.trim().length === 0) {
+	// Only bidi, zero-width or control characters show nothing: empty.
+	if (min > 0 && text.replace(INVISIBLE, "").trim().length === 0) {
 		return `an empty ${what}: ${n(min)} to ${n(max)} characters`;
 	}
 	if (text.length > max) {
