@@ -1,6 +1,6 @@
 import type { Page, Request } from "@playwright/test";
-import { AGENT_POLL_MS } from "../src/shared/agent";
-import { HIDDEN_POLL_MS } from "../src/web/hiddenPoll";
+import { AGENT_POLL_MS, type AgentStatus } from "../src/shared/agent";
+import { HIDDEN_CHECK_MS, HIDDEN_POLL_MS } from "../src/web/hiddenPoll";
 import { expect, installClock, test } from "./fixtures";
 
 /**
@@ -78,9 +78,14 @@ test("a hidden tab reads the agent once every HIDDEN_POLL_MS; shown, at once", a
 	await tick;
 	expect(join).toHaveLength(1);
 	expect(status).toHaveLength(before);
-	// The next one a whole HIDDEN_POLL_MS later.
+	// The next one a whole HIDDEN_POLL_MS later: none in a jump to just
+	// short of it (a timer due in it still fires, once, so a read before its
+	// time shows), then the tick. Not runFor as above: every tick again
+	// costs 6 s of real time, 11 s in CI (CAR-643).
+	await page.clock.fastForward(HIDDEN_POLL_MS - HIDDEN_CHECK_MS);
+	expect(join).toHaveLength(1);
 	const next = page.waitForRequest((r) => JOIN.test(path(r)));
-	await page.clock.runFor(HIDDEN_POLL_MS);
+	await page.clock.runFor(HIDDEN_CHECK_MS);
 	await next;
 	expect(join).toHaveLength(2);
 	expect(status).toHaveLength(before);
@@ -88,14 +93,37 @@ test("a hidden tab reads the agent once every HIDDEN_POLL_MS; shown, at once", a
 
 	// Shown: a poll with no focus refetch (the update check, every 10 min)
 	// missed its ticks and reads at once, with no clock moved; so does the
-	// agent's status.
+	// agent's status, whose answer (a session asks to join, only in this
+	// one) shows when the page has it.
+	await page.route(
+		(u) => STATUS.test(u.pathname),
+		async (route) => {
+			const response = await route.fetch();
+			const joinRequest: AgentStatus["joinRequest"] = {
+				id: "shown",
+				name: "asked while hidden",
+				machine: "devbox",
+				at: new Date().toISOString(),
+			};
+			await route.fulfill({
+				response,
+				json: { ...(await response.json()), joinRequest },
+			});
+		},
+		{ times: 1 },
+	);
 	const updated = page.waitForRequest((r) => UPDATE.test(path(r)));
 	const shown = page.waitForRequest((r) => STATUS.test(path(r)));
 	await setVisibility(page, "visible");
 	await updated;
 	await shown;
-	// Then at its own rate, and the light route no more.
+	// Then at its own rate, and the light route no more. The rate counts from
+	// the answer: a tick while the read is out joins it, and the next comes
+	// a whole AGENT_POLL_MS of real time after the answer (CAR-643).
 	const again = page.waitForRequest((r) => STATUS.test(path(r)));
+	await expect(
+		page.getByRole("region", { name: "Join request" }),
+	).toBeVisible();
 	await page.clock.fastForward(AGENT_POLL_MS);
 	await again;
 	expect(join).toHaveLength(2);
