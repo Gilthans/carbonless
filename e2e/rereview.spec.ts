@@ -1056,6 +1056,12 @@ test("an empty since view says so once the engine has answered, with a spinner u
 			await expect
 				.poll(() => asked, { message: "the hold saw the rereview call" })
 				.toBeGreaterThan(0);
+			// The tree says so too: gone files may still come (CAR-565).
+			await withTree(page, async (tree) => {
+				await expect(
+					tree.getByRole("status", { name: "Computing what changed" }),
+				).toBeVisible();
+			});
 			heldHeight = (await pageBar.boundingBox())?.height ?? 0;
 			release();
 			// Unrouted mid-flight, the call would be let through by unroute and
@@ -6002,6 +6008,15 @@ test("a rename undone since the last review: the gone file's row says Renamed fr
 	// Nothing of it is marked: its header offers ✓, never the reset.
 	await expect(fileActionButton(gone, "Mark remaining reviewed")).toBeVisible();
 	await expect(fileActionButton(gone, "Unmark reviewed")).toHaveCount(0);
+	// The path it left is gone from the head: deleted, never "Modified" (CAR-565).
+	await withTree(page, async (tree) => {
+		await expect(
+			tree
+				.getByTestId("tree-gone")
+				.getByRole("button", { name: /new\.md/ })
+				.getByTestId("change-kind"),
+		).toHaveAttribute("data-kind", "deleted");
+	});
 	await gone.getByRole("button", { name: "Expand file" }).click();
 	const level = gone.getByTestId("since-file-level");
 	await expect(level).toContainText("Renamed from docs/new.md", GIT_WAIT);

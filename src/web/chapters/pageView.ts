@@ -265,7 +265,8 @@ type OutlinePart = FilePart & {
  * row), its lines and meter from the part's own units. A part the full
  * diff hasn't is a whole file's row: a gone file's (`gone`, the answer's)
  * with its kind and the +/− of its pieces here (CAR-565: one deleted
- * since reads deleted, as in the tree), taken-back lines' with none.
+ * since reads deleted, as in the tree), and cut when other pieces of it
+ * are in another chapter; taken-back lines' with none.
  */
 export function sinceOutlineSections(
 	model: SplitModel,
@@ -306,7 +307,8 @@ export function sinceOutlineSections(
 			lines: 0,
 			added: count.additions,
 			removed: count.deletions,
-			entire: true,
+			// A gone file cut over chapters: some of its pieces are elsewhere.
+			entire: p.whole.length >= (goneFile?.pieces?.length ?? 0),
 			others: [],
 		};
 		section.parts.push({

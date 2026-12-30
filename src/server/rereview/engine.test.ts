@@ -1341,6 +1341,79 @@ describe("the engine", () => {
 		}
 	});
 
+	it("a stacked parent's file the author deleted, or whose edit they reverted, on the same history is the author's change, though the merge base moved back past the parent (CAR-565)", async () => {
+		const fx = createGitFixture([
+			{ message: "main", files: { "a.txt": "a\n" } },
+			{
+				message: "parent",
+				files: { "head.go": "h1\nh2\n", "a.txt": "parent\n" },
+			},
+			{ message: "child PS1", files: { "own.go": "own\n" } },
+			// PS2: one more commit, on PS1. The parent then lands squashed and
+			// the child is retargeted to main: its merge base is main's root.
+			{
+				message: "child PS2",
+				files: { "a.txt": "a\n" },
+				delete: ["head.go"],
+			},
+		]);
+		try {
+			const [m, b1, h1, h2] = fx.shas as [string, string, string, string];
+			const ps1 = await buildSnapshot(fx.path, b1, h1);
+			const r = await buildSnapshot(fx.path, m, h2);
+			const { answer } = await computeRereview(
+				fx.path,
+				{ ...since(1, ps1, new Map()), baseBranch: "parent" },
+				[],
+				targetOf(r),
+			);
+			expect(answer.shape.code).toBe("S7");
+			const own = answer.files.find((f) => f.path === "head.go");
+			expect(own?.gone).toEqual({
+				status: "deleted",
+				additions: 0,
+				deletions: 2,
+			});
+			expect(own?.pieces?.length).toBeGreaterThan(0);
+			const reverted = answer.files.find((f) => f.path === "a.txt");
+			expect(reverted?.gone).toEqual({
+				status: "modified",
+				additions: 1,
+				deletions: 1,
+			});
+		} finally {
+			fx.cleanup();
+		}
+	});
+
+	it("a rename undone since: the path it left reads deleted with no lines, never modified (CAR-565)", async () => {
+		const body = "r1\nr2\nr3\nr4\nr5\nr6\n";
+		const fx = createGitFixture([
+			{ message: "base", files: { "old.txt": body } },
+			{ message: "PS1", files: {}, rename: { "old.txt": "new.txt" } },
+			{ message: "PS2", files: {}, rename: { "new.txt": "old.txt" } },
+		]);
+		try {
+			const [b0, h1, h2] = fx.shas as [string, string, string];
+			const ps1 = await buildSnapshot(fx.path, b0, h1);
+			const { answer } = await computeRereview(
+				fx.path,
+				since(1, ps1, marked(ps1)),
+				[],
+				targetOf(await buildSnapshot(fx.path, b0, h2)),
+			);
+			const away = answer.files.find((f) => f.path === "new.txt");
+			expect(away?.gone).toEqual({
+				status: "deleted",
+				additions: 0,
+				deletions: 0,
+			});
+			expect(away?.pieces?.length).toBe(1);
+		} finally {
+			fx.cleanup();
+		}
+	});
+
 	it("S8: a stacked parent landed in the base: its clusters are absorbed, not gone; a reverted one stays gone", async () => {
 		const ps1 = await snap(h.b0, h.child);
 		const r = await snap(h.parentLanded, h.childRebased);

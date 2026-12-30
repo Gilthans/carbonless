@@ -78,9 +78,10 @@ import { detectShape, type Shape } from "./shape.js";
  * same inputs. 18: Traced holds both `earlier` (CAR-418) and `layoutMaps`
  * (CAR-240), which master and CAR-240 had each taken 17 for. 19: the
  * interdiff's files hold their headings (CAR-559). 20: a gone
- * cluster of the answer carries `was` (CAR-538).
+ * cluster of the answer carries `was` (CAR-538). 21: the shape says
+ * whether the new head holds the old one (`headKept`, CAR-565).
  */
-const ENGINE_VERSION = 20;
+const ENGINE_VERSION = 21;
 
 /**
  * A side's Markdown blocks, parsed once per side's lines (CAR-318): the
@@ -855,14 +856,22 @@ function walkBack(
 /**
  * How the interdiff changes a file only it has (RereviewAnswer's `gone`,
  * CAR-565): its status and line counts, as a full diff's file has them, so
- * one deleted since is listed as deleted. `base` when the author changed
- * the path at neither end (`authors`: both diffs' paths and old paths) and
- * no cluster of it is gone: the interdiff shows a change of the base's,
- * left in by a rewritten old base, not the author's (it stays to read, as
- * such a change in a file of the snapshot does). None without the file in
- * the interdiff.
+ * one deleted since is listed as deleted. A path the interdiff renames
+ * away (a rename undone since) is deleted too, with no lines: the head has
+ * no file there, and the lines are the file's it went to. `base` when the
+ * author changed the path at neither end (`authors`: both diffs' paths and
+ * old paths) and no cluster of it is gone: the interdiff shows a change of
+ * the base's, left in by a rewritten old base, not the author's (it stays
+ * to read, as such a change in a file of the snapshot does). Never when
+ * the new head holds the old one (`headKept`): it then holds the old
+ * base's commits, so commits pushed since made the change (say the author
+ * deleted a stacked parent's file, then the parent landed squashed). After
+ * a rebase the trees alone can't tell a change the rewritten base made
+ * from one the author made too: it reads as the base's, and stays to read.
+ * None without the path in the interdiff.
  */
 function goneOf(
+	shape: Shape,
 	interdiff: Interdiff,
 	path: string,
 	hasGone: boolean,
@@ -870,7 +879,13 @@ function goneOf(
 ): RereviewAnswer["files"][number]["gone"] {
 	if (interdiff.status !== "available") return undefined;
 	const file = interdiff.files.find((f) => f.path === path);
-	if (!file) return undefined;
+	if (!file) {
+		return interdiff.files.some(
+			(f) => f.status === "renamed" && f.oldPath === path,
+		)
+			? { status: "deleted", additions: 0, deletions: 0 }
+			: undefined;
+	}
 	let additions = 0;
 	let deletions = 0;
 	for (const c of file.clusters) {
@@ -878,6 +893,7 @@ function goneOf(
 		deletions += c.oldCount;
 	}
 	const base =
+		!shape.headKept &&
 		!hasGone &&
 		!authors.has(path) &&
 		(file.oldPath === undefined || !authors.has(file.oldPath));
@@ -1036,7 +1052,8 @@ export function answerRereview(
 	}
 	// The paths the author changed at either end (either diff's file, by
 	// its path or a rename's old one): a file only the interdiff has that
-	// neither touches changed with the base alone (goneOf).
+	// neither touches changed with the base alone, unless the new head
+	// holds the old one (goneOf).
 	const authors = new Set<string>();
 	for (const f of [...ps.snapshot.files, ...target.files]) {
 		authors.add(f.path);
@@ -1044,7 +1061,7 @@ export function answerRereview(
 	}
 	extra.forEach((path, i) => {
 		const clusters = goneByPath.get(path) ?? [];
-		const gone = goneOf(interdiff, path, clusters.length > 0, authors);
+		const gone = goneOf(shape, interdiff, path, clusters.length > 0, authors);
 		files.push({
 			index: target.files.length + i,
 			path,

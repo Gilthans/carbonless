@@ -67,7 +67,14 @@ history.
   the head's has it), its change is the base's: a rewritten old base (a
   stacked parent squashed or force-pushed) left it in `H1'`. It stays to
   read, as such a change inside a file of the diff does, but its kind is
-  muted and named "by the base", never the author's (CAR-565). On a
+  muted and named "by the base", never the author's (CAR-565). When the
+  new head holds the old one (`Shape.headKept`), it is always the
+  author's: the old base's commits are in it, so commits pushed since made
+  the change, even with the merge base moved back past a landed parent.
+  The limit: after a rebase the trees alone can't tell the rewritten
+  base's change from one the author made too, so that one reads "by the
+  base" (still to read). A path a rename undone since left reads deleted,
+  with no lines. On a
   chapter's since page the outline's row and the card say the same, with
   the counts of the chapter's pieces.
   The commit count on the connector is the new head's first-parent commits

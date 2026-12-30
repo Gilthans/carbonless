@@ -441,11 +441,12 @@ describe("a since page's outline (CAR-538)", () => {
 				r.added,
 				r.removed,
 				r.byBase,
+				r.entire,
 			]),
 		).toEqual([
-			["src/gone.ts", "deleted", 0, 2, undefined],
-			["src/gone.ts", "deleted", 0, 4, undefined],
-			["kb/head.go", "deleted", 0, 6, true],
+			["src/gone.ts", "deleted", 0, 2, undefined, false],
+			["src/gone.ts", "deleted", 0, 4, undefined, false],
+			["kb/head.go", "deleted", 0, 6, true, true],
 		]);
 	});
 });

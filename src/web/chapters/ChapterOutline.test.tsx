@@ -86,17 +86,27 @@ describe("ChapterOutline", () => {
 				/>,
 			);
 			const icon = screen.getByTestId("change-kind");
-			const said = [icon.getAttribute("aria-label"), icon.className] as const;
+			const row = screen.getByTestId("chapter-outline-file");
+			const said = [
+				icon.getAttribute("aria-label"),
+				icon.className,
+				row.getAttribute("aria-label"),
+				row.title,
+			] as const;
 			cleanup();
 			return said;
 		};
-		const [own, ownClass] = kindOf();
+		const [own, ownClass, ownRow, ownTip] = kindOf();
 		expect(own).toBe("Deleted");
 		expect(ownClass).toContain("text-bad");
-		const [based, basedClass] = kindOf(true);
+		expect(ownRow).not.toContain("by the base");
+		expect(ownTip).not.toContain("by the base");
+		const [based, basedClass, basedRow, basedTip] = kindOf(true);
 		expect(based).toBe("Deleted by the base");
 		expect(basedClass).toContain("text-muted");
 		expect(basedClass).not.toContain("text-bad");
+		expect(basedRow).toContain(", Deleted by the base, ");
+		expect(basedTip).toContain("Deleted by the base");
 	});
 
 	it("a title holding HTML is text", () => {

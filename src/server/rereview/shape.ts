@@ -329,5 +329,11 @@ export async function detectShape(
 	else if (rebase.conflicts.length > 0) code = "S4b";
 	else if (identical) code = "S4a";
 	else code = "S4c";
-	return { code, commits, identical, ...rebase };
+	return {
+		code,
+		commits,
+		identical,
+		...rebase,
+		...(h1InH2 ? { headKept: true as const } : {}),
+	};
 }
