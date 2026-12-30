@@ -139,6 +139,9 @@ that fills it"). From top to bottom it holds:
     visible enough." In step 1 there was no tool to call: the agent triaged
     in its reply. Step 2 adds the tools and tells the agent of them wherever
     it is told of the chapters' ("The agent (MCP)", "What agents are told").
+26. **Steps 2 to 5 are built together,** and the owner reviews the result:
+    "Please do all the implementation steps in one go, and let me review the
+    final result."
 
 ## Calls made here, for the owner to check
 
@@ -245,6 +248,12 @@ that fills it"). From top to bottom it holds:
 24. **With no agent, Triage opens the setup modal over the conversation**
     (decision 24). The request waits in the box; once sent, it waits for
     whichever agent joins. Home's Analyze, which has no box, queues it.
+25. **Analyze again fills the conversation's box too,** as Triage does
+    (decision 24): the reviewer sends it.
+26. **An agent Home started for several PRs at once** ("Analyze the N
+    waiting") ends once its analysis is stored, as an automatic run's does
+    (decision 12): otherwise N agents would wait half an hour each. One
+    started for a single PR stays ready (decision 3).
 
 ## Why
 
