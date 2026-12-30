@@ -444,6 +444,8 @@ const E2E_MAP = [
 	// The move on's smooth scroll (CAR-401): the bloom spec checks it; the
 	// move on itself is the files spec's.
 	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
+	// Syntax colors: the hidden-characters spec reads them on its lines.
+	[/^src\/web\/files\/highlight\.ts$/, ["invisibles"]],
 	// A landing's scroll waits for a press (CAR-628).
 	[/^src\/web\/files\/press\.ts$/, ["address"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
