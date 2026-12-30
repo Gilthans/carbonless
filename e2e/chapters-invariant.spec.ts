@@ -25,6 +25,7 @@ import {
 	marksReady,
 	marksStored,
 	progress,
+	setSwitch,
 } from "./files-ui";
 import { installClock, type Pr, reviewPage } from "./fixtures";
 
@@ -2043,6 +2044,8 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 	const before = await serverLines();
 	expect(before).toMatchObject({ reviewed: 2 });
 	const ids = await splitWith(agent, WALK_SPLIT);
+	// The chips open the move list behind Advanced Features (CAR-642).
+	await setSwitch(page, "Enable Advanced Features", true);
 	const pages = [null, ids.get("Core"), ids.get("Rest"), "unplaced"];
 	const own = pages.filter((x): x is string => typeof x === "string");
 	const steps: string[] = [];
@@ -2060,9 +2063,9 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 		} else {
 			await expect(page.getByTestId("diff-loading")).toHaveCount(0);
 		}
+		// A file's chips (a cut file's each open the same move).
 		const buttons = page.getByRole("button", {
-			name: "Move to chapter",
-			exact: true,
+			name: /· Move to another chapter$/,
 		});
 		const n = await buttons.count();
 		if (n === 0) {
@@ -2097,7 +2100,7 @@ test("the reviewer's hand changes (CAR-539) can't hide a line or move a mark: th
 		const toast = page.getByTestId("chapter-move-toast");
 		await expect(toast).toBeVisible();
 		const undo = random() < 0.5;
-		steps.push(`${on ?? "All"}: card ${k} to ${to}${undo ? ", undone" : ""}`);
+		steps.push(`${on ?? "All"}: chip ${k} to ${to}${undo ? ", undone" : ""}`);
 		if (undo) {
 			await toast.getByRole("button", { name: "Undo" }).click();
 			await expect(toast).toHaveCount(0);

@@ -1,29 +1,26 @@
 /**
- * "Move to chapter" on a file's header (CAR-539, spec "Correcting a split
- * by hand", mockups section 9): an icon button that opens the chapter
- * list as a picker. A pick moves the file's rows the page holds (moveRows,
- * plan call 2) into that chapter or Unplaced; the chapter the rows are in
- * shows and can't be picked (call 3). While the write is out the button
+ * "Move to another chapter" from a file's chapter chips (CAR-539, spec
+ * "Correcting a split by hand", mockups section 9; CAR-642: the chips
+ * open it, no button of its own, behind Advanced Features). A pick moves
+ * the file's rows the page holds (moveRows, plan call 2) into that
+ * chapter or Unplaced; the chapter the rows are in shows and can't be
+ * picked (call 3). While the write is out the chip it was opened from
  * holds the spinner and the list can't be picked again; a refusal says so
  * in the page's words, with Retry where pressing again can help, and
  * nothing moves. The write outlives the list: closed while it is out, the
- * button keeps the spinner and doesn't open again until it lands. Stored,
- * the Undo toast is offered (moveUndo). A move never marks: it writes no
- * state (principle 2).
+ * chip keeps the spinner and doesn't open it again until it lands.
+ * Stored, the Undo toast is offered (moveUndo). A move never marks: it
+ * writes no state (principle 2).
  *
- * A popover under the button on desktop (fixed: the sticky header doesn't
+ * A popover under the chip on desktop (fixed: the sticky header doesn't
  * clip it), a bottom sheet on a phone. Titles are text nodes.
  */
+import { AlertIcon, DotFillIcon, ToolsIcon } from "@primer/octicons-react";
 import {
-	AlertIcon,
-	ArrowRightIcon,
-	BookIcon,
-	DotFillIcon,
-	ToolsIcon,
-} from "@primer/octicons-react";
-import {
+	type ReactNode,
 	useCallback,
 	useEffect,
+	useId,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -33,8 +30,9 @@ import { createPortal } from "react-dom";
 import type { PageChapter, PlaceBody } from "../../shared/chapters";
 import type { FileView, Progress } from "../../shared/types";
 import { Spinner } from "../Spinner";
-import { Tooltip, TooltipLayer } from "../Tooltip";
+import { TooltipLayer } from "../Tooltip";
 import { NOT_PHONE, useMedia } from "../useMedia";
+import { advanced } from "../viewSettings";
 import { Row } from "./ChapterList";
 import { readingOrder, type SplitModel, UNPLACED } from "./model";
 import { controlMove } from "./moveRows";
@@ -42,7 +40,20 @@ import { offerMoveUndo } from "./moveUndo";
 import { chapterName } from "./names";
 import { moveFailure, useMoveLines } from "./useChapters";
 
-const LABEL = "Move to chapter";
+/** The list's title, and the words a chip that opens it adds. */
+export const MOVE_LABEL = "Move to another chapter";
+
+/** What a file's chapter chips need to open the list (FileChapterChips). */
+export interface ChipMove {
+	/** This file's move: its chips carry it as `data-move-chapter`. */
+	owner: string;
+	/** The chip (its chapter id) the list is open from, or the move out from. */
+	active: string | null;
+	open: boolean;
+	pending: boolean;
+	/** A press on the chip `id`: opens the list under `el`, moves it there from another chip, or closes it. */
+	toggle: (id: string, el: HTMLElement) => void;
+}
 
 export function MoveToChapter(props: {
 	model: SplitModel;
@@ -52,12 +63,22 @@ export function MoveToChapter(props: {
 	page: string | null;
 	/** The head the split was read on; the write is refused on another. */
 	head: string | undefined;
-	/** The review takes no writes here: no control. */
+	/** The review takes no writes here: no move. */
 	readOnly: boolean;
+	/** The chips, given the move (null: Advanced Features off, or none can act). */
+	children: (move: ChipMove | null) => ReactNode;
 }) {
 	const { model, file, page } = props;
+	const advancedOn = advanced.use();
+	const owner = useId();
 	const [open, setOpen] = useState(false);
-	const trigger = useRef<HTMLButtonElement>(null);
+	const [active, setActive] = useState<string | null>(null);
+	const anchor = useRef<HTMLElement | null>(null);
+	// The card the chips are on: focus lands on it when the chip is gone.
+	const card = useRef<HTMLElement | null>(null);
+	// The list closed and gave focus back to its chip: a chip that leaves
+	// after (the split read again once a move lands) hands it on.
+	const returning = useRef(false);
 	// The undo of the pick out, offered once the write is stored (the file
 	// may leave the page before the page reads the split again).
 	const picked = useRef<PlaceBody["moves"]>([]);
@@ -66,53 +87,73 @@ export function MoveToChapter(props: {
 		setOpen(false);
 	});
 	const head = props.head;
-	// The rows a pick moves; none (no control) when a pick couldn't act.
+	// The rows a pick moves; none (no move) when a pick couldn't act.
 	const m = useMemo(
-		() => (props.readOnly ? null : controlMove(model, file, page, head)),
-		[props.readOnly, model, file, page, head],
+		() =>
+			props.readOnly || !advancedOn
+				? null
+				: controlMove(model, file, page, head),
+		[props.readOnly, advancedOn, model, file, page, head],
 	);
-	if (!m || !head) return null;
-	const from = m.from;
 	const pending = move.isPending;
-	return (
-		<span className="flex shrink-0">
-			<Tooltip content={LABEL} describe={false}>
-				{(tip) => (
-					<button
-						type="button"
-						{...tip}
-						ref={(el) => {
-							tip.ref(el);
-							trigger.current = el;
-						}}
-						aria-label={LABEL}
-						aria-haspopup="dialog"
-						aria-expanded={open}
-						aria-busy={pending || undefined}
-						data-move-chapter
-						data-testid="move-to-chapter"
+	// No move (Advanced Features off, the review read-only, nothing to move
+	// here): the list closes, and doesn't come back unasked with the move.
+	const shown = open && m !== null && head !== undefined;
+	useEffect(() => {
+		if (open && !shown) setOpen(false);
+	}, [open, shown]);
+	// Every render: the chip focus went back to has gone, focus with it.
+	useEffect(() => {
+		if (!returning.current) return;
+		const el = anchor.current;
+		if (el?.isConnected) {
+			if (!idle() && document.activeElement !== el) returning.current = false;
+			return;
+		}
+		returning.current = false;
+		if (idle()) refocus(card.current);
+	});
+	const close = () => {
+		// A move still out keeps its state (the chip's spinner, no second
+		// write); a failure is dropped with the list.
+		if (!move.isPending) move.reset();
+		setOpen(false);
+	};
+	const chips: ChipMove | null =
+		m && head
+			? {
+					owner,
+					active,
+					open: shown,
+					pending,
+					toggle: (id, el) => {
 						// While a move is out the list doesn't open again: the
 						// write outlives the list, and one is out at a time.
-						onClick={() => setOpen((o) => (pending ? false : !o))}
-						className="inline-flex h-6 min-w-6 items-center justify-center rounded-md px-0.5 text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10"
-					>
-						{/* The spinner takes the icons' place: nothing moves. */}
-						{pending ? (
-							<Spinner label="Moving" size={14} />
-						) : (
-							<span aria-hidden className="inline-flex items-center">
-								<BookIcon size={14} />
-								<ArrowRightIcon size={10} />
-							</span>
-						)}
-					</button>
-				)}
-			</Tooltip>
-			{open && (
+						if (pending) return setOpen(false);
+						if (shown && id === active) return close();
+						// Another chip of the file: the list moves under it.
+						anchor.current = el;
+						card.current = el.closest<HTMLElement>("[data-card]");
+						returning.current = false;
+						setActive(id);
+						setOpen(true);
+					},
+				}
+			: null;
+	return (
+		<>
+			{props.children(chips)}
+			{shown && m && head && (
 				<Picker
 					model={model}
-					from={from}
-					anchor={trigger}
+					from={m.from}
+					owner={owner}
+					at={active}
+					anchor={anchor}
+					card={card}
+					onReturned={() => {
+						returning.current = true;
+					}}
 					pending={pending}
 					failure={move.isError ? moveFailure(move.error) : null}
 					onPick={(to) => {
@@ -123,15 +164,10 @@ export function MoveToChapter(props: {
 							moves: [{ chapter: to === UNPLACED ? null : to, files: m.files }],
 						});
 					}}
-					onClose={() => {
-						// A move still out keeps its state (the button's spinner,
-						// no second write); a failure is dropped with the list.
-						if (!move.isPending) move.reset();
-						setOpen(false);
-					}}
+					onClose={close}
 				/>
 			)}
-		</span>
+		</>
 	);
 }
 
@@ -167,13 +203,21 @@ function Picker(props: {
 	model: SplitModel;
 	/** The chapters the file's rows on this page are in. */
 	from: readonly string[];
-	anchor: React.RefObject<HTMLButtonElement | null>;
+	/** This file's move: a press on one of its chips isn't outside. */
+	owner: string;
+	/** The chip it is open from: a new one places it again. */
+	at: string | null;
+	anchor: React.RefObject<HTMLElement | null>;
+	card: React.RefObject<HTMLElement | null>;
+	/** Focus went back to the chip as the list closed. */
+	onReturned: () => void;
 	pending: boolean;
 	failure: { text: string; retry: boolean } | null;
 	onPick: (to: string) => void;
 	onClose: () => void;
 }) {
 	const phone = !useMedia(NOT_PHONE);
+	const owner = props.owner;
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
 	const close = useRef(props.onClose);
@@ -181,8 +225,8 @@ function Picker(props: {
 	const [at, setAt] = useState<{ top: number; right: number } | null>(null);
 	const [last, setLast] = useState<string | null>(null);
 
-	// Under the button, its right edge on the button's. False once the
-	// button has left the viewport (or the page).
+	// Under the chip, its right edge on the chip's. False once the chip
+	// has left the viewport (or the page).
 	const place = useCallback(() => {
 		const button = props.anchor.current;
 		if (!button?.isConnected) return false;
@@ -194,17 +238,26 @@ function Picker(props: {
 		});
 		return true;
 	}, [props.anchor]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new chip (`at`) places it again.
 	useLayoutEffect(() => {
 		if (!phone) place();
-	}, [phone, place]);
+	}, [phone, place, props.at]);
 
-	// Focus back on the button when it closes, however it closes.
+	// Focus back on the chip it was last open from when it closes, however
+	// it closes, unless focus has gone somewhere else (another file's chip):
+	// the chip, or when it has gone the card's first chip or toggle.
+	const returned = useRef(props.onReturned);
+	returned.current = props.onReturned;
+	const { anchor, card } = props;
 	useEffect(() => {
-		const opener = props.anchor.current;
 		return () => {
-			if (opener?.isConnected) opener.focus({ preventScroll: true });
+			if (!idle()) return;
+			const chip = anchor.current;
+			if (chip?.isConnected) chip.focus({ preventScroll: true });
+			else refocus(card.current);
+			returned.current();
 		};
-	}, [props.anchor]);
+	}, [anchor, card]);
 
 	useEffect(() => {
 		const d = dialog.current;
@@ -220,17 +273,23 @@ function Picker(props: {
 		};
 	}, [phone]);
 
-	// The popover closes on a press or focus outside it (but on the
-	// button, which toggles it), on Escape, and on a scroll that takes the
-	// button out of view; any other scroll (the page's own anchoring as a
-	// card's lines load above) keeps it under the button (it is fixed).
+	// The popover closes on a press or focus outside it (but on a chip,
+	// which toggles it), on Escape, and on a scroll that takes the chip out
+	// of view; any other scroll (the page's own anchoring as a card's
+	// lines load above) keeps it under the chip (it is fixed).
 	// The sheet is modal: its own Escape and backdrop.
 	useEffect(() => {
 		if (phone) return;
 		const outside = (event: Event) => {
 			const target = event.target as Element | null;
 			if (dialog.current?.contains(target)) return;
-			if (target?.closest?.("[data-move-chapter]")) return;
+			// This file's chips toggle it; another file's open their own.
+			if (
+				target
+					?.closest?.("[data-move-chapter]")
+					?.getAttribute("data-move-chapter") === owner
+			)
+				return;
 			close.current();
 		};
 		const onEscape = (event: KeyboardEvent) => {
@@ -255,8 +314,9 @@ function Picker(props: {
 			document.removeEventListener("keydown", onEscape);
 			document.removeEventListener("scroll", onScroll, { capture: true });
 		};
-	}, [phone, place]);
+	}, [phone, place, owner]);
 
+	const titleId = useId();
 	const here = props.from.length === 1 ? props.from[0] : null;
 	const pick = (to: string) => {
 		setLast(to);
@@ -270,7 +330,7 @@ function Picker(props: {
 				dialog.current = el;
 				setLayer(el);
 			}}
-			aria-label={LABEL}
+			aria-labelledby={titleId}
 			aria-modal={phone || undefined}
 			aria-busy={props.pending || undefined}
 			data-testid="move-to-chapter-list"
@@ -311,8 +371,15 @@ function Picker(props: {
 					</button>
 				</div>
 			)}
+			<h2
+				id={titleId}
+				data-testid="move-to-chapter-title"
+				className={`font-semibold text-muted ${phone ? "px-4 pt-2 text-sm" : "px-3 pt-2 text-xs"}`}
+			>
+				{MOVE_LABEL}
+			</h2>
 			<TooltipLayer.Provider value={layer}>
-				<ul className={phone ? "px-2 pt-2 pb-6" : "p-1"}>
+				<ul className={phone ? "px-2 pt-1 pb-6" : "p-1"}>
 					{targetsOf(props.model).map((t) => {
 						const isHere = t.id === here;
 						const unplaced = t.id === UNPLACED;
@@ -372,6 +439,21 @@ function Picker(props: {
 		</dialog>,
 		document.body,
 	);
+}
+
+/** Focus has nowhere: it was on something now gone, or never set. */
+function idle(): boolean {
+	const a = document.activeElement;
+	return !a || a === document.body;
+}
+
+/** Focus on the card's first chip, else its toggle (the chip it was on is gone). */
+function refocus(card: HTMLElement | null) {
+	if (!card?.isConnected) return;
+	const to =
+		card.querySelector<HTMLElement>('[data-testid="file-chapter-chip"]') ??
+		card.querySelector<HTMLElement>(":scope > header button[data-file-toggle]");
+	to?.focus({ preventScroll: true });
 }
 
 const EMPTY: Progress = {
