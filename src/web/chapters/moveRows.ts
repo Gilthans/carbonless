@@ -1,5 +1,5 @@
 /**
- * "Move to chapter" (CAR-539, plan call 2): the rows of one file a page
+ * "Move to another chapter" (CAR-539, plan call 2): the rows of one file a page
  * holds, as the entry the place route takes, and the moves that put each
  * row back where it was (Undo). On a chapter's page, the file's rows that
  * page holds (its subchapters' too); on Unplaced, the file's unplaced
@@ -150,7 +150,7 @@ export function moveOf(
 }
 
 /**
- * What a page's "Move to chapter" control moves of the file, or null when
+ * What a page's "Move to another chapter" moves of the file, or null when
  * there's no control: the head the split was read on is unknown (a write
  * would be refused), or the page holds none of the file's rows. A control
  * is never shown that a pick can't act on.

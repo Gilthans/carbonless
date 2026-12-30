@@ -63,7 +63,7 @@ import { ChapterFoot } from "../chapters/ChapterFoot";
 import { ChapterList } from "../chapters/ChapterList";
 import { ChapterOutline } from "../chapters/ChapterOutline";
 import { FileChapterChips } from "../chapters/FileChapterChips";
-import { MoveToChapter } from "../chapters/MoveToChapter";
+import { type ChipMove, MoveToChapter } from "../chapters/MoveToChapter";
 import {
 	type FilePart,
 	nextUnread,
@@ -3535,13 +3535,18 @@ export function FilesPage() {
 		return p ? { additions: p.added, deletions: p.removed } : undefined;
 	};
 	/**
-	 * "Move to chapter" (CAR-539) on a file's header: the file as the
-	 * viewed patch set has it (the since view's cards are the interdiff's),
-	 * the rows `on` holds of it. None where the review takes no writes.
+	 * A file's chapter chips (CAR-537), opening "Move to another chapter"
+	 * (CAR-539, CAR-642): the file as the viewed patch set has it (the
+	 * since view's cards are the interdiff's), the rows `on` holds of it.
+	 * Labels where the review takes no writes, or Advanced Features is off.
 	 */
-	const moveControl = (file: FileView, on: string | null) => {
+	const chipsOf = (
+		file: FileView,
+		on: string | null,
+		chips: (move: ChipMove | null) => React.ReactNode,
+	) => {
 		const viewed = data?.files.find((f) => f.index === file.index);
-		if (!readyModel || !viewed) return null;
+		if (!readyModel || !viewed) return chips(null);
 		return (
 			<MoveToChapter
 				model={readyModel}
@@ -3549,7 +3554,9 @@ export function FilesPage() {
 				page={on}
 				head={session?.snapshotHead}
 				readOnly={readOnly}
-			/>
+			>
+				{chips}
+			</MoveToChapter>
 		);
 	};
 	/** A file's card: the whole file on All, a chapter's part of it on a chapter's page. */
@@ -3591,48 +3598,47 @@ export function FilesPage() {
 				chapterLabel={chapterLabel}
 				onChapter={onChapterOf(file.path)}
 				extra={
-					model ? (
-						<>
-							<FileChapterChips
-								index={file.index}
-								part={part}
-								model={model}
-								// The scissors: that chapter's page, on the file's card.
-								onPage={(to, section) =>
-									go(to, {
-										...(section ? { section } : {}),
-										landing: { path: file.path },
-									})
-								}
-								unit={unit}
-							/>
-							{moveControl(file, page)}
-						</>
-					) : sinceChapters && !sincePart ? (
-						<>
-							{/* All in the since view (CAR-538): the chapters of what
-							    is new in the file, each opening its since page. */}
-							<FileChapterChips
-								index={file.index}
-								part={null}
-								model={sinceChapters.model}
-								since={sinceChapters.since}
-								onPage={(to, section) =>
-									go(to, {
-										...(section ? { section } : {}),
-										landing: { path: file.path },
-									})
-								}
-								unit={unit}
-								ignoreWs={ignoreWs}
-							/>
-							{moveControl(file, null)}
-						</>
-					) : sinceChapters ? (
-						// A since page (CAR-538): the move takes the file's rows
-						// of that page in the viewed patch set (principle 9).
-						moveControl(file, sincePage)
-					) : undefined
+					model
+						? chipsOf(file, page, (move) => (
+								<FileChapterChips
+									index={file.index}
+									part={part}
+									model={model}
+									move={move}
+									unit={unit}
+								/>
+							))
+						: sinceChapters && !sincePart
+							? // All in the since view (CAR-538): the chapters of what
+								// is new in the file.
+								chipsOf(file, null, (move) => (
+									<FileChapterChips
+										index={file.index}
+										part={null}
+										model={sinceChapters.model}
+										since={sinceChapters.since}
+										move={move}
+										unit={unit}
+										ignoreWs={ignoreWs}
+									/>
+								))
+							: sinceChapters && sincePart
+								? // A since page (CAR-538): the move takes the file's
+									// rows of that page in the viewed patch set
+									// (principle 9), from the card's own chapter's chip.
+									chipsOf(file, sincePage, (move) => (
+										<FileChapterChips
+											index={file.index}
+											part={null}
+											model={sinceChapters.model}
+											since={sinceChapters.since}
+											sincePart={sincePart}
+											move={move}
+											unit={unit}
+											ignoreWs={ignoreWs}
+										/>
+									))
+								: undefined
 				}
 				revision={data.revision}
 				unit={unit}
@@ -3758,12 +3764,6 @@ export function FilesPage() {
 							part={null}
 							model={sinceChapters.model}
 							since={sinceChapters.since}
-							onPage={(to, section) =>
-								go(to, {
-									...(section ? { section } : {}),
-									landing: { path: file.path },
-								})
-							}
 							unit={unit}
 							ignoreWs={ignoreWs}
 						/>

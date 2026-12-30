@@ -2,22 +2,33 @@
  * A file's chapters on its card's header (CAR-537, spec "A chapter's
  * page" and "All", mockups sections 1 and 7), in the since chips' slot.
  * On a chapter's page: the flask for a test, and for a cut file the
- * scissors with its other chapters' numbers, each opening that chapter.
- * On All: the file's chapters, Unplaced in the warning colour, each
- * opening it. In the since view (CAR-538, with `since`): the chapters
- * that hold something new in the file, each opening its since page.
+ * scissors with its other chapters' numbers. On All: the file's
+ * chapters, Unplaced in the warning colour. In the since view (CAR-538,
+ * with `since`): the chapters that hold something new in the file.
+ *
+ * A chip is a label (CAR-642: the strip and the list open chapters). With
+ * a `move` (Advanced Features on, and the file can be moved here) every
+ * chip opens "Move to another chapter" (MoveToChapter), and the file's
+ * own chapter shows as a chip too where the card would show none (a
+ * file whole in the page's chapter, a since page's card), so every file
+ * has one to press.
  */
 import { AlertIcon, BeakerIcon } from "@primer/octicons-react";
 import type { Progress } from "../../shared/types";
 import type { Unit } from "../files/unit";
 import { ScissorsIcon } from "../ScissorsIcon";
+import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
+import { type ChipMove, MOVE_LABEL } from "./MoveToChapter";
 import { type FilePart, type SplitModel, UNPLACED } from "./model";
 import { chapterName, count, findChapter, progressWords, warns } from "./names";
-import type { SinceModel } from "./sinceModel";
+import type { SinceModel, SincePart } from "./sinceModel";
 
 const CHIP =
-	"inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full border px-1.5 text-[11px] leading-none whitespace-nowrap hover:border-accent focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:h-10 pointer-coarse:min-w-10";
+	"relative inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full border px-1.5 text-[11px] leading-none whitespace-nowrap focus-visible:outline-2 focus-visible:outline-accent";
+/** A chip that opens the list: a hover affordance and a phone's tap target. */
+const PRESSABLE =
+	"cursor-pointer hover:border-accent pointer-coarse:h-10 pointer-coarse:min-w-10";
 
 export function FileChapterChips(props: {
 	/** The file's index in the comparison. */
@@ -25,21 +36,19 @@ export function FileChapterChips(props: {
 	/** The part the card shows on a chapter's page; null on All. */
 	part: FilePart | null;
 	model: SplitModel;
-	/** A page, and the section to scroll to when the chapter is a subchapter. */
-	onPage: (page: string, section?: string) => void;
+	/** The move the chips open; none: labels. */
+	move?: ChipMove | null;
 	unit?: Unit;
 	/** The since view's model: All's chips name the chapters of what is new. */
 	since?: SinceModel;
+	/** A since page's card's part: its own chapter's chip, with a move only. */
+	sincePart?: SincePart;
 	/** "Ignore whitespace", as the strip words a chapter's progress. */
 	ignoreWs?: boolean;
 }) {
 	const { part, model, since } = props;
+	const move = props.move ?? null;
 	const unit = props.unit ?? "lines";
-	const open = (id: string) => {
-		const page = model.pageOf(id);
-		if (page === undefined) return;
-		props.onPage(page, page === id ? undefined : id);
-	};
 	const chip = (id: string, lines: number, tip: string) => {
 		const chapter = id === UNPLACED ? null : (findChapter(model, id) ?? null);
 		if (id !== UNPLACED && !chapter) return null;
@@ -51,30 +60,88 @@ export function FileChapterChips(props: {
 			unit,
 		);
 		const warn = warns(id);
+		const label = `${name}, ${words}: ${count(lines)} ${lines === 1 ? "line" : "lines"} of this file`;
+		const look = warn
+			? "border-warn text-warn"
+			: "border-agent-edge bg-agent text-agent-ink";
+		const face = (
+			<>
+				{warn && <AlertIcon size={12} aria-hidden />}
+				<span className="max-w-24 truncate tabular-nums">
+					{chapter ? (chapter.number ?? chapter.title) : "Unplaced"}
+				</span>
+			</>
+		);
+		if (!move)
+			return (
+				<Tooltip key={id} content={tip} describe={false}>
+					{(trigger) => (
+						<span
+							{...trigger}
+							role="img"
+							aria-label={label}
+							data-testid="file-chapter-chip"
+							data-chapter={id}
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+							tabIndex={0}
+							className={`${CHIP} ${look}`}
+						>
+							{face}
+						</span>
+					)}
+				</Tooltip>
+			);
+		const busy = move.pending && move.active === id;
 		return (
-			<Tooltip key={id} content={tip} describe={false}>
+			<Tooltip key={id} content={`${tip} · ${MOVE_LABEL}`} describe={false}>
 				{(trigger) => (
 					<button
 						type="button"
 						{...trigger}
-						aria-label={`${name}, ${words}: ${count(lines)} ${lines === 1 ? "line" : "lines"} of this file`}
+						aria-label={`${label} · ${MOVE_LABEL}`}
+						aria-haspopup="dialog"
+						aria-expanded={move.open && move.active === id}
+						aria-busy={busy || undefined}
 						data-testid="file-chapter-chip"
 						data-chapter={id}
-						onClick={() => open(id)}
-						className={`${CHIP} ${warn ? "border-warn text-warn" : "border-agent-edge bg-agent text-agent-ink"}`}
+						data-move-chapter
+						onClick={(event) => move.toggle(id, event.currentTarget)}
+						className={`${CHIP} ${PRESSABLE} ${look}`}
 					>
-						{warn && <AlertIcon size={12} aria-hidden />}
-						<span className="max-w-24 truncate tabular-nums">
-							{chapter ? (chapter.number ?? chapter.title) : "Unplaced"}
+						{/* The spinner over the chip's face: nothing moves. */}
+						<span
+							className={`inline-flex items-center gap-1 ${busy ? "invisible" : ""}`}
+						>
+							{face}
 						</span>
+						{busy && (
+							<span className="absolute inset-0 flex items-center justify-center">
+								<Spinner label="Moving" size={12} />
+							</span>
+						)}
 					</button>
 				)}
 			</Tooltip>
 		);
 	};
 
+	if (props.sincePart) {
+		const p = props.sincePart;
+		if (!move) return null;
+		const lines = p.units.reduce((n, u) => n + u.lines, 0);
+		return (
+			<span
+				data-testid="file-chapter-chips"
+				className="flex items-center gap-1"
+			>
+				{chip(p.chapter, lines, ownTip(model, p.chapter))}
+			</span>
+		);
+	}
 	if (part) {
-		if (!part.test && part.entire) return null;
+		// The file's own chapter: a chip only where it opens the move.
+		const own = move && part.entire;
+		if (!part.test && part.entire && !own) return null;
 		return (
 			<span
 				data-testid="file-chapter-chips"
@@ -97,6 +164,7 @@ export function FileChapterChips(props: {
 						)}
 					</Tooltip>
 				)}
+				{own && chip(part.chapter, part.lines, ownTip(model, part.chapter))}
 				{!part.entire && (
 					<span
 						data-testid="file-chapter-cut"
@@ -152,6 +220,13 @@ export function FileChapterChips(props: {
 			)}
 		</span>
 	);
+}
+
+/** The own chip's words: where the file is. */
+function ownTip(model: SplitModel, id: string): string {
+	return id === UNPLACED
+		? "In no chapter"
+		: chapterName(findChapter(model, id) ?? null);
 }
 
 /** The scissors' words (mockups): "The rest of this file is in 2.1", or "in 2 and Unplaced". */

@@ -854,7 +854,7 @@ test("a gone file in two chapters: each page's card draws its own piece and a ro
 	await expect(fileActionButton(rest, "Mark remaining reviewed")).toBeEnabled();
 });
 
-test("All in the since view: a file's header and each since piece carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({
+test("All in the since view: a file's header and each since piece carry their chapter's chip, a title with markup as text; a piece's chip opens that chapter's since page", async ({
 	page,
 	pr,
 	agentCrb,
@@ -880,13 +880,14 @@ test("All in the since view: a file's header and each since piece carry their ch
 	await piece.first().click();
 	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
 	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
-	// Back on All, the header's chip opens it too.
+	// Back on All, the header's chip is a label (CAR-642: Advanced off).
 	await strip(page).getByTestId("chapter-strip-all").click();
-	await fileSection(page, "src/b.ts").getByTestId("file-chapter-chip").click();
-	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
+	await expect(
+		fileSection(page, "src/b.ts").getByTestId("file-chapter-chip"),
+	).toHaveRole("img");
 });
 
-test("All in the since view: a removed file's header and each of its pieces carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({
+test("All in the since view: a removed file's header and each of its pieces carry their chapter's chip, a title with markup as text; a piece's chip opens that chapter's since page", async ({
 	page,
 	pr,
 	agentCrb,
@@ -924,14 +925,11 @@ test("All in the since view: a removed file's header and each of its pieces carr
 		.click();
 	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
 	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Rest/);
-	// Back on All, the header's chip opens Core's.
+	// Back on All, the header's chips are labels (a removed file can't move).
 	await strip(page).getByTestId("chapter-strip-all").click();
-	await fileSection(page, "src/a.ts")
-		.getByTestId("file-chapter-chip")
-		.first()
-		.click();
-	await expect(sincePage(page)).toHaveAttribute("data-state", "new", GIT_WAIT);
-	await expect(chapterCard(page, 1)).toHaveAccessibleName(/Core/);
+	await expect(
+		fileSection(page, "src/a.ts").getByTestId("file-chapter-chip").first(),
+	).toHaveRole("img");
 });
 
 /** THREE without d.ts: d.ts is Unplaced. */

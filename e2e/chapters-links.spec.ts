@@ -352,7 +352,7 @@ test("a code reference in an agent's reply on a chapter's page: a line the page 
 	await picked(c, "RIGHT", 2);
 });
 
-test("the scissors' chip on All for the second section of a file's page opens that section's card", async ({
+test("a run chip on All for the second section of a file's page opens that section's card", async ({
 	page,
 	pr,
 	agentCrb,
@@ -361,8 +361,13 @@ test("the scissors' chip on All for the second section of a file's page opens th
 	const second = id("Second");
 	await open("");
 	const a = fileSection(page, "src/a.ts");
+	// The header's chips are labels (CAR-642); the diff's run chip opens it.
+	await expect(cardToggle(a)).toBeVisible();
+	if ((await cardToggle(a).getAttribute("aria-expanded")) !== "true")
+		await cardToggle(a).click();
 	await a
-		.locator(`[data-testid="file-chapter-chip"][data-chapter="${second}"]`)
+		.locator(`[data-testid="chapter-run-chip"][data-chapter="${second}"]`)
+		.first()
 		.click();
 	await expect.poll(() => params(page).chapter).toBe(second);
 	await openAlone(page, card(page, second, "src/a.ts"));

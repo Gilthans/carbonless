@@ -16,13 +16,15 @@ import {
 	fileSection,
 	marksStored,
 	progress,
+	setSwitch,
 	tapHeight,
 } from "./files-ui";
 import { installClock, reviewPage } from "./fixtures";
 
 /**
- * Review chapters, step 4 (CAR-539): "Move to chapter" on a file's
- * header moves the file's rows the page holds to another chapter or
+ * Review chapters, step 4 (CAR-539): a file's chapter chip on its header
+ * opens "Move to another chapter" (CAR-642, behind Advanced Features),
+ * which moves the file's rows the page holds to another chapter or
  * Unplaced, with an Undo toast. A move never marks (principle 2): every
  * test checks All's progress before and after. Splits are made through
  * the agent's MCP tools, on invented files.
@@ -110,7 +112,7 @@ test.use({ crbServer: "own" });
 async function setup(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	split: SplitChapter[] = SPLIT,
-	opts: { mark?: string; fixture?: typeof RENAMED } = {},
+	opts: { mark?: string; fixture?: typeof RENAMED; advanced?: false } = {},
 ) {
 	await installClock(page);
 	const p = await pr(opts.fixture ?? fixture);
@@ -122,6 +124,9 @@ async function setup(
 	await open();
 	const agent = await joinAgent(page, s.url);
 	const ids = await splitWith(agent, split);
+	// Remembered in the browser: every page opened after has it.
+	if (opts.advanced !== false)
+		await setSwitch(page, "Enable Advanced Features", true);
 	if (opts.mark) {
 		// Marks before any move: a whole file reviewed.
 		const f = fileSection(page, opts.mark);
@@ -147,8 +152,9 @@ async function allProgress(
 	return (await progress(page).getAttribute("aria-valuetext")) ?? "";
 }
 
+/** A file's first chapter chip that opens the move list (the list's title is its last words). */
 const moveButton = (el: Locator) =>
-	el.getByRole("button", { name: "Move to chapter", exact: true });
+	el.getByRole("button", { name: /· Move to another chapter$/ }).first();
 const list = (page: Page) => page.getByTestId("move-to-chapter-list");
 const toast = (page: Page) => page.getByTestId("chapter-move-toast");
 const unplacedItem = (page: Page) =>
@@ -642,18 +648,56 @@ test("no control on an earlier patch set", async ({ page, pr, agentCrb }) => {
 	await clicksReady(page, fileActionButton(d, "Mark remaining reviewed"));
 	await fileAction(d, "Mark remaining reviewed");
 	await marksStored(page);
-	await expect(
-		page.getByRole("button", { name: "Move to chapter" }).first(),
-	).toBeVisible();
+	await expect(moveButton(page.locator("body"))).toBeVisible();
 	await open("?ps=1");
 	await expect(strip(page)).toHaveAttribute("data-state", "ready");
 	await expect(fileSection(page, "src/a.ts")).toBeVisible();
 	await expect(
-		page.getByRole("button", { name: "Move to chapter" }),
+		fileSection(page, "src/a.ts").getByTestId("file-chapter-chip"),
+	).toHaveRole("img");
+	await expect(
+		page.getByRole("button", { name: /Move to another/ }),
 	).toHaveCount(0);
 });
 
-test("phone: the control and the sheet's rows are 40px tap targets, the control sits on the path's row (no row more), and nothing scrolls sideways", async ({
+test("Advanced Features off: a chip is a label, a whole file on its chapter's page shows none, and nothing opens the list", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { open, id } = await setup({ page, pr, agentCrb }, CUT, {
+		advanced: false,
+	});
+	// All: a.ts's two chips, labels.
+	const all = fileSection(page, "src/a.ts");
+	await expect(all.getByTestId("file-chapter-chip")).toHaveCount(2);
+	await expect(all.getByTestId("file-chapter-chip").first()).toHaveRole("img");
+	await all.getByTestId("file-chapter-chip").first().click();
+	await expect(list(page)).toHaveCount(0);
+	await expect(page).not.toHaveURL(/chapter=/);
+	await expect(
+		page.getByRole("button", { name: /Move to another/ }),
+	).toHaveCount(0);
+	// Three's page: b.ts, whole there, shows no chip.
+	await open(`chapter=${id("Three")}`);
+	const b = card(page, id("Three"), "src/b.ts");
+	await expect(b).toBeVisible();
+	await expect(b.getByTestId("file-chapter-chip")).toHaveCount(0);
+	await expect(
+		page.getByRole("button", { name: /Move to another/ }),
+	).toHaveCount(0);
+	// Turned on: b.ts's own chip opens the list, titled.
+	await setSwitch(page, "Enable Advanced Features", true);
+	const own = b.getByTestId("file-chapter-chip");
+	await expect(own).toHaveAttribute("data-chapter", id("Three"));
+	await own.click();
+	await expect(list(page)).toHaveAccessibleName("Move to another chapter");
+	await expect(page.getByTestId("move-to-chapter-title")).toHaveText(
+		"Move to another chapter",
+	);
+});
+
+test("phone: the chip and the sheet's rows are 40px tap targets, the chip sits on the path's row (no row more), and nothing scrolls sideways", async ({
 	page,
 	pr,
 	agentCrb,
@@ -698,7 +742,9 @@ test("phone: the control and the sheet's rows are 40px tap targets, the control 
 	await expect(list(page)).toHaveCount(0);
 	// Without the control (taken out of the layout): as many rows.
 	await moveButton(a).evaluate((el) => {
-		(el.parentElement as HTMLElement).style.display = "none";
+		(
+			el.closest("[data-testid=file-chapter-chips]") as HTMLElement
+		).style.display = "none";
 	});
 	const without = await rows();
 	expect(withControl).toBe(without);

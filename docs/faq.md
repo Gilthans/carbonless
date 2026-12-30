@@ -615,8 +615,9 @@ it is on Unplaced too.
 
 ## How do I move a file to another chapter, or remove a split?
 
-A file's header has **Move to chapter** (the book and arrow): pick a
-chapter or Unplaced. On a chapter's page it moves the file's lines in that
+With **Enable Advanced Features** on (Settings), press a file's chapter
+chip on its header: **Move to another chapter** lists the chapters and
+Unplaced to pick from. On a chapter's page it moves the file's lines in that
 chapter, on Unplaced its unplaced lines, on All the whole file. Undo
 stays offered for 10 seconds. Moving changes no mark: a line you reviewed
 stays reviewed in its new chapter. **Remove chapters**, in the strip's

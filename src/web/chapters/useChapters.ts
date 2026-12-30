@@ -244,7 +244,7 @@ export function removeFailure(error: unknown): {
 }
 
 /**
- * "Move to chapter" and its Undo (CAR-539): `POST /api/chapters/place`
+ * "Move to another chapter" and its Undo (CAR-539): `POST /api/chapters/place`
  * with the reviewer's moves. Settles once the page has read the agent
  * status and the split again (the `chaptersRev` the poll reads), so the
  * file leaves the page as the spinner goes and a second tab follows on its

@@ -1,5 +1,5 @@
 /**
- * The Undo toast of "Move to chapter" (CAR-539, plan call 4): "Moved
+ * The Undo toast of "Move to another chapter" (CAR-539, plan call 4): "Moved
  * <file>" with Undo, for UNDO_MS (the glossary's), at the bottom of the
  * window. Undo writes the moves that put every moved row back in the
  * chapter it was in, as a second change of the reviewer's. When that
