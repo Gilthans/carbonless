@@ -14,12 +14,13 @@ import {
 	chapterItem,
 	chip,
 	joinAgent,
+	markRead,
 	type SplitChapter,
+	serverReview,
 	splitWith,
 	strip,
 } from "./chapters-ui";
 import {
-	clicksReady,
 	fileAction,
 	fileActionButton,
 	fileSection,
@@ -102,11 +103,8 @@ const TWO: SplitChapter[] = [
 
 type Fixtures = Parameters<Parameters<typeof test>[2]>[0];
 
-/**
- * A PR on its own crb, an agent joined, a split stored on PS 1: the Files
- * page opened afresh.
- */
-async function withSplit(
+/** A PR on its own crb, an agent joined, a split stored on PS 1. */
+async function joinedWith(
 	{ page, pr, agentCrb }: Pick<Fixtures, "page" | "pr" | "agentCrb">,
 	chapters: SplitChapter[] | null,
 	repo: Parameters<Fixtures["pr"]>[0] = fixture,
@@ -122,8 +120,14 @@ async function withSplit(
 		await page.goto(reviewPage(s.url, "files", search));
 		await expect(progress(page)).toBeVisible(GIT_WAIT);
 	};
-	await open();
 	return { p, s, ids, agent, open };
+}
+
+/** joinedWith, the Files page opened afresh. */
+async function withSplit(...args: Parameters<typeof joinedWith>) {
+	const at = await joinedWith(...args);
+	await at.open();
+	return at;
 }
 
 const id = (ids: Map<string, string>, title: string) => {
@@ -131,20 +135,6 @@ const id = (ids: Map<string, string>, title: string) => {
 	if (!v) throw new Error(`No chapter "${title}" in ${[...ids.keys()]}`);
 	return v;
 };
-
-/** The review as the server answers it (the latest patch set unless `search` says). */
-async function serverReview(url: string, search = "") {
-	const u = new URL(url);
-	const q = new URLSearchParams(u.search);
-	for (const [k, v] of new URLSearchParams(search)) q.set(k, v);
-	const res = await fetch(
-		`${u.origin}/api/r/${u.pathname.split("/").at(-1)}/review?${q}`,
-	);
-	return (await res.json()) as {
-		progress: { lines: { total: number; reviewed: number } };
-		files: { path: string; clusters: { state: string }[] }[];
-	};
-}
 
 const statesOf = (
 	review: Awaited<ReturnType<typeof serverReview>>,
@@ -368,37 +358,32 @@ test.describe("on crb's own serve", () => {
 	});
 
 	/**
-	 * PS 1 read whole, a tick on the pushed head starting PS 2, PS 2's own
+	 * PS 1 read whole, a mark on the pushed head starting PS 2, PS 2's own
 	 * split (other titles, c.ts moved), then PS 1's full diff opened on
-	 * Core's page; `writes` counts the page's writes from there.
+	 * Core's page; `writes` counts the page's writes from there. The marks
+	 * go straight to the server (CAR-647): made on the page, two page loads
+	 * and the wait for the carry took a third of the test, which ran out of
+	 * time on a slow CI runner. The tick that starts a patch set is tested
+	 * above.
 	 */
 	async function earlierPs({
 		page,
 		pr,
 		agentCrb,
 	}: Pick<Fixtures, "page" | "pr" | "agentCrb">) {
-		const { p, s, ids, agent, open } = await withSplit(
+		const { p, s, ids, agent, open } = await joinedWith(
 			{ page, pr, agentCrb },
 			TWO,
 		);
 		const core = id(ids, "Core");
-		// PS 1 read whole (its file header's Mark remaining, file by file).
-		for (const path of ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]) {
-			const f = fileSection(page, path);
-			await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
-			await fileAction(f, "Mark remaining reviewed");
-			await expect(fileActionButton(f, "Unmark reviewed")).toBeVisible();
-		}
-		await valuetext(page, /\b13 \/ 13 lines/);
-		await marksStored(page);
-		// A tick on the pushed head starts PS 2.
-		await pushed(p, open);
-		const e = fileSection(page, "src/e.ts");
-		await cardToggle(e).click();
-		await marksReady(page, e);
-		await boxes(e).first().click();
-		await expect(page).toHaveURL(/ps=2/, GIT_WAIT);
-		await marksStored(page);
+		await markRead(s.url, ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]);
+		const head = p.moveHead(PUSH);
+		await markRead(s.url, ["src/e.ts"], `head=${head}`);
+		// PS 2, the latest: PS 1's marks carried (13) and e.ts's two lines.
+		expect((await serverReview(s.url)).progress.lines).toMatchObject({
+			total: 21,
+			reviewed: 15,
+		});
 		// PS 2's split: other titles, c.ts moved to chapter 1.
 		await splitWith(
 			agent,

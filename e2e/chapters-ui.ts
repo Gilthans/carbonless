@@ -79,6 +79,47 @@ export async function splitWith(
 	return ids;
 }
 
+/** The review as the server answers it (the latest patch set unless `search` says). */
+export async function serverReview(url: string, search = "") {
+	const res = await fetch(reviewApi(url, "review", search));
+	expect(res.status).toBe(200);
+	return (await res.json()) as {
+		revision: string;
+		progress: { lines: { total: number; reviewed: number } };
+		files: { path: string; clusters: { key: string; state: string }[] }[];
+	};
+}
+
+/**
+ * Marks files read whole on the server, as their header's Mark remaining
+ * does, without the page: for a test's setup, whose proof lies elsewhere.
+ * On a head that is no patch set yet (`search`: `head=…`) it starts the
+ * next one, with the marks carried to it. A page open meanwhile doesn't
+ * hear of it: open or reload it after.
+ */
+export async function markRead(url: string, paths: string[], search = "") {
+	const { revision, files } = await serverReview(url, search);
+	const changes = paths.flatMap((path) => {
+		const clusters = files.find((f) => f.path === path)?.clusters ?? [];
+		if (clusters.length === 0) throw new Error(`Nothing to mark in ${path}`);
+		return clusters.map((c) => ({ key: c.key, state: "reviewed" }));
+	});
+	const res = await fetch(reviewApi(url, "review/states"), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ revision, changes }),
+	});
+	expect(res.status).toBe(200);
+}
+
+/** The review's API address for `path`, its page's query and `search` on it. */
+function reviewApi(url: string, path: string, search = "") {
+	const u = new URL(url);
+	const q = new URLSearchParams(u.search);
+	for (const [k, v] of new URLSearchParams(search)) q.set(k, v);
+	return `${u.origin}/api/r/${u.pathname.split("/").at(-1)}/${path}?${q}`;
+}
+
 const withIntro = (c: SplitChapter): SplitChapter => ({
 	...c,
 	intro: c.intro ?? `About ${c.title}.`,

@@ -8,6 +8,7 @@ import {
 	chapterItem,
 	elsewhereRow,
 	joinAgent,
+	markRead,
 	outline,
 	outlineRow,
 	type SplitChapter,
@@ -124,21 +125,15 @@ async function sinceOf(
 	let ids = opts.splitAfter
 		? new Map<string, string>()
 		: await splitWith(agent, opts.split ?? THREE);
-	for (const path of opts.read ?? (push === TAKE_BACK ? ["src/c.ts"] : [])) {
-		const c = fileSection(page, path);
-		await clicksReady(page, fileActionButton(c, "Mark remaining reviewed"));
-		await fileAction(c, "Mark remaining reviewed");
-		await expect(fileActionButton(c, "Unmark reviewed")).toBeVisible();
-		await marksStored(page);
-	}
+	// The marks go straight to the server (CAR-647): made on the page they
+	// took a page load and the wait for the carry, and the longest test here
+	// ran out of time on a slow CI runner.
+	const read = opts.read ?? (push === TAKE_BACK ? ["src/c.ts"] : []);
+	if (read.length > 0) await markRead(s.url, read);
 	const head = p.moveHead(push);
 	await opts.before?.({ p, head });
 	if (opts.splitAfter) {
-		await page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`));
-		const f = fileSection(page, opts.splitAfter);
-		await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
-		await fileAction(f, "Mark remaining reviewed");
-		await marksStored(page);
+		await markRead(s.url, [opts.splitAfter], `head=${head}`);
 		ids = await splitWith(agent, opts.split ?? THREE);
 	}
 	const chapter = opts.chapter ? `&chapter=${ids.get(opts.chapter)}` : "";
