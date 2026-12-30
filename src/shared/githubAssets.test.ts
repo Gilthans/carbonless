@@ -104,6 +104,8 @@ describe("GitHub user-attachments assets (CAR-623)", () => {
 		expect(assetImageType(png)).toBe("image/png");
 		for (const svg of [
 			"<svg xmlns='http://www.w3.org/2000/svg'/>",
+			// An internal subset (Illustrator's), its `>`s inside the doctype.
+			'<?xml version="1.0"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [\n\t<!ENTITY ns_extend "http://ns.adobe.com/Extensibility/1.0/">\n\t<!ENTITY b "]">\n] >\n<svg>',
 			'\uFEFF<?xml version="1.0"?>\n<!-- a --> <!-- <b> -->\n<!DOCTYPE svg>\n<svg>',
 		]) {
 			expect(assetImageType(bytes(svg)), svg).toBe("image/svg+xml");
@@ -114,6 +116,7 @@ describe("GitHub user-attachments assets (CAR-623)", () => {
 			"<!-- <svg> -->",
 			"<!-- <svg>",
 			"<svgx>",
+			'<!DOCTYPE svg [ <!ENTITY a "<svg>">',
 			"hello",
 			`${"<!---->".repeat(5000)}x`,
 		]) {

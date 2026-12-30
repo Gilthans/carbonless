@@ -279,7 +279,7 @@ export function ArtifactIcons(props: {
 				<span data-testid="artifact-replaced-on-github" className="inline-flex">
 					<LabeledIcon
 						icon={AlertIcon}
-						label="Now text on GitHub"
+						label="Replaced on GitHub"
 						className="text-warn"
 					/>
 				</span>

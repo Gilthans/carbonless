@@ -92,7 +92,7 @@ import { type Download, downloadAsset } from "./artifacts/assets.js";
 import {
 	fetchArtifactList,
 	GithubArtifactPull,
-	replacedImages,
+	pullMemory,
 } from "./artifacts/github.js";
 import {
 	type ArtifactsState,
@@ -5065,6 +5065,7 @@ export class Session {
 			prUrl: () => this.#meta.url,
 			signal: this.#stop.signal,
 			viewer: this.viewer,
+			memory: pullMemory(`${this.reviewId}/${this.viewer}`),
 			// What the viewer's toggles push is theirs, never imported (CAR-613).
 			own: async () => {
 				const store = this.#artifactStore;
@@ -5117,10 +5118,10 @@ export class Session {
 				out.add(await this.#syncHashOf(v.blob));
 				continue;
 			}
-			const asset = links.assets?.get(v.blob);
-			if (asset === undefined) continue;
-			for (const name of [link.name, githubBaseName(link.name)]) {
-				out.add(syncHash(githubImageBody(name, asset)));
+			for (const asset of links.assets?.get(v.blob) ?? []) {
+				for (const name of [link.name, githubBaseName(link.name)]) {
+					out.add(syncHash(githubImageBody(name, asset)));
+				}
 			}
 		}
 		return out;
@@ -5494,7 +5495,14 @@ export class Session {
 				}
 			}
 		}
-		const replaced = replacedImages(mine >= 0 ? (all[mine] ?? []) : []);
+		const replaced =
+			mine >= 0
+				? await new ArtifactStore(
+						refs,
+						this.reviewId,
+						this.viewer,
+					).replacedImports()
+				: new Set<string>();
 		const out: ArtifactVersion[] = [];
 		slugs.forEach((slug, i) => {
 			for (const v of all[i] ?? []) {
@@ -5582,7 +5590,7 @@ export class Session {
 		const settled = () => this.#githubArtifacts?.start(true);
 		moved.then(settled, settled);
 		// And where each synced artifact stands there (CAR-613).
-		this.#githubPush?.check().catch(() => {});
+		this.#githubPush?.check({ refresh: true }).catch(() => {});
 		return join(moved);
 	}
 

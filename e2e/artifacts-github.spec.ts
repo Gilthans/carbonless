@@ -481,7 +481,7 @@ test("an image inside an imported Markdown artifact loads through crb, a skeleto
 	await expect(file.locator("img[src*=github-asset]")).toHaveCount(0);
 });
 
-test("an image artifact edited into text on GitHub: the text is a file of its own, and the image says it is text there now", async ({
+test("an image artifact edited into text on GitHub: the text is a file of its own, and the image says it was replaced there", async ({
 	page,
 	pr,
 	startCrb,
@@ -493,7 +493,7 @@ test("an image artifact edited into text on GitHub: the text is a file of its ow
 	await openFiles(page, s.url);
 	const path = "github/perf-bot/home.png";
 	const note = rowOf(page, path).getByRole("img", {
-		name: "Now text on GitHub",
+		name: "Replaced on GitHub",
 	});
 	await loaded(
 		(await openRow(page, path)).getByTestId("image-view").locator("img"),

@@ -524,14 +524,24 @@ only"). The confirm adds "An uploaded image can't be deleted." The push
 uploads the version's bytes (checked to be what the name says), then PUTs the
 artifact as that one image, `![<name, escaped>](<asset url>)`. The asset is
 recorded per blob (`artifact-asset`) before the PUT, so the same bytes are
-uploaded once; before uploading over a GitHub version that is one image this
-machine knows nothing of, its bytes are compared, and equal ones are adopted.
+uploaded once. Any asset known for a version's bytes counts as that version,
+however GitHub's text writes the image (`<img>`, another alt text); and before
+uploading over a GitHub version that is one image this machine knows nothing
+of, its bytes are compared once, and equal ones are adopted.
 Upload errors are the PUT's: a 404 or plain 403 is "no write access", another
 4xx "GitHub refused it: …", neither retried as is; the rate limit waits the
-time GitHub names (for the PUT too, at most an hour); anything else is retried
-with the backoff. The `gh` login is asked right before the upload and again
-before the PUT. A lost answer to an upload can't be read back (nothing lists
-uploads), so the retry uploads again: one asset is then left unused.
+time GitHub names (for the PUT and the reads too, at most an hour); anything
+else is retried with the backoff. The `gh` login is asked right before the
+upload (everything read for it comes first) and again before the PUT.
+
+**Lost answers to uploads.** Nothing lists uploads, so an unanswered one (no
+answer in 10 minutes, a 408, a 5xx) may have stored an asset, and sending it
+again may add another. After **3** unanswered uploads of the same bytes crb
+stops ("GitHub didn't confirm the upload; Refresh tries again") until a
+Refresh, a new version or a toggle, which allows 3 more; two sides with the
+same bytes share one try. So each round of 3 can leave up to 3 assets unused
+(2 when the third lands). The count is crb serve's memory: a restart starts it
+again. The rate limit's refusals don't count.
 
 **Pull.** An artifact whose newest body is just one attachment image (Markdown's
 form, or the `<img>` GitHub's editor writes) and whose name ends in one of
@@ -539,14 +549,31 @@ those extensions is an **image file**, `github/<creator>/<name>`: the image
 view, compare between versions, the since view. Its bytes are downloaded,
 checked against the name (an SVG is only served sandboxed, as repo SVGs), and
 stored under the import caps; over a cap, gone or not that image, the row says
-so; a download that fails is tried again, the artifact's versions together. An
-older version that isn't an image is left out, said. Everything else is
-Markdown, as before. An artifact already held as `.md` stays `.md`; an image
-file whose artifact's newest version is text now becomes a new `.md` file, and
-the image says "Now text on GitHub" (it keeps its marks, and never reads as
-what GitHub shows). Our own pushed image is recognised by its body and never
-imported; the reviewer's other machine imports it as an image file, hidden once
-the link reaches it.
+so. Each version is read on its own:
+
+- A **4xx** (but 401, 408 and the rate limit) is final: "Image not found".
+- A **failure that may pass** (408, 5xx, no answer) keeps every version that
+  was read, says "Couldn't be read, tried again later", and reads that
+  artifact again after 1 minute, doubling to 1 hour; at once on a Refresh or a
+  change on GitHub. The **rate limit** also keeps what was read, and waits the
+  time GitHub names.
+- A version read late is ordered by GitHub's version numbers, not by when it
+  was read: an older one is never the current one.
+- A download stops at what can still be accepted (the file cap or what is left
+  of the import cap), and what was skipped for good (too big for either, not
+  that image) is remembered while crb serves, so a new session doesn't fetch it
+  again.
+
+An older version that isn't an image goes into the artifact's `.md` file (once
+its newest image is read). Everything else is Markdown, as before. An artifact
+whose highest imported version is `.md` stays `.md`; an image file whose
+artifact's newest version is text now becomes a new `.md` file. The file that
+isn't the artifact's newest (the image then, or the older text) says
+"**Replaced on GitHub**": it keeps its marks and never reads as what GitHub
+shows, also after the other file is removed here. Our own pushed image is
+recognised by its body and never imported; the reviewer's other machine
+imports it as an image file (and records its asset, so attaching the same
+bytes there uploads nothing), hidden once the link reaches it.
 
 **Images in Markdown artifacts.** `GET /api/r/<id>/github-asset/<uuid>`
 (behind the access key) fetches an asset with `gh`: the id alone is taken and
@@ -556,8 +583,11 @@ view of an artifact loads exactly such URLs through it, on their own, with the
 loading skeleton; an HTML block made only of such `<img>`s shows the images.
 Other remote images stay click-to-load, and repo Markdown is unchanged.
 
-**Known limits.** A Markdown artifact that links other local files is pushed as
-it is: those files are not uploaded and the links are not rewritten. An image
+**Known limits.** A version that couldn't be read, older than the newest one
+that was, is not asked for again after `crb serve` restarts (until GitHub's
+artifact changes). What was skipped for good is downloaded once more after a
+restart (never past the cap). A Markdown artifact that links other local files
+is pushed as it is: those files are not uploaded and the links are not rewritten. An image
 version over 5 MiB (GitHub takes 10) is not imported. An edit on GitHub that
 changes only an imported-back image's alt text, not the image, is not shown
 (the file is the image's bytes). An image in a repository's own Markdown, or in

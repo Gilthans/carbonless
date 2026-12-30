@@ -175,8 +175,9 @@ export interface ArtifactOrigin {
 	/** Set by the session, never stored: the artifact is gone from GitHub. */
 	removed?: true;
 	/**
-	 * Set by the session, never stored: an image whose artifact is text on
-	 * GitHub now (CAR-623), so it isn't what GitHub shows.
+	 * Set by the session, never stored: not the file GitHub's artifact is now
+	 * (CAR-623: an image edited into text, or older text of one that is an
+	 * image), so it doesn't read as what GitHub shows.
 	 */
 	replaced?: true;
 }

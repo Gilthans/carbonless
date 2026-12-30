@@ -86,13 +86,20 @@ function firstElement(text: string): string {
 	let at = text.charCodeAt(0) === 0xfeff ? 1 : 0;
 	for (;;) {
 		while (/\s/.test(text.charAt(at))) at++;
-		const end = text.startsWith("<!--", at)
-			? "-->"
-			: text.startsWith("<?", at) || text.startsWith("<!", at)
-				? ">"
-				: null;
-		if (end === null) return text.slice(at, at + 5);
-		const close = text.indexOf(end, at + 2);
+		if (!text.startsWith("<!", at) && !text.startsWith("<?", at)) {
+			return text.slice(at, at + 5);
+		}
+		const end = text.startsWith("<!--", at) ? "-->" : ">";
+		let from = at + 2;
+		// A doctype's internal subset (`[ <!ENTITY …> ]`, as Illustrator
+		// writes) holds `>`s of its own: past its `]` first.
+		const subset = end === ">" ? text.indexOf("[", from) : -1;
+		if (subset >= 0 && subset < text.indexOf(">", from)) {
+			const closing = /\]\s*>/g;
+			closing.lastIndex = subset;
+			from = closing.exec(text)?.index ?? text.length;
+		}
+		const close = text.indexOf(end, from);
 		if (close < 0) return "";
 		at = close + end.length;
 	}

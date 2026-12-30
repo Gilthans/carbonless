@@ -96,6 +96,10 @@ export interface Scenario {
 	timelineDelayMs?: number;
 	/** User-attachments assets (CAR-623): id → its bytes, base64. */
 	assets?: Record<string, string>;
+	/** Assets whose download always answers this status (CAR-623): id → status. */
+	failAssets?: Record<string, number>;
+	/** `failAssets`' answers carry this Retry-After, seconds. */
+	failAssetsRetryAfter?: number;
 	/** Uploads made (CAR-623), oldest first; the fake writes them. */
 	uploads?: { id: string; name: string; contentType: string }[];
 	/** The REST reads of a PR's artifacts answer this late (artifacts). */
@@ -165,7 +169,9 @@ export interface Scenario {
 			| "artifact-push"
 			/** An image's upload or its download (CAR-623). */
 			| "asset-upload"
-			| "asset-download";
+			| "asset-download"
+			/** The REST read of the repository, for its id (CAR-623). */
+			| "repo-id";
 		status?: number;
 		/** "asset-upload" and "asset-download": the answer's Retry-After. */
 		retryAfter?: number;
@@ -777,6 +783,8 @@ export type HoldOp =
 	/** An image's upload (before it is stored) or its download (CAR-623). */
 	| "asset-upload"
 	| "asset-download"
+	/** The REST read of the repository, for its id. */
+	| "repo-id"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
 	| "pull"
 	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */

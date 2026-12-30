@@ -40,16 +40,29 @@ function answerOf(raw: Buffer): {
 
 export type Download =
 	| { kind: "ok"; bytes: Buffer }
-	/** A 404, or a 403 that isn't the rate limit: nothing to read there. */
+	/** A 4xx that asking again won't change (404, 403, 410, 451, 422…). */
 	| { kind: "gone" }
 	| { kind: "too-large" };
 
 /** Room for the answer's headers beside the asset's own bytes. */
 const HEAD_ROOM = 64 * 1024;
 
+/** A 4xx that asking again won't change: not 401 (the login) or 408. */
+const FINAL_4XX = /^HTTP\/\S+ (?!401|408)4\d\d\b/;
+
+const rateLimit = (head: string) =>
+	new RateLimited(
+		"GitHub's rate limit is reached; it is tried again later",
+		head,
+	);
+
+const limited = (status: number, head: string, body: Buffer) =>
+	status === 429 || (status === 403 && isRateLimit(head, body.toString()));
+
 /**
- * The bytes of the asset `id`, at most `maxBytes`. Any other failure is a
- * GhError (the rate limit a RateLimited one): tried again later.
+ * The bytes of the asset `id`, at most `maxBytes`. A failure asking again
+ * may fix (a 408, a 5xx, no answer) is a GhError, the rate limit a
+ * RateLimited one.
  */
 export async function downloadAsset(
 	id: string,
@@ -62,23 +75,15 @@ export async function downloadAsset(
 			what: "an image from GitHub",
 			signal: opts.signal,
 			maxBytes: opts.maxBytes + HEAD_ROOM,
-			partial: (stdout) => /^HTTP\/\S+ (?:403|404|429)\b/.test(stdout),
+			partial: (stdout) => FINAL_4XX.test(stdout),
 		});
 	} catch (error) {
 		if (error instanceof GhTooLargeError) return { kind: "too-large" };
 		throw error;
 	}
 	const { status, head, body } = answerOf(raw);
-	if (
-		status === 429 ||
-		(status === 403 && isRateLimit(head, body.toString()))
-	) {
-		throw new RateLimited(
-			"GitHub's rate limit is reached; it is tried again later",
-			head,
-		);
-	}
-	if (status === 403 || status === 404) return { kind: "gone" };
+	if (limited(status, head, body)) throw rateLimit(head);
+	if (status >= 400 && status < 500) return { kind: "gone" };
 	if (status !== 200) {
 		throw new GhError("gh returned an unexpected answer for an image");
 	}
@@ -92,12 +97,20 @@ export async function fetchRepoId(
 	ref: PrRef,
 	signal?: AbortSignal,
 ): Promise<number> {
-	const out = await runGh(
-		["api", `repos/${ref.owner}/${ref.repo}`, "--jq", ".id"],
-		{ signal, what: "the repository" },
-	);
-	const id = Number(out.trim());
-	if (!Number.isSafeInteger(id) || id <= 0) {
+	const out = await runGh(["api", `repos/${ref.owner}/${ref.repo}`, "-i"], {
+		signal,
+		what: "the repository",
+		partial: (stdout) => /^HTTP\/\S+ (?:403|429)\b/.test(stdout),
+	});
+	const { status, head, body } = answerOf(Buffer.from(out));
+	if (limited(status, head, body)) throw rateLimit(head);
+	let id = 0;
+	try {
+		id = Number((JSON.parse(body.toString()) as { id?: unknown }).id);
+	} catch {
+		// No id: said below.
+	}
+	if (status !== 200 || !Number.isSafeInteger(id) || id <= 0) {
 		throw new GhError("gh returned an unexpected repository id");
 	}
 	return id;
@@ -111,12 +124,16 @@ export type Upload =
 	| { kind: "refused"; reason: string }
 	/**
 	 * A 408, 429, 5xx, the rate limit or no answer: tried again, not before
-	 * `after` (epoch ms) when GitHub named a time.
+	 * `after` (epoch ms) when GitHub named a time. `lost`: GitHub may have
+	 * stored it (all but the rate limit), so another try may add an asset.
 	 */
-	| { kind: "unknown"; reason: string; after?: number };
+	| { kind: "unknown"; reason: string; lost: boolean; after?: number };
 
 const UNAVAILABLE = "GitHub is unavailable; tried again later";
 const ODD_ANSWER = "GitHub's answer to the upload wasn't understood";
+
+/** An upload of 5 MiB over a slow link takes minutes, and can't be asked about. */
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 /** When GitHub says to ask again (a rate limit's headers), if it does. */
 export function retryAfter(head: string, now = Date.now()): { after?: number } {
@@ -158,7 +175,7 @@ export async function uploadAsset(
 					"--input",
 					input,
 				],
-				{ what: "an image upload", signal },
+				{ what: "an image upload", signal, timeoutMs: UPLOAD_TIMEOUT_MS },
 			);
 			out = result.stdout;
 		} catch (error) {
@@ -166,6 +183,7 @@ export async function uploadAsset(
 			return {
 				kind: "unknown",
 				reason: error instanceof Error ? error.message : String(error),
+				lost: true,
 			};
 		}
 		return uploadOutcome(out);
@@ -186,9 +204,13 @@ function uploadOutcome(out: string): Upload {
 			return {};
 		}
 	};
-	if (!Number.isInteger(status)) {
-		return { kind: "unknown", reason: UNAVAILABLE };
-	}
+	const unknown = (lost: boolean): Upload => ({
+		kind: "unknown",
+		reason: UNAVAILABLE,
+		lost,
+		...retryAfter(head),
+	});
+	if (!Number.isInteger(status)) return unknown(true);
 	if (status >= 200 && status < 300) {
 		const { url } = json();
 		const id = typeof url === "string" ? assetIdOf(url) : null;
@@ -196,16 +218,9 @@ function uploadOutcome(out: string): Upload {
 		// toggle tries it.
 		return id ? { kind: "ok", id } : { kind: "refused", reason: ODD_ANSWER };
 	}
-	if (
-		status === 429 ||
-		(status === 403 && isRateLimit(head, body.toString()))
-	) {
-		return { kind: "unknown", reason: UNAVAILABLE, ...retryAfter(head) };
-	}
+	if (limited(status, head, body)) return unknown(false);
 	if (status === 404 || status === 403) return { kind: "denied" };
-	if (status === 408 || status >= 500) {
-		return { kind: "unknown", reason: UNAVAILABLE, ...retryAfter(head) };
-	}
+	if (status === 408 || status >= 500) return unknown(true);
 	const { message } = json();
 	return {
 		kind: "refused",

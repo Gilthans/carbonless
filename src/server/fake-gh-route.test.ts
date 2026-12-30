@@ -432,8 +432,8 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		"none",
 	],
 	[
-		"the repository's id",
-		["api", "repos/acme/widget", "--jq", ".id"],
+		"the repository (its id)",
+		["api", "repos/acme/widget", "-i"],
 		["acme/widget"],
 	],
 ];

@@ -150,7 +150,50 @@ function fold(
 			shared: e.origin !== undefined,
 		});
 	}
-	return [...live.values()];
+	return inVersionOrder([...live.values()]);
+}
+
+/**
+ * A GitHub artifact's imports are ordered by GitHub's version numbers, not
+ * by when they were read: an older version read late (its image failed
+ * before, CAR-623) is dated just under the next newer one, so it never
+ * shows as the current one. Oldest first, as the events' order.
+ */
+function inVersionOrder(versions: ArtifactVersion[]): ArtifactVersion[] {
+	const numbers = new Map<number, ArtifactVersion[]>();
+	for (const v of versions) {
+		if (!v.origin) continue;
+		const list = numbers.get(v.origin.number);
+		if (list) list.push(v);
+		else numbers.set(v.origin.number, [v]);
+	}
+	const redated = new Map<string, string>();
+	for (const list of numbers.values()) {
+		list.sort((x, y) => (y.origin?.version ?? 0) - (x.origin?.version ?? 0));
+		let under = Number.POSITIVE_INFINITY;
+		for (const v of list) {
+			const at = Math.min(Date.parse(v.at), under - 1);
+			if (at !== Date.parse(v.at))
+				redated.set(v.id, new Date(at).toISOString());
+			under = at;
+		}
+	}
+	if (redated.size === 0) return versions;
+	return versions
+		.map((v) => ({ ...v, at: redated.get(v.id) ?? v.at }))
+		.sort((x, y) => x.at.localeCompare(y.at) || x.id.localeCompare(y.id));
+}
+
+/** Per artifact number: the path its highest imported version is at. */
+function newestImportPaths(events: readonly CrbEvent[]): Map<number, string> {
+	const newest = new Map<number, { version: number; path: string }>();
+	for (const e of events) {
+		if (e.type !== "artifact-attached" || !e.origin) continue;
+		const was = newest.get(e.origin.number);
+		if (was && was.version > e.origin.version) continue;
+		newest.set(e.origin.number, { version: e.origin.version, path: e.path });
+	}
+	return new Map([...newest].map(([n, v]) => [n, v.path]));
 }
 
 /** Thrown out of a build: write nothing. */
@@ -168,15 +211,18 @@ export interface ArtifactLinks {
 	 * never imports.
 	 */
 	names: Set<string>;
-	/** Per blob uploaded to GitHub (CAR-623): its asset's id. */
-	assets: Map<string, string>;
+	/**
+	 * Per blob known to be a GitHub asset (CAR-623: uploaded, or imported
+	 * from the viewer's own artifact): the asset ids, the latest last.
+	 */
+	assets: Map<string, string[]>;
 }
 
 function foldLinks(events: readonly CrbEvent[]): ArtifactLinks {
 	const paths = new Map<string, { on: boolean; name: string }>();
 	const numbers = new Map<string, number>();
 	const names = new Set<string>();
-	const assets = new Map<string, string>();
+	const assets = new Map<string, string[]>();
 	const seen = new Set<string>();
 	const sorted = events
 		.filter(
@@ -195,7 +241,8 @@ function foldLinks(events: readonly CrbEvent[]): ArtifactLinks {
 		} else if (e.type === "artifact-linked") {
 			numbers.set(e.name, e.number);
 		} else if (e.type === "artifact-asset") {
-			assets.set(e.blob, e.asset);
+			const known = assets.get(e.blob) ?? [];
+			assets.set(e.blob, [...known.filter((id) => id !== e.asset), e.asset]);
 		}
 	}
 	return { paths, numbers, names, assets };
@@ -357,14 +404,21 @@ export class ArtifactStore {
 		newestAt: Map<number, string>;
 		/** Commits imports are pinned on only because GitHub named them (not head fallbacks). */
 		claimedPins: Set<string>;
-		/** Artifacts held as Markdown (`…/<name>.md`): they stay so (CAR-623). */
+		/**
+		 * Artifacts whose highest imported version is Markdown
+		 * (`…/<name>.md`): they stay so (CAR-623).
+		 */
 		asMarkdown: Set<number>;
 	}> {
 		const { events } = await this.store.readEventsAt(this.#ref);
 		const keys = new Set<string>();
 		const newestAt = new Map<number, string>();
 		const claimedPins = new Set<string>();
-		const asMarkdown = new Set<number>();
+		const asMarkdown = new Set(
+			[...newestImportPaths(events)].flatMap(([n, path]) =>
+				path.endsWith(".md") ? [n] : [],
+			),
+		);
 		let bytes = 0;
 		for (const e of events) {
 			if (e.type !== "artifact-attached" || !e.origin) continue;
@@ -372,13 +426,32 @@ export class ArtifactStore {
 			keys.add(originKey(e.origin));
 			if (e.origin.commit === e.commit) claimedPins.add(e.commit);
 			bytes += e.size;
-			if (e.path.endsWith(".md")) asMarkdown.add(e.origin.number);
 			const was = newestAt.get(e.origin.number);
 			if (was === undefined || was < e.origin.at) {
 				newestAt.set(e.origin.number, e.origin.at);
 			}
 		}
 		return { keys, bytes, newestAt, claimedPins, asMarkdown };
+	}
+
+	/**
+	 * The ids of the imports that aren't the file GitHub's artifact is now
+	 * (CAR-623): its highest imported version is at another path (an image
+	 * artifact edited into text, or one with older text). Removed versions
+	 * count: removing the newer file doesn't make the older one current.
+	 */
+	async replacedImports(): Promise<Set<string>> {
+		const { events } = await this.store.readEventsAt(this.#ref);
+		const newest = newestImportPaths(events);
+		return new Set(
+			events.flatMap((e) =>
+				e.type === "artifact-attached" &&
+				e.origin &&
+				newest.get(e.origin.number) !== e.path
+					? [e.id]
+					: [],
+			),
+		);
 	}
 
 	/**
@@ -598,16 +671,23 @@ export class ArtifactStore {
 		}
 	}
 
+	/** The ref this store writes: one per review and reviewer. */
+	get ref(): string {
+		return this.#ref;
+	}
+
 	/**
-	 * Records that the blob `blob` was uploaded to GitHub as asset `asset`
-	 * (CAR-623); nothing when it says so already.
+	 * Records that the blob `blob` is GitHub's asset `asset` (CAR-623);
+	 * nothing when it says so already.
 	 */
 	async recordAsset(blob: string, asset: string): Promise<void> {
 		if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(blob) || !isAssetId(asset))
 			throw new ArtifactLimitError(`Not an upload: ${blob} ${asset}`);
 		try {
 			await this.#write((events) => {
-				if (foldLinks(events).assets.get(blob) === asset) throw new Unchanged();
+				if (foldLinks(events).assets.get(blob)?.includes(asset)) {
+					throw new Unchanged();
+				}
 				const event = newEvent(
 					"artifact-asset",
 					this.slug,

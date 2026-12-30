@@ -2105,11 +2105,17 @@ async function runWriteNow(
  */
 export function runGhOnce(
 	args: string[],
-	opts: { input?: string; what: string; signal?: AbortSignal },
+	opts: {
+		input?: string;
+		what: string;
+		signal?: AbortSignal;
+		/** Longer than GH_TIMEOUT_MS for a large transfer (an image upload). */
+		timeoutMs?: number;
+	},
 ): Promise<GhResult> {
 	return tracked(args, async () => {
 		const result = await spawnGh(args, {
-			timeoutMs: GH_TIMEOUT_MS,
+			timeoutMs: opts.timeoutMs ?? GH_TIMEOUT_MS,
 			what: opts.what,
 			input: opts.input,
 			signal: opts.signal,

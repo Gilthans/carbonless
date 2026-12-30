@@ -1364,11 +1364,6 @@ async function call(io) {
 	// and `gh api <asset url> -i` for its bytes. Assets are the scenario's
 	// (`assets`, id → base64). failNext "asset-upload" / "asset-download"
 	// fails one (with its Retry-After), hold the same names holds one.
-	const repoId = args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "") && args[2] === "--jq" && args[3] === ".id";
-	if (repoId && args.length === 4 && !s.loggedOut) {
-		writeOut(`${REPO_ID}\n`);
-		exit(0);
-	}
 	const assetAnswer = (status, text, type, body, head = []) => {
 		const lines = [`HTTP/2.0 ${status} ${text}`, `Content-Type: ${type}`, ...head];
 		writeOut(Buffer.concat([Buffer.from(`${lines.join("\r\n")}\r\n\r\n`), body]));
@@ -1381,6 +1376,13 @@ async function call(io) {
 		const f = failNextFor(op);
 		if (f) assetFail(f.status ?? 502, f.message, f.retryAfter ? [`Retry-After: ${f.retryAfter}`] : []);
 	};
+	// `api repos/<o>/<r> -i`: the repository, for its id.
+	const repo = args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "") && args[2] === "-i" && args.length === 3;
+	if (repo && !s.loggedOut) {
+		assetFailNext("repo-id");
+		await delay("repo-id", 0);
+		assetAnswer(200, "OK", "application/json; charset=utf-8", Buffer.from(`${JSON.stringify({ id: REPO_ID })}\n`));
+	}
 	const upload = args[0] === "api" && /^https:\/\/uploads\.github\.com\/user-attachments\/assets\?(.*)$/.exec(args[1] ?? "");
 	if (upload && !s.loggedOut) {
 		if (args.slice(2, -1).join(" ") !== "-i --method POST -H Content-Type: application/octet-stream -H Accept: application/vnd.github+json --input") {
@@ -1406,6 +1408,9 @@ async function call(io) {
 	const download = args[0] === "api" && /^https:\/\/github\.com\/user-attachments\/assets\/([0-9a-f-]{36})$/.exec(args[1] ?? "");
 	if (download && !s.loggedOut) {
 		if (args.slice(2).join(" ") !== "-i") unsupported();
+		// One that always answers so (`failAssets`, id → status).
+		const broken = s.failAssets?.[download[1]];
+		if (broken) assetFail(broken, undefined, s.failAssetsRetryAfter ? [`Retry-After: ${s.failAssetsRetryAfter}`] : []);
 		assetFailNext("asset-download");
 		await delay("asset-download", 0);
 		const held = (s.assets ?? {})[download[1]] ?? JSON.parse(readFileSync(scenarioPath, "utf8")).assets?.[download[1]];

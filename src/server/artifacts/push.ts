@@ -29,6 +29,7 @@ import {
 	API_VERSION,
 	fetchArtifactList,
 	isRateLimit,
+	RateLimited,
 	readArtifactVersions,
 } from "./github.js";
 import type { ArtifactLinks, ArtifactStore } from "./store.js";
@@ -46,8 +47,10 @@ import { syncHash as hashOf } from "./syncHash.js";
  * here.
  *
  * An upload can't be deleted, so the asset each blob was uploaded as is
- * recorded before the artifact is written (`artifact-asset`), and bytes
- * GitHub's artifact already shows are never uploaded again.
+ * recorded before the artifact is written (`artifact-asset`), bytes
+ * GitHub's artifact already shows are never uploaded again, and after
+ * UPLOAD_TRIES unanswered uploads of the same bytes (each may have been
+ * stored) it waits for the reviewer.
  *
  * Every write is as the session's viewer: the gh login is asked right before
  * it, never a kept one (CAR-617: a retry or a background tick can write long
@@ -78,6 +81,9 @@ const UNAVAILABLE = "GitHub is unavailable; tried again later";
 const DELETED = "Deleted on GitHub; a new version pushes it again";
 const OTHER_ACCOUNT = "gh is signed in as another account";
 const NOT_THE_IMAGE = "The file isn't the image its name says";
+/** Unanswered uploads of the same bytes before waiting for the reviewer. */
+export const UPLOAD_TRIES = 3;
+const UNCONFIRMED = "GitHub didn't confirm the upload; Refresh tries again";
 /** Only what the reviewer attaches syncs: an agent's file waits for theirs. */
 export const AGENT_ONLY = "Only files you attach sync, not your agent's";
 
@@ -88,6 +94,15 @@ export const AGENT_ONLY = "Only files you attach sync, not your agent's";
  * then, answered 404 again.
  */
 const deniedVersions = new Map<string, string>();
+
+/**
+ * Per artifacts ref and blob: its unanswered uploads, in this process, until
+ * a Refresh, a new version or a toggle.
+ */
+const lostUploads = new Map<string, number>();
+
+/** Per artifacts ref, asset and blob: the asset was read and isn't those bytes. */
+const otherBytes = new Set<string>();
 
 /** What the push needs of its surroundings. */
 export interface PushIo {
@@ -318,7 +333,16 @@ type Outcome =
 			after?: number;
 			/** Not retried on its own, but a check tries it (gh signed in elsewhere). */
 			recheck?: boolean;
+			/** Uploads went unanswered (UPLOAD_TRIES): a Refresh tries it. */
+			gaveUp?: boolean;
 	  };
+
+/** An upload's outcome, or why it wasn't made. */
+type Uploaded =
+	| Upload
+	| { kind: "off" }
+	| { kind: "other-account" }
+	| { kind: "gave-up" };
 
 const otherAccount: Outcome = {
 	kind: "failed",
@@ -326,19 +350,6 @@ const otherAccount: Outcome = {
 	retrying: false,
 	recheck: true,
 };
-
-/** Whether text with hash `hash` is one of `versions`' (`textOf` reads each). */
-async function isOurs(
-	hash: string,
-	versions: readonly ArtifactVersion[],
-	textOf: (v: ArtifactVersion) => Promise<string | null>,
-): Promise<boolean> {
-	for (const v of [...versions].reverse()) {
-		const text = await textOf(v);
-		if (text !== null && hashOf(text) === hash) return true;
-	}
-	return false;
-}
 
 /** What a write finds right before it: go, turned off, or gh signed in elsewhere. */
 type May = "write" | "off" | "other-account";
@@ -363,7 +374,7 @@ export class GithubArtifactPush {
 	/** Paths with something owed to GitHub (`pending`). */
 	#owed = new Set<string>();
 	#checked = false;
-	/** Per blob: its asset's id, as uploaded or seen here (the store may lag). */
+	/** Per blob: an asset uploaded or seen here (the store may lag). */
 	#assets = new Map<string, string>();
 	#repoId: number | null = null;
 	/** Per path: bumped by each toggle off, so a push under way sees it. */
@@ -420,18 +431,26 @@ export class GithubArtifactPush {
 	}
 
 	/**
-	 * Checks every synced path (a Refresh): one that failed for good (no
-	 * write access, refused) waits for a new version or a toggle instead;
-	 * one gh's other account stopped is tried again.
+	 * Checks every synced path: one that failed for good (no write access,
+	 * refused) waits for a new version or a toggle instead; one gh's other
+	 * account stopped is tried again, and with `refresh` (the reviewer's
+	 * Refresh) one whose uploads went unanswered too.
 	 */
-	async check(): Promise<void> {
+	async check({ refresh = false } = {}): Promise<void> {
+		if (refresh) {
+			for (const key of lostUploads.keys()) {
+				if (key.startsWith(`${this.io.store.ref}\0`)) lostUploads.delete(key);
+			}
+		}
 		const links = await this.io.store.links();
 		for (const [path, link] of links.paths) {
 			if (!link.on) continue;
 			// Under way already: its own outcome says.
 			if (this.#busy(path)) continue;
 			const s = this.#status.get(path);
-			if (s?.kind === "failed" && !s.retrying && !s.recheck) continue;
+			if (s?.kind === "failed" && !s.retrying && !s.recheck) {
+				if (!(refresh && s.gaveUp)) continue;
+			}
 			// GitHub named a time: its retry is waiting for it.
 			if (s?.kind === "failed" && (s.after ?? 0) > Date.now()) continue;
 			this.#dirty.set(path, "check");
@@ -518,6 +537,10 @@ export class GithubArtifactPush {
 										: `Couldn't push: ${error instanceof Error ? error.message : String(error)}`,
 								retrying: true,
 							};
+				// GitHub's rate limit: not before the time it names.
+				const named =
+					error instanceof RateLimited ? error.until(Date.now()) : null;
+				if (named !== null && outcome.kind === "failed") outcome.after = named;
 			}
 			// A failure for good may be another account's answer (its 404 on a
 			// read): said as that, so switching back and a Refresh tries it.
@@ -612,8 +635,12 @@ export class GithubArtifactPush {
 			[newest.base, githubBaseName(link.name)],
 		];
 		let result: Outcome = { kind: "ok" };
+		/** Uploads of this push that went unanswered: the other side's waits. */
+		const unanswered = new Map<string, Upload>();
 		for (const [version, name] of sides) {
 			if (!version) continue;
+			// A new version or a toggle: tried again however often it failed.
+			if (why !== "check") lostUploads.delete(this.#lostKey(version.blob));
 			const refusal = syncRefusal(version.mediaType);
 			if (refusal !== null) {
 				return { kind: "failed", reason: refusal, retrying: false };
@@ -633,6 +660,7 @@ export class GithubArtifactPush {
 				links,
 				why,
 				mayWrite,
+				unanswered,
 			);
 			if (side === null) return null;
 			// The worse of the two: a failure (a retry waiting the worst),
@@ -664,18 +692,38 @@ export class GithubArtifactPush {
 		why: Why,
 		/** Asked right before the write. */
 		mayWrite: () => Promise<May>,
+		unanswered: Map<string, Upload>,
 	): Promise<Outcome | null> {
 		const { ref, signal, store } = this.io;
 		const image = isGithubImageType(version.mediaType);
-		const assetOf = (blob: string) =>
-			this.#assets.get(blob) ?? links.assets.get(blob);
-		/** A version's text as GitHub has it; null for an image never uploaded. */
+		/** The assets known to be `blob`'s bytes, the latest last. */
+		const assetsOf = (blob: string): string[] => {
+			const here = this.#assets.get(blob);
+			return [...(links.assets.get(blob) ?? []), ...(here ? [here] : [])];
+		};
+		/** A version's text as pushed; null for an image never uploaded. */
 		const textOf = async (v: ArtifactVersion): Promise<string | null> => {
 			if (!isGithubImageType(v.mediaType)) {
 				return new TextDecoder().decode(await this.io.blob(v.blob));
 			}
-			const id = assetOf(v.blob);
+			const id = assetsOf(v.blob).at(-1);
 			return id === undefined ? null : githubImageBody(name, id);
+		};
+		/**
+		 * Whether GitHub's `text` is version `v`: its text, or for an image
+		 * one image that is its bytes, however GitHub's text writes it.
+		 */
+		const isVersion = async (text: string, v: ArtifactVersion) => {
+			const own = await textOf(v);
+			if (own !== null && hashOf(own) === hashOf(text)) return true;
+			const id = isGithubImageType(v.mediaType) ? singleAssetImage(text) : null;
+			return id !== null && assetsOf(v.blob).includes(id);
+		};
+		const isOurs = async (text: string) => {
+			for (const v of [...earlier].reverse()) {
+				if (await isVersion(text, v)) return true;
+			}
+			return false;
 		};
 		let body = await textOf(version);
 		const known = links.numbers.get(name) ?? null;
@@ -699,16 +747,17 @@ export class GithubArtifactPush {
 			}
 		}
 		if (latest) {
-			const there = hashOf(latest.body);
-			if (body !== null && there === hashOf(body)) return { kind: "ok" };
+			if (await isVersion(latest.body, version)) return { kind: "ok" };
 			// GitHub may show these very bytes already, uploaded elsewhere or
 			// its record lost: then nothing is uploaded again.
-			if (body === null) {
-				const ids = new Set([
-					...links.assets.values(),
+			if (image) {
+				const recorded = new Set([
+					...[...links.assets.values()].flat(),
 					...this.#assets.values(),
 				]);
-				if (await this.#shows(latest.body, version, ids)) return { kind: "ok" };
+				if (await this.#adopts(latest.body, version, recorded)) {
+					return { kind: "ok" };
+				}
 			}
 			// GitHub's newest is an earlier one of ours: ours is newer, sent.
 			// One that is none of ours (an edit on GitHub, or another server
@@ -716,21 +765,28 @@ export class GithubArtifactPush {
 			// overwritten by an older one: it stays, said ("changed"), until
 			// the reviewer attaches a new version, or unless ours is from a
 			// later second (GitHub's times have no milliseconds).
-			if (why !== "version" && !(await isOurs(there, earlier, textOf))) {
+			if (why !== "version" && !(await isOurs(latest.body))) {
 				const ours = Math.floor(Date.parse(version.at) / 1000) * 1000;
 				if (!(ours > Date.parse(latest.at))) return { kind: "changed" };
 			}
 		}
-		let may = await mayWrite();
-		if (may === "off") return null;
-		if (may === "other-account") return otherAccount;
 		if (body === null && image) {
-			const up = await this.#upload(name, version);
+			const up = await this.#upload(name, version, unanswered, mayWrite);
+			if (up.kind === "off") return null;
+			if (up.kind === "other-account") return otherAccount;
 			if (up.kind === "denied") {
 				return { kind: "failed", reason: NO_ACCESS, retrying: false };
 			}
 			if (up.kind === "refused") {
 				return { kind: "failed", reason: up.reason, retrying: false };
+			}
+			if (up.kind === "gave-up") {
+				return {
+					kind: "failed",
+					reason: UNCONFIRMED,
+					retrying: false,
+					gaveUp: true,
+				};
 			}
 			if (up.kind === "unknown") {
 				return {
@@ -741,11 +797,11 @@ export class GithubArtifactPush {
 				};
 			}
 			body = githubImageBody(name, up.id);
-			// The upload took a while: asked again right before the write.
-			may = await mayWrite();
-			if (may === "off") return null;
-			if (may === "other-account") return otherAccount;
 		}
+		// Right before the write (an upload takes a while).
+		const may = await mayWrite();
+		if (may === "off") return null;
+		if (may === "other-account") return otherAccount;
 		if (body === null) return { kind: "ok" };
 		const put = await putArtifact(ref, name, body, this.io.head(), signal);
 		if (put.kind === "ok") {
@@ -776,22 +832,50 @@ export class GithubArtifactPush {
 		};
 	}
 
+	#lostKey(blob: string): string {
+		return `${this.io.store.ref}\0${blob}`;
+	}
+
 	/**
 	 * Uploads `version`'s bytes, only its own (the blob the toggled path's
 	 * version names), and records the asset before anything shows it.
+	 * Everything read from GitHub or git comes before `mayWrite`, so a
+	 * toggle off or another account then uploads nothing.
 	 */
-	async #upload(name: string, version: ArtifactVersion): Promise<Upload> {
+	async #upload(
+		name: string,
+		version: ArtifactVersion,
+		/** This push's uploads that went unanswered, by blob. */
+		unanswered: Map<string, Upload>,
+		mayWrite: () => Promise<May>,
+	): Promise<Uploaded> {
+		const key = this.#lostKey(version.blob);
+		if ((lostUploads.get(key) ?? 0) >= UPLOAD_TRIES) return { kind: "gave-up" };
+		const before = unanswered.get(version.blob);
+		if (before) return before;
 		const bytes = await this.io.blob(version.blob);
 		if (!artifactContentMatches(version.mediaType, bytes)) {
 			return { kind: "refused", reason: NOT_THE_IMAGE };
 		}
 		this.#repoId ??= await fetchRepoId(this.io.ref, this.io.signal);
+		const may = await mayWrite();
+		if (may === "off") return { kind: "off" };
+		if (may === "other-account") return { kind: "other-account" };
 		const up = await uploadAsset(
 			this.#repoId,
 			{ name, mediaType: version.mediaType, bytes },
 			this.io.signal,
 		);
+		if (up.kind === "unknown") {
+			unanswered.set(version.blob, up);
+			if (up.lost) {
+				const tries = (lostUploads.get(key) ?? 0) + 1;
+				lostUploads.set(key, tries);
+				if (tries >= UPLOAD_TRIES) return { kind: "gave-up" };
+			}
+		}
 		if (up.kind === "ok") {
+			lostUploads.delete(key);
 			// Kept here first: a record that fails to write never uploads twice.
 			this.#assets.set(version.blob, up.id);
 			await this.io.store.recordAsset(version.blob, up.id);
@@ -800,22 +884,29 @@ export class GithubArtifactPush {
 	}
 
 	/**
-	 * Whether `body` is one image holding `version`'s bytes. An asset in
-	 * `recorded` is another blob's: not downloaded. A match is recorded.
+	 * Whether `body` is one image holding `version`'s bytes, by an asset
+	 * not recorded for any blob: read once, and recorded when it is.
 	 */
-	async #shows(
+	async #adopts(
 		body: string,
 		version: ArtifactVersion,
 		recorded: ReadonlySet<string>,
 	): Promise<boolean> {
 		const id = singleAssetImage(body);
 		if (id === null || recorded.has(id)) return false;
+		const seen = `${this.#lostKey(version.blob)}\0${id}`;
+		if (otherBytes.has(seen)) return false;
 		const got = await downloadAsset(id, {
 			maxBytes: ARTIFACT_LIMITS.fileBytes,
 			signal: this.io.signal,
 		});
-		if (got.kind !== "ok") return false;
-		if (!got.bytes.equals(await this.io.blob(version.blob))) return false;
+		if (
+			got.kind !== "ok" ||
+			!got.bytes.equals(await this.io.blob(version.blob))
+		) {
+			otherBytes.add(seen);
+			return false;
+		}
 		this.#assets.set(version.blob, id);
 		await this.io.store.recordAsset(version.blob, id);
 		return true;
