@@ -22,6 +22,8 @@ history.
     PR's changes never empties it (the base branch's tip only when
     GitHub gives no `baseRefOid`, or the clone can't have it). A banner
     over every page says Merged (by whom, when) or Closed (when).
+    An earlier commit of it viewed (an agent's code link, CAR-267) is
+    against the same base, never the tip that took it in.
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
   - A running session with no patch set keeps its snapshot on refresh once the
     PR is merged or closed (a merge commit would otherwise empty it).

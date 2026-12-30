@@ -643,6 +643,55 @@ describe("/mcp code references", () => {
 		});
 	});
 
+	describe("the comparison a link opens", () => {
+		const get = (review: string, head: string) =>
+			app.inject({
+				url: `/api/r/${review}/review?head=${head}`,
+				headers: { host },
+			});
+
+		it("an earlier commit of a merged PR is against the base GitHub recorded, never the branch that took it in", async () => {
+			const last = commitOn(upper, { "more.ts": "more\n" });
+			git("update-ref", "refs/pull/13/head", last);
+			git("update-ref", "refs/heads/one", last);
+			scenario({
+				prs: {
+					13: {
+						view: prView({
+							number: 13,
+							url: "https://github.com/acme/widget/pull/13",
+							state: "MERGED",
+							headRefOid: last,
+							headRefName: "two",
+							baseRefName: "one",
+							baseRefOid: pr.head(),
+						}),
+					},
+				},
+			});
+			const merged = await registry.open({ pr: "acme/widget#13" });
+			const res = await get(merged.id, upper);
+			expect(res.statusCode, res.body).toBe(200);
+			const v = res.json() as ReviewView;
+			expect(v.files.map((f) => f.path)).toEqual(["up.ts"]);
+			expect(v.mergeBase).toBe(pr.head());
+		});
+
+		it("a commit GitHub no longer has is said to be gone; one it can't be asked about is an error to retry", async () => {
+			const gone = "0123456789".repeat(4);
+			const res = await get(id, gone);
+			expect(res.statusCode).toBe(404);
+			expect(res.json()).toEqual({
+				error: "This code is no longer available",
+				code: "commit-gone",
+			});
+			scenario({ unavailable: { match: "CommitAt", times: "always" } });
+			const down = await get(id, gone);
+			expect(down.statusCode).toBeGreaterThanOrEqual(500);
+			expect(down.json().code).toBeUndefined();
+		});
+	});
+
 	it("ref says a clone still runs, and answers once it is in", async () => {
 		// The wait is 20 s of the real clock in crb: moved past with fake timers
 		// would stall git, so the wait itself is OtherPrs' own test. Here the
