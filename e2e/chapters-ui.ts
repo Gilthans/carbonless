@@ -3,6 +3,8 @@
  * MCP tools and the page's chapter pieces.
  */
 import type { Locator, Page } from "@playwright/test";
+import { markRest } from "../src/shared/pieces";
+import type { ClusterView } from "../src/shared/types";
 import { tapFilesButton } from "./files-ui";
 import { expect } from "./fixtures";
 import { callTool, join } from "./mcp-tools";
@@ -86,15 +88,15 @@ export async function serverReview(url: string, search = "") {
 	return (await res.json()) as {
 		revision: string;
 		progress: { lines: { total: number; reviewed: number } };
-		files: { path: string; clusters: { key: string; state: string }[] }[];
+		files: { path: string; clusters: ClusterView[] }[];
 	};
 }
 
 /**
  * Marks what is left to read in each of `paths` on the server, as the file
- * header's Mark remaining does: its unreviewed clusters only, so a carried
- * mark or a cross-off stays as it is. Without the page: for a test's setup,
- * whose proof lies elsewhere.
+ * header's Mark remaining does (its own markRest: a carried mark or a
+ * cross-off, of a whole cluster or some lines, stays as it is). Without the
+ * page: for a test's setup, whose proof lies elsewhere.
  * On a head that is no patch set yet (`search`: `head=…`) it starts the
  * next one, with the marks carried to it. A page open meanwhile doesn't
  * hear of it: open or reload it after.
@@ -102,10 +104,9 @@ export async function serverReview(url: string, search = "") {
 export async function markRead(url: string, paths: string[], search = "") {
 	const { revision, files } = await serverReview(url, search);
 	const changes = paths.flatMap((path) => {
-		const clusters = files.find((f) => f.path === path)?.clusters ?? [];
-		const left = clusters.filter((c) => c.state === "unreviewed");
+		const left = markRest(files.find((f) => f.path === path)?.clusters ?? []);
 		if (left.length === 0) throw new Error(`Nothing left to mark in ${path}`);
-		return left.map((c) => ({ key: c.key, state: "reviewed" }));
+		return left;
 	});
 	const res = await fetch(reviewApi(url, "review/states"), {
 		method: "POST",
