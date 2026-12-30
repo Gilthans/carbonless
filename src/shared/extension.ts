@@ -56,11 +56,7 @@ export interface ExtensionStatus {
 
 /** @public */
 export type UpdateOutcome =
-	| "reloading"
-	| "up_to_date"
-	| "throttled"
-	| "refused"
-	| "error";
+	"reloading" | "up_to_date" | "throttled" | "refused" | "error";
 
 /** @public */
 export type BridgeReply =

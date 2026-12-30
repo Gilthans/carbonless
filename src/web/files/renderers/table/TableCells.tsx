@@ -37,8 +37,7 @@ import {
  * parsed. Absent: Text.
  */
 export type TableState =
-	| { status: "pending" }
-	| { status: "ready"; table: CsvTable };
+	{ status: "pending" } | { status: "ready"; table: CsvTable };
 
 export const TableContext = createContext<TableState | null>(null);
 

@@ -9,8 +9,7 @@ export interface Holder {
 }
 
 export type ClaimResult =
-	| { ok: true; release(): Promise<void> }
-	| { ok: false; holder: Holder };
+	{ ok: true; release(): Promise<void> } | { ok: false; holder: Holder };
 
 /** Whether a process with this pid is alive (EPERM: alive, someone else's). */
 export function pidAlive(pid: number): boolean {

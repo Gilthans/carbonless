@@ -1,8 +1,6 @@
 /** What a gh call is about: its repos (owner/repo, lowercased), none, or a form route.mjs doesn't know. */
 export type CallRepos =
-	| { kind: "repos"; repos: string[] }
-	| { kind: "none" }
-	| { kind: "unknown" };
+	{ kind: "repos"; repos: string[] } | { kind: "none" } | { kind: "unknown" };
 /** The repositories a gh call is about, as gh.mjs answers it. */
 export function repoOf(args: readonly string[]): CallRepos;
 /** Where a call reads its scenario, or the message of a stray. */

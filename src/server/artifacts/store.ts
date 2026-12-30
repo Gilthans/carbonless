@@ -56,8 +56,7 @@ export class UnknownArtifactVersionError extends Error {
 
 /** Who writes: the reviewer, or their agent (named, as every ai event). */
 export type ArtifactAuthor =
-	| { kind: "human" }
-	| { kind: "ai"; agent: AgentIdentity };
+	{ kind: "human" } | { kind: "ai"; agent: AgentIdentity };
 
 const human: ArtifactAuthor = { kind: "human" };
 const agentOf = (by: ArtifactAuthor) =>
