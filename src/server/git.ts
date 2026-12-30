@@ -60,8 +60,9 @@ export interface RunGitOptions {
 	/**
 	 * On a timeout or an abort, settle only once git has exited: for a
 	 * holder of the repo lock, which must not hand it over while its git
-	 * still runs. With a `signal`, its tree is killed and waited for as a
-	 * timed git's is: a hook git started holds the folder too (CAR-625).
+	 * still runs. With a `signal`, what git started (a hook) is killed too,
+	 * as a timed git's is (CAR-625): waited for as well on Windows, where it
+	 * holds the folder; elsewhere only git itself is waited for.
 	 */
 	waitForExit?: boolean;
 	/**
@@ -226,6 +227,24 @@ export function gitChildren(): string[] {
 			`(queued) git ${args.join(" ")}`.slice(0, 160),
 		),
 	];
+}
+
+/**
+ * Kills every git still running and waits until each has exited (tests: a
+ * git one test left behind never reaches the next).
+ */
+export async function killRunningGits(): Promise<void> {
+	await Promise.all(
+		[...running.keys()].map(async (child) => {
+			const closed = new Promise<void>((r) => child.once("close", () => r()));
+			if (detached.has(child)) void killGroup(child);
+			else child.kill("SIGKILL");
+			// Its pipes may be held by what it started.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			await closed;
+		}),
+	);
 }
 
 /**

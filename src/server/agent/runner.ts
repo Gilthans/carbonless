@@ -525,6 +525,11 @@ export class AgentRunner {
 	#pump: Promise<void> | null = null;
 	#again = false;
 	#closed: Promise<void> | null = null;
+	/**
+	 * Stops the checkout being cloned (null: none is). Kept apart from
+	 * #proc, which a crash clears while the clone still runs (CAR-625).
+	 */
+	#cloning: AbortController | null = null;
 	/** Windows sweeps of this runner's stopped agents' trees still running (CAR-359). */
 	#sweeps = new Set<Promise<void>>();
 	/** Its agents' close()s under way (their kill, so their sweep, may be to come). */
@@ -1334,8 +1339,10 @@ export class AgentRunner {
 		// tree's parent, and no turn starts before both are done.
 		const at = this.#deps.facts.review().head.commit || this.#deps.head;
 		const kept = this.#checkout;
-		// A start that fails stops the clone: no tree is left for it.
+		// A start that fails stops the clone, as does stopping the agent
+		// (#stopProc: close, Detach): no tree is left for it.
 		const cloning = new AbortController();
+		this.#cloning = cloning;
 		const making: Promise<{ checkout: Checkout } | { error: Error }> = kept
 			? Promise.resolve({ checkout: kept })
 			: createCheckout(
@@ -1347,6 +1354,9 @@ export class AgentRunner {
 					(checkout) => ({ checkout }),
 					(error: unknown) => ({ error: error as Error }),
 				);
+		void making.then(() => {
+			if (this.#cloning === cloning) this.#cloning = null;
+		});
 		// This process's alone: only it can collect the request below.
 		const secret = randomBytes(32).toString("base64url");
 		const spawned = AcpAgent.spawn({
@@ -1493,6 +1503,9 @@ export class AgentRunner {
 	}
 
 	async #stopProc(): Promise<void> {
+		// Agent up or not, or crashed meanwhile: a round waits for the clone,
+		// so whoever waits for the round would too (CAR-625).
+		this.#cloning?.abort();
 		const proc = this.#proc;
 		if (!proc) return;
 		this.#proc = null;
