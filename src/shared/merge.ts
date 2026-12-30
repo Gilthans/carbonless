@@ -19,8 +19,8 @@ export const METHOD_LABELS: Record<MergeMethod, string> = {
 export const MERGE_ARM_MS = 5_000;
 
 /**
- * A confirm this soon after the first click is ignored (a double click, a
- * bounce, a held key), as are a held key's repeats.
+ * A confirm this soon after the press before it is ignored (a double click,
+ * a burst, a bounce), as are a held key's repeats.
  */
 export const MERGE_CONFIRM_MIN_MS = 500;
 

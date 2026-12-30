@@ -472,12 +472,82 @@ for (const [where, tab] of [
 		await expect(spinner).toHaveCount(0);
 		expect(await mergeButton(page).boundingBox()).toEqual(before);
 		expect(posts()).toBe(0);
+		// The ignored click restarted the double-click guard.
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
 		await mergeButton(page).click();
 		await expect
 			.poll(() => writes(p))
 			.toEqual([
 				{ op: "merge", number: p.number, method: "MERGE", head: p.head() },
 			]);
+		expect(posts()).toBe(1);
+	});
+}
+
+for (const by of ["the pointer", "Space"] as const) {
+	test(`a press of ${by} begun while GitHub is checked doesn't merge when released after its answer (CAR-571)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		const p = await pr(ready());
+		const s = await startCrb();
+		await installClock(page);
+		await page.goto(reviewPage(s.url, "verdict"));
+		await expect(mergeButton(page)).toHaveText("Merge");
+		const posts = mergePosts(page);
+		p.editScenario((sc) => {
+			sc.hold = ["mergeFacts"];
+		});
+		await mergeButton(page).click();
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		/** The browser's own events for the button, to see the click arrive. */
+		await mergeButton(page).evaluate((el) => {
+			el.addEventListener("click", () => {
+				el.dataset.clicked = "";
+			});
+		});
+		const box = await mergeButton(page).boundingBox();
+		if (!box) throw new Error("no Merge button");
+		const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+		let up: () => Promise<unknown>;
+		if (by === "Space") {
+			// The button kept the focus from its click.
+			await expect(mergeButton(page)).toBeFocused();
+			await page.keyboard.down(" ");
+			up = () => page.keyboard.up(" ");
+		} else if (isMobile) {
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send("Input.dispatchTouchEvent", {
+				type: "touchStart",
+				touchPoints: [at],
+			});
+			up = () =>
+				cdp.send("Input.dispatchTouchEvent", {
+					type: "touchEnd",
+					touchPoints: [],
+				});
+		} else {
+			await page.mouse.move(at.x, at.y);
+			await page.mouse.down();
+			up = () => page.mouse.up();
+		}
+		release(p.scenarioPath, "mergeFacts");
+		await expect(armedButton(page)).toBeVisible();
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		await up();
+		// Held long, a touch is a long press, which clicks nothing.
+		if (!(isMobile && by === "the pointer")) {
+			await expect(mergeButton(page)).toHaveAttribute("data-clicked", "");
+		}
+		await expect(armedButton(page)).toBeVisible();
+		expect(posts()).toBe(0);
+		// A press of its own, past the guard, merges.
+		await page.clock.fastForward(MERGE_CONFIRM_MIN_MS);
+		await mergeButton(page).click();
+		await expect.poll(() => writes(p).map((w) => w.op)).toEqual(["merge"]);
 		expect(posts()).toBe(1);
 	});
 }

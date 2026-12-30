@@ -64,13 +64,15 @@ const ICON_BUTTON =
  * second merges; Escape or a click elsewhere takes it back. The first
  * click also reads GitHub again: until that answers, Confirm merge shows a
  * spinner and takes no click (CAR-571); it is then armed for MERGE_ARM_MS,
- * only if GitHub still offers this on this head (a failed check says so,
- * unarmed). A confirm sooner than MERGE_CONFIRM_MIN_MS after the first
- * click, or a held key's repeat, is ignored. The merge goes on the head
- * the page shows (shownHeadFor): when GitHub's head is another, the block says the head moved (View,
- * Refresh) and offers no Merge. The method menu (only with more than one
- * allowed) and the commit message box (merge and squash) are the
- * reviewer's choices, remembered per repo. A queued PR shows its queue
+ * only if GitHub still offers this on this head and what would be sent (the
+ * method, the message) is still what was asked (a failed check says so,
+ * unarmed). A confirm counts only when its press began on the armed button,
+ * MERGE_CONFIRM_MIN_MS or more after the press before it (startPress); a
+ * held key's repeat never does. The merge goes on the head the page shows
+ * (shownHeadFor): when GitHub's head is another, the block says the head
+ * moved (View, Refresh) and offers no Merge. The method menu (only with
+ * more than one allowed) and the commit message box (merge and squash) are
+ * the reviewer's choices, remembered per repo. A queued PR shows its queue
  * position and Remove from queue; a merged one whose branch is left,
  * Delete branch. The PR's author sees it on all three pages, anyone else
  * on the Final Verdict only (mergeBlockOn). Nothing shows while GitHub's
@@ -165,15 +167,16 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const [drafts, setDrafts] = useState<
 		Partial<Record<MergeMethod, MergeMessage>>
 	>({});
-	/** The first click was made: the button asks to confirm. */
-	const [confirming, setConfirming] = useState(false);
+	/** What the first click asked to confirm (the write, as JSON); null: nothing. */
+	const [asked, setAsked] = useState<string | null>(null);
 	/** The first click's read of GitHub is out (S2): no confirm until it answers. */
 	const [checking, setChecking] = useState(false);
-	const armed = confirming && !checking;
 	/** Which first click's read counts: an answer to an earlier one is dropped. */
 	const check = useRef(0);
-	/** When it began to ask (the page's clock): a confirm too soon is ignored. */
-	const askedAt = useRef(0);
+	/** When the button was last pressed (the page's clock). */
+	const pressedAt = useRef(0);
+	/** Whether the press under way may confirm (startPress); null: none is. */
+	const mayConfirm = useRef<boolean | null>(null);
 	/** When this bar appeared: its one-click buttons ignore clicks this soon. */
 	const shownAt = useRef(Date.now());
 	const alive = useRef(true);
@@ -209,11 +212,34 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		},
 	});
 
+	/** What a confirm would send, going on `f`. */
+	const writeFor = (f: MergeFacts): MergeRequest | null => {
+		if (f.offer === "enqueue") return { action: "enqueue", headOid: shownHead };
+		const by = method && f.methods.includes(method) ? method : f.method;
+		if (!by) return null;
+		const message =
+			editOpen && by !== "REBASE" ? (drafts[by] ?? f.messages[by]) : undefined;
+		return {
+			action: "merge",
+			headOid: shownHead,
+			method: by,
+			...(message ? { message } : {}),
+		};
+	};
+	const toSend = writeFor(facts);
+	const asking = JSON.stringify(toSend);
+	const confirming = asked === asking;
+	const armed = confirming && !checking;
+	// What would be sent is no longer what was asked: the question is over.
+	useEffect(() => {
+		if (asked !== null && asked !== asking) setAsked(null);
+	}, [asked, asking]);
+
 	// Escape or a click elsewhere takes the question back, checked or not.
 	useEffect(() => {
 		if (!confirming) return;
 		const dismiss = () => {
-			setConfirming(false);
+			setAsked(null);
 			if (!checking) return;
 			check.current++;
 			setChecking(false);
@@ -236,7 +262,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	// The arm lapses after its window, which starts once GitHub has answered.
 	useEffect(() => {
 		if (!armed) return;
-		const timer = setTimeout(() => setConfirming(false), MERGE_ARM_MS);
+		const timer = setTimeout(() => setAsked(null), MERGE_ARM_MS);
 		return () => clearTimeout(timer);
 	}, [armed]);
 
@@ -250,16 +276,15 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const remember = (prefs: { method?: MergeMethod; edit?: boolean }) =>
 		void postMergePrefs(prefs).catch(() => {});
 	const send = (req: MergeRequest) => {
-		setConfirming(false);
+		setAsked(null);
 		write.mutate(req);
 	};
-	/** Asks to confirm, and reads GitHub again: armed only if it still offers this, on the head shown. */
+	/** Asks to confirm, and reads GitHub again: armed only if it still offers this same write, on the head shown. */
 	const ask = async () => {
 		const mine = ++check.current;
 		write.reset();
 		setCheckError(null);
-		askedAt.current = Date.now();
-		setConfirming(true);
+		setAsked(asking);
 		setChecking(true);
 		// Its own read, started now: never one a focus or poll began before.
 		await queryClient.cancelQueries({ queryKey: mergeQuery.queryKey });
@@ -273,34 +298,42 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		setChecking(false);
 		// Couldn't tell: the bar stays as it was, saying so.
 		if (!now || now.error) {
-			setConfirming(false);
+			setAsked(null);
 			setCheckError("Couldn't check GitHub");
 			return;
 		}
 		// Changed: the bar is anew (its key), or gone.
 		queryClient.setQueryData(mergeQuery.queryKey, now);
-		if (now.offer !== facts.offer || now.headOid !== shownHead) {
-			setConfirming(false);
+		if (
+			now.offer !== facts.offer ||
+			now.headOid !== shownHead ||
+			JSON.stringify(writeFor(now)) !== asking
+		) {
+			setAsked(null);
 		}
 	};
+	/**
+	 * A press begins (mouse, touch, Enter or Space down): it may confirm only
+	 * on the armed button, and not soon after the press before it, whatever
+	 * that one did. So steady clicking never merges, nor does a press begun
+	 * while GitHub was checked and released after.
+	 */
+	const startPress = () => {
+		const now = Date.now();
+		mayConfirm.current =
+			armed && now - pressedAt.current >= MERGE_CONFIRM_MIN_MS;
+		pressedAt.current = now;
+	};
 	const press = () => {
+		// A click with no press before it (assistive technology) is its own.
+		if (mayConfirm.current === null) startPress();
+		const confirms = mayConfirm.current;
+		mayConfirm.current = null;
+		// The guard runs from the release too, however long the press was held.
+		pressedAt.current = Date.now();
 		if (busy) return;
-		if (!armed) {
-			void ask();
-			return;
-		}
-		// A confirm too soon after the first click (a double click, a bounce).
-		if (Date.now() - askedAt.current < MERGE_CONFIRM_MIN_MS) return;
-		if (facts.offer === "enqueue") {
-			send({ action: "enqueue", headOid: shownHead });
-		} else if (shown) {
-			send({
-				action: "merge",
-				headOid: shownHead,
-				method: shown,
-				...(canEdit && editOpen && message ? { message } : {}),
-			});
-		}
+		if (!armed) void ask();
+		else if (confirms && toSend) send(toSend);
 	};
 
 	const error =
@@ -529,7 +562,6 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 							onChange={(e) => {
 								const next = e.target.value as MergeMethod;
 								setMethod(next);
-								setConfirming(false);
 								remember({ method: next });
 							}}
 							className="h-10 min-w-0 max-w-[6.5rem] shrink rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent sm:max-w-none"
@@ -594,13 +626,14 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 								// Checking, it keeps the focus for the confirm (press ignores clicks).
 								disabled={busy && !checking}
 								aria-disabled={checking || undefined}
+								onPointerDown={startPress}
 								onClick={press}
 								onKeyDown={(e) => {
 									trigger.onKeyDown(e);
+									if (e.key !== "Enter" && e.key !== " ") return;
 									// A held key's repeats never confirm.
-									if ((e.key === "Enter" || e.key === " ") && e.repeat) {
-										e.preventDefault();
-									}
+									if (e.repeat) e.preventDefault();
+									else startPress();
 								}}
 								// Its width is kept armed or not: no wrap, no jump (S3).
 								className={`${BUTTON} aria-disabled:opacity-70 ${
