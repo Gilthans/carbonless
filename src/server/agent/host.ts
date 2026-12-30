@@ -33,6 +33,12 @@ import {
 	startedBy,
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
+import {
+	type CodeAddress,
+	codeAddress,
+	lineRange,
+	prName,
+} from "../../shared/codeRef.js";
 import { inGitOrder } from "../../shared/diffHunk.js";
 import { fileLayout, type LayoutEdit } from "../../shared/layout.js";
 import {
@@ -44,7 +50,9 @@ import {
 	union,
 } from "../../shared/lineRanges.js";
 import { marksOf, type SinceUnit } from "../../shared/pieces.js";
+import { isSafePath, validOwnerRepo } from "../../shared/repoPath.js";
 import type { ThreadPlacement } from "../../shared/rereview/placement.js";
+import type { PrStack, StackPr } from "../../shared/stack.js";
 import type {
 	ClusterState,
 	ClusterView,
@@ -78,7 +86,8 @@ import { missingCommits } from "../clone.js";
 import { readConfig } from "../config.js";
 import { loadFileHunks, readBlobs, statBlob } from "../diff/snapshot.js";
 import { chooseEncoding, decodeLines } from "../diff/text.js";
-import type { PrMeta } from "../gh.js";
+import { GhError } from "../errors.js";
+import type { PrMeta, PrRef } from "../gh.js";
 import { GitError, runGitBuffer } from "../git.js";
 import type { ReviewGlossary } from "../glossary/compose.js";
 import { stripMarker } from "../marker.js";
@@ -93,9 +102,11 @@ import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
 import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
+import type { FileLinesRead } from "./codeLinks.js";
 import { joinRead, liveGithubThreads, resolveView } from "./githubJoin.js";
 import { JoinBroker, type WatchLease } from "./join.js";
 import { noteLatestSkills } from "./latestSkills.js";
+import { type OtherPr, OtherPrs, StillReadingError } from "./otherPrs.js";
 import {
 	type AnchorPatchset,
 	anchorFor,
@@ -105,7 +116,6 @@ import {
 	type HeadBases,
 	headBaseNotice,
 	headBases,
-	isSafePath,
 	OID,
 	type PromptCodeEnvelope,
 	type PromptEnvelope,
@@ -333,6 +343,9 @@ export interface SessionReviewFacts {
 	 */
 	attention?: AgentAttentionHolder[];
 	attentionError?: string;
+	/** The PRs this one is stacked on and under (CAR-267), titles sanitised. Absent when it couldn't be read: stackError. */
+	stack?: PrStack;
+	stackError?: string;
 }
 
 /** The review's PR's attention set for `review`: the set, or why not. */
@@ -403,6 +416,16 @@ export interface SessionFacts {
 	reviewPatchsets?(): Promise<ReviewPatchsets>;
 	/** A text file's lines at `commit:path` from crb's clone, as the page decodes them. */
 	fileLines?(commit: string, path: string): Promise<FileLinesRead>;
+	/** The PR's stack, read from GitHub now (CAR-267). */
+	stack?(): Promise<PrStack>;
+	/** Another PR, from crb's clone of its repo (made first when there is none): a read, no review starts there. */
+	otherPr?(ref: PrRef): Promise<OtherPr>;
+	/** A text file's lines in another clone of crb's (OtherPr's `clone`), as `fileLines` reads them. */
+	linesIn?(clone: string, commit: string, path: string): Promise<FileLinesRead>;
+	/** The code links in these texts that crb knows can't open, with why. */
+	badCodeLinks?(
+		texts: readonly string[],
+	): Promise<{ link: string; why: string }[]>;
 	/** The reviewer's glossary: its revision rides on the status (`glossaryRev`). */
 	glossary?: ReviewGlossary;
 	/** The review's cluster layouts (CAR-240): `clusters`, `split`, `merge`, `reset`. */
@@ -426,15 +449,10 @@ interface ReviewPatchsets {
 	prHead: { commit: string; newer: boolean };
 }
 
-/** What `file` reads: the lines, or why none. */
-type FileLinesRead =
-	| { lines: string[] }
-	| "missing"
-	| "binary"
-	| { tooLarge: number };
-
 /** What `diff` answers. */
 export interface SessionDiff {
+	/** Another PR's diff (`pr`): which. */
+	pr?: string;
 	comparison: {
 		/** The full diff's merge base, or the since view's earlier patch set's head. */
 		base: string;
@@ -464,8 +482,24 @@ export interface SessionDiff {
 	omitted?: string[];
 }
 
+/** What `ref` is asked for (CAR-267): code of this PR, or of another. */
+export interface RefRequest {
+	/** `owner/name`; none: this PR's repo. */
+	repo?: string;
+	/** None: this PR. */
+	pr?: number;
+	path: string;
+	side?: "LEFT" | "RIGHT";
+	startLine?: number;
+	line: number;
+	/** The lines meant, as the agent read them. */
+	expect: readonly string[];
+}
+
 /** What `file` answers. */
 export interface SessionFile {
+	/** Another PR's file (`pr`): which. */
+	pr?: string;
 	path: string;
 	commit: string;
 	lines: number;
@@ -475,6 +509,14 @@ export interface SessionFile {
 	/** Past the budget: ask again from this line. */
 	nextLine?: number;
 }
+
+/** Lines `ref` lists at most when they aren't the ones expected. */
+const MAX_REF_LINES = 100;
+
+const diffUnavailable = (why: string) =>
+	new CoverageError(
+		`The diff can't be read now (${why}): say so, don't guess it`,
+	);
 
 /** A `diff` or `file` request the tool refuses as made. */
 export class BadReadError extends Error {}
@@ -1466,12 +1508,202 @@ export class AgentHost {
 		// One read of the patch sets per call: the placing reuses it.
 		const { current, ...sets } = await this.#sessionPatchsets();
 		const withSets = { ...withFacts, ...sets };
-		// The set and the threads are separate GitHub reads: run together.
-		const [attention, threads] = await Promise.all([
+		// The set, the threads and the stack are separate GitHub reads: run together.
+		const [attention, threads, stack] = await Promise.all([
 			"attention" in opts ? sessionAttention(r, opts.attention) : {},
 			withThreads ? this.#sessionThreads(current) : {},
+			withThreads ? this.#sessionStack() : {},
 		]);
-		return { ...withSets, ...attention, ...threads };
+		return { ...withSets, ...attention, ...stack, ...threads };
+	}
+
+	/** The PR's stack for `review`: its titles and branches are GitHub's text, sanitised. */
+	async #sessionStack(): Promise<
+		Pick<SessionReviewFacts, "stack" | "stackError">
+	> {
+		const read = this.session?.stack;
+		if (!read) return {};
+		const s = sanitizeThirdParty;
+		const row = (p: StackPr): StackPr => ({
+			...p,
+			title: s(p.title),
+			head: { ...p.head, branch: s(p.head.branch) },
+			base: s(p.base),
+		});
+		try {
+			const stack = await read();
+			return {
+				stack: {
+					...stack,
+					trunk: s(stack.trunk),
+					below: stack.below.map(row),
+					above: stack.above.map(row),
+					...(stack.stopped ? { stopped: s(stack.stopped) } : {}),
+				},
+			};
+		} catch (error) {
+			// Unknown is never "no stack".
+			return { stackError: s(oneError(error)) };
+		}
+	}
+
+	/**
+	 * Refuses texts (a reply, a definition, a chapter's intro) with a
+	 * `crb:code` link crb knows can't open, naming each and why: the agent
+	 * fixes them before the reviewer sees any. What can't be checked now
+	 * goes through (codeLinks.ts).
+	 */
+	async checkCodeLinks(texts: readonly (string | undefined)[]): Promise<void> {
+		const bad = await this.session?.badCodeLinks?.(
+			texts.filter((t) => t !== undefined),
+		);
+		if (!bad?.length) return;
+		const s = sanitizeThirdParty;
+		const listed = bad
+			.slice(0, 20)
+			.map((b) => `${s(b.link).slice(0, 300)}: ${s(b.why)}`)
+			.join("; ");
+		throw new BadReplyError(
+			`Nothing was stored: ${bad.length === 1 ? "a code link doesn't" : `${bad.length} code links don't`} open (${listed}). Make each link with ref, then send the text again.`,
+		);
+	}
+
+	/** The other PR `pr`/`repo` name, read now; undefined for this one's. */
+	async #otherPr(args: {
+		repo?: string;
+		pr?: number;
+	}): Promise<OtherPr | undefined> {
+		if (args.repo === undefined && args.pr === undefined) return undefined;
+		const review = this.#facts().facts.review();
+		const [owner = "", repo = "", more] = (args.repo ?? review.repo).split("/");
+		if (more !== undefined || !validOwnerRepo(owner, repo)) {
+			throw new BadReadError('repo must be a GitHub repository, "owner/name"');
+		}
+		const sameRepo =
+			`${owner}/${repo}`.toLowerCase() === review.repo.toLowerCase();
+		if (args.pr === undefined) {
+			if (sameRepo) return undefined;
+			throw new BadReadError("repo needs pr: the pull request to read there");
+		}
+		if (sameRepo && args.pr === review.pr) return undefined;
+		const name = `${owner}/${repo}#${args.pr}`;
+		const read = this.#facts().otherPr;
+		if (!read) {
+			throw new CoverageError(
+				"Other pull requests can't be read for this review",
+			);
+		}
+		try {
+			return await read({ owner, repo, number: args.pr });
+		} catch (error) {
+			if (error instanceof StillReadingError) throw error;
+			const why = sanitizeThirdParty(oneError(error));
+			if (error instanceof GhError && /not found$/.test(error.message)) {
+				throw new NotFoundError(
+					`${why}: there is no such pull request, or the reviewer can't read it`,
+				);
+			}
+			throw new CoverageError(`${name} can't be read now (${why})`);
+		}
+	}
+
+	/**
+	 * `ref` (CAR-267): the finished link to code the agent read, once crb
+	 * finds the lines it means there: in this PR, the comparison of the
+	 * question held (its since view too, as `diff` serves it); in another,
+	 * its current head. It writes nothing.
+	 */
+	async sessionRef(
+		secret: string,
+		args: RefRequest,
+	): Promise<{ link: string; notice?: string }> {
+		await this.#token(secret);
+		const session = this.#facts();
+		const side = args.side ?? "RIGHT";
+		const start = args.startLine ?? args.line;
+		if (start > args.line) {
+			throw new BadReadError("startLine is after line");
+		}
+		if (!isReadablePath(args.path)) {
+			throw new BadReadError(
+				"path must be a file of the pull request, as diff lists it",
+			);
+		}
+		const other = await this.#otherPr(args);
+		const review = session.facts.review();
+		const [hereOwner = "", hereRepo = ""] = review.repo.split("/");
+		const here = { owner: hereOwner, repo: hereRepo, number: review.pr };
+		const pr = other ?? here;
+		const name = `${pr.owner}/${pr.repo}#${pr.number}`;
+		const { c, notice } = other
+			? { c: other.diff, notice: undefined }
+			: await this.#askedDiff();
+		const s = sanitizeThirdParty;
+		const named = (path: string | undefined) =>
+			path !== undefined && (path === args.path || s(path) === args.path);
+		const file =
+			(side === "LEFT" ? c.files.find((f) => named(f.oldPath)) : undefined) ??
+			c.files.find((f) => named(f.path));
+		if (!file) {
+			throw new BadReadError(
+				`${name} doesn't change ${args.path}: ref links only to files the pull request changes (diff lists them)`,
+			);
+		}
+		const base = c.mergeBase ?? c.base;
+		const commit = side === "LEFT" ? base : c.head;
+		const path = side === "LEFT" ? (file.oldPath ?? file.path) : file.path;
+		const read = other
+			? await session.linesIn?.(other.clone, commit, path)
+			: await session.fileLines?.(commit, path);
+		if (read === undefined) {
+			throw new CoverageError("Files can't be read for this review");
+		}
+		const where = `${args.path} ${side === "LEFT" ? "on the old side" : "on the new side"} (${commit})`;
+		if (read === "missing") {
+			throw new NotFoundError(`There is no ${where}`);
+		}
+		if (read === "binary" || "tooLarge" in read) {
+			throw new NotFoundError(`${where} has no text to link to`);
+		}
+		if (args.line > read.lines.length) {
+			throw new BadReadError(
+				`${where} has only ${read.lines.length} lines: line ${args.line} doesn't exist`,
+			);
+		}
+		const lines = read.lines.slice(start - 1, args.line);
+		const expect = args.expect.flatMap((l) => l.split("\n"));
+		if (
+			expect.length !== lines.length ||
+			expect.some((l, i) => l.trim() !== lines[i]?.trim())
+		) {
+			const shown = lines
+				.slice(0, MAX_REF_LINES)
+				.map((l) => (l.length > 500 ? `${l.slice(0, 500)}…` : l));
+			throw new BadReadError(
+				`Those aren't the lines you expect: lines ${start}-${args.line} of ${where} are ${JSON.stringify(shown)}${lines.length > shown.length ? ` and ${lines.length - shown.length} more` : ""}. Find the lines you mean (file reads them), then call ref again.`,
+			);
+		}
+		const address: CodeAddress = {
+			...pr,
+			commit: c.head,
+			path,
+			start,
+			end: args.line,
+			side,
+			...(side === "LEFT" ? { base } : {}),
+			// The since view, unless it leaves the file out (unchanged since):
+			// the full diff shows its lines then.
+			...(c.from !== null && file.shown !== false ? { from: c.base } : {}),
+		};
+		const href = codeAddress(address);
+		if (!href) {
+			throw new BadReadError(`${args.path} can't be named in a link`);
+		}
+		const label = `${other ? `${prName(address, here)} ` : ""}${s(path.split("/").at(-1) ?? path)}:${lineRange(address)}`;
+		return {
+			link: `[${label.replace(/[\\`*_[\]<>~|&]/g, "\\$&")}](${href})`,
+			...(notice ? { notice: s(notice) } : {}),
+		};
 	}
 
 	/**
@@ -1781,7 +2013,8 @@ export class AgentHost {
 				`replyTo ${r.replyTo} isn't a reviewer's message in thread ${r.thread}: pass the replyTo next gave`,
 			);
 		}
-		// Checked again after the read: a leave meanwhile stores nothing.
+		await this.checkCodeLinks([text]);
+		// Checked again after the reads: a leave meanwhile stores nothing.
 		let agent: AgentMessage["agent"];
 		let spawned: boolean;
 		if (live) {
@@ -1886,6 +2119,7 @@ export class AgentHost {
 			);
 		}
 		if (!text.trim()) throw new BadReplyError("The text is empty");
+		await this.checkCodeLinks([text]);
 		const threads = await this.store.read();
 		const request = threads.find((t) => t.id === origin.thread);
 		if (
@@ -2393,6 +2627,13 @@ export class AgentHost {
 	): Promise<ChaptersCheck> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
+		await this.checkCodeLinks([
+			input.overview,
+			...input.chapters.flatMap((ch) => [
+				ch.intro,
+				...(ch.chapters ?? []).map((sub) => sub.intro),
+			]),
+		]);
 		const { started: _, ...check } = await this.#chaptersCall(
 			() => chapters.set(input, { kind: "ai", agent }),
 			true,
@@ -2421,6 +2662,7 @@ export class AgentHost {
 	): Promise<ChaptersView> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
+		await this.checkCodeLinks([input.intro, input.overview]);
 		return this.#chaptersCall(
 			() => chapters.editText(input, { kind: "ai", agent }),
 			true,
@@ -2434,10 +2676,84 @@ export class AgentHost {
 	): Promise<ChaptersView> {
 		const agent = await this.sessionAgent(secret);
 		const chapters = await this.#chaptersFor(secret, true);
+		await this.checkCodeLinks(
+			input.chapters.flatMap((ch) => [
+				ch.intro,
+				...(ch.chapters ?? []).map((sub) => sub.intro),
+			]),
+		);
 		return this.#chaptersCall(
 			() => chapters.arrange(input, { kind: "ai", agent }),
 			true,
 		);
+	}
+
+	/** The comparison `diff` is asked for, by from/to. */
+	async #requestedDiff(
+		c: Extract<AgentProgressRequest, { from?: unknown }>,
+	): Promise<AgentDiff> {
+		const { diff } = this.#facts();
+		if (!diff) throw diffUnavailable("this review has no diff for agents");
+		try {
+			return await diff(c);
+		} catch (error) {
+			// Only the request's own faults are the agent's: the rest is ours.
+			if (error instanceof AgentDiffRequestError) {
+				throw new BadReadError(sanitizeThirdParty(error.message));
+			}
+			throw diffUnavailable(sanitizeThirdParty(oneError(error)));
+		}
+	}
+
+	/**
+	 * The comparison of the question held, as progress reads it (CAR-576:
+	 * a head no patch set has too, which no from/to can name); with none
+	 * held, the review's head. What `diff` and `ref` read by default.
+	 */
+	async #askedDiff(): Promise<{
+		c: AgentDiff;
+		notice?: string;
+		source: "message" | "default";
+	}> {
+		const { diff } = this.#facts();
+		const view = (await this.#heldQuestion())?.view;
+		if (!view || !diff) {
+			return { c: await this.#requestedDiff({}), source: "default" };
+		}
+		let c: AgentDiff;
+		try {
+			c = await diff({
+				view: {
+					target: view.target,
+					since: "patchset" in view.from ? view.from.patchset : null,
+				},
+			});
+		} catch (error) {
+			// A stored view that can't be served now: the default, and
+			// the answer says so (never an error the agent can't act on).
+			return {
+				c: await this.#requestedDiff({}),
+				source: "default",
+				notice: `The comparison the question was asked in (${viewName(view)}) can't be read now (${oneError(error)}): this is the review's head instead; diff with from/to reads another.`,
+			};
+		}
+		// The head's merge base moved since the question (a retarget, a
+		// base that took the head's parent): this diff is the page's now,
+		// numbered in another merge base than the question's view.
+		const moved =
+			view.base !== undefined &&
+			OID.test(view.base) &&
+			c.mergeBase !== undefined &&
+			c.mergeBase !== view.base;
+		return {
+			c,
+			source: "message",
+			...(moved
+				? {
+						notice: `The merge base of ${c.head} moved since the question was asked (then ${view.base}, now ${c.mergeBase}): this is the diff as the page shows it now; the question's LEFT lines are numbered in ${view.base}.`,
+					}
+				: {}),
+		};
 	}
 
 	/**
@@ -2455,6 +2771,8 @@ export class AgentHost {
 	async sessionDiff(
 		secret: string,
 		args: {
+			repo?: string;
+			pr?: number;
 			path?: string;
 			from?: number | "last";
 			to?: number | "head";
@@ -2462,12 +2780,6 @@ export class AgentHost {
 		},
 	): Promise<SessionDiff> {
 		await this.#token(secret);
-		const { diff } = this.#facts();
-		const unavailable = (why: string) =>
-			new CoverageError(
-				`The diff can't be read now (${why}): say so, don't guess it`,
-			);
-		if (!diff) throw unavailable("this review has no diff for agents");
 		if (args.path !== undefined && !isReadablePath(args.path)) {
 			throw new BadReadError(
 				"path must be a file of the comparison, as diff or review lists it",
@@ -2476,55 +2788,32 @@ export class AgentHost {
 		if (args.fromHunk !== undefined && args.path === undefined) {
 			throw new BadReadError("fromHunk needs a path");
 		}
+		const other = await this.#otherPr(args);
+		if (other && (args.from !== undefined || args.to !== undefined)) {
+			throw new BadReadError(
+				"from and to are the reviewer's patch sets of this pull request: another one (pr) is read as its full diff",
+			);
+		}
 		// Without from/to: the comparison of the question held, as
 		// progress reads it (CAR-576: a head no patch set has too, which
 		// no from/to can name); with none held, the review's head.
 		const requested = args.from !== undefined || args.to !== undefined;
-		const view = requested ? undefined : (await this.#heldQuestion())?.view;
-		let c: AgentDiff | undefined;
-		let notice: string | undefined;
-		let fellBack = false;
-		if (view) {
-			try {
-				c = await diff({
-					view: {
-						target: view.target,
-						since: "patchset" in view.from ? view.from.patchset : null,
-					},
-				});
-			} catch (error) {
-				// A stored view that can't be served now: the default, and
-				// the answer says so (never an error the agent can't act on).
-				fellBack = true;
-				notice = `The comparison the question was asked in (${viewName(view)}) can't be read now (${oneError(error)}): this is the review's head instead; diff with from/to reads another.`;
-			}
-		}
-		if (!c) {
-			try {
-				c = await diff({
-					...(args.from !== undefined ? { from: args.from } : {}),
-					...(args.to !== undefined ? { to: args.to } : {}),
-				});
-			} catch (error) {
-				// Only the request's own faults are the agent's: the rest is ours.
-				if (error instanceof AgentDiffRequestError) {
-					throw new BadReadError(sanitizeThirdParty(error.message));
-				}
-				throw unavailable(sanitizeThirdParty(oneError(error)));
-			}
-		} else if (
-			view?.base !== undefined &&
-			OID.test(view.base) &&
-			c.mergeBase !== undefined &&
-			c.mergeBase !== view.base
-		) {
-			// The head's merge base moved since the question (a retarget, a
-			// base that took the head's parent): this diff is the page's now,
-			// numbered in another merge base than the question's view.
-			notice = `The merge base of ${c.head} moved since the question was asked (then ${view.base}, now ${c.mergeBase}): this is the diff as the page shows it now; the question's LEFT lines are numbered in ${view.base}.`;
-		}
+		const {
+			c,
+			notice,
+			source,
+		}: { c: AgentDiff; notice?: string; source?: "message" | "default" } = other
+			? { c: other.diff }
+			: requested
+				? {
+						c: await this.#requestedDiff({
+							...(args.from !== undefined ? { from: args.from } : {}),
+							...(args.to !== undefined ? { to: args.to } : {}),
+						}),
+					}
+				: await this.#askedDiff();
 		if (c.interdiff === "unavailable") {
-			throw unavailable(
+			throw diffUnavailable(
 				`crb couldn't build what changed since patch set ${c.from}; compare the full diffs of the two patch sets (diff with to) instead`,
 			);
 		}
@@ -2603,14 +2892,13 @@ export class AgentHost {
 			});
 		}
 		return {
+			...(other ? { pr: `${other.owner}/${other.repo}#${other.number}` } : {}),
 			comparison: {
 				base: c.base,
 				head: c.head,
 				from: c.from,
 				to: c.to,
-				...(requested
-					? {}
-					: { source: view && !fellBack ? "message" : "default" }),
+				...(source ? { source } : {}),
 			},
 			...(notice ? { notice: sanitizeThirdParty(notice) } : {}),
 			...(c.nothingPushed !== undefined
@@ -2634,6 +2922,8 @@ export class AgentHost {
 	async sessionFile(
 		secret: string,
 		args: {
+			repo?: string;
+			pr?: number;
 			path: string;
 			commit?: string;
 			startLine?: number;
@@ -2641,7 +2931,7 @@ export class AgentHost {
 		},
 	): Promise<SessionFile> {
 		await this.#token(secret);
-		const { facts, fileLines, reviewPatchsets } = this.#facts();
+		const { facts, fileLines, linesIn, reviewPatchsets } = this.#facts();
 		if (!fileLines) {
 			throw new CoverageError("Files can't be read for this review");
 		}
@@ -2649,6 +2939,31 @@ export class AgentHost {
 			throw new BadReadError(
 				"path must be relative to the repository's root (no leading / or -, no ..)",
 			);
+		}
+		if (
+			args.startLine !== undefined &&
+			args.endLine !== undefined &&
+			args.endLine < args.startLine
+		) {
+			throw new BadReadError("endLine is before startLine");
+		}
+		const other = await this.#otherPr(args);
+		if (other) {
+			const commit = args.commit ?? other.head;
+			// Its own commits only, as for this PR: never another object of a clone.
+			if (![other.head, other.base, other.mergeBase].includes(commit)) {
+				throw new BadReadError(
+					`commit must be the head, base or merge base of ${other.owner}/${other.repo}#${other.number} (diff with the same pr names its head and merge base)`,
+				);
+			}
+			return {
+				pr: `${other.owner}/${other.repo}#${other.number}`,
+				...this.#fileWindow(
+					args,
+					commit,
+					await (linesIn?.(other.clone, commit, args.path) ?? "missing"),
+				),
+			};
 		}
 		const review = facts.review();
 		// The head of the question held (CAR-576: a head no patch set has
@@ -2709,14 +3024,15 @@ export class AgentHost {
 				"commit must be one review names: its base, merge base or head, prHead, or a patch set's head or merge base; or one the question you hold names (its view or anchor)",
 			);
 		}
-		if (
-			args.startLine !== undefined &&
-			args.endLine !== undefined &&
-			args.endLine < args.startLine
-		) {
-			throw new BadReadError("endLine is before startLine");
-		}
-		const read = await fileLines(commit, args.path);
+		return this.#fileWindow(args, commit, await fileLines(commit, args.path));
+	}
+
+	/** A `file` answer: the window asked for, or why there is no text. */
+	#fileWindow(
+		args: { path: string; startLine?: number; endLine?: number },
+		commit: string,
+		read: FileLinesRead,
+	): SessionFile {
 		if (read === "missing") {
 			throw new NotFoundError(
 				"No such file at that commit (or crb's clone hasn't the commit)",
@@ -3734,6 +4050,8 @@ export interface ReviewAgentSource {
 	}>;
 	/** A comparison's files and hunks for `diff`. */
 	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
+	/** The PR's stack, read from GitHub now. */
+	stack?(): Promise<PrStack>;
 	/** The since view a question was asked in, for its hunk (Session.agentSinceFile, CAR-590). */
 	sinceFile?(view: {
 		target: AgentViewTarget;
@@ -3952,6 +4270,25 @@ export function restoreAgentEnv(
 	return { ...sent, env };
 }
 
+/** The lines of the text file at `commit:path` in a clone of crb's, as the page decodes them. Throws when git can't say. */
+async function linesIn(
+	clone: string,
+	commit: string,
+	path: string,
+): Promise<FileLinesRead> {
+	// The object's name goes on cat-file's stdin, never in argv; its size
+	// is checked before a byte is read.
+	const stat = await statBlob(clone, `${commit}:${path}`);
+	if (!stat) return "missing";
+	if (stat.size > MAX_FILE_BYTES) return { tooLarge: stat.size };
+	// The page's blob cache and decoding (UTF-8, else latin1).
+	const bytes = (await readBlobs(clone, [stat.oid])).get(stat.oid);
+	if (!bytes) return "missing";
+	// Binary as git (and so the page) decides: a NUL in the first 8000 bytes.
+	if (bytes.subarray(0, 8000).includes(0)) return "binary";
+	return { lines: decodeLines(bytes, chooseEncoding(bytes)).lines };
+}
+
 /** The review's agent host: one thread store, one runner, the session's facts. */
 export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 	const store =
@@ -4029,6 +4366,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 		return window ?? undefined;
 	};
 	const dir = join(agentsDir(), src.reviewId);
+	const others = new OtherPrs();
 	return buildAgentHost({
 		dir,
 		store,
@@ -4054,21 +4392,27 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			...(src.diff ? { diff: src.diff } : {}),
 			...(src.progress ? { progress: src.progress } : {}),
 			...(src.reviewPatchsets ? { reviewPatchsets: src.reviewPatchsets } : {}),
-			fileLines: async (commit, path) => {
-				// The object's name goes on cat-file's stdin, never in argv;
-				// its size is checked before a byte is read.
-				const stat = await statBlob(src.repo, `${commit}:${path}`).catch(
-					() => null,
-				);
-				if (!stat) return "missing";
-				if (stat.size > MAX_FILE_BYTES) return { tooLarge: stat.size };
-				// The page's blob cache and decoding (UTF-8, else latin1).
-				const bytes = (await readBlobs(src.repo, [stat.oid])).get(stat.oid);
-				if (!bytes) return "missing";
-				// Binary as git (and so the page) decides: a NUL in the first 8000 bytes.
-				if (bytes.subarray(0, 8000).includes(0)) return "binary";
-				return { lines: decodeLines(bytes, chooseEncoding(bytes)).lines };
-			},
+			...(src.stack ? { stack: src.stack } : {}),
+			fileLines: (commit, path) =>
+				linesIn(src.repo, commit, path).catch(() => "missing"),
+			linesIn: (clone, commit, path) =>
+				linesIn(clone, commit, path).catch(() => "missing"),
+			otherPr: (ref) => others.read(ref),
+			// Loaded with the first text: nothing at start needs the parser.
+			badCodeLinks: async (texts) =>
+				(await import("./codeLinks.js")).badCodeLinks(texts, {
+					here: src.meta(),
+					clone: src.repo,
+					patchsetHeads: async () =>
+						new Set(
+							(
+								(await src.reviewPatchsets?.().catch(() => null))?.patchsets ??
+								src.patchsets()
+							).map((p) => p.head),
+						),
+					fileLines: linesIn,
+					others,
+				}),
 		},
 		claim: new ReviewClaim(dir, () => ({
 			pid: process.pid,

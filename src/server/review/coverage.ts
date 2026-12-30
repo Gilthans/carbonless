@@ -64,6 +64,7 @@ export function buildReviewView(
 	const sinceMarks = record ? progress.sinceMarks.get(snapshot.revision) : [];
 	return {
 		revision: snapshot.revision,
+		mergeBase: snapshot.base,
 		patchset: record?.number ?? null,
 		files: fileViews,
 		progress: reviewProgress(fileViews),

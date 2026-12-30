@@ -120,7 +120,7 @@ import {
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
-import { GhError, WriteRefusedError } from "./errors.js";
+import { CommitGoneError, GhError, WriteRefusedError } from "./errors.js";
 import { bundledExtensionNotes, registerExtensionRoutes } from "./extension.js";
 import { NODE_ID, parsePrArg, validOwnerRepo } from "./gh.js";
 import { GitError } from "./git.js";
@@ -713,6 +713,11 @@ export async function buildApp(
 			return reply
 				.status(404)
 				.send({ error: error.message, code: "unknown-review" });
+		}
+		if (error instanceof CommitGoneError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "commit-gone" });
 		}
 		if (error instanceof RefusedReviewError) {
 			return reply.status(409).send({ error: error.message, code: "refused" });

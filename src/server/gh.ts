@@ -806,6 +806,33 @@ export async function fetchPrMeta(
 	};
 }
 
+/** Whether GitHub has commit `oid` in the PR's repo; throws when it can't be asked. */
+export async function commitOnGithub(
+	ref: PrRef,
+	oid: string,
+	read: ReadSignal = {},
+): Promise<boolean> {
+	const out = safeJson(
+		await runGh(
+			[
+				"api",
+				"graphql",
+				"-f",
+				"query=query CommitAt($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { object(oid: $oid) { __typename } } }",
+				"-f",
+				`owner=${ref.owner}`,
+				"-f",
+				`name=${ref.repo}`,
+				"-f",
+				`oid=${oid}`,
+			],
+			{ ...read, what: "a commit" },
+		),
+	);
+	const repo = rec(rec(out).data).repository;
+	return rec(rec(repo).object).__typename === "Commit";
+}
+
 /** A page of a PR connection: from the start, or after a cursor. */
 function connectionQuery(connection: string, nodeFields: string): string {
 	return `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {

@@ -358,6 +358,8 @@ export interface Progress {
 
 export interface ReviewView {
 	revision: string;
+	/** The merge base its old side is numbered on. */
+	mergeBase?: string;
 	patchset: number | null;
 	files: FileView[];
 	progress: Progress;

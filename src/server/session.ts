@@ -15,6 +15,7 @@ import {
 import { diffRows } from "../shared/chapterRows.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
+import { isSafePath } from "../shared/repoPath.js";
 import {
 	foldMoves,
 	liveMove,
@@ -72,7 +73,7 @@ import {
 	workOf,
 } from "./activity.js";
 import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
-import { isSafePath } from "./agent/prompt.js";
+import { fullDiff } from "./agent/otherPrs.js";
 import {
 	type AgentDiff,
 	AgentDiffRequestError,
@@ -146,8 +147,9 @@ import {
 	statBlob,
 } from "./diff/snapshot.js";
 import { redact } from "./errorLog.js";
-import { WriteRefusedError } from "./errors.js";
+import { CommitGoneError, WriteRefusedError } from "./errors.js";
 import {
+	commitOnGithub,
 	fetchHeadAsOf,
 	fetchMergeBase,
 	fetchPinnedHead,
@@ -175,6 +177,7 @@ import {
 	presetFacts,
 } from "./preset/open.js";
 import { presetTag } from "./preset/status.js";
+import { readStack } from "./stack.js";
 
 /**
  * Blobs up to this many bytes are read whole through the clone's shared
@@ -884,6 +887,7 @@ export class Session {
 			placedAtHead: (readId, current) =>
 				this.agentPlacedAtHead(readId, current),
 			diff: (c) => this.agentDiff(c),
+			stack: () => readStack(this.#meta, this.#stop.signal),
 			sinceFile: (view) => this.agentSinceFile(view),
 			progress: (c) => this.agentProgress(c),
 			reviewPatchsets: () => this.agentPatchsets(),
@@ -2688,30 +2692,8 @@ export class Session {
 	 */
 	async agentDiff(c: AgentProgressRequest): Promise<AgentDiff> {
 		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
-		const fileLabels = (f: Snapshot["files"][number]) =>
-			f.clusters
-				.filter((x) => x.kind === "file" && x.label)
-				.map((x) => x.label as string);
 		if (since === null) {
-			return {
-				base: target.base,
-				head: target.head,
-				mergeBase: target.base,
-				from: null,
-				to,
-				files: target.files.map((f) => {
-					const changes = fileLabels(f);
-					return {
-						index: f.index,
-						path: f.path,
-						...(f.oldPath !== undefined ? { oldPath: f.oldPath } : {}),
-						status: f.status,
-						...(f.binary ? { binary: true } : {}),
-						...(changes.length > 0 ? { changes } : {}),
-					};
-				}),
-				hunks: (index) => loadFileHunks(this.repo, target, index),
-			};
+			return fullDiff(this.repo, target, to);
 		}
 		if (nothingPushed) {
 			return {
@@ -3021,6 +3003,21 @@ export class Session {
 	}
 
 	/**
+	 * What a viewed head is compared with: the base branch's tip, or a
+	 * landed or closed PR's base as GitHub recorded it (fetchPr's frozen
+	 * base, CAR-527), which the tip has moved past: against the tip a
+	 * merged head would show no changes at all.
+	 */
+	async #baseTip(): Promise<string> {
+		const { state, baseOid, baseBranch } = this.#meta;
+		const frozen =
+			state !== "OPEN" &&
+			baseOid !== undefined &&
+			(await ensureCommit(this.repo, baseOid, this.#stop.signal));
+		return frozen ? baseOid : `refs/remotes/origin/${baseBranch}`;
+	}
+
+	/**
 	 * The snapshot of `oid` against the base branch's tip: the current
 	 * one, a kept one, or built now and kept (by snapshot id, so two asks
 	 * build once). A commit the clone lacks is fetched by OID.
@@ -3028,16 +3025,25 @@ export class Session {
 	async #headSnapshot(oid: string): Promise<Snapshot> {
 		checkOid(oid);
 		const signal = this.#stop.signal;
-		const baseRef = `refs/remotes/origin/${this.#meta.baseBranch}`;
+		const tip = await this.#baseTip();
 		const mergeBase = async () =>
 			(
-				await runGit(this.repo, ["merge-base", baseRef, oid], { signal })
+				await runGit(this.repo, ["merge-base", tip, oid], {
+					signal,
+				})
 			).trim();
 		let base: string;
 		try {
 			base = await mergeBase();
 		} catch (error) {
-			if (!(await ensureCommit(this.repo, oid, signal))) throw error;
+			if (!(await ensureCommit(this.repo, oid, signal))) {
+				if (signal.aborted) throw error;
+				// Not fetched: gone from GitHub, or GitHub couldn't be read
+				// (which throws, to try again).
+				throw (await commitOnGithub(this.#meta, oid, { signal }))
+					? error
+					: new CommitGoneError(oid);
+			}
 			base = await mergeBase();
 		}
 		const revision = snapshotId(base, oid);
@@ -3094,11 +3100,9 @@ export class Session {
 		checkOid(head);
 		await this.#agentCommit(head);
 		const base = (
-			await runGit(
-				this.repo,
-				["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
-				{ signal: this.#stop.signal },
-			)
+			await runGit(this.repo, ["merge-base", await this.#baseTip(), head], {
+				signal: this.#stop.signal,
+			})
 		).trim();
 		checkOid(base);
 		return base;

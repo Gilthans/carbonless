@@ -1879,6 +1879,17 @@ async function call(io) {
 				}
 				print({ data: { repository } });
 			}
+			// Whether GitHub has a commit (gh.ts commitOnGithub).
+			if (/^query CommitAt\(/.test(f.query ?? "")) {
+				const object = await repoGit("cat-file", "-t", f.oid).then(
+					(type) => (type.trim() === "commit" ? { __typename: "Commit" } : null),
+					(error) => {
+						if (error instanceof FakeGhExit) throw error;
+						return null;
+					},
+				);
+				print({ data: { repository: { object } } });
+			}
 			// A PR's stack (stack.ts): the scenario's PRs by their branches.
 			if (/^query PrStack\(/.test(f.query ?? "")) {
 				await delay("stack", 0);
