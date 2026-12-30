@@ -1,4 +1,5 @@
 import { isChapterId } from "../../shared/chapters";
+import { MAX_LINE } from "../../shared/codeRef";
 import type { FileView, ReviewThread, SessionInfo } from "../../shared/types";
 import type { SinceEarlier, SinceLeft } from "./threadPlacement";
 
@@ -51,8 +52,6 @@ const ULID = /^[0-9a-hjkmnp-tv-z]{26}$/;
 /** A GitHub review thread's node id (e.g. `PRRT_kwDO…`). */
 const THREAD_ID = /^[A-Za-z0-9_=-]{1,128}$/;
 
-/** The highest line number a link may name (no file has more). */
-export const MAX_LINE = 10_000_000;
 /** A positive integer, as the address has it (a string) or as given. */
 function positive(raw: unknown): number | undefined {
 	const n = typeof raw === "string" ? Number(raw) : raw;

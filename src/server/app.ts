@@ -48,6 +48,7 @@ import {
 } from "../shared/merge.js";
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
+import { isSafePath } from "../shared/repoPath.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -94,7 +95,6 @@ import {
 } from "./agent/host.js";
 import { JoinElsewhereError, StaleJoinRequestError } from "./agent/join.js";
 import { readLatestSkills } from "./agent/latestSkills.js";
-import { isSafePath } from "./agent/prompt.js";
 import {
 	AgentLinkError,
 	UnknownAgentMessageError,

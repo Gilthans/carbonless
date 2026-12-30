@@ -136,16 +136,6 @@ export interface GithubThreadFacts {
 	code?: string | null;
 }
 
-/** A relative path inside a tree: no leading `/`, no `..` segment, no NUL. */
-export function isSafePath(path: string): boolean {
-	return (
-		path.length > 0 &&
-		!path.startsWith("/") &&
-		!path.includes("\0") &&
-		!path.split(/[/\\]/).includes("..")
-	);
-}
-
 /** A patch set as anchorFor reads it (`startedAt` ISO or ms). */
 export interface AnchorPatchset {
 	number: number;

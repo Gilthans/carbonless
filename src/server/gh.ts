@@ -3,6 +3,7 @@ import {
 	type PresetMarker,
 	parsePresetMarker,
 } from "../shared/preset/marker.js";
+import { MAX_PR_NUMBER, validOwnerRepo } from "../shared/repoPath.js";
 import type { PrOverview } from "../shared/types.js";
 import { beginCall } from "./activity.js";
 import { headAsOf } from "./asOf.js";
@@ -24,7 +25,7 @@ import { slugify } from "./slug.js";
 import { noteSpawn } from "./spawnWatch.js";
 import { argsSummary, traceparent, tracer } from "./trace.js";
 
-export { GhError, slugify };
+export { GhError, slugify, validOwnerRepo };
 
 export interface PrRef {
 	owner: string;
@@ -646,9 +647,6 @@ async function runGhNow(
 const PR_URL =
 	/^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i;
 const PR_SHORT = /^([^/\s#]+)\/([^/\s#]+)#(\d+)$/;
-const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
-const REPO = /^[A-Za-z0-9._-]{1,100}$/;
-const MAX_PR_NUMBER = 2 ** 31 - 1;
 
 export function parsePrArg(
 	arg: string,
@@ -735,11 +733,6 @@ function rec(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: {};
-}
-
-/** A GitHub owner and repo name, each a plain path segment (never `.` or `..`). */
-export function validOwnerRepo(owner: string, repo: string): boolean {
-	return OWNER.test(owner) && REPO.test(repo) && repo !== "." && repo !== "..";
 }
 
 const OID_FORM = /^[0-9a-f]{40}([0-9a-f]{24})?$/;

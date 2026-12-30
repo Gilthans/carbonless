@@ -7,7 +7,8 @@
  * `path` too where the caller asks for it (a glossary definition,
  * CAR-357): then only one exactly among the paths it gives.
  */
-import { type FilesSearch, MAX_LINE } from "../files/landing";
+import { MAX_LINE } from "../../shared/codeRef";
+import type { FilesSearch } from "../files/landing";
 
 export interface CodeRef {
 	path: string;
