@@ -756,9 +756,15 @@ test("the first post's record lost: the next block replies to its thread, never 
 	await page.route(RECORD, (route) =>
 		route.fulfill({ status: 500, body: '{"error":"down"}' }),
 	);
+	// Its record goes once GitHub's id for the thread is in (CAR-603): let
+	// through before that, it lands, and the card leaves under the click.
+	const refused = page.waitForResponse(
+		(r) => /\/agent\/threads\/[^/]+\/posted$/.test(r.url()) && !r.ok(),
+	);
 	await addButton(card).first().click();
 	// Posted, kept in the browser: still on its line, its card not opened.
 	await expect(box(card).nth(0)).toContainText("Posted");
+	await refused;
 	await expect(
 		section.getByTestId("files-thread").getByTestId("thread-agent-panel"),
 	).toHaveCount(0);
