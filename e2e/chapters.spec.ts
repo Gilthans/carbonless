@@ -442,7 +442,9 @@ test.describe("on crb's own serve", () => {
 		};
 		await chapterItem(page, 1).click();
 		const b = card(page, id(ids, "Core"), "src/b.ts");
-		await cardToggle(b).click();
+		// The arrival opens the page's first card: a click on its toggle
+		// races that open, and closes it when it comes second.
+		await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "true");
 		await pick5(b);
 		await expect(scissors).toHaveCount(0);
 		// A click on the line alone lets it go: All's pick starts afresh.

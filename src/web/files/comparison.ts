@@ -20,11 +20,9 @@ import { type FilesSearch, parseFilesSearch } from "./landing";
  * `from=branch`, so a reload and a shared link land on the same view.
  */
 export type Viewing =
-	| { kind: "patchset"; number: number }
-	| { kind: "head"; oid: string };
+	{ kind: "patchset"; number: number } | { kind: "head"; oid: string };
 export type ComparisonBase =
-	| { kind: "branch" }
-	| { kind: "patchset"; number: number };
+	{ kind: "branch" } | { kind: "patchset"; number: number };
 
 export interface Comparison {
 	/** Null until the session is known (nothing to compare yet). */

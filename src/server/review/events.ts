@@ -436,10 +436,7 @@ interface PrClearedEvent extends EventBase {
 }
 
 export type InboxEvent =
-	| PrSnoozedEvent
-	| PrWaitingOnEvent
-	| PrNoteEvent
-	| PrClearedEvent;
+	PrSnoozedEvent | PrWaitingOnEvent | PrNoteEvent | PrClearedEvent;
 
 /**
  * Agent thread events (`refs/crb/reviews/<id>/reviewers/<reviewer>/agent/threads`):

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import {
 	mkdirSync,
@@ -58,6 +59,39 @@ export function countSpawns(): {
 		argv.push([note.tool, ...note.args]);
 	});
 	return { shapes, calls, argv, stop };
+}
+
+const counted = new AsyncLocalStorage<symbol>();
+
+/**
+ * `run`'s answer and the processes it started itself, by the async context
+ * each spawn runs in (git.ts keeps it through the queue for a slot).
+ * `countSpawns` counts everything in between instead: also what earlier
+ * work (a session's open, a request answered before its reads ended)
+ * starts late (CAR-618). Not counted: work `run` only joins (a cached
+ * promise, a `CommitCounter` batch another caller scheduled), and a task
+ * that waited in a `limiter` (limiter.ts), which starts in the context of
+ * the task that freed its place. For code that goes through those, use
+ * `countSpawns` once earlier work has ended.
+ */
+export async function spawnsOf<T>(
+	run: () => PromiseLike<T>,
+): Promise<{ answer: T; shapes: string[]; calls: string[] }> {
+	const id = Symbol("spawnsOf");
+	const shapes: string[] = [];
+	const calls: string[] = [];
+	const stop = onSpawn((note) => {
+		if (counted.getStore() !== id) return;
+		shapes.push(shapeOf(note));
+		calls.push(`${note.tool} ${note.args.join(" ")}`.slice(0, 300));
+	});
+	try {
+		// Awaited inside: app.inject() starts its request on `then`.
+		const answer = await counted.run(id, async () => await run());
+		return { answer, shapes, calls };
+	} finally {
+		stop();
+	}
 }
 
 /** Shapes counted: `{ "git rev-parse": 3, ... }`. */

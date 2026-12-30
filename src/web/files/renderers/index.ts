@@ -12,12 +12,7 @@ import { mapSetting } from "../../viewSettings";
 import { TABLE_MAX_BYTES, tableDelimiter } from "./table/csv";
 
 export type RendererId =
-	| "text"
-	| "binary"
-	| "image"
-	| "markdown"
-	| "mermaid"
-	| "table";
+	"text" | "binary" | "image" | "markdown" | "mermaid" | "table";
 
 /** What a renderer reads of a file to claim it. */
 export type RendererFile = Pick<

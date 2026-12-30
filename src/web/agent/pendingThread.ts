@@ -251,8 +251,7 @@ export function usePendingAgent(item: NewThreadItem): ThreadAgent | null {
  *   are looking at (`el`, at the viewport's middle) stays where it is.
  */
 type Landing =
-	| { kind: "thread"; top: number }
-	| { kind: "view"; el: Element; top: number };
+	{ kind: "thread"; top: number } | { kind: "view"; el: Element; top: number };
 const landing = new Map<string, Landing>();
 
 const topInSection = (el: Element) =>
