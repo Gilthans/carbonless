@@ -1684,7 +1684,9 @@ export class AgentHost {
 			);
 		}
 		const address: CodeAddress = {
-			...pr,
+			owner: pr.owner,
+			repo: pr.repo,
+			number: pr.number,
 			commit: c.head,
 			path,
 			start,

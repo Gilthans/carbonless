@@ -228,8 +228,9 @@ test("a link to another PR's code opens a new tab on the lines and commit the ag
 	await expect(tab.getByTestId("ps-dot-head")).toBeVisible();
 	await expect(tab.getByTestId("ps-upto")).toHaveCount(0);
 	await expectNoPageOverflow(tab);
-	// The review stays where it was.
+	// The review stays where it was, the answer with it.
 	expect(page.url()).toBe(here);
+	await expect(shown).toBeVisible();
 });
 
 test("a force-push that drops the commit doesn't move the link; removed lines open where they were", async ({
@@ -383,7 +384,6 @@ test("a link to this PR opens here, in the since view the agent read; Back retur
 	);
 	await page.goBack();
 	await expect(page).not.toHaveURL(/\/files/);
-	await page.goto(reviewPage(s.url, "/files"));
 });
 
 test("a commit GitHub no longer has is said to be gone, never replaced by the code now", async ({
@@ -492,6 +492,7 @@ test("an address that isn't one is muted words; a suggested comment holds GitHub
 	};
 	// A definition the reviewer wrote: no tool checked its links.
 	await post("/glossary", {
+		clientId: "e2e-retry",
 		term: "retry",
 		synonyms: [],
 		definition: "See [token.ts](crb:code/x) for it.",
@@ -520,7 +521,7 @@ test("an address that isn't one is muted words; a suggested comment holds GitHub
 		replyTo: q.replyTo,
 		text: `\`\`\`comment\nUse ${String(link)}.\n\`\`\``,
 	});
-	await page.goto(reviewPage(s.url, "/files", `path=${CLIENT}&line=20`));
+	await page.goto(reviewPage(s.url, "files", `path=${CLIENT}&line=20`));
 	const box = page.getByTestId("agent-comment");
 	await expect(box).toBeVisible();
 	await box.getByRole("button", { name: "Write" }).click();

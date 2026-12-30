@@ -137,7 +137,7 @@ describe("landingOn (CAR-267)", () => {
 	});
 
 	it("keeps a removed line that counts on the merge base shown", () => {
-		expect(landingOn(link, B)).toEqual({ path: "a.ts", line: 3, side: "LEFT" });
+		expect(landingOn(link, B)).toEqual(link);
 	});
 
 	it("one that counts on another merge base, or when it is unknown, is moved", () => {
@@ -215,6 +215,18 @@ describe("threadTarget", () => {
 describe("landingFile", () => {
 	const file = (index: number, path: string, oldPath?: string) =>
 		({ index, path, ...(oldPath ? { oldPath } : {}) }) as FileView;
+	it("a code link's old side finds the renamed file before the one that took its name (CAR-267)", () => {
+		const files = [
+			{ index: 0, path: "a.ts" },
+			{ index: 1, path: "b.ts", oldPath: "a.ts" },
+		] as FileView[];
+		const left = { path: "a.ts", side: "LEFT" as const };
+		expect(landingFile(files, left)?.index).toBe(0);
+		expect(landingFile(files, { ...left, base: "b".repeat(40) })?.index).toBe(
+			1,
+		);
+	});
+
 	it("finds the file by path, else by its old path", () => {
 		const files = [file(0, "a.ts"), file(1, "new.ts", "old.ts")];
 		expect(landingFile(files, { path: "a.ts" })?.index).toBe(0);

@@ -128,10 +128,10 @@ export function landingOn(
 	search: FilesSearch,
 	mergeBase: string | undefined,
 ): FilesSearch {
-	const { base, ...rest } = search;
+	const { base } = search;
 	return base === undefined || base === mergeBase
-		? rest
-		: { ...rest, moved: true, commit: base };
+		? search
+		: { ...search, moved: true, commit: base };
 }
 
 type Thread = ReviewThread;
@@ -174,12 +174,21 @@ export function threadTarget(
 	};
 }
 
-/** The file a landing names: by path, or by its old path for the old side. */
+/**
+ * The file a landing names: by path, or by its old path for the old side.
+ * A code link's LEFT path (`base`) is the old file's: a renamed one is
+ * found by it before a new file that took its name.
+ */
 export function landingFile(
 	files: FileView[],
 	search: FilesSearch,
 ): FileView | undefined {
+	const renamed =
+		search.base === undefined
+			? undefined
+			: files.find((f) => f.oldPath === search.path);
 	return (
+		renamed ??
 		files.find((f) => f.path === search.path) ??
 		files.find((f) => f.oldPath === search.path)
 	);

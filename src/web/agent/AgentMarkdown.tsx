@@ -157,7 +157,8 @@ function useCodeLinks(
 		}
 		const onClick = (e: MouseEvent) => {
 			const link = (e.target as Element | null)?.closest<HTMLElement>("a");
-			if (!link || link.dataset.testid !== "agent-code-link") return;
+			// Those made above; a CodeLink follows itself.
+			if (!link?.dataset.search) return;
 			if (e.button !== 0) return;
 			if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 			e.preventDefault();

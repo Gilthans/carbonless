@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import {
 	cleanup,
+	createEvent,
 	fireEvent,
 	render,
 	screen,
@@ -158,6 +159,10 @@ describe.each(PLACES)("a code link in %s", (_, draw) => {
 			line: "3",
 			side: "RIGHT",
 		});
+		// The click is the browser's: nothing here holds it back.
+		const click = createEvent.click(a, { button: 0 });
+		fireEvent(a, click);
+		expect(click.defaultPrevented).toBe(false);
 		// The last word holds the icon: they never part.
 		const kept = a.querySelector(".whitespace-nowrap");
 		expect(kept?.textContent).toBe("side");
