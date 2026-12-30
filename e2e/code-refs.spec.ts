@@ -521,7 +521,14 @@ test("an address that isn't one is muted words; a suggested comment holds GitHub
 		replyTo: q.replyTo,
 		text: `\`\`\`comment\nUse ${String(link)}.\n\`\`\``,
 	});
-	await page.goto(reviewPage(s.url, "files", `path=${CLIENT}&line=20`));
+	// The conversation's own link: its card opens on arrival.
+	await page.goto(
+		reviewPage(
+			s.url,
+			"files",
+			`path=${CLIENT}&line=20&conversation=${String(q.thread)}`,
+		),
+	);
 	const box = page.getByTestId("agent-comment");
 	await expect(box).toBeVisible();
 	await box.getByRole("button", { name: "Write" }).click();

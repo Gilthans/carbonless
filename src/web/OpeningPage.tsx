@@ -97,7 +97,11 @@ export function OpeningPage() {
 	const { owner, repo, number } = useParams({
 		from: "/pr/$owner/$repo/$number",
 	});
-	const { head, ...code } = useSearch({ from: "/pr/$owner/$repo/$number" });
+	// Read again: the router keeps the address's raw keys beside the ones
+	// validateSearch took, and an odd one must not reach the review.
+	const { head, ...code } = parseOpeningSearch(
+		useSearch({ from: "/pr/$owner/$repo/$number" }) as Record<string, unknown>,
+	);
 	const navigate = useNavigate();
 	const refused = notFoundReason();
 	const pr = `${owner}/${repo}#${number}`;

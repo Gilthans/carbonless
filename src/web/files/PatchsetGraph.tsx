@@ -924,7 +924,11 @@ export function PatchsetGraph(props: {
 						: (answers[at]?.data ?? { pending: true }),
 			commits:
 				to.kind === "head" && session.head
-					? session.head.commits
+					? // Counted over the reviewer's newest dot, never over an older
+						// commit viewed (CAR-267): no count then, not a wrong one.
+						from.kind === "snapshot" && from.oid !== session.snapshotHead
+						? null
+						: session.head.commits
 					: typeof count === "number"
 						? count
 						: null,

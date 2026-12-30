@@ -177,6 +177,10 @@ describe("an older commit viewed (a code link's, CAR-267)", () => {
 		expect(head?.oid).toBe(oid("a"));
 		renderGraph(s, { viewing: at("9"), base: { kind: "branch" } });
 		expect(screen.getByTestId("ps-dot-head")).toBeInTheDocument();
+		// The session's count is over its own snapshot: none is shown here.
+		expect(screen.getByTestId("ps-conn-head")).toHaveAccessibleName(
+			`${oid("9").slice(0, 7)} to head`,
+		);
 		expect(screen.queryByTestId("ps-upto")).toBeNull();
 	});
 
