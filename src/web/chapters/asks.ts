@@ -9,6 +9,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type { AgentStatus } from "../../shared/agent";
+import { PLACE_ASK, SPLIT_ASK } from "../../shared/quickQuestions";
 import { openForStatus } from "../agent/AgentChip";
 import { agentStatusQuery } from "../agent/api";
 import { markChaptersAsk } from "../agent/chaptersAsk";
@@ -22,8 +23,8 @@ import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
 import { overviewQuery } from "../api";
 
-/** Overview's ask with no split. */
-export const splitAsk = (): string => "Split this PR into chapters.";
+/** Overview's ask with no split (also a First review one-tap question). */
+export const splitAsk = (): string => SPLIT_ASK;
 
 /** "Split again": what a new split replaces, the reviewer's corrections counted. */
 export const splitAgainAsk = (corrections: number): string => {
@@ -35,8 +36,8 @@ export const splitAgainAsk = (corrections: number): string => {
 	return `Split this PR into chapters again. This replaces the split${mine}.`;
 };
 
-/** Unplaced's ask. */
-export const placeAsk = (): string => "Place the unplaced lines into chapters.";
+/** Unplaced's ask (also a Re-review one-tap question). */
+export const placeAsk = (): string => PLACE_ASK;
 
 /**
  * Opens the review conversation with `text` added to what the reviewer

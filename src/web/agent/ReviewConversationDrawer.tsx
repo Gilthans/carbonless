@@ -15,6 +15,7 @@ import {
 	useState,
 } from "react";
 import { type AgentThread, MAX_AGENT_TEXT } from "../../shared/agent";
+import { CHAPTERS_ASKS } from "../../shared/quickQuestions";
 import { sessionQuery } from "../api";
 import {
 	DRAWER_WIDTH,
@@ -34,6 +35,7 @@ import { agentStatusQuery, postAgentCancel, useAgentOn } from "./api";
 import {
 	chaptersAskPage,
 	dropChaptersAsk,
+	markChaptersAsk,
 	takeChaptersAsk,
 } from "./chaptersAsk";
 import {
@@ -421,6 +423,12 @@ function Composer(props: {
 	}, [text, caretRequests]);
 	const pick = (question: string) => {
 		caretToEnd.current = true;
+		// A tapped chapters ask is its button's (CAR-540): on a page that
+		// makes asks, its send starts that page's head's patch set.
+		const page = chaptersAskPage();
+		if (page && CHAPTERS_ASKS.includes(question)) {
+			markChaptersAsk(question, page);
+		}
 		setText(withQuestion(text, question));
 	};
 	const send = () => {

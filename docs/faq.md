@@ -607,11 +607,39 @@ ignored.
 
 A split names the lines each chapter holds; every changed line no
 chapter holds is on **Unplaced**, so nothing is left out of the review.
-After a push, the new lines the split can't place for sure wait there
-(a new file, a new function at a chapter's edge) until the agent places
-them. In the since view a change the push took back goes with the
-chapter it had in the earlier patch set; when no chapter held it there,
-it is on Unplaced too.
+After a push nothing is guessed: a new line joins a chapter only when it
+sits between two lines the push left alone that are both in that chapter
+(and never a chapter in the closed view). The rest (a new file, a new
+function at a chapter's edge) waits on Unplaced. In the since view a
+change the push took back goes with the chapter it had in the earlier
+patch set; when no chapter held it there, it is on Unplaced too.
+
+**Place them**, on Unplaced, puts an ask in the review conversation's
+box for your agent to place those lines; you send it (crb's default
+Re-review one-tap questions have it too, as First review's have "Split
+this PR into chapters."). While the agent works on the split, Unplaced
+holds the lines it hasn't reached yet. You can also move a file
+there yourself (below). **All** always shows every changed line,
+whichever chapter holds it.
+
+## How do I make the agent split the PR my way?
+
+When you ask for chapters, your agent first reads crb's splitting
+guide: what goes first, where tests go, how large a chapter is. To use
+your own, save it as `chapters-guide.md` in crb's config folder
+(`$XDG_CONFIG_HOME/carbonless/`, `~/.config/carbonless/` by default).
+crb then hands the agent your file in place of its own, reading it
+each time, so an edit applies at once. To fork the default, start from
+`src/server/chapters/guide.md` in carbonless's repository (or ask your
+agent for the text its `chapters_guide` tool returns) and change it. A
+file over 64 KiB, empty, not UTF-8 text or unreadable isn't used: the
+agent gets crb's guide with a note saying why. The guide holds judgment
+only; how a split is stored stays in crb's tool descriptions.
+
+For one split, say it in the ask ("migrations first"). For a splitting
+skill of your agent's own, put `/your-skill` in a one-tap list on Global
+settings ("Where are my one-tap questions kept?"): a tap puts the call in
+the box, and your agent runs the skill, which can use the same tools.
 
 ## How do I move a file to another chapter, or remove a split?
 
