@@ -512,8 +512,7 @@ export const isLegacyMark = (e: CrbEvent): boolean => LEGACY_MARKS.has(e.type);
 
 /** A patch set's snapshot by its id, for reading old-format marks. */
 export type SnapshotLookup =
-	| ReadonlyMap<string, Snapshot>
-	| ((revision: string) => Snapshot | undefined);
+	ReadonlyMap<string, Snapshot> | ((revision: string) => Snapshot | undefined);
 
 /** One reviewer's progress: patch sets, and each one's marks by line. */
 export interface ProgressState {

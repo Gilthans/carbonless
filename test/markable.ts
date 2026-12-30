@@ -24,11 +24,7 @@
  * "partly-crossed": partly crossed off (its box crosses off the rest).
  */
 export type UnitState =
-	| "reviewed"
-	| "crossed-off"
-	| "mixed"
-	| "partly-crossed"
-	| "unreviewed";
+	"reviewed" | "crossed-off" | "mixed" | "partly-crossed" | "unreviewed";
 
 export interface UnitReport {
 	/** Its place among the units, top down. */

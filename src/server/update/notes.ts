@@ -260,8 +260,7 @@ export function prepareOwnNotes(
 
 /** A load's outcome: the notes, or why they didn't come. */
 export type NotesResult =
-	| { ok: true; notes: ParsedNotes }
-	| { ok: false; reason: string };
+	{ ok: true; notes: ParsedNotes } | { ok: false; reason: string };
 
 /**
  * The offered version's notes, kept in memory (a version's manifest never
