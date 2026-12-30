@@ -432,16 +432,26 @@ their way (non-GET `/api/` requests) get up to 10 s to land
 never for an `expectCrbLeak` canary), so a save the test ended on doesn't
 read as a leak; any still open are named in a leak's failure. Then
 `teardown.crb_reset`: pages go blank,
-the server is reset (below), its clones deleted, and these checks run. Any
-that fires fails the test, and the server is replaced:
+the server's door closes and it is reset (below), its clones deleted, and
+these checks run. Any that fires fails the test, and the server is replaced:
 
 - `the reset left these running: …`: an open, gh or git call outlived the
   test (often a `hold` never released, or an open GitHub still holds);
 - `the fake gh still runs N call(s)`: the same, seen from the fake gh;
 - `sessions open after the reset`: the reset missed one;
+- `a request after the test's end, its client still waiting: …`: something
+  the test left running still asks the server (a page that wouldn't go
+  blank, a loop). Until the next test starts, the closed door (`TestDoor`,
+  `src/server/testHooks.ts`) serves only the test hooks. A page's request
+  sent just before it went blank may be read only after the reset; its
+  client has hung up, so it is refused and no leak (CAR-622: it used to
+  reopen the review). The limit: a client that gives up within 2 s (a fetch
+  with a short timeout) looks the same, and is refused but never reported.
+  One caught between two requests when the test's checks run is reported at
+  the worker's teardown, as a stray is (below);
 - `stray gh call: …`, one per call: a gh call for a finished test's repo
-  (a late read of an earlier test), named in the line. A stray that lands
-  between tests, or after a worker's last, fails the run at the worker's
+  (a late read of an earlier test), named in the line. A stray (or such a
+  request) that lands between tests, or after a worker's last, fails the run at the worker's
   teardown instead of an innocent test: it shows as a worker-teardown
   error, possibly minutes after its cause, tagged with the test that began
   next;
@@ -449,8 +459,8 @@ that fires fails the test, and the server is replaced:
 - `the shared crb serve died`: its last output follows;
 - `could not delete the clones`: something still writes in them.
 
-`e2e/fixtures.spec.ts` has canaries for a held open, a stray, a config
-write, a server's death, and an undeclared leak failing its test
+`e2e/fixtures.spec.ts` has canaries for a held open, a stray, a client
+still asking, a config write, a server's death, and an undeclared leak failing its test
 (`expectCrbLeak` declares the leak a canary expects; only that spec may
 use it).
 
