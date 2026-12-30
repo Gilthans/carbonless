@@ -2179,6 +2179,16 @@ export async function buildApp(
 				if (headless) return headless;
 				return (await opening.session).triage?.read() ?? NO_TRIAGE;
 			});
+			// The tab alone, from the ref: the review's head doesn't change it, so
+			// a reopening review's address goes on at once, whatever its triage
+			// waits for.
+			review.get("/triage/landing", REOPEN_READ, async (request) => {
+				const opening = reopenings.get(request);
+				const landing = opening
+					? await opening.reads.landing()
+					: await sessionOf(request).triage?.landing();
+				return { landing: landing ?? NO_TRIAGE.landing };
+			});
 			// The reviewer's edits and decisions: each answers the new triage.
 			review.post("/triage/edit", async (request) => {
 				const body = await parseTriageEdit(request.body);

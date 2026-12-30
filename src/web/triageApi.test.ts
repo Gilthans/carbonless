@@ -5,7 +5,7 @@ import {
 	ApiError,
 	decideTriage,
 	editTriage,
-	keptLandingQuery,
+	landingQuery,
 	recordPath,
 	triageQuery,
 } from "./api";
@@ -81,12 +81,12 @@ describe("recordPath", () => {
 		const client = newQueryClient();
 		await recordPath(client, { head: HEAD, path: "quick" });
 		expect(client.getQueryData(triageQuery.queryKey)).toBeUndefined();
-		expect(client.getQueryData(keptLandingQuery.queryKey)).toBe("files");
+		expect(client.getQueryData(landingQuery.queryKey)).toBe("files");
 		expect(await client.fetchQuery(triageQuery)).toEqual(NEW);
 		expect(sent.map((r) => r.method)).toEqual(["POST", "GET"]);
 		// Read since: the next path is kept there, and nothing apart from it.
 		await recordPath(client, { head: HEAD, path: "send-back" });
-		expect(client.getQueryData(keptLandingQuery.queryKey)).toBeUndefined();
+		expect(client.getQueryData(landingQuery.queryKey)).toBeUndefined();
 		expect(client.getQueryData(triageQuery.queryKey)?.landing).toBe("overview");
 	});
 
@@ -104,7 +104,25 @@ describe("recordPath", () => {
 		answer(Response.json(NEW));
 		await read;
 		expect(client.getQueryData(triageQuery.queryKey)).toBeUndefined();
-		expect(client.getQueryData(keptLandingQuery.queryKey)).toBe("files");
+		expect(client.getQueryData(landingQuery.queryKey)).toBe("files");
+	});
+
+	it("the ref's landing still being read never replaces the path chosen since", async () => {
+		let answer: (r: Response) => void = () => {};
+		serve({
+			get: () =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		});
+		const client = newQueryClient();
+		const read = client.fetchQuery(landingQuery).catch(() => {});
+		await recordPath(client, { head: HEAD, path: "quick" });
+		answer(Response.json({ landing: "overview" }));
+		await read;
+		expect(client.getQueryData(landingQuery.queryKey)).toBe("files");
+		// Known: a page that lands now asks nothing.
+		expect(await client.fetchQuery(landingQuery)).toBe("files");
 	});
 
 	it("a refused write rejects and leaves what was read", async () => {
@@ -159,7 +177,7 @@ describe("editTriage and decideTriage", () => {
 	it("post the body and keep the answer, whole", async () => {
 		const out = byHand();
 		const client = newQueryClient();
-		client.setQueryData(keptLandingQuery.queryKey, "files");
+		client.setQueryData(landingQuery.queryKey, "files");
 		const editing = editTriage(client, edit);
 		await vi.waitFor(() => expect(out).toHaveLength(1));
 		expect(out[0]).toMatchObject({
@@ -172,7 +190,7 @@ describe("editTriage and decideTriage", () => {
 		out[0]?.answer(Response.json(written(1)));
 		expect(await editing).toEqual(written(1));
 		expect(cached(client)).toEqual(written(1));
-		expect(client.getQueryData(keptLandingQuery.queryKey)).toBeUndefined();
+		expect(client.getQueryData(landingQuery.queryKey)).toBeUndefined();
 		const decision = {
 			head: HEAD,
 			analysis: "a",

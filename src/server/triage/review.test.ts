@@ -71,7 +71,7 @@ beforeEach(() => {
 	store = new TriageStore(refs, REVIEW, "dan");
 	head = HEAD;
 	context = {};
-	run = async () => ({ thread: null, connected: false });
+	run = async () => ({ thread: conversation(), connected: false });
 	triage = make();
 });
 afterEach(() => cleanup());
@@ -92,6 +92,30 @@ const input = (extra: Partial<SetTriageInput> = {}): SetTriageInput => ({
 	asks: [{ text: "Please add a test" }],
 	recommendation: { path: "prepare", reason: "It is large" },
 	...extra,
+});
+/** The review conversation: the request's question, and its answers. */
+const conversation = (...answers: Partial<AgentMessage>[]): AgentThread => ({
+	id: THREAD,
+	anchor: { subject: "review" },
+	openedBy: "human",
+	at: "",
+	resolved: false,
+	waiting: answers.length === 0,
+	unread: false,
+	messages: [
+		{ id: ASKED, by: "human", at: "", text: "Triage" },
+		...answers.map(
+			(a, i): AgentMessage => ({
+				id: itemId(92 + i),
+				by: "ai",
+				at: "",
+				text: "",
+				stop: "end_turn",
+				replyTo: ASKED,
+				...a,
+			}),
+		),
+	],
 });
 /** Stores an analysis; fails the test when it is refused. */
 const stored = async (extra: Partial<SetTriageInput> = {}) => {
@@ -272,6 +296,45 @@ describe("ReviewTriage.set", () => {
 			{ item: "value 1", why: "a title of 121 characters: at most 120" },
 		]);
 		expect(fileSize).not.toHaveBeenCalled();
+	});
+
+	it("after a passed limit nothing else is looked at, and an id is never echoed whole", async () => {
+		const id = `\u202e${"x".repeat(5000)}\u202e`;
+		const target: Target = { kind: "ask", id: itemId(7) };
+		const suggestions = [{ target, field: "text" as const, why: "Because" }];
+		const check = await triage.set(
+			input({
+				value: [item("A", { id })],
+				asks: [{ id: itemId(6), text: "What" }],
+				suggestions,
+			}),
+			AGENT,
+		);
+		expect(check).toMatchObject({ needReason: [], leftOut: [] });
+		expect(check.refused).toEqual([
+			{ item: "value 1", why: expect.stringMatching(/not a lowercase ULID/) },
+		]);
+		expect(check.refused[0]?.why.length).toBeLessThan(120);
+		expect(check.refused[0]?.why).not.toContain("\u202e");
+	});
+
+	it("an id it names is quoted", async () => {
+		const target: Target = { kind: "ask", id: itemId(7) };
+		const check = await triage.set(
+			input({
+				asks: [{ id: itemId(6), text: "What" }],
+				suggestions: [{ target, field: "text", why: "Because" }],
+				previousAsks: [
+					{ ask: itemId(8), status: "open", why: "", sources: [] },
+				],
+			}),
+			AGENT,
+		);
+		expect(check.refused.map((r) => r.why)).toEqual([
+			expect.stringContaining(`"${itemId(6)}"`),
+			expect.stringContaining(`"${itemId(7)}"`),
+			expect.stringContaining(`"${itemId(8)}"`),
+		]);
 	});
 
 	it("refuses a mark's key and an analysis over the byte cap, dry too", async () => {
@@ -832,30 +895,6 @@ describe("ReviewTriage.decide", () => {
 describe("ReviewTriage.request and the run", () => {
 	const request = (by: "human" | "auto" = "human") =>
 		triage.request({ head, thread: THREAD, message: ASKED, by });
-	const conversation = (...answers: Partial<AgentMessage>[]): AgentThread => ({
-		id: THREAD,
-		anchor: { subject: "review" },
-		openedBy: "human",
-		at: "",
-		resolved: false,
-		waiting: answers.length === 0,
-		unread: false,
-		messages: [
-			{ id: ASKED, by: "human", at: "", text: "Triage" },
-			...answers.map(
-				(a, i): AgentMessage => ({
-					id: itemId(92 + i),
-					by: "ai",
-					at: "",
-					text: "",
-					stop: "end_turn",
-					replyTo: ASKED,
-					...a,
-				}),
-			),
-		],
-	});
-
 	it("stores who asked, once for a question", async () => {
 		await request("auto");
 		expect(await events()).toMatchObject([
@@ -867,12 +906,16 @@ describe("ReviewTriage.request and the run", () => {
 	});
 
 	it("the run is of the request's question, and only read when one is out", async () => {
-		run = vi.fn(async () => ({ thread: conversation(), connected: true }));
+		const facts = vi.fn(async () => ({
+			thread: conversation(),
+			connected: true,
+		}));
+		run = facts;
 		expect((await triage.read()).run).toBeNull();
-		expect(run).not.toHaveBeenCalled();
+		expect(facts).not.toHaveBeenCalled();
 		await request();
 		expect((await triage.read()).run).toEqual({ state: "running" });
-		expect(run).toHaveBeenCalledWith(ASKED);
+		expect(facts).toHaveBeenLastCalledWith(ASKED);
 		await stored();
 		expect((await triage.read()).run).toBeNull();
 	});
@@ -896,6 +939,22 @@ describe("ReviewTriage.request and the run", () => {
 		run = async () => ({ thread: conversation({}), connected: true });
 		await request();
 		expect((await triage.read()).run).toBeNull();
+	});
+
+	it("a request is recorded only once its question is stored: none ever reads as gone before it is there", async () => {
+		run = async () => ({ thread: null, connected: true });
+		expect((await refusal(request())).message).toMatch(/isn't stored/);
+		expect(await triage.revision()).toBe("");
+	});
+
+	it("a conversation that is gone since is unfinished; one git can't read fails the read, never taken for gone", async () => {
+		await request();
+		run = async () => ({ thread: null, connected: true });
+		expect((await triage.read()).run).toEqual({ state: "unfinished" });
+		run = async () => {
+			throw new Error("git failed");
+		};
+		await expect(triage.read()).rejects.toThrow("git failed");
 	});
 
 	it("a turn over with nothing stored is unfinished", async () => {

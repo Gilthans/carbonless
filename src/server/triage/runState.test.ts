@@ -104,12 +104,14 @@ describe("runState", () => {
 		expect(runState(request, t, true, undefined)).toEqual({ state: "running" });
 	});
 
-	it("the thread, or its question, is gone: waiting", () => {
-		expect(runState(request, null, true, undefined)).toEqual({
-			state: "waiting",
-		});
-		expect(runState(request, thread(asked(5)), true, undefined)).toEqual({
-			state: "waiting",
-		});
+	it("the thread, or its question, is gone: unfinished, whatever agent there is", () => {
+		// Nothing will ever answer it: a way on, never an endless wait.
+		for (const connected of [true, false]) {
+			for (const t of [null, thread(asked(5))]) {
+				expect(runState(request, t, connected, THREAD)).toEqual({
+					state: "unfinished",
+				});
+			}
+		}
 	});
 });

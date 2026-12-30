@@ -11,6 +11,7 @@ import type { AgentIdentity } from "../../shared/agent.js";
 import type {
 	DecideInput,
 	EditInput,
+	Landing,
 	Path,
 	TriageRun,
 	TriageView,
@@ -95,6 +96,11 @@ export class ReviewTriage {
 		return this.source.store.revision();
 	}
 
+	/** The tab the review opens on, whatever its head is. */
+	async landing(): Promise<Landing> {
+		return foldTriage(await this.source.store.events()).landing;
+	}
+
 	/** The triage of the review's head. Never writes. */
 	async read(): Promise<TriageView> {
 		const { store, pinned, patchset } = this.source;
@@ -170,7 +176,10 @@ export class ReviewTriage {
 				"ai",
 				stampAfter(events),
 			);
-			const found = checkOn(draft, event, events, fold, refused);
+			// Past a limit its parts can't be trusted to be looked up.
+			const found = limit
+				? { refused, needReason: [], leftOut: [] }
+				: checkOn(draft, event, events, fold, refused);
 			check = { stored: false, ...found, unsourced };
 			if (check.refused.length > 0 || check.needReason.length > 0) return null;
 			if (input.dryRun) return null;
@@ -217,15 +226,19 @@ export class ReviewTriage {
 	/**
 	 * Records that an analysis of `head` was asked for: `message` is the
 	 * question, in the review conversation `thread`; `auto`, the setting
-	 * asked. Once per question.
+	 * asked. Once per question, and only once that question is stored: one
+	 * whose question isn't there reads as gone (runState).
 	 */
-	request(input: {
+	async request(input: {
 		head: string;
 		thread: string;
 		message: string;
 		by: "human" | "auto";
 	}): Promise<void> {
 		const { head, thread, message, by } = input;
+		if (!(await this.source.run(message)).thread) {
+			throw new Error(`The question ${message} isn't stored: ask it first`);
+		}
 		return this.#write("crb: triage requested", head, ({ events, slug }) =>
 			events.some((e) => e.type === "triage-requested" && e.message === message)
 				? null

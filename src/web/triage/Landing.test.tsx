@@ -8,7 +8,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import { emptyTriage, type TriageView } from "../../shared/triage";
+import { emptyTriage, type Landing } from "../../shared/triage";
 import { recordPath, triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
@@ -23,21 +23,28 @@ vi.mock("../files/FilesPage", () => ({ FilesPage: () => <p>The files</p> }));
 const REVIEW = "01testreview0000000000000a";
 const CONVERSATION = "01testconversat0n000000000";
 
-const view = (landing: TriageView["landing"]) => emptyTriage(landing);
+const view = (landing: Landing) => emptyTriage(landing);
+/** The landing's own read, from the ref alone. */
+const says = (landing: Landing) => ({ landing });
 
-/** The app at `/r/<id><search>`, its triage read answered by `triage`. */
+/**
+ * The app at `/r/<id><search>`, its landing's read answered by `landing`.
+ * The triage's own read is never answered, as while the review opens.
+ */
 function land(
-	triage: () => Promise<Response>,
+	landing: () => Promise<Response>,
 	search = "",
 	client = newQueryClient(),
 ) {
-	const asked = vi.fn(triage);
+	const asked = vi.fn(landing);
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: RequestInfo | URL) =>
-			String(input).endsWith("/triage")
+			String(input).endsWith("/triage/landing")
 				? asked()
-				: new Response("{}", { status: 502 }),
+				: String(input).endsWith("/triage")
+					? heldJson().response
+					: new Response("{}", { status: 502 }),
 		),
 	);
 	vi.stubGlobal("scrollTo", vi.fn());
@@ -59,7 +66,7 @@ afterEach(() => {
 describe("Landing", () => {
 	it("a thread link goes to details with its params, replacing the entry, and never asks where to land", async () => {
 		const { router, asked } = land(
-			async () => Response.json(view("files")),
+			async () => Response.json(says("files")),
 			`?thread=T&conversation=${CONVERSATION}`,
 		);
 		expect(await screen.findByText("The details")).toBeInTheDocument();
@@ -77,9 +84,9 @@ describe("Landing", () => {
 		["files", "The files"],
 		["details", "The details"],
 	] as const)(
-		"lands where the triage read says: %s",
+		"lands where the ref says, the triage still being read: %s",
 		async (landing, shown) => {
-			const { router } = land(async () => Response.json(view(landing)));
+			const { router } = land(async () => Response.json(says(landing)));
 			expect(await screen.findByText(shown)).toBeInTheDocument();
 			expect(router.state.location.pathname).toBe(`/r/${REVIEW}/${landing}`);
 			expect(router.history.length).toBe(1);
@@ -87,8 +94,8 @@ describe("Landing", () => {
 	);
 
 	it("while the read is out: the page spinner, aria-busy", async () => {
-		const triage = heldJson();
-		const { router } = land(() => triage.response);
+		const landing = heldJson();
+		const { router } = land(() => landing.response);
 		const spinner = () =>
 			screen.queryByRole("status", { name: "Loading the page" });
 		await expectLoadingThen({
@@ -96,7 +103,7 @@ describe("Landing", () => {
 			release: () => {
 				expect(spinner()?.closest("[aria-busy=true]")).not.toBeNull();
 				expect(router.state.location.pathname).toBe(`/r/${REVIEW}`);
-				triage.release(view("files"));
+				landing.release(says("files"));
 			},
 			result: () => screen.queryByText("The files"),
 		});

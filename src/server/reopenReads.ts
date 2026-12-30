@@ -1,6 +1,6 @@
 import type { AgentStatus } from "../shared/agent.js";
 import type { MergeFacts, MergePrefs } from "../shared/merge.js";
-import type { TriageView } from "../shared/triage.js";
+import type { Landing, TriageView } from "../shared/triage.js";
 import type { VerdictFacts } from "../shared/types.js";
 import { restingAgentStatus } from "./agent/restingStatus.js";
 import {
@@ -15,7 +15,7 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
-import { headlessView } from "./triage/fold.js";
+import { foldTriage, headlessView } from "./triage/fold.js";
 import { TriageStore } from "./triage/store.js";
 import { mapVerdict, ruleOf } from "./verdict.js";
 
@@ -186,14 +186,21 @@ export class ReopenReads {
 	 */
 	async triage(): Promise<TriageView | null> {
 		return this.#track(async () => {
-			const viewer = await this.viewer;
-			const { tip, events } = await new TriageStore(
-				new RefStore(this.repo),
-				this.reviewId,
-				viewer,
-			).read();
+			const { tip, events } = await this.#triageRef();
 			return headlessView(tip, events);
 		});
+	}
+
+	/** The tab the review opens on (GET /triage/landing), from its triage ref: never waits for the open. */
+	async landing(): Promise<Landing> {
+		return this.#track(
+			async () => foldTriage((await this.#triageRef()).events).landing,
+		);
+	}
+
+	async #triageRef() {
+		const refs = new RefStore(this.repo);
+		return new TriageStore(refs, this.reviewId, await this.viewer).read();
 	}
 
 	/**

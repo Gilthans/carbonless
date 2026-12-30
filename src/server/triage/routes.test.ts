@@ -281,8 +281,23 @@ describe("triage routes", () => {
 		expect(await triage()).toMatchObject({ landing: "files" });
 	});
 
-	it("a reopening review with an analysis waits for its open: only the head tells whether it is older", async () => {
+	it("GET /triage/landing says the tab alone, as the triage does", async () => {
+		const landing = async (of = id) => {
+			const res = await call("GET", "/triage/landing", undefined, of);
+			expect(res.statusCode, res.body).toBe(200);
+			return res.json();
+		};
+		expect(await landing()).toEqual({ landing: "overview" });
+		expect((await choose("quick")).statusCode).toBe(204);
+		expect(await landing()).toEqual({ landing: "files" });
+		// None here: Details, as the triage says.
+		const other = await reads({ pr: pr.arg, viewer: "someone-else" });
+		expect(await landing(other)).toEqual({ landing: "details" });
+	});
+
+	it("a reopening review with an analysis: its landing answers at once, the analysis waits for the open (only the head tells whether it is older)", async () => {
 		expect((await analyze()).stored).toBe(true);
+		expect((await choose("quick")).statusCode).toBe(204);
 		await registry.reset();
 		const next = pr.moveHead({ "new.txt": "newer\n" });
 		pr.scenario({
@@ -297,6 +312,8 @@ describe("triage routes", () => {
 			return view;
 		});
 		try {
+			const res = await call("GET", "/triage/landing");
+			expect(res.json()).toEqual({ landing: "files" });
 			await vi.waitFor(() => expect(pr.ghLog()).toMatch(/pr view/));
 			expect(answered).toBe(false);
 		} finally {

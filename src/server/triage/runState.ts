@@ -29,15 +29,16 @@ export function runState(
 	answering: string | undefined,
 ): TriageRun | null {
 	if (!request) return null;
-	const ended = thread && answerTo(thread.messages, request.message);
+	// The conversation or its question gone: nothing will ever answer it. It
+	// was there when the request was recorded (ReviewTriage.request).
+	if (!thread?.messages.some((m) => m.id === request.message)) {
+		return { state: "unfinished" };
+	}
+	const ended = answerTo(thread.messages, request.message);
 	if (ended) {
 		return ended.stop === "error"
 			? { state: "failed", error: ended.error || NO_REASON }
 			: { state: "unfinished" };
-	}
-	// The conversation or its question gone: no turn will ever answer it.
-	if (!thread?.messages.some((m) => m.id === request.message)) {
-		return { state: "waiting" };
 	}
 	const held = connected || answering === thread.id;
 	return { state: held ? "running" : "waiting" };
@@ -54,7 +55,6 @@ function answerTo(
 	id: string,
 ): AgentMessage | undefined {
 	const at = messages.findIndex((m) => m.id === id);
-	if (at < 0) return undefined;
 	return messages.find((m, i) => {
 		if (m.by !== "ai" || m.origin || i < at) return false;
 		const upTo = messages.findIndex((x) => x.id === m.replyTo);

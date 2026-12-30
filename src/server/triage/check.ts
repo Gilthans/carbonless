@@ -7,7 +7,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { monotonicFactory } from "ulid";
-import { cleanDefinition, cleanName } from "../../shared/text.js";
+import { cleanDefinition, cleanName, quoted } from "../../shared/text.js";
 import type {
 	Analysis,
 	Ask,
@@ -178,8 +178,9 @@ export function sourcedItems({ value, safety, previousAsks }: Analysis) {
 
 /**
  * The check of `event`, the draft's, as the next one after `events`, whose
- * fold is `fold`. `before`: what its limits and its sources were refused
- * for; the analysis as a whole is looked at only when nothing in it was.
+ * fold is `fold`, its limits all kept. `before`: what its sources were
+ * refused for; the analysis as a whole is looked at only when nothing in
+ * it was.
  */
 export function checkOn(
 	{ analysis, minted }: Draft,
@@ -223,12 +224,12 @@ function idRefusals(
 		items.flatMap(({ id }, i) => {
 			if (minted.has(id) || mine.has(id)) return [];
 			const is = known.own.has(id)
-				? `the id ${id} is the reviewer's own ask's, which stays on the page by itself`
+				? `the id ${quoted(id)} is the reviewer's own ask's, which stays on the page by itself`
 				: known.asks.has(id)
-					? `the id ${id} is an ask's`
+					? `the id ${quoted(id)} is an ask's`
 					: known.evidence.has(id)
-						? `the id ${id} is an evidence item's`
-						: `no earlier analysis has the id ${id}`;
+						? `the id ${quoted(id)} is an evidence item's`
+						: `no earlier analysis has the id ${quoted(id)}`;
 			const why = `${is}: leave the id out for a new item`;
 			return [{ item: `${what} ${i + 1}`, why }];
 		});
@@ -243,7 +244,7 @@ function idRefusals(
 const suggestionRefusals = (analysis: Analysis): TriageCheck["refused"] =>
 	(analysis.suggestions ?? []).flatMap(({ target }, i) => {
 		if (saidOf(analysis, target)) return [];
-		const id = "id" in target ? ` ${target.id}` : "";
+		const id = "id" in target ? ` ${quoted(target.id)}` : "";
 		return [
 			{
 				item: `suggestion ${i + 1}`,
@@ -266,7 +267,7 @@ function previousAskRefusals(
 			: [
 					{
 						item: `previous ask ${i + 1}`,
-						why: `the last Send Back has no ask ${ask}`,
+						why: `the last Send Back has no ask ${quoted(ask)}`,
 					},
 				],
 	);

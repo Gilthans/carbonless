@@ -927,7 +927,9 @@ from the latest `triage-requested` for that head, if any:
 - **Failed:** the turn that answered it ended with `stop: "error"`, and the
   reason shows.
 - **Finished without an analysis:** the turn ended any other way with no
-  `triage-set` after the request.
+  `triage-set` after the request, or the question's conversation is gone:
+  nothing will answer it. A request is recorded only once its question is
+  stored.
 
 The conversation part is the agent threads fold (`replyTo`, "waits").
 A `triage-set` with no request (the agent called `set_triage` on its own)

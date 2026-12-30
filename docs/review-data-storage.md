@@ -2126,8 +2126,11 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
   there is no triage store: `GET /triage` answers that the review opens on
-  Details, and a write is refused (409). While a review reopens, the read
-  answers from the ref alone, without waiting for the open.
+  Details, and a write is refused (409). While a review reopens,
+  `GET /triage/landing` (the tab it opens on) always answers from the ref
+  alone, without waiting for the open; `GET /triage` does only while nothing
+  was analyzed, asked for or sent back, and else waits for the open, as only
+  the review's head says whether an analysis is of an older push.
 - **The folds never meet.** The progress, chapters and glossary folds drop
   every triage event before they compare ids, and the triage fold drops
   every other event the same way. So an event forged into the wrong ref
@@ -2302,7 +2305,9 @@ first of each id is kept.
   it. What became of it is read, never stored (`src/server/triage/runState.ts`):
   the turn that answered its question failed, or ended with no analysis; else
   the question waits, for an agent or on one that holds the review. A question
-  no longer in the conversation reads as waiting.
+  no longer in the conversation reads as a turn that ended with no analysis:
+  nothing will answer it. A request is recorded only once its question is
+  stored.
 
 **Reading.** An event is dropped when it doesn't parse or breaks a write rule
 above, when it is a `triage-suggestion` whose `analysis` the ref doesn't

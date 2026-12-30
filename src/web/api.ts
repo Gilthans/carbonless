@@ -1,8 +1,4 @@
-import {
-	type QueryClient,
-	queryOptions,
-	skipToken,
-} from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import type { ArtifactsResponse, ArtifactVersion } from "../shared/artifacts";
 import type { LayoutEdit } from "../shared/layout";
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge";
@@ -1550,15 +1546,18 @@ export const triageQuery = queryOptions({
 });
 
 /**
- * Where the review lands after a path chosen here while triageQuery held
- * no answer: only this is known then, and triageQuery stays unread (an
- * analysis there may be is never taken for none). Never fetched. Any answer
- * triageQuery holds came later, and goes first. Under triageQuery's key, so
- * a reset of that one forgets this too.
+ * Where the review lands while triageQuery holds no answer: the ref's word,
+ * read at once even while the review opens, or a path chosen here since,
+ * which takes its place (patchTriage). triageQuery stays unread (an
+ * analysis there may be is never taken for none), and an answer it holds
+ * came later, and goes first. Under triageQuery's key, so a reset of that
+ * one forgets this too.
  */
-export const keptLandingQuery = queryOptions<Landing>({
+export const landingQuery = queryOptions({
 	queryKey: [...triageQuery.queryKey, "landing"],
-	queryFn: skipToken,
+	queryFn: async () =>
+		(await request<{ landing: Landing }>("/api/triage/landing")).landing,
+	staleTime: Number.POSITIVE_INFINITY,
 });
 
 /**
@@ -1625,7 +1624,7 @@ const writeTriage = (client: QueryClient, path: string, body: unknown) =>
 		const cut = await cutTriageRead(client);
 		const { queryKey } = triageQuery;
 		client.setQueryData(queryKey, view);
-		client.removeQueries({ queryKey: keptLandingQuery.queryKey, exact: true });
+		client.removeQueries({ queryKey: landingQuery.queryKey, exact: true });
 		// The read cut short was after something newer (the agent's, say).
 		if (cut) {
 			void client.refetchQueries({ queryKey, exact: true, type: "active" });
@@ -1644,19 +1643,23 @@ export const decideTriage = (client: QueryClient, body: DecideInput) =>
 /**
  * Keeps where the review lands and the path chosen in triageQuery's answer,
  * beside what was read. With nothing read, only the landing is kept, apart
- * (keptLandingQuery): triageQuery goes on loading, or saying why it can't
- * be read, and never shows a triage nobody read.
+ * (landingQuery): triageQuery goes on loading, or saying why it can't be
+ * read, and never shows a triage nobody read.
  */
 export function patchTriage(
 	client: QueryClient,
 	known: Pick<TriageView, "landing" | "path">,
 ): void {
 	const read = client.getQueryData(triageQuery.queryKey);
+	const { queryKey } = landingQuery;
 	if (read) {
 		client.setQueryData(triageQuery.queryKey, { ...read, ...known });
-		client.removeQueries({ queryKey: keptLandingQuery.queryKey, exact: true });
+		client.removeQueries({ queryKey, exact: true });
 	} else {
-		client.setQueryData(keptLandingQuery.queryKey, known.landing);
+		// A read of the ref still out is from before this path. Its cancel
+		// takes effect at once; the promise is only its end.
+		void client.cancelQueries({ queryKey, exact: true });
+		client.setQueryData(queryKey, known.landing);
 	}
 }
 
