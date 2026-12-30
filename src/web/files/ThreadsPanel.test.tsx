@@ -491,19 +491,22 @@ describe("a GitHub thread's agent conversations (CAR-641)", () => {
 		);
 	});
 
-	it("on a thread just unresolved its line isn't resolved; a resolved thread with an unread one stays listed, that one's line never dimmed", () => {
+	it("on a thread just unresolved its line isn't resolved", () => {
 		const m = on({}, conversation({ resolved: true }));
-		const { rerender } = render(<Panel people={m.people} ai={m.ai} />);
+		render(<Panel people={m.people} ai={m.ai} />);
 		expect(lines()[0]?.getAttribute("aria-label")).toBe(
 			"Agent conversation: Fixed?",
 		);
 		expect(lines()[0]?.closest('[class*="opacity-60"]')).toBeNull();
+	});
+
+	it("a resolved thread with an unread one stays listed, dimmed but for that one's line", () => {
 		const done = on(
 			{ resolved: true },
 			conversation({ resolved: true, unread: true }),
 			conversation({ id: "A2", at: "2026-11-12T00:00:00Z", resolved: true }),
 		);
-		rerender(<Panel people={done.people} ai={done.ai} />);
+		render(<Panel people={done.people} ai={done.ai} />);
 		const dimmed = (l?: HTMLElement) =>
 			l?.closest('[class*="opacity-60"]') !== null;
 		expect(lines().map(dimmed)).toEqual([false, true]);
