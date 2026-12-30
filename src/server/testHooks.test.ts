@@ -1,9 +1,24 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Fastify from "fastify";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import {
 	letThrough,
 	prView,
@@ -26,6 +41,7 @@ import {
 	type ResetAnswer,
 	registerTestHooks,
 	TEST_HOOK_HEADER,
+	TestDoor,
 	type TestState,
 	testHookToken,
 } from "./testHooks";
@@ -42,8 +58,12 @@ describe("test hooks", () => {
 	let app: FastifyInstance | undefined;
 	let host: string;
 
-	const serve = async (testHooks: string | null) => {
-		app = await buildApp(registry, { accessKey: null, testHooks });
+	const serve = async (testHooks: string | null, webRoot?: string) => {
+		app = await buildApp(registry, {
+			accessKey: null,
+			testHooks,
+			...(webRoot ? { webRoot } : {}),
+		});
 		await app.listen({ port: 0, host: "127.0.0.1" });
 		const address = app.server.address();
 		if (!address || typeof address === "string") throw new Error("no port");
@@ -94,6 +114,7 @@ describe("test hooks", () => {
 		await registry.open({ pr: pr.arg });
 		expect((await call("POST", "/api/_test/reset")).statusCode).toBe(404);
 		expect((await call("GET", "/api/_test/state")).statusCode).toBe(404);
+		expect((await call("POST", "/api/_test/open")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/limits")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/turn-age")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/placing")).statusCode).toBe(404);
@@ -108,6 +129,7 @@ describe("test hooks", () => {
 			for (const [method, url] of [
 				["POST", "/api/_test/reset"],
 				["GET", "/api/_test/state"],
+				["POST", "/api/_test/open"],
 				["POST", "/api/_test/limits"],
 				["POST", "/api/_test/turn-age"],
 				["POST", "/api/_test/placing"],
@@ -274,6 +296,7 @@ describe("test hooks", () => {
 		await registerTestHooks(quick, {
 			token: TOKEN,
 			registry,
+			door: new TestDoor(),
 			settleMs,
 			...(home ? { home } : {}),
 		});
@@ -434,6 +457,126 @@ describe("test hooks", () => {
 		// The first form: no memory of it, so a fresh open (its pr view).
 		await registry.open({ pr: pr.arg });
 		expect(views()).toBeGreaterThan(before);
+	});
+
+	/** The review `id` with its test over: the door closed. */
+	const testEnded = async (webRoot?: string) => {
+		await serve(TOKEN, webRoot);
+		const { id } = await registry.open({ pr: pr.arg });
+		const end = await (app as FastifyInstance).inject({
+			method: "POST",
+			url: "/api/_test/reset",
+			headers: { host, [TEST_HOOK_HEADER]: TOKEN },
+			payload: { close: true },
+		});
+		expect(end.json()).toMatchObject({ closed: 1, leftovers: [] });
+		return { id, path: `/api/r/${id}/session` };
+	};
+	const state = async (): Promise<TestState> =>
+		(await call("GET", "/api/_test/state")).json();
+	/** A whole request to `at`, once the server has it; the client, to hang up. */
+	const ask = async (server: FastifyInstance, at: string, path: string) => {
+		const arrived = new Promise<void>((resolve) => {
+			server.server.once("request", () => resolve());
+		});
+		const [name, port] = at.split(":") as [string, string];
+		const socket = connect(Number(port), name);
+		socket.on("error", () => {});
+		socket.write(`GET ${path}?key=k HTTP/1.1\r\nHost: ${at}\r\n\r\n`);
+		await arrived;
+		return socket;
+	};
+
+	it("after a test's end, a leftover request whose client has gone never asks for the review (CAR-622)", async () => {
+		// With the page's files, as crb serve has: an async onSend hook.
+		const webRoot = mkdtempSync(join(tmpdir(), "crb-web-"));
+		onTestFinished(() => rmSync(webRoot, { recursive: true, force: true }));
+		writeFileSync(
+			join(webRoot, "index.html"),
+			'<script type="module" src="/assets/index-abc.js"></script>',
+		);
+		const { path } = await testEnded(webRoot);
+		// What would reopen it, called as the review's route begins.
+		const get = vi.spyOn(registry, "get");
+		onTestFinished(() => get.mockRestore());
+		(await ask(app as FastifyInstance, host, path)).destroy();
+		await quietFor(300, "the request reopening the review");
+		expect(get).not.toHaveBeenCalled();
+		expect(await state()).toMatchObject({ sessions: [], late: [] });
+	});
+
+	it("after a test's end, a request whose client still waits is late, named without its key; the next test's open lets requests in (CAR-622)", async () => {
+		const { id, path } = await testEnded();
+		const before = views();
+		const live = await fetch(`http://${host}${path}?key=k`);
+		expect(live.status).toBe(503);
+		expect(await state()).toMatchObject({
+			sessions: [],
+			late: [`GET ${path}`],
+		});
+		// Reported once.
+		expect((await state()).late).toEqual([]);
+		expect(views()).toBe(before);
+
+		expect((await call("POST", "/api/_test/open")).json()).toEqual({
+			late: [],
+		});
+		expect((await fetch(`http://${host}${path}`)).status).toBe(200);
+		expect((await state()).sessions).toEqual([id]);
+	});
+
+	describe("the door, opening", () => {
+		/** A closed door before one route; a client hangs up only when told to. */
+		const closedDoor = async (openSettleMs: number) => {
+			const door = new TestDoor({ hangUpMs: 60_000, openSettleMs });
+			const guarded = Fastify();
+			onTestFinished(async () => {
+				guarded.server.closeAllConnections();
+				await guarded.close();
+			});
+			door.guard(guarded);
+			guarded.get("/x", async () => "in");
+			await guarded.listen({ port: 0, host: "127.0.0.1" });
+			const address = guarded.server.address();
+			if (!address || typeof address === "string") throw new Error("no port");
+			const at = `127.0.0.1:${address.port}`;
+			door.close();
+			return { door, at, ask: () => ask(guarded, at, "/x") };
+		};
+
+		it("waits for a request refused while it waits: none is judged in the next test", async () => {
+			const { door, at, ask } = await closedDoor(60_000);
+			const first = await ask();
+			let opened = false;
+			const opening = door.open().then((late) => {
+				opened = true;
+				return late;
+			});
+			const second = await ask();
+			first.destroy();
+			await quietFor(200, "the door opening with a request still unjudged");
+			expect(opened).toBe(false);
+			second.destroy();
+			expect(await opening).toEqual([]);
+			expect((await fetch(`http://${at}/x`)).status).toBe(200);
+		});
+
+		it("doesn't wait past its bound: what isn't judged by then is late, by name, and only once", async () => {
+			const { door, at, ask } = await closedDoor(50);
+			const held = await ask();
+			expect(await door.open()).toEqual(["GET /x (not yet seen to hang up)"]);
+			held.destroy();
+			expect((await fetch(`http://${at}/x`)).status).toBe(200);
+			expect(await door.takeLate()).toEqual([]);
+		});
+	});
+
+	it("a reset in mid-test leaves the door open: the page's next request reopens the review", async () => {
+		await serve(TOKEN);
+		const { id } = await registry.open({ pr: pr.arg });
+		await reset();
+		expect((await call("GET", `/api/r/${id}/session`)).statusCode).toBe(200);
+		expect(registry.openIds()).toEqual([id]);
 	});
 
 	it("after a reset, the same PR opened again is a new session; state shows it", async () => {
