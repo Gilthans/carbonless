@@ -35,11 +35,7 @@ export interface AttentionHolder {
 }
 
 export type Opinion =
-	| "requested"
-	| "approved"
-	| "changes-requested"
-	| "commented"
-	| "dismissed";
+	"requested" | "approved" | "changes-requested" | "commented" | "dismissed";
 
 /** One PR's set and what a Next line needs. */
 export interface PrAttention {

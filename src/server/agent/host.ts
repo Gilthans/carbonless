@@ -428,10 +428,7 @@ interface ReviewPatchsets {
 
 /** What `file` reads: the lines, or why none. */
 type FileLinesRead =
-	| { lines: string[] }
-	| "missing"
-	| "binary"
-	| { tooLarge: number };
+	{ lines: string[] } | "missing" | "binary" | { tooLarge: number };
 
 /** What `diff` answers. */
 export interface SessionDiff {

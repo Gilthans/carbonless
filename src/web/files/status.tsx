@@ -2,10 +2,7 @@ import type { ReactNode } from "react";
 import type { FileView } from "../../shared/types";
 
 export type FileProgress =
-	| "not started"
-	| "partly done"
-	| "done"
-	| "crossed off";
+	"not started" | "partly done" | "done" | "crossed off";
 
 export function fileProgress(file: FileView): FileProgress {
 	if (file.crossedOff) return "crossed off";

@@ -70,8 +70,7 @@ export class UnknownGlossaryEntryError extends Error {
 export type StoredEntry = Omit<GlossaryEntry, "books">;
 
 export type GlossaryAuthor =
-	| { kind: "human" }
-	| { kind: "ai"; agent: AgentIdentity };
+	{ kind: "human" } | { kind: "ai"; agent: AgentIdentity };
 
 const isGlossaryEvent = (e: CrbEvent): e is GlossaryEvent =>
 	e.type === "glossary-defined" ||

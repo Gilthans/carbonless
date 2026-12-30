@@ -31,10 +31,7 @@ import type { FenceItem } from "./fencePairs";
 
 /** One side's text, as the blob route answers it. */
 type Source =
-	| { text: string }
-	| { missing: true }
-	| { stale: true }
-	| { error: string };
+	{ text: string } | { missing: true } | { stale: true } | { error: string };
 
 async function readSource(
 	client: QueryClient,

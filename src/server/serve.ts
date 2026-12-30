@@ -74,7 +74,7 @@ export interface StartedServer {
 	publicUrl: string | null;
 	/**
 	 * Settles once what starts after listening (the mailbox, cache upkeep,
-	 * maintenance) has started; never rejects.
+	 * maintenance, the artifact sync) has started; never rejects.
 	 */
 	background: Promise<void>;
 	/**
@@ -154,7 +154,7 @@ export async function startServer(opts: {
 	 * restart; omitted, the server offers no updates.
 	 */
 	exit?: (code: number) => void;
-	/** What starts once it listens; default the mailbox, cache upkeep, maintenance (tests). */
+	/** What starts once it listens; default defaultBackground's (tests). */
 	background?: BackgroundStart[];
 	/** The MCP SDK's warm-up (tests); default loadMcp after `$CRB_MCP_WARM_MS`. */
 	mcpWarmUp?: { afterMs: number | null; load: () => Promise<unknown> };
@@ -300,6 +300,7 @@ export async function startServer(opts: {
 		defaultBackground({
 			log,
 			testHooks,
+			registry,
 			mailboxOn: (on) => {
 				mailboxOn = on;
 			},
@@ -414,10 +415,14 @@ export function selfMcp(
 	return { url: `http://${h}:${port}/mcp`, key };
 }
 
-/** crb serve's background starts (CAR-433): the mailbox, cache upkeep, maintenance. */
+/**
+ * crb serve's background starts (CAR-433): the mailbox, cache upkeep,
+ * maintenance, the artifact sync.
+ */
 function defaultBackground(o: {
 	log: (message: string) => void;
 	testHooks: string | null;
+	registry: SessionRegistry;
 	mailboxOn: (on: boolean) => void;
 }): BackgroundStart[] {
 	return [
@@ -459,6 +464,25 @@ function defaultBackground(o: {
 					if (!maintenanceOn(o.testHooks)) return null;
 					const m = startMaintenance({ log: o.log });
 					return () => m.stop();
+				};
+			},
+		},
+		{
+			// The open reviews' GitHub artifacts kept in step with no page
+			// (CAR-617, artifacts/tick.ts). Not under the test harness: its gh
+			// calls would be a test's leftovers.
+			name: "artifact sync",
+			load: async () => {
+				const { artifactSyncOn, startArtifactSync } = await import(
+					"./artifacts/tick.js"
+				);
+				return () => {
+					if (!artifactSyncOn(o.testHooks)) return null;
+					const sync = startArtifactSync({
+						open: () => o.registry.list(),
+						log: o.log,
+					});
+					return () => sync.stop();
 				};
 			},
 		},

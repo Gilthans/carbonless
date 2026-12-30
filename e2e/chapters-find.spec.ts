@@ -163,6 +163,13 @@ test("on a chapter's page Find counts the page's hits and the rest's; steps stay
 	const { id, open } = await withSplit({ page, pr, agentCrb });
 	const core = id("Core");
 	await open(`chapter=${core}`);
+	// The arrival opens the page's first card, its hit in view: the first
+	// step passes over it. The test waits for both, or that step races them.
+	const b = card(page, core, "src/b.ts");
+	await expect(cardToggle(b)).toHaveAttribute("aria-expanded", "true");
+	await expect(
+		b.getByTestId("diff-line").filter({ hasText: "needle" }).first(),
+	).toBeInViewport();
 	await openBar(page, isMobile);
 	await search(page, "needle");
 	// Core: a.ts's line 3 and b.ts's 5. Elsewhere: a.ts's 30, c.ts's 2.
@@ -172,14 +179,10 @@ test("on a chapter's page Find counts the page's hits and the rest's; steps stay
 	// Steps go through the page's hits in its cards' order (b.ts, then
 	// a.ts), wrapping, and never leave it.
 	await box(page).press("Enter");
-	await expect(count(page)).toHaveText(counted(1, 2), VISIBLE);
-	await expect(
-		card(page, core, "src/b.ts").locator("tr[data-find-current]"),
-	).toBeVisible();
-	await box(page).press("Enter");
 	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
 	await box(page).press("Enter");
 	await expect(count(page)).toHaveText(counted(1, 2), VISIBLE);
+	await expect(b.locator("tr[data-find-current]")).toBeVisible();
 	await box(page).press("Enter");
 	await expect(count(page)).toHaveText(counted(2, 2), VISIBLE);
 	await expect(

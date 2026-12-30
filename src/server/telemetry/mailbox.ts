@@ -765,8 +765,7 @@ export interface PushOptions {
 }
 
 export type PushResult =
-	| { status: MailboxStatus }
-	| { busy: true; status?: undefined };
+	{ status: MailboxStatus } | { busy: true; status?: undefined };
 
 /** pending.json's entries: a list, or one object (before CAR-366). */
 function unconfirmedEntries(

@@ -1027,6 +1027,8 @@ export class Session {
 				this.#compaction,
 				this.#conversion,
 				this.writeFollowUps(),
+				// Their gh calls (aborted above): none runs once closed.
+				this.githubArtifactsIdle(),
 				// Its process, checkout and claim.
 				this.#agent?.close(),
 			]);
@@ -5080,6 +5082,41 @@ export class Session {
 			out.add(await this.#syncHashOf(v.blob));
 		}
 		return out;
+	}
+
+	/** The list changes (GithubArtifactPull.changes) a tick has checked for. */
+	#listChecked = 0;
+
+	/**
+	 * One tick of crb serve's background sync (CAR-617, artifacts/tick.ts),
+	 * with no page: GitHub's artifacts are pulled (an unchanged list is one
+	 * conditional GET), the synced ones checked once per session, and again
+	 * when the list has changed. Not a use of the session, and no read of the
+	 * PR or fetch: a PR that isn't open, as last read, is left alone, as is a
+	 * session that writes no artifacts. Once `stop` aborts (crb stopping),
+	 * nothing more is started.
+	 */
+	async syncArtifacts(stop?: AbortSignal): Promise<void> {
+		const over = () => stop?.aborted === true || this.closed;
+		if (over() || this.writes() !== "on" || this.#meta.state !== "OPEN") return;
+		const pull = this.#githubPull();
+		const push = this.#githubPusher();
+		if (!pull || !push) return;
+		pull.start();
+		await pull.idle();
+		if (over()) return;
+		const changes = pull.changes;
+		// The session's first check covers whatever the list says by now.
+		if (!(await push.start()) && changes !== this.#listChecked) {
+			if (over()) return;
+			await push.check();
+		}
+		this.#listChecked = changes;
+	}
+
+	/** Whether an artifact push is under way or waits to retry (registry.sweep). */
+	get pushPending(): boolean {
+		return this.#githubPush?.pending ?? false;
 	}
 
 	/** The pull of GitHub's artifacts has run (tests): resolves once none is under way. */
