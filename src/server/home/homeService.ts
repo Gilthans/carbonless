@@ -13,6 +13,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
+import { RATE_LIMITED } from "../gh.js";
 import { lanedLimiter } from "../limiter.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
@@ -179,10 +180,54 @@ export interface StartedSource {
 	reset?(): void;
 }
 
+/**
+ * Facts as Home and the agent memo keep them: `seq`, HomeService's #seq as
+ * their read began. Below their PR's Turn's: read before the write that
+ * moved the turn (never by the clock, which can tie).
+ */
+interface Held extends Known {
+	seq: number;
+}
+
+/** A verdict GitHub took, as facts read after it must show it (Turn). */
+export interface TurnReview {
+	/** Who gave it: their login or its slug. */
+	viewer: string;
+	/** GitHub's time of it (ISO). */
+	at: string;
+	/** They keep their turn (on the Next line themselves; keepRequest). */
+	keeps: boolean;
+}
+
+/** The last write that moved a PR's turn (turnMoved): facts from before it are old. */
+interface Turn {
+	seq: number;
+	/** Facts read before `until` that don't show it yet are old too. */
+	review?: TurnReview & { until: number };
+	/** When reading the new turn last failed: Home tries again after its next repo read. */
+	failedAt?: number;
+}
+
+/**
+ * How long after a verdict GitHub's answer may still be from before it:
+ * GraphQL not listing the review yet, or the reviewer's own request not
+ * dropped yet (seconds after the review; keepRequest waits as long). Past
+ * it, what GitHub says is the turn.
+ */
+export const TURN_SETTLE_MS = 10_000;
+/** How #readTurn waits between reads (tests swap it). */
+export const turnWaits = {
+	ms: 1000,
+	sleep: (ms: number) =>
+		new Promise<void>((resolve) => {
+			setTimeout(resolve, ms).unref?.();
+		}),
+};
+
 /** What Home knows of one repo (`owner/repo`, lowercased). */
 interface RepoState {
 	/** By PR number. */
-	facts: Map<number, Known>;
+	facts: Map<number, Held>;
 	/** When the last read that worked began (fetchRepoPrs' listedSince). */
 	listedAt: number | undefined;
 	/** When the last read, worked or not, ended: FRESH_MS counts from it. */
@@ -209,6 +254,20 @@ interface RepoState {
  * batch, the read's end, or after this long (the page then asks again).
  */
 export const PROGRESS_WAIT_MS = 20_000;
+
+/** The first of `work` to end, or PROGRESS_WAIT_MS on. */
+async function progressWait(work: Promise<void>[]): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, PROGRESS_WAIT_MS);
+		timer.unref?.();
+	});
+	try {
+		await Promise.race([...work, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * How many repos Home reads from GitHub at once (CAR-462): each read runs
@@ -280,7 +339,13 @@ export class HomeService {
 	 * Home's refresh period; never read by Home's rows, search, coverage or
 	 * compaction.
 	 */
-	readonly #agentMemo = new Map<string, Known>();
+	readonly #agentMemo = new Map<string, Held>();
+	/** Bumped by turnMoved: what tells facts read before a write from after. */
+	#seq = 0;
+	/** By prSlug: PRs whose turn a verdict here moved. */
+	readonly #turns = new Map<string, Turn>();
+	/** close() ran: #readTurn waits for nothing more. */
+	#closed = false;
 	/**
 	 * The memo's lifetime (Home's refresh period, at least FRESH_MS), as of
 	 * the last config read (knownAttention can't wait for one).
@@ -378,6 +443,7 @@ export class HomeService {
 		this.#agentMemo.clear();
 		this.#agentReads.clear();
 		this.#prReads.clear();
+		this.#turns.clear();
 		this.#inView = new Set();
 		this.#startedList = [];
 		this.#viewerError = null;
@@ -562,20 +628,13 @@ export class HomeService {
 			// whose read was further along): wait for the next batch too,
 			// never an answer with fewer rows at once.
 			else if (readBefore ? opts.wait : state.progress <= (opts.seen ?? 0)) {
-				let timer: ReturnType<typeof setTimeout> | undefined;
-				await waitOn(
-					Promise.race([
-						reading,
-						state.progressed,
-						new Promise<void>((resolve) => {
-							timer = setTimeout(resolve, PROGRESS_WAIT_MS);
-							timer.unref?.();
-						}),
-					]),
-					() => workOf(reading),
+				await waitOn(progressWait([reading, state.progressed]), () =>
+					workOf(reading),
 				);
-				clearTimeout(timer);
 			}
+		} else if (opts.wait) {
+			const settling = this.#settle(state);
+			if (settling !== null) await progressWait([settling]);
 		}
 		return this.#repoView(name, state);
 	}
@@ -583,6 +642,7 @@ export class HomeService {
 	async #read(name: string, state: RepoState): Promise<void> {
 		const begun = this.#now();
 		const generation = this.#generation;
+		const seq = this.#seq;
 		for (const listener of this.#onRefresh) listener();
 		const [owner = "", repo = ""] = name.split("/");
 		const cost = newCost();
@@ -619,7 +679,7 @@ export class HomeService {
 					onProgress: (so: PrFacts[]) => {
 						if (!live || generation !== this.#generation) return;
 						state.facts = this.#keepNewer(
-							this.#known(so, known, begun),
+							this.#known(so, known, begun, seq),
 							state.facts,
 							begun,
 						);
@@ -635,7 +695,7 @@ export class HomeService {
 			});
 			const teamsError = await teamsRead;
 			state.facts = this.#keepNewer(
-				this.#known(prs, known, begun),
+				this.#known(prs, known, begun, seq),
 				state.facts,
 				begun,
 			);
@@ -668,10 +728,10 @@ export class HomeService {
 	 * and stay (else a hand-off's set would go back to before it).
 	 */
 	#keepNewer(
-		next: Map<number, Known>,
-		live: ReadonlyMap<number, Known>,
+		next: Map<number, Held>,
+		live: ReadonlyMap<number, Held>,
 		begun: number,
-	): Map<number, Known> {
+	): Map<number, Held> {
 		// Strictly later: one read in the very millisecond the repo read began
 		// (only a test's fixed clock makes that likely) is left to the read.
 		for (const [number, k] of live) {
@@ -683,16 +743,17 @@ export class HomeService {
 	/** `prs` by number; kept facts (from `before`) keep the time they were read. */
 	#known(
 		prs: readonly PrFacts[],
-		before: ReadonlyMap<number, Known>,
+		before: ReadonlyMap<number, Held>,
 		readAt: number,
-	): Map<number, Known> {
-		const facts = new Map<number, Known>();
+		seq: number,
+	): Map<number, Held> {
+		const facts = new Map<number, Held>();
 		for (const pr of prs) {
 			const k = before.get(pr.number);
-			facts.set(pr.number, {
-				facts: pr,
-				readAt: k && k.facts === pr ? k.readAt : readAt,
-			});
+			facts.set(
+				pr.number,
+				k && k.facts === pr ? k : { facts: pr, readAt, seq },
+			);
 		}
 		return facts;
 	}
@@ -757,7 +818,8 @@ export class HomeService {
 			// Never read in full and a read out: more rows are coming.
 			complete: !landing,
 			// Read before and a read out: these rows are whole, newer ones coming.
-			refreshing: this.#refreshing(state),
+			// Or a row's turn after a verdict is (#settle).
+			refreshing: this.#refreshing(state) || this.#settle(state) !== null,
 			progress: state.progress,
 			viewer: viewer.login,
 		};
@@ -832,19 +894,55 @@ export class HomeService {
 	}
 
 	/**
-	 * `row` with `stale` when its details are old (detailsStale): "refreshing"
-	 * while its repo is (#refreshing: the page greys it), else "unrefreshed"
-	 * (the read that would have refreshed it failed, or, rarely, missed it).
+	 * `row` with `stale` when its details are old (detailsStale, or from
+	 * before a verdict that moved its turn, #behind): "refreshing"
+	 * while its repo is (#refreshing: the page greys it) or its new turn is
+	 * being read (#settle), else "unrefreshed" (the read that would have
+	 * refreshed it failed, or, rarely, missed it).
 	 */
 	#withAge(row: HomeRow, state: RepoState, now: number): HomeRow {
 		const k = state.facts.get(row.number);
-		if (!k || !detailsStale(k.readAt, now, this.#refreshMinutes)) return row;
+		if (!k) return row;
+		const settling = this.#settling(state, k);
+		if (
+			!settling &&
+			!this.#behind(k) &&
+			!detailsStale(k.readAt, now, this.#refreshMinutes)
+		)
+			return row;
 		// A first read landing (a retry): its chip spins, nothing to mark.
 		if (state.reading !== null && state.listedAt === undefined) return row;
 		return {
 			...row,
-			stale: this.#refreshing(state) ? "refreshing" : "unrefreshed",
+			stale: settling || this.#refreshing(state) ? "refreshing" : "unrefreshed",
 		};
+	}
+
+	/**
+	 * Whether `k`, a row of `state`, is from before a verdict and Home still
+	 * expects the new turn: not once reading it failed, until a repo read
+	 * (Home's own pace, with its backoff) ended since.
+	 */
+	#settling(state: RepoState, k: Held): boolean {
+		if (state.listedAt === undefined || !this.#behind(k)) return false;
+		const failedAt = this.#turns.get(prSlug(k.facts))?.failedAt;
+		return failedAt === undefined || failedAt < state.checkedAt;
+	}
+
+	/**
+	 * Reads the new turn of `state`'s rows from before a verdict, with the
+	 * review page's own read (#readShared), so Home and the header agree.
+	 * Resolves once those are in or failed; null when no row needs it.
+	 */
+	#settle(state: RepoState): Promise<void> | null {
+		const rows = [...state.facts.values()].filter((k) =>
+			this.#settling(state, k),
+		);
+		if (rows.length === 0) return null;
+		const reads = rows.map(({ facts: f }) =>
+			this.#readShared(f.owner, f.repo, f.number),
+		);
+		return Promise.allSettled(reads).then(() => {});
 	}
 
 	/** The row Home shows for `pr`, in its section; null when it shows none. */
@@ -947,8 +1045,10 @@ export class HomeService {
 	 * before the ask; `own` (a hand-off, after its write) reads anew. What
 	 * it reads is cached: into Home's facts when Home has read the repo in
 	 * full, else into the memo (for attentionSoon, knownAttention and the
-	 * agent tools' attentionOfMany). Throws when GitHub can't be read or
-	 * doesn't know the PR.
+	 * agent tools' attentionOfMany). Facts from before a verdict (#behind)
+	 * are never the answer: it waits for GitHub's after it (#readTurn), but
+	 * for `own`, whose one read is the latest hand-off's word. Throws when
+	 * GitHub can't be read or doesn't know the PR.
 	 */
 	async attentionOf(
 		owner: string,
@@ -959,11 +1059,15 @@ export class HomeService {
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
 			?.facts.get(number);
-		if (known && this.#now() - known.readAt < DETAILS_MAX_AGE_MS) {
+		if (
+			known &&
+			this.#now() - known.readAt < DETAILS_MAX_AGE_MS &&
+			!this.#behind(known)
+		) {
 			return foldAttention(known.facts);
 		}
 		const facts = opts.own
-			? await this.#readPr(owner, repo, number)
+			? (await this.#readPr(owner, repo, number)).facts
 			: await this.#readShared(owner, repo, number);
 		return foldAttention(facts);
 	}
@@ -972,17 +1076,18 @@ export class HomeService {
 	 * The review page's attention set (CAR-463). Cached facts within their
 	 * age (knownAttention: Home's within DETAILS_MAX_AGE_MS, the memo's
 	 * within its lifetime) answer as they are. Older ones (Home's, or the
-	 * memo's) answer at once, marked `refreshing`, while the PR is read
-	 * behind (attentionOf then waits for that read). Nothing held: waits
-	 * for the read, as attentionOf.
+	 * memo's), and ones from before a verdict (#behind), answer at once,
+	 * marked `refreshing`, while the PR is read behind (attentionOf then
+	 * waits for that read). Nothing held: waits for the read, as
+	 * attentionOf.
 	 */
 	async attentionSoon(
 		owner: string,
 		repo: string,
 		number: number,
 	): Promise<PrAttention> {
-		const known = this.knownAttention(owner, repo, number);
-		if (known) return known;
+		const known = this.#knownFacts(owner, repo, number);
+		if (known && !this.#behind(known)) return foldAttention(known.facts);
 		const old =
 			this.#repos.get(`${owner}/${repo}`.toLowerCase())?.facts.get(number) ??
 			this.#agentMemo.get(prSlug({ owner, repo, number }));
@@ -992,12 +1097,94 @@ export class HomeService {
 		return { ...foldAttention(old.facts), refreshing: true };
 	}
 
-	/** #readPr, shared by concurrent asks for the PR (refreshPr never shares one). */
+	/**
+	 * A verdict just moved the PR's turn on GitHub (CAR-644): facts read
+	 * before now, by a read still under way too, are never answered as
+	 * current again (#behind). `review`: the verdict; without it (its
+	 * hand-off's writes, a dismissal) the last one's stays. Reads nothing:
+	 * the next ask does.
+	 */
+	turnMoved(
+		owner: string,
+		repo: string,
+		number: number,
+		review?: TurnReview,
+	): void {
+		const slug = prSlug({ owner, repo, number });
+		const known = review
+			? { ...review, until: this.#now() + TURN_SETTLE_MS }
+			: this.#turns.get(slug)?.review;
+		this.#turns.set(slug, {
+			seq: ++this.#seq,
+			...(known ? { review: known } : {}),
+		});
+	}
+
+	/**
+	 * Whether `k` is from before the last write that moved its PR's turn: by
+	 * when its read began, or, read within TURN_SETTLE_MS of a verdict, by
+	 * GitHub not showing it yet.
+	 */
+	readonly #behind = (k: Held): boolean => {
+		const turn = this.#turns.get(prSlug(k.facts));
+		if (!turn) return false;
+		if (k.seq < turn.seq) return true;
+		return (
+			turn.review !== undefined &&
+			k.readAt < turn.review.until &&
+			!showsReview(k.facts, turn.review)
+		);
+	};
+
+	/**
+	 * #readPr until its facts aren't #behind, turnWaits.ms apart. Once one
+	 * read worked, a failed one is tried again while the verdict may still
+	 * be settling; never past GitHub's rate limit.
+	 */
+	async #readTurn(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrFacts> {
+		const generation = this.#generation;
+		const slug = prSlug({ owner, repo, number });
+		for (let worked = false; ; ) {
+			try {
+				const k = await this.#readPr(owner, repo, number);
+				if (generation !== this.#generation || !this.#behind(k)) return k.facts;
+				worked = true;
+				// Begun before the write: read again at once.
+				if (k.seq < (this.#turns.get(slug)?.seq ?? 0)) continue;
+			} catch (error) {
+				const turn = this.#turns.get(slug);
+				const until = turn?.review?.until ?? 0;
+				if (
+					!worked ||
+					this.#now() >= until ||
+					RATE_LIMITED.test(String(error))
+				) {
+					if (turn) turn.failedAt = this.#now();
+					throw error;
+				}
+			}
+			await turnWaits.sleep(turnWaits.ms);
+			if (this.#closed || generation !== this.#generation) {
+				throw new GhError("carbonless stopped before GitHub had the new turn");
+			}
+		}
+	}
+
+	/** The server closed: a read waiting for a verdict to show reads no more. */
+	close(): void {
+		this.#closed = true;
+	}
+
+	/** #readTurn, shared by concurrent asks for the PR (refreshPr never shares one). */
 	#readShared(owner: string, repo: string, number: number): Promise<PrFacts> {
 		const slug = prSlug({ owner, repo, number });
 		const under = this.#prReads.get(slug);
 		if (under !== undefined) return under;
-		const read = this.#readPr(owner, repo, number).finally(() => {
+		const read = this.#readTurn(owner, repo, number).finally(() => {
 			if (this.#prReads.get(slug) === read) this.#prReads.delete(slug);
 		});
 		this.#prReads.set(slug, read);
@@ -1010,24 +1197,28 @@ export class HomeService {
 	 * else the agent memo's (where attentionOf's reads of a PR Home doesn't
 	 * hold go), within the memo's lifetime (the refresh period as of the
 	 * last config read, at least FRESH_MS). Never reads GitHub
-	 * (keepAfterComment's check after a reply).
+	 * (keepAfterComment's check after a reply). Right after a verdict it is
+	 * still the set from before it (#behind isn't asked), so a reviewer who
+	 * kept their turn keeps it over a reply sent at once.
 	 */
 	knownAttention(
 		owner: string,
 		repo: string,
 		number: number,
 	): PrAttention | null {
+		const known = this.#knownFacts(owner, repo, number);
+		return known ? foldAttention(known.facts) : null;
+	}
+
+	/** knownAttention's facts. */
+	#knownFacts(owner: string, repo: string, number: number): Held | null {
 		const now = this.#now();
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
 			?.facts.get(number);
-		if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
-			return foldAttention(known.facts);
-		}
+		if (known && now - known.readAt < DETAILS_MAX_AGE_MS) return known;
 		const memo = this.#agentMemo.get(prSlug({ owner, repo, number }));
-		return memo && now - memo.readAt < this.#memoTtl
-			? foldAttention(memo.facts)
-			: null;
+		return memo && now - memo.readAt < this.#memoTtl ? memo : null;
 	}
 
 	/**
@@ -1073,9 +1264,13 @@ export class HomeService {
 				?.facts.get(id.number);
 			const memo = this.#agentMemo.get(slug);
 			const flight = this.#agentReads.get(slug);
-			if (known && now - known.readAt < DETAILS_MAX_AGE_MS) {
+			if (
+				known &&
+				now - known.readAt < DETAILS_MAX_AGE_MS &&
+				!this.#behind(known)
+			) {
 				out.set(slug, foldAttention(known.facts));
-			} else if (memo) {
+			} else if (memo && !this.#behind(memo)) {
 				out.set(slug, foldAttention(memo.facts));
 			} else if (flight !== undefined) {
 				waits.set(slug, flight);
@@ -1084,6 +1279,7 @@ export class HomeService {
 		if (stale.size > 0) {
 			const generation = this.#generation;
 			const readAt = this.#now();
+			const seq = this.#seq;
 			const read = fetchPrDetails([...stale.values()]).then(
 				(list) => new Map(list.map((f) => [prSlug(f), f])),
 			);
@@ -1091,7 +1287,12 @@ export class HomeService {
 				const one = read.then((bySlug) => {
 					const facts = bySlug.get(slug) ?? null;
 					if (facts && generation === this.#generation) {
-						this.#keepAgentRead(id, slug, facts, readAt);
+						const k = { facts, readAt, seq };
+						this.#keepAgentRead(id, slug, k);
+						// A verdict came in between: the turn after it.
+						if (this.#behind(k)) {
+							return this.#readShared(id.owner, id.repo, id.number);
+						}
 					}
 					return facts;
 				});
@@ -1128,14 +1329,14 @@ export class HomeService {
 	 * A PR read for the agent tools: a refresh of Home's facts when Home
 	 * holds the PR and its facts are older than this read; else the memo.
 	 */
-	#keepAgentRead(id: PrId, slug: string, facts: PrFacts, readAt: number) {
+	#keepAgentRead(id: PrId, slug: string, k: Held) {
 		const state = this.#repos.get(`${id.owner}/${id.repo}`.toLowerCase());
 		const held = state?.facts.get(id.number);
 		if (state && held) {
-			if (held.readAt < readAt) state.facts.set(id.number, { facts, readAt });
+			if (held.readAt < k.readAt) state.facts.set(id.number, k);
 			return;
 		}
-		this.#agentMemo.set(slug, { facts, readAt });
+		this.#agentMemo.set(slug, k);
 	}
 
 	/** Reads one PR's facts again now (after a hand-off), into the cache. */
@@ -1143,13 +1344,15 @@ export class HomeService {
 		await this.#readPr(owner, repo, number);
 	}
 
-	async #readPr(owner: string, repo: string, number: number): Promise<PrFacts> {
+	async #readPr(owner: string, repo: string, number: number): Promise<Held> {
 		const generation = this.#generation;
 		const readAt = this.#now();
+		const seq = this.#seq;
 		const [facts] = await fetchPrDetails([{ owner, repo, number }]);
 		if (!facts) {
 			throw new GhError(`${owner}/${repo}#${number}: not found on GitHub`);
 		}
+		const k: Held = { facts, readAt, seq };
 		// Cached only into a repo read in full before: a repo never read (or
 		// still on its first read) answers without it, so its first rows are
 		// never a lone PR read on its own.
@@ -1159,21 +1362,17 @@ export class HomeService {
 				// One begun no later than this read gives way to it (a read
 				// behind the review page's answer landing after a hand-off's).
 				const held = state.facts.get(number);
-				if (!held || held.readAt <= readAt) {
-					state.facts.set(number, { facts, readAt });
-				}
+				if (!held || held.readAt <= readAt) state.facts.set(number, k);
 			} else {
 				// Not Home's: the agent memo, so `reviews` agrees with it (a
 				// hand-off's refreshPr, review's attentionOf).
 				const slug = prSlug(facts);
 				// One begun no later than this read gives way to it.
 				const prev = this.#agentMemo.get(slug);
-				if (!prev || prev.readAt <= readAt) {
-					this.#agentMemo.set(slug, { facts, readAt });
-				}
+				if (!prev || prev.readAt <= readAt) this.#agentMemo.set(slug, k);
 			}
 		}
-		return facts;
+		return k;
 	}
 
 	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
@@ -1459,6 +1658,28 @@ export class HomeService {
 		);
 		return out;
 	}
+}
+
+/**
+ * Whether `facts` show `review` as GitHub leaves it: the review listed,
+ * and its reviewer's own request dropped (one listed with no event since
+ * the review is about to go), or, when they keep their turn, them holding
+ * it still or again.
+ */
+function showsReview(facts: PrFacts, review: TurnReview): boolean {
+	if (facts.state !== "OPEN") return true;
+	const theirs = (login: string) => slugify(login) === slugify(review.viewer);
+	const at = Date.parse(review.at);
+	const listed = facts.attentionEvents.some(
+		(e) => e.type === "review" && theirs(e.by) && !(Date.parse(e.at) < at),
+	);
+	if (!listed) return false;
+	// A draft's turn is its author's; the author's own comment moves nothing.
+	if (facts.draft || theirs(facts.author.login)) return true;
+	const held = foldAttention(facts).holders.find(
+		(h) => !h.team && theirs(h.login),
+	);
+	return review.keeps ? held !== undefined : held?.kind !== "pending";
 }
 
 /** The first view's repos, lowercased (a hand edit may not be). */

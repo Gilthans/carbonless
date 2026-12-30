@@ -10,6 +10,7 @@ import {
 	removeRequestedReviewers,
 	requestReviewers,
 } from "../gh.js";
+import type { TurnReview } from "../home/homeService.js";
 
 /**
  * Hand-offs (CAR-47): the GitHub writes that turn a Next line into the
@@ -43,6 +44,16 @@ export interface HandoffDeps {
 		opts?: { own?: boolean },
 	): Promise<PrAttention>;
 	refreshPr(owner: string, repo: string, number: number): Promise<void>;
+	/**
+	 * A verdict (`review`), or a write that came with it, moved the PR's
+	 * turn: facts from before it are old (CAR-644). Reads nothing.
+	 */
+	turnMoved(
+		owner: string,
+		repo: string,
+		number: number,
+		review?: TurnReview,
+	): void;
 }
 
 const has = (list: readonly string[], login: string) =>
@@ -399,9 +410,17 @@ export function keepAfterComment(
 	void keepRequest(ref, login, { ...opts, deps, afterComment: true });
 }
 
+/** What a hand-off did: `wrote` when it sent any write (refused ones too). */
+interface HandoffDone {
+	failed: string | null;
+	keep: string | null;
+	wrote: boolean;
+}
+
 /**
  * Reads GitHub's pending requests (REST), plans and applies the hand-off,
- * then re-reads the PR into Home when anything was written. A read that
+ * then re-reads the PR into Home when anything was written (a verdict that
+ * writes none moved the turn too: verdict.ts marks it). A read that
  * fails is the answer's message too: nothing was written.
  */
 async function handOff(
@@ -409,7 +428,7 @@ async function handOff(
 	ref: PrRef,
 	line: { viewer: string; next: string[]; removed: string[] },
 	afterReview: boolean,
-): Promise<{ failed: string | null; keep: string | null }> {
+): Promise<HandoffDone> {
 	// This hand-off is the viewer's latest word on the PR: no keep started
 	// before it ends may undo it (keepRequest checks `handoffs`).
 	stopKeeps(ref);
@@ -430,7 +449,7 @@ async function handOffNow(
 	ref: PrRef,
 	line: { viewer: string; next: string[]; removed: string[] },
 	afterReview: boolean,
-): Promise<{ failed: string | null; keep: string | null }> {
+): Promise<HandoffDone> {
 	let pr: Awaited<ReturnType<typeof fetchPullRequests>>;
 	try {
 		pr = await fetchPullRequests(ref);
@@ -438,6 +457,7 @@ async function handOffNow(
 		return {
 			failed: `Couldn't read the PR's review requests: ${messageOf(error)}`,
 			keep: null,
+			wrote: false,
 		};
 	}
 	const plan = planHandoff({
@@ -450,11 +470,13 @@ async function handOffNow(
 	const wrote =
 		plan.request.length + plan.resend.length + plan.withdraw.length > 0;
 	if (deps && wrote) {
+		// Facts read between the review and these writes are old too.
+		if (afterReview) deps.turnMoved(ref.owner, ref.repo, ref.number);
 		await deps
 			.refreshPr(ref.owner, ref.repo, ref.number)
 			.catch(() => undefined);
 	}
-	return { failed, keep: plan.keep };
+	return { failed, keep: plan.keep, wrote };
 }
 
 /**
@@ -481,10 +503,12 @@ export async function passTurn(
 	ref: PrRef,
 	line: { viewer: string; next: string[]; removed: string[] },
 ): Promise<{ attention: PrAttention; failed?: string }> {
-	const { failed } = await handOff(deps, ref, line, false);
+	const { failed, wrote } = await handOff(deps, ref, line, false);
 	// Never a read begun before the write (the review page's read behind).
+	// Nothing written: whatever the page would be told, a verdict still
+	// settling waited for.
 	const attention = await deps.attentionOf(ref.owner, ref.repo, ref.number, {
-		own: true,
+		own: wrote,
 	});
 	return failed === null ? { attention } : { attention, failed };
 }

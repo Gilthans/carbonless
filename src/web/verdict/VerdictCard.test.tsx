@@ -26,6 +26,7 @@ import type {
 	VerdictSince,
 } from "../../shared/types";
 import { response as artifactsResponse } from "../artifacts/fixture";
+import { repoKey } from "../home/homeApi";
 import { createAppRouter } from "../router";
 import { ignoreWhitespace } from "../viewSettings";
 import { nothingToReread, sinceCounts, sinceLine } from "./VerdictCard";
@@ -1096,6 +1097,31 @@ describe("the verdict card's Next line (CAR-47)", () => {
 		expect(posted[0]?.next).toEqual(["alice"]);
 		// Only what the reviewer took off the line may be withdrawn.
 		expect(posted[0]?.removed).toEqual(["bob"]);
+	});
+
+	it("a verdict asks who has the turn again, and marks Home's row old, so Home asks too (CAR-644)", async () => {
+		let asks = 0;
+		const { client } = renderTab(
+			() => facts(null),
+			session(),
+			() => null,
+			{
+				attention: () => {
+					asks++;
+					return ATTENTION;
+				},
+			},
+		);
+		const c = await card();
+		await within(c).findByRole("button", { name: "Remove bob" });
+		// Home read a moment ago in this tab: fresh for minutes.
+		const key = repoKey("acme/widget");
+		client.setQueryData(key, { rows: [] });
+		expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+		const before = asks;
+		await userEvent.click(await approve(c));
+		await waitFor(() => expect(asks).toBeGreaterThan(before));
+		expect(client.getQueryState(key)?.isInvalidated).toBe(true);
 	});
 
 	it("Retry of a refused verdict sends its Next line again", async () => {

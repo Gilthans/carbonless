@@ -10,6 +10,7 @@ import { LOADING_STEP_AFTER_MS } from "../src/web/loadingStep";
 import {
 	bumpHomePr,
 	homePr,
+	letThrough,
 	release,
 	type Scenario,
 } from "../test/fake-gh/scenario";
@@ -2343,6 +2344,117 @@ test("the review header's turn shows from Home's old details at once, then the f
 		holders.getByRole("img", { name: /bob: review requested by alice/ }),
 	).toBeVisible();
 	await expect(pass).not.toHaveAttribute("aria-disabled");
+});
+
+test("Request changes hands the header's turn to the author by itself: the old turn waits as old until GitHub is read, Home agrees (CAR-644)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made, [VIEWER]);
+	const crb = await startCrb();
+	// Home reads the PR: the viewer's turn, cached.
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toBeVisible();
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const holders = page.getByTestId("review-holders");
+	const viewerHolds = holders.getByRole("img", {
+		name: new RegExp(`${VIEWER}: review requested by alice`),
+	});
+	const pass = holders.getByRole("button", { name: "Pass to…" });
+	await expect(viewerHolds).toBeVisible();
+	await expect(pass).not.toHaveAttribute("aria-disabled");
+	const card = page.getByTestId("verdict-card-tab");
+	await expect(card.getByRole("group", { name: "Next" })).toBeVisible();
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	await card.getByRole("checkbox", { name: "Include a message" }).check();
+	await card
+		.getByRole("textbox", { name: "Message" })
+		.fill("Please split this");
+	await card
+		.getByRole("button", { name: "Request changes", exact: true })
+		.click();
+	// Answered without waiting for the held read; the old turn shows as old.
+	await expect(card.getByTestId("your-verdict")).toContainText(
+		"You requested changes",
+	);
+	await expect(pass).toHaveAttribute("aria-busy", "true");
+	await expect(viewerHolds).toBeVisible();
+	release(made.scenarioPath, `homePr:${PR_NUMBER}`);
+	await expect(
+		holders.getByRole("img", {
+			name: new RegExp(`alice: changes requested by ${VIEWER}`),
+		}),
+	).toBeVisible();
+	await expect(viewerHolds).toHaveCount(0);
+	await expect(pass).not.toHaveAttribute("aria-disabled");
+	// The review itself passed the turn: no request was written.
+	expect(requestWrites(made)).toEqual([]);
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Reviewing"), "Add widget cache").getByRole("img", {
+			name: `alice: changes requested by ${VIEWER}`,
+		}),
+	).toBeVisible();
+});
+
+test("Home opened right after a verdict, GitHub still listing the reviewer: the row refreshes, never 'Not refreshed', and moves by itself once GitHub drops them (CAR-644)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made, [VIEWER]);
+	const crb = await startCrb();
+	await goHome(page, crb.url);
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const card = page.getByTestId("verdict-card-tab");
+	await expect(card.getByRole("group", { name: "Next" })).toBeVisible();
+	const op = `homePr:${PR_NUMBER}` as const;
+	made.editScenario((s) => {
+		s.hold = [op];
+		// GitHub drops the reviewer's request only when the test says.
+		s.dropRequestOnComment = 99;
+	});
+	const reads = () =>
+		made
+			.ghLog()
+			.split("\n")
+			.filter((l) => l.includes(`p${PR_NUMBER}: pullRequest(`)).length;
+	const before = reads();
+	await card.getByRole("button", { name: "Approve", exact: true }).click();
+	await expect(card.getByTestId("your-verdict")).toContainText("You approved");
+	// The header's read of the new turn is out, held; any other goes at once.
+	await expect.poll(reads).toBe(before + 1);
+	letThrough(made.scenarioPath, op);
+	await goHome(page, crb.url);
+	const row = page
+		.getByTestId("home-row")
+		.filter({ hasText: "Add widget cache" });
+	await expect(row).toHaveAttribute("data-stale", "refreshing");
+	await expect(row.getByTestId("row-unrefreshed")).toHaveCount(0);
+	made.editScenario((s) => {
+		const node = s.repos?.[OWNER_REPO]?.prs.find((p) => p.number === PR_NUMBER);
+		if (!node) throw new Error("no widget PR on Home");
+		node.reviewRequests.nodes = [];
+		s.requestDrops = [];
+	});
+	release(made.scenarioPath, op);
+	// No reload, no Refresh.
+	await expect(
+		rowOf(section(page, "Reviewing"), "Add widget cache"),
+	).toBeVisible();
+	await expect(row).not.toHaveAttribute("data-stale");
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toHaveCount(0);
 });
 
 test("the review header's turn with nothing cached: a spinner until GitHub answers, never a turn (CAR-463)", async ({

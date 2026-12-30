@@ -677,6 +677,9 @@ export async function submitVerdict(
 		// It may have landed: its retry looks harder before posting again.
 		if (!(error instanceof WriteRefusedError)) {
 			target.setInDoubt(req.clientId, true);
+			// So may the turn have moved: Home reads it again (CAR-644).
+			const { owner, repo, number } = target.ref;
+			target.handoff?.turnMoved(owner, repo, number);
 		}
 		throw error;
 	}
@@ -718,12 +721,24 @@ async function settle(
 		target.landed();
 	};
 	remember(record);
+	// The review itself moves the turn, whatever the hand-off writes or
+	// fails to (CAR-644): Home reads the PR again before it says who has it.
+	const { owner, repo, number } = target.ref;
+	const { next } = req;
+	target.handoff?.turnMoved(owner, repo, number, {
+		viewer: target.viewer,
+		at: answer.review.submittedAt,
+		keeps:
+			Array.isArray(next) &&
+			next.some((login) => slugify(String(login)) === slugify(target.viewer)),
+	});
 	if (!record.withdrawn) {
 		remember({
 			...record,
 			answer: await withdraw(target, record.answer),
 			withdrawn: true,
 		});
+		target.handoff?.turnMoved(owner, repo, number);
 	}
 	if (!record.handedOff && req.next !== undefined) {
 		const removed = req.removed ?? [];

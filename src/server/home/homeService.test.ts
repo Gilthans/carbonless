@@ -24,6 +24,7 @@ import {
 	HomeService,
 	KEEP_MS,
 	staleDetailsMs,
+	turnWaits,
 } from "./homeService.js";
 import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
@@ -515,6 +516,176 @@ describe("HomeService", () => {
 			expect(logins(await home.attentionSoon("acme", "api", 4))).toEqual([
 				"carol",
 			]);
+		});
+	});
+
+	describe("turnMoved (a verdict's write, CAR-644)", () => {
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		const holdersOf = (a: { holders: { login: string }[] }) =>
+			a.holders.map((h) => h.login);
+		/** #4 with `requested`: its updatedAt stays, as when GitHub drops a request. */
+		const withRequested = (requested: string[]) => ({
+			"acme/api": {
+				prs: [
+					homePr({
+						repo: "acme/api",
+						number: 4,
+						author: "alice",
+						requested,
+						updatedAt: iso(T0 - H),
+					}),
+				],
+			},
+		});
+
+		it("a repo read begun before the write lands old, and the next ask reads the PR again though its updatedAt didn't move", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home, clock } = service();
+			await refresh(home);
+			fx.scenario({ hold: ["home:acme/api", "homePr:4"] });
+			clock.now += 1000;
+			const reading = home.repo("acme", "api", { fresh: true });
+			await vi.waitFor(
+				() => expect(listReads(fx?.ghLog() ?? "").length).toBe(2),
+				{
+					timeout: 10_000,
+				},
+			);
+			home.turnMoved("acme", "api", 4);
+			// What GitHub has for any read begun from here on.
+			fx.scenario({ repos: withRequested(["carol"]) });
+			release(fx.path, "home:acme/api");
+			const landed = await reading;
+			// Never as if fresh, nor as if its read had failed: the PR's own
+			// read is out, and the page is told to ask again.
+			expect(landed.rows[0]?.stale).toBe("refreshing");
+			expect(landed.refreshing).toBe(true);
+			await vi.waitFor(() => expect(details()).toBe(2), { timeout: 10_000 });
+			const before = details();
+			release(fx.path, "homePr:4");
+			const view = await load(home);
+			// That one read, not another of the repo.
+			expect(details()).toBe(before);
+			expect(listReads(fx.ghLog()).length).toBe(2);
+			expect(holdersOf(row(view, 4)?.attention ?? { holders: [] })).toEqual([
+				"carol",
+			]);
+			expect(row(view, 4)?.stale).toBeUndefined();
+			// Current now: within the period, no more reads.
+			await load(home);
+			expect(details()).toBe(before);
+		});
+
+		/** #4 reviewed by bob, `requested` still listed. */
+		const reviewed = (requested: string[]) => ({
+			"acme/api": {
+				prs: [
+					homePr({
+						repo: "acme/api",
+						number: 4,
+						author: "alice",
+						requested,
+						requestEvents: [{ who: "bob", by: "alice", at: iso(T0 - H) }],
+						reviews: [
+							{ login: "bob", state: "CHANGES_REQUESTED", at: iso(T0) },
+						],
+					}),
+				],
+			},
+		});
+		const bobReviewed = { viewer: "bob", at: iso(T0), keeps: false };
+
+		it("Home asked while GitHub still lists the reviewer's request: refreshing, never 'unrefreshed', and the ask that waits has the new turn", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home } = service();
+			await refresh(home);
+			fx.scenario({ repos: reviewed(["bob"]) });
+			home.turnMoved("acme", "api", 4, bobReviewed);
+			const real = turnWaits.sleep;
+			let waits = 0;
+			try {
+				turnWaits.sleep = async () => {
+					// Read since the review, the request still listed.
+					const between = await home.repo("acme", "api");
+					expect(between.refreshing).toBe(true);
+					expect(between.rows[0]?.stale).toBe("refreshing");
+					if (++waits === 2) fx?.scenario({ repos: reviewed([]) });
+				};
+				const view = await load(home);
+				expect(waits).toBe(2);
+				expect(holdersOf(row(view, 4)?.attention ?? { holders: [] })).toEqual([
+					"alice",
+				]);
+				expect(row(view, 4)?.stale).toBeUndefined();
+			} finally {
+				turnWaits.sleep = real;
+			}
+		});
+
+		it("the new turn's read failing marks the row and stops asking; Home's next repo read tries again", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home, clock } = service();
+			await refresh(home);
+			fx.scenario({ rateLimited: true });
+			clock.now += 1000;
+			home.turnMoved("acme", "api", 4, bobReviewed);
+			const view = await load(home);
+			expect(row(view, 4)?.stale).toBe("unrefreshed");
+			const before = details();
+			await load(home);
+			expect(details()).toBe(before);
+			fx.scenario({ rateLimited: false, repos: reviewed([]) });
+			clock.now += 5 * 60_000;
+			const after = row(await load(home), 4);
+			expect(after?.stale).toBeUndefined();
+			expect(holdersOf(after?.attention ?? { holders: [] })).toEqual(["alice"]);
+		});
+
+		it("an agent tool's read begun before the write answers the turn after it, outside Home's repos too", async () => {
+			fx = createHomeFixture({
+				repos: withRequested(["bob"]),
+				hold: ["homePr:4"],
+			});
+			const { home } = service({ repos: [] });
+			const asked = home.attentionOfMany([
+				{ owner: "acme", repo: "api", number: 4 },
+			]);
+			await vi.waitFor(() => expect(details()).toBe(1), { timeout: 10_000 });
+			home.turnMoved("acme", "api", 4);
+			release(fx.path, "homePr:4");
+			const set = (await asked).get("acme/api#4");
+			expect(set && "holders" in set ? holdersOf(set) : set).toEqual(["bob"]);
+			// Read again after the write, and that read is current.
+			expect(details()).toBe(2);
+			expect(
+				(await home.attentionSoon("acme", "api", 4)).refreshing,
+			).toBeUndefined();
+		});
+
+		it("the server closing ends a read waiting for GitHub to show the verdict", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home } = service();
+			await refresh(home);
+			home.turnMoved("acme", "api", 4, {
+				viewer: "bob",
+				at: iso(T0),
+				keeps: false,
+			});
+			const real = turnWaits.sleep;
+			turnWaits.sleep = async () => home.close();
+			const before = details();
+			try {
+				await expect(home.attentionOf("acme", "api", 4)).rejects.toThrow(
+					/stopped/,
+				);
+			} finally {
+				turnWaits.sleep = real;
+			}
+			expect(details()).toBe(before + 1);
 		});
 	});
 

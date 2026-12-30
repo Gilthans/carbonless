@@ -600,6 +600,10 @@ export function VerdictCard(props: {
 			void client.invalidateQueries({
 				queryKey: attentionKey(pr.owner, pr.repo, pr.number),
 			});
+			// Its Home row too: asked again when Home is next opened.
+			void client.invalidateQueries({
+				queryKey: repoKey(`${pr.owner}/${pr.repo}`),
+			});
 		}
 		wasSending.current = sending;
 	});

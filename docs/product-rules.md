@@ -1021,12 +1021,22 @@ head branch (`deleteRef`), each on one press of its button
   and never when GitHub records a withdrawal of it meanwhile (by anyone,
   the reviewer on github.com too; GitHub's own drop records none).
   No keep writes once a hand-off on the PR ran or runs since it started.
-  It never delays or fails the reply. After a verdict the writes follow the review, once per
-  verdict; whatever fails (a refused write, an unreadable PR, a bad line)
-  is a yellow notice with the reason, the review still posted. A session
-  that can't write (as of a cutoff, viewing as someone else) shows no Next
-  line or Pass to…, and the server refuses a pass built for anyone but the
-  gh login.
+  It never delays or fails the reply. The review itself moves the turn,
+  whatever the hand-off writes (CAR-644): once GitHub took a verdict, facts
+  read before it are never shown as current, in the header, on Home or by
+  the agent tools (`HomeService.turnMoved`). The header asks again when the
+  verdict is answered and shows the old turn as old (Pass to… spinning)
+  until GitHub shows the review and has dropped the reviewer's own request
+  (or, when they keep their turn, has them back), at most about 10 s;
+  after that what GitHub lists is the turn. Home's row is greyed
+  ("refreshing") for as long and settles by that same read; a read that
+  fails while GitHub catches up is tried again, but not past its rate limit.
+  The verdict's answer never waits for any of it. After a verdict the writes
+  follow the review, once per verdict; whatever fails (a refused write, an
+  unreadable PR, a bad line) is a yellow notice with the reason, the review
+  still posted. A session that can't write (as of a cutoff, viewing as
+  someone else) shows no Next line or Pass to…, and the server refuses a
+  pass built for anyone but the gh login.
 
 - **One explicit action, one write.** Every write is one click (or the send
   shortcut) on one thread. Nothing posts, resolves or retries a refused write
