@@ -897,3 +897,13 @@ tr[data-drop-line] {
 		animation: none;
 	}
 }
+
+/* A file with comments laid over its image (CAR-165): they run past its end
+   over the next file (its pinned header is z 10, a comment 11), and under
+   this file's own pinned bars. */
+[data-bubbles] > header {
+	z-index: 13;
+}
+[data-bubbles] [data-view-bar] {
+	z-index: 12;
+}

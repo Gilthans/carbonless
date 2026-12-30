@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { BUBBLE_W, placeBubble, placeBubbles, placeRemove } from "./bubbles";
 import {
+	boxCovered,
 	boxesOn,
 	boxStyle,
+	commentOff,
+	drawnOn,
 	drawnRegion,
 	numberRegions,
 	placeRegion,
-	regionDraw,
+	type RegionView,
 	regionLabel,
 } from "./regions";
 import { stageGeometry } from "./stage";
@@ -106,6 +110,16 @@ describe("region boxes on the stage (CAR-165)", () => {
 		]);
 	});
 
+	const sized = (
+		old: { w: number; h: number } | undefined,
+		new_: { w: number; h: number } | undefined,
+		shown: readonly ("old" | "new")[] = ["old", "new"],
+	): RegionView => ({
+		ready: true,
+		shown,
+		sizes: { ...(old ? { old } : {}), ...(new_ ? { new: new_ } : {}) },
+	});
+
 	it("a box goes on the side showing its commit, solid; else on its own side, dashed; one off the image isn't drawn", () => {
 		const threads = numberRegions([
 			thread("new-here", "1", { x: 1 }),
@@ -117,7 +131,20 @@ describe("region boxes on the stage (CAR-165)", () => {
 		]);
 		const regions = {
 			threads,
-			drafts: [{ side: "new" as const, commit: OID, x: 2, y: 2, w: 50, h: 50 }],
+			drafts: [
+				{
+					id: "d1",
+					sending: false,
+					region: {
+						side: "new" as const,
+						commit: OID,
+						x: 2,
+						y: 2,
+						w: 50,
+						h: 50,
+					},
+				},
+			],
 			asked: [
 				{
 					id: "q1",
@@ -125,35 +152,92 @@ describe("region boxes on the stage (CAR-165)", () => {
 				},
 			],
 			commits: { old: OLD, new: OID },
-			draw: "off",
 		};
-		const both = ["old", "new"] as const;
-		const onNew = boxesOn(regions, "new", { w: 10, h: 10 }, both);
+		const ten = { w: 10, h: 10 };
+		const onNew = boxesOn(regions, "new", sized(ten, ten));
 		expect(onNew.map((b) => [b.key, b.kind, b.outdated])).toEqual([
 			["new-here", "thread", false],
 			["new-older", "thread", true],
-			["draft-0", "draft", false],
+			["draft-d1", "draft", false],
 		]);
 		// The draft's box, clamped.
 		expect(onNew[2]?.region).toMatchObject({ x: 2, y: 2, w: 8, h: 8 });
 		expect(
-			boxesOn(regions, "old", { w: 10, h: 10 }, both).map((b) => [
-				b.key,
-				b.outdated,
-			]),
+			boxesOn(regions, "old", sized(ten, ten)).map((b) => [b.key, b.outdated]),
 		).toEqual([
 			["new-on-old", false],
 			["old", false],
 			["agent-q1", false],
 		]);
-		// Only the after image shown (an added one): its own boxes; one on a
-		// side not shown isn't drawn.
+		// Only the after image shown (an added one): its own boxes.
 		expect(
-			boxesOn(regions, "new", { w: 10, h: 10 }, ["new"]).map((b) => b.key),
-		).toEqual(["new-here", "new-older", "new-on-old", "draft-0"]);
-		// No size (not loaded, an SVG with none): nothing drawn.
-		expect(boxesOn(regions, "new", undefined, both)).toEqual([]);
-		expect(boxesOn(undefined, "new", { w: 10, h: 10 }, both)).toEqual([]);
+			boxesOn(regions, "new", sized(undefined, ten, ["new"])).map((b) => b.key),
+		).toEqual(["new-here", "new-older", "new-on-old", "draft-d1"]);
+	});
+
+	it("a comment is drawn on exactly one image, or is the list's: no image, one still loading, its side not shown, no size, off it", () => {
+		const commits = { old: OLD, new: OID };
+		const ten = { w: 10, h: 10 };
+		const region = (more: object) => ({
+			side: "new" as const,
+			commit: OID,
+			x: 1,
+			y: 1,
+			w: 4,
+			h: 4,
+			...more,
+		});
+		const both = sized(ten, ten);
+		expect(drawnOn(region({}), commits, both)?.side).toBe("new");
+		expect(drawnOn(region({}), commits, null)).toBeNull();
+		expect(drawnOn(region({}), commits, { ...both, ready: false })).toBeNull();
+		expect(
+			drawnOn(
+				region({ side: "old" }),
+				{ new: THIRD },
+				sized(undefined, ten, ["new"]),
+			),
+		).toBeNull();
+		expect(drawnOn(region({}), commits, sized(ten, undefined))).toBeNull();
+		expect(drawnOn(region({ x: 500 }), commits, both)).toBeNull();
+		// What draws the boxes and what fills the list agree, whatever the view.
+		const threads = numberRegions([
+			thread("a", "1", {}),
+			thread("b", "2", { side: "old", commit: THIRD }),
+			thread("c", "3", { x: 9 }),
+			thread("d", "4", { x: 10 }),
+		]);
+		for (const view of [
+			null,
+			both,
+			{ ...both, ready: false },
+			sized(ten, undefined),
+			sized(undefined, ten, ["new"]),
+			sized(ten, undefined, ["old"]),
+		]) {
+			const on = (["old", "new"] as const).flatMap((side) =>
+				boxesOn({ threads, drafts: [], commits }, side, view).map((b) => b.key),
+			);
+			const list = threads
+				.filter((t) => !drawnOn(t.region, commits, view))
+				.map((t) => t.id);
+			expect([...on, ...list].sort(), JSON.stringify(view)).toEqual([
+				"a",
+				"b",
+				"c",
+				"d",
+			]);
+		}
+	});
+
+	it("a box is covered once the other image is over all of it", () => {
+		const stage = { w: 200 };
+		const box = { x: 100, w: 50 };
+		expect(boxCovered(box, stage, { from: 0, to: 100 })).toBe(false);
+		expect(boxCovered(box, stage, { from: 60, to: 100 })).toBe(false);
+		expect(boxCovered(box, stage, { from: 75, to: 100 })).toBe(true);
+		expect(boxCovered(box, stage, { from: 0, to: 50 })).toBe(true);
+		expect(boxCovered(box, stage, { from: 0, to: 0 })).toBe(true);
 	});
 
 	it("placeRegion: the exact commit wins over the side label, both ways", () => {
@@ -193,9 +277,9 @@ describe("region boxes on the stage (CAR-165)", () => {
 			]),
 			drafts: [],
 			commits: { new: OID },
-			draw: "off",
 		};
-		const [box] = boxesOn(regions, "new", { w: 100, h: 50 }, ["old", "new"]);
+		const view = sized({ w: 200, h: 100 }, { w: 100, h: 50 });
+		const [box] = boxesOn(regions, "new", view);
 		expect(box && boxStyle(box.region, g)).toEqual({
 			left: "10%",
 			top: "10%",
@@ -209,9 +293,7 @@ describe("region boxes on the stage (CAR-165)", () => {
 				thread("t", "1", { x: 80, y: 40, w: 60, h: 30 }),
 			]),
 		};
-		expect(
-			boxesOn(big, "new", { w: 100, h: 50 }, ["new"])[0]?.region,
-		).toMatchObject({
+		expect(boxesOn(big, "new", view)[0]?.region).toMatchObject({
 			x: 80,
 			y: 40,
 			w: 20,
@@ -234,18 +316,95 @@ describe("region boxes on the stage (CAR-165)", () => {
 		expect(u && regionLabel(u)).toBe("Region 1 on the after image");
 	});
 
-	it("draw mode's start: only when a comment can be made; while that is read, it says so, never a reason that isn't one", () => {
-		const start = () => {};
-		expect(regionDraw({ ok: true, loaded: true }, start)).toBe(start);
-		expect(regionDraw({ ok: "Comment on file", loaded: false }, start)).toBe(
+	it("why Comment is off: only a reason that is one; loading while it is read, an error once it failed", () => {
+		expect(commentOff({ ok: true, loaded: true })).toBeUndefined();
+		expect(commentOff({ ok: "Comment on file", loaded: false })).toBe(
 			"Loading…",
 		);
-		expect(regionDraw({ ok: "Writing is off", loaded: true }, start)).toBe(
+		expect(commentOff({ ok: "Writing is off", loaded: true })).toBe(
 			"Writing is off",
 		);
-		// The read failed: never "Loading…".
 		expect(
-			regionDraw({ ok: "Comment on file", loaded: false, failed: true }, start),
+			commentOff({ ok: "Comment on file", loaded: false, failed: true }),
 		).toBe("The PR didn't load: refresh to comment");
+	});
+});
+
+describe("bubbles over the image (CAR-165)", () => {
+	const box = { left: 100, top: 50, width: 40, height: 30 };
+
+	it("beside its box where there is room: right, else left, from the box's top", () => {
+		expect(placeBubble(box, { w: 1000, h: 600 }, 800)).toMatchObject({
+			left: 148,
+			top: 50,
+			width: BUBBLE_W,
+		});
+		expect(
+			placeBubble({ ...box, left: 900 }, { w: 1000, h: 600 }, 800),
+		).toMatchObject({ left: 900 - 8 - BUBBLE_W, top: 50 });
+	});
+
+	it("under its box, inside the width, where there is none; over all of a phone's width", () => {
+		expect(
+			placeBubble({ ...box, left: 300 }, { w: 600, h: 600 }, 800),
+		).toMatchObject({ left: 600 - 4 - BUBBLE_W, top: 88 });
+		expect(placeBubble(box, { w: 340, h: 600 }, 800)).toMatchObject({
+			left: 4,
+			top: 88,
+			width: 332,
+		});
+	});
+
+	it("never beside its box over another box's badge where it can go elsewhere", () => {
+		const other = { left: 200, top: 100, width: 50, height: 50 };
+		const area = { w: 1000, h: 600 };
+		// The right side is taken: left has no room, so under.
+		expect(placeBubble(box, area, 800, 8, [other])).toMatchObject({
+			left: 100,
+			top: 88,
+		});
+		// Left is free: left.
+		const mid = { ...box, left: 500 };
+		expect(
+			placeBubble(mid, area, 800, 8, [{ ...other, left: 600 }]),
+		).toMatchObject({ left: 500 - 8 - BUBBLE_W, top: 50 });
+	});
+
+	it("never over an earlier bubble's header: it goes down a header, however many share a place", () => {
+		const at = placeBubbles(
+			["a", "b", "c"].map((key, i) => ({
+				key,
+				box: { ...box, top: 50 + i * 5 },
+				removable: false,
+			})),
+			{ w: 340, h: 600 },
+			800,
+		);
+		expect([...at.values()].map((p) => p.top)).toEqual([88, 136, 184]);
+	});
+
+	it("over the lower part of a box taller than half the screen", () => {
+		expect(
+			placeBubble({ ...box, height: 3000 }, { w: 340, h: 4000 }, 800).top,
+		).toBe(450);
+	});
+
+	it("as tall as the room under it, at least enough to reply in, never most of the screen", () => {
+		const h = (areaH: number) =>
+			placeBubble(box, { w: 1000, h: areaH }, 800).maxHeight;
+		expect(h(100)).toBe(320);
+		expect(h(450)).toBe(400);
+		expect(h(5000)).toBe(560);
+	});
+
+	it("the ✕ on a box's corner is wholly inside, whatever edge the box is on", () => {
+		const area = { w: 340, h: 200 };
+		expect(placeRemove(box, area)).toEqual({ left: 120, top: 30 });
+		expect(
+			placeRemove({ left: 338, top: 0, width: 2, height: 2 }, area),
+		).toEqual({ left: 300, top: 0 });
+		expect(
+			placeRemove({ left: 0, top: 199, width: 1, height: 1 }, area),
+		).toEqual({ left: 0, top: 160 });
 	});
 });

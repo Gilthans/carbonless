@@ -108,6 +108,17 @@ export function setAgentComposerText(id: string, text: string): void {
 	changed(composers.map((c) => (c.clientId === id ? { ...c, text } : c)));
 }
 
+/** The question now goes on `span` (an image's box drawn or removed, CAR-165), its box focused or not. */
+export function moveAgentComposer(
+	id: string,
+	span: CodeSpan,
+	focus: boolean,
+): void {
+	changed(
+		composers.map((c) => (c.clientId === id ? { ...c, span, focus } : c)),
+	);
+}
+
 /** Its box took focus: not again on a later render. */
 export function agentComposerFocused(id: string): void {
 	if (!composers.some((c) => c.clientId === id && c.focus)) return;

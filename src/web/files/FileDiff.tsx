@@ -13,6 +13,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { layoutViews, unitClusters } from "../../shared/layoutMarks";
 import type { LineRanges } from "../../shared/lineRanges";
 import {
@@ -43,6 +44,7 @@ import type {
 } from "../../shared/types";
 import { AgentBubble } from "../agent/AgentBubble";
 import { AgentComposer, headFacts } from "../agent/AgentComposer";
+import { useAgentWrites } from "../agent/agentWrites";
 import { agentThreadsQuery } from "../agent/api";
 import { useAgentComposers } from "../agent/askAgentAction";
 import { onHeadMove } from "../agent/commentOnGithub";
@@ -89,6 +91,7 @@ import { newThreadKey, useDrafts } from "../threads/drafts";
 import { NewThread } from "../threads/NewThread";
 import {
 	closeComposer,
+	type NewThreadItem,
 	newThreadItems,
 	openComposer,
 	useComposers,
@@ -131,11 +134,11 @@ import {
 	type ImageState,
 	ViewBox,
 } from "./renderers/image/ImageView";
+import { agentKey, draftKey } from "./renderers/image/regions";
 import {
-	type ImageRegions,
-	numberRegions,
-	regionDraw,
-} from "./renderers/image/regions";
+	useRegionComments,
+	type Written,
+} from "./renderers/image/useRegionComments";
 import { keepPlace } from "./renderers/keepPlace";
 import type { ImageFile } from "./renderers/markdown/images";
 import {
@@ -166,7 +169,12 @@ import { isStale } from "./stateSync";
 import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
 import { bubbleSlotsOf, ThreadBubble } from "./ThreadBubble";
 import { UnplacedThreads, WaitingThreads } from "./ThreadFate";
-import { AgentThreadRow, TailRow, ThreadBlock } from "./ThreadRow";
+import {
+	AgentThreadCards,
+	AgentThreadRow,
+	TailRow,
+	ThreadBlock,
+} from "./ThreadRow";
 import { useFocusAmong } from "./threadFocus";
 import {
 	type FilePlacement,
@@ -392,6 +400,8 @@ function FileCommentButton(props: {
 	file: FileView;
 	commit: string;
 	readOnly?: boolean;
+	/** On an image: Comment's own start there (CAR-165); false, it isn't one now. */
+	start: () => boolean;
 }) {
 	const { span, ok } = useFileComment(props.file, props.commit, props.readOnly);
 	return (
@@ -404,7 +414,8 @@ function FileCommentButton(props: {
 					aria-label="Comment on file"
 					aria-disabled={ok !== true || undefined}
 					onClick={() => {
-						if (ok === true && props.commit) openComposer(span);
+						if (ok === true && props.commit && !props.start())
+							openComposer(span);
 					}}
 					className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-line text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:text-faint aria-disabled:hover:bg-transparent"
 				>
@@ -1667,6 +1678,69 @@ export function FileDiff(props: {
 	const agentLoading = agentWaitingHere.length > 0;
 	const [agentOpen, setAgentOpen] = useState(false);
 	const agentThreadsId = useId();
+	const agentFileItems = useAgentComposers().filter(
+		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
+	);
+	const agentPending = useAgentWrites().pending;
+	// Comments over the image (CAR-165): the file's threads, open agent
+	// questions and composers with a box it draws are its bubbles, any other
+	// is in the lists below as on any file. The commit each side shows says
+	// which image a box is on.
+	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
+	const written: Written[] = [
+		...shownFileItems.map((i) => ({
+			kind: "comment" as const,
+			id: i.clientId,
+			span: i.span,
+			text: i.text,
+			sending: i.sending,
+		})),
+		...agentFileItems.map((i) => {
+			const write = agentPending.get(i.clientId);
+			return {
+				kind: "agent" as const,
+				id: i.clientId,
+				span: i.span,
+				text: i.text,
+				sending: write !== undefined && !write.error,
+			};
+		}),
+	];
+	const over = useRegionComments({
+		section: sectionEl,
+		threads: header.map((h) => h.thread),
+		asked: agentLead.flatMap((t) =>
+			!t.resolved && t.anchor.subject === "file" && t.anchor.region
+				? [{ id: t.id, region: t.anchor.region }]
+				: [],
+		),
+		written,
+		commits: {
+			old:
+				props.since !== undefined
+					? earlierHead
+					: (viewedSet?.mergeBase ?? session?.snapshotBase),
+			new: viewedSet?.head ?? (snapshotHead || undefined),
+		},
+		comment: fileComment,
+		head: snapshotHead,
+	});
+	const listed = header.filter((h) => !over.drawn(h.thread.id));
+	const agentListed = agentGroups
+		.map((g) => ({
+			...g,
+			threads: g.threads.filter((t) => !over.drawn(agentKey(t.id))),
+		}))
+		.filter((g) => g.threads.length > 0);
+	/** Where a composer is drawn when not in the lists: its bubble, or under the image's toolbar. */
+	const placeOfWritten = new Map(
+		written.flatMap((w) => {
+			const boxed = w.span.region !== undefined && over.boxed(w.span.region);
+			if (boxed) return [[w.id, draftKey(w.id)] as const];
+			return over.inBar(w) ? [[w.id, "bar"] as const] : [];
+		}),
+	);
+	const inLists = (id: string) => !placeOfWritten.has(id);
 	// A card asked for among the file bubble's threads, or its agent
 	// bubble's (threadFocus: a Threads tab row, a link to a conversation
 	// held here, a whole file's, unplaced, outdated or gone): that bubble
@@ -1684,108 +1758,117 @@ export function FileDiff(props: {
 			));
 	useFocusAmong(onHiddenLine, asText.show);
 	useFocusAmong(
-		(id) => !onHiddenLine(id) && header.some((h) => h.thread.id === id),
+		(id) => !onHiddenLine(id) && listed.some((h) => h.thread.id === id),
 		() => {
 			collapse.toggled("file");
 			setFileOpen(true);
 		},
 	);
 	useFocusAmong(
-		(id) => !onHiddenLine(id) && agentLead.some((t) => t.id === id),
+		(id) =>
+			!onHiddenLine(id) &&
+			agentListed.some((g) => g.threads.some((t) => t.id === id)),
 		() => setAgentOpen(true),
 	);
-	const agentFileItems = useAgentComposers().filter(
-		(c) => threadsOn && c.span.subject === "file" && c.span.path === file.path,
+	const agentComposer = (c: (typeof agentFileItems)[number]) => (
+		<AgentComposer
+			key={c.clientId}
+			clientId={c.clientId}
+			span={c.span}
+			quote={file.path}
+			comment={{ readOnly, ...headFacts(c.span, snapshotHead) }}
+			picking={over.picking(c.clientId)}
+		/>
 	);
-	// Region comments on an image (CAR-165): its file threads with a box,
-	// numbered by when they were made (the image's badges and the list's
-	// chips alike), the boxes being written, and the commit each side shows.
-	const viewedSet = session?.patchsets?.find((p) => p.revision === revision);
-	const regionCommits = {
-		old:
-			props.since !== undefined
-				? earlierHead
-				: (viewedSet?.mergeBase ?? session?.snapshotBase),
-		new: viewedSet?.head ?? (snapshotHead || undefined),
-	};
-	// The images the view shows (ImageParts): one for an added, deleted or
-	// unchanged-content file in the full diff, else both.
-	const regionShown: readonly ("old" | "new")[] =
-		props.since !== undefined
-			? ["old", "new"]
-			: file.status === "added" || file.sameBlob === true
-				? ["new"]
-				: file.status === "deleted"
-					? ["old"]
-					: ["old", "new"];
-	const regionThreads = numberRegions(
-		header.map((h) => h.thread),
-		{ commits: regionCommits, shown: regionShown },
-	);
-	const regionDrafts = [...shownFileItems, ...agentFileItems].flatMap((i) =>
-		i.span.region ? [i.span.region] : [],
-	);
-	const regions: ImageRegions | undefined = linesHidden
-		? {
-				threads: regionThreads,
-				drafts: regionDrafts,
-				// Asked on a box, still a conversation of its own: its box stays.
-				asked: (agentAll ?? []).flatMap((t) =>
-					!t.resolved &&
-					t.anchor.subject === "file" &&
-					t.anchor.path === file.path &&
-					t.anchor.region
-						? [{ id: t.id, region: t.anchor.region }]
-						: [],
-				),
-				commits: regionCommits,
-				draw: regionDraw(fileComment, (region) =>
-					openComposer({ ...fileComment.span, region }),
-				),
-			}
-		: undefined;
-	const regionOf = new Map(regionThreads.map((t) => [t.id, t]));
-	const agentComposers = agentFileItems.length > 0 && (
+	const agentItemsListed = agentFileItems.filter((c) => inLists(c.clientId));
+	const agentComposers = agentItemsListed.length > 0 && (
 		<div data-testid="file-agent-composers" className="space-y-2">
-			{agentFileItems.map((c) => (
-				<AgentComposer
-					key={c.clientId}
-					clientId={c.clientId}
-					span={c.span}
-					quote={file.path}
-					comment={{ readOnly, ...headFacts(c.span, snapshotHead) }}
-				/>
-			))}
+			{agentItemsListed.map(agentComposer)}
 		</div>
 	);
 	// File comments being written, and drafts from an earlier head.
+	const newItem = (item: NewThreadItem) =>
+		item.span.commit === snapshotHead ? (
+			<NewThread
+				key={item.clientId}
+				item={item}
+				quote={file.path}
+				onPosted={() => {
+					if (!item.span.region) setFileOpen(true);
+				}}
+				picking={over.picking(item.clientId)}
+			/>
+		) : (
+			<OrphanDraft
+				key={item.clientId}
+				label="Written on an earlier version"
+				text={item.text}
+				onDiscard={() => writer.discard(newThreadKey(item.clientId))}
+			/>
+		);
+	const itemsListed = shownFileItems.filter((i) => inLists(i.clientId));
 	const newItems = (
 		<div data-testid="file-new-threads" className="space-y-2">
-			{shownFileItems.map((item) =>
-				item.span.commit === snapshotHead ? (
-					<NewThread
-						key={item.clientId}
-						item={item}
-						quote={file.path}
-						onPosted={() => setFileOpen(true)}
-					/>
-				) : (
-					<OrphanDraft
-						key={item.clientId}
-						label="Written on an earlier version"
-						text={item.text}
-						onDiscard={() => writer.discard(newThreadKey(item.clientId))}
-					/>
+			{itemsListed.map(newItem)}
+		</div>
+	);
+	/** A comment over the image, drawn in its slot there (its bubble open), with the diff's own contexts. */
+	const inSlot = (key: string, id: string, card: ReactNode) => {
+		const el = over.slots.get(key);
+		return el ? createPortal(card, el, id) : null;
+	};
+	const overImage = (
+		<>
+			{header.map((h) =>
+				inSlot(
+					h.thread.id,
+					h.thread.id,
+					over.drawn(h.thread.id) && (
+						<ThreadBlock
+							readId={props.threads?.readId ?? ""}
+							thread={h.thread}
+							region={over.numbered.get(h.thread.id)}
+							onResolved={over.onResolved}
+							closable
+						/>
+					),
 				),
 			)}
-		</div>
+			<PendingPosted onPosted={openFileThreads}>
+				{agentGroups.flatMap((g) =>
+					g.threads.map((t) =>
+						inSlot(
+							agentKey(t.id),
+							t.id,
+							<AgentThreadCards
+								threads={[t]}
+								outdated={g.reason === "outdated"}
+								closable
+							/>,
+						),
+					),
+				)}
+			</PendingPosted>
+			{shownFileItems.map((i) => {
+				const at = placeOfWritten.get(i.clientId);
+				return at && inSlot(at, i.clientId, newItem(i));
+			})}
+			{agentFileItems.map((c) => {
+				const at = placeOfWritten.get(c.clientId);
+				return at && inSlot(at, c.clientId, agentComposer(c));
+			})}
+		</>
 	);
 	/**
 	 * The file bubble, on the diff's first row: file comments and lines the
 	 * diff can't show. Opened, its row has their threads and Comment on
 	 * file; with none it is an outline that starts a comment at once.
 	 */
-	const fileShown = header.filter((h) => collapse.shows(h.thread));
+	const fileShown = listed.filter((h) => collapse.shows(h.thread));
+	// Every thread it counts is over the image: nothing for its row to open.
+	const allOver = header.length > 0 && listed.length === 0;
+	const listOpen = fileOpen && !allOver;
+	const overOpen = over.slots.size > (over.slots.has("bar") ? 1 : 0);
 	const lead: FileLead = {
 		// A lone file thread's Resolve beside its bubble takes a slot too.
 		count:
@@ -1814,9 +1897,16 @@ export function FileDiff(props: {
 					flagged={headerFlag}
 					focus={focusFile}
 					onFocused={() => setFocusFile(false)}
-					open={fileOpen}
-					controls={fileOpen ? fileThreadsId : undefined}
+					open={listOpen}
+					controls={listOpen ? fileThreadsId : undefined}
 					onToggle={() => {
+						if (allOver) {
+							const threads = header.map((h) => h.thread);
+							const to = threads.find((t) => !t.resolved) ?? threads[0];
+							if (to) over.show(to.id);
+							return;
+						}
+						if (header.length === 0 && over.start()) return;
 						if (!fileOpen && header.length === 0 && fileComment.ok === true) {
 							openComposer(fileComment.span);
 						}
@@ -1830,9 +1920,16 @@ export function FileDiff(props: {
 						threads={agentLead}
 						loading={agentLoading && agentLead.length === 0}
 						where="on this file"
-						open={agentOpen}
-						controls={agentOpen ? agentThreadsId : undefined}
-						onToggle={() => setAgentOpen(!agentOpen)}
+						open={agentOpen && agentListed.length > 0}
+						controls={
+							agentOpen && agentListed.length > 0 ? agentThreadsId : undefined
+						}
+						onToggle={() => {
+							const first = agentLead[0];
+							if (agentListed.length === 0 && first)
+								over.show(agentKey(first.id));
+							else setAgentOpen(!agentOpen);
+						}}
 					/>
 				)}
 			</>
@@ -1841,20 +1938,21 @@ export function FileDiff(props: {
 		// button shows only beside threads, or to say why commenting is off.
 		row: (columns, rail) => (
 			<>
-				{(fileOpen && (header.length > 0 || fileComment.ok !== true)) ||
-				shownFileItems.length > 0 ? (
+				{overImage}
+				{(listOpen && (listed.length > 0 || fileComment.ok !== true)) ||
+				itemsListed.length > 0 ? (
 					<FileThreadsRow
 						id={fileThreadsId}
 						columns={columns}
 						rail={rail}
 						threads={
-							fileOpen && props.threads
+							listOpen && props.threads
 								? fileShown.map((h, i) => (
 										<ThreadBlock
 											key={h.thread.id || `#${i}`}
 											readId={props.threads?.readId ?? ""}
 											thread={h.thread}
-											region={regionOf.get(h.thread.id)}
+											region={over.numbered.get(h.thread.id)}
 											unplaced={h.reason === "unplaced"}
 											notHere={
 												h.notHere && {
@@ -1874,13 +1972,14 @@ export function FileDiff(props: {
 									))
 								: null
 						}
-						composers={shownFileItems.length > 0 ? newItems : null}
+						composers={itemsListed.length > 0 ? newItems : null}
 						comment={
-							fileOpen && shownFileItems.length === 0 ? (
+							listOpen && shownFileItems.length === 0 ? (
 								<FileCommentButton
 									file={file}
 									commit={snapshotHead}
 									readOnly={readOnly}
+									start={over.start}
 								/>
 							) : null
 						}
@@ -1889,7 +1988,7 @@ export function FileDiff(props: {
 				{agentOpen && (
 					// Comment on a file conversation's card: its thread opens in the bubble.
 					<PendingPosted onPosted={openFileThreads}>
-						{agentGroups.map((g, i) => (
+						{agentListed.map((g, i) => (
 							<AgentThreadRow
 								key={g.reason}
 								id={i === 0 ? agentThreadsId : undefined}
@@ -1971,7 +2070,10 @@ export function FileDiff(props: {
 			aria-label={file.path}
 			// When it takes marks again (`performance.now()`), for tests to wait on.
 			data-marks-from={marksFrom(ignoreMarksUntil, expanded && !bodyIn)}
-			className={`overflow-clip rounded-lg border bg-surface ${
+			// A bubble over a small image runs past the file: over what follows,
+			// under this file's own pinned bars (index.css).
+			data-bubbles={overOpen || undefined}
+			className={`rounded-lg border bg-surface ${overOpen ? "rounded-none" : "overflow-clip"} ${
 				shown.done ? "border-ok-fill/50" : "border-line"
 			}`}
 		>
@@ -2243,7 +2345,7 @@ export function FileDiff(props: {
 								sideBySide={sideBySideOn}
 								view={viewSwitch(imageModes)}
 								onState={setImageState}
-								{...(regions ? { regions } : {})}
+								regions={over.regions}
 							/>
 						}
 						below={body(true)}

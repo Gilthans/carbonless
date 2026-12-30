@@ -43,6 +43,8 @@ export function openComposer(
 	span: CodeSpan,
 	id?: string,
 	agentThread?: string,
+	/** False: its box doesn't take focus (an image's: focusing it picks the whole file, CAR-165). */
+	focus = true,
 ): string {
 	const onSpan = composers.filter((c) => sameSpan(c.span, span));
 	const byId =
@@ -60,7 +62,7 @@ export function openComposer(
 		changed(
 			composers.map((c) =>
 				c === same
-					? { ...c, focus: true, ...(agentThread ? { agentThread } : {}) }
+					? { ...c, focus, ...(agentThread ? { agentThread } : {}) }
 					: c,
 			),
 		);
@@ -76,11 +78,31 @@ export function openComposer(
 		{
 			clientId,
 			span,
-			focus: true,
+			focus,
 			...(agentThread ? { agentThread } : {}),
 		},
 	]);
 	return clientId;
+}
+
+/**
+ * The composer now goes on `span` (an image's box drawn or removed,
+ * CAR-165), and its box takes focus or not: a typed draft with no composer
+ * open (restored from a reload) gets one, to carry the focus.
+ */
+export function moveComposer(
+	clientId: string,
+	span: CodeSpan,
+	focus: boolean,
+): void {
+	const open = composers.some((c) => c.clientId === clientId);
+	changed(
+		open
+			? composers.map((c) =>
+					c.clientId === clientId ? { ...c, span, focus } : c,
+				)
+			: [...composers, { clientId, span, focus }],
+	);
 }
 
 /** The composer is gone (posted, cancelled, or now a draft that lists it). */

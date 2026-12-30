@@ -88,6 +88,8 @@ export function ThreadBlock(props: {
 	 * comments, and pointing at the card lights its box.
 	 */
 	region?: RegionThread | undefined;
+	/** In a bubble over an image: its ✕ lies over the header's end. */
+	closable?: boolean;
 }) {
 	const { thread, onResolved, region } = props;
 	const { placements, moves } = usePlacementInfo();
@@ -135,7 +137,11 @@ export function ThreadBlock(props: {
 						}
 					: {})}
 			>
-				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band px-2.5 py-1 text-xs text-muted">
+				<div
+					className={`flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band py-1 pl-2.5 text-xs text-muted ${
+						props.closable ? "min-h-10 pr-11" : "pr-2.5"
+					}`}
+				>
 					{movable && (
 						<span className="-my-1 -ml-2 flex">
 							<MoveHandle
@@ -423,6 +429,8 @@ interface AgentCardsProps {
 	outdated?: boolean;
 	/** Traced and not placed in this file: each with its fate. */
 	fates?: ReadonlyMap<SpanAgentThread, UnplacedPlacement>;
+	/** In a bubble over an image: its ✕ lies over the card's header end. */
+	closable?: boolean;
 }
 
 /**
@@ -493,6 +501,7 @@ export function AgentThreadCards(props: AgentCardsProps) {
 							unplaced={props.unplaced}
 							notHere={props.notHere?.get(t)}
 							outdated={props.outdated ? t.anchor.commit : undefined}
+							closable={props.closable}
 						/>
 					);
 					const traced = placements?.get(t.id);
@@ -518,6 +527,7 @@ function AgentLineCard(props: {
 	unplaced?: boolean;
 	notHere?: NotHereAt;
 	outdated?: string;
+	closable?: boolean;
 }) {
 	const move = useAgentMove(props.thread, props.thread.anchor.path);
 	const notHere = props.notHere;
@@ -539,6 +549,7 @@ function AgentLineCard(props: {
 					) : undefined
 				}
 				outdated={props.outdated}
+				closable={props.closable}
 				handle={move.handle}
 				moved={move.moved}
 			/>

@@ -1,5 +1,7 @@
+import { SparkleFillIcon } from "@primer/octicons-react";
 import {
 	type CSSProperties,
+	type RefObject,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -10,29 +12,79 @@ import {
 	type RegionSide,
 } from "../../../../shared/imageRegion";
 import { Tooltip } from "../../../Tooltip";
-import { threadFocus } from "../../threadFocus";
 import type { Size, StageGeometry } from "./stage";
 
 /**
  * Region comments on an image (CAR-165, spec "Region comments"): a
  * box drawn on one side of the image, posted as a GitHub file comment whose
  * marker carries it. Here: the boxes drawn on the stage (each thread's,
- * numbered, and the one being written) and the layer that draws a new one.
- * None of it touches a review state: the image stays one whole-file unit.
+ * numbered, and the one being written) and the layer that draws a new one;
+ * their comments lie over the image as bubbles (bubbles.tsx), wired in
+ * useRegionComments.tsx. None of it touches a review state: the image
+ * stays one whole-file unit.
  */
 
-/** A file's region threads and what the image view needs to draw and start them. */
+/**
+ * The images on screen, as ImageParts reports them: the sides it shows
+ * and, once loaded, the size of each that has one (its own pixels; an SVG
+ * may have none). Null anywhere: no image is drawn (a fallback, waiting
+ * for a tap, another view). What decides where a comment shows: a box
+ * drawn on these has a bubble, any other thread is in the file's list
+ * (drawnOn), so none is ever in neither.
+ */
+export interface RegionView {
+	/** Every side shown has loaded. */
+	ready: boolean;
+	shown: readonly RegionSide[];
+	sizes: Partial<Record<RegionSide, Size>>;
+}
+
+/** What the image view needs of a file's region comments. */
 export interface ImageRegions {
-	/** The file's threads with a region, numbered as the file's thread list numbers them. */
+	/** The file's threads with a region, numbered. */
 	threads: readonly RegionThread[];
-	/** Boxes of comments (and agent questions) being written. */
-	drafts: readonly ImageRegion[];
+	/** The comments and agent questions being written on a box. */
+	drafts: readonly RegionDraft[];
 	/** Open agent conversations asked on a box (not yet a GitHub thread's). */
 	asked?: readonly { id: string; region: ImageRegion }[];
 	/** The commit each side shows: a box from another is drawn as possibly outdated. */
 	commits: { old?: string | undefined; new?: string | undefined };
-	/** Starts a comment on a drawn box; a string says why drawing is off. */
-	draw: ((region: ImageRegion) => void) | string;
+	/** The toolbar's Comment. */
+	comment: {
+		/** Why it can't start; undefined: it can. */
+		off?: string | undefined;
+		/** A box is being picked: a drag on the image draws it. */
+		picking: boolean;
+		onPress: () => void;
+		button: RefObject<HTMLButtonElement | null>;
+	};
+	onDrawn: (region: ImageRegion) => void;
+	/** Remove selection, on a draft's box. */
+	onRemove: (id: string) => void;
+	/** The boxes, badges and bubbles are hidden (not what is being written). */
+	hidden: boolean;
+	onHidden: (hidden: boolean) => void;
+	/** The bubbles open, by box key, the last raised last. */
+	open: readonly string[];
+	/** A box's badge: its bubble opens, or comes to the top. */
+	onBadge: (key: string) => void;
+	onClose: (key: string) => void;
+	onRaise: (key: string) => void;
+	/** Takes the element a bubble's (or, "bar", the toolbar's) comment is drawn in. */
+	slot: (key: string) => (el: HTMLElement | null) => void;
+	/** A comment being written with no box shows under the toolbar. */
+	bar: boolean;
+	/** A box to bring in sight from under the slider or the fade, once. */
+	reveal: string | null;
+	onRevealed: () => void;
+	onView: (view: RegionView | null) => void;
+}
+
+interface RegionDraft {
+	id: string;
+	region: ImageRegion;
+	/** On its way: its box can't be removed. */
+	sending: boolean;
 }
 
 export interface RegionThread {
@@ -46,14 +98,20 @@ export interface RegionThread {
 }
 
 /** One box as drawn on a side's image: clamped to it. */
-interface ShownBox {
+export interface ShownBox {
+	/** The thread's id, `agent-<id>` or `draft-<id>`: its bubble's too. */
 	key: string;
 	region: ImageRegion;
 	/** A thread's (numbered), one being written, or an open agent question's. */
 	kind: "thread" | "draft" | "agent";
 	thread?: RegionThread | undefined;
 	outdated: boolean;
+	/** Its draft can still lose it (Remove selection). */
+	removable?: boolean;
 }
+
+export const agentKey = (id: string) => `agent-${id}`;
+export const draftKey = (id: string) => `draft-${id}`;
 
 /**
  * Where a box shows among the `shown` sides, whose commits are `commits`:
@@ -81,37 +139,45 @@ export function placeRegion(
 }
 
 /**
- * The boxes on `side`'s image of `size` (its own pixels), among the
- * `shown` sides: each thread's and draft's that places there
- * (placeRegion) and lies on the image (clamped), then the open agent
- * questions'. A box off the image is not drawn (its thread still lists as
- * a file comment).
+ * The box of `region` as `view` draws it: the side (placeRegion) and the
+ * box clipped to its image. Null when it isn't drawn (no image, not
+ * loaded, its side not shown, a side with no size, off the image): its
+ * comment is then in the file's list. The one place that decides it.
  */
+export function drawnOn(
+	region: ImageRegion,
+	commits: ImageRegions["commits"],
+	view: RegionView | null,
+): { side: RegionSide; outdated: boolean; region: ImageRegion } | null {
+	if (!view?.ready) return null;
+	const at = placeRegion(region, commits, view.shown);
+	const size = at && view.sizes[at.side];
+	const r = size && clampRegion(region, size);
+	return at && r ? { ...at, region: r } : null;
+}
+
+/** The boxes `view` draws on `side`: the threads', the drafts', then the open agent questions'. */
 export function boxesOn(
-	regions: ImageRegions | undefined,
+	regions: Pick<ImageRegions, "threads" | "drafts" | "asked" | "commits">,
 	side: RegionSide,
-	size: Size | undefined,
-	shown: readonly RegionSide[],
+	view: RegionView | null,
 ): ShownBox[] {
-	if (!regions || !size || !(size.w > 0 && size.h > 0)) return [];
 	const out: ShownBox[] = [];
 	const add = (
 		key: string,
 		region: ImageRegion,
-		more: Pick<ShownBox, "thread" | "kind">,
+		more: Pick<ShownBox, "thread" | "kind" | "removable">,
 	) => {
-		const at = placeRegion(region, regions.commits, shown);
+		const at = drawnOn(region, regions.commits, view);
 		if (at?.side !== side) return;
-		const r = clampRegion(region, size);
-		if (r) out.push({ key, region: r, outdated: at.outdated, ...more });
+		out.push({ key, region: at.region, outdated: at.outdated, ...more });
 	};
 	for (const t of regions.threads)
 		add(t.id, t.region, { thread: t, kind: "thread" });
-	regions.drafts.forEach((d, i) => {
-		add(`draft-${i}`, d, { kind: "draft" });
-	});
+	for (const d of regions.drafts)
+		add(draftKey(d.id), d.region, { kind: "draft", removable: !d.sending });
 	for (const a of regions.asked ?? [])
-		add(`agent-${a.id}`, a.region, { kind: "agent" });
+		add(agentKey(a.id), a.region, { kind: "agent" });
 	return out;
 }
 
@@ -189,109 +255,172 @@ const useHighlight = () =>
 
 const sideName = (side: RegionSide) => (side === "old" ? "before" : "after");
 
+/** The part of the stage (percent across) a side's image shows in: the slider's; all or none of it for the fade. */
+export interface SideShown {
+	from: number;
+	to: number;
+}
+
+/** Whether a box is wholly under the other side's image (the slider's, the fade's). */
+export function boxCovered(
+	r: Pick<ImageRegion, "x" | "w">,
+	stage: Pick<StageGeometry, "w">,
+	shown: SideShown,
+): boolean {
+	const left = (r.x / stage.w) * 100;
+	const right = ((r.x + r.w) / stage.w) * 100;
+	return right <= shown.from || left >= shown.to;
+}
+
 /**
- * The boxes over one side's image on the stage (`style`: a slider's clip,
- * so each side shows only where its image does). Boxes don't take the
- * pointer; a thread's badge, inside its top-left corner (40px to tap),
- * brings up its thread.
+ * The boxes over one side's image on the stage. A box's outline shows only
+ * where its image does (`shown`: the slider, the fade); its badge always
+ * does, faded while its box is wholly covered, so no comment goes out of
+ * reach with the slider. Boxes don't take the pointer; a badge, inside its
+ * box's top-left corner (40px to tap), opens its bubble.
  */
 export function RegionLayer(props: {
 	boxes: readonly ShownBox[];
 	geometry: StageGeometry;
 	side: RegionSide;
-	style?: CSSProperties;
-	/** Draw mode: the badges let a press through, so a box can start on one. */
-	drawing?: boolean | undefined;
+	regions: ImageRegions;
+	shown?: SideShown;
 }) {
 	const highlight = useHighlight();
-	if (props.boxes.length === 0) return null;
+	const { regions, geometry } = props;
+	const shown = props.shown ?? { from: 0, to: 100 };
+	const boxes = regions.hidden
+		? props.boxes.filter((b) => b.kind === "draft")
+		: props.boxes;
+	if (boxes.length === 0) return null;
 	return (
 		<div
 			data-testid="image-regions"
 			data-side={props.side}
 			className="pointer-events-none absolute inset-0"
-			style={props.style}
 		>
-			{props.boxes.map((b) => {
-				const t = b.thread;
-				const on = t !== undefined && t.id === highlight;
-				const tone =
-					b.kind === "agent"
-						? "outline-agent-ink"
-						: !t
-							? "outline-accent"
-							: t.resolved
-								? "outline-ok"
-								: "outline-warn";
-				return (
-					<div
-						key={b.key}
-						data-testid={
-							b.kind === "thread"
-								? "image-region"
-								: b.kind === "agent"
-									? "image-region-agent"
-									: "image-region-draft"
-						}
-						data-thread={t?.id}
-						data-outdated={b.outdated || undefined}
-						data-lit={on || undefined}
-						className={`absolute rounded-sm outline-offset-0 ${tone} ${
-							b.outdated ? "outline-dashed" : "outline-solid"
-						} ${on ? "bg-accent/15 outline-[3px]" : "outline-2"} shadow-[0_0_0_1px_var(--color-canvas)]`}
-						style={boxStyle(b.region, props.geometry)}
-					>
-						{t && (
-							<RegionBadge
-								thread={t}
-								outdated={b.outdated}
-								side={props.side}
-								drawing={props.drawing === true}
-							/>
-						)}
-					</div>
-				);
-			})}
+			<div
+				aria-hidden
+				className="absolute inset-0"
+				style={{ clipPath: `inset(0 ${100 - shown.to}% 0 ${shown.from}%)` }}
+			>
+				{boxes.map((b) => {
+					const on = b.key === highlight;
+					const tone =
+						b.kind === "agent"
+							? "outline-agent-ink"
+							: b.kind === "draft"
+								? "outline-accent"
+								: b.thread?.resolved
+									? "outline-ok"
+									: "outline-warn";
+					return (
+						<div
+							key={b.key}
+							className={`absolute rounded-sm outline-offset-0 ${tone} ${
+								b.outdated ? "outline-dashed" : "outline-solid"
+							} ${on ? "bg-accent/15 outline-[3px]" : "outline-2"} shadow-[0_0_0_1px_var(--color-canvas)]`}
+							style={boxStyle(b.region, geometry)}
+						/>
+					);
+				})}
+			</div>
+			{boxes.map((b) => (
+				<div
+					key={b.key}
+					data-testid={
+						b.kind === "thread"
+							? "image-region"
+							: b.kind === "agent"
+								? "image-region-agent"
+								: "image-region-draft"
+					}
+					data-region-key={b.key}
+					data-thread={b.thread?.id}
+					data-outdated={b.outdated || undefined}
+					data-lit={b.key === highlight || undefined}
+					data-covered={boxCovered(b.region, geometry, shown) || undefined}
+					className="absolute"
+					style={boxStyle(b.region, geometry)}
+				>
+					{b.kind !== "draft" && (
+						<RegionBadge
+							box={b}
+							side={props.side}
+							covered={boxCovered(b.region, geometry, shown)}
+							picking={regions.comment.picking}
+							open={regions.open.includes(b.key)}
+							onPress={() => regions.onBadge(b.key)}
+						/>
+					)}
+				</div>
+			))}
 		</div>
 	);
 }
 
+/** A box's bubble, named: "Region 2 on the before image". */
+export function boxLabel(b: ShownBox, side: RegionSide): string {
+	if (b.thread) return regionLabel({ n: b.thread.n, shownOn: side });
+	return b.kind === "agent"
+		? `Agent question on the ${sideName(side)} image`
+		: `Comment on the ${sideName(side)} image`;
+}
+
 function RegionBadge(props: {
-	thread: RegionThread;
-	outdated: boolean;
+	box: ShownBox;
 	side: RegionSide;
-	drawing: boolean;
+	covered: boolean;
+	/** A box is being drawn: the press goes to the image, so one can start on a badge. */
+	picking: boolean;
+	open: boolean;
+	onPress: () => void;
 }) {
-	const { thread } = props;
-	const tip = `${regionLabel({ n: thread.n, shownOn: props.side })}${
-		props.outdated ? " · may be outdated" : ""
-	}`;
+	const { box } = props;
+	const flag = box.outdated ? "may be outdated" : "";
+	const tone =
+		box.kind === "agent"
+			? "border-agent-ink text-agent-ink"
+			: box.thread?.resolved
+				? "border-ok text-ink"
+				: "border-warn text-ink";
 	return (
-		<Tooltip content={tip} describe={false}>
+		<Tooltip
+			content={[boxLabel(box, props.side), flag].filter(Boolean).join(" · ")}
+			describe={false}
+		>
 			{(trigger) => (
 				<button
 					type="button"
 					{...trigger}
 					data-testid="image-region-badge"
-					aria-label={`Region comment ${thread.n}${props.outdated ? ", may be outdated" : ""}`}
-					onClick={() => threadFocus.request({ id: thread.id })}
+					aria-label={[
+						box.thread
+							? `Region comment ${box.thread.n}`
+							: boxLabel(box, props.side),
+						flag,
+					]
+						.filter(Boolean)
+						.join(", ")}
+					aria-expanded={props.open}
+					onClick={props.onPress}
 					onMouseEnter={() => {
 						trigger.onMouseEnter();
-						regionHighlight.set(thread.id);
+						regionHighlight.set(box.key);
 					}}
 					onMouseLeave={() => {
 						trigger.onMouseLeave();
-						regionHighlight.clear(thread.id);
+						regionHighlight.clear(box.key);
 					}}
-					className={`${props.drawing ? "pointer-events-none" : "pointer-events-auto"} absolute top-0 left-0 flex h-10 w-10 items-start justify-start rounded-md p-0.5 focus-visible:outline-2 focus-visible:outline-accent`}
+					className={`${props.picking ? "pointer-events-none" : "pointer-events-auto"} absolute top-0 left-0 flex h-10 w-10 items-start justify-start rounded-md p-0.5 focus-visible:outline-2 focus-visible:outline-accent`}
 				>
 					<span
 						aria-hidden
-						className={`flex h-5 min-w-5 items-center justify-center rounded-full border-2 bg-canvas px-1 font-semibold text-ink text-xs tabular-nums leading-none ${
-							thread.resolved ? "border-ok" : "border-warn"
-						} ${props.outdated ? "border-dashed" : ""}`}
+						className={`flex h-5 min-w-5 items-center justify-center rounded-full border-2 bg-canvas px-1 font-semibold text-xs tabular-nums leading-none ${tone} ${
+							box.outdated ? "border-dashed" : ""
+						} ${props.covered ? "opacity-60" : ""}`}
 					>
-						{thread.n}
+						{box.thread ? box.thread.n : <SparkleFillIcon size={10} />}
 					</span>
 				</button>
 			)}
@@ -395,7 +524,7 @@ export function DrawLayer(props: {
 	);
 }
 
-/** Box-select, 16px, in the octicons' style (they have none): Comment on a region. */
+/** Box-select, 16px, in the octicons' style (they have none): a comment on a region, in a list. */
 export function RegionIcon({ className }: { className?: string }) {
 	return (
 		<svg
@@ -414,7 +543,7 @@ export function RegionIcon({ className }: { className?: string }) {
 /**
  * A file's threads with a region, numbered 1, 2, … by when they were made
  * (the id breaks a tie): the same number on the image's badge and the
- * thread list's chip.
+ * thread list's chip. `shownOn` goes by the images `in_` shows.
  */
 export function numberRegions(
 	threads: readonly {
@@ -424,7 +553,7 @@ export function numberRegions(
 		createdAt: string;
 		resolved: boolean;
 	}[],
-	view?: { commits: ImageRegions["commits"]; shown: readonly RegionSide[] },
+	in_?: { commits: ImageRegions["commits"]; shown: readonly RegionSide[] },
 ): RegionThread[] {
 	return threads
 		.filter((t) => t.subject === "file" && t.region !== undefined)
@@ -434,7 +563,7 @@ export function numberRegions(
 		)
 		.map((t, i) => {
 			const region = t.region as ImageRegion;
-			const at = view && placeRegion(region, view.commits, view.shown);
+			const at = in_ && placeRegion(region, in_.commits, in_.shown);
 			return {
 				id: t.id,
 				n: i + 1,
@@ -451,16 +580,17 @@ export function regionLabel(t: Pick<RegionThread, "n" | "shownOn">): string {
 }
 
 /**
- * Draw mode's start for the file comment's state (FileDiff useFileComment):
- * `start` when a comment can be made; else why not; while that is still
- * being read, that it is; and when the read failed, that it did (never a
- * reason that isn't one, nor loading for an error).
+ * Why Comment is off, from the file comment's state (FileDiff's
+ * useFileComment); undefined when it isn't. While that is still being read,
+ * that it is; when the read failed, that it did (never a reason that isn't
+ * one, nor loading for an error).
  */
-export function regionDraw(
-	comment: { ok: true | string; loaded: boolean; failed?: boolean },
-	start: (region: ImageRegion) => void,
-): ImageRegions["draw"] {
-	if (comment.ok === true) return start;
+export function commentOff(comment: {
+	ok: true | string;
+	loaded: boolean;
+	failed?: boolean;
+}): string | undefined {
+	if (comment.ok === true) return undefined;
 	if (comment.loaded) return comment.ok;
 	return comment.failed ? "The PR didn't load: refresh to comment" : "Loading…";
 }

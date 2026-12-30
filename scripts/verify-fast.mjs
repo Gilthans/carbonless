@@ -373,8 +373,8 @@ const E2E_MAP = [
 	// Region comments on an image (CAR-165): the boxes, the marker's region,
 	// the file thread's list chip.
 	[
-		/^src\/web\/files\/renderers\/image\/|^src\/shared\/imageRegion\.ts$|^src\/server\/(marker|newThreads)\.ts$|^src\/web\/files\/(FileDiff|ThreadRow)\.tsx$/,
-		["image-regions"],
+		/^src\/web\/files\/renderers\/image\/|^src\/shared\/imageRegion\.ts$|^src\/server\/(marker|newThreads)\.ts$|^src\/web\/files\/(FileDiff|ThreadRow)\.tsx$|^src\/web\/(threads\/NewThread|agent\/AgentComposer)\.tsx$/,
+		["image-regions", "image-regions-agent"],
 	],
 	// The Mermaid renderer (CAR-436): its view, the blob route's text, the
 	// fences it draws in a Markdown file.

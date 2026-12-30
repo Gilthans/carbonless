@@ -17,7 +17,7 @@ import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { commentSurface } from "../threads/Conversation";
 import type { LineTexts } from "../threads/drafts";
-import { LOADING } from "../threads/NewThread";
+import { LOADING, type Picking, PickNotice } from "../threads/NewThread";
 import {
 	getComposers,
 	openComposer,
@@ -89,6 +89,8 @@ export function AgentComposer(props: {
 	lineTexts?: LineTexts;
 	/** For its Comment button (switching to a comment). */
 	comment?: AgentCommentContext;
+	/** On an image (CAR-165): what is still to pick, and the box's say in it. */
+	picking?: Picking | undefined;
 }) {
 	const { clientId, span } = props;
 	const client = useQueryClient();
@@ -197,7 +199,8 @@ export function AgentComposer(props: {
 		} else if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
-			cancel();
+			if (props.picking) props.picking.onEscape();
+			else cancel();
 		}
 	};
 	return (
@@ -260,6 +263,7 @@ export function AgentComposer(props: {
 								{tooLong ? "Too long to ask" : write?.error?.message}
 							</p>
 						)}
+						{props.picking && <PickNotice />}
 						<OneTapQuestions list="span" onPick={pick} />
 						<div className="relative min-w-0">
 							<textarea
@@ -271,6 +275,7 @@ export function AgentComposer(props: {
 								onChange={(e) => setAgentComposerText(clientId, e.target.value)}
 								onKeyDown={onKeyDown}
 								{...skills.boxProps}
+								onFocus={props.picking?.onBoxFocus}
 								className="block max-h-96 min-h-16 w-full min-w-0 resize-none rounded-md border border-line-strong bg-raised px-3 py-2 text-sm leading-normal text-ink placeholder:text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-accent"
 							/>
 							<SkillHint

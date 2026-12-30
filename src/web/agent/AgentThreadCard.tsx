@@ -709,6 +709,8 @@ interface AgentCardProps {
 	handle?: ReactNode;
 	/** The `moved` chip and its Undo, in the header. */
 	moved?: ReactNode;
+	/** In a bubble over an image (CAR-165): its ✕ lies over the header's end. */
+	closable?: boolean;
 }
 
 /**
@@ -863,7 +865,11 @@ function AgentCard(props: AgentCardProps) {
 				aria-label={`Agent thread, ${state}`}
 				className="min-w-0 overflow-hidden rounded-lg border border-agent-edge bg-agent"
 			>
-				<div className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 px-2.5 text-xs text-muted">
+				<div
+					className={`flex min-h-10 min-w-0 flex-wrap items-center gap-x-2 pl-2.5 text-xs text-muted ${
+						props.closable ? "pr-11" : "pr-2.5"
+					}`}
+				>
 					{props.handle && <span className="-ml-2 flex">{props.handle}</span>}
 					<AgentFace size={14} className="text-agent-ink" />
 					<span className="shrink-0 font-semibold text-ink-soft">{name}</span>
@@ -897,7 +903,11 @@ function AgentCard(props: AgentCardProps) {
 			aria-label={`Agent thread, ${state}`}
 			className="min-w-0 overflow-hidden rounded-lg border border-agent-edge bg-surface"
 		>
-			<div className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band px-2.5 py-0.5 text-xs text-muted">
+			<div
+				className={`flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-band py-0.5 pl-2.5 text-xs text-muted ${
+					props.closable ? "pr-11" : "pr-2.5"
+				}`}
+			>
 				{props.handle && <span className="-ml-2 flex">{props.handle}</span>}
 				<AgentFace size={14} className="text-agent-ink" />
 				<span className="font-semibold text-ink-soft">{name}</span>

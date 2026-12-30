@@ -187,7 +187,7 @@ The stage:
   stretched over the stage, so it's accessible). `touch-action: pan-y`, so a
   vertical swipe still scrolls the page on a phone. "before" and "after" tags
   sit in the top corners.
-- **Fade:** before on top with opacity set by a range under the stage
+- **Fade:** before on top with opacity set by a range above the stage
   (before ← → after).
 - A checkerboard behind both shows transparency.
 - **Size changed (owner's rule):** the stage is the larger width by the
@@ -264,18 +264,49 @@ today (`noLines`).
 
 ### Region comments
 
-Mockup section 4, built in CAR-165 (2026-12): the toolbar's "Comment on
-a region" toggles draw mode; a drag on the image draws the box (Slider:
-the side under the press, left of the handle the before image; Fade: the
-more opaque side, after at 50%; side by side and single: the image
-dragged on), and the file comment's composer opens with it. Each thread's
-box shows numbered on its side (the file's thread list numbers it the
-same), its badge brings up the thread, and pointing at the thread lights
-the box. An Ask-agent question on a box carries it in its file anchor
-(`region`), and the agent is told what it frames. A box shows on the side showing the very commit it was drawn on, solid
+Mockup section 4, built in CAR-165 (2026-12), its flow reworked after the
+owner's QA (2026-12-30: "The comments should appear as bubbles over the
+region being commented, that can then be closed").
+
+**Starting one.** The toolbar's Comment (the app's comment icon; Comment on
+file does the same on an image) opens the composer at once, under the
+toolbar and pinned with it, and starts picking: a drag on the image draws a
+box. Until something is picked the composer says "Select region to comment
+on, or comment on whole file"; its text box doesn't take the focus, since
+focusing it is the choice of the whole file. Pressed again it goes back to
+picking, never to a second composer. Escape while picking ends it, and the
+composer too when nothing was typed. A drawn box can be removed (the ✕ on
+its corner), which picks again with the text kept. The side drawn on is the
+one under the press: left of the slider's handle the before image; for the
+fade the more opaque one, after at 50%; side by side and single, the image
+dragged on.
+
+**Showing them.** A comment on a box the image shows lies over it as a
+bubble: the file list's own card, placed beside its box, or under it at the
+layer's width where there is no room, out of the flow. Its ✕ closes it to
+the numbered badge on the box, which opens it again; unresolved ones start
+open, resolved ones closed, for the page's life only. Any other comment is
+in the file's list: one rule (`drawnOn`, regions.tsx) decides both, so a
+thread is always in exactly one of them (no image, still loading, its side
+not shown, off the image: the list). Open agent questions on a box do the
+same with a sparkle badge.
+
+- The slider and the fade cut a box's outline with its image, never its
+  badge or bubble. Opening a covered one moves the slider (or the fade) so
+  its image shows. The fade's range is above the image, where no bubble
+  reaches.
+- While a box is picked the bubbles step aside, so all of the image can be
+  drawn on.
+- Hide comments (the eye) leaves the image clean, its count on the button;
+  starting a comment or landing on a thread shows them again. What is being
+  written is never hidden.
+
+A box shows on the side showing the very commit it was drawn on, solid
 (in the since view a box drawn on the after image at PS1 is on the before
 image, PS1's); only when neither side shows that commit does it go on the
-side it was drawn on, dashed and flagged "may be outdated". The design it
+side it was drawn on, dashed and flagged "may be outdated". An Ask-agent
+question on a box carries it in its file anchor (`region`), and the agent
+is told what it frames. The design it
 follows:
 
 - The reviewer drags a box on either side. On GitHub it's a file comment. The

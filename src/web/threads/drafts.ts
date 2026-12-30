@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-import { asRegion } from "../../shared/imageRegion";
+import { asRegion, type ImageRegion } from "../../shared/imageRegion";
 import type { NewThreadRequest } from "../../shared/types";
 import type { LineTexts } from "./draftMove";
 
@@ -308,6 +308,18 @@ export class DraftStore {
 				// move with the comment (its card says why Comment is off there).
 				const { agentThread: _, ...create } = d.create;
 				return { ...d, create: { ...create, commit } };
+			}),
+		);
+	}
+
+	/** The file comment's draft is now on `region` of its image, or the whole file (CAR-165). Not one on its way. */
+	setNewRegion(clientId: string, region: ImageRegion | undefined): void {
+		const key = newThreadKey(clientId);
+		this.#update((all) =>
+			all.map((d) => {
+				if (d.threadId !== key || !d.create || d.create.sending) return d;
+				const { region: _, ...create } = d.create;
+				return { ...d, create: { ...create, ...(region ? { region } : {}) } };
 			}),
 		);
 	}
