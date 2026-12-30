@@ -4,6 +4,7 @@ import {
 	AGENT_PAGE_IDLE_MS,
 	AGENT_TURN_MS,
 	type AgentAnchor,
+	type AgentCheck,
 	type AgentConfig,
 	type AgentIdentity,
 	type AgentMessage,
@@ -17,6 +18,7 @@ import {
 	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
+	type ChaptersAsk,
 	COMMENT_POSTS,
 	type CommentPosts,
 	isAgentQuestion,
@@ -140,6 +142,7 @@ import {
 	type RunnerFacts,
 	type SelfMcp,
 	type SinceHunk,
+	SPAWN_BUSY,
 	type SpawnJoin,
 	viewOf,
 } from "./runner.js";
@@ -188,6 +191,8 @@ export type HostRunner = Pick<
 	| "touched"
 	| "chaptersTurn"
 	| "skills"
+	| "trial"
+	| "trying"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -404,6 +409,8 @@ export interface SessionFacts {
 	layout?: ReviewAgentSource["layout"];
 	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** Starts a snapshot's patch set for a chapters ask sent (Session.startPatchset): true when it started; never throws. */
+	startPatchset?(revision: string): Promise<boolean>;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -421,10 +428,7 @@ interface ReviewPatchsets {
 
 /** What `file` reads: the lines, or why none. */
 type FileLinesRead =
-	| { lines: string[] }
-	| "missing"
-	| "binary"
-	| { tooLarge: number };
+	{ lines: string[] } | "missing" | "binary" | { tooLarge: number };
 
 /** What `diff` answers. */
 export interface SessionDiff {
@@ -1038,6 +1042,7 @@ export class AgentHost {
 		else if (req.thread !== undefined) {
 			anchor = await this.#threadAnchor(req.thread);
 		} else anchor = { subject: "review" };
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store
 			.open({
 				anchor,
@@ -1052,7 +1057,7 @@ export class AgentHost {
 				}
 				throw error;
 			});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1083,14 +1088,34 @@ export class AgentHost {
 				);
 			}
 		}
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store.message(thread, {
 			by: "human",
 			text: req.text,
 			clientId: req.clientId,
 			...(view ? { view } : {}),
 		});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
+	}
+
+	/**
+	 * A chapters ask sent (CAR-539, design call 10): starts the page's
+	 * snapshot's patch set when it is none yet, before the question is
+	 * stored and so before the agent can be handed it, so the agent's
+	 * chapters write lands on the head the reviewer is on. A start moves
+	 * `layoutRev`, as a chapters write that started one does, so open
+	 * pages read the patch sets again. A refused start sends the
+	 * question all the same. A store write that fails after it (the open's
+	 * 409 when the review conversation exists, a lost ref race) leaves the
+	 * patch set started: harmless to coverage (a start carries marks as a
+	 * first mark does), and `layoutRev` has already moved, so open pages
+	 * learn of it. Kept first so the agent is never handed the question
+	 * before the patch set it is about.
+	 */
+	async #startAsked(ask: ChaptersAsk | undefined): Promise<void> {
+		if (!ask || !this.session?.startPatchset) return;
+		if (await this.session.startPatchset(ask.revision)) this.#layoutRev++;
 	}
 
 	/**
@@ -1194,6 +1219,52 @@ export class AgentHost {
 	}
 
 	/**
+	 * The setup modal's Spawn with `agent` (CAR-599): the agent starts
+	 * once, as the real one, before anything is saved. Up: `save` stores
+	 * the config (and the setup's fold), the flag is set, and it answers
+	 * as it would have after a Check and a Start. Failed: the error and
+	 * stderr a Check shows, and nothing saved, no flag, nothing running.
+	 * With the flag already set or a session joined (or the review's agent
+	 * held by another server), as before: `check` once, then saved and
+	 * started (a joined session leaves only on success).
+	 */
+	async spawnWith(
+		agent: AgentConfig,
+		save: () => Promise<AgentConfig>,
+		check: () => Promise<AgentCheck>,
+	): Promise<AgentCheck> {
+		await this.#restored;
+		// Another Spawn being tried (another tab): this one waits for nothing
+		// and runs nothing, so what is saved is what that one ran.
+		if (this.runner.trying()) {
+			return { ok: false, error: SPAWN_BUSY.error, stderr: "" };
+		}
+		if (!this.join.spawned() && !this.join.isJoined()) {
+			const outcome = await this.runner.trial(agent, async () => {
+				const saved = await save();
+				try {
+					await this.join.setSpawned(true);
+				} catch (error) {
+					// Said as it is: config.json has it, the review doesn't.
+					throw new Error(
+						`The agent started and its config was saved, but this review's spawn flag couldn't be set: ${(error as Error).message}`,
+					);
+				}
+				return saved;
+			});
+			if (outcome.kind === "started") return { ok: true, agent: outcome.agent };
+			if (outcome.kind === "failed") {
+				return { ok: false, error: outcome.error, stderr: outcome.stderr };
+			}
+		}
+		const checked = await check();
+		if (!checked.ok) return checked;
+		await save();
+		await this.startAcp();
+		return checked;
+	}
+
+	/**
 	 * The reviewer's Detach: a joined session is disconnected; else the
 	 * spawn flag is cleared (review-wide: another server holding the agent
 	 * stops it on its next status) and the ACP buddy here is detached (its
@@ -1271,17 +1342,44 @@ export class AgentHost {
 		this.#chapters = handed;
 	}
 
-	/** The status with `splitting` while the marked hand-out is still the one answered. */
-	#withSplitting(s: AgentStatus): AgentStatus {
+	/**
+	 * The marked hand-out's thread while it is still the one held; "stale"
+	 * when the mark outlived it (answered, handed back or failed); null
+	 * with no mark. The one rule `splitting()` and the status share.
+	 */
+	#marked(): string | "stale" | null {
 		const mark = this.#chapters;
-		if (!mark) return s;
+		if (!mark) return null;
 		const handed = this.join.handedOut();
 		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
-			// Answered, handed back or failed: the mark goes with it.
+			return "stale";
+		}
+		return mark.thread;
+	}
+
+	/**
+	 * `splitting` as the status says it now, read without the rest of the
+	 * status (which reads the config and the threads ref, and can start
+	 * the agent), and clearing nothing: for the review's answer (CAR-537).
+	 * The status answers the hand-out while a spawned agent holds it, or
+	 * an invited session that isn't away.
+	 */
+	splitting(): boolean {
+		const thread = this.#marked();
+		if (thread === null || thread === "stale") return false;
+		return this.join.isSpawned() || this.join.view().presence !== "away";
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const thread = this.#marked();
+		if (thread === "stale") {
+			// The mark goes with the hand-out.
 			this.#chapters = null;
 			return s;
 		}
-		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
+		if (thread === null) return s;
+		return s.answering?.thread === thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1548,7 +1646,7 @@ export class AgentHost {
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
 		const rejected = spawned ? this.runner.takeNotice(thread.id) : undefined;
-		if (spawned) this.runner.handed(thread.id);
+		if (spawned) this.runner.handed(thread.id, asked);
 		const role = viewer ? await facts.authorOf(viewer) : undefined;
 		const requestText = (o: AgentOrigin) =>
 			threads
@@ -2747,13 +2845,13 @@ export class AgentHost {
 	}
 
 	/** A human asked: a joined session's watcher wakes, else the spawned agent (spawned, or woken over ACP). */
-	async #asked(): Promise<void> {
+	async #asked(question?: string): Promise<void> {
 		await this.#restored;
 		if (this.join.view().joined && !this.join.isSpawned()) {
 			// A message to the thread the ACP buddy still answers waits for
 			// that turn to end (buildAgentHost wakes the session then).
 			if ((await this.sessionWaiting()) > 0) this.join.wake();
-		} else this.runner.asked();
+		} else this.runner.asked(question);
 	}
 
 	/**
@@ -2889,6 +2987,13 @@ function threadForAgent(
  * The GitHub threads a thread conversation is on, first first: its own,
  * or for one joined to the threads its comments started (CAR-236), those.
  */
+/** The id of the thread's latest human message: the question just asked. */
+function lastAsk(t: {
+	messages: readonly { by: string; id: string }[];
+}): string | undefined {
+	return t.messages.findLast((m) => m.by === "human")?.id;
+}
+
 function githubThreadsOf(t: AgentThreadFold): string[] {
 	if (t.joins) return t.joins.threads;
 	return t.anchor.subject === "thread" ? [t.anchor.thread] : [];
@@ -3581,6 +3686,8 @@ export interface ReviewAgentSource {
 	glossary?: ReviewGlossary;
 	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** A chapters ask's start of the viewed head's patch set (Session.startPatchset, CAR-539). */
+	startPatchset?(revision: string): Promise<boolean>;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -3938,6 +4045,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.chapters ? { chapters: src.chapters } : {}),
+			...(src.startPatchset ? { startPatchset: src.startPatchset } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),

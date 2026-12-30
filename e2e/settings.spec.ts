@@ -143,6 +143,8 @@ test("Side by side is the third switch, under Ignore whitespace, off by default,
 	await expect(switches.nth(3)).toHaveAccessibleName(
 		"Enable Advanced Features",
 	);
+	// No Chapters switch: chapters are always on.
+	await expect(dialog.getByRole("switch", { name: "Chapters" })).toHaveCount(0);
 	expect((await switches.nth(3).boundingBox())?.height).toBeGreaterThanOrEqual(
 		40,
 	);

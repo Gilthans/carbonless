@@ -52,10 +52,7 @@ vi.mock("../api", async (importOriginal) => {
 			writes.log.push(["postAgentDetach", args]);
 			await writes.detach?.();
 		}),
-		putAgentConfig: vi.fn(
-			record("putAgentConfig", (agent) => ({ agent: agent ?? null })),
-		),
-		checkAgentConfig: vi.fn(record("checkAgentConfig", () => writes.check)),
+		spawnAgent: vi.fn(record("spawnAgent", () => writes.check)),
 	};
 });
 
@@ -489,7 +486,7 @@ describe("AgentSetup: Invite, the joined session away (CAR-495)", () => {
 });
 
 describe("AgentSetup: Spawn", () => {
-	it("a failed check shows why with its stderr, and saves and starts nothing", async () => {
+	it("a failed start shows why with its stderr; one request, the server saves nothing (CAR-599)", async () => {
 		writes.check = { ok: false, error: "not logged in", stderr: "Run login" };
 		const { user, dialog } = await opened(openSpawnSetup);
 		await within(dialog).findByRole("radiogroup", { name: "Harness" });
@@ -497,10 +494,10 @@ describe("AgentSetup: Spawn", () => {
 		const err = await within(dialog).findByTestId("agent-check-error");
 		expect(err).toHaveTextContent("not logged in");
 		expect(within(dialog).getByText("Run login").tagName).toBe("PRE");
-		expect(names(writes.log)).toEqual(["checkAgentConfig"]);
+		expect(names(writes.log)).toEqual(["spawnAgent"]);
 	});
 
-	it("an ok check saves (keeping the stored env for that command), then starts", async () => {
+	it("Spawn sends the config (the stored env masked for that command) in one request: no separate check, save or start (CAR-599)", async () => {
 		stored = {
 			agent: {
 				command: "claude-agent-acp",
@@ -516,14 +513,8 @@ describe("AgentSetup: Spawn", () => {
 			await within(dialog).findByRole("radio", { name: "Claude Code" }),
 		).toBeChecked();
 		await user.click(within(dialog).getByRole("button", { name: "Spawn" }));
-		await waitFor(() =>
-			expect(names(writes.log)).toEqual([
-				"checkAgentConfig",
-				"putAgentConfig",
-				"postAgentStart",
-			]),
-		);
-		expect(writes.log[1]?.[1]).toEqual([stored.agent]);
+		await waitFor(() => expect(names(writes.log)).toEqual(["spawnAgent"]));
+		expect(writes.log[0]?.[1]).toEqual([stored.agent]);
 	});
 
 	it("a second press while spawning does nothing", async () => {
@@ -532,10 +523,10 @@ describe("AgentSetup: Spawn", () => {
 		const { user, dialog } = await opened(openSpawnSetup);
 		await within(dialog).findByRole("radiogroup", { name: "Harness" });
 		const api = await import("../api");
-		vi.mocked(api.checkAgentConfig).mockImplementationOnce(
+		vi.mocked(api.spawnAgent).mockImplementationOnce(
 			() =>
 				new Promise((done) => {
-					writes.log.push(["checkAgentConfig", []]);
+					writes.log.push(["spawnAgent", []]);
 					release = () =>
 						done({ ok: true, agent: { name: "a", version: "1" } });
 				}),
@@ -545,13 +536,7 @@ describe("AgentSetup: Spawn", () => {
 		expect(spawn).toHaveTextContent("Spawning…");
 		await user.click(spawn);
 		release();
-		await waitFor(() =>
-			expect(names(writes.log)).toEqual([
-				"checkAgentConfig",
-				"putAgentConfig",
-				"postAgentStart",
-			]),
-		);
+		await waitFor(() => expect(names(writes.log)).toEqual(["spawnAgent"]));
 	});
 
 	it("the leash is Open, with an info button that says what it allows", async () => {
@@ -635,8 +620,8 @@ describe("AgentSetup: Spawn", () => {
 			within(dialog).getByRole("textbox", { name: "Command" }),
 		).toHaveValue(abs);
 		await user.click(within(dialog).getByRole("button", { name: "Spawn" }));
-		await waitFor(() => expect(names(writes.log)).toContain("postAgentStart"));
-		expect(writes.log[1]?.[1]).toEqual([stored.agent]);
+		await waitFor(() => expect(names(writes.log)).toContain("spawnAgent"));
+		expect(writes.log[0]?.[1]).toEqual([stored.agent]);
 	});
 
 	it("arguments with a space stay whole through the field", async () => {
@@ -653,9 +638,7 @@ describe("AgentSetup: Spawn", () => {
 			'--name "two words"',
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Spawn" }));
-		await waitFor(() =>
-			expect(names(writes.log)).toContain("checkAgentConfig"),
-		);
+		await waitFor(() => expect(names(writes.log)).toContain("spawnAgent"));
 		expect(writes.log[0]?.[1]).toEqual([
 			{
 				command: "my-acp",
@@ -773,7 +756,7 @@ describe("AgentSetup: the one-time setup folds once done (CAR-160)", () => {
 		await user.click(within(dialog).getByRole("button", { name: "Spawn" }));
 		await waitFor(() =>
 			expect(writes.log).toContainEqual([
-				"checkAgentConfig",
+				"spawnAgent",
 				[expect.objectContaining({ command: "my-acp" })],
 			]),
 		);

@@ -62,7 +62,7 @@ export interface ClientRequest {
 }
 
 /** A started `crb serve`: when it exits, if it does. */
-export interface SpawnedServer {
+interface SpawnedServer {
 	exited: Promise<number | null>;
 }
 
@@ -101,7 +101,7 @@ async function authHeaders(s: ServerState): Promise<Record<string, string>> {
  * The server server.json names, if it is one: its pid is alive and it
  * answers as crb (a reused pid, or a server that hung, doesn't).
  */
-export async function findServer(): Promise<ServerState | null> {
+async function findServer(): Promise<ServerState | null> {
 	const s = await readLiveServerState();
 	if (!s) return null;
 	try {

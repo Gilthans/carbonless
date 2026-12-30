@@ -19,12 +19,13 @@ import {
 	forgetFetchHistory,
 	PR_FETCH_STALL_MS,
 	prefetchPr,
+	queuedPrAsks,
 	withRepoLock,
 } from "./clone";
 import { resetFetchAuth } from "./fetchAuth";
 import type { PrMeta } from "./gh";
-import { EXIT_DRAIN_MS, gitChildren, runGitFull, stallWatchCount } from "./git";
-import { AFTER_TRANSFER_STALL_MS } from "./gitStderr";
+import { EXIT_DRAIN_MS, gitChildren, runGitFull } from "./git";
+import { AFTER_TRANSFER_STALL_MS, StderrReader } from "./gitStderr";
 
 /*
  * CAR-432, CAR-447: a PR's fetch that makes no progress for
@@ -85,8 +86,8 @@ describe("a PR fetch GitHub stalls on", () => {
 	/** The stalled remote's processes whose connection closed: gone. */
 	let gone: Set<number>;
 	let sockets: Set<Socket>;
-	/** stallWatchCount() at the test's start. */
-	let watchBase: number;
+	/** What crb has read of its stall-watched gits' stderr, in order. */
+	let heard: string;
 	/** What crb wrote to stderr meanwhile (winTree's lines). */
 	let logged: string[];
 	const saved: Record<string, string | undefined> = {};
@@ -98,9 +99,19 @@ describe("a PR fetch GitHub stalls on", () => {
 			: [];
 
 	/**
+	 * How many of the remotes' progress updates crb has read (each
+	 * restarted its git's stall watch in the same turn). By their text,
+	 * never by counting what restarted the watch: git's own words do that
+	 * too (its warning for a negotiation tip that matches no ref comes
+	 * before the remote starts), and one taken for the remote's update
+	 * moves the clock before the update is in (CAR-553).
+	 */
+	const updates = () =>
+		heard.match(/Receiving objects: [^\r\n]*KiB\/s\r/g)?.length ?? 0;
+
+	/**
 	 * Waits (on the fake clock's checks) until `n` connections have
-	 * started and crb has read each one's progress update: the stall
-	 * watch of each git restarts at its start and on that update.
+	 * started and crb has read each one's first progress update.
 	 */
 	const connected = async (n: number) => {
 		// A process start: on a loaded runner, past waitFor's default 1 s.
@@ -109,14 +120,21 @@ describe("a PR fetch GitHub stalls on", () => {
 		await vi.waitFor(() => expect(stalls()).toHaveLength(n), {
 			timeout: 10_000,
 		});
-		await vi.waitFor(
-			() => expect(stallWatchCount() - watchBase).toBeGreaterThanOrEqual(2 * n),
-			{ timeout: 10_000 },
-		);
+		await vi.waitFor(() => expect(updates()).toBeGreaterThanOrEqual(n), {
+			timeout: 10_000,
+		});
 	};
 
 	beforeEach(async () => {
-		watchBase = stallWatchCount();
+		heard = "";
+		const push = StderrReader.prototype.push;
+		vi.spyOn(StderrReader.prototype, "push").mockImplementation(function (
+			this: StderrReader,
+			chunk: string,
+		) {
+			heard += chunk;
+			return push.call(this, chunk);
+		});
 		logged = [];
 		const write = process.stderr.write.bind(process.stderr) as (
 			...a: unknown[]
@@ -244,9 +262,19 @@ describe("a PR fetch GitHub stalls on", () => {
 		// Settled only once git had exited: none runs.
 		expect(gitChildren()).toEqual([]);
 		await vi.waitFor(() => expect(existsSync(`${clone}.lock`)).toBe(false));
-		await expect(
-			withRepoLock(clone, async () => "free", { timeoutMs: 0 }),
-		).resolves.toBe("free");
+		// Free to take, without a wait of its own. Looked at again for 5 s:
+		// on Windows a lock file just removed may refuse its next create
+		// (EPERM) a moment longer, though it no longer shows (lockCreateBusy),
+		// and crb's opens take such refusals for about that long
+		// (LOCK_DEFAULTS.maxRefusals in clone.ts): no stricter here. A lock
+		// never let go still fails.
+		await vi.waitFor(
+			async () =>
+				expect(
+					await withRepoLock(clone, async () => "free", { timeoutMs: 0 }),
+				).toBe("free"),
+			{ timeout: 5000 },
+		);
 		// What git started (the remote's command) went with it: its
 		// connection closed. Its end on a loaded runner: past waitFor's
 		// default 1 s (fake time moves 50 ms per check, after the stall).
@@ -315,14 +343,13 @@ describe("a PR fetch GitHub stalls on", () => {
 		// 13 steps of 25 s (short of the window, with room for the checks'
 		// 50 ms each), a progress update after each: 325 s in all.
 		for (let step = 0; step < 13; step++) {
-			const before = stallWatchCount();
+			const before = updates();
 			vi.advanceTimersByTime(25_000);
 			for (const socket of sockets) socket.write("t");
 			// The update reached crb (it restarted the watch).
-			await vi.waitFor(
-				() => expect(stallWatchCount()).toBeGreaterThan(before),
-				{ timeout: 5000 },
-			);
+			await vi.waitFor(() => expect(updates()).toBeGreaterThan(before), {
+				timeout: 5000,
+			});
 		}
 		expect(fetch.done).toBe(false);
 		expect(stalls()).toHaveLength(1);
@@ -346,13 +373,12 @@ describe("a PR fetch GitHub stalls on", () => {
 		const commit = watch(ensureCommit(clone, "f".repeat(40)));
 		// 8 steps of 25 s, a progress update after each: 200 s in all.
 		for (let step = 0; step < 8; step++) {
-			const before = stallWatchCount();
+			const before = updates();
 			vi.advanceTimersByTime(25_000);
 			for (const socket of sockets) socket.write("t");
-			await vi.waitFor(
-				() => expect(stallWatchCount()).toBeGreaterThan(before),
-				{ timeout: 5000 },
-			);
+			await vi.waitFor(() => expect(updates()).toBeGreaterThan(before), {
+				timeout: 5000,
+			});
 		}
 		expect(fetch.done).toBe(false);
 		expect(waiter.done).toBe(false);
@@ -374,15 +400,23 @@ describe("a PR fetch GitHub stalls on", () => {
 		"counts from git's start: the time it waits for the repo lock isn't in it",
 		async () => {
 			let release = () => {};
+			let locked = false;
 			const held = withRepoLock(
 				clone,
 				() =>
 					new Promise<void>((r) => {
 						release = r;
+						locked = true;
 					}),
 			);
-			await vi.waitFor(() => expect(existsSync(`${clone}.lock`)).toBe(true));
+			// The holder runs, so `release` is its own. The lock's file is
+			// there before that: a release then let nothing go, and `held`
+			// never ended, nor did the next tests' fetches behind its fetch
+			// (CAR-553).
+			await vi.waitFor(() => expect(locked).toBe(true));
 			const fetch = watch(fetchPr(clone, meta(1, head)));
+			// It has asked for its fetch, which waits for the lock.
+			await vi.waitFor(() => expect(queuedPrAsks(clone)).toBe(1));
 			// Past the window while the fetch waits for the lock (whose own
 			// deadline is on the real clock): nothing ran, so nothing ends.
 			vi.advanceTimersByTime(PR_FETCH_STALL_MS + 1);
@@ -413,7 +447,11 @@ describe("a PR fetch GitHub stalls on", () => {
 	it(
 		"a prefetch that stalled twice fails the open: no third try",
 		async () => {
-			const early = await prefetchPr("acme", "widget", 1);
+			// Watched, as it takes the repo lock: a bare await would leave a
+			// wait for it on a clock that stands still.
+			const prefetch = prefetchPr("acme", "widget", 1);
+			await settled(watch(prefetch));
+			const early = await prefetch;
 			expect(early?.base).toBe("main");
 			const fetch = watch(
 				fetchPr(clone, meta(1, head), { prefetched: early ?? undefined }),
@@ -433,10 +471,9 @@ describe("a PR fetch GitHub stalls on", () => {
 	it("once the transfer is done, git's silent work after it gets AFTER_TRANSFER_STALL_MS, not the stall window", async () => {
 		const fetch = watch(fetchPr(clone, meta(1, head)));
 		await connected(1);
-		const before = stallWatchCount();
 		// Everything has arrived: git's own work follows, often silent.
 		for (const socket of sockets) socket.write("d");
-		await vi.waitFor(() => expect(stallWatchCount()).toBeGreaterThan(before), {
+		await vi.waitFor(() => expect(heard).toMatch(/, done\.\n/), {
 			timeout: 5000,
 		});
 		// Twice the stall window of silence: still the first git.

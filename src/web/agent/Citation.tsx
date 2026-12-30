@@ -1,6 +1,7 @@
 import { AlertIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useRouterState } from "@tanstack/react-router";
+import { shownChapter, useShownChapter } from "../chapters/usePage";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { agentThreadsQuery } from "./api";
@@ -32,15 +33,29 @@ export function Citation(props: { thread: string }) {
 	const facts = useLinkFacts();
 	const authorOf = useGithubAuthors();
 	const { id: review } = useParams({ strict: false }) as { id?: string };
+	// A link from a chapter's page stays there when it shows the line.
+	const shown = useShownChapter();
+	const chapter = useRouterState({
+		select: (s) => shownChapter(s.location, shown),
+	});
 	// Gone from the threads since (or never this review's): the token as text.
 	if (!thread || !review) return <>{`crb:c/${props.thread}`}</>;
 	const label = conversationLabel(thread, authorOf);
 	const link = linkState(thread, facts);
+	const target =
+		link.state === "ready" &&
+		chapter !== undefined &&
+		link.target.to === "/r/$id/files" &&
+		link.target.search.chapter === undefined
+			? { ...link.target, search: { ...link.target.search, chapter } }
+			: link.state === "ready"
+				? link.target
+				: null;
 	switch (link.state) {
 		case "ready":
 			return (
 				<Link
-					{...(link.target as unknown as { to: "/" })}
+					{...(target as unknown as { to: "/" })}
 					params={{ id: review } as never}
 					data-testid="agent-conversation-link"
 					data-state="ready"
