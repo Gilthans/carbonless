@@ -128,7 +128,10 @@ const SIZE = "2 files +612 \u221295";
 
 type Answer = Response | Promise<Response>;
 /** The app at the review's Overview; `answers` replace the usual ones. */
-function open(answers: Record<string, () => Answer> = {}) {
+function open(
+	answers: Record<string, () => Answer> = {},
+	client = newQueryClient(),
+) {
 	const posts: { path: string; body: unknown }[] = [];
 	const usual: Record<string, () => Answer> = {
 		"/api/session": () => Response.json(info),
@@ -157,7 +160,6 @@ function open(answers: Record<string, () => Answer> = {}) {
 	);
 	vi.stubGlobal("scrollTo", vi.fn());
 	const router = createAppRouter({ initialPath: `/r/${REVIEW}/overview` });
-	const client = newQueryClient();
 	render(
 		<QueryClientProvider client={client}>
 			<RouterProvider router={router} />
@@ -379,6 +381,62 @@ describe("Not yet triaged", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
 		await waitFor(() => expect(heading()).toBeInTheDocument());
 		expect(screen.queryByText("git failed")).toBeNull();
+	});
+
+	/** Quick Review in a new tab: this page stays. */
+	const middleClick = async () =>
+		fireEvent(
+			await quick(),
+			new MouseEvent("auxclick", { bubbles: true, button: 1 }),
+		);
+
+	it("a path recorded with the triage unread leaves its error and Retry, and the next page reads it: never not yet triaged", async () => {
+		const failed = () =>
+			Response.json({ error: "git failed" }, { status: 500 });
+		const { client, posts } = open({ "/api/triage": failed });
+		expect(await screen.findByText("git failed")).toBeInTheDocument();
+		await middleClick();
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await waitFor(() => expect(client.isMutating()).toBe(0));
+		expect(await screen.findByText("git failed")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+		expect(heading()).toBeNull();
+
+		// The page anew, on the same cache.
+		cleanup();
+		const triage = heldJson();
+		open({ "/api/triage": () => triage.response }, client);
+		await expectLoadingThen({
+			loading: () => screen.queryByText("Loading the triage"),
+			empty: [heading, button],
+			release: () => triage.release(NEW),
+			result: heading,
+		});
+	});
+
+	it("a Retry still out as the path is recorded is read again, not left loading", async () => {
+		const record = heldJson();
+		let reads = 0;
+		const { client, posts } = open({
+			"/api/triage": () => {
+				reads++;
+				if (reads <= 2) {
+					return Response.json({ error: "git failed" }, { status: 500 });
+				}
+				// The Retry's: never answered, so only a new read can fill the page.
+				return reads === 3 ? heldJson().response : Response.json(NEW);
+			},
+			"/api/triage/path": () => record.response,
+		});
+		expect(await screen.findByText("git failed")).toBeInTheDocument();
+		await middleClick();
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(reads).toBe(3));
+		record.release(null, 200);
+		await waitFor(() => expect(client.isMutating()).toBe(0));
+		await waitFor(() => expect(heading()).toBeInTheDocument());
+		expect(reads).toBe(4);
 	});
 
 	it("a review with no triage (as of a cutoff, another viewer): no panel", async () => {

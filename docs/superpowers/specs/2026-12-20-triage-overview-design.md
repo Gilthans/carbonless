@@ -891,8 +891,10 @@ hand value and the analysis shown has another:
 
 - **With its reason:** the reason is the analysis's `suggestions` entry for
   that `(target, field)`.
-- **Dismissed:** not shown again when a dismissal for that
-  `(target, field)` holds the same value.
+- **Dismissed or accepted:** not shown again when a dismissal for that
+  `(target, field)` holds the same value, or when the reviewer accepted that
+  value from the analysis shown and then edited the field again. A later
+  analysis may suggest an accepted value anew, with its reason.
 - **Add-back:** a removed item that the analysis includes again is an
   add-back suggestion, unless one for that target was dismissed. A
   dismissed add-back stays dismissed until the reviewer edits the item.

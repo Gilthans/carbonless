@@ -13,7 +13,12 @@ import type {
 	SuggestionField,
 	Target,
 } from "../../shared/triage.js";
-import { type CrbEvent, newEvent, type TriageEvent } from "../review/events.js";
+import {
+	type CrbEvent,
+	newEvent,
+	parseEventLines,
+	type TriageEvent,
+} from "../review/events.js";
 import {
 	foldTriage,
 	type HandEdit,
@@ -138,6 +143,17 @@ describe("path and landing", () => {
 		]) {
 			expect(foldTriage(order).path?.path).toBe("prepare");
 		}
+	});
+
+	it("an event whose details nest too deep to stringify hides no other", () => {
+		const depth = 50_000;
+		const deep = JSON.stringify(pathEvent(1, "quick")).slice(0, -1);
+		const events = parseEventLines(
+			`s\n\n${deep},"details":{"a":${"[".repeat(depth)}${"]".repeat(depth)}}}\n${JSON.stringify(pathEvent(2, "send-back"))}\n`,
+		);
+		expect(events).toHaveLength(2);
+		expect(foldTriage(events).path?.path).toBe("send-back");
+		expect(foldTriage(events.slice(0, 1)).path?.path).toBe("quick");
 	});
 
 	it("ignores events of other refs' types", () => {
@@ -506,6 +522,27 @@ describe("edits on fields", () => {
 		expect(scoreOf([...events, says(5, 4)])?.suggestion).toEqual({
 			value: 4,
 			why: "Why 5",
+		});
+	});
+
+	it("an accepted value edited over is not suggested again by that analysis; a later one's is", () => {
+		const says = (i: number, score: Score) =>
+			set(i, HEAD1, { ...blast(score), ...reason(BLAST, "score", `Why ${i}`) });
+		const events = [
+			set(1, HEAD1, blast(4)),
+			edit(2, 1, BLAST, { field: "score", value: 2 }),
+			says(3, 5),
+			decide(4, 3, BLAST, "score", "accepted", 5),
+			edit(5, 3, BLAST, { field: "score", value: 3 }),
+		];
+		expect(scoreOf(events)).toEqual({ value: 3, by: "human", agent: 5 });
+		expect(scoreOf([...events, says(6, 5)])?.suggestion).toEqual({
+			value: 5,
+			why: "Why 6",
+		});
+		expect(scoreOf([...events, says(6, 4)])?.suggestion).toEqual({
+			value: 4,
+			why: "Why 6",
 		});
 	});
 

@@ -9,7 +9,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import { emptyTriage, type TriageView } from "../../shared/triage";
-import { triageQuery } from "../api";
+import { recordPath, triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
 
@@ -26,7 +26,11 @@ const CONVERSATION = "01testconversat0n000000000";
 const view = (landing: TriageView["landing"]) => emptyTriage(landing);
 
 /** The app at `/r/<id><search>`, its triage read answered by `triage`. */
-function land(triage: () => Promise<Response>, search = "") {
+function land(
+	triage: () => Promise<Response>,
+	search = "",
+	client = newQueryClient(),
+) {
 	const asked = vi.fn(triage);
 	vi.stubGlobal(
 		"fetch",
@@ -38,7 +42,6 @@ function land(triage: () => Promise<Response>, search = "") {
 	);
 	vi.stubGlobal("scrollTo", vi.fn());
 	const router = createAppRouter({ initialPath: `/r/${REVIEW}${search}` });
-	const client = newQueryClient();
 	render(
 		<QueryClientProvider client={client}>
 			<RouterProvider router={router} />
@@ -115,6 +118,34 @@ describe("Landing", () => {
 		expect(router.state.location.pathname).toBe(`/r/${REVIEW}/files`);
 		expect(screen.queryByText("The overview")).toBeNull();
 		expect(router.history.length).toBe(2);
+	});
+
+	it.each(["quick", "prepare"] as const)(
+		"%s chosen with the triage unread: lands on files at once, without asking",
+		async (path) => {
+			const client = newQueryClient();
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response(null, { status: 204 })),
+			);
+			await recordPath(client, { head: "1".repeat(40), path });
+			const { asked } = land(() => heldJson().response, "", client);
+			expect(await screen.findByText("The files")).toBeInTheDocument();
+			expect(asked).not.toHaveBeenCalled();
+		},
+	);
+
+	it("a triage read after the path was chosen says where to land", async () => {
+		const client = newQueryClient();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(null, { status: 204 })),
+		);
+		await recordPath(client, { head: "1".repeat(40), path: "quick" });
+		// Sent back in another tab since, and read here.
+		client.setQueryData(triageQuery.queryKey, view("overview"));
+		land(() => heldJson().response, "", client);
+		expect(await screen.findByText("The overview")).toBeInTheDocument();
 	});
 
 	it("a failed read lands on the overview", async () => {

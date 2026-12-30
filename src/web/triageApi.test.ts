@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyTriage, type TriageRun, type TriageView } from "../shared/triage";
-import { ApiError, recordPath, triageQuery } from "./api";
+import { ApiError, keptLandingQuery, recordPath, triageQuery } from "./api";
 import { newQueryClient } from "./queryClient";
 
 const HEAD = "1".repeat(40);
@@ -61,6 +61,7 @@ describe("recordPath", () => {
 	it("send-back lands on the overview", async () => {
 		serve();
 		const client = newQueryClient();
+		await client.fetchQuery(triageQuery);
 		await recordPath(client, { head: HEAD, path: "send-back" });
 		expect(client.getQueryData(triageQuery.queryKey)).toMatchObject({
 			landing: "overview",
@@ -68,16 +69,21 @@ describe("recordPath", () => {
 		});
 	});
 
-	it("with nothing read before it, the landing is known and the rest is read again", async () => {
+	it("with nothing read, only the landing is kept, apart: no triage is made up", async () => {
 		const sent = serve();
 		const client = newQueryClient();
 		await recordPath(client, { head: HEAD, path: "quick" });
-		expect(client.getQueryData(triageQuery.queryKey)?.landing).toBe("files");
+		expect(client.getQueryData(triageQuery.queryKey)).toBeUndefined();
+		expect(client.getQueryData(keptLandingQuery.queryKey)).toBe("files");
 		expect(await client.fetchQuery(triageQuery)).toEqual(NEW);
 		expect(sent.map((r) => r.method)).toEqual(["POST", "GET"]);
+		// Read since: the next path is kept there, and nothing apart from it.
+		await recordPath(client, { head: HEAD, path: "send-back" });
+		expect(client.getQueryData(keptLandingQuery.queryKey)).toBeUndefined();
+		expect(client.getQueryData(triageQuery.queryKey)?.landing).toBe("overview");
 	});
 
-	it("a read still out from before the write never replaces it", async () => {
+	it("a read still out from before the write never says where to land", async () => {
 		let answer: (r: Response) => void = () => {};
 		serve({
 			get: () =>
@@ -90,7 +96,8 @@ describe("recordPath", () => {
 		await recordPath(client, { head: HEAD, path: "quick" });
 		answer(Response.json(NEW));
 		await read;
-		expect(client.getQueryData(triageQuery.queryKey)?.landing).toBe("files");
+		expect(client.getQueryData(triageQuery.queryKey)).toBeUndefined();
+		expect(client.getQueryData(keptLandingQuery.queryKey)).toBe("files");
 	});
 
 	it("a refused write rejects and leaves what was read", async () => {

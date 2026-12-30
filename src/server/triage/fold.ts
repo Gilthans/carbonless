@@ -109,12 +109,14 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * Events in the order they apply: by `(ts, id)`, then by JSON text where
  * two different events share both; the first of each id is kept. Events of
  * other refs' types are dropped before the ids are compared, so one forged
- * into this ref with a triage event's id can't take its place.
+ * into this ref with a triage event's id can't take its place. The text
+ * leaves `details` out: the fold never reads it, and nested deep enough it
+ * would throw, one bad event then hiding every other.
  */
 function ordered(events: readonly CrbEvent[]): TriageEvent[] {
 	const keyed = events
 		.filter(isTriageEvent)
-		.map((e) => ({ e, json: JSON.stringify(e) }));
+		.map((e) => ({ e, json: JSON.stringify({ ...e, details: undefined }) }));
 	keyed.sort(
 		(a, b) =>
 			a.e.ts - b.e.ts || compare(a.e.id, b.e.id) || compare(a.json, b.json),
@@ -160,6 +162,8 @@ interface Log {
 	/** Removed or back, with the analysis on screen then. */
 	presence: Placed<{ removed: boolean; analysis: string | null }>[];
 	dismissed: Map<SuggestionField, Placed<{ value: string | Score | true }>[]>;
+	/** Per field: the values accepted, each from one analysis. */
+	accepted: Map<SuggestionField, { value: string | Score; analysis: string }[]>;
 	/** The newest `triage-edit`, with the analysis on screen then. */
 	last: Placed<{ analysis: string | null }> | null;
 	/** The text the reviewer added the ask with, where they wrote it. */
@@ -193,6 +197,7 @@ function logsOf(
 				fields: new Map(),
 				presence: [],
 				dismissed: new Map(),
+				accepted: new Map(),
 				last: null,
 				added: null,
 			};
@@ -224,6 +229,7 @@ function logsOf(
 				log.presence.push({ order, removed: false, analysis });
 			} else {
 				pushTo(log.fields, field, { order, value: null });
+				if (value !== true) pushTo(log.accepted, field, { value, analysis });
 			}
 		}
 	}
@@ -300,6 +306,8 @@ function shownField<T extends string | Score>(
 	base: T,
 	/** The analysis shown's own value and reasons; none for an item it leaves out. */
 	now?: {
+		/** The analysis's id. */
+		id: string;
 		value: T;
 		why: (target: Target, field: string) => string | undefined;
 	},
@@ -313,11 +321,14 @@ function shownField<T extends string | Score>(
 		other !== true &&
 		cleanValue(target, field, other) === cleanValue(target, field, now.value);
 	const why = now.why(target, field);
-	if (
-		why !== undefined &&
-		!same(hand) &&
-		!log?.dismissed.get(field)?.some((d) => same(d.value))
-	) {
+	// Decided already: dismissed, from any analysis, or accepted from this one
+	// and edited over since.
+	const decided =
+		log?.dismissed.get(field)?.some((d) => same(d.value)) ||
+		log?.accepted
+			.get(field)
+			?.some((d) => d.analysis === now.id && same(d.value));
+	if (why !== undefined && !same(hand) && !decided) {
 		shown.suggestion = { value: now.value, why };
 	}
 	return shown;
@@ -398,6 +409,9 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 				(s) => s.field === field && keyOf(s.target) === keyOf(target),
 			)?.why;
 
+		/** What the analysis shown says of a field, for shownField. */
+		const says = <T>(value: T) => a && { id: a.id, value, why };
+
 		/**
 		 * Whether an item of the analysis shown is on the page: yes, no, or only
 		 * as the suggestion to add it back: when a later analysis than the one
@@ -444,7 +458,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 					target,
 					"text",
 					k.text,
-					now ? { value: k.text, why } : undefined,
+					now ? says(k.text) : undefined,
 				),
 				...(k.why !== undefined ? { why: k.why } : {}),
 				...(lowers !== undefined ? { dimension: lowers } : {}),
@@ -490,7 +504,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 				const target: Target = { kind: "dimension", id: d.id };
 				const log = logs.get(keyOf(target));
 				const field = <T extends string | Score>(f: TargetField, value: T) =>
-					shownField(log, target, f, value, now ? { value, why } : undefined);
+					shownField(log, target, f, value, now ? says(value) : undefined);
 				const score = field<Score>("score", d.score);
 				const was = (handOf(log, "score", until) ??
 					before?.dimensions.find((x) => x.id === d.id)?.score) as
@@ -520,7 +534,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 				const here = now ? presence(log, target) : {};
 				if (!here) return null;
 				const field = (f: TargetField, value: string) =>
-					shownField(log, target, f, value, now ? { value, why } : undefined);
+					shownField(log, target, f, value, now ? says(value) : undefined);
 				return {
 					id: e.id,
 					title: field("title", e.title),
@@ -567,7 +581,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 					summary,
 					"text",
 					a.summary,
-					{ value: a.summary, why },
+					says(a.summary),
 				),
 				dimensions,
 				...sides,

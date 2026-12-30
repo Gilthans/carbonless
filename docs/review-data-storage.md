@@ -2264,9 +2264,11 @@ first of each id is kept.
   order they were added. An ask kept this way names its dimension only when
   the analysis shown has that one.
 - **A suggestion** is open where the reviewer has a hand value, the analysis
-  shown has another (compared once cleaned) and gives its reason, and no
-  dismissal for that `(target, field)` holds the same value. A differing
-  value with no reason (a hand-written event) shows none.
+  shown has another (compared once cleaned) and gives its reason, and the
+  reviewer hasn't decided on that value: no dismissal for that `(target,
+  field)` holds it, and it wasn't accepted from this same analysis and then
+  edited over. A later analysis may suggest an accepted value anew. A
+  differing value with no reason (a hand-written event) shows none.
 - **An add-back** is a removed item that an analysis later than the one it
   was removed on includes again, with its reason. Dismissed, it stays
   dismissed until the reviewer edits the item.
