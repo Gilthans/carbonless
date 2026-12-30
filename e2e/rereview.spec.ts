@@ -11,6 +11,7 @@ import {
 	fileSection,
 	ignoreWhitespace,
 	marksReady,
+	marksStored,
 	openFiles,
 	progress,
 	resetFile,
@@ -4396,6 +4397,98 @@ test("the since view's Mark remaining reviewed marks only what it shows: the bla
 	await expect(page.getByTestId("sync-notices")).toHaveCount(0, GIT_WAIT);
 	await expect(full.getByTestId("lines-carried")).toHaveCount(0);
 	await expect(blankRow(full)).toHaveAttribute("data-reviewed", "true");
+});
+
+test("a since view with no interdiff: the files' bulk marks spin, then are off and say why, no line drawn, nothing marked; the full diff's work (CAR-608)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(fixture);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const utilS = fileSection(page, "src/util.ts");
+	await fileActionButton(utilS, "Mark remaining reviewed").click();
+	await expect(fileActionButton(utilS, "Unmark reviewed")).toBeVisible();
+	await marksStored(page);
+	// The base branch's history rewritten and the PR moved onto it: the two
+	// patch sets share no commit, so crb can't build an interdiff.
+	const git = (...args: string[]) =>
+		execFileSync("git", args, {
+			cwd: p.repo.path,
+			encoding: "utf8",
+			env: testGitEnv(),
+		}).trim();
+	const root = git("commit-tree", `${p.mergeBase}^{tree}`, "-m", "new root");
+	git("update-ref", "refs/heads/main", root);
+	const head = p.forceHead(
+		{
+			message: "PR change, on the new history",
+			files: {
+				"src/core.ts": edit(core, {
+					5: "core 5 reworked",
+					30: "core 30 changed",
+				}),
+				"src/util.ts": edit(util, { 3: "util 3 changed" }),
+			},
+		},
+		root,
+	);
+	// The new history is in crb's clone before its head is viewed.
+	await page.reload();
+	await expect(tail(page)).toHaveAttribute("data-state", "head", GIT_WAIT);
+	let release = () => {};
+	const held = new Promise<void>((r) => {
+		release = r;
+	});
+	await page.route(REREVIEW, async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=1`));
+	const coreS = fileSection(page, "src/core.ts");
+	const actions = ["Mark remaining reviewed", "Cross off file"].map((name) =>
+		fileActionButton(coreS, name),
+	);
+	for (const button of actions) {
+		await expect(button).toBeDisabled(GIT_WAIT);
+		await expect(button).toHaveAttribute("aria-busy", "true");
+	}
+	release();
+	for (const button of actions) {
+		await expect(button).not.toHaveAttribute("aria-busy", "true", GIT_WAIT);
+		await expect(button).toBeDisabled();
+		await expect(button).toHaveAccessibleDescription(
+			"No interdiff from PS1: read these lines on the full diff",
+		);
+	}
+	await expandFile(coreS);
+	await expect(coreS.getByText(/core (5 reworked|30 changed)/)).toHaveCount(0);
+	await expect(boxes(coreS)).toHaveCount(0);
+	const note = coreS.getByTestId("since-no-interdiff");
+	await expect(note).toHaveText(/^No interdiff from PS1\s*full diff$/);
+	await expect(coreS.getByTestId("since-empty")).toHaveCount(0);
+	for (const button of actions) await expect(button).toBeDisabled();
+	await expect(progress(page)).toContainText("0 / 6 lines reviewed");
+	await expectNoPageOverflow(page);
+	// The note's link, seen on a phone too: the full diff draws them, the
+	// file open there, and its bulk mark works.
+	const link = note.getByRole("link", { name: "Open in the full diff" });
+	await expect(link.getByText("full diff")).toBeVisible();
+	expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+	await link.click();
+	await expect(
+		node(page, "branch").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(coreS.getByText("core 5 reworked")).toBeVisible(GIT_WAIT);
+	const mark = fileActionButton(coreS, "Mark remaining reviewed");
+	await expect(mark).toBeEnabled(GIT_WAIT);
+	await marksReady(page, coreS);
+	await clicksReady(page, mark);
+	await mark.click();
+	await expect(fileActionButton(coreS, "Unmark reviewed")).toBeVisible();
+	await marksStored(page);
+	await expect(progress(page)).toContainText("4 / 6 lines reviewed");
 });
 
 test("in the full diff, the box of a grown cluster holding a carry confirms it: no more carried (CAR-333)", async ({

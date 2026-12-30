@@ -4,9 +4,12 @@ import { useReviewId } from "../reviewId";
 import { Tooltip } from "../Tooltip";
 import type { FilesSearch } from "./landing";
 
-/** Where a full diff link lands: a line, and a card to open there. */
-export interface FullDiffTarget {
-	path: string;
+/** Where a full diff link lands: a file, a line of it, and a card to open there. */
+export type FullDiffTarget = { path: string } & (
+	| FullDiffLine
+	| { line?: undefined }
+);
+interface FullDiffLine {
 	line: number;
 	side: "LEFT" | "RIGHT";
 	/** The card to open on arrival: a review thread's id, or an agent conversation's. */
@@ -27,24 +30,31 @@ export function fullDiffSearch(
 		...(prev.head === undefined ? {} : { head: prev.head }),
 		from: "branch",
 		path: target.path,
-		line: target.line,
-		side: target.side,
-		...target.open,
+		...(target.line === undefined
+			? {}
+			: { line: target.line, side: target.side, ...target.open }),
 	};
 }
 
 /**
  * The since view's way to a line in the full diff (fullDiffSearch): an
  * icon, with "full diff" beside it from `sm` up (a phone's card header
- * keeps to one line); its name and tooltip say where it goes.
+ * keeps to one line; a file's own link always says it); its name and
+ * tooltip say where it goes.
  */
 export function FullDiffLink(props: {
 	target: FullDiffTarget;
 	testId?: string;
 }) {
 	const id = useReviewId();
+	const onLine = props.target.line !== undefined;
 	return (
-		<Tooltip content="Open in the full diff, on its line" describe={false}>
+		<Tooltip
+			content={
+				onLine ? "Open in the full diff, on its line" : "Open in the full diff"
+			}
+			describe={false}
+		>
 			{(trigger) => (
 				<Link
 					{...trigger}
@@ -56,7 +66,9 @@ export function FullDiffLink(props: {
 					className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 rounded-sm px-1 text-xs font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-accent"
 				>
 					<FileDiffIcon size={14} aria-hidden />
-					<span className="max-sm:hidden">full diff</span>
+					<span className={onLine ? "max-sm:hidden" : undefined}>
+						full diff
+					</span>
 				</Link>
 			)}
 		</Tooltip>

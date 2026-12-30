@@ -5,8 +5,8 @@ import type { Progress, RereviewAnswer, ReviewView } from "../types.js";
  * The since view's units under the view's marks (sinceUnits): only what
  * it shows (CAR-444), or, `full` (the full diff's per-file state: its
  * dots and "needs eyes"), every rest too, as the full diff shows every
- * unreviewed line (principle 2). Without an interdiff the since view shows
- * whole clusters: every rest. The page's (src/web/files/since.ts) and the
+ * unreviewed line (principle 2). Without an interdiff the since view counts
+ * whole clusters, though it draws no line: every rest. The page's (src/web/files/since.ts) and the
  * agent's `progress` (CAR-451) alike.
  */
 export function unitsOf(

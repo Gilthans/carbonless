@@ -144,6 +144,15 @@ const partOf = (
 // removed, 2-3 added), and two file-level changes "f" and "g".
 const cut = (over: Partial<ClusterView> = {}) =>
 	lines("cut", { old: 5, removed: 2, new: 5, added: 2 }, over);
+/** The cut cluster's one since piece: A holds its removed half, B its added half. */
+const piece: SincePiece = {
+	hunk: 0,
+	line: 1,
+	key: "cut",
+	owns: [[0, 4]],
+	old: [[5, 7]],
+	new: [[5, 7]],
+};
 const cutHunks: FileHunks = {
 	newLineCount: 20,
 	hunks: [
@@ -697,7 +706,11 @@ describe("FileDiff with a part (CAR-537)", () => {
 	it("with `since`, a part is ignored: the card counts, marks and resets the whole file as since alone does", async () => {
 		const f = fileOf([cut(), level("f"), level("g")]);
 		const run = async (part?: FilePart) => {
-			const { posts, user } = setup(f, [{ card: "S", part }], { since: 1 });
+			const { posts, user } = setup(f, [{ card: "S", part }], {
+				since: 1,
+				interdiff: true,
+				sincePieces: [piece],
+			});
 			const read = meter("S").textContent;
 			await user.click(
 				inCard("S").getByRole("button", { name: "Mark remaining reviewed" }),
@@ -712,11 +725,7 @@ describe("FileDiff with a part (CAR-537)", () => {
 		const withPart = await run(A);
 		expect(withPart).toEqual(alone);
 		expect(alone.read).toContain("0 / 4 lines");
-		expect(alone.sent).toEqual([
-			{ key: "cut", state: "reviewed" },
-			{ key: "f", state: "reviewed" },
-			{ key: "g", state: "reviewed" },
-		]);
+		expect(alone.sent).toEqual([{ key: "cut", state: "reviewed" }]);
 	});
 });
 
@@ -1178,15 +1187,6 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 		cleanup();
 		vi.unstubAllGlobals();
 	});
-	/** The cut cluster's one since piece: A holds its removed half, B its added half. */
-	const piece: SincePiece = {
-		hunk: 0,
-		line: 1,
-		key: "cut",
-		owns: [[0, 4]],
-		old: [[5, 7]],
-		new: [[5, 7]],
-	};
 	const sincePart = (chapter: string, owns: LineRanges): SincePart => ({
 		chapter,
 		index: 0,
@@ -1226,6 +1226,29 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 					"Nothing to read since PS1",
 				);
 		}
+	});
+
+	it("without an interdiff a card that shows the file-level change alone marks it, though the file has lines on another card (CAR-608)", async () => {
+		const only = sincePart("A", []);
+		const rename: SincePart = {
+			...only,
+			pieces: [],
+			units: only.units.map((u) => ({ ...u, cluster: "f", lines: 0 })),
+		};
+		const f = fileOf([cut(), level("f")]);
+		const { posts, user } = setup(
+			f,
+			[
+				{ card: "A", sincePart: rename },
+				{ card: "B", sincePart: SB },
+			],
+			{ since: 1, sinceParts: [rename, SB] },
+		);
+		expect(button("B", "Mark remaining reviewed")).toBeDisabled();
+		await user.click(button("A", "Mark remaining reviewed"));
+		await waitFor(() =>
+			expect(posts()).toEqual([[{ key: "f", state: "reviewed" }]]),
+		);
 	});
 
 	it("without an interdiff a card's marked share offers no reset either, mixed or finished", () => {

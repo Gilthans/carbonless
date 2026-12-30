@@ -742,7 +742,7 @@ export function FileDiff(props: {
 	/**
 	 * The since view: whether the engine's answer has the interdiff
 	 * (`RereviewAnswer.interdiff`); undefined until it is in. Without one
-	 * the view shows every line as new and nothing is line-carried.
+	 * the view counts every line as new and draws none: its bulk marks are off.
 	 */
 	sinceInterdiff?: "available" | "unavailable";
 	/** An earlier patch set, as reviewed: the marks are locked. */
@@ -897,16 +897,6 @@ export function FileDiff(props: {
 	// A Mermaid file's Rendered view is the diagram alone (CAR-436).
 	const linesHidden =
 		renderer === "image" || markdown || renderer === "mermaid";
-	// The since view's answer still on its way or failed: the bodies'
-	// notes wait for it, never "Nothing to read" (principle 8).
-	const sinceAnswer =
-		props.since === undefined
-			? undefined
-			: props.sincePending
-				? ("pending" as const)
-				: props.sinceFailed
-					? ("failed" as const)
-					: undefined;
 	// The image view's layout follows Settings' "Side by side", as code does.
 	const sideBySideOn = sideBySide.use();
 	// Whether Image compares two versions on one stage (Slider and Fade
@@ -1217,15 +1207,37 @@ export function FileDiff(props: {
 	// crossed off (R21): only the unreviewed is marked. The since view
 	// marks only what it shows (its pieces' lines): never a line the
 	// reviewer can't see there, such as one the engine carried (CAR-333).
-	// Without an interdiff, the since view shows every line (all new) and
-	// nothing is line-carried: whole marks, as in the full diff.
-	const wholeMarks =
-		since === undefined || props.sinceInterdiff === "unavailable";
+	const noInterdiff =
+		since !== undefined && props.sinceInterdiff === "unavailable";
+	// Without an interdiff the since view draws no line of the file (its
+	// since hunks are empty): a bulk mark would mark lines the reviewer
+	// never saw, so they are off, on All (CAR-608) as on a since page's card
+	// (the owner's rule: a bulk mark marks only what the view shows). A file
+	// (a card) with file-level changes alone shows them all: its marks work.
+	const drawsNothing =
+		noInterdiff &&
+		(sinceCard
+			? sinceCard.units.some((u) => u.lines > 0)
+			: file.clusters.some((c) => c.kind === "lines"));
+	// The since view's answer still on its way or failed: the bodies'
+	// notes wait for it, never "Nothing to read" (principle 8), nor
+	// where the lines to read aren't drawn (CAR-608).
+	const sinceAnswer =
+		since === undefined
+			? undefined
+			: props.sincePending
+				? ("pending" as const)
+				: props.sinceFailed
+					? ("failed" as const)
+					: drawsNothing
+						? ("no-interdiff" as const)
+						: undefined;
 	// A file-level cluster (no lines) shows as its own row; in the since
-	// view only when its change is new since (CAR-444), and then it is
-	// marked whole with the rest.
+	// view only when its change is new since (CAR-444), or with no interdiff
+	// to say so, and then it is marked whole with the rest.
 	const levelSince =
-		!wholeMarks && props.sinceInfo?.fileLevelSince === true
+		since !== undefined &&
+		(noInterdiff || props.sinceInfo?.fileLevelSince === true)
 			? unreviewed.filter((c) => c.kind === "file")
 			: [];
 	// Mark remaining keeps every cross-off, carried or by hand (CAR-557);
@@ -1250,7 +1262,7 @@ export function FileDiff(props: {
 			];
 		}
 		const changes = [
-			...(wholeMarks
+			...(since === undefined
 				? wholeRest(state)
 				: [
 						...sinceMarkRest(unreviewed, props.sincePieces ?? [], state),
@@ -1260,7 +1272,7 @@ export function FileDiff(props: {
 		];
 		// Every piece left in one state, never its lines one way and its
 		// rest another (CAR-429).
-		return since === undefined || wholeMarks
+		return since === undefined
 			? changes
 			: settleSinceMark(
 					file.clusters,
@@ -1274,28 +1286,22 @@ export function FileDiff(props: {
 	};
 	// Something left, but nothing the view shows (since view: lines only
 	// the full diff shows): nothing to do here (CAR-333).
-	// A since page's card without an interdiff draws none of its lines (the
-	// since hunks are empty): its bulk marks would mark lines the reviewer
-	// never saw, so they are off (the owner's rule: a bulk mark marks only
-	// what the card shows).
-	const drawsNothing =
-		sinceCard !== undefined && props.sinceInterdiff === "unavailable";
 	const markNone = (state: "reviewed" | "crossed-off") =>
 		drawsNothing || (!marksPending && markAll(state).length === 0);
 	// While something is left, a since card's reset shows only when its
-	// mark has nothing to do: never both on one button. A card that draws
-	// nothing resets nothing either: it offers no bulk control.
+	// mark has nothing to do: never both on one button.
 	const sinceUndo = (kind: "reviewed" | "crossed-off", un: StateChange[]) =>
-		!drawsNothing &&
-		un.length > 0 &&
-		(!left || (!marksPending && markNone(kind)));
+		un.length > 0 && (!left || (!marksPending && markNone(kind)));
+	// A file that draws nothing resets nothing either: no bulk control.
+	const undoShown = (kind: "reviewed" | "crossed-off", un: StateChange[]) =>
+		!drawsNothing && (sinceCard ? sinceUndo(kind, un) : un.length > 0);
 	const crossToggle = {
-		undo: sinceCard ? sinceUndo("crossed-off", unCross) : unCross.length > 0,
+		undo: undoShown("crossed-off", unCross),
 		none:
 			drawsNothing || (left ? markNone("crossed-off") : unCross.length === 0),
 	};
 	const reviewToggle = {
-		undo: sinceCard ? sinceUndo("reviewed", unReview) : unReview.length > 0,
+		undo: undoShown("reviewed", unReview),
 		none: drawsNothing || (left ? markNone("reviewed") : unReview.length === 0),
 	};
 	// A reset is never a finish: it only adds unreviewed clusters.
@@ -1870,7 +1876,9 @@ export function FileDiff(props: {
 				revision={revision}
 				// Hidden while the answer is on its way, too (CAR-503).
 				fileLevelHidden={
-					!wholeMarks && props.sinceInfo?.fileLevelSince !== true
+					since !== undefined &&
+					!noInterdiff &&
+					props.sinceInfo?.fileLevelSince !== true
 				}
 				onToggle={toggle}
 				onCrossOff={crossOff}

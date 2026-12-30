@@ -308,8 +308,7 @@ export function sinceMarkRest(
 }
 
 /**
- * The header's "Mark remaining reviewed" in the full diff (and a since view
- * with no interdiff, which shows every line): each unreviewed cluster's
+ * The header's "Mark remaining reviewed" in the full diff: each unreviewed cluster's
  * unmarked lines reviewed, what the reviewer already marked as it is: a
  * cross-off, carried or by hand, stays crossed off (CAR-557), and a carry
  * stays carried (keptCarry). An unmarked cluster is reviewed whole; one
@@ -1647,8 +1646,8 @@ export interface UnitFile {
  * pieces, and a file-level cluster whose file the interdiff changes at
  * file level (`fileLevelSince`). A rest unchanged since (left unreviewed
  * or unticked, lines or file level) is the full diff's to count, never
- * this view's. `rests: "all"` (no interdiff: the view shows whole
- * clusters; or the full diff's per-file state): what no piece owns is a
+ * this view's. `rests: "all"` (no interdiff: the view counts whole
+ * clusters, though it draws no line; or the full diff's per-file state): what no piece owns is a
  * unit too.
  */
 export function sinceUnits(

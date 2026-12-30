@@ -196,7 +196,7 @@ import { stickyBottom } from "./scrollAnchor";
 import { type CodeSpan, describeSpan } from "./selectionActions";
 import type { SideRow } from "./sideBySide";
 import type { KindEntry } from "./since";
-import { SinceNotes } from "./sinceNotes";
+import { type SinceAnswerState, SinceNotes } from "./sinceNotes";
 import { useThreadsOn } from "./source";
 import { StackControls, useStickyControls } from "./stickyControls";
 import { BubbleSlot, bubbleSlotsOf, ThreadBubble } from "./ThreadBubble";
@@ -3035,9 +3035,9 @@ export function DiffBody(props: {
 	sincePieces?: readonly SincePiece[];
 	/**
 	 * The since view: the engine's answer (its kinds, its pieces) still on
-	 * its way, or failed. Its notes wait for it (SinceNotes `answer`).
+	 * its way, failed, or without an interdiff (SinceNotes `answer`).
 	 */
-	sinceAnswer?: "pending" | "failed";
+	sinceAnswer?: SinceAnswerState;
 	/**
 	 * A card that shows one chapter's part of the file (CAR-537): only the
 	 * part's lines are drawn, each run with a box of its own (partRuns.ts);
@@ -4622,6 +4622,7 @@ export function DiffBody(props: {
 					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
 						<SinceNotes
 							from={props.from}
+							path={file.path}
 							clusters={
 								fileLevelHidden
 									? file.clusters.filter((c) => c.kind !== "file")
