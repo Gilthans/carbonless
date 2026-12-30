@@ -728,6 +728,28 @@ describe("ThreadAgentPanel", () => {
 		expect(result.current?.open).toBe(true);
 	});
 
+	it("of a thread's several conversations, the one asked for opens (CAR-641)", () => {
+		const client = new QueryClient();
+		clients.push(client);
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		const first = "01k9e6m2q8x4v7c3n5b0h1j2aa";
+		const second = "01k9e6m2q8x4v7c3n5b0h1j2bb";
+		client.setQueryData(agentThreadsQuery.queryKey, {
+			threads: [conversation({ id: first }), conversation({ id: second })],
+		});
+		const t = reviewThread();
+		const { result } = renderHook(() => useThreadAgent(t), {
+			wrapper: ({ children }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		});
+		expect(result.current?.conversation?.id).toBe(first);
+		act(() => requestConversationOpen(second));
+		expect(result.current?.open).toBe(true);
+		expect(result.current?.conversation?.id).toBe(second);
+		resetConversationLanding();
+	});
+
 	it("a link to the conversation opens its panel (CAR-80)", () => {
 		const client = new QueryClient();
 		clients.push(client);

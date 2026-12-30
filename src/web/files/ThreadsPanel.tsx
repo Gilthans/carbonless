@@ -9,10 +9,17 @@ import {
 	PinIcon,
 	SparkleFillIcon,
 } from "@primer/octicons-react";
-import { useEffect, useId, useRef } from "react";
+import {
+	Component,
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+} from "react";
 import { AgentFace } from "../agent/AgentFace";
 import { RelativeTime } from "../RelativeTime";
-import { SkeletonBar, Spinner } from "../Spinner";
+import { SkeletonBar, Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip, TooltipPath } from "../Tooltip";
 import { Avatar } from "../threads/people";
 import { ResolveButton } from "../threads/ResolveButton";
@@ -23,6 +30,7 @@ import {
 	type LastSpeaker,
 	listedRows,
 	type PanelRow,
+	shownKey,
 } from "./threadRows";
 
 /** What a row's speaker icon says. */
@@ -56,13 +64,100 @@ const dirName = (path: string) =>
 function cuesOf(row: PanelRow): { key: string; text: string }[] {
 	const cues: { key: string; text: string }[] = [];
 	if (row.yourTurn) cues.push({ key: "your-turn", text: "your turn" });
-	if (row.waiting && !row.resolved)
+	// A conversation resolved with its GitHub thread may still wait.
+	if (row.waiting && (row.conversations || !row.resolved))
 		cues.push({ key: "waiting", text: "waiting for the agent" });
 	if (row.unread) cues.push({ key: "unread", text: "new agent message" });
 	if (row.outdated) cues.push({ key: "outdated", text: "outdated" });
 	if (row.moved) cues.push({ key: "moved", text: "moved by you" });
 	if (row.resolved) cues.push({ key: "resolved", text: "resolved" });
+	if (row.conversationsPending)
+		cues.push({ key: "pending", text: "loading agent conversations" });
 	return cues;
+}
+
+/** An agent conversation's cues: something new, or a question it waits on. */
+function AgentCues({ row }: { row: PanelRow }) {
+	return (
+		<>
+			{row.waiting && (
+				<span
+					aria-hidden
+					data-cue="waiting"
+					className="h-2 w-2 shrink-0 rounded-full bg-warn"
+				/>
+			)}
+			{row.unread && (
+				<span
+					aria-hidden
+					data-cue="unread"
+					className="h-2 w-2 shrink-0 rounded-full bg-accent"
+				/>
+			)}
+		</>
+	);
+}
+
+/**
+ * A People row's agent conversation (CAR-641): the agent's sparkle and the
+ * conversation's start, one line, with its own cues; it opens the thread
+ * with that conversation open. Beside the row's button, never inside it.
+ */
+function ConversationLine(props: {
+	row: PanelRow;
+	conversation: PanelRow;
+	onJump: (row: PanelRow) => void;
+}) {
+	const { row, conversation } = props;
+	const text =
+		(conversation.blurb.kind === "text" && conversation.blurb.text) ||
+		"No messages yet";
+	const cues = [
+		...(conversation.waiting ? ["waiting for the agent"] : []),
+		...(conversation.unread ? ["new agent message"] : []),
+		...(conversation.resolved ? ["resolved"] : []),
+	];
+	return (
+		<Tooltip
+			content={["Agent conversation", ...cues].join(", ")}
+			lazy
+			describe={false}
+		>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					data-testid="threads-row-agent"
+					data-conversation={conversation.id}
+					data-resolved={conversation.resolved || undefined}
+					aria-label={[`Agent conversation: ${text}`, ...cues].join(", ")}
+					onClick={() => props.onJump({ ...row, focus: conversation.focus })}
+					className={`flex w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-1 pl-[1.625rem] text-left text-xs text-muted hover:bg-agent hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-10 ${
+						// A resolved row is muted whole already.
+						conversation.resolved && !row.resolved
+							? "opacity-60 hover:opacity-100"
+							: ""
+					}`}
+				>
+					<SparkleFillIcon
+						size={12}
+						aria-hidden
+						className="shrink-0 text-agent-ink"
+					/>
+					<span className="min-w-0 flex-1 truncate">{text}</span>
+					<AgentCues row={conversation} />
+					{conversation.resolved && !row.resolved && (
+						<CheckCircleIcon
+							size={12}
+							aria-hidden
+							data-cue="resolved"
+							className="shrink-0 text-ok"
+						/>
+					)}
+				</button>
+			)}
+		</Tooltip>
+	);
 }
 
 /**
@@ -109,12 +204,8 @@ function Blurb(props: { id: string; blurb: BlurbData }) {
 	);
 }
 
-/**
- * Brings `el` into view in the scroller that holds it (the tree's column,
- * or the phone's sheet), below the tabs bar stuck at its top; the page
- * itself never scrolls for it (the card's scroll is the page's).
- */
-function revealInPanel(el: HTMLElement) {
+/** What scrolls `el`; null when not laid out (the phone's sheet closed). */
+function scrollerOf(el: HTMLElement): HTMLElement | null {
 	let scroller = el.parentElement;
 	while (
 		scroller &&
@@ -123,9 +214,55 @@ function revealInPanel(el: HTMLElement) {
 	) {
 		scroller = scroller.parentElement;
 	}
-	// Not laid out (the phone's sheet closed): nothing to show it in.
-	if (!scroller || scroller === document.body || scroller.clientHeight === 0)
-		return;
+	return !scroller || scroller === document.body || scroller.clientHeight === 0
+		? null
+		: scroller;
+}
+
+/**
+ * Keeps the row under the pointer (or holding the focus) where it is when
+ * the agent's conversations arrive: they add lines to rows and may sort
+ * them anew, once, and a press on its way must not land on another row.
+ * As far as the panel can scroll. A class: only getSnapshotBeforeUpdate
+ * sees the rows before the change.
+ */
+class KeepRow extends Component<{
+	panel: RefObject<HTMLElement | null>;
+	pending: boolean;
+	children: ReactNode;
+}> {
+	override getSnapshotBeforeUpdate(was: { pending: boolean }) {
+		if (!was.pending || this.props.pending) return null;
+		const rowAt = (state: string) =>
+			this.props.panel.current?.querySelector<HTMLElement>(
+				`[data-testid="threads-row"]:${state}`,
+			);
+		const row = rowAt("hover") ?? rowAt("focus-within");
+		return row ? { row, top: row.getBoundingClientRect().top } : null;
+	}
+	override componentDidUpdate(
+		_props: unknown,
+		_state: unknown,
+		kept: { row: HTMLElement; top: number } | null,
+	) {
+		if (!kept?.row.isConnected) return;
+		const scroller = scrollerOf(kept.row);
+		if (scroller)
+			scroller.scrollTop += kept.row.getBoundingClientRect().top - kept.top;
+	}
+	override render() {
+		return this.props.children;
+	}
+}
+
+/**
+ * Brings `el` into view in the scroller that holds it (the tree's column,
+ * or the phone's sheet), below the tabs bar stuck at its top; the page
+ * itself never scrolls for it (the card's scroll is the page's).
+ */
+function revealInPanel(el: HTMLElement) {
+	const scroller = scrollerOf(el);
+	if (!scroller) return;
 	const box = scroller.getBoundingClientRect();
 	const bar = el.closest('[role="tabpanel"]')?.previousElementSibling;
 	const top =
@@ -141,7 +278,8 @@ function revealInPanel(el: HTMLElement) {
  * One conversation: who spoke last, where it is (the file name prominent,
  * its folder muted and cut from the left), small cues, and when it last
  * moved. The row goes to the thread in Files changed; the date beside it
- * has its own exact-time tooltip.
+ * has its own exact-time tooltip. A GitHub thread's agent conversations
+ * are lines under it, each with its own cues.
  */
 function Row(props: {
 	row: PanelRow;
@@ -161,119 +299,124 @@ function Row(props: {
 			data-testid="threads-row"
 			data-key={row.key}
 			data-resolved={row.resolved || undefined}
-			className={`relative flex min-w-0 items-start gap-1 rounded-md pr-1 hover:bg-overlay ${
+			aria-busy={row.conversationsPending}
+			className={`min-w-0 rounded-md hover:bg-overlay ${
 				row.resolved ? "opacity-60 hover:opacity-100" : ""
 			} ${
 				current ? "bg-accent/12 shadow-[inset_2px_0_0_var(--color-accent)]" : ""
 			}`}
 		>
-			<Tooltip
-				content={
-					<>
-						<span className="block font-mono text-[0.8125rem] font-semibold text-ink [overflow-wrap:anywhere]">
-							<TooltipPath>{where}</TooltipPath>
-						</span>
-						<span className="block text-muted">Last by {by}</span>
-						{cues.length > 0 && (
-							<span className="block text-muted">
-								{cues.map((c) => c.text).join(", ")}
+			<div className="relative flex min-w-0 items-start gap-1 pr-1">
+				<Tooltip
+					content={
+						<>
+							<span className="block font-mono text-[0.8125rem] font-semibold text-ink [overflow-wrap:anywhere]">
+								<TooltipPath>{where}</TooltipPath>
 							</span>
-						)}
-					</>
-				}
-				lazy
-				describe={false}
-			>
-				{(trigger) => (
-					<button
-						type="button"
-						{...trigger}
-						aria-label={label}
-						aria-current={current ? "true" : undefined}
-						onClick={() => props.onJump(row)}
-						// Its area covers the whole row: a tap on the date (which
-						// takes no taps on touch) goes to the thread too.
-						aria-describedby={blurbId}
-						className="flex min-w-0 flex-1 flex-col rounded-md py-0.5 pl-1 text-left text-sm text-ink-soft after:absolute after:inset-0 after:rounded-md focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-10 pointer-coarse:justify-center"
-					>
-						<span className="flex min-w-0 items-center gap-1.5">
-							<Speaker last={row.last} />
-							<span
-								data-testid="threads-row-name"
-								className="shrink-0 truncate font-mono text-[0.8125rem] text-ink max-w-[70%]"
-							>
-								{fileName(row.path)}
-								{row.line !== null && (
-									<span className="text-muted">:{row.line}</span>
+							<span className="block text-muted">Last by {by}</span>
+							{cues.length > 0 && (
+								<span className="block text-muted">
+									{cues.map((c) => c.text).join(", ")}
+								</span>
+							)}
+						</>
+					}
+					lazy
+					describe={false}
+				>
+					{(trigger) => (
+						<button
+							type="button"
+							{...trigger}
+							aria-label={label}
+							aria-current={current ? "true" : undefined}
+							onClick={() => props.onJump(row)}
+							// Its area covers all but the agent's lines: a tap on the date (which
+							// takes no taps on touch) goes to the thread too.
+							aria-describedby={blurbId}
+							className="flex min-w-0 flex-1 flex-col rounded-md py-0.5 pl-1 text-left text-sm text-ink-soft after:absolute after:inset-0 after:rounded-md focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-10 pointer-coarse:justify-center"
+						>
+							<span className="flex min-w-0 items-center gap-1.5">
+								<Speaker last={row.last} />
+								<span
+									data-testid="threads-row-name"
+									className="shrink-0 truncate font-mono text-[0.8125rem] text-ink max-w-[70%]"
+								>
+									{fileName(row.path)}
+									{row.line !== null && (
+										<span className="text-muted">:{row.line}</span>
+									)}
+								</span>
+								{/* The folder, cut from the left: its end is what tells files apart. */}
+								<span className="min-w-0 flex-1 truncate text-left font-mono text-xs text-faint [direction:rtl]">
+									<bdi>{dir}</bdi>
+								</span>
+								{/* Left of the other cues: as it goes, none of them moves. */}
+								{row.conversationsPending && <SpinnerIcon size={12} />}
+								{row.yourTurn && (
+									<span
+										aria-hidden
+										data-cue="your-turn"
+										className="h-2 w-2 shrink-0 rounded-full bg-warn"
+									/>
+								)}
+								{/* A People row's are on its conversations' lines. */}
+								{!row.conversations && (
+									<AgentCues
+										row={{ ...row, waiting: row.waiting && !row.resolved }}
+									/>
+								)}
+								{row.outdated && (
+									<HistoryIcon
+										size={12}
+										aria-hidden
+										data-cue="outdated"
+										className="shrink-0 text-muted"
+									/>
+								)}
+								{row.moved && (
+									<PinIcon
+										size={12}
+										aria-hidden
+										data-cue="moved"
+										className="shrink-0 text-muted"
+									/>
+								)}
+								{row.resolved && (
+									<CheckCircleIcon
+										size={12}
+										aria-hidden
+										data-cue="resolved"
+										className="shrink-0 text-ok"
+									/>
 								)}
 							</span>
-							{/* The folder, cut from the left: its end is what tells files apart. */}
-							<span className="min-w-0 flex-1 truncate text-left font-mono text-xs text-faint [direction:rtl]">
-								<bdi>{dir}</bdi>
-							</span>
-							{row.yourTurn && (
-								<span
-									aria-hidden
-									data-cue="your-turn"
-									className="h-2 w-2 shrink-0 rounded-full bg-warn"
-								/>
-							)}
-							{row.waiting && !row.resolved && (
-								<span
-									aria-hidden
-									data-cue="waiting"
-									className="h-2 w-2 shrink-0 rounded-full bg-warn"
-								/>
-							)}
-							{row.unread && (
-								<span
-									aria-hidden
-									data-cue="unread"
-									className="h-2 w-2 shrink-0 rounded-full bg-accent"
-								/>
-							)}
-							{row.outdated && (
-								<HistoryIcon
-									size={12}
-									aria-hidden
-									data-cue="outdated"
-									className="shrink-0 text-muted"
-								/>
-							)}
-							{row.moved && (
-								<PinIcon
-									size={12}
-									aria-hidden
-									data-cue="moved"
-									className="shrink-0 text-muted"
-								/>
-							)}
-							{row.resolved && (
-								<CheckCircleIcon
-									size={12}
-									aria-hidden
-									data-cue="resolved"
-									className="shrink-0 text-ok"
-								/>
-							)}
-						</span>
-						<Blurb id={blurbId} blurb={row.blurb} />
-					</button>
-				)}
-			</Tooltip>
-			{/* Above the row's area with a mouse (its exact date on hover and
+							<Blurb id={blurbId} blurb={row.blurb} />
+						</button>
+					)}
+				</Tooltip>
+				{/* Above the row's area with a mouse (its exact date on hover and
 			    focus); on touch a tap goes through it to the thread. */}
-			<RelativeTime
-				iso={row.at}
-				className="relative z-[1] shrink-0 py-0.5 text-xs text-muted tabular-nums pointer-coarse:pointer-events-none"
-			/>
-			{/* A review thread's Resolve, above the row's area: one click,
+				<RelativeTime
+					iso={row.at}
+					className="relative z-[1] shrink-0 py-0.5 text-xs text-muted tabular-nums pointer-coarse:pointer-events-none"
+				/>
+				{/* A review thread's Resolve, above the row's area: one click,
 			    without going to the thread first (CAR-525). */}
-			{row.thread && (
-				<span className="relative z-[1] flex shrink-0 self-center">
-					<ResolveButton thread={row.thread} inline />
-				</span>
-			)}
+				{row.thread && (
+					<span className="relative z-[1] flex shrink-0 self-center">
+						<ResolveButton thread={row.thread} inline />
+					</span>
+				)}
+			</div>
+			{row.conversations?.map((c) => (
+				<ConversationLine
+					key={c.key}
+					row={row}
+					conversation={c}
+					onJump={props.onJump}
+				/>
+			))}
 		</li>
 	);
 }
@@ -281,7 +424,9 @@ function Row(props: {
 /**
  * A region: its header (icon, label, count, chevron) folds it. While its
  * conversations load the count is a spinner, never 0 or an empty list
- * (principle 8); a failure says so in the count's place.
+ * (principle 8); so it is over People's rows while the agent's
+ * conversations load, as one may bring a resolved thread back. A failure
+ * says so in the count's place.
  */
 function Region(props: {
 	label: string;
@@ -300,7 +445,10 @@ function Region(props: {
 	const { icon: RegionIcon } = props;
 	const listed =
 		props.rows === null ? null : listedRows(props.rows, props.showResolved);
-	const loading = listed === null && !props.error;
+	const loading =
+		listed === null
+			? !props.error
+			: (props.rows ?? []).some((r) => r.conversationsPending);
 	const Chevron = props.folded ? ChevronRightIcon : ChevronDownIcon;
 	return (
 		<section
@@ -312,11 +460,11 @@ function Region(props: {
 				<button
 					type="button"
 					aria-label={`${props.label}, ${
-						listed !== null
-							? listed.length
-							: props.error
-								? "couldn't load"
-								: "loading"
+						loading
+							? "loading"
+							: listed !== null
+								? listed.length
+								: "couldn't load"
 					}`}
 					aria-expanded={!props.folded}
 					aria-controls={body}
@@ -326,11 +474,13 @@ function Region(props: {
 					<Chevron size={16} aria-hidden className="shrink-0 text-faint" />
 					<RegionIcon size={14} aria-hidden className="shrink-0" />
 					<span className="flex-1">{props.label}</span>
-					{listed !== null ? (
+					{loading ? (
+						<Spinner label={`Loading ${props.label}`} size={12} />
+					) : listed !== null ? (
 						<span data-testid="threads-count" className="tabular-nums">
 							{listed.length}
 						</span>
-					) : props.error ? (
+					) : (
 						<span
 							role="img"
 							aria-label="Couldn't load"
@@ -338,8 +488,6 @@ function Region(props: {
 						>
 							<AlertIcon size={12} aria-hidden />
 						</span>
-					) : (
-						<Spinner label={`Loading ${props.label}`} size={12} />
 					)}
 				</button>
 			</h3>
@@ -364,9 +512,11 @@ function Region(props: {
 /**
  * The tree's Threads tab: every conversation on the PR, in two regions,
  * People (GitHub's review threads) and AI (the reviewer's agent threads),
- * newest activity first. Resolved ones are listed only with the toolbar's
- * Show resolved; nothing else is ever left out, and this panel changes
- * nothing about what is reviewed.
+ * newest activity first, each once: an agent conversation on a listed
+ * GitHub thread is a line on that thread's row (mergeConversations).
+ * Resolved ones are listed only with the toolbar's Show resolved, or
+ * while a conversation on them is unread or waiting; nothing else is ever
+ * left out, and this panel changes nothing about what is reviewed.
  */
 export function ThreadsPanel(props: {
 	/** GitHub's threads as rows; null while they load. */
@@ -388,7 +538,10 @@ export function ThreadsPanel(props: {
 }) {
 	const { state } = props;
 	const panel = useRef<HTMLDivElement>(null);
-	const current = props.current ?? null;
+	const current = shownKey(
+		[...(props.people ?? []), ...(props.ai ?? [])],
+		props.current ?? null,
+	);
 	// The current row in view in the panel, if it isn't: once it's current,
 	// and whenever the list around it or the panel itself shows anew (a
 	// region unfolds, resolved rows show, the sheet opens). A frame later:
@@ -412,32 +565,37 @@ export function ThreadsPanel(props: {
 		props.shown,
 	]);
 	return (
-		<div ref={panel} data-testid="threads-panel" className="space-y-1">
-			<Region
-				label="People"
-				icon={PersonIcon}
-				testId="threads-people"
-				rows={props.people}
-				error={props.peopleError}
-				folded={state.peopleFolded}
-				onFold={(peopleFolded) => props.onState({ peopleFolded })}
-				showResolved={state.showResolved}
-				current={props.current ?? null}
-				onJump={props.onJump}
-			/>
-			<Region
-				label="AI"
-				icon={SparkleFillIcon}
-				testId="threads-ai"
-				rows={props.ai}
-				error={props.aiError}
-				folded={state.aiFolded}
-				onFold={(aiFolded) => props.onState({ aiFolded })}
-				showResolved={state.showResolved}
-				current={props.current ?? null}
-				onJump={props.onJump}
-			/>
-		</div>
+		<KeepRow
+			panel={panel}
+			pending={(props.people ?? []).some((r) => r.conversationsPending)}
+		>
+			<div ref={panel} data-testid="threads-panel" className="space-y-1">
+				<Region
+					label="People"
+					icon={PersonIcon}
+					testId="threads-people"
+					rows={props.people}
+					error={props.peopleError}
+					folded={state.peopleFolded}
+					onFold={(peopleFolded) => props.onState({ peopleFolded })}
+					showResolved={state.showResolved}
+					current={current}
+					onJump={props.onJump}
+				/>
+				<Region
+					label="AI"
+					icon={SparkleFillIcon}
+					testId="threads-ai"
+					rows={props.ai}
+					error={props.aiError}
+					folded={state.aiFolded}
+					onFold={(aiFolded) => props.onState({ aiFolded })}
+					showResolved={state.showResolved}
+					current={current}
+					onJump={props.onJump}
+				/>
+			</div>
+		</KeepRow>
 	);
 }
 

@@ -779,7 +779,7 @@ test("the first post's record lost: the next block replies to its thread, never 
 	expect(storedThreads(p)[0]?.bodies).toHaveLength(2);
 });
 
-test("the Threads tab after a post: one People row for the thread, one AI row that opens the same card with the conversation", async ({
+test("the Threads tab after a post: the thread's one row, whose agent line opens its card with the conversation (CAR-641)", async ({
 	page,
 	pr,
 	agentCrb,
@@ -793,7 +793,7 @@ test("the Threads tab after a post: one People row for the thread, one AI row th
 	const thread = section.getByTestId("files-thread");
 	const panel = thread.getByTestId("thread-agent-panel");
 	await expect(panel).toHaveAttribute("data-open", "true");
-	// The conversation closed; the Threads tab's AI row opens it again.
+	// The conversation closed; its line in the Threads tab opens it again.
 	await thread.getByTestId("thread-agent-button").click();
 	await expect(panel).toHaveAttribute("data-open", "false");
 	const narrow = (page.viewportSize()?.width ?? 1280) < 768;
@@ -809,11 +809,12 @@ test("the Threads tab after a post: one People row for the thread, one AI row th
 	const people = side.getByRole("region", { name: "People", exact: true });
 	const ai = side.getByRole("region", { name: "AI", exact: true });
 	await expect(people.getByTestId("threads-count")).toHaveText("1");
-	await expect(ai.getByTestId("threads-count")).toHaveText("1");
-	await expect(ai.getByTestId("threads-row-blurb")).toHaveText(
-		"Anything to ask the author?",
-	);
-	await ai.getByRole("button", { name: /^src\/calc\.ts:3/ }).click();
+	await expect(ai.getByTestId("threads-count")).toHaveText("0");
+	const line = people.getByRole("button", {
+		name: "Agent conversation: Anything to ask the author?",
+	});
+	await expect(line).toHaveText("Anything to ask the author?");
+	await line.click();
 	await expect(thread).toHaveCount(1);
 	await expect(panel).toHaveAttribute("data-open", "true");
 	await expect(panel).toContainText("Anything to ask the author?");

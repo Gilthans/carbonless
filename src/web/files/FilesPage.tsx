@@ -232,6 +232,7 @@ import {
 	focusPlan,
 	githubRows,
 	listedConversations,
+	mergeConversations,
 	type PanelRow,
 	panelOrder,
 	placeOf,
@@ -2813,7 +2814,7 @@ export function FilesPage() {
 		() => new Map((threads?.threads ?? []).map((t) => [t.id, t])),
 		[threads],
 	);
-	const peopleRows = useMemo(
+	const githubThreadRows = useMemo(
 		() =>
 			listedThreads
 				? githubRows(listedThreads, shownById, {
@@ -2836,29 +2837,29 @@ export function FilesPage() {
 		() => new Map(agentShown.map((p) => [p.thread.id, p])),
 		[agentShown],
 	);
-	const aiRows = useMemo(() => {
+	const conversationRows = useMemo(() => {
 		if (noAgent) return [];
 		if (!agentThreads) return null;
 		// A conversation on a review thread waits for GitHub's threads: it
-		// shows only while its thread is listed here (none when they failed:
-		// no card of theirs shows).
+		// shows only while its thread is listed here (each on its own row
+		// when they failed: never dropped).
 		if (!listedThreads && threadsFailed === null) return null;
 		// On an earlier patch set, as the diff shows them: those asked on
-		// it or before the next one started.
+		// it or before the next one started; one on a thread listed here
+		// always, as that thread's card shows it.
 		const kept =
 			threadsCutoff === null
 				? agentThreads
 				: agentThreads.filter(
 						(t) =>
 							!isSpanThread(t) ||
+							(t.anchor.subject === "thread" &&
+								listedIds?.has(t.anchor.thread)) ||
 							t.anchor.commit === agentHead ||
 							Date.parse(t.at) < threadsCutoff,
 					);
 		return agentRows(
-			listedConversations(
-				kept,
-				new Set((listedThreads ?? []).map((t) => t.id)),
-			),
+			listedConversations(kept, listedIds ?? null),
 			agentShownById,
 			shownById,
 			agentMoves,
@@ -2868,12 +2869,18 @@ export function FilesPage() {
 		noAgent,
 		agentThreads,
 		listedThreads,
+		listedIds,
 		threadsFailed,
 		threadsCutoff,
 		agentHead,
 		agentShownById,
 		shownById,
 	]);
+	// Each conversation once: one on a listed GitHub thread is on its row.
+	const { people: peopleRows, ai: aiRows } = useMemo(
+		() => mergeConversations(githubThreadRows, conversationRows, !aiFailed),
+		[githubThreadRows, conversationRows, aiFailed],
+	);
 	const peopleFailed = threadsFailed !== null;
 	// A Threads row's card still pending is no longer asked for once
 	// another comparison or read shows (a link's waits: it may be what

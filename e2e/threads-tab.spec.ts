@@ -754,11 +754,10 @@ test.describe("on the reviewer's agent threads", () => {
 		await expectShown(card);
 		await expect(bubble).toHaveAttribute("aria-expanded", "true");
 	});
-	test("an agent conversation on a GitHub thread opens that thread with the conversation, in view", async ({
-		page,
-		pr,
-		agentCrb,
-	}) => {
+
+	const THREAD_Q = "Is total right?";
+	/** The PR with one GitHub thread, by rev1, on calc.ts's line 3. */
+	async function withThread(pr: (opts?: PrOptions) => Promise<Pr>) {
 		const p = await pr(agentFixture);
 		p.editScenario((sc) => {
 			const graph = sc.prs[p.number]?.graphql;
@@ -767,7 +766,7 @@ test.describe("on the reviewer's agent threads", () => {
 				reviewThread({ path: CALC, line: 3, subjectType: "LINE" }, [
 					threadComment({
 						login: "rev1",
-						text: "Is total right?",
+						text: THREAD_Q,
 						createdAt: "2026-01-02T09:00:00Z",
 						commit: p.head(),
 						diffHunk:
@@ -776,6 +775,26 @@ test.describe("on the reviewer's agent threads", () => {
 				]),
 			];
 		});
+		return p;
+	}
+	const threadsOf = async (page: Page) => {
+		const side = await sidebar(page);
+		await tabs(side)
+			.getByRole("tab", { name: /^Threads/ })
+			.click();
+		return side;
+	};
+
+	test("a GitHub thread with an agent conversation is one row, under People; its agent line opens the thread with the conversation, the rest of it the thread (CAR-641)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		// Agent turns and page moves: past 30 s on a loaded machine
+		// (agent-open.spec.ts does the same).
+		test.slow();
+		if (narrow(page)) await page.setViewportSize({ width: 360, height: 780 });
+		await withThread(pr);
 		const s = await agentCrb();
 		await installClock(page);
 		const section = await openFile(page, s.url, CALC);
@@ -797,14 +816,136 @@ test.describe("on the reviewer's agent threads", () => {
 		await expect(thread).toHaveCount(0);
 		await page.evaluate(() => window.scrollTo(0, 0));
 
-		const side = await sidebar(page);
-		await tabs(side)
-			.getByRole("tab", { name: /^Threads/ })
-			.click();
-		const ai = region(side, "AI");
-		await expect(ai.getByTestId("threads-row-blurb")).toHaveText("Sure?");
-		await ai.getByRole("button", { name: /^src\/calc\.ts:3/ }).click();
+		let side = await threadsOf(page);
+		const people = region(side, "People");
+		await expect(people.getByTestId("threads-row")).toHaveCount(1);
+		await expect(people.getByTestId("threads-row-blurb")).toHaveText(THREAD_Q);
+		await expect(region(side, "AI").getByTestId("threads-count")).toHaveText(
+			"0",
+		);
+		await expect(
+			tabs(side).getByRole("tab", { name: "Threads, 1 open" }),
+		).toBeVisible();
+		const main = people.getByRole("button", {
+			name: "src/calc.ts:3, last by the agent",
+		});
+		const line = people.getByRole("button", {
+			name: "Agent conversation: Sure?",
+		});
+		await expect(line).toHaveText("Sure?");
+		// Apart, and on touch each a finger's height.
+		const at = await main.boundingBox();
+		const lineAt = await line.boundingBox();
+		if (!at || !lineAt) throw new Error("not drawn");
+		expect(lineAt.y).toBeGreaterThanOrEqual(at.y + at.height - 1);
+		if (narrow(page)) {
+			expect(at.height).toBeGreaterThanOrEqual(40);
+			expect(lineAt.height).toBeGreaterThanOrEqual(40);
+		}
+		await expectNoPageOverflow(page);
+
+		await line.click();
 		await expectShown(thread);
 		await expect(panel).toHaveAttribute("data-open", "true");
+
+		// The conversation closed, the rest of the row: the thread alone.
+		// (Past the 3 s in which a card that goes right after a jump is
+		// asked for again: threadFocus's SETTLE_MS.)
+		await page.clock.fastForward(3_000);
+		await thread.getByTestId("thread-agent-button").click();
+		await expect(panel).toHaveAttribute("data-open", "false");
+		await bubble.click();
+		await expect(thread).toHaveCount(0);
+		side = await sidebar(page);
+		await region(side, "People")
+			.getByRole("button", { name: /^src\/calc\.ts:3/ })
+			.click();
+		await expectShown(thread);
+		await expect(panel).toHaveAttribute("data-open", "false");
+	});
+
+	test("conversations the agent opened show its own words, not the request; while they load, the thread's row says so (CAR-641)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		// Agent turns and page moves: past 30 s on a loaded machine
+		// (agent-open.spec.ts does the same).
+		test.slow();
+		if (narrow(page)) await page.setViewportSize({ width: 360, height: 780 });
+		await withThread(pr);
+		const REQUEST = "Where else is a constant added?";
+		const s = await agentCrb({
+			scenario: {
+				agent: { name: "Fake Agent", version: "9.9.9" },
+				answers: [
+					{
+						match: "Where else",
+						text: "Two more: {{cite:0}} and {{cite:1}}.",
+						open: [
+							{
+								code: { path: CALC, startLine: 5, line: 6 },
+								text: `> ${REQUEST}\n\nThis is such a case: v5 and v6.`,
+							},
+							{ ghThread: 0, text: "This thread is one too." },
+						],
+					},
+				],
+			},
+		});
+		// What is new stays new while the test looks.
+		await page.route(/\/agent\/threads\/[^/]+\/seen$/, () => {});
+		await installClock(page);
+		const section = await openFile(page, s.url, CALC);
+		const asked = await ask(page, section, 3, REQUEST);
+		await expect(asked).toHaveAttribute("aria-label", "Agent thread, answered");
+
+		// Loaded afresh, the agent's conversations held.
+		let answer = () => {};
+		const held = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		await page.route(/\/agent\/threads(\?.*)?$/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.reload();
+		const side = await threadsOf(page);
+		const people = region(side, "People");
+		const row = people.getByTestId("threads-row");
+		await expectLoadingThen({
+			loading: people.getByRole("button", {
+				name: "src/calc.ts:3, last by rev1, loading agent conversations",
+			}),
+			empty: [
+				people.getByTestId("threads-count"),
+				region(side, "AI").getByTestId("threads-count"),
+			],
+			release: async () => {
+				await expect(row).toHaveAttribute("aria-busy", "true");
+				await expect(
+					tabs(side).getByRole("tab", { name: "Threads, loading" }),
+				).toBeVisible();
+				answer();
+			},
+			result: people.getByRole("button", {
+				name: "Agent conversation: This thread is one too., new agent message",
+			}),
+		});
+		await expect(row).toHaveCount(1);
+		await expect(
+			people.getByRole("button", {
+				name: "src/calc.ts:3, last by the agent, new agent message",
+			}),
+		).toBeVisible();
+		const ai = region(side, "AI");
+		await expect(
+			ai
+				.getByTestId("threads-row")
+				.filter({ hasText: "calc.ts:6" })
+				.getByTestId("threads-row-blurb"),
+		).toHaveText("This is such a case: v5 and v6.");
+		await expect(ai.getByTestId("threads-row")).toHaveCount(2);
+		await expectNoPageOverflow(page);
 	});
 });

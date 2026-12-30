@@ -13,10 +13,12 @@ import {
 	githubRows,
 	listedConversations,
 	listedRows,
+	mergeConversations,
 	type PanelRow,
 	panelOrder,
 	placeOf,
 	plainText,
+	shownKey,
 	stepRow,
 } from "./threadRows";
 
@@ -458,44 +460,71 @@ describe("blurbs", () => {
 		});
 	});
 
-	it("one the agent opened: the reviewer's request it came from, else its first message", () => {
-		const asked = span({
-			id: "S0",
-			messages: [
-				{
-					id: "q1",
-					by: "human",
-					at: "2026-11-11T09:00:00Z",
-					text: "Check the **cache** keys",
-				},
-			],
-		});
-		const opened = span({
-			id: "S9",
-			openedBy: "ai",
-			messages: [
-				{
-					id: "m1",
-					by: "ai",
-					at: "2026-11-11T10:00:00Z",
-					text: "Found one.",
-					origin: { thread: "S0", message: "q1" },
-				},
-			],
-		});
-		expect(agentBlurb(opened, [asked, opened])).toEqual({
-			kind: "text",
-			text: "Check the cache keys",
-		});
-		// Its request not among the threads: its own first message.
-		expect(agentBlurb(opened, [opened])).toEqual({
+	const said = (text: string, more: Partial<AgentThread> = {}) =>
+		agentBlurb(
+			span({
+				openedBy: "ai",
+				messages: [
+					{
+						id: "m1",
+						by: "ai",
+						at: "2026-11-11T10:00:00Z",
+						text,
+						origin: { thread: "S0", message: "q1" },
+					},
+				],
+				...more,
+			}),
+		);
+
+	it("one the agent opened: its own first words, never the request it came from (CAR-641)", () => {
+		expect(said("Found **one**.")).toEqual({
 			kind: "text",
 			text: "Found one.",
 		});
-		expect(agentRows([asked, opened], new Map(), new Map())[1]?.blurb).toEqual({
+	});
+
+	it("an agent message that starts with a quote: what follows the quote (CAR-641)", () => {
+		const own = { kind: "text", text: "Two keys collide." };
+		expect(said("> Check the keys\n\nTwo keys collide.")).toEqual(own);
+		// The line right under it, though Markdown reads it as the quote's.
+		expect(said("> Check the keys\nTwo keys collide.")).toEqual(own);
+		// Several paragraphs, blank lines first, CRLF, nested.
+		expect(
+			said(
+				"\r\n> Check the keys\r\n>\r\n> > and the TTL\r\n\r\n> please\r\n\r\nTwo keys collide.",
+			),
+		).toEqual(own);
+		// A quote further on is the message's own.
+		expect(said("They say:\n> keys")).toEqual({
 			kind: "text",
-			text: "Check the cache keys",
+			text: "They say: keys",
 		});
+	});
+
+	it("only a quote: the quote's text, never a blank", () => {
+		const quoted = { kind: "text", text: "Check the keys and the TTL" };
+		expect(said("> Check the keys\n>\n> > and the TTL\n")).toEqual(quoted);
+		expect(said(">Check the keys\n>and the TTL\n\n<!-- note -->")).toEqual(
+			quoted,
+		);
+	});
+
+	it("a question that starts with a quote is the reviewer's, whole", () => {
+		expect(
+			agentBlurb(
+				span({
+					messages: [
+						{
+							id: "m1",
+							by: "human",
+							at: "2026-11-11T10:00:00Z",
+							text: "> their words\n\nIs that so?",
+						},
+					],
+				}),
+			),
+		).toEqual({ kind: "text", text: "their words Is that so?" });
 	});
 
 	it("plain text keeps code and words, drops markup and collapses whitespace", () => {
@@ -648,5 +677,146 @@ describe("listedConversations", () => {
 			new Map(),
 		);
 		expect(row?.focus).toEqual({ id: "A2" });
+	});
+});
+
+describe("mergeConversations: each conversation once (CAR-641)", () => {
+	const NONE = new Map<string, never>();
+	const people = (more: Partial<ReviewThread> = {}) =>
+		githubRows([reviewThread(more)], NONE);
+	const ai = (...threads: AgentThread[]) => agentRows(threads, NONE, NONE);
+	const merged = (p: PanelRow[], a: PanelRow[]) => {
+		const m = mergeConversations(p, a, false);
+		if (!m.people || !m.ai) throw new Error("not merged");
+		return { people: m.people, ai: m.ai };
+	};
+	const open = { peopleFolded: false, aiFolded: false, showResolved: false };
+	const ok = { people: false, ai: false };
+
+	it("a conversation on a listed GitHub thread is on that thread's row, none of its own, counted once", () => {
+		const m = merged(people(), ai(conversation(), span()));
+		expect(m.ai.map((r) => r.key)).toEqual(["ai:S1"]);
+		expect(m.people).toHaveLength(1);
+		expect(m.people[0]).toMatchObject({
+			key: "gh:RT1",
+			focus: { id: "RT1" },
+			blurb: { text: "First" },
+			conversations: [
+				{
+					id: "A1",
+					focus: { id: "RT1", conversation: "A1" },
+					blurb: { text: "Fixed?" },
+				},
+			],
+		});
+		expect(threadsCount(m.people, m.ai, ok)).toEqual({ state: "open", n: 2 });
+	});
+
+	it("dates by the latest of the thread and its conversations, and says who that was", () => {
+		// The agent, after the thread's last comment.
+		expect(merged(people(), ai(conversation())).people[0]).toMatchObject({
+			at: "2026-11-11T10:03:00Z",
+			last: { kind: "agent", by: "ai" },
+		});
+		// A comment on GitHub since.
+		expect(
+			merged(
+				people({ lastActivityAt: "2026-12-01T00:00:00Z" }),
+				ai(conversation()),
+			).people[0],
+		).toMatchObject({
+			at: "2026-12-01T00:00:00Z",
+			last: { kind: "person", login: "octo" },
+		});
+		// It sorts there.
+		const two = [
+			...people({ id: "RT2", lastActivityAt: "2026-05-01T00:00:00Z" }),
+			...people(),
+		];
+		expect(
+			listedRows(merged(two, ai(conversation())).people, false).map(
+				(r) => r.id,
+			),
+		).toEqual(["RT1", "RT2"]);
+	});
+
+	it("several: oldest first; unread or waiting while any is", () => {
+		const row = merged(
+			people(),
+			ai(
+				conversation({ id: "late", at: "2026-11-12T00:00:00Z", unread: true }),
+				conversation({
+					id: "early",
+					at: "2026-11-10T00:00:00Z",
+					waiting: true,
+				}),
+			),
+		).people[0];
+		expect(row?.conversations?.map((c) => c.id)).toEqual(["early", "late"]);
+		expect(row).toMatchObject({ unread: true, waiting: true });
+	});
+
+	it("keeps its own row where its thread has none: an orphan, another thread, GitHub's threads failed", () => {
+		const orphan = conversation({ id: "A2", orphaned: true });
+		const m = merged(people({ id: "RT9" }), ai(conversation(), orphan));
+		expect(m.ai.map((r) => r.id)).toEqual(["A1", "A2"]);
+		expect(m.people[0]?.conversations).toBeUndefined();
+		// Failed: every conversation is listed, on a thread or not.
+		const all = listedConversations([conversation(), orphan, span()], null);
+		expect(
+			mergeConversations(null, ai(...all), false).ai?.map((r) => r.id),
+		).toEqual(["A1", "A2", "S1"]);
+	});
+
+	it("a resolved thread stays listed while a conversation on it is unread or waiting, else hides", () => {
+		const listed = (more: Partial<AgentThread>) =>
+			listedRows(
+				merged(
+					people({ resolved: true }),
+					ai(conversation({ resolved: true, ...more })),
+				).people,
+				false,
+			).length;
+		expect(listed({ unread: true })).toBe(1);
+		expect(listed({ waiting: true })).toBe(1);
+		expect(listed({})).toBe(0);
+		// A resolved conversation never hides or resolves an open thread.
+		const row = merged(people(), ai(conversation({ resolved: true })))
+			.people[0];
+		expect(row?.resolved).toBe(false);
+		expect(row?.conversations?.[0]?.resolved).toBe(true);
+	});
+
+	it("while the conversations load each People row says so; not once they failed", () => {
+		expect(
+			mergeConversations(people(), null, true).people?.[0]
+				?.conversationsPending,
+		).toBe(true);
+		expect(
+			mergeConversations(people(), null, false).people?.[0],
+		).not.toHaveProperty("conversationsPending");
+		expect(mergeConversations(null, null, true)).toEqual({
+			people: null,
+			ai: null,
+		});
+	});
+
+	it("j/k: one step per row; an AI row that went on a People row is stepped from there", () => {
+		const two = [
+			...people(),
+			...people({ id: "RT2", lastActivityAt: "2026-05-01T00:00:00Z" }),
+		];
+		const m = merged(two, ai(conversation(), span()));
+		const order = panelOrder(m.people, m.ai, open);
+		expect(order.map((r) => r.key)).toEqual(["gh:RT1", "gh:RT2", "ai:S1"]);
+		const was = placeOf(ai(conversation())[0] as PanelRow);
+		expect(shownKey(order, was.key)).toBe("gh:RT1");
+		expect(stepRow(order, was, 1)?.key).toBe("gh:RT2");
+		expect(stepRow(order, was, -1)).toBeNull();
+		// Current as the conversations arrive and sort it to the top: from
+		// where it stood.
+		const before = placeOf(two[0] as PanelRow);
+		expect(stepRow(order, before, 1)?.key).toBe("ai:S1");
+		expect(stepRow(order, before, -1)?.key).toBe("gh:RT2");
 	});
 });

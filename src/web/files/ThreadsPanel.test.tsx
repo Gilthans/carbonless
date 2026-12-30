@@ -17,7 +17,12 @@ import {
 	writeSidebar,
 } from "./sidebarState";
 import { ShowResolvedToggle, ThreadsPanel } from "./ThreadsPanel";
-import { agentRows, githubRows, type PanelRow } from "./threadRows";
+import {
+	agentRows,
+	githubRows,
+	mergeConversations,
+	type PanelRow,
+} from "./threadRows";
 
 afterEach(cleanup);
 beforeEach(() => localStorage.clear());
@@ -427,5 +432,164 @@ describe("the current row (j/k)", () => {
 		);
 		rerender(<Panel people={people} ai={ai} current="gh:gone" />);
 		expect(document.querySelectorAll("[aria-current]")).toHaveLength(0);
+	});
+});
+
+describe("a GitHub thread's agent conversations (CAR-641)", () => {
+	const on = (
+		thread: Parameters<typeof reviewThread>[0],
+		...threads: ReturnType<typeof conversation>[]
+	) =>
+		mergeConversations(
+			githubRows([reviewThread(thread)], new Map()),
+			agentRows(threads, new Map(), new Map()),
+			false,
+		);
+	const lines = () => screen.getAllByTestId("threads-row-agent");
+
+	it("are lines on its row, named, each opening the thread with it; the rest of the row opens the thread", async () => {
+		const user = userEvent.setup();
+		const onJump = vi.fn();
+		const m = on(
+			{},
+			conversation({ unread: true }),
+			conversation({
+				id: "A2",
+				at: "2026-11-12T00:00:00Z",
+				waiting: true,
+				messages: [
+					{
+						id: "x",
+						by: "human",
+						at: "2026-11-12T00:00:00Z",
+						text: "<img src=x onerror=alert(1)> And `this`?",
+					},
+				],
+			}),
+		);
+		render(<Panel people={m.people} ai={m.ai} onJump={onJump} />);
+		expect(rowNames("People")).toEqual(["gh:RT1"]);
+		expect(rowNames("AI")).toEqual([]);
+		expect(lines().map((l) => l.getAttribute("aria-label"))).toEqual([
+			"Agent conversation: Fixed?, new agent message",
+			"Agent conversation: And this?, waiting for the agent",
+		]);
+		expect(region("People").querySelector("img, button button")).toBeNull();
+		const row = screen.getByRole("button", {
+			name: "src/cache.ts:4, last by you, waiting for the agent, new agent message",
+		});
+		await user.click(lines()[1] as HTMLElement);
+		expect(onJump).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				key: "gh:RT1",
+				focus: { id: "RT1", conversation: "A2" },
+			}),
+		);
+		await user.click(row);
+		expect(onJump).toHaveBeenLastCalledWith(
+			expect.objectContaining({ key: "gh:RT1", focus: { id: "RT1" } }),
+		);
+	});
+
+	it("one resolved is muted on an open thread, the row not; a resolved thread with an unread one stays listed", () => {
+		const m = on({}, conversation({ resolved: true }));
+		const { rerender } = render(<Panel people={m.people} ai={m.ai} />);
+		expect(lines()[0]?.getAttribute("data-resolved")).toBe("true");
+		expect(lines()[0]?.getAttribute("aria-label")).toMatch(/, resolved$/);
+		expect(
+			screen.getByTestId("threads-row").getAttribute("data-resolved"),
+		).toBeNull();
+		const done = on(
+			{ resolved: true },
+			conversation({ resolved: true, unread: true }),
+		);
+		rerender(<Panel people={done.people} ai={done.ai} />);
+		expect(
+			screen.getByRole("button", {
+				name: "src/cache.ts:4, last by the agent, new agent message, resolved",
+			}),
+		).toBeTruthy();
+	});
+
+	it("a row current as its AI row stays current on the thread's", () => {
+		const m = on({}, conversation());
+		render(<Panel people={m.people} ai={m.ai} current="ai:A1" />);
+		expect(
+			document.querySelector('[aria-current="true"]')?.closest("li")?.dataset
+				.key,
+		).toBe("gh:RT1");
+	});
+
+	it("while they load: the rows show, each saying so, the count a spinner; no 'none'", () => {
+		const m = mergeConversations(people, null, true);
+		const { rerender } = render(<Panel people={m.people} ai={m.ai} />);
+		expect(rowNames("People")).toEqual(["gh:new", "gh:old"]);
+		expect(region("People").getAttribute("aria-busy")).toBe("true");
+		expect(
+			within(region("People")).getByRole("button", { name: "People, loading" }),
+		).toBeTruthy();
+		expect(within(region("People")).queryByTestId("threads-count")).toBeNull();
+		for (const row of within(region("People")).getAllByTestId("threads-row")) {
+			expect(row.getAttribute("aria-busy")).toBe("true");
+			expect(row.querySelector("[data-spinner]")).toBeTruthy();
+			expect(
+				within(row).getByRole("button", {
+					name: /loading agent conversations$/,
+				}),
+			).toBeTruthy();
+		}
+		rerender(<Panel people={people} ai={[]} />);
+		expect(region("People").getAttribute("aria-busy")).toBeNull();
+		expect(region("People").querySelector("[data-spinner]")).toBeNull();
+	});
+
+	it("their arrival keeps the focused row where it is, scrolling the panel by as much as it moved", () => {
+		const pending = mergeConversations(people, null, true);
+		const { rerender, container } = render(
+			<div data-testid="scroller" style={{ overflowY: "auto" }}>
+				<Panel people={pending.people} ai={null} />
+			</div>,
+		);
+		const scroller = within(container).getByTestId("scroller");
+		Object.defineProperty(scroller, "clientHeight", { value: 100 });
+		const row = container.querySelector<HTMLElement>('[data-key="gh:old"]');
+		if (!row) throw new Error("no row");
+		within(row)
+			.getByRole("button", { name: /^src\/deep/ })
+			.focus();
+		// Each row 20px, each agent line 20px more.
+		row.getBoundingClientRect = () => {
+			const all = [
+				...container.querySelectorAll(
+					'[data-testid="threads-row"], [data-testid="threads-row-agent"]',
+				),
+			];
+			return { top: all.indexOf(row) * 20 - scroller.scrollTop } as DOMRect;
+		};
+		const m = mergeConversations(
+			people,
+			agentRows(
+				[
+					conversation({
+						anchor: {
+							subject: "thread",
+							thread: "new",
+							path: "new.ts",
+							commit: "c0",
+						},
+					}),
+				],
+				new Map(),
+				new Map(),
+			),
+			false,
+		);
+		rerender(
+			<div data-testid="scroller" style={{ overflowY: "auto" }}>
+				<Panel people={m.people} ai={m.ai} />
+			</div>,
+		);
+		expect(lines()).toHaveLength(1);
+		expect(scroller.scrollTop).toBe(20);
 	});
 });
