@@ -37,6 +37,7 @@ import {
 	presetFile,
 	presetMarker,
 	withMarker,
+	writeTree,
 } from "./gallery/preset.js";
 
 /** A crb or gh call that takes longer is stuck. */
@@ -115,26 +116,12 @@ class Clone {
 
 	/** Commits `commit` on `parent` (no worktree: a private index). */
 	commit(parent: string, c: PlannedCommit): string {
-		const env = { GIT_INDEX_FILE: this.#index };
-		this.git(["read-tree", parent], env);
-		for (const [path, content] of Object.entries(c.files)) {
-			if (content === null) {
-				// --force-remove needs a work tree, which this bare clone hasn't:
-				// mode 0 in --index-info removes the entry without one.
-				this.git(
-					["update-index", "--index-info"],
-					env,
-					`0 ${"0".repeat(40)}\t${path}\n`,
-				);
-				continue;
-			}
-			const blob = this.git(["hash-object", "-w", "--stdin"], {}, content);
-			this.git(
-				["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`],
-				env,
-			);
-		}
-		const tree = this.git(["write-tree"], env);
+		const tree = writeTree(
+			(args, env, input) => this.git(args, env, input),
+			this.#index,
+			parent,
+			c.files,
+		);
 		// Unsigned, so a rebuild makes the same SHAs whatever the user's config.
 		return this.git(
 			[

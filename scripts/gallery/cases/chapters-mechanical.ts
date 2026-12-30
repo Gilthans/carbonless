@@ -5,8 +5,8 @@ import { code, defineCase, type Files } from "../case";
  * `fetchJson(url, init)` (41 files, 125 calls) becomes a call of the new
  * client's `http.get/post/patch/delete(url, body)`; the client itself
  * (timeouts, retries, typed errors) and its tests are the real change. A
- * good split puts the call sites in one chapter in the closed view and the
- * client in its own. One push, no marks: the viewer's agent splits it.
+ * good split reads the client first and keeps the call sites together in
+ * the closed view (their own chapter, or a section of Housekeeping). One push, no marks: the viewer's agent splits it.
  */
 
 /** A resource module: its URL segment, plural type name, singular type name. */
@@ -321,9 +321,9 @@ const BODY = `**A PR that is mostly one mechanical edit: the closed view.**
 
 | Where | What a good split shows |
 | --- | --- |
-| The strip | Two chapters, or three with a small Housekeeping last: the client first, the call sites after. |
+| The strip | The client first; the call sites after it, as a chapter of their own or under **Housekeeping**, last (the guide counts a signature change rippling through callers as Housekeeping). How many chapters is the agent's call. |
 | The client's chapter | An ordinary chapter: its page opens on its first file; the tests carry the flask, next to the client. |
-| The call sites' chapter | **The closed view**: the card carries the looped arrows and one line that says what the edit is and how it was checked. The page opens no file and its files start folded; each is a row with its own tick, and finishing one doesn't open the next. |
+| The call sites | Together, in **the closed view**, as a chapter or as a section of Housekeeping: the card carries the looped arrows and one line that says what the edit is and how it was checked. The page opens no file and its files start folded; each is a row with its own tick, and finishing one doesn't open the next. |
 | All | Unchanged: every file by folder, each with its chapter's chip, the same count as before the split. |
 
 Ticking the call sites costs one tick per file (41): a chapter has no tick of its own.
@@ -338,7 +338,7 @@ export default defineCase({
 	title:
 		"chapters-mechanical: one edit at 125 call sites, and the change it serves",
 	readme:
-		"Chapters for a PR that is mostly one mechanical edit (CAR-540): `fetchJson(…)` becomes `http.get/post/…(…)` at 125 call sites in 41 files, beside the new client and its tests. Split it with your agent: the call sites' chapter is in the closed view (looped arrows, one line on what was checked, files folded, a tick per file), the client its own chapter.",
+		"Chapters for a PR that is mostly one mechanical edit (CAR-540): `fetchJson(…)` becomes `http.get/post/…(…)` at 125 call sites in 41 files, beside the new client and its tests. Split it with your agent: the client is read first, as an ordinary chapter; the call sites sit together in the closed view (looped arrows, one line on what was checked, files folded, a tick per file), as their own chapter or a section of Housekeeping.",
 	base: {
 		message: "storefront-admin: API modules",
 		files: {

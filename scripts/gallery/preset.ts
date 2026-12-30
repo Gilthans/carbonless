@@ -12,7 +12,47 @@ import { applyPreset } from "../../src/server/preset/apply.js";
 import { RefStore } from "../../src/server/review/refStore.js";
 import { ReviewService } from "../../src/server/review/reviews.js";
 import type { DroppedMark, PresetFile } from "../../src/shared/preset/file.js";
-import { type CaseDef, cleanGitEnv, pushPlan } from "./case.js";
+import { type CaseDef, cleanGitEnv, type Files, pushPlan } from "./case.js";
+
+/** Runs git in a case's bare clone: `env` added, `input` on stdin; its output trimmed. */
+export type GitRun = (
+	args: string[],
+	env?: Record<string, string>,
+	input?: string,
+) => string;
+
+/**
+ * The tree of `parent` (none: empty) with `files` written on it, built in
+ * the private index `index` of a bare clone (no work tree): gallery-case's
+ * commits and the preset test's are made by this one function.
+ */
+export function writeTree(
+	git: GitRun,
+	index: string,
+	parent: string | null,
+	files: Files,
+): string {
+	const env = { GIT_INDEX_FILE: index };
+	git(parent ? ["read-tree", parent] : ["read-tree", "--empty"], env);
+	for (const [path, content] of Object.entries(files)) {
+		if (content === null) {
+			// --force-remove needs a work tree, which a bare clone hasn't:
+			// mode 0 in --index-info removes the entry without one.
+			git(
+				["update-index", "--index-info"],
+				env,
+				`0 ${"0".repeat(40)}\t${path}\n`,
+			);
+			continue;
+		}
+		const blob = git(["hash-object", "-w", "--stdin"], {}, content);
+		git(
+			["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`],
+			env,
+		);
+	}
+	return git(["write-tree"], env);
+}
 
 /** The marker a case's PR body carries. */
 export const presetMarker = (def: CaseDef): string =>

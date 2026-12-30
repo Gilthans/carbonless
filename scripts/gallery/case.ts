@@ -7,11 +7,7 @@
  * it against the fake gh.
  */
 import type { PresetMark } from "../../src/shared/preset/file.js";
-import {
-	type Mark,
-	markProblems,
-	pathProblem,
-} from "../../src/shared/preset/marks.js";
+import { markProblems, pathProblem } from "../../src/shared/preset/marks.js";
 
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;

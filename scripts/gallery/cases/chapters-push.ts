@@ -39,7 +39,8 @@ const CONFIG_PS1 = src`
     },
 `;
 
-// Rewritten whole in PS2: no line of PS1's block survives, so none is kept.
+// Rewritten in PS2: of PS1's block only the closing `},` survives (kept,
+// in its chapter); every other line is new and waits in Unplaced.
 const CONFIG_PS2 = src`
     limits: {
       burst: Number(env.LIMIT_BURST ?? 120),
@@ -375,7 +376,7 @@ The split is yours: crb keeps it private, so this PR carries none. Your agent ma
 **What to do**
 
 1. Open the PR while it has one commit. Overview → **Split into chapters**, send "Split this PR into chapters." as it stands, and wait until the strip shows the chapters with no Unplaced.
-2. PS2 is pushed (by the gallery's owner: \`pnpm gallery-case chapters-push --reuse-pr\` in carbonless). View the new head.
+2. PS2 is pushed (by the gallery's owner: \`pnpm gallery-case chapters-push --reuse-pr\` in carbonless). View the new head. The banner then offers **Reset to preset**, since the preset moved with the push: don't press it, it starts a new review without your split.
 3. Unplaced → **Place them** ("Place the unplaced lines into chapters.") to have your agent place what's left.
 
 **What to look at after the push**
@@ -387,7 +388,7 @@ The split is yours: crb keeps it private, so this PR carries none. Your agent ma
 | \`store.ts\` | A new file: all of it is in **Unplaced**. |
 | \`bucket.test.ts\` | The new \`describe\` block comes after the file's last kept line: **Unplaced**; the file is cut between its chapter and Unplaced. |
 | \`config.ts\`, \`server.ts\`, \`package.json\` | The rewritten config block, its use and the new dependency: **Unplaced**. Only the block's closing \`},\`, which the push left alone, keeps its chapter. |
-| The strip | **Unplaced** with its line count (75 in the full diff, 80 in the since view, which also counts the PS1 lines the push replaced), in the warning colour. A chapter with a new line loses its tick until it's read. All still shows every line and counts the same. |
+| The strip | **Unplaced** with its line count: 75 in the full diff, 80 in the since view (which also counts the PS1 lines the push replaced), with a split that placed all of PS1 and the middleware's chapter not in the closed view, in the warning colour. A chapter with a new line loses its tick until it's read. All still shows every line and counts the same. |
 | Since view (PS1 → PS2) | Each since unit carries its chapter's chip, or "Unplaced". |
 | After Place them | Unplaced empties as the agent places the lines; nothing it does marks a line. |
 

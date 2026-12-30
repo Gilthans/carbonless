@@ -239,7 +239,9 @@ describe("chapters-push (CAR-540)", () => {
 			const after = lines(ps2?.[path]);
 			expect(after.length, path).toBe(before.length + 1);
 			const at = after.findIndex((l, i) => l !== before[i]);
+			// Between two of PS1's lines, never appended at the end.
 			expect(at, path).toBeGreaterThan(0);
+			expect(at, path).toBeLessThan(before.length - 1);
 			expect([...after.slice(0, at), ...after.slice(at + 1)], path).toEqual(
 				before,
 			);
