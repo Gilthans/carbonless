@@ -17,8 +17,7 @@ import type { foldChapters } from "./fold.js";
 import type { ChaptersStore } from "./store.js";
 
 export type ChaptersAuthor =
-	| { kind: "human" }
-	| { kind: "ai"; agent: AgentIdentity };
+	{ kind: "human" } | { kind: "ai"; agent: AgentIdentity };
 
 /** The review's head: the session's snapshot. */
 export interface ChaptersHead {

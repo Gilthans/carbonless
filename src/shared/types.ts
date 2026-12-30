@@ -7,11 +7,7 @@ import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 
 export type FileStatus =
-	| "added"
-	| "deleted"
-	| "modified"
-	| "renamed"
-	| "type-changed";
+	"added" | "deleted" | "modified" | "renamed" | "type-changed";
 
 export type ClusterState = "unreviewed" | "reviewed" | "crossed-off";
 
@@ -22,14 +18,7 @@ export type ClusterState = "unreviewed" | "reviewed" | "crossed-off";
  * backwards, S7 retargeted.
  */
 export type ShapeCode =
-	| "S1"
-	| "S3"
-	| "S4a"
-	| "S4b"
-	| "S4c"
-	| "S5"
-	| "S6"
-	| "S7";
+	"S1" | "S3" | "S4a" | "S4b" | "S4c" | "S5" | "S6" | "S7";
 
 /**
  * What shape detection found between a patch set and a newer snapshot
@@ -475,8 +464,7 @@ export interface CodeWindow {
 type SnapshotReason = "no-host-diff" | "diff-differs";
 
 export type CodeSnapshot =
-	| { same: true }
-	| { same: false; reason: SnapshotReason };
+	{ same: true } | { same: false; reason: SnapshotReason };
 
 export interface PrOverview {
 	title: string;
@@ -1147,10 +1135,7 @@ export interface TimelineActor {
 
 /** A submitted review's verdict. */
 export type ReviewVerdict =
-	| "APPROVED"
-	| "CHANGES_REQUESTED"
-	| "COMMENTED"
-	| "DISMISSED";
+	"APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
 
 /** One commit of a commit run. */
 export interface TimelineCommit {
@@ -1200,9 +1185,7 @@ interface TimelineConversationComment {
 }
 
 export type TimelineReviewItem =
-	| TimelineReview
-	| TimelineReviewComment
-	| TimelineConversationComment;
+	TimelineReview | TimelineReviewComment | TimelineConversationComment;
 
 /** A history fact shown as a single event. */
 export type TimelineFact =

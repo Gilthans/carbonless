@@ -5,12 +5,7 @@ import type { PrAttention } from "./attention.js";
 
 /** "turn": Your turn, the open PRs whose attention set holds the viewer (CAR-47). */
 export type SectionId =
-	| "turn"
-	| "mine"
-	| "reviewing"
-	| "grabs"
-	| "other"
-	| "closed";
+	"turn" | "mine" | "reviewing" | "grabs" | "other" | "closed";
 export interface Person {
 	login: string;
 	avatarUrl: string;

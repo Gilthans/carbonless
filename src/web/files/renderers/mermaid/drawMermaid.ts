@@ -30,8 +30,7 @@ import { mermaidFrame } from "./mermaidFrame";
 
 /** A diagram as an image (its size in CSS px), or why it can't be drawn. */
 export type Drawn =
-	| { src: string; width: number; height: number }
-	| { error: string };
+	{ src: string; width: number; height: number } | { error: string };
 
 /**
  * Config keys a diagram's directives (`%%{init: …}%%`, front matter) can't
