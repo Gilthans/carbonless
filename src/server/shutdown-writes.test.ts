@@ -143,4 +143,43 @@ describe("a restart never loses review data (CAR-601)", () => {
 			[...(folded?.folded.live.values() ?? [])].map((e) => e.term),
 		).toEqual(["Widget"]);
 	});
+
+	it("a triage edit under way (its own store's write chain) is written before the shutdown ends", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		const triage = s.triage;
+		if (!triage) throw new Error("no triage");
+		const g = gate();
+		const real = RefStore.prototype.appendBuilt;
+		vi.spyOn(RefStore.prototype, "appendBuilt").mockImplementation(
+			async function (this: RefStore, ...args) {
+				g.reached = true;
+				await g.held;
+				return real.apply(this, args);
+			},
+		);
+		const edit = triage.edit({
+			head: pr.head(),
+			analysis: null,
+			target: { kind: "ask" },
+			added: true,
+			value: "Please split it",
+		});
+		await expect.poll(() => g.reached).toBe(true);
+
+		const sd = shutdown();
+		await expect
+			.poll(() => sd.steps.map((t) => [t.name, t.cut]))
+			.toEqual(atWrites);
+		expect(sd.ended()).toBe(false);
+		g.open();
+		await sd.done;
+		await edit;
+		expect(sd.steps.find((t) => t.name === "flush writes")?.cut).toBe(false);
+
+		vi.restoreAllMocks();
+		const again = await Session.open(pr.arg, process.cwd());
+		expect((await again.triage?.read())?.asks).toMatchObject([
+			{ text: { value: "Please split it" } },
+		]);
+	});
 });

@@ -70,7 +70,7 @@ const REMOVE_BODY = z.strictObject({
 /** A body checked, or the first problem (its place and the schema's words). */
 export type Checked<T> = { ok: true; body: T } | { ok: false; error: string };
 
-function checkWith<T>(schema: z.ZodType<T>, body: unknown): Checked<T> {
+export function checkWith<T>(schema: z.ZodType<T>, body: unknown): Checked<T> {
 	const parsed = schema.safeParse(body);
 	if (parsed.success) return { ok: true, body: parsed.data };
 	const issue = parsed.error.issues[0];

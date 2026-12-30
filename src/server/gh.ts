@@ -1246,7 +1246,7 @@ async function restOf(
  * `required`, each carries GitHub's isRequired for the PR (`ref.number`);
  * `after` and `nodes` go on from a page already read.
  */
-async function fetchCommitChecks(
+export async function fetchCommitChecks(
 	ref: PrRef,
 	oid: string,
 	read: ReadSignal = {},
@@ -1293,6 +1293,35 @@ async function fetchCommitChecks(
 		after = info.endCursor;
 	}
 	throw new GhError("Too many checks to read for this commit");
+}
+
+/** What fetchPrTexts reads of a comment and of a review: their Markdown, whole. */
+const COMMENT_TEXT_QUERY = connectionQuery("comments", "id body");
+const REVIEW_TEXT_QUERY = connectionQuery("reviews", "id state body");
+
+/**
+ * The text of every conversation comment and submitted review of the PR,
+ * with its node id (the overview and the timeline read who and when, and a
+ * first line). Not the viewer's review still pending: nobody else sees it.
+ * Comments on the code are the review threads' (fetchThreadContents).
+ */
+export async function fetchPrTexts(
+	ref: PrRef,
+	read: ReadSignal = {},
+): Promise<{ id: string; body: string }[]> {
+	return notFoundAsPr(ref, async () => {
+		const [comments, reviews] = await Promise.all([
+			fetchConnection(ref, "comments", read, COMMENT_TEXT_QUERY),
+			fetchConnection(ref, "reviews", read, REVIEW_TEXT_QUERY),
+		]);
+		const sent = reviews.filter((r) => rec(r).state !== "PENDING");
+		return [...comments, ...sent].flatMap((node) => {
+			const { id, body } = rec(node);
+			return typeof id === "string" && typeof body === "string"
+				? [{ id, body }]
+				: [];
+		});
+	});
 }
 
 /**

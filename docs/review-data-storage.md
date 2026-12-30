@@ -2241,6 +2241,20 @@ on read, except the byte cap, which is the writer's alone):
   checked inside the append's build against the head the review shows. Any
   other is refused, naming the head it is now. A session pinned on a head
   (`--head`) reads and never writes.
+- **An analysis** (`ReviewTriage.set`) is stored only when, besides the
+  limits, every source resolves at its head (`src/server/triage/sources.ts`),
+  every id it keeps is one an earlier analysis holds for the same kind of
+  thing (evidence on either side, or an ask; never the reviewer's own ask), a
+  suggestion names an item it has, a previous ask is one of the last Send
+  Back's, and every value that differs from the reviewer's has its reason
+  (`src/server/triage/check.ts`, inside the append's build). One that says
+  what the head's analysis says already is refused, unless a request is out
+  for the head: it is then that request's answer.
+- **An edit or a decision** (`src/server/triage/edits.ts`) names an item the
+  review has, and an analysis of its ref. One that changes nothing writes
+  nothing. A suggestion is accepted only from the analysis shown: accepting
+  gives the field back to the agent, whose value is the newest one's.
+- **A deleted file** is a source without lines; its lines aren't at the head.
 
 **Fold** (`foldTriage`, `src/server/triage/fold.ts`). Events apply by `(ts,
 id)`, then by their JSON text where two different events share both, and the
@@ -2285,7 +2299,10 @@ first of each id is kept.
   earlier analysis of another head, with the reviewer's edits made until the
   next analysis.
 - **A request** is out for a head until a `triage-set` for that head follows
-  it.
+  it. What became of it is read, never stored (`src/server/triage/runState.ts`):
+  the turn that answered its question failed, or ended with no analysis; else
+  the question waits, for an agent or on one that holds the review. A question
+  no longer in the conversation reads as waiting.
 
 **Reading.** An event is dropped when it doesn't parse or breaks a write rule
 above, when it is a `triage-suggestion` whose `analysis` the ref doesn't

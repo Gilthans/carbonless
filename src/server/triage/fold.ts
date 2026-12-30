@@ -681,11 +681,25 @@ function handEditsOf(log: Log): HandEdit[] {
 	return out;
 }
 
-/** The view step 1 reads: where the review lands and the path chosen (the analysis: with the head, by its reader). */
-export const landingView = (
+/**
+ * The triage of a review that writes, from its ref alone: the same
+ * whatever the review's head is, while nothing was analyzed, asked for or
+ * sent back. Null once something was: only the head says whether that
+ * analysis is of an older push.
+ */
+export function headlessView(
 	rev: string,
 	events: readonly CrbEvent[],
-): TriageView => {
-	const { landing, path } = foldTriage(events);
-	return { ...emptyTriage(landing), rev, path };
-};
+): TriageView | null {
+	const fold = foldTriage(events);
+	const { landing, path, analyses, posts } = fold;
+	if (
+		analyses.size > 0 ||
+		events.some((e) => e.type === "triage-requested") ||
+		[...posts.values()].some((p) => p.path === "send-back")
+	) {
+		return null;
+	}
+	const { asks } = fold.shown("", "");
+	return { ...emptyTriage(landing), rev, path, writable: true, asks };
+}

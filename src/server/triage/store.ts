@@ -38,6 +38,18 @@ export class TriageStore {
 		return this.#ref;
 	}
 
+	/**
+	 * Once its writes queued so far, and any queued meanwhile, have ended
+	 * (crb's shutdown waits for them: CAR-601).
+	 */
+	async settled(): Promise<void> {
+		let writes: Promise<unknown>;
+		do {
+			writes = this.#writes;
+			await writes;
+		} while (writes !== this.#writes);
+	}
+
 	/** Every valid event of the ref, oldest commit first; none without a ref. */
 	async events(): Promise<CrbEvent[]> {
 		return (await this.store.readEventsAt(this.#ref)).events;

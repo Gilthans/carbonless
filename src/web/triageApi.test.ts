@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyTriage, type TriageRun, type TriageView } from "../shared/triage";
-import { ApiError, keptLandingQuery, recordPath, triageQuery } from "./api";
+import {
+	ApiError,
+	decideTriage,
+	editTriage,
+	keptLandingQuery,
+	recordPath,
+	triageQuery,
+} from "./api";
 import { newQueryClient } from "./queryClient";
 
 const HEAD = "1".repeat(40);
@@ -110,5 +117,141 @@ describe("recordPath", () => {
 		expect(error).toBeInstanceOf(ApiError);
 		expect((error as ApiError).status).toBe(409);
 		expect(client.getQueryData(triageQuery.queryKey)).toEqual(NEW);
+	});
+});
+
+describe("editTriage and decideTriage", () => {
+	/** A triage as answered after `n` writes. */
+	const written = (n: number): TriageView => ({
+		...NEW,
+		rev: String(n).repeat(40),
+	});
+	const edit = {
+		head: HEAD,
+		analysis: null,
+		target: { kind: "ask" },
+		added: true,
+		value: "Please split it",
+	} as const;
+	/** Every request, answered by hand in any order. */
+	const byHand = () => {
+		const out: {
+			url: string;
+			method: string;
+			body: unknown;
+			answer: (r: Response) => void;
+		}[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				(url: string, init?: RequestInit) =>
+					new Promise<Response>((answer) => {
+						const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+						out.push({ url, method: init?.method ?? "GET", body, answer });
+					}),
+			),
+		);
+		return out;
+	};
+	const cached = (client: ReturnType<typeof newQueryClient>) =>
+		client.getQueryData(triageQuery.queryKey);
+
+	it("post the body and keep the answer, whole", async () => {
+		const out = byHand();
+		const client = newQueryClient();
+		client.setQueryData(keptLandingQuery.queryKey, "files");
+		const editing = editTriage(client, edit);
+		await vi.waitFor(() => expect(out).toHaveLength(1));
+		expect(out[0]).toMatchObject({
+			url: "/api/triage/edit",
+			method: "POST",
+			body: edit,
+		});
+		// Nothing is made up while it is out.
+		expect(cached(client)).toBeUndefined();
+		out[0]?.answer(Response.json(written(1)));
+		expect(await editing).toEqual(written(1));
+		expect(cached(client)).toEqual(written(1));
+		expect(client.getQueryData(keptLandingQuery.queryKey)).toBeUndefined();
+		const decision = {
+			head: HEAD,
+			analysis: "a",
+			target: { kind: "summary" },
+			field: "text",
+			decision: "dismissed",
+			value: "x",
+		} as const;
+		const deciding = decideTriage(client, decision);
+		await vi.waitFor(() => expect(out).toHaveLength(2));
+		expect(out[1]).toMatchObject({
+			url: "/api/triage/suggestion",
+			body: decision,
+		});
+		out[1]?.answer(Response.json(written(2)));
+		await deciding;
+		expect(cached(client)).toEqual(written(2));
+	});
+
+	it("two at once go one after the other: the later answer is the newer one", async () => {
+		const out = byHand();
+		const client = newQueryClient();
+		const first = editTriage(client, edit);
+		const second = editTriage(client, { ...edit, value: "And a test" });
+		await vi.waitFor(() => expect(out).toHaveLength(1));
+		out[0]?.answer(Response.json(written(1)));
+		await first;
+		expect(cached(client)).toEqual(written(1));
+		await vi.waitFor(() => expect(out).toHaveLength(2));
+		out[1]?.answer(Response.json(written(2)));
+		await second;
+		expect(cached(client)).toEqual(written(2));
+	});
+
+	it("a refused one rejects, keeps what was read, and lets the next go", async () => {
+		const out = byHand();
+		const client = newQueryClient();
+		client.setQueryData(triageQuery.queryKey, NEW);
+		const first = editTriage(client, edit).catch((e: unknown) => e);
+		const second = editTriage(client, edit);
+		await vi.waitFor(() => expect(out).toHaveLength(1));
+		out[0]?.answer(Response.json({ error: "No" }, { status: 400 }));
+		expect(await first).toBeInstanceOf(ApiError);
+		expect(cached(client)).toEqual(NEW);
+		await vi.waitFor(() => expect(out).toHaveLength(2));
+		out[1]?.answer(Response.json(written(1)));
+		await second;
+		expect(cached(client)).toEqual(written(1));
+	});
+
+	it("a read out from before the write never overwrites its answer", async () => {
+		const out = byHand();
+		const client = newQueryClient();
+		const read = client.fetchQuery(triageQuery).catch(() => {});
+		await vi.waitFor(() => expect(out).toHaveLength(1));
+		const editing = editTriage(client, edit);
+		await vi.waitFor(() => expect(out).toHaveLength(2));
+		out[1]?.answer(Response.json(written(1)));
+		await editing;
+		out[0]?.answer(Response.json(NEW));
+		await read;
+		expect(cached(client)).toEqual(written(1));
+	});
+
+	it("a path chosen while an edit is out stays chosen", async () => {
+		const out = byHand();
+		const client = newQueryClient();
+		client.setQueryData(triageQuery.queryKey, NEW);
+		const editing = editTriage(client, edit);
+		const choosing = recordPath(client, { head: HEAD, path: "quick" });
+		await vi.waitFor(() => expect(out).toHaveLength(1));
+		out[0]?.answer(Response.json(written(1)));
+		await editing;
+		await vi.waitFor(() => expect(out).toHaveLength(2));
+		out[1]?.answer(new Response(null, { status: 204 }));
+		await choosing;
+		expect(cached(client)).toMatchObject({
+			rev: written(1).rev,
+			landing: "files",
+		});
 	});
 });

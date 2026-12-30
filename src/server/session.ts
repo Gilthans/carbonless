@@ -161,11 +161,13 @@ import { redact } from "./errorLog.js";
 import { CommitGoneError, WriteRefusedError } from "./errors.js";
 import {
 	commitOnGithub,
+	fetchCommitChecks,
 	fetchHeadAsOf,
 	fetchMergeBase,
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
+	fetchPrTexts,
 	fetchRuleReads,
 	fetchVerdict,
 	fetchVerdictAsOf,
@@ -210,6 +212,7 @@ import {
 	type StartedRecord,
 	startThread,
 } from "./newThreads.js";
+import { mapCheck } from "./overview.js";
 import {
 	type EarlyRead,
 	OverviewRead,
@@ -292,6 +295,8 @@ import {
 import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import { ReviewTriage } from "./triage/review.js";
+import type { RunFacts } from "./triage/runState.js";
+import type { SourceContext } from "./triage/sources.js";
 import { TriageStore } from "./triage/store.js";
 import {
 	mapVerdict,
@@ -551,6 +556,19 @@ const COMMIT_TOLD_MS = 30_000;
 /** The artifacts view's snapshots kept for the Files routes (Session.#artifactSnapshots). */
 const ARTIFACT_SNAPSHOTS_KEPT = 8;
 
+/** How old a read of GitHub an analysis's sources may be checked against. */
+const SOURCE_READ_MS = 30_000;
+
+/** Lines of a file's bytes, a last one without its newline counted; null for a binary one (a NUL near its start, as git tells). */
+function linesOf(bytes: Buffer): number | null {
+	if (bytes.subarray(0, 8000).includes(0)) return null;
+	let lines = 0;
+	for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) {
+		lines++;
+	}
+	return bytes.length > 0 && bytes.at(-1) !== 10 ? lines + 1 : lines;
+}
+
 /** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
 export class NoArtifactsError extends Error {
 	constructor() {
@@ -750,6 +768,14 @@ export class Session {
 						slug: viewer,
 						pinned,
 						head: () => this.#snapshot.head,
+						base: () => this.#snapshot.base,
+						patchset: (head, base) => {
+							const at = this.#patchsets.filter((p) => p.head === head);
+							const exact = at.findLast((p) => p.mergeBase === base);
+							return (exact ?? at.at(-1))?.number ?? null;
+						},
+						sources: (at) => this.#triageSources(at),
+						run: (message) => this.#triageRun(message),
 					})
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
@@ -783,6 +809,79 @@ export class Session {
 
 	get triage(): ReviewTriage | null {
 		return this.#triage;
+	}
+
+	/**
+	 * The review at `head` and `base`, as an analysis's sources are looked
+	 * up in it (triage/sources.ts). GitHub's texts are at most
+	 * SOURCE_READ_MS old: the agent may cite a comment just posted.
+	 */
+	#triageSources({
+		head,
+		base,
+	}: {
+		head: string;
+		base: string;
+	}): SourceContext {
+		const signal = this.#stop.signal;
+		// Only ever read inside the head's tree, by cat-file's stdin.
+		const blob = async (path: string) => {
+			const checked = treePath(path);
+			return checked === null
+				? null
+				: statBlob(this.repo, `${checkOid(head)}:${checked}`);
+		};
+		return {
+			head,
+			base,
+			files: this.#snapshot.files,
+			artifacts: () => this.#artifactVersions(),
+			fileSize: async (path) => (await blob(path))?.size ?? null,
+			lineCount: async (path) => {
+				const at = await blob(path);
+				return at && linesOf(await readBlob(this.repo, at.oid, signal));
+			},
+			checks: async () => {
+				const nodes = await fetchCommitChecks(this.#ref(), head, { signal });
+				return nodes.flatMap((n) => mapCheck(n)?.name ?? []);
+			},
+			description: async () => (await this.overview(SOURCE_READ_MS)).body,
+			comments: async () => {
+				const [texts, { read, threads }] = await Promise.all([
+					fetchPrTexts(this.#ref(), { signal }),
+					this.#agentGithub(SOURCE_READ_MS),
+				]);
+				const found = await read.comments(threads.map((t) => t.id));
+				return [
+					...texts.map(({ id, body }) => ({ ids: [id], body })),
+					...found.threads.flatMap((t) =>
+						t.comments
+							.filter((c) => !c.pending)
+							// A thread's id names its opening comment.
+							.map((c, i) => ({
+								ids: i === 0 ? [c.id, t.threadId] : [c.id],
+								body: c.body,
+							})),
+					),
+				];
+			},
+		};
+	}
+
+	/** The conversation that holds the question `message`, and who answers it (triage/runState.ts). */
+	async #triageRun(message: string): Promise<RunFacts> {
+		const [threads, status] = await Promise.all([
+			this.#threadStore.read(),
+			this.#agent?.status(),
+		]);
+		const thread = threads.find((t) =>
+			t.messages.some((m) => m.id === message),
+		);
+		return {
+			thread: thread ?? null,
+			connected: status?.connected === true,
+			...(status?.answering ? { answering: status.answering.thread } : {}),
+		};
 	}
 
 	#makeChapters(
@@ -1091,7 +1190,7 @@ export class Session {
 	 * Once the review data writes under way have ended (CAR-601): marks
 	 * and every other write of the queue, GitHub writes by thread, the
 	 * old marks' conversion, compaction, the seen note, and the agent
-	 * threads', glossary's, chapters' and artifacts' stores, and a new
+	 * threads', glossary's, chapters', triage's and artifacts' stores, and a new
 	 * thread's id read with its agent link (CAR-603). Writes started
 	 * while it waits are waited for too. crb's shutdown waits for these
 	 * whatever else of a close (an agent, a read) it cuts short.
@@ -1113,6 +1212,7 @@ export class Session {
 				this.#threadStore.settled(),
 				this.#glossary?.review.settled(),
 				this.#chapters?.settled(),
+				this.#triage?.settled(),
 				this.#artifactStore?.settled(),
 				// A just-posted thread's id read, and the agent link after it
 				// (CAR-603): cut, the conversation would stay unjoined.

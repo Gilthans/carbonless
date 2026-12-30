@@ -215,6 +215,32 @@ export interface TriageView {
 	} | null;
 }
 
+/**
+ * What the reviewer changes (`POST triage/edit`): `head` is the review's
+ * head they saw, `analysis` the one on screen (null with none). A field's
+ * new value, or back to the agent's (`cleared`); an item removed or
+ * brought back; or a new ask of their own, whose id crb mints.
+ */
+export type EditInput = { head: string; analysis: string | null } & (
+	| { target: Target; field: TargetField; value: string | Score }
+	| { target: Target; field: TargetField; cleared: true }
+	| { target: Target; removed: true }
+	| { target: Target; restored: true }
+	| { target: { kind: "ask" }; field?: "text"; added: true; value: string }
+);
+
+/** What the reviewer decides on a suggestion (`POST triage/suggestion`). */
+export interface DecideInput {
+	head: string;
+	/** The analysis that made it. */
+	analysis: string;
+	target: Target;
+	field: SuggestionField;
+	decision: "accepted" | "dismissed";
+	/** The suggested value; true for `presence`. */
+	value: string | Score | true;
+}
+
 /** A view that holds nothing but where the review lands. */
 export const emptyTriage = (landing: Landing): TriageView => ({
 	rev: "",

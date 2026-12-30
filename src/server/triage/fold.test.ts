@@ -22,6 +22,7 @@ import {
 import {
 	foldTriage,
 	type HandEdit,
+	headlessView,
 	type StoredAnalysis,
 	type StoredPost,
 } from "./fold.js";
@@ -922,5 +923,44 @@ describe("for the writers", () => {
 		] satisfies HandEdit[]);
 		// An edit holds on every head.
 		expect(f.handEdits(HEAD3, HEAD3)).toEqual(f.handEdits(HEAD1, BASE));
+	});
+});
+
+describe("headlessView", () => {
+	const own = edit(1, null, askT(9), {
+		field: "text",
+		value: "Mine",
+		added: true,
+	});
+
+	it("a review never analyzed reads whole from its ref: the path, their own asks", () => {
+		expect(headlessView("rev", [own, pathEvent(2, "quick")])).toEqual({
+			rev: "rev",
+			landing: "files",
+			path: { path: "quick", head: HEAD1, at: new Date(20).toISOString() },
+			writable: true,
+			analysis: null,
+			asks: [
+				{ id: itemId(9), text: { value: "Mine", by: "human" }, added: true },
+			],
+			run: null,
+			sentBack: null,
+		});
+	});
+
+	it("null once the review's head matters: an analysis, a request, a Send Back that posts", () => {
+		const post = {
+			clientId: `tri.${itemId(8)}`,
+			asks: [{ id: itemId(9), text: "Mine" }],
+			next: "author",
+		};
+		const asked = { head: HEAD1, thread: itemId(1), message: itemId(2) };
+		for (const event of [
+			set(2, HEAD1),
+			at(2, "triage-requested", asked),
+			pathEvent(2, "send-back", HEAD1, post),
+		]) {
+			expect(headlessView("rev", [own, event])).toBeNull();
+		}
 	});
 });

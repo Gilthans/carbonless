@@ -192,7 +192,12 @@ import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
-import { TriageHeadError, TriagePinnedError } from "./triage/review.js";
+import {
+	type ReviewTriage,
+	TriageHeadError,
+	TriagePinnedError,
+	TriageRefusedError,
+} from "./triage/review.js";
 import { ignoredRequest } from "./update/idle.js";
 import {
 	NotesError,
@@ -313,6 +318,17 @@ const sessionOf = (request: FastifyRequest): Session => {
 	const session = sessions.get(request);
 	if (!session) throw new Error("No review for this request");
 	return session;
+};
+
+/** The review's triage, to write to (NoTriageError where it has none). */
+const triageOf = (request: FastifyRequest): ReviewTriage => {
+	const { triage } = sessionOf(request);
+	if (!triage) {
+		throw new NoTriageError(
+			"No triage here: this review is as of a past moment, as someone else or an earlier one",
+		);
+	}
+	return triage;
 };
 
 /** A multipart body's framing and text fields, on top of its one file. */
@@ -812,6 +828,7 @@ export async function buildApp(
 				head: error.head,
 			});
 		}
+		if (error instanceof TriageRefusedError) return send(400, error.message);
 		if (error instanceof TriagePinnedError) {
 			return reply
 				.status(409)
@@ -2151,22 +2168,29 @@ export async function buildApp(
 					return reply.status(204).send();
 				},
 			);
-			// The reviewer's triage (CAR-604): the tab the review opens on and
-			// the path they chose. Never pushed.
-			review.get("/triage", REOPEN_READ, (request) => {
+			// The reviewer's triage (CAR-604): the agent's analysis with their
+			// edits, the path they chose and the tab the review opens on. Never
+			// pushed. While the review reopens: at once when its head doesn't
+			// matter; else once the open is in.
+			review.get("/triage", REOPEN_READ, async (request) => {
 				const opening = reopenings.get(request);
-				if (opening) return opening.reads.triage();
-				return sessionOf(request).triage?.read() ?? NO_TRIAGE;
+				if (!opening) return sessionOf(request).triage?.read() ?? NO_TRIAGE;
+				const headless = await opening.reads.triage();
+				if (headless) return headless;
+				return (await opening.session).triage?.read() ?? NO_TRIAGE;
+			});
+			// The reviewer's edits and decisions: each answers the new triage.
+			review.post("/triage/edit", async (request) => {
+				const body = await parseTriageEdit(request.body);
+				return triageOf(request).edit(body);
+			});
+			review.post("/triage/suggestion", async (request) => {
+				const body = await parseTriageDecision(request.body);
+				return triageOf(request).decide(body);
 			});
 			review.post("/triage/path", async (request, reply) => {
 				const { head, path } = parseTriagePath(request.body);
-				const { triage } = sessionOf(request);
-				if (!triage) {
-					throw new NoTriageError(
-						"No triage here: this review is as of a past moment, as someone else or an earlier one",
-					);
-				}
-				await triage.recordPath(head, path);
+				await triageOf(request).recordPath(head, path);
 				return reply.status(204).send();
 			});
 			review.post("/refresh", (request) => sessionOf(request).refresh());
@@ -3127,6 +3151,20 @@ async function parsePlaceBody(body: unknown) {
 async function parseRemoveBody(body: unknown) {
 	const { checkRemoveBody } = await import("./chapters/bodies.js");
 	const checked = checkRemoveBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+
+/** POST triage/edit's and triage/suggestion's bodies, their schemas loaded as the chapters' are. */
+async function parseTriageEdit(body: unknown) {
+	const { checkEditBody } = await import("./triage/bodies.js");
+	const checked = checkEditBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+async function parseTriageDecision(body: unknown) {
+	const { checkDecisionBody } = await import("./triage/bodies.js");
+	const checked = checkDecisionBody(body);
 	if (!checked.ok) throw new BadRequestError(checked.error);
 	return checked.body;
 }

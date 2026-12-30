@@ -15,7 +15,7 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
-import { landingView } from "./triage/fold.js";
+import { headlessView } from "./triage/fold.js";
 import { TriageStore } from "./triage/store.js";
 import { mapVerdict, ruleOf } from "./verdict.js";
 
@@ -179,8 +179,12 @@ export class ReopenReads {
 		});
 	}
 
-	/** The reviewer's triage of the review (GET /triage), from its ref. */
-	async triage(): Promise<TriageView> {
+	/**
+	 * The reviewer's triage of the review (GET /triage), from its ref; null
+	 * when it needs the open: an analysis is of the head or of an older push
+	 * (headlessView).
+	 */
+	async triage(): Promise<TriageView | null> {
 		return this.#track(async () => {
 			const viewer = await this.viewer;
 			const { tip, events } = await new TriageStore(
@@ -188,7 +192,7 @@ export class ReopenReads {
 				this.reviewId,
 				viewer,
 			).read();
-			return landingView(tip, events);
+			return headlessView(tip, events);
 		});
 	}
 
