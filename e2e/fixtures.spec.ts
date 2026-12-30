@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { readRequests, type Span, spansOf } from "../scripts/test-profile/load";
 import { tracer } from "../src/server/trace";
@@ -554,6 +555,54 @@ test.describe("the shared crb serve", () => {
 			.catch(() => {});
 	});
 
+	// CAR-622: a page's request sent just before it went blank can be read
+	// by the server only after the reset, its client gone. It used to reopen
+	// the review: "sessions open after the reset", or a stray gh call.
+	test("requests whose client has gone, read after the test's end, aren't a leak", async ({
+		pr,
+		startCrb,
+	}) => {
+		await pr();
+		const { url } = await startCrb();
+		const at = new URL(url);
+		// From here through the teardown, every few ms, until the server or
+		// 3 s are gone: some are read after the reset, whenever that is.
+		const until = Date.now() + 3_000;
+		const leave = () => {
+			const socket = connect(Number(at.port), at.hostname);
+			socket.on("error", () => {});
+			socket.write(
+				`GET /api${at.pathname}/merge${at.search} HTTP/1.1\r\nHost: ${at.host}\r\n\r\n`,
+				() => socket.destroy(),
+			);
+			if (Date.now() < until) setTimeout(leave, 5).unref();
+		};
+		leave();
+	});
+
+	test("canary: a client still asking for the review after the test's end fails its test", async ({
+		pr,
+		startCrb,
+		expectCrbLeak,
+	}) => {
+		await pr();
+		const { url } = await startCrb();
+		const at = new URL(url);
+		expectCrbLeak(
+			/a request after the test's end, .*: GET \/api\/r\/\w+\/merge$/,
+		);
+		// One at a time, as a page left open polls, until the leak takes the
+		// server with it.
+		const ask = async (): Promise<void> => {
+			const res = await fetch(
+				`${at.origin}/api${at.pathname}/merge${at.search}`,
+			);
+			await res.arrayBuffer();
+			await ask();
+		};
+		void ask().catch(() => {});
+	});
+
 	test.describe("a server that dies", () => {
 		test.describe.configure({ mode: "serial" });
 		let deadPid: number | undefined;
@@ -568,6 +617,7 @@ test.describe("the shared crb serve", () => {
 			await startCrb();
 			const child = sharedCrb.served?.child;
 			deadPid = child?.pid;
+			expect(deadPid).toBeDefined();
 			expectCrbLeak(/the shared crb serve died; its output:/);
 			const exited = new Promise((r) => child?.once("exit", r));
 			child?.kill("SIGKILL");
@@ -580,9 +630,11 @@ test.describe("the shared crb serve", () => {
 			startCrb,
 			sharedCrb,
 		}) => {
-			expect(deadPid).toBeDefined();
+			// Undefined when this test runs alone (CI's rerun of a failure): the
+			// canary before it checks it is set.
 			await pr();
 			const crb = await startCrb();
+			expect(sharedCrb.served?.child.pid).toBeDefined();
 			expect(sharedCrb.served?.child.pid).not.toBe(deadPid);
 			await page.goto(crb.url);
 			await expect(page.getByRole("heading", { level: 1 })).toHaveText(

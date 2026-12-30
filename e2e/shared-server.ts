@@ -32,7 +32,8 @@ import { crbEnv } from "./pr-setup";
  *   or with no test running, is a stray: refused and logged;
  * - after each test (`finish`), the server's test-only reset
  *   (src/server/testHooks.ts) and checks that nothing leaked: the reset
- *   left nothing running, the fake gh runs no call, no stray gh call, the
+ *   left nothing running, the fake gh runs no call, no stray gh call, no
+ *   request with a client still waiting on the closed door, the
  *   config dir unchanged. A leak fails the test that leaked, and the server
  *   is thrown away so the next test starts clean.
  */
@@ -48,6 +49,9 @@ const RESET_TIMEOUT_MS = 20_000;
  * skips the state call), the fake gh's settling, and slack for the rest.
  */
 export const FINISH_BOUND_MS = RESET_TIMEOUT_MS + GH_SETTLE_MS + 5_000;
+
+/** How a request after a test's end, its client still waiting, is reported. */
+const LATE = "a request after the test's end, its client still waiting:";
 
 /** A sha256 over the files under `dir` (paths and contents); "" when none. */
 function dirHash(dir: string): string {
@@ -89,6 +93,8 @@ export interface SharedTest {
 }
 
 export interface SharedServerState {
+	/** Requests after the test's end whose client still waited (TestDoor). */
+	late: string[];
 	sessions: string[];
 	rss: number;
 	gh: string[];
@@ -102,6 +108,9 @@ export class SharedServer {
 	readonly strays = join(this.root, "strays.log");
 	readonly #token = randomBytes(16).toString("hex");
 	#served: Served | null = null;
+	/** The server's door is shut (finish): the next start() opens it. */
+	#shut = false;
+	#opening: Promise<void> | null = null;
 	/** Its dirs (cache, state, config): one per server, so a restart starts clean. */
 	#dir = "";
 	#starts = 0;
@@ -110,7 +119,7 @@ export class SharedServer {
 	#strayOffset = 0;
 	#configHash = "";
 	#finished: Record<string, string> = {};
-	/** Strays that came between tests: no test's to fail, so the worker's (close). */
+	/** Strays and late requests that came between tests: no test's to fail, so the worker's (close). */
 	#between: string[] = [];
 	/**
 	 * The worker's span, in a trace of its own: the shared server's parent,
@@ -216,6 +225,7 @@ export class SharedServer {
 				delete env.TRACEPARENT;
 			}
 			this.#served = await startServe(this.#dir, [], env);
+			this.#shut = false;
 			this.#firstRss = 0;
 			this.#configHash = dirHash(this.configDir);
 		}
@@ -224,7 +234,25 @@ export class SharedServer {
 				`the worker's shared crb serve had died (a new one runs now); its output:\n${died}`,
 			);
 		}
+		if (this.#shut) {
+			this.#opening ??= this.#open().finally(() => {
+				this.#opening = null;
+			});
+			await this.#opening;
+		}
 		return this.#served;
+	}
+
+	/**
+	 * Opens the door finish() closed. A request that came meanwhile with a
+	 * client still waiting is no later test's: the worker reports it (close).
+	 */
+	async #open(): Promise<void> {
+		const { late } = (await this.#hook("/api/_test/open", "POST")) as {
+			late: string[];
+		};
+		this.#shut = false;
+		this.#between.push(...late.map((l) => `${LATE} ${l} (between tests)`));
 	}
 
 	/** POST /api/_test/reset (or GET /state) on the running server. */
@@ -282,7 +310,7 @@ export class SharedServer {
 	 * set before the test's first open). A reset clears both.
 	 */
 	async preset(body: { repos?: string[]; hold?: boolean }): Promise<void> {
-		if (!this.#served) await this.start();
+		await this.start();
 		await this.#hook("/api/_test/preset", "POST", body);
 	}
 
@@ -310,9 +338,12 @@ export class SharedServer {
 		} else if (served) {
 			let reset = true;
 			try {
-				const answer = (await this.#hook("/api/_test/reset", "POST")) as {
-					leftovers: string[];
-				};
+				// The door first: what the test's pages sent before they went
+				// blank may be read only now, and must reopen nothing (CAR-622).
+				this.#shut = true;
+				const answer = (await this.#hook("/api/_test/reset", "POST", {
+					close: true,
+				})) as { leftovers: string[] };
 				if (answer.leftovers.length > 0) {
 					problems.push(
 						`the reset left these running: ${answer.leftovers.join("; ")}`,
@@ -336,6 +367,7 @@ export class SharedServer {
 			if (reset) {
 				try {
 					state = await this.state();
+					for (const late of state.late) problems.push(`${LATE} ${late}`);
 					if (state.sessions.length > 0) {
 						problems.push(
 							`sessions open after the reset: ${state.sessions.join(", ")}`,
@@ -444,10 +476,17 @@ export class SharedServer {
 
 	/**
 	 * Worker teardown: stops the server and removes its files. Throws (the
-	 * run fails) on strays no test was running for: between tests, or after
-	 * the last.
+	 * run fails) on strays and late requests no test was running for:
+	 * between tests, or after the last.
 	 */
 	async close(): Promise<void> {
+		if (this.#shut && this.#served && alive(this.#served)) {
+			await this.#open().catch((error: unknown) => {
+				this.#between.push(
+					`the door hook failed: ${(error as Error).message} (after the last test)`,
+				);
+			});
+		}
 		await this.discard();
 		this.#span?.end({ tests: this.#tests, starts: this.#starts });
 		tracer("playwright-worker").flush();
@@ -458,7 +497,7 @@ export class SharedServer {
 		rmSync(this.root, { recursive: true, force: true });
 		if (strays.length > 0) {
 			throw new Error(
-				`stray gh calls on the worker's shared crb serve, outside any test:\n- ${strays.join("\n- ")}`,
+				`stray gh calls or requests on the worker's shared crb serve, outside any test:\n- ${strays.join("\n- ")}`,
 			);
 		}
 	}

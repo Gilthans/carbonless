@@ -1,9 +1,24 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Fastify from "fastify";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import {
 	letThrough,
 	prView,
@@ -26,6 +41,7 @@ import {
 	type ResetAnswer,
 	registerTestHooks,
 	TEST_HOOK_HEADER,
+	TestDoor,
 	type TestState,
 	testHookToken,
 } from "./testHooks";
@@ -42,8 +58,12 @@ describe("test hooks", () => {
 	let app: FastifyInstance | undefined;
 	let host: string;
 
-	const serve = async (testHooks: string | null) => {
-		app = await buildApp(registry, { accessKey: null, testHooks });
+	const serve = async (testHooks: string | null, webRoot?: string) => {
+		app = await buildApp(registry, {
+			accessKey: null,
+			testHooks,
+			...(webRoot ? { webRoot } : {}),
+		});
 		await app.listen({ port: 0, host: "127.0.0.1" });
 		const address = app.server.address();
 		if (!address || typeof address === "string") throw new Error("no port");
@@ -94,6 +114,7 @@ describe("test hooks", () => {
 		await registry.open({ pr: pr.arg });
 		expect((await call("POST", "/api/_test/reset")).statusCode).toBe(404);
 		expect((await call("GET", "/api/_test/state")).statusCode).toBe(404);
+		expect((await call("POST", "/api/_test/open")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/limits")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/turn-age")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/placing")).statusCode).toBe(404);
@@ -108,6 +129,7 @@ describe("test hooks", () => {
 			for (const [method, url] of [
 				["POST", "/api/_test/reset"],
 				["GET", "/api/_test/state"],
+				["POST", "/api/_test/open"],
 				["POST", "/api/_test/limits"],
 				["POST", "/api/_test/turn-age"],
 				["POST", "/api/_test/placing"],
@@ -274,6 +296,7 @@ describe("test hooks", () => {
 		await registerTestHooks(quick, {
 			token: TOKEN,
 			registry,
+			door: new TestDoor(),
 			settleMs,
 			...(home ? { home } : {}),
 		});
@@ -434,6 +457,66 @@ describe("test hooks", () => {
 		// The first form: no memory of it, so a fresh open (its pr view).
 		await registry.open({ pr: pr.arg });
 		expect(views()).toBeGreaterThan(before);
+	});
+
+	it("a test's end closes the door: a leftover request, its client gone, reopens nothing; a live one is late; the next test's open lets requests in (CAR-622)", async () => {
+		// With the page's files, as crb serve has: an async onSend hook.
+		const webRoot = mkdtempSync(join(tmpdir(), "crb-web-"));
+		onTestFinished(() => rmSync(webRoot, { recursive: true, force: true }));
+		writeFileSync(
+			join(webRoot, "index.html"),
+			'<script type="module" src="/assets/index-abc.js"></script>',
+		);
+		await serve(TOKEN, webRoot);
+		const { id } = await registry.open({ pr: pr.arg });
+		const path = `/api/r/${id}/session`;
+		const end = await (app as FastifyInstance).inject({
+			method: "POST",
+			url: "/api/_test/reset",
+			headers: { host, [TEST_HOOK_HEADER]: TOKEN },
+			payload: { close: true },
+		});
+		expect(end.json()).toMatchObject({ closed: 1, leftovers: [] });
+		const state = async (): Promise<TestState> =>
+			(await call("GET", "/api/_test/state")).json();
+		const before = views();
+
+		// What a page sent just before it went away: whole, its client gone.
+		const arrived = vi.fn();
+		app?.server.prependListener("request", arrived);
+		const [name, port] = host.split(":") as [string, string];
+		const socket = connect(Number(port), name);
+		socket.end(`GET ${path}?key=k HTTP/1.1\r\nHost: ${host}\r\n\r\n`);
+		await vi.waitFor(() => expect(arrived).toHaveBeenCalledTimes(1), {
+			timeout: 10_000,
+		});
+		socket.destroy();
+		expect(await state()).toMatchObject({ sessions: [], late: [] });
+
+		// A client that waits for its answer is a leak, named without its key.
+		const live = await fetch(`http://${host}${path}?key=k`);
+		expect(live.status).toBe(503);
+		expect(await state()).toMatchObject({
+			sessions: [],
+			late: [`GET ${path}`],
+		});
+		// Reported once.
+		expect((await state()).late).toEqual([]);
+		expect(views()).toBe(before);
+
+		expect((await call("POST", "/api/_test/open")).json()).toEqual({
+			late: [],
+		});
+		expect((await fetch(`http://${host}${path}`)).status).toBe(200);
+		expect((await state()).sessions).toEqual([id]);
+	});
+
+	it("a reset in mid-test leaves the door open: the page's next request reopens the review", async () => {
+		await serve(TOKEN);
+		const { id } = await registry.open({ pr: pr.arg });
+		await reset();
+		expect((await call("GET", `/api/r/${id}/session`)).statusCode).toBe(200);
+		expect(registry.openIds()).toEqual([id]);
 	});
 
 	it("after a reset, the same PR opened again is a new session; state shows it", async () => {
