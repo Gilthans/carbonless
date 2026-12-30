@@ -6,7 +6,7 @@
  */
 import type { Path, TriageView } from "../../shared/triage.js";
 import { newEvent, type TriageEvent } from "../review/events.js";
-import { foldTriage } from "./fold.js";
+import { foldTriage, landingView } from "./fold.js";
 import type { TriageStore } from "./store.js";
 
 /** A write on another head than the review's. */
@@ -44,7 +44,8 @@ export class ReviewTriage {
 
 	/** The landing and the last path chosen. Never writes. */
 	async read(): Promise<TriageView> {
-		return foldTriage(await this.source.store.events());
+		const { tip, events } = await this.source.store.read();
+		return landingView(tip, events);
 	}
 
 	/** Records the path the reviewer chose on `head`, the head they saw. */

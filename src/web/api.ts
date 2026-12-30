@@ -7,7 +7,12 @@ import type {
 	MoveRequest,
 	UndoMoveAnswer,
 } from "../shared/rereview/moves";
-import { landingAfter, type Path, type TriageView } from "../shared/triage";
+import {
+	emptyTriage,
+	landingAfter,
+	type Path,
+	type TriageView,
+} from "../shared/triage";
 import {
 	COMMENTS_BATCH,
 	type CommentsView,
@@ -1550,10 +1555,30 @@ export async function recordPath(
 	await post<null>("/api/triage/path", body);
 	// A read still out may have been answered before the write.
 	await client.cancelQueries({ queryKey: triageQuery.queryKey });
-	client.setQueryData(triageQuery.queryKey, {
+	patchTriage(client, {
 		landing: landingAfter(body.path),
 		path: { ...body, at: new Date().toISOString() },
 	});
+}
+
+/**
+ * Keeps where the review lands and the path chosen in triageQuery's answer,
+ * beside what was read. With nothing read, only these are known: the next
+ * page that shows the triage reads the rest, and never takes it for empty.
+ */
+export function patchTriage(
+	client: QueryClient,
+	known: Pick<TriageView, "landing" | "path">,
+): void {
+	const { queryKey } = triageQuery;
+	const state = client.getQueryState(queryKey);
+	client.setQueryData(queryKey, {
+		...(state?.data ?? emptyTriage(known.landing)),
+		...known,
+	});
+	if (!state?.data || state.isInvalidated) {
+		void client.invalidateQueries({ queryKey, refetchType: "none" });
+	}
 }
 
 /**

@@ -1,21 +1,231 @@
 /**
- * The triage Overview's shared types (CAR-604). Step 1 holds the path a
- * reviewer chose for a PR; the analysis types come with step 2.
+ * The triage Overview's shared types (CAR-604,
+ * docs/superpowers/specs/2026-12-20-triage-overview-design.md, "Model"):
+ * what an analysis stores, and what the page and the agent's tools read.
+ * Limits and checks: triageLimits.ts.
  */
+
+/** The attention a dimension needs: 1 is "let it loose", 5 "keep it on a leash". */
+export type Score = 1 | 2 | 3 | 4 | 5;
+
+/** Where evidence comes from. */
+export type Source =
+	| { artifact: string; side?: "base" | "head" }
+	/** `range`: lines from and to, both included. */
+	| { file: string; range?: [number, number] }
+	| { check: string }
+	/** A quote of the PR's description. */
+	| { description: string }
+	| { comment: string }
+	| { link: string };
+
+/** What a 1, a 3 and a 5 of a dimension look like, a line each (decision 29). */
+export interface Examples {
+	low: string;
+	mid: string;
+	high: string;
+}
+
+export interface Dimension {
+	/** The agent's: `^[a-z0-9][a-z0-9-]{0,39}$`, unique in the analysis. */
+	id: string;
+	name: string;
+	question: string;
+	score: Score;
+	headline: string;
+	/** Markdown. */
+	details: string;
+	examples?: Examples;
+}
+
+export interface Evidence {
+	/** Lowercase ULID, minted by crb. */
+	id: string;
+	title: string;
+	/** Markdown. */
+	details: string;
+	sources: Source[];
+}
+
+/** Something to request from the author. */
+export interface Ask {
+	/** Lowercase ULID, minted by crb. */
+	id: string;
+	text: string;
+	why?: string;
+	/** The id of the dimension of the same analysis it would lower (decision 28). */
+	dimension?: string;
+}
 
 /** What the reviewer chose to do with a PR. */
 export type Path = "send-back" | "prepare" | "quick";
 
 export const PATHS: readonly Path[] = ["send-back", "prepare", "quick"];
 
-/** The tab `/r/<id>` opens on (exported once a second file names it: knip). */
-type Landing = "overview" | "files" | "details";
+/** What an edit or a suggestion is about. */
+export type Target =
+	| { kind: "summary" }
+	| { kind: "dimension" | "value" | "safety" | "ask"; id: string };
+
+/** A field the reviewer can edit (triageLimits.ts, TARGET_FIELDS: which target has which). */
+export type TargetField = "text" | "score" | "headline" | "details" | "title";
+
+/** What a suggestion is about: a field, or `presence`: to add back an item the reviewer removed. */
+export type SuggestionField = TargetField | "presence";
+
+export type AskStatus = "answered" | "partly" | "open";
+
+/**
+ * What a `triage-set` stores: no `by` or `at` (the event's own fields say
+ * who and when; the event's id is the analysis's id).
+ */
+export interface Analysis {
+	head: string;
+	/** The merge base the diff was read from. */
+	base: string;
+	/** The `triage-requested` it answers. */
+	request?: string;
+	/** Markdown. */
+	summary: string;
+	dimensions: Dimension[];
+	value: Evidence[];
+	safety: Evidence[];
+	asks: Ask[];
+	recommendation: { path: Path; reason: string };
+	/** Why a value differs from the reviewer's edit (decision 11). */
+	suggestions?: { target: Target; field: SuggestionField; why: string }[];
+	/** What became of the last Send Back's asks; `ask` is a posted ask's id. */
+	previousAsks?: {
+		ask: string;
+		status: AskStatus;
+		why: string;
+		sources: Source[];
+	}[];
+}
+
+/** The tab `/r/<id>` opens on. */
+export type Landing = "overview" | "files" | "details";
+
+/** A value as shown: the reviewer's where they edited, else the agent's. */
+export interface Shown<T> {
+	value: T;
+	by: "ai" | "human";
+	/** The agent's value of the analysis shown, when `by` is human and it has one. */
+	agent?: T;
+	/** Decision 11: the agent now says otherwise, with its reason; not dismissed. */
+	suggestion?: { value: T; why: string };
+}
+
+export interface ShownDimension {
+	id: string;
+	name: string;
+	question: string;
+	/** What a 1, a 3 and a 5 look like, for the ? popup. */
+	examples?: Examples;
+	score: Shown<Score>;
+	headline: Shown<string>;
+	details: Shown<string>;
+	/** The score shown for the previous push's analysis, when it differs (step 5). */
+	was?: Score;
+	/** The analysis shown leaves it out: kept for the reviewer's edit, from an earlier one. */
+	older?: true;
+}
+
+export interface ShownEvidence {
+	id: string;
+	title: Shown<string>;
+	details: Shown<string>;
+	sources: Source[];
+	/** As a dimension's. */
+	older?: true;
+	/** Removed by the reviewer, included again by the agent: shown only as this suggestion. */
+	addBack?: { why: string };
+}
+
+export interface ShownAsk {
+	id: string;
+	text: Shown<string>;
+	why?: string;
+	/** The id of the dimension it would lower, one of the analysis shown; the reviewer's own asks name none. */
+	dimension?: string;
+	/** Written by the reviewer. */
+	added?: true;
+	/** As a dimension's. */
+	older?: true;
+	/** As an evidence item's: not on the page, so never posted. */
+	addBack?: { why: string };
+}
+
+export interface ShownAnalysis {
+	id: string;
+	head: string;
+	base: string;
+	at: string;
+	agent: { name: string; version: string };
+	/** Set by the reader: the patch set whose head this is; null when none is. */
+	patchset: number | null;
+	/** Not the review's head and merge base now. */
+	older: boolean;
+	summary: Shown<string>;
+	dimensions: ShownDimension[];
+	value: ShownEvidence[];
+	safety: ShownEvidence[];
+	recommendation: { path: Path; reason: string };
+}
+
+export type TriageRun =
+	| { state: "queued" | "waiting" | "running" }
+	| { state: "failed"; error: string }
+	| { state: "unfinished" };
 
 export interface TriageView {
+	/** The ref's tip, as AgentStatus.triageRev. */
+	rev: string;
 	landing: Landing;
-	/** The latest path chosen, with the head it was chosen on; null with none. */
-	path: { path: Path; head: string; at: string } | null;
+	/** The latest path chosen, with the head it was chosen on and what became of its post; null with none. */
+	path: {
+		path: Path;
+		head: string;
+		at: string;
+		post?: {
+			state: "posting" | "posted" | "failed";
+			url?: string;
+			error?: string;
+		};
+	} | null;
+	/** Whether the reviewer may write here (false: no triage in this review). */
+	writable: boolean;
+	analysis: ShownAnalysis | null;
+	/** The asks to post, the agent's first; also with no analysis. */
+	asks: ShownAsk[];
+	/** The run for the review's head; null when none is out. A done run is null. */
+	run: TriageRun | null;
+	/** The last Send Back that posted, once the head moved past it (step 5). */
+	sentBack: {
+		at: string;
+		head: string;
+		url?: string;
+		asks: {
+			id: string;
+			text: string;
+			status?: AskStatus;
+			why?: string;
+			sources?: Source[];
+		}[];
+	} | null;
 }
+
+/** A view that holds nothing but where the review lands. */
+export const emptyTriage = (landing: Landing): TriageView => ({
+	rev: "",
+	landing,
+	path: null,
+	writable: false,
+	analysis: null,
+	asks: [],
+	run: null,
+	sentBack: null,
+});
 
 /**
  * Where the last path chosen lands: Files changed once the reviewer took

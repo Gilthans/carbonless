@@ -7,7 +7,13 @@ import {
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { ApiError, recordPath, sessionQuery, triageQuery } from "../api";
+import {
+	ApiError,
+	patchTriage,
+	recordPath,
+	sessionQuery,
+	triageQuery,
+} from "../api";
 import { useReviewId } from "../reviewId";
 import { ErrorToast } from "../Toasts";
 import { ErrorMessage } from "../ui";
@@ -28,10 +34,7 @@ async function recordQuick(client: QueryClient): Promise<void> {
 	if (!session || session.pinnedHead !== null || session.asOf !== null) return;
 	const triage = await client.ensureQueryData(triageQuery).catch(() => null);
 	if (triage?.landing === "details") return;
-	client.setQueryData(triageQuery.queryKey, {
-		landing: "files",
-		path: triage?.path ?? null,
-	});
+	patchTriage(client, { landing: "files", path: triage?.path ?? null });
 	try {
 		await recordPath(client, { head: session.snapshotHead, path: "quick" });
 	} catch (error) {

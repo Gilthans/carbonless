@@ -55,7 +55,7 @@ export function chapterNumbers(
  * stores it (`cleanIdentityText`). The ref is read as untrusted: an event
  * written to it by hand may hold any name.
  */
-function identityView(a: AgentIdentity): AgentIdentity {
+export function identityView(a: AgentIdentity): AgentIdentity {
 	// The join's cleaner keeps the Arabic letter mark (U+061C); an identity
 	// read from the ref carries no direction character at all.
 	const text = (v: unknown) =>

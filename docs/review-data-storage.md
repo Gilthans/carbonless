@@ -110,7 +110,7 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/patchsets/<n>-base   merge bas
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/agent/threads   the reviewer's private agent threads
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/glossary        the reviewer's private glossary
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/chapters        the reviewer's private split into chapters
-refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage          the reviewer's private triage choices (the path chosen)
+refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage          the reviewer's private triage (analyses, edits, the path chosen)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifacts       files attached to the review (commits carry a tree of blobs)
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/artifact-pins/<commit>   PR commit an artifact is attached to
 refs/crb/lookup/<source>/<key-hash>                               lookup: source key → review id
@@ -2100,24 +2100,26 @@ PR is over ("Compaction").
 ## Triage ref
 
 The triage Overview's data (CAR-604, spec
-`docs/superpowers/specs/2026-12-20-triage-overview-design.md`). Step 1 keeps
-one thing in it: the path the reviewer chose for a PR (send back, prepare or
-quick review), which decides the tab the review opens on. Step 2 adds the
-agent's analysis and the reviewer's edits to it. One ref per reviewer per
-review, beside the chapters:
+`docs/superpowers/specs/2026-12-20-triage-overview-design.md`): the agent's
+analyses of a PR, the reviewer's edits to them and decisions on their
+suggestions, the path they chose (send back, prepare or quick review), which
+decides the tab the review opens on, and what that path posted. One ref per
+reviewer per review, beside the chapters:
 
 ```
 refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
 ```
 
-- **Its own ref.** The choices are the reviewer's own, personal as the
-  chapters are, and `progress` is on sync's push list. GitDB 3 splits refs
-  by writer unless the data has a different fetch pattern: this data is
+- **Its own ref.** The analysis is the reviewer's agent's prose about the
+  PR; the edits and choices are the reviewer's own. Both are personal, as
+  the chapters are, and `progress` is on sync's push list. GitDB 3 splits
+  refs by writer unless the data has a different fetch pattern: this data is
   never pushed or fetched, so it gets its own ref, on sync's allow-list for
-  neither ("Sync with the remote"). The writer is this server on the
-  reviewer's behalf (GitDB 16), as for chapters and agent threads. Events
-  only (GitDB 5), in the commit format above (empty tree, slug identities,
-  compare-and-swap), written by `src/server/triage/store.ts`.
+  neither ("Sync with the remote"). One ref holds the `ai` and the `human`
+  events: the writer is this server on the reviewer's behalf (GitDB 16), as
+  for chapters and agent threads. Events only (GitDB 5), in the commit
+  format above (empty tree, slug identities, compare-and-swap), written by
+  `src/server/triage/store.ts`.
 - **Choosing again writes nothing.** A path already the latest one on the
   same head adds no commit (the ref's history is permanent); another path
   or another head does.
@@ -2133,41 +2135,180 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   activity (`isActivity`).
 - **Compaction** includes `triage` ("Compaction"); sync never touches it
   ("Sync with the remote").
+- **Not here:** the request's text and the agent's turn are in the review
+  conversation (the agent threads ref), a snooze is Home's (`pr-snoozed`),
+  and whether a run waits, runs or failed is read from the two, never
+  stored.
 
 **Events.** Each has the base fields (`v`, `id`, `type`, `ts`, `by`, `actor`,
 optional `details`, informational only). `head` is the PR head commit the
-event is about, checked as every OID is (40 or 64 lowercase hex).
+event is about, checked as every OID is (40 or 64 lowercase hex). An `ai`
+event names its `agent` `{name, version, via?, machine?}`, required.
 
 | Type | By | Payload |
 |---|---|---|
-| `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`) |
+| `triage-requested` | human or auto | `head`; `thread` and `message`: the review conversation and the question it holds (two lowercase ULIDs). `auto` when the setting asked, `human` when the reviewer did |
+| `triage-set` | ai | `head`; `base` (the merge base the diff was read from); `request` (optional: the `triage-requested` it answers); `summary`; `dimensions` `[{id, name, question, score, headline, details, examples?}]` (`examples` `{low, mid, high}`: what a 1, a 3 and a 5 look like); `value` and `safety` `[{id, title, details, sources}]`; `asks` `[{id, text, why?, dimension?}]` (`dimension`: the id of the one it would lower); `recommendation` `{path, reason}`; `suggestions` (optional) `[{target, field, why}]`: why a value differs from the reviewer's edit; `previousAsks` (optional) `[{ask, status, why, sources}]`: what became of the last Send Back's asks (`answered`, `partly` or `open`). Who and when are the event's `agent` and `ts`, and the analysis's identity is the event's `id`: the payload has no `by` or `at` |
+| `triage-edit` | human | `head` (the review's head when made); `analysis` (the `triage-set` id on screen, `null` with none); `target` `{kind, id?}`; `field`; then exactly one of `value`, `removed: true`, `restored: true`, `cleared: true`, or `added: true` with `value` (below) |
+| `triage-suggestion` | human | `analysis` (the `triage-set` id that made it); `target`; `field` (or `presence` for an add-back); `decision` (`accepted` or `dismissed`); `value`: the suggested value decided on (a score, a text, or `true` for an add-back) |
+| `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`); `post` (optional, never on `quick`): `{clientId, asks: [{id, text}], next}`, what is about to post, at least one ask (`clientId`: `tri.<lowercase ULID>`; `next`: `author` or `kept`, the turn hand-off) |
+| `triage-posted` | human | `clientId` (a path's `post`); then `review` (the GitHub review's node id) and its `url`, where GitHub gave one, once GitHub took it, or `failed` (the reason, one line) once it certainly didn't |
 
-Step 2 adds the analysis events (`triage-requested`, `triage-set`,
-`triage-edit`, `triage-suggestion`); step 3 adds the post that a path may
-carry, and `triage-posted`.
+A **source** (`sources[]`) is exactly one of `{artifact: path, side?:
+"base" | "head"}`, `{file: path, range?: [from, to]}`, `{check: name}`,
+`{description: quote}`, `{comment: id}` or `{link: url}`. A file's lines are
+`range`, never `lines` (no mark, below).
 
-**Write rules** (`validateForWrite`, `parseEvent`):
+**Targets and fields** (`triage-edit`, `triage-suggestion` and an analysis's
+`suggestions`):
 
-- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on an event is
-  refused on write and drops the event on read.
-- **Who:** `triage-path` only by `human`.
+| `kind` | `id` | `field` | `value` | Removable |
+|---|---|---|---|---|
+| `summary` | none | `text` | text | no |
+| `dimension` | the agent's id | `score`, `headline`, `details` | 1 to 5, or text | no |
+| `value`, `safety` | crb's id | `title`, `details` | text | yes |
+| `ask` | crb's id | `text` | text | yes |
+
+- **`removed` and `restored`** carry no `field`. They hide or bring back an
+  evidence item or an ask.
+- **`cleared`** puts a field back to the agent's value.
+- **`added`** is a new ask by the reviewer: `target.id` is a new id, with
+  `field: "text"` and the text as `value`.
+- A dimension's name, question and examples, an ask's `why` and `dimension`, the sources and the recommendation are
+  not editable.
+
+**Ids.** An analysis is its event id. Evidence and ask ids are lowercase
+ULIDs minted by crb, unique among an analysis's evidence and asks; the agent
+passes an earlier id to keep an item. Dimension ids are the agent's:
+`^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis. An ask's
+`dimension` is one of the same analysis's ids. `examples` has all three texts
+or is absent.
+
+**Write rules** (`validateForWrite` and `parseEvent`: enforced on write and
+on read, except the byte cap, which is the writer's alone):
+
+- **No mark, anywhere.** A `state`, `lines` or `reviewed` key on the event or
+  anything inside it, `details` too, is refused on write and drops the event
+  on read.
+- **Who:** `triage-set` only by `ai` with its `agent`, `triage-requested`
+  only by `human` or `auto`, and the other four only by `human`.
 - **Time:** `ts` is an integer from 0 to 2^47 ms, as for chapters
   (`MAX_CHAPTERS_TS`).
-- A `head` that is not an OID or a `path` that is not one of the three
-  drops the event on read and is refused on write.
+- **Limits** (`TRIAGE_LIMITS`, `src/shared/triageLimits.ts`, in UTF-16
+  units). A value over a limit is refused on write, naming the limit and
+  what was sent, never truncated, and drops its event on read:
+
+  | What | Limit |
+  |---|---|
+  | Summary | 1 to 600 |
+  | Dimensions | 1 to 8 |
+  | A dimension's name | 1 to 40 |
+  | A dimension's question | 1 to 200 |
+  | A dimension's headline | 1 to 140 |
+  | A dimension's details | at most 2,000 |
+  | A dimension's example (each of the three) | 1 to 100 |
+  | Evidence items | at most 5 a side |
+  | Evidence title | 1 to 120 |
+  | Evidence details | at most 2,000 |
+  | Sources per item | at most 4 |
+  | A file or artifact path | 1 to 1,024, relative, inside the tree (no `.`, `..` or empty segment, no backslash, control or bidi character) |
+  | A check name | 1 to 200 |
+  | A description quote | 1 to 500 |
+  | A comment id | 1 to 200 |
+  | A link | at most 2,000, `http:` or `https:` only |
+  | Line numbers | integers from 1, from ≤ to |
+  | Asks from the agent | at most 10 |
+  | Asks on the page in all, and in one post | at most 20 |
+  | An ask | 1 to 500 |
+  | An ask's `why` | at most 300 |
+  | The recommendation's reason | 1 to 140 |
+  | Suggestions | at most 40 |
+  | A suggestion's `why` | 1 to 300 |
+  | Previous asks | at most 20 |
+  | A previous ask's `why` | at most 500, with at most 4 sources |
+  | A failure reason | 1 to 300 |
+
+  An edit's `value` has its field's limit. The asks on the page in all are
+  counted by the writer that adds one: a reader sees one event at a time.
+- **Byte cap:** a writer refuses a triage event over 256 KiB of JSON. A
+  reader has no byte cap.
+- **Text** is trimmed and cleaned of control and bidi characters before it is
+  measured, and again as it is read (`src/shared/text.ts`): `cleanName` for
+  one-line texts (name, question, headline, an example, title, an ask, a
+  reason, a `why`), `cleanDefinition` for Markdown (summary, details) and a quote.
 - **Only on the review's head** (`ReviewTriage`,
   `src/server/triage/review.ts`): a write names the `head` its caller saw,
   checked inside the append's build against the head the review shows. Any
   other is refused, naming the head it is now. A session pinned on a head
   (`--head`) reads and never writes.
 
-**Fold and landing** (`foldTriage`, `src/server/triage/fold.ts`). Events apply
-by `(ts, id)`, then by their JSON text where two different events share
-both, and the first of each id is kept. The latest `triage-path` sets the
-landing: `quick` and `prepare` open Files changed, `send-back` (or no path)
-opens the Overview. The head does not change the landing: after a Quick
-Review, a new push still opens Files changed.
+**Fold** (`foldTriage`, `src/server/triage/fold.ts`). Events apply by `(ts,
+id)`, then by their JSON text where two different events share both, and the
+first of each id is kept.
 
+- **The analysis shown** is the latest `triage-set` for the review's head,
+  else the latest of another head, flagged older. It is flagged older too
+  when the PR's merge base isn't its `base` (principle 7).
+- **A field** takes the newest of the reviewer's edits to that `(target,
+  field)` and the accepted suggestions for it, from any head and any
+  analysis. A `value` sets it; `cleared` and an accepted suggestion give it
+  back to the agent, whose later analyses it follows until the next hand
+  edit. Evidence is matched by its id on either side.
+- **An item's presence** takes the newest of `removed`, `restored` and an
+  accepted add-back.
+- **An item the analysis shown leaves out** stays while the reviewer has a
+  hand value on it. Its other fields and its sources come from the analysis
+  its newest edit names; where that one leaves it out too (it was only kept
+  on that page), from the latest one before it that held the item. The
+  reviewer's own asks need no analysis: they come after the agent's, in the
+  order they were added. An ask kept this way names its dimension only when
+  the analysis shown has that one.
+- **A suggestion** is open where the reviewer has a hand value, the analysis
+  shown has another (compared once cleaned) and gives its reason, and no
+  dismissal for that `(target, field)` holds the same value. A differing
+  value with no reason (a hand-written event) shows none.
+- **An add-back** is a removed item that an analysis later than the one it
+  was removed on includes again, with its reason. Dismissed, it stays
+  dismissed until the reviewer edits the item.
+- **A post** is posted once a `triage-posted` holds its review, whatever
+  failure is recorded beside it; failed when only a failure was recorded
+  since its path; else in doubt.
+- **The landing** is the latest `triage-path` whose post did not fail:
+  `quick` and `prepare` open Files changed, `send-back` (or no path) opens
+  the Overview. The head does not change it: after a Quick Review, a new
+  push still opens Files changed.
+- **The last Send Back** that posted shows once the head moved past it, each
+  ask with what an analysis of a later push says became of it.
+- **A dimension's previous score** is the one the page showed for the latest
+  earlier analysis of another head, with the reviewer's edits made until the
+  next analysis.
+- **A request** is out for a head until a `triage-set` for that head follows
+  it.
+
+**Reading.** An event is dropped when it doesn't parse or breaks a write rule
+above, when it is a `triage-suggestion` whose `analysis` the ref doesn't
+hold, or a `triage-posted` whose `clientId` no path holds. A dropped or
+missing event never hides an item the events before it show, and no triage
+event is read by the progress fold, so nothing here can mark a line or raise
+coverage (principle 2). Sources are not resolved again on read. An agent
+identity is cleaned as a join stores it.
+
+**Size,** measured 2026-12-30 (`src/server/triage/size.test.ts`; git 2.53,
+this machine, loaded), with every text drawn at random from 5,000 invented
+words (a pessimistic packing case) and 70% of each analysis's texts repeated
+from the one before: 20 pushes, each analyzed twice, 60 ask edits, 10
+dismissals and 3 Send Backs with their answers, 156 commits, each through the
+store, an analysis about 9.4 KB.
+
+| Measure | Value |
+|---|---|
+| Raw objects the ref reaches (`%(objectsize)`) | 442 KiB |
+| Packed size of those objects (`git gc`, `%(objectsize:disk)`) | 118 KiB |
+
+The test keeps it under 512 KiB raw and 160 KiB packed. None of it counts
+against what a review pushes, since this ref isn't pushed. Everyday git never
+sees it (GitDB 14). It is compacted with the review's other event refs once
+its PR is over ("Compaction").
 ## Thread moves
 
 The reviewer puts a thread (a GitHub review thread or one of their agent

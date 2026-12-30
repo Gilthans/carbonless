@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TriageView } from "../shared/triage";
+import { emptyTriage, type TriageRun, type TriageView } from "../shared/triage";
 import { ApiError, recordPath, triageQuery } from "./api";
 import { newQueryClient } from "./queryClient";
 
 const HEAD = "1".repeat(40);
-const NEW: TriageView = { landing: "overview", path: null };
+/** What was read: more than the landing, which a path keeps. */
+const NEW: TriageView = {
+	...emptyTriage("overview"),
+	rev: "1".repeat(40),
+	writable: true,
+	run: { state: "waiting" } satisfies TriageRun,
+};
 
 /** The triage routes: GET answers `view` (or what `get` gives), POST `status`. */
 function serve({
@@ -38,6 +44,7 @@ describe("recordPath", () => {
 		expect(await client.fetchQuery(triageQuery)).toEqual(NEW);
 		await recordPath(client, { head: HEAD, path: "quick" });
 		expect(await client.fetchQuery(triageQuery)).toEqual({
+			...NEW,
 			landing: "files",
 			path: { path: "quick", head: HEAD, at: expect.any(String) },
 		});
@@ -59,6 +66,15 @@ describe("recordPath", () => {
 			landing: "overview",
 			path: { path: "send-back" },
 		});
+	});
+
+	it("with nothing read before it, the landing is known and the rest is read again", async () => {
+		const sent = serve();
+		const client = newQueryClient();
+		await recordPath(client, { head: HEAD, path: "quick" });
+		expect(client.getQueryData(triageQuery.queryKey)?.landing).toBe("files");
+		expect(await client.fetchQuery(triageQuery)).toEqual(NEW);
+		expect(sent.map((r) => r.method)).toEqual(["POST", "GET"]);
 	});
 
 	it("a read still out from before the write never replaces it", async () => {

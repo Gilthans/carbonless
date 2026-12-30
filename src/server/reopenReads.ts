@@ -15,7 +15,7 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
-import { foldTriage } from "./triage/fold.js";
+import { landingView } from "./triage/fold.js";
 import { TriageStore } from "./triage/store.js";
 import { mapVerdict, ruleOf } from "./verdict.js";
 
@@ -183,13 +183,12 @@ export class ReopenReads {
 	async triage(): Promise<TriageView> {
 		return this.#track(async () => {
 			const viewer = await this.viewer;
-			return foldTriage(
-				await new TriageStore(
-					new RefStore(this.repo),
-					this.reviewId,
-					viewer,
-				).events(),
-			);
+			const { tip, events } = await new TriageStore(
+				new RefStore(this.repo),
+				this.reviewId,
+				viewer,
+			).read();
+			return landingView(tip, events);
 		});
 	}
 

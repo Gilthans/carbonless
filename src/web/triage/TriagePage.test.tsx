@@ -12,7 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import type { TriageView } from "../../shared/triage";
+import { emptyTriage } from "../../shared/triage";
 import type {
 	FileSummary,
 	PrOverview,
@@ -123,7 +123,7 @@ const review: ReviewView = {
 	},
 } as ReviewView;
 
-const NEW: TriageView = { landing: "overview", path: null };
+const NEW = emptyTriage("overview");
 const SIZE = "2 files +612 \u221295";
 
 type Answer = Response | Promise<Response>;

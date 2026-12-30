@@ -15,8 +15,8 @@ import {
 	OVERVIEW,
 } from "../../shared/chapters.js";
 import { type LineRanges, union } from "../../shared/lineRanges.js";
+import { cleanDefinition, cleanName } from "../../shared/text.js";
 import { stampAfter } from "../agent/store.js";
-import { cleanDefinition, cleanName } from "../glossary/store.js";
 import {
 	type ChaptersEvent,
 	type CrbEvent,

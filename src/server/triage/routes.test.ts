@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prView, release } from "../../../test/fake-gh/scenario.js";
 import { GIT_TEST_TIMEOUTS } from "../../../test/git-fixture.js";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
+import { emptyTriage } from "../../shared/triage.js";
 import type { ReviewView } from "../../shared/types.js";
 import { buildApp } from "../app.js";
 import { type OpenRequest, SessionRegistry } from "../registry.js";
@@ -10,8 +11,8 @@ import { type OpenRequest, SessionRegistry } from "../registry.js";
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
-const NEW = { landing: "overview", path: null };
-const NONE = { landing: "details", path: null };
+const NEW = emptyTriage("overview");
+const NONE = emptyTriage("details");
 
 describe("triage routes", () => {
 	let pr: PrFixture;
@@ -89,6 +90,8 @@ describe("triage routes", () => {
 		expect(res.statusCode, res.body).toBe(204);
 		expect(res.body).toBe("");
 		expect(await triage()).toEqual({
+			...NEW,
+			rev: expect.stringMatching(/^[0-9a-f]{40}$/),
 			landing: "files",
 			path: { path: "quick", head: pr.head(), at: expect.any(String) },
 		});

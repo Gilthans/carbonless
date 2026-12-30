@@ -10,6 +10,7 @@ import {
 	normalizeTerm,
 	type UsedBook,
 } from "../../shared/glossary.js";
+import { cleanName } from "../../shared/text.js";
 import { isLowerUlid } from "../review/events.js";
 import {
 	type BookState,
@@ -22,7 +23,6 @@ import {
 	byTerm,
 	claimed,
 	cleanEntry,
-	cleanName,
 	collide,
 	type Folded,
 	type GlossaryAuthor,

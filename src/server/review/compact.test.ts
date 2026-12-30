@@ -288,6 +288,12 @@ async function seedReview(marks: number): Promise<string> {
 	return id;
 }
 
+/** A triage as plain data: a fold holds functions, which compare by identity. */
+const triageOf = (events: CrbEvent[]) => {
+	const { path, landing, shown } = foldTriage(events);
+	return { path, landing, ...shown("1".repeat(40), "2".repeat(40)) };
+};
+
 /** Everything a reader gets from a review's refs. */
 async function readAll(id: string) {
 	const fresh = new RefStore(repo);
@@ -304,7 +310,7 @@ async function readAll(id: string) {
 			await fresh.readEvents(chaptersRef(id, "dan")),
 			(await progress("dan")).patchsets,
 		),
-		triage: foldTriage(await fresh.readEvents(triageRef(id, "dan"))),
+		triage: triageOf(await fresh.readEvents(triageRef(id, "dan"))),
 		// Thread moves and their undos, as the page reads them.
 		moves: await new AgentThreadStore(fresh, id, "dan").moves(),
 		reviews: await listReviews(repo),

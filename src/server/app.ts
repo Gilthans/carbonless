@@ -54,7 +54,7 @@ import {
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import { isSafePath } from "../shared/repoPath.js";
-import { PATHS, type Path, type TriageView } from "../shared/triage.js";
+import { emptyTriage, PATHS, type Path } from "../shared/triage.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -305,7 +305,7 @@ class NoChaptersError extends Error {}
 class NoTriageError extends Error {}
 
 /** What a review with no triage reads: it opens on Details. */
-const NO_TRIAGE: TriageView = { landing: "details", path: null };
+const NO_TRIAGE = emptyTriage("details");
 
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();

@@ -160,8 +160,10 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 		// (orderEvents drops them) nor count as activity: the same summary,
 		// no bump.
 		// CAR-604's triage events likewise (orderEvents and isActivity drop
-		// them; none existed before): the same summary, no bump.
-		sources: "c96fd9b65c394c3d3b88a71f815eb3fb32291f1d1b92bf71ee8b1c95532fe0aa",
+		// them; none existed before): the same summary, no bump. Its five
+		// analysis, edit and post events the same way, their types now
+		// TRIAGE_BY's keys: no bump.
+		sources: "74e6738189e23ac528f0fb6525bdce40e84558cd5c5dae9ad4427175aefabb91",
 	};
 
 	it("what summary reads hasn't changed since SUMMARY_VERSION was set", () => {
@@ -191,6 +193,7 @@ describe("summary (pinned: SUMMARY_VERSION, CAR-367)", () => {
 			// What isActivity and orderEvents leave out (CAR-536).
 			slice(events, "const CHAPTERS_TYPES", ";\n"),
 			slice(events, "export const isChaptersEvent", ";\n"),
+			slice(events, "const TRIAGE_BY", ";\n"),
 			slice(events, "const TRIAGE_TYPES", ";\n"),
 			slice(events, "export const isTriageEvent", ";\n"),
 			fn(events, "parseEventLines"),

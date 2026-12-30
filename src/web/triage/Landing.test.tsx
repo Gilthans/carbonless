@@ -8,7 +8,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import type { TriageView } from "../../shared/triage";
+import { emptyTriage, type TriageView } from "../../shared/triage";
 import { triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
@@ -23,10 +23,7 @@ vi.mock("../files/FilesPage", () => ({ FilesPage: () => <p>The files</p> }));
 const REVIEW = "01testreview0000000000000a";
 const CONVERSATION = "01testconversat0n000000000";
 
-const view = (landing: TriageView["landing"]): TriageView => ({
-	landing,
-	path: null,
-});
+const view = (landing: TriageView["landing"]) => emptyTriage(landing);
 
 /** The app at `/r/<id><search>`, its triage read answered by `triage`. */
 function land(triage: () => Promise<Response>, search = "") {

@@ -7,6 +7,7 @@ import {
 	glossaryProblem,
 	normalizeTerm,
 } from "../../shared/glossary.js";
+import { cleanDefinition, cleanName } from "../../shared/text.js";
 import { stampAfter } from "../agent/store.js";
 import {
 	type CrbEvent,
@@ -230,34 +231,6 @@ export function fold(events: readonly CrbEvent[]): Folded {
 export function foldGlossary(events: readonly CrbEvent[]): StoredEntry[] {
 	return [...fold(events).live.values()].sort(byTerm);
 }
-
-/**
- * Bidi embeddings, overrides and isolates: they make a term show as
- * another string (Trojan Source). Stripped from every name and definition,
- * the reviewer's and the agent's.
- */
-const BIDI = /[\u202a-\u202e\u2066-\u2069]/g;
-
-/** One line, no control or bidi characters, trimmed: a term, a synonym or a book's name. */
-export const cleanName = (text: string) =>
-	text
-		.replace(BIDI, "")
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
-		.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
-		.trim();
-
-/**
- * No control or bidi characters but newlines and tabs; line ends
- * normalized, trimmed: a definition (and a chapter's intro or a split's
- * overview, CAR-34).
- */
-export const cleanDefinition = (text: string) =>
-	text
-		.replace(BIDI, "")
-		.replace(/\r\n?|[\u2028\u2029]/g, "\n")
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
-		.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
-		.trim();
 
 /** Synonyms in order, without repeats or the term's own name (normalized). */
 function cleanSynonyms(term: string, synonyms: readonly string[]): string[] {
