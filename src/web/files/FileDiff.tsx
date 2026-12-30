@@ -897,19 +897,6 @@ export function FileDiff(props: {
 	// A Mermaid file's Rendered view is the diagram alone (CAR-436).
 	const linesHidden =
 		renderer === "image" || markdown || renderer === "mermaid";
-	// The since view's answer still on its way or failed: the bodies'
-	// notes wait for it, never "Nothing to read" (principle 8), nor
-	// without an interdiff (CAR-608).
-	const sinceAnswer =
-		props.since === undefined
-			? undefined
-			: props.sincePending
-				? ("pending" as const)
-				: props.sinceFailed
-					? ("failed" as const)
-					: props.sinceInterdiff === "unavailable"
-						? ("no-interdiff" as const)
-						: undefined;
 	// The image view's layout follows Settings' "Side by side", as code does.
 	const sideBySideOn = sideBySide.use();
 	// Whether Image compares two versions on one stage (Slider and Fade
@@ -1220,17 +1207,37 @@ export function FileDiff(props: {
 	// crossed off (R21): only the unreviewed is marked. The since view
 	// marks only what it shows (its pieces' lines): never a line the
 	// reviewer can't see there, such as one the engine carried (CAR-333).
+	const noInterdiff =
+		since !== undefined && props.sinceInterdiff === "unavailable";
 	// Without an interdiff the since view draws no line of the file (its
 	// since hunks are empty): a bulk mark would mark lines the reviewer
 	// never saw, so they are off, on All (CAR-608) as on a since page's card
-	// (the owner's rule: a bulk mark marks only what the view shows).
+	// (the owner's rule: a bulk mark marks only what the view shows). A file
+	// (a card) with file-level changes alone shows them all: its marks work.
 	const drawsNothing =
-		since !== undefined && props.sinceInterdiff === "unavailable";
+		noInterdiff &&
+		(sinceCard
+			? sinceCard.units.some((u) => u.lines > 0)
+			: file.clusters.some((c) => c.kind === "lines"));
+	// The since view's answer still on its way or failed: the bodies'
+	// notes wait for it, never "Nothing to read" (principle 8), nor
+	// where the lines to read aren't drawn (CAR-608).
+	const sinceAnswer =
+		since === undefined
+			? undefined
+			: props.sincePending
+				? ("pending" as const)
+				: props.sinceFailed
+					? ("failed" as const)
+					: drawsNothing
+						? ("no-interdiff" as const)
+						: undefined;
 	// A file-level cluster (no lines) shows as its own row; in the since
-	// view only when its change is new since (CAR-444), and then it is
-	// marked whole with the rest.
+	// view only when its change is new since (CAR-444), or with no interdiff
+	// to say so, and then it is marked whole with the rest.
 	const levelSince =
-		since !== undefined && props.sinceInfo?.fileLevelSince === true
+		since !== undefined &&
+		(noInterdiff || props.sinceInfo?.fileLevelSince === true)
 			? unreviewed.filter((c) => c.kind === "file")
 			: [];
 	// Mark remaining keeps every cross-off, carried or by hand (CAR-557);
@@ -1870,7 +1877,7 @@ export function FileDiff(props: {
 				// Hidden while the answer is on its way, too (CAR-503).
 				fileLevelHidden={
 					since !== undefined &&
-					!drawsNothing &&
+					!noInterdiff &&
 					props.sinceInfo?.fileLevelSince !== true
 				}
 				onToggle={toggle}

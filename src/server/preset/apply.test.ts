@@ -345,4 +345,40 @@ describe("applyPreset", () => {
 			mode.cleanup();
 		}
 	});
+
+	it("a since mark with no interdiff is dropped and counted, with a file or without (CAR-608)", async () => {
+		// PS2 on a rewritten base: the two share no commit.
+		const other = createGitFixture([
+			{ message: "new root", files: { "a.txt": t("x"), "keep.txt": t("k") } },
+			{ message: "PS2", files: { "a.txt": t("x", "alpha", "beta") } },
+		]);
+		try {
+			await runGit(repo, [
+				"fetch",
+				"--quiet",
+				other.path,
+				"main:refs/heads/other",
+			]);
+			const [b2, h2] = other.shas as [string, string];
+			const mark = { do: "review-remaining", since: 1 } as const;
+			const r = await applyPreset(await ctx(), {
+				ok: true,
+				name: "crb-preset/no-interdiff",
+				commit: COMMIT,
+				preset: {
+					v: 1,
+					patchsets: [
+						{ head: heads[0], base, marks: [{ do: "review-remaining" }] },
+						{ head: h2, base: b2, marks: [{ ...mark, file: "a.txt" }, mark] },
+					],
+				},
+			});
+			expect(r.dropped).toEqual([
+				{ patchset: 2, file: "a.txt", line: null, why: "no since view" },
+				{ patchset: 2, file: null, line: null, why: "no since view" },
+			]);
+		} finally {
+			other.cleanup();
+		}
+	});
 });

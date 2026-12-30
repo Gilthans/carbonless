@@ -224,6 +224,28 @@ describe("resolveSinceMark", () => {
 		},
 	);
 
+	it("with no interdiff, review-remaining marks a file whose changes are file-level alone, as the page does (CAR-608)", () => {
+		expect(
+			changes(
+				resolveSinceMark(
+					{
+						...file([
+							{
+								...k1,
+								kind: "file",
+								lines: 0,
+							},
+						]),
+						hunks: { hunks: [], newLineCount: 0 },
+					},
+					{ do: "review-remaining", since: 1, file: "src/k.ts" },
+					undefined,
+					"unavailable",
+				),
+			),
+		).toEqual([{ key: "k1", state: "reviewed" }]);
+	});
+
 	it("drops a named line on an unavailable interdiff", () => {
 		expect(
 			resolveSinceMark(

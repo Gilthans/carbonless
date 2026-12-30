@@ -682,8 +682,9 @@ the chapter its rows had in the compared patch set, by the answer's
 untrusted as the viewed split: a forged one can move a line between
 chapters and Unplaced, never out of the view. A card's bulk mark covers only the lines it draws: without an
 interdiff a card draws none, on All or on a chapter's page, so its marks
-and resets are off and their tip says to read the lines on the full diff
-(CAR-608). Missing data (a
+and resets are off; their tip, and a note in the open file with a link,
+send the reviewer to the full diff. A file with file-level changes alone
+(a mode, a binary) shows them all, so its marks work (CAR-608). Missing data (a
 compared split that can't be read, no interdiff) never reads "nothing
 new". Tests: `src/web/chapters/sinceModel.property.test.ts` (for any
 split, compared split and answer, forged ones included, every since

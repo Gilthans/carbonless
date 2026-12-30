@@ -911,7 +911,7 @@ cluster's box and the file's "Mark remaining" write a whole
 `cluster-state` and confirm them as the reviewer's; in the since view,
 which hides them, "Mark remaining" marks only its pieces' lines
 (`sinceMarkRest`), so the carried lines stay carried, and without an
-interdiff, when it draws no line, it is off. Their own lines beside the carried
+interdiff, when it draws no line, it is off for a file with changed lines. Their own lines beside the carried
 ones carry on to a later patch set with them (`effectiveMarksOf` and the
 fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
 counterpart wasn't marked, gets nothing (principle 2): it stays
@@ -1017,7 +1017,7 @@ untouched since has no row there either. A reworked or new cluster with
 no unit is `unchangedSince` in the answer: the verdict's since line
 leaves it out too (`ENGINE_VERSION` 16). The full diff of a newer head
 keeps its own per-file state (its dots and "needs eyes" count every
-rest). Without an interdiff the view shows whole clusters, and the rest
+rest). Without an interdiff the view draws no line but counts whole clusters, and the rest
 of each counts there as a unit of its own. A since view
 with no units says "Nothing to read", and one the engine failed "Not
 counted": never the full diff's numbers. The progress bar

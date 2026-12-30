@@ -4622,6 +4622,7 @@ export function DiffBody(props: {
 					{props.from !== undefined && hunks.data && !props.linesElsewhere && (
 						<SinceNotes
 							from={props.from}
+							path={file.path}
 							clusters={
 								fileLevelHidden
 									? file.clusters.filter((c) => c.kind !== "file")

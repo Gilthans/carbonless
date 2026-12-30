@@ -1804,6 +1804,7 @@ export function MarkdownView(props: {
 				// As the line view says it (SinceNotes): nothing to read since.
 				<SinceNotes
 					from={from}
+					path={file.path}
 					clusters={file.clusters}
 					kinds={props.kinds}
 					hunks={hunks.data}

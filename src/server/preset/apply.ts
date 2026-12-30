@@ -334,7 +334,9 @@ async function apply(
 					sinceMarks,
 					sv.interdiff,
 				);
-				if ("changes" in r) changes.push(...r.changes);
+				// Not on every file as asked: dropped and counted, never in part.
+				if ("dropped" in r) return r;
+				changes.push(...r.changes);
 			}
 			return { changes };
 		};

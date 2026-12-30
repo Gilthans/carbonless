@@ -4465,15 +4465,22 @@ test("a since view with no interdiff: the files' bulk marks spin, then are off a
 	await expandFile(coreS);
 	await expect(coreS.getByText(/core (5 reworked|30 changed)/)).toHaveCount(0);
 	await expect(boxes(coreS)).toHaveCount(0);
-	await expect(coreS.getByTestId("since-no-interdiff")).toHaveText(
-		"No interdiff from PS1",
-	);
+	const note = coreS.getByTestId("since-no-interdiff");
+	await expect(note).toHaveText(/^No interdiff from PS1\s*full diff$/);
 	await expect(coreS.getByTestId("since-empty")).toHaveCount(0);
 	for (const button of actions) await expect(button).toBeDisabled();
 	await expect(progress(page)).toContainText("0 / 6 lines reviewed");
 	await expectNoPageOverflow(page);
-	// The full diff draws them: its bulk mark works.
-	await toFullDiff(page);
+	// The note's link, seen on a phone too: the full diff draws them, the
+	// file open there, and its bulk mark works.
+	const link = note.getByRole("link", { name: "Open in the full diff" });
+	await expect(link.getByText("full diff")).toBeVisible();
+	expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+	await link.click();
+	await expect(
+		node(page, "branch").getByRole("button", { name: "comparison base" }),
+	).toBeVisible();
+	await expect(coreS.getByText("core 5 reworked")).toBeVisible(GIT_WAIT);
 	const mark = fileActionButton(coreS, "Mark remaining reviewed");
 	await expect(mark).toBeEnabled(GIT_WAIT);
 	await marksReady(page, coreS);

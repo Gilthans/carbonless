@@ -190,8 +190,12 @@ export function resolveSinceMark(
 	switch (mark.do) {
 		case "review-remaining":
 		case "cross-remaining": {
-			// It draws no line: the page's bulk marks are off (CAR-608).
-			if (interdiff === "unavailable") return { dropped: "no since view" };
+			// It draws no line: the page's bulk marks are off for a file with
+			// any (CAR-608); a file-level change alone is shown, and marked.
+			const noInterdiff = interdiff === "unavailable";
+			if (noInterdiff && !file.clusters.every((c) => c.kind === "file")) {
+				return { dropped: "no since view" };
+			}
 			const state = target as "reviewed" | "crossed-off";
 			const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
 			const keys = new Set(file.clusters.map((c) => c.key));
@@ -202,9 +206,10 @@ export function resolveSinceMark(
 				sinceOnlyPieces(pieces, keys),
 				state,
 			);
-			const level = file.fileLevelSince
-				? unreviewed.filter((c) => c.kind === "file")
-				: [];
+			const level =
+				noInterdiff || file.fileLevelSince
+					? unreviewed.filter((c) => c.kind === "file")
+					: [];
 			const reason =
 				mark.do === "cross-remaining" && mark.reason
 					? { reason: mark.reason }

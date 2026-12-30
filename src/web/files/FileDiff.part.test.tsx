@@ -1228,6 +1228,29 @@ describe("FileDiff on a since page: the card's own share (CAR-538)", () => {
 		}
 	});
 
+	it("without an interdiff a card that shows the file-level change alone marks it, though the file has lines on another card (CAR-608)", async () => {
+		const only = sincePart("A", []);
+		const rename: SincePart = {
+			...only,
+			pieces: [],
+			units: only.units.map((u) => ({ ...u, cluster: "f", lines: 0 })),
+		};
+		const f = fileOf([cut(), level("f")]);
+		const { posts, user } = setup(
+			f,
+			[
+				{ card: "A", sincePart: rename },
+				{ card: "B", sincePart: SB },
+			],
+			{ since: 1, sinceParts: [rename, SB] },
+		);
+		expect(button("B", "Mark remaining reviewed")).toBeDisabled();
+		await user.click(button("A", "Mark remaining reviewed"));
+		await waitFor(() =>
+			expect(posts()).toEqual([[{ key: "f", state: "reviewed" }]]),
+		);
+	});
+
 	it("without an interdiff a card's marked share offers no reset either, mixed or finished", () => {
 		setup(
 			fileOf([cut({ crossedLines: [[0, 2]], reviewedLines: [[2, 4]] })]),
