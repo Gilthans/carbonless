@@ -1910,7 +1910,8 @@ question would be on someone else's behalf, or about a past moment.
   with an AI marker showing the start of the AI conversation").** An agent
   conversation on a GitHub thread is a line on that thread's People row,
   which opens the thread with it; it has a row under AI only while its
-  thread has none (gone from GitHub, or GitHub's threads failed). The row
+  thread has none (gone from GitHub, at once when it is deleted in crb, or
+  GitHub's threads failed). The row
   counts once, takes the date, place and "last by" of the latest activity
   on either, and says what is unread or waiting; a resolved thread stays
   listed while its conversation is. The rows show before the agent's

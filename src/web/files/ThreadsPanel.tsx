@@ -98,6 +98,9 @@ function AgentCues({ row }: { row: PanelRow }) {
 	);
 }
 
+/** A resolved row's parts, until it is pointed at. */
+const MUTED = "opacity-60 group-hover/row:opacity-100";
+
 /**
  * A People row's agent conversation (CAR-641): the agent's sparkle and the
  * conversation's start, one line, with its own cues; it opens the thread
@@ -112,6 +115,7 @@ function ConversationLine(props: {
 	const text =
 		(conversation.blurb.kind === "text" && conversation.blurb.text) ||
 		"No messages yet";
+	const speaksUp = conversation.waiting || conversation.unread;
 	const cues = [
 		...(conversation.waiting ? ["waiting for the agent"] : []),
 		...(conversation.unread ? ["new agent message"] : []),
@@ -133,10 +137,8 @@ function ConversationLine(props: {
 					aria-label={[`Agent conversation: ${text}`, ...cues].join(", ")}
 					onClick={() => props.onJump({ ...row, focus: conversation.focus })}
 					className={`flex w-full min-w-0 items-center gap-1.5 rounded-md py-0.5 pr-1 pl-[1.625rem] text-left text-xs text-muted hover:bg-agent hover:text-ink focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-10 ${
-						// A resolved row is muted whole already.
-						conversation.resolved && !row.resolved
-							? "opacity-60 hover:opacity-100"
-							: ""
+						// Muted with its resolved row, unless it's why that is listed.
+						conversation.resolved && !speaksUp ? MUTED : ""
 					}`}
 				>
 					<SparkleFillIcon
@@ -146,14 +148,6 @@ function ConversationLine(props: {
 					/>
 					<span className="min-w-0 flex-1 truncate">{text}</span>
 					<AgentCues row={conversation} />
-					{conversation.resolved && !row.resolved && (
-						<CheckCircleIcon
-							size={12}
-							aria-hidden
-							data-cue="resolved"
-							className="shrink-0 text-ok"
-						/>
-					)}
 				</button>
 			)}
 		</Tooltip>
@@ -300,13 +294,15 @@ function Row(props: {
 			data-key={row.key}
 			data-resolved={row.resolved || undefined}
 			aria-busy={row.conversationsPending}
-			className={`min-w-0 rounded-md hover:bg-overlay ${
-				row.resolved ? "opacity-60 hover:opacity-100" : ""
-			} ${
+			className={`group/row min-w-0 rounded-md hover:bg-overlay ${
 				current ? "bg-accent/12 shadow-[inset_2px_0_0_var(--color-accent)]" : ""
 			}`}
 		>
-			<div className="relative flex min-w-0 items-start gap-1 pr-1">
+			<div
+				className={`relative flex min-w-0 items-start gap-1 pr-1 ${
+					row.resolved ? MUTED : ""
+				}`}
+			>
 				<Tooltip
 					content={
 						<>

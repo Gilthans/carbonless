@@ -537,8 +537,8 @@ tooltip "Not a line of the base or the head"):
   and the conversation's start, `text-xs` `muted`, one line cut to the
   width, its unread (`accent`) and waiting (`warn`) dots at its end;
   `agent` on hover. Each is a button beside the row's, never inside it,
-  40px tall on touch. A resolved one on an open thread is dimmed with the
-  green check. While the conversations load: a 12px spinner left of the
+  40px tall on touch. A resolved row is dimmed, but for a line that is
+  unread or waiting (why the row is still listed). While the conversations load: a 12px spinner left of the
   row's cues, and one in place of People's count.
 
 ## Starting threads in Files changed

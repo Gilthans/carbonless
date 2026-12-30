@@ -650,17 +650,19 @@ describe("focusPlan", () => {
 });
 
 describe("listedConversations", () => {
-	it("lists a conversation on a review thread only while that thread is listed; span questions and orphans always", () => {
+	it("leaves out only a conversation on a review thread published after the viewed patch set; span questions and orphans always", () => {
 		const onThread = conversation({ id: "A1" });
 		const orphan = conversation({ id: "A2", orphaned: true });
 		const question = span({ id: "S1" });
 		const all = [onThread, orphan, question];
-		expect(listedConversations(all, new Set(["RT1"])).map((t) => t.id)).toEqual(
-			["A1", "A2", "S1"],
-		);
-		// Its thread not in this view (published after the viewed patch
-		// set, deleted here): no row, nothing counted.
-		const shown = listedConversations(all, new Set());
+		// Its thread listed, or gone (deleted here, GitHub's failed).
+		expect(listedConversations(all, new Set()).map((t) => t.id)).toEqual([
+			"A1",
+			"A2",
+			"S1",
+		]);
+		// Its thread left out of this view: no row, nothing counted.
+		const shown = listedConversations(all, new Set(["RT1"]));
 		expect(shown.map((t) => t.id)).toEqual(["A2", "S1"]);
 		const rows = agentRows(shown, new Map(), new Map());
 		expect(rows).toHaveLength(2);
@@ -762,7 +764,10 @@ describe("mergeConversations: each conversation once (CAR-641)", () => {
 		expect(m.ai.map((r) => r.id)).toEqual(["A1", "A2"]);
 		expect(m.people[0]?.conversations).toBeUndefined();
 		// Failed: every conversation is listed, on a thread or not.
-		const all = listedConversations([conversation(), orphan, span()], null);
+		const all = listedConversations(
+			[conversation(), orphan, span()],
+			new Set(),
+		);
 		expect(
 			mergeConversations(null, ai(...all), false).ai?.map((r) => r.id),
 		).toEqual(["A1", "A2", "S1"]);
@@ -780,11 +785,16 @@ describe("mergeConversations: each conversation once (CAR-641)", () => {
 		expect(listed({ unread: true })).toBe(1);
 		expect(listed({ waiting: true })).toBe(1);
 		expect(listed({})).toBe(0);
-		// A resolved conversation never hides or resolves an open thread.
-		const row = merged(people(), ai(conversation({ resolved: true })))
-			.people[0];
-		expect(row?.resolved).toBe(false);
-		expect(row?.conversations?.[0]?.resolved).toBe(true);
+		// Its conversation is resolved as the thread is now: just unresolved
+		// (or resolved) here, the agent's threads not read again yet.
+		for (const resolved of [false, true]) {
+			const row = merged(
+				people({ resolved }),
+				ai(conversation({ resolved: !resolved })),
+			).people[0];
+			expect(row?.resolved).toBe(resolved);
+			expect(row?.conversations?.[0]?.resolved).toBe(resolved);
+		}
 	});
 
 	it("while the conversations load each People row says so; not once they failed", () => {

@@ -491,19 +491,23 @@ describe("a GitHub thread's agent conversations (CAR-641)", () => {
 		);
 	});
 
-	it("one resolved is muted on an open thread, the row not; a resolved thread with an unread one stays listed", () => {
+	it("on a thread just unresolved its line isn't resolved; a resolved thread with an unread one stays listed, that one's line never dimmed", () => {
 		const m = on({}, conversation({ resolved: true }));
 		const { rerender } = render(<Panel people={m.people} ai={m.ai} />);
-		expect(lines()[0]?.getAttribute("data-resolved")).toBe("true");
-		expect(lines()[0]?.getAttribute("aria-label")).toMatch(/, resolved$/);
-		expect(
-			screen.getByTestId("threads-row").getAttribute("data-resolved"),
-		).toBeNull();
+		expect(lines()[0]?.getAttribute("aria-label")).toBe(
+			"Agent conversation: Fixed?",
+		);
+		expect(lines()[0]?.closest('[class*="opacity-60"]')).toBeNull();
 		const done = on(
 			{ resolved: true },
 			conversation({ resolved: true, unread: true }),
+			conversation({ id: "A2", at: "2026-11-12T00:00:00Z", resolved: true }),
 		);
 		rerender(<Panel people={done.people} ai={done.ai} />);
+		const dimmed = (l?: HTMLElement) =>
+			l?.closest('[class*="opacity-60"]') !== null;
+		expect(lines().map(dimmed)).toEqual([false, true]);
+		expect(dimmed(screen.getByTestId("threads-row-name"))).toBe(true);
 		expect(
 			screen.getByRole("button", {
 				name: "src/cache.ts:4, last by the agent, new agent message, resolved",

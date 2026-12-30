@@ -1,9 +1,14 @@
 import type { Locator, Page } from "@playwright/test";
+import { DELETE_UNDO_MS, FADE_MS } from "../src/web/threads/threadWrites";
 import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { fixture as agentFixture, ask, CALC, openFile, test } from "./agent-ui";
 import {
+	clicksReady,
 	expectNoPageOverflow,
+	fileAction,
+	fileActionButton,
 	fileSection,
+	marksStored,
 	openFiles,
 	tapFilesButton,
 } from "./files-ui";
@@ -13,6 +18,7 @@ import {
 	installClock,
 	type Pr,
 	type PrOptions,
+	reviewPage,
 } from "./fixtures";
 
 /**
@@ -756,32 +762,38 @@ test.describe("on the reviewer's agent threads", () => {
 	});
 
 	const THREAD_Q = "Is total right?";
-	/** The PR with one GitHub thread, by rev1, on calc.ts's line 3. */
-	async function withThread(pr: (opts?: PrOptions) => Promise<Pr>) {
-		const p = await pr(agentFixture);
+	/** Lists one GitHub thread, by `login`, made on calc.ts's line 3 at `commit`. */
+	function listThread(p: Pr, login: string, commit: string) {
 		p.editScenario((sc) => {
 			const graph = sc.prs[p.number]?.graphql;
 			if (!graph) throw new Error("no PR in the scenario");
 			graph.reviewThreads = [
 				reviewThread({ path: CALC, line: 3, subjectType: "LINE" }, [
 					threadComment({
-						login: "rev1",
+						login,
 						text: THREAD_Q,
 						createdAt: "2026-01-02T09:00:00Z",
-						commit: p.head(),
+						commit,
 						diffHunk:
 							"@@ -1,3 +1,3 @@\n export const v1 = 1;\n export const v2 = 2;\n-export const v3 = 3;\n+export const total = v1 + v2;",
 					}),
 				]),
 			];
 		});
+	}
+	/** The PR with that thread, on its head. */
+	async function withThread(
+		pr: (opts?: PrOptions) => Promise<Pr>,
+		login = "rev1",
+	) {
+		const p = await pr(agentFixture);
+		listThread(p, login, p.head());
 		return p;
 	}
 	const threadsOf = async (page: Page) => {
 		const side = await sidebar(page);
-		await tabs(side)
-			.getByRole("tab", { name: /^Threads/ })
-			.click();
+		const tab = tabs(side).getByRole("tab", { name: /^Threads/ });
+		if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
 		return side;
 	};
 
@@ -947,5 +959,174 @@ test.describe("on the reviewer's agent threads", () => {
 		).toHaveText("This is such a case: v5 and v6.");
 		await expect(ai.getByTestId("threads-row")).toHaveCount(2);
 		await expectNoPageOverflow(page);
+	});
+
+	/** Asks the open thread's agent `text`, then closes the conversation. */
+	async function askOn(thread: Locator, text: string) {
+		const panel = thread.getByTestId("thread-agent-panel");
+		await thread.getByTestId("thread-agent-button").click();
+		await expect(panel).toHaveAttribute("data-open", "true");
+		await thread.getByRole("textbox", { name: "Ask agent" }).fill(text);
+		await thread.getByRole("button", { name: "Send to agent" }).click();
+		await expect(panel.getByTestId("agent-message-ai")).toHaveText("ok");
+		await thread.getByTestId("thread-agent-button").click();
+		await expect(panel).toHaveAttribute("data-open", "false");
+	}
+
+	test("a thread deleted here: its conversation goes under AI at once, never in neither region, and opens on its line (CAR-641)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		// An agent turn and a delete: past 30 s on a loaded machine.
+		test.slow();
+		const p = await withThread(pr, "Octo_Cat");
+		const s = await agentCrb();
+		await installClock(page);
+		const section = await openFile(page, s.url, CALC);
+		await section
+			.locator('tr[data-testid="diff-line"][data-new-no="3"]')
+			.getByRole("button", { name: /^1 comment on line 3/ })
+			.click();
+		const thread = section.getByTestId("files-thread");
+		await askOn(thread, "Sure?");
+		// The agent's threads held once the thread is gone: what shows until
+		// they are read again.
+		let answer = () => {};
+		const held = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		await page.route(/\/agent\/threads(\?.*)?$/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await thread.getByRole("button", { name: "Delete" }).click();
+		await page
+			.getByRole("alertdialog", { name: "Delete this comment?" })
+			.getByRole("button", { name: "Delete" })
+			.click();
+		await expect(thread.getByTestId("comment-deleted-row")).toBeVisible();
+		await page.clock.fastForward(DELETE_UNDO_MS);
+		await expect(thread).toHaveCount(0);
+		expect(JSON.stringify(p.ghLog())).toMatch(/DELETE/);
+
+		const side = await threadsOf(page);
+		const ai = region(side, "AI");
+		const row = ai.getByRole("button", {
+			name: "src/calc.ts:3, last by the agent",
+		});
+		const once = async () => {
+			await expect(row).toHaveCount(1);
+			await expect(ai.getByTestId("threads-row-blurb")).toHaveText("Sure?");
+			await expect(
+				region(side, "People").getByTestId("threads-count"),
+			).toHaveText("0");
+			await expect(
+				tabs(side).getByRole("tab", { name: "Threads, 1 open" }),
+			).toBeVisible();
+		};
+		// Fading out, then dropped by the page, its agent's threads read
+		// again (held), then in.
+		await once();
+		const asked = page.waitForRequest(/\/agent\/threads(\?.*)?$/);
+		await page.clock.fastForward(FADE_MS);
+		await asked;
+		await once();
+		const read = page.waitForResponse(/\/agent\/threads(\?.*)?$/);
+		answer();
+		await read;
+		await once();
+		// Back on its line: its own card.
+		const own = section
+			.getByTestId("agent-thread")
+			.filter({ hasText: "Sure?" });
+		await expect(
+			section
+				.locator('tr[data-testid="diff-line"][data-new-no="3"]')
+				.getByTestId("agent-bubble"),
+		).toHaveCount(1);
+		await row.click();
+		await expectShown(own);
+	});
+
+	test("one row in the since view and on an earlier patch set too, its agent line opening the conversation, one asked after that patch set as well (CAR-641)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		// Two patch sets, an agent turn and three page loads.
+		test.slow();
+		// Two commits: the thread is on the first, so not on PS 1's head.
+		const p = await pr({
+			...agentFixture,
+			files: [
+				...(agentFixture.files ?? []),
+				{ message: "more", files: { "src/more.ts": "export const m = 1;\n" } },
+			],
+		});
+		const first = p.repo.shas.at(-2) ?? "";
+		const list = () => listThread(p, "rev1", first);
+		list();
+		const s = await agentCrb();
+		await installClock(page);
+		await openFiles(page, s.url);
+		const mark = async (path: string) => {
+			const f = fileSection(page, path);
+			await clicksReady(page, fileActionButton(f, "Mark remaining reviewed"));
+			await fileAction(f, "Mark remaining reviewed");
+		};
+		// PS 1, then a push that leaves the thread's line alone.
+		await mark("src/more.ts");
+		await expect(
+			fileActionButton(fileSection(page, "src/more.ts"), "Unmark reviewed"),
+		).toBeVisible();
+		await marksStored(page);
+		const calc = Array.from({ length: 12 }, (_, i) =>
+			i === 2
+				? "export const total = v1 + v2;"
+				: `export const v${i + 1} = ${i === 9 ? 100 : i + 1};`,
+		);
+		const head = p.moveHead({
+			message: "push",
+			files: { [CALC]: `${calc.join("\n")}\n` },
+		});
+		list();
+		const thread = fileSection(page, CALC)
+			.getByTestId("files-thread")
+			.filter({ hasText: THREAD_Q });
+		const panel = thread.getByTestId("thread-agent-panel");
+
+		/** The Threads tab's one row; its agent line opens the conversation. */
+		const mergedHere = async () => {
+			const side = await threadsOf(page);
+			const people = region(side, "People");
+			await expect(people.getByTestId("threads-row")).toHaveCount(1);
+			await expect(region(side, "AI").getByTestId("threads-count")).toHaveText(
+				"0",
+			);
+			await people
+				.getByRole("button", { name: "Agent conversation: Sure?" })
+				.click();
+			await expectShown(thread);
+			await expect(panel).toHaveAttribute("data-open", "true");
+		};
+
+		// The since view: a mark starts PS 2, then the question.
+		await page.goto(reviewPage(s.url, "files", `head=${head}&from=1`));
+		await mark(CALC);
+		await expect(page.getByTestId("ps-node-ps2")).toBeVisible({
+			timeout: 30_000,
+		});
+		const side = await threadsOf(page);
+		await region(side, "People")
+			.getByRole("button", { name: /^src\/calc\.ts:3/ })
+			.click();
+		await expectShown(thread);
+		await askOn(thread, "Sure?");
+		await mergedHere();
+
+		// PS 1, older than the question: its thread's card holds it there too.
+		await page.goto(reviewPage(s.url, "files", "ps=1"));
+		await mergedHere();
 	});
 });

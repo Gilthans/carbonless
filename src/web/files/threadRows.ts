@@ -325,7 +325,12 @@ export function mergeConversations(
 				last: latest.last,
 				unread: conversations.some((c) => c.unread),
 				waiting: conversations.some((c) => c.waiting),
-				conversations,
+				// Resolved with their thread, as the page has it now: a press
+				// on Resolve doesn't read the conversations again.
+				conversations: conversations.map((c) => ({
+					...c,
+					resolved: r.resolved,
+				})),
 			};
 		}),
 		ai: own,
@@ -504,22 +509,19 @@ export function focusPlan(row: PanelRow, w: FocusWorld): FocusPlan {
 }
 
 /**
- * The agent conversations this view lists: one on a review thread only
- * while that thread is listed here (an earlier patch set leaves out those
- * published after it; one deleted here is gone), as its card is where the
- * conversation shows. Span questions (orphans too) always. When GitHub's
- * threads failed (`githubListed` null) every one is listed: nothing says
- * its thread isn't here.
+ * The agent conversations this view lists: every one but those on a review
+ * thread published after the viewed patch set (`later`, by id), left out
+ * with their thread. One whose thread isn't listed for any other reason
+ * (just deleted here, GitHub's threads failed) stays, as its own row.
  */
 export function listedConversations(
 	threads: readonly AgentThread[],
-	githubListed: ReadonlySet<string> | null,
+	later: ReadonlySet<string>,
 ): AgentThread[] {
-	if (githubListed === null) return [...threads];
 	return threads.filter(
 		(t) =>
 			t.anchor.subject !== "thread" ||
 			t.orphaned === true ||
-			githubListed.has(t.anchor.thread),
+			!later.has(t.anchor.thread),
 	);
 }

@@ -2841,8 +2841,8 @@ export function FilesPage() {
 		if (noAgent) return [];
 		if (!agentThreads) return null;
 		// A conversation on a review thread waits for GitHub's threads: it
-		// shows only while its thread is listed here (each on its own row
-		// when they failed: never dropped).
+		// goes on its thread's row, or on its own when the thread isn't
+		// listed (GitHub's failed, deleted just now): never dropped.
 		if (!listedThreads && threadsFailed === null) return null;
 		// On an earlier patch set, as the diff shows them: those asked on
 		// it or before the next one started; one on a thread listed here
@@ -2859,7 +2859,16 @@ export function FilesPage() {
 							Date.parse(t.at) < threadsCutoff,
 					);
 		return agentRows(
-			listedConversations(kept, listedIds ?? null),
+			listedConversations(
+				kept,
+				new Set(
+					threadsCutoff === null
+						? []
+						: (allThreads ?? [])
+								.filter((t) => !(Date.parse(t.createdAt) < threadsCutoff))
+								.map((t) => t.id),
+				),
+			),
 			agentShownById,
 			shownById,
 			agentMoves,
@@ -2868,6 +2877,7 @@ export function FilesPage() {
 		agentMoves,
 		noAgent,
 		agentThreads,
+		allThreads,
 		listedThreads,
 		listedIds,
 		threadsFailed,
