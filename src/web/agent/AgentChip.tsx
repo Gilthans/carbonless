@@ -358,7 +358,8 @@ export function useAgentChipPlace(asOf: boolean): boolean {
  * is open. Pressing it toggles the drawer, opening the agent setup over
  * it when no agent is connected (chipOpensDrawer); a press before the
  * first status read waits for it (pressAgentChip). Until the overview says whether there is an agent, and
- * on its first read, a spinner in the icon's place; no number until the
+ * on its first read, a spinner in the icon's place (and while a session is
+ * reconnecting); no number until the
  * threads are read (never a 0). None where the review has no agent
  * (--viewer, --as-of).
  */
@@ -427,6 +428,9 @@ export function AgentChip({
 	// first status read, neither (a press is held, above).
 	const drawer = drawerOpen || !status.isPending;
 	const pressed = drawerOpen;
+	// Loading: the first status read, or a session crb can't tell is there
+	// yet (its watcher dropped, crb restarted).
+	const settling = status.isPending || data?.state === "reconnecting";
 	// Both jobs (the conversation, the agent), then the status.
 	const name = [
 		"Review conversation",
@@ -450,7 +454,7 @@ export function AgentChip({
 					data-state={data?.state}
 					data-via={data?.via}
 					aria-label={name}
-					aria-busy={status.isPending || undefined}
+					aria-busy={settling || undefined}
 					aria-expanded={drawer ? pressed : undefined}
 					aria-controls={drawer ? "review-conversation" : undefined}
 					onClick={() => pressAgentChip(data, status.isPending)}
@@ -471,7 +475,7 @@ export function AgentChip({
 									} group-hover:bg-overlay`
 						}`}
 					>
-						{status.isPending ? (
+						{settling ? (
 							<span data-testid="agent-chip-loading" className="flex">
 								<SpinnerIcon size={CHIP_ICON} />
 							</span>

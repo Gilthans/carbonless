@@ -1896,7 +1896,11 @@ question would be on someone else's behalf, or about a past moment.
   was handed shows waiting, not answering, once it is away, and `next`
   hands it back when it returns; `next` with nothing to do also returns
   the watch line, so a session that lost it rejoins with its token
-  alone. Away with nothing handed out, the review may close as idle;
+  alone. After a crb restart it is reconnecting (the chip spins) until
+  crb hears from it, however long crb was down, and away only once its
+  window from the restart ends; a question it held stays its own
+  (`joined.json`), so its next call to crb shows it answering and its
+  reply lands (CAR-578). Away with nothing handed out, the review may close as idle;
   `joined.json` brings the join back on the next open. Only Detach
   (also the away view's Revoke & Invite Another Session), another
   approved session, or 7 days with no contact at all (`JOIN.idleMs`, kept

@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { AGENT_POLL_MS, type AgentStatus } from "../src/shared/agent";
 import { acpLog } from "../test/fake-acp/scenario";
@@ -523,6 +524,122 @@ test("the full loop: the watcher wakes the session for a question, its reply lan
 	const woken = await third.done;
 	expect(woken.code).toBe(0);
 	expect(woken.out).toMatch(/^carbonless: a question is waiting/);
+});
+
+/** A restarted crb opens the review again before its status answers: 7 s seen on a loaded machine. */
+const REOPENED = { timeout: 30_000 };
+
+test("crb restarts while the session answers: the chip is reconnecting until the session's next call, then answering, and its reply lands without a new `next` (CAR-578)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const gate = test.info().outputPath("grace-gate");
+	// Two crb starts, and waits on the chip's 5 s status poll.
+	test.setTimeout(90_000);
+	await pr(fixture);
+	const s = await agentCrb({
+		spawn: false,
+		env: { CRB_JOIN_GRACE_GATE: gate },
+	});
+	const section = await openFile(page, s.url, CALC);
+	const approved = await approve(page, s.url, await attach(s.url));
+	const watcher = startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	await ask(page, section, 3, "Why total?");
+	await watcher.done;
+	const next = await callTool(mcpUrl(s.url), "next", { token: approved.token });
+	await expect(chip(page)).toHaveAttribute("data-state", "busy");
+	await s.stop();
+	await s.start();
+	await page.goto(s.url);
+	// Not heard from since the restart: neither there nor away.
+	await expect(chip(page)).toHaveAttribute(
+		"data-state",
+		"reconnecting",
+		REOPENED,
+	);
+	await expect(chip(page)).toHaveAttribute("aria-busy", "true");
+	// The session works on, its watcher closed while it holds the question.
+	await callTool(mcpUrl(s.url), "threads", { token: approved.token });
+	await expect(chip(page)).toHaveAttribute("data-state", "busy");
+	// The grace window's end changes nothing: it is answering.
+	writeFileSync(gate, "");
+	await page.reload();
+	await expect(chip(page)).toHaveAttribute("data-state", "busy");
+	const replied = await callTool(mcpUrl(s.url), "reply", {
+		token: approved.token,
+		thread: next.thread,
+		replyTo: next.replyTo,
+		text: "The sum is needed.",
+	});
+	expect(replied.ok).toBe(true);
+	// Answered, and no watch run again: away, as without a restart.
+	await expect(chip(page)).toHaveAttribute("data-state", "away");
+});
+
+test("crb is down longer than the grace window: the chip is reconnecting, not away, until the session's watcher is back (CAR-578)", async ({
+	page,
+	pr,
+	agentCrb,
+	workdir,
+}) => {
+	test.setTimeout(90_000);
+	await pr(fixture);
+	const s = await agentCrb({ spawn: false });
+	await page.goto(s.url);
+	const approved = await approve(page, s.url, await attach(s.url));
+	const watcher = startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	// Its next try comes on the test's cue, not the loop's 5 s.
+	watcher.drop();
+	await s.stop();
+	// Five minutes down: its last contact is that old.
+	const [file] = globSync(join(workdir, "**/agents/*/joined.json"));
+	if (!file) throw new Error("no joined.json");
+	const stored = JSON.parse(readFileSync(file, "utf8"));
+	stored.seen = new Date(Date.now() - 5 * 60_000).toISOString();
+	writeFileSync(file, JSON.stringify(stored));
+	await s.start();
+	await page.goto(s.url);
+	await expect(chip(page)).toHaveAttribute(
+		"data-state",
+		"reconnecting",
+		REOPENED,
+	);
+	startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+});
+
+test("crb restarts and the session never comes back: reconnecting, then away (CAR-578)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const gate = test.info().outputPath("grace-gate");
+	test.setTimeout(90_000);
+	await pr(fixture);
+	const s = await agentCrb({
+		spawn: false,
+		env: { CRB_JOIN_GRACE_GATE: gate },
+	});
+	const section = await openFile(page, s.url, CALC);
+	const approved = await approve(page, s.url, await attach(s.url));
+	await expect(chip(page)).toHaveAttribute("data-via", "mcp");
+	// It took a question, then died with crb down.
+	await ask(page, section, 3, "Why total?");
+	await callTool(mcpUrl(s.url), "next", { token: approved.token });
+	await expect(chip(page)).toHaveAttribute("data-state", "busy");
+	await s.stop();
+	await s.start();
+	await page.goto(s.url);
+	await expect(chip(page)).toHaveAttribute(
+		"data-state",
+		"reconnecting",
+		REOPENED,
+	);
+	writeFileSync(gate, "");
+	await expect(chip(page)).toHaveAttribute("data-state", "away");
 });
 
 test("the approval wait: run in the background, it ends with one line once the reviewer approves (no token in it); attach then collects the token", async ({

@@ -5186,7 +5186,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).state).toBe("busy");
 		});
 
-		it("after a restart an invited session's chapters calls mark nothing until `next` hands the question back", async () => {
+		it("after a restart an invited session still holds its question: reconnecting until its next call, then answering, and splitting on a chapters call (CAR-578)", async () => {
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();
 			await host.sessionNext(token);
@@ -5194,20 +5194,25 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).splitting).toBe(true);
 			await host.close();
 			host = make();
-			expect((await host.status()).splitting).toBeUndefined();
-			// Its hand-out didn't survive the restart: a chapters call before
-			// its next marks nothing, and it doesn't read as answering.
-			host.noteChaptersCall(token);
+			// Not heard from yet: it doesn't read as answering.
 			const early = await host.status();
-			expect(early.splitting).toBeUndefined();
+			expect(early.state).toBe("reconnecting");
 			expect(early.answering).toBeUndefined();
-			expect(early.state).not.toBe("busy");
-			expect((await host.sessionNext(token))?.thread).toBe(x.id);
+			expect(early.splitting).toBeUndefined();
+			expect(await host.sessionAllowed(token)).toBe(true);
 			const s = await host.status();
+			expect(s.state).toBe("busy");
 			expect(s.answering?.thread).toBe(x.id);
 			expect(s.splitting).toBeUndefined();
 			host.noteChaptersCall(token);
 			expect((await host.status()).splitting).toBe(true);
+			// Its reply lands without a new `next`.
+			const { messages } = await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: x.messages[0]?.id as string,
+				text: "Split.",
+			});
+			expect(messages.at(-1)).toMatchObject({ by: "ai", text: "Split." });
 		});
 	});
 });

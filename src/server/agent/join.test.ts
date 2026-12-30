@@ -742,7 +742,8 @@ describe("JoinBroker: restart", () => {
 		old.close();
 		t += 3 * 60 * 60_000;
 		vi.setSystemTime(t);
-		const b = make({ now: () => t });
+		// Reopened on a server up all along (it closed as idle).
+		const b = make({ now: () => t, startedAt: 0 });
 		await b.restore();
 		expect(b.seen()).toBe(Date.parse("2026-12-01T10:00:00.000Z"));
 		// Never "reconnecting" for 60 s after a reopen: it was gone already.
@@ -808,13 +809,110 @@ describe("JoinBroker: restart", () => {
 		old.watcher(token)?.close();
 		old.close();
 		t += 20_000;
-		const b = make({ now: () => t });
+		const b = make({ now: () => t, startedAt: 0 });
 		await b.restore();
 		expect(b.view().presence).toBe("reconnecting");
 		t += JOIN.graceMs - 20_000 - 1;
 		expect(b.view().presence).toBe("reconnecting");
 		t += 1;
 		expect(b.view().presence).toBe("away");
+	});
+
+	it("restore() after crb was down past graceMs: reconnecting for graceMs from its start, away only then (CAR-578)", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		old.watcher(token);
+		old.close();
+		t += 5 * JOIN.graceMs;
+		const b = make({ now: () => t, startedAt: t });
+		await b.restore();
+		expect(b.view().presence).toBe("reconnecting");
+		t += JOIN.graceMs - 1;
+		expect(b.view().presence).toBe("reconnecting");
+		t += 1;
+		expect(b.view().presence).toBe("away");
+		b.watcher(token);
+		expect(b.view().presence).toBe("listening");
+	});
+
+	it("restore() of a session that held a question: reconnecting, never busy, until its next call; the hand-out kept for its reply (CAR-578)", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		old.handOut("t1", "m1");
+		old.close();
+		t += 2 * JOIN.graceMs;
+		const b = make({ now: () => t, startedAt: t });
+		await b.restore();
+		expect(b.view().presence).toBe("reconnecting");
+		expect(b.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+		// A wrong token is no word from it.
+		expect(b.check("nope")).toBe(false);
+		t += JOIN.graceMs;
+		expect(b.view().presence).toBe("reconnecting");
+		expect(b.check(token)).toBe(true);
+		b.toolCalled();
+		expect(b.view().presence).toBe("busy");
+		t += JOIN.busyMs - 1;
+		expect(b.view().presence).toBe("busy");
+		t += 1;
+		expect(b.view().presence).toBe("away");
+		// Answered: nothing held, on disk either.
+		b.replied("t1");
+		b.close();
+		const c = make({ now: () => t, startedAt: t });
+		await c.restore();
+		expect(c.handedOut()).toBeNull();
+	});
+
+	it("restore() of a session that held a question and never calls: away after busyMs, not lost (CAR-578)", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		await joined(old);
+		old.handOut("t1", undefined);
+		old.close();
+		const b = make({ now: () => t, startedAt: t });
+		await b.restore();
+		t += JOIN.busyMs - 1;
+		expect(b.view().presence).toBe("reconnecting");
+		t += 1;
+		expect(b.view().presence).toBe("away");
+		expect(b.isJoined()).toBe(true);
+	});
+
+	it("restore() of a session woken for a question it hasn't taken yet: reconnecting past graceMs, busy on its next call; not once `next` found none (CAR-578)", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		const token = await joined(old);
+		const lease = old.watcher(token) as WatchLease;
+		old.wake();
+		await lease.deliver;
+		lease.close();
+		old.close();
+		const b = make({ now: () => t, startedAt: t });
+		await b.restore();
+		t += JOIN.graceMs;
+		expect(b.view().presence).toBe("reconnecting");
+		b.check(token);
+		expect(b.view().presence).toBe("busy");
+		b.nextFoundNone();
+		b.close();
+		const c = make({ now: () => t, startedAt: t });
+		await c.restore();
+		t += JOIN.graceMs;
+		expect(c.view().presence).toBe("away");
+	});
+
+	it("a hand-out released without a reply isn't restored (CAR-578)", async () => {
+		const old = make();
+		await joined(old);
+		old.handOut("t1", undefined);
+		old.release("t1");
+		old.close();
+		const b = make();
+		await b.restore();
+		expect(b.handedOut()).toBeNull();
 	});
 
 	it("restore() removes a temp file a write killed before its rename left", async () => {

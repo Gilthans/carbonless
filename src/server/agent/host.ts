@@ -871,9 +871,9 @@ export class AgentHost {
 				machine: joined.machine,
 			},
 			since: joined.since,
-			// Away: no "answering" on its thread (the hand-out stays, so
-			// `next` gives it back on reconnect).
-			...(handed && presence !== "away"
+			// Away, or not heard from since a restart: no "answering" on its
+			// thread (the hand-out stays, so `next` gives it back on reconnect).
+			...(handed && presence === "busy"
 				? {
 						answering: {
 							thread: handed.thread,
@@ -1320,10 +1320,9 @@ export class AgentHost {
 
 	/**
 	 * The hand-out whose turn made a chapters call. The mark lasts while
-	 * that hand-out is held. It is in memory only: a restart forgets it,
-	 * and an invited session holds nothing after a restart until `next`
-	 * hands its question back, so its chapters calls mark nothing until
-	 * then.
+	 * that hand-out is held. It is in memory only: a restart forgets it
+	 * (not the hand-out of an invited session), until that session's next
+	 * chapters call.
 	 */
 	#chapters: { thread: string; asked: string | undefined } | null = null;
 

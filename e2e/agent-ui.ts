@@ -57,6 +57,8 @@ export interface AgentCrb {
 	served: Served;
 	/** Stops this serve (pages first go blank, so nothing polls it). */
 	stop: () => Promise<void>;
+	/** Starts it again, stopped, on the same port and dirs: `url` still works. */
+	start: () => Promise<void>;
 }
 
 export interface AgentOptions {
@@ -203,6 +205,10 @@ export const test = base.extend<{
 							context.pages().map((p) => p.goto("about:blank").catch(() => {})),
 						);
 						await stopChild(served.child);
+					},
+					start: async () => {
+						const { port } = new URL(url);
+						servers.push(await startServe(workdir, ["--port", port], env));
 					},
 				};
 			}),
