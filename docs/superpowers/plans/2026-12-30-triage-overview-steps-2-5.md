@@ -62,6 +62,8 @@ export interface Shown<T> {
 }
 export interface ShownDimension {
 	id: string; name: string; question: string;
+	/** What a 1, a 3 and a 5 look like, for the ? popup (decision 29). */
+	examples?: { low: string; mid: string; high: string };
 	score: Shown<Score>; headline: Shown<string>; details: Shown<string>;
 	/** The score shown for the previous push's analysis, when it differs (step 5). */
 	was?: Score;
@@ -76,6 +78,8 @@ export interface ShownEvidence {
 }
 export interface ShownAsk {
 	id: string; text: Shown<string>; why?: string;
+	/** The id of the dimension it would lower (decision 28); the reviewer's own asks name none. */
+	dimension?: string;
 	/** Written by the reviewer. */
 	added?: true; older?: true; addBack?: { why: string };
 }
@@ -175,7 +179,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold;
 **Interfaces:**
 - Consumes: `ReviewTriage` (Task 2).
 - Produces:
-  - MCP tools `triage`, `set_triage`, `triage_guide`, `prepare_guide` as the spec's table; `set_triage` a strict object whose descriptions state the score's direction (1 let it loose, 5 keep it on a leash) and the limits; `triage` also gives `defaults` (the five dimensions with ids `blast-radius`, `verifiability`, `monitoring`, `fixability`, `comprehension-debt`, names and questions from the spec's Intent) and `sentBack`.
+  - MCP tools `triage`, `set_triage`, `triage_guide`, `prepare_guide` as the spec's table; `set_triage` a strict object whose descriptions state the score's direction (1 let it loose, 5 keep it on a leash) and the limits; `triage` also gives `defaults` (the five dimensions with ids `blast-radius`, `verifiability`, `monitoring`, `fixability`, `comprehension-debt`, names and questions from the spec's Intent, and `examples`) and `sentBack`.
   - `src/server/triage/guide.ts`: `triageGuide()`, `prepareGuide()`: `{ guide }`, crb's defaults only (the reviewer's own flavour is the prompt setting).
   - `TRIAGE_INSTRUCTION` in `src/shared/agent.ts` (spec, "What agents are told"), in the attach instructions (both), the spawned intro and `REVIEW_PREAMBLE`; the four tools in `REVIEW_TOOLS`, the intro's list and `CRB_TOOLS`.
   - `AgentStatus.triageRev?: string` (as `chaptersRev`) and `AgentStatus.triaging?: true` (as `splitting`, set by any triage tool call but `triage` while holding a question), and the time limit rule chapters turns have.
@@ -183,6 +187,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold;
   - `AgentHost.askReview(text: string, opts?: { chaptersAsk?: ChaptersAsk; triage?: { head: string; by: "human" | "auto" } }): Promise<{ thread: string; message: string }>`: puts a question in the review conversation, opening it when there is none.
   - `src/web/agent/triageAsk.ts`: `markTriageAsk(text, head)`, `takeTriageAsk(sent)`, as `chaptersAsk.ts`: the send carries it while the text still holds the prompt's first line.
   - `src/shared/triage.ts`: `DEFAULT_ANALYSIS_PROMPT = "Triage this PR: is it ready for review, and how much attention does it need? Follow triage_guide and store the answer with set_triage."` and `DEFAULT_PREP_PROMPT = "Prepare this PR for a deep review: follow prepare_guide."`
+- The triage guide holds a written rule and an example for a 1, a 3 and a 5 of each default dimension, and the controls that lower a high score (decisions 27 to 29).
 - The guides follow the spec's outline ("The default triage guide", and `prepare_guide`'s row). The triage guide says a reply is not a triage: only `set_triage` fills the page; end with a one-line reply.
 
 **Tests:** each tool's happy path and refusals through the real MCP transport as `chapters.test.ts` does; an unknown key refused; every tool answer's third-party text sanitized; the four names present in the preamble, both attach texts, the intro and `CRB_TOOLS` (one test that fails when a tool registered in `mcp/server.ts` for triage is missing from any list); a stale `set_triage` after a push answers with the new head; e2e with the fake agent: the reviewer sends the Triage request, the agent stores, the page's `GET /triage` has the analysis with no reload (assert through the page once Task 5 is in; here through the API).
@@ -219,6 +224,7 @@ What it shows is the spec's items 3 to 5, "Analyzing", "Errors", "Your edits and
 - While a run is out over an existing analysis, the analysis stays readable; the line shows the spinner and Stop. Skeletons only when there is nothing to show yet.
 - `run: waiting` over no analysis: the panel's place holds "Waiting for your agent" with a spinner and an Ask link, not skeletons.
 - `triaging` without a request counts as running.
+- The `?` popup shows the examples for 1, 3 and 5 in their colours when the analysis has them, else the scale alone (decision 29).
 - A failed edit puts the value back as typed in the box, with the error under it; nothing is lost.
 - The page re-reads the triage when `triageRev` or `threadsRev` moves or the agent connects or leaves.
 
@@ -278,7 +284,7 @@ Spec: "A preset's triage", decision 23. `triage` on a patch set: `{ agent, analy
 - Modify: `QuickReview.tsx` (folded into `PathButtons`), `TriagePage.tsx`, `src/web/home/RowActions.tsx` (export the snooze panel), the toast store if a toast must outlive the navigation to Home
 - Test: beside each; `e2e/triage-paths.spec.ts`
 
-Spec's items 7 and 8, "Overview before an analysis", "Send Back, Prepare For Review and Snooze", decisions 14, 16 to 20 and 22, calls 9, 10, 19 to 23; mockups 1, 2, 3 and 4. The agent never recommends Snooze. With the agent's recommendation from an older push the "Suggested" mark stays off. A typed but unsaved ask counts: pressing a path saves it first (it is on the page). The buttons keep their place in every state.
+Spec's items 7 and 8, "Overview before an analysis", "Send Back, Prepare For Review and Snooze", decisions 14, 16 to 20 and 22, calls 9, 10, 19 to 23; mockups 1, 2, 3 and 4. A bubble whose ask names a dimension carries a chip with that dimension's name and shown score beside the agent's reason; it is never posted (decision 28). The agent never recommends Snooze. With the agent's recommendation from an older push the "Suggested" mark stays off. A typed but unsaved ask counts: pressing a path saves it first (it is on the page). The buttons keep their place in every state.
 
 **Tests:** unit for each button's second line, off states and tooltips (no asks, no agent, merged, one's own PR, a post in doubt shows "Posting"); e2e: add, edit in place, remove with undo, reload; Preview equals the posted body; Send Back posts once, lands on Home with the toast and its GitHub link, and the row is in Waiting on others; reopened, the Overview shows "Sent back"; a refused post keeps the page, the error and the box; Prepare with and without asks lands on Files changed, the chapters strip busy; Quick Review as in step 1; Snooze each choice, then Home; as of a cutoff only Quick Review; the phone layout (48px buttons, no sideways scroll).
 

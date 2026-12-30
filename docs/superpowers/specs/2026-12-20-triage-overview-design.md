@@ -142,6 +142,14 @@ that fills it"). From top to bottom it holds:
 26. **Steps 2 to 5 are built together,** and the owner reviews the result:
     "Please do all the implementation steps in one go, and let me review the
     final result."
+27. **High scores come with ways to lower them.** The guide tells the agent
+    to "suggest actions that lower the risk of high risk dimensions, with a
+    list of possible controls for each".
+28. **An ask can name the dimension it would lower,** "but not necessarily
+    (it can be something else)".
+29. **The ? popup gives a short example of a 1, a 3 and a 5,** not the full
+    rules: "a short explanation/example for a 1, 3 and 5 would be nice".
+    Reading a gauge the author put in the description is deferred.
 
 ## Calls made here, for the owner to check
 
@@ -352,8 +360,10 @@ In order:
    starts a new row (decision 13). A tile has a top bar in the score's
    colour, the name, a **?** icon, the score as a large number, and the
    headline. The **?** (click or hover; an accessible button) opens a
-   popup with the dimension's name, its question and the scale ("1 let it
-   loose · 5 keep it on a leash"), decision 21. Clicking a tile opens its details
+   popup with the dimension's name, its question, the scale ("1 let it
+   loose · 5 keep it on a leash") and, when the analysis gives them, a
+   one-line example of a 1, a 3 and a 5, each with its colour, decisions 21
+   and 29. Clicking a tile opens its details
    (Markdown) under its row, full width, with the question and the pencil.
    The score is set by hand in the opened details (1 to 5). A score
    changed by hand shows a person icon on the tile, and its tooltip gives
@@ -373,7 +383,8 @@ In order:
      author's avatar.
    - **Each ask is a comment bubble** with the reviewer's avatar. Clicking
      it edits it in place; a trash icon removes it. The agent's reason
-     shows under it (call 21).
+     shows under it (call 21), after a chip with the dimension it would
+     lower and that dimension's score, when it names one (decision 28).
    - **A comment box at the end,** "Ask <author> for something else…",
      adds an ask (Enter or the + button), as other comment boxes do.
 8. **The buttons:** four large buttons. The recommended one carries the
@@ -553,7 +564,7 @@ since view stays the place to read the code that changed.
 | Tool | Input | Answer |
 |---|---|---|
 | `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, and the dimension defaults |
-| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
+| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
 
@@ -590,7 +601,25 @@ one.
   details, no file list.
 - **The five dimensions:** with the talk's questions and its "let it loose"
   and "keep it on a leash" examples. Scores run 1 (loose) to 5 (leash), and
-  each has a one-line headline.
+  each has a one-line headline. The guide has a written rule and a one-line
+  example for a 1, a 3 and a 5 of each; the examples go in `examples`.
+  - Score what the diff does, not what the title says.
+  - Torn between two scores: the higher one.
+  - A headline names the concrete thing: "new migration, no down path", not
+    "risky change".
+- **Lowering a high score** (decision 27): for every dimension at 4 or 5,
+  look for what would lower it, and make it an ask that names the dimension,
+  unless the PR already has it. The guide lists controls to pick from:
+  - **Blast radius:** a feature flag, a gradual or per-tenant rollout, a
+    smaller PR, a dry run, limits on what one run may touch.
+  - **Verifiability:** a test of the uncovered case, a before/after artifact,
+    a staging run with its output, steps to check it by hand.
+  - **Monitoring:** a metric or log for the failure, an alert with an owner,
+    a dashboard link, what to watch after the release.
+  - **Fixability:** a down migration, a kill switch, a tested rollback, a
+    backup first, the change split so half can be reverted.
+  - **Comprehension debt:** why it is built this way in the description, a
+    short design note, clearer names, a second person who knows the code.
 - **Evidence:** prefer review artifacts, especially before/after pairs,
   then tests (name the file and lines that prove the claim), then CI checks,
   then the description. Pick the most compelling few, not everything.
@@ -598,6 +627,8 @@ one.
 - **Asks:** what would make this review easier or this PR safer. Examples:
   a before/after artifact, metrics, a test for an uncovered case, a flag or
   rollout plan, monitoring. Each ask is one concrete request, at most 10.
+  It names the dimension it would lower when it lowers one; an ask about
+  something else names none.
 - **The recommendation:**
   - **Send Back** when value or safety evidence is missing for a PR with a
     high blast radius.
@@ -624,9 +655,12 @@ type Source =
   | { description: string }
   | { comment: string }
   | { link: string };
-interface Dimension { id: string; name: string; question: string; score: Score; headline: string; details: string }
+interface Dimension {
+  id: string; name: string; question: string; score: Score; headline: string; details: string;
+  examples?: { low: string; mid: string; high: string }; // what a 1, a 3 and a 5 look like (decision 29)
+}
 interface Evidence { id: string; title: string; details: string; sources: Source[] }
-interface Ask { id: string; text: string; why?: string }
+interface Ask { id: string; text: string; why?: string; dimension?: string /* the id of the one it would lower (decision 28) */ }
 type Path = "send-back" | "prepare" | "quick";
 type Target =
   | { kind: "summary" }
@@ -749,7 +783,9 @@ about, checked as every OID is (40 or 64 lowercase hex; never 40 only). An
 **Ids.** An analysis is its event id. Evidence and ask ids are lowercase
 ULIDs minted by crb. The agent passes an earlier id to keep an item; an id
 that no earlier analysis of this review holds is refused. Dimension ids are
-the agent's: `^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis.
+the agent's: `^[a-z0-9][a-z0-9-]{0,39}$`, unique within the analysis. An
+ask's `dimension` is one of the same analysis's ids. `examples` has all three
+texts or is absent.
 
 ### Write rules
 
@@ -773,6 +809,7 @@ These are enforced on write and on read (`validateForWrite`,
   | A dimension's question | 1 to 200 |
   | A dimension's headline | 1 to 140 |
   | A dimension's details | at most 2,000 |
+  | A dimension's example (each of the three) | 1 to 100 |
   | Evidence items | at most 5 a side |
   | Evidence title | 1 to 120 |
   | Evidence details | at most 2,000 |
