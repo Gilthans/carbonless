@@ -210,11 +210,13 @@ export function BubbleLayer(props: {
 			box.kind === "draft" ||
 			(!regions.hidden && regions.open.includes(box.key)),
 	);
+	// Hidden, the boxes aren't drawn and measure as none: measured again as
+	// they come back, whatever moved meanwhile.
 	const at = useBoxes(
 		root,
-		props.boxes
+		`${regions.hidden}|${props.boxes
 			.map(({ box: b }) => `${b.key}:${JSON.stringify(b.region)}`)
-			.join(),
+			.join()}`,
 	);
 	// In the order they first lie over each other: the threads by number,
 	// then the agent's and those being written.

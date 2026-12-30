@@ -274,7 +274,8 @@ toolbar and pinned with it, and starts picking: a drag on the image draws a
 box. Until something is picked the composer says "Select region to comment
 on, or comment on whole file"; its text box doesn't take the focus, since
 focusing it is the choice of the whole file. Pressed again it goes back to
-picking, never to a second composer. Escape while picking ends it, and the
+picking, never to a second composer. Ask agent instead goes on picking,
+for the question. Escape while picking ends it, and the
 composer too when nothing was typed. A drawn box can be removed (the ✕ on
 its corner), which picks again with the text kept. The side drawn on is the
 one under the press: left of the slider's handle the before image; for the
@@ -298,7 +299,7 @@ same with a sparkle badge.
 - While a box is picked the bubbles step aside, so all of the image can be
   drawn on.
 - Hide comments (the eye) leaves the image clean, its count on the button;
-  starting a comment or landing on a thread shows them again. What is being
+  starting or posting a comment, or landing on a thread, shows them again. What is being
   written is never hidden.
 
 A box shows on the side showing the very commit it was drawn on, solid

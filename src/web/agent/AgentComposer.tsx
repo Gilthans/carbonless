@@ -176,7 +176,8 @@ export function AgentComposer(props: {
 					const at = d.create?.sending === undefined && spanOfDraft(d);
 					return at && sameSpan(at, span);
 				})?.create?.clientId;
-		const id = openComposer(span, restored);
+		const id = openComposer(span, restored, undefined, !props.picking);
+		props.picking?.onSwitch(id);
 		const before = writer.drafts.newThread(id)?.text ?? "";
 		const joined =
 			before.trim() && text ? `${before}\n\n${text}` : before || text;

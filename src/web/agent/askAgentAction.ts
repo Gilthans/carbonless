@@ -82,19 +82,19 @@ export function openAgentComposer(
 	id = newClientId(),
 	text = "",
 	joins: (open: AgentComposerItem) => boolean = () => true,
+	/** False: its box doesn't take focus (an image's, its region still to pick, CAR-165). */
+	focus = true,
 ): string {
 	const same = composers.find((c) => sameSpan(c.span, span) && joins(c));
 	if (same) {
 		const joined =
 			text && same.text.trim() ? `${same.text}\n\n${text}` : same.text || text;
 		changed(
-			composers.map((c) =>
-				c === same ? { ...c, text: joined, focus: true } : c,
-			),
+			composers.map((c) => (c === same ? { ...c, text: joined, focus } : c)),
 		);
 		return same.clientId;
 	}
-	changed([...composers, { clientId: id, span, text, focus: true }]);
+	changed([...composers, { clientId: id, span, text, focus }]);
 	return id;
 }
 

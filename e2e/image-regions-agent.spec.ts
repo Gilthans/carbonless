@@ -87,13 +87,30 @@ test("asked on a box: the conversation is a bubble at it, closes to a badge and 
 	await expect(bubble).toHaveCount(0);
 	await expect(badge).toHaveCount(0);
 
-	// On the whole file: its text box picks that.
+	// Switched while picking: the question goes on picking, and back.
 	await section.getByTestId("image-comment").click();
 	await toAgent.click();
+	const box2 = composer.getByRole("textbox", { name: "Ask your agent" });
+	await expect(composer.getByTestId("pick-region")).toBeVisible();
+	await expect(box2).not.toBeFocused();
+	await expect(section.getByTestId("image-draw-layer")).toBeVisible();
+	await composer.getByTestId("agent-composer-comment").click();
+	await expect(
+		section.getByTestId("new-thread").getByTestId("pick-region"),
+	).toBeVisible();
+	await toAgent.click();
+	const last = await stage.boundingBox();
+	if (!last) throw new Error("no stage");
+	await page.mouse.move(last.x + 110, last.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(last.x + 150, last.y + 40, { steps: 3 });
+	await page.mouse.up();
+	await expect(bubble).toContainText("region 40×30, after");
+	await section.getByRole("button", { name: "Remove selection" }).click();
+	// On the whole file: its text box picks that.
+	await box2.click();
 	await expect(section.getByTestId("pick-region")).toHaveCount(0);
-	await composer
-		.getByRole("textbox", { name: "Ask your agent" })
-		.fill("How many files?");
+	await box2.fill("How many files?");
 	await composer.getByTestId("agent-composer-ask").click();
 	await expect(composer).toHaveCount(0);
 	await expect(bubble).toHaveCount(0);

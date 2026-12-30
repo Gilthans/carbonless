@@ -22,7 +22,11 @@ import { useThreadWriter } from "../../../threads/threadWrites";
 import { useResolveCollapse } from "../../resolveCollapse";
 import { stickyBottom } from "../../scrollAnchor";
 import type { CodeSpan } from "../../selectionActions";
-import { useFocusAmong } from "../../threadFocus";
+import {
+	type ThreadFocus,
+	threadFocus,
+	useFocusAmong,
+} from "../../threadFocus";
 import {
 	agentKey,
 	commentOff,
@@ -40,6 +44,9 @@ import {
  * comment being started: Comment opens its composer under the toolbar and
  * waits for a box, or for its text (then it is on the whole file).
  */
+
+/** What the reviewer does that ends following a jump: theirs wins. */
+const INPUTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 // The bubbles opened or closed by hand, by box key: for the page's life,
 // nothing stored. One not touched is open unless resolved.
@@ -159,6 +166,14 @@ export function useRegionComments(args: {
 		...all.filter((k) => !order.includes(k)),
 		...order.filter((k) => all.includes(k)),
 	];
+	// Posted or asked: it is one of the comments hidden, so they show.
+	const sending = drafts.filter((d) => d.sending).map((d) => d.id);
+	const wasSending = useRef<readonly string[]>([]);
+	useEffect(() => {
+		if (sending.some((id) => !wasSending.current.includes(id)))
+			setHidden(false);
+		wasSending.current = sending;
+	});
 	const raise = (key: string) =>
 		setOrder((o) =>
 			o.at(-1) === key ? o : [...o.filter((k) => k !== key), key],
@@ -196,6 +211,44 @@ export function useRegionComments(args: {
 		(id) => drawn.has(id) || drawn.has(agentKey(id)),
 		(f) => openBubble(drawn.has(f.id) ? f.id : agentKey(f.id), false),
 	);
+
+	// Asked for while its image was still on its way: its card in the
+	// file's list took the request. Once the image draws it, the card is
+	// gone, however long that took: the bubble opens, and is brought into
+	// view unless the reviewer did something since.
+	const landed = useRef<{ focus: ThreadFocus; acted: boolean } | null>(null);
+	useFocusAmong(
+		(id) =>
+			!drawn.has(id) &&
+			!drawn.has(agentKey(id)) &&
+			(regionThreads.some((t) => t.id === id) ||
+				asked.some((a) => a.id === id)),
+		(focus) => {
+			landed.current = { focus, acted: false };
+		},
+	);
+	useEffect(() => {
+		const act = () => {
+			if (landed.current) landed.current.acted = true;
+		};
+		for (const e of INPUTS)
+			window.addEventListener(e, act, { capture: true, passive: true });
+		return () => {
+			for (const e of INPUTS) window.removeEventListener(e, act, true);
+		};
+	}, []);
+	useEffect(() => {
+		const l = landed.current;
+		if (!l) return;
+		const key = [l.focus.id, agentKey(l.focus.id)].find((k) => drawn.has(k));
+		if (key === undefined) return;
+		landed.current = null;
+		// Asked for something else since, or went elsewhere; or the request
+		// came back by itself (threadFocus) and opens it above.
+		if (threadFocus.latest() !== l.focus.seq || threadFocus.get()) return;
+		openBubble(key, false);
+		if (!l.acted) threadFocus.request(l.focus);
+	});
 
 	// Resolve closes the bubble to its badge, as a line's thread to its
 	// bubble: kept open with unsent text, open again when GitHub refuses.
@@ -313,6 +366,8 @@ export function useRegionComments(args: {
 		return take;
 	}, []);
 	const onView = useCallback((next: RegionView | null) => {
+		// The image is gone (another view): so is what was to be picked on it.
+		if (next === null) setPickingId(null);
 		setView((was) =>
 			JSON.stringify(was) === JSON.stringify(next) ? was : next,
 		);
@@ -331,7 +386,15 @@ export function useRegionComments(args: {
 		inBar,
 		picking: (id) =>
 			picking && picked?.id === id
-				? { onBoxFocus: () => setPickingId(null), onEscape: stopPicking }
+				? {
+						onBoxFocus: () => setPickingId(null),
+						onEscape: stopPicking,
+						// The other composer may be taller: the image stays in sight.
+						onSwitch: (to) => {
+							settle(false);
+							pick(to);
+						},
+					}
 				: undefined,
 		onResolved: (thread, from) => {
 			collapse.resolved({ key: thread.id, thread, shown: [thread], from });

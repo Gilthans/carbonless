@@ -1794,7 +1794,9 @@ export function FileDiff(props: {
 				item={item}
 				quote={file.path}
 				onPosted={() => {
-					if (!item.span.region) setFileOpen(true);
+					// Where it lands: over the image, or in the file's list.
+					if (placeOfWritten.get(item.clientId) !== draftKey(item.clientId))
+						setFileOpen(true);
 				}}
 				picking={over.picking(item.clientId)}
 			/>

@@ -108,6 +108,8 @@ export interface Picking {
 	onBoxFocus: () => void;
 	/** Escape in the composer: ends the picking, never the text. */
 	onEscape: () => void;
+	/** The comment became a question, or back: composer `id` goes on picking. */
+	onSwitch: (id: string) => void;
 }
 
 /** What an image's comment waits for: a box on the image, or its text. */
@@ -257,7 +259,14 @@ export function NewThread(props: {
 		const text = writer.drafts.newThread(clientId)?.text ?? item.text;
 		writer.discard(newThreadKey(clientId));
 		closeComposer(clientId);
-		openAgentComposer(span, undefined, text, (c) => !agentAsking(c.clientId));
+		const id = openAgentComposer(
+			span,
+			undefined,
+			text,
+			(c) => !agentAsking(c.clientId),
+			!props.picking,
+		);
+		props.picking?.onSwitch(id);
 	};
 	const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
 		view.onKeyDown(e);

@@ -20,7 +20,7 @@ import type { Size, StageGeometry } from "./stage";
  * marker carries it. Here: the boxes drawn on the stage (each thread's,
  * numbered, and the one being written) and the layer that draws a new one;
  * their comments lie over the image as bubbles (bubbles.tsx), wired in
- * useRegionComments.tsx. None of it touches a review state: the image
+ * useRegionComments.ts. None of it touches a review state: the image
  * stays one whole-file unit.
  */
 

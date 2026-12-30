@@ -14,7 +14,14 @@ import {
 	sideBySide,
 	tapHeight,
 } from "./files-ui";
-import { expect, type Pr, reloadClosed, test } from "./fixtures";
+import {
+	expect,
+	installClock,
+	type Pr,
+	reloadClosed,
+	reviewPage,
+	test,
+} from "./fixtures";
 import { BLUE, GREEN, png, RED } from "./images";
 
 /*
@@ -450,6 +457,183 @@ test("Hide comments leaves the image clean and says how many it hides; a new com
 		.click();
 	await expect(hide).toHaveAttribute("aria-pressed", "false");
 	await expect(bubbles(section, "Then here")).toBeInViewport({ ratio: 0.5 });
+});
+
+/** Where each bubble lies over the image, as styled. */
+const placesOf = (section: Locator) =>
+	bubbles(section).evaluateAll((all) =>
+		all.map((n) => {
+			const { left, top, width } = (n as HTMLElement).style;
+			return `${left} ${top} ${width}`;
+		}),
+	);
+
+test("hidden while the image is laid out anew (Fade), the bubbles are back at their boxes when shown", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(changed);
+	const head = p.repo.shas.at(-1) ?? "";
+	seed(p, [
+		regionThread("First here", `new@${head}:20,10,30,20`, head),
+		regionThread("Then here", `new@${head}:150,60,30,20`, head),
+	]);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	const view = (name: string) =>
+		section.getByRole("button", { name, exact: true }).click();
+	await expect(bubbles(section)).toHaveCount(2);
+	const slider = await placesOf(section);
+	expect(new Set(slider).size).toBe(2);
+	// As they are in Fade when never hidden.
+	await view("Fade");
+	await expect.poll(() => placesOf(section)).not.toEqual(slider);
+	const fade = await placesOf(section);
+	await view("Slider");
+	await expect.poll(() => placesOf(section)).toEqual(slider);
+	await hideButton(section).click();
+	await view("Fade");
+	await expect(
+		section.getByRole("slider", { name: "Fade before to after" }),
+	).toBeVisible();
+	await hideButton(section).click();
+	await expect(bubbles(section)).toHaveCount(2);
+	await expect.poll(() => placesOf(section)).toEqual(fade);
+});
+
+test("hidden while the page changes width (a turned phone), the bubbles are back at their boxes when shown", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(changed);
+	const head = p.repo.shas.at(-1) ?? "";
+	seed(p, [
+		regionThread("First here", `new@${head}:20,10,30,20`, head),
+		regionThread("Then here", `new@${head}:150,60,30,20`, head),
+	]);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	await expect(bubbles(section)).toHaveCount(2);
+	const wide = await placesOf(section);
+	expect(new Set(wide).size).toBe(2);
+	const size = page.viewportSize();
+	if (!size) throw new Error("no viewport");
+	const narrower = { width: size.width - 40, height: size.height };
+	await page.setViewportSize(narrower);
+	await expect.poll(() => placesOf(section)).not.toEqual(wide);
+	const narrow = await placesOf(section);
+	await page.setViewportSize(size);
+	await expect.poll(() => placesOf(section)).toEqual(wide);
+	await hideButton(section).click();
+	await page.setViewportSize(narrower);
+	await hideButton(section).click();
+	await expect(bubbles(section)).toHaveCount(2);
+	await expect.poll(() => placesOf(section)).toEqual(narrow);
+});
+
+test("a link to a resolved thread opens its bubble however long the image takes to load", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await installClock(page);
+	const p = await pr(changed);
+	const head = p.repo.shas.at(-1) ?? "";
+	seed(p, [
+		regionThread("Long done", `new@${head}:20,10,30,20`, head, {
+			isResolved: true,
+		}),
+	]);
+	const s = await startCrb();
+	const held: Route[] = [];
+	let holding = true;
+	await page.route("**/files/*/blob?*", (route) => {
+		if (holding) held.push(route);
+		else void route.continue();
+	});
+	await page.goto(
+		reviewPage(s.url, "files", `path=${PNG}&thread=T${p.number}-0`),
+	);
+	const section = fileSection(page, PNG);
+	// Not loaded: its card is in the list, and took the link.
+	await expect(inList(section, "Long done")).toBeVisible();
+	await expect(inList(section, "Long done")).toBeInViewport();
+	await expect.poll(() => held.length).toBeGreaterThanOrEqual(2);
+	// Past what a card that moves at once is followed for (3 s).
+	await page.clock.fastForward(10_000);
+	holding = false;
+	for (const route of held.splice(0)) void route.continue();
+	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0);
+	await expect(bubbles(section, "Long done")).toBeVisible();
+	await expect(bubbles(section, "Long done")).toBeInViewport({ ratio: 0.5 });
+	await expect(inList(section, "Long done")).toHaveCount(0);
+});
+
+test("a comment typed in Binary is on the whole file: back on the image, nothing is picked", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(changed);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	await commentButton(section).click();
+	await expect(noticeOf(section)).toBeVisible();
+	await section.getByRole("button", { name: "Binary", exact: true }).click();
+	await textOf(section).fill("All of it");
+	await section.getByRole("button", { name: "Slider", exact: true }).click();
+	await expect(stageOf(section)).toBeVisible();
+	await expect(textOf(section)).toHaveValue("All of it");
+	await expect(noticeOf(section)).toHaveCount(0);
+	await expect(layerOf(section)).toHaveCount(0);
+});
+
+test("a comment on a box posted from Binary shows in the file's list", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(changed);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	await commentButton(section).click();
+	await drag(page, stageOf(section), [0.6, 0.3], [0.8, 0.7]);
+	await textOf(section).fill("Posted in Binary");
+	await section.getByRole("button", { name: "Binary", exact: true }).click();
+	await composerOf(section).getByTestId("new-thread-post").click();
+	await expect(composerOf(section)).toHaveCount(0);
+	await expect(inList(section, "Posted in Binary")).toBeVisible();
+});
+
+test("a comment on a box posted while comments are hidden shows them again", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(changed);
+	const head = p.repo.shas.at(-1) ?? "";
+	seed(p, [regionThread("Before it", `new@${head}:20,10,30,20`, head)]);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const section = await openImage(page);
+	await commentButton(section).click();
+	await drag(page, stageOf(section), [0.1, 0.6], [0.3, 0.9]);
+	await textOf(section).fill("Posted hidden");
+	await hideButton(section).click();
+	await expect(bubbles(section)).toHaveCount(1);
+	await composerOf(section).getByTestId("new-thread-post").click();
+	await expect(composerOf(section)).toHaveCount(0);
+	await expect(hideButton(section)).toHaveAttribute("aria-pressed", "false");
+	await expect(
+		bubbles(section, "Posted hidden").getByTestId("files-thread"),
+	).toBeVisible();
+	await expect(bubbles(section, "Before it")).toBeVisible();
 });
 
 test("a thread is over the image or in the file's list, never in neither: off the image, its side not shown, forged, Binary, loading, failed", async ({
