@@ -704,7 +704,7 @@ describe("/mcp chapters tools (CAR-536)", () => {
 		);
 		expect(set).not.toContain("as diff shows them");
 		expect(set).toContain(
-			"gives every chapter a new id (to change a stored split, use place_lines, edit_chapter and arrange_chapters)",
+			"gives every chapter a new id; pass it only when the reviewer's ask says it replaces the split (to change a stored split, use place_lines, edit_chapter and arrange_chapters)",
 		);
 		const arrange = described.get("arrange_chapters") ?? "";
 		expect(arrange).toContain(

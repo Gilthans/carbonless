@@ -15,7 +15,7 @@ import {
 	useState,
 } from "react";
 import { type AgentThread, MAX_AGENT_TEXT } from "../../shared/agent";
-import { CHAPTERS_ASKS } from "../../shared/quickQuestions";
+import { CHAPTERS_ASKS, SPLIT_ASK } from "../../shared/quickQuestions";
 import { sessionQuery } from "../api";
 import {
 	DRAWER_WIDTH,
@@ -34,6 +34,7 @@ import { askReview, replyAgent, useAgentWrites } from "./agentWrites";
 import { agentStatusQuery, postAgentCancel, useAgentOn } from "./api";
 import {
 	chaptersAskPage,
+	chaptersAskPageSplit,
 	dropChaptersAsk,
 	markChaptersAsk,
 	takeChaptersAsk,
@@ -421,12 +422,16 @@ function Composer(props: {
 		el.focus({ preventScroll: true });
 		el.setSelectionRange(el.value.length, el.value.length);
 	}, [text, caretRequests]);
-	const pick = (question: string) => {
+	const pick = (tapped: string) => {
 		caretToEnd.current = true;
 		// A tapped chapters ask is its button's (CAR-540): on a page that
-		// makes asks, its send starts that page's head's patch set.
+		// makes asks, its send starts that page's head's patch set, and
+		// once the review has a split the split ask is that page's "Split
+		// again" (it says what it replaces) rather than a bare split.
 		const page = chaptersAskPage();
-		if (page && CHAPTERS_ASKS.includes(question)) {
+		let question = tapped;
+		if (page && CHAPTERS_ASKS.includes(tapped)) {
+			if (tapped === SPLIT_ASK) question = chaptersAskPageSplit() ?? tapped;
 			markChaptersAsk(question, page);
 		}
 		setText(withQuestion(text, question));

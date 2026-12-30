@@ -22,6 +22,7 @@ import { withQuestion } from "../agent/quickQuestions";
 import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import { agentDraftText, setAgentDraft } from "../agent/threadAgent";
 import { overviewQuery } from "../api";
+import type { ChaptersState } from "./useChapters";
 
 /** Overview's ask with no split (also a First review one-tap question). */
 export const splitAsk = (): string => SPLIT_ASK;
@@ -35,6 +36,19 @@ export const splitAgainAsk = (corrections: number): string => {
 			: ` and ${n} ${n === 1 ? "correction" : "corrections"} of mine`;
 	return `Split this PR into chapters again. This replaces the split${mine}.`;
 };
+
+/**
+ * The split ask a page's own button makes for `state` (CAR-540: a tapped
+ * "Split this PR into chapters." becomes it): Overview's ask with no
+ * split, "Split again" with the split's corrections once one exists;
+ * undefined while the split isn't known.
+ */
+export function splitAskOf(state: ChaptersState): string | undefined {
+	if (state.kind === "none") return splitAsk();
+	if (state.kind === "ready")
+		return splitAgainAsk(state.model.split.corrections);
+	return undefined;
+}
 
 /** Unplaced's ask (also a Re-review one-tap question). */
 export const placeAsk = (): string => PLACE_ASK;

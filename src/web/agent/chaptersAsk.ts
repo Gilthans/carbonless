@@ -11,8 +11,13 @@ import type { ChaptersAsk } from "../../shared/agent";
 /** The last chapters ask put in the box: its sentence and the page's revision. */
 let marked: { text: string; revision: string } | null = null;
 
-/** The revisions of the pages on screen that may make an ask, the shown one last. */
-const pages: string[] = [];
+/**
+ * The pages on screen that may make an ask, the shown one last: each
+ * one's revision, and the split ask its own button would make now
+ * (`splitAsk`: "Split again" with its count once a split exists; absent
+ * while the split isn't known).
+ */
+const pages: { revision: string; splitAsk?: string }[] = [];
 
 export function markChaptersAsk(text: string, revision: string): void {
 	marked = { text, revision };
@@ -26,21 +31,33 @@ export function dropChaptersAsk(): void {
 /**
  * A page that makes chapters asks (Files changed, Overview) says which
  * revision it shows while it is on screen: a send starts a patch set only
- * for the page the reviewer is on (CAR-539).
+ * for the page the reviewer is on (CAR-539). Registered only where the
+ * page's own buttons may ask (`revision` undefined elsewhere), so a
+ * tapped one-tap ask can't do what the buttons can't. `splitAsk`: what a
+ * tapped "Split this PR into chapters." becomes there (CAR-540), the
+ * page's "Split again" ask once a split exists.
  */
-export function useChaptersAskPage(revision: string | undefined): void {
+export function useChaptersAskPage(
+	revision: string | undefined,
+	splitAsk?: string,
+): void {
 	useEffect(() => {
 		if (!revision) return;
-		pages.push(revision);
+		const page = { revision, ...(splitAsk ? { splitAsk } : {}) };
+		pages.push(page);
 		return () => {
-			const at = pages.lastIndexOf(revision);
+			const at = pages.lastIndexOf(page);
 			if (at >= 0) pages.splice(at, 1);
 		};
-	}, [revision]);
+	}, [revision, splitAsk]);
 }
 
 /** The revision of the page on screen, if it is one that makes asks. */
-export const chaptersAskPage = (): string | undefined => pages.at(-1);
+export const chaptersAskPage = (): string | undefined => pages.at(-1)?.revision;
+
+/** The split ask of the page on screen, when it knows its split. */
+export const chaptersAskPageSplit = (): string | undefined =>
+	pages.at(-1)?.splitAsk;
 
 /**
  * At a send of the review conversation's box: the chapters ask it still

@@ -26,8 +26,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import { quietFor } from "../../../test/sleep";
 import type { AgentThread } from "../../shared/agent";
+import { SPLIT_ASK } from "../../shared/quickQuestions";
 import type { FileView, ReviewView } from "../../shared/types";
 import { agentThreadsQuery } from "../agent/api";
+import { chaptersAskPage, chaptersAskPageSplit } from "../agent/chaptersAsk";
 import { overviewQuery } from "../api";
 import { response as artifactsResponse } from "../artifacts/fixture";
 import { parseSearch, stringifySearch } from "../search";
@@ -357,6 +359,33 @@ describe("FilesPage", () => {
 		expect(
 			screen.getByRole("progressbar", { name: "Review progress" }),
 		).toHaveAttribute("aria-valuenow", "100");
+	});
+
+	it("makes chapters asks only where its buttons ask (CAR-540): a writable review registers its revision and split ask, an earlier review none", async () => {
+		const withChapters = {
+			...emptyReview,
+			chapters: { rev: "", split: false },
+		};
+		renderPage({
+			"/api/review": () => ({ status: 200, body: withChapters }),
+			"/api/session": () => ({ status: 200, body: session }),
+		});
+		await waitFor(() => expect(chaptersAskPage()).toBe("r1"));
+		expect(chaptersAskPageSplit()).toBe(SPLIT_ASK);
+		cleanup();
+		expect(chaptersAskPage()).toBeUndefined();
+		renderPage({
+			"/api/review": () => ({ status: 200, body: withChapters }),
+			"/api/session": () => ({
+				status: 200,
+				body: { ...session, earlierReview: { current: null } },
+			}),
+		});
+		await screen.findByText("This PR changes no files.");
+		await waitFor(() =>
+			expect(lastClient.getQueryData(["session"])).toBeDefined(),
+		);
+		expect(chaptersAskPage()).toBeUndefined();
 	});
 
 	it("reloads and says so when the snapshot moved, until a write is stored", async () => {

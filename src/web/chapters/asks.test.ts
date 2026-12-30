@@ -39,8 +39,10 @@ import {
 	placeAsk,
 	splitAgainAsk,
 	splitAsk,
+	splitAskOf,
 	useAsk,
 } from "./asks";
+import type { ChaptersState } from "./useChapters";
 
 afterEach(() => {
 	cleanup();
@@ -70,6 +72,19 @@ describe("the asks' words", () => {
 				questions: [...DEFAULT_QUESTIONS[list]],
 			});
 		}
+	});
+
+	it("a page's split ask follows its split (CAR-540): none, Split; a split, Split again with its corrections; unknown, nothing", () => {
+		expect(splitAskOf({ kind: "none", splitting: false })).toBe(splitAsk());
+		const ready = {
+			kind: "ready",
+			splitting: false,
+			model: { split: { corrections: 4 } },
+		} as unknown as ChaptersState;
+		expect(splitAskOf(ready)).toBe(splitAgainAsk(4));
+		expect(splitAskOf({ kind: "loading", splitting: false })).toBeUndefined();
+		expect(splitAskOf({ kind: "off" })).toBeUndefined();
+		expect(splitAskOf({ kind: "failed" })).toBeUndefined();
 	});
 
 	it("Split again counts the reviewer's corrections: none, one, four", () => {

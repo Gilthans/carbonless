@@ -18,6 +18,7 @@ import { defaultQuestions, seedQuestions } from "../../../test/quickQuestions";
 import type { AgentStatus, AgentThread } from "../../shared/agent";
 import type { PrOverview, SessionInfo } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
+import { splitAgainAsk, splitAsk } from "../chapters/asks";
 import { ShortcutsProvider } from "../shortcuts";
 import { openSetupOverDrawer, resetAgentChipPress } from "./AgentChip";
 import { resetAgentWrites } from "./agentWrites";
@@ -803,6 +804,38 @@ describe("the review conversation's one-tap questions (CAR-203)", () => {
 		await tap("Split this PR into chapters.");
 		await send();
 		expect(posts[2]?.body).not.toHaveProperty("chaptersAsk");
+	});
+
+	it("a tapped Split once the page knows a split (CAR-540): its Split again, counting the corrections; with none the plain ask", async () => {
+		const page = renderHook(
+			({ ask }: { ask?: string }) => useChaptersAskPage("rev-1", ask),
+			{ initialProps: { ask: splitAgainAsk(3) as string | undefined } },
+		);
+		openReviewDrawer();
+		const { user } = show({ threads: [], session: firstReview });
+		const box = () => composer() as HTMLTextAreaElement;
+		const tap = () =>
+			user.click(
+				within(drawer()).getByRole("button", {
+					name: "Split this PR into chapters.",
+				}),
+			);
+		await tap();
+		expect(box().value).toBe(splitAgainAsk(3));
+		await user.keyboard("{Control>}{Enter}{/Control}");
+		expect(posts[0]?.body).toMatchObject({
+			text: splitAgainAsk(3),
+			chaptersAsk: { revision: "rev-1" },
+		});
+		page.rerender({ ask: splitAsk() });
+		await tap();
+		expect(box().value).toBe("Split this PR into chapters.");
+		// The split not known yet: the plain ask.
+		page.rerender({ ask: undefined });
+		await user.clear(box());
+		await tap();
+		expect(box().value).toBe("Split this PR into chapters.");
+		page.unmount();
 	});
 
 	it("before any patch set: the new PR questions", () => {
