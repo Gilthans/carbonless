@@ -339,10 +339,7 @@ type Outcome =
 
 /** An upload's outcome, or why it wasn't made. */
 type Uploaded =
-	| Upload
-	| { kind: "off" }
-	| { kind: "other-account" }
-	| { kind: "gave-up" };
+	Upload | { kind: "off" } | { kind: "other-account" } | { kind: "gave-up" };
 
 const otherAccount: Outcome = {
 	kind: "failed",
