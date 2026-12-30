@@ -470,6 +470,7 @@ test("a since page with no interdiff: the chapter's card draws no lines, its bul
 	await arrivedOpen(b);
 	// No lines drawn: neither the push's nor PS 1's.
 	await expect(b.getByText(/beta \d+ v1/)).toHaveCount(0);
+	await expect(b.getByTestId("since-no-interdiff")).toBeVisible();
 	for (const action of ["Mark remaining reviewed", "Cross off file"]) {
 		const button = fileActionButton(b, action);
 		await expect(button).toBeDisabled();

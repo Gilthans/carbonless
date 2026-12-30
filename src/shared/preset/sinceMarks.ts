@@ -17,7 +17,6 @@ import {
 } from "../lineRanges.js";
 import {
 	changeFor,
-	markRest,
 	marksOf,
 	type SincePiece,
 	sinceFileChange,
@@ -191,16 +190,10 @@ export function resolveSinceMark(
 	switch (mark.do) {
 		case "review-remaining":
 		case "cross-remaining": {
+			// It draws no line: the page's bulk marks are off (CAR-608).
+			if (interdiff === "unavailable") return { dropped: "no since view" };
 			const state = target as "reviewed" | "crossed-off";
 			const unreviewed = file.clusters.filter((c) => c.state === "unreviewed");
-			if (interdiff === "unavailable") {
-				return {
-					changes:
-						state === "reviewed"
-							? markRest(unreviewed)
-							: unreviewed.map((c) => ({ key: c.key, state })),
-				};
-			}
 			const keys = new Set(file.clusters.map((c) => c.key));
 			const rest = sinceFileChange(
 				sinceMarks,

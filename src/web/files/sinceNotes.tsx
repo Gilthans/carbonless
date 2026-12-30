@@ -4,6 +4,12 @@ import { Spinner } from "../Spinner";
 import type { KindEntry } from "./since";
 
 /**
+ * What the since view's notes know of the engine's answer, when it can't
+ * say what is new: on its way, failed, or in with no interdiff.
+ */
+export type SinceAnswerState = "pending" | "failed" | "no-interdiff";
+
+/**
  * The since view's note under a file's body: for a file the author left
  * alone with nothing else to show, "Nothing to read since PSn" (never an
  * empty body that reads as "nothing changed" by mistake; no count of
@@ -15,7 +21,9 @@ import type { KindEntry } from "./since";
  * CAR-297), something to read, so never "nothing".
  * `answer`: the engine's answer still on its way (never "Nothing to
  * read": its kinds and pieces aren't known yet; a spinner in its place
- * where it could show), or failed (nothing: the page's banner says so).
+ * where it could show), failed (nothing: the page's banner says so), or
+ * without an interdiff: no line is drawn though all are to read, so the
+ * note says that, never "Nothing to read" (CAR-608).
  * Principle 8.
  */
 export function SinceNotes(props: {
@@ -25,7 +33,7 @@ export function SinceNotes(props: {
 	hunks: FileHunks;
 	linesHidden?: boolean;
 	fileLevel?: number;
-	answer?: "pending" | "failed";
+	answer?: SinceAnswerState;
 }) {
 	const { from, clusters, hunks } = props;
 	if (props.answer === "failed") return null;
@@ -45,6 +53,16 @@ export function SinceNotes(props: {
 			>
 				<Spinner label="Computing what changed" />
 			</div>
+		) : null;
+	}
+	if (props.answer === "no-interdiff") {
+		return bare ? (
+			<p
+				data-testid="since-no-interdiff"
+				className="flex min-h-10 items-center px-3 text-xs text-muted"
+			>
+				No interdiff from PS{from}
+			</p>
 		) : null;
 	}
 	const toRead =

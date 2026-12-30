@@ -93,7 +93,7 @@ import {
 	noLineReason,
 } from "../../selectionActions";
 import type { KindEntry } from "../../since";
-import { SinceNotes } from "../../sinceNotes";
+import { type SinceAnswerState, SinceNotes } from "../../sinceNotes";
 import { useThreadsOn } from "../../source";
 import { ThreadBubble } from "../../ThreadBubble";
 import { AgentThreadCards, ThreadBlock } from "../../ThreadRow";
@@ -208,7 +208,7 @@ export function MarkdownView(props: {
 	from?: number;
 	kinds?: Map<string, KindEntry>;
 	/** The engine's answer pending or failed: SinceNotes waits for it. */
-	sinceAnswer?: "pending" | "failed";
+	sinceAnswer?: SinceAnswerState;
 	onSinceMark?: (piece: SincePiece, cross: boolean) => void;
 	sinceMarks?: SinceMark[];
 	/** The review's files: a relative image loads only from one of them. */

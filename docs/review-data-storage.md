@@ -910,7 +910,8 @@ reviewer"): in the full diff, which shows the carried lines, the
 cluster's box and the file's "Mark remaining" write a whole
 `cluster-state` and confirm them as the reviewer's; in the since view,
 which hides them, "Mark remaining" marks only its pieces' lines
-(`sinceMarkRest`), so the carried lines stay carried. Their own lines beside the carried
+(`sinceMarkRest`), so the carried lines stay carried, and without an
+interdiff, when it draws no line, it is off. Their own lines beside the carried
 ones carry on to a later patch set with them (`effectiveMarksOf` and the
 fold's guard read a mixed cluster line by line). A line with no counterpart, or one whose
 counterpart wasn't marked, gets nothing (principle 2): it stays
