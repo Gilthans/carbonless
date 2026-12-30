@@ -33,7 +33,7 @@ export async function registerAttentionRoutes(
 	app: FastifyInstance,
 	home: Pick<
 		HomeService,
-		"attentionOf" | "attentionSoon" | "refreshPr" | "viewerLogin"
+		"attentionOf" | "attentionSoon" | "refreshPr" | "turnMoved" | "viewerLogin"
 	>,
 ): Promise<void> {
 	await app.register((async (scope) => {

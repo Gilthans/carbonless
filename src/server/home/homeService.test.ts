@@ -24,6 +24,7 @@ import {
 	HomeService,
 	KEEP_MS,
 	staleDetailsMs,
+	turnWaits,
 } from "./homeService.js";
 import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
@@ -515,6 +516,104 @@ describe("HomeService", () => {
 			expect(logins(await home.attentionSoon("acme", "api", 4))).toEqual([
 				"carol",
 			]);
+		});
+	});
+
+	describe("turnMoved (a verdict's write, CAR-644)", () => {
+		const details = () =>
+			fx
+				?.ghLog()
+				.split("\n")
+				.filter((l) => /r0: repository/.test(l)).length ?? 0;
+		const holdersOf = (a: { holders: { login: string }[] }) =>
+			a.holders.map((h) => h.login);
+		/** #4 with `requested`: its updatedAt stays, as when GitHub drops a request. */
+		const withRequested = (requested: string[]) => ({
+			"acme/api": {
+				prs: [
+					homePr({
+						repo: "acme/api",
+						number: 4,
+						author: "alice",
+						requested,
+						updatedAt: iso(T0 - H),
+					}),
+				],
+			},
+		});
+
+		it("a repo read begun before the write lands old, and the next ask reads the PR again though its updatedAt didn't move", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home, clock } = service();
+			await refresh(home);
+			fx.scenario({ hold: ["home:acme/api"] });
+			clock.now += 1000;
+			const reading = home.repo("acme", "api", { fresh: true });
+			await vi.waitFor(
+				() => expect(listReads(fx?.ghLog() ?? "").length).toBe(2),
+				{
+					timeout: 10_000,
+				},
+			);
+			home.turnMoved("acme", "api", 4);
+			release(fx.path, "home:acme/api");
+			const landed = await reading;
+			// Never as if fresh: no read is out, so it's marked.
+			expect(landed.rows[0]?.stale).toBe("unrefreshed");
+			fx.scenario({ repos: withRequested(["carol"]) });
+			const before = details();
+			const view = await load(home);
+			expect(details()).toBe(before + 1);
+			expect(holdersOf(row(view, 4)?.attention ?? { holders: [] })).toEqual([
+				"carol",
+			]);
+			expect(row(view, 4)?.stale).toBeUndefined();
+			// Current now: within the period, no more reads.
+			await load(home);
+			expect(details()).toBe(before + 1);
+		});
+
+		it("an agent tool's read begun before the write answers the turn after it, outside Home's repos too", async () => {
+			fx = createHomeFixture({
+				repos: withRequested(["bob"]),
+				hold: ["homePr:4"],
+			});
+			const { home } = service({ repos: [] });
+			const asked = home.attentionOfMany([
+				{ owner: "acme", repo: "api", number: 4 },
+			]);
+			await vi.waitFor(() => expect(details()).toBe(1), { timeout: 10_000 });
+			home.turnMoved("acme", "api", 4);
+			release(fx.path, "homePr:4");
+			const set = (await asked).get("acme/api#4");
+			expect(set && "holders" in set ? holdersOf(set) : set).toEqual(["bob"]);
+			// Read again after the write, and that read is current.
+			expect(details()).toBe(2);
+			expect(
+				(await home.attentionSoon("acme", "api", 4)).refreshing,
+			).toBeUndefined();
+		});
+
+		it("the server closing ends a read waiting for GitHub to show the verdict", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home } = service();
+			await refresh(home);
+			home.turnMoved("acme", "api", 4, {
+				viewer: "bob",
+				at: iso(T0),
+				keeps: false,
+			});
+			const real = turnWaits.sleep;
+			turnWaits.sleep = async () => home.close();
+			const before = details();
+			try {
+				await expect(home.attentionOf("acme", "api", 4)).rejects.toThrow(
+					/stopped/,
+				);
+			} finally {
+				turnWaits.sleep = real;
+			}
+			expect(details()).toBe(before + 1);
 		});
 	});
 

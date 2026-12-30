@@ -2345,6 +2345,64 @@ test("the review header's turn shows from Home's old details at once, then the f
 	await expect(pass).not.toHaveAttribute("aria-disabled");
 });
 
+test("Request changes hands the header's turn to the author by itself: the old turn waits as old until GitHub is read, Home agrees (CAR-644)", async ({
+	page,
+	workdir,
+	pr,
+	startCrb,
+}) => {
+	const made = await setup(workdir, pr, { widgetInView: true });
+	askViewer(made, [VIEWER]);
+	const crb = await startCrb();
+	// Home reads the PR: the viewer's turn, cached.
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Your turn"), "Add widget cache"),
+	).toBeVisible();
+	await page.goto(reviewPage(crb.url, "verdict"));
+	const holders = page.getByTestId("review-holders");
+	const viewerHolds = holders.getByRole("img", {
+		name: new RegExp(`${VIEWER}: review requested by alice`),
+	});
+	const pass = holders.getByRole("button", { name: "Pass to…" });
+	await expect(viewerHolds).toBeVisible();
+	await expect(pass).not.toHaveAttribute("aria-disabled");
+	const card = page.getByTestId("verdict-card-tab");
+	await expect(card.getByRole("group", { name: "Next" })).toBeVisible();
+	made.editScenario((s) => {
+		s.hold = [`homePr:${PR_NUMBER}`];
+	});
+	await card.getByRole("checkbox", { name: "Include a message" }).check();
+	await card
+		.getByRole("textbox", { name: "Message" })
+		.fill("Please split this");
+	await card
+		.getByRole("button", { name: "Request changes", exact: true })
+		.click();
+	// Answered without waiting for the held read; the old turn shows as old.
+	await expect(card.getByTestId("your-verdict")).toContainText(
+		"You requested changes",
+	);
+	await expect(pass).toHaveAttribute("aria-busy", "true");
+	await expect(viewerHolds).toBeVisible();
+	release(made.scenarioPath, `homePr:${PR_NUMBER}`);
+	await expect(
+		holders.getByRole("img", {
+			name: new RegExp(`alice: changes requested by ${VIEWER}`),
+		}),
+	).toBeVisible();
+	await expect(viewerHolds).toHaveCount(0);
+	await expect(pass).not.toHaveAttribute("aria-disabled");
+	// The review itself passed the turn: no request was written.
+	expect(requestWrites(made)).toEqual([]);
+	await goHome(page, crb.url);
+	await expect(
+		rowOf(section(page, "Reviewing"), "Add widget cache").getByRole("img", {
+			name: `alice: changes requested by ${VIEWER}`,
+		}),
+	).toBeVisible();
+});
+
 test("the review header's turn with nothing cached: a spinner until GitHub answers, never a turn (CAR-463)", async ({
 	page,
 	workdir,

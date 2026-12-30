@@ -2282,6 +2282,7 @@ export async function buildApp(
 	// with the server: nothing writes after it closed.
 	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
+		app.addHook("onClose", async () => options.home?.close());
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
 		await registerAttentionRoutes(app, options.home);
 	}

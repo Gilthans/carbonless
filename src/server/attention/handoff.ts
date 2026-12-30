@@ -10,6 +10,7 @@ import {
 	removeRequestedReviewers,
 	requestReviewers,
 } from "../gh.js";
+import type { TurnReview } from "../home/homeService.js";
 
 /**
  * Hand-offs (CAR-47): the GitHub writes that turn a Next line into the
@@ -43,6 +44,16 @@ export interface HandoffDeps {
 		opts?: { own?: boolean },
 	): Promise<PrAttention>;
 	refreshPr(owner: string, repo: string, number: number): Promise<void>;
+	/**
+	 * A verdict (`review`), or a write that came with it, moved the PR's
+	 * turn: facts from before it are old (CAR-644). Reads nothing.
+	 */
+	turnMoved(
+		owner: string,
+		repo: string,
+		number: number,
+		review?: TurnReview,
+	): void;
 }
 
 const has = (list: readonly string[], login: string) =>
@@ -401,7 +412,8 @@ export function keepAfterComment(
 
 /**
  * Reads GitHub's pending requests (REST), plans and applies the hand-off,
- * then re-reads the PR into Home when anything was written. A read that
+ * then re-reads the PR into Home when anything was written (a verdict that
+ * writes none moved the turn too: verdict.ts marks it). A read that
  * fails is the answer's message too: nothing was written.
  */
 async function handOff(
@@ -450,6 +462,8 @@ async function handOffNow(
 	const wrote =
 		plan.request.length + plan.resend.length + plan.withdraw.length > 0;
 	if (deps && wrote) {
+		// Facts read between the review and these writes are old too.
+		if (afterReview) deps.turnMoved(ref.owner, ref.repo, ref.number);
 		await deps
 			.refreshPr(ref.owner, ref.repo, ref.number)
 			.catch(() => undefined);
