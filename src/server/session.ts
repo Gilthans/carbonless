@@ -847,7 +847,7 @@ export class Session {
 			},
 			checks: async () => {
 				const nodes = await fetchCommitChecks(this.#ref(), head, { signal });
-				return nodes.flatMap((n) => mapCheck(n)?.name ?? []);
+				return nodes.flatMap((n) => mapCheck(n) ?? []);
 			},
 			description: async () => (await this.overview(SOURCE_READ_MS)).body,
 			comments: async () => {
@@ -896,7 +896,7 @@ export class Session {
 				? {
 						failed: {
 							error: status.error ?? "The agent failed",
-							since: status.since,
+							at: status.errorAt ?? status.since,
 						},
 					}
 				: {}),

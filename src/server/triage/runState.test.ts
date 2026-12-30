@@ -106,8 +106,10 @@ describe("runState", () => {
 
 	it("an agent that failed since the question waits ends the run as failed, with its reason", () => {
 		const t = thread(asked(1));
-		const since = (ms: number) => new Date(Date.parse(AT) + ms).toISOString();
-		const failed = (ms: number) => ({ error: "No answer", since: since(ms) });
+		const failed = (ms: number) => ({
+			error: "No answer",
+			at: new Date(Date.parse(AT) + ms).toISOString(),
+		});
 		// Connected but asleep (an ignored wake-up), or gone (a crash).
 		for (const connected of [true, false]) {
 			for (const ms of [0, 5]) {

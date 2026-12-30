@@ -350,6 +350,33 @@ describe("a turn's limit and the wake-up", () => {
 	});
 });
 
+describe("when the agent failed (CAR-604)", () => {
+	it("a failure after a failure has its own time, and the status's since stays", async () => {
+		// It never gets as far as starting: each ask goes from error to error.
+		start(fakeAgent(true), () => AGENT, { mcp: () => null });
+		await runner.settled();
+		const first = await runner.status();
+		expect(first).toMatchObject({ state: "error" });
+		expect(first.errorAt).toBe(new Date(clock).toISOString());
+		await tick(5_000);
+		runner.asked("m2");
+		await runner.settled();
+		const again = await runner.status();
+		expect(again).toMatchObject({ state: "error", error: first.error });
+		expect(again.since).toBe(first.since);
+		expect(again.errorAt).toBe(new Date(clock).toISOString());
+		// Read again, nothing failed since.
+		await tick(5_000);
+		expect((await runner.status()).errorAt).toBe(again.errorAt);
+	});
+
+	it("no failure, no time", async () => {
+		start(fakeAgent(true), () => null);
+		await runner.settled();
+		expect(await runner.status()).not.toHaveProperty("errorAt");
+	});
+});
+
 describe("a chapters turn's limit counts from the agent's last call to a crb tool (CAR-536)", () => {
 	/** The limit (ms). Every time named below is counted from the hand-out. */
 	const MS = 1000;

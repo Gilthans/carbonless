@@ -58,7 +58,7 @@ const make = (pinned: string | null = null, on = store) =>
 			artifacts: async () => [],
 			fileSize: async (path) => (path === "a.ts" ? 10 : null),
 			lineCount: async () => 20,
-			checks: async () => ["build"],
+			checks: async () => [{ name: "build", status: "passing" as const }],
 			description: async () => "Adds a thing.",
 			comments: async () => [],
 			...context,
@@ -987,6 +987,22 @@ describe("ReviewTriage.forAgent", () => {
 				added: true,
 			},
 		]);
+	});
+
+	it("the head's checks, by name and state; ones that couldn't be read are never none", async () => {
+		const got = await triage.forAgent();
+		expect(got.checks).toEqual([{ name: "build", status: "passing" }]);
+		expect(got).not.toHaveProperty("checksError");
+		context = {
+			checks: async () => {
+				throw new Error("gh: rate limited");
+			},
+		};
+		const failed = await triage.forAgent();
+		expect(failed).not.toHaveProperty("checks");
+		expect(failed.checksError).toMatch(/rate limited/);
+		context = { checks: async () => [] };
+		expect((await triage.forAgent()).checks).toEqual([]);
 	});
 
 	it("on another head, the head now and the older push's analysis", async () => {

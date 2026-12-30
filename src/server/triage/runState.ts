@@ -15,8 +15,8 @@ export interface RunFacts {
 	connected: boolean;
 	/** The thread an agent's turn is answering now. */
 	answering?: string;
-	/** The agent is down or gave up, since when (ISO) and why. */
-	failed?: { error: string; since: string };
+	/** The agent is down or gave up: why, and when it last did (ISO). */
+	failed?: { error: string; at: string };
 }
 
 /** Why a turn failed, when the agent gave no reason. */
@@ -30,7 +30,7 @@ export function runState(
 	/** The thread an agent's turn is answering now. */
 	answering: string | undefined,
 	/** RunFacts.failed. */
-	failed?: { error: string; since: string },
+	failed?: { error: string; at: string },
 ): TriageRun | null {
 	if (!request) return null;
 	// The conversation or its question gone: nothing will ever answer it. It
@@ -47,7 +47,7 @@ export function runState(
 	// It crashed, or ignored its wake-ups, with the question waiting: nobody
 	// takes it until the reviewer asks again. A failure from before the
 	// question says nothing of it: the agent is about to be told.
-	if (failed && !(failed.since < question.at)) {
+	if (failed && !(failed.at < question.at)) {
 		return { state: "failed", error: failed.error };
 	}
 	return { state: connected ? "running" : "waiting" };

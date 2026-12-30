@@ -81,6 +81,14 @@ describe("the triage guide (CAR-604)", () => {
 		expect(section(guide, "Asks")).toContain(`At most ${TRIAGE_LIMITS.asks}`);
 	});
 
+	it("says what to send for a value the reviewer turned down: theirs, as one with no reason is refused", async () => {
+		const earlier = section(
+			(await triageGuide()).guide,
+			"When there is an earlier analysis",
+		);
+		expect(earlier).toMatch(/dismissed.*send the reviewer's value/);
+	});
+
 	it("both are short enough to be read whole", async () => {
 		expect(words((await triageGuide()).guide)).toBeLessThanOrEqual(1200);
 		expect(words((await prepareGuide()).guide)).toBeLessThanOrEqual(300);

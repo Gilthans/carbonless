@@ -8,8 +8,12 @@
 import { cleanDefinition, quoted } from "../../shared/text.js";
 import type { Source } from "../../shared/triage.js";
 import { sourceProblem } from "../../shared/triageLimits.js";
-import type { FileSummary } from "../../shared/types.js";
+import type { FileSummary, PrOverview } from "../../shared/types.js";
 import { oneError } from "../oneError.js";
+import { shownCheck, shownText } from "./shown.js";
+
+/** A CI check of the head: its name and state, as the page has them. */
+export type HeadCheck = Pick<PrOverview["checks"][number], "name" | "status">;
 
 /** The review at one head, as the sources are looked up in it (Session). */
 export interface SourceContext {
@@ -26,8 +30,8 @@ export interface SourceContext {
 	fileSize(path: string): Promise<number | null>;
 	/** Lines of that file; null for a binary one. */
 	lineCount(path: string): Promise<number | null>;
-	/** The names of the head's CI checks. */
-	checks(): Promise<readonly string[]>;
+	/** The head's CI checks. */
+	checks(): Promise<readonly HeadCheck[]>;
 	/** The PR's description, its Markdown. */
 	description(): Promise<string>;
 	/** Every comment others can see, with each id it goes by. */
@@ -89,12 +93,13 @@ async function problemOf(
 	if ("artifact" in source) return artifactProblem(source, ctx);
 	if ("file" in source) return fileProblem(source, ctx);
 	if ("check" in source) {
-		return (await ctx.checks()).includes(source.check)
-			? null
-			: `no check ${quoted(source.check)} on the head`;
+		return checkProblem(source.check, await ctx.checks());
 	}
 	if ("description" in source) {
-		return folded(await ctx.description()).includes(folded(source.description))
+		const body = await ctx.description();
+		const quote = folded(source.description);
+		// As its author wrote it, or as crb showed it to the agent.
+		return [body, shownText(body)].some((b) => folded(b).includes(quote))
 			? null
 			: `the quote ${quoted(source.description)} isn't in the PR's description`;
 	}
@@ -111,6 +116,25 @@ async function problemOf(
 	return found
 		? null
 		: `the link ${quoted(link)} is in neither the PR's description nor a comment`;
+}
+
+/** How many of the head's checks a refusal names. */
+const CHECKS_NAMED = 20;
+
+function checkProblem(
+	name: string,
+	checks: readonly HeadCheck[],
+): string | null {
+	if (checks.some((c) => c.name === name || shownCheck(c.name) === name)) {
+		return null;
+	}
+	const names = [...new Set(checks.map((c) => shownCheck(c.name)))];
+	if (names.length === 0) {
+		return `no check ${quoted(name)}: the head has no checks`;
+	}
+	const some = names.slice(0, CHECKS_NAMED).map((n) => JSON.stringify(n));
+	const more = names.length - some.length;
+	return `no check ${quoted(name)} on the head: it has ${some.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
 async function artifactProblem(
@@ -168,8 +192,11 @@ async function fileProblem(
 		: null;
 }
 
-/** A text as a quote is compared: cleaned as the quote is, its white space folded. */
-const folded = (text: string) => cleanDefinition(text).replace(/\s+/g, " ");
+/** A text as a quote is compared: cleaned as the quote is (and of the Arabic letter mark, which `triage` shows none of), its white space folded. */
+const folded = (text: string) =>
+	cleanDefinition(text)
+		.replace(/\u061c/g, "")
+		.replace(/\s+/g, " ");
 
 /**
  * An address in Markdown or HTML: up to white space, a quote or bracket of

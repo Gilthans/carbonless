@@ -2318,8 +2318,8 @@ first of each id is kept.
 **The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
 `triage`, `set_triage` and `prepare_guide`. None marks a line or reaches
 GitHub, and each takes a strict object, as the chapters tools do. `triage`
-answers the review's head, its size, what is stored with the reviewer's edits
-and what they dismissed, and the dimensions to score
+answers the review's head, its size and CI checks, what is stored with the
+reviewer's edits and what they dismissed, and the dimensions to score
 (`src/server/triage/defaults.ts`). `set_triage` answers what it checked; one
 that stored nothing is an error that says so, a dry run is not. Every text in
 an answer is cleaned again of control, direction and zero-width characters,

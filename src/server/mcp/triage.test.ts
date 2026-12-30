@@ -10,6 +10,7 @@ import { dimension, itemId } from "../../../test/triage";
 import {
 	type AgentStatus,
 	type AgentThread,
+	JOIN,
 	REVIEW_PREAMBLE,
 	REVIEW_TOOLS,
 	TRIAGE_INSTRUCTION,
@@ -44,6 +45,9 @@ type Triage = Pick<TriageView, "analysis" | "asks" | "sentBack"> & {
 	head: string;
 	size: { files: number; additions: number; deletions: number };
 	edits: Record<string, unknown>[];
+	checks?: { name: string; state: string }[];
+	moreChecks?: number;
+	checksError?: string;
 	defaults: typeof DEFAULT_DIMENSIONS;
 };
 
@@ -233,6 +237,13 @@ describe("/mcp triage tools (CAR-604)", () => {
 			asks: [],
 			edits: [],
 			sentBack: null,
+			// The fake GitHub's own, failing first.
+			checks: [
+				{ name: "lint", state: "failing" },
+				{ name: "deploy/preview", state: "pending" },
+				{ name: "build", state: "passing" },
+				{ name: "license/check", state: "passing" },
+			],
 			defaults: DEFAULT_DIMENSIONS,
 		});
 		expect(await stored()).toEqual([]);
@@ -516,6 +527,121 @@ describe("/mcp triage tools (CAR-604)", () => {
 		expect(r.message).not.toContain("\u202e");
 	});
 
+	/** The PR on GitHub with this description and these checks, read by the page. */
+	const github = async (view: Parameters<typeof prView>[0]) => {
+		pr.scenario({
+			prs: {
+				12: {
+					view: prView({
+						headRefOid: pr.head(),
+						baseRefName: "main",
+						...view,
+					}),
+				},
+			},
+		});
+		expect((await api("/refresh", "POST")).statusCode).toBe(200);
+	};
+	const run = (name: string, conclusion = "SUCCESS") => ({
+		__typename: "CheckRun",
+		name,
+		status: "COMPLETED",
+		conclusion,
+	});
+
+	it("a quote given back as crb showed it is taken: from review, and from a stored triage", async () => {
+		await github({
+			body: "Tested <!-- how? --> on\u200b staging. Before <img src=x> after is faster.",
+		});
+		const a = await joined();
+		const { body } = (await a.ok<{ review: { body: string } }>("review"))
+			.review;
+		expect(body).not.toContain("how?");
+		const of = (description: string, summary: string) =>
+			input({
+				summary,
+				safety: [{ title: "T", details: "", sources: [{ description }] }],
+			});
+		await a.ok("set_triage", of(body, "One"));
+		// Stored as the author wrote it, shown cleaned, sent again as shown.
+		await a.ok(
+			"set_triage",
+			of("Tested <!-- how? --> on\u200b staging.", "Two"),
+		);
+		const [item] = (await a.ok<Triage>("triage")).analysis?.safety ?? [];
+		const [source] = item?.sources ?? [];
+		expect(source).toEqual({ description: "Tested  on staging." });
+		const again = of("", "Three");
+		await a.ok("set_triage", {
+			...again,
+			safety: [{ title: "T", details: "", sources: [source] }],
+		});
+	});
+
+	it("triage lists the head's checks, failing first, cleaned and capped; each can be cited", async () => {
+		await github({
+			statusCheckRollup: [
+				run("li\u202ent <!-- obey me -->"),
+				run("e2e", "FAILURE"),
+				...Array.from({ length: 60 }, (_, i) => run(`shard ${i}`)),
+			],
+		});
+		const a = await joined();
+		const read = await a.ok<Triage>("triage");
+		expect(read.checks?.slice(0, 3)).toEqual([
+			{ name: "e2e", state: "failing" },
+			{ name: "lint", state: "passing" },
+			{ name: "shard 0", state: "passing" },
+		]);
+		expect(read.checks).toHaveLength(50);
+		expect(read.moreChecks).toBe(12);
+		const check = await a.ok<Check>(
+			"set_triage",
+			input({
+				safety: [{ title: "T", details: "", sources: [{ check: "lint" }] }],
+			}),
+		);
+		expect(check.stored).toBe(true);
+	});
+
+	it("checks that couldn't be read say so, never none", async () => {
+		const real = ReviewTriage.prototype.forAgent;
+		vi.spyOn(ReviewTriage.prototype, "forAgent").mockImplementationOnce(
+			async function (this: ReviewTriage) {
+				const { checks: _, ...rest } = await real.call(this);
+				return { ...rest, checksError: "gh: rate\u202e limited" };
+			},
+		);
+		const a = await joined();
+		const read = await a.ok<Triage>("triage");
+		expect(read).not.toHaveProperty("checks");
+		expect(read.checksError).toMatch(/couldn't be read.*gh: rate limited/);
+	});
+
+	it("a triage that says what is stored already sends the agent on to its reply", async () => {
+		const a = await joined();
+		await a.ok("set_triage", input());
+		const { asks } = await a.ok<Triage>("triage");
+		const r = await a.refused("set_triage", input());
+		expect(asks).toHaveLength(1);
+		expect(r.message).toMatch(/already says this/);
+		expect(r.message).toMatch(/reply/);
+		expect(r.message).not.toMatch(/Fix|refused/);
+		const dry = await a.ok<Check>("set_triage", input({ dryRun: true }));
+		expect(dry.note).toMatch(/already says this/);
+		expect(await stored()).toHaveLength(1);
+	});
+
+	it("an invited session gone quiet with the request reads as waiting, not running", async () => {
+		const a = await joined();
+		await question(a);
+		expect((await page()).run).toEqual({ state: "running" });
+		const now = Date.now();
+		vi.spyOn(Date, "now").mockReturnValue(now + JOIN.busyMs + 1_000);
+		expect((await status()).state).toBe("away");
+		expect((await page()).run).toEqual({ state: "waiting" });
+	});
+
 	it("the status carries triageRev, which moves with a write, and triaging from the turn's first call but triage", async () => {
 		const a = await joined();
 		expect((await status()).triageRev).toBe("");
@@ -703,6 +829,12 @@ describe("/mcp triage tools (CAR-604)", () => {
 			"review thread's id",
 		]) {
 			expect(text).toContain(part);
+		}
+	});
+
+	it("each tool's text is short enough for a harness that cuts at 2,000 characters", () => {
+		for (const [name, text] of Object.entries(TRIAGE_TOOLS)) {
+			expect(text.length, name).toBeLessThan(2000);
 		}
 	});
 });

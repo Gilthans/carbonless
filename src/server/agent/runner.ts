@@ -481,6 +481,8 @@ export class AgentRunner {
 	readonly #now: () => number;
 	#state: AgentState = "off";
 	#since: number;
+	/** When it last failed (ms): each failure, also one after another, which keeps `#since`. */
+	#errorAt = 0;
 	#error: string | undefined;
 	/** A crash's or failed start's stderr (stderrForPage, in acp.ts), with state "error". */
 	#stderr: string | undefined;
@@ -635,6 +637,9 @@ export class AgentRunner {
 			since: new Date(this.#since).toISOString(),
 			...(hand ? { answering: hand } : {}),
 			...(error ? { error } : {}),
+			...(this.#state === "error" && !stopping
+				? { errorAt: new Date(this.#errorAt).toISOString() }
+				: {}),
 			...(this.#state === "error" && !stopping && this.#stderr
 				? { stderr: this.#stderr }
 				: {}),
@@ -1217,6 +1222,7 @@ export class AgentRunner {
 		extra: { error?: string; stderr?: string; elsewhere?: number } = {},
 	): void {
 		if (state !== this.#state) this.#since = this.#now();
+		if (state === "error") this.#errorAt = this.#now();
 		this.#state = state;
 		this.#error = extra.error;
 		this.#stderr = extra.stderr || undefined;

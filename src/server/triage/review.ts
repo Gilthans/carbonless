@@ -19,6 +19,7 @@ import type {
 } from "../../shared/triage.js";
 import { analysisProblem } from "../../shared/triageLimits.js";
 import { stampAfter } from "../agent/store.js";
+import { oneError } from "../oneError.js";
 import { type CrbEvent, newEvent, type TriageEvent } from "../review/events.js";
 import {
 	checkOn,
@@ -37,10 +38,19 @@ import {
 } from "./edits.js";
 import { foldTriage, type HandEdit, type TriageFold } from "./fold.js";
 import { type RunFacts, runState } from "./runState.js";
-import { checkSources, onceEach, type SourceContext } from "./sources.js";
+import {
+	checkSources,
+	type HeadCheck,
+	onceEach,
+	type SourceContext,
+} from "./sources.js";
 import type { TriageStore } from "./store.js";
 
-export type { SetTriageInput, TriageCheck } from "./check.js";
+export {
+	NOTHING_TO_CHANGE,
+	type SetTriageInput,
+	type TriageCheck,
+} from "./check.js";
 export { TriageRefusedError } from "./edits.js";
 
 /** A write on another head than the review's. */
@@ -93,6 +103,9 @@ export interface AgentTriage
 	size: PrSize;
 	/** What stands of the reviewer's, with the agent's values they dismissed. */
 	edits: HandEdit[];
+	/** The head's CI checks, as a source is looked up in them. Absent when they couldn't be read: why is in `checksError`. */
+	checks?: readonly HeadCheck[];
+	checksError?: string;
 }
 
 /** Reads again at most this often while the ref moves under a read. */
@@ -146,13 +159,25 @@ export class ReviewTriage {
 
 	/** The triage as the agent works from it. Never writes. */
 	async forAgent(): Promise<AgentTriage> {
-		const fold = foldTriage(await this.source.store.events());
 		const at = this.#at();
+		const size = this.source.size();
+		const [events, checks] = await Promise.all([
+			this.source.store.events(),
+			this.source
+				.sources(at)
+				.checks()
+				.then(
+					(list) => ({ checks: list }),
+					(error: unknown) => ({ checksError: oneError(error) }),
+				),
+		]);
+		const fold = foldTriage(events);
 		return {
 			head: at.head,
-			size: this.source.size(),
+			size,
 			...this.#shown(fold, at),
 			edits: fold.handEdits(at.head, at.base),
+			...checks,
 		};
 	}
 

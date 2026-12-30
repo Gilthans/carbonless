@@ -2981,10 +2981,12 @@ describe("AgentHost with a session joined through MCP", () => {
 			since: new Date(0).toISOString(),
 			waiting: 0,
 			error: "exited with code 70",
+			errorAt: new Date(0).toISOString(),
 			stderr: "panic",
 		});
 		const s = await host.status();
 		expect(s.via).toBe("mcp");
+		expect(s.errorAt).toBeUndefined();
 		expect(s.error).toBeUndefined();
 		expect(s.stderr).toBeUndefined();
 	});

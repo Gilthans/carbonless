@@ -563,7 +563,7 @@ since view stays the place to read the code that changed.
 
 | Tool | Input | Answer |
 |---|---|---|
-| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, and the dimension defaults |
+| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
 | `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
@@ -578,7 +578,8 @@ head:
   `lines` key is refused anywhere in an event (no mark, below).
 - `{check: name}`: a CI check on the head.
 - `{description: quote}`: the quote appears in the PR description
-  (whitespace-normalised).
+  (whitespace-normalised), as written or as crb's tools show it (without
+  hidden HTML, images and zero-width characters).
 - `{comment: id}`: a comment on the PR.
 - `{link: url}`: an http(s) URL that appears in the description or a
   comment.
@@ -651,8 +652,9 @@ one.
   - The reason goes on one line.
 - **The reviewer's edits:** read them in `triage`. Keep an item's id when
   you keep the item. Where you still disagree with an edit, say why in one
-  line; don't repeat a suggestion the reviewer dismissed unless something
-  changed.
+  line. Don't repeat a suggestion the reviewer dismissed unless something
+  changed: send the reviewer's value instead, and leave out an item they
+  removed, as a different value with no reason is refused.
 - **Call `set_triage` with `dryRun` first,** fix what it refuses, then
   store.
 

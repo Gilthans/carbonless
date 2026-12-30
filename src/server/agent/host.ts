@@ -938,6 +938,7 @@ export class AgentHost {
 		const {
 			answering: _,
 			error: __,
+			errorAt: _____,
 			stderr: ____,
 			elsewhere: ___,
 			...rest

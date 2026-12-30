@@ -160,6 +160,9 @@ export function limitRefusal(problem: string): TriageCheck["refused"][number] {
 	return item && why ? { item, why } : { item: "analysis", why: problem };
 }
 
+/** The refusal of an analysis that says what the head's stored one does. */
+export const NOTHING_TO_CHANGE = "Nothing to change";
+
 /** The analysis's sources, by the item that has them. */
 export function sourcedItems({ value, safety, previousAsks }: Analysis) {
 	const of =
@@ -202,7 +205,7 @@ export function checkOn(
 	}
 	if (refused.length === 0 && needReason.length === 0) {
 		const why = changesNothing(analysis, minted, fold)
-			? "Nothing to change"
+			? NOTHING_TO_CHANGE
 			: writeProblem(event);
 		if (why) refused.push({ item: "analysis", why });
 	}
