@@ -174,6 +174,7 @@ import {
 } from "./linePicks";
 import { partMark } from "./partMark";
 import { type Marker, pieceMark } from "./pieceMark";
+import { whenNotPressed } from "./press";
 import {
 	cellsOf,
 	isHeaderLine,
@@ -5224,8 +5225,13 @@ function useLanding(
 		if (!landing || !drawn || !el || done.current === landing.seq) return;
 		done.current = landing.seq;
 		const section = el.closest("section");
+		// Never while the reviewer presses something: the page moving under a
+		// press loses its click (CAR-628). A row drawn anew meanwhile: its file.
 		const scrollTo = (target: Element, margin: number) =>
-			scrollUnderStack(el, target, margin);
+			whenNotPressed(() => {
+				if (target.isConnected) scrollUnderStack(el, target, margin);
+				else if (section?.isConnected) scrollUnderStack(el, section, -1);
+			});
 		const side = landing.side ?? "RIGHT";
 		const where = `${side === "LEFT" ? "Old line" : "Line"} ${landing.line}`;
 		// The row it is on, as this view numbers its rows: in the since view
@@ -5288,12 +5294,11 @@ function useLanding(
 									tip: "Outdated, or an unchanged line the diff doesn't show",
 								},
 			);
-			if (section) scrollTo(section, -1);
-			return;
+			return section ? scrollTo(section, -1) : undefined;
 		}
 		setHint(null);
 		// A few lines of context above it stay in view.
-		scrollTo(row, 60);
+		const cancelScroll = scrollTo(row, 60);
 		// The link's line (or range) is picked again, quietly: the address
 		// keeps naming it, the bar waits for a click (CAR-449). A moved
 		// line found on its row (earlierRow: the compared patch set's own
@@ -5325,6 +5330,7 @@ function useLanding(
 		};
 		const idle = whenIdle(start);
 		return () => {
+			cancelScroll();
 			idle();
 			window.clearTimeout(fade);
 			window.clearTimeout(end);

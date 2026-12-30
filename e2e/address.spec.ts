@@ -357,3 +357,44 @@ test("in the since view too: the address names the view, the file and old lines 
 	expect(params(page)).toMatchObject({ path: C });
 	expect(params(page).end).toBeUndefined();
 });
+
+test("a press under way as a reload lands isn't lost: the page moves to the file only after it (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(fixture);
+	const s = await startCrb();
+	// The file's lines are held, so the landing comes mid-press.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(/\/files\/\d+\/hunks/, async (route) => {
+		await held;
+		await route.continue();
+	});
+	await page.goto(reviewPage(s.url, "files", `path=${B}`));
+	const gear = page.getByRole("button", { name: "Settings", exact: true });
+	await expect(fileSection(page, B)).toBeVisible();
+	await gear.hover();
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+	await page.mouse.down();
+	release();
+	await expect(
+		fileSection(page, B).getByTestId("diff-line").first(),
+	).toBeAttached();
+	// Two frames: a landing that didn't wait has scrolled by now.
+	await page.evaluate(
+		() =>
+			new Promise((done) =>
+				requestAnimationFrame(() => requestAnimationFrame(done)),
+			),
+	);
+	await page.mouse.up();
+	await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+	// Then it lands.
+	await expect
+		.poll(() => page.evaluate(() => window.scrollY))
+		.toBeGreaterThan(0);
+});
