@@ -18,7 +18,7 @@ import { readObject, readRef } from "./catFile.js";
 import { GhError } from "./errors.js";
 import { fetchAuthEnv, forgetFetchToken } from "./fetchAuth.js";
 import type { PrMeta } from "./gh.js";
-import { GhStalledError, runGh } from "./gh.js";
+import { fetchPrMeta, GhStalledError, runGh } from "./gh.js";
 import type { GitResult } from "./git.js";
 import { GitError, inheritedEnv, runGit, runGitFull } from "./git.js";
 import { AFTER_TRANSFER_STALL_MS } from "./gitStderr.js";
@@ -840,7 +840,8 @@ const BASE_REFSPEC = /^\+refs\/heads\/(.+):refs\/remotes\/origin\/(.+)$/;
  * only when the ref was fetched after the head was made: a head that took
  * the base in (merged, or rebased onto it) since would else be diffed
  * against an older commit, the base's changes shown as the PR's and a base
- * change the PR undoes left out. baseCovers asks it.
+ * change the PR undoes left out. baseCovers asks it. It keeps each head's
+ * merge base too, so a base that takes the PR in later changes nothing.
  */
 class BaseLedger {
 	/** Counts the fetches begun: "a git that began after this moment". */
@@ -848,17 +849,14 @@ class BaseLedger {
 	/** When the fetch that last updated each base began (its clock). */
 	readonly #brought = new Map<string, number>();
 	/**
-	 * Bases whose last fetch no other fetch has run beside or after: every
-	 * commit in the clone was there before it, or came with it.
+	 * Bases whose last fetch no other PR fetch has run beside or after:
+	 * every commit in the clone was there before it, or came with it, but
+	 * what the commits listed here reach (asked by OID beside or since).
 	 */
-	readonly #fresh = new Set<string>();
-	readonly #running = new Set<{ bases: Set<string>; sure: Set<string> }>();
-	/**
-	 * The heads found covered, newest last (at most COVERED_HEADS), with the
-	 * base oid GitHub gave beside each (null: none given). They stay so: the
-	 * ref only gets newer.
-	 */
-	readonly #covered = new Map<string, string | null>();
+	readonly #fresh = new Map<string, Set<string>>();
+	readonly #running = new Set<FetchRun>();
+	/** The heads compared so far, newest last (at most COVERED_HEADS). */
+	readonly #settled = new Map<string, SettledHead>();
 
 	/** A fetch's git starts; call the answer once it has ended. */
 	begin(refspecs: string[]): (ok: boolean) => void {
@@ -869,19 +867,26 @@ class BaseLedger {
 			}),
 		);
 		const at = ++this.clock;
-		const run = { bases, sure: new Set(bases) };
-		// It may bring commits newer than any base fetched before it.
-		this.#fresh.clear();
+		const oids = refspecs.every((r) => OID.test(r)) ? refspecs : null;
+		const run: FetchRun = { bases, oids, sure: new Set(bases), later: [] };
+		// It may bring commits newer than any base fetched before it: those
+		// the commits asked for reach, or any.
+		if (oids) {
+			for (const [base, later] of this.#fresh) {
+				for (const oid of oids) later.add(oid);
+				if (later.size > LATER_COMMITS) this.#fresh.delete(base);
+			}
+		} else this.#fresh.clear();
 		for (const other of this.#running) {
-			for (const b of bases) if (!other.bases.has(b)) run.sure.delete(b);
-			for (const b of other.sure) if (!bases.has(b)) other.sure.delete(b);
+			beside(run, other);
+			beside(other, run);
 		}
 		this.#running.add(run);
 		return (ok) => {
 			this.#running.delete(run);
 			if (!ok) return;
 			for (const b of bases) this.#brought.set(b, at);
-			for (const b of run.sure) this.#fresh.add(b);
+			for (const b of run.sure) this.#fresh.set(b, new Set(run.later));
 		};
 	}
 
@@ -890,24 +895,66 @@ class BaseLedger {
 		return (this.#brought.get(base) ?? 0) > asked;
 	}
 
-	fresh(base: string): boolean {
-		return this.#fresh.has(base);
+	/** The commits fetched by OID since `base`'s last fetch; null: anything may have come since. */
+	fresh(base: string): string[] | null {
+		const later = this.#fresh.get(base);
+		return later ? [...later] : null;
 	}
 
-	covered(base: string, head: string): string | null | undefined {
-		return this.#covered.get(`${head} ${base}`);
+	settled(meta: PrMeta, head: string): SettledHead | undefined {
+		return this.#settled.get(settledKey(meta, head));
 	}
 
-	cover(base: string, head: string, baseOid: string | null): void {
-		const key = `${head} ${base}`;
-		this.#covered.delete(key);
-		this.#covered.set(key, baseOid);
-		if (this.#covered.size > COVERED_HEADS) {
-			const oldest = this.#covered.keys().next().value;
-			if (oldest !== undefined) this.#covered.delete(oldest);
+	settle(meta: PrMeta, head: string, found: SettledHead): void {
+		const key = settledKey(meta, head);
+		this.#settled.delete(key);
+		this.#settled.set(key, found);
+		if (this.#settled.size > COVERED_HEADS) {
+			const oldest = this.#settled.keys().next().value;
+			if (oldest !== undefined) this.#settled.delete(oldest);
 		}
 	}
 }
+
+/** A fetch under way, as BaseLedger follows it. */
+interface FetchRun {
+	bases: Set<string>;
+	/** The commits it asks for by OID, when that is all it does. */
+	oids: string[] | null;
+	/** Its bases that no other PR fetch ran beside without bringing them. */
+	sure: Set<string>;
+	/** Commits asked for by OID beside it. */
+	later: string[];
+}
+
+/** Notes on `run` that `other` runs beside it. */
+function beside(run: FetchRun, other: FetchRun): void {
+	if (other.oids) run.later.push(...other.oids);
+	else for (const b of run.sure) if (!other.bases.has(b)) run.sure.delete(b);
+}
+
+/** A head's comparison, once known. */
+interface SettledHead {
+	mergeBase: string;
+	/** The base oid GitHub gave with this head; null when it was another's. */
+	baseOid: string | null;
+	/** Taken from the base branch's ref, which then covers the head (baseCovers). */
+	ref: boolean;
+	/**
+	 * It stands on GitHub saying the PR is open alone: GitHub marks a PR
+	 * merged a moment after the branch has it. Read anew once it isn't open.
+	 */
+	whileOpen: boolean;
+}
+
+/** From GitHub's frozen base. */
+const FROZEN = { ref: false, whileOpen: false };
+
+const settledKey = (meta: PrMeta, head: string) =>
+	`${head} ${meta.number} ${meta.baseBranch}`;
+
+/** More commits fetched by OID than this since a base's fetch: not followed. */
+const LATER_COMMITS = 200;
 
 const COVERED_HEADS = 1024;
 
@@ -1106,7 +1153,7 @@ async function defaultBranch(path: string): Promise<string | null> {
  * starts the next at once, beside it, under the same repo lock hold.
  * A `prefetched` fetch against the same base stands in for it when it
  * brought the head. Either is fetched again when the base it brought may
- * be older than the head (baseCovers, CAR-646).
+ * be older than the head (openMergeBase, CAR-646).
  */
 export async function fetchPr(
 	path: string,
@@ -1122,6 +1169,8 @@ export async function fetchPr(
 		prefetched?: Prefetch;
 		/** The PR's review in this clone, if any: its patch sets negotiate. */
 		review?: string | null;
+		/** Reads the PR from GitHub again (openMergeBase). */
+		reread?: () => Promise<PrMeta>;
 	} = {},
 ): Promise<{ baseTip: string; head: string; mergeBase: string }> {
 	const { asOf, signal, pinned, prefetched, review } = options;
@@ -1178,32 +1227,61 @@ export async function fetchPr(
 					: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
 		);
 	}
-	// The fetch that served this may have begun before the head was made,
-	// the head having come another way (by OID, or in a fetch beside it):
-	// then its base is fetched again. As of a cutoff the base is of then.
-	if (!asOf) {
-		const want = { base, head, baseOid: baseOidFor(meta, head) };
-		while (!(await baseCovers(path, want, asked, signal))) await refs(false);
-		baseLedger(path).cover(base, head, want.baseOid);
+	noteHead(path, meta.number, head);
+	if (!asOf && meta.state === "OPEN") {
+		return {
+			head,
+			...(await openMergeBase(path, meta, head, {
+				asked,
+				signal,
+				review,
+				reread: options.reread ?? (() => fetchPrMeta(meta, { signal })),
+			})),
+		};
 	}
 	const frozen =
-		!asOf && meta.state !== "OPEN" && meta.baseOid
-			? await frozenBase(path, meta.baseOid, signal)
-			: null;
+		!asOf && meta.baseOid ? await frozenBase(path, meta.baseOid, signal) : null;
 	const baseTip =
 		frozen ??
 		(asOf ? await baseTipAt(path, baseRef, asOf) : await refTip(path, baseRef));
-	const mergeBase = (
-		await runGit(path, ["merge-base", baseTip, head], {
-			allowFailure: true,
-		})
-	).trim();
-	if (!mergeBase) {
-		throw new GhError(`PR head ${head} shares no history with ${base}`);
-	}
-	noteHead(path, meta.number, head);
+	const mergeBase = await mergeBaseOf(path, baseTip, head, signal);
+	if (!mergeBase) throw new NoSharedHistoryError(head, base);
+	if (frozen) settle(path, meta, head, mergeBase, FROZEN);
 	return { baseTip, head, mergeBase };
 }
+
+/** The merge base of two commits; null when they share no history. */
+const mergeBaseOf = async (
+	path: string,
+	tip: string,
+	head: string,
+	signal?: AbortSignal,
+): Promise<string | null> =>
+	(
+		await runGit(path, ["merge-base", tip, head], {
+			allowFailure: true,
+			signal,
+		})
+	).trim() || null;
+
+class NoSharedHistoryError extends GhError {
+	constructor(head: string, base: string) {
+		super(`PR head ${head} shares no history with ${base}`);
+	}
+}
+
+const settle = (
+	path: string,
+	meta: PrMeta,
+	head: string,
+	mergeBase: string,
+	from: Pick<SettledHead, "ref" | "whileOpen">,
+) =>
+	baseLedger(path).settle(meta, head, {
+		mergeBase,
+		baseOid: baseOidFor(meta, head),
+		...from,
+	});
 
 /**
  * Whether `oid` is a commit in the clone, through its shared cat-file: no
@@ -1235,42 +1313,72 @@ const baseOidFor = (meta: PrMeta, head: string): string | null =>
  *   caller already knew `head`: the commit, so the base in it, was made by
  *   then;
  * - the clone's fetches: `head` was there before the last base fetch, or
- *   came with it;
+ *   came with it (a commit fetched by OID since brings only what it reaches);
  * - GitHub's fact: the ref holds `baseOid`, its base as of the push of
  *   `head` (PrMeta.baseOid).
- * The answer is kept per head. `baseOid` moving under a head already
- * covered (the base took some of its commits in) asks again. Only that
- * case, and a head fetched beside or after the base by another fetch, cost
- * a git process (an ancestry check).
+ * A head found covered stays so: the ref only gets newer. `baseOid` moving
+ * under it (the base took some of its commits in) asks again. That case,
+ * and a head that may have come after the base, cost a git process.
  */
 async function baseCovers(
 	path: string,
-	want: { base: string; head: string; baseOid: string | null },
+	meta: PrMeta,
+	head: string,
 	asked: number,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	const { base, head, baseOid } = want;
+	const base = meta.baseBranch;
+	const baseOid = baseOidFor(meta, head);
 	const ledger = baseLedger(path);
 	if (ledger.since(base, asked)) return true;
-	const known = ledger.covered(base, head);
-	if (known !== undefined && (baseOid === null || known === baseOid)) {
-		return true;
+	const before = ledger.settled(meta, head);
+	const known = before?.ref ? before : undefined;
+	if (known && (baseOid === null || known.baseOid === baseOid)) return true;
+	if (!known) {
+		const later = ledger.fresh(base);
+		if (later?.length === 0) return true;
+		if (
+			later &&
+			!(await reachable(path, head, later, signal)) &&
+			// No other fetch since the list was read.
+			ledger.fresh(base)?.length === later.length
+		) {
+			return true;
+		}
 	}
-	if (
-		known === undefined &&
-		(baseOid === null || (await hasCommit(path, baseOid, signal))) &&
-		ledger.fresh(base)
-	) {
-		return true;
-	}
-	if (baseOid === null || !(await hasCommit(path, baseOid, signal))) {
-		return false;
-	}
-	const ref = `refs/remotes/origin/${base}`;
-	const tip = await refTip(path, ref).catch(() => null);
-	if (tip === null) return false;
-	if (tip === baseOid) return true;
-	return runGit(path, ["merge-base", "--is-ancestor", baseOid, tip], {
+	if (baseOid === null) return false;
+	const tip = await refTip(path, `refs/remotes/origin/${base}`).catch(
+		() => null,
+	);
+	return tip !== null && holds(path, tip, baseOid, signal);
+}
+
+/** Whether `commit` is among what `from` reach (those the clone lacks reach nothing); true when git can't say. */
+const reachable = async (
+	path: string,
+	commit: string,
+	from: string[],
+	signal?: AbortSignal,
+): Promise<boolean> =>
+	runGit(
+		path,
+		["rev-list", "--ignore-missing", "--max-count=1", commit, "--not", ...from],
+		{ signal },
+	).then(
+		(out) => out.trim() !== commit,
+		() => true,
+	);
+
+/** Whether `tip`'s history holds `commit`; false when the clone lacks it. */
+async function holds(
+	path: string,
+	tip: string,
+	commit: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	if (tip === commit) return true;
+	if (!(await hasCommit(path, commit, signal))) return false;
+	return runGit(path, ["merge-base", "--is-ancestor", commit, tip], {
 		signal,
 	}).then(
 		() => true,
@@ -1285,39 +1393,38 @@ export class MissingCommitError extends GhError {
 	}
 }
 
+/** What reading a head's merge base needs (openMergeBase, headMergeBase). */
+interface HeadBaseOptions {
+	signal?: AbortSignal;
+	/** The PR's review: its patch sets negotiate the fetches. */
+	review?: string | null;
+	/** Reads the PR from GitHub again. */
+	reread: () => Promise<PrMeta>;
+}
+
 /**
  * Brings `head` into the clone, and the PR's base branch to a tip no older
- * than it (baseCovers), so that merge-base(origin/<base>, head) is right.
- * Nothing runs when both are so already. Else the PR's refs are fetched
- * (fetchPrRefs: joining the one under way, once more if that one began too
- * early), and a commit they don't bring (a force-push dropped it) by OID.
- * Rejects when either can't be had: the caller has no comparison to show,
- * never one against an old base (CAR-646).
+ * than it (baseCovers). Nothing runs when both are so already. Else the
+ * PR's refs are fetched (fetchPrRefs: joining the one under way, once more
+ * if that one began too early), and a commit they don't bring (a force-push
+ * dropped it) by OID. Rejects when either can't be had.
  */
-export async function ensureHeadBase(
+async function coverHead(
 	path: string,
 	meta: PrMeta,
 	head: string,
-	options: { signal?: AbortSignal; review?: string | null } = {},
+	asked: number,
+	{ signal, review }: Omit<HeadBaseOptions, "reread">,
 ): Promise<void> {
-	const { signal, review } = options;
-	const asked = baseLedger(path).clock;
 	const base = meta.baseBranch;
-	if (!OID.test(head)) throw new GhError(`Not a commit id: ${head}`);
-	if (base.includes(":") || !(await refFormatOk(path, base))) {
-		throw new GhError(`gh returned an invalid base branch name: ${base}`);
-	}
-	const want = { base, head, baseOid: baseOidFor(meta, head) };
 	const covered = async () =>
 		(await hasCommit(path, head, signal)) &&
-		(await baseCovers(path, want, asked, signal));
+		(await baseCovers(path, meta, head, asked, signal));
 	let join = true;
 	while (!(await covered())) {
 		if (baseLedger(path).since(base, asked)) {
 			// The base is new enough; the PR's refs don't hold the commit.
-			if (await ensureCommit(path, head, signal)) break;
-			if (signal?.aborted) throw new GitError("git was stopped");
-			throw new MissingCommitError(head);
+			return needCommit(path, head, signal);
 		}
 		await fetchPrRefs(path, base, meta.number, {
 			signal,
@@ -1326,7 +1433,185 @@ export async function ensureHeadBase(
 		});
 		join = false;
 	}
-	baseLedger(path).cover(base, head, want.baseOid);
+}
+
+/** ensureCommit, rejecting when the commit can't be had. */
+async function needCommit(
+	path: string,
+	oid: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (await ensureCommit(path, oid, signal)) return;
+	if (signal?.aborted) throw new GitError("git was stopped");
+	throw new MissingCommitError(oid);
+}
+
+/**
+ * The merge base of `head` and the base branch of a PR GitHub last said is
+ * open (`meta`), the branch no older than the head (coverHead) and without
+ * the PR itself: a merge landing after `meta` was read puts the head in the
+ * branch, and the diff would be empty (CAR-646).
+ *
+ * GitHub's `baseRefOid` is the branch as of the PR's last push it told of,
+ * so never holds the landing, and the ref is never older than the head's
+ * base: where both give one merge base, it is right, whatever happened
+ * since. Only where they differ is GitHub asked again, after the ref was
+ * read: still open, the ref's stands (the head took in a newer base than
+ * `meta` knew, or the base took some of its commits in); else GitHub's
+ * frozen base does (frozenMergeBase).
+ */
+async function openMergeBase(
+	path: string,
+	meta: PrMeta,
+	head: string,
+	options: HeadBaseOptions & { asked: number },
+): Promise<{ baseTip: string; mergeBase: string }> {
+	const { signal, reread } = options;
+	let now = meta;
+	let asked = options.asked;
+	let refetched = false;
+	for (;;) {
+		await coverHead(path, now, head, asked, options);
+		const baseTip = await refTip(path, `refs/remotes/origin/${now.baseBranch}`);
+		const known = now.baseOid;
+		if (known && known !== baseTip) await ensureCommit(path, known, signal);
+		const [mergeBase, before] = await Promise.all([
+			mergeBaseOf(path, baseTip, head, signal),
+			known && known !== baseTip
+				? mergeBaseOf(path, known, head, signal)
+				: null,
+		]);
+		if (signal?.aborted) throw new GitError("git was stopped");
+		const done = () => {
+			if (!mergeBase) throw new NoSharedHistoryError(head, now.baseBranch);
+			settle(path, now, head, mergeBase, {
+				ref: true,
+				whileOpen: known !== baseTip && mergeBase !== before,
+			});
+			return { baseTip, mergeBase };
+		};
+		if (mergeBase !== null && mergeBase === before) return done();
+		// The ref is the very base GitHub named beside an open PR.
+		if (known === baseTip) return done();
+		// GitHub always names a base; without one only a head the base holds
+		// is in doubt.
+		if (!known && mergeBase !== head) return done();
+		const branch = now.baseBranch;
+		const read = baseLedger(path).clock;
+		now = await reread();
+		if (now.state !== "OPEN") {
+			return frozenMergeBase(path, now, head, signal);
+		}
+		await checkBranch(path, now.baseBranch);
+		if (now.baseBranch === branch) {
+			const named = now.baseOid;
+			if (named) await ensureCommit(path, named, signal);
+			if (
+				refetched ||
+				!named ||
+				named === baseTip ||
+				!(await holds(path, named, baseTip, signal))
+			) {
+				return done();
+			}
+			// The base GitHub names has moved on from the ref: fetched once.
+			// One the ref left behind, or a force-push dropped, stands.
+			await fetchPrRefs(path, branch, now.number, {
+				signal,
+				tips: prTips(path, now.number, options.review),
+			});
+			refetched = true;
+		} else {
+			asked = read;
+			refetched = false;
+		}
+	}
+}
+
+/** Throws unless `base` can be a branch's name: it goes into a refspec. */
+async function checkBranch(path: string, base: string): Promise<void> {
+	if (base.includes(":") || !(await refFormatOk(path, base))) {
+		throw new GhError(`gh returned an invalid base branch name: ${base}`);
+	}
+}
+
+/**
+ * The merge base of `head` and GitHub's base of a merged or closed PR
+ * (`baseRefOid`: the branch as of its last push, kept since), which an
+ * earlier head's base is part of too. Never the branch itself: it may hold
+ * the PR. Rejects when GitHub's base can't be had.
+ */
+async function frozenMergeBase(
+	path: string,
+	meta: PrMeta,
+	head: string,
+	signal?: AbortSignal,
+): Promise<{ baseTip: string; mergeBase: string }> {
+	await needCommit(path, head, signal);
+	const baseTip = meta.baseOid
+		? await frozenBase(path, meta.baseOid, signal)
+		: null;
+	if (signal?.aborted) throw new GitError("git was stopped");
+	if (!baseTip) {
+		throw new GhError(
+			`This PR is ${meta.state.toLowerCase()}, and the base it was compared with can't be fetched from GitHub`,
+		);
+	}
+	const mergeBase = await mergeBaseOf(path, baseTip, head, signal);
+	if (!mergeBase) throw new NoSharedHistoryError(head, meta.baseBranch);
+	settle(path, meta, head, mergeBase, FROZEN);
+	return { baseTip, mergeBase };
+}
+
+/**
+ * The merge base `head` (any commit of the PR) is compared from, as GitHub
+ * takes it: with the base branch while the PR is open (openMergeBase), with
+ * GitHub's frozen base once it is merged or closed. `meta` is GitHub's last
+ * answer, however old. A head compared before costs nothing until GitHub
+ * names another base for it. Rejects, never answers from a base that may be
+ * older than the head or hold the PR (CAR-646).
+ */
+export async function headMergeBase(
+	path: string,
+	meta: PrMeta,
+	head: string,
+	options: HeadBaseOptions & {
+		/** As of this cutoff: the base branch as it stood then. */
+		asOf?: string;
+	},
+): Promise<string> {
+	const { signal, asOf } = options;
+	const asked = baseLedger(path).clock;
+	if (!OID.test(head)) throw new GhError(`Not a commit id: ${head}`);
+	await checkBranch(path, meta.baseBranch);
+	if (asOf) {
+		await needCommit(path, head, signal);
+		const ref = `refs/remotes/origin/${meta.baseBranch}`;
+		const tip = await baseTipAt(path, ref, asOf);
+		const base = await mergeBaseOf(path, tip, head, signal);
+		if (!base) throw new NoSharedHistoryError(head, meta.baseBranch);
+		return base;
+	}
+	const before = baseLedger(path).settled(meta, head);
+	const baseOid = baseOidFor(meta, head);
+	if (
+		before &&
+		(baseOid === null || before.baseOid === baseOid) &&
+		!(before.whileOpen && meta.state !== "OPEN")
+	) {
+		return before.mergeBase;
+	}
+	let now = meta;
+	// A closed PR may be open again, this head pushed since.
+	if (now.state === "CLOSED" && head !== now.headOid) {
+		now = await options.reread();
+		await checkBranch(path, now.baseBranch);
+	}
+	const { mergeBase } =
+		now.state === "OPEN"
+			? await openMergeBase(path, now, head, { ...options, asked })
+			: await frozenMergeBase(path, now, head, signal);
+	return mergeBase;
 }
 
 /**

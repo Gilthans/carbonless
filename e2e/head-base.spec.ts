@@ -39,6 +39,16 @@ const git = (cwd: string, args: string[], input?: string) =>
 		...(input === undefined ? {} : { input }),
 	}).trim();
 
+/** The test's PR, with GitHub's base for it (its `baseRefOid`). */
+async function openedPr(pr: () => Promise<Pr>): Promise<Pr> {
+	const p = await pr();
+	p.editScenario((s) => {
+		const view = s.prs?.[p.number]?.view as Record<string, unknown>;
+		view.baseRefOid = p.mergeBase;
+	});
+	return p;
+}
+
 /**
  * main changes line 20 and adds base.txt; the PR (line 2, new.txt) merges
  * it in, puts line 20 back and changes line 11. GitHub names them; its
@@ -138,7 +148,7 @@ test("a link to a head that merged a moved base in: loading while GitHub is aske
 	pr,
 	startCrb,
 }, info) => {
-	const p = await pr();
+	const p = await openedPr(pr);
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const fetches = fetchesOf(s, p, info);
@@ -149,7 +159,21 @@ test("a link to a head that merged a moved base in: loading while GitHub is aske
 	await expectLoadingThen({
 		loading: page.getByTestId("files-loading"),
 		empty: [progress(page), page.getByRole("alert")],
-		release: fetches.answer,
+		// GitHub's base for this head isn't known until its answer: the
+		// fetch alone shows nothing yet.
+		release: async () => {
+			const asked = () =>
+				p
+					.ghLog()
+					.split("\n")
+					.filter((l) => /\bpr view\b/.test(l)).length;
+			const before = asked();
+			fetches.answer();
+			await expect.poll(asked).toBeGreaterThan(before);
+			await expect(page.getByTestId("files-loading")).toBeVisible();
+			await expect(a).toHaveCount(0);
+			release(p.scenarioPath, "prView");
+		},
 		result: a,
 	});
 	// The base's own file isn't the PR's.
@@ -173,8 +197,7 @@ test("a link to a head that merged a moved base in: loading while GitHub is aske
 	});
 	await expect(unmark).toBeVisible();
 	await expect.poll(() => patchsets(page, s.url)).toEqual([[head, base]]);
-	// GitHub's own news of the head, late, moves nothing.
-	release(p.scenarioPath, "prView");
+	// GitHub's own news of the head moves nothing.
 	await page.reload();
 	await expect(unmark).toBeVisible();
 	expect(await patchsets(page, s.url)).toEqual([[head, base]]);
@@ -186,7 +209,7 @@ test("a link to a head whose base can't be fetched: the error, no diff; a reload
 	startCrb,
 	expectConsoleError,
 }, info) => {
-	const p = await pr();
+	const p = await openedPr(pr);
 	const s = await startCrb();
 	await openFiles(page, s.url);
 	const fetches = fetchesOf(s, p, info);
@@ -204,4 +227,46 @@ test("a link to a head whose base can't be fetched: the error, no diff; a reload
 	await page.reload();
 	await expect(fileSection(page, "a.txt")).toBeVisible();
 	await expect(fileSection(page, "base.txt")).toHaveCount(0);
+});
+
+test("a link to the head of a PR just merged with a merge commit: its diff, never an empty one; the same after a reload", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await openedPr(pr);
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const head = p.moveHead({
+		message: "one more",
+		files: { "late.txt": "late\n" },
+	});
+	// main holds the PR now; the review on the server doesn't know.
+	const merge = git(p.repo.path, [
+		"commit-tree",
+		`${head}^{tree}`,
+		"-p",
+		p.mergeBase,
+		"-p",
+		head,
+		"-m",
+		"Merge PR",
+	]);
+	git(p.repo.path, ["update-ref", "refs/heads/main", merge]);
+	p.editScenario((x) => {
+		Object.assign(x.prs?.[p.number]?.view as Record<string, unknown>, {
+			state: "MERGED",
+			mergedAt: "2026-12-01T10:00:00Z",
+			baseRefOid: p.mergeBase,
+		});
+	});
+	for (const go of [
+		() => page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`)),
+		() => page.reload(),
+	]) {
+		await go();
+		for (const path of ["a.txt", "late.txt", "new.txt"]) {
+			await expect(fileSection(page, path)).toBeVisible();
+		}
+	}
 });

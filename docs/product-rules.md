@@ -64,6 +64,9 @@ Opening a review fetches the PR's refs beside `gh pr view`, against the base
 it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
 (CAR-416), or when the base it brought may be older than the head (CAR-646).
+GitHub is asked for the PR a second time only when its `baseRefOid` and the
+fetched base branch give different merge bases: the base took in some of
+the PR's commits, or the PR landed meanwhile.
 A head opened by its commit (`?head=`) that the clone has, with a base no
 older than it, costs no fetch; else it waits for one that brings both, and
 fails with that fetch's error, never on a diff against an old base

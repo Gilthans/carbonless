@@ -463,7 +463,8 @@ describe("fetches of a clone", () => {
 		await held.waiting;
 		// Fast-forwarded: a commit the clone has already.
 		git(origin.path, "update-ref", "refs/heads/main", parent);
-		const after = fetchPr(clone, metaNow(1, head));
+		const now = metaNow(1, head);
+		const after = fetchPr(clone, now, { reread: async () => now });
 		await expect.poll(() => pendingPrAsks(clone)).toBe(2);
 		held.release();
 		await before;
@@ -1138,8 +1139,8 @@ describe("gh's login for fetches", () => {
 			);
 			const spawns = countSpawns();
 			try {
-				await fetchPr(clone, meta(1, head));
-				await fetchPr(clone, meta(1, head));
+				await fetchPr(clone, { ...meta(1, head), baseOid: head });
+				await fetchPr(clone, { ...meta(1, head), baseOid: head });
 			} finally {
 				spawns.stop();
 			}
@@ -1218,13 +1219,13 @@ describe("gh's login for fetches", () => {
 				env?.GIT_CONFIG_COUNT
 					? "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/acme/widget.git/'"
 					: null;
-			await fetchPr(clone, meta(1, head));
+			await fetchPr(clone, { ...meta(1, head), baseOid: head });
 			const runs = fetches();
 			expect(runs).toHaveLength(2);
 			expect(runs[0]?.env?.GIT_CONFIG_COUNT).toBe("1");
 			expect(runs[1]?.env?.GIT_CONFIG_COUNT).toBeUndefined();
 			calls.failFetch = null;
-			await fetchPr(clone, meta(1, head));
+			await fetchPr(clone, { ...meta(1, head), baseOid: head });
 			expect(tokenCalls()).toHaveLength(2);
 		} finally {
 			rmSync(clone, { recursive: true, force: true });

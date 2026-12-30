@@ -127,8 +127,8 @@ import { ChaptersStore } from "./chapters/store.js";
 import {
 	ensureClone,
 	ensureCommit,
-	ensureHeadBase,
 	fetchPr,
+	headMergeBase,
 	lsRemoteBranch,
 	MissingCommitError,
 	prefetchPr,
@@ -3047,28 +3047,44 @@ export class Session {
 	}
 
 	/**
-	 * `oid`'s merge base with the PR's base branch, for the page and the
-	 * agent alike. The commit and a base branch no older than it are fetched
-	 * first when the clone may lack either (ensureHeadBase): it throws when
-	 * they can't be had, never answers from an old base (CAR-646).
+	 * The merge base `oid` is compared from, for the page and the agent
+	 * alike (headMergeBase: what it lacks is fetched first, and GitHub is
+	 * asked again when the PR may have been merged since). Throws when it
+	 * can't be had, never answers from a wrong base (CAR-646). Asks for one
+	 * commit made together share one read.
 	 */
-	async #headBase(oid: string): Promise<string> {
+	#headBase(oid: string): Promise<string> {
 		checkOid(oid);
-		const signal = this.#stop.signal;
-		const meta = this.#meta;
-		await ensureHeadBase(this.repo, meta, oid, {
-			signal,
-			review: this.reviewId,
-		});
-		const base = (
-			await runGit(
-				this.repo,
-				["merge-base", `refs/remotes/origin/${meta.baseBranch}`, oid],
-				{ signal },
-			)
-		).trim();
-		checkOid(base);
-		return base;
+		let pending = this.#headBases.get(oid);
+		if (!pending) {
+			const { asOf } = this.options;
+			pending = headMergeBase(this.repo, this.#meta, oid, {
+				signal: this.#stop.signal,
+				review: this.reviewId,
+				reread: () => this.#rereadMeta(),
+				...(asOf ? { asOf } : {}),
+			})
+				.then((base) => {
+					// The agent may ask again (#agentHeadBase).
+					this.#unfetchable.delete(`the base of ${oid}`);
+					this.#unfetchable.delete(`commit ${oid}`);
+					return base;
+				})
+				.finally(() => this.#headBases.delete(oid));
+			this.#headBases.set(oid, pending);
+		}
+		return pending;
+	}
+
+	/** Merge bases being read, by head (#headBase). */
+	readonly #headBases = new Map<string, Promise<string>>();
+
+	/** GitHub's PR facts, asked now; kept when they moved (a head check under way goes on otherwise). */
+	async #rereadMeta(): Promise<PrMeta> {
+		const seq = ++this.#metaSeq;
+		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
+		if (headFacts(meta) !== headFacts(this.#meta)) this.#setMeta(seq, meta);
+		return meta;
 	}
 
 	/**
