@@ -6,8 +6,16 @@ import type { LineRanges } from "./lineRanges";
 /**
  * minus, meet and lineCount exist beside lineRanges' subtract and
  * intersect for their cost on a side of many thousand runs (CAR-536): a
- * side of 20,000 runs against four of 5,000 (test/cpu.ts: linear ~1x,
- * quadratic ~4x).
+ * side of 40,000 runs against eight of 5,000 (test/cpu.ts: the 8x check).
+ *
+ * It was 20,000 against four of 5,000 under a limit of 2, and CI failed
+ * it once at 2.001 (CAR-620): linear reads above 1x here (the larger
+ * side's arrays cost more per run), 1.11-1.24 over 20 runs on the loaded
+ * dev machine, against 4.80-4.89 with lineRanges' quadratic `subtract`
+ * put in for `minus`, so no limit had room on both sides. At 8x linear
+ * read 1.34-1.46 (12 runs) and that probe 11.1-13.0 (2 runs): the limit
+ * of 4 is 2.7x from each, where CI's failing read was 1.6x the dev
+ * machine's highest.
  */
 
 /** `n` one-line runs, three lines apart, from `from`. */
@@ -31,14 +39,14 @@ function work(n: number) {
 
 describe("chapterRows CPU (CAR-536)", () => {
 	it("minus, meet and lineCount scale linearly with the runs of a side", () => {
-		const whole = work(20_000);
-		const quarter = work(5_000);
+		const whole = work(40_000);
+		const eighth = work(5_000);
 		const { ratio } = bestCpuRatio(whole, () => {
-			for (let k = 0; k < 4; k++) quarter();
+			for (let k = 0; k < 8; k++) eighth();
 		});
 		console.info(
-			`minus, meet and lineCount over 20,000 runs: asserted ratio ${ratio.toFixed(2)}x against four runs of 5,000`,
+			`minus, meet and lineCount over 40,000 runs: asserted ratio ${ratio.toFixed(2)}x against eight runs of 5,000`,
 		);
-		expect(ratio).toBeLessThan(2);
+		expect(ratio).toBeLessThan(4);
 	});
 });
