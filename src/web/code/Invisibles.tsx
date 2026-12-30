@@ -1,12 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-	type CSSProperties,
-	type ReactNode,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-} from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo } from "react";
 import type { GlossaryMatch } from "../../shared/glossary";
 import { unreachable } from "../../shared/unreachable";
 import { highlightLine } from "../files/highlight";
@@ -17,7 +10,6 @@ import {
 	type Piece,
 	renderInvisibles,
 } from "./invisibleChars";
-import { keepSelection, noteSelection } from "./keepSelection";
 
 export const INVISIBLES_STORAGE_KEY = showInvisibles.key;
 
@@ -573,8 +565,7 @@ const NO_GLOSSARY: readonly GlossaryMatch[] = [];
  * invisibles inside a mark are tinted with it, a kept emoji selector or
  * joiner there escaped while they show), painted with the first render. The
  * line's text is in one `[data-code]` element holding only its characters
- * (codeSpan.ts reads columns from it). A selection in the line survives its
- * redraw (the highlighting arriving): keepSelection.ts.
+ * (codeSpan.ts reads columns from it).
  */
 export function CodeLine(props: {
 	text: string;
@@ -595,13 +586,6 @@ export function CodeLine(props: {
 	const { text, lang, newline = true } = props;
 	const setting = useShowInvisibles();
 	const show = props.showInvisibles ?? setting;
-	const code = useRef<HTMLSpanElement>(null);
-	// An update may replace the text nodes a selection's ends sit in: note
-	// the selection before the DOM changes, put it back after (CAR-591).
-	if (code.current) noteSelection();
-	useLayoutEffect(() => {
-		keepSelection();
-	});
 	useEffect(() => {
 		if (copyFixInstalled) return;
 		copyFixInstalled = true;
@@ -676,7 +660,7 @@ export function CodeLine(props: {
 		}
 	});
 	return (
-		<span ref={code} data-code="">
+		<span data-code="">
 			{props.words && words.length
 				? paintWords(leaves, props.words.tone)
 				: leaves.map((leaf) => leaf.node)}
