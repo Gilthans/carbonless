@@ -103,6 +103,14 @@ function Target(props: { address: CodeAddress; elsewhere: boolean }) {
 	);
 }
 
+/** A file link's target in this PR, for its tooltip. */
+export function FileTarget(props: { refTo: CodeRef }) {
+	const { path, start = 1, end = start } = props.refTo;
+	return (
+		<TooltipPath>{`${visible(path)}:${lineRange({ start, end })}`}</TooltipPath>
+	);
+}
+
 /** Follows a link here on a plain click; any other (a new tab) is the browser's. */
 const follow = (go: () => void) => (e: MouseEvent<HTMLAnchorElement>) => {
 	if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
@@ -166,13 +174,8 @@ export function FileLink(props: {
 	label: LinkLabel;
 }) {
 	const links = useCodeLinkRouter();
-	const { path, start = 1, end = start } = props.refTo;
 	return (
-		<Tooltip
-			content={
-				<TooltipPath>{`${visible(path)}:${lineRange({ start, end })}`}</TooltipPath>
-			}
-		>
+		<Tooltip content={<FileTarget refTo={props.refTo} />}>
 			{(trigger) => (
 				<a
 					{...trigger}

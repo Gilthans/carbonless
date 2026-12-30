@@ -180,7 +180,11 @@ export function showsText(el: Element): boolean {
 function namedText(named: Named): string {
 	if (named === "bad") return BAD_CODE_LINK;
 	if ("commit" in named) return `${named.path}:${lineRange(named)}`;
-	const { path, start, end } = named;
+	return refText(named);
+}
+
+/** A file ref as text: `path:line` or `path:start-end`. */
+export function refText({ path, start, end }: CodeRef): string {
 	if (start === undefined) return path;
 	return end !== undefined && end > start
 		? `${path}:${start}-${end}`

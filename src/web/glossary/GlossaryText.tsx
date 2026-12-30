@@ -2,14 +2,21 @@ import { FileIcon } from "@primer/octicons-react";
 import { type MouseEvent, type ReactNode, useMemo } from "react";
 import type { CodeAddress } from "../../shared/codeRef";
 import { type GlossaryIndex, matchText } from "../../shared/glossary";
-import { BadCodeLink, CodeLink, type LinkLabel } from "../agent/CodeLink";
+import {
+	BadCodeLink,
+	CodeLink,
+	FileTarget,
+	type LinkLabel,
+} from "../agent/CodeLink";
 import { type CodeRef, codeLinkSearch } from "../agent/codeLinks";
 import { useCodeLinkRouter } from "../agent/useCodeLinkRouter";
+import { Tooltip, type TooltipTriggerProps } from "../Tooltip";
 import {
 	CODE_ADDRESS,
 	definitionDom,
 	definitionLine,
 	FILE_REF,
+	refText,
 } from "./definition";
 
 /** A commit id: the only `commit` a file link carries. */
@@ -48,7 +55,12 @@ export function GlossaryText(props: {
 	const links = useCodeLinkRouter();
 	const paths = links.id ? links.files : undefined;
 	const dom = useMemo(() => definitionDom(text, paths), [text, paths]);
-	const file = (ref: CodeRef, children: ReactNode, key: string): ReactNode => {
+	const file = (
+		ref: CodeRef,
+		children: ReactNode,
+		key: string,
+		words: string,
+	): ReactNode => {
 		let search = codeLinkSearch(ref, undefined, links.files, links.patchsets);
 		if (search?.line !== undefined) {
 			// Only a commit id: anything else is ignored.
@@ -65,9 +77,10 @@ export function GlossaryText(props: {
 			links.go(search);
 			onFile?.();
 		};
-		return (
+		const link = (trigger?: TooltipTriggerProps) => (
 			<a
 				key={key}
+				{...trigger}
 				href={href}
 				onClick={click}
 				data-testid="glossary-file-link"
@@ -80,6 +93,15 @@ export function GlossaryText(props: {
 				/>
 				{children}
 			</a>
+		);
+		// Words of its own (a Markdown link's) could name another place: the
+		// tooltip says the real one.
+		return ref.start === undefined || words === refText(ref) ? (
+			link()
+		) : (
+			<Tooltip key={key} content={<FileTarget refTo={ref} />}>
+				{link}
+			</Tooltip>
 		);
 	};
 	const code = (address: CodeAddress | null, label: LinkLabel, key: string) =>
@@ -114,7 +136,13 @@ interface Ctx {
 	index?: GlossaryIndex;
 	self?: string;
 	onLink: (entry: string) => void;
-	file: (ref: CodeRef, children: ReactNode, key: string) => ReactNode;
+	/** `words`: the link's text. */
+	file: (
+		ref: CodeRef,
+		children: ReactNode,
+		key: string,
+		words: string,
+	) => ReactNode;
 	/** A code link by its checked address; null for one crb can't open. */
 	code: (
 		address: CodeAddress | null,
@@ -224,7 +252,7 @@ function node(n: Node, ctx: Ctx, key: string): ReactNode {
 				ref = undefined;
 			}
 			const inner = children(el, { ...ctx, plain: true, inLink: true }, key);
-			return ref ? ctx.file(ref, inner, key) : inner;
+			return ref ? ctx.file(ref, inner, key, el.textContent ?? "") : inner;
 		}
 		const href = safeHref(el.getAttribute("href"));
 		const inner = children(el, { ...ctx, plain: true }, key);

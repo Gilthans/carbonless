@@ -217,6 +217,10 @@ describe.each(PLACES)("a code link in %s", (_, draw) => {
 			line: "7",
 		});
 		expect(screen.queryByRole("link", { name: "no" })).toBeNull();
+		fireEvent.focus(one);
+		expect((await screen.findByRole("tooltip")).textContent).toBe(
+			"src/client.ts:2–4",
+		);
 	});
 
 	it("a label's markup is only marks: no image, script or link of its own", async () => {
