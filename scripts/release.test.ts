@@ -1726,6 +1726,20 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 		conclusion: "success",
 	});
 
+	/** A run in `gh run list`'s answer. */
+	const listed = (
+		databaseId: number,
+		displayTitle: string,
+		status = "completed",
+		conclusion = status === "completed" ? "success" : "",
+	) => ({
+		databaseId,
+		displayTitle,
+		status,
+		conclusion,
+		url: `https://github.com/owner/repo/actions/runs/${databaseId}`,
+	});
+
 	function publishIo(
 		out: string,
 		handlers: Parameters<typeof fakeIo>[0] = {},
@@ -1748,8 +1762,8 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 			}),
 			// The newest dispatched run is an rc fix-up, not a promote.
 			"gh run list": JSON.stringify([
-				{ databaseId: 78, displayTitle: "rc up to 0.0.9" },
-				{ databaseId: 77, displayTitle: "Promote the newest RC (next minor)" },
+				listed(78, "rc up to 0.0.9"),
+				listed(77, "Promote the newest RC (next minor)"),
 			]),
 			"gh run download": (args) => {
 				const to = args[args.indexOf("--dir") + 1] ?? "";
@@ -1797,7 +1811,7 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 		const p = publishIo(out);
 		await publishRelease(p.io);
 		expect(p.calls).toContain(
-			"gh run list --repo owner/repo --workflow release.yml --branch master --event workflow_dispatch --status success --limit 20 --json databaseId,displayTitle",
+			"gh run list --repo owner/repo --workflow release.yml --branch master --event workflow_dispatch --limit 20 --json databaseId,displayTitle,status,conclusion,url",
 		);
 		expect(
 			p.calls.some((c) =>
@@ -1815,6 +1829,104 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 		expect(p.calls).toContain(
 			"gh workflow run release-finish.yml --repo owner/repo --ref master -f version=0.1.0 -f run=77",
 		);
+	});
+
+	const WAIT = "Wait until it succeeds, then run pnpm release publish again";
+	const AGAIN =
+		"Run pnpm release promote again, or choose another run: pnpm release publish <run-id>";
+	it.each([
+		["Promote v0.1.0-rc.6 (next minor)", "queued", "", "is still queued", WAIT],
+		[
+			"Promote v0.1.0-rc.6 (next minor)",
+			"in_progress",
+			"",
+			"is still running",
+			WAIT,
+		],
+		[
+			"Promote v0.1.0-rc.6 (next minor)",
+			"completed",
+			"failure",
+			"failed",
+			AGAIN,
+		],
+		[
+			"Promote v0.1.0-rc.6 (next minor)",
+			"completed",
+			"cancelled",
+			"was cancelled",
+			AGAIN,
+		],
+		[
+			"Promote v0.1.0-rc.6 (next minor)",
+			"completed",
+			"timed_out",
+			"ended as timed_out",
+			AGAIN,
+		],
+		["Promote hotfix/0.1.1", "in_progress", "", "is still running", WAIT],
+	])(
+		"stops at the newest promote run, never an older one: %s, %s %s",
+		async (title, status, conclusion, says, then) => {
+			const { out } = artifact();
+			const p = publishIo(out, {
+				"gh run list": JSON.stringify([
+					listed(90, "rc up to 0.0.9"),
+					listed(80, title, status, conclusion),
+					listed(77, "Promote v0.1.0-rc.5 (next minor)"),
+				]),
+			});
+			await expect(publishRelease(p.io)).rejects.toThrow(
+				`the newest promote run, "${title}", ${says}: https://github.com/owner/repo/actions/runs/80. ${then}`,
+			);
+			expect(p.calls.some((c) => c.startsWith("gh run download"))).toBe(false);
+			expect(p.calls.some((c) => c.startsWith("npm stage"))).toBe(false);
+			expect(p.asked).toEqual([]);
+			expect(p.ran).toEqual([]);
+		},
+	);
+
+	it("takes the newest promote run past a newer rc fix-up that failed", async () => {
+		const { out } = artifact();
+		const p = publishIo(out, {
+			"gh run list": JSON.stringify([
+				listed(79, "rc up to 0.0.9", "in_progress"),
+				listed(78, "rc up to 0.0.9", "completed", "failure"),
+				listed(77, "Promote v0.1.0-rc.5 (next minor)"),
+				listed(76, "Promote v0.1.0-rc.4 (next minor)"),
+			]),
+		});
+		await publishRelease(p.io);
+		expect(
+			p.calls
+				.filter((c) => c.startsWith("gh run download"))
+				.map((c) => c.slice(0, 18)),
+		).toEqual(["gh run download 77"]);
+		expect(p.ran).toHaveLength(1);
+	});
+
+	it("says to promote first when there is no promote run", async () => {
+		const { out } = artifact();
+		const p = publishIo(out, {
+			"gh run list": JSON.stringify([listed(78, "rc up to 0.0.9")]),
+		});
+		await expect(publishRelease(p.io)).rejects.toThrow(
+			"no promote run: pnpm release promote first",
+		);
+	});
+
+	it("an explicit run id is taken as is, whatever the newest one is doing", async () => {
+		const { out } = artifact();
+		const p = publishIo(out, {
+			"gh run list": JSON.stringify([
+				listed(80, "Promote v0.1.0-rc.6 (next minor)", "in_progress"),
+				listed(77, "Promote v0.1.0-rc.5 (next minor)"),
+			]),
+		});
+		await publishRelease(p.io, "77");
+		expect(p.calls.some((c) => c.startsWith("gh run list"))).toBe(false);
+		expect(p.calls.some((c) => c.startsWith("gh run download 77 "))).toBe(true);
+		expect(p.ran).toHaveLength(1);
 	});
 
 	it("shows the package's release notes before asking (CAR-242), terminal-safe", async () => {
@@ -2206,6 +2318,55 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 					"0.1.0",
 				),
 			).toEqual([OTHER, "?"]);
+		});
+
+		it("says the staged build is gone when npm no longer has it, and to promote again", async () => {
+			const { out } = artifact({ manifest: { stageId: STAGE } });
+			const p = publishIo(out, {
+				...onNpm,
+				"npm stage list carbonless-review --json": "[]",
+				[`npm stage download ${STAGE}`]: {
+					code: 1,
+					stderr:
+						"npm error code E404\nnpm error 404 Not Found - staged version not found",
+				},
+			});
+			await expect(publishRelease(p.io, "77")).rejects.toThrow(
+				`the staged build of carbonless-review@0.1.0 (${STAGE}) is gone from npm (rejected, for instance): run pnpm release promote again. If it was approved just now, wait until npm shows 0.1.0, then run this again`,
+			);
+			expect(p.asked).toEqual([]);
+			expect(p.ran).toEqual([]);
+		});
+
+		it("another failure of npm stage download keeps npm's words", async () => {
+			const { out } = artifact({ manifest: { stageId: STAGE } });
+			const p = publishIo(out, {
+				...onNpm,
+				[`npm stage download ${STAGE}`]: {
+					code: 1,
+					stderr: "npm error code E401\nnpm error 401 Unauthorized",
+				},
+			});
+			await expect(publishRelease(p.io, "77")).rejects.toThrow(
+				`npm stage download ${STAGE} failed (1): npm error code E401\nnpm error 401 Unauthorized`,
+			);
+			expect(p.ran).toEqual([]);
+		});
+
+		it("never says to reject another run's build when this run's own is gone", async () => {
+			const { out } = artifact({ manifest: { stageId: STAGE } });
+			const OTHER = "99999999-8888-4777-8666-555555555555";
+			const p = publishIo(out, {
+				...onNpm,
+				"npm stage list carbonless-review --json": JSON.stringify([
+					{ id: OTHER, version: "0.1.0" },
+				]),
+			});
+			await expect(publishRelease(p.io, "77")).rejects.toThrow(
+				`this promote run's staged build of carbonless-review@0.1.0 (${STAGE}) is gone from npm (rejected, for instance); npm has ${OTHER} staged now. Publish the promote run that staged that one`,
+			);
+			expect(p.asked).toEqual([]);
+			expect(p.ran).toEqual([]);
 		});
 
 		it("refuses a staged version that isn't the tarball promote checked", async () => {

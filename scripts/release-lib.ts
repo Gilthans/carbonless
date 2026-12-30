@@ -202,6 +202,17 @@ export type Io = {
 	sleep: (ms: number) => Promise<void>;
 };
 
+/** What a failed command says. */
+function commandError(
+	cmd: string,
+	args: readonly string[],
+	r: { code: number; stdout: string; stderr: string },
+): Error {
+	return new Error(
+		`${cmd} ${args.join(" ")} failed (${r.code}): ${r.stderr.trim() || r.stdout.trim()}`,
+	);
+}
+
 export async function must(
 	io: Io,
 	cmd: string,
@@ -209,11 +220,7 @@ export async function must(
 	opts?: { cwd?: string },
 ): Promise<string> {
 	const r = await io.run(cmd, args, opts);
-	if (r.code !== 0) {
-		throw new Error(
-			`${cmd} ${args.join(" ")} failed (${r.code}): ${r.stderr.trim() || r.stdout.trim()}`,
-		);
-	}
+	if (r.code !== 0) throw commandError(cmd, args, r);
 	return r.stdout;
 }
 
@@ -1200,20 +1207,28 @@ export function stagedIds(listJson: string, version: string): string[] {
 
 /**
  * Fails when npm has another staged entry for this version than the one this
- * promote run staged (a second promote of the same version stages a second
- * one): reject the others first, so the one approved on npmjs.com can only
- * be this one. A read with the owner's login (npm stage list doesn't take
- * an OIDC token, so CI can't check this).
+ * promote run staged. npm holds one at a time (a second `npm stage publish`
+ * is an E409 until the first is rejected), so another one means this run's
+ * was rejected. Should npm ever list both: reject the others first, so the
+ * one approved on npmjs.com can only be this one. A read with the owner's
+ * login (npm stage list doesn't take an OIDC token, so CI can't check this).
  */
 async function checkOnlyStaged(
 	io: Io,
 	stageId: string,
 	version: string,
 ): Promise<void> {
-	const others = stagedIds(
+	const ids = stagedIds(
 		await must(io, "npm", ["stage", "list", PACKAGE, "--json"]),
 		version,
-	).filter((id) => id !== stageId);
+	);
+	const others = ids.filter((id) => id !== stageId);
+	// ("?": an entry without an id could be this run's.)
+	if (others.length > 0 && !ids.includes(stageId) && !ids.includes("?")) {
+		throw new Error(
+			`this promote run's staged build of ${PACKAGE}@${version} (${stageId}) is gone from npm (rejected, for instance); npm has ${others.join(", ")} staged now. Publish the promote run that staged that one (its summary shows the id): pnpm release publish <run-id>`,
+		);
+	}
 	if (others.length > 0) {
 		throw new Error(
 			`${PACKAGE}@${version} is staged more than once: ${stageId} (this promote run) and ${others.join(", ")}. Reject the others first (npm stage reject <id>, with your OTP; or on npmjs.com), then run this again`,
@@ -1224,7 +1239,8 @@ async function checkOnlyStaged(
 /**
  * Fails unless the version npm staged under `stageId` is the tarball promote
  * checked: `npm stage download` (a read) into `dir`, then its sha256 and
- * integrity against the manifest.
+ * integrity against the manifest. An E404: the staged build was rejected, or
+ * approved so recently that npm doesn't show the version yet.
  */
 async function checkStaged(
 	io: Io,
@@ -1234,7 +1250,16 @@ async function checkStaged(
 ): Promise<void> {
 	const into = join(dir, "staged");
 	mkdirSync(into);
-	await must(io, "npm", ["stage", "download", stageId], { cwd: into });
+	const args = ["stage", "download", stageId];
+	const r = await io.run("npm", args, { cwd: into });
+	if (r.code !== 0) {
+		if (/E404|404 Not Found/.test(r.stderr + r.stdout)) {
+			throw new Error(
+				`the staged build of ${PACKAGE}@${m.version} (${stageId}) is gone from npm (rejected, for instance): run pnpm release promote again. If it was approved just now, wait until npm shows ${m.version}, then run this again`,
+			);
+		}
+		throw commandError("npm", args, r);
+	}
 	const files = readdirSync(into).filter((f) => f.endsWith(".tgz"));
 	if (files.length !== 1 || !files[0]) {
 		throw new Error(
@@ -1249,7 +1274,11 @@ async function checkStaged(
 	}
 }
 
-/** The newest successful promote run's id. */
+/**
+ * The newest promote run's id, whatever its state: an error when it hasn't
+ * succeeded (still running, failed, cancelled), never an older run instead.
+ * A hotfix's promote is dispatched on master too ("Promote hotfix/X.Y.Z").
+ */
 async function newestPromoteRun(io: Io): Promise<string> {
 	const runs = JSON.parse(
 		await must(io, "gh", [
@@ -1263,21 +1292,40 @@ async function newestPromoteRun(io: Io): Promise<string> {
 			"master",
 			"--event",
 			"workflow_dispatch",
-			"--status",
-			"success",
 			"--limit",
 			"20",
 			"--json",
-			"databaseId,displayTitle",
+			"databaseId,displayTitle,status,conclusion,url",
 		]),
-	) as { databaseId: number; displayTitle: string }[];
+	) as {
+		databaseId: number;
+		displayTitle: string;
+		status: string;
+		conclusion: string;
+		url: string;
+	}[];
 	// The dispatches are promotes and rc fix-ups; the run name tells them apart.
-	const id = runs.find((r) =>
-		r.displayTitle.startsWith("Promote "),
-	)?.databaseId;
-	if (!id)
-		throw new Error("no successful promote run: pnpm release promote first");
-	return String(id);
+	const run = runs.find((r) => r.displayTitle.startsWith("Promote "));
+	if (!run) throw new Error("no promote run: pnpm release promote first");
+	const name = `the newest promote run, "${run.displayTitle}",`;
+	if (run.status !== "completed") {
+		const state = run.status === "in_progress" ? "running" : run.status;
+		throw new Error(
+			`${name} is still ${state}: ${run.url}. Wait until it succeeds, then run pnpm release publish again`,
+		);
+	}
+	if (run.conclusion !== "success") {
+		const ended =
+			run.conclusion === "failure"
+				? "failed"
+				: run.conclusion === "cancelled"
+					? "was cancelled"
+					: `ended as ${run.conclusion}`;
+		throw new Error(
+			`${name} ${ended}: ${run.url}. Run pnpm release promote again, or choose another run: pnpm release publish <run-id>`,
+		);
+	}
+	return String(run.databaseId);
 }
 
 /**
