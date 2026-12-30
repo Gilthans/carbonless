@@ -89,9 +89,9 @@ pushes master or tags by hand. `package.json`'s `version` on master is the
    - **The owner** approves it: `pnpm release publish [<run-id>]` (default:
      the newest promote run, a hotfix's included; while that one is still
      queued or running, or when it failed or was cancelled, publish stops
-     before downloading anything, with the run's title, state and link, and
-     never takes an older run by itself), on their own machine,
-     at a terminal, from a clean checkout of `origin/master` (it refuses
+     before downloading anything, with the run's title, state and link and
+     what to do ("When something fails" below), and never takes an older
+     run by itself), on their own machine, at a terminal, from a clean checkout of `origin/master` (it refuses
      local changes, or release code and `package.json` that differ from
      `origin/master`), with npm 12.2 or newer on `PATH` (`npm stage`
      came in 12.2: it checks `npm --version` first and refuses an older
@@ -104,13 +104,14 @@ pushes master or tags by hand. `package.json`'s `version` on master is the
      tarball, shows what it is about to do and asks y/N. Then `npm stage
      approve <id>`: npm asks for the two-factor OTP (with a security key or
      passkey as the second factor, it prints a browser URL to approve
-     instead), and the version goes live on `latest`. When the staged
-     build is gone from npm (rejected, for instance), it says so: promote
-     again, or, when npm has another run's build of that version staged,
-     publish that run. npm holds one staged build per version: a second
-     promote of the same version fails at staging (E409 "Cannot stage
-     previously published version") until the first is rejected, so reject
-     it before promoting another RC of that version. Approving on
+     instead), and the version goes live on `latest`. When npm
+     neither lists the staged build nor has it to download (E404), publish
+     says it is gone and what to do ("When something fails" below); while
+     npm still lists it, npm's own error shows. npm holds one staged build
+     per version: a second promote of the same version fails at staging
+     (E409 "Cannot stage previously published version") until the first is
+     rejected, so reject it before promoting another RC of that version.
+     Approving on
      npmjs.com (carbonless-review → Staged Packages) works too, but
      approve only the stage id in the promote run's summary; then run
      `pnpm release publish <run-id>` anyway (it sees the version is live,
@@ -1344,15 +1345,20 @@ approve only the stage id in the promote run's summary.
   (its `--help` text, the server's log line); promote the newest RC.
   Otherwise fix and run it again. "E409 Cannot stage previously published
   version" (while the version isn't on npm): an earlier promote's build of
-  it is still staged. Publish that run with its id, or reject the build
-  (`npm stage list carbonless-review`, then `npm stage reject <id>`, 2FA)
-  and promote again. A build staged by a run that failed later stays staged
-  too (its stage id is in the run's summary):
-  reject it before promoting again. The tag of a staged version can't be
-  changed: reject and stage again.
-- **`pnpm release publish` says the staged build is gone:** it was
-  rejected. Promote again, then publish the new run. (Approved a moment
-  ago instead: wait until npm shows the version, then run it again.)
+  it is still staged, and promoting again fails the same way. If that run
+  succeeded, publish it with its id; or reject the build (`npm stage list
+  carbonless-review`, then `npm stage reject <id>`, 2FA) and promote
+  again. A build staged by a run that failed later stays staged too (its
+  stage id is in the run's summary): reject it before promoting again. The tag of a staged version can't be
+  changed: reject and stage again. A hotfix is promoted again with `pnpm
+  release promote --hotfix X.Y.Z`; without the flag, promote takes
+  master's newest RC.
+- **`pnpm release publish` says the staged build is gone:** if it was
+  approved a moment ago, wait until npm shows the version, then run it
+  again. Otherwise it was rejected: promote again (a hotfix with
+  `--hotfix X.Y.Z`), then publish the new run. When npm has another run's
+  build of the version staged, publish that run if it succeeded; if not,
+  reject that build and promote again.
 - **`pnpm release publish` failed at `npm stage approve`** (a wrong OTP,
   the network): nothing else was done; run it again with the same run id.
 - **release-finish failed** (after the release is live): start it again,

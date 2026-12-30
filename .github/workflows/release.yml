@@ -728,9 +728,10 @@ jobs:
         # property of the staged package"). npm adds provenance to a staged
         # version too (trusted publishing, public repo).
         run: |
-          # (npm stage list needs the owner's interactive login, not OIDC:
-          # a second staged entry for this version is caught by the owner's
-          # pnpm release publish, which refuses until it is rejected.)
+          # (npm holds one staged build per version: this fails with E409
+          # "Cannot stage previously published version" while an earlier
+          # promote's is staged, until the owner rejects it. npm stage list
+          # needs their interactive login, not OIDC.)
           out="$(npm stage publish "$TGZ" --tag latest --access public --json)"
           echo "$out"
           # --json prints { "carbonless-review": { ..., "stageId": "<uuid>" } }.

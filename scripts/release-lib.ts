@@ -1205,6 +1205,16 @@ export function stagedIds(listJson: string, version: string): string[] {
 	return [...new Set(ids)];
 }
 
+/** The command that promotes a release again; a hotfix's needs --hotfix. */
+const promoteCommand = (hotfixVersion?: string) =>
+	hotfixVersion === undefined
+		? "pnpm release promote"
+		: `pnpm release promote --hotfix ${hotfixVersion}`;
+
+/** promoteCommand for a promote run's manifest. */
+const promoteCommandOf = (m: Manifest) =>
+	promoteCommand(m.hotfix === undefined ? undefined : m.version);
+
 /**
  * Fails when npm has another staged entry for this version than the one this
  * promote run staged. npm holds one at a time (a second `npm stage publish`
@@ -1212,12 +1222,14 @@ export function stagedIds(listJson: string, version: string): string[] {
  * was rejected. Should npm ever list both: reject the others first, so the
  * one approved on npmjs.com can only be this one. A read with the owner's
  * login (npm stage list doesn't take an OIDC token, so CI can't check this).
+ * Returns whether npm lists this run's own.
  */
 async function checkOnlyStaged(
 	io: Io,
 	stageId: string,
-	version: string,
-): Promise<void> {
+	m: Manifest,
+): Promise<boolean> {
+	const { version } = m;
 	const ids = stagedIds(
 		await must(io, "npm", ["stage", "list", PACKAGE, "--json"]),
 		version,
@@ -1226,7 +1238,7 @@ async function checkOnlyStaged(
 	// ("?": an entry without an id could be this run's.)
 	if (others.length > 0 && !ids.includes(stageId) && !ids.includes("?")) {
 		throw new Error(
-			`this promote run's staged build of ${PACKAGE}@${version} (${stageId}) is gone from npm (rejected, for instance); npm has ${others.join(", ")} staged now. Publish the promote run that staged that one (its summary shows the id): pnpm release publish <run-id>`,
+			`this promote run's staged build of ${PACKAGE}@${version} (${stageId}) is gone from npm (rejected, for instance); npm has ${others.join(", ")} staged now. If the promote run that staged that one succeeded (its summary shows the id), publish it: pnpm release publish <run-id>. If not, reject that build (npm stage reject <id>), then run ${promoteCommandOf(m)} again`,
 		);
 	}
 	if (others.length > 0) {
@@ -1234,28 +1246,31 @@ async function checkOnlyStaged(
 			`${PACKAGE}@${version} is staged more than once: ${stageId} (this promote run) and ${others.join(", ")}. Reject the others first (npm stage reject <id>, with your OTP; or on npmjs.com), then run this again`,
 		);
 	}
+	return ids.includes(stageId);
 }
 
 /**
  * Fails unless the version npm staged under `stageId` is the tarball promote
  * checked: `npm stage download` (a read) into `dir`, then its sha256 and
- * integrity against the manifest. An E404: the staged build was rejected, or
- * approved so recently that npm doesn't show the version yet.
+ * integrity against the manifest. An E404 for a build npm doesn't list
+ * (`listed`) either: it was approved so recently that npm doesn't show the
+ * version yet, or rejected. One npm still lists isn't gone: npm's own error.
  */
 async function checkStaged(
 	io: Io,
 	stageId: string,
 	m: Manifest,
 	dir: string,
+	listed: boolean,
 ): Promise<void> {
 	const into = join(dir, "staged");
 	mkdirSync(into);
 	const args = ["stage", "download", stageId];
 	const r = await io.run("npm", args, { cwd: into });
 	if (r.code !== 0) {
-		if (/E404|404 Not Found/.test(r.stderr + r.stdout)) {
+		if (!listed && /E404|404 Not Found/.test(r.stderr + r.stdout)) {
 			throw new Error(
-				`the staged build of ${PACKAGE}@${m.version} (${stageId}) is gone from npm (rejected, for instance): run pnpm release promote again. If it was approved just now, wait until npm shows ${m.version}, then run this again`,
+				`the staged build of ${PACKAGE}@${m.version} (${stageId}) is no longer on npm. If it was approved just now, wait until npm shows ${m.version}, then run this again. Otherwise it is gone (rejected, for instance): run ${promoteCommandOf(m)} again`,
 			);
 		}
 		throw commandError("npm", args, r);
@@ -1315,6 +1330,9 @@ async function newestPromoteRun(io: Io): Promise<string> {
 		);
 	}
 	if (run.conclusion !== "success") {
+		const hotfix = /^Promote hotfix\/(\d+\.\d+\.\d+)$/.exec(
+			run.displayTitle,
+		)?.[1];
 		const ended =
 			run.conclusion === "failure"
 				? "failed"
@@ -1322,7 +1340,7 @@ async function newestPromoteRun(io: Io): Promise<string> {
 					? "was cancelled"
 					: `ended as ${run.conclusion}`;
 		throw new Error(
-			`${name} ${ended}: ${run.url}. Run pnpm release promote again, or choose another run: pnpm release publish <run-id>`,
+			`${name} ${ended}. Open it to see why: ${run.url}. If a build of this version is still staged on npm (E409, or this run failed after staging), reject it (npm stage reject <id>), or publish the run that staged it if that succeeded (pnpm release publish <run-id>). Otherwise, or once rejected: ${promoteCommand(hotfix)}`,
 		);
 	}
 	return String(run.databaseId);
@@ -1380,12 +1398,12 @@ export async function publishRelease(
 		const stageId = manifest.stageId;
 		if (publish && !stageId && npm !== null) {
 			throw new Error(
-				`promote run ${run} staged nothing, and ${PACKAGE} is on npm now: run pnpm release promote again`,
+				`promote run ${run} staged nothing, and ${PACKAGE} is on npm now: run ${promoteCommandOf(manifest)} again`,
 			);
 		}
 		if (publish && stageId) {
-			await checkOnlyStaged(io, stageId, manifest.version);
-			await checkStaged(io, stageId, manifest, dir);
+			const listed = await checkOnlyStaged(io, stageId, manifest);
+			await checkStaged(io, stageId, manifest, dir, listed);
 		}
 		io.log(
 			manifest.hotfix

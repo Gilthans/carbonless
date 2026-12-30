@@ -1767,10 +1767,8 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 			]),
 			"gh run download": (args) => {
 				const to = args[args.indexOf("--dir") + 1] ?? "";
-				for (const f of ["manifest.json", "carbonless-review-0.1.0.tgz"]) {
-					if (existsSync(join(out, f))) {
-						writeFileSync(join(to, f), readFileSync(join(out, f)));
-					}
+				for (const f of readdirSync(out)) {
+					writeFileSync(join(to, f), readFileSync(join(out, f)));
 				}
 				return "";
 			},
@@ -1832,8 +1830,8 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 	});
 
 	const WAIT = "Wait until it succeeds, then run pnpm release publish again";
-	const AGAIN =
-		"Run pnpm release promote again, or choose another run: pnpm release publish <run-id>";
+	const FIRST =
+		"If a build of this version is still staged on npm (E409, or this run failed after staging), reject it (npm stage reject <id>), or publish the run that staged it if that succeeded (pnpm release publish <run-id>). Otherwise, or once rejected: pnpm release promote";
 	it.each([
 		["Promote v0.1.0-rc.6 (next minor)", "queued", "", "is still queued", WAIT],
 		[
@@ -1848,23 +1846,32 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 			"completed",
 			"failure",
 			"failed",
-			AGAIN,
+			FIRST,
 		],
 		[
 			"Promote v0.1.0-rc.6 (next minor)",
 			"completed",
 			"cancelled",
 			"was cancelled",
-			AGAIN,
+			FIRST,
 		],
 		[
 			"Promote v0.1.0-rc.6 (next minor)",
 			"completed",
 			"timed_out",
 			"ended as timed_out",
-			AGAIN,
+			FIRST,
 		],
 		["Promote hotfix/0.1.1", "in_progress", "", "is still running", WAIT],
+		[
+			"Promote hotfix/0.1.1",
+			"completed",
+			"failure",
+			"failed",
+			`${FIRST} --hotfix 0.1.1`,
+		],
+		// Not exactly a hotfix's title: never pasted into a command.
+		["Promote hotfix/0.1.1; x", "completed", "failure", "failed", FIRST],
 	])(
 		"stops at the newest promote run, never an older one: %s, %s %s",
 		async (title, status, conclusion, says, then) => {
@@ -1876,8 +1883,12 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 					listed(77, "Promote v0.1.0-rc.5 (next minor)"),
 				]),
 			});
-			await expect(publishRelease(p.io)).rejects.toThrow(
-				`the newest promote run, "${title}", ${says}: https://github.com/owner/repo/actions/runs/80. ${then}`,
+			const url = "https://github.com/owner/repo/actions/runs/80";
+			const link = then === WAIT ? `: ${url}` : `. Open it to see why: ${url}`;
+			const error = await publishRelease(p.io).catch((e: Error) => e);
+			// The whole message: nothing after the command it ends with.
+			expect((error as Error).message).toBe(
+				`the newest promote run, "${title}", ${says}${link}. ${then}`,
 			);
 			expect(p.calls.some((c) => c.startsWith("gh run download"))).toBe(false);
 			expect(p.calls.some((c) => c.startsWith("npm stage"))).toBe(false);
@@ -2332,10 +2343,82 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 				},
 			});
 			await expect(publishRelease(p.io, "77")).rejects.toThrow(
-				`the staged build of carbonless-review@0.1.0 (${STAGE}) is gone from npm (rejected, for instance): run pnpm release promote again. If it was approved just now, wait until npm shows 0.1.0, then run this again`,
+				`the staged build of carbonless-review@0.1.0 (${STAGE}) is no longer on npm. If it was approved just now, wait until npm shows 0.1.0, then run this again. Otherwise it is gone (rejected, for instance): run pnpm release promote again`,
 			);
 			expect(p.asked).toEqual([]);
 			expect(p.ran).toEqual([]);
+		});
+
+		it("an E404 for a build npm still lists isn't gone: npm's own error", async () => {
+			const { out } = artifact({ manifest: { stageId: STAGE } });
+			const p = publishIo(out, {
+				...onNpm,
+				[`npm stage download ${STAGE}`]: {
+					code: 1,
+					stderr: "npm error code E404",
+				},
+			});
+			await expect(publishRelease(p.io, "77")).rejects.toThrow(
+				`npm stage download ${STAGE} failed (1): npm error code E404`,
+			);
+			expect(p.asked).toEqual([]);
+			expect(p.ran).toEqual([]);
+		});
+
+		it("a hotfix is promoted again with --hotfix, in every message that says so", async () => {
+			const hotfix = {
+				version: "0.1.1",
+				tag: "v0.1.0",
+				hotfix: "hotfix/0.1.1",
+			};
+			const handlers = {
+				...onNpm,
+				"npm view carbonless-review dist-tags": npmView({ latest: "0.1.0" }, [
+					"0.1.0",
+				]),
+				"npm view carbonless-review@0.1.1 dist.integrity": "",
+				"gh api repos/owner/repo/git/ref/tags/v0.1.0": JSON.stringify({
+					sha: "c".repeat(40),
+					type: "commit",
+				}),
+				[`npm stage download ${STAGE}`]: {
+					code: 1,
+					stderr: "npm error code E404",
+				},
+			};
+			const again = async (
+				manifest: Record<string, string>,
+				staged: { id: string; version: string }[],
+			) => {
+				rmSync(join(dir, "pkg"), { recursive: true, force: true });
+				rmSync(join(dir, "artifact"), { recursive: true, force: true });
+				const { out } = artifact({
+					version: "0.1.1",
+					built: { version: "0.1.1", commit: SHA },
+					packageJson: { name: "carbonless-review", version: "0.1.1" },
+					manifest,
+				});
+				const p = publishIo(out, {
+					...handlers,
+					"npm stage list carbonless-review --json": JSON.stringify(staged),
+				});
+				const error = await publishRelease(p.io, "77").catch((e: Error) => e);
+				expect(p.asked).toEqual([]);
+				expect(p.ran).toEqual([]);
+				return (error as Error).message;
+			};
+			const command = /run pnpm release promote --hotfix 0\.1\.1 again$/;
+			const gone = await again({ ...hotfix, stageId: STAGE }, []);
+			expect(gone).toContain("is no longer on npm");
+			expect(gone).toMatch(command);
+			const other = await again({ ...hotfix, stageId: STAGE }, [
+				{ id: "99999999-8888-4777-8666-555555555555", version: "0.1.1" },
+			]);
+			expect(other).toContain("staged now");
+			expect(other).toMatch(command);
+			const nothing = await again(hotfix, []);
+			expect(nothing).toContain("staged nothing");
+			expect(nothing).toMatch(command);
 		});
 
 		it("another failure of npm stage download keeps npm's words", async () => {
@@ -2363,7 +2446,7 @@ describe("pnpm release publish (the owner's, with npm's OTP)", () => {
 				]),
 			});
 			await expect(publishRelease(p.io, "77")).rejects.toThrow(
-				`this promote run's staged build of carbonless-review@0.1.0 (${STAGE}) is gone from npm (rejected, for instance); npm has ${OTHER} staged now. Publish the promote run that staged that one`,
+				`this promote run's staged build of carbonless-review@0.1.0 (${STAGE}) is gone from npm (rejected, for instance); npm has ${OTHER} staged now. If the promote run that staged that one succeeded (its summary shows the id), publish it: pnpm release publish <run-id>. If not, reject that build (npm stage reject <id>), then run pnpm release promote again`,
 			);
 			expect(p.asked).toEqual([]);
 			expect(p.ran).toEqual([]);
