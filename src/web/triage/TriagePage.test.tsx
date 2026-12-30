@@ -21,9 +21,17 @@ import type {
 	SessionInfo,
 	ThreadsView,
 } from "../../shared/types";
+import {
+	closeReviewDrawer,
+	isReviewDrawerOpen,
+	takeComposerCaret,
+} from "../agent/drawerStore";
+import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
+import { agentDraftText, resetAgentDrafts } from "../agent/threadAgent";
 import { triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
+import { TRIAGE_ASK } from "./NotTriaged";
 
 // The other pages, by name: what they show isn't this page's business.
 vi.mock("../overview/OverviewPage", () => ({
@@ -166,6 +174,9 @@ const landing = (client: ReturnType<typeof newQueryClient>) =>
 
 afterEach(() => {
 	cleanup();
+	resetAgentDrafts();
+	closeReviewDrawer();
+	takeComposerCaret();
 	vi.unstubAllGlobals();
 });
 
@@ -321,6 +332,64 @@ describe("TriagePage", () => {
 		expect(await screen.findByText("gh: threads failed")).toBeInTheDocument();
 		expect(screen.queryByText("Loading the threads")).toBeNull();
 		expect(screen.queryByRole("link", { name: /unresolved/ })).toBeNull();
+	});
+});
+
+describe("Not yet triaged", () => {
+	const heading = () =>
+		screen.queryByRole("heading", { name: "PR not yet triaged" });
+	const button = () => screen.queryByRole("button", { name: "Triage" });
+
+	it("Triage opens the agent conversation with the request in its box, and records nothing", async () => {
+		// No agent to wait for: the press opens the conversation at once.
+		const { posts } = open({
+			"/api/overview": () => Response.json({ ...overview, writes: "off" }),
+		});
+		await waitFor(() => expect(status()).toBeInTheDocument());
+		expect(await screen.findByRole("button", { name: "Triage" })).toBeVisible();
+		expect(heading()).toBeInTheDocument();
+		await userEvent.click(button() as HTMLElement);
+		expect(isReviewDrawerOpen()).toBe(true);
+		expect(agentDraftText(DRAFT_KEY)).toBe(TRIAGE_ASK);
+		expect(posts).toEqual([]);
+	});
+
+	it("while the triage is read: a skeleton, never not yet triaged", async () => {
+		const triage = heldJson();
+		open({ "/api/triage": () => triage.response });
+		await expectLoadingThen({
+			loading: () => screen.queryByText("Loading the triage"),
+			empty: [heading, button],
+			release: () => triage.release(NEW),
+			result: heading,
+		});
+	});
+
+	it("the triage can't be read: the error with Retry, never not yet triaged", async () => {
+		let fail = true;
+		open({
+			"/api/triage": () =>
+				fail
+					? Response.json({ error: "git failed" }, { status: 500 })
+					: Response.json(NEW),
+		});
+		expect(await screen.findByText("git failed")).toBeInTheDocument();
+		expect(heading()).toBeNull();
+		fail = false;
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(heading()).toBeInTheDocument());
+		expect(screen.queryByText("git failed")).toBeNull();
+	});
+
+	it("a review with no triage (as of a cutoff, another viewer): no panel", async () => {
+		const { client } = open({
+			"/api/triage": () => Response.json({ landing: "details", path: null }),
+		});
+		await waitFor(() => expect(landing(client)).toBe("details"));
+		expect(await quick()).toBeInTheDocument();
+		expect(heading()).toBeNull();
+		expect(button()).toBeNull();
+		expect(screen.queryByText("Loading the triage")).toBeNull();
 	});
 });
 

@@ -1,6 +1,6 @@
 import type { Locator, Page, Route } from "@playwright/test";
 import { reviewThread, threadComment } from "../test/fake-gh/scenario";
-import { chip, test } from "./agent-ui";
+import { chip, reviewDrawer, test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
 import { expect, expectLoadingThen, reviewPage } from "./fixtures";
 import { holdApi } from "./layout-shift";
@@ -158,6 +158,11 @@ const statusRow = (page: Page) =>
 const quickReview = (page: Page) =>
 	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
 
+const notTriaged = (page: Page) =>
+	overviewPage(page).getByRole("heading", { name: "PR not yet triaged" });
+const triageButton = (page: Page) =>
+	overviewPage(page).getByRole("button", { name: "Triage", exact: true });
+
 /** The whole window, as the reviewer sees it. */
 async function shotPage(page: Page, name: string, isMobile: boolean) {
 	if (!shots) return;
@@ -202,6 +207,7 @@ test("the Overview: the header, the status row and Quick Review, down to 360px",
 	await expect(row.getByRole("img", { name: SIZE })).toBeVisible();
 	const quick = quickReview(page);
 	await expect(quick.getByRole("img", { name: SIZE })).toBeVisible();
+	await expect(notTriaged(page)).toBeVisible();
 	await expectNoPageOverflow(page);
 	await shotPage(page, "overview", isMobile);
 	expect(await tapHeight(unresolved)).toBeGreaterThanOrEqual(40);
@@ -214,6 +220,9 @@ test("the Overview: the header, the status row and Quick Review, down to 360px",
 		overviewPage(page).getByRole("link", { name: "e2e-webhooks" }),
 	).toHaveAttribute("href", "https://ci.example/e2e");
 	await expectNoPageOverflow(page);
+	// A long title leaves it below a phone's fold.
+	await triageButton(page).scrollIntoViewIfNeeded();
+	expect(await tapHeight(triageButton(page))).toBeGreaterThanOrEqual(40);
 });
 
 test("the Overview while GitHub is read, then while the files are: skeletons, never none", async ({
@@ -293,6 +302,7 @@ for (const [length, options] of [
 		await pr(options);
 		const s = await startCrb();
 		const reads = [
+			await holdApi(page, /^\/triage$/),
 			await holdApi(page, /^\/overview$/),
 			await holdApi(page, /^\/threads$/),
 			await holdApi(page, /^\/review$/),
@@ -305,7 +315,11 @@ for (const [length, options] of [
 		await page.evaluate(() => document.fonts.ready.then(() => {}));
 		const top = async () => (await quickReview(page).boundingBox())?.y;
 		const before = await top();
+		await expect(
+			overviewPage(page).getByText("Loading the triage"),
+		).toBeAttached();
 		const loaded = [
+			notTriaged(page),
 			statusRow(page),
 			statusRow(page).getByRole("link", { name: /unresolved/ }),
 			quickReview(page).getByRole("img", { name: /file/ }),
@@ -425,6 +439,45 @@ test("the unresolved chip opens Details", async ({ page, pr, startCrb }) => {
 test.describe("with an agent", () => {
 	// Its own crb serve: the agent's config and its fake ACP env.
 	test.use({ crbServer: "own" });
+
+	test("Triage opens the conversation with the request in its box, the setup over it with no agent; nothing is sent, and typed text stays", async ({
+		page,
+		pr,
+		agentCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const p = await pr(PR);
+		const s = await agentCrb({ spawn: false });
+		const sent: string[] = [];
+		page.on("request", (r) => {
+			if (r.method() !== "GET" && /\/(agent|triage)\b/.test(r.url())) {
+				sent.push(`${r.method()} ${r.url()}`);
+			}
+		});
+		const ask =
+			"Triage this PR: is it ready for review, and how much attention does it need?";
+		const setup = page.getByRole("dialog", { name: "Setup Review Agent" });
+		const box = page.locator('textarea[aria-label="Ask agent"]');
+		await page.goto(reviewPage(s.url, "overview"));
+		await triageButton(page).click();
+		await expect(setup).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(setup).toBeHidden();
+		await expect(reviewDrawer(page)).toBeVisible();
+		await expect(box).toHaveValue(ask);
+		await expect(box).toBeFocused();
+		await shotPage(page, "triage-ask", isMobile);
+		await box.fill("Look at the retries");
+		await reviewDrawer(page).getByRole("button", { name: "Close" }).click();
+		await expect(reviewDrawer(page)).toBeHidden();
+		await triageButton(page).click();
+		await expect(setup).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(box).toHaveValue(`Look at the retries\n${ask}`);
+		expect(sent).toEqual([]);
+		expect(p.ghLog()).not.toMatch(/mutation|-X (POST|PATCH|PUT|DELETE)/);
+	});
 
 	test("the tabs: Overview, Details, Files changed, Final Verdict", async ({
 		page,

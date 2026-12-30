@@ -752,6 +752,13 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   stands: draft, merged or closed, CI, merge state. A fixed minimum height
   (`min-h-20`, `sm:min-h-10`), taller only when more chips than fit wrap;
   held the same while loading.
+- **Not yet triaged**: a panel with "PR not yet triaged" in large type
+  (`text-2xl`) over a 48px **Triage** button in the agent's colours, both
+  centred. Triage fills the review conversation's box with the request and
+  opens it, as the chapters' "Place them" does; the reviewer sends it. The
+  panel keeps one height (`min-h-44`) with a skeleton while the triage is
+  read, and isn't there where a review has no triage (as of a cutoff, as
+  another viewer, an earlier review).
 - **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
   width on a phone, a zap icon with the PR's size in files and lines.
   It opens Files changed at once and records the choice behind it; a

@@ -123,6 +123,18 @@ that fills it"). From top to bottom it holds:
     it was. Otherwise it should clear it." Agent conversations should be
     reset too, later: CAR-614.
 
+### Added 2026-12-30, while trying step 1
+
+24. **A PR with no triage says so, large, with a Triage button:** "If a
+    triage hasn't been done yet, the overview screen should have a large
+    "PR not yet triaged" with a "Triage" button that opens a triage request
+    (similar to unlisted changes in the chapters feature)." It works as the
+    chapters' "Place them": it fills the review conversation's box with the
+    request, and the reviewer sends it. This replaces decision 15's
+    "Analyze with your agent" button, which queued the request at once, and
+    the panel in mockup 2. Built in step 1, where the agent answers in the
+    conversation; from step 2 its answer fills the page.
+
 ## Calls made here, for the owner to check
 
 1. **The score is the attention a dimension needs: 1 is "let it loose", 5
@@ -225,8 +237,9 @@ that fills it"). From top to bottom it holds:
 23. **Snooze is Home's snooze:** the same choices (Tomorrow, In 3 days,
     Next Monday, Pick a date, Wake on new activity), the same row
     annotation, then back to Home. The agent never recommends it.
-24. **With no agent, Analyze queues the request first, then opens the setup
-    modal.** The request waits for whichever agent joins.
+24. **With no agent, Triage opens the setup modal over the conversation**
+    (decision 24). The request waits in the box; once sent, it waits for
+    whichever agent joins. Home's Analyze, which has no box, queues it.
 
 ## Why
 
@@ -368,11 +381,12 @@ existing toast's.
 The header and status row show as above (they come from GitHub, not the
 agent). In place of sections 3 to 7 there is one panel:
 
-**✦ Analyze with your agent**, and nothing else (decision 15). It queues
-the analysis request as the agent's next question (call 3). With no agent
-connected, it also opens the existing setup modal (CAR-141), and the
-request waits there (call 24). Until an agent picks it up, the analysis
-line reads "Waiting for your agent" with a spinner.
+**PR not yet triaged**, large, over a **✦ Triage** button (decision 24).
+Triage opens the review conversation with the request in its box; the
+reviewer sends it, and it is then the agent's next question (call 3). With
+no agent connected, the existing setup modal (CAR-141) opens over the
+conversation. Once sent, until an agent picks it up, the analysis line
+reads "Waiting for your agent" with a spinner.
 
 Below the panel:
 - **The Ask the author box,** empty, so the reviewer can write asks.
@@ -1035,9 +1049,10 @@ real store: the typical scenario under 512 KiB raw and 160 KiB packed.
 One PR each, behind no flag. Each step works on its own.
 
 1. **Overview and Details.** The tabs and addresses, the new Overview with
-   the header, status row, size and Quick Review, and the landing rule.
+   the header, status row, size, "PR not yet triaged" and Quick Review, and
+   the landing rule.
    Details is today's page, moved. No AI.
-2. **The analysis.** The store, the MCP tools, `triage_guide`, the Analyze
+2. **The analysis.** The store, the MCP tools, `triage_guide`, the Triage
    panel, the sections with editing and suggestions (decision 11), the
    analysis prompt setting, and the loading and error states. A preset's
    triage (Storage, "Writing").
@@ -1099,8 +1114,8 @@ One PR each, behind no flag. Each step works on its own.
   - Send Back and Snooze return to Home (the toast, the row's new section)
   - an ask added in the comment box, edited in place and removed, kept
     across a reload; Preview shows the body that posts
-  - Analyze with no agent queues the request and opens the setup modal; a
-    joined agent gets it from `next`
+  - Triage with no agent fills the conversation's box and opens the setup
+    modal, sending nothing; once sent, a joined agent gets it from `next`
   - Quick Review lands on Files changed, and does so again on reopen
   - Home's slot through its states
 - **Input sanitization:**
