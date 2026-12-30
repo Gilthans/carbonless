@@ -45,11 +45,13 @@ export const MOVE_LABEL = "Move to another chapter";
 
 /** What a file's chapter chips need to open the list (FileChapterChips). */
 export interface ChipMove {
+	/** This file's move: its chips carry it as `data-move-chapter`. */
+	owner: string;
 	/** The chip (its chapter id) the list is open from, or the move out from. */
 	active: string | null;
 	open: boolean;
 	pending: boolean;
-	/** A press on the chip `id`: opens the list under `el`, or closes it. */
+	/** A press on the chip `id`: opens the list under `el`, moves it there from another chip, or closes it. */
 	toggle: (id: string, el: HTMLElement) => void;
 }
 
@@ -68,9 +70,15 @@ export function MoveToChapter(props: {
 }) {
 	const { model, file, page } = props;
 	const advancedOn = advanced.use();
+	const owner = useId();
 	const [open, setOpen] = useState(false);
 	const [active, setActive] = useState<string | null>(null);
 	const anchor = useRef<HTMLElement | null>(null);
+	// The card the chips are on: focus lands on it when the chip is gone.
+	const card = useRef<HTMLElement | null>(null);
+	// The list closed and gave focus back to its chip: a chip that leaves
+	// after (the split read again once a move lands) hands it on.
+	const returning = useRef(false);
 	// The undo of the pick out, offered once the write is stored (the file
 	// may leave the page before the page reads the split again).
 	const picked = useRef<PlaceBody["moves"]>([]);
@@ -88,6 +96,23 @@ export function MoveToChapter(props: {
 		[props.readOnly, advancedOn, model, file, page, head],
 	);
 	const pending = move.isPending;
+	// No move (Advanced Features off, the review read-only, nothing to move
+	// here): the list closes, and doesn't come back unasked with the move.
+	const shown = open && m !== null && head !== undefined;
+	useEffect(() => {
+		if (open && !shown) setOpen(false);
+	}, [open, shown]);
+	// Every render: the chip focus went back to has gone, focus with it.
+	useEffect(() => {
+		if (!returning.current) return;
+		const el = anchor.current;
+		if (el?.isConnected) {
+			if (!idle() && document.activeElement !== el) returning.current = false;
+			return;
+		}
+		returning.current = false;
+		if (idle()) refocus(card.current);
+	});
 	const close = () => {
 		// A move still out keeps its state (the chip's spinner, no second
 		// write); a failure is dropped with the list.
@@ -97,15 +122,19 @@ export function MoveToChapter(props: {
 	const chips: ChipMove | null =
 		m && head
 			? {
+					owner,
 					active,
-					open,
+					open: shown,
 					pending,
 					toggle: (id, el) => {
 						// While a move is out the list doesn't open again: the
 						// write outlives the list, and one is out at a time.
 						if (pending) return setOpen(false);
-						if (open) return close();
+						if (shown && id === active) return close();
+						// Another chip of the file: the list moves under it.
 						anchor.current = el;
+						card.current = el.closest<HTMLElement>("[data-card]");
+						returning.current = false;
 						setActive(id);
 						setOpen(true);
 					},
@@ -114,11 +143,17 @@ export function MoveToChapter(props: {
 	return (
 		<>
 			{props.children(chips)}
-			{open && m && head && (
+			{shown && m && head && (
 				<Picker
 					model={model}
 					from={m.from}
+					owner={owner}
+					at={active}
 					anchor={anchor}
+					card={card}
+					onReturned={() => {
+						returning.current = true;
+					}}
 					pending={pending}
 					failure={move.isError ? moveFailure(move.error) : null}
 					onPick={(to) => {
@@ -168,13 +203,21 @@ function Picker(props: {
 	model: SplitModel;
 	/** The chapters the file's rows on this page are in. */
 	from: readonly string[];
+	/** This file's move: a press on one of its chips isn't outside. */
+	owner: string;
+	/** The chip it is open from: a new one places it again. */
+	at: string | null;
 	anchor: React.RefObject<HTMLElement | null>;
+	card: React.RefObject<HTMLElement | null>;
+	/** Focus went back to the chip as the list closed. */
+	onReturned: () => void;
 	pending: boolean;
 	failure: { text: string; retry: boolean } | null;
 	onPick: (to: string) => void;
 	onClose: () => void;
 }) {
 	const phone = !useMedia(NOT_PHONE);
+	const owner = props.owner;
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
 	const close = useRef(props.onClose);
@@ -195,17 +238,26 @@ function Picker(props: {
 		});
 		return true;
 	}, [props.anchor]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new chip (`at`) places it again.
 	useLayoutEffect(() => {
 		if (!phone) place();
-	}, [phone, place]);
+	}, [phone, place, props.at]);
 
-	// Focus back on the chip when it closes, however it closes.
+	// Focus back on the chip it was last open from when it closes, however
+	// it closes, unless focus has gone somewhere else (another file's chip):
+	// the chip, or when it has gone the card's first chip or toggle.
+	const returned = useRef(props.onReturned);
+	returned.current = props.onReturned;
+	const { anchor, card } = props;
 	useEffect(() => {
-		const opener = props.anchor.current;
 		return () => {
-			if (opener?.isConnected) opener.focus({ preventScroll: true });
+			if (!idle()) return;
+			const chip = anchor.current;
+			if (chip?.isConnected) chip.focus({ preventScroll: true });
+			else refocus(card.current);
+			returned.current();
 		};
-	}, [props.anchor]);
+	}, [anchor, card]);
 
 	useEffect(() => {
 		const d = dialog.current;
@@ -231,7 +283,13 @@ function Picker(props: {
 		const outside = (event: Event) => {
 			const target = event.target as Element | null;
 			if (dialog.current?.contains(target)) return;
-			if (target?.closest?.("[data-move-chapter]")) return;
+			// This file's chips toggle it; another file's open their own.
+			if (
+				target
+					?.closest?.("[data-move-chapter]")
+					?.getAttribute("data-move-chapter") === owner
+			)
+				return;
 			close.current();
 		};
 		const onEscape = (event: KeyboardEvent) => {
@@ -256,7 +314,7 @@ function Picker(props: {
 			document.removeEventListener("keydown", onEscape);
 			document.removeEventListener("scroll", onScroll, { capture: true });
 		};
-	}, [phone, place]);
+	}, [phone, place, owner]);
 
 	const titleId = useId();
 	const here = props.from.length === 1 ? props.from[0] : null;
@@ -381,6 +439,21 @@ function Picker(props: {
 		</dialog>,
 		document.body,
 	);
+}
+
+/** Focus has nowhere: it was on something now gone, or never set. */
+function idle(): boolean {
+	const a = document.activeElement;
+	return !a || a === document.body;
+}
+
+/** Focus on the card's first chip, else its toggle (the chip it was on is gone). */
+function refocus(card: HTMLElement | null) {
+	if (!card?.isConnected) return;
+	const to =
+		card.querySelector<HTMLElement>('[data-testid="file-chapter-chip"]') ??
+		card.querySelector<HTMLElement>(":scope > header button[data-file-toggle]");
+	to?.focus({ preventScroll: true });
 }
 
 const EMPTY: Progress = {

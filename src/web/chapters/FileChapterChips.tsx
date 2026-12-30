@@ -104,7 +104,7 @@ export function FileChapterChips(props: {
 						aria-busy={busy || undefined}
 						data-testid="file-chapter-chip"
 						data-chapter={id}
-						data-move-chapter
+						data-move-chapter={move.owner}
 						onClick={(event) => move.toggle(id, event.currentTarget)}
 						className={`${CHIP} ${PRESSABLE} ${look}`}
 					>

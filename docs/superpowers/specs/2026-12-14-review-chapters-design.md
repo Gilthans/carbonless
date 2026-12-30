@@ -158,7 +158,7 @@ Tests: a property test in the style of `src/shared/layout.property.test.ts` (any
 - **Finishing a file** opens the next unread file of the chapter. Finishing the last one brings the foot into view, as All brings the verdict, with the same guard against a double click.
 - **The foot:** "Next: 2 …" names the next chapter with something unread (Unplaced included), beside "All chapters". When nothing is unread in the whole PR it points to Final Verdict.
 - **Everything outside the page counts the whole PR,** as today: Overview's button, the verdict, the patch set cards, Home, the agent's `progress` tool.
-- **All** is today's page, with one addition: a file's header and each cluster carry a chip with their chapter's number, which opens that chapter. A cut file's header lists its chapters.
+- **All** is today's page, with one addition: a file's header and each cluster carry a chip with their chapter's number, which opens that chapter. A cut file's header lists its chapters. (Since CAR-642 the header's chips open no chapter: with Advanced Features on they open "Move to another chapter"; a cluster's chip still opens its chapter.)
 
 ### The chip (section 2)
 

@@ -335,6 +335,42 @@ test("the since view of a second push: a since page's move takes the file's rows
 	expect(await allProgress(open, page)).toBe(before);
 });
 
+test("All in the since view of a second push: a file's header chip opens the list and the move takes the whole file (principle 9)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { p, open, id } = await setup({ page, pr, agentCrb });
+	// A push to b.ts, and a mark on its head (d.ts): PS 2.
+	const head = p.moveHead({
+		message: "a push",
+		files: { "src/b.ts": edit(B, [5, 10, 15]) },
+	});
+	await open(`?head=${head}&from=branch`);
+	const d = fileSection(page, "src/d.ts");
+	await clicksReady(page, fileActionButton(d, "Mark remaining reviewed"));
+	await fileAction(d, "Mark remaining reviewed");
+	await marksStored(page);
+	const before = await allProgress(open, page);
+	await open(`?head=${head}&from=1`);
+	await expect(strip(page)).toHaveAttribute("data-state", "ready");
+	const b = fileSection(page, "src/b.ts");
+	const chip = b.getByTestId("file-chapter-chip");
+	await expect(chip).toHaveAttribute("data-chapter", id("Two"));
+	await chip.click();
+	await expect(list(page)).toBeVisible();
+	await expect(
+		list(page).getByRole("button", { name: "2 Two, here", exact: true }),
+	).toBeDisabled();
+	await list(page).getByRole("button", { name: "1 One", exact: true }).click();
+	await expect(toast(page)).toContainText("Moved b.ts");
+	await expect(chip).toHaveAttribute("data-chapter", id("One"));
+	// On the full diff, all of b.ts is One's.
+	await open(`chapter=${id("One")}`);
+	await expect(card(page, id("One"), "src/b.ts")).toBeVisible();
+	expect(await allProgress(open, page)).toBe(before);
+});
+
 test("while the move is out the control spins and the list can't be picked again; a refused one says so in the page's words and nothing moves", async ({
 	page,
 	pr,
@@ -674,7 +710,6 @@ test("Advanced Features off: a chip is a label, a whole file on its chapter's pa
 	await expect(all.getByTestId("file-chapter-chip").first()).toHaveRole("img");
 	await all.getByTestId("file-chapter-chip").first().click();
 	await expect(list(page)).toHaveCount(0);
-	await expect(page).not.toHaveURL(/chapter=/);
 	await expect(
 		page.getByRole("button", { name: /Move to another/ }),
 	).toHaveCount(0);

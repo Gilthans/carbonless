@@ -192,6 +192,7 @@ describe("FileChapterChips", () => {
 /** A move as MoveToChapter gives it, its toggle a spy. */
 function chipMove(over: Partial<ChipMove> = {}) {
 	return {
+		owner: "m1",
 		active: null,
 		open: false,
 		pending: false,
