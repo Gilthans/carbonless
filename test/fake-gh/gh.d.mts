@@ -5,7 +5,8 @@ export interface FakeGhIo {
 	cwd: string;
 	/** The body of `--input -`. */
 	stdin: () => string;
-	out: (text: string) => void;
+	/** stdout: text, or an asset's bytes. */
+	out: (text: string | Uint8Array) => void;
 	err: (text: string) => void;
 	/** Appends the call to the log; false when gh was killed instead. */
 	log: (path: string, line: string) => boolean | Promise<boolean>;

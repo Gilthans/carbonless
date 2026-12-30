@@ -1410,6 +1410,7 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 | `artifact-removed` | human or ai | `version` (the id of an `artifact-attached`); ai: `agent` |
 | `artifact-sync` | human only | `path`, `on` (boolean), `name` (the GitHub name it syncs as) |
 | `artifact-linked` | auto only | `name`, `number` (the artifact's number on the PR) |
+| `artifact-asset` | auto only | `blob` (OID), `asset` (the GitHub user-attachments id the blob was uploaded as) |
 
 - **Imports from GitHub** (CAR-575, "GitHub artifacts (pull)" in the spec): the
   PR's artifacts on GitHub are written into the viewer's own artifacts ref as
@@ -1458,6 +1459,25 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   tree change, so each is one small commit and no new ref). What each push is
   doing (pushing, failed, retrying) is the server's memory, not review data:
   each push reconciles against GitHub, so there is no outbox to keep.
+- **Uploaded images** (CAR-623): `artifact-asset` records the GitHub asset an
+  image blob was uploaded as, written after the upload and before the artifact
+  is. An upload can't be deleted, so a retry, a restart, or off and on again
+  reuses it; the latest per blob wins. It is in this ref for the same reasons
+  as the links: the reviewer's own data, needed wherever the toggle is. Only
+  the id is stored, never a URL. It also tells a pull which GitHub bodies are
+  the reviewer's own images.
+- **Imported images** (CAR-623): an artifact that is just one attachment
+  image, named as an image, is downloaded and stored as that image file
+  (`github/<creator>/<name>`, no extension added), within the same caps as any
+  import. An image a Markdown artifact links is **not** stored: the view asks
+  `crb serve`, which fetches it with `gh`, and only the browser caches it.
+- **Size of an image**, measured 2026-12-30: two different 1280×800
+  screenshots (151 and 152 KiB PNG) added to a bare repo as an import writes
+  them, repacked after each: +122 and +124 KiB, about 80% of the file. Git
+  barely compresses a PNG and finds no delta between two screenshots, so an
+  image costs its size: the caps (5 MiB a file, 10 MiB of imports, 25 MiB of
+  the reviewer's own) bound it, and they are only in the review's own refs.
+  An `artifact-asset` event adds about 0.3 KiB.
 - **Fold:** events deduplicated by id and sorted by (ts, id). An attach counts
   only when the ref's tip tree holds that blob, with that size, at
   `<id>/<path>`: a missing or mismatched file drops the version (it is never

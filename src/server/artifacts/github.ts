@@ -1,6 +1,8 @@
 import {
 	ARTIFACT_LIMITS,
 	type ArtifactOrigin,
+	type ArtifactVersion,
+	artifactContentMatches,
 	displayLabel,
 	type GithubArtifactsState,
 	type GithubArtifactType,
@@ -11,8 +13,13 @@ import {
 	ORIGIN_LIMITS,
 	originKey,
 } from "../../shared/artifacts.js";
+import {
+	githubImageTypeOf,
+	singleAssetImage,
+} from "../../shared/githubAssets.js";
 import { GhError, type PrRef, runGh } from "../gh.js";
 import { slugify } from "../slug.js";
+import { type Download, downloadAsset } from "./assets.js";
 import type { ArtifactStore, ImportItem } from "./store.js";
 import { syncHash } from "./syncHash.js";
 
@@ -86,7 +93,7 @@ interface Answer {
 }
 
 /** GitHub's rate limit (a 403 that is not "none for you"): tried again later. */
-class RateLimited extends GhError {
+export class RateLimited extends GhError {
 	constructor(
 		message: string,
 		/** The answer's header lines: they say when to come back. */
@@ -309,6 +316,36 @@ export async function readArtifactVersions(
 	return { kind: "ok", versions, more: raw.has_next_page === true };
 }
 
+/**
+ * The ids of the imported images whose artifact's newest import is
+ * Markdown (CAR-623): an image artifact edited into text on GitHub. The
+ * image stays, with its marks, said not to be what GitHub shows now.
+ */
+export function replacedImages(
+	versions: readonly ArtifactVersion[],
+): Set<string> {
+	const newest = new Map<number, { version: number; markdown: boolean }>();
+	for (const v of versions) {
+		if (!v.origin) continue;
+		const was = newest.get(v.origin.number);
+		if (was && was.version > v.origin.version) continue;
+		newest.set(v.origin.number, {
+			version: v.origin.version,
+			markdown: v.path.endsWith(".md"),
+		});
+	}
+	return new Set(
+		versions
+			.filter(
+				(v) =>
+					v.origin &&
+					v.mediaType.startsWith("image/") &&
+					newest.get(v.origin.number)?.markdown,
+			)
+			.map((v) => v.id),
+	);
+}
+
 /** What the pull needs of its surroundings. */
 export interface PullIo {
 	ref: PrRef;
@@ -339,6 +376,7 @@ export interface PullIo {
 }
 
 const ODD_ENTRY = "Not a valid artifact";
+const TEXT_VERSION = "Older text version left out";
 const ODD_TYPE = "Type not supported";
 const MORE_ARTIFACTS =
 	"More than 100 artifacts on GitHub: the rest aren't read";
@@ -611,7 +649,7 @@ export class GithubArtifactPull {
 			);
 		}
 		const settled: [number, string][] = [];
-		for (const a of work) {
+		each: for (const a of work) {
 			const who = shown(a);
 			if (unreadable.has(a.number)) {
 				skipped.push({ ...who, reason: UNREADABLE });
@@ -620,9 +658,26 @@ export class GithubArtifactPull {
 			const got = reads.get(a.number);
 			// Deleted between the list and this read: it shows as removed next time.
 			if (!got) continue;
-			const path = githubArtifactPath(a.creator, a.name, a.type);
+			// Its newest version is one image and its name an image's: an image
+			// file (CAR-623). One held as Markdown stays Markdown.
+			const imageType =
+				a.type === "generic" && !have.asMarkdown.has(a.number)
+					? githubImageTypeOf(a.name)
+					: null;
+			const isImage =
+				imageType !== null &&
+				singleAssetImage(got.versions.at(-1)?.body ?? "") !== null;
+			const path = githubArtifactPath(
+				a.creator,
+				a.name,
+				isImage ? "image" : a.type,
+			);
 			if (!path) continue;
 			let all = true;
+			// Its items, kept only when every image of it was read: one of it
+			// imported alone would leave the rest never asked for again.
+			const mine: typeof items = [];
+			const before = { room, budget, pins: new Set(pins) };
 			const first = got.versions[0];
 			// Older ones are "left out" only when GitHub holds more than was
 			// sent and the one just before the oldest sent isn't ours yet.
@@ -648,12 +703,18 @@ export class GithubArtifactPull {
 					continue;
 				}
 				if (have.keys.has(originKey(origin))) continue;
-				const content = new TextEncoder().encode(v.body);
-				if (content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+				const asset = isImage ? singleAssetImage(v.body) : null;
+				if (isImage && asset === null) {
 					skipped.push({
 						...who,
-						reason: `Over ${MiB(ARTIFACT_LIMITS.fileBytes)} (version ${v.version})`,
+						reason: `${TEXT_VERSION} (version ${v.version})`,
 					});
+					continue;
+				}
+				let content: Uint8Array = new TextEncoder().encode(v.body);
+				const tooLarge = `Over ${MiB(ARTIFACT_LIMITS.fileBytes)} (version ${v.version})`;
+				if (asset === null && content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+					skipped.push({ ...who, reason: tooLarge });
 					continue;
 				}
 				if (room <= 0) {
@@ -662,6 +723,41 @@ export class GithubArtifactPull {
 						reason: `Over the import version limit (version ${v.version})`,
 					});
 					continue;
+				}
+				if (asset !== null) {
+					// Nothing left: not even asked.
+					let image: Download = { kind: "too-large" };
+					if (budget > 0) {
+						try {
+							image = await downloadAsset(asset, {
+								maxBytes: ARTIFACT_LIMITS.fileBytes,
+								signal,
+							});
+						} catch (error) {
+							if (signal.aborted || error instanceof RateLimited) throw error;
+							({ room, budget } = before);
+							pins.clear();
+							for (const p of before.pins) pins.add(p);
+							unreadable.add(a.number);
+							skipped.push({ ...who, reason: UNREADABLE });
+							continue each;
+						}
+					}
+					const why =
+						budget <= 0
+							? `Over the import limit (version ${v.version})`
+							: image.kind === "gone"
+								? `Image not found (version ${v.version})`
+								: image.kind === "too-large"
+									? tooLarge
+									: !artifactContentMatches(imageType ?? "", image.bytes)
+										? `Not the image its name says (version ${v.version})`
+										: null;
+					if (why !== null || image.kind !== "ok") {
+						if (why !== null) skipped.push({ ...who, reason: why });
+						continue;
+					}
+					content = image.bytes;
 				}
 				if (content.byteLength > budget) {
 					skipped.push({
@@ -673,15 +769,19 @@ export class GithubArtifactPull {
 				room--;
 				budget -= content.byteLength;
 				const commit = await this.#commitFor(v.commit, pins);
-				items.push({
+				mine.push({
 					path,
 					content,
-					mediaType: githubMediaType(a.type),
+					mediaType:
+						asset !== null && imageType !== null
+							? imageType
+							: githubMediaType(a.type),
 					commit,
 					origin,
 					sort: [origin.at, origin.version],
 				});
 			}
+			items.push(...mine);
 			if (all) settled.push([a.number, a.updatedAt]);
 		}
 		// Oldest first. An artifact's versions go by version number, whatever

@@ -7,6 +7,7 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { type ArtifactSync, displayLabel } from "../../shared/artifacts";
+import { imageTypeOf } from "../../shared/imageTypes";
 import { ARTIFACTS_KEY, postArtifactSync } from "../api";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { SpinnerIcon } from "../Spinner";
@@ -21,7 +22,8 @@ import { Tooltip } from "../Tooltip";
  * reason in the tooltip; yellow while it is tried again on its own) and
  * changed on GitHub (an alert: GitHub's newer text, not overwritten). Turning
  * it off asks nothing. An import from GitHub is on and locked; a file that
- * can't sync (not Markdown, as someone else, read-only) says why, disabled.
+ * can't sync (not Markdown or an image GitHub takes, as someone else,
+ * read-only) says why, disabled.
  */
 
 type Look = {
@@ -217,7 +219,11 @@ export function SyncToggle(props: {
 				<ConfirmPopover
 					anchor={button}
 					title="Sync to GitHub?"
-					note="Everyone who can see the PR will see this file."
+					note={
+						imageTypeOf(props.sync?.path ?? "") === null
+							? "Everyone who can see the PR will see this file."
+							: "Everyone who can see the PR will see this file. An uploaded image can't be deleted."
+					}
 					testId="artifact-sync-confirm"
 					confirm={{
 						label: "Sync",

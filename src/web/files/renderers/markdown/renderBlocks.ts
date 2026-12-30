@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { Lexer, type Links, Marked, Parser } from "marked";
+import { singleAssetImage } from "../../../../shared/githubAssets";
 import { type MdBlock, parseable } from "../../../../shared/markdownBlocks";
 import { safeHref } from "../../../ui";
 import { CHANGE_CONTROL, hasUnseen, looksOf } from "./visibleText";
@@ -21,7 +22,8 @@ import {
  * came from. The file is the PR's: untrusted. marked's HTML never reaches the
  * DOM unsanitized:
  *
- * - raw HTML blocks, front matter and `$$` math show as escaped source;
+ * - raw HTML blocks, front matter and `$$` math show as escaped source (an
+ *   artifact's block of asset `<img>`s alone shows the images, CAR-623);
  * - everything else goes through DOMPurify with an allow-list modelled on
  *   `sanitizeGithubHtml` (no scripts, styles, ids, data-*, forms or media);
  * - every href goes through `safeHref` (absolute http(s) only) and opens in a
@@ -64,6 +66,12 @@ export interface RenderOptions {
 	 * (CAR-268); null (or unset): no control.
 	 */
 	imageChange?: (src: string) => number | null;
+	/**
+	 * A remote image src → the URL of this server's that loads it, like a
+	 * relative one (an artifact's GitHub asset, CAR-623); null (or unset):
+	 * it stays a placeholder that loads on a click.
+	 */
+	asset?: (src: string) => string | null;
 }
 
 /**
@@ -486,7 +494,7 @@ function sanitize(
 			img,
 			raw,
 			src,
-			src === null ? null : opts.image(src),
+			src === null ? (opts.asset?.(raw) ?? null) : opts.image(src),
 			src === null ? null : (opts.imageChange?.(src) ?? null),
 		);
 	}
@@ -1013,6 +1021,22 @@ export function tableHeaders(
 	});
 }
 
+/**
+ * An HTML block that is nothing but `<img>`s of assets this view loads
+ * (CAR-623: what GitHub's editor writes for a screenshot, one a line):
+ * shown as the images, not as source.
+ */
+function onlyAssetImages(src: string, opts: RenderOptions): boolean {
+	const lines = src.split("\n").filter((l) => l.trim() !== "");
+	return (
+		opts.asset !== undefined &&
+		lines.length > 0 &&
+		lines.every(
+			(l) => l.trim().startsWith("<img") && singleAssetImage(l) !== null,
+		)
+	);
+}
+
 function renderBlock(
 	lines: readonly string[],
 	blocks: readonly MdBlock[],
@@ -1031,7 +1055,7 @@ function renderBlock(
 	const nest = nestOf(b, own, quotes);
 	if (
 		kind === "front-matter" ||
-		kind === "html" ||
+		(kind === "html" && !onlyAssetImages(src, opts)) ||
 		kind === "def" ||
 		(kind === "paragraph" && isMath(src))
 	) {
@@ -1241,7 +1265,7 @@ export function renderPair(
 	ni: number,
 	opts: Pick<
 		MergedOptions,
-		"image" | "oldImage" | "imageChange" | "oldImageChange"
+		"image" | "oldImage" | "imageChange" | "oldImageChange" | "asset"
 	>,
 ): PairHtml | null {
 	const ob = old.blocks[oi];
@@ -1275,6 +1299,7 @@ export function renderPair(
 		if (merged === null) return null;
 		const mergedOpts: MergedOptions = {
 			image: opts.image,
+			...(opts.asset ? { asset: opts.asset } : {}),
 			// Checked against each block's own source, as written.
 			sources: { old: uo.lines.join("\n"), new: un.lines.join("\n") },
 			...(opts.oldImage ? { oldImage: opts.oldImage } : {}),

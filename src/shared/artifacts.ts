@@ -174,6 +174,11 @@ export interface ArtifactOrigin {
 	commit: string | null;
 	/** Set by the session, never stored: the artifact is gone from GitHub. */
 	removed?: true;
+	/**
+	 * Set by the session, never stored: an image whose artifact is text on
+	 * GitHub now (CAR-623), so it isn't what GitHub shows.
+	 */
+	replaced?: true;
 }
 
 /** Limits on an origin's fields (parsed on read, checked on write). */
@@ -230,15 +235,19 @@ export const originKey = (o: Pick<ArtifactOrigin, "number" | "version">) =>
  * The path an imported GitHub artifact shows at: `github/<creator>/<name>`
  * plus the extension its type reads by (`.md` for Markdown, which the
  * Markdown renderer claims; `.html` for an HTML page, shown as source,
- * never run). Always appended, so two names never share a path. Null for
- * a name or creator that can't be a safe artifact path (isArtifactPath).
+ * never run). Always appended, so two names never share a path; an image
+ * artifact's name ends in an image extension already, so it has its own.
+ * Null for a name or creator that can't be a safe artifact path
+ * (isArtifactPath).
  */
 export function githubArtifactPath(
 	creator: string,
 	name: string,
-	type: GithubArtifactType,
+	/** `image`: an artifact that is one image shows under its own name (CAR-623). */
+	type: GithubArtifactType | "image",
 ): string | null {
-	const path = `github/${creator}/${name}${type === "generic" ? ".md" : ".html"}`;
+	const extension = { generic: ".md", embedded_html: ".html", image: "" };
+	const path = `github/${creator}/${name}${extension[type]}`;
 	// A `/` in a name would make folders GitHub never meant.
 	if (!creator || !name || creator.includes("/") || name.includes("/")) {
 		return null;

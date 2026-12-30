@@ -10,6 +10,7 @@ import {
 	isGithubArtifactName,
 	originKey,
 } from "../../shared/artifacts.js";
+import { isAssetId } from "../../shared/githubAssets.js";
 import { stampAfter } from "../agent/store.js";
 import { runGit } from "../git.js";
 import {
@@ -167,15 +168,23 @@ export interface ArtifactLinks {
 	 * never imports.
 	 */
 	names: Set<string>;
+	/** Per blob uploaded to GitHub (CAR-623): its asset's id. */
+	assets: Map<string, string>;
 }
 
 function foldLinks(events: readonly CrbEvent[]): ArtifactLinks {
 	const paths = new Map<string, { on: boolean; name: string }>();
 	const numbers = new Map<string, number>();
 	const names = new Set<string>();
+	const assets = new Map<string, string>();
 	const seen = new Set<string>();
 	const sorted = events
-		.filter((e) => e.type === "artifact-sync" || e.type === "artifact-linked")
+		.filter(
+			(e) =>
+				e.type === "artifact-sync" ||
+				e.type === "artifact-linked" ||
+				e.type === "artifact-asset",
+		)
 		.filter((e) => !seen.has(e.id) && seen.add(e.id))
 		.sort(byTime);
 	for (const e of sorted) {
@@ -185,9 +194,11 @@ function foldLinks(events: readonly CrbEvent[]): ArtifactLinks {
 			names.add(githubBaseName(e.name));
 		} else if (e.type === "artifact-linked") {
 			numbers.set(e.name, e.number);
+		} else if (e.type === "artifact-asset") {
+			assets.set(e.blob, e.asset);
 		}
 	}
-	return { paths, numbers, names };
+	return { paths, numbers, names, assets };
 }
 
 /** One version of a GitHub artifact to import (importVersions). */
@@ -346,11 +357,14 @@ export class ArtifactStore {
 		newestAt: Map<number, string>;
 		/** Commits imports are pinned on only because GitHub named them (not head fallbacks). */
 		claimedPins: Set<string>;
+		/** Artifacts held as Markdown (`…/<name>.md`): they stay so (CAR-623). */
+		asMarkdown: Set<number>;
 	}> {
 		const { events } = await this.store.readEventsAt(this.#ref);
 		const keys = new Set<string>();
 		const newestAt = new Map<number, string>();
 		const claimedPins = new Set<string>();
+		const asMarkdown = new Set<number>();
 		let bytes = 0;
 		for (const e of events) {
 			if (e.type !== "artifact-attached" || !e.origin) continue;
@@ -358,12 +372,13 @@ export class ArtifactStore {
 			keys.add(originKey(e.origin));
 			if (e.origin.commit === e.commit) claimedPins.add(e.commit);
 			bytes += e.size;
+			if (e.path.endsWith(".md")) asMarkdown.add(e.origin.number);
 			const was = newestAt.get(e.origin.number);
 			if (was === undefined || was < e.origin.at) {
 				newestAt.set(e.origin.number, e.origin.at);
 			}
 		}
-		return { keys, bytes, newestAt, claimedPins };
+		return { keys, bytes, newestAt, claimedPins, asMarkdown };
 	}
 
 	/**
@@ -492,7 +507,7 @@ export class ArtifactStore {
 		if (item.content.byteLength > ARTIFACT_LIMITS.fileBytes)
 			return "Over 5 MiB";
 		if (!artifactContentMatches(item.mediaType, item.content))
-			return "Not text";
+			return item.mediaType.startsWith("image/") ? "Not an image" : "Not text";
 		if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(item.commit))
 			return "No commit";
 		const known = await runGit(this.store.repo, [
@@ -573,6 +588,35 @@ export class ArtifactStore {
 				);
 				return {
 					summary: "crb: artifact linked",
+					events: [event],
+					files: new Map<string, Uint8Array>(),
+					result: event,
+				};
+			});
+		} catch (error) {
+			if (!(error instanceof Unchanged)) throw error;
+		}
+	}
+
+	/**
+	 * Records that the blob `blob` was uploaded to GitHub as asset `asset`
+	 * (CAR-623); nothing when it says so already.
+	 */
+	async recordAsset(blob: string, asset: string): Promise<void> {
+		if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(blob) || !isAssetId(asset))
+			throw new ArtifactLimitError(`Not an upload: ${blob} ${asset}`);
+		try {
+			await this.#write((events) => {
+				if (foldLinks(events).assets.get(blob) === asset) throw new Unchanged();
+				const event = newEvent(
+					"artifact-asset",
+					this.slug,
+					{ blob, asset },
+					"auto",
+					stampAfter(events),
+				);
+				return {
+					summary: "crb: artifact image uploaded",
 					events: [event],
 					files: new Map<string, Uint8Array>(),
 					result: event,

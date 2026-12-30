@@ -1,6 +1,7 @@
+import { assetIdOf } from "../../../../shared/githubAssets";
 import { isImagePath } from "../../../../shared/imageTypes";
 import type { FileSummary } from "../../../../shared/types";
-import { blobUrl, treeBlobUrl } from "../../../api";
+import { blobUrl, reviewApiPath, treeBlobUrl } from "../../../api";
 
 /**
  * What the view reads of the review's files to load an image from, and to
@@ -150,6 +151,16 @@ export function imageChange(
 		if (file.lfs || file.submodule || file.sameBlob) return null;
 		return file.index;
 	};
+}
+
+/**
+ * Where an artifact's image on GitHub loads from (CAR-623): this server's,
+ * as a browser can't (without a token GitHub answers 404). Only exactly a
+ * user-attachments asset's URL; anything else is null, a remote image.
+ */
+export function githubAssetSrc(src: string): string | null {
+	const id = assetIdOf(src);
+	return id === null ? null : reviewApiPath(`/api/github-asset/${id}`);
 }
 
 /**

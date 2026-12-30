@@ -94,6 +94,10 @@ export interface Scenario {
 	deletedThreads?: string[];
 	/** Each page of the timeline answers this late. */
 	timelineDelayMs?: number;
+	/** User-attachments assets (CAR-623): id → its bytes, base64. */
+	assets?: Record<string, string>;
+	/** Uploads made (CAR-623), oldest first; the fake writes them. */
+	uploads?: { id: string; name: string; contentType: string }[];
 	/** The REST reads of a PR's artifacts answer this late (artifacts). */
 	artifactsDelayMs?: number;
 	/**
@@ -158,8 +162,13 @@ export interface Scenario {
 			| "merge"
 			| "artifacts"
 			/** A PUT of a PR artifact's version (CAR-613); `afterWrite`: it lands, the answer is lost. */
-			| "artifact-push";
+			| "artifact-push"
+			/** An image's upload or its download (CAR-623). */
+			| "asset-upload"
+			| "asset-download";
 		status?: number;
+		/** "asset-upload" and "asset-download": the answer's Retry-After. */
+		retryAfter?: number;
 		afterWrite?: boolean;
 		/** "requested_reviewers" only: fail only a POST, or only a DELETE. */
 		method?: "POST" | "DELETE";
@@ -765,6 +774,9 @@ export type HoldOp =
 	| "artifacts"
 	/** A PUT of a PR artifact's version (CAR-613), before it lands. */
 	| "artifact-push"
+	/** An image's upload (before it is stored) or its download (CAR-623). */
+	| "asset-upload"
+	| "asset-download"
 	/** REST `pulls/<n>` (a hand-off's or keepRequest's read of the requests). */
 	| "pull"
 	/** The merge banner's read (gh.ts MERGE_FACTS_QUERY). */

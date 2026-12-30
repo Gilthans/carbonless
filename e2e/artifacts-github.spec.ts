@@ -2,6 +2,8 @@ import type { Locator, Page } from "@playwright/test";
 import { type FakeArtifacts, release } from "../test/fake-gh/scenario";
 import {
 	expectNoPageOverflow,
+	fileSection,
+	marksStored,
 	openFiles,
 	progress,
 	tapHeight,
@@ -14,6 +16,7 @@ import {
 	reviewPage,
 	test,
 } from "./fixtures";
+import { png } from "./images";
 
 /*
  * GitHub's PR artifacts, pulled into Review Artifacts (CAR-575; step 1 of
@@ -334,5 +337,178 @@ test("an import over the cap is skipped with its reason on the section, never si
 	await expect(page.getByTestId("artifacts-heading")).toBeVisible();
 	// The long name and reason wrap or cut inside the row: no sideways scroll
 	// (the phone project runs this too).
+	await expectNoPageOverflow(page);
+});
+
+/* Images (CAR-623): GitHub's artifacts are text, their images user-assets. */
+
+const RED = "aaaaaaaa-0000-4000-8000-000000000001";
+const GREEN = "aaaaaaaa-0000-4000-8000-000000000002";
+const assetUrl = (id: string) =>
+	`https://github.com/user-attachments/assets/${id}`;
+
+/** GitHub holds these two tiny images. */
+const withAssets = (p: Pr) =>
+	p.editScenario((s) => {
+		const image = (r: number, g: number) =>
+			Buffer.from(png(40, 30, [r, g, 0, 255])).toString("base64");
+		s.assets = { [RED]: image(200, 0), [GREEN]: image(0, 200) };
+	});
+
+/** The image has its bytes: loaded, not merely there. */
+const loaded = (img: Locator) =>
+	expect
+		.poll(() => img.evaluate((i) => (i as HTMLImageElement).naturalWidth))
+		.toBe(40);
+
+const screenshot = (): Items[number] => ({
+	number: 3,
+	creator: "perf-bot",
+	name: "home.png",
+	type: "generic",
+	versions: [
+		{
+			commit_oid: null,
+			body: `![home.png](${assetUrl(RED)})`,
+			actor: "perf-bot",
+			created_at: "2026-12-15T10:00:00Z",
+		},
+	],
+});
+
+test("an imported image artifact opens in the image view, and its next version compares with it in the since view", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr();
+	withAssets(p);
+	onGithub(p, { items: [screenshot()] });
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const path = "github/perf-bot/home.png";
+	const row = await openRow(page, path);
+	await loaded(row.getByTestId("image-view").locator("img"));
+	await expectNoPageOverflow(page);
+	// The reviewer's patch set starts here; then a push, and a new version.
+	await fileSection(page, "a.txt")
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await marksStored(page);
+	p.moveHead({ message: "faster", files: { "a.txt": "line 1\nfaster\n" } });
+	// (A push rewrites the fake's scenario: GitHub's side is set again.)
+	withAssets(p);
+	const next = screenshot();
+	next.versions.push({
+		commit_oid: null,
+		body: `![home.png](${assetUrl(GREEN)})`,
+		actor: "perf-bot",
+		created_at: "2026-12-16T10:00:00Z",
+	});
+	onGithub(p, { items: [next] });
+	await page.reload();
+	await page.getByRole("status").getByRole("button", { name: "View" }).click();
+	await fileSection(page, "a.txt")
+		.getByRole("button", { name: "Mark remaining reviewed" })
+		.click();
+	await marksStored(page);
+	await page.reload();
+	// The since view (the graph's default): then against now.
+	const since = await openRow(page, path);
+	await loaded(since.getByRole("img", { name: "Before" }));
+	await loaded(since.getByRole("img", { name: "After" }));
+	await expectNoPageOverflow(page);
+});
+
+test("an image inside an imported Markdown artifact loads through crb, a skeleton until GitHub sends it; other remote images and repo Markdown stay click-to-load", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr();
+	const body = `# Perf\n\n![graph](${assetUrl(RED)})\n\n![elsewhere](https://example.com/x.png)\n`;
+	p.moveHead({
+		message: "docs",
+		files: { "docs.md": `![in the repo](${assetUrl(RED)})\n` },
+	});
+	// After the push, which rewrites the fake's scenario.
+	withAssets(p);
+	p.editScenario((s) => {
+		s.hold = ["asset-download"];
+	});
+	onGithub(p, {
+		items: [
+			perf({
+				versions: [
+					{
+						commit_oid: null,
+						body,
+						actor: "perf-bot",
+						created_at: "2026-12-15T10:00:00Z",
+					},
+				],
+			}),
+		],
+	});
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const row = await openRow(page, PERF);
+	const graph = row.getByRole("img", { name: "graph" });
+	const remote = row.locator(".md-remote-image");
+	await expectLoadingThen({
+		loading: graph.and(page.locator('[aria-busy="true"]')),
+		// Never a click-to-load or a "Not loaded" box meanwhile.
+		empty: [remote.filter({ hasText: "graph" }), row.getByText("Not loaded")],
+		release: async () => {
+			await expect(graph).toBeVisible();
+			release(p.scenarioPath, "asset-download");
+		},
+		result: graph.and(page.locator(":not([aria-busy])")),
+	});
+	await loaded(graph);
+	await expect(graph).toHaveAttribute(
+		"src",
+		new RegExp(`/api/r/[^/]+/github-asset/${RED}$`),
+	);
+	await expect(remote).toHaveCount(1);
+	await expect(remote).toContainText("elsewhere");
+	await expectNoPageOverflow(page);
+	// A repo file's: as before, a click away.
+	const file = fileSection(page, "docs.md");
+	const open = file.getByRole("button", { name: "Expand file" });
+	if (await open.count()) await open.click();
+	await expect(file.locator(".md-remote-image")).toContainText("in the repo");
+	await expect(file.locator("img[src*=github-asset]")).toHaveCount(0);
+});
+
+test("an image artifact edited into text on GitHub: the text is a file of its own, and the image says it is text there now", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr();
+	withAssets(p);
+	onGithub(p, { items: [screenshot()] });
+	const s = await startCrb();
+	await openFiles(page, s.url);
+	const path = "github/perf-bot/home.png";
+	const note = rowOf(page, path).getByRole("img", {
+		name: "Now text on GitHub",
+	});
+	await loaded(
+		(await openRow(page, path)).getByTestId("image-view").locator("img"),
+	);
+	await expect(note).toHaveCount(0);
+	editGithub(p, (items) => {
+		items[0]?.versions.push({
+			commit_oid: null,
+			body: "Moved to the dashboard.\n",
+			actor: "perf-bot",
+			created_at: "2026-12-16T10:00:00Z",
+		});
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(rowOf(page, `${path}.md`)).toBeVisible();
+	await expect(note).toBeVisible();
 	await expectNoPageOverflow(page);
 });

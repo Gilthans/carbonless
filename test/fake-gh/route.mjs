@@ -39,6 +39,8 @@ function apiFields(args) {
 }
 
 const SLUG = /^[^/\s]+\/[^/\s]+$/;
+const ATTACHMENTS =
+	/^https:\/\/(?:uploads\.)?github\.com\/user-attachments\/assets[?/]/;
 const REST = /^repos\/([^/]+)\/([^/?]+)(?:[/?]|$)/;
 const INLINE =
 	/\brepository\(owner: ("(?:[^"\\]|\\.)*"), name: ("(?:[^"\\]|\\.)*")\)/g;
@@ -86,6 +88,9 @@ export function repoOf(args) {
 		}
 		return found.length ? repos(found) : { kind: "none" };
 	}
+	// User-attachments (CAR-623): an upload names its repository by id, an
+	// asset is a node by id.
+	if (a0 === "api" && ATTACHMENTS.test(a1 ?? "")) return { kind: "none" };
 	if (a0 === "api") {
 		const path = a1 === "-X" ? args[3] : a1;
 		const m = REST.exec(path ?? "");

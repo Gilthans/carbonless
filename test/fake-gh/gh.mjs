@@ -44,6 +44,8 @@ class FakeGhExit extends Error {
  * cares sets the view's own.
  */
 const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
+/** Every repository's REST id. */
+const REPO_ID = 4242;
 const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
 
 /**
@@ -1357,6 +1359,60 @@ async function call(io) {
 		}
 		print([list]);
 	}
+	// GitHub's user-attachments (CAR-623): the repository's id, an upload as
+	// `gh api <uploads url> -i --method POST -H … --input <file>` sends it,
+	// and `gh api <asset url> -i` for its bytes. Assets are the scenario's
+	// (`assets`, id → base64). failNext "asset-upload" / "asset-download"
+	// fails one (with its Retry-After), hold the same names holds one.
+	const repoId = args[0] === "api" && /^repos\/[^/]+\/[^/]+$/.test(args[1] ?? "") && args[2] === "--jq" && args[3] === ".id";
+	if (repoId && args.length === 4 && !s.loggedOut) {
+		writeOut(`${REPO_ID}\n`);
+		exit(0);
+	}
+	const assetAnswer = (status, text, type, body, head = []) => {
+		const lines = [`HTTP/2.0 ${status} ${text}`, `Content-Type: ${type}`, ...head];
+		writeOut(Buffer.concat([Buffer.from(`${lines.join("\r\n")}\r\n\r\n`), body]));
+		if (status >= 300) fail(`gh: ${text} (HTTP ${status})`);
+		exit(0);
+	};
+	const assetFail = (status, message = HTTP_MESSAGES[status] ?? "Error", head = []) =>
+		assetAnswer(status, HTTP_MESSAGES[status] ?? "Error", "application/json", Buffer.from(JSON.stringify({ message, status: String(status) })), head);
+	const assetFailNext = (op) => {
+		const f = failNextFor(op);
+		if (f) assetFail(f.status ?? 502, f.message, f.retryAfter ? [`Retry-After: ${f.retryAfter}`] : []);
+	};
+	const upload = args[0] === "api" && /^https:\/\/uploads\.github\.com\/user-attachments\/assets\?(.*)$/.exec(args[1] ?? "");
+	if (upload && !s.loggedOut) {
+		if (args.slice(2, -1).join(" ") !== "-i --method POST -H Content-Type: application/octet-stream -H Accept: application/vnd.github+json --input") {
+			unsupported();
+		}
+		const query = new URLSearchParams(upload[1]);
+		const name = query.get("name");
+		const contentType = query.get("content_type");
+		if (!name || !contentType || query.get("repository_id") !== String(REPO_ID) || query.size !== 3) unsupported();
+		const bytes = readFileSync(at(args.at(-1)));
+		assetFailNext("asset-upload");
+		await delay("asset-upload", 0);
+		// Held meanwhile: the assets as they are once it goes.
+		const now = JSON.parse(readFileSync(scenarioPath, "utf8"));
+		s.assets = now.assets ?? {};
+		s.uploads = now.uploads ?? [];
+		const id = `00000000-0000-4000-8000-${String(s.uploads.length + 1).padStart(12, "0")}`;
+		s.assets[id] = bytes.toString("base64");
+		s.uploads.push({ id, name, contentType });
+		save();
+		assetAnswer(201, "Created", "application/json; charset=utf-8", Buffer.from(`${JSON.stringify({ url: `https://github.com/user-attachments/assets/${id}` })}\n`));
+	}
+	const download = args[0] === "api" && /^https:\/\/github\.com\/user-attachments\/assets\/([0-9a-f-]{36})$/.exec(args[1] ?? "");
+	if (download && !s.loggedOut) {
+		if (args.slice(2).join(" ") !== "-i") unsupported();
+		assetFailNext("asset-download");
+		await delay("asset-download", 0);
+		const held = (s.assets ?? {})[download[1]] ?? JSON.parse(readFileSync(scenarioPath, "utf8")).assets?.[download[1]];
+		if (held === undefined) assetFail(404);
+		assetAnswer(200, "OK", "application/octet-stream", Buffer.from(held, "base64"));
+	}
+
 	// A PR artifact's write (CAR-613), answered below.
 	const restArtifactPut =
 		args[0] === "api" && args[1] === "-X" && args[2] === "PUT"

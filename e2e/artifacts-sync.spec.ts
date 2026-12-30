@@ -12,6 +12,7 @@ import {
 	tapWidth,
 } from "./files-ui";
 import { expect, expectLoadingThen, type Pr, test } from "./fixtures";
+import { png } from "./images";
 
 /*
  * A review artifact's sync with the PR's GitHub artifacts (CAR-613; step 2
@@ -34,11 +35,11 @@ function api(url: string, path: string): string {
 }
 
 /** Attaches `content` at `path` on the head, as the upload dialog does. */
-async function attach(url: string, path: string, content: string) {
+async function attach(url: string, path: string, content: string | Uint8Array) {
 	const form = new FormData();
 	form.set("side", "head");
 	form.set("path", path);
-	form.set("file", new Blob([content]), path.split("/").at(-1));
+	form.set("file", new Blob([content as BlobPart]), path.split("/").at(-1));
 	const res = await fetch(api(url, "artifacts"), {
 		method: "POST",
 		body: form,
@@ -294,10 +295,59 @@ test("a file that can't sync says why, disabled", async ({
 	await expect(toggle).toHaveAttribute("data-state", "unsupported");
 	await expect(toggle).toHaveAttribute(
 		"aria-label",
-		"Can't sync: Only Markdown syncs to GitHub",
+		"Can't sync: Only Markdown and images sync to GitHub",
 	);
 	// Disabled (aria-disabled): a click past Playwright's own wait does nothing.
 	await toggle.click({ force: true });
 	await expect(page.getByTestId("artifact-sync-confirm")).toHaveCount(0);
 	expect(p.ghLog()).not.toMatch(/-X PUT/);
+});
+
+test("a screenshot syncs: the confirm says an upload can't be deleted, the spinner while it uploads, then on GitHub as that one image (CAR-623)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({ scenario: { hold: ["asset-upload"] } });
+	const s = await startCrb();
+	const shot = png(40, 30, [200, 0, 0, 255]);
+	await attach(s.url, "shot.png", shot);
+	await openFiles(page, s.url);
+	const toggle = toggleOf(page, "shot.png");
+	await expect(toggle).toHaveAttribute("data-state", "off");
+	await toggle.click();
+	const confirm = page.getByTestId("artifact-sync-confirm");
+	await expect(confirm).toContainText(
+		"Everyone who can see the PR will see this file. An uploaded image can't be deleted.",
+	);
+	await expectNoPageOverflow(page);
+	if (test.info().project.name === "phone") {
+		const yes = confirm.getByTestId("artifact-sync-yes");
+		expect(await tapHeight(yes)).toBeGreaterThanOrEqual(40);
+	}
+	// Nothing leaves before the yes: an upload can't be undone.
+	expect(p.ghLog()).not.toMatch(/uploads\.github\.com/);
+	await confirm.getByTestId("artifact-sync-yes").click();
+	await expectLoadingThen({
+		loading: toggle.and(
+			page.locator('[data-state="pushing"][aria-busy="true"]'),
+		),
+		empty: [toggle.and(page.locator('[data-state="on"]'))],
+		release: async () => release(p.scenarioPath, "asset-upload"),
+		result: toggle.and(page.locator('[data-state="on"]')),
+	});
+	await expect(toggle).toHaveAttribute(
+		"aria-label",
+		'Synced to GitHub as "shot.png"',
+	);
+	const scenario = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	const [upload] = scenario.uploads ?? [];
+	expect(scenario.assets?.[upload?.id ?? ""]).toBe(
+		Buffer.from(shot).toString("base64"),
+	);
+	expect(bodies(p, "shot.png")).toEqual([
+		`![shot.png](https://github.com/user-attachments/assets/${upload?.id})`,
+	]);
+	// Its own push never comes back as a second file.
+	await expect(rowOf(page, "github/Octo_Cat/shot.png")).toHaveCount(0);
 });

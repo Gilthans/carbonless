@@ -32,8 +32,13 @@ import {
 	isArtifactPath,
 } from "../shared/artifacts.js";
 import type { CloneState } from "../shared/firstClone.js";
+import { assetImageType, isAssetId } from "../shared/githubAssets.js";
 import type { MyBook } from "../shared/glossary.js";
-import { imageTypeOf, sniffRaster } from "../shared/imageTypes.js";
+import {
+	IMAGE_AUTO_LOAD_BYTES,
+	imageTypeOf,
+	sniffRaster,
+} from "../shared/imageTypes.js";
 import {
 	type LayoutEdit,
 	type LayoutRow,
@@ -1454,6 +1459,47 @@ export async function buildApp(
 					return sendImage(request, reply, session, { ...blob, path }, false);
 				},
 			});
+			// An image of a review artifact's Markdown that is on GitHub
+			// (CAR-623: a user-attachments asset, which a browser can't load
+			// itself). Only an asset's id is taken: its URL is built from it,
+			// and nothing else is ever asked for. Image types only, an SVG
+			// sandboxed as the blob route's; an asset never changes.
+			review.get<{ Params: { asset: string } }>(
+				"/github-asset/:asset",
+				async (request, reply) => {
+					const { asset } = request.params;
+					if (!isAssetId(asset)) {
+						throw new BadRequestError("Not an asset id");
+					}
+					const found = { etag: `"${asset}"`, "cache-control": IMMUTABLE };
+					if (etagMatches(request.headers["if-none-match"], found.etag)) {
+						return reply.status(304).headers(found).send();
+					}
+					const got = await sessionOf(request).githubAsset(
+						asset,
+						Math.min(limits.imageMaxBytes, IMAGE_AUTO_LOAD_BYTES),
+					);
+					if (got.kind === "gone") {
+						return reply.status(404).send({ error: "No such image" });
+					}
+					if (got.kind === "too-large") {
+						return reply.status(413).send({ error: "Too large to show" });
+					}
+					const type = assetImageType(got.bytes);
+					if (type === null) {
+						return reply.status(415).send({ error: "Not an image" });
+					}
+					return reply
+						.headers({
+							...found,
+							"content-type": type,
+							...(type === "image/svg+xml"
+								? { "content-security-policy": SVG_CSP }
+								: {}),
+						})
+						.send(got.bytes);
+				},
+			);
 			review.get<{
 				Params: { index: string };
 				Querystring: {

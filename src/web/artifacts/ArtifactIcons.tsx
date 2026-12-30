@@ -275,6 +275,15 @@ export function ArtifactIcons(props: {
 					/>
 				</span>
 			)}
+			{sides.some(({ version }) => version.origin?.replaced) && (
+				<span data-testid="artifact-replaced-on-github" className="inline-flex">
+					<LabeledIcon
+						icon={AlertIcon}
+						label="Now text on GitHub"
+						className="text-warn"
+					/>
+				</span>
+			)}
 			{sides.map(
 				({ side, outdated }) =>
 					outdated && (

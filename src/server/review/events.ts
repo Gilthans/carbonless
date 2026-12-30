@@ -29,6 +29,7 @@ import {
 	type FlowStep,
 	OVERVIEW,
 } from "../../shared/chapters.js";
+import { isAssetId } from "../../shared/githubAssets.js";
 import {
 	BOOK_LIMITS,
 	GLOSSARY_LIMITS,
@@ -671,9 +672,22 @@ interface ArtifactLinkedEvent extends EventBase {
 	number: number;
 }
 
+/**
+ * The GitHub user-attachments asset a synced image's bytes were uploaded
+ * as (CAR-623), by "auto": an upload can't be deleted, so the same bytes
+ * are never sent twice. The latest per blob wins.
+ */
+interface ArtifactAssetEvent extends EventBase {
+	type: "artifact-asset";
+	blob: string;
+	/** The asset's id (isAssetId); its URL is built from it. */
+	asset: string;
+}
+
 type ArtifactLinkEvent =
 	| (ArtifactSyncEvent & { by: "human" })
-	| (ArtifactLinkedEvent & { by: "auto" });
+	| (ArtifactLinkedEvent & { by: "auto" })
+	| (ArtifactAssetEvent & { by: "auto" });
 
 interface BookDeletedEvent extends EventBase {
 	type: "book-deleted";
@@ -1785,6 +1799,13 @@ function parseEvent(raw: unknown): CrbEvent | null {
 			const { name, number } = raw;
 			if (!isGithubArtifactName(name) || !isPosInt(number)) return null;
 			return { ...base, by: "auto", type: "artifact-linked", name, number };
+		}
+		case "artifact-asset": {
+			if (base.by !== "auto") return null;
+			const { blob, asset } = raw;
+			if (typeof blob !== "string" || !OID.test(blob)) return null;
+			if (!isAssetId(asset)) return null;
+			return { ...base, by: "auto", type: "artifact-asset", blob, asset };
 		}
 		case "book-named":
 		case "book-deleted":

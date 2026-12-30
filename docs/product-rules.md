@@ -819,8 +819,14 @@ full color when it's on, and clicking prompts you if you want to activate
 sync)"). That click, after a confirm that says everyone who can see the PR
 will see it, is the explicit action; the pushes after it are its consequence:
 the newest version at once, then each new version the reviewer attaches,
-with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown, never
-a mark or coverage (`src/server/artifacts/push.ts`). Never their agent's
+with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown and
+images, never a mark or coverage (`src/server/artifacts/push.ts`). An image
+(PNG, JPEG, GIF, WebP, SVG) is first **uploaded to GitHub's attachments, which
+nothing can undo** (CAR-623: GitHub offers no delete, so turning sync off or
+removing the file leaves the upload there for good; the confirm says so).
+Only the toggled file's own bytes are uploaded, and the same bytes once; a
+Markdown artifact's links to other local files are never followed. Never
+their agent's
 version: AI text goes public only on a click, as with suggested comments
 (the toggle says when the agent's newer version isn't sent). Nothing else
 writes, and nothing is ever deleted: turning sync off (also while a push is

@@ -637,6 +637,7 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 				paths: new Map(),
 				numbers: new Map(),
 				names: new Set(),
+				assets: new Map(),
 			});
 			await store.setSync("perf/a.md", true, "perf - a.md");
 			await store.link("perf - a.md", 3);
@@ -706,6 +707,7 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 				paths: new Map(),
 				numbers: new Map(),
 				names: new Set(),
+				assets: new Map(),
 			});
 			// The well-formed ones count (control).
 			await forged(sync);
