@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { ulid } from "ulid";
 import {
 	AGENT_ENV_MASK,
 	AGENT_PAGE_IDLE_MS,
@@ -31,6 +32,7 @@ import {
 	REVIEW_PREAMBLE,
 	SUGGEST_RESOLVE,
 	startedBy,
+	type TriageAsk,
 } from "../../shared/agent.js";
 import type { PrAttention } from "../../shared/attention.js";
 import {
@@ -100,6 +102,15 @@ import {
 import { oneError } from "../oneError.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
+import { prepareGuide, triageGuide } from "../triage/guide.js";
+import {
+	type AgentTriage,
+	type ReviewTriage,
+	type SetTriageInput,
+	type TriageCheck,
+	TriageHeadError,
+	TriagePinnedError,
+} from "../triage/review.js";
 import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import type { FileLinesRead } from "./codeLinks.js";
@@ -199,7 +210,7 @@ export type HostRunner = Pick<
 	| "holdsAgent"
 	| "pastLimit"
 	| "touched"
-	| "chaptersTurn"
+	| "longTurn"
 	| "skills"
 	| "trial"
 	| "trying"
@@ -432,6 +443,8 @@ export interface SessionFacts {
 	layout?: ReviewAgentSource["layout"];
 	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** The reviewer's triage (CAR-604): the triage tools, `triageRev` and a triage ask's request. */
+	triage?: ReviewTriage;
 	/** Starts a snapshot's patch set for a chapters ask sent (Session.startPatchset): true when it started; never throws. */
 	startPatchset?(revision: string): Promise<boolean>;
 }
@@ -709,6 +722,9 @@ export type AgentGithub = Pick<
 	): Promise<Map<string, { author: string; body: string }[]>>;
 };
 
+/** What a turn's calls to crb's tools say it is doing, as the status has them. */
+type TurnMarks = Pick<AgentStatus, "splitting" | "triaging">;
+
 /**
  * The errors a chapters tool answers as they are (the MCP maps each to its
  * code; ChaptersBehindError is a ChaptersRefusedError); anything else
@@ -722,6 +738,31 @@ const CHAPTERS_ANSWERS: readonly (abstract new (...args: never[]) => Error)[] =
 		SessionTokenError,
 		CoverageError,
 	];
+
+/**
+ * A private ref's tip ("" before the first write), which the status
+ * carries so the page reads the glossary, the split or the triage again
+ * when the agent (or another server) writes it. Undefined with no store,
+ * or while git can't read the ref (as `threadsRev`).
+ */
+async function revisionOf(
+	store: { revision(): Promise<string> } | undefined,
+): Promise<string | undefined> {
+	try {
+		return await store?.revision();
+	} catch (error) {
+		if (!(error instanceof GitError)) throw error;
+		return undefined;
+	}
+}
+
+/** As CHAPTERS_ANSWERS, for a triage tool (AgentHost #triageCall). */
+const TRIAGE_ANSWERS: typeof CHAPTERS_ANSWERS = [
+	TriageHeadError,
+	TriagePinnedError,
+	SessionTokenError,
+	CoverageError,
+];
 
 /**
  * A review's agent as its Session owns it: the ACP runner, the join broker
@@ -803,7 +844,7 @@ export class AgentHost {
 		if (!this.#runsSpawned()) return;
 		// An answer in progress still lands: it ends at the turn's end, or
 		// at the latest after idleTurnMs (a turn that never ends, or a
-		// chapters turn that outlasts it: it is ended then; what it stored
+		// long turn that outlasts it: it is ended then; what it stored
 		// stays, and the question waits again).
 		if (this.join.inTurn()) {
 			this.#idleDue = true;
@@ -842,7 +883,7 @@ export class AgentHost {
 
 	/** The runner's status, with a joined session (or a request to join) laid over it. */
 	async status(): Promise<AgentStatus> {
-		return this.#withSplitting(await this.#status());
+		return this.#withMarks(await this.#status());
 	}
 
 	async #status(): Promise<AgentStatus> {
@@ -854,9 +895,11 @@ export class AgentHost {
 			acpSeen ? Date.parse(acpSeen) : Number.NEGATIVE_INFINITY,
 			joinSeen ?? Number.NEGATIVE_INFINITY,
 		);
-		const [glossaryRev, chaptersRev] = await Promise.all([
-			this.#glossaryRev(),
-			this.#chaptersRev(),
+		const { glossary, chapters, triage } = this.session ?? {};
+		const [glossaryRev, chaptersRev, triageRev] = await Promise.all([
+			revisionOf(glossary),
+			revisionOf(chapters),
+			revisionOf(triage),
 		]);
 		const { skills: _runnerSkills, ...rest0 } = base;
 		const joined = view.joined;
@@ -869,6 +912,7 @@ export class AgentHost {
 			...(Number.isFinite(seen) ? { seen: new Date(seen).toISOString() } : {}),
 			...(glossaryRev !== undefined ? { glossaryRev } : {}),
 			...(chaptersRev !== undefined ? { chaptersRev } : {}),
+			...(triageRev !== undefined ? { triageRev } : {}),
 			...(this.#layoutRev > 0 ? { layoutRev: String(this.#layoutRev) } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
 		};
@@ -929,39 +973,6 @@ export class AgentHost {
 					}
 				: {}),
 		};
-	}
-
-	/**
-	 * The glossary ref's tip ("" before the first write), so the page reads
-	 * the glossary again when the agent (or another server) writes it.
-	 * Absent with no glossary, or while git can't read the ref (as
-	 * `threadsRev`).
-	 */
-	async #glossaryRev(): Promise<string | undefined> {
-		const glossary = this.session?.glossary;
-		if (!glossary) return undefined;
-		try {
-			return await glossary.revision();
-		} catch (error) {
-			if (!(error instanceof GitError)) throw error;
-			return undefined;
-		}
-	}
-
-	/**
-	 * The chapters ref's tip ("" before the first write), so the page reads
-	 * the split again when the agent writes it (CAR-34). Absent with no
-	 * chapters, or while git can't read the ref (as `glossaryRev`).
-	 */
-	async #chaptersRev(): Promise<string | undefined> {
-		const chapters = this.session?.chapters;
-		if (!chapters) return undefined;
-		try {
-			return await chapters.revision();
-		} catch (error) {
-			if (!(error instanceof GitError)) throw error;
-			return undefined;
-		}
 	}
 
 	/**
@@ -1102,8 +1113,74 @@ export class AgentHost {
 				}
 				throw error;
 			});
-		await this.#asked(lastAsk(t));
+		await this.#sent(t, req.triageAsk);
 		return this.#view(await this.#joinedOne(t));
+	}
+
+	/**
+	 * Puts a question of crb's own making in the review conversation, the
+	 * reviewer's words sent for them (CAR-604: an automatic triage, a
+	 * preparation), opening it when there is none. `triage` records the
+	 * request it is, `by` the reviewer or their setting. Answers where the
+	 * question is.
+	 */
+	async askReview(
+		text: string,
+		opts: {
+			chaptersAsk?: ChaptersAsk;
+			triage?: TriageAsk & { by: "human" | "auto" };
+		} = {},
+	): Promise<{ thread: string; message: string }> {
+		await this.#startAsked(opts.chaptersAsk);
+		const ask = {
+			by: "human" as const,
+			text,
+			clientId: `crb.${ulid().toLowerCase()}`,
+		};
+		const there = (await this.store.read()).find(
+			(t) => t.anchor.subject === "review",
+		)?.id;
+		const t = there
+			? await this.store.message(there, ask)
+			: await this.store
+					.open({ anchor: { subject: "review" }, ...ask })
+					.catch((error: unknown) => {
+						// Opened meanwhile: the question joins it.
+						if (!(error instanceof ReviewConversationError)) throw error;
+						const { thread } = error;
+						if (thread === undefined) throw error;
+						return this.store.message(thread, ask);
+					});
+		const message = await this.#sent(t, opts.triage);
+		if (message === undefined) throw new Error("The question wasn't stored");
+		return { thread: t.id, message };
+	}
+
+	/**
+	 * A question is stored: records the triage it asks for, then tells the
+	 * agent, in that order, so an answer never comes before its request.
+	 * The question's id.
+	 */
+	async #sent(
+		t: Parameters<typeof lastAsk>[0] & { id: string; anchor: AgentAnchor },
+		triage: (TriageAsk & { by?: "human" | "auto" }) | undefined,
+	): Promise<string | undefined> {
+		const message = lastAsk(t);
+		if (triage && message && t.anchor.subject === "review") {
+			const { head, by = "human" } = triage;
+			await this.session?.triage
+				?.request({ head, thread: t.id, message, by })
+				.catch((error: unknown) => {
+					// The review moved on, or can't write: a question like any other.
+					if (error instanceof TriageHeadError) return;
+					if (error instanceof TriagePinnedError) return;
+					console.warn(
+						`crb: a triage request wasn't recorded: ${oneError(error)}`,
+					);
+				});
+		}
+		await this.#asked(message);
+		return message;
 	}
 
 	/**
@@ -1140,7 +1217,7 @@ export class AgentHost {
 			clientId: req.clientId,
 			...(view ? { view } : {}),
 		});
-		await this.#asked(lastAsk(t));
+		await this.#sent(t, req.triageAsk);
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1364,42 +1441,45 @@ export class AgentHost {
 	}
 
 	/**
-	 * The hand-out whose turn made a chapters call. The mark lasts while
-	 * that hand-out is held. It is in memory only: a restart forgets it,
-	 * and an invited session holds nothing after a restart until `next`
-	 * hands its question back, so its chapters calls mark nothing until
-	 * then.
+	 * The hand-out whose turn made a chapters or a triage call, and which.
+	 * The mark lasts while that hand-out is held. It is in memory only: a
+	 * restart forgets it, and an invited session holds nothing after a
+	 * restart until `next` hands its question back, so its calls mark
+	 * nothing until then.
 	 */
-	#chapters: { thread: string; asked: string | undefined } | null = null;
+	#mark: ({ thread: string; asked: string | undefined } & TurnMarks) | null =
+		null;
 
 	/**
 	 * A chapters call by the session that holds a question: marks its turn
-	 * (the status says `splitting`; the spawned agent's limit counts from
-	 * its last crb call). Only for the live joined token, checked here in
-	 * the same tick: a replaced agent's grace token, a wrong one, or a
-	 * session holding nothing marks nothing.
+	 * (the status says `splitting`, or `triaging` for a triage call; the
+	 * spawned agent's limit counts from its last crb call). Only for the
+	 * live joined token, checked here in the same tick: a replaced agent's
+	 * grace token, a wrong one, or a session holding nothing marks nothing.
 	 */
 	noteChaptersCall(secret: string): void {
+		this.#noteCall(secret, { splitting: true });
+	}
+
+	#noteCall(secret: string, mark: TurnMarks): void {
 		if (!this.join.check(secret)) return;
 		const handed = this.join.handedOut();
 		if (!handed) return;
-		if (this.join.isSpawned()) this.runner.chaptersTurn();
-		this.#chapters = handed;
+		if (this.join.isSpawned()) this.runner.longTurn();
+		this.#mark = { ...(this.#marked() ?? handed), ...mark };
 	}
 
 	/**
-	 * The marked hand-out's thread while it is still the one held; "stale"
-	 * when the mark outlived it (answered, handed back or failed); null
-	 * with no mark. The one rule `splitting()` and the status share.
+	 * The mark while its hand-out is still the one held; null with none, or
+	 * once it outlived it (answered, handed back or failed). The one rule
+	 * `splitting()` and the status share.
 	 */
-	#marked(): string | "stale" | null {
-		const mark = this.#chapters;
-		if (!mark) return null;
+	#marked() {
+		const mark = this.#mark;
 		const handed = this.join.handedOut();
-		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
-			return "stale";
-		}
-		return mark.thread;
+		return handed?.thread === mark?.thread && handed?.asked === mark?.asked
+			? mark
+			: null;
 	}
 
 	/**
@@ -1410,21 +1490,17 @@ export class AgentHost {
 	 * an invited session that isn't away.
 	 */
 	splitting(): boolean {
-		const thread = this.#marked();
-		if (thread === null || thread === "stale") return false;
+		if (!this.#marked()?.splitting) return false;
 		return this.join.isSpawned() || this.join.view().presence !== "away";
 	}
 
-	/** The status with `splitting` while the marked hand-out is still the one answered. */
-	#withSplitting(s: AgentStatus): AgentStatus {
-		const thread = this.#marked();
-		if (thread === "stale") {
-			// The mark goes with the hand-out.
-			this.#chapters = null;
-			return s;
-		}
-		if (thread === null) return s;
-		return s.answering?.thread === thread ? { ...s, splitting: true } : s;
+	/** The status with the turn's marks while the marked hand-out is still the one answered. */
+	#withMarks(s: AgentStatus): AgentStatus {
+		// A stale mark goes with its hand-out.
+		this.#mark = this.#marked();
+		if (!this.#mark) return s;
+		const { thread, asked: _, ...marks } = this.#mark;
+		return s.answering?.thread === thread ? { ...s, ...marks } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1877,9 +1953,9 @@ export class AgentHost {
 		// starts after the last one ended, or for another session, starts
 		// unmarked.
 		const held = this.join.handedOut();
-		if (held?.thread !== thread.id) this.#chapters = null;
-		else if (this.#chapters?.thread === thread.id) {
-			this.#chapters = { thread: thread.id, asked };
+		if (held?.thread !== thread.id) this.#mark = null;
+		else if (this.#mark?.thread === thread.id) {
+			this.#mark = { ...this.#mark, asked };
 		}
 		this.join.handOut(thread.id, asked);
 		// The spawned agent's hand-out: its activity and time limit start.
@@ -2758,6 +2834,64 @@ export class AgentHost {
 					}
 				: {}),
 		};
+	}
+
+	/**
+	 * The review's triage for a triage tool, after the session's own token
+	 * check. Every one but the read `triage` marks the turn (`note`), as a
+	 * chapters call does.
+	 */
+	async #triageFor(secret: string, note: boolean): Promise<ReviewTriage> {
+		await this.#token(secret);
+		const triage = this.session?.triage;
+		if (!triage) {
+			throw new CoverageError(
+				"This review has no triage: it is a view as of a past moment, as another reviewer, or of an earlier review",
+			);
+		}
+		if (note) this.#noteCall(secret, { triaging: true });
+		return triage;
+	}
+
+	/** A triage call's own refusals as they are; anything else logged, and one sentence (as #chaptersCall). */
+	async #triageCall<T>(fn: () => Promise<T>): Promise<T> {
+		try {
+			return await fn();
+		} catch (error) {
+			if (TRIAGE_ANSWERS.some((known) => error instanceof known)) throw error;
+			console.warn(`crb: a triage call failed: ${oneError(error)}`);
+			throw new CoverageError(
+				"The triage couldn't be read or written just now: read triage again before you go on",
+			);
+		}
+	}
+
+	/** `triage_guide`: crb's instructions for a triage. */
+	async sessionTriageGuide(secret: string): Promise<{ guide: string }> {
+		await this.#triageFor(secret, true);
+		return this.#triageCall(triageGuide);
+	}
+
+	/** `prepare_guide`: crb's instructions for preparing the review. */
+	async sessionPrepareGuide(secret: string): Promise<{ guide: string }> {
+		await this.#triageFor(secret, true);
+		return this.#triageCall(prepareGuide);
+	}
+
+	/** `triage`: what is stored for the review's head, and what to triage it from. */
+	async sessionTriage(secret: string): Promise<AgentTriage> {
+		const triage = await this.#triageFor(secret, false);
+		return this.#triageCall(() => triage.forAgent());
+	}
+
+	/** `set_triage`, by the joined agent. */
+	async sessionSetTriage(
+		secret: string,
+		input: SetTriageInput,
+	): Promise<TriageCheck> {
+		const agent = await this.sessionAgent(secret);
+		const triage = await this.#triageFor(secret, true);
+		return this.#triageCall(() => triage.set(input, agent));
 	}
 
 	/**
@@ -4009,6 +4143,8 @@ export interface ReviewAgentSource {
 	glossary?: ReviewGlossary;
 	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** The reviewer's triage (CAR-604): the agent's triage tools, `triageRev` and a triage ask's request. */
+	triage?: ReviewTriage;
 	/** A chapters ask's start of the viewed head's patch set (Session.startPatchset, CAR-539). */
 	startPatchset?(revision: string): Promise<boolean>;
 	repo: string;
@@ -4390,6 +4526,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.chapters ? { chapters: src.chapters } : {}),
+			...(src.triage ? { triage: src.triage } : {}),
 			...(src.startPatchset ? { startPatchset: src.startPatchset } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),

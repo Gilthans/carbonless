@@ -395,6 +395,9 @@ async function mcpTurn(cx, sessionId, prompt) {
 				text: "stray",
 			});
 		}
+		for (const t of answer.tools ?? []) {
+			await tool(t.name, { token, ...(t.args ?? {}) });
+		}
 		const cites = await opens(answer.open);
 		await tool("reply", {
 			token,

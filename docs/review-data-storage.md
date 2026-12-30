@@ -2304,10 +2304,30 @@ first of each id is kept.
 - **A request** is out for a head until a `triage-set` for that head follows
   it. What became of it is read, never stored (`src/server/triage/runState.ts`):
   the turn that answered its question failed, or ended with no analysis; else
-  the question waits, for an agent or on one that holds the review. A question
-  no longer in the conversation reads as a turn that ended with no analysis:
-  nothing will answer it. A request is recorded only once its question is
-  stored.
+  the question waits, for an agent or on one that holds the review (an invited
+  session that is away doesn't). An agent that failed since the question was
+  asked, with the question still waiting (it crashed, or ignored its
+  wake-ups), reads as a failed run with its reason: nobody takes the question
+  until the reviewer asks again. A question no longer in the conversation
+  reads as a turn that ended with no analysis: nothing will answer it.
+- **Recording a request.** The page's send carries the head it is about
+  (`triageAsk`). The server stores the question, records the request, then
+  tells the agent. A request that can't be recorded (the review moved to
+  another head, a failed write) never fails the send.
+
+**The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
+`triage`, `set_triage` and `prepare_guide`. None marks a line or reaches
+GitHub, and each takes a strict object, as the chapters tools do. `triage`
+answers the review's head, its size, what is stored with the reviewer's edits
+and what they dismissed, and the dimensions to score
+(`src/server/triage/defaults.ts`). `set_triage` answers what it checked; one
+that stored nothing is an error that says so, a dry run is not. Every text in
+an answer is cleaned again of control, direction and zero-width characters,
+and what quotes the PR of hidden HTML too: the ref and the PR are read as
+untrusted. The guides are crb's own texts (`src/server/triage/*.md`); a
+reviewer who wants another way changes the prompt that names them. The ref's
+tip rides on the agent's status as `triageRev`, and `triaging` while the turn
+under way has made a triage call other than `triage`.
 
 **Reading.** An event is dropped when it doesn't parse or breaks a write rule
 above, when it is a `triage-suggestion` whose `analysis` the ref doesn't

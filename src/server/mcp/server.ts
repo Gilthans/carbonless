@@ -19,6 +19,7 @@ import {
 	MAX_OPENED_PER_REQUEST,
 	OPEN_INSTRUCTION,
 	OPEN_SUGGEST_RESOLVE,
+	TRIAGE_INSTRUCTION,
 } from "../../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
@@ -74,6 +75,7 @@ import {
 } from "../registry.js";
 import { LayoutRefusedError, StaleSnapshotError } from "../review/reviews.js";
 import { NoArtifactsError } from "../session.js";
+import { TriageHeadError, TriagePinnedError } from "../triage/review.js";
 import { BUILD } from "../version.js";
 import {
 	behindRefusal,
@@ -83,6 +85,12 @@ import {
 	registerChaptersTools,
 } from "./chaptersTools.js";
 import type { JoinableReview } from "./reviews.js";
+import {
+	PINNED_REFUSAL,
+	registerTriageTools,
+	TriageRefusal,
+	triageHeadRefusal,
+} from "./triageTools.js";
 import {
 	approvalWaitCommand,
 	JOIN_REQUEST,
@@ -160,7 +168,8 @@ class ToolError extends Error {
 			| "no-book"
 			| "books-unavailable"
 			| "chapters-refused"
-			| "still-reading",
+			| "still-reading"
+			| "triage-refused",
 		message: string,
 	) {
 		super(message);
@@ -279,6 +288,16 @@ async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
 		}
 		if (error instanceof ChaptersRefusedError) {
 			return fail("chapters-refused", chaptersRefusal(error));
+		}
+		// A triage not stored (CAR-604), worded for the agent.
+		if (error instanceof TriageHeadError) {
+			return fail("triage-refused", triageHeadRefusal(error));
+		}
+		if (error instanceof TriagePinnedError) {
+			return fail("triage-refused", PINNED_REFUSAL);
+		}
+		if (error instanceof TriageRefusal) {
+			return fail("triage-refused", error.message);
 		}
 		throw error;
 	}
@@ -545,7 +564,7 @@ export function createMcpServer(
 						return {
 							state: "approved",
 							preamble: JOINED_PREAMBLE,
-							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+							instructions: `You are this review's buddy now. Don't run any watch command: carbonless messages you when a question waits. Then call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits, and end your turn. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${TRIAGE_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 							token,
 							waiting,
 							review,
@@ -554,7 +573,7 @@ export function createMcpServer(
 					return {
 						state: "approved",
 						preamble: JOINED_PREAMBLE,
-						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
+						instructions: `You are this review's buddy now. ${SKILLS_STEP} 1) Run \`watch\` as a background shell command (it exits when a question waits for you, or when you are detached). 2) Call next; answer the question it gives with reply (thread, replyTo, your answer in Markdown); call next again until it says none waits. 3) When watch exits, read its line, then repeat from 2 and run watch again. ${WATCH_AGAIN} Call detach when you stop. ${OPEN_INSTRUCTION} ${GLOSSARY_INSTRUCTION} ${CHAPTERS_INSTRUCTION} ${TRIAGE_INSTRUCTION} ${ARTIFACT_INSTRUCTION} Keep the token to yourself: it is this review's only.${unread}`,
 						token,
 						watch,
 						waiting,
@@ -1226,6 +1245,7 @@ export function createMcpServer(
 	);
 
 	registerChaptersTools(server, { TOKEN, run, tokenHost });
+	registerTriageTools(server, { TOKEN, run, tokenHost });
 
 	server.registerTool(
 		"skills",

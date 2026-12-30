@@ -105,11 +105,14 @@ try {
 		files.includes("package/dist/extension-notes.json"),
 		"dist/extension-notes.json packed",
 	);
-	// The default chapters guide, which tsc doesn't copy (build-assets.mjs).
-	check(
-		files.includes("package/dist/server/chapters/guide.md"),
-		"dist/server/chapters/guide.md packed",
-	);
+	// The agent's guides, which tsc doesn't copy (build-assets.mjs).
+	for (const guide of [
+		"dist/server/chapters/guide.md",
+		"dist/server/triage/guide.md",
+		"dist/server/triage/prepareGuide.md",
+	]) {
+		check(files.includes(`package/${guide}`), `${guide} packed`);
+	}
 	// The bundled packages' notices ship with the package (OFL fonts too).
 	const notices = inside("dist/THIRD-PARTY-NOTICES.md");
 	check(

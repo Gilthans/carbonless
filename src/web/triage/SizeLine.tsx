@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
+import { type PrSize, prSize } from "../../shared/prSize";
 import { useReviewView } from "../files/useSetStates";
 import { SkeletonBar } from "../Spinner";
-import { type PrSize, prSize, sizeText } from "./size";
+import { sizeText } from "./size";
 
 /** The size of the review shown; null until its files are in. */
 export function useSize(): { size: PrSize | null; error: Error | null } {

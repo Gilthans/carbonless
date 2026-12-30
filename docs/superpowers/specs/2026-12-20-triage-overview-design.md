@@ -922,10 +922,11 @@ from the latest `triage-requested` for that head, if any:
 
 - **Done:** a `triage-set` for the head after it.
 - **Waiting for your agent:** its question still waits in the
-  conversation and no agent holds the review.
+  conversation and no agent holds the review, or an invited one is away.
 - **Running:** the question waits and an agent holds the review.
-- **Failed:** the turn that answered it ended with `stop: "error"`, and the
-  reason shows.
+- **Failed:** the turn that answered it ended with `stop: "error"`, or the
+  agent failed since with the question still waiting (it crashed, or ignored
+  its wake-ups). The reason shows.
 - **Finished without an analysis:** the turn ended any other way with no
   `triage-set` after the request, or the question's conversation is gone:
   nothing will answer it. A request is recorded only once its question is

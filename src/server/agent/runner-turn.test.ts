@@ -414,7 +414,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a chapters turn that keeps calling crb isn't cut", async () => {
 		const agent = await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		await tick(800);
 		runner.touched();
 		await tick(900);
@@ -430,7 +430,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a chapters turn that goes silent is cut one limit after its last call", async () => {
 		const agent = await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		await tick(800);
 		runner.touched();
 		await tick(900);
@@ -452,7 +452,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a chapters call alone counts as a call: cut one limit after it", async () => {
 		await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		await tick(999);
 		expect(stored).not.toHaveBeenCalled();
 		await tick(1);
@@ -462,7 +462,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("the next question starts with today's limit", async () => {
 		const agent = await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		await tick(800);
 		runner.touched();
 		// It replies 1,500 ms in, and next hands it another question.
@@ -492,7 +492,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 			() => {},
 		);
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		// Its turn ends 500 ms in, without a reply.
 		await tick(400);
 		endWake({ text: "", stop: "end_turn" });
@@ -514,7 +514,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 		await runner.settled();
 		// Between turns, nothing handed out: no timer is added.
 		const timers = vi.getTimerCount();
-		runner.chaptersTurn();
+		runner.longTurn();
 		runner.touched();
 		expect(vi.getTimerCount()).toBe(timers);
 		await tick(MS * 3);
@@ -526,7 +526,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a call after the question failed arms nothing", async () => {
 		await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		await tick(MS);
 		expect(stored).toHaveBeenCalledTimes(1);
 		expect(stored).toHaveBeenCalledWith("t1", cut("m1"));
@@ -534,7 +534,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 		expect(broker.handedOut()).toBeNull();
 		// The failed question's late calls: no timer, no second failure.
 		const timers = vi.getTimerCount();
-		runner.chaptersTurn();
+		runner.longTurn();
 		runner.touched();
 		expect(vi.getTimerCount()).toBe(timers);
 		expect(runner.pastLimit("t1")).toBe(false);
@@ -545,7 +545,7 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a message added to the held thread keeps the chapters turn", async () => {
 		await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		// The reviewer adds m2 to t1: next hands the same thread again.
 		await tick(800);
 		broker.handOut("t1", "m2");
@@ -564,14 +564,14 @@ describe("a chapters turn's limit counts from the agent's last call to a crb too
 	it("a call once the limit has passed doesn't revive the question: its failure is on its way", async () => {
 		await holding();
 		await tick(100);
-		runner.chaptersTurn();
+		runner.longTurn();
 		// The clock runs past the limit (1,100) while the timer has 500 ms to
 		// go: a stalled event loop.
 		await vi.advanceTimersByTimeAsync(500);
 		clock += 1000;
 		expect(runner.pastLimit("t1")).toBe(true);
 		runner.touched();
-		runner.chaptersTurn();
+		runner.longTurn();
 		expect(runner.pastLimit("t1")).toBe(true);
 		expect(stored).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(500);

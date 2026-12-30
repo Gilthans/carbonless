@@ -1968,6 +1968,7 @@ never stores, rewrites or expands a skill's text, and has no skill store
 of its own. The chapters guide (CAR-34), which an agent reads before it
 splits a review, is crb's instructions for its own tools, like the
 glossary's, and is not a skill: crb still stores, expands and runs none.
+The triage and preparation guides (CAR-604) are the same.
 
 The list comes from the agent: a spawned agent's ACP
 `available_commands_update` (read whenever it arrives, between turns

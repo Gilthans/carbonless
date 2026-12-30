@@ -12,7 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
-import { emptyTriage } from "../../shared/triage";
+import { DEFAULT_ANALYSIS_PROMPT, emptyTriage } from "../../shared/triage";
 import type {
 	FileSummary,
 	PrOverview,
@@ -28,10 +28,10 @@ import {
 } from "../agent/drawerStore";
 import { DRAFT_KEY } from "../agent/ReviewConversationDrawer";
 import { agentDraftText, resetAgentDrafts } from "../agent/threadAgent";
+import { takeTriageAsk } from "../agent/triageAsk";
 import { triageQuery } from "../api";
 import { newQueryClient } from "../queryClient";
 import { createAppRouter } from "../router";
-import { TRIAGE_ASK } from "./NotTriaged";
 
 // The other pages, by name: what they show isn't this page's business.
 vi.mock("../overview/OverviewPage", () => ({
@@ -352,7 +352,9 @@ describe("Not yet triaged", () => {
 		expect(heading()).toBeInTheDocument();
 		await userEvent.click(button() as HTMLElement);
 		expect(isReviewDrawerOpen()).toBe(true);
-		expect(agentDraftText(DRAFT_KEY)).toBe(TRIAGE_ASK);
+		expect(agentDraftText(DRAFT_KEY)).toBe(DEFAULT_ANALYSIS_PROMPT);
+		// Its send says which head it is about: the one the review shows.
+		expect(takeTriageAsk(agentDraftText(DRAFT_KEY))).toEqual({ head: HEAD });
 		expect(posts).toEqual([]);
 	});
 

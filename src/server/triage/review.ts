@@ -7,7 +7,8 @@
  * and GitHub, are looked up before it. Nothing here starts a patch set or
  * marks a line (principle 2).
  */
-import type { AgentIdentity } from "../../shared/agent.js";
+import type { AgentIdentity, AgentThread } from "../../shared/agent.js";
+import type { PrSize } from "../../shared/prSize.js";
 import type {
 	DecideInput,
 	EditInput,
@@ -34,7 +35,7 @@ import {
 	editEvent,
 	mintAsk,
 } from "./edits.js";
-import { foldTriage, type TriageFold } from "./fold.js";
+import { foldTriage, type HandEdit, type TriageFold } from "./fold.js";
 import { type RunFacts, runState } from "./runState.js";
 import { checkSources, onceEach, type SourceContext } from "./sources.js";
 import type { TriageStore } from "./store.js";
@@ -78,6 +79,20 @@ export interface TriageSource {
 	sources: (at: { head: string; base: string }) => SourceContext;
 	/** The conversation that holds the question `message`, and who answers it. */
 	run: (message: string) => Promise<RunFacts>;
+	/** That conversation alone, read without the agent's status (which may wake it). */
+	question: (message: string) => Promise<AgentThread | null>;
+	/** How much the head changes, as Files changed counts it. */
+	size: () => PrSize;
+}
+
+/** What the agent is given to triage from (the `triage` tool). */
+export interface AgentTriage
+	extends Pick<TriageView, "analysis" | "asks" | "sentBack"> {
+	/** The review's head now: the one `set` takes. */
+	head: string;
+	size: PrSize;
+	/** What stands of the reviewer's, with the agent's values they dismissed. */
+	edits: HandEdit[];
 }
 
 /** Reads again at most this often while the ref moves under a read. */
@@ -103,7 +118,7 @@ export class ReviewTriage {
 
 	/** The triage of the review's head. Never writes. */
 	async read(): Promise<TriageView> {
-		const { store, pinned, patchset } = this.source;
+		const { store, pinned } = this.source;
 		for (let reads = 1; ; reads++) {
 			const { tip, events } = await store.read();
 			const fold = foldTriage(events);
@@ -118,21 +133,43 @@ export class ReviewTriage {
 			) {
 				continue;
 			}
-			const { analysis, asks, sentBack } = fold.shown(at.head, at.base);
 			return {
 				rev: tip,
 				landing: fold.landing,
 				path: fold.path,
 				writable: pinned === null,
-				analysis: analysis && {
-					...analysis,
-					patchset: patchset(analysis.head, analysis.base),
-				},
-				asks,
 				run,
-				sentBack,
+				...this.#shown(fold, at),
 			};
 		}
+	}
+
+	/** The triage as the agent works from it. Never writes. */
+	async forAgent(): Promise<AgentTriage> {
+		const fold = foldTriage(await this.source.store.events());
+		const at = this.#at();
+		return {
+			head: at.head,
+			size: this.source.size(),
+			...this.#shown(fold, at),
+			edits: fold.handEdits(at.head, at.base),
+		};
+	}
+
+	/** What the fold shows on the review's commits, the analysis's patch set named. */
+	#shown(
+		fold: TriageFold,
+		at: { head: string; base: string },
+	): Pick<TriageView, "analysis" | "asks" | "sentBack"> {
+		const { analysis, asks, sentBack } = fold.shown(at.head, at.base);
+		return {
+			analysis: analysis && {
+				...analysis,
+				patchset: this.source.patchset(analysis.head, analysis.base),
+			},
+			asks,
+			sentBack,
+		};
 	}
 
 	/**
@@ -144,7 +181,13 @@ export class ReviewTriage {
 		const request = fold.request(head);
 		if (!request) return null;
 		const facts = await this.source.run(request.message);
-		return runState(request, facts.thread, facts.connected, facts.answering);
+		return runState(
+			request,
+			facts.thread,
+			facts.connected,
+			facts.answering,
+			facts.failed,
+		);
 	}
 
 	/**
@@ -236,7 +279,7 @@ export class ReviewTriage {
 		by: "human" | "auto";
 	}): Promise<void> {
 		const { head, thread, message, by } = input;
-		if (!(await this.source.run(message)).thread) {
+		if (!(await this.source.question(message))) {
 			throw new Error(`The question ${message} isn't stored: ask it first`);
 		}
 		return this.#write("crb: triage requested", head, ({ events, slug }) =>

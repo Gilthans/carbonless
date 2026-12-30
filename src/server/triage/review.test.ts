@@ -31,6 +31,7 @@ const BASE = "b".repeat(40);
 const AGENT = { name: "claude", version: "1.0.0" };
 const THREAD = itemId(90);
 const ASKED = itemId(91);
+const SIZE = { files: 1, additions: 3, deletions: 2 };
 const BLAST: Target = { kind: "dimension", id: "blast-radius" };
 
 let cleanup: () => void;
@@ -63,6 +64,8 @@ const make = (pinned: string | null = null, on = store) =>
 			...context,
 		}),
 		run: (message) => run(message),
+		question: async (message) => (await run(message)).thread,
+		size: () => SIZE,
 	});
 
 beforeEach(() => {
@@ -961,6 +964,38 @@ describe("ReviewTriage.request and the run", () => {
 		await request();
 		run = async () => ({ thread: conversation({}), connected: true });
 		expect((await triage.read()).run).toEqual({ state: "unfinished" });
+	});
+});
+
+describe("ReviewTriage.forAgent", () => {
+	it("the head to analyze, what is stored for it, and what the reviewer changed and turned down", async () => {
+		const id = await stored();
+		await edit(id, BLAST, { field: "score", value: 2 });
+		await add("My ask");
+		const got = await triage.forAgent();
+		const view = await triage.read();
+		expect(got).toMatchObject({ head: HEAD, size: SIZE, sentBack: null });
+		expect(got.analysis).toEqual(view.analysis);
+		expect(got.analysis?.patchset).toBe(1);
+		expect(got.asks).toEqual(view.asks);
+		expect(got.edits).toEqual([
+			{ target: BLAST, field: "score", value: 2 },
+			{
+				target: { kind: "ask", id: view.asks.at(-1)?.id },
+				field: "text",
+				value: "My ask",
+				added: true,
+			},
+		]);
+	});
+
+	it("on another head, the head now and the older push's analysis", async () => {
+		await stored();
+		head = OTHER;
+		expect(await triage.forAgent()).toMatchObject({
+			head: OTHER,
+			analysis: { head: HEAD, older: true },
+		});
 	});
 });
 

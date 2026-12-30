@@ -1,14 +1,12 @@
 import { SparkleFillIcon } from "@primer/octicons-react";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { triageQuery } from "../api";
+import { DEFAULT_ANALYSIS_PROMPT } from "../../shared/triage";
+import { markTriageAsk } from "../agent/triageAsk";
+import { sessionQuery, triageQuery } from "../api";
 import { ASK_WAIT_LABEL, useAsk } from "../chapters/asks";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { ErrorWithRetry } from "../ui";
-
-/** What Triage puts in the review conversation's box. */
-export const TRIAGE_ASK =
-	"Triage this PR: is it ready for review, and how much attention does it need?";
 
 /**
  * The Overview of a PR nobody has triaged (CAR-604): says so, large, with
@@ -20,7 +18,12 @@ export const TRIAGE_ASK =
  */
 export function NotTriaged(): ReactNode {
 	const triage = useQuery(triageQuery);
+	const head = useQuery({ ...sessionQuery, enabled: false }).data?.snapshotHead;
 	const { ask, waiting } = useAsk();
+	const press = () => {
+		if (head) markTriageAsk(DEFAULT_ANALYSIS_PROMPT, head);
+		ask(DEFAULT_ANALYSIS_PROMPT);
+	};
 	if (triage.data?.landing === "details") return null;
 	return (
 		<div
@@ -44,7 +47,7 @@ export function NotTriaged(): ReactNode {
 					</h3>
 					<button
 						type="button"
-						onClick={() => void ask(TRIAGE_ASK)}
+						onClick={press}
 						aria-busy={waiting || undefined}
 						className="inline-flex h-12 items-center gap-2 rounded-lg border border-agent-edge bg-agent px-6 text-base font-semibold text-ink hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
 					>

@@ -39,6 +39,8 @@ export interface AcpScenario {
 		/** With stop "error": the message the prompt fails with (a JSON-RPC internal error). */
 		error?: string;
 		chunks?: number;
+		/** With `mcp`: crb tools called in order after `next` (and the `prompt` hold), before `reply`. */
+		tools?: { name: string; args?: Record<string, unknown> }[];
 		/** A command (argv) run in the agent's cwd before it answers. */
 		run?: string[];
 		/**

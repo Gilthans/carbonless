@@ -15,6 +15,8 @@ export interface RunFacts {
 	connected: boolean;
 	/** The thread an agent's turn is answering now. */
 	answering?: string;
+	/** The agent is down or gave up, since when (ISO) and why. */
+	failed?: { error: string; since: string };
 }
 
 /** Why a turn failed, when the agent gave no reason. */
@@ -27,21 +29,28 @@ export function runState(
 	connected: boolean,
 	/** The thread an agent's turn is answering now. */
 	answering: string | undefined,
+	/** RunFacts.failed. */
+	failed?: { error: string; since: string },
 ): TriageRun | null {
 	if (!request) return null;
 	// The conversation or its question gone: nothing will ever answer it. It
 	// was there when the request was recorded (ReviewTriage.request).
-	if (!thread?.messages.some((m) => m.id === request.message)) {
-		return { state: "unfinished" };
-	}
+	const question = thread?.messages.find((m) => m.id === request.message);
+	if (!thread || !question) return { state: "unfinished" };
 	const ended = answerTo(thread.messages, request.message);
 	if (ended) {
 		return ended.stop === "error"
 			? { state: "failed", error: ended.error || NO_REASON }
 			: { state: "unfinished" };
 	}
-	const held = connected || answering === thread.id;
-	return { state: held ? "running" : "waiting" };
+	if (answering === thread.id) return { state: "running" };
+	// It crashed, or ignored its wake-ups, with the question waiting: nobody
+	// takes it until the reviewer asks again. A failure from before the
+	// question says nothing of it: the agent is about to be told.
+	if (failed && !(failed.since < question.at)) {
+		return { state: "failed", error: failed.error };
+	}
+	return { state: connected ? "running" : "waiting" };
 }
 
 /**

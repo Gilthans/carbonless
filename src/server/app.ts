@@ -23,6 +23,7 @@ import {
 	type ChaptersAsk,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
+	type TriageAsk,
 } from "../shared/agent.js";
 import {
 	ARTIFACT_LIMITS,
@@ -2873,12 +2874,11 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 		throw new BadRequestError("span, thread or review, one of them");
 	}
 	const view = parseAgentView(b.view);
-	const ask = parseChaptersAsk(b.chaptersAsk);
 	const common = {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
-		...(ask ? { chaptersAsk: ask } : {}),
+		...parseAsks(b),
 	};
 	if (b.review !== undefined) {
 		if (b.review !== true) throw new BadRequestError("review must be true");
@@ -2937,13 +2937,34 @@ function parseAgentMessage(body: unknown): AgentMessageRequest {
 	const problem = clientIdProblem(b.clientId) ?? agentTextProblem(b.text);
 	if (problem) throw new BadRequestError(problem);
 	const view = parseAgentView(b.view);
-	const ask = parseChaptersAsk(b.chaptersAsk);
 	return {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
-		...(ask ? { chaptersAsk: ask } : {}),
+		...parseAsks(b),
 	};
+}
+
+/** What a question asks for, beside its text: chapters, a triage. */
+function parseAsks(
+	b: Record<string, unknown>,
+): Pick<AgentMessageRequest, "chaptersAsk" | "triageAsk"> {
+	const chaptersAsk = parseChaptersAsk(b.chaptersAsk);
+	const triageAsk = parseTriageAsk(b.triageAsk);
+	return {
+		...(chaptersAsk ? { chaptersAsk } : {}),
+		...(triageAsk ? { triageAsk } : {}),
+	};
+}
+
+/** A question's `triageAsk` (CAR-604): absent, or `{head}`, the review's head the reviewer saw. 400 otherwise. */
+function parseTriageAsk(raw: unknown): TriageAsk | undefined {
+	if (raw === undefined) return undefined;
+	const { head, ...more } = Object(raw) as Record<string, unknown>;
+	if (Object.keys(more).length > 0) {
+		throw new BadRequestError("triageAsk must be {head}");
+	}
+	return { head: oidParam("triageAsk.head", head) };
 }
 
 /**

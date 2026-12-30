@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import {
 	type AgentPlacementsAnswer,
+	type AgentThread,
 	type AgentView,
 	type AgentViewTarget,
 	agentCommentOf,
@@ -21,6 +22,7 @@ import {
 } from "../shared/githubAssets.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
+import { prSize } from "../shared/prSize.js";
 import { isSafePath } from "../shared/repoPath.js";
 import {
 	foldMoves,
@@ -776,6 +778,8 @@ export class Session {
 						},
 						sources: (at) => this.#triageSources(at),
 						run: (message) => this.#triageRun(message),
+						question: (message) => this.#questionThread(message),
+						size: () => prSize(this.#snapshot.files),
 					})
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
@@ -868,19 +872,34 @@ export class Session {
 		};
 	}
 
-	/** The conversation that holds the question `message`, and who answers it (triage/runState.ts). */
+	/** The conversation that holds the question `message`; null when none does. */
+	async #questionThread(message: string): Promise<AgentThread | null> {
+		const threads = await this.#threadStore.read();
+		return (
+			threads.find((t) => t.messages.some((m) => m.id === message)) ?? null
+		);
+	}
+
+	/** That conversation, and who answers it (triage/runState.ts). */
 	async #triageRun(message: string): Promise<RunFacts> {
-		const [threads, status] = await Promise.all([
-			this.#threadStore.read(),
+		const [thread, status] = await Promise.all([
+			this.#questionThread(message),
 			this.#agent?.status(),
 		]);
-		const thread = threads.find((t) =>
-			t.messages.some((m) => m.id === message),
-		);
 		return {
-			thread: thread ?? null,
-			connected: status?.connected === true,
+			thread,
+			// An invited session that went away takes nothing until it is back.
+			connected: status?.connected === true && status.state !== "away",
 			...(status?.answering ? { answering: status.answering.thread } : {}),
+			// Only the agent's own failure: `error` holds config problems too.
+			...(status?.state === "error"
+				? {
+						failed: {
+							error: status.error ?? "The agent failed",
+							since: status.since,
+						},
+					}
+				: {}),
 		};
 	}
 
@@ -991,6 +1010,7 @@ export class Session {
 			store: this.#threadStore,
 			...(this.#glossary ? { glossary: this.#glossary } : {}),
 			...(this.#chapters ? { chapters: this.#chapters } : {}),
+			...(this.#triage ? { triage: this.#triage } : {}),
 			startPatchset: (revision) => this.startPatchset(revision),
 			repo: this.repo,
 			reviewId: this.reviewId,

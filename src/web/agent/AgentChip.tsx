@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery, REVIEW_KEY } from "../api";
+import { ApiError, overviewQuery, REVIEW_KEY, triageQuery } from "../api";
 import { CHAPTERS_KEY } from "../chapters/api";
 import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
@@ -191,6 +191,27 @@ function useAgentSync(
 			{ cancelRefetch: false },
 		);
 	}, [chaptersRev, client]);
+	// The triage ref's tip (CAR-604), as threadsRev: while it isn't the one
+	// the triage was read at (the agent stored, another tab wrote, an older
+	// answer landed last), the triage is read again, once per mismatch.
+	const triageRev = status?.triageRev;
+	const triageRead = useQuery({
+		...triageQuery,
+		enabled: false,
+		select: (view) => view.rev,
+	}).data;
+	const triageBehind = useRef("");
+	useEffect(() => {
+		if (triageRev === undefined || triageRead === undefined) return;
+		const pair = triageRev === triageRead ? "" : `${triageRev}|${triageRead}`;
+		const again = pair !== "" && pair !== triageBehind.current;
+		triageBehind.current = pair;
+		if (!again) return;
+		void client.invalidateQueries({
+			queryKey: triageQuery.queryKey,
+			exact: true,
+		});
+	}, [triageRev, triageRead, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

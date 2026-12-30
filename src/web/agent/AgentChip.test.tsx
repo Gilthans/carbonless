@@ -20,6 +20,7 @@ import {
 	type AgentStatus,
 	type AgentThread,
 } from "../../shared/agent";
+import { emptyTriage } from "../../shared/triage";
 import type { PrOverview } from "../../shared/types";
 import {
 	ApiError,
@@ -27,6 +28,7 @@ import {
 	REVIEW_KEY,
 	reviewQuery,
 	sessionQuery,
+	triageQuery,
 } from "../api";
 import { CHAPTERS_KEY } from "../chapters/api";
 import { ShortcutsProvider } from "../shortcuts";
@@ -113,6 +115,15 @@ function Revisions() {
 	const t = useQuery({ ...agentThreadsQuery, enabled: false }).data;
 	return (
 		<p data-testid="revisions">{`${s?.threadsRev ?? "-"}|${t?.revision ?? "-"}|`}</p>
+	);
+}
+
+/** The status's triageRev and the triage's revision as rendered, as Revisions. */
+function TriageRevs() {
+	const s = useQuery({ ...agentStatusQuery, enabled: false }).data;
+	const t = useQuery({ ...triageQuery, enabled: false }).data;
+	return (
+		<p data-testid="triage-revs">{`says ${s?.triageRev} ${s?.waiting}, read ${t?.rev}.`}</p>
 	);
 }
 
@@ -1229,6 +1240,74 @@ describe("the agent chip", () => {
 			{ queryKey: CHAPTERS_KEY },
 			{ cancelRefetch: false },
 		]);
+	});
+
+	it("reads the triage again while the status names another revision than the one read, once for each (CAR-604)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(overviewQuery.queryKey, {
+			writes: "on",
+		} as PrOverview);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise<Response>(() => {})),
+		);
+		const invalidate = vi.spyOn(client, "invalidateQueries");
+		const reads = () =>
+			invalidate.mock.calls.filter(
+				([f]) =>
+					JSON.stringify(f?.queryKey) === JSON.stringify(triageQuery.queryKey),
+			);
+		// Each answer is waited for until it shows: two could reach the chip
+		// as one (Revisions).
+		const shows = (text: string) =>
+			waitFor(() =>
+				expect(screen.getByTestId("triage-revs")).toHaveTextContent(text),
+			);
+		const says = async (triageRev: string, waiting = 0) => {
+			await act(async () =>
+				client.setQueryData(
+					agentStatusQuery.queryKey,
+					status({ triageRev, waiting }),
+				),
+			);
+			await shows(`says ${triageRev} ${waiting},`);
+		};
+		const read = async (rev: string) => {
+			await act(async () =>
+				client.setQueryData(triageQuery.queryKey, {
+					...emptyTriage("overview"),
+					rev,
+				}),
+			);
+			await shows(`read ${rev}.`);
+		};
+		client.setQueryData(agentStatusQuery.queryKey, status({ triageRev: "a" }));
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+				<TriageRevs />
+			</QueryClientProvider>,
+		);
+		// Nothing read yet: nothing to read again.
+		await says("b");
+		expect(reads()).toHaveLength(0);
+		// Read at the revision the status names.
+		await read("b");
+		expect(reads()).toHaveLength(0);
+		// The agent stored: once, however many polls say so.
+		await says("c");
+		await waitFor(() => expect(reads()).toHaveLength(1));
+		expect(reads()[0]).toEqual([
+			{ queryKey: triageQuery.queryKey, exact: true },
+		]);
+		await says("c", 1);
+		expect(reads()).toHaveLength(1);
+		await read("c");
+		// An older answer took its place: read again, with no new revision.
+		await read("b");
+		await waitFor(() => expect(reads()).toHaveLength(2));
 	});
 
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {

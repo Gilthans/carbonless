@@ -104,6 +104,34 @@ describe("runState", () => {
 		expect(runState(request, t, true, undefined)).toEqual({ state: "running" });
 	});
 
+	it("an agent that failed since the question waits ends the run as failed, with its reason", () => {
+		const t = thread(asked(1));
+		const since = (ms: number) => new Date(Date.parse(AT) + ms).toISOString();
+		const failed = (ms: number) => ({ error: "No answer", since: since(ms) });
+		// Connected but asleep (an ignored wake-up), or gone (a crash).
+		for (const connected of [true, false]) {
+			for (const ms of [0, 5]) {
+				expect(runState(request, t, connected, undefined, failed(ms))).toEqual({
+					state: "failed",
+					error: "No answer",
+				});
+			}
+		}
+		// A failure from before the question: the agent is told of it next.
+		expect(runState(request, t, true, undefined, failed(-1))).toEqual({
+			state: "running",
+		});
+		// It answers this conversation now.
+		expect(runState(request, t, true, THREAD, failed(5))).toEqual({
+			state: "running",
+		});
+		// Its turn ended: what the conversation says goes first.
+		const ended = thread(asked(1), answer(2, { replyTo: itemId(1) }));
+		expect(runState(request, ended, true, undefined, failed(5))).toEqual({
+			state: "unfinished",
+		});
+	});
+
 	it("the thread, or its question, is gone: unfinished, whatever agent there is", () => {
 		// Nothing will ever answer it: a way on, never an endless wait.
 		for (const connected of [true, false]) {

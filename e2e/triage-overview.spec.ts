@@ -3,6 +3,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { newEvent } from "../src/server/review/events";
 import { RefStore } from "../src/server/review/refStore";
 import { TriageStore } from "../src/server/triage/store";
+import { DEFAULT_ANALYSIS_PROMPT } from "../src/shared/triage";
 import { release, reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { analysis } from "../test/triage";
 import { chip, reviewDrawer, test } from "./agent-ui";
@@ -536,8 +537,7 @@ test.describe("with an agent", () => {
 				sent.push(`${r.method()} ${r.url()}`);
 			}
 		});
-		const ask =
-			"Triage this PR: is it ready for review, and how much attention does it need?";
+		const ask = DEFAULT_ANALYSIS_PROMPT;
 		const setup = page.getByRole("dialog", { name: "Setup Review Agent" });
 		const box = page.locator('textarea[aria-label="Ask agent"]');
 		await page.goto(reviewPage(s.url, "overview"));

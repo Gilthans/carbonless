@@ -241,6 +241,14 @@ export interface DecideInput {
 	value: string | Score | true;
 }
 
+/** What Triage asks the reviewer's agent, unless they set their own prompt. */
+export const DEFAULT_ANALYSIS_PROMPT =
+	"Triage this PR: is it ready for review, and how much attention does it need? Follow triage_guide and store the answer with set_triage.";
+
+/** What Prepare For Review asks it, unless they set their own. */
+export const DEFAULT_PREP_PROMPT =
+	"Prepare this PR for a deep review: follow prepare_guide.";
+
 /** A view that holds nothing but where the review lands. */
 export const emptyTriage = (landing: Landing): TriageView => ({
 	rev: "",
