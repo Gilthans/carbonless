@@ -334,8 +334,8 @@ export const reviewDrawer = (page: Page) =>
  */
 export async function openAgentModal(page: Page): Promise<void> {
 	const c = chip(page);
-	// The first status read in: the chip opens the drawer.
-	await expect(c).not.toHaveAttribute("aria-busy", "true");
+	// The first status read in: the chip opens the drawer (aria-expanded is
+	// absent until then; aria-busy also says a session is reconnecting).
 	await expect(c).toHaveAttribute("aria-expanded", /true|false/);
 	// Open: its view is set in the same render as the drawer's (never one before the other).
 	const modal = page.locator('[data-testid="agent-setup"][data-view]');
