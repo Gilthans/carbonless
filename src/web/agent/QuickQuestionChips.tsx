@@ -145,8 +145,8 @@ export function QuestionText(props: { text: string }) {
  * (`questions` null), a spinner and chip-shaped skeletons hold their
  * place, never the wrong list.
  */
-/** Skeleton chips: three, the drawer's lists' length. */
-const SKELETON_WIDTHS = ["w-40", "w-64", "w-56"];
+/** Skeleton chips: four, the drawer's default lists' length (CAR-540). */
+const SKELETON_WIDTHS = ["w-40", "w-64", "w-56", "w-48"];
 
 export function QuickQuestionChips(props: {
 	questions: readonly string[] | null;
