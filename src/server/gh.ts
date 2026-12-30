@@ -1987,7 +1987,8 @@ function writeAnswer(stdout: string, stderr: string): WriteAnswer {
 	};
 }
 
-const RATE_LIMITED = /rate limit/i;
+/** GitHub's rate limit, by its message. */
+export const RATE_LIMITED = /rate limit/i;
 /** GraphQL errors GitHub gives for its own trouble, not the request's. */
 const GITHUB_TROUBLE = /something went wrong|timed? ?out|try again/i;
 

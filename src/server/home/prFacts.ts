@@ -416,10 +416,13 @@ function decisionOf(
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 
-/** Takes GraphQL's partial data (nodes it couldn't resolve come back null). */
+/**
+ * Takes GraphQL's partial data (nodes it couldn't resolve come back null).
+ * `data: null` (a rate limit) is no data: the call fails with GitHub's error.
+ */
 const hasData = (stdout: string) => {
 	try {
-		return rec(JSON.parse(stdout)).data !== undefined;
+		return (rec(JSON.parse(stdout)).data ?? null) !== null;
 	} catch {
 		return false;
 	}

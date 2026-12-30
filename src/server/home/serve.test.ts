@@ -8,6 +8,7 @@ import {
 } from "../../../test/home-fixture";
 import type { HomeView, RepoHome } from "../../shared/home.js";
 import { type StartedServer, startServer } from "../serve.js";
+import { HomeService } from "./homeService.js";
 
 // Each fake gh call is a node process: give a loaded machine time.
 vi.setConfig({ testTimeout: 60_000 });
@@ -87,6 +88,15 @@ describe("Home in a real crb serve", () => {
 			[1, "turn"],
 			[2, "grabs"],
 		]);
+	});
+
+	it("closing the server ends Home's waits for a new turn (CAR-644)", async () => {
+		await start();
+		const close = vi.spyOn(HomeService.prototype, "close");
+		await server?.close();
+		server = undefined;
+		expect(close).toHaveBeenCalledOnce();
+		close.mockRestore();
 	});
 
 	it("refuses cross-site writes like every /api write", async () => {

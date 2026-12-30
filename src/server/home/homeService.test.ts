@@ -546,7 +546,7 @@ describe("HomeService", () => {
 			fx = createHomeFixture({ repos: withRequested(["bob"]) });
 			const { home, clock } = service();
 			await refresh(home);
-			fx.scenario({ hold: ["home:acme/api"] });
+			fx.scenario({ hold: ["home:acme/api", "homePr:4"] });
 			clock.now += 1000;
 			const reading = home.repo("acme", "api", { fresh: true });
 			await vi.waitFor(
@@ -556,21 +556,93 @@ describe("HomeService", () => {
 				},
 			);
 			home.turnMoved("acme", "api", 4);
+			// What GitHub has for any read begun from here on.
+			fx.scenario({ repos: withRequested(["carol"]) });
 			release(fx.path, "home:acme/api");
 			const landed = await reading;
-			// Never as if fresh: no read is out, so it's marked.
-			expect(landed.rows[0]?.stale).toBe("unrefreshed");
-			fx.scenario({ repos: withRequested(["carol"]) });
+			// Never as if fresh, nor as if its read had failed: the PR's own
+			// read is out, and the page is told to ask again.
+			expect(landed.rows[0]?.stale).toBe("refreshing");
+			expect(landed.refreshing).toBe(true);
+			await vi.waitFor(() => expect(details()).toBe(2), { timeout: 10_000 });
 			const before = details();
+			release(fx.path, "homePr:4");
 			const view = await load(home);
-			expect(details()).toBe(before + 1);
+			// That one read, not another of the repo.
+			expect(details()).toBe(before);
+			expect(listReads(fx.ghLog()).length).toBe(2);
 			expect(holdersOf(row(view, 4)?.attention ?? { holders: [] })).toEqual([
 				"carol",
 			]);
 			expect(row(view, 4)?.stale).toBeUndefined();
 			// Current now: within the period, no more reads.
 			await load(home);
-			expect(details()).toBe(before + 1);
+			expect(details()).toBe(before);
+		});
+
+		/** #4 reviewed by bob, `requested` still listed. */
+		const reviewed = (requested: string[]) => ({
+			"acme/api": {
+				prs: [
+					homePr({
+						repo: "acme/api",
+						number: 4,
+						author: "alice",
+						requested,
+						requestEvents: [{ who: "bob", by: "alice", at: iso(T0 - H) }],
+						reviews: [
+							{ login: "bob", state: "CHANGES_REQUESTED", at: iso(T0) },
+						],
+					}),
+				],
+			},
+		});
+		const bobReviewed = { viewer: "bob", at: iso(T0), keeps: false };
+
+		it("Home asked while GitHub still lists the reviewer's request: refreshing, never 'unrefreshed', and the ask that waits has the new turn", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home } = service();
+			await refresh(home);
+			fx.scenario({ repos: reviewed(["bob"]) });
+			home.turnMoved("acme", "api", 4, bobReviewed);
+			const real = turnWaits.sleep;
+			let waits = 0;
+			try {
+				turnWaits.sleep = async () => {
+					// Read since the review, the request still listed.
+					const between = await home.repo("acme", "api");
+					expect(between.refreshing).toBe(true);
+					expect(between.rows[0]?.stale).toBe("refreshing");
+					if (++waits === 2) fx?.scenario({ repos: reviewed([]) });
+				};
+				const view = await load(home);
+				expect(waits).toBe(2);
+				expect(holdersOf(row(view, 4)?.attention ?? { holders: [] })).toEqual([
+					"alice",
+				]);
+				expect(row(view, 4)?.stale).toBeUndefined();
+			} finally {
+				turnWaits.sleep = real;
+			}
+		});
+
+		it("the new turn's read failing marks the row and stops asking; Home's next repo read tries again", async () => {
+			fx = createHomeFixture({ repos: withRequested(["bob"]) });
+			const { home, clock } = service();
+			await refresh(home);
+			fx.scenario({ rateLimited: true });
+			clock.now += 1000;
+			home.turnMoved("acme", "api", 4, bobReviewed);
+			const view = await load(home);
+			expect(row(view, 4)?.stale).toBe("unrefreshed");
+			const before = details();
+			await load(home);
+			expect(details()).toBe(before);
+			fx.scenario({ rateLimited: false, repos: reviewed([]) });
+			clock.now += 5 * 60_000;
+			const after = row(await load(home), 4);
+			expect(after?.stale).toBeUndefined();
+			expect(holdersOf(after?.attention ?? { holders: [] })).toEqual(["alice"]);
 		});
 
 		it("an agent tool's read begun before the write answers the turn after it, outside Home's repos too", async () => {

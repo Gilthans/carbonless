@@ -677,6 +677,9 @@ export async function submitVerdict(
 		// It may have landed: its retry looks harder before posting again.
 		if (!(error instanceof WriteRefusedError)) {
 			target.setInDoubt(req.clientId, true);
+			// So may the turn have moved: Home reads it again (CAR-644).
+			const { owner, repo, number } = target.ref;
+			target.handoff?.turnMoved(owner, repo, number);
 		}
 		throw error;
 	}

@@ -13,6 +13,7 @@ import { join, shared, waitOn, workOf } from "../activity.js";
 import { foldAttention } from "../attention/fold.js";
 import { clonePath } from "../clone.js";
 import { GhError } from "../errors.js";
+import { RATE_LIMITED } from "../gh.js";
 import { lanedLimiter } from "../limiter.js";
 import { Compactions } from "../review/compact.js";
 import { slugify } from "../slug.js";
@@ -203,6 +204,8 @@ interface Turn {
 	seq: number;
 	/** Facts read before `until` that don't show it yet are old too. */
 	review?: TurnReview & { until: number };
+	/** When reading the new turn last failed: Home tries again after its next repo read. */
+	failedAt?: number;
 }
 
 /**
@@ -251,6 +254,20 @@ interface RepoState {
  * batch, the read's end, or after this long (the page then asks again).
  */
 export const PROGRESS_WAIT_MS = 20_000;
+
+/** The first of `work` to end, or PROGRESS_WAIT_MS on. */
+async function progressWait(work: Promise<void>[]): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, PROGRESS_WAIT_MS);
+		timer.unref?.();
+	});
+	try {
+		await Promise.race([...work, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * How many repos Home reads from GitHub at once (CAR-462): each read runs
@@ -576,9 +593,7 @@ export class HomeService {
 		if (
 			state.reading ||
 			opts.fresh ||
-			this.#now() - state.checkedAt >= period ||
-			// A verdict moved a row's turn since: read now, unless backing off.
-			(state.failures === 0 && [...state.facts.values()].some(this.#behind))
+			this.#now() - state.checkedAt >= period
 		) {
 			const readBefore = state.listedAt !== undefined;
 			// Shared: every ask waiting on it shows its step (activity.ts).
@@ -613,20 +628,13 @@ export class HomeService {
 			// whose read was further along): wait for the next batch too,
 			// never an answer with fewer rows at once.
 			else if (readBefore ? opts.wait : state.progress <= (opts.seen ?? 0)) {
-				let timer: ReturnType<typeof setTimeout> | undefined;
-				await waitOn(
-					Promise.race([
-						reading,
-						state.progressed,
-						new Promise<void>((resolve) => {
-							timer = setTimeout(resolve, PROGRESS_WAIT_MS);
-							timer.unref?.();
-						}),
-					]),
-					() => workOf(reading),
+				await waitOn(progressWait([reading, state.progressed]), () =>
+					workOf(reading),
 				);
-				clearTimeout(timer);
 			}
+		} else if (opts.wait) {
+			const settling = this.#settle(state);
+			if (settling !== null) await progressWait([settling]);
 		}
 		return this.#repoView(name, state);
 	}
@@ -662,14 +670,7 @@ export class HomeService {
 			const teamsIn = teamsRead.then(() => {});
 			const missing: number[] = [];
 			const prs = await fetchRepoPrs(owner, repo, begun - RECENTLY_CLOSED_MS, {
-				// Facts from before a verdict are too old to reuse, whatever
-				// the PR's updatedAt (GitHub's drop of a request may not move it).
-				known: new Map(
-					[...known].map(([number, k]) => [
-						number,
-						this.#behind(k) ? { ...k, readAt: Number.NEGATIVE_INFINITY } : k,
-					]),
-				),
+				known,
 				listedSince: state.listedAt,
 				now: begun,
 				cost,
@@ -817,7 +818,8 @@ export class HomeService {
 			// Never read in full and a read out: more rows are coming.
 			complete: !landing,
 			// Read before and a read out: these rows are whole, newer ones coming.
-			refreshing: this.#refreshing(state),
+			// Or a row's turn after a verdict is (#settle).
+			refreshing: this.#refreshing(state) || this.#settle(state) !== null,
 			progress: state.progress,
 			viewer: viewer.login,
 		};
@@ -894,22 +896,53 @@ export class HomeService {
 	/**
 	 * `row` with `stale` when its details are old (detailsStale, or from
 	 * before a verdict that moved its turn, #behind): "refreshing"
-	 * while its repo is (#refreshing: the page greys it), else "unrefreshed"
-	 * (the read that would have refreshed it failed, or, rarely, missed it).
+	 * while its repo is (#refreshing: the page greys it) or its new turn is
+	 * being read (#settle), else "unrefreshed" (the read that would have
+	 * refreshed it failed, or, rarely, missed it).
 	 */
 	#withAge(row: HomeRow, state: RepoState, now: number): HomeRow {
 		const k = state.facts.get(row.number);
+		if (!k) return row;
+		const settling = this.#settling(state, k);
 		if (
-			!k ||
-			!(detailsStale(k.readAt, now, this.#refreshMinutes) || this.#behind(k))
+			!settling &&
+			!this.#behind(k) &&
+			!detailsStale(k.readAt, now, this.#refreshMinutes)
 		)
 			return row;
 		// A first read landing (a retry): its chip spins, nothing to mark.
 		if (state.reading !== null && state.listedAt === undefined) return row;
 		return {
 			...row,
-			stale: this.#refreshing(state) ? "refreshing" : "unrefreshed",
+			stale: settling || this.#refreshing(state) ? "refreshing" : "unrefreshed",
 		};
+	}
+
+	/**
+	 * Whether `k`, a row of `state`, is from before a verdict and Home still
+	 * expects the new turn: not once reading it failed, until a repo read
+	 * (Home's own pace, with its backoff) ended since.
+	 */
+	#settling(state: RepoState, k: Held): boolean {
+		if (state.listedAt === undefined || !this.#behind(k)) return false;
+		const failedAt = this.#turns.get(prSlug(k.facts))?.failedAt;
+		return failedAt === undefined || failedAt < state.checkedAt;
+	}
+
+	/**
+	 * Reads the new turn of `state`'s rows from before a verdict, with the
+	 * review page's own read (#readShared), so Home and the header agree.
+	 * Resolves once those are in or failed; null when no row needs it.
+	 */
+	#settle(state: RepoState): Promise<void> | null {
+		const rows = [...state.facts.values()].filter((k) =>
+			this.#settling(state, k),
+		);
+		if (rows.length === 0) return null;
+		const reads = rows.map(({ facts: f }) =>
+			this.#readShared(f.owner, f.repo, f.number),
+		);
+		return Promise.allSettled(reads).then(() => {});
 	}
 
 	/** The row Home shows for `pr`, in its section; null when it shows none. */
@@ -1014,8 +1047,8 @@ export class HomeService {
 	 * full, else into the memo (for attentionSoon, knownAttention and the
 	 * agent tools' attentionOfMany). Facts from before a verdict (#behind)
 	 * are never the answer: it waits for GitHub's after it (#readTurn), but
-	 * for `own`, the latest hand-off's word. Throws when GitHub can't be
-	 * read or doesn't know the PR.
+	 * for `own`, whose one read is the latest hand-off's word. Throws when
+	 * GitHub can't be read or doesn't know the PR.
 	 */
 	async attentionOf(
 		owner: string,
@@ -1023,8 +1056,6 @@ export class HomeService {
 		number: number,
 		opts: { own?: boolean } = {},
 	): Promise<PrAttention> {
-		const turn = this.#turns.get(prSlug({ owner, repo, number }));
-		if (opts.own && turn) delete turn.review;
 		const known = this.#repos
 			.get(`${owner}/${repo}`.toLowerCase())
 			?.facts.get(number);
@@ -1105,7 +1136,11 @@ export class HomeService {
 		);
 	};
 
-	/** #readPr until its facts aren't #behind, turnWaits.ms apart. */
+	/**
+	 * #readPr until its facts aren't #behind, turnWaits.ms apart. Once one
+	 * read worked, a failed one is tried again while the verdict may still
+	 * be settling; never past GitHub's rate limit.
+	 */
 	async #readTurn(
 		owner: string,
 		repo: string,
@@ -1113,11 +1148,25 @@ export class HomeService {
 	): Promise<PrFacts> {
 		const generation = this.#generation;
 		const slug = prSlug({ owner, repo, number });
-		for (;;) {
-			const k = await this.#readPr(owner, repo, number);
-			if (generation !== this.#generation || !this.#behind(k)) return k.facts;
-			// Begun before the write: read again at once.
-			if (k.seq < (this.#turns.get(slug)?.seq ?? 0)) continue;
+		for (let worked = false; ; ) {
+			try {
+				const k = await this.#readPr(owner, repo, number);
+				if (generation !== this.#generation || !this.#behind(k)) return k.facts;
+				worked = true;
+				// Begun before the write: read again at once.
+				if (k.seq < (this.#turns.get(slug)?.seq ?? 0)) continue;
+			} catch (error) {
+				const turn = this.#turns.get(slug);
+				const until = turn?.review?.until ?? 0;
+				if (
+					!worked ||
+					this.#now() >= until ||
+					RATE_LIMITED.test(String(error))
+				) {
+					if (turn) turn.failedAt = this.#now();
+					throw error;
+				}
+			}
 			await turnWaits.sleep(turnWaits.ms);
 			if (this.#closed || generation !== this.#generation) {
 				throw new GhError("carbonless stopped before GitHub had the new turn");

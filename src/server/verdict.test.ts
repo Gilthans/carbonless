@@ -16,7 +16,13 @@ import type {
 	VerdictFacts,
 	VerdictRequest,
 } from "../shared/types";
-import { keepsSettled, keepWaits, requestHolder } from "./attention/handoff";
+import {
+	type HandoffDeps,
+	keepsSettled,
+	keepWaits,
+	passTurn,
+	requestHolder,
+} from "./attention/handoff";
 import { GhError, WriteRefusedError } from "./errors";
 import {
 	dismissReview,
@@ -2729,28 +2735,12 @@ describe("the verdict, through the session and the fake gh", () => {
 			await vi.waitFor(() => expect(detailReads()).toBe(before + 1), {
 				timeout: 10_000,
 			});
-			// The held read answers what GitHub has once released: the turn from
-			// before the review, put back for it.
-			const old = structuredClone(
-				(JSON.parse(readFileSync(path(), "utf8")) as Scenario).repos,
-			);
+			// A held read answers what GitHub had when it began: the old turn.
 			await session.submitVerdict(request({ next: ["octo-author"] }), home);
-			const reviewed = (JSON.parse(readFileSync(path(), "utf8")) as Scenario)
-				.repos;
-			let landed = 0;
-			turnWaits.sleep = async () => {
-				landed++;
-				expect((await soon(home)).refreshing).toBe(true);
-				tweak((s) => {
-					s.repos = reviewed;
-				});
-			};
-			tweak((s) => {
-				s.repos = old;
-			});
 			release(path(), HOLD);
 			expect(holding(await joined)).toEqual(["octo-author: merge"]);
-			expect(landed).toBeGreaterThan(0);
+			// It landed, and another began at once.
+			expect(detailReads()).toBe(before + 2);
 			expect(holding(await soon(home))).toEqual(["octo-author: merge"]);
 			expect((await soon(home)).refreshing).toBeUndefined();
 		});
@@ -2832,6 +2822,155 @@ describe("the verdict, through the session and the fake gh", () => {
 				"Octo_Cat",
 			]);
 			expect(waits).toBe(1);
+		});
+
+		it("a Pass to… that writes nothing never makes the turn still settling current", async () => {
+			asked({ dropRequestOnComment: 99 });
+			const home = await homeRead();
+			await session.submitVerdict(request({ next: ["octo-author"] }), home);
+			let passed: ReturnType<typeof passTurn> | undefined;
+			turnWaits.sleep = async () => {
+				if (passed !== undefined) return;
+				// The facts just read still list the reviewer; now GitHub doesn't.
+				drop();
+				passed = passTurn(
+					home,
+					{ owner: "acme", repo: "widget", number: 12 },
+					{ viewer: "Octo_Cat", next: ["octo-author"], removed: [] },
+				);
+				await vi.waitFor(() =>
+					expect(
+						pr
+							.ghLog()
+							.split("\n")
+							.filter((l) => l === "api repos/acme/widget/pulls/12").length,
+					).toBe(2),
+				);
+			};
+			expect(holding(await fresh(home))).toEqual(["octo-author: merge"]);
+			const done = await passed;
+			expect(done?.failed).toBeUndefined();
+			expect(holding(done?.attention as PrAttention)).toEqual([
+				"octo-author: merge",
+			]);
+			expect(holding(await soon(home))).toEqual(["octo-author: merge"]);
+		});
+
+		/** The next details read fails, past any one retry of it. */
+		const failRead = () =>
+			tweak((s) => {
+				s.unavailable = { match: "r0: repository", status: 502, times: 2 };
+			});
+
+		it("one failed read while the turn settles is tried again", async () => {
+			asked({ dropRequestOnComment: 99 });
+			const home = await homeRead();
+			await session.submitVerdict(request({ next: ["octo-author"] }), home);
+			let waits = 0;
+			turnWaits.sleep = async () => {
+				if (++waits === 1) failRead();
+				else drop();
+			};
+			expect(holding(await fresh(home))).toEqual(["octo-author: merge"]);
+			expect(waits).toBe(2);
+			expect((await soon(home)).refreshing).toBeUndefined();
+		});
+
+		it.each(["the rate limit", "a failure past the wait"])(
+			"%s ends the wait, after a read that worked too",
+			async (why) => {
+				asked({ dropRequestOnComment: 99 });
+				let now = Date.now();
+				const home = await homeRead(() => now);
+				await session.submitVerdict(request({ next: ["octo-author"] }), home);
+				let waits = 0;
+				turnWaits.sleep = async () => {
+					waits++;
+					if (why === "the rate limit") {
+						tweak((s) => {
+							s.rateLimited = true;
+						});
+					} else {
+						now += TURN_SETTLE_MS;
+						failRead();
+					}
+				};
+				await expect(fresh(home)).rejects.toBeInstanceOf(GhError);
+				expect(waits).toBe(1);
+			},
+		);
+
+		it("a set read between the review and the hand-off's request is old once that is written, though the read after it fails", async () => {
+			asked();
+			const home = await homeRead();
+			tweak((s) => {
+				s.hold = ["requested_reviewers"];
+			});
+			const deps: HandoffDeps = {
+				attentionOf: home.attentionOf.bind(home),
+				turnMoved: home.turnMoved.bind(home),
+				refreshPr: async () => {
+					throw new GhError("no answer");
+				},
+			};
+			const sent = session.submitVerdict(
+				request({ next: ["octo-author", "carol"] }),
+				deps,
+			);
+			await vi.waitFor(
+				() => expect(pr.ghLog()).toMatch(/requested_reviewers/),
+				{ timeout: 10_000 },
+			);
+			expect(holding(await fresh(home))).toEqual(["octo-author: merge"]);
+			expect((await soon(home)).refreshing).toBeUndefined();
+			release(path(), "requested_reviewers");
+			await sent;
+			expect((await soon(home)).refreshing).toBe(true);
+			expect(holding(await fresh(home)).sort()).toEqual([
+				"carol: requested",
+				"octo-author: approved",
+			]);
+		});
+
+		it("a set read between a comment and the dismissal of the approval it replaces is old once that is dismissed", async () => {
+			asked();
+			tweak((s) => {
+				const graphql = s.prs[12]?.graphql as { reviews: unknown[] };
+				graphql.reviews = [
+					{
+						author: user("Octo_Cat"),
+						state: "APPROVED",
+						submittedAt: "2026-01-03T00:00:00Z",
+						commit: { oid: pr.head() },
+						body: "",
+					},
+				];
+				s.hold = ["dismiss"];
+			});
+			const home = await homeRead();
+			const sent = session.submitVerdict(
+				request({ event: "COMMENT", body: "On second thought" }),
+				home,
+			);
+			await vi.waitFor(() => expect(pr.ghLog()).toMatch(/dismissals/), {
+				timeout: 10_000,
+			});
+			await fresh(home);
+			expect((await soon(home)).refreshing).toBeUndefined();
+			release(path(), "dismiss");
+			expect((await sent).dismissed).toBe("APPROVED");
+			expect((await soon(home)).refreshing).toBe(true);
+			await fresh(home);
+		});
+
+		it("a verdict whose answer was lost: the turn may have moved, so it's read again", async () => {
+			asked({ failNext: { op: "verdict", status: 502, afterWrite: true } });
+			const home = await homeRead();
+			await expect(
+				session.submitVerdict(request({ next: ["octo-author"] }), home),
+			).rejects.toBeInstanceOf(GhError);
+			expect((await soon(home)).refreshing).toBe(true);
+			expect(holding(await fresh(home))).toEqual(["octo-author: merge"]);
 		});
 
 		it("a read that fails after the verdict fails the ask that waits for it; the old turn stays old", async () => {
