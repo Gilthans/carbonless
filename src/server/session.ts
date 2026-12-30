@@ -3081,7 +3081,10 @@ export class Session {
 	/** Merge bases being read, by head (#headBase). */
 	readonly #headBases = new Map<string, Promise<string>>();
 
-	/** GitHub's PR facts, asked now; kept when they moved (a head check under way goes on otherwise). */
+	/**
+	 * GitHub's PR facts, asked now; kept when they moved. The head they name
+	 * is noted by the next head check, or the one under way (checkHead).
+	 */
 	async #rereadMeta(): Promise<PrMeta> {
 		const seq = ++this.#metaSeq;
 		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
@@ -5596,7 +5599,13 @@ export class Session {
 		const seq = ++this.#metaSeq;
 		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
 		this.#setMeta(seq, meta);
-		if (this.#meta === meta) await this.#noteHead(meta);
+		// The newest facts, whoever read them: a link's own read (#rereadMeta)
+		// asked after this one stores its answer, but doesn't note its head.
+		let noted: PrMeta;
+		do {
+			noted = this.#meta;
+			await this.#noteHead(noted);
+		} while (this.#meta !== noted);
 		return this.info();
 	}
 

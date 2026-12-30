@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prView } from "../../test/fake-gh/scenario";
+import { letThrough, prView, release } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { settleGh } from "../../test/settle-gh";
@@ -810,6 +811,44 @@ describe("a head opened by its commit is compared with a base no older than it (
 		expect(prViews()).toBe(views);
 	});
 
+	it.each([
+		["the same answer", false],
+		["one from before the push", true],
+	])(
+		"a head check overtaken by a link's own read of GitHub still tells the head: %s",
+		async (_, before) => {
+			const head = commit(
+				{ "a.txt": aTxt(PR_LINES), "new.txt": "newer\n" },
+				[pr.head()],
+				"more",
+			);
+			const scenario = () => process.env.CRB_FAKE_GH as string;
+			const hold = () => {
+				const x = JSON.parse(readFileSync(scenario(), "utf8"));
+				writeFileSync(scenario(), JSON.stringify({ ...x, hold: ["prView"] }));
+			};
+			if (!before) push(head, pr.mergeBase);
+			hold();
+			const views = prViews();
+			const check = s.checkHead();
+			await expect.poll(prViews).toBe(views + 1);
+			// The held call answers what GitHub said when it was asked.
+			if (before) {
+				push(head, pr.mergeBase);
+				hold();
+			}
+			letThrough(scenario(), "prView");
+			await s.viewHead(head);
+			expect(prViews()).toBe(views + 2);
+			release(scenario(), "prView");
+			expect((await check).head).toMatchObject({
+				oid: head,
+				mergeBase: pr.mergeBase,
+				commits: 1,
+			});
+		},
+	);
+
 	it("GitHub can't be asked: an error, no diff and no patch set; the next try works", async () => {
 		const { base, head } = await updates["the base merged in"]();
 		push(head, base);
@@ -892,6 +931,23 @@ describe("a head opened by its commit is compared with a base no older than it (
 			await expect(s.viewHead(now)).rejects.toThrow(
 				/was made after 2098-01-02.*, the date this review is shown as of/,
 			);
+			// One a force-push dropped by then, signed, though the reviewer's git
+			// shows signatures (one it can't check prints "No signature").
+			const plain = commitAt(day(1), WITH_BASE_LESS, [pr.mergeBase]);
+			const signed = run(["cat-file", "commit", plain]).replace(
+				/^(committer .*)$/m,
+				"$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n none\n -----END PGP SIGNATURE-----",
+			);
+			const dropped = run(
+				["hash-object", "-t", "commit", "-w", "--stdin"],
+				`${signed}\n`,
+			);
+			inClone("config", "log.showSignature", "true");
+			inClone("config", "gpg.program", "false");
+			expect((await s.viewHead(dropped)).files.map((f) => f.path)).toEqual([
+				"a.txt",
+				"new.txt",
+			]);
 		});
 	});
 });

@@ -1670,7 +1670,12 @@ async function refuseLater(
 ): Promise<void> {
 	if (await holds(path, meta.headOid, head, signal)) return;
 	const made = Number(
-		await runGit(path, ["show", "-s", "--format=%ct", head], { signal }),
+		await runGit(
+			path,
+			// A signature line would come before the date.
+			["-c", "log.showSignature=false", "show", "-s", "--format=%ct", head],
+			{ signal },
+		),
 	);
 	if (made * 1000 <= Date.parse(asOf)) return;
 	throw new GhError(
