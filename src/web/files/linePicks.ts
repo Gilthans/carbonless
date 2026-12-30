@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { DiffSide } from "../../shared/types";
-import { type CellLine, CODE_CELL, cellLine } from "./codeSpan";
+import { type CellLine, cellLine, LINE_CELL } from "./codeSpan";
 
 /** A picked row: its code cell's line, without the element. */
 export type PickedLine = Omit<CellLine, "cell">;
@@ -86,6 +86,127 @@ export function pickRange(
 	return { path: anchor.path, anchor, focus, lines: lines.map(picked) };
 }
 
+/** Whether `b` picks the very lines `a` does (in one file). */
+export function samePicks(a: Picks, b: Picks | null): boolean {
+	return (
+		b !== null &&
+		a.path === b.path &&
+		a.lines.length === b.lines.length &&
+		a.lines.every((l, i) => pickKey(l) === pickKey(b.lines[i] as PickedLine))
+	);
+}
+
+/** A line's whole row in the Table view (CAR-516): its record's first and last line on its side. */
+export type RecordOf = (
+	l: PickedLine,
+) => { first: number; last: number } | null;
+
+/**
+ * Picks as `pickRange` makes them, widened to whole rows (the Table view,
+ * CAR-516: a number picks its row, a multi-line record's every line): the
+ * end that comes first widens to its row's first line, the other to its
+ * row's last, each on its own side and among the lines shown (`cells`).
+ * One line (anchor and focus the same): its row, first to last line.
+ */
+export function pickRecords(
+	cells: readonly CellLine[],
+	anchor: PickedLine,
+	focus: PickedLine,
+	recordOf: RecordOf,
+): Picks | null {
+	const at = (l: PickedLine) =>
+		cells.findIndex((c) => c.side === l.side && c.line === l.line);
+	const a = at(anchor);
+	const f = at(focus);
+	if (a < 0 || f < 0) return null;
+	const from = cells[a] as CellLine;
+	const to = cells[f] as CellLine;
+	// Which end comes first: GitHub's order in one hunk, else as shown.
+	const anchorFirst =
+		from.hunk === to.hunk && from.order !== undefined && to.order !== undefined
+			? from.order <= to.order
+			: a <= f;
+	/** `l`'s row's first (`start`) or last line that is shown, else `l`. */
+	const widen = (l: PickedLine, start: boolean): PickedLine => {
+		const rec = recordOf(l);
+		if (!rec) return l;
+		let best: CellLine | undefined;
+		for (const c of cells) {
+			if (c.side !== l.side || c.line < rec.first || c.line > rec.last)
+				continue;
+			if (!best || (start ? c.line < best.line : c.line > best.line)) best = c;
+		}
+		return best ? picked(best) : l;
+	};
+	const range =
+		pickKey(anchor) === pickKey(focus)
+			? pickRange(cells, widen(anchor, true), widen(anchor, false))
+			: pickRange(
+					cells,
+					widen(anchor, anchorFirst),
+					widen(focus, !anchorFirst),
+				);
+	return range && withPairs(cells, range, recordOf);
+}
+
+/**
+ * A pick in the unified Table with every line of the rows it touches
+ * (CAR-516): a row pairing a removed and an added line (`pair`) is both
+ * of them, and each of those its whole record on its side (an old record
+ * longer than its new one: its later, removed lines too), until nothing
+ * more joins. Its lines in GitHub's order in a hunk, else as shown.
+ */
+function withPairs(
+	cells: readonly CellLine[],
+	picks: Picks,
+	recordOf: RecordOf,
+): Picks {
+	if (!cells.some((c) => c.pair)) return picks;
+	const byKey = new Map(cells.map((c, i) => [pickKey(c), { c, i }]));
+	const rowOf = (c: CellLine) => c.cell.closest("tr");
+	const taken = new Map<string, { c: CellLine; i: number }>();
+	const queue: CellLine[] = [];
+	const take = (key: string) => {
+		const hit = byKey.get(key);
+		if (!hit || taken.has(key)) return;
+		taken.set(key, hit);
+		queue.push(hit.c);
+	};
+	for (const l of picks.lines) take(pickKey(l));
+	for (let c = queue.pop(); c; c = queue.pop()) {
+		const rec = recordOf(c);
+		if (rec) {
+			for (let n = rec.first; n <= rec.last; n++) take(`${c.side}:${n}`);
+		}
+		if (c.pair) {
+			const row = rowOf(c);
+			for (const other of cells) {
+				if (other.pair && other !== c && rowOf(other) === row)
+					take(pickKey(other));
+			}
+		}
+	}
+	if (taken.size === picks.lines.length) return picks;
+	const lines = [...taken.values()].sort((x, y) =>
+		x.c.hunk === y.c.hunk && x.c.order !== undefined && y.c.order !== undefined
+			? x.c.order - y.c.order
+			: x.i - y.i,
+	);
+	return { ...picks, lines: lines.map((t) => picked(t.c)) };
+}
+
+/**
+ * The picked lines a comment anchors on: a unified Table pair row's added
+ * line, not its removed one (`pair` on LEFT), as Text anchors a paired
+ * line (CAR-516); every line elsewhere.
+ */
+export function anchorLines<T extends Pick<CellLine, "side" | "pair">>(
+	lines: readonly T[],
+): readonly T[] {
+	const own = lines.filter((l) => !(l.pair && l.side === "LEFT"));
+	return own.length > 0 ? own : lines;
+}
+
 /** The hunk's cells whose place in GitHub's order lies between `a` and `b`, in that order. */
 function between(
 	cells: readonly CellLine[],
@@ -153,7 +274,7 @@ export function useSplitPreview(): SplitPreview | null {
  */
 export function codeCellsIn(root: Element | null | undefined): CellLine[] {
 	const out: CellLine[] = [];
-	for (const el of root?.querySelectorAll(`[${CODE_CELL}]`) ?? []) {
+	for (const el of root?.querySelectorAll(`[${LINE_CELL}]`) ?? []) {
 		const c = cellLine(el);
 		if (!c) continue;
 		const last = out[out.length - 1];

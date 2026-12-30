@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Attrs, SpanContext, Tracer } from "../trace.js";
+import { type Attrs, type SpanContext, type Tracer, tracer } from "../trace.js";
 
 /*
  * The steps of an update, from the click to the new crb listening
@@ -13,7 +13,12 @@ import type { Attrs, SpanContext, Tracer } from "../trace.js";
  * effort, a missing, stale or malformed file is ignored.
  */
 
-/** One step's times (epoch ms, Date.now()'s: comparable across processes). */
+/**
+ * One step's times: epoch ms on its writer's clock (the server's monotonic
+ * one, Tracer.now(); before CAR-592, Date.now()'s). The file's `clock`
+ * pairs that clock with the wall clock, and the next crb moves the steps
+ * onto its own (onOurClock).
+ */
 export interface TimedStep {
 	name: string;
 	startMs: number;
@@ -33,12 +38,27 @@ export interface CrbTrace {
 	steps: TimedStep[];
 	/** When its process exited (its `exit` event); absent until then. */
 	exitMs?: number;
+	/** The writer's clock against the wall clock, as last written. */
+	clock?: ClockPair;
+}
+
+/**
+ * One moment on a process's span clock (`monoMs`) and on the wall clock
+ * (`wallMs`), taken together (CAR-592). Two processes share no monotonic
+ * clock: the wall clock bridges them, read on each side right at the
+ * handover (the old crb's exit, the new one's read), so a long run's drift
+ * between a process's two clocks never enters the restart's gap.
+ */
+export interface ClockPair {
+	monoMs: number;
+	wallMs: number;
 }
 
 /** What the helper leaves (update-trace-helper.json). */
 export interface HelperTrace {
 	to: string;
 	steps: TimedStep[];
+	clock?: ClockPair;
 }
 
 /** The crb's file, in the state dir beside update-result.json. */
@@ -112,6 +132,41 @@ function stepsOf(v: unknown): TimedStep[] {
 	return out;
 }
 
+function clockOf(v: unknown): ClockPair | undefined {
+	if (!v || typeof v !== "object") return undefined;
+	const { monoMs, wallMs } = v as Record<string, unknown>;
+	return finite(monoMs) && finite(wallMs) ? { monoMs, wallMs } : undefined;
+}
+
+/**
+ * `t`'s times moved onto this process's span clock: from its writer's
+ * clock to the wall clock by its `clock` pair (none: an older build's
+ * file, already on the wall clock), then onto ours by `here`, this
+ * process's pair taken now.
+ */
+function onOurClock<
+	T extends { steps: TimedStep[]; exitMs?: number; clock?: ClockPair },
+>(t: T, here: ClockPair): T {
+	const theirs = t.clock ?? { monoMs: 0, wallMs: 0 };
+	const shift = theirs.wallMs - theirs.monoMs + here.monoMs - here.wallMs;
+	const { clock: _, ...rest } = t;
+	return {
+		...rest,
+		steps: t.steps.map((s) => ({
+			...s,
+			startMs: s.startMs + shift,
+			endMs: s.endMs + shift,
+		})),
+		...(t.exitMs !== undefined ? { exitMs: t.exitMs + shift } : {}),
+	} as T;
+}
+
+/** This process's span clock and the wall clock, now. */
+const ourClock = (): ClockPair => ({
+	monoMs: tracer().now(),
+	wallMs: Date.now(),
+});
+
 const VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const version = (v: unknown): string | null =>
 	typeof v === "string" && VERSION.test(v) ? v : null;
@@ -133,6 +188,7 @@ export function parseCrbTrace(raw: string): CrbTrace | null {
 			...(o.auto === true ? { auto: true } : {}),
 			steps: stepsOf(o.steps),
 			...(finite(o.exitMs) ? { exitMs: o.exitMs } : {}),
+			...(clockOf(o.clock) ? { clock: clockOf(o.clock) } : {}),
 		};
 	} catch {
 		return null;
@@ -145,7 +201,8 @@ export function parseHelperTrace(raw: string): HelperTrace | null {
 		const o = JSON.parse(raw) as Record<string, unknown>;
 		const to = version(o.to);
 		if (!to) return null;
-		return { to, steps: stepsOf(o.steps) };
+		const clock = clockOf(o.clock);
+		return { to, steps: stepsOf(o.steps), ...(clock ? { clock } : {}) };
 	} catch {
 		return null;
 	}
@@ -165,8 +222,11 @@ export interface UpdateTrace {
 export async function takeUpdateTrace(
 	files: { crb: string; helper: string },
 	startedMs: number,
-	nowMs: number = Date.now(),
+	/** This process's clock pair now (a number: both clocks read it). */
+	now: number | ClockPair = ourClock(),
 ): Promise<UpdateTrace | null> {
+	const here = typeof now === "number" ? { monoMs: now, wallMs: now } : now;
+	const nowMs = here.monoMs;
 	const read = async (file: string) => {
 		// One handle: its size and its bytes are the same file's.
 		let handle: Awaited<ReturnType<typeof open>> | null = null;
@@ -201,8 +261,13 @@ export async function takeUpdateTrace(
 		if (last - first > TRACE_SPAN_MS) return null;
 		return t;
 	};
-	const crb = fresh(crbRaw === null ? null : parseCrbTrace(crbRaw));
-	const helper = fresh(helperRaw === null ? null : parseHelperTrace(helperRaw));
+	const parsed = <T extends { steps: TimedStep[]; exitMs?: number }>(
+		t: T | null,
+	) => (t ? onOurClock(t, here) : null);
+	const crb = fresh(parsed(crbRaw === null ? null : parseCrbTrace(crbRaw)));
+	const helper = fresh(
+		parsed(helperRaw === null ? null : parseHelperTrace(helperRaw)),
+	);
 	if (!crb && !helper) return null;
 	return { crb, helper };
 }
@@ -302,7 +367,14 @@ export function recordUpdateTrace(
 export async function traceLastUpdate(
 	traced: Tracer,
 	startup: SpanContext | null,
-	opts: { dir: string; startedMs: number; listenedMs: number; version: string },
+	opts: {
+		dir: string;
+		startedMs: number;
+		listenedMs: number;
+		version: string;
+		/** The wall clock (tests); default Date.now. */
+		wallNow?: () => number;
+	},
 ): Promise<string | null> {
 	try {
 		const t = await takeUpdateTrace(
@@ -311,6 +383,8 @@ export async function traceLastUpdate(
 				helper: join(opts.dir, HELPER_FILE),
 			},
 			opts.startedMs,
+			// The spans go on `traced`'s clock.
+			{ monoMs: traced.now(), wallMs: opts.wallNow?.() ?? Date.now() },
 		);
 		if (!t) return null;
 		const id = recordUpdateTrace(traced, startup, t, opts);

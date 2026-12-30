@@ -11,10 +11,14 @@ import {
 } from "@primer/octicons-react";
 import { type KeyboardEvent, type ReactNode, useId, useMemo } from "react";
 import type { AgentThread } from "../../shared/agent";
-import { isArtifactIndex } from "../../shared/artifacts";
+import {
+	type GithubArtifactsState,
+	isArtifactIndex,
+} from "../../shared/artifacts";
 import { unitClusters } from "../../shared/layoutMarks";
 import type { FileView, ReviewThread } from "../../shared/types";
 import { agentBubbleLabel } from "../agent/AgentBubble";
+import { GithubStatus, githubHasNews } from "../artifacts/GithubStatus";
 import {
 	ARTIFACTS_FOLDER,
 	artifactSectionsShown,
@@ -922,6 +926,14 @@ export interface TreeArtifacts {
 	pending: boolean;
 	/** They couldn't be read: said under the title, never none. */
 	failed: string | null;
+	/** GitHub's artifacts (CAR-575): the first read under way, failed, or left out. */
+	github?: GithubArtifactsState;
+	/**
+	 * GitHub's artifacts are being read for the first time (CAR-575): no
+	 * section is made for it (it would push the files down and back up), so
+	 * the tree's own spinner, laid over the first row's end, is the one here.
+	 */
+	importing?: boolean;
 }
 
 /**
@@ -958,6 +970,7 @@ function ArtifactsPart(props: {
 			pending: artifacts.pending,
 			failed: artifacts.failed !== null,
 			advanced: advancedOn,
+			github: githubHasNews(artifacts.github),
 		})
 	) {
 		return null;
@@ -990,6 +1003,11 @@ function ArtifactsPart(props: {
 			) : top?.kind === "folder" ? (
 				<Children {...level} nodes={top.folder.children} />
 			) : null}
+			<GithubStatus
+				github={artifacts.github}
+				compact
+				testId="tree-github-artifacts"
+			/>
 			<SectionTitle label="Files" testId="tree-files-divider" />
 		</div>
 	);
@@ -1158,6 +1176,12 @@ export function FileTree(props: {
 	gone?: TreeGone;
 	/** The since view's answer is on its way: its dots and gone files may still come. */
 	sinceLoading?: boolean;
+	/**
+	 * A chapter's page (CAR-537): its outline takes the folders' place in
+	 * the Files tab (the folders' tools go with them); the Threads tab is
+	 * unchanged.
+	 */
+	outline?: ReactNode;
 }) {
 	const { files, current, filter, tabs, artifacts, gone } = props;
 	const ids = useId();
@@ -1245,7 +1269,7 @@ export function FileTree(props: {
 	const artifactsPart = artifacts && (
 		<ArtifactsPart artifacts={artifacts} tree={artTree} level={level} />
 	);
-	const folderTools = (allFolders.length > 0 || filter) && (
+	const folderTools = !props.outline && (allFolders.length > 0 || filter) && (
 		<div
 			role="toolbar"
 			aria-label="Folders"
@@ -1287,25 +1311,33 @@ export function FileTree(props: {
 			)}
 		</div>
 	);
-	const loading =
-		props.threadsLoading || props.agentLoading || props.sinceLoading;
-	const treeNav = (
+	const importing = artifacts?.importing === true;
+	const treeBusy =
+		props.threadsLoading ||
+		importing ||
+		props.agentLoading ||
+		props.sinceLoading;
+	const treeNav = props.outline ?? (
 		<nav
 			aria-label="Files"
-			aria-busy={loading || undefined}
+			aria-busy={treeBusy || undefined}
 			data-testid="file-tree"
 			className="relative"
 		>
-			{loading && (
+			{treeBusy && (
 				// Laid over the first row's end, so the tree doesn't move when
-				// it goes; taps go through to the row under it.
+				// it goes; taps go through to the row under it. One at a time:
+				// comments, then GitHub's artifacts, then agent threads, then what
+				// changed since.
 				<Spinner
 					label={
 						props.threadsLoading
 							? "Loading comments"
-							: props.agentLoading
-								? "Placing agent threads"
-								: "Computing what changed"
+							: importing
+								? "Loading GitHub artifacts"
+								: props.agentLoading
+									? "Placing agent threads"
+									: "Computing what changed"
 					}
 					className="pointer-events-none absolute top-0 right-0 z-[5] h-6 rounded-full border border-line bg-raised px-1 shadow-control"
 				/>

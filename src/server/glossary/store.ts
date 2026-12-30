@@ -70,8 +70,7 @@ export class UnknownGlossaryEntryError extends Error {
 export type StoredEntry = Omit<GlossaryEntry, "books">;
 
 export type GlossaryAuthor =
-	| { kind: "human" }
-	| { kind: "ai"; agent: AgentIdentity };
+	{ kind: "human" } | { kind: "ai"; agent: AgentIdentity };
 
 const isGlossaryEvent = (e: CrbEvent): e is GlossaryEvent =>
 	e.type === "glossary-defined" ||
@@ -305,6 +304,18 @@ export class GlossaryStore {
 	/** Human clientIds seen (in memory, or in details.clientId of stored events) → their entry. */
 	readonly #clientIds = new Map<string, string>();
 	#writes: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * Once its writes queued so far, and any queued meanwhile, have ended
+	 * (crb's shutdown waits for them: CAR-601).
+	 */
+	async settled(): Promise<void> {
+		let writes: Promise<unknown>;
+		do {
+			writes = this.#writes;
+			await writes;
+		} while (writes !== this.#writes);
+	}
 
 	/**
 	 * A review's glossary ref (`reviewId`), or any glossary-format ref

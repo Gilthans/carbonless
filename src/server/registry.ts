@@ -60,6 +60,11 @@ interface Entry {
 }
 
 const IDLE_MS = 30 * 60_000;
+/**
+ * How long past its last use a session with an unfinished artifact push is
+ * kept open, so its retries go on with no page (CAR-617).
+ */
+export const PUSH_HOLD_MS = 24 * 60 * 60_000;
 /** Reviews closed as idle whose head checks answer without a reopen (CAR-593). */
 const CLOSED_HEADS = 256;
 const REVIEW_ID = /^[0-9a-hjkmnp-tv-z]{26}$/;
@@ -497,15 +502,24 @@ export class SessionRegistry {
 			.map((e) => ({ session: e.session, lastUsed: e.lastUsed }));
 	}
 
-	/** Closes the sessions idle for longer than idleMs (not one a session is joined to). */
+	/** Whether `e` has been unused long enough to close. */
+	#unused(e: Entry, now: number): boolean {
+		const unused = now - e.lastUsed;
+		// A joined session (or a request to join) is use: its watcher and
+		// tools may be all that reaches the review.
+		if (unused <= this.#idleMs || e.session.agent?.active()) return false;
+		// An artifact push not finished holds it, for a day (CAR-617).
+		return !e.session.pushPending || unused > PUSH_HOLD_MS;
+	}
+
+	/**
+	 * Closes the sessions idle for longer than idleMs (not one a session is
+	 * joined to, nor one with a push to finish).
+	 */
 	async sweep(): Promise<void> {
 		const now = this.#now();
 		const idle = [...this.#open].filter(
-			([, e]) =>
-				// A joined session (or a request to join) is use: its watcher
-				// and tools may be all that reaches the review.
-				(now - e.lastUsed > this.#idleMs && !e.session.agent?.active()) ||
-				e.session.closed,
+			([, e]) => e.session.closed || this.#unused(e, now),
 		);
 		for (const [id, e] of idle) {
 			this.#open.delete(id);

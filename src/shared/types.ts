@@ -1,3 +1,4 @@
+import type { ReviewChaptersInfo } from "./chapters.js";
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
 import type { SincePiece } from "./pieces.js";
@@ -6,11 +7,7 @@ import type { MovedInfo } from "./rereview/moves.js";
 import type { ThreadPlacement } from "./rereview/placement.js";
 
 export type FileStatus =
-	| "added"
-	| "deleted"
-	| "modified"
-	| "renamed"
-	| "type-changed";
+	"added" | "deleted" | "modified" | "renamed" | "type-changed";
 
 export type ClusterState = "unreviewed" | "reviewed" | "crossed-off";
 
@@ -21,14 +18,7 @@ export type ClusterState = "unreviewed" | "reviewed" | "crossed-off";
  * backwards, S7 retargeted.
  */
 export type ShapeCode =
-	| "S1"
-	| "S3"
-	| "S4a"
-	| "S4b"
-	| "S4c"
-	| "S5"
-	| "S6"
-	| "S7";
+	"S1" | "S3" | "S4a" | "S4b" | "S4c" | "S5" | "S6" | "S7";
 
 /**
  * What shape detection found between a patch set and a newer snapshot
@@ -362,6 +352,8 @@ export interface ReviewView {
 	progress: Progress;
 	/** The patch set's marks on since-only pieces (never in `progress`). */
 	sinceMarks?: SinceMark[];
+	/** Whether this snapshot has a split (CAR-537); absent where there are no chapters (as of a cutoff, as someone else, an earlier review). */
+	chapters?: ReviewChaptersInfo;
 	/**
 	 * GET /review only: whether the review has review artifacts (any
 	 * reviewer's ref). The Files list keeps their place until they load
@@ -472,8 +464,7 @@ export interface CodeWindow {
 type SnapshotReason = "no-host-diff" | "diff-differs";
 
 export type CodeSnapshot =
-	| { same: true }
-	| { same: false; reason: SnapshotReason };
+	{ same: true } | { same: false; reason: SnapshotReason };
 
 export interface PrOverview {
 	title: string;
@@ -1144,10 +1135,7 @@ export interface TimelineActor {
 
 /** A submitted review's verdict. */
 export type ReviewVerdict =
-	| "APPROVED"
-	| "CHANGES_REQUESTED"
-	| "COMMENTED"
-	| "DISMISSED";
+	"APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
 
 /** One commit of a commit run. */
 export interface TimelineCommit {
@@ -1197,9 +1185,7 @@ interface TimelineConversationComment {
 }
 
 export type TimelineReviewItem =
-	| TimelineReview
-	| TimelineReviewComment
-	| TimelineConversationComment;
+	TimelineReview | TimelineReviewComment | TimelineConversationComment;
 
 /** A history fact shown as a single event. */
 export type TimelineFact =
@@ -1273,6 +1259,13 @@ export interface TimelineView {
  */
 export type ClusterKind = "carried" | "reworked" | "new" | "gone";
 
+/** Where a gone cluster was: its file's path and rows in the compared patch set's own diff (RereviewAnswer). */
+export interface GoneWas {
+	path: string;
+	old: [number, number];
+	new: [number, number];
+}
+
 /**
  * The engine's answer for one comparison, patch set `from` to the snapshot
  * of `toHead` (`GET /rereview?from=&to=`): the shape, whether the
@@ -1304,6 +1297,14 @@ export interface RereviewAnswer {
 			kind: ClusterKind;
 			/** carried and gone: the patch set the cluster is from. */
 			from?: number;
+			/**
+			 * gone, always (CAR-538): the cluster's rows in the compared patch
+			 * set's own diff against its base, as a chapter's FileHold numbers
+			 * them (half-open; old in that base, new in that head, 1-based;
+			 * file-level: old [0, 1]); a side with no lines is the empty range
+			 * where the cluster sits. `path`: the file's path there.
+			 */
+			was?: GoneWas;
 			/** carried: the state carried, and the rule it carried under. */
 			state?: "reviewed" | "crossed-off";
 			rule?: "exact" | "rename";

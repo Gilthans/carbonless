@@ -13,8 +13,7 @@ export const UNDO_MS = 10_000;
  * into the same books), or a book (CAR-377; Undo restores it).
  */
 type Deleted =
-	| { kind: "entry"; entry: GlossaryEntry }
-	| { kind: "book"; book: BookRef };
+	{ kind: "entry"; entry: GlossaryEntry } | { kind: "book"; book: BookRef };
 let deleted: Deleted | null = null;
 const listeners = new Set<() => void>();
 const set = (next: Deleted | null) => {

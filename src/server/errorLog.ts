@@ -8,7 +8,10 @@
  * It names the route's pattern (`/api/r/:id/placements`, never the URL and
  * its query), the review id, the status, the error's class and the first
  * line of its message, with URLs, `key=` values, GitHub tokens and the
- * access key itself cut out, and cut to MAX_MESSAGE characters.
+ * access key itself cut out, and cut to MAX_MESSAGE characters; for an
+ * error with a `cause`, one level of it the same way (its class and first
+ * line). It never throws: an error or cause it can't turn into a string
+ * prints `unreadable` in its place.
  */
 export function failureLine(failure: {
 	method: string;
@@ -21,14 +24,49 @@ export function failureLine(failure: {
 	accessKey?: string | null;
 }): string {
 	const { method, route, reviewId, status, error, accessKey } = failure;
-	const kind =
-		error instanceof Error ? error.constructor.name || "Error" : typeof error;
-	const raw = error instanceof Error ? error.message : String(error);
+	const own = partOf(error);
 	const review =
 		typeof reviewId === "string" && REVIEW_ID.test(reviewId)
 			? ` review ${reviewId}`
 			: "";
-	return `crb: ${safeWord(method)} ${route ? redact(route, accessKey) : "?"} ${status} ${safeWord(kind)}${review}: ${redact(raw, accessKey)}`;
+	// One level of the error's cause (an error that keeps the engine's
+	// apart from its message), redacted and cut as the message is.
+	let cause: unknown;
+	let of: { kind: string; text: string } | null = null;
+	try {
+		cause = error instanceof Error ? error.cause : undefined;
+		if (cause !== undefined) of = partOf(cause);
+	} catch {
+		cause = null; // a `cause` getter that throws: unreadable
+	}
+	const why =
+		cause === undefined
+			? ""
+			: of
+				? ` (cause: ${safeWord(of.kind)}: ${redact(of.text, accessKey)})`
+				: " (cause: unreadable)";
+	const head = `crb: ${safeWord(method)} ${route ? redact(route, accessKey) : "?"} ${status}`;
+	return own
+		? `${head} ${safeWord(own.kind)}${review}: ${redact(own.text, accessKey)}${why}`
+		: `${head} unreadable${review}${why}`;
+}
+
+/**
+ * An error's class and message, or null when either can't be read as a
+ * string (no prototype, a `toString` or `message` getter that throws, a
+ * message that is no string): the line is logged all the same.
+ */
+function partOf(error: unknown): { kind: string; text: string } | null {
+	try {
+		const kind =
+			error instanceof Error ? error.constructor.name || "Error" : typeof error;
+		const text = error instanceof Error ? error.message : String(error);
+		return typeof kind === "string" && typeof text === "string"
+			? { kind, text }
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 /** The most of an error's message a log line keeps. */

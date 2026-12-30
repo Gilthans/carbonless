@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAPTER_LIMITS, chaptersProblem } from "./chapters";
+import { CHAPTER_LIMITS, chaptersProblem, isChapterId } from "./chapters";
 
 /** A lowercase ULID per number. */
 const id = (i: number) => `01jf00000000000000000${String(i).padStart(5, "0")}`;
@@ -25,6 +25,26 @@ describe("chaptersProblem", () => {
 		expect(chaptersProblem({ chapters: [chapter(1, { title: "  " })] })).toBe(
 			"an empty title: 1 to 120 characters",
 		);
+		// Only bidi and zero-width characters: nothing shows, so empty.
+		expect(
+			chaptersProblem({
+				chapters: [chapter(1, { title: "\u202e\u200b\u2066 \u200f\u2069" })],
+			}),
+		).toBe("an empty title: 1 to 120 characters");
+		// Fillers, a soft hyphen, a variation selector, a tag: still nothing.
+		expect(
+			chaptersProblem({
+				chapters: [
+					chapter(1, { title: "\u3164\u00ad\ufe0f\u115f\u180b\u{e0041}" }),
+				],
+			}),
+		).toBe("an empty title: 1 to 120 characters");
+		expect(chaptersProblem({ flow: [{ step: "\u200b\ufeff" }] })).toBe(
+			"an empty flow step: 1 to 120 characters",
+		);
+		expect(
+			chaptersProblem({ chapters: [chapter(1, { title: "\u202ea" })] }),
+		).toBeNull();
 		expect(
 			chaptersProblem({ chapters: [chapter(1, { intro: "i".repeat(2001) })] }),
 		).toBe("an intro of 2,001 characters: at most 2,000");
@@ -137,5 +157,26 @@ describe("chaptersProblem", () => {
 				ranges: CHAPTER_LIMITS.ranges,
 			}),
 		).toBe(null);
+	});
+});
+
+describe("isChapterId", () => {
+	it("is a string that is a lowercase ULID, nothing more", () => {
+		expect(isChapterId(id(1))).toBe(true);
+		for (const bad of [
+			id(1).toUpperCase(),
+			id(1).slice(1),
+			`${id(1)}0`,
+			`${id(1)}\n`,
+			`01jf0000000000000000000ilo`,
+			[id(1)],
+			1,
+			null,
+		]) {
+			expect(isChapterId(bad), String(bad)).toBe(false);
+		}
+		expect(
+			chaptersProblem({ chapters: [chapter(1, { id: [id(1)] })] }),
+		).toMatch(/not a lowercase ULID/);
 	});
 });

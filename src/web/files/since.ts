@@ -4,6 +4,7 @@ import {
 	crossedCount,
 	marksOf,
 	reviewedCount,
+	type SincePiece,
 	type SinceUnit,
 } from "../../shared/pieces";
 import { fileFlags, withoutWhitespaceOnly } from "../../shared/progress";
@@ -352,6 +353,27 @@ export function goneFileView(file: {
 		reviewed: false,
 		crossedOff: false,
 	};
+}
+
+/**
+ * A gone file's +n −m on one chapter's since page (CAR-565): the lines of
+ * the pieces placed there (`whole`: positions in the file's `pieces`),
+ * never the whole file's when it is cut over chapters.
+ */
+export function gonePartCount(
+	pieces: readonly SincePiece[] | undefined,
+	whole: readonly number[],
+): { additions: number; deletions: number } {
+	let additions = 0;
+	let deletions = 0;
+	for (const i of whole) {
+		const p = pieces?.[i];
+		// A file-level piece has no lines (its line 0 is the change itself).
+		if (!p || p.file !== undefined) continue;
+		additions += rangesSize(p.new);
+		deletions += rangesSize(p.old);
+	}
+	return { additions, deletions };
 }
 
 /**

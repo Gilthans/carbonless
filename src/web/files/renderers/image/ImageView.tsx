@@ -40,11 +40,7 @@ export function ImageView(props: ImageProps & { below?: ReactNode }) {
 
 /** What the image view shows: its stage, a button, a fallback or stale. */
 export type ImageState =
-	| "stale"
-	| "fallback"
-	| "waiting-tap"
-	| "compare"
-	| "single";
+	"stale" | "fallback" | "waiting-tap" | "compare" | "single";
 
 /**
  * The box a file's view and its rows share (FileDiff), whichever renderer

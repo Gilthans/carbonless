@@ -54,9 +54,7 @@ export interface FlowGraph {
 
 /** A source parsed: a flowchart, another type (named), or Mermaid's message. */
 export type FrameParsed =
-	| { flow: FlowGraph }
-	| { other: string }
-	| { error: string };
+	{ flow: FlowGraph } | { other: string } | { error: string };
 
 export interface FrameApi {
 	render(id: string, source: string, config: FrameConfig): Promise<FrameDrawn>;

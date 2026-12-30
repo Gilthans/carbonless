@@ -115,6 +115,21 @@ describe("the address's search", () => {
 	});
 });
 
+describe("withAddress and the chapter's page (CAR-537)", () => {
+	it("keeps chapter beside the comparison, through the address and back", () => {
+		const chapter = "01jf3k8z9q2w7v5x4c6b8n0m1p";
+		const next = withAddress(
+			{ ps: 2, chapter, path: "old", thread: "PRRT_x" },
+			{ path: "b", line: 2, side: "RIGHT" },
+		);
+		expect(next).toEqual({ ps: 2, chapter, path: "b", line: 2, side: "RIGHT" });
+		expect(roundTrip(next as Record<string, unknown>)).toEqual(next);
+		expect(withAddress({ chapter: "unplaced" }, {})).toEqual({
+			chapter: "unplaced",
+		});
+	});
+});
+
 describe("navToken", () => {
 	it("is each navigation's key, and one value for the page's own writes", () => {
 		expect(navToken({ __TSR_key: "k1", key: "k1" })).toBe("k1");
