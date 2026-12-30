@@ -1,9 +1,16 @@
 import { FileIcon } from "@primer/octicons-react";
 import { type MouseEvent, type ReactNode, useMemo } from "react";
+import type { CodeAddress } from "../../shared/codeRef";
 import { type GlossaryIndex, matchText } from "../../shared/glossary";
+import { BadCodeLink, CodeLink, type LinkLabel } from "../agent/CodeLink";
 import { type CodeRef, codeLinkSearch } from "../agent/codeLinks";
 import { useCodeLinkRouter } from "../agent/useCodeLinkRouter";
-import { definitionDom, definitionLine, FILE_REF } from "./definition";
+import {
+	CODE_ADDRESS,
+	definitionDom,
+	definitionLine,
+	FILE_REF,
+} from "./definition";
 
 /** A commit id: the only `commit` a file link carries. */
 const OID = /^[0-9a-f]{40}$/;
@@ -13,6 +20,8 @@ const OID = /^[0-9a-f]{40}$/;
  * CAR-357): definitionDom's sanitized Markdown, drawn as React elements
  * from a fixed set of tags (anything else gives its text), with
  *
+ * - code links (CAR-267): `crb:code/…`, code in any PR at a commit
+ *   (CodeLink: here, or another PR in a new tab);
  * - file links: a path of the PR's files opens it in Files changed, in the
  *   comparison the reviewer is on (no head: codeLinkSearch's current
  *   view); the href is the router's, built from the checked ref;
@@ -30,29 +39,18 @@ export function GlossaryText(props: {
 	/** A file link was followed (the card or panel may give way). */
 	onFile?: () => void;
 	/**
-	 * A chapter's text (CAR-537): a Markdown link to a line of the PR's
-	 * files is a file link too (definitionDom), and a range carries its end.
-	 */
-	links?: boolean;
-	/**
 	 * The commit the text's line numbers count on, when it is not the one
 	 * shown: a file link to a line opens as moved, as a thread's does.
 	 */
 	commit?: string;
 }) {
-	const { text, index, self, onLink, onFile, links: named, commit } = props;
+	const { text, index, self, onLink, onFile, commit } = props;
 	const links = useCodeLinkRouter();
 	const paths = links.id ? links.files : undefined;
-	const dom = useMemo(
-		() => definitionDom(text, paths, { links: named }),
-		[text, paths, named],
-	);
+	const dom = useMemo(() => definitionDom(text, paths), [text, paths]);
 	const file = (ref: CodeRef, children: ReactNode, key: string): ReactNode => {
 		let search = codeLinkSearch(ref, undefined, links.files, links.patchsets);
 		if (search?.line !== undefined) {
-			if (named && ref.end !== undefined && ref.end > search.line) {
-				search = { ...search, end: ref.end };
-			}
 			// Only a commit id: anything else is ignored.
 			if (commit && OID.test(commit)) {
 				search = { ...search, moved: true, commit };
@@ -84,7 +82,21 @@ export function GlossaryText(props: {
 			</a>
 		);
 	};
-	const ctx: Ctx = { index, self, onLink, file, plain: false, inLink: false };
+	const code = (address: CodeAddress | null, label: LinkLabel, key: string) =>
+		address ? (
+			<CodeLink key={key} address={address} label={label} onFollow={onFile} />
+		) : (
+			<BadCodeLink key={key} label={label} />
+		);
+	const ctx: Ctx = {
+		index,
+		self,
+		onLink,
+		file,
+		code,
+		plain: false,
+		inLink: false,
+	};
 	return (
 		<div className="min-w-0 [overflow-wrap:anywhere] [&>*+*]:mt-1.5">
 			{children(dom, ctx, "r")}
@@ -103,6 +115,12 @@ interface Ctx {
 	self?: string;
 	onLink: (entry: string) => void;
 	file: (ref: CodeRef, children: ReactNode, key: string) => ReactNode;
+	/** A code link by its checked address; null for one crb can't open. */
+	code: (
+		address: CodeAddress | null,
+		label: LinkLabel,
+		key: string,
+	) => ReactNode;
 	/** Inside code, a link or a file link: no entry links. */
 	plain: boolean;
 	/** Inside a file link: its code takes the link's color. */
@@ -183,6 +201,20 @@ function node(n: Node, ctx: Ctx, key: string): ReactNode {
 		);
 	}
 	if (tag === "a") {
+		const address = el.getAttribute(CODE_ADDRESS);
+		if (address !== null) {
+			const nodes = children(
+				el,
+				{ ...ctx, plain: true, inLink: address !== "" },
+				key,
+			);
+			const label = { nodes, last: el.lastChild?.textContent ?? "" };
+			return ctx.code(
+				address ? (JSON.parse(address) as CodeAddress) : null,
+				label,
+				key,
+			);
+		}
 		const raw = el.getAttribute(FILE_REF);
 		if (raw !== null) {
 			let ref: CodeRef | undefined;

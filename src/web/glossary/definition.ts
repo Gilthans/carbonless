@@ -10,17 +10,23 @@
  * href is built later from that ref, never from the definition.
  * GlossaryText turns the result into React elements.
  *
- * A chapter's text (CAR-537, spec call 16) asks for one more form
- * (`{ links: true }`): a Markdown link whose target is `path:line` or
- * `path:start-end` of the PR's files is a file link labelled with the
- * link's text. The renderer checks the target and gives the link a marker
- * address the sanitizer keeps (https, on a host no text can name, with a
- * nonce fresh for each render); after sanitizing, each marked link becomes
- * an `a[data-crb-ref]` holding the ref that was checked, and the address
- * is gone. The text's own address is never used.
+ * A Markdown link whose address names code is a link of its own too
+ * (CAR-537 for a chapter's text, CAR-267 for any code and definitions):
+ * `path:line` or `path:start-end` of the PR's files is a file link
+ * labelled with the link's text, and `crb:code/…` (src/shared/codeRef.ts)
+ * an `a[data-crb-code]` holding the checked address as JSON, or nothing
+ * when it isn't one crb can open. The addresses go through the sanitizer
+ * as markers (agent/linkMarks.ts); the text's own is never used.
  */
 import { Marked, type Token, type Tokens } from "marked";
+import { type CodeAddress, lineRange } from "../../shared/codeRef";
 import { type CodeRef, linkCodeRefs } from "../agent/codeLinks";
+import {
+	BAD_CODE_LINK,
+	fileRef,
+	LinkMarks,
+	namedCode,
+} from "../agent/linkMarks";
 import { INVISIBLE } from "../code/invisibleChars";
 import { sanitizeGithubHtml } from "../sanitizeGithubHtml";
 
@@ -34,33 +40,20 @@ const escapeHtml = (s: string) =>
 		.replace(/>/g, "&gt;")
 		.replace(/"/g, "&quot;");
 
-/** The named links of the render under way (`{ links: true }`); parsing is synchronous. */
-let naming: {
-	paths: ReadonlySet<string>;
-	nonce: string;
-	refs: CodeRef[];
-} | null = null;
+/** The attribute a code link's checked address travels in; "" for one crb can't open. */
+export const CODE_ADDRESS = "data-crb-code";
 
-/** The host of a named link's marker address: `.invalid` never resolves. */
-const MARK_HOST = "crb-ref.invalid";
+type Named = CodeRef | CodeAddress | "bad";
 
-const LINE_TARGET = /^(.+):([0-9]{1,15})(?:-([0-9]{1,15}))?$/;
+/** The named links of the render under way; parsing is synchronous. */
+let naming: { paths: ReadonlySet<string>; marks: LinkMarks<Named> } | null =
+	null;
 
-/**
- * A Markdown link's target as a line of the PR's files: `path:line` or
- * `path:start-end`, the path exactly one of `paths`, the lines positive
- * integers, the end not before the start; else null.
- */
-function namedRef(target: string, paths: ReadonlySet<string>): CodeRef | null {
-	const m = LINE_TARGET.exec(target);
-	if (!m) return null;
-	const path = m[1] as string;
-	const start = Number(m[2]);
-	const end = m[3] === undefined ? start : Number(m[3]);
-	if (!paths.has(path)) return null;
-	if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
-	if (start < 1 || end < start) return null;
-	return { path, start, end };
+/** What a link's address names here: a line of the PR's files only when they have it. */
+function namedHere(href: string, paths: ReadonlySet<string>): Named | null {
+	const named = namedCode(href);
+	if (named?.kind === "file") return fileRef(named.target, paths);
+	return named && (named.kind === "code" ? named.address : "bad");
 }
 
 const md = new Marked({
@@ -73,39 +66,27 @@ const md = new Marked({
 		image({ text }) {
 			return escapeHtml(text);
 		},
-		// A named link to a line (only when asked for): a marker address.
+		// A link that names code: a marker address.
 		link({ href, tokens }) {
-			const ref = naming ? namedRef(href, naming.paths) : null;
-			if (!naming || !ref) return false;
-			const at = naming.refs.push(ref) - 1;
-			return `<a href="https://${MARK_HOST}/${naming.nonce}/${at}">${this.parser.parseInline(tokens)}</a>`;
+			const named = naming && namedHere(href, naming.paths);
+			if (!naming || !named) return false;
+			return `<a href="${naming.marks.href(named)}">${this.parser.parseInline(tokens)}</a>`;
 		},
 	},
 });
 
-function freshNonce(): string {
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
-	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /**
  * The definition rendered, sanitized, with its file links: a `div` in an
  * inert document (nothing loads, nothing runs). `paths`: the PR's files;
- * none, no file links. `links`: a Markdown link to a line of them is a
- * file link too (a chapter's text; never a glossary definition's).
+ * none, no file links.
  */
 export function definitionDom(
 	text: string,
 	paths?: ReadonlySet<string>,
-	opts: { links?: boolean } = {},
 ): HTMLElement {
-	const named =
-		opts.links && paths?.size
-			? { paths, nonce: freshNonce(), refs: [] as CodeRef[] }
-			: null;
+	const marks = new LinkMarks<Named>();
 	let parsed: string;
-	naming = named;
+	naming = { paths: paths ?? new Set(), marks };
 	try {
 		parsed = md.parse(text) as string;
 	} finally {
@@ -116,32 +97,24 @@ export function definitionDom(
 	t.innerHTML = `<div>${html}</div>`;
 	const root = t.content.firstElementChild as HTMLElement;
 	const doc = root.ownerDocument;
-	const namedLinks: [Element, CodeRef][] = [];
-	// A named link: its checked ref, never an address. A marker address
-	// the text wrote itself (no nonce it could know) is its text.
-	for (const a of named ? root.querySelectorAll("a[href]") : []) {
-		const href = a.getAttribute("href") ?? "";
-		let url: URL;
-		try {
-			url = new URL(href);
-		} catch {
-			continue;
-		}
-		if (url.hostname !== MARK_HOST) continue;
-		const [, nonce, at] = url.pathname.split("/");
-		const ref =
-			named && nonce === named.nonce && /^[0-9]+$/.test(at ?? "")
-				? named.refs[Number(at)]
-				: undefined;
-		if (!ref) {
+	const namedLinks: [Element, Named][] = [];
+	// A named link: what was checked, never an address. A marker address
+	// the text wrote itself is its text.
+	for (const a of root.querySelectorAll("a[href]")) {
+		const named = marks.read(a);
+		if (named === undefined) continue;
+		if (named === null) {
 			a.replaceWith(...a.childNodes);
 			continue;
 		}
 		const link = doc.createElement("a");
-		link.setAttribute(FILE_REF, JSON.stringify(ref));
+		if (named === "bad") link.setAttribute(CODE_ADDRESS, "");
+		else if ("commit" in named) {
+			link.setAttribute(CODE_ADDRESS, JSON.stringify(named));
+		} else link.setAttribute(FILE_REF, JSON.stringify(named));
 		link.append(...a.childNodes);
 		a.replaceWith(link);
-		namedLinks.push([link, ref]);
+		namedLinks.push([link, named]);
 	}
 	// Raw HTML images the sanitizer kept (https): their alt text too.
 	for (const img of root.querySelectorAll("img")) {
@@ -155,19 +128,19 @@ export function definitionDom(
 		p.append(strong);
 		h.replaceWith(p);
 	}
-	if (named) {
-		// A named link with no text (an empty label, an image's, a nested
-		// link the parser closed it before): the checked target is its text.
-		for (const [link, ref] of namedLinks) {
-			if (!showsText(link)) {
-				link.replaceChildren(doc.createTextNode(refText(ref)));
-			}
+	// A named link with no text (an empty label, an image's, a nested
+	// link the parser closed it before): the checked target is its text.
+	for (const [link, named] of namedLinks) {
+		if (!showsText(link)) {
+			link.replaceChildren(doc.createTextNode(namedText(named)));
 		}
-		scrubMarkers(root, named);
 	}
+	marks.scrub(root, namedText);
 	// A link the sanitizer took the href from (relative, unsafe): its text.
 	// (A named link has none either: its ref is all it carries.)
-	for (const a of root.querySelectorAll(`a:not([href]):not([${FILE_REF}])`)) {
+	for (const a of root.querySelectorAll(
+		`a:not([href]):not([${FILE_REF}]):not([${CODE_ADDRESS}])`,
+	)) {
 		a.replaceWith(...a.childNodes);
 	}
 	if (paths?.size) {
@@ -194,7 +167,7 @@ export function definitionDom(
  * Whether a label shows anything: a character that prints, outside an svg
  * (drawn as nothing). White space and invisible characters don't.
  */
-function showsText(el: Element): boolean {
+export function showsText(el: Element): boolean {
 	const copy = el.cloneNode(true) as Element;
 	for (const svg of copy.querySelectorAll("svg")) svg.remove();
 	for (const ch of copy.textContent ?? "") {
@@ -203,47 +176,15 @@ function showsText(el: Element): boolean {
 	return false;
 }
 
-/** A checked ref as text: `path:line` or `path:start-end`. */
-const refText = (ref: CodeRef): string =>
-	ref.start === undefined
-		? ref.path
-		: ref.end !== undefined && ref.end > ref.start
-			? `${ref.path}:${ref.start}-${ref.end}`
-			: `${ref.path}:${ref.start}`;
-
-/**
- * What is left of this render's marker addresses in the output: in text
- * (a raw `<textarea>` held one), the ref's own `path:line`; an attribute
- * holding one (an address a raw block left open swallowed it into) is
- * removed, never given a file's path. No placeholder survives the render.
- */
-function scrubMarkers(
-	root: HTMLElement,
-	named: { nonce: string; refs: CodeRef[] },
-): void {
-	const marker = new RegExp(
-		`https?://${MARK_HOST.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}/${named.nonce}/([0-9]+)`,
-		"gi",
-	);
-	const swap = (s: string) =>
-		s.replace(marker, (_, at: string) => {
-			const ref = named.refs[Number(at)];
-			return ref ? refText(ref) : "";
-		});
-	const walker = root.ownerDocument.createTreeWalker(
-		root,
-		NodeFilter.SHOW_TEXT,
-	);
-	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-		const text = n as Text;
-		if (text.data.includes(named.nonce)) text.data = swap(text.data);
-	}
-	for (const el of root.querySelectorAll("*")) {
-		for (const attr of [...el.attributes]) {
-			// Never a path in an attribute (an address among them): gone.
-			if (attr.value.includes(named.nonce)) el.removeAttribute(attr.name);
-		}
-	}
+/** What a link names, as text: `path:line` or `path:start-end`, or the code link's own words. */
+function namedText(named: Named): string {
+	if (named === "bad") return BAD_CODE_LINK;
+	if ("commit" in named) return `${named.path}:${lineRange(named)}`;
+	const { path, start, end } = named;
+	if (start === undefined) return path;
+	return end !== undefined && end > start
+		? `${path}:${start}-${end}`
+		: `${path}:${start}`;
 }
 
 /** The few entities a definition's text plausibly holds, and numeric ones. */

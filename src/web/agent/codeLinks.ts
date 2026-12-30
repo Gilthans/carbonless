@@ -7,7 +7,7 @@
  * `path` too where the caller asks for it (a glossary definition,
  * CAR-357): then only one exactly among the paths it gives.
  */
-import { MAX_LINE } from "../../shared/codeRef";
+import { type CodeAddress, MAX_LINE } from "../../shared/codeRef";
 import type { FilesSearch } from "../files/landing";
 
 export interface CodeRef {
@@ -95,6 +95,52 @@ export function codeLinkSearch(
 	return search;
 }
 
+/** The lines an address names, as a landing takes them. */
+const addressLines = (a: CodeAddress): FilesSearch => ({
+	path: a.path,
+	line: a.start,
+	side: a.side,
+	...(a.end > a.start ? { end: a.end } : {}),
+	...(a.base !== undefined ? { base: a.base } : {}),
+});
+
+/**
+ * Where a code address of this PR lands (CAR-267): its lines, in the
+ * comparison the agent read. That is the patch set at its commit (the one
+ * on its merge base, of two), else the commit itself; against the base
+ * branch, or since the patch set `from` names. One that names none of the
+ * reviewer's (another reviewer's text) shows the full diff: the same code.
+ */
+export function addressSearch(
+	a: CodeAddress,
+	patchsets: readonly { number: number; head: string; mergeBase?: string }[],
+): FilesSearch {
+	const at = patchsets.filter((p) => p.head === a.commit);
+	const ps = at.find((p) => p.mergeBase === a.base) ?? at[0];
+	const from = patchsets.find((p) => p.head === a.from);
+	return {
+		...addressLines(a),
+		...(ps ? { ps: ps.number } : { head: a.commit }),
+		from: from?.number ?? "branch",
+	};
+}
+
+/** What the opening page of another PR is told to land on (OpeningPage). */
+export interface OpeningSearch
+	extends Pick<
+		FilesSearch,
+		"path" | "line" | "end" | "side" | "base" | "commit"
+	> {
+	/** The since view's earlier patch set, by its head (`from` there is its number). */
+	since?: string;
+}
+
+export const openingSearch = (a: CodeAddress): OpeningSearch => ({
+	commit: a.commit,
+	...addressLines(a),
+	...(a.from !== undefined ? { since: a.from } : {}),
+});
+
 /** codeLinkSearch as the query string of the Files changed URL. */
 export function codeLinkTarget(
 	ref: CodeRef,
@@ -109,6 +155,9 @@ export function codeLinkTarget(
 	return `?${params}`;
 }
 
+/** Links, `pre`, and what React draws in a mount (a citation, a code link). */
+export const LEFT_ALONE = "a, pre, [data-cite], [data-code-link]";
+
 /**
  * Wraps the refs in rendered (already sanitised) prose in links made by
  * `make`: whole inline `code` that is a ref, and refs in bare text. Text in
@@ -121,9 +170,7 @@ export function linkCodeRefs(
 	opts: { paths?: ReadonlySet<string> } = {},
 ): void {
 	const doc = root.ownerDocument;
-	// A citation's mount (`[data-cite]`, its label drawn by React) is left alone too.
-	const inLink = (n: Node) =>
-		n.parentElement?.closest("a, pre, [data-cite]") != null;
+	const inLink = (n: Node) => n.parentElement?.closest(LEFT_ALONE) != null;
 	for (const code of root.querySelectorAll("code")) {
 		if (inLink(code)) continue;
 		const found = findCodeRefs(code.textContent ?? "", opts.paths);
@@ -143,7 +190,7 @@ export function linkCodeRefs(
 	const texts: Text[] = [];
 	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-		if (!n.parentElement?.closest("a, pre, code, [data-cite]")) {
+		if (!n.parentElement?.closest(`code, ${LEFT_ALONE}`)) {
 			texts.push(n as Text);
 		}
 	}

@@ -1,0 +1,541 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Locator, Page } from "@playwright/test";
+import { prView, release } from "../test/fake-gh/scenario";
+import { testGitEnv } from "../test/git-fixture";
+import { askReviewByApi, chip, expect, reviewDrawer, test } from "./agent-ui";
+import { expectNoPageOverflow, fileSection, tapHeight } from "./files-ui";
+import { installClock, type Pr, reviewPage } from "./fixtures";
+import { callTool, join as joinSession } from "./mcp-tools";
+
+/**
+ * The agent links to code in any PR (CAR-267): links `ref` made, in an
+ * answer a joined session gives over crb's MCP, open exactly the lines and
+ * commit the agent read: this PR's here, another's in a new tab. Desktop
+ * and phone. PR #7 (src/client.ts) is under review; #8 (src/token.ts) is
+ * the PR below it.
+ */
+
+// Its own crb serve: the joined agent and its token.
+test.use({ crbServer: "own" });
+
+const lines = (n: number, name: string) =>
+	Array.from({ length: n }, (_, i) => `const ${name}${i + 1} = ${i + 1};`);
+const text = (ls: string[]) => `${ls.join("\n")}\n`;
+const edit = (ls: string[], at: Record<number, string>) =>
+	text(ls.map((l, i) => at[i + 1] ?? l));
+
+const CLIENT = "src/client.ts";
+const TOKEN = "src/auth/token.ts";
+const client = lines(40, "c");
+const token = lines(60, "t");
+
+const fixture = {
+	base: { [CLIENT]: text(client), [TOKEN]: text(token) },
+	files: [
+		{
+			message: "retry",
+			files: { [CLIENT]: edit(client, { 20: "retry(1);", 21: "retry(2);" }) },
+		},
+	],
+};
+const LOWER: Record<number, string> = {
+	40: "export async function refresh() {",
+	41: "  return post();",
+	42: "}",
+};
+
+const gitIn =
+	(p: Pr) =>
+	(...args: string[]) =>
+		execFileSync("git", args, {
+			cwd: p.repo.path,
+			encoding: "utf8",
+			env: testGitEnv(),
+		}).trim();
+
+/** Commits `files` on `onto` as the head of PR `n` of the same repo; its SHA. */
+function pushOther(
+	p: Pr,
+	n: number,
+	onto: string,
+	files: Record<string, string>,
+): string {
+	const git = gitIn(p);
+	const work = join(p.repo.path, ".git", "other-pr");
+	git("worktree", "add", "--quiet", "--detach", work, onto);
+	let sha: string;
+	try {
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(work, path)), { recursive: true });
+			writeFileSync(join(work, path), content);
+		}
+		git("-C", work, "add", "--all");
+		git("-C", work, "commit", "--quiet", "-m", "other");
+		sha = git("-C", work, "rev-parse", "HEAD");
+	} finally {
+		git("worktree", "remove", "--force", work);
+	}
+	git("update-ref", `refs/pull/${n}/head`, sha);
+	p.editScenario((s) => {
+		s.prs[n] = {
+			view: prView({
+				number: n,
+				title: "Token refresh",
+				url: `https://github.com/${p.ownerRepo}/pull/${n}`,
+				headRefOid: sha,
+				headRefName: "token",
+				baseRefName: "main",
+			}),
+		};
+	});
+	return sha;
+}
+
+/** A joined session that answers the review's next question with `text`. */
+async function agent(page: Page, url: string) {
+	const { token: t, mcp } = await joinSession(page, url);
+	return {
+		ref: async (args: Record<string, unknown>) =>
+			String((await callTool(mcp, "ref", { token: t, ...args })).link),
+		answer: async (answer: string) => {
+			await askReviewByApi(url, "Where does this come from?");
+			const q = await callTool(mcp, "next", { token: t });
+			await callTool(mcp, "reply", {
+				token: t,
+				thread: q.thread,
+				replyTo: q.replyTo,
+				text: answer,
+			});
+		},
+	};
+}
+
+/** The review conversation's drawer, open, read anew. */
+async function openAnswer(page: Page): Promise<Locator> {
+	await page.reload();
+	await chip(page).click();
+	const answer = reviewDrawer(page).getByTestId("agent-message-ai");
+	await expect(answer).toBeVisible();
+	return answer;
+}
+
+const picked = (page: Page, path: string, side: "LEFT" | "RIGHT", n: number) =>
+	fileSection(page, path).locator(`button[data-pick="${side}:${n}"]`);
+
+/** The lines from `from` to `to` are the ones shown and highlighted. */
+async function expectLanded(
+	page: Page,
+	path: string,
+	side: "LEFT" | "RIGHT",
+	from: number,
+	to: number,
+) {
+	for (let n = from; n <= to; n++) {
+		await expect(picked(page, path, side, n)).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+	}
+	await expect(picked(page, path, side, from)).toBeInViewport();
+	await expect(picked(page, path, side, to + 1)).not.toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+}
+
+const refresh = (l: Record<number, string> = LOWER) => ({
+	[TOKEN]: edit(token, l),
+});
+const REFRESH = {
+	pr: 8,
+	path: TOKEN,
+	startLine: 40,
+	line: 42,
+	expect: ["export async function refresh() {", "return post();", "}"],
+};
+
+test("a link to another PR's code opens a new tab on the lines and commit the agent read, after a newer push; the link fits a phone", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.slow();
+	if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+	await installClock(page);
+	const p = await pr(fixture);
+	const read = pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	const link = await a.ref(REFRESH);
+	expect(link).toContain(`/8/${read}/`);
+	const words = link.replace(
+		"[#8 ",
+		"[the code that refreshes an expired token before every request, in #8 ",
+	);
+	await a.answer(`This PR only calls it. ${words} adds it.`);
+	// Pushed after the answer: the lines move down.
+	pushOther(p, 8, read, {
+		[TOKEN]: `// one\n// two\n// three\n${edit(token, LOWER)}`,
+	});
+
+	const answer = await openAnswer(page);
+	const shown = answer.getByTestId("agent-code-link");
+	await expect(shown).toHaveAttribute("data-opens", "tab");
+	await expect(shown).toHaveAccessibleDescription(/Opens in a new tab/);
+	await expect(shown).toHaveAccessibleDescription(
+		new RegExp(`${p.ownerRepo}#8.*${TOKEN}:40–42`),
+	);
+	// The last word and the icon are on one line, whatever the width.
+	const [word, icon] = await shown.evaluate((el) => {
+		const kept = el.querySelector(".whitespace-nowrap") as HTMLElement;
+		const range = document.createRange();
+		range.selectNodeContents(kept.firstChild as Node);
+		const svg = kept.querySelector("svg") as SVGElement;
+		return [range.getBoundingClientRect(), svg.getBoundingClientRect()].map(
+			(r) => ({ top: r.top, bottom: r.bottom, right: r.right, left: r.left }),
+		);
+	});
+	expect(icon?.left).toBeGreaterThanOrEqual((word?.right ?? 0) - 1);
+	expect(icon?.top).toBeLessThan(word?.bottom ?? 0);
+	expect(icon?.bottom).toBeGreaterThan(word?.top ?? 0);
+	if (isMobile) {
+		// It wraps, and each of its lines is a finger tall.
+		const rects = await shown.evaluate((el) =>
+			[...el.getClientRects()].map((r) => ({ h: r.height, right: r.right })),
+		);
+		expect(new Set(rects.map((r) => r.h)).size).toBeGreaterThan(0);
+		expect(rects.length).toBeGreaterThan(1);
+		for (const r of rects) expect(r.right).toBeLessThanOrEqual(360);
+		expect(Math.max(...rects.map((r) => r.h))).toBeGreaterThanOrEqual(40);
+	}
+	await expectNoPageOverflow(page);
+
+	const here = page.url();
+	const popup = page.waitForEvent("popup");
+	await shown.click();
+	const tab = await popup;
+	await expect(tab).toHaveURL(/\/r\/[0-9a-z]{26}\/files\?/);
+	await expect(tab.getByRole("heading", { level: 1 })).toContainText(
+		"Token refresh",
+	);
+	await expectLanded(tab, TOKEN, "RIGHT", 40, 42);
+	// On the commit the agent read; the newer push is the head dot.
+	expect(new URL(tab.url()).searchParams.get("head")).toBe(read);
+	await expect(tab.getByTestId("ps-dot-head")).toBeVisible();
+	await expect(tab.getByTestId("ps-upto")).toHaveCount(0);
+	await expectNoPageOverflow(tab);
+	// The review stays where it was.
+	expect(page.url()).toBe(here);
+});
+
+test("a force-push that drops the commit doesn't move the link; removed lines open where they were", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const read = pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	const added = await a.ref(REFRESH);
+	const removed = await a.ref({
+		pr: 8,
+		path: TOKEN,
+		side: "LEFT",
+		line: 41,
+		expect: ["const t41 = 41;"],
+	});
+	await a.answer(`${added} replaces ${removed}.`);
+	pushOther(p, 8, p.mergeBase, { [TOKEN]: `// rewritten\n${text(token)}` });
+
+	const links = (await openAnswer(page)).getByTestId("agent-code-link");
+	await expect(links).toHaveCount(2);
+	const open = async (i: number) => {
+		const popup = page.waitForEvent("popup");
+		await links.nth(i).click();
+		return popup;
+	};
+	const first = await open(0);
+	await expectLanded(first, TOKEN, "RIGHT", 40, 42);
+	expect(new URL(first.url()).searchParams.get("head")).toBe(read);
+	const second = await open(1);
+	await expectLanded(second, TOKEN, "LEFT", 41, 41);
+});
+
+test("removed lines whose merge base moved open the file at its top, saying so", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const first = pushOther(p, 8, p.mergeBase, {
+		[CLIENT]: `// first\n${text(client)}`,
+	});
+	pushOther(p, 8, first, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	await a.answer(
+		await a.ref({
+			pr: 8,
+			path: TOKEN,
+			side: "LEFT",
+			line: 41,
+			expect: ["const t41 = 41;"],
+		}),
+	);
+	// main takes the PR's first commit in: the head's merge base moves up.
+	gitIn(p)("update-ref", "refs/heads/main", first);
+
+	const link = (await openAnswer(page)).getByTestId("agent-code-link");
+	const popup = page.waitForEvent("popup");
+	await link.click();
+	const tab = await popup;
+	await expect(
+		fileSection(tab, TOKEN).getByTestId("landing-hint"),
+	).toContainText("is from another commit");
+	await expect(picked(tab, TOKEN, "LEFT", 41)).not.toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+});
+
+test("a link to this PR opens here, in the since view the agent read; Back returns", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const h1 = p.head();
+	const s = await agentCrb({ configured: false });
+	const u = new URL(s.url);
+	const api = async (path: string, body?: unknown) => {
+		const res = await page.request.fetch(
+			`${u.origin}/api${u.pathname}${path}${u.search}`,
+			body ? { method: "POST", data: body } : {},
+		);
+		expect(res.ok(), await res.text()).toBe(true);
+		return res.json();
+	};
+	const markAll = async (query = "") => {
+		const v = (await (
+			await page.request.get(
+				`${u.origin}/api${u.pathname}/review?${new URLSearchParams([...u.searchParams, ...new URLSearchParams(query)])}`,
+			)
+		).json()) as {
+			revision: string;
+			files: { clusters: { key: string }[] }[];
+		};
+		await api("/review/states", {
+			revision: v.revision,
+			changes: v.files.flatMap((f) =>
+				f.clusters.map((c) => ({ key: c.key, state: "reviewed" })),
+			),
+		});
+	};
+	await markAll();
+	const h2 = p.moveHead({
+		message: "more",
+		files: {
+			[CLIENT]: edit(client, {
+				20: "retry(1);",
+				21: "retry(2);",
+				30: "again();",
+			}),
+		},
+	});
+	await api("/refresh", {});
+	await markAll(`head=${h2}`);
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	const full = await a.ref({
+		path: CLIENT,
+		line: 30,
+		expect: ["again();"],
+	});
+	// As ref makes it for a question asked in the since view.
+	const since = full.replace(/\)$/, `?from=${h1})`);
+	await a.answer(`Since: ${since}. In full: ${full}.`);
+
+	const links = (await openAnswer(page)).getByTestId("agent-code-link");
+	await expect(links.first()).toHaveAttribute("data-opens", "here");
+	await expect(links.first().locator("svg")).toHaveCount(0);
+	await links.first().click();
+	await expectLanded(page, CLIENT, "RIGHT", 30, 30);
+	await expect(page.getByTestId("ps-dot-ps2")).toHaveAttribute(
+		"data-viewing",
+		"true",
+	);
+	await expect(page.getByTestId("ps-dot-ps1")).toHaveAttribute(
+		"data-base",
+		"true",
+	);
+	await page.goBack();
+	await expect(page).not.toHaveURL(/\/files/);
+	await page.goto(reviewPage(s.url, "/files"));
+});
+
+test("a commit GitHub no longer has is said to be gone, never replaced by the code now", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	pushOther(p, 8, p.mergeBase, refresh());
+	const gone = "0123456789".repeat(4);
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	// GitHub can't be asked while the agent answers: the answer goes through.
+	p.editScenario((x) => {
+		x.unavailable = { match: "CodeAt", times: "always" };
+	});
+	await a.answer(
+		`[token.ts:40](crb:code/${p.ownerRepo}/8/${gone}/${TOKEN}:40)`,
+	);
+	p.editScenario((x) => {
+		delete x.unavailable;
+	});
+	const link = (await openAnswer(page)).getByTestId("agent-code-link");
+	const popup = page.waitForEvent("popup");
+	await link.click();
+	const tab = await popup;
+	const panel = tab.getByTestId("code-gone");
+	await expect(panel).toContainText("This code is no longer available");
+	await expect(
+		panel.getByRole("link", { name: "Try on GitHub" }),
+	).toHaveAttribute(
+		"href",
+		`https://github.com/${p.ownerRepo}/blob/${gone}/${TOKEN}#L40`,
+	);
+	expect(await tapHeight(panel.getByRole("link"))).toBeGreaterThanOrEqual(40);
+	await expect(fileSection(tab, TOKEN)).toHaveCount(0);
+	await expectNoPageOverflow(tab);
+});
+
+test("a first clone keeps the new tab loading, then it lands on the lines; a PR that can't be read says so", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const read = pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	// Checked through GitHub alone: the check never clones.
+	await a.answer(
+		`[acme/api#8](crb:code/acme/api/8/${read}/${TOKEN}:40-42) and [more](crb:code/acme/api/8/${read}/${TOKEN}:41)`,
+	);
+	expect(p.ghLog()).not.toMatch(/repo clone acme\/api/);
+	p.editScenario((x) => {
+		x.hold = ["clone"];
+		const view = x.prs[8]?.view;
+		if (view) view.url = "https://github.com/acme/api/pull/8";
+	});
+	const links = (await openAnswer(page)).getByTestId("agent-code-link");
+	const popup = page.waitForEvent("popup");
+	await links.first().click();
+	const tab = await popup;
+	await expect(
+		tab.getByRole("status", { name: "Opening the PR" }),
+	).toBeVisible();
+	await expect(tab.getByTestId("first-clone")).toHaveText(
+		"Cloning acme/api for the first time, this might take a while",
+	);
+	await expect(tab.getByTestId("code-gone")).toHaveCount(0);
+	release(p.scenarioPath, "clone");
+	await expectLanded(tab, TOKEN, "RIGHT", 40, 42);
+
+	// The PR is gone (or private now): the opening page says it.
+	await tab.goto(
+		new URL(`/pr/acme/api/99?commit=${read}&path=x&line=1`, s.url).href,
+	);
+	await expect(tab.getByTestId("not-found")).toContainText(
+		"PR acme/api#99 not found",
+	);
+});
+
+test("an address that isn't one is muted words; a suggested comment holds GitHub's link before it is posted", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const read = pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	const u = new URL(s.url);
+	const post = async (path: string, data: unknown) => {
+		const res = await page.request.post(
+			`${u.origin}/api${u.pathname}${path}${u.search}`,
+			{ data },
+		);
+		expect(res.ok(), await res.text()).toBe(true);
+	};
+	// A definition the reviewer wrote: no tool checked its links.
+	await post("/glossary", {
+		term: "retry",
+		synonyms: [],
+		definition: "See [token.ts](crb:code/x) for it.",
+	});
+	await page.goto(s.url);
+	const { token: t, mcp } = await joinSession(page, s.url);
+	const { link } = await callTool(mcp, "ref", { token: t, ...REFRESH });
+	const head = p.head();
+	await post("/agent/threads", {
+		clientId: "q1",
+		text: "Suggest a comment",
+		span: {
+			subject: "line",
+			path: CLIENT,
+			commit: head,
+			side: "RIGHT",
+			line: 20,
+			startSide: "RIGHT",
+			startLine: 20,
+		},
+	});
+	const q = await callTool(mcp, "next", { token: t });
+	await callTool(mcp, "reply", {
+		token: t,
+		thread: q.thread,
+		replyTo: q.replyTo,
+		text: `\`\`\`comment\nUse ${String(link)}.\n\`\`\``,
+	});
+	await page.goto(reviewPage(s.url, "/files", `path=${CLIENT}&line=20`));
+	const box = page.getByTestId("agent-comment");
+	await expect(box).toBeVisible();
+	await box.getByRole("button", { name: "Write" }).click();
+	await expect(box.getByRole("textbox")).toHaveValue(
+		`Use [#8 token.ts:40–42](https://github.com/${p.ownerRepo}/blob/${read}/${TOKEN}#L40-L42).`,
+	);
+
+	// The term's card, over the code it is in.
+	const term = fileSection(page, CLIENT)
+		.locator('tr[data-new-no="21"] [data-glossary]')
+		.first();
+	if (isMobile) await term.tap();
+	else await term.click();
+	const bad = page.getByTestId("agent-code-link-bad").first();
+	await expect(bad).toHaveText("token.ts");
+	await expect(bad).toHaveAccessibleDescription("Not a code link crb can open");
+	await expectNoPageOverflow(page);
+});

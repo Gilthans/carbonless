@@ -23,7 +23,7 @@ import { withShownChapter } from "../chapters/usePage";
 import type { FilesSearch } from "../files/landing";
 import { threadFocus, usePendingFocus } from "../files/threadFocus";
 import type { OverviewSearch } from "../overview/threadLink";
-import { codeLinkSearch } from "./codeLinks";
+import { codeLinkSearch, LEFT_ALONE } from "./codeLinks";
 import { openReviewDrawer } from "./drawerStore";
 
 /** An agent thread or message id: a lowercase ULID. */
@@ -293,7 +293,7 @@ export function linkCitations(
 ): void {
 	const doc = root.ownerDocument;
 	for (const code of root.querySelectorAll("code")) {
-		if (code.parentElement?.closest("a, pre, [data-cite]")) continue;
+		if (code.parentElement?.closest(LEFT_ALONE)) continue;
 		const text = code.textContent ?? "";
 		const m = /^crb:c\/([0-9a-hjkmnp-tv-z]{26})$/.exec(text);
 		if (!m) continue;
@@ -304,7 +304,7 @@ export function linkCitations(
 	const texts: Text[] = [];
 	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-		if (!n.parentElement?.closest("a, pre, code, [data-cite]")) {
+		if (!n.parentElement?.closest(`code, ${LEFT_ALONE}`)) {
 			texts.push(n as Text);
 		}
 	}

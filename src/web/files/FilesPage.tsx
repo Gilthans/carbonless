@@ -135,6 +135,7 @@ import {
 	sameAddress,
 	withAddress,
 } from "./address";
+import { CodeGone, isCommitGone } from "./CodeGone";
 import {
 	type CardId,
 	cardDomId,
@@ -167,6 +168,7 @@ import {
 	type FilesSearch,
 	type Landing,
 	landingFile,
+	landingOn,
 	landingTarget,
 	MISSING_HINT_MS,
 	parseFilesSearch,
@@ -2085,10 +2087,11 @@ export function FilesPage() {
 		if (router.latestLocation.href !== router.state.resolvedLocation?.href) {
 			return;
 		}
-		const { search, fromOutside } = landingNext.current ?? {
+		const { search: asked, fromOutside } = landingNext.current ?? {
 			search: {},
 			fromOutside: false,
 		};
+		const search = landingOn(asked, data.mergeBase);
 		// Waiting for the since answer (a gone file?): nothing yet, so a
 		// thread's or agent's card isn't asked for twice.
 		const target = search.path
@@ -4113,7 +4116,17 @@ export function FilesPage() {
 									{(review.isPending || (served && !servedRaw)) && (
 										<FilesSkeleton first={!shownOnce.current} />
 									)}
-									{review.isError && <ErrorMessage error={review.error} />}
+									{review.isError &&
+										(session &&
+										comparison.viewing?.kind === "head" &&
+										isCommitGone(review.error) ? (
+											<CodeGone
+												pr={session.pr}
+												commit={comparison.viewing.oid}
+											/>
+										) : (
+											<ErrorMessage error={review.error} />
+										))}
 									{data && (
 										<>
 											{/* Only while this page shows: kept but hidden, it must not

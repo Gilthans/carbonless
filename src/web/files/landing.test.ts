@@ -3,6 +3,7 @@ import { codeFromHunk } from "../../../test/code-window";
 import type { FileView, ReviewThread } from "../../shared/types";
 import {
 	landingFile,
+	landingOn,
 	landingTarget,
 	parseFilesSearch,
 	sinceWaiting,
@@ -123,6 +124,33 @@ describe("parseFilesSearch", () => {
 		// Not a commit id, not a patch set number, not the branch: dropped.
 		expect(parseFilesSearch({ ps: "0", head: "main", from: "0" })).toEqual({});
 		expect(parseFilesSearch({ head: `${oid}1`, from: "base" })).toEqual({});
+	});
+});
+
+describe("landingOn (CAR-267)", () => {
+	const B = "b".repeat(40);
+	const link = parseFilesSearch({
+		path: "a.ts",
+		line: "3",
+		side: "LEFT",
+		base: B,
+	});
+
+	it("keeps a removed line that counts on the merge base shown", () => {
+		expect(landingOn(link, B)).toEqual({ path: "a.ts", line: 3, side: "LEFT" });
+	});
+
+	it("one that counts on another merge base, or when it is unknown, is moved", () => {
+		for (const shown of ["c".repeat(40), undefined]) {
+			expect(landingOn(link, shown)).toMatchObject({ moved: true, commit: B });
+		}
+	});
+
+	it("leaves every other landing as it is; a base is a commit id, with LEFT only", () => {
+		const plain = { path: "a.ts", line: 3 };
+		expect(landingOn(plain, undefined)).toEqual(plain);
+		expect(parseFilesSearch({ side: "RIGHT", base: B }).base).toBeUndefined();
+		expect(parseFilesSearch({ side: "LEFT", base: "x" }).base).toBeUndefined();
 	});
 });
 

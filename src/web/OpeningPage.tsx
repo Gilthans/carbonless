@@ -5,14 +5,17 @@ import {
 	useParams,
 	useSearch,
 } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
 	type CloneState,
 	clonePathOf,
 	firstCloneMessage,
 } from "../shared/firstClone";
+import type { SessionInfo } from "../shared/types";
+import type { OpeningSearch } from "./agent/codeLinks";
 import { ApiError, fetchJson } from "./api";
 import { Logo } from "./brand/Brand";
+import { type FilesSearch, parseFilesSearch } from "./files/landing";
 import { StepText, useLoadingStep } from "./loadingStep";
 import { NotFound, notFoundReason } from "./router";
 import { Spinner } from "./Spinner";
@@ -30,11 +33,51 @@ function prTitleMeta(doc: Document = document): string | null {
 	);
 }
 
-/** `/pr/...`'s search: `?head=` pins the review to a head. */
-export function parseOpeningSearch(search: Record<string, unknown>): {
-	head?: string;
-} {
-	return typeof search.head === "string" ? { head: search.head } : {};
+const OID = /^[0-9a-f]{40}$/;
+
+/**
+ * `/pr/...`'s search: `?head=` pins the review to a head. `?commit=` with a
+ * file and lines (an agent's code link, CAR-267) is where the PR's own
+ * review lands once open, on that commit: never a review pinned to it.
+ */
+export function parseOpeningSearch(
+	search: Record<string, unknown>,
+): { head?: string } & OpeningSearch {
+	if (typeof search.head === "string") return { head: search.head };
+	const { commit, path, line, end, side, base } = parseFilesSearch(search);
+	if (!commit || !path || !line) return {};
+	const { since } = search;
+	return {
+		commit,
+		path,
+		line,
+		side: side ?? "RIGHT",
+		...(end ? { end } : {}),
+		...(base ? { base } : {}),
+		...(typeof since === "string" && OID.test(since) ? { since } : {}),
+	};
+}
+
+/**
+ * Where review `id` lands for a code link: its lines at the commit, against
+ * the base branch, or since the reviewer's patch set at `since` when they
+ * have one (else in full: the same code).
+ */
+async function landingOf(
+	id: string,
+	{ commit, since, ...lines }: OpeningSearch,
+): Promise<FilesSearch> {
+	const patchsets = since
+		? await fetchJson<SessionInfo>(`/api/r/${id}/session`).then(
+				(s) => s.patchsets,
+				() => [],
+			)
+		: [];
+	return {
+		...lines,
+		...(commit ? { head: commit } : {}),
+		from: patchsets.find((p) => p.head === since)?.number ?? "branch",
+	};
 }
 
 /** How often a waiting open asks whether its repo is cloning (ms). */
@@ -47,13 +90,14 @@ const REFUSED = [400, 404, 409, 410];
  * `/pr/<owner>/<repo>/<n>`: the review page's frame at once, loading,
  * while the server opens the review (a clone can take a while); then that
  * review, in place of this page (Back returns to where the reviewer came
- * from). A PR that can't be opened says why here.
+ * from); a code link's lands on its lines in Files changed. A PR that
+ * can't be opened says why here.
  */
 export function OpeningPage() {
 	const { owner, repo, number } = useParams({
 		from: "/pr/$owner/$repo/$number",
 	});
-	const { head } = useSearch({ from: "/pr/$owner/$repo/$number" });
+	const { head, ...code } = useSearch({ from: "/pr/$owner/$repo/$number" });
 	const navigate = useNavigate();
 	const refused = notFoundReason();
 	const pr = `${owner}/${repo}#${number}`;
@@ -93,8 +137,28 @@ export function OpeningPage() {
 		waiting,
 	);
 	const id = open.data?.id;
+	const codeNow = useRef(code);
+	codeNow.current = code;
 	useEffect(() => {
-		if (id) void navigate({ to: "/r/$id", params: { id }, replace: true });
+		if (!id) return;
+		let left = false;
+		const { commit } = codeNow.current;
+		if (!commit) {
+			void navigate({ to: "/r/$id", params: { id }, replace: true });
+			return;
+		}
+		void landingOf(id, codeNow.current).then((search) => {
+			if (left) return;
+			void navigate({
+				to: "/r/$id/files",
+				params: { id },
+				search,
+				replace: true,
+			});
+		});
+		return () => {
+			left = true;
+		};
 	}, [id, navigate]);
 	const title = prTitleMeta();
 	const error = open.isFetching ? null : open.error;
@@ -156,7 +220,7 @@ export function OpeningPage() {
 					<>
 						<div
 							data-testid="opening-busy"
-							aria-busy={waiting}
+							aria-busy={waiting || id !== undefined}
 							className="-mx-1 w-fit rounded-md bg-canvas px-1"
 						>
 							<Spinner label="Opening the PR" className="text-sm">

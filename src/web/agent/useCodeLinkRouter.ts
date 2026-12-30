@@ -1,17 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
+import type { CodeAddress } from "../../shared/codeRef";
 import { reviewQuery, sessionQuery } from "../api";
 import { withShownChapter } from "../chapters/usePage";
 import type { FilesSearch } from "../files/landing";
+import { addressSearch, openingSearch } from "./codeLinks";
 
-const NONE: readonly { number: number; head: string }[] = [];
+const NONE: readonly { number: number; head: string; mergeBase?: string }[] =
+	[];
 
 /**
  * What a code link needs to open a file in Files changed (an agent's reply,
  * a glossary definition): the review's files (only their paths link), its
  * patch sets, and the router's href and navigation for a FilesSearch built
- * from a checked ref (codeLinks.ts). `id` is "" without a router or outside
+ * from a checked ref (codeLinks.ts); for code by its address (CAR-267),
+ * the PR this is, its place here, and the new tab another PR opens in.
+ * `id` is "" without a router or outside
  * a review: then nothing links.
  */
 export function useCodeLinkRouter() {
@@ -50,5 +55,28 @@ export function useCodeLinkRouter() {
 		},
 		[router, id],
 	);
-	return { router, id, files, patchsets, href, go };
+	const searchOf = useCallback(
+		(a: CodeAddress) => addressSearch(a, patchsets),
+		[patchsets],
+	);
+	const tabHref = useCallback(
+		(a: CodeAddress) =>
+			router?.buildLocation({
+				to: "/pr/$owner/$repo/$number",
+				params: { owner: a.owner, repo: a.repo, number: String(a.number) },
+				search: openingSearch(a),
+			} as never).href ?? "",
+		[router],
+	);
+	return {
+		router,
+		id,
+		pr: session?.pr,
+		files,
+		patchsets,
+		href,
+		go,
+		searchOf,
+		tabHref,
+	};
 }

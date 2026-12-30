@@ -25,6 +25,12 @@ export interface FilesSearch {
 	 * finds a line only its compared patch set had there (CAR-233's rows).
 	 */
 	commit?: string;
+	/**
+	 * With `side` LEFT: the merge base the line counts on (an agent's code
+	 * link, CAR-267). A comparison on another one can't tell the line
+	 * (landingOn).
+	 */
+	base?: string;
 	/** The comparison (files/comparison.ts): the viewed patch set… */
 	ps?: number;
 	/** …or the viewed head (a commit id), and the comparison base. */
@@ -88,6 +94,8 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 	if (typeof raw.commit === "string" && OID.test(raw.commit)) {
 		out.commit = raw.commit;
 	}
+	if (raw.side === "LEFT" && typeof raw.base === "string" && OID.test(raw.base))
+		out.base = raw.base;
 	const ps = positive(raw.ps);
 	if (ps !== undefined) out.ps = ps;
 	if (typeof raw.head === "string" && OID.test(raw.head)) out.head = raw.head;
@@ -108,6 +116,22 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 		out.chapter = raw.chapter;
 	}
 	return out;
+}
+
+/**
+ * A landing in the comparison shown, whose merge base is `mergeBase`: a
+ * LEFT line that counts on another one (the base branch moved since, or
+ * took the head in) may not be that line here, so it is `moved`: the file
+ * opens at its top, saying so. An unknown merge base is another one.
+ */
+export function landingOn(
+	search: FilesSearch,
+	mergeBase: string | undefined,
+): FilesSearch {
+	const { base, ...rest } = search;
+	return base === undefined || base === mergeBase
+		? rest
+		: { ...rest, moved: true, commit: base };
 }
 
 type Thread = ReviewThread;
