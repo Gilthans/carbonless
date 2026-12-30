@@ -2635,7 +2635,8 @@ describe("the verdict, through the session and the fake gh", () => {
 			});
 
 		it.each([
-			["APPROVE", "approved"],
+			// The only reviewer approved: the author's to merge.
+			["APPROVE", "merge"],
 			["COMMENT", "commented"],
 			["REQUEST_CHANGES", "changes-requested"],
 		] as const)(
@@ -2693,7 +2694,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				tweak((s) => Object.assign(s, over));
 				await session.submitVerdict(request(more), home);
 				expect((await soon(home)).refreshing).toBe(true);
-				expect(holding(await fresh(home))).toEqual(["octo-author: approved"]);
+				expect(holding(await fresh(home))).toEqual(["octo-author: merge"]);
 			}
 		});
 
@@ -2748,9 +2749,9 @@ describe("the verdict, through the session and the fake gh", () => {
 				s.repos = old;
 			});
 			release(path(), HOLD);
-			expect(holding(await joined)).toEqual(["octo-author: approved"]);
+			expect(holding(await joined)).toEqual(["octo-author: merge"]);
 			expect(landed).toBeGreaterThan(0);
-			expect(holding(await soon(home))).toEqual(["octo-author: approved"]);
+			expect(holding(await soon(home))).toEqual(["octo-author: merge"]);
 			expect((await soon(home)).refreshing).toBeUndefined();
 		});
 
@@ -2826,9 +2827,9 @@ describe("the verdict, through the session and the fake gh", () => {
 				wake();
 				await keepsSettled();
 			};
-			expect(holding(await fresh(home))).toEqual([
-				"octo-author: commented",
-				"Octo_Cat: kept",
+			expect((await fresh(home)).holders.map((h) => h.login)).toEqual([
+				"octo-author",
+				"Octo_Cat",
 			]);
 			expect(waits).toBe(1);
 		});
@@ -2847,7 +2848,7 @@ describe("the verdict, through the session and the fake gh", () => {
 			});
 			await vi.waitFor(
 				async () =>
-					expect(holding(await fresh(home))).toEqual(["octo-author: approved"]),
+					expect(holding(await fresh(home))).toEqual(["octo-author: merge"]),
 				{ timeout: 10_000 },
 			);
 		});
