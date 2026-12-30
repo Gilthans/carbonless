@@ -1,3 +1,5 @@
+import type { Page } from "@playwright/test";
+import { expectNoPageOverflow } from "./files-ui";
 import { expect, expectFiligree, reviewPage, test } from "./fixtures";
 
 test("Settings sits in the app bar, compact header included, and switches hidden characters", async ({
@@ -233,4 +235,92 @@ test("Global settings: each section's heading bar has its label between two hidd
 			() => document.documentElement.scrollWidth <= window.innerWidth,
 		),
 	).toBe(true);
+});
+
+test.describe("Overview prompts (CAR-604)", () => {
+	// Its own crb serve: Settings writes the server's config.json.
+	test.use({ crbServer: "own" });
+
+	const prompts = (page: Page) =>
+		page.evaluate(async () => {
+			const res = await fetch("/api/overview-settings", { cache: "no-store" });
+			return (await res.json()) as {
+				analysisPrompt: string;
+				prepPrompt: string;
+				own: { analysisPrompt: boolean; prepPrompt: boolean };
+			};
+		});
+
+	test("the two prompts save on leaving the box, survive a reload, reset, and fit the phone", async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		await pr();
+		const s = await startCrb();
+		const u = new URL(s.url);
+		u.pathname = "/settings";
+		await page.goto(u.href);
+		const section = page.getByTestId("settings-overview");
+		await expect(
+			section.getByRole("heading", { level: 2, name: "Overview" }),
+		).toBeVisible();
+		const analysis = section.getByRole("textbox", { name: "Analysis prompt" });
+		const prep = section.getByRole("textbox", { name: "Preparation prompt" });
+		const resetPrep = section.getByRole("button", {
+			name: "Reset Preparation prompt to default",
+		});
+		await expect(analysis).toHaveValue(/triage_guide/);
+		await expect(prep).toHaveValue(/prepare_guide/);
+		await expect(resetPrep).toBeDisabled();
+
+		await prep.fill("\n/deep-review-prep");
+		await analysis.focus();
+		await expect(resetPrep).toBeEnabled();
+		await expect(prep).toHaveValue("/deep-review-prep");
+		expect(await prompts(page)).toMatchObject({
+			prepPrompt: "/deep-review-prep",
+			own: { analysisPrompt: false, prepPrompt: true },
+		});
+		await page.reload();
+		await expect(prep).toHaveValue("/deep-review-prep");
+		await expect(analysis).toHaveValue(/triage_guide/);
+
+		// Layout: no sideways scroll, tap targets of 40px.
+		await expectNoPageOverflow(page);
+		for (const el of [analysis, prep, resetPrep]) {
+			expect((await el.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+		}
+
+		await resetPrep.click();
+		await expect(prep).toHaveValue(/prepare_guide/);
+		await expect(resetPrep).toBeDisabled();
+		expect(await prompts(page)).toMatchObject({
+			own: { analysisPrompt: false, prepPrompt: false },
+		});
+	});
+
+	test("a prompt over 8,000 characters is refused where it is typed", async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		await pr();
+		const s = await startCrb();
+		const u = new URL(s.url);
+		u.pathname = "/settings";
+		await page.goto(u.href);
+		const section = page.getByTestId("settings-overview");
+		const analysis = section.getByRole("textbox", { name: "Analysis prompt" });
+		await analysis.fill("x".repeat(8001));
+		await section.getByRole("textbox", { name: "Preparation prompt" }).focus();
+		await expect(section.getByTestId("overview-analysis-note")).toContainText(
+			"8000",
+		);
+		expect((await prompts(page)).own.analysisPrompt).toBe(false);
+	});
 });

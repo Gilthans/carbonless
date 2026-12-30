@@ -92,6 +92,10 @@ describe("shiftSource (CAR-600)", () => {
 			"*-status",
 			"*-error",
 			"*-skipped",
+			// Settings' two Overview prompts: the prefix is the box's own fixed id.
+			"*-reset",
+			"*-box",
+			"*-note",
 		]);
 		const web = join(import.meta.dirname, "..");
 		const found: string[] = [];

@@ -99,6 +99,12 @@ const E2E_MAP = [
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
 	],
+	// The triage Overview's prompts (CAR-604): Settings' section, its
+	// server file and the shared text field (also One-tap questions').
+	[
+		/^src\/server\/overviewSettings(\.test)?\.ts$|^src\/web\/settings\/(OverviewSection|SkillTextarea)\.tsx$|^src\/web\/triage\/overviewSettingsApi\.ts$/,
+		["settings", "one-tap-questions"],
+	],
 	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
 	// the session, gh.ts and the fake gh stay unmapped: every page.
 	[

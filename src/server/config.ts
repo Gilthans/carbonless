@@ -6,6 +6,11 @@ import {
 	QUESTION_LISTS,
 	type QuestionList,
 } from "../shared/quickQuestions.js";
+import {
+	checkPrompt,
+	OVERVIEW_PROMPTS,
+	type OverviewPrompt,
+} from "../shared/triage.js";
 import { writeFileAtomic } from "./atomicFile.js";
 import { configDir } from "./paths.js";
 
@@ -49,6 +54,12 @@ export interface CrbConfig {
 	 */
 	questions?: QuestionsConfig;
 	/**
+	 * The triage Overview's settings (CAR-604): `auto` (analyze new PRs by
+	 * itself, from `autoSince` on) and the reviewer's own two prompts; a
+	 * prompt that is absent is the default (src/shared/triage.ts).
+	 */
+	overview?: OverviewConfig;
+	/**
 	 * More repos ("owner/repo", lowercased) where a PR's preset marker
 	 * counts (CAR-334), beside the built-in playgrounds; absent: none.
 	 */
@@ -85,6 +96,13 @@ function validatePresets(
 export const presetRepos = (c: CrbConfig): string[] => c.presets?.repos ?? [];
 
 type QuestionsConfig = Partial<Record<QuestionList, string[]>>;
+
+interface OverviewConfig {
+	auto?: boolean;
+	autoSince?: string;
+	analysisPrompt?: string;
+	prepPrompt?: string;
+}
 
 export interface TelemetryConfig {
 	/** The git remote URL (a private repo of the reviewer's). */
@@ -291,6 +309,7 @@ function validate(raw: Json | null): ConfigRead {
 	}
 	const telemetry = validateTelemetry(raw?.telemetry, problems);
 	const questions = validateQuestions(raw?.questions, problems);
+	const overview = validateOverview(raw?.overview, problems);
 	const presets = validatePresets(raw?.presets, problems);
 	return {
 		config: {
@@ -301,6 +320,7 @@ function validate(raw: Json | null): ConfigRead {
 			updates,
 			...(telemetry ? { telemetry } : {}),
 			...(questions ? { questions } : {}),
+			...(overview ? { overview } : {}),
 			...(presets ? { presets } : {}),
 		},
 		problems,
@@ -363,6 +383,38 @@ function validateQuestions(
 		if ("error" in checked) {
 			problems.push(`questions.${list} ${checked.error}; using the defaults`);
 		} else out[list] = checked.questions;
+	}
+	return out;
+}
+
+/**
+ * The overview section: each key that reads (prompts trimmed); a bad one
+ * is left out (its default), with a problem. Unknown keys are no problem.
+ */
+function validateOverview(
+	raw: unknown,
+	problems: string[],
+): OverviewConfig | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (!isObject(raw)) {
+		problems.push("overview must be an object; using the defaults");
+		return undefined;
+	}
+	const out: OverviewConfig = {};
+	if (raw.auto !== undefined) {
+		if (typeof raw.auto === "boolean") out.auto = raw.auto;
+		else problems.push("overview.auto must be true or false; using false");
+	}
+	if (raw.autoSince !== undefined) {
+		if (typeof raw.autoSince === "string") out.autoSince = raw.autoSince;
+		else problems.push("overview.autoSince must be text; ignored");
+	}
+	for (const key of OVERVIEW_PROMPTS) {
+		if (raw[key] === undefined) continue;
+		const checked = checkPrompt(raw[key]);
+		if ("error" in checked) {
+			problems.push(`overview.${key} ${checked.error}; using the default`);
+		} else out[key] = checked.prompt;
 	}
 	return out;
 }
@@ -458,6 +510,40 @@ function mergeQuestions(
 	return raw === undefined && Object.keys(out).length === 0 ? undefined : out;
 }
 
+const OVERVIEW_KEYS = ["auto", "autoSince", ...OVERVIEW_PROMPTS] as const;
+
+/**
+ * The overview section to write, as `mergeQuestions` does it: the keys
+ * `next` has; a key that doesn't read stays as written through other
+ * saves (only its own save or `reset` replaces it); a valid key `next`
+ * lacks is gone; the file's unknown keys stay.
+ */
+function mergeOverview(
+	raw: unknown,
+	before: OverviewConfig | undefined,
+	next: OverviewConfig | undefined,
+	reset: readonly OverviewPrompt[],
+): unknown {
+	if (raw !== undefined && !isObject(raw) && !next) return raw;
+	const old = isObject(raw) ? raw : {};
+	const out: Json = {};
+	for (const [key, value] of Object.entries(old)) {
+		if (!(OVERVIEW_KEYS as readonly string[]).includes(key)) out[key] = value;
+	}
+	for (const key of OVERVIEW_KEYS) {
+		const set = next?.[key];
+		if (set !== undefined) out[key] = set;
+		else if (
+			old[key] !== undefined &&
+			before?.[key] === undefined &&
+			!(reset as readonly string[]).includes(key)
+		) {
+			out[key] = old[key];
+		}
+	}
+	return raw === undefined && Object.keys(out).length === 0 ? undefined : out;
+}
+
 /** One update at a time in this process: each reads the last one's file. */
 let updates: Promise<unknown> = Promise.resolve();
 
@@ -480,6 +566,8 @@ export function updateConfig(
 		removeTelemetry?: boolean;
 		keepUnreadable?: boolean;
 		resetQuestions?: QuestionList;
+		/** The overview prompts to drop even when they don't read. */
+		resetOverview?: readonly OverviewPrompt[];
 	} = {},
 ): Promise<CrbConfig> {
 	const run = updates.then(async () => {
@@ -511,6 +599,7 @@ export function updateConfig(
 		const {
 			telemetry: oldTelemetry,
 			questions: oldQuestions,
+			overview: oldOverview,
 			...rest
 		} = raw ?? {};
 		// A section that doesn't read (hand-edited, a typo) stays as written
@@ -529,6 +618,12 @@ export function updateConfig(
 			c.questions,
 			options.resetQuestions,
 		);
+		const overview = mergeOverview(
+			oldOverview,
+			before.overview,
+			c.overview,
+			options.resetOverview ?? [],
+		);
 		const out = {
 			...rest,
 			serve: { ...keep(raw?.serve), ...c.serve },
@@ -541,6 +636,7 @@ export function updateConfig(
 				? { telemetry: { ...keep(raw?.telemetry), ...c.telemetry } }
 				: keptBad),
 			...(questions === undefined ? {} : { questions }),
+			...(overview === undefined ? {} : { overview }),
 		};
 		await writeFileAtomic(configFile(), `${JSON.stringify(out, null, "\t")}\n`);
 		return c;

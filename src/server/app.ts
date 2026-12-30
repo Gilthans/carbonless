@@ -152,6 +152,10 @@ import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
 import { newThreadProblem } from "./newThreads.js";
+import {
+	readOverviewSettings,
+	saveOverviewSettings,
+} from "./overviewSettings.js";
 import { booksRepoDir } from "./paths.js";
 import { type HeadSpec, parseHead } from "./pinnedHead.js";
 import {
@@ -2363,6 +2367,13 @@ export async function buildApp(
 			return resetQuestions(list);
 		},
 	);
+	// The triage Overview's prompts (CAR-604): this machine's, every repo's.
+	app.get("/api/overview-settings", () => readOverviewSettings());
+	app.put("/api/overview-settings", async (request) => {
+		const saved = await saveOverviewSettings(request.body);
+		if ("error" in saved) throw new BadRequestError(saved.error);
+		return saved;
+	});
 	// The latest skill list from any agent: the Settings picker's.
 	app.get("/api/skills/latest", async () => ({
 		latest: await readLatestSkills(),

@@ -50,6 +50,7 @@ import {
 } from "../WhatsNew";
 import { ExtensionSection } from "./ExtensionSection";
 import { OneTapQuestionsSection } from "./OneTapQuestionsSection";
+import { OverviewSection } from "./OverviewSection";
 import { BUTTON, Row, Section } from "./parts";
 
 /** Why crb never checks, in a few words. */
@@ -750,6 +751,7 @@ export function GlobalSettingsPage() {
 				<ExtensionSection />
 				<VersionSection />
 				<OneTapQuestionsSection />
+				<OverviewSection />
 			</main>
 		</div>
 	);

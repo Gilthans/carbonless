@@ -249,6 +249,43 @@ export const DEFAULT_ANALYSIS_PROMPT =
 export const DEFAULT_PREP_PROMPT =
 	"Prepare this PR for a deep review: follow prepare_guide.";
 
+/** A prompt's length in characters (code points), once trimmed: 1 to this. */
+export const OVERVIEW_PROMPT_MAX = 8000;
+
+/** The two prompts, by their config key under `overview`. */
+export const OVERVIEW_PROMPTS = ["analysisPrompt", "prepPrompt"] as const;
+export type OverviewPrompt = (typeof OVERVIEW_PROMPTS)[number];
+
+export const DEFAULT_OVERVIEW_PROMPTS: Record<OverviewPrompt, string> = {
+	analysisPrompt: DEFAULT_ANALYSIS_PROMPT,
+	prepPrompt: DEFAULT_PREP_PROMPT,
+};
+
+/**
+ * What Settings' Overview section gets (config.json `overview` over the
+ * defaults). `own`: the reviewer set that prompt (else it follows later
+ * defaults).
+ */
+export interface OverviewSettings {
+	auto: boolean;
+	analysisPrompt: string;
+	prepPrompt: string;
+	own: { analysisPrompt: boolean; prepPrompt: boolean };
+}
+
+/** A prompt as stored: trimmed (the first line names it in the conversation), or why not. */
+export function checkPrompt(
+	value: unknown,
+): { prompt: string } | { error: string } {
+	if (typeof value !== "string") return { error: "must be text" };
+	const prompt = value.trim();
+	if (!prompt) return { error: "must not be empty" };
+	if ([...prompt].length > OVERVIEW_PROMPT_MAX) {
+		return { error: `is over ${OVERVIEW_PROMPT_MAX} characters` };
+	}
+	return { prompt };
+}
+
 /** A view that holds nothing but where the review lands. */
 export const emptyTriage = (landing: Landing): TriageView => ({
 	rev: "",

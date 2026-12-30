@@ -130,6 +130,14 @@ function serve(opts: {
 			if (url === "/api/update/notes") return opts.notes?.() ?? json(404, {});
 			if (url === "/api/version") throw new TypeError("Failed to fetch");
 			if (url === "/api/questions") return json(200, defaultQuestions());
+			if (url === "/api/overview-settings") {
+				return json(200, {
+					auto: false,
+					analysisPrompt: "a",
+					prepPrompt: "p",
+					own: { analysisPrompt: false, prepPrompt: false },
+				});
+			}
 			return json(404, {});
 		}),
 	);

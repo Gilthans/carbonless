@@ -573,6 +573,29 @@ holds it for up to 24 hours), and a merged or closed PR isn't checked in the
 background. A closed review syncs when you next open it, and so does a push
 that was still waiting when `crb serve` restarted.
 
+## Where are my triage and preparation prompts kept?
+
+In the same `config.json`, under `overview`, written only once you edit a
+prompt on Global settings, Overview:
+
+```json
+{
+	"overview": {
+		"analysisPrompt": "/my-triage-skill",
+		"prepPrompt": "Prepare this PR for a deep review: follow prepare_guide."
+	}
+}
+```
+
+`analysisPrompt` is what Analyze sends your agent, `prepPrompt` what Prepare
+for review sends. Each is 1 to 8,000 characters, trimmed; a prompt that
+starts with `/name` runs that skill of your agent's. One that is absent is
+crb's default (and follows later versions' defaults); Reset to default
+removes it. A prompt that breaks these is reported as a config problem and
+shows the default, and crb leaves your text as written until you fix or
+reset it. `overview` also holds `auto` and `autoSince` (crb keeps them, and
+any key it doesn't know, through a save).
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
