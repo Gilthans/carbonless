@@ -34,8 +34,19 @@ import {
 } from "./mailbox";
 import { startMailboxTimer } from "./schedule";
 
-// Real git processes: see GIT_TEST_TIMEOUTS.
-vi.setConfig(GIT_TEST_TIMEOUTS);
+/*
+ * Real git processes: see GIT_TEST_TIMEOUTS. Windows gets three times that:
+ * its CI runner can stall in the job's first seconds, which this file runs
+ * in. Measured over 97 jobs (CAR-626): a test's own work takes 8 s at most
+ * (p90), and once a runner's stall added at least 22 s (the 30 s limit cut
+ * it off). Under a push's own git limit (2 min), so one that hangs still
+ * fails its test.
+ */
+const LIMIT_MS =
+	GIT_TEST_TIMEOUTS.testTimeout * (process.platform === "win32" ? 3 : 1);
+vi.setConfig({ testTimeout: LIMIT_MS, hookTimeout: LIMIT_MS });
+/** A wait inside a test or hook: two thirds of its limit (20 s; Windows 60 s). */
+const WAIT_MS = (LIMIT_MS * 2) / 3;
 
 const KEY = "Zx9-accessKeyValue-0123456789abcdef";
 const TOKEN = `ghp_${"A".repeat(36)}`;
@@ -226,7 +237,7 @@ describe("the telemetry mailbox", () => {
 		for (const s of started) s.stop?.();
 		await Promise.allSettled(started.map((s) => s.done));
 		await vi.waitFor(() => expect(gitChildren()).toEqual([]), {
-			timeout: 20_000,
+			timeout: WAIT_MS,
 			interval: 20,
 		});
 	};
@@ -270,9 +281,14 @@ describe("the telemetry mailbox", () => {
 		);
 	});
 	afterEach(async () => {
+		// Read before the wait: past the hook's limit the next test has begun,
+		// with its own `work` and `remote`, and in the shared folders.
+		const mine = { ended, dirs: [work, remote.path] };
 		await endPushes();
-		// The shared folders first: the next test uses them too.
-		for (const dir of [stateDir(), cacheDir(), work, remote.path]) remove(dir);
+		// The shared folders first: the next test needs them gone.
+		if (ended === mine.ended)
+			for (const d of [stateDir(), cacheDir()]) remove(d);
+		for (const dir of mine.dirs) remove(dir);
 	});
 
 	it("pushes traces, logs and state to device/<device>, secrets removed", async () => {
@@ -568,9 +584,9 @@ describe("the telemetry mailbox", () => {
 				every: 15,
 			},
 		};
-		// Two failed pushes add more than one cap; the outbox holds it all.
+		// Over two caps in all, none of it sent: each push fails.
 		for (let i = 0; i < 2; i++) {
-			writeFileSync(join(traces, name), line.repeat(1000), { flag: "a" });
+			writeFileSync(join(traces, name), line.repeat(1600), { flag: "a" });
 			const failed = await pushed({ ...missing, newCap: cap });
 			expect(failed.ok).toBe(false);
 		}
@@ -588,9 +604,14 @@ describe("the telemetry mailbox", () => {
 		expect(size % line.length).toBe(0);
 		expect(landed.newBytes).toBeGreaterThanOrEqual(size);
 		expect(landed.newBytes).toBeLessThanOrEqual(cap);
-		// The rest follows on the next push.
-		await pushed({ newCap: cap });
-		expect(blob(`traces/${name}`)).toBe(line.repeat(2000).trimEnd());
+		// The next push goes on from there, by a cap at most, more waiting.
+		const next = await pushed({ newCap: cap });
+		expect(next.tracesWaiting).toBe(1);
+		const sent = blob(`traces/${name}`);
+		const more = sent.length + 1; // The last newline, trimmed.
+		expect(more).toBeGreaterThan(size);
+		expect(more).toBeLessThanOrEqual(size + cap);
+		expect(sent).toBe(line.repeat(more / line.length).trimEnd());
 	});
 
 	it("a deleted branch gets the window back a cap at a time, not in one push", async () => {
@@ -734,7 +755,7 @@ describe("the telemetry mailbox", () => {
 		const stop = new AbortController();
 		const stopped = push({ ...over, signal: stop.signal });
 		await vi.waitFor(() => expect(hook.started()).toBe(true), {
-			timeout: 20_000,
+			timeout: WAIT_MS,
 			interval: 50,
 		});
 		stop.abort();
@@ -788,7 +809,7 @@ describe("the telemetry mailbox", () => {
 		const hook = blockingHook("pre-receive", 1);
 		const left = push();
 		await vi.waitFor(() => expect(hook.started()).toBe(true), {
-			timeout: 20_000,
+			timeout: WAIT_MS,
 			interval: 50,
 		});
 		const lock = join(stateDir(), "telemetry", "push.lock");
