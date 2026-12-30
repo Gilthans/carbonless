@@ -12,6 +12,7 @@ import {
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen } from "../../test/loading";
+import { parseFilesSearch } from "./files/landing";
 import { createAppRouter } from "./router";
 
 const ID = "01cccccccccccccccccccccccc";
@@ -272,7 +273,7 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		await waitFor(() =>
 			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}/files`),
 		);
-		expect(router.state.location.search).toEqual({
+		expect(parseFilesSearch(router.state.location.search)).toEqual({
 			head: C,
 			path: "src/a.ts",
 			line: 3,

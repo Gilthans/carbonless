@@ -76,7 +76,9 @@ function withIcon({ nodes, last }: LinkLabel): ReactNode {
 const visible = (text: string): string =>
 	[...text]
 		.map((ch) =>
-			INVISIBLE.test(ch) ? `\\u{${(ch.codePointAt(0) ?? 0).toString(16)}}` : ch,
+			ch !== " " && INVISIBLE.test(ch)
+				? `\\u{${(ch.codePointAt(0) ?? 0).toString(16)}}`
+				: ch,
 		)
 		.join("");
 
