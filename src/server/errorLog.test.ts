@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bestCpuRatio } from "../../test/cpu";
 import { ChaptersCarryError } from "./chapters/types";
 import {
 	FAILURE_LOG_WINDOW_MS,
@@ -168,6 +169,90 @@ describe("failureLine", () => {
 
 	it("cuts a long message", () => {
 		expect(redact("x".repeat(MAX_MESSAGE * 2))).toHaveLength(MAX_MESSAGE + 1);
+	});
+});
+
+describe("redact on long text (CAR-581)", () => {
+	const LONG = 32_000;
+
+	it("finds the secrets at the start, inside and at the end of a 32,000-character token", () => {
+		const x = "x".repeat(LONG);
+		expect(redact(`ghp_abc123${x} after`)).toBe("<token> after");
+		expect(redact(`user:pw${x}@example.com`)).toBe("<credentials>@example.com");
+		expect(redact(`${x}:sekrit@example.com`)).toBe("<credentials>@example.com");
+		expect(redact(`${x}://example.com/sekrit`)).toBe("<url>");
+		expect(redact(`https://example.com/${x}/sekrit after`)).toBe("<url> after");
+		expect(redact(`Bearer ${x}sekrit after`)).toBe("Bearer <redacted> after");
+		expect(redact(`Bearer${" ".repeat(LONG)}sekritsekrit`)).toBe(
+			"Bearer <redacted>",
+		);
+		expect(redact(`${"/".repeat(LONG)}user:sekrit@example.com`)).not.toContain(
+			"sekrit",
+		);
+	});
+
+	// Each input was quadratic in one pattern: 4x the text took 16x the CPU
+	// (0.8-3.9 s at 32,000 characters).
+	it.each([
+		["one unbroken word (the credentials pattern)", "x"],
+		["dotted words (the URL pattern)", "a."],
+		["colons (the credentials pattern)", "a:"],
+		["spaces after a scheme word (the Authorization pattern)", " "],
+	])(
+		"takes CPU linear in %s",
+		(_, unit) => {
+			const text = (length: number) =>
+				`bearer${unit.repeat(length / unit.length)}!`;
+			const whole = text(LONG);
+			const quarter = text(LONG / 4);
+			const { ratio } = bestCpuRatio(
+				() => redact(whole),
+				() => {
+					for (let i = 0; i < 4; i++) redact(quarter);
+				},
+			);
+			expect(ratio).toBeLessThan(2);
+		},
+		60_000,
+	);
+
+	it("redacts what the plain patterns redact, on 20,000 generated lines", () => {
+		// The patterns as first written: quadratic, but easy to read.
+		const plain = (line: string) =>
+			line
+				.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+				.replace(
+					/\b(key|token|access_token|password|secret|auth)=[^\s&]+/gi,
+					"$1=<redacted>",
+				)
+				.replace(/[^\s/@:]+:[^\s/@]+@(?=[A-Za-z0-9.-])/g, "<credentials>@")
+				.replace(/\b(gh[opsur]_|github_pat_)[A-Za-z0-9_]+/g, "<token>")
+				.replace(
+					/\b(bearer|basic|token)\s*[:=]?\s*[A-Za-z0-9._~+/=-]{8,}/gi,
+					"$1 <redacted>",
+				)
+				.trim();
+		const pieces =
+			"a|Z|7|_|-|+|.|:|::|/|//|://|@|=|&|~|é| |  |\t|https|git+ssh|9p|user|bearer|Basic|token|key=|ghp_|github_pat_|s3kritValue".split(
+				"|",
+			);
+		const different: { line: string; expected: string; got: string }[] = [];
+		let seed = 581;
+		const below = (n: number) => {
+			seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+			return Math.floor((seed / 2 ** 32) * n);
+		};
+		for (let i = 0; i < 20_000; i++) {
+			// Short enough that the cut at MAX_MESSAGE never hides a difference.
+			const line = Array.from(
+				{ length: 1 + below(14) },
+				() => pieces[below(pieces.length)],
+			).join("");
+			const expected = plain(line).replace(/\t/g, " ");
+			const got = redact(line);
+			if (got !== expected) different.push({ line, expected, got });
+		}
+		expect(different).toEqual([]);
 	});
 });
 
