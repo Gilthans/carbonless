@@ -32,6 +32,10 @@ export interface FakeArtifacts {
 	unavailable?: 403 | 404;
 	/** A 403 that is GitHub's rate limit (X-RateLimit-Remaining: 0), not "none for you". */
 	rateLimited?: boolean;
+	/** Its X-RateLimit-Reset, epoch seconds (default: 2030). */
+	rateLimitReset?: number;
+	/** Its Retry-After, seconds (a secondary limit's). */
+	retryAfter?: number;
 	/**
 	 * Writes (PUT, CAR-613) answer 404 while reads work: a viewer with no
 	 * write access, as GitHub says it.

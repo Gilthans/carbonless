@@ -780,7 +780,7 @@ describe("GitHub's PR artifacts, pulled into the review (CAR-575)", () => {
 		expect(JSON.stringify(view.files)).not.toContain("Fake");
 	});
 
-	it("a rate limit is an error to try again later, not 'nothing for you' and no ten minutes of quiet (M8)", async () => {
+	it("a rate limit is an error to try again later, not 'nothing for you'; a Refresh asks through its quiet (M8)", async () => {
 		onGithub({ rateLimited: true, items: [report()] });
 		const limited = await pulled();
 		expect(limited.github.state).toBe("error");

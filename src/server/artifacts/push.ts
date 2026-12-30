@@ -8,6 +8,7 @@ import {
 	githubBaseName,
 } from "../../shared/artifacts.js";
 import { GhError, type PrRef, runGhOnce } from "../gh.js";
+import { fetchViewer } from "../home/prFacts.js";
 import { slugify } from "../slug.js";
 import {
 	API_VERSION,
@@ -27,6 +28,10 @@ import { syncHash as hashOf } from "./syncHash.js";
  * agent's: AI text goes public only on a click), only as the viewer's own
  * artifact (GitHub keys one by creator and name), and never deleted from
  * here.
+ *
+ * Every write is as the session's viewer: the gh login is asked right before
+ * it, never a kept one (CAR-617: a retry or a background tick can write long
+ * after the reviewer looked, and after a `gh auth switch`).
  *
  * No outbox: each push reconciles against GitHub. It reads the linked
  * artifact's newest version first and writes only when GitHub lacks the
@@ -49,6 +54,7 @@ const FIND_PAGES = 20;
 const NO_ACCESS = "No write access to the PR's artifacts";
 const UNAVAILABLE = "GitHub is unavailable; tried again later";
 const DELETED = "Deleted on GitHub; a new version pushes it again";
+const OTHER_ACCOUNT = "gh is signed in as another account";
 /** Only what the reviewer attaches syncs: an agent's file waits for theirs. */
 export const AGENT_ONLY = "Only files you attach sync, not your agent's";
 
@@ -280,7 +286,23 @@ type Outcome =
 	| { kind: "ok" }
 	/** GitHub's newest is newer text none of ours: not overwritten. */
 	| { kind: "changed" }
-	| { kind: "failed"; reason: string; retrying: boolean };
+	| {
+			kind: "failed";
+			reason: string;
+			retrying: boolean;
+			/** Not retried on its own, but a check tries it (gh signed in elsewhere). */
+			recheck?: boolean;
+	  };
+
+const otherAccount: Outcome = {
+	kind: "failed",
+	reason: OTHER_ACCOUNT,
+	retrying: false,
+	recheck: true,
+};
+
+/** What a write finds right before it: go, turned off, or gh signed in elsewhere. */
+type May = "write" | "off" | "other-account";
 
 /**
  * The review's pushes: one per session. One push runs at a time; paths
@@ -299,6 +321,8 @@ export class GithubArtifactPush {
 	#running: Promise<void> | null = null;
 	/** Per path: the retry waiting, and how many tries have failed in a row. */
 	#retry = new Map<string, { cancel: () => void; tries: number }>();
+	/** Paths with something owed to GitHub (`pending`). */
+	#owed = new Set<string>();
 	#checked = false;
 	/** Per path: bumped by each toggle off, so a push under way sees it. */
 	#generation = new Map<string, number>();
@@ -332,18 +356,31 @@ export class GithubArtifactPush {
 
 	/**
 	 * Checks every synced path once this session (the first read of the
-	 * artifacts): a restart finds where each stands, and pushes a version
-	 * a server that stopped never sent.
+	 * artifacts, or the first background tick): a restart finds where each
+	 * stands, and pushes a version a server that stopped never sent. True
+	 * when this call was that check.
 	 */
-	async start(): Promise<void> {
-		if (this.#checked || this.io.signal.aborted) return;
+	async start(): Promise<boolean> {
+		if (this.#checked || this.io.signal.aborted) return false;
 		this.#checked = true;
 		await this.check();
+		return true;
+	}
+
+	/**
+	 * Whether something is owed to GitHub (CAR-617: the session is held open
+	 * for it): a version attached or a sync turned on and not dealt with
+	 * yet, or one a check found GitHub lacks, until it lands or fails for
+	 * good. A check that only failed to read GitHub owes nothing.
+	 */
+	get pending(): boolean {
+		return this.#owed.size > 0;
 	}
 
 	/**
 	 * Checks every synced path (a Refresh): one that failed for good (no
-	 * write access, refused) waits for a new version or a toggle instead.
+	 * write access, refused) waits for a new version or a toggle instead;
+	 * one gh's other account stopped is tried again.
 	 */
 	async check(): Promise<void> {
 		const links = await this.io.store.links();
@@ -352,7 +389,7 @@ export class GithubArtifactPush {
 			// Under way already: its own outcome says.
 			if (this.#busy(path)) continue;
 			const s = this.#status.get(path);
-			if (s?.kind === "failed" && !s.retrying) continue;
+			if (s?.kind === "failed" && !s.retrying && !s.recheck) continue;
 			this.#dirty.set(path, "check");
 		}
 		this.#kick();
@@ -378,6 +415,7 @@ export class GithubArtifactPush {
 		deniedVersions.delete(this.#deniedKey(path));
 		this.#cancelRetry(path);
 		this.#status.delete(path);
+		this.#owed.add(path);
 		const was = this.#dirty.get(path);
 		if (!was || WEIGHT[was] < WEIGHT[why]) this.#dirty.set(path, why);
 		this.#kick();
@@ -389,6 +427,7 @@ export class GithubArtifactPush {
 		this.#cancelRetry(path);
 		this.#dirty.delete(path);
 		this.#status.delete(path);
+		this.#owed.delete(path);
 	}
 
 	/** Resolves once nothing is being pushed (tests, and a caller that must see the result). */
@@ -436,11 +475,24 @@ export class GithubArtifactPush {
 								retrying: true,
 							};
 			}
+			// A failure for good may be another account's answer (its 404 on a
+			// read): said as that, so switching back and a Refresh tries it.
+			if (outcome?.kind === "failed" && !outcome.retrying) {
+				const mine = await this.#asViewer().catch(() => true);
+				if (this.io.signal.aborted) return;
+				if (!mine) {
+					deniedVersions.delete(this.#deniedKey(path));
+					outcome = otherAccount;
+				}
+			}
 			this.#current = null;
 			// Changed again while it ran: the next round says.
 			if (this.#dirty.has(path)) continue;
 			if (!outcome) {
+				// Turned off elsewhere: nothing of it waits or is owed any more.
+				this.#cancelRetry(path);
 				this.#status.delete(path);
+				this.#owed.delete(path);
 				continue;
 			}
 			this.#status.set(path, outcome);
@@ -448,8 +500,15 @@ export class GithubArtifactPush {
 				this.#scheduleRetry(path);
 			} else {
 				this.#cancelRetry(path);
+				this.#owed.delete(path);
 			}
 		}
+	}
+
+	/** Whether gh is signed in as the viewer now: asked, never a kept login. */
+	async #asViewer(): Promise<boolean> {
+		const { login } = await fetchViewer(this.io.signal);
+		return slugify(login) === this.io.viewer;
 	}
 
 	#scheduleRetry(path: string): void {
@@ -488,11 +547,18 @@ export class GithubArtifactPush {
 		if (why === "check" && deniedVersions.get(this.#deniedKey(path)) === ids) {
 			return { kind: "failed", reason: NO_ACCESS, retrying: false };
 		}
-		// Still on, right before a write: a toggle off since (here, or in
-		// the ref from another session of the reviewer's) stops it.
-		const stillOn = async () =>
-			(this.#generation.get(path) ?? 0) === generation &&
-			(await store.links()).paths.get(path)?.on === true;
+		// Right before a write, which GitHub lacks: owed from here. gh signed
+		// in as the viewer, and still on: a toggle off since (here, or in the
+		// ref from another session of the reviewer's) stops it.
+		const mayWrite = async (): Promise<May> => {
+			this.#owed.add(path);
+			const mine = await this.#asViewer();
+			const on =
+				(this.#generation.get(path) ?? 0) === generation &&
+				(await store.links()).paths.get(path)?.on === true;
+			if (!on) return "off";
+			return mine ? "write" : "other-account";
+		};
 		const sides: [ArtifactVersion | null, string][] = [
 			[newest.head, link.name],
 			[newest.base, githubBaseName(link.name)],
@@ -521,7 +587,7 @@ export class GithubArtifactPush {
 				earlier,
 				links,
 				why,
-				stillOn,
+				mayWrite,
 			);
 			if (side === null) return null;
 			// The worse of the two: a failure (a retry waiting the worst),
@@ -551,8 +617,8 @@ export class GithubArtifactPush {
 		earlier: readonly ArtifactVersion[],
 		links: ArtifactLinks,
 		why: Why,
-		/** Whether the path is still synced on: asked right before the write. */
-		stillOn: () => Promise<boolean>,
+		/** Asked right before the write. */
+		mayWrite: () => Promise<May>,
 	): Promise<Outcome | null> {
 		const { ref, signal, store } = this.io;
 		const body = new TextDecoder().decode(await this.io.blob(version.blob));
@@ -590,7 +656,9 @@ export class GithubArtifactPush {
 				if (!(ours > Date.parse(latest.at))) return { kind: "changed" };
 			}
 		}
-		if (!(await stillOn())) return null;
+		const may = await mayWrite();
+		if (may === "off") return null;
+		if (may === "other-account") return otherAccount;
 		const put = await putArtifact(ref, name, body, this.io.head(), signal);
 		if (put.kind === "ok") {
 			const n = put.number ?? (await this.#find(name));

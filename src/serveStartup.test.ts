@@ -33,6 +33,7 @@ const DEFERRED: Record<string, string> = {
 	"the telemetry mailbox": "/src/server/telemetry/mailbox.ts",
 	"cache upkeep": "/src/server/diskCaches.ts",
 	maintenance: "/src/server/maintenance.ts",
+	"the artifact sync": "/src/server/artifacts/tick.ts",
 	"crb <pr>'s client": "/src/client.ts",
 };
 
@@ -159,6 +160,7 @@ describe("crb serve's start", () => {
 				"the telemetry mailbox",
 				"cache upkeep",
 				"maintenance",
+				"the artifact sync",
 			]) {
 				await expect
 					.poll(() => loaded(DEFERRED[what] as string), { timeout: 30_000 })
