@@ -128,7 +128,9 @@ import {
 	ensureClone,
 	ensureCommit,
 	fetchPr,
+	headMergeBase,
 	lsRemoteBranch,
+	MissingCommitError,
 	prefetchPr,
 } from "./clone.js";
 import { type ClosedHead, headFacts } from "./closedHead.js";
@@ -3023,23 +3025,10 @@ export class Session {
 	/**
 	 * The snapshot of `oid` against the base branch's tip: the current
 	 * one, a kept one, or built now and kept (by snapshot id, so two asks
-	 * build once). A commit the clone lacks is fetched by OID.
+	 * build once). Its base: #headBase.
 	 */
 	async #headSnapshot(oid: string): Promise<Snapshot> {
-		checkOid(oid);
-		const signal = this.#stop.signal;
-		const baseRef = `refs/remotes/origin/${this.#meta.baseBranch}`;
-		const mergeBase = async () =>
-			(
-				await runGit(this.repo, ["merge-base", baseRef, oid], { signal })
-			).trim();
-		let base: string;
-		try {
-			base = await mergeBase();
-		} catch (error) {
-			if (!(await ensureCommit(this.repo, oid, signal))) throw error;
-			base = await mergeBase();
-		}
+		const base = await this.#headBase(oid);
 		const revision = snapshotId(base, oid);
 		if (this.#snapshot.revision === revision) return this.#snapshot;
 		const kept = this.#snapshots.get(revision);
@@ -3055,6 +3044,52 @@ export class Session {
 			this.#building.set(revision, building);
 		}
 		return building;
+	}
+
+	/**
+	 * The merge base `oid` is compared from, for the page and the agent
+	 * alike (headMergeBase: what it lacks is fetched first, and GitHub is
+	 * asked again when the PR may have been merged since). Throws when it
+	 * can't be had, never answers from a wrong base (CAR-646). Asks for one
+	 * commit made together share one read.
+	 */
+	#headBase(oid: string): Promise<string> {
+		checkOid(oid);
+		let pending = this.#headBases.get(oid);
+		if (!pending) {
+			const { asOf } = this.options;
+			pending = headMergeBase(this.repo, this.#meta, oid, {
+				signal: this.#stop.signal,
+				review: this.reviewId,
+				reread: () => this.#rereadMeta(),
+				// Started on a head this review had, before GitHub's last answer.
+				known: this.#patchsets.some((p) => p.head === oid),
+				...(asOf ? { asOf } : {}),
+			})
+				.then((base) => {
+					// The agent may ask again (#agentHeadBase).
+					this.#unfetchable.delete(`the base of ${oid}`);
+					this.#unfetchable.delete(`commit ${oid}`);
+					return base;
+				})
+				.finally(() => this.#headBases.delete(oid));
+			this.#headBases.set(oid, pending);
+		}
+		return pending;
+	}
+
+	/** Merge bases being read, by head (#headBase). */
+	readonly #headBases = new Map<string, Promise<string>>();
+
+	/**
+	 * GitHub's PR facts, asked now; kept when they moved. The head they name
+	 * is noted by the next head check, or the one under way (checkHead).
+	 */
+	async #rereadMeta(): Promise<PrMeta> {
+		const seq = ++this.#metaSeq;
+		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
+		if (headFacts(meta) !== headFacts(this.#meta)) this.#setMeta(seq, meta);
+		return meta;
 	}
 
 	/**
@@ -3087,40 +3122,51 @@ export class Session {
 	 * `head`'s own merge base with the base branch, as a viewed head's
 	 * snapshot takes it (#headSnapshot): what the page diffs a head no
 	 * patch set has against, so what an agent's LEFT anchor there names
-	 * (CAR-315). A commit the clone lacks is fetched by OID (#agentCommit).
-	 * A checked OID; throws when it can't be read.
+	 * (CAR-315), by the same #headBase. One that can't be had is remembered
+	 * for a while, as #agentCommit's. A checked OID.
 	 */
 	async #agentHeadBase(head: string): Promise<string> {
 		checkOid(head);
-		await this.#agentCommit(head);
-		const base = (
-			await runGit(
-				this.repo,
-				["merge-base", `refs/remotes/origin/${this.#meta.baseBranch}`, head],
-				{ signal: this.#stop.signal },
-			)
-		).trim();
-		checkOid(base);
-		return base;
+		this.#checkFetchable(`commit ${head}`);
+		const key = `the base of ${head}`;
+		this.#checkFetchable(key);
+		try {
+			return await this.#headBase(head);
+		} catch (error) {
+			if (this.#stop.signal.aborted) {
+				throw new Error("this review is closing");
+			}
+			this.#unfetchable.set(
+				error instanceof MissingCommitError ? `commit ${head}` : key,
+				Date.now() + UNFETCHABLE_MS,
+			);
+			throw error;
+		}
 	}
 
-	/** Commits an agent's file snapshot couldn't fetch, until when (ms). */
+	/** Throws while `what` (`commit <oid>`, `the base of <head>`) couldn't be fetched just now. */
+	#checkFetchable(what: string): void {
+		const until = this.#unfetchable.get(what);
+		if (until !== undefined && Date.now() < until) {
+			throw new Error(`${what} can't be fetched (tried just now)`);
+		}
+		this.#unfetchable.delete(what);
+	}
+
+	/**
+	 * What an agent's read couldn't fetch, until when (ms): `commit <oid>`,
+	 * or a merge base as `the base of <head>`.
+	 */
 	readonly #unfetchable = new Map<string, number>();
 
 	/** Throws unless `oid` is in the clone, fetched by OID if need be. */
 	async #agentCommit(oid: string): Promise<void> {
-		const until = this.#unfetchable.get(oid);
-		if (until !== undefined && Date.now() < until) {
-			throw new Error(`commit ${oid} can't be fetched (tried just now)`);
-		}
+		this.#checkFetchable(`commit ${oid}`);
 		const signal = this.#stop.signal;
 		const present = await ensureCommit(this.repo, oid, signal);
-		if (present) {
-			this.#unfetchable.delete(oid);
-			return;
-		}
+		if (present) return;
 		if (signal.aborted) throw new Error("this review is closing");
-		this.#unfetchable.set(oid, Date.now() + UNFETCHABLE_MS);
+		this.#unfetchable.set(`commit ${oid}`, Date.now() + UNFETCHABLE_MS);
 		throw new Error(`commit ${oid} is not in crb's clone and can't be fetched`);
 	}
 
@@ -5553,7 +5599,13 @@ export class Session {
 		const seq = ++this.#metaSeq;
 		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
 		this.#setMeta(seq, meta);
-		if (this.#meta === meta) await this.#noteHead(meta);
+		// The newest facts, whoever read them: a link's own read (#rereadMeta)
+		// asked after this one stores its answer, but doesn't note its head.
+		let noted: PrMeta;
+		do {
+			noted = this.#meta;
+			await this.#noteHead(noted);
+		} while (this.#meta !== noted);
 		return this.info();
 	}
 

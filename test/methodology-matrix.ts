@@ -281,6 +281,58 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		expectPrOwnChanges(again, "updated");
 	});
 
+	it("the updated head opened by its commit, before crb fetched anything of the update: the PR's own changes, whatever the methodology (CAR-646)", async () => {
+		const s = await open();
+		// The clone of a local repo takes every object there, the update's
+		// too; GitHub's has only what its refs hold by then.
+		execFileSync("git", ["prune", "--expire=now", repo.heads.opened], {
+			cwd: clonePath("acme", "widget"),
+			env: testGitEnv(),
+		});
+		stage("updated");
+		const head = repo.heads.updated;
+		const view = await s.viewHead(head);
+		// A head that didn't move is as crb had it until GitHub names its new
+		// base (the head check).
+		const at = headMoves(m.update) ? "updated" : "opened";
+		expect(view.files.map((f) => f.path)).toEqual(repo.references[at].paths);
+		expect(view.files.map((f) => f.clusters.map((c) => c.key))).toEqual(
+			references[at].files.map((f) => f.clusters.map((c) => c.key)),
+		);
+		await s.checkHead();
+		const checked = await s.viewHead(head);
+		expect(checked.files.map((f) => f.clusters.map((c) => c.key))).toEqual(
+			references.updated.files.map((f) => f.clusters.map((c) => c.key)),
+		);
+		if (headMoves(m.update)) expect(checked.revision).toBe(view.revision);
+		expect(s.info().patchsets).toEqual([]);
+	});
+
+	it("a head opened by its commit once the PR landed: its own changes against GitHub's frozen base, whether crb was told or not, and in a fresh open; the first head too (CAR-646)", async () => {
+		const s = await open();
+		execFileSync("git", ["prune", "--expire=now", repo.heads.opened], {
+			cwd: clonePath("acme", "widget"),
+			env: testGitEnv(),
+		});
+		stage("landed");
+		const keys = async (on: Session, head: string) =>
+			(await on.viewHead(head)).files.map((f) => f.clusters.map((c) => c.key));
+		const want = (at: "opened" | "updated") =>
+			references[at].files.map((f) => f.clusters.map((c) => c.key));
+		// Not told: a head that didn't move is as crb had it.
+		expect(await keys(s, repo.heads.updated)).toEqual(
+			want(headMoves(m.update) ? "updated" : "opened"),
+		);
+		await s.checkHead();
+		const fresh = await open();
+		for (const on of [s, fresh]) {
+			expect(await keys(on, repo.heads.updated)).toEqual(want("updated"));
+			expect(await keys(on, repo.heads.opened)).toEqual(
+				want(headMoves(m.update) ? "opened" : "updated"),
+			);
+		}
+	});
+
 	it(
 		m.landing === "open"
 			? "keeps showing a PR that is still open"

@@ -10,6 +10,31 @@ history.
 - **Comparison.** Always `merge-base(origin/<base>, head) → head`. The base's
   own commits never show as PR changes, whether the PR branch was rebased onto
   the moved base or the base was merged into it.
+  `origin/<base>` is never older than the head it is compared with (CAR-646,
+  `baseCovers`, `src/server/clone.ts`): against an older one, a head that
+  took the base in shows the base's changes as the PR's, and a base change
+  the PR undoes is missing. crb counts the ref as current enough for a head
+  when its fetch began after crb was asked for that head; or when the head
+  was in the clone before that fetch, or came with it; or when the ref holds
+  GitHub's `baseRefOid` for that head. Else the PR's refs are fetched first
+  (joining a fetch under way), whether the page, the since view or the agent
+  asks. When they can't be, the read fails with git's or GitHub's error: no
+  diff, no patch set.
+  Nor does the ref ever hold the PR itself (`openMergeBase`): GitHub's
+  "open" may be older than the ref, and a merge landed since would empty
+  the diff. The merge base with `baseRefOid`, which is from before any
+  landing, and the one with the ref are both read: the same, it is right.
+  Only when they differ is GitHub asked again, after the ref was read:
+  still open, the ref's stands (a newer base merged in, or a base that took
+  in some of the PR's commits); merged or closed, `baseRefOid`'s does. A
+  head's merge base is kept, so a base moving on later changes nothing
+  until GitHub names another `baseRefOid` for that head.
+  Both come from GitHub's last answer, which says nothing of a head made
+  after it: the PR may be on another base branch by now (a stack's child
+  once its parent landed). So GitHub is asked first, beside the fetch, for a
+  head opened by its commit, once per head, unless crb can tell the answer
+  is newer: it names the head, the head is in the history of the one it
+  names, or a patch set of the reviewer's is on it.
 - **Merged or closed** comes from GitHub's PR `state`, not from ancestry. A
   squash or rebase-and-merge leaves the PR head outside the base, so "head is
   reachable from the base" misses them.
@@ -22,16 +47,23 @@ history.
     PR's changes never empties it (the base branch's tip only when
     GitHub gives no `baseRefOid`, or the clone can't have it). A banner
     over every page says Merged (by whom, when) or Closed (when).
+  - A head opened by its commit (`?head=`), the PR's last or an earlier one,
+    is compared with that same `baseRefOid`, on the page, in the since view
+    and by the agent. Without it the read is an error: the branch may hold
+    the PR, and nothing tells (CAR-646).
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
   - A running session with no patch set keeps its snapshot on refresh once the
     PR is merged or closed (a merge commit would otherwise empty it).
-  - As of a cutoff (`--as-of`) the PR counts as open.
+  - As of a cutoff (`--as-of`) the PR counts as open. A head opened by its
+    commit is compared with the base as of then; one made later is refused.
 - **An open PR whose head is already in the base** (its commits were pushed to
   the base directly, or GitHub hasn't marked it merged yet): carbonless opens
   it with the empty comparison, as GitHub shows it ("This PR changes no
   files"). It doesn't refuse, because GitHub still calls the PR open and the
   reviewer may want to see that. A refresh of an unstarted review moves to it
-  like to any new head.
+  like to any new head. A head opened by its commit (`?head=`) is compared
+  with `baseRefOid` instead, so a link to a PR merged a moment ago shows its
+  changes before GitHub says so (`HeadInBase`, `src/server/clone.ts`).
 - **Force-push.** A started review stays on its patch set; the pinned head is
   held by the review's refs, so gc never prunes it
   (`docs/review-data-storage.md`).
@@ -160,10 +192,18 @@ alone at the updated stage, for `base-absorbs` the first commit → the head
 
 Every permutation proves:
 
-- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 12 tests × 28):
+- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 17 tests × 28):
   - the snapshot equals the stage's reference (same files, same clusters
     and keys) at the opened and the updated stage, through a refresh and a
     fresh open;
+  - the updated head opened by its commit (`?head=`) before crb fetched
+    anything of the update equals the updated reference (the opened one for
+    a head that didn't move, until the head check names its new base), and
+    the head check then changes nothing (CAR-646);
+  - once landed, the updated head and the first one, opened by their
+    commits, equal their stage's reference: in a session not told of the
+    landing (the updated head), after a head check, and in a fresh open
+    (CAR-646);
   - re-review from the opened head to the updated one, with every cluster
     of PS1 marked: the head check (`checkHead`, no Refresh) reports the
     new head with `merge-base(main, head)`; the shape, the interdiff, the carried, reworked, new and
