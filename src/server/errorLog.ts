@@ -76,7 +76,12 @@ const REVIEW_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const safeWord = (s: string) => s.replace(/[^A-Za-z0-9_$.-]/g, "").slice(0, 40);
 
-/** A message cut to one line, with no URL, key or token in it. */
+/**
+ * A message cut to one line, with no URL, key or token in it. Its CPU is
+ * linear in the message, which can hold a PR's text (CAR-581): a pattern
+ * whose match starts with a run of characters starts only where such a run
+ * does (its lookbehind), not again at each character of it.
+ */
 export function redact(message: string, accessKey?: string | null): string {
 	let line =
 		message
@@ -84,20 +89,29 @@ export function redact(message: string, accessKey?: string | null): string {
 			.find((l) => l.trim() !== "") ?? "";
 	if (accessKey) line = line.split(accessKey).join("<key>");
 	line = line
-		// Any URL (a remote's can carry a token, a page's the key).
-		.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+		// Any URL (a remote's can carry a token, a page's the key). $1: what
+		// can't start a scheme, before the run's first letter that can.
+		.replace(
+			/(?<![a-z0-9+.-])((?:(?!\b[a-z])[a-z0-9+.-])*)\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,
+			"$1<url>",
+		)
 		// key=, token=, … in whatever survived.
 		.replace(
 			/\b(key|token|access_token|password|secret|auth)=[^\s&]+/gi,
 			"$1=<redacted>",
 		)
 		// A credential before a host, with no scheme (`user:token@host`).
-		.replace(/[^\s/@:]+:[^\s/@]+@(?=[A-Za-z0-9.-])/g, "<credentials>@")
+		// $1: colons before the user.
+		.replace(
+			/(?<![^\s/@])(:*)[^\s/@:]+:[^\s/@]+@(?=[A-Za-z0-9.-])/g,
+			"$1<credentials>@",
+		)
 		// GitHub's tokens, wherever they appear.
 		.replace(/\b(gh[opsur]_|github_pat_)[A-Za-z0-9_]+/g, "<token>")
-		// An Authorization header's value.
+		// An Authorization header's value. One `\s*` unless a separator splits
+		// it: two in a row would try every split of a run of spaces.
 		.replace(
-			/\b(bearer|basic|token)\s*[:=]?\s*[A-Za-z0-9._~+/=-]{8,}/gi,
+			/\b(bearer|basic|token)\s*(?:[:=]\s*)?[A-Za-z0-9._~+/=-]{8,}/gi,
 			"$1 <redacted>",
 		)
 		// No control characters (a terminal's escapes, C1's CSI) and no
