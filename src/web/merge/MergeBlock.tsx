@@ -60,13 +60,14 @@ const ICON_BUTTON =
  * "GitHub: ready to merge" in the Final Verdict screen. It should be a
  * block, not an actual banner at the top"). It shows whenever GitHub would
  * let the viewer merge the PR, or add it to its merge queue, now. Merge
- * takes two clicks: the first arms it (Confirm merge) for MERGE_ARM_MS,
- * the second merges; Escape, a click elsewhere or the window lapsing
- * disarms it. The first click reads GitHub again and arms only if it still
- * offers this on this head (a failed check says so, unarmed); a confirm
- * sooner than MERGE_CONFIRM_MIN_MS after the arm, or a held key's repeat,
- * is ignored. The merge goes on the head the page shows (shownHeadFor):
- * when GitHub's head is another, the block says the head moved (View,
+ * takes two clicks: the first asks to confirm at once (Confirm merge), the
+ * second merges; Escape or a click elsewhere takes it back. The first
+ * click also reads GitHub again: until that answers, Confirm merge shows a
+ * spinner and takes no click (CAR-571); it is then armed for MERGE_ARM_MS,
+ * only if GitHub still offers this on this head (a failed check says so,
+ * unarmed). A confirm sooner than MERGE_CONFIRM_MIN_MS after the first
+ * click, or a held key's repeat, is ignored. The merge goes on the head
+ * the page shows (shownHeadFor): when GitHub's head is another, the block says the head moved (View,
  * Refresh) and offers no Merge. The method menu (only with more than one
  * allowed) and the commit message box (merge and squash) are the
  * reviewer's choices, remembered per repo. A queued PR shows its queue
@@ -164,11 +165,15 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const [drafts, setDrafts] = useState<
 		Partial<Record<MergeMethod, MergeMessage>>
 	>({});
-	const [armed, setArmed] = useState(false);
-	/** The first click's read of GitHub is out (S2). */
+	/** The first click was made: the button asks to confirm. */
+	const [confirming, setConfirming] = useState(false);
+	/** The first click's read of GitHub is out (S2): no confirm until it answers. */
 	const [checking, setChecking] = useState(false);
-	/** When the arm began (the page's clock): a confirm too soon is ignored. */
-	const armedAt = useRef(0);
+	const armed = confirming && !checking;
+	/** Which first click's read counts: an answer to an earlier one is dropped. */
+	const check = useRef(0);
+	/** When it began to ask (the page's clock): a confirm too soon is ignored. */
+	const askedAt = useRef(0);
 	/** When this bar appeared: its one-click buttons ignore clicks this soon. */
 	const shownAt = useRef(Date.now());
 	const alive = useRef(true);
@@ -204,23 +209,35 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		},
 	});
 
-	// The arm lapses after its window, on Escape or on a click elsewhere.
+	// Escape or a click elsewhere takes the question back, checked or not.
 	useEffect(() => {
-		if (!armed) return;
-		const timer = setTimeout(() => setArmed(false), MERGE_ARM_MS);
+		if (!confirming) return;
+		const dismiss = () => {
+			setConfirming(false);
+			if (!checking) return;
+			check.current++;
+			setChecking(false);
+			// The check cancelled the page's own read: ask it again.
+			void queryClient.invalidateQueries({ queryKey: mergeQuery.queryKey });
+		};
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setArmed(false);
+			if (e.key === "Escape") dismiss();
 		};
 		const onDown = (e: PointerEvent) => {
-			if (!button.current?.contains(e.target as Node)) setArmed(false);
+			if (!button.current?.contains(e.target as Node)) dismiss();
 		};
 		document.addEventListener("keydown", onKey);
 		document.addEventListener("pointerdown", onDown, true);
 		return () => {
-			clearTimeout(timer);
 			document.removeEventListener("keydown", onKey);
 			document.removeEventListener("pointerdown", onDown, true);
 		};
+	}, [confirming, checking, queryClient]);
+	// The arm lapses after its window, which starts once GitHub has answered.
+	useEffect(() => {
+		if (!armed) return;
+		const timer = setTimeout(() => setConfirming(false), MERGE_ARM_MS);
+		return () => clearTimeout(timer);
 	}, [armed]);
 
 	const busy = write.isPending || refresh.isPending || checking;
@@ -233,13 +250,16 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 	const remember = (prefs: { method?: MergeMethod; edit?: boolean }) =>
 		void postMergePrefs(prefs).catch(() => {});
 	const send = (req: MergeRequest) => {
-		setArmed(false);
+		setConfirming(false);
 		write.mutate(req);
 	};
-	/** Arms after reading GitHub again: only if it still offers this, on the head shown. */
-	const arm = async () => {
+	/** Asks to confirm, and reads GitHub again: armed only if it still offers this, on the head shown. */
+	const ask = async () => {
+		const mine = ++check.current;
 		write.reset();
 		setCheckError(null);
+		askedAt.current = Date.now();
+		setConfirming(true);
 		setChecking(true);
 		// Its own read, started now: never one a focus or poll began before.
 		await queryClient.cancelQueries({ queryKey: mergeQuery.queryKey });
@@ -249,27 +269,28 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 		} catch {
 			now = null;
 		}
-		if (!alive.current) return;
+		if (!alive.current || check.current !== mine) return;
 		setChecking(false);
 		// Couldn't tell: the bar stays as it was, saying so.
 		if (!now || now.error) {
+			setConfirming(false);
 			setCheckError("Couldn't check GitHub");
 			return;
 		}
 		// Changed: the bar is anew (its key), or gone.
 		queryClient.setQueryData(mergeQuery.queryKey, now);
-		if (now.offer !== facts.offer || now.headOid !== shownHead) return;
-		armedAt.current = Date.now();
-		setArmed(true);
+		if (now.offer !== facts.offer || now.headOid !== shownHead) {
+			setConfirming(false);
+		}
 	};
 	const press = () => {
 		if (busy) return;
 		if (!armed) {
-			void arm();
+			void ask();
 			return;
 		}
-		// A confirm too soon after the arm (a double click, a bounce).
-		if (Date.now() - armedAt.current < MERGE_CONFIRM_MIN_MS) return;
+		// A confirm too soon after the first click (a double click, a bounce).
+		if (Date.now() - askedAt.current < MERGE_CONFIRM_MIN_MS) return;
 		if (facts.offer === "enqueue") {
 			send({ action: "enqueue", headOid: shownHead });
 		} else if (shown) {
@@ -508,7 +529,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 							onChange={(e) => {
 								const next = e.target.value as MergeMethod;
 								setMethod(next);
-								setArmed(false);
+								setConfirming(false);
 								remember({ method: next });
 							}}
 							className="h-10 min-w-0 max-w-[6.5rem] shrink rounded-md border border-line-strong bg-surface px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-accent sm:max-w-none"
@@ -550,7 +571,13 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 						</Tooltip>
 					)}
 					<Tooltip
-						content={armed ? "Click again to merge" : action}
+						content={
+							armed
+								? "Click again to merge"
+								: checking
+									? "Checking GitHub"
+									: action
+						}
 						describe={false}
 					>
 						{(trigger) => (
@@ -561,10 +588,12 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 									button.current = el;
 									trigger.ref(el);
 								}}
-								aria-label={armed ? confirm : action}
+								aria-label={confirming ? confirm : action}
 								data-testid="merge-button"
 								data-armed={armed || undefined}
-								disabled={busy}
+								// Checking, it keeps the focus for the confirm (press ignores clicks).
+								disabled={busy && !checking}
+								aria-disabled={checking || undefined}
 								onClick={press}
 								onKeyDown={(e) => {
 									trigger.onKeyDown(e);
@@ -574,10 +603,10 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 									}
 								}}
 								// Its width is kept armed or not: no wrap, no jump (S3).
-								className={`${BUTTON} ${
+								className={`${BUTTON} aria-disabled:opacity-70 ${
 									queue ? "min-w-[11rem]" : "min-w-[7rem] sm:min-w-[10rem]"
 								} ${
-									armed
+									confirming
 										? "bg-warn text-canvas ring-2 ring-warn ring-offset-2 ring-offset-surface"
 										: "bg-ok-fill text-canvas hover:brightness-110"
 								}`}
@@ -592,7 +621,7 @@ function Bar({ facts, shownHead }: { facts: MergeFacts; shownHead: string }) {
 									<GitMergeIcon size={16} aria-hidden />
 								)}
 								<span className="whitespace-nowrap">
-									{armed ? (
+									{confirming ? (
 										queue ? (
 											confirm
 										) : (

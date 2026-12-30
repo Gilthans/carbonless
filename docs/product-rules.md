@@ -914,12 +914,14 @@ head branch (`deleteRef`), each on one press of its button
   2026-12-07: "if I'm the author of the PR, the block should appear like
   today; if I'm not, the block should only appear under the "Final
   Verdict" tab"; GitHub's `viewerDidAuthor`).
-- **Two clicks merge.** The first click reads GitHub again and arms the
-  button (yellow, "Confirm merge") for 5 s only if it still offers the
-  merge on the head the page shows; otherwise the bar changes to what GitHub
-  says now (a check that fails says "Couldn't check GitHub", unarmed).
-  The second click merges, but not within 500 ms of the arm and not from
-  a held key's repeats.
+- **Two clicks merge.** The first click asks to confirm at once (yellow,
+  "Confirm merge") and reads GitHub again. Until GitHub answers, the
+  button shows a spinner in place of its icon and takes no click, nor keeps
+  one for later (CAR-571). It is then armed for 5 s, only if GitHub still
+  offers the merge on the head the page shows; otherwise the bar changes to
+  what GitHub says now (a check that fails says "Couldn't check GitHub",
+  unarmed). The second click merges, but not within 500 ms of the first and
+  not from a held key's repeats.
   Escape, a click elsewhere or the window lapsing disarms it. A one-click
   button that appears where Merge was (Delete branch, Remove from queue)
   ignores clicks for its first second.

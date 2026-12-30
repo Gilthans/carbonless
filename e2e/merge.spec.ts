@@ -14,7 +14,7 @@ import {
 	threadComment,
 } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
-import { fileSection, openFiles } from "./files-ui";
+import { fileAction, fileSection, marksStored, openFiles } from "./files-ui";
 import {
 	advanceUntilVisible,
 	expect,
@@ -410,6 +410,77 @@ test("the first click reads GitHub again: a PR no longer ready, or a moved head,
 	await confirmMerge(page);
 	await expect.poll(() => writes(p).map((w) => w.head)).toEqual([p.head()]);
 });
+
+for (const [where, tab] of [
+	["the Final Verdict", "verdict"],
+	["the since view", "files"],
+] as const) {
+	test(`Merge asks to confirm at once on ${where}, and waits there for GitHub's answer (CAR-571)`, async ({
+		page,
+		pr,
+		startCrb,
+		isMobile,
+	}) => {
+		const p = await pr(ready());
+		if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+		const s = await startCrb();
+		let search = "";
+		if (tab === "files") {
+			// PS 1 reviewed in part, then a push: what is new since PS 1.
+			await openFiles(page, s.url, "Lines");
+			await fileAction(fileSection(page, "new.txt"), "Mark remaining reviewed");
+			await marksStored(page);
+			const head = p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
+			search = `?head=${head}&from=1`;
+		}
+		await installClock(page);
+		await page.goto(reviewPage(s.url, tab, search));
+		if (tab === "files") {
+			await expect(fileSection(page, "b.txt")).toBeVisible();
+			await expect(
+				page
+					.getByTestId("ps-node-ps1")
+					.getByRole("button", { name: "comparison base", exact: true }),
+			).toBeVisible();
+		}
+		await expect(mergeButton(page)).toHaveText("Merge");
+		const before = await mergeButton(page).boundingBox();
+		const posts = mergePosts(page);
+		p.editScenario((sc) => {
+			sc.hold = ["mergeFacts"];
+		});
+		await mergeButton(page).click();
+		// GitHub hasn't answered: the confirmation is there, its button waiting.
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		const spinner = mergeButton(page).getByRole("status", { name: "Checking" });
+		await expect(spinner).toBeVisible();
+		await expect(bar(page)).toHaveAttribute("aria-busy", "true");
+		await expect(mergeButton(page)).toBeDisabled();
+		await expect(armedButton(page)).toHaveCount(0);
+		expect(await mergeButton(page).boundingBox()).toEqual(before);
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth <= window.innerWidth,
+			),
+		).toBe(true);
+		// However long GitHub takes it stays, and a click on it sends nothing.
+		await page.clock.fastForward(MERGE_ARM_MS);
+		await mergeButton(page).click({ force: true });
+		await expect(mergeButton(page)).toHaveAccessibleName("Confirm merge");
+		release(p.scenarioPath, "mergeFacts");
+		await expect(armedButton(page)).toBeVisible();
+		await expect(spinner).toHaveCount(0);
+		expect(await mergeButton(page).boundingBox()).toEqual(before);
+		expect(posts()).toBe(0);
+		await mergeButton(page).click();
+		await expect
+			.poll(() => writes(p))
+			.toEqual([
+				{ op: "merge", number: p.number, method: "MERGE", head: p.head() },
+			]);
+		expect(posts()).toBe(1);
+	});
+}
 
 for (const queue of [false, true]) {
 	test(`armed, the ${queue ? "Merge when ready" : "Merge"} button keeps its place and width (360px too), and its tooltip says so`, async ({

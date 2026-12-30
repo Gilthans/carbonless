@@ -8,11 +8,15 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MergeFacts, MergePage } from "../../shared/merge";
+import {
+	MERGE_CONFIRM_MIN_MS,
+	type MergeFacts,
+	type MergePage,
+} from "../../shared/merge";
 import type { SessionInfo } from "../../shared/types";
 import { reviewQuery } from "../api";
 import { parseSearch, stringifySearch } from "../search";
@@ -65,7 +69,7 @@ const json = (body: unknown) =>
 function setup(opts: {
 	path: string;
 	snapshotHead: string;
-	fresh?: () => MergeFacts | { error: string };
+	fresh?: () => MergeFacts | Promise<MergeFacts>;
 	holdReview?: boolean;
 	/** The viewer isn't the PR's author. */
 	notYours?: boolean;
@@ -73,14 +77,20 @@ function setup(opts: {
 	seedHeadReview?: boolean;
 }) {
 	const calls: string[] = [];
+	/** The merge writes sent. */
+	const posts: unknown[] = [];
 	vi.stubGlobal(
 		"fetch",
-		vi.fn(async (url: string) => {
+		vi.fn(async (url: string, init?: RequestInit) => {
 			calls.push(url);
+			if (url === "/api/merge" && init?.method === "POST") {
+				posts.push(JSON.parse(String(init.body)));
+				return json(facts({ offer: null, merged: true, final: true }));
+			}
 			if (url.startsWith("/api/session"))
 				return json(session(opts.snapshotHead));
 			if (url === "/api/merge?fresh=1") {
-				return json(opts.fresh?.() ?? facts({ yours: !opts.notYours }));
+				return json((await opts.fresh?.()) ?? facts({ yours: !opts.notYours }));
 			}
 			if (url.startsWith("/api/merge")) {
 				return json(facts({ yours: !opts.notYours }));
@@ -130,11 +140,12 @@ function setup(opts: {
 			</QueryClientProvider>
 		</StrictMode>,
 	);
-	return { calls, client };
+	return { calls, posts, client };
 }
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
@@ -170,6 +181,86 @@ describe("MergeBlock", () => {
 		await waitFor(() => expect(button).toHaveAttribute("data-armed", "true"));
 	});
 
+	/** The first click's read of GitHub, held until `answer`. */
+	function heldCheck() {
+		let answer = (_: MergeFacts) => {};
+		const fresh = () =>
+			new Promise<MergeFacts>((resolve) => {
+				answer = resolve;
+			});
+		return { fresh, answer: (f: MergeFacts) => answer(f) };
+	}
+
+	it("asks to confirm at once, but takes no confirm until its check of GitHub is in (CAR-571)", async () => {
+		const check = heldCheck();
+		const { posts } = setup({ path: R, snapshotHead: B, fresh: check.fresh });
+		const button = await screen.findByTestId("merge-button");
+		await userEvent.click(button);
+		expect(button).toHaveAccessibleName("Confirm merge");
+		expect(screen.getByRole("status", { name: "Checking" })).toBeVisible();
+		expect(button).toHaveAttribute("aria-disabled", "true");
+		expect(button).not.toHaveAttribute("data-armed");
+		expect(button).toHaveFocus();
+		// Past the double-click guard: only the held check stops this one.
+		const now = Date.now();
+		vi.spyOn(Date, "now").mockReturnValue(now + MERGE_CONFIRM_MIN_MS);
+		await userEvent.click(button);
+		expect(posts).toEqual([]);
+		check.answer(facts());
+		await waitFor(() => expect(button).toHaveAttribute("data-armed", "true"));
+		expect(screen.queryByRole("status", { name: "Checking" })).toBeNull();
+		expect(button).not.toHaveAttribute("aria-disabled");
+		expect(button).toHaveFocus();
+		// The click made while it checked isn't kept for later.
+		expect(posts).toEqual([]);
+		await userEvent.click(button);
+		await waitFor(() =>
+			expect(posts).toEqual([{ action: "merge", headOid: B, method: "MERGE" }]),
+		);
+	});
+
+	it.each([
+		["Escape", () => userEvent.keyboard("{Escape}")],
+		["a click elsewhere", () => userEvent.click(document.body)],
+	])(
+		"%s while it checks takes the confirmation back; the late answer doesn't arm it",
+		async (_, dismiss) => {
+			const check = heldCheck();
+			const { calls } = setup({ path: R, snapshotHead: B, fresh: check.fresh });
+			const button = await screen.findByTestId("merge-button");
+			await userEvent.click(button);
+			expect(button).toHaveAccessibleName("Confirm merge");
+			const reads = () => calls.filter((c) => c === "/api/merge").length;
+			const before = reads();
+			await dismiss();
+			expect(button).toHaveAccessibleName("Merge");
+			expect(screen.queryByRole("status", { name: "Checking" })).toBeNull();
+			// The page's own read, which the check cancelled, is asked again.
+			await waitFor(() => expect(reads()).toBe(before + 1));
+			await act(async () => check.answer(facts()));
+			expect(button).toHaveAccessibleName("Merge");
+			expect(button).not.toHaveAttribute("data-armed");
+		},
+	);
+
+	it.each([
+		["no longer ready", facts({ offer: null }), "github-status"],
+		["on another head", facts({ headOid: A }), "merge-view-head"],
+	])(
+		"a check that finds the PR %s takes the confirmation away",
+		async (_, answer, shows) => {
+			const check = heldCheck();
+			const { posts } = setup({ path: R, snapshotHead: B, fresh: check.fresh });
+			const button = await screen.findByTestId("merge-button");
+			await userEvent.click(button);
+			expect(button).toHaveAccessibleName("Confirm merge");
+			check.answer(answer);
+			expect(await screen.findByTestId(shows)).toBeVisible();
+			expect(screen.queryByTestId("merge-button")).toBeNull();
+			expect(posts).toEqual([]);
+		},
+	);
+
 	it("a failed check says so in place, keeps the bar and doesn't arm", async () => {
 		setup({
 			path: R,
@@ -181,6 +272,7 @@ describe("MergeBlock", () => {
 		expect(await screen.findByTestId("merge-error")).toHaveTextContent(
 			"Couldn't check GitHub",
 		);
+		expect(screen.getByTestId("merge-button")).toHaveAccessibleName("Merge");
 		expect(screen.getByTestId("merge-button")).not.toHaveAttribute(
 			"data-armed",
 		);
