@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -7,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AcpScenario,
 	acpLog,
+	acpPids,
 	FAKE_ACP_BIN,
 	releaseAcp,
 	writeAcpScenario,
@@ -28,6 +36,7 @@ import {
 } from "../../shared/agent.js";
 import { closeCatFiles } from "../catFile.js";
 import { missingCommits } from "../clone.js";
+import { gitChildren } from "../git.js";
 import { registerMcp } from "../mcp/routes.js";
 import type { SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
@@ -108,6 +117,9 @@ vi.mock("../winTree.js", async (importOriginal) => {
 		},
 	};
 });
+
+/** A helper that hangs exits once this test run is gone (scripts/owner.mjs). */
+const OWNER = new URL("../../../scripts/owner.mjs", import.meta.url).href;
 
 const REVIEW = "01k9e6m2q8x4v7c3n5b0h1j2t6";
 const AGENT: AgentConfig = {
@@ -308,9 +320,40 @@ afterEach(async () => {
 		},
 		{ timeout: 10_000, interval: 100 },
 	);
-	rmSync(tmp, { recursive: true, force: true });
-	rmSync(agentsDir(), { recursive: true, force: true });
-});
+	// The agents and gits run in the folders removed below: each must be
+	// gone first, so one left running fails here by name. The rm then
+	// retries a moment, for the handles Windows releases just after an exit
+	// (CAR-530, CAR-625).
+	const pids = acpPids(logPath);
+	try {
+		await vi.waitFor(
+			() => {
+				expect(gitChildren(), "gits still running").toEqual([]);
+				expect(pids.filter(alive), "fake agents still running").toEqual([]);
+			},
+			{ timeout: 20_000, interval: 20 },
+		);
+	} finally {
+		// Nothing left running into the next test.
+		for (const pid of pids.filter(alive)) process.kill(pid, "SIGKILL");
+	}
+	for (const path of [tmp, agentsDir()])
+		rmSync(path, {
+			recursive: true,
+			force: true,
+			maxRetries: 10,
+			retryDelay: 100,
+		});
+}, 60_000);
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 const run = (cwd: string, ...args: string[]) =>
 	execFileSync("git", ["-C", cwd, ...args], {
@@ -1790,14 +1833,6 @@ describe("AgentRunner: lifecycle", () => {
 				await until((s) => s.state === "ready" && s.via === "acp");
 				const child = acpLog(logPath).find((e) => e.method === "child")
 					?.params as { pid: number };
-				const alive = (pid: number) => {
-					try {
-						process.kill(pid, 0);
-						return true;
-					} catch {
-						return false;
-					}
-				};
 				expect(alive(child.pid)).toBe(true);
 				await h.detach();
 				await wait(() => expect(alive(child.pid)).toBe(false));
@@ -1817,14 +1852,6 @@ describe("AgentRunner: lifecycle", () => {
 				acpLog(logPath)
 					.filter((e) => e.method === "tool")
 					.map((e) => (e.params as { pid: number }).pid);
-			const alive = (pid: number) => {
-				try {
-					process.kill(pid, 0);
-					return true;
-				} catch {
-					return false;
-				}
-			};
 			try {
 				await ask("why?");
 				makeRunner().poke();
@@ -1896,6 +1923,56 @@ describe("AgentRunner: lifecycle", () => {
 		await runner.close();
 		expect(() => process.kill(pid, 0)).toThrow();
 		expect((await runner.status()).state).toBe("off");
+	});
+
+	it("close with the checkout's git still running: stopped with its hook, the tree gone once close returns (CAR-625)", async () => {
+		scenario({ hold: ["initialize"] });
+		// A post-checkout hook that hangs, run in the tree: git is still at
+		// the checkout however slow the machine.
+		const hooks = join(tmp, "hooks");
+		const pidFile = join(tmp, "hook.pid");
+		const slash = (p: string) => p.replaceAll("\\", "/");
+		mkdirSync(hooks);
+		writeFileSync(
+			join(tmp, "hang.mjs"),
+			`import { writeFileSync } from "node:fs";
+import { watchOwner } from ${JSON.stringify(OWNER)};
+watchOwner(() => process.exit(0));
+writeFileSync(${JSON.stringify(pidFile)}, process.pid + "\\n");
+setInterval(() => {}, 1000);
+`,
+		);
+		writeFileSync(
+			join(hooks, "post-checkout"),
+			`#!/bin/sh\n"${slash(process.execPath)}" "${slash(join(tmp, "hang.mjs"))}"\n`,
+			{ mode: 0o755 },
+		);
+		writeFileSync(
+			join(tmp, "gitconfig"),
+			`[core]\n\thooksPath = "${slash(hooks)}"\n`,
+		);
+		const global = process.env.GIT_CONFIG_GLOBAL;
+		process.env.GIT_CONFIG_GLOBAL = join(tmp, "gitconfig");
+		winTree.real = true;
+		let hook = 0;
+		try {
+			makeRunner().poke();
+			await wait(() => {
+				expect(existsSync(pidFile)).toBe(true);
+				expect(readFileSync(pidFile, "utf8")).toMatch(/^\d+\n$/);
+			});
+			hook = Number(readFileSync(pidFile, "utf8"));
+			await wait(() => expect(spawns()).toHaveLength(1));
+			await runner.close();
+			expect(gitChildren().filter((g) => g.includes("checkout"))).toEqual([]);
+			expect(existsSync(tree())).toBe(false);
+			await wait(() => expect(alive(hook)).toBe(false));
+		} finally {
+			winTree.real = false;
+			if (global === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+			else process.env.GIT_CONFIG_GLOBAL = global;
+			if (hook && alive(hook)) process.kill(hook, "SIGKILL");
+		}
 	});
 
 	it("close while the checkout is being made spawns nothing and doesn't wait for a start", async () => {
