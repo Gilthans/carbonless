@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { letThrough, prView, release } from "../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
@@ -932,7 +933,7 @@ describe("a head opened by its commit is compared with a base no older than it (
 				/was made after 2098-01-02.*, the date this review is shown as of/,
 			);
 			// One a force-push dropped by then, signed, though the reviewer's git
-			// shows signatures (one it can't check prints "No signature").
+			// shows signatures: what gpg says comes before the date.
 			const plain = commitAt(day(1), WITH_BASE_LESS, [pr.mergeBase]);
 			const signed = run(["cat-file", "commit", plain]).replace(
 				/^(committer .*)$/m,
@@ -943,7 +944,11 @@ describe("a head opened by its commit is compared with a base no older than it (
 				`${signed}\n`,
 			);
 			inClone("config", "log.showSignature", "true");
-			inClone("config", "gpg.program", "false");
+			const gpg = join(clone(), "test-gpg.sh");
+			writeFileSync(gpg, "#!/bin/sh\necho 'gpg: checked' >&2\nexit 1\n", {
+				mode: 0o755,
+			});
+			inClone("config", "gpg.program", gpg);
 			expect((await s.viewHead(dropped)).files.map((f) => f.path)).toEqual([
 				"a.txt",
 				"new.txt",
