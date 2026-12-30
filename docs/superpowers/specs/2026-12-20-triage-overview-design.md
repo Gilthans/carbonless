@@ -603,23 +603,37 @@ one.
   and "keep it on a leash" examples. Scores run 1 (loose) to 5 (leash), and
   each has a one-line headline. The guide has a written rule and a one-line
   example for a 1, a 3 and a 5 of each; the examples go in `examples`.
+
+  | | 1 | 3 | 5 |
+  |---|---|---|---|
+  | **Blast radius** | Tests, CI or docs only | One feature, for everyone who uses it | A core path for everyone, or data can be lost |
+  | **Verifiability** | Tests cover every changed path | The main path is tested, edge cases aren't | Can't be tested before release: timing, production data |
+  | **Monitoring** | An existing alert or metric would show it | Only the logs would show it | It fails silently |
+  | **Fixability** | A revert or a flag undoes it at once | It needs a new release | Can't be undone: a migration, rewritten data |
+  | **Comprehension debt** | Small, and follows a pattern already here | A new helper or flow | Much new logic that nobody has read closely |
+
   - Score what the diff does, not what the title says.
   - Torn between two scores: the higher one.
   - A headline names the concrete thing: "new migration, no down path", not
     "risky change".
 - **Lowering a high score** (decision 27): for every dimension at 4 or 5,
   look for what would lower it, and make it an ask that names the dimension,
-  unless the PR already has it. The guide lists controls to pick from:
+  unless the PR already has it. At 3, only when a control is cheap for the
+  author (a line in the description, one test). Fit the control to this PR,
+  never paste it from the list. The guide lists controls to pick from:
   - **Blast radius:** a feature flag, a gradual or per-tenant rollout, a
     smaller PR, a dry run, limits on what one run may touch.
   - **Verifiability:** a test of the uncovered case, a before/after artifact,
-    a staging run with its output, steps to check it by hand.
+    a staging run with its output, what the author checked by hand, and how.
   - **Monitoring:** a metric or log for the failure, an alert with an owner,
-    a dashboard link, what to watch after the release.
+    the dashboard or query that shows it works, what to watch after the
+    release.
   - **Fixability:** a down migration, a kill switch, a tested rollback, a
-    backup first, the change split so half can be reverted.
+    backup first, the rollback steps in the description, the change split so
+    half can be reverted.
   - **Comprehension debt:** why it is built this way in the description, a
-    short design note, clearer names, a second person who knows the code.
+    short design note, clearer names, a smaller PR, the author walking one
+    reviewer through it.
 - **Evidence:** prefer review artifacts, especially before/after pairs,
   then tests (name the file and lines that prove the claim), then CI checks,
   then the description. Pick the most compelling few, not everything.
