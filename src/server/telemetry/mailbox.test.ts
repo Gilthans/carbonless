@@ -37,10 +37,10 @@ import { startMailboxTimer } from "./schedule";
 /*
  * Real git processes: see GIT_TEST_TIMEOUTS. Windows gets three times that:
  * its CI runner can stall in the job's first seconds, which this file runs
- * in. Measured over 97 jobs (CAR-626): a test's own work takes 8 s at most
- * (p90), and once a runner's stall added at least 22 s (the 30 s limit cut
- * it off). Under a push's own git limit (2 min), so one that hangs still
- * fails its test.
+ * in (CAR-626). Three times is a choice, room for such a stall, not derived:
+ * once in 97 jobs one added at least 22 s (the 30 s limit cut it off), and
+ * the slowest test, six pushes, takes 6 to 11 s there without one. Under a
+ * push's own git limit (2 min), so one that hangs still fails its test.
  */
 const LIMIT_MS =
 	GIT_TEST_TIMEOUTS.testTimeout * (process.platform === "win32" ? 3 : 1);
@@ -284,11 +284,15 @@ describe("the telemetry mailbox", () => {
 		// Read before the wait: past the hook's limit the next test has begun,
 		// with its own `work` and `remote`, and in the shared folders.
 		const mine = { ended, dirs: [work, remote.path] };
-		await endPushes();
-		// The shared folders first: the next test needs them gone.
-		if (ended === mine.ended)
-			for (const d of [stateDir(), cacheDir()]) remove(d);
-		for (const dir of mine.dirs) remove(dir);
+		try {
+			await endPushes();
+		} finally {
+			// Also when a git outlived the wait: this test fails, not the next.
+			// The shared folders first: the next test needs them gone.
+			if (ended === mine.ended)
+				for (const d of [stateDir(), cacheDir()]) remove(d);
+			for (const dir of mine.dirs) remove(dir);
+		}
 	});
 
 	it("pushes traces, logs and state to device/<device>, secrets removed", async () => {
@@ -408,29 +412,42 @@ describe("the telemetry mailbox", () => {
 
 	// Three pushes, no more: each is ~10 gits (~1.2 s on a Windows runner),
 	// and the third already replaces a commit that replaced one (CAR-626).
+	// Earlier days' history and files are seeded, not pushed.
 	it("keeps the branch one commit over many pushes; traces stay for 7 days, then leave", async () => {
 		const name = (i: number) => `crb-1-abc.20261127.00000${i}.jsonl`;
 		const traced = () =>
 			tree()
 				.filter((p) => p.includes("/traces/"))
 				.map((p) => p.split("/").at(-1));
+		const day = 24 * 60 * 60_000;
+		const history = join(stateDir(), "telemetry", "state-history.jsonl");
+		mkdirSync(join(stateDir(), "telemetry"), { recursive: true });
+		// One line past the 7 days, five within.
+		const at = (d: number) => new Date(Date.now() - d * day).toISOString();
+		writeFileSync(
+			history,
+			[8, 6, 5, 4, 3, 2]
+				.map((d) => `${JSON.stringify({ at: at(d) })}\n`)
+				.join(""),
+		);
+		for (const i of [3, 4, 5, 6]) traceFile(name(i), "{}\n", 3 * 60_000);
 		for (let i = 0; i < 2; i++) {
 			// Rotated: each push finds one more closed file.
 			traceFile(name(i), `{"push":${i}}\n`, (2 - i) * 60_000);
 			expect((await pushed()).ok).toBe(true);
 		}
 		expect(remoteGit("rev-list", "--count", "device/laptop")).toBe("1");
-		expect(traced()).toEqual([0, 1].map(name));
+		expect(traced()).toEqual([0, 1, 3, 4, 5, 6].map(name));
 
 		// Past the window: gone from the next snapshot.
-		const old = (Date.now() - 8 * 24 * 60 * 60_000) / 1000;
-		utimesSync(join(traces, name(0)), old, old);
+		const old = (Date.now() - 8 * day) / 1000;
+		for (const i of [0, 3]) utimesSync(join(traces, name(i)), old, old);
 		traceFile(name(2), '{"push":2}\n');
 		expect((await pushed()).ok).toBe(true);
-		expect(traced()).toEqual([1, 2].map(name));
+		expect(traced()).toEqual([1, 2, 4, 5, 6].map(name));
 		expect(remoteGit("rev-list", "--count", "device/laptop")).toBe("1");
-		// The state's history carries every push.
-		expect(show("state-history.jsonl").split("\n")).toHaveLength(3);
+		// The state's history carries every push of the last 7 days.
+		expect(show("state-history.jsonl").split("\n")).toHaveLength(5 + 3);
 		expect(remoteGit("tag")).toBe("");
 	});
 
