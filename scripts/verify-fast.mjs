@@ -446,8 +446,8 @@ const E2E_MAP = [
 	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
 	// Syntax colors: the hidden-characters spec reads them on its lines.
 	[/^src\/web\/files\/highlight\.ts$/, ["invisibles"]],
-	// A landing's scroll waits for a press (CAR-628).
-	[/^src\/web\/files\/press\.ts$/, ["address"]],
+	// A landing's and a chapter page's scroll wait for a press (CAR-628).
+	[/^src\/web\/files\/press\.ts$/, ["address", "chapters-links"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],
 	// The server log's failure line (CAR-271): placements failing.

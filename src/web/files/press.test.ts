@@ -2,16 +2,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLICK_MS, whenNotPressed } from "./press";
 
+/** Mid-window, away from the edges where a drag scrolls. */
+const MID = 300;
+
 /** jsdom has no PointerEvent: a mouse event with a pointer's id. */
 function pointer(
 	type: string,
-	{ id = 1, target = document.body as Element, ...init } = {} as {
+	{
+		id = 1,
+		kind = "mouse",
+		target = document.body as Element,
+		...init
+	} = {} as {
 		id?: number;
+		kind?: "mouse" | "touch";
 		target?: Element;
 	} & MouseEventInit,
 ) {
-	const event = new MouseEvent(type, { bubbles: true, ...init });
+	const event = new MouseEvent(type, { bubbles: true, clientY: MID, ...init });
 	Object.defineProperty(event, "pointerId", { value: id });
+	Object.defineProperty(event, "pointerType", { value: kind });
 	target.dispatchEvent(event);
 }
 
@@ -70,7 +80,10 @@ describe("whenNotPressed", () => {
 	});
 
 	it.each([
-		["a pan (pointercancel)", () => pointer("pointercancel")],
+		[
+			"a drag of a link (a mouse's pointercancel)",
+			() => pointer("pointercancel"),
+		],
 		["a move with nothing held", () => pointer("pointermove", { buttons: 0 })],
 		["the window losing focus", () => window.dispatchEvent(new Event("blur"))],
 	])("a press whose release is missed ends with %s", (_, end) => {
@@ -82,11 +95,78 @@ describe("whenNotPressed", () => {
 		expect(fn).toHaveBeenCalledTimes(1);
 	});
 
-	it("another button, or the page's scrollbar, is no press", () => {
+	it("another button is no press", () => {
 		const fn = vi.fn();
 		pointer("pointerdown", { button: 2 });
-		pointer("pointerdown", { target: document.documentElement });
 		whenNotPressed(fn);
 		expect(fn).toHaveBeenCalledTimes(1);
+	});
+
+	const scrolls = () => document.dispatchEvent(new Event("scroll"));
+	const root = () => document.documentElement;
+	it.each<[string, () => void, () => void]>([
+		[
+			"a pan",
+			() => pointer("pointerdown", { kind: "touch" }),
+			() => pointer("pointercancel", { kind: "touch" }),
+		],
+		[
+			"a wheel",
+			() => pointer("pointerdown"),
+			() => document.body.dispatchEvent(new Event("wheel", { bubbles: true })),
+		],
+		[
+			"a scroll key",
+			() => pointer("pointerdown"),
+			() =>
+				document.body.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
+				),
+		],
+		[
+			"the scrollbar dragged",
+			() => pointer("pointerdown", { target: root() }),
+			scrolls,
+		],
+		[
+			"a selection dragged past the window's edge",
+			() => pointer("pointerdown"),
+			() => {
+				pointer("pointermove", { buttons: 1, clientY: window.innerHeight + 5 });
+				scrolls();
+			},
+		],
+		[
+			"a click that scrolls",
+			() => pointer("pointerdown"),
+			() => {
+				pointer("pointerup");
+				scrolls();
+			},
+		],
+	])("%s: the reviewer moved the page, so it never runs", (_, press, move) => {
+		const fn = vi.fn();
+		const moved = vi.fn();
+		press();
+		whenNotPressed(fn, moved);
+		expect(moved).not.toHaveBeenCalled();
+		move();
+		expect(moved).toHaveBeenCalledTimes(1);
+		pointer("pointerup");
+		vi.runAllTimers();
+		expect(fn).not.toHaveBeenCalled();
+		expect(moved).toHaveBeenCalledTimes(1);
+	});
+
+	it("the page moving by itself under a press (scroll anchoring) drops nothing", () => {
+		const fn = vi.fn();
+		const moved = vi.fn();
+		pointer("pointerdown");
+		whenNotPressed(fn, moved);
+		scrolls();
+		pointer("pointerup");
+		vi.advanceTimersByTime(CLICK_MS);
+		expect(fn).toHaveBeenCalledTimes(1);
+		expect(moved).not.toHaveBeenCalled();
 	});
 });
