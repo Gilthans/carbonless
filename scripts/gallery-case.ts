@@ -119,7 +119,13 @@ class Clone {
 		this.git(["read-tree", parent], env);
 		for (const [path, content] of Object.entries(c.files)) {
 			if (content === null) {
-				this.git(["update-index", "--force-remove", "--", path], env);
+				// --force-remove needs a work tree, which this bare clone hasn't:
+				// mode 0 in --index-info removes the entry without one.
+				this.git(
+					["update-index", "--index-info"],
+					env,
+					`0 ${"0".repeat(40)}\t${path}\n`,
+				);
 				continue;
 			}
 			const blob = this.git(["hash-object", "-w", "--stdin"], {}, content);

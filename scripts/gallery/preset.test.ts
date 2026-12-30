@@ -13,6 +13,9 @@ import {
 	text,
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
+import chaptersMechanical from "./cases/chapters-mechanical";
+import chaptersMixed from "./cases/chapters-mixed";
+import chaptersPush from "./cases/chapters-push";
 import splitLineCarry from "./cases/split-line-carry";
 import { checkPreset, presetFile, presetMarker, withMarker } from "./preset";
 
@@ -120,7 +123,11 @@ describe("checkPreset", () => {
 			else git(["read-tree", "--empty"], env);
 			for (const [path, content] of Object.entries(c.files)) {
 				if (content === null) {
-					git(["update-index", "--force-remove", "--", path], env);
+					git(
+						["update-index", "--index-info"],
+						env,
+						`0 ${"0".repeat(40)}\t${path}\n`,
+					);
 					continue;
 				}
 				const blob = git(["hash-object", "-w", "--stdin"], {}, content);
@@ -157,15 +164,19 @@ describe("checkPreset", () => {
 		});
 	}
 
-	it.each([carriedLinesTick, splitLineCarry, three])(
-		"applies the shipped case $name whole",
-		async (def) => {
-			const shas = build(def);
-			expect(
-				await checkPreset(join(dir, "r.git"), presetFile(def, shas), "main"),
-			).toEqual([]);
-		},
-	);
+	it.each([
+		carriedLinesTick,
+		splitLineCarry,
+		chaptersMixed,
+		chaptersMechanical,
+		chaptersPush,
+		three,
+	])("applies the shipped case $name whole", async (def) => {
+		const shas = build(def);
+		expect(
+			await checkPreset(join(dir, "r.git"), presetFile(def, shas), "main"),
+		).toEqual([]);
+	});
 
 	it("lists a mark edited to name a missing line", async () => {
 		const shas = build(three);
