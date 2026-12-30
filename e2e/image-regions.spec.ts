@@ -11,6 +11,7 @@ import {
 	fileProgress,
 	fileSection,
 	openFiles,
+	progress,
 	sideBySide,
 	tapHeight,
 } from "./files-ui";
@@ -535,20 +536,23 @@ test("hidden while the page changes width (a turned phone), the bubbles are back
 	await expect.poll(() => placesOf(section)).toEqual(narrow);
 });
 
-test("a link to a resolved thread opens its bubble however long the image takes to load", async ({
-	page,
-	pr,
-	startCrb,
-}) => {
-	await installClock(page);
-	const p = await pr(changed);
+/**
+ * A link to a resolved region thread, its image held: the page is loaded,
+ * the thread's card in the file's list, scrolled to. `load` lets the
+ * image go.
+ */
+async function linkBeforeImage(
+	page: Page,
+	p: Pr,
+	startCrb: () => Promise<{ url: string }>,
+) {
 	const head = p.repo.shas.at(-1) ?? "";
 	seed(p, [
 		regionThread("Long done", `new@${head}:20,10,30,20`, head, {
 			isResolved: true,
 		}),
 	]);
-	const s = await startCrb();
+	const { url } = await startCrb();
 	const held: Route[] = [];
 	let holding = true;
 	await page.route("**/files/*/blob?*", (route) => {
@@ -556,21 +560,94 @@ test("a link to a resolved thread opens its bubble however long the image takes 
 		else void route.continue();
 	});
 	await page.goto(
-		reviewPage(s.url, "files", `path=${PNG}&thread=T${p.number}-0`),
+		reviewPage(url, "files", `path=${PNG}&thread=T${p.number}-0`),
 	);
+	// The page's first load has its own wait, as in openFiles.
+	await expect(progress(page)).toBeVisible();
 	const section = fileSection(page, PNG);
 	// Not loaded: its card is in the list, and took the link.
 	await expect(inList(section, "Long done")).toBeVisible();
 	await expect(inList(section, "Long done")).toBeInViewport();
 	await expect.poll(() => held.length).toBeGreaterThanOrEqual(2);
+	return {
+		section,
+		load: async () => {
+			holding = false;
+			for (const route of held.splice(0)) void route.continue();
+			await expect(section.locator('[aria-busy="true"]')).toHaveCount(0);
+			await expect(bubbles(section, "Long done")).toHaveCount(1);
+			await expect(inList(section, "Long done")).toHaveCount(0);
+		},
+	};
+}
+
+/** The page's scroll once it has held still for ten frames. */
+const restedAt = (page: Page) =>
+	page.evaluate(async () => {
+		let at = scrollY;
+		for (let still = 0; still < 10; still++) {
+			await new Promise((r) => requestAnimationFrame(r));
+			if (scrollY !== at) still = -1;
+			at = scrollY;
+		}
+		return at;
+	});
+
+/** Room to scroll well past the file. */
+const roomBelow = (page: Page) =>
+	page.evaluate(() => {
+		document.body.style.paddingBottom = "4000px";
+	});
+
+test("a link to a resolved thread opens its bubble however long the image takes to load", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await installClock(page);
+	const p = await pr(changed);
+	const { section, load } = await linkBeforeImage(page, p, startCrb);
 	// Past what a card that moves at once is followed for (3 s).
 	await page.clock.fastForward(10_000);
-	holding = false;
-	for (const route of held.splice(0)) void route.continue();
-	await expect(section.locator('[aria-busy="true"]')).toHaveCount(0);
-	await expect(bubbles(section, "Long done")).toBeVisible();
+	await load();
 	await expect(bubbles(section, "Long done")).toBeInViewport({ ratio: 0.5 });
-	await expect(inList(section, "Long done")).toHaveCount(0);
+});
+
+test("the reviewer who wheels on after a link is left where they are when its image loads", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(changed);
+	const { load } = await linkBeforeImage(page, p, startCrb);
+	await roomBelow(page);
+	const landed = await restedAt(page);
+	await page.mouse.move(100, 300);
+	await page.mouse.wheel(0, 2000);
+	await expect
+		.poll(() => page.evaluate(() => scrollY))
+		.toBeGreaterThan(landed + 1000);
+	const at = await restedAt(page);
+	await load();
+	expect(await restedAt(page)).toBe(at);
+});
+
+test("a scroll with no input (a screen reader's) after a link counts as moving on too", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr(changed);
+	const { load } = await linkBeforeImage(page, p, startCrb);
+	await roomBelow(page);
+	const landed = await restedAt(page);
+	await page.evaluate(() =>
+		scrollTo({ top: scrollY + 2000, behavior: "instant" }),
+	);
+	const at = await restedAt(page);
+	expect(at).toBeGreaterThan(landed + 1000);
+	await load();
+	expect(await restedAt(page)).toBe(at);
 });
 
 test("a comment typed in Binary is on the whole file: back on the image, nothing is picked", async ({

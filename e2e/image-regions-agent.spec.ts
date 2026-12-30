@@ -1,3 +1,4 @@
+import { reviewThread, threadComment } from "../test/fake-gh/scenario";
 import { expect, test } from "./agent-ui";
 import { expectNoPageOverflow, fileSection, openFiles } from "./files-ui";
 import { GREEN, png, RED } from "./images";
@@ -122,4 +123,73 @@ test("asked on a box: the conversation is a bubble at it, closes to a badge and 
 	await expect(
 		section.getByTestId("agent-thread").filter({ hasText: "How many files?" }),
 	).toContainText("Two files.");
+});
+
+test("a question asked on a box while comments are hidden shows them again", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const p = await pr({
+		baseBinary: { [PNG]: png(200, 100, RED) },
+		files: [
+			{
+				message: "recolor",
+				files: {},
+				binary: { [PNG]: png(200, 100, GREEN) },
+			},
+		],
+	});
+	const head = p.repo.shas.at(-1) ?? "";
+	p.editScenario((sc) => {
+		const graph = sc.prs[p.number]?.graphql;
+		if (!graph) throw new Error("no PR in the scenario");
+		graph.reviewThreads = [
+			reviewThread({ path: PNG, line: null, subjectType: "FILE" }, [
+				threadComment({
+					login: "rev1",
+					text: "Before it",
+					body: `Before it\n\n<!-- crb:v1 id=a region=new@${head}:10,10,30,20 -->`,
+					commit: head,
+				}),
+			]),
+		];
+	});
+	const s = await agentCrb({
+		scenario: {
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [{ text: "It is green now." }],
+		},
+	});
+	await openFiles(page, s.url);
+	const section = fileSection(page, PNG);
+	await section.getByRole("button", { name: "Expand file" }).click();
+	const stage = section.getByTestId("image-stage");
+	await expect(stage).not.toHaveAttribute("aria-busy", "true");
+	const bubble = section.getByTestId("image-bubble");
+	await expect(bubble).toHaveCount(1);
+	await section.getByTestId("image-comment").click();
+	const box = await stage.boundingBox();
+	if (!box) throw new Error("no stage");
+	await page.mouse.move(box.x + 120, box.y + 40);
+	await page.mouse.down();
+	await page.mouse.move(box.x + 160, box.y + 80, { steps: 3 });
+	await page.mouse.up();
+	const toAgent = section.getByTestId("new-thread-agent");
+	await expect(toAgent).not.toHaveAttribute("aria-disabled", "true");
+	await toAgent.click();
+	const composer = section.getByTestId("agent-composer");
+	await composer
+		.getByRole("textbox", { name: "Ask your agent" })
+		.fill("What changed here?");
+	const hide = section.getByTestId("image-hide-comments");
+	await hide.click();
+	await expect(hide).toHaveAttribute("aria-pressed", "true");
+	await expect(bubble).toHaveCount(1);
+	await composer.getByTestId("agent-composer-ask").click();
+	await expect(hide).toHaveAttribute("aria-pressed", "false");
+	await expect(bubble.filter({ hasText: "Before it" })).toBeVisible();
+	await expect(bubble.getByTestId("agent-thread")).toContainText(
+		"It is green now.",
+	);
 });

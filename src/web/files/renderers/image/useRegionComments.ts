@@ -23,6 +23,7 @@ import { useResolveCollapse } from "../../resolveCollapse";
 import { stickyBottom } from "../../scrollAnchor";
 import type { CodeSpan } from "../../selectionActions";
 import {
+	REVIEWER_INPUT,
 	type ThreadFocus,
 	threadFocus,
 	useFocusAmong,
@@ -45,8 +46,28 @@ import {
  * waits for a box, or for its text (then it is on the whole file).
  */
 
-/** What the reviewer does that ends following a jump: theirs wins. */
-const INPUTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+/** A jump whose card is in the file's list while its image is on its way. */
+interface Landed {
+	focus: ThreadFocus;
+	/** The reviewer did something since. */
+	acted: () => boolean;
+	stop: () => void;
+}
+
+/** Watches for what the reviewer does, only until they do or `stop`. */
+function waitLanded(focus: ThreadFocus): Landed {
+	let acted = false;
+	const stop = () => {
+		for (const e of REVIEWER_INPUT) window.removeEventListener(e, act, true);
+	};
+	const act = () => {
+		acted = true;
+		stop();
+	};
+	for (const e of REVIEWER_INPUT)
+		window.addEventListener(e, act, { capture: true, passive: true });
+	return { focus, acted: () => acted, stop };
+}
 
 // The bubbles opened or closed by hand, by box key: for the page's life,
 // nothing stored. One not touched is open unless resolved.
@@ -216,7 +237,7 @@ export function useRegionComments(args: {
 	// file's list took the request. Once the image draws it, the card is
 	// gone, however long that took: the bubble opens, and is brought into
 	// view unless the reviewer did something since.
-	const landed = useRef<{ focus: ThreadFocus; acted: boolean } | null>(null);
+	const landed = useRef<Landed | null>(null);
 	useFocusAmong(
 		(id) =>
 			!drawn.has(id) &&
@@ -224,30 +245,27 @@ export function useRegionComments(args: {
 			(regionThreads.some((t) => t.id === id) ||
 				asked.some((a) => a.id === id)),
 		(focus) => {
-			landed.current = { focus, acted: false };
+			landed.current?.stop();
+			landed.current = waitLanded(focus);
 		},
 	);
-	useEffect(() => {
-		const act = () => {
-			if (landed.current) landed.current.acted = true;
-		};
-		for (const e of INPUTS)
-			window.addEventListener(e, act, { capture: true, passive: true });
-		return () => {
-			for (const e of INPUTS) window.removeEventListener(e, act, true);
-		};
-	}, []);
+	useEffect(() => () => landed.current?.stop(), []);
 	useEffect(() => {
 		const l = landed.current;
 		if (!l) return;
 		const key = [l.focus.id, agentKey(l.focus.id)].find((k) => drawn.has(k));
 		if (key === undefined) return;
 		landed.current = null;
-		// Asked for something else since, or went elsewhere; or the request
-		// came back by itself (threadFocus) and opens it above.
-		if (threadFocus.latest() !== l.focus.seq || threadFocus.get()) return;
+		l.stop();
+		// Asked for something else since, or went elsewhere.
+		if (threadFocus.latest() !== l.focus.seq) return;
+		const acted = l.acted() || threadFocus.left(l.focus.seq);
+		// Its card gone from the list, the request may be back (threadFocus,
+		// for a few seconds): the bubble's card would scroll to itself.
+		if (acted) threadFocus.cancel();
+		else if (threadFocus.get()) return;
 		openBubble(key, false);
-		if (!l.acted) threadFocus.request(l.focus);
+		if (!acted) threadFocus.request(l.focus);
 	});
 
 	// Resolve closes the bubble to its badge, as a line's thread to its

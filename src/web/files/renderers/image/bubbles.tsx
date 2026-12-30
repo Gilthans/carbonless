@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { RegionSide } from "../../../../shared/imageRegion";
 import { Tooltip } from "../../../Tooltip";
+import { useFloatClearCard } from "../../floatClear";
 import { boxLabel, type ImageRegions, type ShownBox } from "./regions";
 
 /**
@@ -311,9 +312,12 @@ function Bubble(props: {
 	onClose?: (() => void) | undefined;
 	children: ReactNode;
 }) {
+	// The phone's Files button makes way for its controls, as for any card's.
+	const floatCard = useFloatClearCard();
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a named group; a fieldset is for form controls.
 		<div
+			ref={floatCard}
 			role="group"
 			aria-label={props.label}
 			tabIndex={-1}
