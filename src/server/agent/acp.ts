@@ -156,13 +156,13 @@ const ANSI_OTHER = /\u001b(?:[()*+][0-9A-Za-z]|[@-Z\\^_])/g;
 
 /**
  * Default-ignorable characters the page draws as nothing (CAR-346):
- * soft hyphen, combining grapheme joiner, Arabic letter mark, Hangul
- * fillers, Khmer inherent vowels, Mongolian variation selectors and vowel
- * separator, variation selectors (and their supplement). sanitizeText
- * takes the others (zero-width, bidi, tags); prompts keep these.
+ * soft hyphen, combining grapheme joiner, Hangul fillers, Khmer inherent
+ * vowels, Mongolian variation selectors and vowel separator, variation
+ * selectors (and their supplement). sanitizeText takes the others
+ * (zero-width, bidi, tags); prompts keep these.
  */
 const IGNORABLE =
-	/\u00ad|\u034f|\u061c|\u115f|\u1160|\u17b4|\u17b5|[\u180b-\u180f]|\u3164|[\ufe00-\ufe0f]|\uffa0|[\u{e0100}-\u{e01ef}]/gu;
+	/\u00ad|\u034f|\u115f|\u1160|\u17b4|\u17b5|[\u180b-\u180f]|\u3164|[\ufe00-\ufe0f]|\uffa0|[\u{e0100}-\u{e01ef}]/gu;
 
 /**
  * An agent's text as plain text (CAR-143, CAR-346): escape sequences

@@ -127,7 +127,9 @@ describe("sources", () => {
 	});
 
 	it("would catch one", () => {
-		for (const cp of [0x200b, 0x202e, 0xfe0f, 0xe0041, 0x00a0, 0x2066]) {
+		for (const cp of [
+			0x061c, 0x200b, 0x202e, 0xfe0f, 0xe0041, 0x00a0, 0x2066,
+		]) {
 			expect(INVISIBLE.test(String.fromCodePoint(cp))).toBe(true);
 		}
 	});

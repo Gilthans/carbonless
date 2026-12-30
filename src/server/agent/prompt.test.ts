@@ -18,10 +18,12 @@ import {
 	headBaseNotice,
 	headBases,
 	isSafePath,
+	oneLine,
 	type PromptCodeEnvelope,
 	type PromptEnvelope,
 	type PromptReview,
 	sanitizeEnvelope,
+	sanitizeText,
 	sanitizeThirdParty,
 	takeSuggestion,
 	threadEnvelope,
@@ -458,6 +460,17 @@ describe("sanitizeThirdParty", () => {
 			),
 		).toBe("abcde");
 	});
+	// Every direction control: U+061C was let through once (CAR-582).
+	for (const cp of [
+		0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066,
+		0x2067, 0x2068, 0x2069,
+	]) {
+		it(`strips the direction control U+${cp.toString(16).padStart(4, "0")}`, () => {
+			expect(sanitizeText(`a${ch(cp)}b`)).toBe("ab");
+			expect(sanitizeThirdParty(`a${ch(cp)}b`)).toBe("ab");
+			expect(oneLine(`a${ch(cp)}b`, 80)).toBe("ab");
+		});
+	}
 	it("strips ANSI CSI sequences", () => {
 		expect(sanitizeThirdParty("a\u001b[31mred\u001b[0mb")).toBe("aredb");
 	});
