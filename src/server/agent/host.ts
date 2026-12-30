@@ -213,6 +213,10 @@ export class NotHandedError extends Error {
 	}
 }
 
+/** Whether human message `asked` already has the agent's answer in `t`. */
+const isAnswered = (t: Pick<AgentThread, "messages">, asked: string) =>
+	t.messages.some((m) => m.by === "ai" && m.replyTo === asked);
+
 /** A joined session's reply that can't be stored as asked (code invalid). */
 export class BadReplyError extends Error {}
 
@@ -700,13 +704,48 @@ export class AgentHost {
 		private readonly session?: SessionFacts,
 		opts: { now?: () => number; pageIdleMs?: number; idleTurnMs?: number } = {},
 	) {
-		this.#restored = join.restore().catch(() => {});
+		this.#restored = join
+			.restore()
+			.then(() => this.#checkRestored())
+			.catch(() => {});
 		this.#now = opts.now ?? Date.now;
 		this.#pageIdleMs = opts.pageIdleMs ?? PAGE_IDLE_MS;
 		this.#idleTurnMs = opts.idleTurnMs ?? AGENT_TURN_MS;
 		this.#pageSeenAt = this.#now();
 		join.onTurnEnd(() => this.#turnEnded());
 		this.#armPage();
+	}
+
+	/**
+	 * A restored hand-out checked against the threads (CAR-578): crb may
+	 * have stopped between storing its answer and clearing it, or the
+	 * thread closed. Unreadable threads: it is kept, for `next` to check.
+	 */
+	async #checkRestored(): Promise<void> {
+		const held = this.join.handedOut();
+		if (held) this.#dropOver(held, await this.store.read());
+	}
+
+	/**
+	 * Drops the invited session's hand-out when it is still `held` (as it
+	 * was before `threads` were read) and its question is over in them.
+	 */
+	#dropOver(
+		held: { thread: string; asked: string | undefined } | null,
+		threads: readonly AgentThreadFold[],
+	): void {
+		const handed = this.join.handedOut();
+		// A spawned agent's ends with its turn (the runner).
+		if (!handed || this.join.isSpawned()) return;
+		if (held?.thread !== handed.thread || held.asked !== handed.asked) return;
+		const t = threads.find((x) => x.id === handed.thread);
+		if (
+			!t ||
+			!isAgentQuestion(t) ||
+			(handed.asked !== undefined && isAnswered(t, handed.asked))
+		) {
+			this.join.release(handed.thread);
+		}
 	}
 
 	readonly #now: () => number;
@@ -1612,7 +1651,10 @@ export class AgentHost {
 		// It says it's ready: no skills list by now reads as none.
 		this.join.nexted();
 		const { facts, viewer } = this.#facts();
+		const before = this.join.handedOut();
 		const threads = await this.#joined(await this.store.read());
+		// Answered or closed since it was handed out: the next one's turn.
+		if (this.join.check(secret)) this.#dropOver(before, threads);
 		const handed = this.join.handedOut();
 		const skipped = this.#skipped();
 		const thread =
@@ -1776,6 +1818,11 @@ export class AgentHost {
 			throw new BadReplyError(
 				`replyTo ${r.replyTo} isn't a reviewer's message in thread ${r.thread}: pass the replyTo next gave`,
 			);
+		}
+		// Sent again (its connection dropped as crb stopped): it's in already.
+		if (isAnswered(thread, r.replyTo)) {
+			if (live) this.#dropOver(handed, [thread]);
+			throw new NotHandedError(r.thread);
 		}
 		// Checked again after the read: a leave meanwhile stores nothing.
 		let agent: AgentMessage["agent"];

@@ -5186,6 +5186,101 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).state).toBe("busy");
 		});
 
+		it("answered, but crb stopped before clearing it: nothing held after the restart; `next` gives the next question, and the reply sent again lands once (CAR-578)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			// The reply is stored; the review closes before it goes on.
+			const real = store.message.bind(store);
+			const stored = Promise.withResolvers<void>();
+			const go = Promise.withResolvers<void>();
+			vi.spyOn(store, "message").mockImplementationOnce(async (...a) => {
+				const r = await real(...a);
+				stored.resolve();
+				await go.promise;
+				return r;
+			});
+			const answer = {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Answer.",
+			};
+			const reply = host.sessionReply(token, answer);
+			await stored.promise;
+			await host.close();
+			go.resolve();
+			await reply;
+			host = make();
+			await host.status();
+			const lease = host.join.watcher(token);
+			const s = await host.status();
+			expect(s.state).toBe("ready");
+			expect(s.answering).toBeUndefined();
+			lease?.close();
+			const y = await host.open({ clientId: "c2", text: "Two?", span });
+			expect((await host.sessionNext(token))?.thread).toBe(y.id);
+			await expect(host.sessionReply(token, answer)).rejects.toThrow(
+				NotHandedError,
+			);
+			const threads = await store.read();
+			expect(threads.find((t) => t.id === x.id)?.messages).toHaveLength(2);
+		});
+
+		it("a reply sent again while its thread is still held (the threads unreadable at the restart) lands once, and ends the hold (CAR-578)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			const asked = q?.replyTo as string;
+			await host.close();
+			await store.message(x.id, {
+				by: "ai",
+				text: "Answer.",
+				agent: { name: WHO.name, version: "" },
+				stop: "end_turn",
+				activity: [],
+				replyTo: asked,
+			});
+			vi.spyOn(store, "read").mockRejectedValueOnce(new Error("git: busy"));
+			host = make();
+			expect(await host.sessionAllowed(token)).toBe(true);
+			expect(host.join.handedOut()?.thread).toBe(x.id);
+			await expect(
+				host.sessionReply(token, {
+					thread: x.id,
+					replyTo: asked,
+					text: "Answer.",
+				}),
+			).rejects.toThrow(NotHandedError);
+			expect((await store.read())[0]?.messages).toHaveLength(2);
+			expect(host.join.handedOut()).toBeNull();
+		});
+
+		it("resolved while held: `next` finds nothing and the hold ends (CAR-578)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			await host.setResolved(x.id, true);
+			expect(await host.sessionNext(token)).toBeNull();
+			host.join.watcher(token);
+			const s = await host.status();
+			expect(s.state).toBe("ready");
+			expect(s.answering).toBeUndefined();
+		});
+
+		it("resolved while held, then a restart: nothing held (CAR-578)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			await host.sessionNext(token);
+			await host.setResolved(x.id, true);
+			await host.close();
+			host = make();
+			expect((await host.status()).state).toBe("reconnecting");
+			host.join.watcher(token);
+			const s = await host.status();
+			expect(s.state).toBe("ready");
+			expect(s.answering).toBeUndefined();
+		});
+
 		it("after a restart an invited session still holds its question: reconnecting until its next call, then answering, and splitting on a chapters call (CAR-578)", async () => {
 			const x = await host.open({ clientId: "c1", text: "Split it?", span });
 			const token = await approve();

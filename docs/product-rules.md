@@ -1900,7 +1900,8 @@ question would be on someone else's behalf, or about a past moment.
   crb hears from it, however long crb was down, and away only once its
   window from the restart ends; a question it held stays its own
   (`joined.json`), so its next call to crb shows it answering and its
-  reply lands (CAR-578). Away with nothing handed out, the review may
+  reply lands, unless it was answered or its thread closed meanwhile: then
+  nothing is held, and a reply sent again is refused (CAR-578). Away with nothing handed out, the review may
   close as idle; `joined.json` brings the join back on the next open. Only Detach
   (also the away view's Revoke & Invite Another Session), another
   approved session, or 7 days with no contact at all (`JOIN.idleMs`, kept

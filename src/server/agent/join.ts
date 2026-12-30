@@ -471,17 +471,25 @@ export class JoinBroker {
 		if (this.isSpawned()) this.leave(why);
 	}
 
-	/** The thread a hand-out ended on without a reply (cancelled, failed): it waits again. */
+	/**
+	 * The thread a hand-out ended on without a reply (cancelled, failed: it
+	 * waits again), or whose question is over (answered, closed). The wake
+	 * for it goes too. Restored and not heard from yet, the session's
+	 * window goes on (from its last contact or crb's start), as if it had
+	 * held nothing; else it starts again.
+	 */
 	release(thread: string): void {
 		if (this.#handed?.thread !== thread) return;
+		const restored = this.#unconfirmed;
 		this.#handed = null;
-		this.#unconfirmed &&= this.#woken;
+		this.#woken = false;
+		this.#unconfirmed = false;
 		const j = this.#joined;
 		// No contact of the session's: its last one stays.
 		if (j && !j.spawned && !this.#closed) {
 			this.#save(j, this.#seen ?? j.since);
 		}
-		this.#arm();
+		if (!restored) this.#arm();
 	}
 
 	/**

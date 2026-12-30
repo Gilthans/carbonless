@@ -54,8 +54,9 @@ export const fixture: PrOptions = {
 export interface AgentCrb {
 	/** The review's URL (`crb <pr>`'s). */
 	url: string;
-	served: Served;
-	/** Stops this serve (pages first go blank, so nothing polls it). */
+	/** The serve running now (`start`'s, after a restart). */
+	readonly served: Served;
+	/** Stops it (pages first go blank, so nothing polls it). */
 	stop: () => Promise<void>;
 	/** Starts it again, stopped, on the same port and dirs: `url` still works. */
 	start: () => Promise<void>;
@@ -172,7 +173,7 @@ export const test = base.extend<{
 				env.PATH = `${FAKE_ACP_BIN}${delimiter}${env.PATH ?? ""}`;
 				env.CRB_FAKE_ACP = scenario;
 				env.CRB_FAKE_ACP_LOG = acpLogPath;
-				const served = await base.step(
+				let served = await base.step(
 					"setup: crb serve",
 					() => startServe(workdir, [], env),
 					{ box: true },
@@ -199,7 +200,9 @@ export const test = base.extend<{
 				}
 				return {
 					url,
-					served,
+					get served() {
+						return served;
+					},
 					stop: async () => {
 						await Promise.all(
 							context.pages().map((p) => p.goto("about:blank").catch(() => {})),
@@ -208,7 +211,8 @@ export const test = base.extend<{
 					},
 					start: async () => {
 						const { port } = new URL(url);
-						servers.push(await startServe(workdir, ["--port", port], env));
+						served = await startServe(workdir, ["--port", port], env);
+						servers.push(served);
 					},
 				};
 			}),
@@ -334,9 +338,10 @@ export const reviewDrawer = (page: Page) =>
  */
 export async function openAgentModal(page: Page): Promise<void> {
 	const c = chip(page);
-	// The first status read in: the chip opens the drawer (aria-expanded is
-	// absent until then; aria-busy also says a session is reconnecting).
-	await expect(c).toHaveAttribute("aria-expanded", /true|false/);
+	// The first status read in: data-state is absent until then. Not
+	// aria-expanded (there with the drawer already open, status or not), nor
+	// aria-busy (a session reconnecting has it too).
+	await expect(c).toHaveAttribute("data-state", /./);
 	// Open: its view is set in the same render as the drawer's (never one before the other).
 	const modal = page.locator('[data-testid="agent-setup"][data-view]');
 	const statusButton = reviewDrawer(page).getByRole("button", {

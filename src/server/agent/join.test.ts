@@ -904,6 +904,46 @@ describe("JoinBroker: restart", () => {
 		expect(c.view().presence).toBe("away");
 	});
 
+	it.each([
+		["a number", 7],
+		["a string", "t1"],
+		["null", null],
+		["a list", ["t1"]],
+		["no thread", { asked: "m1" }],
+		["a thread that isn't a string", { thread: 7, asked: "m1" }],
+	])(
+		"restore() with a damaged hand-out, %s: the join lives, nothing held (CAR-578)",
+		async (_what, handed) => {
+			const old = make();
+			const token = await joined(old);
+			old.close();
+			const path = join(dir, "joined.json");
+			const file = JSON.parse(readFileSync(path, "utf8"));
+			writeFileSync(path, JSON.stringify({ ...file, handed }));
+			const b = make();
+			await b.restore();
+			expect(b.check(token)).toBe(true);
+			expect(b.handedOut()).toBeNull();
+			expect(b.view().presence).toBe("reconnecting");
+		},
+	);
+
+	it("restore() then the hand-out released (its question is over): the window of a session holding nothing, from crb's start (CAR-578)", async () => {
+		let t = Date.parse("2026-12-01T10:00:00.000Z");
+		const old = make({ now: () => t });
+		await joined(old);
+		old.handOut("t1", "m1");
+		old.close();
+		const startedAt = t;
+		t += JOIN.graceMs - 1;
+		const b = make({ now: () => t, startedAt });
+		await b.restore();
+		b.release("t1");
+		expect(b.view().presence).toBe("reconnecting");
+		t += 1;
+		expect(b.view().presence).toBe("away");
+	});
+
 	it("a hand-out released without a reply isn't restored (CAR-578)", async () => {
 		const old = make();
 		await joined(old);

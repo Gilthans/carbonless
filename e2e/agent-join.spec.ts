@@ -576,6 +576,13 @@ test("crb restarts while the session answers: the chip is reconnecting until the
 	expect(replied.ok).toBe(true);
 	// Answered, and no watch run again: away, as without a restart.
 	await expect(chip(page)).toHaveAttribute("data-state", "away");
+	// Another restart: nothing held, so its watcher finds it listening.
+	await s.stop();
+	await s.start();
+	await page.goto(s.url);
+	await expect(chip(page)).toHaveAttribute("data-state", "away", REOPENED);
+	startWatcher(approved.watch, approved.token);
+	await expect(chip(page)).toHaveAttribute("data-state", "ready");
 });
 
 test("crb is down longer than the grace window: the chip is reconnecting, not away, until the session's watcher is back (CAR-578)", async ({
