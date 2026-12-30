@@ -104,7 +104,7 @@ describe("GitHub user-attachments assets (CAR-623)", () => {
 		expect(assetImageType(png)).toBe("image/png");
 		for (const svg of [
 			"<svg xmlns='http://www.w3.org/2000/svg'/>",
-			'﻿<?xml version="1.0"?>\n<!-- a --> <!-- <b> -->\n<!DOCTYPE svg>\n<svg>',
+			'\uFEFF<?xml version="1.0"?>\n<!-- a --> <!-- <b> -->\n<!DOCTYPE svg>\n<svg>',
 		]) {
 			expect(assetImageType(bytes(svg)), svg).toBe("image/svg+xml");
 		}

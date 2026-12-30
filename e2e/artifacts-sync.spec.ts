@@ -326,7 +326,7 @@ test("a screenshot syncs: the confirm says an upload can't be deleted, the spinn
 		expect(await tapHeight(yes)).toBeGreaterThanOrEqual(40);
 	}
 	// Nothing leaves before the yes: an upload can't be undone.
-	expect(p.ghLog()).not.toMatch(/uploads\.github\.com/);
+	expect(p.ghLog()).not.toMatch(/^api https:\/\/uploads\.github\.com\//m);
 	await confirm.getByTestId("artifact-sync-yes").click();
 	await expectLoadingThen({
 		loading: toggle.and(

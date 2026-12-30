@@ -129,6 +129,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			.split("\n")
 			.filter((l) => what.test(l));
 	const puts = () => calls(/ -X PUT /);
+	const uploadCalls = () => calls(/^api https:\/\/uploads\.github\.com\//);
 	const downloads = () => calls(/^api https:\/\/github\.com\/user-attachments/);
 
 	const get = (path: string, headers: Record<string, string> = {}) =>
@@ -216,7 +217,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			]);
 			expect((await (await storeOf()).links()).assets.get(v.blob)).toBe(nth(1));
 			// The temp file of the upload is named by us, never by the artifact.
-			expect(calls(/uploads\.github\.com/)[0]).toMatch(
+			expect(uploadCalls()[0]).toMatch(
 				/--input \S*crb-upload-[^/\s]+[/\\]image$/,
 			);
 			// A check finds GitHub has it: nothing uploaded or written again.
@@ -381,7 +382,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			});
 			await refresh();
 			await settled();
-			expect(calls(/uploads\.github\.com/)).toHaveLength(1);
+			expect(uploadCalls()).toHaveLength(1);
 			expect(puts()).toEqual([]);
 		});
 
@@ -403,7 +404,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			});
 			await refresh();
 			await settled();
-			expect(calls(/uploads\.github\.com/)).toHaveLength(1);
+			expect(uploadCalls()).toHaveLength(1);
 			expect(puts()).toEqual([]);
 		});
 
@@ -430,7 +431,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			// A check before then leaves it to the retry that is waiting.
 			await push.check();
 			await push.idle();
-			expect(calls(/uploads\.github\.com/)).toHaveLength(2);
+			expect(uploadCalls()).toHaveLength(2);
 			await fire();
 			expect(push.stateOf("shot.png")).toEqual({ state: "ok" });
 			expect(uploads()).toHaveLength(1);
@@ -449,7 +450,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				state: "failed",
 				reason: "gh is signed in as another account",
 			});
-			expect(calls(/uploads\.github\.com/)).toEqual([]);
+			expect(uploadCalls()).toEqual([]);
 			expect(puts()).toEqual([]);
 		});
 
@@ -459,10 +460,9 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				s.hold = [...(s.hold ?? []), "asset-upload"];
 			});
 			await toggle("shot.png", true);
-			await vi.waitFor(
-				() => expect(calls(/uploads\.github\.com/)).toHaveLength(1),
-				{ timeout: 10_000 },
-			);
+			await vi.waitFor(() => expect(uploadCalls()).toHaveLength(1), {
+				timeout: 10_000,
+			});
 			await toggle("shot.png", false);
 			release(scenarioPath(), "asset-upload");
 			await settled();
@@ -483,7 +483,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				state: "failed",
 				reason: "The file isn't the image its name says",
 			});
-			expect(calls(/uploads\.github\.com/)).toEqual([]);
+			expect(uploadCalls()).toEqual([]);
 			expect(puts()).toEqual([]);
 		});
 
@@ -499,7 +499,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				on: true,
 			});
 			expect(res.statusCode).toBe(400);
-			expect(calls(/uploads\.github\.com/)).toEqual([]);
+			expect(uploadCalls()).toEqual([]);
 		});
 
 		it("a Markdown artifact that links local files is sent as it is: nothing is uploaded", async () => {
@@ -513,7 +513,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			await toggle("notes.md", true);
 			await settled();
 			expect(bodies("notes.md")).toEqual(["![x](shot.png)\n"]);
-			expect(calls(/uploads\.github\.com/)).toEqual([]);
+			expect(uploadCalls()).toEqual([]);
 		});
 	});
 
