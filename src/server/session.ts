@@ -3062,6 +3062,8 @@ export class Session {
 				signal: this.#stop.signal,
 				review: this.reviewId,
 				reread: () => this.#rereadMeta(),
+				// Started on a head this review had, before GitHub's last answer.
+				known: this.#patchsets.some((p) => p.head === oid),
 				...(asOf ? { asOf } : {}),
 			})
 				.then((base) => {

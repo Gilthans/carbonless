@@ -1236,6 +1236,7 @@ export async function fetchPr(
 				signal,
 				review,
 				reread: options.reread ?? (() => fetchPrMeta(meta, { signal })),
+				headInBase: "branch",
 			})),
 		};
 	}
@@ -1403,6 +1404,14 @@ interface HeadBaseOptions {
 }
 
 /**
+ * What an open PR whose head the base branch already holds is compared
+ * with: the "branch" (no changes, as GitHub shows it: an open, a Refresh, a
+ * head check), or "github"'s `baseRefOid` (a head opened by its commit: the
+ * PR may have just been merged, GitHub not saying so yet).
+ */
+type HeadInBase = "branch" | "github";
+
+/**
  * Brings `head` into the clone, and the PR's base branch to a tip no older
  * than it (baseCovers). Nothing runs when both are so already. Else the
  * PR's refs are fetched (fetchPrRefs: joining the one under way, once more
@@ -1441,7 +1450,7 @@ async function needCommit(
 	oid: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	if (await ensureCommit(path, oid, signal)) return;
+	if (await haveCommit(path, oid, signal)) return;
 	if (signal?.aborted) throw new GitError("git was stopped");
 	throw new MissingCommitError(oid);
 }
@@ -1464,9 +1473,9 @@ async function openMergeBase(
 	path: string,
 	meta: PrMeta,
 	head: string,
-	options: HeadBaseOptions & { asked: number },
+	options: HeadBaseOptions & { asked: number; headInBase: HeadInBase },
 ): Promise<{ baseTip: string; mergeBase: string }> {
-	const { signal, reread } = options;
+	const { signal, reread, headInBase } = options;
 	let now = meta;
 	let asked = options.asked;
 	let refetched = false;
@@ -1474,7 +1483,7 @@ async function openMergeBase(
 		await coverHead(path, now, head, asked, options);
 		const baseTip = await refTip(path, `refs/remotes/origin/${now.baseBranch}`);
 		const known = now.baseOid;
-		if (known && known !== baseTip) await ensureCommit(path, known, signal);
+		if (known && known !== baseTip) await haveCommit(path, known, signal);
 		const [mergeBase, before] = await Promise.all([
 			mergeBaseOf(path, baseTip, head, signal),
 			known && known !== baseTip
@@ -1484,10 +1493,11 @@ async function openMergeBase(
 		if (signal?.aborted) throw new GitError("git was stopped");
 		const done = () => {
 			if (!mergeBase) throw new NoSharedHistoryError(head, now.baseBranch);
-			settle(path, now, head, mergeBase, {
-				ref: true,
-				whileOpen: known !== baseTip && mergeBase !== before,
-			});
+			const whileOpen = known !== baseTip && mergeBase !== before;
+			// Not kept: a head opened by its commit isn't answered with it.
+			if (!whileOpen || mergeBase !== head) {
+				settle(path, now, head, mergeBase, { ref: true, whileOpen });
+			}
 			return { baseTip, mergeBase };
 		};
 		if (mergeBase !== null && mergeBase === before) return done();
@@ -1505,13 +1515,16 @@ async function openMergeBase(
 		await checkBranch(path, now.baseBranch);
 		if (now.baseBranch === branch) {
 			const named = now.baseOid;
-			if (named) await ensureCommit(path, named, signal);
+			if (named) await haveCommit(path, named, signal);
 			if (
 				refetched ||
 				!named ||
 				named === baseTip ||
 				!(await holds(path, named, baseTip, signal))
 			) {
+				if (headInBase === "github" && mergeBase === head && named) {
+					return frozenMergeBase(path, now, head, signal);
+				}
 				return done();
 			}
 			// The base GitHub names has moved on from the ref: fetched once.
@@ -1528,6 +1541,14 @@ async function openMergeBase(
 	}
 }
 
+/** ensureCommit, without a process when the clone has it (hasCommit). */
+const haveCommit = async (
+	path: string,
+	oid: string,
+	signal?: AbortSignal,
+): Promise<boolean> =>
+	(await hasCommit(path, oid, signal)) || ensureCommit(path, oid, signal);
+
 /** Throws unless `base` can be a branch's name: it goes into a refspec. */
 async function checkBranch(path: string, base: string): Promise<void> {
 	if (base.includes(":") || !(await refFormatOk(path, base))) {
@@ -1536,9 +1557,10 @@ async function checkBranch(path: string, base: string): Promise<void> {
 }
 
 /**
- * The merge base of `head` and GitHub's base of a merged or closed PR
- * (`baseRefOid`: the branch as of its last push, kept since), which an
- * earlier head's base is part of too. Never the branch itself: it may hold
+ * The merge base of `head` and GitHub's base (`baseRefOid`: the branch as
+ * of the PR's last push) of a PR that is merged or closed, or whose head
+ * the branch holds already (HeadInBase). An earlier head's base is part of
+ * it too. Never the branch itself: it may hold
  * the PR. Rejects when GitHub's base can't be had.
  */
 async function frozenMergeBase(
@@ -1554,7 +1576,7 @@ async function frozenMergeBase(
 	if (signal?.aborted) throw new GitError("git was stopped");
 	if (!baseTip) {
 		throw new GhError(
-			`This PR is ${meta.state.toLowerCase()}, and the base it was compared with can't be fetched from GitHub`,
+			`This PR is ${meta.state === "OPEN" ? "in its base branch" : meta.state.toLowerCase()}, and the base it was compared with can't be fetched from GitHub`,
 		);
 	}
 	const mergeBase = await mergeBaseOf(path, baseTip, head, signal);
@@ -1568,7 +1590,10 @@ async function frozenMergeBase(
  * takes it: with the base branch while the PR is open (openMergeBase), with
  * GitHub's frozen base once it is merged or closed. `meta` is GitHub's last
  * answer, however old. A head compared before costs nothing until GitHub
- * names another base for it. Rejects, never answers from a base that may be
+ * names another base for it. A head `meta` can't have known of (one it
+ * doesn't name, isn't in the history of the head it names, and no patch set
+ * has: `known`) is asked about first, beside the fetch: the PR may be on
+ * another base branch by now. Rejects, never answers from a base that may be
  * older than the head or hold the PR (CAR-646).
  */
 export async function headMergeBase(
@@ -1578,6 +1603,8 @@ export async function headMergeBase(
 	options: HeadBaseOptions & {
 		/** As of this cutoff: the base branch as it stood then. */
 		asOf?: string;
+		/** crb had this head before it read `meta` (a patch set's). */
+		known?: boolean;
 	},
 ): Promise<string> {
 	const { signal, asOf } = options;
@@ -1586,6 +1613,7 @@ export async function headMergeBase(
 	await checkBranch(path, meta.baseBranch);
 	if (asOf) {
 		await needCommit(path, head, signal);
+		await refuseLater(path, meta, head, asOf, signal);
 		const ref = `refs/remotes/origin/${meta.baseBranch}`;
 		const tip = await baseTipAt(path, ref, asOf);
 		const base = await mergeBaseOf(path, tip, head, signal);
@@ -1602,16 +1630,52 @@ export async function headMergeBase(
 		return before.mergeBase;
 	}
 	let now = meta;
-	// A closed PR may be open again, this head pushed since.
-	if (now.state === "CLOSED" && head !== now.headOid) {
+	// Merged is for good: no later head, no other base.
+	if (
+		meta.state !== "MERGED" &&
+		!options.known &&
+		!(await holds(path, meta.headOid, head, signal))
+	) {
+		// Most likely the same branch: its fetch meanwhile. One that fails
+		// (a branch deleted once the PR left it) is run again below if it is
+		// still wanted, and fails there.
+		if (meta.state === "OPEN") {
+			coverHead(path, meta, head, asked, options).catch(() => {});
+		}
 		now = await options.reread();
 		await checkBranch(path, now.baseBranch);
 	}
 	const { mergeBase } =
 		now.state === "OPEN"
-			? await openMergeBase(path, now, head, { ...options, asked })
+			? await openMergeBase(path, now, head, {
+					...options,
+					asked,
+					headInBase: "github",
+				})
 			: await frozenMergeBase(path, now, head, signal);
 	return mergeBase;
+}
+
+/**
+ * Throws for a commit made after the cutoff of an as-of view: the base as
+ * of then may be older than it. By its commit date, as the view's own head
+ * is chosen (asOf.ts); that head and its history always pass.
+ */
+async function refuseLater(
+	path: string,
+	meta: PrMeta,
+	head: string,
+	asOf: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (await holds(path, meta.headOid, head, signal)) return;
+	const made = Number(
+		await runGit(path, ["show", "-s", "--format=%ct", head], { signal }),
+	);
+	if (made * 1000 <= Date.parse(asOf)) return;
+	throw new GhError(
+		`Commit ${head.slice(0, 7)} was made after ${asOf}, the date this review is shown as of`,
+	);
 }
 
 /**

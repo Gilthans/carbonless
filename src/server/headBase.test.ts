@@ -149,6 +149,7 @@ describe("a head opened by its commit is compared with a base no older than it (
 		"base.txt": "base\n",
 		"new.txt": "new\n",
 	};
+	const WITH_BASE_LESS = { "a.txt": aTxt(PR_LINES), "new.txt": "new\n" };
 	const updates: Record<
 		| "the base merged in"
 		| "the PR rebased onto it"
@@ -315,10 +316,11 @@ describe("a head opened by its commit is compared with a base no older than it (
 			answered = true;
 			return r;
 		});
-		await expect.poll(() => pendingPrAsks(clone())).toBe(1);
+		// Asked for beside GitHub's answer, and again once that is in.
+		await expect.poll(() => pendingPrAsks(clone())).toBe(2);
 		// A second reader (the head check) shares that fetch.
 		const check = s.checkHead();
-		await expect.poll(() => pendingPrAsks(clone())).toBe(2);
+		await expect.poll(() => pendingPrAsks(clone())).toBe(3);
 		expect(answered).toBe(false);
 		open();
 		expect((await seen).rows).toEqual(OWN);
@@ -345,7 +347,7 @@ describe("a head opened by its commit is compared with a base no older than it (
 		expect((await view(head)).rows).toEqual(OWN);
 	});
 
-	it("a head crb has with its base costs no fetch, and one git at most: a merge base not read yet", async () => {
+	it("a head crb has with its base costs no fetch and no question to GitHub; one viewed before, no git", async () => {
 		const first = pr.head();
 		await s.viewHead(first);
 		expect(calls.log).toEqual([]);
@@ -365,10 +367,14 @@ describe("a head opened by its commit is compared with a base no older than it (
 		);
 		await s.checkHead();
 		calls.log.length = 0;
+		const views = prViews();
 		for (const head of [last, first, middle]) await s.viewHead(head);
 		expect(fetches()).toEqual([]);
-		expect(calls.log.filter((a) => a[0] === "merge-base")).toHaveLength(1);
-		expect(calls.log.some((a) => a.includes("--is-ancestor"))).toBe(false);
+		// The one never viewed: whether GitHub's answer knew it, its merge base.
+		expect(
+			calls.log.filter((a) => a[0] === "merge-base").map((a) => a[1]),
+		).toEqual(["--is-ancestor", pr.mergeBase]);
+		expect(prViews()).toBe(views);
 	});
 
 	it("a commit a force-push dropped, its base moved: the base first, then the commit by OID", async () => {
@@ -585,15 +591,42 @@ describe("a head opened by its commit is compared with a base no older than it (
 			expect((await view(head)).rows).toEqual(OWN);
 		});
 
-		it("GitHub says merged only a moment after the branch holds it: right from then on", async () => {
+		it("GitHub says merged only a moment after the branch holds it: a head opened by its commit has its diff all along", async () => {
 			const head = more();
 			merge(head, landings["a merge commit"]);
 			answer(head, pr.mergeBase, "OPEN");
-			// Open with its head in the base: no change, as GitHub shows it.
-			expect((await view(head)).rows).toEqual([]);
-			answer(head, pr.mergeBase);
+			expect((await view(head)).rows).toEqual(ROWS);
+			// A head check and a Refresh compare with the branch, as an open does.
 			await s.checkHead();
 			expect((await view(head)).rows).toEqual(ROWS);
+			await s.refresh();
+			const v = (await view(head)).v;
+			expect(v.files.map((f) => f.path)).toEqual(["a.txt", "new.txt"]);
+			answer(head, pr.mergeBase);
+			await s.checkHead();
+			expect((await view(head)).v.revision).toBe(v.revision);
+		});
+
+		it("opened in that moment the review is empty, as GitHub shows it; a mark by its commit starts the one patch set, which later opens show", async () => {
+			const head = more();
+			merge(head, landings["a merge commit"]);
+			answer(head, pr.mergeBase, "OPEN");
+			await s.close();
+			forgetFetchHistory();
+			s = await Session.open(pr.arg, process.cwd());
+			expect(s.snapshot().files).toEqual([]);
+			const { v, rows } = await view(head);
+			expect(rows).toEqual(ROWS);
+			const key = v.files[0]?.clusters[0]?.key ?? "";
+			await s.setStates(v.revision, [{ key, state: "reviewed" }]);
+			answer(head, pr.mergeBase);
+			await s.checkHead();
+			await s.close();
+			s = await Session.open(pr.arg, process.cwd());
+			expect(
+				s.info().patchsets.map((p) => [p.number, p.head, p.mergeBase]),
+			).toEqual([[1, head, pr.mergeBase]]);
+			expect(s.snapshot().files).toHaveLength(2);
 		});
 
 		it("GitHub's base can't be had: an error, never the branch that holds the PR", async () => {
@@ -689,5 +722,176 @@ describe("a head opened by its commit is compared with a base no older than it (
 		calls.fail = null;
 		await s.viewHead(head);
 		expect(await asked()).toBe(base);
+	});
+
+	describe("a stack: the parent squashed, the child retargeted to main, rebased and pushed, the session not told", () => {
+		const PARENT = { 5: "line 5 parent" };
+		/** The child on its parent as crb knows it, then GitHub after the push. */
+		const stack = async (branch: "kept" | "deleted") => {
+			const parent = commit(
+				{ "a.txt": aTxt(PARENT) },
+				[pr.mergeBase],
+				"parent",
+			);
+			origin("update-ref", "refs/heads/parent", parent);
+			const on = (head: string, base: string, name: string) => {
+				origin("update-ref", "refs/pull/12/head", head);
+				pr.scenario({
+					prs: {
+						12: {
+							view: prView({
+								headRefOid: head,
+								baseRefName: name,
+								baseRefOid: base,
+							}),
+						},
+					},
+				});
+			};
+			const child = { "a.txt": aTxt(PARENT), "child.txt": "child\n" };
+			const first = commit(child, [parent], "child");
+			on(first, parent, "parent");
+			await s.checkHead();
+			await s.viewHead(first);
+			const main = commit(
+				{ "a.txt": aTxt({ ...PARENT, ...BASE_LINE }), "base.txt": "base\n" },
+				[pr.mergeBase],
+				"parent (squashed), and more",
+			);
+			pr.moveMain(main);
+			if (branch === "deleted") origin("update-ref", "-d", "refs/heads/parent");
+			// main's line 12 put back.
+			const head = commit(
+				{ ...child, "base.txt": "base\n" },
+				[main],
+				"rebased",
+			);
+			on(head, main, "main");
+			return { main, head };
+		};
+
+		it.each(["kept", "deleted"] as const)(
+			"the parent's branch %s: the child's own diff, the line it puts back included; one patch set, on main",
+			async (branch) => {
+				const { main, head } = await stack(branch);
+				const views = prViews();
+				const { v, rows } = await view(head);
+				expect(rows).toEqual([
+					"a.txt del line 12 from main",
+					"a.txt add line 12",
+					"child.txt add child",
+				]);
+				expect(prViews() - views).toBe(1);
+				await view(head);
+				expect(prViews() - views).toBe(1);
+				const key = v.files[0]?.clusters[0]?.key ?? "";
+				await s.setStates(v.revision, [{ key, state: "reviewed" }]);
+				await s.checkHead();
+				expect((await view(head)).v.revision).toBe(v.revision);
+				expect(
+					s.info().patchsets.map((p) => [p.head, p.mergeBase, p.baseBranch]),
+				).toEqual([[head, main, "main"]]);
+			},
+		);
+	});
+
+	it("a patch set's head opens by its commit without GitHub, though a force-push dropped it and crb restarted", async () => {
+		const first = s.snapshot();
+		const key = first.files[0]?.clusters[0]?.key ?? "";
+		await s.setStates(first.revision, [{ key, state: "reviewed" }]);
+		const { base, head } = await updates["the PR rebased onto it"]();
+		push(head, base);
+		await s.close();
+		forgetFetchHistory();
+		s = await Session.open(pr.arg, process.cwd());
+		const views = prViews();
+		calls.fail = "fatal: offline (test)";
+		expect((await view(first.head)).v.revision).toBe(first.revision);
+		expect(prViews()).toBe(views);
+	});
+
+	it("GitHub can't be asked: an error, no diff and no patch set; the next try works", async () => {
+		const { base, head } = await updates["the base merged in"]();
+		push(head, base);
+		pr.scenario({ loggedOut: true });
+		await expect(s.viewHead(head)).rejects.toThrow(/not logged in/);
+		expect(s.info().patchsets).toEqual([]);
+		pr.scenario({ loggedOut: false });
+		push(head, base);
+		expect((await view(head)).rows).toEqual(OWN);
+	});
+
+	it("an open whose base branch moved on runs one more git: a second merge base", async () => {
+		const processes = async () => {
+			await s.close();
+			forgetFetchHistory();
+			calls.log.length = 0;
+			s = await Session.open(pr.arg, process.cwd());
+			return calls.log
+				.map((a) => a.join(" "))
+				.filter((a) => /^(merge-base|cat-file|rev-list)\b/.test(a))
+				.map((a) => a.split(" ")[0]);
+		};
+		push(pr.head(), pr.mergeBase);
+		const still = await processes();
+		moveBase();
+		const moved = await processes();
+		expect(moved.filter((x) => x === "merge-base")).toHaveLength(2);
+		expect(moved).toHaveLength(still.length + 1);
+	});
+
+	describe("as of a date", () => {
+		/** `files` on `parents`, committed at `at`. */
+		const commitAt = (
+			at: string,
+			files: Record<string, string>,
+			parents: string[],
+		) => {
+			const raw = run(["cat-file", "commit", commit(files, parents, "x")]);
+			return run(
+				["hash-object", "-t", "commit", "-w", "--stdin"],
+				`${raw.replace(/^((?:author|committer) .*) \d+ (\+\d+)$/gm, `$1 ${Date.parse(at) / 1000} $2`)}\n`,
+			);
+		};
+
+		it("its own head by its commit is the view's own snapshot; a commit made later is refused", async () => {
+			const day = (d: number) => `2098-01-0${d}T00:00:00Z`;
+			const then = commitAt(day(1), WITH_BASE_LESS, [pr.mergeBase]);
+			const base = commitAt(
+				day(3),
+				{ "a.txt": aTxt(BASE_LINE), "base.txt": "base\n" },
+				[pr.mergeBase],
+			);
+			const now = commitAt(day(4), WITH_BASE, [then, base]);
+			pr.moveMain(base);
+			origin("update-ref", "refs/pull/12/head", now);
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({
+							headRefOid: now,
+							baseRefName: "main",
+							baseRefOid: base,
+						}),
+						graphql: {
+							commits: [
+								{ commit: { oid: then, committedDate: day(1) } },
+								{ commit: { oid: now, committedDate: day(4) } },
+							],
+							reviews: [],
+						},
+					},
+				},
+			});
+			await s.close();
+			s = await Session.open(pr.arg, process.cwd(), () => {}, {
+				asOf: day(2).replace("Z", ".000Z"),
+			});
+			expect(s.snapshot().head).toBe(then);
+			expect((await s.viewHead(then)).revision).toBe(s.snapshot().revision);
+			await expect(s.viewHead(now)).rejects.toThrow(
+				/was made after 2098-01-02.*, the date this review is shown as of/,
+			);
+		});
 	});
 });

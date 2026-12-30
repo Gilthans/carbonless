@@ -29,6 +29,12 @@ history.
   in some of the PR's commits); merged or closed, `baseRefOid`'s does. A
   head's merge base is kept, so a base moving on later changes nothing
   until GitHub names another `baseRefOid` for that head.
+  Both come from GitHub's last answer, which says nothing of a head made
+  after it: the PR may be on another base branch by now (a stack's child
+  once its parent landed). So GitHub is asked first, beside the fetch, for a
+  head opened by its commit, once per head, unless crb can tell the answer
+  is newer: it names the head, the head is in the history of the one it
+  names, or a patch set of the reviewer's is on it.
 - **Merged or closed** comes from GitHub's PR `state`, not from ancestry. A
   squash or rebase-and-merge leaves the PR head outside the base, so "head is
   reachable from the base" misses them.
@@ -48,13 +54,16 @@ history.
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
   - A running session with no patch set keeps its snapshot on refresh once the
     PR is merged or closed (a merge commit would otherwise empty it).
-  - As of a cutoff (`--as-of`) the PR counts as open.
+  - As of a cutoff (`--as-of`) the PR counts as open. A head opened by its
+    commit is compared with the base as of then; one made later is refused.
 - **An open PR whose head is already in the base** (its commits were pushed to
   the base directly, or GitHub hasn't marked it merged yet): carbonless opens
   it with the empty comparison, as GitHub shows it ("This PR changes no
   files"). It doesn't refuse, because GitHub still calls the PR open and the
   reviewer may want to see that. A refresh of an unstarted review moves to it
-  like to any new head.
+  like to any new head. A head opened by its commit (`?head=`) is compared
+  with `baseRefOid` instead, so a link to a PR merged a moment ago shows its
+  changes before GitHub says so (`HeadInBase`, `src/server/clone.ts`).
 - **Force-push.** A started review stays on its patch set; the pinned head is
   held by the review's refs, so gc never prunes it
   (`docs/review-data-storage.md`).

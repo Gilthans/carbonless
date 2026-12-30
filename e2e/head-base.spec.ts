@@ -159,17 +159,18 @@ test("a link to a head that merged a moved base in: loading while GitHub is aske
 	await expectLoadingThen({
 		loading: page.getByTestId("files-loading"),
 		empty: [progress(page), page.getByRole("alert")],
-		// GitHub's base for this head isn't known until its answer: the
-		// fetch alone shows nothing yet.
+		// GitHub's answer hasn't named this head: the fetch alone shows
+		// nothing yet.
 		release: async () => {
-			const asked = () =>
-				p
-					.ghLog()
-					.split("\n")
-					.filter((l) => /\bpr view\b/.test(l)).length;
-			const before = asked();
 			fetches.answer();
-			await expect.poll(asked).toBeGreaterThan(before);
+			await expect
+				.poll(() =>
+					git(s.cloneOf(p.ownerRepo), [
+						"rev-parse",
+						"refs/remotes/origin/main",
+					]),
+				)
+				.toBe(base);
 			await expect(page.getByTestId("files-loading")).toBeVisible();
 			await expect(a).toHaveCount(0);
 			release(p.scenarioPath, "prView");
@@ -215,6 +216,7 @@ test("a link to a head whose base can't be fetched: the error, no diff; a reload
 	const fetches = fetchesOf(s, p, info);
 	fetches.fail();
 	const { head } = pushBaseMergedIn(p);
+	release(p.scenarioPath, "prView");
 	expectConsoleError(/500 \(Internal Server Error\)/);
 	await page.goto(reviewPage(s.url, "files", `?head=${head}&from=branch`));
 	await expect(
@@ -223,7 +225,6 @@ test("a link to a head whose base can't be fetched: the error, no diff; a reload
 	await expect(progress(page)).toHaveCount(0);
 	await expect(fileSection(page, "a.txt")).toHaveCount(0);
 	fetches.answer();
-	release(p.scenarioPath, "prView");
 	await page.reload();
 	await expect(fileSection(page, "a.txt")).toBeVisible();
 	await expect(fileSection(page, "base.txt")).toHaveCount(0);
