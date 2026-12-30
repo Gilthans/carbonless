@@ -4,10 +4,15 @@ import {
 	type CarriedEntry,
 	type CrbEvent,
 	newEvent,
+	parseEventLines,
 	type SplitEntry,
 	type ThreadAnchorRef,
 } from "./events.js";
-import { foldLegacy as foldProgress, type StateEntry } from "./fold.js";
+import {
+	foldProgress as foldMarks,
+	foldLegacy as foldProgress,
+	type StateEntry,
+} from "./fold.js";
 
 const REV = "a".repeat(64);
 const OTHER_REV = "b".repeat(64);
@@ -1513,4 +1518,167 @@ describe("lines-carried (CAR-195)", () => {
 		]).statesByRevision;
 		expect(states.get(THIRD_REV)?.get(K3)).toBeUndefined();
 	});
+});
+
+describe("chapters events in the progress ref (CAR-536)", () => {
+	// A chapters event is no progress: forged into the progress ref with a
+	// real event's id, it must not take that event's place in the fold's
+	// dedupe, whatever it sorts before.
+	const ulid = (i: number) =>
+		`01jf00000000000000000${String(i).padStart(5, "0")}`;
+	const PS = REV;
+	const CH = ulid(900);
+	const raw = (i: number, ts: number, by = "human") => ({
+		v: 1,
+		id: ulid(i),
+		ts,
+		by,
+		actor: "dan",
+	});
+	const read = (list: object[]): CrbEvent[] =>
+		parseEventLines(`s\n\n${list.map((e) => JSON.stringify(e)).join("\n")}\n`);
+	/** One forged event of each chapters type, with `id` and `ts`. */
+	const forged = (id: string, ts: number): Record<string, object> => ({
+		"chapters-set": {
+			...raw(0, ts, "ai"),
+			id,
+			agent: { name: "claude", version: "1" },
+			type: "chapters-set",
+			patchset: PS,
+			overview: "",
+			flow: [],
+			chapters: [{ id: CH, title: "T", intro: "" }],
+			holds: [],
+		},
+		"chapter-text": {
+			...raw(0, ts),
+			id,
+			type: "chapter-text",
+			patchset: PS,
+			chapter: CH,
+			title: "x",
+		},
+		"chapters-arranged": {
+			...raw(0, ts),
+			id,
+			type: "chapters-arranged",
+			patchset: PS,
+			chapters: [{ id: CH }],
+		},
+		"rows-placed": {
+			...raw(0, ts),
+			id,
+			type: "rows-placed",
+			patchset: PS,
+			moves: [{ chapter: null, files: [{ path: "a.ts", new: [[1, 2]] }] }],
+		},
+		"chapters-carried": {
+			...raw(0, ts, "auto"),
+			id,
+			type: "chapters-carried",
+			patchset: PS,
+			from: OTHER_REV,
+			holds: [],
+		},
+	});
+	const startedRaw = (
+		i: number,
+		ts: number,
+		patchset: number,
+		revision: string,
+	) => ({
+		...raw(i, ts),
+		type: "patchset-started",
+		patchset,
+		revision,
+		mergeBase: "1".repeat(40),
+		head: String(patchset).repeat(40),
+		...(patchset > 1 ? { since: patchset - 1 } : {}),
+	});
+	const marks = (i: number, ts: number, state: string) => ({
+		...raw(i, ts),
+		type: "line-marks",
+		patchset: PS,
+		files: [{ path: "a.ts", marks: [{ state, new: [[1, 5]] }] }],
+	});
+	const clusterState = (i: number, ts: number, state: string) => ({
+		...raw(i, ts),
+		type: "cluster-state",
+		patchset: PS,
+		cluster: K1,
+		path: "a.ts",
+		state,
+	});
+	/** What the progress fold reads from a ref. */
+	const progress = (list: object[]) => {
+		const events = read(list);
+		const p = foldMarks(events);
+		const legacy = foldProgress(events);
+		return {
+			marks: p.marks,
+			patchset: p.patchset,
+			patchsets: p.patchsets,
+			states: legacy.statesByRevision,
+		};
+	};
+	const cases: { name: string; ref: object[]; shadowed: object }[] = [
+		(() => {
+			const reset = marks(3, 30, "unreviewed");
+			return {
+				name: "the latest line-marks (a reset)",
+				ref: [startedRaw(1, 10, 1, PS), marks(2, 20, "reviewed"), reset],
+				shadowed: reset,
+			};
+		})(),
+		(() => {
+			const reset = clusterState(13, 30, "unreviewed");
+			return {
+				name: "a cluster-state reset",
+				ref: [
+					startedRaw(11, 10, 1, PS),
+					clusterState(12, 20, "reviewed"),
+					reset,
+				],
+				shadowed: reset,
+			};
+		})(),
+		(() => {
+			const newest = startedRaw(22, 30, 2, OTHER_REV);
+			return {
+				name: "the newest patchset-started",
+				ref: [startedRaw(21, 10, 1, PS), newest],
+				shadowed: newest,
+			};
+		})(),
+		(() => {
+			const only = startedRaw(31, 30, 1, PS);
+			return {
+				name: "the only patchset-started",
+				ref: [only, marks(32, 40, "reviewed")],
+				shadowed: only,
+			};
+		})(),
+	];
+
+	for (const { name, ref, shadowed } of cases) {
+		it(`none of the five types takes the place of ${name}`, () => {
+			const { id, ts } = shadowed as { id: string; ts: number };
+			const expected = progress(ref);
+			for (const at of [ts - 25, ts]) {
+				for (const [type, e] of Object.entries(forged(id, at))) {
+					// It parses: the fold, not the parser, must keep it out.
+					expect(
+						read([e]).map((x) => x.type),
+						type,
+					).toEqual([type]);
+					for (const order of [
+						[...ref, e],
+						[e, ...ref],
+					]) {
+						expect(progress(order), `${type} at ${at}`).toEqual(expected);
+					}
+				}
+			}
+		});
+	}
 });

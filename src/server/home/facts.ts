@@ -54,10 +54,7 @@ export interface PrFacts {
 }
 
 export type ReviewState =
-	| "APPROVED"
-	| "CHANGES_REQUESTED"
-	| "COMMENTED"
-	| "DISMISSED";
+	"APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
 
 /**
  * What moves a PR's attention set (src/server/attention/fold.ts): a review

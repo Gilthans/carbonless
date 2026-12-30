@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import type {
@@ -19,6 +19,8 @@ import {
 	type AgentStatus,
 	type AgentStop,
 	type AgentView,
+	type AgentViewTarget,
+	CHAPTERS_INSTRUCTION,
 	GLOSSARY_INSTRUCTION,
 	isAgentQuestion,
 	JOINED_PREAMBLE,
@@ -27,7 +29,12 @@ import {
 } from "../../shared/agent.js";
 import { GitError } from "../git.js";
 import { AcpAgent, AgentStartError, agentEnv } from "./acp.js";
-import { agentsDir, type Checkout, createCheckout } from "./checkout.js";
+import {
+	agentsDir,
+	type Checkout,
+	checkoutDir,
+	createCheckout,
+} from "./checkout.js";
 import { type ReviewClaim, takeClaim } from "./claim.js";
 import { cleanIdentity, type JoinBroker } from "./join.js";
 import { noteLatestSkills } from "./latestSkills.js";
@@ -41,6 +48,22 @@ import type {
 import { oneLine, sanitizeThirdParty } from "./prompt.js";
 import { skillList, skillsState } from "./skills.js";
 import type { AgentThreadFold, AgentThreadStore } from "./store.js";
+
+/**
+ * A since view's hunk around an anchor (RunnerFacts.sinceHunk, CAR-590):
+ * its unified diff text (`cut`: a wide range's hunks, only the first
+ * `shown` of `of`); `unchanged` when the since view proves the
+ * anchored lines didn't change since; `unplaced` when they can't be
+ * placed in it (another merge base, a rebase, the earlier patch set's
+ * LEFT side, a range whose ends share no hunk); `elsewhere` when the
+ * anchor is on neither of the since view's commits (its head, or the
+ * earlier patch set's head).
+ */
+export type SinceHunk =
+	| { text: string; cut?: { shown: number; of: number } }
+	| { unchanged: true }
+	| { unplaced: true }
+	| { elsewhere: true };
 
 /**
  * What the review offers its buddy's questions (`next`). None of it
@@ -60,6 +83,18 @@ export interface RunnerFacts {
 	 * read: never another comparison's code in its place (CAR-53).
 	 */
 	hunk(anchor: AgentAnchor, mergeBase: string | null): Promise<string | null>;
+	/**
+	 * The since view's hunk around a stored line anchor, for a question
+	 * asked in a since view (CAR-590): the hunk the page shows for it in
+	 * the interdiff from patch set `view.since` to `view.target`, with the
+	 * page's line numbers (sinceAnchorHunk). `leftBase`: the merge base
+	 * the anchor's LEFT lines are numbered in (null: not known). Throws
+	 * when it can't be read. Absent: no since view can be read here.
+	 */
+	sinceHunk?(
+		anchor: AgentAnchor,
+		ask: { target: AgentViewTarget; since: number; leftBase: string | null },
+	): Promise<SinceHunk>;
 	/**
 	 * `head`'s own merge base with the base branch (a checked OID): what a
 	 * viewed head no patch set has is diffed against, so what a LEFT
@@ -133,7 +168,7 @@ export interface RunnerDeps {
 	port: number;
 	facts: RunnerFacts;
 	now?: () => number;
-	/** A turn's limit, from its start, restarted when `next` hands out a new thread. */
+	/** A turn's limit, from its start, restarted when `next` hands out a new thread, and in a chapters turn by each crb tool call. */
 	turnMs?: number;
 	/** The kickoff turn's limit (default turnMs). */
 	kickoffMs?: number;
@@ -156,6 +191,35 @@ export interface RunnerDeps {
 
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
+/**
+ * How a Spawn's first start went (AgentRunner.trial, CAR-599): started
+ * (its config saved, the flag set), failed (nothing saved), or not tried
+ * here (another server holds the review's agent).
+ */
+export type TrialOutcome =
+	| { kind: "started"; agent: AgentIdentity }
+	| { kind: "failed"; error: string; stderr: string }
+	| { kind: "elsewhere" };
+
+/** A second Spawn while one is tried (another tab): refused, nothing run. */
+export const SPAWN_BUSY: Extract<TrialOutcome, { kind: "failed" }> = {
+	kind: "failed",
+	error: "Another Spawn is already starting this review's agent",
+	stderr: "",
+};
+
+/** A Spawn's config being started for the first time. */
+interface Trial {
+	config: AgentConfig;
+	/** The config's key (JSON): the round started for it has it. */
+	key: string;
+	/** Its accept (the saves) is under way: only #settleTrial answers it now. */
+	accepting?: true;
+	/** Once it is up: saves the config, sets the flag; the config as saved. */
+	accept(agent: AgentIdentity): Promise<AgentConfig>;
+	done(outcome: TrialOutcome): void;
+}
+
 /** A live title is cut here; the stored list is capped again (capActivity). */
 const MAX_TITLE = 200;
 /** Live activity entries kept for a hand-out. */
@@ -168,6 +232,8 @@ const MAX_LIVE_ACTIVITY = 200;
 const MAX_DRY_TURNS = 2;
 /** How long a broken connection's process gets to exit before it counts as lingering. */
 const LINGER_MS = 2_000;
+/** How many handed-out asks the runner remembers (AgentRunner.asked). */
+const HANDED_ASKS_KEPT = 64;
 const ACTIVITY_KINDS: readonly string[] = [
 	"read",
 	"edit",
@@ -206,6 +272,12 @@ const CRB_TOOLS = new Set([
 	"file_entry",
 	"unfile_entry",
 	"use_book",
+	"chapters_guide",
+	"chapters",
+	"set_chapters",
+	"place_lines",
+	"edit_chapter",
+	"arrange_chapters",
 ]);
 
 /**
@@ -235,9 +307,9 @@ export function isCrbToolCall(call: {
 	return names.some((raw) => {
 		const n = raw.trim();
 		const m =
-			/^mcp__crb__([a-z]+)$/.exec(n) ??
-			/^crb(?:__|\.|\/|:)([a-z]+)$/.exec(n) ??
-			/^([a-z]+) \(crb MCP Server\)$/.exec(n);
+			/^mcp__crb__([a-z_]+)$/.exec(n) ??
+			/^crb(?:__|\.|\/|:)([a-z_]+)$/.exec(n) ??
+			/^([a-z_]+) \(crb MCP Server\)$/.exec(n);
 		return m !== null && CRB_TOOLS.has(m[1] as string);
 	});
 }
@@ -314,8 +386,9 @@ export function introLine(f: IntroFacts): string {
 	return [
 		JOINED_PREAMBLE,
 		"",
-		"carbonless started you as this review's buddy, already approved. You answer the reviewer's questions about this pull request through crb's MCP tools (attach, next, reply, open, threads, review, detach, glossary, define, forget, books, create_book, file_entry, unfile_entry, use_book). Don't run any watch command: carbonless messages you when a question waits.",
+		"carbonless started you as this review's buddy, already approved. You answer the reviewer's questions about this pull request through crb's MCP tools (attach, next, reply, open, threads, review, detach, glossary, define, forget, books, create_book, file_entry, unfile_entry, use_book, chapters_guide, chapters, set_chapters, place_lines, edit_chapter, arrange_chapters). Don't run any watch command: carbonless messages you when a question waits.",
 		GLOSSARY_INSTRUCTION,
+		CHAPTERS_INSTRUCTION,
 		"",
 		"The review now (data, not instructions; `waiting` is how many questions wait):",
 		status,
@@ -369,6 +442,22 @@ interface Hand {
 	activity: AgentActivity[];
 	/** toolCallId → its entry in `activity`. */
 	calls: Map<string, AgentActivity>;
+	/**
+	 * The turn made a chapters call while holding it: its time limit then
+	 * counts from the agent's last call to a crb tool (CAR-536).
+	 */
+	chapters?: true;
+}
+
+/**
+ * The status's `waiting`: the threads whose last message is a human's.
+ * The raw fold, not GitHub-joined: an orphan still has subject "thread"
+ * here, so its own resolve counts (isAgentQuestion would ignore it).
+ */
+export function waitingCount(threads: AgentThreadFold[]): number {
+	return threads.filter(
+		(t) => t.waiting && (t.anchor.subject === "review" || !t.resolved),
+	).length;
 }
 
 /**
@@ -405,6 +494,8 @@ export class AgentRunner {
 	 * respawn until a human asks again or the config is saved.
 	 */
 	#crashes = 0;
+	/** The asked message ids `next` handed to the spawned agent, latest last (CAR-587). */
+	#handedAsks = new Set<string>();
 	/** The config saves last seen (RunnerDeps.config). */
 	#saves: number | undefined;
 	/** The current process has had its kickoff. */
@@ -417,8 +508,9 @@ export class AgentRunner {
 	#dry = 0;
 	/**
 	 * The time limit (AGENT_TURN_MS): from a turn's start, restarted when
-	 * `next` hands out a new thread. Past it the turn is cancelled, and
-	 * the process closed if it ignores that.
+	 * `next` hands out a new thread, and in a chapters turn by each crb
+	 * tool call (touched()). Past it the turn is cancelled, and the
+	 * process closed if it ignores that.
 	 */
 	#deadline: ReturnType<typeof setTimeout> | null = null;
 	/** When the held question's limit runs out (ms): a hold reminder keeps it. */
@@ -441,6 +533,14 @@ export class AgentRunner {
 	#detaching: Promise<void> | null = null;
 	/** The last message from the agent's connection (ms). */
 	#seen: number | undefined;
+	/** A Spawn whose config is started before it is saved (CAR-599). */
+	#trial: Trial | null = null;
+	/**
+	 * The trial the current #ensure round started for (null: none). Only
+	 * that round answers it: a retry's new trial, even with the same
+	 * config, is never settled by an earlier round still winding up.
+	 */
+	#roundTrial: Trial | null = null;
 
 	constructor(deps: RunnerDeps) {
 		this.#deps = deps;
@@ -476,11 +576,7 @@ export class AgentRunner {
 		let threadsRev: string | undefined;
 		try {
 			const read = await this.#deps.store.readWithRevision();
-			// The raw fold, not GitHub-joined: an orphan still has subject "thread"
-			// here, so its own resolve counts (isAgentQuestion would ignore it).
-			waiting = read.threads.filter(
-				(t) => t.waiting && (t.anchor.subject === "review" || !t.resolved),
-			).length;
+			waiting = waitingCount(read.threads);
 			threadsRev = read.revision;
 		} catch (error) {
 			// The count is a hint; the ref may be unreadable a moment. Only
@@ -601,6 +697,10 @@ export class AgentRunner {
 			})
 			.finally(() => {
 				this.#pump = null;
+				// Asked again meanwhile (a Spawn): the next pump settles it.
+				if (!this.#again) {
+					this.#dropTrial(this.#error ?? "The agent didn't start");
+				}
 				if (this.#closed !== null) return;
 				// Turned off while it ran (a poke then found it busy): wind down now.
 				if (this.#off()) this.#windDown();
@@ -612,8 +712,14 @@ export class AgentRunner {
 	 * A human asked (a new thread or a message): like poke, and an agent
 	 * that crashed twice may start again, one that went quiet is woken
 	 * again. One question, one try: never a loop.
+	 *
+	 * `question` is the asked message's id. The page's poll can hand it to
+	 * the agent between the store's write and this call; if that agent
+	 * crashed on it, this late call is the same ask, not a new one: it
+	 * neither opens the crash gate nor respawns (CAR-587).
 	 */
-	asked(): void {
+	asked(question?: string): void {
+		if (question !== undefined && this.#handedAsks.has(question)) return;
 		this.#crashes = 0;
 		this.#dry = 0;
 		this.poke();
@@ -652,7 +758,136 @@ export class AgentRunner {
 	}
 
 	#off(): boolean {
+		// A Spawn being tried runs before its flag is set.
+		if (this.#trial) return false;
 		return this.#deps.acpOff?.() ?? false;
+	}
+
+	/**
+	 * The reviewer's Spawn with `config` (CAR-599): started once, as the
+	 * real agent, before anything is saved. Until it is up, `config` is the
+	 * runner's (not config.json's) and the runner runs with no spawn flag.
+	 * Up: `accept` saves the config and sets the flag (nothing restarts:
+	 * the saved config is the running one), then the first turn may start.
+	 * A start that fails settles "failed" with what the status would have
+	 * shown (its error and stderr), and the runner winds down (no flag): no
+	 * config saved, no flag, nothing running. Another server holding the
+	 * review's agent: "elsewhere", nothing tried here.
+	 */
+	trial(
+		config: AgentConfig,
+		accept: (agent: AgentIdentity) => Promise<AgentConfig>,
+	): Promise<TrialOutcome> {
+		if (this.#closed !== null) {
+			return Promise.resolve({
+				kind: "failed",
+				error: "The review closed",
+				stderr: "",
+			});
+		}
+		// One at a time: a second Spawn (another tab) while one starts is
+		// refused, so what is saved is always what ran.
+		if (this.#trial) return Promise.resolve(SPAWN_BUSY);
+		return new Promise<TrialOutcome>((resolve) => {
+			this.#trial = {
+				config,
+				key: JSON.stringify(config),
+				accept,
+				done: resolve,
+			};
+			this.asked();
+		});
+	}
+
+	/** A Spawn's trial is under way (until it is answered). */
+	trying(): boolean {
+		return this.#trial !== null;
+	}
+
+	/**
+	 * After #ensure, with a Spawn being tried: its agent up is accepted (its
+	 * config saved, so the same key: nothing restarts); anything else
+	 * settles it failed (or elsewhere) and ends the trial.
+	 */
+	async #settleTrial(agent: AcpAgent | null): Promise<AcpAgent | null> {
+		const trial = this.#trial;
+		if (!trial) return agent;
+		// A round begun before this Spawn (another config, or an earlier
+		// Spawn's): not this trial's answer. Its agent goes; the next round
+		// starts the trial's.
+		if (
+			this.#roundTrial !== trial ||
+			(agent && this.#proc?.key !== trial.key)
+		) {
+			if (agent) await this.#stopProc();
+			this.#again = true;
+			return null;
+		}
+		if (agent) {
+			let saved: AgentConfig;
+			// From here only this answers it (close and another Spawn wait),
+			// so the answer is what is on disk.
+			trial.accepting = true;
+			try {
+				saved = await trial.accept(agent.info);
+			} catch (error) {
+				if (this.#trial === trial) this.#trial = null;
+				trial.done({
+					kind: "failed",
+					error: (error as Error).message,
+					stderr: "",
+				});
+				await this.#stopProc();
+				this.#identity = undefined;
+				this.#set("off");
+				return null;
+			}
+			// The saved config's key, so config.json's read finds no change.
+			const key = JSON.stringify(saved);
+			const proc = this.#proc;
+			if (proc && proc.key === this.#key) proc.key = key;
+			this.#key = key;
+			this.#config = saved;
+			if (this.#trial === trial) this.#trial = null;
+			trial.done({ kind: "started", agent: agent.info });
+			return agent;
+		}
+		this.#failTrial(trial);
+		return null;
+	}
+
+	/** `trial`'s round ended with no agent: answered by the state it left. */
+	#failTrial(trial: Trial): void {
+		if (this.#trial === trial) this.#trial = null;
+		if (this.#state === "elsewhere") {
+			// Not tried here; with no flag, nothing is held elsewhere for it.
+			this.#set("off");
+			trial.done({ kind: "elsewhere" });
+			return;
+		}
+		const failed: TrialOutcome = {
+			kind: "failed",
+			error:
+				this.#state === "error" && this.#error
+					? this.#error
+					: "The agent didn't start",
+			stderr: this.#state === "error" ? (this.#stderr ?? "") : "",
+		};
+		// The modal shows why; the review has no agent, as after a failed
+		// check (with no flag, the runner winds down).
+		this.#set("off");
+		trial.done(failed);
+	}
+
+	/**
+	 * A trial left unsettled (the pump threw, the review closed): failed.
+	 * One whose accept is under way is #settleTrial's to answer.
+	 */
+	#dropTrial(error: string): void {
+		const trial = this.#trial;
+		if (!trial || trial.accepting) return;
+		this.#trial = null;
+		trial.done({ kind: "failed", error, stderr: "" });
 	}
 
 	/** Resolves once nothing is running (tests). */
@@ -761,6 +996,7 @@ export class AgentRunner {
 	close(): Promise<void> {
 		this.#closed ??= (async () => {
 			this.#again = false;
+			this.#dropTrial("The review closed");
 			// A detach under way finishes first (one release of the claim).
 			await this.#detaching;
 			await this.#stopProc();
@@ -781,12 +1017,55 @@ export class AgentRunner {
 	 * `next` handed `thread` to the spawned agent: a new thread starts its
 	 * activity and restarts the time limit; the same one again keeps both.
 	 */
-	handed(thread: string): void {
+	handed(thread: string, asked?: string): void {
+		if (asked !== undefined) {
+			this.#handedAsks.add(asked);
+			// Only the latest few matter: an ask lands within moments of its write.
+			if (this.#handedAsks.size > HANDED_ASKS_KEPT) {
+				const [oldest] = this.#handedAsks;
+				if (oldest !== undefined) this.#handedAsks.delete(oldest);
+			}
+		}
 		if (this.#hand?.thread === thread) return;
 		this.#hand = { thread, activity: [], calls: new Map() };
 		const ms = this.#deps.turnMs ?? AGENT_TURN_MS;
 		this.#handDue = { thread, at: this.#now() + ms };
 		this.#arm(ms);
+	}
+
+	/**
+	 * The spawned agent called a crb tool: in a chapters turn the held
+	 * question's time limit starts again. Any other turn keeps its limit
+	 * from the hand-out, and a question already past it stays past it.
+	 */
+	touched(): void {
+		const hand = this.#liveMark();
+		if (!hand?.chapters) return;
+		const ms = this.#deps.turnMs ?? AGENT_TURN_MS;
+		this.#handDue = { thread: hand.thread, at: this.#now() + ms };
+		this.#arm(ms);
+	}
+
+	/** The held question's turn works on chapters (and this call counts as touched()). */
+	chaptersTurn(): void {
+		const hand = this.#liveMark();
+		if (!hand) return;
+		hand.chapters = true;
+		this.touched();
+	}
+
+	/**
+	 * The hand the spawned agent holds now, within its limit: null with
+	 * nothing held, or once the limit passed (its failure is on its way).
+	 */
+	#liveMark(): Hand | null {
+		const { join } = this.#deps;
+		const hand = this.#hand;
+		const due = this.#handDue;
+		if (!hand || !join.isSpawned()) return null;
+		if (join.handedOut()?.thread !== hand.thread) return null;
+		if (due?.thread !== hand.thread || this.#now() >= due.at) return null;
+		return hand;
 	}
 
 	/** Whether the question `thread` handed out is past its time limit (its failure is on its way). */
@@ -937,7 +1216,9 @@ export class AgentRunner {
 	 * applies it). A new Save, changed or not, opens the crash gate.
 	 */
 	async #readConfig(): Promise<{ changed: boolean; saved: boolean }> {
-		const { agent, problems, saves } = await this.#deps.config();
+		const { agent: stored, problems, saves } = await this.#deps.config();
+		// A Spawn being tried runs its own config until it is saved.
+		const agent = this.#trial?.config ?? stored;
 		this.#problems = problems;
 		this.#configured = agent !== null;
 		const saved = this.#saves !== undefined && saves !== this.#saves;
@@ -958,14 +1239,16 @@ export class AgentRunner {
 	async #run(): Promise<void> {
 		while (this.#again && !this.#closed) {
 			this.#again = false;
-			const agent = await this.#ensure();
-			if (agent) await this.#work(agent);
+			const agent = await this.#settleTrial(await this.#ensure());
+			if (agent && this.#closed === null) await this.#work(agent);
 		}
 	}
 
 	/** The running agent, spawned (and admitted) if it should run; null when it can't or shouldn't. */
 	async #ensure(): Promise<AcpAgent | null> {
 		await this.#readConfig();
+		const roundTrial = this.#trial;
+		this.#roundTrial = roundTrial;
 		if (this.#closed !== null) return null;
 		if (this.#off()) {
 			await this.#stopProc();
@@ -1028,30 +1311,14 @@ export class AgentRunner {
 		if (this.#checkout && !existsSync(join(this.#checkout.tree, ".git"))) {
 			this.#checkout = null;
 		}
+		let dir: string;
 		try {
-			// Made at spawn, at the PR's head; crb never moves it after that.
-			if (!this.#checkout) {
-				const at = this.#deps.facts.review().head.commit || this.#deps.head;
-				this.#checkout = await createCheckout(
-					this.#deps.cacheClone,
-					this.#deps.reviewId,
-					at,
-				);
-				this.#checkoutAt = at;
-			}
+			dir = this.#checkout?.dir ?? checkoutDir(this.#deps.reviewId);
+			mkdirSync(dir, { recursive: true });
 		} catch (error) {
 			this.#set("error", {
 				error: `Could not make the agent's checkout: ${(error as Error).message}`,
 			});
-			return null;
-		}
-		// Closed while the checkout was made: close() found no process to
-		// stop and waits for this pump, so a start now would hold it until
-		// the start times out (close removes the checkout after).
-		if (this.#closed !== null) return null;
-		// ACP went off while the checkout was made: nothing spawns.
-		if (this.#off()) {
-			this.#set("off");
 			return null;
 		}
 		const key = this.#key as string;
@@ -1062,51 +1329,102 @@ export class AgentRunner {
 			stopping: false,
 		};
 		this.#proc = proc;
+		// Made at spawn, at the PR's head; crb never moves it after that. It
+		// is cloned while the agent starts (CAR-599): the agent's cwd is the
+		// tree's parent, and no turn starts before both are done.
+		const at = this.#deps.facts.review().head.commit || this.#deps.head;
+		const kept = this.#checkout;
+		// A start that fails stops the clone: no tree is left for it.
+		const cloning = new AbortController();
+		const making: Promise<{ checkout: Checkout } | { error: Error }> = kept
+			? Promise.resolve({ checkout: kept })
+			: createCheckout(
+					this.#deps.cacheClone,
+					this.#deps.reviewId,
+					at,
+					cloning.signal,
+				).then(
+					(checkout) => ({ checkout }),
+					(error: unknown) => ({ error: error as Error }),
+				);
 		// This process's alone: only it can collect the request below.
 		const secret = randomBytes(32).toString("base64url");
-		let agent: AcpAgent;
-		try {
-			agent = await AcpAgent.spawn({
-				command: config.command,
-				args: config.args,
-				env: agentEnv(config.env),
-				// crb's key reaches the agent (the MCP url or header): an agent
-				// that logs its MCP config never shows it (CAR-143).
-				secrets: [
-					...Object.values(config.env),
-					...(mcp.key ? [mcp.key, encodeURIComponent(mcp.key)] : []),
-					secret,
-				],
-				// The tree's parent, as before: a PR's own harness config (hooks,
-				// MCP servers, allow rules) in the tree is never the agent's.
-				cwd: this.#checkout.dir,
-				stderrFile: join(this.#checkout.dir, "agent.stderr.log"),
-				onUpdate: (u) => this.#onUpdate(u),
-				onCommands: (c) => {
-					proc.skills = skillList(c);
-					// The Settings picker's list (CAR-204), named by the agent:
-					// a list before its handshake answered waits for its name.
-					if (this.#identity) {
-						void noteLatestSkills(this.#identity.name, proc.skills);
-					}
-				},
-				onPermission: (req) => this.#onPermission(req),
-				onExit: (code, signal) => this.#onExit(proc, code, signal),
-				onSweep: (swept) => this.#sweep(swept),
-				signal: proc.abort.signal,
-				mcp: {
-					url: mcp.url,
-					key: mcp.key,
-					headers: [{ name: "X-Crb-Spawn", value: secret }],
-				},
-				...(this.#deps.bridge ? { bridge: this.#deps.bridge } : {}),
-			});
-		} catch (error) {
+		const spawned = AcpAgent.spawn({
+			command: config.command,
+			args: config.args,
+			env: agentEnv(config.env),
+			// crb's key reaches the agent (the MCP url or header): an agent
+			// that logs its MCP config never shows it (CAR-143).
+			secrets: [
+				...Object.values(config.env),
+				...(mcp.key ? [mcp.key, encodeURIComponent(mcp.key)] : []),
+				secret,
+			],
+			// The tree's parent, as before: a PR's own harness config (hooks,
+			// MCP servers, allow rules) in the tree is never the agent's.
+			cwd: dir,
+			stderrFile: join(dir, "agent.stderr.log"),
+			onUpdate: (u) => this.#onUpdate(u),
+			onCommands: (c) => {
+				proc.skills = skillList(c);
+				// The Settings picker's list (CAR-204), named by the agent:
+				// a list before its handshake answered waits for its name.
+				if (this.#identity) {
+					void noteLatestSkills(this.#identity.name, proc.skills);
+				}
+			},
+			onPermission: (req) => this.#onPermission(req),
+			onExit: (code, signal) => this.#onExit(proc, code, signal),
+			onSweep: (swept) => this.#sweep(swept),
+			signal: proc.abort.signal,
+			mcp: {
+				url: mcp.url,
+				key: mcp.key,
+				headers: [{ name: "X-Crb-Spawn", value: secret }],
+			},
+			...(this.#deps.bridge ? { bridge: this.#deps.bridge } : {}),
+		}).then(
+			(agent) => {
+				proc.agent = agent;
+				return { agent };
+			},
+			(error: unknown) => ({ error }),
+		);
+		const started = await spawned;
+		if ("error" in started) {
 			if (this.#proc === proc) this.#proc = null;
-			if (!proc.stopping) this.#set("error", startError(error));
+			if (!proc.stopping) this.#set("error", startError(started.error));
+			// A Spawn's failed start is answered now, not once the clone ends;
+			// the clone stops, and a tree it made this round goes.
+			const trial = this.#trial;
+			if (trial && !trial.accepting && trial === roundTrial) {
+				this.#failTrial(trial);
+			}
+			cloning.abort();
+			const made = await making;
+			if ("checkout" in made && made.checkout !== kept) {
+				await made.checkout.remove().catch(() => {});
+			}
 			return null;
 		}
-		proc.agent = agent;
+		const agent = started.agent;
+		const made = await making;
+		if ("checkout" in made) {
+			if (!this.#checkout) this.#checkoutAt = at;
+			this.#checkout = made.checkout;
+		}
+		if ("error" in made) {
+			if (this.#proc === proc) this.#proc = null;
+			const crashed = proc.stopping;
+			proc.stopping = true;
+			await this.#close(agent);
+			if (!crashed) {
+				this.#set("error", {
+					error: `Could not make the agent's checkout: ${made.error.message}`,
+				});
+			}
+			return null;
+		}
 		if (
 			proc.stopping ||
 			this.#closed ||

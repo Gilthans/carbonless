@@ -1,0 +1,451 @@
+<title>Chapters Since Mockup</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap">
+<style>
+:root {
+	--canvas:#0b0d16; --surface:#12141f; --raised:#191c2b; --band:#161927; --overlay:#23263a; --pressed:#2c3048;
+	--line:#262a3d; --line-strong:#72789d; --edge:#363a54;
+	--ink:#f4f1ec; --ink-soft:#d0cde2; --muted:#a0a2c6; --faint:#9396b9; --label:#a397f7;
+	--accent:#8fa6ff; --link:#a9b9ff; --ok:#4ad894; --ok-fill:#2fbf78; --bad:#ff6f8c; --warn:#f5b625; --done:#b9a2ff; --crossed:#8b66f5;
+	--unrev:#6f7497; --ok-wash:#16342c;
+	--code:#0e1019; --code-ink:#e6e3f2; --add:#0f2b22; --add-gutter:#153a2d; --add-ink:#74e8ac; --add-done:#121c1b;
+	--hunk:#151936; --hunk-ink:#a7b0e8;
+	--agent:#0f3534; --agent-edge:#1f7a76; --agent-ink:#5fd6cf;
+	--cta-from:#6a3fe0; --cta-to:#c0177a;
+	--kw:#c4a7ff; --str:#f0c27a; --cmt:#7f84a8;
+	--mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--sans: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 15px/1.5 var(--sans);
+	padding-block: 28px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.doc { max-width: 1160px; margin: 0 auto; }
+.doc > h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; text-wrap: balance; }
+.doc > h2 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--label); margin: 52px 0 10px; font-weight: 700; }
+.doc > p, .doc > ul, .doc > ol { max-width: 72ch; color: var(--ink-soft); margin: 0 0 12px; }
+.doc > p.lead { color: var(--muted); }
+.doc > ul { padding-left: 20px; }
+.doc > ul li { margin: 4px 0; }
+.doc b { color: var(--ink); }
+.doc code { font-family: var(--mono); font-size: .88em; background: var(--raised); padding: 1px 5px; border-radius: 4px; }
+.one { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; margin: 18px 0; max-width: 72ch; font-size: 17px; color: var(--ink); }
+.pick { display: grid; gap: 10px; max-width: 900px; margin: 12px 0; }
+.pick > div { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 10px 14px; }
+.pick b.q { display: block; margin-bottom: 2px; }
+.pick span.mine { color: var(--ok); font-weight: 700; }
+.pick p { margin: 2px 0 0; color: var(--ink-soft); font-size: 14px; }
+.scroll { overflow-x: auto; padding-bottom: 6px; }
+.frames { display: flex; gap: 24px; align-items: flex-start; }
+.frames.wrap { flex-wrap: wrap; }
+.frame { border: 1px solid var(--edge); border-radius: 10px; background: var(--canvas); overflow: hidden; flex: none; position: relative; }
+.frame.desk { width: 960px; }
+.frame.desk.wide { width: 1120px; }
+.frame.phone { width: 360px; }
+.cap { display: flex; gap: 8px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 12px; color: var(--muted); }
+.cap b { color: var(--ink); font-size: 13px; }
+.note { font-size: 12px; color: var(--muted); padding: 8px 12px; border-top: 1px solid var(--line); background: var(--raised); }
+.app { font: 13px/1.45 var(--sans); position: relative; background-color: var(--canvas);
+	background-image: radial-gradient(circle, #1b1e2e 1.2px, transparent 1.6px); background-size: 20px 20px; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.grow { flex: 1; min-width: 0; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.lnk { color: var(--link); text-decoration: underline; text-decoration-color: rgba(169,185,255,.4); text-underline-offset: 3px; }
+.g { text-decoration: underline dashed var(--muted); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.plus { color: var(--ok); }
+.minus { color: var(--bad); }
+.no { font: 600 11px var(--mono); color: var(--label); flex: none; }
+.ib { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted); flex: none; }
+.ib.sm { width: 24px; height: 24px; }
+.ib.agent { color: var(--agent-ink); }
+.appbar { display: flex; align-items: center; gap: 4px; padding: 0 10px; height: 44px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.logo { width: 22px; height: 22px; border-radius: 50%; background: conic-gradient(from 40deg, #ee1f91, #f17d25, #f5b625, #06c5c0, #733bf6, #ee1f91); margin-right: 8px; flex: none; position: relative; }
+.logo::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--surface); }
+.tab { padding: 0 10px; height: 44px; display: inline-flex; align-items: center; color: var(--muted); font-weight: 600; position: relative; white-space: nowrap; }
+.tab.on { color: var(--ink); }
+.tab.on::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 5px; height: 3px; border-radius: 2px; background: linear-gradient(90deg, #ee1f91, #f17d25, #f5b625, #06c5c0, #733bf6); }
+.tpill { margin-left: 12px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--canvas); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tpill .num { color: var(--muted); font-weight: 400; }
+.chip-agent { width: 30px; height: 30px; border-radius: 50%; border: 1px dashed var(--edge); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; }
+.page { padding: 14px 16px 18px; }
+.phone .page { padding: 10px 10px 16px; }
+.phone .appbar { padding: 0 6px; }
+.phone .tab { padding: 0 6px; }
+.phone .logo { margin-right: 4px; }
+.psrail { display: flex; align-items: flex-start; gap: 0; padding: 6px 8px 4px; color: var(--muted); font-size: 11px; }
+.psrail .node { display: grid; justify-items: center; gap: 5px; flex: none; }
+.psrail .lbl.sha { font: 700 11px var(--mono); color: var(--ink); }
+.psrail .dot { width: 16px; height: 16px; border-radius: 50%; border: 3px solid var(--line-strong); background: var(--overlay); }
+.psrail .dot.on { border-color: var(--ink-soft); }
+.psrail .mk { font-size: 9px; font-weight: 700; letter-spacing: .06em; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--accent); color: var(--link); white-space: nowrap; }
+.psrail .conn { flex: 1; margin: 22px -30px 0; border-top: 2px solid var(--line-strong); text-align: center; min-width: 30px; }
+.psrail .conn span { position: relative; top: 4px; font-size: 10px; background: var(--overlay); padding: 1px 6px; border-radius: 4px; }
+.psrail .upto { margin: 16px 0 0 14px; color: var(--ok); display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.psrail .upto .i { width: 12px; height: 12px; }
+.phone .psrail .conn { margin: 22px -18px 0; }
+.chstrip { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; padding: 4px 4px 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-height: 46px; }
+.chstrip .lead { color: var(--label); margin-right: 2px; }
+.chstrip .sep { width: 1px; align-self: stretch; margin: 6px 2px; background: var(--line); flex: none; }
+.pill { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px 4px; border-radius: 6px; border: 1px solid transparent; color: var(--ink-soft); min-width: 40px; flex: 0 1 auto; overflow: hidden; white-space: nowrap; }
+.pill .tt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pill .m { position: absolute; left: 8px; right: 8px; bottom: 4px; }
+.pill .pc { font: 600 11px var(--mono); color: var(--muted); }
+.pill.cur { border-color: var(--accent); background: var(--overlay); color: var(--ink); font-weight: 600; flex-shrink: 0; }
+.pill.all { flex: none; }
+.pill.done { color: var(--muted); }
+.pill .okc { color: var(--ok); }
+.pill.dim { opacity: .45; }
+.pill.short { justify-content: center; flex: none; gap: 4px; }
+.pill.warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); color: var(--warn); flex: none; }
+.pill.warn .pc { color: var(--warn); }
+.m { display: block; height: 3px; border-radius: 2px; background: var(--unrev); overflow: hidden; }
+.m > b { display: block; height: 100%; background: var(--ok-fill); }
+.phone .chstrip { overflow-x: auto; }
+.phone .chstrip .pill.cur .tt { max-width: 150px; }
+.pbar { display: flex; align-items: center; gap: 12px; padding: 12px 2px 10px; border-bottom: 1px solid var(--line); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 7px; padding: 2px; background: var(--surface); flex: none; }
+.seg span { padding: 3px 9px; border-radius: 5px; font-size: 11px; font-weight: 600; color: var(--ink-soft); }
+.seg span.on { background: var(--accent); color: #0b0d16; }
+.pct { font-size: 16px; flex: none; }
+.picado { display: flex; gap: 2px; flex: 1; min-width: 40px; border-top: 1px solid var(--line-strong); padding-top: 0; }
+.picado i { flex: 1; height: 11px; background: var(--unrev); opacity: .55; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 68%, 0 100%); }
+.picado i.on { background: var(--ok-fill); opacity: 1; }
+.picado.sm { flex: none; width: 150px; }
+.picado.sm i { height: 7px; }
+.ptxt { color: var(--muted); font: 12px var(--mono); flex: none; }
+.phone .pbar { gap: 8px; }
+.phone .seg span { padding: 3px 6px; }
+.phone .picado.sm { width: 84px; }
+.cols { display: flex; gap: 14px; align-items: flex-start; margin-top: 12px; }
+.main { flex: 1; min-width: 0; display: grid; gap: 10px; }
+.phone .main { margin-top: 10px; }
+.tree { width: 270px; flex: none; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 4px; font-size: 12px; }
+.tree .tabs { display: flex; align-items: center; gap: 2px; padding: 2px 2px 4px; }
+.tb { display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 7px; border-radius: 6px; color: var(--muted); }
+.tb.on { border: 1px solid var(--line-strong); color: var(--ink); }
+.tb small { font: 11px var(--mono); }
+.tr { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px; border-radius: 5px; white-space: nowrap; }
+.tr .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tr.file { padding-left: 18px; font-family: var(--mono); color: var(--ink-soft); }
+.tr.file.cur { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--band); }
+.tr .nums { font: 11px var(--mono); flex: none; }
+.tr .m { width: 38px; flex: none; }
+.tr .chev { width: 12px; height: 12px; color: var(--muted); }
+.tr .tg { width: 12px; height: 12px; color: var(--muted); }
+.st { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--unrev); flex: none; }
+.kind { width: 12px; height: 12px; }
+.kind.add { color: var(--ok); }
+.kind.mod { color: var(--warn); }
+section.file { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.fh { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; background: var(--raised); }
+.fh .chev { color: var(--muted); width: 14px; height: 14px; }
+.fh .path { font: 13px var(--mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fh .path .dir { color: var(--muted); }
+.fh .path b { font-weight: 600; }
+.cnt { font: 12px var(--mono); display: inline-flex; gap: 6px; align-items: center; flex: none; white-space: nowrap; }
+.cnt .cl { color: var(--muted); display: inline-flex; align-items: center; gap: 2px; }
+.cnt .cl .i { width: 12px; height: 12px; }
+.act { width: 30px; height: 30px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex: none; border: 1.5px solid; }
+.act.so { border-color: var(--crossed); color: var(--done); }
+.act.ck { border-color: var(--ok-fill); color: var(--ok); }
+.prog { display: grid; justify-items: end; gap: 3px; font: 11px var(--mono); color: var(--muted); flex: none; }
+.tag { display: inline-flex; align-items: center; gap: 3px; font: 11px var(--mono); color: var(--muted); flex: none; }
+.tag .i { width: 13px; height: 13px; }
+.cut { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--edge); font: 600 11px var(--mono); color: var(--link); flex: none; }
+.cut .i { width: 12px; height: 12px; color: var(--muted); }
+.fh.ph { display: grid; gap: 2px; padding: 6px 8px; }
+.fh.ph .r1, .fh.ph .r2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fh.ph .r1 .path { flex: 1; }
+.diff { overflow-x: auto; background: var(--code); border-top: 1px solid var(--line); }
+table.d { border-collapse: collapse; width: 100%; font: 12px/21px var(--mono); color: var(--code-ink); }
+table.d td { padding: 0 8px; white-space: pre; }
+table.d td.bx { width: 50px; padding: 0 4px 0 6px; border-left: 3px solid var(--unrev); white-space: nowrap; }
+table.d td.n { width: 44px; text-align: right; color: var(--faint); padding: 0 6px; }
+table.d td.sg { width: 14px; padding: 0 2px; color: var(--add-ink); }
+tr.add td { background: var(--add); }
+tr.add td.n, tr.add td.bx { background: var(--add-gutter); }
+tr.add.first td { box-shadow: inset 0 1px 0 rgba(11,13,22,.45); }
+tr.hunk td { background: var(--hunk); color: var(--hunk-ink); }
+tr.hunk td.bx { border-left-color: var(--hunk); }
+tr.else td { background: var(--band); color: var(--muted); font-family: var(--sans); height: 30px; }
+tr.else td.bx { border-left-color: var(--edge); color: var(--muted); }
+tr.else .i { width: 13px; height: 13px; vertical-align: -2px; }
+.cb { display: inline-flex; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 3px; vertical-align: -3px; margin-right: 6px; align-items: center; justify-content: center; }
+.cb.on { background: var(--ok-fill); border-color: var(--ok-fill); color: #0b0d16; }
+.cb .i { width: 10px; height: 10px; stroke-width: 2.4; }
+td.bx .so { color: var(--done); }
+td.bx .so .i { width: 11px; height: 11px; vertical-align: -1px; }
+.kw { color: var(--kw); }
+.cmt { color: var(--cmt); font-style: italic; }
+.phone table.d td.bx { width: 40px; }
+.phone table.d td.n { width: 30px; }
+.chcard { border: 1px solid var(--agent-edge); border-radius: 8px; background: var(--surface); overflow: hidden; box-shadow: inset 3px 0 0 var(--agent-ink); }
+.chcard header { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 8px 0 12px; background: var(--raised); }
+.chcard header .chev { color: var(--muted); width: 14px; height: 14px; }
+.chcard .no { font-size: 13px; }
+.chcard .ct { font-weight: 700; font-size: 15px; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chcard header > .i:not(.chev) { color: var(--label); }
+.cb-body { display: flex; gap: 10px; padding: 10px 6px 10px 12px; align-items: flex-start; border-top: 1px solid var(--line); }
+.cb-body .by { color: var(--agent-ink); display: inline-flex; padding-top: 3px; }
+.cb-body .tx { flex: 1; min-width: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.5; }
+.cb-body p { margin: 0; max-width: 78ch; }
+.cks { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 3px; }
+.cks li { display: flex; gap: 6px; align-items: baseline; font-size: 13px; }
+.cks .i { width: 12px; height: 12px; color: var(--muted); position: relative; top: 2px; }
+.chcard header.ph { display: grid; gap: 4px; padding: 8px 8px 8px 12px; }
+.chcard header.ph .r1, .chcard header.ph .r2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chcard header.ph .ct { white-space: normal; }
+.nextrow { display: flex; align-items: center; gap: 10px; padding: 10px 2px 2px; }
+.nextrow .lnk { display: inline-flex; align-items: center; gap: 4px; }
+.cta { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px; border-radius: 8px; color: #fff; font-weight: 700; background: linear-gradient(90deg, var(--cta-from), var(--cta-to)); }
+.phone .nextrow { flex-wrap: wrap; }
+.phone .cta { width: 100%; justify-content: center; }
+.sm { font-size: 12px; margin: 4px 0 8px; }
+code.c { font-family: var(--mono); background: var(--overlay); padding: 0 4px; border-radius: 4px; }
+.more { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; min-height: 28px; color: var(--link); font-size: 13px; }
+.more .i { width: 12px; height: 12px; }
+.phone .cb-body { padding: 8px 4px 8px 10px; gap: 8px; }
+.phone .cb-body .tx { font-size: 13.5px; }
+.frames { flex-wrap: wrap; }
+.cb-body > .ib { margin-top: -5px; }
+.pchip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 6px 0 8px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--label); flex: none; }
+.pchip .i { width: 14px; height: 14px; }
+.pchip .car { width: 10px; height: 10px; color: var(--muted); }
+.pchip .no { font-size: 12px; color: var(--ink); }
+.fh .chev.tri { width: 12px; height: 12px; }
+.phone .pbar { flex-wrap: nowrap; }
+.phone .pct { font-size: 15px; }
+.pstack { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.pstack .pl { display: flex; align-items: baseline; gap: 8px; }
+.pstack .picado { flex: none; }
+.chstrip { overflow-x: auto; scrollbar-width: none; }
+.tpill { display: inline-flex; gap: 6px; max-width: 46%; }
+.tpill .tx { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pchip { height: 30px; min-width: 0; max-width: 330px; flex: 0 1 auto; }
+.pchip .pt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--ink); font-weight: 600; font-size: 12.5px; }
+.phone .pchip { flex: none; }
+tr.ctx td { color: var(--muted); background: var(--code); }
+tr.ctx td.bx { border-left-color: transparent; }
+.chcard .cb-body code { font-family: var(--mono); font-size: .88em; background: var(--overlay); padding: 1px 5px; border-radius: 4px; }
+.frame > .note { position: relative; }
+.cap .addr { margin-left: auto; font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
+:root { --del: #2b1420; --del-gutter: #3a1a2a; --del-ink: #ff9db3; }
+.psrail .dot.ok { border-color: var(--ok-fill); background: var(--ok-fill); }
+.pill .pc.new, .toread { color: var(--warn); }
+.pill.all .pc.new { font-weight: 700; }
+.pill.warn.cur { outline: 1px solid var(--warn); outline-offset: -1px; }
+.pchip.warn { border-color: color-mix(in srgb, var(--warn) 55%, transparent); color: var(--warn); }
+.pchip.warn .pt { color: var(--warn); }
+.newp { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--warn) 70%, transparent); color: var(--warn); font: 600 11px var(--sans); white-space: nowrap; flex: none; }
+tr.plabel td { background: var(--code); padding-top: 6px; padding-bottom: 2px; }
+tr.plabel td.bx { border-left-color: transparent; }
+tr.plabel .newp { margin-right: 6px; }
+.newp.ok { border-color: color-mix(in srgb, var(--ok) 70%, transparent); color: var(--ok); }
+.fh .newp + .newp { margin-left: -4px; }
+.fh.sv .path { display: flex; flex: 0 1 auto; }
+.fh.sv .path .dir { overflow: hidden; text-overflow: ellipsis; min-width: 2ch; flex: 0 1 auto; }
+.fh.sv .path b { flex: none; }
+tr.del td { background: var(--del); }
+tr.del td.n, tr.del td.bx { background: var(--del-gutter); }
+tr.del td.sg { color: var(--del-ink); }
+tr.del.first td { box-shadow: inset 0 1px 0 rgba(11,13,22,.45); }
+tr.gap td { background: var(--hunk); color: var(--hunk-ink); font-family: var(--sans); font-size: 11.5px; }
+tr.gap td.bx { border-left-color: var(--hunk); }
+tr.gap .i { width: 12px; height: 12px; vertical-align: -2px; margin-right: 4px; }
+.fh.ph .rn { gap: 6px; padding: 2px 0 2px 2px; }
+.phone .pbar .ptxt .toread { white-space: nowrap; }
+p.lead a { color: var(--link); }
+.cnote { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--ink-soft); font-size: 14px; }
+.cnote .i { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.cnote .lnk { margin-left: auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; min-height: 40px; }
+.cnote .lnk .i { color: currentColor; }
+.pbar .quiet { color: var(--muted); font-size: 14px; }
+.pill.gone .tt { text-decoration: line-through; text-decoration-color: var(--muted); }
+.pill.gone .tt, .pill.gone .no { opacity: .5; }
+.ro { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; padding: 0 8px; white-space: nowrap; }
+.ro .i { width: 14px; height: 14px; }
+.rows { display: grid; gap: 14px; }
+.rowcap { color: var(--ink-soft); font-size: 13px; margin: 0 0 4px; }
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="check" viewBox="0 0 16 16"><path d="M3 8.5 6.5 12 13 4.5"/></symbol>
+<symbol id="slash" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8 11.8 4.2"/></symbol>
+<symbol id="right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+<symbol id="down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol>
+<symbol id="left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8 10 12.5"/></symbol>
+<symbol id="arrow" viewBox="0 0 16 16"><path d="M2.5 8h11M9.5 4 13.5 8l-4 4"/></symbol>
+<symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></symbol>
+<symbol id="sync" viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 0 1-9.6 3.7M2.5 8a5.5 5.5 0 0 1 9.6-3.7"/><path d="M12.5 1.8v2.7H9.8M3.5 14.2v-2.7h2.7"/></symbol>
+<symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></symbol>
+<symbol id="spark" viewBox="0 0 16 16"><path d="M8 1.5c.5 3.4 3.1 6 6.5 6.5-3.4.5-6 3.1-6.5 6.5-.5-3.4-3.1-6-6.5-6.5 3.4-.5 6-3.1 6.5-6.5Z"/></symbol>
+<symbol id="book" viewBox="0 0 16 16"><path d="M8 3.5C6.8 2.6 5 2.3 2 2.5v10c3-.2 4.8.1 6 1 1.2-.9 3-1.2 6-1v-10c-3-.2-4.8.1-6 1ZM8 3.5v10"/></symbol>
+<symbol id="files" viewBox="0 0 16 16"><path d="M5.5 4.5v-2h5l3 3v6h-2.5"/><path d="M2.5 4.5h5l3 3v6h-8z"/></symbol>
+<symbol id="folder" viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.5 1.8h7.3v7.9h-13z"/></symbol>
+<symbol id="comment" viewBox="0 0 16 16"><path d="M2 2.5h12v8H8l-3 3v-3H2z"/></symbol>
+<symbol id="stack" viewBox="0 0 16 16"><path d="m8 2 6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/></symbol>
+<symbol id="scissors" viewBox="0 0 16 16"><circle cx="4" cy="4.5" r="2"/><circle cx="4" cy="11.5" r="2"/><path d="M5.7 5.6 14 11.5M5.7 10.4 14 4.5"/></symbol>
+<symbol id="beaker" viewBox="0 0 16 16"><path d="M6 1.5h4M6.5 1.5v4.2L2.8 13a1 1 0 0 0 .9 1.5h8.6a1 1 0 0 0 .9-1.5L9.5 5.7V1.5M4.6 10h6.8"/></symbol>
+<symbol id="alert" viewBox="0 0 16 16"><path d="M8 2 14.5 13.5h-13zM8 6.5v3.2M8 11.6v.2"/></symbol>
+<symbol id="pencil" viewBox="0 0 16 16"><path d="m10.5 2.5 3 3-8 8-3.5.5.5-3.5zM9 4l3 3"/></symbol>
+<symbol id="mod" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/></symbol>
+<symbol id="fold" viewBox="0 0 16 16"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3M2 8h12"/></symbol>
+<symbol id="unfold" viewBox="0 0 16 16"><path d="M5 5 8 2l3 3M5 11l3 3 3-3M2 8h12"/></symbol>
+<symbol id="trir" viewBox="0 0 16 16"><path d="M5.5 3.5 11.5 8l-6 4.5z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="trid" viewBox="0 0 16 16"><path d="M3.5 5.5h9L8 11.5z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol><symbol id="minus" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/></symbol>
+</svg>
+<div class="doc">
+<h1>Chapters in the since view</h1>
+<p class="lead">Chapters in the review page (CAR-34) · the mockups step 3 still lacked · 17 December</p>
+<p class="one">After a push, each chapter shows what is new in it. A chapter the push left alone steps aside.</p>
+<h2>1 · A chapter's page in the since view</h2>
+<div class="scroll"><div class="frames"><div class="frame desk wide" style=""><div class="cap"><b>Chapter 1 in the since view</b> PS1 → PS2 · 7 of the push's 51 lines are in this chapter <span class="addr">…/files?since=1&amp;chapter=1</span></div><div class="app"><div class="appbar"><span class="logo"></span><span
+class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span class="tpill"><span class="tx">The since view&#x27;s file-level rows wait for their answer, never showing then going (CAR-503)</span> <span class="num">#413</span></span><span class="grow"></span><span
+class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="psrail"><div
+class="node"><span class="lbl">master</span><span class="dot"></span></div><div class="conn"><span>2 commits</span></div><div class="node"><span class="lbl">PS1</span><span class="dot ok"></span><span class="mk">COMPARISON BASE</span></div><div class="conn"><span>1 commit</span></div><div class="node"><span
+class="lbl sha">PS2</span><span class="dot on"></span><span class="mk">COMPARISON TARGET</span></div><span class="upto"><svg class="i"><use href="#check"/></svg> up to date</span></div><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg class="i"><use href="#files"/></svg><span
+class="tt">All</span><span class="pc new" title="51 lines to read">51</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill cur" title="The since hunks say whether a file-level row shows"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span
+class="m "><b style="width:0%"></b></span><span class="pc new" title="7 lines to read since PS1">7</span></span><span class="pill" title="An image&#x27;s file-level row waits for the answer"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b
+style="width:0%"></b></span><span class="pc new" title="2 lines to read since PS1">2</span></span><span class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use href="#alert"/></svg><span class="tt">Unplaced</span><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span
+class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div><div class="pbar"><span class="pchip" title="The since hunks say whether a file-level row shows · the bar counts what is new in this chapter · all chapters"><svg
+class="i"><use href="#book"/></svg><span class="no">1</span><span class="pt">The since hunks say whether a file-level row shows</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><b class="pct">0%</b><span class="picado "><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">0 / 7 lines reviewed · <span
+class="toread">7 to read</span></span></div><div class="cols"><aside class="tree"><div class="tabs"><span class="tb on"><svg class="i"><use href="#folder"/></svg></span><span class="tb"><svg class="i"><use href="#comment"/></svg><small>0</small></span><span class="grow"></span><span class="ib sm"><svg
+class="i"><use href="#fold"/></svg></span><span class="ib sm"><svg class="i"><use href="#unfold"/></svg></span></div><div class="tr file cur"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">DiffBody.tsx</span><svg class="i tg"><use href="#scissors"/></svg><span
+class="nums"><span class="plus">+2</span> <span class=minus>−1</span></span><span class="m "><b style="width:0%"></b></span></div><div class="tr file"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">FileDiff.test.tsx</span><svg class="i tg"><use href="#beaker"/></svg><svg
+class="i tg"><use href="#scissors"/></svg><span class="nums"><span class="plus">+4</span></span><span class="m "><b style="width:0%"></b></span></div></aside><div class="main"><section class="chcard"><header><svg class="i chev"><use href="#down"/></svg><span class="no">1</span><span class="ct">The since hunks say whether a file-level row shows</span><span
+class="grow"></span><span class="cnt"><span class="plus">+6</span> <span class="minus">−1</span></span><span class="tag" title="57% of these lines are tests"><svg class="i"><use href="#beaker"/></svg>57%</span><span class="prog"><span>0 / 7 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header><div class="cb-body"><span class="by" title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>Expanding a file in the since view loads its <span
+class="g">since hunks</span>. The server now sets <span class="g">the flag</span> on them, and the body shows the <span class="g">file-level row</span> only with the flag, so the row arrives with the lines. The body's no-hunks branch reads a prop chapter 2 changes.</p><ul class="cks"><li><svg class="i"><use
+href="#arrow"/></svg><span>The flag agrees with the answer's <span class="mono">fileLevelSince</span>, and is always set with no interdiff: <span class="lnk mono">shown</span> in <span class="mono">engine.ts</span>.</span></li><li><svg class="i"><use href="#arrow"/></svg><span>A file whose since hunks are a whole gap keeps the flag: the <span
+class="lnk mono">wholeGap</span> object in <span class="mono">session.ts</span>.</span></li><li><svg class="i"><use href="#arrow"/></svg><span>The full diff keeps its file-level rows, and with hunks read the answer plays no part: <span class="lnk mono">fileLevelHidden</span> in <span class="mono">DiffBody</span>.</span></li></ul></div><span
+class="ib" title="Edit"><svg class="i"><use href="#pencil"/></svg></span></div></section><section class="file"><header class="fh sv"><svg class="i chev tri"><use href="#trid"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/web/files/</span><b>DiffBody.tsx</b></span><span
+class="cut" title="The rest of what is new in this file is in 2"><svg class="i"><use href="#scissors"/></svg>2</span><span class="grow"></span><span class="cnt"><span class="plus">+2</span> <span class="minus">−1</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span class="newp"
+title="Reviewed on PS1; the author changed it since">1 reworked</span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 3 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header><div class="diff"><table class="d"><tr class="hunk"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c">@@ -2452,5 +2452,5 @@ export function DiffBody(props: {</td></tr><tr
+class="else"><td class="bx"><svg class="i"><use href="#scissors"/></svg></td><td class="n"></td><td class="sg"></td><td class="c">2 new lines in <span class="lnk">2 An image&#x27;s file-level row waits for the answer <svg class="i"><use href="#right"/></svg></span></td></tr><tr class="gap"><td class="bx"></td><td
+class="n"></td><td class="sg"></td><td class="c"><svg class="i"><use href="#unfold"/></svg> 168 hidden lines</td></tr><tr class="ctx"><td class="bx"></td><td class="n">2624</td><td class="sg"></td><td class="c"><span class="cmt">  // same spinner, never shown and then taken away when the answer lands</span></td></tr><tr
+class="plabel"><td class="bx"></td><td colspan="3"><span class="newp" title="Reviewed on PS1; the author changed it since">reworked</span></td></tr><tr class="del first"><td class="bx"><span class="cb"></span><span class="so"><svg class="i"><use href="#slash"/></svg></span></td><td class="n">2625</td><td
+class="sg">−</td><td class="c"><span class="cmt">  // (CAR-503, principle 8); with none read (an image), as the answer says.</span></td></tr><tr class="add"><td class="bx"></td><td class="n">2625</td><td class="sg">+</td><td class="c"><span class="cmt">  // (CAR-503, principle 8); with none read (an image or a diagram), as the</span></td></tr><tr
+class="add"><td class="bx"></td><td class="n">2626</td><td class="sg">+</td><td class="c"><span class="cmt">  // answer says.</span></td></tr><tr class="ctx"><td class="bx"></td><td class="n">2627</td><td class="sg"></td><td class="c">  <span class="kw">const</span> fileLevelHidden =</td></tr></table></div></section><section
+class="file"><header class="fh sv"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/web/files/</span><b>FileDiff.test.tsx</b></span><span class="tag"><svg class="i"><use href="#beaker"/></svg></span><span
+class="cut" title="The rest of what is new in this file is in Unplaced"><svg class="i"><use href="#scissors"/></svg>Unplaced</span><span class="grow"></span><span class="cnt"><span class="plus">+4</span> <span class="minus">−0</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span
+class="newp" title="Reviewed on PS1; the author changed it since">1 reworked</span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 4 lines</span><span class="picado sm"><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header></section><div class="nextrow"><span class="lnk"><svg class="i"><use href="#left"/></svg> All chapters</span><span class="grow"></span><span class="cta">Next: 2 · An image&#x27;s file-level row waits for the answer <svg
+class="i"><use href="#arrow"/></svg></span></div></div></div></div></div><div class="note">The same card as on the full diff. Its numbers, the bar and the outline count what is new in the chapter.</div></div><div class="frame phone" style=""><div class="cap"><b>Phone</b> the same page</div><div class="app"><div
+class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files</span><span class="tab">Verdict</span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg
+class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="psrail"><div class="node"><span class="lbl">master</span><span class="dot"></span></div><div class="conn"><span>2</span></div><div class="node"><span class="lbl">PS1</span><span
+class="dot ok"></span><span class="mk">COMP. BASE</span></div><div class="conn"><span>1</span></div><div class="node"><span class="lbl sha">PS2</span><span class="dot on"></span><span class="mk">COMP. TARGET</span></div><span class="upto"><svg class="i"><use href="#check"/></svg> up to date</span></div><div
+class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new" title="51 lines to read">51</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill cur"
+title="The since hunks say whether a file-level row shows"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="7 lines to read since PS1">7</span></span><span class="pill short" title="An image&#x27;s file-level row waits for the answer"><span
+class="no">2</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="2 lines to read since PS1">2</span></span><span class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use href="#alert"/></svg><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span
+class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div><div class="pbar"><span class="pchip" title="The since hunks say whether a file-level row shows · the bar counts what is new in this chapter · all chapters"><svg
+class="i"><use href="#book"/></svg><span class="no">1</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><span class="pstack"><span class="pl"><b class="pct">0%</b><span class="ptxt"><span class="toread">7 to read</span></span></span><span
+class="picado "><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></div><div
+class="main"><section class="chcard"><header class="ph"><div class="r1"><span class="no">1</span><span class="ct">The since hunks say whether a file-level row shows</span></div><div class="r2"><svg class="i chev"><use href="#down"/></svg><span class="cnt"><span class="plus">+6</span> <span class="minus">−1</span></span><span
+class="tag" title="57% of these lines are tests"><svg class="i"><use href="#beaker"/></svg>57%</span><span class="grow"></span><span class="prog"><span>0 / 7</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i></span></span></div></header><div class="cb-body"><span class="by" title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>Expanding a file in the since view loads its <span class="g">since hunks</span>. The server now sets <span class="g">the flag</span> on them, and the body shows the <span
+class="g">file-level row</span> only with the flag, so the row arrives with the lines. The body's no-hunks branch reads a prop chapter 2 changes.</p><div class="more"><svg class="i"><use href="#down"/></svg> 3 things to check</div></div><span class="ib" title="Edit"><svg class="i"><use href="#pencil"/></svg></span></div></section><section
+class="file"><header class="fh ph"><div class="r1"><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">…/</span><b>DiffBody.tsx</b></span><span class="cnt"><span class="plus">+2</span> <span class="minus">−1</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span></div><div
+class="r1 rn"><span class="newp" title="Reviewed on PS1; the author changed it since">1 reworked</span><span class="cut" title="The rest of what is new in this file is in 2"><svg class="i"><use href="#scissors"/></svg>2</span></div><div class="r2"><svg class="i chev tri"><use href="#trid"/></svg><span
+class="st"></span><span class="grow"></span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 3</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></div></header><div class="diff"><table class="d"><tr class="hunk"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c">@@ -2452,5 +2452,5 @@</td></tr><tr class="else"><td class="bx"><svg class="i"><use href="#scissors"/></svg></td><td
+class="n"></td><td class="sg"></td><td class="c">2 new lines in <span class="lnk">2 <svg class="i"><use href="#right"/></svg></span></td></tr><tr class="gap"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c"><svg class="i"><use href="#unfold"/></svg> 168 hidden lines</td></tr><tr
+class="ctx"><td class="bx"></td><td class="n">2624</td><td class="sg"></td><td class="c"><span class="cmt">  // same spinner, never shown and then taken away when the answer lands</span></td></tr><tr class="plabel"><td class="bx"></td><td colspan="3"><span class="newp" title="Reviewed on PS1; the author changed it since">reworked</span></td></tr><tr
+class="del first"><td class="bx"><span class="cb"></span><span class="so"><svg class="i"><use href="#slash"/></svg></span></td><td class="n">2625</td><td class="sg">−</td><td class="c"><span class="cmt">  // (CAR-503, principle 8); with none read (an image), as the answer says.</span></td></tr><tr class="add"><td
+class="bx"></td><td class="n">2625</td><td class="sg">+</td><td class="c"><span class="cmt">  // (CAR-503, principle 8); with none read (an image or a diagram), as the</span></td></tr><tr class="add"><td class="bx"></td><td class="n">2626</td><td class="sg">+</td><td class="c"><span class="cmt">  // answer says.</span></td></tr><tr
+class="ctx"><td class="bx"></td><td class="n">2627</td><td class="sg"></td><td class="c">  <span class="kw">const</span> fileLevelHidden =</td></tr></table></div></section><section class="file"><header class="fh ph"><div class="r1"><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span
+class="dir">…/</span><b>FileDiff.test.tsx</b></span><span class="tag"><svg class="i"><use href="#beaker"/></svg></span><span class="cnt"><span class="plus">+4</span> <span class="minus">−0</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span></div><div class="r1 rn"><span class="newp"
+title="Reviewed on PS1; the author changed it since">1 reworked</span><span class="cut" title="The rest of what is new in this file is in Unplaced"><svg class="i"><use href="#scissors"/></svg>Unplaced</span></div><div class="r2"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><span
+class="grow"></span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 4</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i></span></span></div></header></section><div class="nextrow"><span class="lnk"><svg class="i"><use href="#left"/></svg> All chapters</span><span class="grow"></span><span class="cta">Next: 2 · An image&#x27;s file-level row waits for the answer <svg class="i"><use
+href="#arrow"/></svg></span></div></div></div></div></div></div></div>
+<h2>2 · The strip after a push</h2>
+<div class="scroll"><div class="frames wrap"><div class="frame desk wide" style=""><div class="cap"><b>The strip in the since view</b> its states</div><div class="app"><div class="page"><div class="rows"><div><p class="rowcap">After a push: each chapter counts what is new in it. A chapter with new lines has lost its tick.</p><div
+class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all cur"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new" title="51 lines to read">51</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill"
+title="The since hunks say whether a file-level row shows"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="7 lines to read since PS1">7</span></span><span class="pill" title="An image&#x27;s file-level row waits for the answer"><span
+class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="2 lines to read since PS1">2</span></span><span class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use
+href="#alert"/></svg><span class="tt">Unplaced</span><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div></div><div><p
+class="rowcap">Chapter 1 read: its tick is back.</p><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all cur"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new" title="44 lines to read">44</span><span class="m "><b style="width:0%"></b></span></span><span
+class="sep"></span><span class="pill done short" title="The since hunks say whether a file-level row shows · read"><svg class="i okc"><use href="#check"/></svg><span class="no">1</span><span class="m "><b style="width:100%"></b></span></span><span class="pill" title="An image&#x27;s file-level row waits for the answer"><span
+class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="2 lines to read since PS1">2</span></span><span class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use
+href="#alert"/></svg><span class="tt">Unplaced</span><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div></div><div><p
+class="rowcap">The push touched nothing of chapter 2: it is dimmed and has no count.</p><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all cur"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new" title="49 lines to read">49</span><span
+class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill" title="The since hunks say whether a file-level row shows"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span class="m "><b style="width:0%"></b></span><span
+class="pc new" title="7 lines to read since PS1">7</span></span><span class="pill dim" title="An image&#x27;s file-level row waits for the answer · nothing new since PS1"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span></span><span
+class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use href="#alert"/></svg><span class="tt">Unplaced</span><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg
+class="i"><use href="#spark"/></svg></span></div></div><div><p class="rowcap">A later push took chapter 2's change back: its name is struck, and its removed lines are still to read.</p><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all cur"><svg class="i"><use href="#files"/></svg><span
+class="tt">All</span><span class="pc new" title="41 lines to read">41</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill done short" title="The since hunks say whether a file-level row shows · read"><svg class="i okc"><use href="#check"/></svg><span
+class="no">1</span><span class="m "><b style="width:100%"></b></span></span><span class="pill gone" title="An image&#x27;s file-level row waits for the answer · PS3 removed its lines · 41 to read"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span
+class="m "><b style="width:0%"></b></span><span class="pc new" title="41 lines to read since PS2">41</span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div></div></div></div></div></div></div></div>
+<h2>3 · A chapter with nothing new</h2>
+<div class="scroll"><div class="frames wrap"><div class="frame desk wide" style=""><div class="cap"><b>A chapter with nothing new</b> its page says so, and leads to the whole chapter</div><div class="app"><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span
+class="tab">Final Verdict</span><span class="tpill"><span class="tx">The since view&#x27;s file-level rows wait for their answer, never showing then going (CAR-503)</span> <span class="num">#413</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span
+class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="psrail"><div class="node"><span class="lbl">master</span><span class="dot"></span></div><div
+class="conn"><span>2 commits</span></div><div class="node"><span class="lbl">PS1</span><span class="dot ok"></span><span class="mk">COMPARISON BASE</span></div><div class="conn"><span>1 commit</span></div><div class="node"><span class="lbl sha">PS2</span><span class="dot on"></span><span class="mk">COMPARISON TARGET</span></div><span
+class="upto"><svg class="i"><use href="#check"/></svg> up to date</span></div><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new" title="49 lines to read">49</span><span class="m "><b
+style="width:0%"></b></span></span><span class="sep"></span><span class="pill" title="The since hunks say whether a file-level row shows"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span class="m "><b style="width:0%"></b></span><span class="pc new"
+title="7 lines to read since PS1">7</span></span><span class="pill cur dim" title="An image&#x27;s file-level row waits for the answer · nothing new since PS1"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span></span><span
+class="pill warn" title="Unplaced · 42 lines in no chapter yet"><svg class="i"><use href="#alert"/></svg><span class="tt">Unplaced</span><span class="pc">42</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg
+class="i"><use href="#spark"/></svg></span></div><div class="pbar"><span class="pchip" title="An image&#x27;s file-level row waits for the answer · the bar counts what is new in this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span class="no">2</span><span class="pt">An image&#x27;s file-level row waits for the answer</span><svg
+class="i car"><use href="#down"/></svg></span><span class="grow"></span><span class="quiet">Nothing new since PS1</span></div><div class="main"><section class="chcard"><header><svg class="i chev"><use href="#down"/></svg><span class="no">2</span><span class="ct">An image&#x27;s file-level row waits for the answer</span><span
+class="grow"></span></header><div class="cb-body"><span class="by" title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>An image has no lines to read, so its <span class="g">file-level row</span> is all the since view shows of it. The body now holds that row back until <span
+class="g">the flag</span> says it is the since view's.</p></div></div><div class="cnote"><svg class="i"><use href="#check"/></svg><span>Nothing new in this chapter since PS1.</span><span class="lnk" title="Opens the full diff on this chapter">Read the whole chapter <svg class="i"><use href="#arrow"/></svg></span></div></section><div
+class="nextrow"><span class="lnk"><svg class="i"><use href="#left"/></svg> All chapters</span><span class="grow"></span><span class="cta">Unplaced · 42 lines  <svg class="i"><use href="#arrow"/></svg></span></div></div></div></div><div class="note">Next skips chapters with nothing to read: from chapter 1 it leads to Unplaced, not here.</div></div></div></div>
+<h2>4 · A chapter the push emptied</h2>
+<div class="scroll"><div class="frames wrap rows"><div class="frame desk wide" style=""><div class="cap"><b>A chapter the push emptied, in the since view</b> PS2 → PS3 took chapter 2's change back</div><div class="app"><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span
+class="tab on">Files changed</span><span class="tab">Final Verdict</span><span class="tpill"><span class="tx">The since view&#x27;s file-level rows wait for their answer, never showing then going (CAR-503)</span> <span class="num">#413</span></span><span class="grow"></span><span class="ib"><svg class="i"><use
+href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="psrail"><div class="node"><span class="lbl">master</span><span
+class="dot"></span></div><div class="conn"><span>2 commits</span></div><div class="node"><span class="lbl">PS2</span><span class="dot ok"></span><span class="mk">COMPARISON BASE</span></div><div class="conn"><span>1 commit</span></div><div class="node"><span class="lbl sha">PS3</span><span class="dot on"></span><span
+class="mk">COMPARISON TARGET</span></div><span class="upto"><svg class="i"><use href="#check"/></svg> up to date</span></div><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span class="pc new"
+title="41 lines to read">41</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill done short" title="The since hunks say whether a file-level row shows · read"><svg class="i okc"><use href="#check"/></svg><span class="no">1</span><span class="m "><b style="width:100%"></b></span></span><span
+class="pill cur gone" title="An image&#x27;s file-level row waits for the answer · PS3 removed its lines · 41 to read"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span><span class="pc new" title="41 lines to read since PS2">41</span></span><span
+class="grow"></span><span class="ib agent" title="Chapters by your agent · edit or split again"><svg class="i"><use href="#spark"/></svg></span></div><div class="pbar"><span class="pchip" title="An image&#x27;s file-level row waits for the answer · the bar counts what is new in this chapter · all chapters"><svg
+class="i"><use href="#book"/></svg><span class="no">2</span><span class="pt">An image&#x27;s file-level row waits for the answer</span><svg class="i car"><use href="#down"/></svg></span><span class="seg"><span class="on">Lines</span><span class="">Files</span></span><b class="pct">0%</b><span class="picado "><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span><span class="ptxt">0 / 41 lines reviewed · <span
+class="toread">41 to read</span></span></div><div class="cols"><aside class="tree"><div class="tabs"><span class="tb on"><svg class="i"><use href="#folder"/></svg></span><span class="tb"><svg class="i"><use href="#comment"/></svg><small>0</small></span><span class="grow"></span><span class="ib sm"><svg
+class="i"><use href="#fold"/></svg></span><span class="ib sm"><svg class="i"><use href="#unfold"/></svg></span></div><div class="tr file cur"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">DiffBody.tsx</span><span class="nums"><span class="plus">+0</span> <span
+class=minus>−6</span></span><span class="m "><b style="width:0%"></b></span></div><div class="tr file"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">FileDiff.test.tsx</span><svg class="i tg"><use href="#beaker"/></svg><span class="nums"><span class="plus">+0</span> <span
+class=minus>−27</span></span><span class="m "><b style="width:0%"></b></span></div><div class="tr file"><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="nm">ImageDiff.tsx</span><span class="nums"><span class="plus">+2</span> <span class=minus>−6</span></span><span class="m "><b
+style="width:0%"></b></span></div></aside><div class="main"><section class="chcard"><header><svg class="i chev"><use href="#down"/></svg><span class="no">2</span><span class="ct">An image&#x27;s file-level row waits for the answer</span><span class="grow"></span></header><div class="cb-body"><span class="by"
+title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>An image has no lines to read, so its <span class="g">file-level row</span> is all the since view shows of it. The body now holds that row back until <span class="g">the flag</span> says it is the since view's.</p></div></div><div
+class="cnote"><svg class="i"><use href="#minus"/></svg><span>PS3 removed this chapter's lines. They are below to read.</span></div></section><section class="file"><header class="fh sv"><svg class="i chev tri"><use href="#trid"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span
+class="path"><span class="dir">src/web/files/</span><b>DiffBody.tsx</b></span><span class="grow"></span><span class="cnt"><span class="plus">+0</span> <span class="minus">−6</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span class="newp" title="On PS2; the author took it back">1 removed</span><span
+class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 6 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i
+class=""></i></span></span></header><div class="diff"><table class="d"><tr class="hunk"><td class="bx"></td><td class="n"></td><td class="sg"></td><td class="c">@@ -2451,9 +2451,3 @@ export function DiffBody(props: {</td></tr><tr class="ctx"><td class="bx"></td><td class="n">2452</td><td class="sg"></td><td
+class="c">  <span class="kw">const</span> hunks = props.hunks;</td></tr><tr class="plabel"><td class="bx"></td><td colspan="3"><span class="newp" title="On PS2; the author took it back">removed</span></td></tr><tr class="del first"><td class="bx"><span class="cb"></span><span class="so"><svg class="i"><use
+href="#slash"/></svg></span></td><td class="n">2453</td><td class="sg">−</td><td class="c"><span class="cmt">  /**</span></td></tr><tr class="del"><td class="bx"></td><td class="n">2454</td><td class="sg">−</td><td class="c"><span class="cmt">   * The since view with no hunks read (an image or a diagram: lines hidden): the</span></td></tr><tr
+class="del"><td class="bx"></td><td class="n">2455</td><td class="sg">−</td><td class="c"><span class="cmt">   * engine&#x27;s answer doesn&#x27;t say yet that the file&#x27;s file-level clusters</span></td></tr><tr class="del"><td class="bx"></td><td class="n">2456</td><td class="sg">−</td><td class="c"><span
+class="cmt">   * are the since view&#x27;s, so the row waits for the answer.</span></td></tr><tr class="del"><td class="bx"></td><td class="n">2457</td><td class="sg">−</td><td class="c"><span class="cmt">   */</span></td></tr><tr class="del"><td class="bx"></td><td class="n">2458</td><td class="sg">−</td><td
+class="c">  <span class="kw">const</span> waitsForAnswer = props.since &amp;&amp; hunks === undefined;</td></tr><tr class="ctx"><td class="bx"></td><td class="n">2459</td><td class="sg"></td><td class="c">  <span class="kw">const</span> fileLevelHidden =</td></tr></table></div></section><section class="file"><header
+class="fh sv"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/web/files/</span><b>FileDiff.test.tsx</b></span><span class="tag"><svg class="i"><use href="#beaker"/></svg></span><span class="grow"></span><span
+class="cnt"><span class="plus">+0</span> <span class="minus">−27</span> <span class="cl">1<svg class="i"><use href="#stack"/></svg></span></span><span class="newp" title="On PS2; the author took it back">1 removed</span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg
+class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 27 lines</span><span class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header></section><section class="file"><header
+class="fh sv"><svg class="i chev tri"><use href="#trir"/></svg><span class="st"></span><svg class="i kind mod"><use href="#mod"/></svg><span class="path"><span class="dir">src/web/files/</span><b>ImageDiff.tsx</b></span><span class="grow"></span><span class="cnt"><span class="plus">+2</span> <span class="minus">−6</span> <span
+class="cl">2<svg class="i"><use href="#stack"/></svg></span></span><span class="newp" title="On PS2; the author took it back">2 removed</span><span class="act so"><svg class="i"><use href="#slash"/></svg></span><span class="act ck"><svg class="i"><use href="#check"/></svg></span><span class="prog"><span>0 / 8 lines</span><span
+class="picado sm"><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></span></span></header></section></div></div></div></div><div class="note">The removal is what the push did to this chapter, so it is read and marked here like any other piece.</div></div><div
+class="frame desk wide" style=""><div class="cap"><b>The same chapter on the full diff</b> it stays in the strip, dimmed, and never counts as unfinished</div><div class="app"><div class="appbar"><span class="logo"></span><span class="tab">Overview</span><span class="tab on">Files changed</span><span class="tab">Final Verdict</span><span
+class="tpill"><span class="tx">The since view&#x27;s file-level rows wait for their answer, never showing then going (CAR-503)</span> <span class="num">#413</span></span><span class="grow"></span><span class="ib"><svg class="i"><use href="#search"/></svg></span><span class="ib"><svg class="i"><use href="#sync"/></svg></span><span
+class="ib"><svg class="i"><use href="#gear"/></svg></span><span class="chip-agent"><svg class="i"><use href="#spark"/></svg></span></div><div class="page"><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg class="i"><use href="#files"/></svg><span class="tt">All</span><span
+class="pc">100%</span><span class="m "><b style="width:100%"></b></span></span><span class="sep"></span><span class="pill done short" title="The since hunks say whether a file-level row shows"><svg class="i okc"><use href="#check"/></svg><span class="no">1</span><span class="m "><b style="width:100%"></b></span></span><span
+class="pill gone cur" title="An image&#x27;s file-level row waits for the answer"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span class="ib agent" title="Chapters by your agent · PS1 · edit or split again"><svg
+class="i"><use href="#spark"/></svg></span></div><div class="pbar"><span class="pchip" title="An image&#x27;s file-level row waits for the answer · the bar counts what is new in this chapter · all chapters"><svg class="i"><use href="#book"/></svg><span class="no">2</span><span class="pt">An image&#x27;s file-level row waits for the answer</span><svg
+class="i car"><use href="#down"/></svg></span><span class="grow"></span><span class="quiet">No lines</span></div><div class="main"><section class="chcard"><header><svg class="i chev"><use href="#down"/></svg><span class="no">2</span><span class="ct">An image&#x27;s file-level row waits for the answer</span><span
+class="grow"></span></header><div class="cb-body"><span class="by" title="Written by your agent"><svg class="i"><use href="#spark"/></svg></span><div class="tx"><p>An image has no lines to read, so its <span class="g">file-level row</span> is all the since view shows of it. The body now holds that row back until <span
+class="g">the flag</span> says it is the since view's.</p></div></div><div class="cnote"><svg class="i"><use href="#minus"/></svg><span>PS3 removed this chapter's lines.</span><span class="lnk" title="Opens the since view on this chapter">See what was removed <svg class="i"><use href="#arrow"/></svg></span></div></section></div></div></div></div></div></div>
+<h2>5 · An earlier patch set</h2>
+<div class="scroll"><div class="frames wrap"><div class="frame desk wide" style=""><div class="cap"><b>An earlier patch set</b> the chapters as they were when it ended</div><div class="app"><div class="page"><div class="chstrip"><svg class="i lead"><use href="#book"/></svg><span class="pill all"><svg
+class="i"><use href="#files"/></svg><span class="tt">All</span><span class="m "><b style="width:0%"></b></span></span><span class="sep"></span><span class="pill cur done" title="The since hunks say whether a file-level row shows · read"><span class="no">1</span><span class="tt">The since hunks say whether a file-level row shows</span><span
+class="m "><b style="width:0%"></b></span></span><span class="pill" title="An image&#x27;s file-level row waits for the answer"><span class="no">2</span><span class="tt">An image&#x27;s file-level row waits for the answer</span><span class="m "><b style="width:0%"></b></span></span><span class="grow"></span><span
+class="ro" title="The chapters as they were when PS1 ended · nothing can be changed here"><svg class="i"><use href="#lock"/></svg>PS1 · read-only</span></div></div></div><div class="note">As today on an earlier patch set: marks and comments are shown as they were, and nothing can be changed.</div></div></div></div>
+<h2>What it does</h2>
+<ul><li><b>The since view still opens on All,</b> as drawn in round two: the strip counts what is new in each chapter, and files and pieces carry their chapter's chip.</li><li><b>A chapter's page shows that chapter's pieces of the push only,</b> under the same card. The bar, the card and the outline count them.</li><li><b>A piece another chapter has is one row,</b> as on the full diff. It opens that chapter's page at the piece.</li><li><b>A chapter keeps its place across views.</b> Turning the since view on or off from chapter 2's page stays on chapter 2.</li><li><b>A chapter with new lines loses its tick</b> until they are read. One with nothing new keeps it.</li><li><b>A change the push took back stays with its chapter.</b> The removed lines show on that chapter's since page, in red, to read and mark.</li><li><b>Unplaced</b> is the page drawn in round two: what the push added that no chapter holds yet, and the ask that places it.</li></ul>
+<h2>Calls made here</h2>
+<div class="pick"><div><b class="q">Where does Next lead in the since view?</b><span class="mine">To the next chapter with something to read.</span><p>The other choice is the next chapter in order. After a small push that walks through pages that say "Nothing new".</p></div><div><b class="q">Which numbers does the card show on a since page?</b><span
+class="mine">What is new in the chapter.</span><p>The other choice is the chapter's totals, as on the full diff. The card would then say 221 lines above a bar that says 7.</p></div><div><b class="q">How does an emptied chapter look in the since view's strip?</b><span class="mine">Dimmed and struck, with its count until the removal is read.</span><p>The other choice is dimmed with no count, like a chapter with nothing new. Then nothing in the strip says a removal is still unread.</p></div><div><b
+class="q">Turning the since view on from a chapter's page</b><span class="mine">Stays on the chapter.</span><p>The other choice is All, which is what step 2 does while the since view has no chapter pages.</p></div></div>
+</div>
+<script>document.querySelectorAll('svg.i').forEach(function (s) { s.setAttribute('aria-hidden', 'true'); });</script>

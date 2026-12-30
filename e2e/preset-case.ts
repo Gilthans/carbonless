@@ -4,7 +4,7 @@ import { type CaseDef, type Files, pushPlan } from "../scripts/gallery/case";
 import { presetFile, presetMarker } from "../scripts/gallery/preset";
 import type { PresetFile } from "../src/shared/preset/file";
 import { type FixtureCommit, testGitEnv } from "../test/git-fixture";
-import { expect, type Pr, type PrOptions } from "./fixtures";
+import { expandFile, expect, type Pr, type PrOptions } from "./fixtures";
 import type { SharedServer } from "./shared-server";
 
 /*
@@ -159,7 +159,29 @@ export async function firstClusterBox(page: Page): Promise<Locator> {
 		.first();
 	const expand = page.getByRole("button", { name: "Expand file" }).first();
 	await expect(box.or(expand)).toBeVisible({ timeout: 30_000 });
-	if (!(await box.isVisible())) await expand.click();
-	await expect(box).toBeVisible();
-	return box;
+	// One file, chosen in one look at the page: the one with the first box,
+	// else the first open one (its box on the way), else the first collapsed
+	// one. Only that file is opened (expandFile: the page may open it itself
+	// meanwhile, CAR-567), never another. An open file counts: the Expand
+	// seen above may have become Collapse, its diff still loading, by this
+	// look (a reload's landing, CAR-570).
+	const path = await page.evaluate(() => {
+		const section = (el: Element | null) =>
+			el?.closest("section[aria-label]")?.getAttribute("aria-label") ?? null;
+		return (
+			section(
+				document.querySelector('input[aria-label="Mark cluster reviewed"]'),
+			) ??
+			section(document.querySelector('button[aria-label="Collapse file"]')) ??
+			section(document.querySelector('button[aria-label="Expand file"]'))
+		);
+	});
+	if (!path) throw new Error("no file with a cluster box or a file toggle");
+	const file = page.getByRole("region", { name: path, exact: true });
+	await expandFile(file);
+	const own = file
+		.getByRole("checkbox", { name: "Mark cluster reviewed" })
+		.first();
+	await expect(own).toBeVisible();
+	return own;
 }

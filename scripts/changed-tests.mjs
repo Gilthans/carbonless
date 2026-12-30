@@ -15,29 +15,97 @@
 // A change anywhere else (a helper in the spec, a shared fixture in
 // e2e/fixtures.ts, src/) changes no test: shared code would otherwise make
 // every test "changed".
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
 
 /**
- * Where Playwright finds the specs, read from playwright.config.ts at
- * `root`: `{ rootDir, dirs }`, `rootDir` the config's top-level testDir
- * (Playwright names every spec relative to it, a project's own testDir
- * too: `../extension/e2e/x.spec.ts`) and `dirs` each spec dir with the
- * project that alone runs it (null: crb's projects), longest first.
+ * Where Playwright finds the specs, from the config Playwright itself
+ * resolves at `root` (CAR-554: reading playwright.config.ts's text broke
+ * once its testDir became a constant): `{ rootDir, dirs }`, `rootDir` the
+ * config's top-level testDir from `root` (Playwright names every spec
+ * relative to it, a project's own testDir too: `../extension/e2e/x.spec.ts`)
+ * and `dirs` each spec dir with the project that alone runs it (null:
+ * crb's projects, those on the top testDir), longest first. Throws when
+ * Playwright can't load the config or a dir isn't one project's alone.
  */
-function playwrightDirs(root) {
-	const config = readFileSync(join(root, "playwright.config.ts"), "utf8");
-	const top = /^\ttestDir:\s*["']([^"']+)["']/m.exec(config)?.[1];
-	if (!top) throw new Error("no top-level testDir in playwright.config.ts");
-	const dirs = [{ dir: `${top}/`, project: null }];
-	for (const m of config.matchAll(
-		/name:\s*["']([^"']+)["'],\s*testDir:\s*["']([^"']+)["']/g,
-	)) {
-		dirs.push({ dir: `${m[2]}/`, project: m[1] });
+export function playwrightLayout(root, env = process.env) {
+	// `--list` with a file filter that matches nothing loads the config but
+	// no spec; the JSON report carries the resolved config.
+	// This script's own Playwright, which also runs the tests it plans.
+	const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
+	const out = spawnSync(
+		process.execPath,
+		[
+			cli,
+			"test",
+			"--list",
+			"--pass-with-no-tests",
+			"--reporter=json",
+			"__crb_layout_matches_no_spec__",
+		],
+		{
+			cwd: root,
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			// No trace run, no shard filter, no JSON file: just the config,
+			// its report on stdout. Not the queue's held run either: loading
+			// the config would rewrite that run's ticket with its own worker
+			// count (queuedWorkers); --list never asks for the queue.
+			env: {
+				...env,
+				CRB_TEST_TRACES: "0",
+				CRB_E2E_SHARD: "",
+				CRB_TEST_JSON: "",
+				CRB_NO_PHONE: "",
+				CRB_QUEUE_HELD: "",
+				CRB_QUEUE_MY_TICKET: "",
+				PLAYWRIGHT_JSON_OUTPUT_FILE: "",
+				PLAYWRIGHT_JSON_OUTPUT_NAME: "",
+				PLAYWRIGHT_JSON_OUTPUT_DIR: "",
+			},
+		},
+	);
+	let report;
+	try {
+		report = JSON.parse(out.stdout);
+	} catch {
+		report = null;
 	}
+	const fail = (why) => {
+		throw new Error(
+			`can't read Playwright's config at ${root}: ${why}${out.stderr ? `\n${out.stderr.trim()}` : ""}`,
+		);
+	};
+	if (out.error) fail(out.error.message);
+	if (out.status !== 0) fail(`exit ${out.status}`);
+	if (!report?.config)
+		fail(
+			`no JSON report on stdout: ${JSON.stringify((out.stdout ?? "").slice(0, 200))}`,
+		);
+	if (report.errors?.length)
+		fail(report.errors.map((e) => e.message).join("\n"));
+	const rel = (abs) => relative(root, abs).split(sep).join("/");
+	const { rootDir: rootAbs, projects = [] } = report.config;
+	if (!rootAbs || !projects.length) fail("no testDir or no projects");
+	const rootDir = rel(rootAbs);
+	if (!rootDir || rootDir.startsWith("..")) fail(`testDir ${rootAbs}`);
+	const byDir = new Map([[rootDir, null]]);
+	for (const p of projects) {
+		const dir = rel(p.testDir);
+		if (!dir || dir.startsWith("..")) fail(`${p.name}'s testDir ${p.testDir}`);
+		if (dir === rootDir) continue;
+		if (byDir.has(dir))
+			fail(`${dir} is the testDir of ${byDir.get(dir)} and ${p.name}`);
+		byDir.set(dir, p.name);
+	}
+	const dirs = [...byDir].map(([dir, project]) => ({
+		dir: `${dir}/`,
+		project,
+	}));
 	dirs.sort((a, b) => b.dir.length - a.dir.length);
-	return { rootDir: top, dirs };
+	return { rootDir, dirs };
 }
 
 const KEYWORDS_BEFORE_REGEX = new Set([
@@ -507,13 +575,15 @@ const LITERAL_TEST_CALL =
  * in the working tree at `cwd`: `[{ file, project, title, grep,
  * skipsPhone, skipsDesktop }]`, with `grep` matching that test's
  * Playwright grep title alone. Skipped tests (`test.skip("title")`) are
- * left out: they never run.
+ * left out: they never run. `layout` is playwrightLayout's (default: read
+ * from the repo's config, Playwright run with `env`).
  */
 export function changedTests({
 	cwd = ".",
 	base,
 	env = process.env,
 	onWarn = (m) => console.error(m),
+	layout,
 }) {
 	const git = (...a) =>
 		execFileSync("git", a, {
@@ -524,7 +594,7 @@ export function changedTests({
 			maxBuffer: 256 * 1024 * 1024,
 		});
 	const root = git("rev-parse", "--show-toplevel").trim();
-	const { rootDir, dirs } = playwrightDirs(root);
+	const { rootDir, dirs } = layout ?? playwrightLayout(root, env);
 	const mergeBase = git("merge-base", base, "HEAD").trim();
 	const changed = git(
 		"diff",

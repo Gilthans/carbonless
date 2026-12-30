@@ -97,9 +97,7 @@ export interface ViewFilter {
  * lines given (its new side's line numbers, inclusive ranges, by path).
  */
 export type EarlierMarks =
-	| "none"
-	| "all"
-	| { lines: Record<string, [number, number][]> };
+	"none" | "all" | { lines: Record<string, [number, number][]> };
 
 /**
  * What a reviewer expects. Line numbers: a removed line's on the old side

@@ -21,10 +21,13 @@ export const VerdictPage = lazyRouteComponent(
 	"VerdictPage",
 );
 
-/** A page whose code is still on its way: a spinner, never blank. */
+/**
+ * A page whose code is still on its way: a spinner, never blank. A screen
+ * tall, so the footer under it waits below the fold (CAR-549).
+ */
 function PageLoading() {
 	return (
-		<div aria-busy="true" className="flex min-h-40 justify-center py-10">
+		<div aria-busy="true" className="flex min-h-svh justify-center py-10">
 			<Spinner label="Loading the page" size={24} />
 		</div>
 	);

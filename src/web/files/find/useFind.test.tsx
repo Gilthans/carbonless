@@ -6,12 +6,13 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { heldJson } from "../../../../test/loading";
 import { quietFor } from "../../../../test/sleep";
+import { ARTIFACT_INDEX_BASE } from "../../../shared/artifacts";
 import type { DiffLine, FileHunks, FileView } from "../../../shared/types";
 import { hunksQuery } from "../../api";
 import { newQueryClient } from "../../queryClient";
 import { ignoreWhitespace, sideBySide } from "../../viewSettings";
 import { contextRanges } from "../contextRanges";
-import type { Hit } from "./findInPr";
+import type { Hit, HitPos } from "./findInPr";
 import { findState } from "./findState";
 import { acquirePrefetcher } from "./hunksPrefetch";
 import { useFind } from "./useFind";
@@ -1271,5 +1272,274 @@ describe("useFind", () => {
 		const counted = seen.filter((r) => r.counted);
 		expect(counted.length).toBeGreaterThan(0);
 		expect(counted.every((r) => r.searching)).toBe(true);
+	});
+});
+
+describe("useFind on a chapter's page (CAR-537)", () => {
+	// File 0's second added line (line 3) and file 1's context line belong
+	// to another page; file 0's context line and the rest are this page's.
+	const files = () => [
+		file(0, [], ["save a", "save b"]),
+		file(1, [], ["save c"]),
+	];
+	const shows = (h: HitPos) =>
+		!(h.index === 0 && h.line === 3) && !(h.index === 1 && h.line === 1);
+	// The page reads file 1's card before file 0's.
+	const rank = (h: HitPos) => (h.index === 1 ? 0 : 1);
+	type PageProps = {
+		files: FileView[];
+		openIndex: number | null;
+		shows?: (h: HitPos) => boolean;
+		rank?: (h: HitPos) => number;
+	};
+	/** The page's Find and All's, side by side over the same loads. */
+	function renderPage(props: PageProps) {
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+		return renderHook(
+			(p: PageProps) => ({
+				page: useFind({
+					revision: "r1",
+					files: p.files,
+					openIndex: p.openIndex,
+					active: true,
+					shows: p.shows,
+					rank: p.rank,
+				}),
+				all: useFind({
+					revision: "r1",
+					files: p.files,
+					openIndex: p.openIndex,
+					active: true,
+				}),
+			}),
+			{ wrapper, initialProps: props },
+		);
+	}
+	const at = (index: number, line: number) => ({
+		index,
+		side: "RIGHT",
+		line,
+		col: 0,
+	});
+
+	it("splits the hits by `shows`: here plus elsewhere is All's count, also while files are still arriving", async () => {
+		const fs = files();
+		const { result } = renderPage({ files: fs, openIndex: null, shows, rank });
+		search("save");
+		await waitFor(() => expect(batches.length).toBeGreaterThan(0));
+		// Changed lines only so far: file 0's line 2 and file 1's line 2 here.
+		expect(result.current.page.searching).toBe(true);
+		expect(result.current.page.count?.of).toBe(2);
+		expect(result.current.page.elsewhere).toBe(1);
+		expect(result.current.all.count?.of).toBe(3);
+		expect(result.current.all.elsewhere).toBe(0);
+		await act(async () => {
+			for (const b of batches)
+				b.held.release({
+					files: b.indexes.map((index) => ({
+						index,
+						hunks: hunksOf(
+							fs[index] as FileView,
+							index === 0 ? "save here" : "save there",
+						),
+					})),
+				});
+		});
+		await waitFor(() => expect(result.current.all.count?.of).toBe(5));
+		expect(result.current.page.searching).toBe(false);
+		expect(result.current.page.count?.of).toBe(3);
+		expect(result.current.page.elsewhere).toBe(2);
+		// The page's hits are each counted once, none of them elsewhere.
+		expect(result.current.page.hits.every(shows)).toBe(true);
+		expect(
+			new Set(result.current.page.hits.map((h) => h.line + 10 * h.index)).size,
+		).toBe(3);
+	});
+
+	it("steps through the page's hits only, in the page's reading order", () => {
+		const { result } = renderPage({
+			files: files(),
+			openIndex: null,
+			shows,
+			rank,
+		});
+		search("save");
+		// The page reads file 1 first: the caret starts on its hit.
+		expect(result.current.page.caret?.pos).toEqual(at(1, 2));
+		expect(result.current.page.count).toEqual({ at: 1, of: 2 });
+		const steps: (Hit | null)[] = [];
+		for (const dir of [1, 1, 1, -1, -1] as const)
+			act(() => {
+				steps.push(result.current.page.step(dir));
+			});
+		expect(steps.map((h) => h && [h.index, h.line])).toEqual([
+			[1, 2],
+			[0, 2],
+			[1, 2],
+			[0, 2],
+			[1, 2],
+		]);
+	});
+
+	it("toAll keeps the hit you were on for All, renumbered, also once All opens its file", () => {
+		const { result, rerender } = renderPage({
+			files: files(),
+			openIndex: null,
+			shows,
+			rank,
+		});
+		search("save");
+		act(() => {
+			result.current.page.step(1);
+		});
+		expect(result.current.page.count).toEqual({ at: 1, of: 2 });
+		let hit: Hit | null = null;
+		act(() => {
+			hit = result.current.page.toAll();
+		});
+		expect(hit).toMatchObject(at(1, 2));
+		// All: the page's split is gone; All's landing opens the hit's file.
+		rerender({ files: files(), openIndex: null });
+		expect(result.current.page.elsewhere).toBe(0);
+		expect(result.current.page.count).toEqual({ at: 3, of: 3 });
+		rerender({ files: files(), openIndex: 1 });
+		expect(result.current.page.caret).toEqual({ pos: at(1, 2), shown: true });
+		expect(result.current.page.count).toEqual({ at: 3, of: 3 });
+	});
+
+	it("with no hit on the page: 0 of 0, every hit elsewhere, no step, and toAll goes to All's first hit", () => {
+		const { result, rerender } = renderPage({
+			files: files(),
+			openIndex: 1,
+			shows: () => false,
+			rank,
+		});
+		search("save");
+		expect(result.current.page.count).toEqual({ at: 0, of: 0 });
+		expect(result.current.page.elsewhere).toBe(3);
+		let hit: Hit | null = null;
+		act(() => {
+			expect(result.current.page.step(1)).toBeNull();
+			hit = result.current.page.toAll();
+		});
+		expect(hit).toMatchObject(at(0, 2));
+		rerender({ files: files(), openIndex: 1 });
+		expect(result.current.page.caret).toEqual({ pos: at(0, 2), shown: true });
+		expect(result.current.page.count).toEqual({ at: 1, of: 3 });
+	});
+
+	it("with no hit on the page, toAll passes over an artifact's hits (listed first) for the diff's first", () => {
+		const art = file(ARTIFACT_INDEX_BASE, [], ["save notes"]);
+		const { result } = renderPage({
+			files: [art, ...files()],
+			openIndex: null,
+			shows: () => false,
+		});
+		search("save");
+		expect(result.current.page.elsewhere).toBe(4);
+		let hit: Hit | null = null;
+		act(() => {
+			hit = result.current.page.toAll();
+		});
+		expect(hit).toMatchObject(at(0, 2));
+	});
+});
+
+describe("useFind on a chapter's page with a file on two cards (CAR-537)", () => {
+	// File 0 is cut: its line 2 on card A (the page's first), its line 3
+	// on card B (the third); file 1's card is between them.
+	const files = () => [
+		file(0, [], ["save a", "save b"]),
+		file(1, [], ["save c"]),
+	];
+	const shows = () => true;
+	const rank = (h: HitPos) => (h.index === 1 ? 1 : h.line === 2 ? 0 : 2);
+	type Props = { openIndex: number | null; openPlace: number | null };
+	function renderCards(props: Props) {
+		const fs = files();
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+		return renderHook(
+			(p: Props) =>
+				useFind({
+					revision: "r1",
+					files: fs,
+					openIndex: p.openIndex,
+					openPlace: p.openPlace,
+					active: true,
+					shows,
+					rank,
+				}),
+			{ wrapper, initialProps: props },
+		);
+	}
+	const at = (index: number, line: number) => ({
+		index,
+		side: "RIGHT",
+		line,
+		col: 0,
+	});
+	const stepTo = (r: { current: ReturnType<typeof useFind> }, dir: 1 | -1) => {
+		let hit: Hit | null = null;
+		act(() => {
+			hit = r.current.step(dir);
+		});
+		return hit as Hit | null;
+	};
+
+	it("opening card B puts the caret before B's first hit, not the file's first (A's)", () => {
+		const { result, rerender } = renderCards({
+			openIndex: null,
+			openPlace: null,
+		});
+		search("save");
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toMatchObject({
+			pos: at(0, 3),
+			shown: false,
+		});
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+		// Previous from B's start: B's last hit, not past it.
+		rerender({ openIndex: 1, openPlace: 1 });
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(stepTo(result, -1)).toMatchObject(at(0, 3));
+	});
+
+	it("a move from card A to card B of the same file moves the caret to B's start", () => {
+		const { result, rerender } = renderCards({
+			openIndex: 0,
+			openPlace: 0,
+		});
+		search("save");
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
+		expect(result.current.caret).toMatchObject({ pos: at(0, 2), shown: true });
+		// A finishes (Mark remaining): the page moves on to B, the same file.
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toMatchObject({
+			pos: at(0, 3),
+			shown: false,
+		});
+		// Enter: B's hit, never A's again.
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+	});
+
+	it("a step's own open of a card keeps the caret on the hit it went to (no loop)", () => {
+		const { result, rerender } = renderCards({
+			openIndex: 0,
+			openPlace: 0,
+		});
+		search("save");
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
+		expect(stepTo(result, 1)).toMatchObject(at(1, 2));
+		rerender({ openIndex: 1, openPlace: 1 });
+		expect(result.current.caret).toEqual({ pos: at(1, 2), shown: true });
+		// Into B, the file of card A: the step's own open of B.
+		expect(stepTo(result, 1)).toMatchObject(at(0, 3));
+		rerender({ openIndex: 0, openPlace: 2 });
+		expect(result.current.caret).toEqual({ pos: at(0, 3), shown: true });
+		expect(stepTo(result, 1)).toMatchObject(at(0, 2));
 	});
 });

@@ -276,15 +276,16 @@ with a look-alike, follows it and says "moved since".
 `docs/product-rules.md`, "A thread with nothing to trace from sits on
 GitHub's line".
 
-## Why did opening or refreshing a PR fail with "GitHub didn't send the PR within 5 min"?
+## Why did opening or refreshing a PR fail with "GitHub stopped sending the PR"?
 
 crb fetches the PR's head and base branch from GitHub when a review opens,
-on Refresh, and when it checks for a new head. That fetch usually takes a
-few seconds; one that runs 5 minutes is stopped (git and what it started),
-so a stalled GitHub never holds the review, or the repo's other reviews,
-until crb restarts. Nothing is lost: Retry (or Refresh) fetches again. The
-limit counts from when git starts, not while it waits for another fetch of
-the same repo to finish.
+on Refresh, and when it checks for a new head, and clones a repo the first
+time one of its PRs opens. A fetch or clone that receives nothing for 30 s
+is stopped (git and what it started) and tried once more at once; only a
+second stall shows this error. A slow fetch that keeps receiving is never
+stopped, however long it takes. Nothing is lost: Retry (or Refresh)
+fetches again. The 30 s count from when git starts, not while it waits for
+another fetch of the same repo to finish.
 
 ## Why does crb show an update command instead of an Update button?
 
@@ -521,6 +522,46 @@ changed since then like the PR's files: the version each side had at that
 patch set against the one now. Marks you make there are the since view's
 own.
 
+## Why do GitHub's PR artifacts show up in Review Artifacts, and what does "Removed on GitHub" mean?
+
+Artifacts on the PR on GitHub (the author's, CI's, Copilot's) are imported on
+their own (CAR-575) and shown in Files changed beside yours, with a GitHub icon
+that links to that artifact there. They start unreviewed and count in the
+bar like any file; an HTML artifact is shown as its source and never run. A new
+version on GitHub appears within a minute while the review is open in
+`crb serve` (below). If it is deleted on GitHub,
+your copy stays, with its marks, and says "Removed on GitHub". One that is
+too big, or has a name that can't be a path, is listed under the title with its
+reason. Nothing of theirs is written back to GitHub.
+
+## Who can see an artifact I sync?
+
+Everyone who can see the PR on GitHub: a synced artifact (CAR-613) is one of
+the PR's artifacts there, under your login. Sync is off for every artifact
+until you turn it on with the cloud toggle in its header (it asks first).
+From then on each new version you attach goes up on its own; one your agent
+attaches does not (the toggle says so). It goes up only as you: if `gh` is
+signed in as another account by then, nothing is sent and the toggle says so
+(switch back and Refresh). Only Markdown syncs; the base side
+goes as `<name> - base`. If you edit it on GitHub, crb never overwrites that
+edit with an older version: the toggle says "Changed on GitHub", your edit
+shows under Review Artifacts, and your next version goes up over it.
+Turning it off stops the pushes and leaves what is on GitHub there: crb never
+deletes from GitHub. Your marks and coverage are never sent. If you have no
+write access to the PR, the toggle shows an alert and nothing is sent.
+
+## When do artifacts sync?
+
+While the review is open in `crb serve`, with or without a page. A version
+you attach to a synced file is pushed at once, and tried again on its own if
+it fails. GitHub's artifacts are asked about every minute (after a failed or
+rate-limited answer, 10 minutes later or when GitHub says): new ones are
+imported, and when something changed there your synced ones are checked. A
+review closes 30 minutes after its last use (a version still to be pushed
+holds it for up to 24 hours), and a merged or closed PR isn't checked in the
+background. A closed review syncs when you next open it, and so does a push
+that was still waiting when `crb serve` restarted.
+
 ## Where are my one-tap questions kept?
 
 In this machine's crb config, `$XDG_CONFIG_HOME/carbonless/config.json`
@@ -561,6 +602,26 @@ review: the old one stays, and GitHub comments and verdicts are untouched).
 Presets apply only on carbonless's own playground repos, and on repos you
 list as `presets.repos` in your config: on any other repo the marker is
 ignored.
+
+## Why is a line under Unplaced in the chapters?
+
+A split names the lines each chapter holds; every changed line no
+chapter holds is on **Unplaced**, so nothing is left out of the review.
+After a push, the new lines the split can't place for sure wait there
+(a new file, a new function at a chapter's edge) until the agent places
+them. In the since view a change the push took back goes with the
+chapter it had in the earlier patch set; when no chapter held it there,
+it is on Unplaced too.
+
+## How do I move a file to another chapter, or remove a split?
+
+A file's header has **Move to chapter** (the book and arrow): pick a
+chapter or Unplaced. On a chapter's page it moves the file's lines in that
+chapter, on Unplaced its unplaced lines, on All the whole file. Undo
+stays offered for 10 seconds. Moving changes no mark: a line you reviewed
+stays reviewed in its new chapter. **Remove chapters**, in the strip's
+spark menu, takes the split away after a second press; All is unchanged,
+and your agent can split the PR again.
 
 ## Setting up an agent
 
@@ -655,7 +716,9 @@ How it differs from a joined session:
 - **Leaving.** Its `detach`, Detach, or Disconnect ends it: the process
   stops, the spawn flag clears, its checkout goes. So does closing every
   page of the review: after 30 minutes with no page open (its own tool
-  calls don't count), between two answers, never in the middle of one.
+  calls don't count), between two answers. An answer still going 30
+  minutes later is ended then: what it stored stays, and the question
+  waits again.
 - **The chip** says it was spawned, not joined.
 
 The agent runs with the server's environment minus variables that look
@@ -835,17 +898,18 @@ a `carbonless:` line too, saying to call `attach` again.
 **Presence.** While the watcher is connected the chip is green
 (listening). Once it has delivered a question the chip is yellow
 (answering) until the session replies or runs the watch again; with
-neither for 10 minutes it turns away. Any other drop turns the chip yellow
-(reconnecting) at once, then away after 60 s. Away (yellow, with since
-when) is still joined: questions asked meanwhile wait and go out when the
-watcher reconnects with the same token. A question it was handed shows
-waiting again (not answering), and `next` hands it back on its return.
-Away with nothing handed out, the review may close as idle; the watcher's
-reconnect opens it again from `joined.json`. The Invite tab then says the
-session lost its watch, with a line to send it (run the watch again) and
-**Revoke & Invite Another Session** (Detach, back to Invite). The join
-ends only by Detach, another approved session, or 7 days with no contact
-at all (no watcher, no tool call): then it leaves as lost.
+neither, and no call to crb's tools, for 10 minutes it turns away. Any
+other drop turns the chip yellow (reconnecting) at once, then away after
+60 s. Away (yellow, with since when) is still joined: questions asked
+meanwhile wait and go out when the watcher reconnects with the same
+token. A question it was handed shows waiting again (not answering), and
+`next` hands it back on its return. Away with nothing handed out, the
+review may close as idle; the watcher's reconnect opens it again from
+`joined.json`. The Invite tab then says the session lost its watch,
+with a line to send it (run the watch again) and **Revoke & Invite
+Another Session** (Detach, back to Invite). The join ends only by
+Detach, another approved session, or 7 days with no contact at all (no
+watcher, no tool call): then it leaves as lost.
 
 **Restarts.** The approval survives a crb restart (`joined.json` in
 `<cache>/agents/<review-id>/`, with the token's hash only, and the last

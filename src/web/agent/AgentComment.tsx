@@ -314,6 +314,8 @@ function CommentBox(props: {
 				body,
 				place,
 				...(resend ? { resend } : {}),
+				// GitHub took it: Posted now, its thread's id on its way.
+				onPosted: setPostedNow,
 			}).then(
 				({ githubThread, recorded, ...p }) => {
 					setPostedNow(p);
@@ -325,6 +327,8 @@ function CommentBox(props: {
 					}
 				},
 				(error: unknown) => {
+					// Shown Posted early (onPosted), its thread then not found.
+					setPostedNow(undefined);
 					if (error instanceof AgentCommentError && error.inDoubt) {
 						setPhase({ kind: "doubt" });
 						return;

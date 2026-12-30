@@ -100,12 +100,7 @@ export interface ThreadResult {
 
 /** How carbonless's placement on GitHub's head compares with GitHub's `line`. */
 export type PlacementKind =
-	| "agree"
-	| "line"
-	| "side"
-	| "path"
-	| "we-unplace"
-	| "we-place-outdated";
+	"agree" | "line" | "side" | "path" | "we-unplace" | "we-place-outdated";
 
 export interface PlacementRow {
 	id: string;

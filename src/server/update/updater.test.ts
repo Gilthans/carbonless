@@ -1139,6 +1139,34 @@ describe("Updater", () => {
 			u.stop();
 		});
 
+		it("its steps are on the server's span clock, the file pairing it with the wall clock as last written (CAR-592)", async () => {
+			let mono = 1_000;
+			const { u, exits, atExit } = updater({
+				service: async () => ({ manager: "service", exitCode: 75 }),
+				run: async () => ({ code: 0, output: "" }),
+				clock: () => (mono += 10),
+				wallClock: () => 7_000_000_000_000 + mono,
+			});
+			await u.start();
+			await settle(u);
+			await u.update("0.3.0");
+			await vi.waitFor(() => expect(exits).toEqual([75]));
+			atExit[0]?.();
+			const t = readTrace();
+			const times = (t?.steps ?? []).flatMap((s) => [s.startMs, s.endMs]);
+			expect(times.length).toBeGreaterThan(0);
+			for (const ms of [...times, t?.exitMs ?? 0]) {
+				expect(ms).toBeGreaterThan(1_000);
+				expect(ms).toBeLessThanOrEqual(mono);
+			}
+			// Taken together, at the exit's write: the last reading of both.
+			expect(t?.clock?.monoMs).toBeGreaterThanOrEqual(t?.exitMs ?? Infinity);
+			expect(t?.clock?.wallMs).toBe(
+				7_000_000_000_000 + (t?.clock?.monoMs ?? 0),
+			);
+			u.stop();
+		});
+
 		it("with a helper: starting it is the first step", async () => {
 			const { u, exits } = updater();
 			await u.start();

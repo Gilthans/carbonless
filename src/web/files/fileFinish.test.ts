@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { LineRanges } from "../../shared/lineRanges";
 import {
 	sinceFileChange,
 	sinceMarkKey,
@@ -231,6 +232,22 @@ describe("resetChanges", () => {
 		expect(resetChanges(mixed, "crossed-off")).toEqual([
 			{ key: "b", state: "unreviewed" },
 		]);
+	});
+
+	it("unmarking reviewed keeps a reviewed cluster's crossed-off lines crossed off (CAR-557)", () => {
+		const partly = {
+			key: "p",
+			state: "reviewed" as const,
+			lines: 6,
+			crossedLines: [[2, 4]] as LineRanges,
+		};
+		expect(resetChanges([partly, c("b", "crossed-off")], "reviewed")).toEqual([
+			{ key: "p", state: "unreviewed", crossedLines: [[2, 4]] },
+		]);
+		// Unmarking cross-offs leaves it as it is, as before.
+		expect(
+			resetChanges([partly, c("b", "crossed-off")], "crossed-off"),
+		).toEqual([{ key: "b", state: "unreviewed" }]);
 	});
 
 	it("is empty while anything is unreviewed, or with none of its kind", () => {

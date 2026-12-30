@@ -361,7 +361,7 @@ describe("Collector", () => {
 		const c = new Collector(f.env, "/");
 		c.longTask(100, 80.6);
 		c.layoutShift(150, 0.01);
-		c.layoutShift(160, 0.3);
+		c.layoutShift(160, 0.3, "div in files-loading");
 		c.endPage("left");
 		c.longTask(300, 90); // after: not the load's
 		c.flush();
@@ -372,6 +372,11 @@ describe("Collector", () => {
 			"browser.page",
 		]);
 		expect(f.spans()[0]?.attrs).toMatchObject({ duration_ms: 81 });
+		// What moved (CAR-600).
+		expect(f.spans()[1]?.attrs).toMatchObject({
+			value: 0.3,
+			source: "div in files-loading",
+		});
 		expect(f.spans()[2]?.attrs).toMatchObject({ cls: 0.31 });
 	});
 
@@ -401,6 +406,53 @@ describe("Collector", () => {
 		expect(
 			last?.body.spans.find((s) => s.name === "browser.lcp"),
 		).toMatchObject({ startMs: ORIGIN, endMs: ORIGIN + 90 });
+	});
+
+	it("LCP leaves out a page that started hidden (a background tab), and paints after the first hide (CAR-592)", () => {
+		const lcps = (f: ReturnType<typeof fakeEnv>) =>
+			f.spans().filter((s) => s.name === "browser.lcp");
+		// Opened in the background: its paint comes minutes later.
+		const bg = fakeEnv();
+		bg.hide(true);
+		const b = new Collector(bg.env, "/");
+		bg.at(240_000);
+		bg.hide(false);
+		b.visibility();
+		b.lcp(240_050);
+		b.flush("final");
+		expect(lcps(bg)).toEqual([]);
+		// Shown, then hidden: a candidate from before the hide holds, none after.
+		const fg = fakeEnv();
+		const c = new Collector(fg.env, "/");
+		c.lcp(90);
+		fg.at(500);
+		fg.hide(true);
+		c.visibility();
+		c.lcp(600_000);
+		c.flush("final");
+		expect(lcps(fg)).toMatchObject([{ startMs: ORIGIN, endMs: ORIGIN + 90 }]);
+	});
+
+	it("LCP: a page hidden before the bundle ran (the browser's visibility-state record), shown by then, sends no LCP after that hide; one never hidden keeps its own (CAR-592)", () => {
+		const lcps = (f: ReturnType<typeof fakeEnv>) =>
+			f.spans().filter((s) => s.name === "browser.lcp");
+		// Opened in the background, shown before the collector started: now
+		// visible, but the browser recorded the hide at 0.
+		const early = fakeEnv();
+		const b = new Collector({ ...early.env, firstHidden: () => 0 }, "/");
+		early.at(120_000);
+		b.lcp(120_010);
+		b.flush("final");
+		expect(lcps(early)).toEqual([]);
+		// The record says never hidden: hidden() isn't asked.
+		const never = fakeEnv();
+		never.hide(true);
+		const c = new Collector({ ...never.env, firstHidden: () => null }, "/");
+		c.lcp(80);
+		c.flush("final");
+		expect(lcps(never)).toMatchObject([
+			{ startMs: ORIGIN, endMs: ORIGIN + 80 },
+		]);
 	});
 
 	it("a page complete sends what waits at once, without waiting for the timer", () => {

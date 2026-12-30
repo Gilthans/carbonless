@@ -84,7 +84,10 @@ export interface PromptCodeEnvelope {
 	thread: { id: string; anchor: AgentAnchor };
 	/** Thread kind only; absent when GitHub couldn't be read or the thread is gone (`notice` says). */
 	github?: PromptGithub;
-	/** Thread kind only: the comparison the turn answers in. */
+	/**
+	 * The comparison the turn answers in: a thread conversation's, or the
+	 * view the reviewer's latest message on code was sent from (CAR-576).
+	 */
 	view?: AgentView & { targetPatchset?: number; fromPatchset?: number };
 	/** Thread kind only: the PR's newest head on GitHub. */
 	current?: string;

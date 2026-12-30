@@ -20,6 +20,7 @@ import {
 	type AgentPostedRequest,
 	type AgentSkills,
 	type AgentView,
+	type ChaptersAsk,
 	MAX_AGENT_TEXT,
 	type OpenAgentThreadRequest,
 } from "../shared/agent.js";
@@ -52,8 +53,10 @@ import {
 	COMMENTS_BATCH,
 	type EditRequest,
 	HUNKS_BATCH,
+	type NewThreadAnswer,
 	type NewThreadRequest,
 	type ReplyRequest,
+	type ReviewView,
 	type SinceMark,
 	type StateChange,
 	type ThreadsStage,
@@ -65,6 +68,7 @@ import {
 	type BusyReport,
 	type ChannelRequest,
 	type CheckRequest,
+	TAB_HEADER,
 	TAB_ID,
 	type UpdateInfo,
 	type UpdateRequest,
@@ -106,6 +110,13 @@ import { parseAsOf } from "./asOf.js";
 import { stopAllKeeps } from "./attention/handoff.js";
 import { registerAttentionRoutes } from "./attention/routes.js";
 import { browserTraceOn, registerBrowserTrace } from "./browserTrace.js";
+import type { ReviewChapters } from "./chapters/review.js";
+import {
+	ChaptersBehindError,
+	ChaptersCarryError,
+	ChaptersHeadError,
+	ChaptersRefusedError,
+} from "./chapters/types.js";
 import { isCloning } from "./clone.js";
 import { ConfigUnreadableError, updateConfig } from "./config.js";
 import { FailureLog } from "./errorLog.js";
@@ -148,6 +159,7 @@ import {
 	type SessionRegistry,
 	UnknownReviewError,
 } from "./registry.js";
+import type { ReopenReads } from "./reopenReads.js";
 import { parseMoveBody } from "./rereview/moveBody.js";
 import {
 	DeadMoveError,
@@ -279,6 +291,9 @@ class NoAgentError extends Error {}
 /** A review with no glossary: --viewer, --as-of (HTTP 404, code "no-glossary"). */
 class NoGlossaryError extends Error {}
 
+/** A review with no chapters: as of a cutoff, as someone else, an earlier review (HTTP 404, code "no-chapters"). */
+class NoChaptersError extends Error {}
+
 /** The review a `/api/r/:id/...` request is for (set by its preHandler). */
 const sessions = new WeakMap<FastifyRequest, Session>();
 const sessionOf = (request: FastifyRequest): Session => {
@@ -293,6 +308,27 @@ const MULTIPART_SLACK = 64 * 1024;
 /** An error answered with `status` (Fastify's own 4xx path). */
 const httpError = (status: number, message: string): Error =>
 	Object.assign(new Error(message), { statusCode: status });
+
+/**
+ * A review read served while its review reopens (CAR-546): the
+ * ReopenReads, and the open for what needs it after all.
+ */
+const reopenings = new WeakMap<
+	FastifyRequest,
+	{ reads: ReopenReads; session: Promise<Session> }
+>();
+
+/**
+ * A review route that answers a reopening review's request from its
+ * ReopenReads (registry.reopening) instead of waiting for the open.
+ */
+const REOPEN_READ = { config: { reopen: true } };
+
+/** Head checks of a review closed as idle (registry.hasClosedHead): no open. */
+const closedHeads = new WeakSet<FastifyRequest>();
+
+/** The head check's route option: a closed review answers without its open. */
+const CLOSED_HEAD_READ = { config: { closedHead: true } };
 
 const VIEWER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
@@ -457,17 +493,28 @@ function trackActivity(app: FastifyInstance): void {
 /**
  * Feeds the updater's IdleWatch (CAR-423): every API request from its
  * start to its response or abort, but the pages' update polls and the
- * like (ignoredRequest), which never keep an auto-install waiting.
+ * like (ignoredRequest), which never keep an auto-install waiting; and
+ * every agent's MCP call (POST /mcp: a define, split or reply), so an
+ * update's drain waits for it too (CAR-601).
  */
 function watchIdle(
 	app: FastifyInstance,
 	idle: { request: () => () => void },
 ): void {
 	const ends = new WeakMap<object, () => void>();
-	app.addHook("onRequest", (request, _reply, done) => {
+	app.addHook("onRequest", (request, reply, done) => {
 		const url = request.url;
 		if (url.startsWith("/api/") && !ignoredRequest(url)) {
 			ends.set(request, idle.request());
+		} else if (
+			request.method === "POST" &&
+			(url === "/mcp" || url.startsWith("/mcp?"))
+		) {
+			// Its route hijacks the reply (no onResponse): it ends with the
+			// raw response, however that ends.
+			const end = idle.request();
+			reply.raw.once("finish", end);
+			reply.raw.once("close", end);
 		}
 		done();
 	});
@@ -697,6 +744,33 @@ export async function buildApp(
 		if (error instanceof DeadMoveError || error instanceof MoveCapError) {
 			return send(409, error.message);
 		}
+		// One sentence; the engine's error (a path, git's text), its cause,
+		// goes to the failure log only (failureLine). Never `{ split: null }`,
+		// which reads as no split.
+		if (error instanceof ChaptersCarryError) return send(500, error.message);
+		// The reviewer's chapters writes (CAR-539), as the tools mean them:
+		// another head or a newer patch set is 409, with the head it is now;
+		// a refused entry 400, with the check's text.
+		if (error instanceof ChaptersHeadError) {
+			return reply
+				.status(409)
+				.send({ error: error.message, code: "head", now: error.now });
+		}
+		if (error instanceof ChaptersBehindError) {
+			return reply.status(409).send({
+				error: error.message,
+				code: "behind",
+				latest: error.latest,
+			});
+		}
+		if (error instanceof ChaptersRefusedError) {
+			return send(400, error.message);
+		}
+		if (error instanceof NoChaptersError) {
+			return reply
+				.status(404)
+				.send({ error: error.message, code: "no-chapters" });
+		}
 		if (error instanceof NoAgentError) {
 			return reply.status(404).send({ error: error.message, code: "no-agent" });
 		}
@@ -822,12 +896,22 @@ export async function buildApp(
 		return send(500, "Internal server error", false);
 	});
 
+	// A page that just got the update's state (its tab id, TAB_HEADER): an
+	// update's restart waits only for the open pages yet to (CAR-601).
+	const pagePolled = (request: FastifyRequest) => {
+		const tab = request.headers[TAB_HEADER];
+		if (typeof tab === "string" && TAB_ID.test(tab)) {
+			options.updater?.idle.pagePolled(tab);
+		}
+	};
 	// boot: which crb process answers (an updating page's wait, CAR-177).
 	app.get("/api/version", async () => ({ ...BUILD, boot: BOOT_ID }));
 	// A newer crb on npm, and an update's progress (src/server/update).
-	app.get("/api/update", async (_request, reply) => {
+	app.get("/api/update", async (request, reply) => {
 		reply.header("cache-control", "no-store");
-		return options.updater?.info() ?? noUpdate();
+		const info = options.updater?.info() ?? noUpdate();
+		pagePolled(request);
+		return info;
 	});
 	app.post("/api/update", async (request, reply) => {
 		const body = request.body as Partial<UpdateRequest> | undefined;
@@ -835,7 +919,9 @@ export async function buildApp(
 			throw new BadRequestError("Expected { version }");
 		}
 		if (!options.updater) throw new UpdateRefusedError("No updates here");
-		return reply.status(202).send(await options.updater.update(body.version));
+		const info = await options.updater.update(body.version);
+		pagePolled(request);
+		return reply.status(202).send(info);
 	});
 	// Global settings' channel switch (CAR-376): saved to config.json,
 	// followed at once; its answer the fresh info, after the new channel's
@@ -1056,6 +1142,27 @@ export async function buildApp(
 			review.addHook<{ Params: { id: string } }>(
 				"preHandler",
 				async (request) => {
+					// A read that needs nothing of a reopening review's open
+					// answers without waiting for it (CAR-546).
+					const { reopen, closedHead } = request.routeOptions.config as {
+						reopen?: boolean;
+						closedHead?: boolean;
+					};
+					// A closed review's head check (CAR-593): no open, no use.
+					if (closedHead && registry.hasClosedHead(request.params.id)) {
+						closedHeads.add(request);
+						return;
+					}
+					const opening = reopen
+						? registry.reopening(request.params.id)
+						: undefined;
+					const reads = opening ? await opening.reads : null;
+					if (opening && reads) {
+						// No pageSeen: a review still opening has no agent yet
+						// (its open starts it), so no page clock to restart.
+						reopenings.set(request, { reads, session: opening.session });
+						return;
+					}
 					sessions.set(request, await registry.get(request.params.id));
 					// The page is open: a spawned agent's idle clock restarts.
 					registry.pageSeen(request.params.id);
@@ -1118,20 +1225,73 @@ export async function buildApp(
 			// viewed (its first lasting action starts the patch set).
 			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
 				"/review",
-				(request) => {
+				async (request): Promise<ReviewView> => {
 					const { patchset, head } = request.query;
 					if (patchset !== undefined && head !== undefined) {
 						throw new BadRequestError("patchset and head can't be combined");
 					}
-					if (patchset !== undefined) {
-						return sessionOf(request).reviewAt(patchsetParam(patchset));
-					}
-					if (head !== undefined) {
-						return sessionOf(request).viewHead(oidParam("head", head));
-					}
-					return sessionOf(request).review();
+					const session = sessionOf(request);
+					// Beside the view: whether the review has artifacts, so the
+					// page keeps their place only then (CAR-600).
+					const [view, hasArtifacts] = await Promise.all([
+						patchset !== undefined
+							? session.reviewAt(patchsetParam(patchset))
+							: head !== undefined
+								? session.viewHead(oidParam("head", head))
+								: session.review(),
+						session.hasArtifacts(),
+					]);
+					return { ...view, hasArtifacts };
 				},
 			);
+			// The reviewer's split of what a review read shows (CAR-537),
+			// addressed as /review is: `{ split: null }` with none, and where
+			// there are no chapters (as of a cutoff, as someone else, an
+			// earlier review). An unknown patch set is /review's 404 with or
+			// without a chapters ref; a head is resolved only when there is
+			// one (a review without a split pays no git process), so with no
+			// ref any well-formed head is `{ split: null }`. Texts go as
+			// stored: the page renders them safe.
+			review.get<{ Querystring: { patchset?: unknown; head?: unknown } }>(
+				"/chapters",
+				async (request) => {
+					const { patchset, head } = request.query;
+					if (patchset !== undefined && head !== undefined) {
+						throw new BadRequestError("patchset and head can't be combined");
+					}
+					const target =
+						patchset !== undefined
+							? { patchset: patchsetParam(patchset) }
+							: head !== undefined
+								? { head: oidParam("head", head) }
+								: undefined;
+					const chapters = sessionOf(request).chapters;
+					return { split: chapters ? await chapters.page(target) : null };
+				},
+			);
+			// The reviewer's own chapters writes (CAR-539), through the
+			// functions the agent's tools call, as `human`: a move of a
+			// file's lines to a chapter or to Unplaced (`chapter: null`),
+			// and the removal of the split. Only on the review's head (409
+			// otherwise); a write on a head that is no patch set yet starts
+			// it, as the tools' does. Never a mark: the body's schema takes
+			// no other key. Answers the split as the GET does.
+			review.post("/chapters/place", async (request) => {
+				const body = await parsePlaceBody(request.body);
+				const chapters = chaptersWritesOf(request);
+				await chapters.place(body, { kind: "human" });
+				return { split: await chapters.page() };
+			});
+			review.delete("/chapters", async (request) => {
+				const { head } = await parseRemoveBody(request.body);
+				// A set with no chapters, no overview and no flow removes
+				// the split; one with none to remove is refused.
+				await chaptersWritesOf(request).set(
+					{ head, overview: "", flow: [], chapters: [], replace: true },
+					{ kind: "human" },
+				);
+				return { split: null };
+			});
 			// The engine's answer for patch set `from` to patch set `to` (its
 			// pinned snapshot) or to `head` (its snapshot against the base
 			// tip): `{ pending: true }` until it is computed (Session.rereview).
@@ -1362,7 +1522,47 @@ export async function buildApp(
 								endCol: r.endCol ?? null,
 							}
 						: {};
-				const answer = await sessionOf(request).startThread(
+				// Started from an agent conversation: GitHub has the thread, so
+				// the conversation becomes its (a resend links nothing new),
+				// once its id is known (a just-posted one's after the answer,
+				// CAR-603). A link that fails leaves the conversation on its
+				// span, still shown, and the answer says why; GitHub's thread
+				// stands either way.
+				const link = async (
+					answer: NewThreadAnswer,
+				): Promise<NewThreadAnswer> => {
+					const github = answer.thread.id;
+					if (r.agentThread === undefined || github === "") return answer;
+					try {
+						await agentOf(request).link(r.agentThread, github, {
+							path: r.path,
+							commit: r.commit,
+							subject: r.subject,
+							...(r.subject === "line"
+								? {
+										side: r.side,
+										line: r.line,
+										startSide: r.startSide ?? r.side,
+										startLine: r.startLine ?? r.line,
+									}
+								: {}),
+						});
+						return { ...answer, agentThread: r.agentThread };
+					} catch (error) {
+						request.log.warn(
+							{ err: error },
+							"agent conversation not linked to its new thread",
+						);
+						return {
+							...answer,
+							agentLinkProblem: {
+								thread: r.agentThread,
+								reason: linkProblemOf(error),
+							},
+						};
+					}
+				};
+				return sessionOf(request).startThread(
 					{
 						clientId: r.clientId,
 						body: r.body,
@@ -1375,41 +1575,8 @@ export async function buildApp(
 						...(r.earlier === true ? { earlier: true } : {}),
 					},
 					options.home,
+					link,
 				);
-				// Started from an agent conversation: GitHub has the thread, so
-				// the conversation becomes its (a resend links nothing new). A
-				// link that fails leaves the conversation on its span, still
-				// shown, and the answer says why; GitHub's thread stands either way.
-				const github = answer.thread.id;
-				if (r.agentThread === undefined || github === "") return answer;
-				try {
-					await agentOf(request).link(r.agentThread, github, {
-						path: r.path,
-						commit: r.commit,
-						subject: r.subject,
-						...(r.subject === "line"
-							? {
-									side: r.side,
-									line: r.line,
-									startSide: r.startSide ?? r.side,
-									startLine: r.startLine ?? r.line,
-								}
-							: {}),
-					});
-					return { ...answer, agentThread: r.agentThread };
-				} catch (error) {
-					request.log.warn(
-						{ err: error },
-						"agent conversation not linked to its new thread",
-					);
-					return {
-						...answer,
-						agentLinkProblem: {
-							thread: r.agentThread,
-							reason: linkProblemOf(error),
-						},
-					};
-				}
 			});
 			// The thread a post under a client id started, found, never posted
 			// (CAR-502): a box that can't post, for a press cut short.
@@ -1480,12 +1647,22 @@ export async function buildApp(
 			// What blocks the merge (read only when asked); `maxAge` as for the overview.
 			review.get<{ Querystring: { maxAge?: string } }>(
 				"/verdict",
-				(request) => {
+				REOPEN_READ,
+				async (request) => {
 					const { maxAge } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const opening = reopenings.get(request);
+					if (opening) {
+						// GitHub's facts now; what changed since your verdict
+						// needs the open's patch sets.
+						const facts = await opening.reads.verdict();
+						return facts.yourVerdict
+							? (await opening.session).withSince(facts)
+							: { ...facts, since: null };
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
@@ -1514,8 +1691,15 @@ export async function buildApp(
 			// The merge banner (CAR-454): what GitHub would let the viewer do
 			// now, one write on their click, and their choices on this repo.
 			// `fresh=1`: a new read (the first click's check), never a shared one.
-			review.get<{ Querystring: { fresh?: string } }>("/merge", (request) =>
-				sessionOf(request).mergeFacts(request.query.fresh === "1"),
+			review.get<{ Querystring: { fresh?: string } }>(
+				"/merge",
+				REOPEN_READ,
+				(request) => {
+					const fresh = request.query.fresh === "1";
+					const opening = reopenings.get(request);
+					if (opening) return opening.reads.merge(fresh);
+					return sessionOf(request).mergeFacts(fresh);
+				},
 			);
 			review.post("/merge", (request) => {
 				const problem = mergeRequestProblem(request.body);
@@ -1560,7 +1744,22 @@ export async function buildApp(
 				);
 			});
 			// The reviewer's own agent (review buddy): status, private threads.
-			review.get("/agent", (request) => agentOf(request).status());
+			// While the review reopens: at once when its agent is at rest
+			// (CAR-593); else once the open is in, as the session answers.
+			review.get<{ Params: { id: string } }>(
+				"/agent",
+				REOPEN_READ,
+				async (request) => {
+					const opening = reopenings.get(request);
+					if (!opening) return agentOf(request).status();
+					const resting = await opening.reads.agent();
+					if (resting) return resting;
+					const session = await opening.session;
+					// As the preHandler would have: the page is open.
+					registry.pageSeen(request.params.id);
+					return agentOfSession(session).status();
+				},
+			);
 			// The agent's own skills (CAR-251): the list the status names by
 			// its revision, read once the reviewer types `/`.
 			// With `rev` (the revision the page's status named), 409 when that
@@ -1584,9 +1783,13 @@ export async function buildApp(
 					return skills;
 				},
 			);
-			review.get("/agent/threads", async (request) => ({
-				threads: await agentOf(request).threads(),
-			}));
+			// A thread just posted from a conversation joins it once found
+			// (CAR-603): a reload's read waits for that.
+			review.get("/agent/threads", async (request) => {
+				const agent = agentOf(request);
+				await sessionOf(request).threadsFound();
+				return agent.threadsRead();
+			});
 			// The agent threads placed into a patch set (`ps`) or a head's
 			// snapshot (`head`), by the review threads' tracer.
 			review.get<{ Querystring: { ps?: unknown; head?: unknown } }>(
@@ -1676,6 +1879,32 @@ export async function buildApp(
 					return { ok: true };
 				},
 			);
+			// The setup modal's Spawn (CAR-599): its config started once, as
+			// the real agent, and saved only once it is up; a start that fails
+			// answers as a failed Check (its error and stderr), nothing saved.
+			review.post("/agent/spawn", async (request) => {
+				const sent = parseAgentConfig(request.body, false);
+				if (!sent) throw new BadRequestError("Expected an agent");
+				let agent: AgentConfig;
+				try {
+					agent = restoreAgentEnv(sent, (await agentConfig()).agent);
+				} catch (error) {
+					throw new BadRequestError((error as Error).message);
+				}
+				return agentOf(request).spawnWith(
+					agent,
+					async () => {
+						const c = await updateConfig((config) => ({ ...config, agent }));
+						noteAgentConfigSaved();
+						// Spawn's one-time setup is behind it: the modal folds it
+						// (a fold only: its write failing fails nothing).
+						await markSetupDone("spawn").catch(() => {});
+						if (!c.agent) throw new Error("The agent wasn't saved");
+						return c.agent;
+					},
+					() => checkAgent(agent, agentsDir()),
+				);
+			});
 			// The reviewer's Spawn (Start): this review's ACP buddy on.
 			review.post("/agent/start", async (request) => {
 				await agentOf(request).startAcp();
@@ -1707,6 +1936,18 @@ export async function buildApp(
 					return sessionOf(request).setArtifactStates(revision, changes, since);
 				},
 			);
+			// An artifact's sync with the PR's GitHub artifacts (CAR-613): the
+			// reviewer's toggle, after its confirm. `{ path, on }`; answers the
+			// artifacts as GET does, with the path pushing.
+			review.post("/artifacts/sync", (request) => {
+				const body = request.body as { path?: unknown; on?: unknown } | null;
+				const path = body?.path;
+				const on = body?.on;
+				if (!isArtifactPath(path) || typeof on !== "boolean") {
+					throw new BadRequestError("path and on are required");
+				}
+				return sessionOf(request).setArtifactSync(path, on);
+			});
 			review.post(
 				"/artifacts",
 				{ bodyLimit: ARTIFACT_LIMITS.fileBytes + MULTIPART_SLACK },
@@ -1755,7 +1996,11 @@ export async function buildApp(
 			);
 			// The reviewer's personal glossary (CAR-335): never pushed.
 			// Books (CAR-377): This review plus the user's books it uses.
-			review.get("/glossary", (request) => glossaryOf(request).read());
+			review.get("/glossary", REOPEN_READ, (request) => {
+				const opening = reopenings.get(request);
+				if (opening) return opening.reads.glossary();
+				return glossaryOf(request).read();
+			});
 			review.post("/glossary", (request) => {
 				const { clientId, ...input } = parseGlossaryDefine(request.body);
 				return glossaryOf(request).define(
@@ -1831,8 +2076,23 @@ export async function buildApp(
 			review.post("/preset/reset", (request) =>
 				registry.resetToPreset(sessionOf(request).id),
 			);
-			review.get("/head", (request) =>
-				sessionOf(request).checkHead({ reuseOpen: true }),
+			// A review closed as idle answers from GitHub's PR read alone
+			// while nothing moved (CAR-593): a background tab's check never
+			// reopens it (a full fetch). A moved head opens it.
+			review.get<{ Params: { id: string } }>(
+				"/head",
+				CLOSED_HEAD_READ,
+				async (request) => {
+					const { id } = request.params;
+					if (!closedHeads.has(request)) {
+						return sessionOf(request).checkHead({ reuseOpen: true });
+					}
+					const info = await registry.headWhileClosed(id);
+					if (info) return info;
+					const session = await registry.get(id);
+					registry.pageSeen(id);
+					return session.checkHead({ reuseOpen: true });
+				},
 			);
 		}) satisfies FastifyPluginAsync,
 		{ prefix: "/api/r/:id" },
@@ -1924,9 +2184,10 @@ export async function buildApp(
 			),
 	);
 
-	// The setup modal: what is configured, save the agent, or try it once.
+	// The setup modal: what is configured, or save the agent (Spawn tries
+	// it: POST /api/r/:id/agent/spawn).
 	// The env's values never reach the page (they hold tokens): it gets
-	// AGENT_ENV_MASK for each, and a Save or Check carrying the mask (or no
+	// AGENT_ENV_MASK for each, and a Save or Spawn carrying the mask (or no
 	// env) keeps the stored value (CAR-59).
 	app.get("/api/config/agent", () => agentConfigForPage());
 	app.put("/api/config/agent", async (request) => {
@@ -1944,17 +2205,6 @@ export async function buildApp(
 	});
 	// Which one-time setups this machine has done (folded in the modal).
 	app.get("/api/config/agent/setup", () => readSetupDone());
-	app.post("/api/config/agent/check", async (request) => {
-		const sent = parseAgentConfig(request.body, false);
-		if (!sent) throw new BadRequestError("Expected an agent");
-		let agent: AgentConfig;
-		try {
-			agent = restoreAgentEnv(sent, (await agentConfig()).agent);
-		} catch (error) {
-			throw new BadRequestError((error as Error).message);
-		}
-		return checkAgent(agent, agentsDir());
-	});
 
 	// The one-tap questions (CAR-204): this machine's, every repo's.
 	app.get("/api/questions", () => readQuestions());
@@ -2251,13 +2501,45 @@ function linkProblemOf(error: unknown): string {
 
 /** The review's agent; a NoAgentError for one that has none. */
 function agentOf(request: FastifyRequest): AgentHost {
-	const agent = sessionOf(request).agent;
+	return agentOfSession(sessionOf(request));
+}
+
+/** The session's agent; a NoAgentError for one that has none. */
+function agentOfSession(session: Session): AgentHost {
+	const agent = session.agent;
 	if (!agent) {
 		throw new NoAgentError(
 			"No agent here: this review is as of a past moment or as someone else",
 		);
 	}
 	return agent;
+}
+
+/** The review's chapters; a NoChaptersError for one that has none. */
+function chaptersOf(request: FastifyRequest): ReviewChapters {
+	const chapters = sessionOf(request).chapters;
+	if (!chapters) {
+		throw new NoChaptersError(
+			"No chapters here: this review is as of a past moment, as someone else, or an earlier review",
+		);
+	}
+	return chapters;
+}
+
+/**
+ * The review's chapters for the reviewer's own writes: refused, as a mark
+ * is, once the review stopped taking writes after it opened (a Reset to
+ * preset moved the PR to a new review; `chapters` was made before).
+ */
+function chaptersWritesOf(request: FastifyRequest): ReviewChapters {
+	const chapters = chaptersOf(request);
+	if (sessionOf(request).writes() !== "on") {
+		throw new WriteRefusedError(
+			"This review is read-only now; reload",
+			"read-only",
+		);
+	}
+	return chapters;
 }
 
 /** The review's glossary; a NoGlossaryError for one that has none. */
@@ -2442,10 +2724,12 @@ function parseAgentOpen(body: unknown): OpenAgentThreadRequest {
 		throw new BadRequestError("span, thread or review, one of them");
 	}
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	const common = {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
 	if (b.review !== undefined) {
 		if (b.review !== true) throw new BadRequestError("review must be true");
@@ -2504,11 +2788,36 @@ function parseAgentMessage(body: unknown): AgentMessageRequest {
 	const problem = clientIdProblem(b.clientId) ?? agentTextProblem(b.text);
 	if (problem) throw new BadRequestError(problem);
 	const view = parseAgentView(b.view);
+	const ask = parseChaptersAsk(b.chaptersAsk);
 	return {
 		clientId: b.clientId as string,
 		text: b.text as string,
 		...(view ? { view } : {}),
+		...(ask ? { chaptersAsk: ask } : {}),
 	};
+}
+
+/**
+ * A question's `chaptersAsk` (CAR-539): absent, or `{revision}`, the page's
+ * snapshot, a lookup key only (never a git argument). 400 otherwise.
+ */
+function parseChaptersAsk(raw: unknown): ChaptersAsk | undefined {
+	if (raw === undefined) return undefined;
+	const r = (typeof raw === "object" && raw !== null ? raw : null) as Record<
+		string,
+		unknown
+	> | null;
+	const revision = r?.revision;
+	if (
+		!r ||
+		Object.keys(r).length !== 1 ||
+		typeof revision !== "string" ||
+		revision === "" ||
+		revision.length > 200
+	) {
+		throw new BadRequestError("chaptersAsk must be {revision}");
+	}
+	return { revision };
 }
 
 /** POST agent/threads/:tid/posted's body; 400 when anything is off. */
@@ -2687,6 +2996,24 @@ function oidParam(name: string, raw: unknown): string {
 		throw new BadRequestError(`${name} must be a commit id`);
 	}
 	return raw;
+}
+
+/**
+ * The reviewer's chapters write bodies, checked by their own module, loaded
+ * on the first write: zod is among what no page needs at start
+ * (serveStartup.test.ts). A BadRequestError names the first problem.
+ */
+async function parsePlaceBody(body: unknown) {
+	const { checkPlaceBody } = await import("./chapters/bodies.js");
+	const checked = checkPlaceBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
+async function parseRemoveBody(body: unknown) {
+	const { checkRemoveBody } = await import("./chapters/bodies.js");
+	const checked = checkRemoveBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
 }
 
 /** The longest path a layout write names (a lookup key, never a git argument). */

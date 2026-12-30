@@ -75,6 +75,30 @@ unit in [remote-machine.md](remote-machine.md) sets it):
   they pass the total cap, never one written in the last 5 minutes (another
   live crb serve's, during an update's restart). Nothing else in the
   directory is touched.
+- A git or gh span carries `exit`; one that exited non-zero, or was
+  killed by its timeout or an abort (`exit: "killed"`), also carries
+  `stderr`: the line that says why (its first `fatal:`/`error:` line, else
+  its first non-empty one; a streamed git keeps its stderr's first and
+  last 4 KB to find it), credentials removed (the mailbox's list,
+  [telemetry-mailbox.md](telemetry-mailbox.md), over the whole stderr
+  before it is split, so a credential across a `\r` or a cut still goes;
+  also a URL's whole query and fragment, a `scheme://user:…` left with no
+  host, and GitHub tokens however short), control characters
+  dropped, at most 200 characters (`errorLine`, `src/server/scrub.ts`;
+  ~100 bytes a failed call, nothing on success). It may name local paths
+  and repos, as the traces' other attributes do. One that never ran has
+  its error as the span's status instead (a failed spawn: `spawn UNKNOWN`).
+- Spans started with `tracer.start` are timed by the process's monotonic
+  clock from its start (`performance.timeOrigin + performance.now()`), not
+  the wall clock: over a long run the two part (a device that slept, the
+  OS correcting its time; ~1.3 s seen on a Windows device). Page spans are
+  placed on that same clock (`tracer.now()`), so they sit right beside the
+  server's. The exception: the updater's `update: …` spans
+  (`src/server/update/updater.ts`, `updateTrace.ts`) are recorded with
+  `Date.now()` on purpose, as they join the old and the new process's
+  times, and across processes the wall clock is the only shared one. After
+  a long uptime they may sit off the request span they belong to by that
+  same gap.
 - Defaults, overridable in the environment: `CRB_TRACE_FILE_MB` (32 per
   file), `CRB_TRACE_KEEP_DAYS` (14), `CRB_TRACE_MAX_MB` (1024 in all),
   raised to at least 1 MiB, 1 day and one file's size.
@@ -138,15 +162,22 @@ crb's `crb serve: listening` (also an OTLP link). The old crb and the
 helper keep their steps' times in `update-trace.json` and
 `update-trace-helper.json` in the state dir (`src/server/update/updateTrace.ts`);
 the new crb reads and removes both, and ignores a malformed one, one over
-64 KB, or one whose last time is over 10 minutes before its start. Its spans:
+64 KB, or one whose last time is over 10 minutes before its start. The
+times are on each writer's span clock (monotonic, as every server span),
+and each file has a `clock` pair (that clock and the wall clock, read
+together at its last write). The new crb moves them onto its own clock
+through the wall clock read on both sides of the restart, so the
+restart gap is right even when the old crb's clock has drifted over a
+long run. Its spans:
 
 | span | what |
 | --- | --- |
 | `update: install` | a service's install, run by the old crb while it serves |
 | `update: start helper` | starting the helper (no service) |
-| `update: grace` | the old crb still answering "restarting", so open pages see it (6 s) |
+| `update: grace` | the old crb still answering "restarting" until every page that polled lately has seen it (6 s at most; `pages.behind` when it ran out, `grace.full`) |
 | `update: drain` | waiting for requests under way (`requests.in_flight` at its start) |
 | `update: shutdown` | from the old crb's exit call to its process's exit hook, Node's compile-cache flush included |
+| `update: stop background`, `close listener`, `close sessions`, `flush writes`, `stop helpers` (agents a cut close left, timed gits), `flush telemetry` | the shutdown's steps (`src/server/shutdown.ts`, caps in `serve.ts`'s `SHUTDOWN_CAPS`); `shutdown.cut` when one ran past its cap and was left to die with the process. The old crb's own trace has them as `crb serve: shutdown` with `shutdown: <step>` spans |
 | `update: helper wait for crb` | the helper waiting for the old crb's process to end |
 | `update: helper install` | the helper's install (`install.exit_code`) |
 | `update: helper find install` | finding the new version's `cli.js` (`found`) |
@@ -199,6 +230,7 @@ kept whether tracing is on or not (`src/server/activity.ts`).
 | --- | --- |
 | `gh <cmd>` (`gh pr view`) | `GitHub: <cmd>` (`GitHub: pr view`) |
 | `gh api <path>` | `GitHub: api <path>`, any segment but crb's API words as `…` |
+| `gh retry wait` (a read's pause before its retry, CAR-547) | `Retrying GitHub…` |
 | `git <cmd>` | `git <cmd>` |
 | `crb: clone` | `Cloning <owner/repo>…` (the first clone; the page and `crb <pr>` keep CAR-291's wording) |
 | `crb: fetch pr` | `Fetching the PR` |
@@ -249,8 +281,8 @@ One trace per page load (`src/web/trace/`), the size of its loads:
 | `browser.page` | a page shown (the first from the document's start, each later route from its move) to its last milestone (`complete: true`); left first, `complete: false` at the move; failed (a threads or Home repo read), `complete: false` with an error; given up after 5 minutes, `abandoned: true`, ending at its last milestone reached. `route` (`home`, `overview`, `files`, `verdict`, `settings`, `opening`), `review` (its id), `spa` (a move in the app: its shell, the header, was already up), `restored` (back from the back-forward cache), `hidden`, `cls` |
 | `browser.ui.*` | a milestone, from the page's start to when it is on screen: `header`; overview `threads` (the list, skeleton gone; an error when the read failed) and `threads_code` (no thread's code pending); files `first_file` (the first file with nothing busy, where the page ends) and `diff_rows` (the first diff line on screen); Home `home_rows`, `home_done`, and per view repo `repo_rows`, `repo_done` (`repo.index`: its place in the view, never its name) |
 | `browser.fetch` | an API request, from `fetch` to its headers; `api` (a template: `/api/r/:id/threads`), `stage`, `status`, `body_ms` (to its body read), `painted_ms` (to the frame after) |
-| `browser.longtask`, `browser.layout_shift` | while a page loads: a long task (`duration_ms`); a layout shift of 0.05 or more (`value`; every shift counts in its page's `cls`) |
-| `browser.lcp` | 0 to the largest contentful paint, once the first page is complete or the page goes away |
+| `browser.longtask`, `browser.layout_shift` | while a page loads: a long task (`duration_ms`); a layout shift of 0.05 or more (`value`; `source`, what moved farthest: its tag and nearest test id, never its text, `src/web/trace/shiftSource.ts`; every shift counts in its page's `cls`) |
+| `browser.lcp` | 0 to the largest contentful paint, once the first page is complete or the page goes away; none for a page that started hidden, and no paint after the page was first hidden counts |
 | `browser.dropped` | written by the server: `count` spans of the page it turned away (its budget), so the gap shows |
 
 Filter before aggregating: `hidden: true` (the page was in a background
@@ -284,7 +316,10 @@ turned away in its next batch, written as `browser.dropped`). The page's
 clock is moved onto the server's by its smallest offset seen (a batch's
 `sentAt`, and each traced request's arrival against its span's start:
 latency only adds), when that is over 30 ms; the smallest holds a minute,
-so a clock that steps (a device that slept) is placed again.
+so a clock that steps (a device that slept) or drifts is placed again.
+"The server's" is its tracer's clock, the one its own spans are timed by
+(CAR-548): placed by `Date.now()`, a long-lived server's page spans sat
+~1.3 s off its request spans once its two clocks had parted.
 
 ## Reading them
 
@@ -304,7 +339,8 @@ the harness's `POST /api/reviews`, or `crb <pr>` in a test with
 `crbClient: "cli"`),
 `setup.browser` (browser, context, page fixtures), `setup.first_load` (the
 first navigation), `setup.other` (other before-hooks), `body`,
-`teardown.crb_reset` (a shared server's reset and leak checks, below),
+`teardown.settle_writes` (a shared test's writes still on their way,
+below), `teardown.crb_reset` (a shared server's reset and leak checks, below),
 `teardown.crb_stop`, `teardown.other`.
 
 Cold start (CAR-102): before the workers start, `e2e/global-setup.ts`
@@ -390,7 +426,12 @@ A Playwright worker's tests share one `crb serve` (`e2e/shared-server.ts`),
 started by its first test (that test's `setup.crb_serve`). Each test gets
 a repo and PR number of its own (`acme/widget-<worker>-<seq>#<100+seq>`:
 the `ownerRepo` and `prNumber` fixtures, `p.ownerRepo`/`p.number`; never
-hard-code `acme/widget#7`). After it, `teardown.crb_reset`: pages go blank,
+hard-code `acme/widget#7`). After it, a page's writes to crb still on
+their way (non-GET `/api/` requests) get up to 10 s to land
+(`teardown.settle_writes`, `e2e/open-writes.ts`; only when one is open,
+never for an `expectCrbLeak` canary), so a save the test ended on doesn't
+read as a leak; any still open are named in a leak's failure. Then
+`teardown.crb_reset`: pages go blank,
 the server is reset (below), its clones deleted, and these checks run. Any
 that fires fails the test, and the server is replaced:
 

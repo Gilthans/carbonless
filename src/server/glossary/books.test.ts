@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture.js";
 import { BOOK_LIMITS } from "../../shared/glossary.js";
 import { booksRepoDir, cacheDir, stateDir } from "../paths.js";
-import { newEvent } from "../review/events.js";
+import { type CrbEvent, newEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import {
 	BookStore,
@@ -175,6 +175,32 @@ describe("BookStore", () => {
 			const read = await books.read();
 			expect(read.live.get(kafka.id)?.name).toBe("Kafka new");
 			expect(read.all.has(odd)).toBe(false);
+		});
+
+		it("a chapters event with a book event's id doesn't take its place (CAR-536)", async () => {
+			for (const forgedFirst of [true, false]) {
+				const kafka = await books.create("Kafka", human, "dan");
+				const refs = new RefStore(join(dir, "books.git"));
+				const rename = newEvent("book-named", "dan", { name: "Kafka Two" });
+				const forged = {
+					...newEvent("chapter-text", "dan", {
+						patchset: "a".repeat(64),
+						chapter: "01k9e6m2q8x4v7c3n5b0h1j2tt",
+						title: "x",
+					}),
+					id: rename.id,
+					ts: rename.ts - 1,
+				} as CrbEvent;
+				const order = forgedFirst ? [forged, rename] : [rename, forged];
+				for (const e of order) {
+					await refs.appendEvents(bookRef(kafka.id), "crb: e", [e], "dan");
+				}
+				const read = await books.read();
+				expect(read.live.get(kafka.id)?.name, `${forgedFirst}`).toBe(
+					"Kafka Two",
+				);
+				await books.delete(kafka.id, human, "dan");
+			}
 		});
 
 		it("a ref under refs/crb/books/ that isn't a lowercase ULID is no book (S4)", async () => {

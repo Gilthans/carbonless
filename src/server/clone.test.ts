@@ -183,7 +183,7 @@ describe("private clone", () => {
 		expect(statSync(join(path, "HEAD")).ino).toBe(inode);
 		expect(ghLog().match(/^repo clone /gm)).toHaveLength(1);
 		expect(ghLog()).toContain(
-			`repo clone Acme/Widget ${path}.partial -- --bare --quiet`,
+			`repo clone Acme/Widget ${path}.partial --no-upstream -- --bare --progress`,
 		);
 		expect(existsSync(`${path}.partial`)).toBe(false);
 		expect(existsSync(`${path}.lock`)).toBe(false);

@@ -1,4 +1,5 @@
 import { flushCompileCache } from "node:module";
+import { killHelpers } from "./agent/acp.js";
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
 import { buildApp } from "./app.js";
@@ -8,6 +9,7 @@ import {
 	saveUpdateChannel,
 	updateConfig,
 } from "./config.js";
+import { booksSettled } from "./glossary/books.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { teamsFile, ViewerTeams } from "./home/teams.js";
 import { loadMcp } from "./mcp/routes.js";
@@ -19,6 +21,8 @@ import {
 	rotateAccessKey,
 	writeServerState,
 } from "./serverState.js";
+import { Session } from "./session.js";
+import { runShutdown, type ShutdownStep } from "./shutdown.js";
 import { startupStep } from "./startup.js";
 import { startOwnLog } from "./telemetry/ownLog.js";
 import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
@@ -70,11 +74,65 @@ export interface StartedServer {
 	publicUrl: string | null;
 	/**
 	 * Settles once what starts after listening (the mailbox, cache upkeep,
-	 * maintenance) has started; never rejects.
+	 * maintenance, the artifact sync) has started; never rejects.
 	 */
 	background: Promise<void>;
-	/** Closes every review and the listener, and removes server.json. */
-	close(): Promise<void>;
+	/**
+	 * Closes every review and the listener, and removes server.json, each
+	 * step bounded (serverShutdownSteps), then runs `after`'s steps (crb
+	 * serve's: its gits, telemetry).
+	 */
+	close(opts?: { after?: ShutdownStep[] }): Promise<void>;
+}
+
+/** How long each shutdown step may take (CAR-601). */
+export const SHUTDOWN_CAPS = {
+	/** The background starts' stops (the mailbox, upkeep, maintenance). */
+	background: 2_000,
+	/** server.json and the listener (it drops its connections). */
+	listener: 2_000,
+	/** Each review's close: its reads, its agent (killed at exit after). */
+	sessions: 3_000,
+	/**
+	 * Review data's writes under way. Long: a restart must not lose a
+	 * mark; only a hung git or gh gets here.
+	 */
+	writes: 30_000,
+	/**
+	 * The agents a cut close left running, and the timed gits: killed. On
+	 * Windows one blocking look (killHelpers), which no cap can cut: its
+	 * own bound (winTree's EXIT_LOOK_MS, 3 s) is the real one.
+	 */
+	helpers: 5_000,
+} as const;
+
+/**
+ * crb serve's shutdown (CAR-601), in order: what runs in the background,
+ * the listener, the reviews (reads stopped, agents closed), then the
+ * writes under way, waited for even when the reviews' close was cut short,
+ * then the agents a cut close left running and the timed gits, killed.
+ */
+export function serverShutdownSteps(o: {
+	stopBackground: () => Promise<void>;
+	closeListener: () => Promise<void>;
+	closeSessions: () => Promise<void>;
+	writesSettled: () => Promise<void>;
+	killHelpers: () => void;
+	caps?: Partial<Record<keyof typeof SHUTDOWN_CAPS, number>>;
+}): ShutdownStep[] {
+	const cap = (k: keyof typeof SHUTDOWN_CAPS) =>
+		o.caps?.[k] ?? SHUTDOWN_CAPS[k];
+	return [
+		{
+			name: "stop background",
+			capMs: cap("background"),
+			run: o.stopBackground,
+		},
+		{ name: "close listener", capMs: cap("listener"), run: o.closeListener },
+		{ name: "close sessions", capMs: cap("sessions"), run: o.closeSessions },
+		{ name: "flush writes", capMs: cap("writes"), run: o.writesSettled },
+		{ name: "stop helpers", capMs: cap("helpers"), run: o.killHelpers },
+	];
 }
 
 /**
@@ -96,10 +154,12 @@ export async function startServer(opts: {
 	 * restart; omitted, the server offers no updates.
 	 */
 	exit?: (code: number) => void;
-	/** What starts once it listens; default the mailbox, cache upkeep, maintenance (tests). */
+	/** What starts once it listens; default defaultBackground's (tests). */
 	background?: BackgroundStart[];
 	/** The MCP SDK's warm-up (tests); default loadMcp after `$CRB_MCP_WARM_MS`. */
 	mcpWarmUp?: { afterMs: number | null; load: () => Promise<unknown> };
+	/** Other caps for the shutdown's steps (tests); default SHUTDOWN_CAPS. */
+	shutdownCaps?: Partial<Record<keyof typeof SHUTDOWN_CAPS, number>>;
 }): Promise<StartedServer> {
 	const log = opts.log ?? (() => {});
 	// Each step is a span of the startup trace (startup.ts, CAR-420).
@@ -240,6 +300,7 @@ export async function startServer(opts: {
 		defaultBackground({
 			log,
 			testHooks,
+			registry,
 			mailboxOn: (on) => {
 				mailboxOn = on;
 			},
@@ -292,24 +353,48 @@ export async function startServer(opts: {
 		key,
 		publicUrl,
 		background,
-		close: () => {
+		close: (closeOpts = {}) => {
 			closed ??= (async () => {
 				stopping = true;
 				if (warmMcp) clearTimeout(warmMcp);
 				updater.stop();
-				await background;
-				for (const stop of stops.splice(0).reverse()) {
-					try {
-						await stop();
-					} catch (error) {
-						log(`stopping failed: ${(error as Error).message}`);
-					}
-				}
+				const steps = serverShutdownSteps({
+					stopBackground: async () => {
+						await background;
+						for (const stop of stops.splice(0).reverse()) {
+							try {
+								await stop();
+							} catch (error) {
+								log(`stopping failed: ${(error as Error).message}`);
+							}
+						}
+					},
+					closeListener: async () => {
+						await removeServerState();
+						await app.close();
+					},
+					// Their background reads of GitHub and the clones stop with them.
+					closeSessions: () => registry.closeAll(),
+					// The books are every review's: one store per process.
+					writesSettled: async () => {
+						await Promise.all([Session.writesSettled(), booksSettled()]);
+					},
+					killHelpers,
+					...(opts.shutdownCaps ? { caps: opts.shutdownCaps } : {}),
+				});
+				await runShutdown([...steps, ...(closeOpts.after ?? [])], {
+					log,
+					// A restart's: in the update's trace (the next crb's).
+					onStep: (t) =>
+						updater.shutdownStep({
+							name: t.name,
+							startMs: t.startMs,
+							endMs: t.endMs,
+							attrs: { "shutdown.cut": t.cut },
+							...(t.error ? { error: t.error } : {}),
+						}),
+				});
 				stopOwnLog();
-				await removeServerState();
-				await app.close();
-				// Their background reads of GitHub and the clones stop with them.
-				await registry.closeAll();
 			})();
 			return closed;
 		},
@@ -330,10 +415,14 @@ export function selfMcp(
 	return { url: `http://${h}:${port}/mcp`, key };
 }
 
-/** crb serve's background starts (CAR-433): the mailbox, cache upkeep, maintenance. */
+/**
+ * crb serve's background starts (CAR-433): the mailbox, cache upkeep,
+ * maintenance, the artifact sync.
+ */
 function defaultBackground(o: {
 	log: (message: string) => void;
 	testHooks: string | null;
+	registry: SessionRegistry;
 	mailboxOn: (on: boolean) => void;
 }): BackgroundStart[] {
 	return [
@@ -375,6 +464,25 @@ function defaultBackground(o: {
 					if (!maintenanceOn(o.testHooks)) return null;
 					const m = startMaintenance({ log: o.log });
 					return () => m.stop();
+				};
+			},
+		},
+		{
+			// The open reviews' GitHub artifacts kept in step with no page
+			// (CAR-617, artifacts/tick.ts). Not under the test harness: its gh
+			// calls would be a test's leftovers.
+			name: "artifact sync",
+			load: async () => {
+				const { artifactSyncOn, startArtifactSync } = await import(
+					"./artifacts/tick.js"
+				);
+				return () => {
+					if (!artifactSyncOn(o.testHooks)) return null;
+					const sync = startArtifactSync({
+						open: () => o.registry.list(),
+						log: o.log,
+					});
+					return () => sync.stop();
 				};
 			},
 		},

@@ -11,7 +11,13 @@ import {
 	threadComment,
 } from "../test/fake-gh/scenario";
 import { expectNoPageOverflow, passLanding } from "./files-ui";
-import { advanceUntilVisible, expect, installClock, test } from "./fixtures";
+import {
+	advanceUntilVisible,
+	expect,
+	expectLoadingThen,
+	installClock,
+	test,
+} from "./fixtures";
 
 const botThreadNoReply = reviewThread({ path: "src/bot.ts", line: 3 }, [
 	threadComment({
@@ -356,6 +362,8 @@ test("human and bot reviews sit inside Is it ready, count resolved threads and l
 		);
 	expect(top).toEqual([
 		"What it does",
+		// Chapters, always on: the ask for a split.
+		"How to read it",
 		"Who's on it",
 		"Is it ready",
 		"Timeline",
@@ -775,8 +783,11 @@ test("Refresh reloads the PR from GitHub", async ({ page, pr, startCrb }) => {
 	);
 	p.moveHead({ message: "more", files: { "b.txt": "b\n" } });
 	await page.getByRole("button", { name: "Refresh" }).click();
+	// The new file's line is counted (3 lines before, 4 after). The count
+	// shows once GitHub's artifacts have answered too (never a count without
+	// them), so the earlier 3 is no longer on screen to match by accident.
 	await expect(page.getByRole("link", { name: /Review files/ })).toContainText(
-		"0 / 3",
+		"0 / 4",
 	);
 });
 
@@ -1035,6 +1046,43 @@ test("loading shows the branded ring and the paint sweep, hidden from assistive 
 			.getByTestId("probe")
 			.evaluate((el) => getComputedStyle(el).backgroundImage),
 	).toContain("gradient");
+});
+
+test("review threads GitHub answers once with a 5xx still show, loading through the retry (CAR-547)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	const p = await pr({
+		threads: [
+			reviewThread({ path: "src/f.ts", line: 1 }, [
+				threadComment({
+					login: "rev1",
+					text: "Point after a retry",
+					diffHunk: "@@ -0,0 +1 @@\n+x",
+				}),
+			]),
+		],
+	});
+	// The first read fails before its gate; the retry waits at it.
+	p.editScenario((s) => {
+		s.unavailable = { match: "reviewThreads" };
+		s.hold = ["threads"];
+	});
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expectLoadingThen({
+		loading: page.getByTestId("threads-loading").first(),
+		release: () => release(p.scenarioPath, "threads"),
+		result: page.getByText("Point after a retry"),
+	});
+	// The 5xx was used up and left no error behind.
+	expect(
+		JSON.parse(readFileSync(p.scenarioPath, "utf8")).unavailable,
+	).toBeUndefined();
+	await expect(
+		page.getByText(/couldn't be read|unavailable|logged in/i),
+	).toHaveCount(0);
 });
 
 test("a thread's code still on its way says, once slow, what it waits on over its frame; never before (CAR-296)", async ({

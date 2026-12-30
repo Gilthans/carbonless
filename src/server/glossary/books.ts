@@ -8,6 +8,7 @@ import { GitError, runGit } from "../git.js";
 import {
 	type BookEvent,
 	type CrbEvent,
+	isChaptersEvent,
 	isLowerUlid,
 	newEvent,
 } from "../review/events.js";
@@ -108,6 +109,9 @@ function foldBook(
 	let deleted = false;
 	let lastTs = 0;
 	for (const e of [...events]
+		// A chapters event is never a book's (CAR-536): dropped before the
+		// dedupe, so one with a book event's id can't take its place.
+		.filter((e) => !isChaptersEvent(e))
 		.filter((e) => !seen.has(e.id) && seen.add(e.id))
 		.sort(order)) {
 		lastTs = Math.max(lastTs, e.ts);
@@ -140,6 +144,22 @@ export class BookStore {
 	/** Per book and author: its glossary writer (clientId memory, one write at a time). */
 	readonly #stores = new Map<string, GlossaryStore>();
 	#writes: Promise<unknown> = Promise.resolve();
+
+	/**
+	 * Once its writes queued so far, and any queued meanwhile, have ended,
+	 * its books' glossary writes too (crb's shutdown waits for them:
+	 * CAR-601).
+	 */
+	async settled(): Promise<void> {
+		let writes: Promise<unknown>;
+		do {
+			writes = this.#writes;
+			await Promise.all([
+				writes,
+				...[...this.#stores.values()].map((s) => s.settled()),
+			]);
+		} while (writes !== this.#writes);
+	}
 	/** Each book's name as last read: a book whose read fails still shows by name. */
 	readonly #names = new Map<string, string>();
 
@@ -517,6 +537,11 @@ class BooksRefStore extends RefStore {
 }
 
 const stores = new Map<string, BookStore>();
+
+/** Every BookStore's writes under way, ended (crb's shutdown: CAR-601). */
+export async function booksSettled(): Promise<void> {
+	await Promise.all([...stores.values()].map((s) => s.settled()));
+}
 
 /** The process's BookStore for `dir` (`booksRepoDir()` in the server). */
 export function booksAt(dir: string): BookStore {

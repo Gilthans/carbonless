@@ -14,6 +14,7 @@ import { ghRunning } from "../src/server/gh";
 import { gitChildren } from "../src/server/git";
 import { HomeService } from "../src/server/home/homeService";
 import { SessionRegistry } from "../src/server/registry";
+import { headReuseClock } from "../src/server/session";
 import { onSpawn, type SpawnNote } from "../src/server/spawnWatch";
 import type { ReviewView, SessionInfo } from "../src/shared/types";
 import { prView, reviewThread, threadComment } from "./fake-gh/scenario";
@@ -45,15 +46,18 @@ function shapeOf(note: SpawnNote): string {
 export function countSpawns(): {
 	shapes: string[];
 	calls: string[];
+	argv: string[][];
 	stop: () => void;
 } {
 	const shapes: string[] = [];
 	const calls: string[] = [];
+	const argv: string[][] = [];
 	const stop = onSpawn((note) => {
 		shapes.push(shapeOf(note));
 		calls.push(`${note.tool} ${note.args.join(" ")}`.slice(0, 300));
+		argv.push([note.tool, ...note.args]);
 	});
-	return { shapes, calls, stop };
+	return { shapes, calls, argv, stop };
 }
 
 /** Shapes counted: `{ "git rev-parse": 3, ... }`. */
@@ -212,6 +216,8 @@ export interface StepCount {
 	shapes: string[];
 	/** Each process's whole command line (cut at 300 characters). */
 	calls: string[];
+	/** Each process's tool and arguments, whole. */
+	argv: string[][];
 }
 
 /** A server (registry, app and Home) on the current XDG dirs. */
@@ -279,7 +285,12 @@ async function pageReads(
 			return out;
 		} finally {
 			await counter.stop();
-			steps.push({ step: name, shapes: counter.shapes, calls: counter.calls });
+			steps.push({
+				step: name,
+				shapes: counter.shapes,
+				calls: counter.calls,
+				argv: counter.argv,
+			});
 		}
 	};
 	const { id } = (await step("open (POST /api/reviews)", () =>
@@ -379,6 +390,12 @@ export async function measureOpen(
 	const cacheA = process.env.XDG_CACHE_HOME as string;
 	const stateA = process.env.XDG_STATE_HOME as string;
 	const fresh = mkdtempSync(join(tmpdir(), "crb-scale-first-"));
+	// The page's first head check comes right after the open, so it reuses
+	// the open's read (HEAD_REUSE_MS). Held still here: on a loaded machine
+	// the reads before it can take longer than the window, and "/head" would
+	// then count a read of its own (CAR-577).
+	const reuseNow = headReuseClock.now;
+	headReuseClock.now = () => 0;
 	try {
 		// A started review: marks on each of the three patch sets.
 		fx.pointAt(h1);
@@ -446,6 +463,7 @@ export async function measureOpen(
 		await server.stop();
 		return { first, restart, reload };
 	} finally {
+		headReuseClock.now = reuseNow;
 		process.env.XDG_CACHE_HOME = cacheA;
 		process.env.XDG_STATE_HOME = stateA;
 		await fx.cleanup();

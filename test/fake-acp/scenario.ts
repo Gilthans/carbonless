@@ -184,6 +184,24 @@ export function acpLog(path: string): AcpLogEntry[] {
 }
 
 /**
+ * Every process a fake agent logged to `paths`: each agent itself and the
+ * ones it started (`child`, `layer`, `shell`, `tool`).
+ */
+export function acpPids(...paths: string[]): number[] {
+	const pids = new Set<number>();
+	for (const e of paths.flatMap(acpLog)) {
+		pids.add(e.pid);
+		const own = (e.params as { pid?: unknown } | null)?.pid;
+		if (
+			["child", "layer", "shell", "tool"].includes(e.method) &&
+			typeof own === "number"
+		)
+			pids.add(own);
+	}
+	return [...pids];
+}
+
+/**
  * Puts the fake agent on PATH (first) with scenario `s` and writes a
  * config.json naming `claude-agent-acp` under $XDG_CONFIG_HOME, for unit
  * tests that open real sessions. Returns the scenario and log paths and a

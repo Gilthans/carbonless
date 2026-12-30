@@ -226,6 +226,15 @@ describe("artifact routes", () => {
 		});
 	});
 
+	it("the review's answer says whether the review has artifacts (CAR-600)", async () => {
+		const has = async (path: string) =>
+			((await get(path)).json() as ReviewView).hasArtifacts;
+		expect(await has("/review")).toBe(false);
+		await attach("notes/report.md", "# Hi\n");
+		expect(await has("/review")).toBe(true);
+		expect(await has(`/review?head=${pr.head()}`)).toBe(true);
+	});
+
 	it("upload attaches as the viewer", async () => {
 		const version = await attach("notes/report.md", "# Hi\n");
 		const view = await list();

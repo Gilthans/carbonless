@@ -6,9 +6,15 @@ import {
 	MAX_REPLY,
 	type NewThreadAnswer,
 	type NewThreadRequest,
+	pendingThreadId,
 	SAME_AS_BASE,
 } from "../shared/types.js";
-import { GhError, UnresolvedError, WriteRefusedError } from "./errors.js";
+import {
+	GhError,
+	LandedRefusedError,
+	UnresolvedError,
+	WriteRefusedError,
+} from "./errors.js";
 import {
 	fetchReviewComments,
 	findNewThread,
@@ -75,6 +81,12 @@ export interface NewThreadTarget extends ThreadWriteTarget {
 	 */
 	rightInDiff?: (path: string, line: number) => Promise<boolean>;
 	started: (clientId: string) => StartedRecord | undefined;
+	/**
+	 * Whether a post under `clientId` is recorded as posted outside this
+	 * session's memory (an agent block's record in the agent ref, CAR-550):
+	 * then it is looked for on GitHub first, as a retry is. Absent: none.
+	 */
+	recorded?: (clientId: string) => Promise<boolean>;
 	rememberStarted: (clientId: string, record: StartedRecord) => void;
 	/**
 	 * Puts a new thread, as a re-read started at `startedAt` (ms) found it,
@@ -89,6 +101,13 @@ export interface NewThreadTarget extends ThreadWriteTarget {
 	 * when the snapshot is none yet (and refuses an earlier one, 409 stale).
 	 */
 	startPatchset?: () => Promise<void>;
+	/**
+	 * Takes a just-posted thread's full answer, on its way (CAR-603): the
+	 * post then answers at once with what GitHub's answer to it has
+	 * (`pending`), and the session serves the full answer when the page
+	 * asks for it (findThread). Absent: the post's answer waits for it.
+	 */
+	identify?: (clientId: string, full: Promise<NewThreadAnswer>) => void;
 }
 
 type Json = Record<string, unknown>;
@@ -231,7 +250,9 @@ export function postedBody(req: NewThreadRequest): string {
  * `pulls/{n}/comments` (never GraphQL's addPullRequestReviewThread, which
  * joins a pending review), with carbonless's marker (marker.ts) on the
  * body. Never twice: a thread this session started under `req.clientId`
- * isn't posted again, and a retry (`req.retry`) first looks for the
+ * isn't posted again, and a retry (`req.retry`), or any post under a
+ * client id this session's attempt left in doubt or recorded as posted
+ * (`target.recorded`), first looks for the
  * viewer's comment carrying the client id among the PR's (findStarted);
  * either is answered as it is. Only a post is checked: on the snapshot's
  * head ("stale" otherwise), LEFT lines only where GitHub's merge base is
@@ -239,8 +260,11 @@ export function postedBody(req: NewThreadRequest): string {
  * thread as GitHub's GraphQL lists it (a just-posted one's comment as
  * GitHub's answer to the post has it), mapped as the overview read maps
  * it, and it joins the session's kept reads. Posted but not listed yet:
- * a GhError (502), whose resend finds it. The session runs these one at
- * a time per PR (Session.startThread).
+ * a GhError (502), whose resend finds it. With `target.identify`, a
+ * just-posted thread is answered at once from GitHub's answer to the post
+ * (`pending`, postedAnswer) and that full answer goes to identify, read
+ * off the request's path (CAR-603). The session runs these one at a time
+ * per PR (Session.startThread).
  */
 export async function startThread(
 	target: NewThreadTarget,
@@ -255,12 +279,22 @@ export async function startThread(
 	// whatever moved since. Only a post is checked against the head.
 	let record = target.started(req.clientId);
 	const earlier = req.earlier === true;
-	// A retry's look for it and an earlier commit's check of the PR's
-	// commits (below) are both reads before the post: at once (CAR-464).
-	const listed =
-		!record && earlier && req.retry ? target.prCommits() : undefined;
+	// A retry looks for it on GitHub first, and so does any post under a
+	// client id whose attempt this session left in doubt, or recorded as
+	// posted (an agent block's record: another device's press, a page
+	// older than the record, after a restart too; CAR-550). A first press
+	// posts without listing the PR's comments. A record that can't be
+	// read: looked for all the same, never posted blind.
+	const look =
+		!record &&
+		(req.retry ||
+			target.inDoubt(req.clientId) ||
+			((await target.recorded?.(req.clientId).catch(() => true)) ?? false));
+	// That look and an earlier commit's check of the PR's commits (below)
+	// are both reads before the post: at once (CAR-464).
+	const listed = look && earlier ? target.prCommits() : undefined;
 	listed?.catch(() => {});
-	if (!record && req.retry) record = await findStarted(target, req.clientId);
+	if (look) record = await findStarted(target, req.clientId);
 	if (record && record.path !== req.path) {
 		throw new WriteRefusedError(
 			"This comment was posted on another file",
@@ -373,7 +407,12 @@ export async function startThread(
 			) {
 				target.setPendingReview({ url: error.url });
 			}
-			if (!(error instanceof WriteRefusedError)) {
+			// It may be on GitHub (or is, a refusal of one that landed):
+			// a later press looks first, never posting it twice.
+			if (
+				!(error instanceof WriteRefusedError) ||
+				error instanceof LandedRefusedError
+			) {
 				target.setInDoubt(req.clientId, true);
 			}
 			throw error;
@@ -387,10 +426,57 @@ export async function startThread(
 		// GitHub drops a requested reviewer's request after their comment.
 		target.commented?.();
 	}
-	const out = await answer(target, req.clientId, record, fresh);
-	// In the reads now: placed anew from here on.
-	if (earlier) target.placeAgain?.();
-	return out;
+	const full = answer(target, req.clientId, record, fresh).then((out) => {
+		// In the reads now: placed anew from here on.
+		if (earlier) target.placeAgain?.();
+		return out;
+	});
+	// Just posted: answered with GitHub's answer to the post, the thread's
+	// id read off the request's path (CAR-603).
+	if (fresh && target.identify) {
+		target.identify(req.clientId, full);
+		return postedAnswer(target, req, record, place);
+	}
+	return full;
+}
+
+/**
+ * A thread just posted, before GitHub's GraphQL lists it (CAR-603): its
+ * place from the request (where GitHub took it, postThread checks), its
+ * one comment from GitHub's answer to the post, under the stand-in id
+ * pendingThreadId. Open, the viewer's to reply to and resolve once its
+ * id is in; its comment theirs to edit or delete from then on too.
+ */
+async function postedAnswer(
+	target: NewThreadTarget,
+	req: NewThreadRequest,
+	record: StartedRecord,
+	place: ThreadPlace,
+): Promise<NewThreadAnswer> {
+	const id = pendingThreadId(req.clientId);
+	const line = place.subject === "line" ? place.line : null;
+	const start = place.subject === "line" ? (place.start ?? null) : null;
+	// On an earlier patch set's commit (CAR-233): where it is on the head
+	// is GitHub's to say; the placements read it again once it's listed.
+	const now = req.earlier !== true;
+	const spot: Json = {
+		id,
+		isResolved: false,
+		isOutdated: false,
+		path: req.path,
+		subjectType: place.subject === "file" ? "FILE" : "LINE",
+		line: now ? line : null,
+		originalLine: line,
+		startLine: now ? (start?.line ?? null) : null,
+		originalStartLine: start?.line ?? null,
+		diffSide: place.subject === "line" ? place.side : null,
+		startDiffSide: start?.side ?? null,
+		viewerCanReply: true,
+		viewerCanResolve: true,
+		viewerCanUnresolve: false,
+	};
+	const nodes = postedNodes(spot, record.posted, false);
+	return { ...(await shaped(target, id, nodes, record)), pending: true };
 }
 
 /**
@@ -456,7 +542,12 @@ async function findStarted(
  * its one comment from GitHub's REST answer to the post, in the shapes a
  * summary (THREAD_FIELDS) and a content read (CONTENT_FIELDS) have.
  */
-function postedNodes(place: Json, posted: PostedComment): ThreadNodes {
+function postedNodes(
+	place: Json,
+	posted: PostedComment,
+	/** Its id known: the viewer's to edit or delete (by the thread's id). */
+	known = true,
+): ThreadNodes {
 	const author = {
 		login: posted.author,
 		__typename: posted.authorType,
@@ -507,8 +598,8 @@ function postedNodes(place: Json, posted: PostedComment): ThreadNodes {
 						...databaseId,
 						lastEditedAt: null,
 						// The viewer's own, just posted: theirs to edit or delete.
-						viewerCanUpdate: true,
-						viewerCanDelete: true,
+						viewerCanUpdate: known,
+						viewerCanDelete: known,
 						viewerDidAuthor: true,
 					},
 				],
@@ -586,6 +677,16 @@ async function answer(
 	}
 	const nodes = withoutDeleted(target, read.nodes);
 	target.add(id, nodes, read.seq, read.startedAt);
+	return shaped(target, id, nodes, record);
+}
+
+/** `nodes` (thread `id`) mapped as the overview read maps it, with its code. */
+async function shaped(
+	target: NewThreadTarget,
+	id: string,
+	nodes: ThreadNodes,
+	record: StartedRecord,
+): Promise<NewThreadAnswer> {
 	const [thread] = mapThreads([withContent(nodes.summary, nodes.content)], {
 		prAuthor: await target.prAuthor(),
 		viewer: target.viewer,

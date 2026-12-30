@@ -13,8 +13,8 @@ import {
 	type GitFixture,
 	testGitEnv,
 } from "../../../test/git-fixture.js";
-import { buildAllClusters, buildClusters } from "./clusters.js";
-import { type ChangedFile, listChangedFiles } from "./files.js";
+import { buildClusters, comparisonClusters } from "./clusters.js";
+import { type ChangedFile, diffComparison, listChangedFiles } from "./files.js";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
@@ -253,19 +253,17 @@ describe("tricky changes", () => {
 
 	it("fails closed when the listing and the patch disagree on files", async () => {
 		const [base, head] = [fx.shas[0] as string, fx.shas[1] as string];
-		const all = await listChangedFiles(fx.path, base, head);
+		const { files: all, patch } = await diffComparison(fx.path, base, head);
 		// A file the patch doesn't have.
 		const ghost = { ...get("five.ts"), path: "ghost.ts" };
-		await expect(
-			buildAllClusters(fx.path, base, head, [...all, ghost]),
-		).rejects.toThrow(/no section for ghost\.ts/);
-		// A section no listed file claims.
-		await expect(
-			buildAllClusters(fx.path, base, head, all.slice(1)),
-		).rejects.toThrow(/not in the listing/);
-		expect(await buildAllClusters(fx.path, base, head, all)).toHaveLength(
-			all.length,
+		expect(() => comparisonClusters({ files: [...all, ghost], patch })).toThrow(
+			/no section for ghost\.ts/,
 		);
+		// A section no listed file claims.
+		expect(() => comparisonClusters({ files: all.slice(1), patch })).toThrow(
+			/not in the listing/,
+		);
+		expect(comparisonClusters({ files: all, patch })).toHaveLength(all.length);
 	});
 
 	it("names both a rename and a binary content change", async () => {

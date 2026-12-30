@@ -233,6 +233,8 @@ describe("/mcp reads: diff, file, patch sets, threads at head", () => {
 			head: pr.head(),
 			from: null,
 			to: null,
+			// No question held: the review's head (CAR-576).
+			source: "default",
 		});
 		expect(d.files.map((f) => [f.path, f.status])).toEqual([
 			["a.txt", "modified"],

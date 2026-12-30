@@ -13,7 +13,13 @@ import {
 	progress,
 	resetFile,
 } from "./files-ui";
-import { expect, installClock, type PrOptions, test } from "./fixtures";
+import {
+	expandFile,
+	expect,
+	installClock,
+	type PrOptions,
+	test,
+} from "./fixtures";
 
 /*
  * The marigold bloom (CAR-401): the reviewer's own mark finishing a file
@@ -188,8 +194,7 @@ const movingFixture: PrOptions = {
 /** Opens a.ts (if it isn't) and scrolls its lines into the page, as a reader would. */
 async function readFirstFile(page: Page) {
 	const first = fileSection(page, "src/a.ts");
-	const expand = first.getByRole("button", { name: "Expand file" });
-	if ((await expand.count()) > 0) await expand.click();
+	await expandFile(first);
 	await expect(first.getByTestId("diff-line").first()).toBeVisible();
 	return first;
 }

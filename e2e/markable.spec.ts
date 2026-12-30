@@ -9,6 +9,7 @@ import {
 	sideBySide,
 } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	expectEveryUnitMarkable,
 	type PrOptions,
@@ -271,9 +272,7 @@ test("since view: a reworked cluster and a new one are markable on their own; an
 	// and sat on "Loading the diff" for good: CAR-521.)
 	await expect(page.getByTestId("read-only-note")).toBeVisible();
 	const ps1 = fileSection(page, "src/core.ts");
-	if ((await ps1.getByRole("button", { name: "Expand file" }).count()) > 0) {
-		await ps1.getByRole("button", { name: "Expand file" }).click();
-	}
+	await expandFile(ps1);
 	await expect(ps1.getByTestId("diff-line").first()).toBeVisible();
 	await expectEveryUnitMarkable(ps1, { readOnly: true });
 });

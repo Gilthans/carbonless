@@ -11,6 +11,7 @@ import {
 	sideBySide,
 } from "./files-ui";
 import {
+	expandFile,
 	expect,
 	installClock,
 	type PrOptions,
@@ -702,8 +703,7 @@ test("a big rewritten block of long, unrelated lines shows at once, spinners in 
 	await openFiles(page, s.url);
 	await sideBySide(page, false);
 	const section = fileSection(page, DENSE_PATH);
-	const expand = section.getByRole("button", { name: "Expand file" });
-	if (await expand.isVisible()) await expand.click();
+	await expandFile(section);
 	// Every line shows while its marks are on their way, a spinner in the
 	// sign's place.
 	const code = section.locator('td[data-testid="code"] [data-code]');

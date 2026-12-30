@@ -1,8 +1,8 @@
 import { isMarkdownPath } from "../../shared/markdownBlocks.js";
 import type { Cluster, HunkPart, LineCluster } from "../../shared/types.js";
 import { cutByLines, type HunkCut } from "../../shared/whitespace.js";
-import { GitError, runGitBuffer } from "../git.js";
-import { type ChangedFile, DIFF_ARGS } from "./files.js";
+import { GitError } from "../git.js";
+import { type ChangedFile, type Comparison, diffComparison } from "./files.js";
 import { chooseEncoding, type TextEncoding } from "./text.js";
 
 export type { HunkPart, LineCluster } from "../../shared/types.js";
@@ -379,29 +379,16 @@ function clustersFromSection(
 }
 
 /**
- * Clusters of every file in `files` (the raw listing of base..head, in
- * order), from ONE whole-diff `-U0` patch, so renames pair exactly as in
- * the listing. Each file must have exactly one section and every section
- * must belong to a listed file, or this throws.
+ * Clusters of every file in a comparison's listing (in order), from its
+ * ONE whole-diff `-U0` patch (diffComparison: the same `git diff`), so
+ * renames pair exactly as in the listing. Each file must have exactly one
+ * section and every section must belong to a listed file, or this throws.
  * `encodings[i]`: how to decode file i's lines (default: per section).
- * `paths`: the pathspec the listing was made with, if any.
  */
-export async function buildAllClusters(
-	repo: string,
-	base: string,
-	head: string,
-	files: ChangedFile[],
+export function comparisonClusters(
+	{ files, patch }: Comparison,
 	encodings: (TextEncoding | undefined)[] = [],
-	paths: string[] = [],
-): Promise<Omit<Cluster, "key">[][]> {
-	const patch = await runGitBuffer(repo, [
-		...DIFF_ARGS,
-		"-U0",
-		base,
-		head,
-		"--",
-		...paths,
-	]);
+): Omit<Cluster, "key">[][] {
 	const sections = splitPatch(patch);
 	const result = files.map((file, i) => {
 		const header = headersFor(file).find((h) => sections.has(h));
@@ -423,7 +410,7 @@ export async function buildAllClusters(
 
 /**
  * File-level cluster first (if any), then line clusters in file order, for
- * one file of base..head (`buildAllClusters` for all of them at once).
+ * one file of base..head (`comparisonClusters` for all of them at once).
  */
 export async function buildClusters(
 	repo: string,
@@ -432,13 +419,7 @@ export async function buildClusters(
 	file: ChangedFile,
 	encoding?: TextEncoding,
 ): Promise<Omit<Cluster, "key">[]> {
-	const patch = await runGitBuffer(repo, [
-		...DIFF_ARGS,
-		"-U0",
-		base,
-		head,
-		"--",
-	]);
+	const { patch } = await diffComparison(repo, base, head);
 	const sections = splitPatch(patch);
 	const header = headersFor(file).find((h) => sections.has(h));
 	if (header === undefined) {

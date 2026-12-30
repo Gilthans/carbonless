@@ -55,11 +55,26 @@ export function changedLines(diff: string): {
 	lines: Set<number>;
 	gaps: number[];
 };
+/** Where Playwright finds the specs, from its own resolved config. */
+export interface PlaywrightLayout {
+	/** The config's top-level testDir, from the repo's root ("e2e"). */
+	rootDir: string;
+	/** Each spec dir ("e2e/") with the project that alone runs it (null:
+	 * crb's, on the top testDir), longest first. */
+	dirs: { dir: string; project: string | null }[];
+}
+
+export function playwrightLayout(
+	root: string,
+	env?: NodeJS.ProcessEnv,
+): PlaywrightLayout;
 export function changedTests(opts: {
 	cwd?: string;
 	base: string;
 	env?: NodeJS.ProcessEnv;
 	onWarn?: (message: string) => void;
+	/** Default: playwrightLayout of the repo at `cwd`. */
+	layout?: PlaywrightLayout;
 }): ChangedTest[];
 export function planRuns(tests: ChangedTest[]): FlakeRun[];
 /** A run's planned tests against its Playwright JSON report. */

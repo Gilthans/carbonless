@@ -12,9 +12,7 @@ import {
 	agentConfigQuery,
 	agentSetupDoneQuery,
 	agentStatusQuery,
-	checkAgentConfig,
-	postAgentStart,
-	putAgentConfig,
+	spawnAgent,
 } from "../api";
 import { formatArgs, parseArgs } from "../args";
 import {
@@ -81,8 +79,9 @@ type SpawnResult = { started: true } | { started: false; check: AgentCheck };
 /**
  * Spawn: this review's own ACP agent. Step 1 picks the harness (its
  * install line, copyable; Other is typed), step 2 the leash (Open only),
- * step 3 the command, and Spawn: the config is checked, and only if it
- * runs is it saved and this review's agent started. The view moves to
+ * step 3 the command, and Spawn: this review's agent starts with it (once,
+ * CAR-599), and only once it is up is the config saved. A start that fails
+ * shows its error and stderr here, nothing saved. The view moves to
  * Connected once the status says the flag is set. Step 1 folds once a
  * Spawn started on this machine; its pick still applies, named in its
  * header.
@@ -135,10 +134,9 @@ export function SpawnTab(props: {
 	const inFlight = useRef(false);
 	const spawn = useMutation({
 		mutationFn: async (c: AgentConfig): Promise<SpawnResult> => {
-			const check = await checkAgentConfig(c);
+			// Started once, as the real agent; saved only once it is up.
+			const check = await spawnAgent(c);
 			if (!check.ok) return { started: false, check };
-			await putAgentConfig(c);
-			await postAgentStart();
 			return { started: true };
 		},
 		onSettled: (result) => {

@@ -1213,3 +1213,177 @@ describe("JoinBroker: skills (CAR-251)", () => {
 		expect(b.skills()).toEqual({ state: "pending" });
 	});
 });
+
+describe("JoinBroker: tool calls keep a busy session busy (CAR-536)", () => {
+	const MIN = 60_000;
+	/** A broker on a clock `t`, moved with the fake timers by `tick`. */
+	function clocked() {
+		let t = Date.parse("2026-12-15T10:00:00.000Z");
+		const b = make({ now: () => t });
+		const tick = async (ms: number) => {
+			t += ms;
+			await vi.advanceTimersByTimeAsync(ms);
+		};
+		return { b, tick };
+	}
+
+	it("an invited agent that keeps calling crb with its watcher closed stays busy", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		b.handOut("t1", "m1");
+		for (let i = 0; i < 30 / 9; i++) {
+			await tick(9 * MIN);
+			expect(b.check(token)).toBe(true);
+			b.toolCalled();
+			expect(b.view().presence).toBe("busy");
+		}
+		// 36 minutes in, at its last call: busy until a whole window after it.
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		expect(left).toEqual([]);
+	});
+
+	it("a delivered question (no hand-out yet) also stays busy while it calls crb", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const lease = b.watcher(token) as WatchLease;
+		b.wake();
+		await lease.deliver;
+		lease.close();
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a delivered question that `next` no longer returns: tool calls don't keep the session answering", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const lease = b.watcher(token) as WatchLease;
+		b.wake();
+		await lease.deliver;
+		lease.close();
+		// The question went before the session's next: it found none.
+		b.nextFoundNone();
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		// Away at busyMs after the watcher closed, as with no calls at all.
+		expect(b.view().presence).toBe("away");
+		b.toolCalled();
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a new delivery counts again after one that `next` no longer returned", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const first = b.watcher(token) as WatchLease;
+		b.wake();
+		await first.deliver;
+		first.close();
+		b.nextFoundNone();
+		// It runs the watch again, and another question is delivered.
+		const second = b.watcher(token) as WatchLease;
+		b.wake();
+		await second.deliver;
+		second.close();
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a question handed out after a delivery that `next` no longer returned counts again", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const first = b.watcher(token) as WatchLease;
+		b.wake();
+		await first.deliver;
+		first.close();
+		b.nextFoundNone();
+		// A later next hands a question out.
+		b.handOut("t1", "m1");
+		await tick(JOIN.busyMs - 1);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("a silent one reads away after JOIN.busyMs", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		b.handOut("t1", "m1");
+		await tick(5 * MIN);
+		b.toolCalled();
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+		expect(b.handedOut()).toEqual({ thread: "t1", asked: "m1" });
+	});
+
+	it("a call after it read away makes it busy again", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		b.handOut("t1", "m1");
+		await tick(JOIN.busyMs);
+		expect(b.view().presence).toBe("away");
+		b.toolCalled();
+		expect(b.view().presence).toBe("busy");
+		await tick(JOIN.busyMs - 1);
+		expect(b.view().presence).toBe("busy");
+	});
+
+	it("with nothing handed out a tool call leaves the reconnecting grace alone", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		b.watcher(token)?.close();
+		expect(b.view().presence).toBe("reconnecting");
+		await tick(JOIN.graceMs - 1);
+		b.toolCalled();
+		expect(b.view().presence).toBe("reconnecting");
+		await tick(1);
+		expect(b.view().presence).toBe("away");
+		b.toolCalled();
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("with a watcher open a tool call changes nothing: the window runs from the watcher's close", async () => {
+		const { b, tick } = clocked();
+		const token = await joined(b);
+		const lease = b.watcher(token) as WatchLease;
+		b.handOut("t1", "m1");
+		b.toolCalled();
+		expect(b.view().presence).toBe("busy");
+		lease.close();
+		await tick(JOIN.busyMs);
+		expect(b.view().presence).toBe("away");
+	});
+
+	it("for a spawned agent a tool call changes nothing: its presence is its process", async () => {
+		const { b, tick } = clocked();
+		const secret = "s".repeat(43);
+		const { request } = b.admit(
+			{ name: "fake-acp", machine: "devbox" },
+			secret,
+		);
+		const o = await b.outcome(request, 0, secret);
+		const token = (o as Extract<AttachOutcome, { state: "approved" }>).token;
+		expect(b.check(token)).toBe(true);
+		b.handOut("t1", "m1");
+		b.toolCalled();
+		await tick(JOIN.busyMs * 2);
+		expect(b.view().presence).toBe("busy");
+		expect(left).toEqual([]);
+	});
+});

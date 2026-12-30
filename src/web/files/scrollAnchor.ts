@@ -59,15 +59,21 @@ function boxOf(el: Element): { top: number; bottom: number } {
 }
 
 /**
- * Selectors for `el` that survive a remount, by its file and line numbers:
+ * Selectors for `el` that survive a remount, by its card (`data-card`; a
+ * section without one, by its file) and line numbers:
  * the exact numbers first, then the old number alone, then the new number
  * alone. The fallbacks find the row again across a change of layout: a
  * unified del row `old=5` is the side-by-side pair row `old=5,new=5`, and
  * that pair row is the unified del row again.
  */
 export function selectorsOf(el: Element): string[] {
-	const file = el.closest("[data-file-index]")?.getAttribute("data-file-index");
-	const fileSel = `[data-file-index="${file}"]`;
+	const section = el.closest("[data-file-index]");
+	// By its card: two cards of one file both carry its index (CAR-537).
+	const card = section?.getAttribute("data-card") ?? null;
+	const fileSel =
+		card !== null
+			? `[data-card="${CSS.escape(card)}"]`
+			: `[data-file-index="${section?.getAttribute("data-file-index")}"]`;
 	if (el.matches("[data-file-index]")) return [fileSel];
 	const old = el.getAttribute("data-old-no");
 	const nu = el.getAttribute("data-new-no");
@@ -97,6 +103,30 @@ export function captureAnchor(
 	const el = all[i];
 	if (!el) return null;
 	return { el, selectors: selectorsOf(el), top: boxOf(el).top };
+}
+
+/**
+ * The row the reader is working on: the first diff row of the box (or
+ * row) that holds the focus, as a mark leaves it (CAR-537); null when the
+ * focus is outside `root` or on no row, or when that row's top isn't on
+ * screen, between `line` (the sticky stack's bottom) and the viewport's
+ * bottom: the reader has scrolled away from it, and what they see is the
+ * anchor then (`captureAnchor`).
+ */
+export function focusedAnchor(
+	root: ParentNode & Node,
+	line: number,
+): ScrollAnchor | null {
+	const f = document.activeElement;
+	if (!f || f === document.body || !root.contains(f)) return null;
+	const el =
+		f.closest("[data-file-index] [data-testid=diff-line]") ??
+		f.closest("tbody")?.querySelector("[data-testid=diff-line]") ??
+		null;
+	if (!el?.closest("[data-file-index]")) return null;
+	const top = boxOf(el).top;
+	if (top < line || top >= window.innerHeight) return null;
+	return { el, selectors: selectorsOf(el), top };
 }
 
 /** Scrolls so the anchor is back at its viewport top; no-op if it's gone. */

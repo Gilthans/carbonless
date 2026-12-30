@@ -230,8 +230,9 @@ test("a failed Spawn shows the error and saves nothing", async ({
 	await expect(d.getByTestId("agent-spawn")).toHaveText("Spawn");
 	await expect(statusDialog(page)).toHaveCount(0);
 	await shot(page, "agent-setup-error", isMobile);
-	// Nothing written, and no agent started: the check's one run of the
-	// command never got past its handshake (no session, no prompt).
+	// Nothing written, and no agent started: the command ran once (CAR-599)
+	// and never got past its handshake (no session, no prompt).
+	expect(spawns(acpLogPath)).toBe(1);
 	expect(
 		acpLog(acpLogPath).filter((e) =>
 			["session/new", "session/prompt"].includes(e.method),
@@ -294,7 +295,9 @@ test("a config saved in one review doesn't start the agent in another", async ({
 		"Ready",
 	);
 	expect(existsSync(configPath(workdir))).toBe(true);
+	// Started once: no separate check run before it (CAR-599).
 	const started = spawns(acpLogPath);
+	expect(started).toBe(1);
 	// Review B, on the same server and config: no agent.
 	const a = new URL(s.url);
 	await page.goto(
@@ -349,11 +352,12 @@ test("ask with no agent: it waits; set one up from the thread, Spawn, and the ba
 	pr,
 	agentCrb,
 	acpScenario,
+	acpLogPath,
 	workdir,
 	isMobile,
 }) => {
-	// Files, Overview and Files again, a Spawn's check and the agent's first
-	// spawn: past 30 s on a loaded machine.
+	// Files, Overview and Files again and the agent's first spawn: past
+	// 30 s on a loaded machine.
 	test.slow();
 	await pr(fixture);
 	const s = await agentCrb({
@@ -399,12 +403,15 @@ test("ask with no agent: it waits; set one up from the thread, Spawn, and the ba
 		"npm i -g @agentclientprotocol/claude-agent-acp",
 	);
 	await shot(page, "agent-setup", isMobile);
-	// Spawn checks the command first; held in its handshake, it spins, and
-	// nothing is saved yet.
+	// Spawn starts the agent itself (CAR-599); held in its handshake, it
+	// spins in the setup view, and nothing is saved yet.
 	const spawn = d.getByTestId("agent-spawn");
 	await spawn.click();
 	await expect(spawn).toHaveText("Spawning…");
 	await expect(spawn).toHaveAttribute("aria-disabled", "true");
+	await expect.poll(() => spawns(acpLogPath)).toBe(1);
+	await expect(spawn).toHaveText("Spawning…");
+	await expect(statusDialog(page)).toHaveCount(0);
 	expect(existsSync(configPath(workdir))).toBe(false);
 	releaseAcp(acpScenario, "initialize");
 	const status = statusDialog(page);
@@ -417,6 +424,8 @@ test("ask with no agent: it waits; set one up from the thread, Spawn, and the ba
 		env: {},
 		leash: "open",
 	});
+	// The one process is the agent: no check ran before it.
+	expect(spawns(acpLogPath)).toBe(1);
 	await closeButton(status).click();
 	await expect(status).toBeHidden();
 	const thread = again.getByTestId("agent-thread");

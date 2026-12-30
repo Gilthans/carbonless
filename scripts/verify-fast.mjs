@@ -53,6 +53,23 @@ const E2E_MAP = [
 	// The rest of telemetry/ (ownLog, traceDir, schedule) starts with every
 	// crb serve: unmapped, so all specs.
 	[/^src\/server\/telemetry\/(mailbox|collect|cli)\.ts$/, []],
+	// Review chapters (CAR-536): the store, the fold and the agent's tools.
+	[
+		/^src\/server\/chapters\/|^src\/server\/mcp\/chaptersTools\.ts$|^e2e\/chapters-agent\.spec\.ts$/,
+		["chapters-agent"],
+	],
+	// Review chapters' page (CAR-537): its pieces and their helpers.
+	[
+		/^src\/web\/chapters\/|^e2e\/chapters(-ui|-push|-links|-overview|-find|-invariant)?\.(spec\.)?ts$/,
+		[
+			"chapters",
+			"chapters-push",
+			"chapters-links",
+			"chapters-overview",
+			"chapters-find",
+			"chapters-invariant",
+		],
+	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -160,11 +177,15 @@ const E2E_MAP = [
 	// that serve them, run the spec too.
 	[
 		/^src\/server\/artifacts\/|^src\/web\/artifacts\/|^src\/shared\/artifacts\.ts$|^src\/server\/mcp\/artifacts\.test\.ts$|^e2e\/artifacts\.spec\.ts$/,
-		["artifacts"],
+		["artifacts", "artifacts-github", "artifacts-sync"],
 	],
+	// GitHub's PR artifacts, pulled into them (CAR-575): its own spec.
+	[/^e2e\/artifacts-github\.spec\.ts$/, ["artifacts-github"]],
+	// And pushed there, per artifact (CAR-613): its own spec.
+	[/^e2e\/artifacts-sync\.spec\.ts$/, ["artifacts-sync"]],
 	[
 		/^src\/web\/files\/(FilesPage|FileTree|fileOrder|FileDiff|DiffBody|KindChip|source|useSetStates|stateSync|SelectionBar|selectionActions)\.tsx?$|^src\/server\/session\.ts$/,
-		["artifacts"],
+		["artifacts", "artifacts-github", "artifacts-sync"],
 	],
 	// Glossary books (CAR-377): the panel's strip, pickers and entry books.
 	[
@@ -309,7 +330,7 @@ const E2E_MAP = [
 	],
 	[
 		/^src\/web\/files\/find\/|^src\/web\/code\/Invisibles\.tsx$|^src\/web\/App\.tsx$|^src\/server\/diff\/snapshot\.ts$/,
-		["find"],
+		["find", "chapters-find"],
 	],
 	// The app header's row (tabs, compact title, Find in PR, Refresh).
 	[

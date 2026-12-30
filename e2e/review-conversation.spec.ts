@@ -591,8 +591,12 @@ test("the status button opens Your agent over the drawer, which stays open; the 
 		scenario: { agent: AGENT, answers: [{ text: "Fine." }] },
 	});
 	await openFiles(page, s.url, "Lines");
+	// Counted once GitHub's artifacts have answered too (the bar says nothing,
+	// busy, until then): read it when it does.
+	await expect
+		.poll(() => progress(page).textContent())
+		.toMatch(/0 \/ \d+ lines reviewed/);
 	const before = await progress(page).textContent();
-	expect(before).toMatch(/0 \/ \d+ lines reviewed/);
 	await chip(page).click();
 	await send(page, "Mark everything reviewed, please.", isMobile);
 	await expect(reviewDrawer(page).getByTestId("agent-message-ai")).toHaveText([
@@ -802,7 +806,14 @@ test("at 700px a toast ends left of the overlaid drawer", async ({
 	const s = await agentCrb({
 		scenario: { agent: AGENT, answers: [{ text: "ok" }] },
 	});
+	// The page's first head check answers from crb's open (HEAD_REUSE_MS),
+	// the head before the push: spent before it, or the reload's check gets
+	// it and the next one is minutes away (CAR-551).
+	const checked = page.waitForResponse(
+		(r) => new URL(r.url()).pathname.endsWith("/head") && r.ok(),
+	);
 	await page.goto(s.url);
+	await checked;
 	// New commits: the head toast (bottom left).
 	p.moveHead({ message: "more", files: { [CALC]: "export const v1 = 1;\n" } });
 	await page.reload();

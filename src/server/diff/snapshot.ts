@@ -25,13 +25,18 @@ import { GitError, runGit } from "../git.js";
 import { BlobCache } from "./blobCache.js";
 import {
 	addedCut,
-	buildAllClusters,
+	comparisonClusters,
 	splitAtBlankLines,
 	splitCluster,
 	WHOLE_SALT,
 } from "./clusters.js";
 import { readTabWidths } from "./editorconfig.js";
-import { type ChangedFile, changedPathsOf, listChangedFiles } from "./files.js";
+import {
+	type ChangedFile,
+	type Comparison,
+	changedPathsOf,
+	diffComparison,
+} from "./files.js";
 import {
 	buildAllHeadings,
 	type GitHunkHeading,
@@ -114,7 +119,10 @@ function snapshotHeadings(
 }
 
 /** `run`'s answer if it comes within `ms`, else null (it keeps going). */
-function within<T>(run: Promise<T | null>, ms: number): Promise<T | null> {
+export function within<T>(
+	run: Promise<T | null>,
+	ms: number,
+): Promise<T | null> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<null>((resolve) => {
 		timer = setTimeout(() => resolve(null), ms);
@@ -276,10 +284,10 @@ export async function buildSnapshot(
 	base: string,
 	head: string,
 ): Promise<Snapshot> {
-	const changed = await listChangedFiles(repo, base, head);
+	const comparison = await diffComparison(repo, base, head);
 	// Started now, beside the clusters' run: ready by the first file's hunks.
-	void snapshotHeadings(repo, base, head, changed);
-	const files = await summarize(repo, base, head, changed);
+	void snapshotHeadings(repo, base, head, comparison.files);
+	const files = await summarize(repo, head, comparison);
 	return { base, head, revision: snapshotId(base, head), files };
 }
 
@@ -304,22 +312,22 @@ export async function fileSnapshot(
 		...(pair.oldPath !== undefined ? [pair.oldPath] : []),
 		pair.path,
 	].map((p) => `:(literal)${p}`);
-	const changed = await listChangedFiles(repo, base, head, paths);
+	const comparison = await diffComparison(repo, base, head, paths);
+	const changed = comparison.files;
 	if (changed.length !== 1 || changed[0]?.path !== pair.path) {
 		throw new GitError(`git diff didn't pair ${path} as its listing did`);
 	}
-	const files = await summarize(repo, base, head, changed, paths);
+	const files = await summarize(repo, head, comparison);
 	return { base, head, revision, files };
 }
 
-/** Each of `changed` (base..head's listing, limited to `paths` if given) as the page's FileSummary. */
+/** Each file of `comparison` (base..head, limited to some paths or not) as the page's FileSummary. */
 async function summarize(
 	repo: string,
-	base: string,
 	head: string,
-	changed: ChangedFile[],
-	paths: string[] = [],
+	comparison: Comparison,
 ): Promise<FileSummary[]> {
+	const changed = comparison.files;
 	const isText = (f: ChangedFile) => !f.binary && !f.submodule;
 	const oidsOf = (files: ChangedFile[]) =>
 		files.flatMap((f) => [f.oldOid, f.newOid]).filter((oid) => !isZeroOid(oid));
@@ -343,13 +351,9 @@ async function summarize(
 		isText(f) ? fileText(bytesOf(f.oldOid), bytesOf(f.newOid)) : null,
 	);
 	// One whole-diff patch for every file: renames pair as in the listing.
-	const unkeyed = await buildAllClusters(
-		repo,
-		base,
-		head,
-		changed,
+	const unkeyed = comparisonClusters(
+		comparison,
 		texts.map((t) => t?.encoding),
-		paths,
 	);
 	const tabWidths = await readTabWidths(
 		repo,
