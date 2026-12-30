@@ -2353,8 +2353,9 @@ describe("the review's answers say whether their snapshot has a split", () => {
 		// The first read after a write reads the ref's new events once.
 		await s.viewHead(head);
 		expect(await count(() => s.viewHead(head))).toEqual(without);
-		expect(without).toEqual(["git merge-base"]);
-		// A pushed head, warm: the same one process.
+		// None: the head's merge base is kept (CAR-646).
+		expect(without).toEqual([]);
+		// A pushed head, warm: none either.
 		const next = pr.moveHead({ "added.txt": "added\n" });
 		await s.checkHead();
 		await s.viewHead(next);
