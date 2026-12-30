@@ -127,7 +127,7 @@ export function parseCodeAddress(href: string): CodeAddress | null {
  * own (spaces, colons, brackets, `?`, `#`, `%`, non-ASCII) is
  * percent-encoded, the slashes stay. Throws on a lone surrogate.
  */
-export const encodePath = (path: string): string =>
+const encodePath = (path: string): string =>
 	path
 		.split("/")
 		.map((s) =>

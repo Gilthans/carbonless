@@ -92,7 +92,7 @@ export function headIsNewer(session: SessionInfo): boolean {
 }
 
 /** The commit viewed is no patch set, and the PR's head is another, newer push. */
-export function viewsOlderCommit(
+function viewsOlderCommit(
 	session: SessionInfo,
 	viewing: Viewing | null,
 ): boolean {
