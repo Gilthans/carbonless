@@ -575,6 +575,8 @@ async function sendAndLand(page: Page) {
 /** After a push, the new head viewed (no patch set yet), Split again from the spark's menu. */
 async function splitAgainOnNewHead(
 	fx: Pick<Fixtures, "page" | "pr" | "agentCrb">,
+	/** What the reviewer does on that page before pressing it. */
+	first?: () => Promise<void>,
 ) {
 	const { page } = fx;
 	const { p, url } = await setup(fx, { split: true });
@@ -584,6 +586,7 @@ async function splitAgainOnNewHead(
 	});
 	await page.goto(reviewPage(url, "files", `?head=${head}&from=branch`));
 	await expect(spark(page)).toBeVisible();
+	await first?.();
 	expect(await patchsetCount(page)).toBe(1);
 	await expect(page.getByTestId("ps-node-ps2")).toHaveCount(0);
 	await spark(page).click();
@@ -609,6 +612,27 @@ test("after a push, Split again sent from the new head's page starts that head's
 		"true",
 	);
 	expect(head).toMatch(/^[0-9a-f]{40}$/);
+});
+
+test("after a push, Split again on the new head's page starts its patch set after a visit to Details, whose page stays open behind it", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	await splitAgainOnNewHead({ page, pr, agentCrb }, async () => {
+		await page
+			.getByRole("navigation", { name: "PR pages" })
+			.getByRole("link", { name: "Details" })
+			.click();
+		await expect(
+			howTo(page).getByRole("button", { name: "Split again" }),
+		).toBeVisible();
+		await page.goBack();
+		await expect(spark(page)).toBeVisible();
+	});
+	await sendAndLand(page);
+	await expect(page.getByTestId("ps-node-ps2")).toBeVisible();
+	expect(await patchsetCount(page)).toBe(2);
 });
 
 test("after a push, Split again with its sentence deleted before sending starts nothing", async ({

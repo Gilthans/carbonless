@@ -7,6 +7,7 @@
  */
 import { useEffect } from "react";
 import type { ChaptersAsk } from "../../shared/agent";
+import { usePageActive } from "../pageActive";
 
 /** The last chapters ask put in the box: its sentence and the page's revision. */
 let marked: { text: string; revision: string } | null = null;
@@ -26,17 +27,19 @@ export function dropChaptersAsk(): void {
 /**
  * A page that makes chapters asks (Files changed, Details) says which
  * revision it shows while it is on screen: a send starts a patch set only
- * for the page the reviewer is on (CAR-539).
+ * for the page the reviewer is on (CAR-539). A visited page stays mounted
+ * while another shows (KeptPages): hidden, it isn't on screen.
  */
 export function useChaptersAskPage(revision: string | undefined): void {
+	const active = usePageActive();
 	useEffect(() => {
-		if (!revision) return;
+		if (!revision || !active) return;
 		pages.push(revision);
 		return () => {
 			const at = pages.lastIndexOf(revision);
 			if (at >= 0) pages.splice(at, 1);
 		};
-	}, [revision]);
+	}, [revision, active]);
 }
 
 /** The revision of the page on screen, if it is one that makes asks. */
