@@ -91,8 +91,10 @@ export async function serverReview(url: string, search = "") {
 }
 
 /**
- * Marks files read whole on the server, as their header's Mark remaining
- * does, without the page: for a test's setup, whose proof lies elsewhere.
+ * Marks what is left to read in each of `paths` on the server, as the file
+ * header's Mark remaining does: its unreviewed clusters only, so a carried
+ * mark or a cross-off stays as it is. Without the page: for a test's setup,
+ * whose proof lies elsewhere.
  * On a head that is no patch set yet (`search`: `head=…`) it starts the
  * next one, with the marks carried to it. A page open meanwhile doesn't
  * hear of it: open or reload it after.
@@ -101,8 +103,9 @@ export async function markRead(url: string, paths: string[], search = "") {
 	const { revision, files } = await serverReview(url, search);
 	const changes = paths.flatMap((path) => {
 		const clusters = files.find((f) => f.path === path)?.clusters ?? [];
-		if (clusters.length === 0) throw new Error(`Nothing to mark in ${path}`);
-		return clusters.map((c) => ({ key: c.key, state: "reviewed" }));
+		const left = clusters.filter((c) => c.state === "unreviewed");
+		if (left.length === 0) throw new Error(`Nothing left to mark in ${path}`);
+		return left.map((c) => ({ key: c.key, state: "reviewed" }));
 	});
 	const res = await fetch(reviewApi(url, "review/states"), {
 		method: "POST",
