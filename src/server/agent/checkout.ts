@@ -44,7 +44,11 @@ export async function createCheckout(
 	cacheClone: string,
 	reviewId: string,
 	head: string,
-	/** Stops it (the agent's start failed, CAR-599): its partial tree removed. */
+	/**
+	 * Stops it (the agent's start failed, CAR-599): it settles once its git
+	 * is gone and its partial tree removed. Windows can't remove a folder a
+	 * git still runs in (CAR-625).
+	 */
 	signal?: AbortSignal,
 ): Promise<Checkout> {
 	if (!OID.test(head)) throw new Error(`Invalid head: ${head}`);
@@ -56,7 +60,7 @@ export async function createCheckout(
 	const git = (cwd: string, args: string[], allowFailure = false) => {
 		if (signal?.aborted) throw new Error("The checkout was stopped");
 		return runGit(cwd, args, {
-			...(signal ? { signal } : {}),
+			...(signal ? { signal, waitForExit: true } : {}),
 			...(allowFailure ? { allowFailure } : {}),
 		});
 	};
