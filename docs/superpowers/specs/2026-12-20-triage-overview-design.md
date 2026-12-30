@@ -134,6 +134,11 @@ that fills it"). From top to bottom it holds:
     "Analyze with your agent" button, which queued the request at once, and
     the panel in mockup 2. Built in step 1, where the agent answers in the
     conversation; from step 2 its answer fills the page.
+25. **The agent must know the triage tools are there:** "I sent the triage
+    prompt but the spawned agent didn't perform the triaging. The MCP is not
+    visible enough." In step 1 there was no tool to call: the agent triaged
+    in its reply. Step 2 adds the tools and tells the agent of them wherever
+    it is told of the chapters' ("The agent (MCP)", "What agents are told").
 
 ## Calls made here, for the owner to check
 
@@ -557,6 +562,18 @@ head:
 - `{comment: id}`: a comment on the PR.
 - `{link: url}`: an http(s) URL that appears in the description or a
   comment.
+
+**What agents are told** (decision 25): a `TRIAGE_INSTRUCTION`, as the
+chapters' `CHAPTERS_INSTRUCTION`, in the attach instructions, a spawned
+agent's intro and the review conversation's preamble. It says: when the
+reviewer asks to triage the PR, or whether it is ready for review, call
+`triage_guide` first and follow it, and store the answer with `set_triage`;
+a triage given only in a reply leaves the Overview at "PR not yet triaged".
+The tools join every list that names crb's tools (`REVIEW_TOOLS`, the
+spawned intro's, the activity line's `CRB_TOOLS`): an agent whose harness
+loads tools on demand finds only the ones it is told by name. Tested with
+the Triage button's own request, on a real spawned agent as well as the fake
+one.
 
 ### The default triage guide (outline; written in step 2)
 
