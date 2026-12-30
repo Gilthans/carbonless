@@ -33,16 +33,11 @@ const PATH_ECHOED = 200;
 /** A list cut to its first LIST_CUT. */
 const cut = <T>(list: readonly T[]): T[] => list.slice(0, LIST_CUT);
 
-/**
- * A text from the ref, as plain data: sanitizeText, and the Arabic letter
- * mark it keeps (U+061C, a bidi mark the writer's cleaner keeps too).
- */
-const plain = (text: string): string =>
-	sanitizeText(text).replace(/\u061c/g, "");
+/** A text from the ref, as plain data. */
+const plain = sanitizeText;
 
 /** A path of the diff, as data (it is the PR's text). */
-const cleanPath = (path: string): string =>
-	sanitizeThirdParty(path).replace(/\u061c/g, "");
+const cleanPath = sanitizeThirdParty;
 
 const cleanFile = (f: FileLines): FileLines => ({
 	...f,

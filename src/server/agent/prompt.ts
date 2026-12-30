@@ -511,7 +511,8 @@ export function takeSuggestion(text: string): {
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const PICTURE = /<picture\b[\s\S]*?(?:<\/picture\s*>|$)/gi;
 const IMG = /<img\b[^>]*>?/gi;
-const ZERO_WIDTH = /[\u200B\u200C\u200E\u200F\u2060-\u2064\uFEFF]/g;
+/** Zero-width characters, the direction marks (U+061C, U+200E, U+200F) among them. */
+const ZERO_WIDTH = /[\u061C\u200B\u200C\u200E\u200F\u2060-\u2064\uFEFF]/g;
 /** A zero-width joiner not inside an emoji sequence (an emoji ZWJ sequence keeps its own). */
 const LONE_ZWJ =
 	/\u{200D}(?!\p{Extended_Pictographic})|(?<!\p{Extended_Pictographic}|\p{Emoji_Modifier}|\u{FE0F})\u{200D}/gu;
