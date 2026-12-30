@@ -24,6 +24,18 @@ async function setVisibility(page: Page, v: "hidden" | "visible") {
 	}, v);
 }
 
+/**
+ * Every request the page has sent so far has reached the test's listeners:
+ * a marker request, sent after them, has.
+ */
+async function requestsSeen(page: Page) {
+	const mark = page.waitForRequest((r) => r.url().endsWith("/?mark"));
+	await page.evaluate(async () => {
+		await fetch("/?mark", { method: "HEAD" });
+	});
+	await mark;
+}
+
 test("a hidden tab reads the agent once every HIDDEN_POLL_MS; shown, at once", async ({
 	page,
 	pr,
@@ -79,10 +91,12 @@ test("a hidden tab reads the agent once every HIDDEN_POLL_MS; shown, at once", a
 	expect(join).toHaveLength(1);
 	expect(status).toHaveLength(before);
 	// The next one a whole HIDDEN_POLL_MS later: none in a jump to just
-	// short of it (a timer due in it still fires, once, so a read before its
-	// time shows), then the tick. Not runFor as above: every tick again
-	// costs 6 s of real time, 11 s in CI (CAR-643).
+	// short of it (a timer due in it still fires, once, and what it sent is
+	// seen before the check: an early read starts the 20 min again, so only
+	// this check tells it from the tick), then the tick. Not runFor as
+	// above: every tick again costs 6 s of real time, 11 s in CI (CAR-643).
 	await page.clock.fastForward(HIDDEN_POLL_MS - HIDDEN_CHECK_MS);
+	await requestsSeen(page);
 	expect(join).toHaveLength(1);
 	const next = page.waitForRequest((r) => JOIN.test(path(r)));
 	await page.clock.runFor(HIDDEN_CHECK_MS);
