@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLICK_MS, whenNotPressed } from "./press";
+import { CLICK_MS, SCROLL_FRAMES, whenNotPressed } from "./press";
 
 /** Mid-window, away from the edges where a drag scrolls. */
 const MID = 300;
@@ -33,6 +33,7 @@ describe("whenNotPressed", () => {
 		window.dispatchEvent(new Event("blur"));
 		vi.runAllTimers();
 		vi.useRealTimers();
+		vi.unstubAllGlobals();
 	});
 
 	it("runs at once with nothing pressed", () => {
@@ -102,7 +103,18 @@ describe("whenNotPressed", () => {
 		expect(fn).toHaveBeenCalledTimes(1);
 	});
 
-	const scrolls = () => document.dispatchEvent(new Event("scroll"));
+	const scrolls = (by = 0) => {
+		vi.stubGlobal("scrollY", window.scrollY + by);
+		document.dispatchEvent(new Event("scroll"));
+	};
+	const wheel = (init: WheelEventInit) =>
+		document.body.dispatchEvent(
+			new WheelEvent("wheel", { bubbles: true, ...init }),
+		);
+	const key = (init: KeyboardEventInit) =>
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { bubbles: true, ...init }),
+		);
 	const root = () => document.documentElement;
 	it.each<[string, () => void, () => void]>([
 		[
@@ -113,20 +125,34 @@ describe("whenNotPressed", () => {
 		[
 			"a wheel",
 			() => pointer("pointerdown"),
-			() => document.body.dispatchEvent(new Event("wheel", { bubbles: true })),
+			() => {
+				wheel({ deltaY: 100 });
+				scrolls(100);
+			},
 		],
 		[
 			"a scroll key",
 			() => pointer("pointerdown"),
-			() =>
-				document.body.dispatchEvent(
-					new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
-				),
+			() => {
+				key({ key: "PageDown" });
+				scrolls(500);
+			},
+		],
+		[
+			"Shift+Space, up",
+			() => {
+				vi.stubGlobal("scrollY", 900);
+				pointer("pointerdown");
+			},
+			() => {
+				key({ key: " ", shiftKey: true });
+				scrolls(-500);
+			},
 		],
 		[
 			"the scrollbar dragged",
 			() => pointer("pointerdown", { target: root() }),
-			scrolls,
+			() => scrolls(),
 		],
 		[
 			"a selection dragged past the window's edge",
@@ -158,12 +184,59 @@ describe("whenNotPressed", () => {
 		expect(moved).toHaveBeenCalledTimes(1);
 	});
 
+	const frames = (n: number) => {
+		for (let i = 0; i < n; i++) vi.advanceTimersToNextFrame();
+	};
+	it.each<[string, () => void]>([
+		["a wheel at the page's top", () => wheel({ deltaY: -30 })],
+		["a scroll key at the page's top", () => key({ key: "Home" })],
+		[
+			"a sideways wheel, then the page's own scroll",
+			() => {
+				wheel({ deltaX: 4 });
+				scrolls(50);
+			},
+		],
+		[
+			"a zoom, then the page's own scroll",
+			() => {
+				wheel({ deltaY: 30, ctrlKey: true });
+				scrolls(50);
+			},
+		],
+		[
+			"a wheel at the top, then the page's own scroll the other way",
+			() => {
+				wheel({ deltaY: -30 });
+				scrolls(50);
+			},
+		],
+		[
+			"a wheel that moved nothing, then much later the page's own scroll",
+			() => {
+				wheel({ deltaY: 30 });
+				frames(SCROLL_FRAMES);
+				scrolls(50);
+			},
+		],
+	])("%s: the reviewer didn't move the page, so it still runs", (_, act) => {
+		const fn = vi.fn();
+		const moved = vi.fn();
+		pointer("pointerdown");
+		whenNotPressed(fn, moved);
+		act();
+		pointer("pointerup");
+		vi.advanceTimersByTime(CLICK_MS);
+		expect(fn).toHaveBeenCalledTimes(1);
+		expect(moved).not.toHaveBeenCalled();
+	});
+
 	it("the page moving by itself under a press (scroll anchoring) drops nothing", () => {
 		const fn = vi.fn();
 		const moved = vi.fn();
 		pointer("pointerdown");
 		whenNotPressed(fn, moved);
-		scrolls();
+		scrolls(50);
 		pointer("pointerup");
 		vi.advanceTimersByTime(CLICK_MS);
 		expect(fn).toHaveBeenCalledTimes(1);

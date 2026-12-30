@@ -457,6 +457,40 @@ test("the reviewer's own wheel during a press stands: the landing never pulls th
 	);
 });
 
+test("a wheel that moves nothing (at the page's top, sideways) during a press doesn't lose the landing (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	test.skip(isMobile, "a wheel");
+	await pr(longFixture);
+	const s = await startCrb();
+	const { section, arrive } = await heldLanding(
+		page,
+		s.url,
+		`path=${B}&line=40&side=RIGHT`,
+	);
+	await page.evaluate(() => {
+		window.addEventListener("wheel", () => {
+			const { dataset } = document.documentElement;
+			dataset.wheels = `${Number(dataset.wheels ?? 0) + 1}`;
+		});
+	});
+	await page.mouse.move(700, 300);
+	await page.mouse.down();
+	await arrive();
+	await page.mouse.wheel(0, -30);
+	await expect(page.locator("html")).toHaveAttribute("data-wheels", "1");
+	await page.mouse.wheel(4, 0);
+	await expect(page.locator("html")).toHaveAttribute("data-wheels", "2");
+	await twoFrames(page);
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.up();
+	await expect(section.locator('tr[data-new-no="40"]')).toBeInViewport();
+	expect(await scrollY(page)).toBeGreaterThan(500);
+});
+
 test("a pan begun before the lines are in stands: the page doesn't jump under the finger (CAR-628)", async ({
 	page,
 	pr,
