@@ -644,14 +644,89 @@ stored.**
   A chapters event forged into another ref is dropped there before its
   id is compared, so it can't take a real event's place.
 
+- **A hand change never marks.** The reviewer's own changes (Move to
+  chapter and its Undo, Remove chapters; CAR-539) write the same events
+  an agent's do: rows move between chapters and Unplaced, no mark moves,
+  and All and the PR's progress are the same after. A forged request can
+  at worst leave lines Unplaced. `e2e/chapters-move.spec.ts` checks All's
+  progress around every move, and the invariant spec walks moves, undos
+  and a removal against git's rows and the marks made before.
+
+- **A split the page can't read hides nothing.** An event the server
+  can't read (not JSON, the wrong shape, over a limit, a broken tree
+  rule, an agent's with no agent, one for a patch set the review lacks)
+  is dropped whole: the page shows the split before it, or none. A read
+  that fails leaves All as it is, with Retry. The pages are built from git's rows, the
+  split only placing them: a row no page can show is on Unplaced.
+
 Tests that try to break it: the fold's property test
 (`src/server/chapters/fold.property.test.ts`: any stored events, forged
 ones included, partition the rows), the progress fold's test of
 chapters events forged into the progress ref, and "chapters change no
 mark and no progress" (`src/server/chapters/review.test.ts`: every
 write, marks forged into the chapters ref, a carry). Storage:
-`docs/review-data-storage.md`, "Chapters ref". The split shows from a
-later step, behind the Chapters switch.
+`docs/review-data-storage.md`, "Chapters ref". The split shows wherever
+one exists (there is no switch). In the browser,
+`e2e/chapters-invariant.spec.ts` commits forged events into the
+chapters ref, walks All, every page the strip offers and Unplaced, and
+checks that each changed line git reports is on exactly one page, under
+a box, unreviewed, with the server's count unchanged; All with a split
+is All without one, chips aside.
+
+**The since view holds to the same rule.** Every line of what changed
+since an earlier patch set is on exactly one chapter's page or on
+Unplaced, and on All. A since line goes with the chapter that holds its
+rows on the head; a change the push took back (no row on the head) with
+the chapter its rows had in the compared patch set, by the answer's
+`was`; anything else is Unplaced. The compared split and `was` are as
+untrusted as the viewed split: a forged one can move a line between
+chapters and Unplaced, never out of the view. A card's bulk mark covers only the lines it draws: without an
+interdiff a card draws none, so its marks are off. Missing data (a
+compared split that can't be read, no interdiff) never reads "nothing
+new". Tests: `src/web/chapters/sinceModel.property.test.ts` (for any
+split, compared split and answer, forged ones included, every since
+piece is placed once and the pages add up to the since view) and the
+invariant spec's "a forged split can't hide a since line" (forged
+viewed and compared splits and `was`, a rebased and a merged-base push:
+each page walked against git's since rows). Without an interdiff:
+`sinceModel.test.ts` and `FileDiff.part.test.tsx`, units only.
+
+## A chapter's page marks only what it shows
+
+A chapter's page shows part of the PR: some files whole, others cut,
+each cut card holding only the chapter's lines. Bulk marks cover what is
+on screen (the owner, 2026-11-29: they cover only the lines visible in
+the current view, never hidden ones).
+
+**A mark on a chapter's page marks the lines that page shows, never the
+lines another chapter holds.**
+
+- "Mark remaining reviewed" on a cut card marks the file's lines in this
+  chapter; the other chapter's lines of the file stay unreviewed on its
+  page, on All and in the server's review.
+- In the closed view a file's own tick marks its part alone, and opens
+  nothing.
+- A chapter holds no state: every page's count, the strip's and the
+  chip's come from the line marks.
+
+Tested: `e2e/chapters.spec.ts` ("a cut file: …", "the closed view: …")
+and `e2e/chapters-invariant.spec.ts` ("a mark on a chapter's page marks
+only what it shows").
+
+## Find never reports fewer hits than the PR has
+
+On a chapter's page Find counts the page's hits and, apart, the rest of
+the PR's ("+9 elsewhere"); the press opens All on the same hit.
+
+**On every page, the hits here plus the hits elsewhere are All's hits
+for the same words.** A hit in a line the page folds into a "lines
+elsewhere" row, or in a line no chapter holds, is counted elsewhere,
+never dropped; a split, valid or forged, can't lower the total. A hit in
+a folded section is the page's: the step to it unfolds the section.
+
+Tested: `e2e/chapters-find.spec.ts`, and every forged case of
+`e2e/chapters-invariant.spec.ts` (on each page here plus elsewhere
+equals All's count, which is every changed line holding the word).
 
 ## After a push nothing is guessed
 
@@ -672,6 +747,10 @@ spec), and nothing wider:
 
 Wider rules ("the file's kept lines are all in one chapter", "the
 nearest kept line's chapter") were measured wrong, so none is applied.
+
+A pushed head the reviewer hasn't started yet reads the same carry,
+computed and not stored, so the split never looks gone after a push; a
+carry that can't be computed is an error, never "no split".
 
 ## Verify against a real PR, not only fixtures
 
@@ -733,6 +812,37 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+A review artifact goes to the PR's GitHub artifacts only once the reviewer
+turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
+sounds good"; "The button can be a toggle (greyed out when sync disabled,
+full color when it's on, and clicking prompts you if you want to activate
+sync)"). That click, after a confirm that says everyone who can see the PR
+will see it, is the explicit action; the pushes after it are its consequence:
+the newest version at once, then each new version the reviewer attaches,
+with `PUT …/pulls/{n}/artifacts/{name}` as the viewer, only Markdown, never
+a mark or coverage (`src/server/artifacts/push.ts`). Never their agent's
+version: AI text goes public only on a click, as with suggested comments
+(the toggle says when the agent's newer version isn't sent). Nothing else
+writes, and nothing is ever deleted: turning sync off (also while a push is
+under way: it is checked right before the write), or removing the file here,
+leaves GitHub's copy as it is. An edit made on GitHub is never overwritten
+by an older version and never hidden: the toggle reads "Changed on GitHub"
+and the pull imports that text, until the reviewer attaches a new version. A
+failed push is quiet and per artifact, never a toast or a failed review: no
+write access (404) or a refusal shows an alert on the toggle and is tried
+again only on a new version or a toggle; a 408, 5xx, the rate limit or a 403
+on a read is tried again later with a backoff, after reading back what
+landed, so a retry never posts a version twice (two servers of the reviewer
+pushing the same new version at once still can: narrowed, not closed, as
+GitHub has no conditional write). Those pushes and retries go on with no
+page (CAR-617): `crb serve` checks the open reviews' synced artifacts on
+its own, and keeps a review that owes GitHub a version open for up to 24
+hours after its last use. A closed review is never reopened for it: what it
+still owes is sent when it is next opened. Every write is as the reviewer:
+`gh`'s login is asked right before it, and under another account nothing is
+written (the toggle says so; after switching back, a Refresh sends it). Artifacts
+imported from GitHub show it on and locked ("Artifacts coming from github
+are always on and can't be turned off").
 A new thread shows Posted as soon as GitHub takes the comment, from
 GitHub's answer to the post (CAR-603); its thread's id comes from a read
 after it, about a second later. Until then Resolve, Reply and the agent

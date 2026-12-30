@@ -17,8 +17,29 @@ export const ARTIFACT_LIMITS = {
 	segmentLength: 100,
 	/** One file. */
 	fileBytes: 5 * 1024 * 1024,
-	/** Every version of every file of one reviewer's review, history included. */
+	/**
+	 * Every version of every file of one reviewer's review, history
+	 * included: what they and their agent attach (never imports).
+	 */
 	reviewBytes: 25 * 1024 * 1024,
+	/**
+	 * GitHub's artifacts imported into one reviewer's review (CAR-575),
+	 * history included. Counted apart from `reviewBytes`, so an import
+	 * never pushes the reviewer's own uploads out of their cap.
+	 */
+	importBytes: 10 * 1024 * 1024,
+	/** Artifacts imported from GitHub per review: the rest are listed as skipped. */
+	importArtifacts: 30,
+	/** Versions of one GitHub artifact imported: the newest ones. */
+	importVersions: 10,
+	/** Versions imported from GitHub into one review, all artifacts, history included. */
+	importTotal: 300,
+	/**
+	 * Distinct commits imports may pin (GitHub's `commit_oid` is a label it
+	 * never checks): past this a version goes on the head, which is pinned
+	 * already, so a PR's artifacts can't add a ref per claimed commit.
+	 */
+	importPins: 20,
 } as const;
 
 /**
@@ -121,12 +142,317 @@ export function isArtifactPath(path: unknown): path is string {
 		);
 }
 
+/** The types of artifact GitHub has (`generic` is Markdown). */
+export type GithubArtifactType = "generic" | "embedded_html";
+
+/**
+ * Where an imported version came from (CAR-575): one version of a PR
+ * artifact on GitHub. Stored with the attach event, so a pull never adds
+ * a version twice: (number, version) is its key. Everything in it is
+ * GitHub's, untrusted: shown as text, never trusted as a path or a link.
+ */
+export interface ArtifactOrigin {
+	source: "github";
+	/** The artifact's number on the PR: never reused, even after a delete. */
+	number: number;
+	/** Who made the artifact (with `name`, its identity on GitHub). */
+	creator: string;
+	/** The version's number on GitHub. */
+	version: number;
+	/** Who made that version. */
+	actor: string;
+	/** GitHub's time for that version (ISO). */
+	at: string;
+	/** The artifact's name on GitHub. */
+	name: string;
+	type: GithubArtifactType;
+	/**
+	 * The commit GitHub names for the version (null: none). GitHub never
+	 * checks it, so it is only a label: the version is attached to a commit
+	 * of this review, the head when it had no usable one.
+	 */
+	commit: string | null;
+	/** Set by the session, never stored: the artifact is gone from GitHub. */
+	removed?: true;
+}
+
+/** Limits on an origin's fields (parsed on read, checked on write). */
+export const ORIGIN_LIMITS = { login: 100, name: 231, time: 40 } as const;
+
+/**
+ * Whether `text` is a name that can be shown as it is: non-empty, within
+ * `max`, with no control or bidi character (an origin's creator, actor and
+ * name are GitHub's, untrusted).
+ */
+export const isSafeLabel = (text: unknown, max: number): text is string =>
+	typeof text === "string" &&
+	text.length > 0 &&
+	text.length <= max &&
+	!FORBIDDEN.test(text);
+
+/**
+ * GitHub's text for display in a status row: control and bidi characters
+ * stripped (an override would reorder the text beside it) and cut to
+ * `max`. Never used for anything but showing.
+ */
+export function displayLabel(text: string, max = 100): string {
+	const clean = text.replace(new RegExp(FORBIDDEN.source, "g"), "");
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+/** Whether `v` is a well-formed origin (events.ts drops an attach with a bad one). */
+export function isArtifactOrigin(v: unknown): v is ArtifactOrigin {
+	if (typeof v !== "object" || v === null) return false;
+	const o = v as Record<string, unknown>;
+	const text = isSafeLabel;
+	const count = (x: unknown): x is number =>
+		typeof x === "number" && Number.isSafeInteger(x) && x > 0;
+	return (
+		o.source === "github" &&
+		count(o.number) &&
+		count(o.version) &&
+		text(o.creator, ORIGIN_LIMITS.login) &&
+		text(o.actor, ORIGIN_LIMITS.login) &&
+		text(o.name, ORIGIN_LIMITS.name) &&
+		text(o.at, ORIGIN_LIMITS.time) &&
+		(o.type === "generic" || o.type === "embedded_html") &&
+		(o.commit === null ||
+			(typeof o.commit === "string" &&
+				/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(o.commit)))
+	);
+}
+
+/** The key a pull dedupes imports by. */
+export const originKey = (o: Pick<ArtifactOrigin, "number" | "version">) =>
+	`${o.number}:${o.version}`;
+
+/**
+ * The path an imported GitHub artifact shows at: `github/<creator>/<name>`
+ * plus the extension its type reads by (`.md` for Markdown, which the
+ * Markdown renderer claims; `.html` for an HTML page, shown as source,
+ * never run). Always appended, so two names never share a path. Null for
+ * a name or creator that can't be a safe artifact path (isArtifactPath).
+ */
+export function githubArtifactPath(
+	creator: string,
+	name: string,
+	type: GithubArtifactType,
+): string | null {
+	const path = `github/${creator}/${name}${type === "generic" ? ".md" : ".html"}`;
+	// A `/` in a name would make folders GitHub never meant.
+	if (!creator || !name || creator.includes("/") || name.includes("/")) {
+		return null;
+	}
+	return isArtifactPath(path) ? path : null;
+}
+
+/**
+ * The media type an imported version is stored as. HTML is plain text:
+ * `isArtifactMediaType` leaves HTML out on purpose (it would run script),
+ * and `text/plain` is how it is shown, as source.
+ */
+export const githubMediaType = (type: GithubArtifactType): string =>
+	type === "generic" ? "text/markdown" : "text/plain";
+
+/**
+ * GitHub's limits on an artifact's name: at most 231 characters, and the
+ * whole name matching `GITHUB_NAME`, GitHub's own rule (from its 422 on a
+ * real PR, 2026-12-21): a letter or digit (each with any combining marks
+ * after it) at both ends, and between them only runs of ` . _ -`. Nothing
+ * else: no parentheses, no `/`, no other punctuation or symbol.
+ */
+export const GITHUB_NAME_MAX = 231;
+export const GITHUB_NAME =
+	/^[\p{L}\p{N}]\p{M}*(?:[ ._-]*[\p{L}\p{N}]\p{M}*)*$/u;
+const ALNUM = /[\p{L}\p{N}]/u;
+const MARK = /\p{M}/u;
+const SEPARATOR = /[ ._-]/u;
+/** The base side of a two-sided artifact, before the extension: `report - base.md`. */
+const BASE_SUFFIX = " - base";
+/** Room kept for the suffixes, so a cut stem never has to be cut again. */
+const SUFFIX_ROOM = BASE_SUFFIX.length + " 99".length;
+/** How many numbered names a colliding path tries (` 2` … ` 99`). */
+const MAX_SUFFIX = 99;
+
+/** Whether `name` is one GitHub takes as an artifact's name (`GITHUB_NAME`). */
+export const isGithubArtifactName = (name: unknown): name is string =>
+	typeof name === "string" &&
+	name.length <= GITHUB_NAME_MAX &&
+	GITHUB_NAME.test(name);
+
+/** `name` split at its extension (`.md`): the stem and the extension, dot included. */
+function splitExt(name: string): [string, string] {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0) return [name, ""];
+	const ext = name.slice(dot);
+	return /^\.[\p{L}\p{N}]{1,10}$/u.test(ext)
+		? [name.slice(0, dot), ext]
+		: [name, ""];
+}
+
+/**
+ * The name of the base side of a two-sided artifact whose head side is
+ * `name`: ` - base` before the extension (`report - base.md`), so it still
+ * matches `GITHUB_NAME` when `name` does.
+ */
+export function githubBaseName(name: string): string {
+	const [stem, ext] = splitExt(name);
+	return `${stem}${BASE_SUFFIX}${ext}`;
+}
+
+/**
+ * `text` as GitHub's name characters: letters, digits and their marks kept;
+ * ` . _ -` kept between them (whitespace collapsed to one space); anything
+ * else (parentheses, `/`, symbols, emoji) a space; a mark with no letter or
+ * digit before it dropped; separators at either end trimmed. Its code
+ * points, empty when nothing is left.
+ */
+function nameChars(text: string): string[] {
+	const out: string[] = [];
+	for (const c of text) {
+		const prev = out.at(-1);
+		if (ALNUM.test(c)) out.push(c);
+		else if (MARK.test(c)) {
+			if (prev !== undefined && (ALNUM.test(prev) || MARK.test(prev))) {
+				out.push(c);
+			}
+		} else {
+			const sep = SEPARATOR.test(c) && c !== " " ? c : " ";
+			// One space per run of whitespace or dropped characters.
+			if (sep === " " && prev === " ") continue;
+			if (prev !== undefined) out.push(sep);
+		}
+	}
+	while (out.length > 0 && SEPARATOR.test(out.at(-1) ?? "")) out.pop();
+	return out;
+}
+
+/**
+ * The GitHub name a local artifact path syncs as (CAR-613): its segments
+ * joined with ` - `, the extension kept, made of GitHub's name characters
+ * (`nameChars`), cut to fit (with room for the suffixes), and ` 2`, ` 3`…
+ * before the extension when it or its base name is `taken` (another linked
+ * artifact's name or base name, or one of the viewer's own on GitHub).
+ * Every name it gives, and its base name, matches `GITHUB_NAME`.
+ * Deterministic: the same path and `taken` give the same name. A refusal
+ * with why when no valid name can be made.
+ */
+export function githubArtifactName(
+	path: string,
+	taken: ReadonlySet<string> = new Set(),
+): { name: string } | { refused: string } {
+	const segments = path.split("/").filter((s) => s !== "");
+	const last = segments.pop() ?? "";
+	const [lastStem, ext] = splitExt(last);
+	const stems = [...segments, lastStem]
+		.map((s) => nameChars(s).join(""))
+		.filter((s) => s !== "");
+	if (stems.length === 0) return { refused: "Name has no letter or digit" };
+	const room = GITHUB_NAME_MAX - ext.length - SUFFIX_ROOM;
+	let chars = [...stems.join(" - ")];
+	if (chars.length > room || chars.join("").length > room) {
+		chars = chars.slice(0, room);
+		while (chars.join("").length > room) chars = chars.slice(0, -1);
+		while (chars.length > 0 && !ALNUM.test(chars.at(-1) ?? "")) {
+			// A cut ends on a letter or digit (its marks after it go too).
+			chars = chars.slice(0, -1);
+		}
+	}
+	const stem = chars.join("");
+	if (stem === "") return { refused: "Name has no letter or digit" };
+	for (let n = 1; n <= MAX_SUFFIX; n++) {
+		const name = `${stem}${n === 1 ? "" : ` ${n}`}${ext}`;
+		const base = githubBaseName(name);
+		if (!isGithubArtifactName(name) || !isGithubArtifactName(base)) {
+			return { refused: "Name can't be made valid on GitHub" };
+		}
+		if (!taken.has(name) && !taken.has(base)) return { name };
+	}
+	return { refused: "Too many artifacts with this name" };
+}
+
+/**
+ * Where a review artifact stands with GitHub (CAR-613), per path: the
+ * reviewer's sync toggle and what its pushes are doing.
+ */
+export type ArtifactSyncState =
+	/** Not synced (the toggle off, grey). */
+	| { state: "off" }
+	/** On: a push or the check against GitHub is under way (the spinner). */
+	| { state: "pushing" }
+	/** On, and GitHub has the newest version (or a newer one of its own). */
+	| { state: "ok" }
+	/**
+	 * On, and the last push failed: `reason` says why; `retrying` when it is
+	 * tried again on its own (a 5xx, the rate limit), not (no write access,
+	 * GitHub refused it) until a new version or a toggle.
+	 */
+	| { state: "failed"; reason: string; retrying: boolean }
+	/**
+	 * On, and GitHub's newest version is text none of the reviewer's (an
+	 * edit on GitHub): not overwritten, and imported like any GitHub
+	 * version, until the reviewer attaches a newer one.
+	 */
+	| { state: "changed" }
+	/** Can't sync, said why (not Markdown, no valid name): the toggle disabled. */
+	| { state: "unsupported"; reason: string };
+
+/** One of the viewer's artifact paths and its sync (ArtifactsResponse.sync). */
+export type ArtifactSync = ArtifactSyncState & {
+	path: string;
+	/** Its name on GitHub once linked (shown in the tooltip). */
+	name: string | null;
+	/** Its number on GitHub once known: its page is `<PR url>/artifacts/<number>`. */
+	number: number | null;
+	/**
+	 * The newest version is the reviewer's agent's: never pushed (only
+	 * what the reviewer attaches goes to GitHub), said on the toggle.
+	 */
+	agentNewer?: boolean;
+};
+
+/** What GitHub's artifacts are doing for this review (GET /artifacts). */
+export interface GithubArtifactsState {
+	/**
+	 * `pending`: no answer yet this session (never read as "none");
+	 * `ok`; `unavailable`: GitHub has no artifacts for this PR or the
+	 * viewer (feature off, 404/403): nothing is wrong; `error`: the last
+	 * read failed (tried again on the next cycle).
+	 */
+	state: "pending" | "ok" | "unavailable" | "error";
+	/** A read is under way (after the first, quietly). */
+	busy: boolean;
+	/** Why the last read failed (`state` "error"); null otherwise. */
+	error: string | null;
+	/** The PR's page on GitHub (an artifact's is under it: `/artifacts/<number>`). */
+	url: string | null;
+	/** Artifacts or versions left out, each with why: never silently dropped. */
+	skipped: GithubSkipped[];
+}
+
+export interface GithubSkipped {
+	/**
+	 * The artifact's name on GitHub, its creator and number (an entry about
+	 * the list as a whole has none: empty, 0). Display text: displayLabel.
+	 */
+	name: string;
+	creator: string;
+	number: number;
+	/** Why, in a few words ("Over 5 MiB", "Name can't be a path"). */
+	reason: string;
+}
+
 /** One attached version of a file (the store folds these from its events). */
 export interface ArtifactVersion {
 	/** Lowercase ULID: the attach event's id. */
 	id: string;
-	/** Who attached it: the reviewer ("human") or their agent ("ai"). */
+	/**
+	 * Who attached it: the reviewer ("human"), their agent ("ai") or, for
+	 * an import from GitHub, "auto" (with `origin`).
+	 */
 	attacher: string;
+	/** Where it came from, for a version imported from GitHub. */
+	origin?: ArtifactOrigin;
 	/** The reviewer whose artifacts ref holds it (their slug): its attacher, or their agent's owner. */
 	reviewer: string;
 	/** The agent's name, when an agent attached it. */
@@ -141,7 +467,7 @@ export interface ArtifactVersion {
 	size: number;
 	/** ISO time of the attach. */
 	at: string;
-	/** Whether it has been shared (sync isn't built: always false). */
+	/** Whether it has been shared (sync isn't built: false; an import is on GitHub already). */
 	shared: boolean;
 }
 
@@ -262,10 +588,17 @@ export interface ArtifactsView {
 
 /** GET /artifacts: the artifacts view, who it attaches as, and whether it can write. */
 export interface ArtifactsResponse extends ArtifactsView {
+	/** GitHub's artifacts on the PR, imported (CAR-575). */
+	github: GithubArtifactsState;
 	/** The reviewer an upload attaches as (the viewer's slug). */
 	attacher: string;
-	/** Sync isn't built: nothing is shared yet. */
+	/** Nothing is shared as a whole: each artifact syncs on its own (`sync`). */
 	shared: false;
+	/**
+	 * The viewer's own artifact paths and their sync with the PR's GitHub
+	 * artifacts (CAR-613); none as of a cutoff or as someone else.
+	 */
+	sync: ArtifactSync[];
 	/** False as of a cutoff or as someone else: upload and marks are refused. */
 	writable: boolean;
 }

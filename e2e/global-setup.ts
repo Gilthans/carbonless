@@ -92,6 +92,7 @@ async function warmCrb(
 			if (run.code !== 0) {
 				throw new CrbExitError(run.code, `${served.output()}${run.output}`);
 			}
+			await warmMcp(run.stdout.trim().split("\n").at(-1) ?? "");
 		} finally {
 			await stopChild(served.child);
 		}
@@ -99,6 +100,41 @@ async function warmCrb(
 		process.off("exit", cleanup);
 		cleanup();
 	}
+}
+
+/**
+ * One /mcp call: crb loads the MCP SDK and its tools on an agent's first
+ * one (mcp/routes.ts's loadMcp), and the crb above stops before its own
+ * warm-up of it, so without this the compile cache lacked them. The
+ * first wave's tests that join an agent then compiled them in every
+ * worker's crb at once: their first /mcp call took 5-8 s there against
+ * 0.1-0.2 s later in the run (CAR-537's flake-check), and they timed out.
+ */
+async function warmMcp(reviewUrl: string): Promise<void> {
+	const u = new URL(reviewUrl);
+	const key = u.searchParams.get("key");
+	const res = await fetch(
+		`${u.origin}/mcp${key ? `?${new URLSearchParams({ key })}` : ""}`,
+		{
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "initialize",
+				params: {
+					protocolVersion: "2025-03-26",
+					capabilities: {},
+					clientInfo: { name: "e2e warm-up", version: "0" },
+				},
+			}),
+		},
+	);
+	const body = await res.text();
+	if (!res.ok) throw new Error(`/mcp ${res.status}: ${body}`);
 }
 
 /** The browser binary, read once before every worker launches its own. */

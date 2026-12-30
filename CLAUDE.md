@@ -199,7 +199,9 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   review requests a verdict's Next line or Pass to… hand the turn with,
   and re-requesting your own review after your reply or new comment,
   which GitHub drops, while you hold the turn by a request, and the merge
-  block's merge, merge-queue add and remove, and delete branch):
+  block's merge, merge-queue add and remove, and delete branch, and the
+  versions you attach of a review artifact whose sync you turned on, pushed
+  to the PR's artifacts from then on, never your agent's, never deleted):
   `docs/product-rules.md`, "Writing to GitHub".
 - The owner's main instance and branch instances: "Versions and instances" below.
 - Tests never call the real `gh`: `test/fake-gh/gh` serves a scenario
@@ -414,7 +416,8 @@ reach master only as PRs ("How we work"). After one merges:
 4. Stop the instances of branches that just merged.
 
 `pnpm release status` shows master's next version, `rc` and `latest` on npm
-and in tags, and what the next merge publishes.
+and in tags, what the next merge publishes, and the open Dependabot PRs
+and security alerts.
 
 **By hand** (another machine, or main's follow paused): in a clean tree of the
 commit (`git worktree add --detach .worktrees/release <ref>`, `pnpm install
@@ -423,11 +426,19 @@ commit (`git worktree add --detach .worktrees/release <ref>`, `pnpm install
 installs the global `crb`; then `systemctl --user restart crb`.
 
 **Release:** only on the owner's word ("release", "promote"):
-1. `pnpm release promote [<rc tag>] [--next patch|minor|major]` (default:
-   the newest RC, then minor) starts the promote run of `release.yml` and
-   prints its link. It checks CI passed on the RC's commit (it doesn't run
-   the suite again), packs `X.Y.Z`, smoke-tests that tarball and stages it
-   on npm: hidden until the owner approves it with their two-factor.
+1. First see the open Dependabot PRs and security alerts through (`pnpm
+   release status` lists them): `@dependabot rebase` when stale, wait for
+   CI, `pnpm release merge-ok <pr>`, merge on the owner's word (asking for a
+   release gives it). An alert with no PR: update the package in a PR of
+   our own, and find out why Dependabot opened none. Then `pnpm release
+   promote [<rc tag>] [--next patch|minor|major]` (default: the newest RC,
+   which must hold those merges, then minor) starts the promote run of
+   `release.yml` and prints its link. It refuses while a Dependabot PR or
+   alert is open, or can't be read (`--skip-dependabot "<why>"` overrides
+   both, recorded in the run's summary; `--hotfix` too). It checks CI
+   passed on the RC's commit (it doesn't run the suite again), packs
+   `X.Y.Z`, smoke-tests that tarball and stages it on npm: hidden until the
+   owner approves it with their two-factor.
 2. When the run is green, send the owner its link and summary. **The owner**
    runs `pnpm release publish` on their machine: it checks the staged
    tarball is the one promote checked, approves it (`npm stage approve`;
@@ -572,9 +583,11 @@ branch (PRs only), and never create or move a `v*` tag.
   the cases stay readable. Nowhere else.
 - Exception to the merge and comment rules above: only the daily
   Dependabot sweep (`scripts/dependabot-sweep.mjs`) may comment on, push
-  fixes to and `--admin`-merge PRs authored by `dependabot[bot]`, under
-  the conditions in `docs/agents/dependabot-sweep.md` (CAR-273). Other
-  sessions still need the owner's word.
+  fixes to and `--admin`-merge security update PRs authored by
+  `dependabot[bot]`, under the conditions in
+  `docs/agents/dependabot-sweep.md` (CAR-273). Routine version updates
+  (`.github/dependabot.yml`), and any other session, still need the
+  owner's word.
 - Every edge case we find or fix gets a gallery PR (its own `base/<case>`
   and `case/<case>` branches, a description of what to look at, a row in
   the gallery README). A case over several pushes is a preset

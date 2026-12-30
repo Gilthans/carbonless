@@ -18,6 +18,7 @@ import {
 	type AgentThreadsRead,
 	type AgentView,
 	type AgentViewTarget,
+	type ChaptersAsk,
 	COMMENT_POSTS,
 	type CommentPosts,
 	isAgentQuestion,
@@ -409,6 +410,8 @@ export interface SessionFacts {
 	layout?: ReviewAgentSource["layout"];
 	/** The reviewer's split into chapters (CAR-34): the chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** Starts a snapshot's patch set for a chapters ask sent (Session.startPatchset): true when it started; never throws. */
+	startPatchset?(revision: string): Promise<boolean>;
 }
 
 /** The reviewer's patch sets, which one the review's head is, and the PR's head. */
@@ -1043,6 +1046,7 @@ export class AgentHost {
 		else if (req.thread !== undefined) {
 			anchor = await this.#threadAnchor(req.thread);
 		} else anchor = { subject: "review" };
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store
 			.open({
 				anchor,
@@ -1057,7 +1061,7 @@ export class AgentHost {
 				}
 				throw error;
 			});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
 	}
 
@@ -1088,14 +1092,34 @@ export class AgentHost {
 				);
 			}
 		}
+		await this.#startAsked(req.chaptersAsk);
 		const t = await this.store.message(thread, {
 			by: "human",
 			text: req.text,
 			clientId: req.clientId,
 			...(view ? { view } : {}),
 		});
-		await this.#asked();
+		await this.#asked(lastAsk(t));
 		return this.#view(await this.#joinedOne(t));
+	}
+
+	/**
+	 * A chapters ask sent (CAR-539, design call 10): starts the page's
+	 * snapshot's patch set when it is none yet, before the question is
+	 * stored and so before the agent can be handed it, so the agent's
+	 * chapters write lands on the head the reviewer is on. A start moves
+	 * `layoutRev`, as a chapters write that started one does, so open
+	 * pages read the patch sets again. A refused start sends the
+	 * question all the same. A store write that fails after it (the open's
+	 * 409 when the review conversation exists, a lost ref race) leaves the
+	 * patch set started: harmless to coverage (a start carries marks as a
+	 * first mark does), and `layoutRev` has already moved, so open pages
+	 * learn of it. Kept first so the agent is never handed the question
+	 * before the patch set it is about.
+	 */
+	async #startAsked(ask: ChaptersAsk | undefined): Promise<void> {
+		if (!ask || !this.session?.startPatchset) return;
+		if (await this.session.startPatchset(ask.revision)) this.#layoutRev++;
 	}
 
 	/**
@@ -1322,17 +1346,44 @@ export class AgentHost {
 		this.#chapters = handed;
 	}
 
-	/** The status with `splitting` while the marked hand-out is still the one answered. */
-	#withSplitting(s: AgentStatus): AgentStatus {
+	/**
+	 * The marked hand-out's thread while it is still the one held; "stale"
+	 * when the mark outlived it (answered, handed back or failed); null
+	 * with no mark. The one rule `splitting()` and the status share.
+	 */
+	#marked(): string | "stale" | null {
 		const mark = this.#chapters;
-		if (!mark) return s;
+		if (!mark) return null;
 		const handed = this.join.handedOut();
 		if (handed?.thread !== mark.thread || handed.asked !== mark.asked) {
-			// Answered, handed back or failed: the mark goes with it.
+			return "stale";
+		}
+		return mark.thread;
+	}
+
+	/**
+	 * `splitting` as the status says it now, read without the rest of the
+	 * status (which reads the config and the threads ref, and can start
+	 * the agent), and clearing nothing: for the review's answer (CAR-537).
+	 * The status answers the hand-out while a spawned agent holds it, or
+	 * an invited session that isn't away.
+	 */
+	splitting(): boolean {
+		const thread = this.#marked();
+		if (thread === null || thread === "stale") return false;
+		return this.join.isSpawned() || this.join.view().presence !== "away";
+	}
+
+	/** The status with `splitting` while the marked hand-out is still the one answered. */
+	#withSplitting(s: AgentStatus): AgentStatus {
+		const thread = this.#marked();
+		if (thread === "stale") {
+			// The mark goes with the hand-out.
 			this.#chapters = null;
 			return s;
 		}
-		return s.answering?.thread === mark.thread ? { ...s, splitting: true } : s;
+		if (thread === null) return s;
+		return s.answering?.thread === thread ? { ...s, splitting: true } : s;
 	}
 
 	/** The watcher's lease for `secret`; null for a token not joined here. */
@@ -1599,7 +1650,7 @@ export class AgentHost {
 		// The spawned agent's hand-out: its activity and time limit start.
 		const spawned = this.join.isSpawned();
 		const rejected = spawned ? this.runner.takeNotice(thread.id) : undefined;
-		if (spawned) this.runner.handed(thread.id);
+		if (spawned) this.runner.handed(thread.id, asked);
 		const role = viewer ? await facts.authorOf(viewer) : undefined;
 		const requestText = (o: AgentOrigin) =>
 			threads
@@ -2798,13 +2849,13 @@ export class AgentHost {
 	}
 
 	/** A human asked: a joined session's watcher wakes, else the spawned agent (spawned, or woken over ACP). */
-	async #asked(): Promise<void> {
+	async #asked(question?: string): Promise<void> {
 		await this.#restored;
 		if (this.join.view().joined && !this.join.isSpawned()) {
 			// A message to the thread the ACP buddy still answers waits for
 			// that turn to end (buildAgentHost wakes the session then).
 			if ((await this.sessionWaiting()) > 0) this.join.wake();
-		} else this.runner.asked();
+		} else this.runner.asked(question);
 	}
 
 	/**
@@ -2940,6 +2991,13 @@ function threadForAgent(
  * The GitHub threads a thread conversation is on, first first: its own,
  * or for one joined to the threads its comments started (CAR-236), those.
  */
+/** The id of the thread's latest human message: the question just asked. */
+function lastAsk(t: {
+	messages: readonly { by: string; id: string }[];
+}): string | undefined {
+	return t.messages.findLast((m) => m.by === "human")?.id;
+}
+
 function githubThreadsOf(t: AgentThreadFold): string[] {
 	if (t.joins) return t.joins.threads;
 	return t.anchor.subject === "thread" ? [t.anchor.thread] : [];
@@ -3643,6 +3701,8 @@ export interface ReviewAgentSource {
 	glossary?: ReviewGlossary;
 	/** The reviewer's split into chapters (CAR-34): the agent's chapters tools and `chaptersRev`. */
 	chapters?: ReviewChapters;
+	/** A chapters ask's start of the viewed head's patch set (Session.startPatchset, CAR-539). */
+	startPatchset?(revision: string): Promise<boolean>;
 	repo: string;
 	reviewId: string;
 	viewer: string;
@@ -4002,6 +4062,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 			viewer: src.viewer,
 			...(src.glossary ? { glossary: src.glossary } : {}),
 			...(src.chapters ? { chapters: src.chapters } : {}),
+			...(src.startPatchset ? { startPatchset: src.startPatchset } : {}),
 			...(src.coverage ? { coverage: src.coverage } : {}),
 			...(src.layout ? { layout: src.layout } : {}),
 			...(src.diff ? { diff: src.diff } : {}),

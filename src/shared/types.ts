@@ -1,3 +1,4 @@
+import type { ReviewChaptersInfo } from "./chapters.js";
 import type { ImageRegion } from "./imageRegion.js";
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
@@ -363,6 +364,8 @@ export interface ReviewView {
 	progress: Progress;
 	/** The patch set's marks on since-only pieces (never in `progress`). */
 	sinceMarks?: SinceMark[];
+	/** Whether this snapshot has a split (CAR-537); absent where there are no chapters (as of a cutoff, as someone else, an earlier review). */
+	chapters?: ReviewChaptersInfo;
 	/**
 	 * GET /review only: whether the review has review artifacts (any
 	 * reviewer's ref). The Files list keeps their place until they load
@@ -1282,6 +1285,13 @@ export interface TimelineView {
  */
 export type ClusterKind = "carried" | "reworked" | "new" | "gone";
 
+/** Where a gone cluster was: its file's path and rows in the compared patch set's own diff (RereviewAnswer). */
+export interface GoneWas {
+	path: string;
+	old: [number, number];
+	new: [number, number];
+}
+
 /**
  * The engine's answer for one comparison, patch set `from` to the snapshot
  * of `toHead` (`GET /rereview?from=&to=`): the shape, whether the
@@ -1313,6 +1323,14 @@ export interface RereviewAnswer {
 			kind: ClusterKind;
 			/** carried and gone: the patch set the cluster is from. */
 			from?: number;
+			/**
+			 * gone, always (CAR-538): the cluster's rows in the compared patch
+			 * set's own diff against its base, as a chapter's FileHold numbers
+			 * them (half-open; old in that base, new in that head, 1-based;
+			 * file-level: old [0, 1]); a side with no lines is the empty range
+			 * where the cluster sits. `path`: the file's path there.
+			 */
+			was?: GoneWas;
 			/** carried: the state carried, and the rule it carried under. */
 			state?: "reviewed" | "crossed-off";
 			rule?: "exact" | "rename";

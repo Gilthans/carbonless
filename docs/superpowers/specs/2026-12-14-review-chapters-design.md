@@ -435,6 +435,8 @@ Each step is one or more PRs, with a ticket under CAR-34. The plan cuts them.
 | 5 | Correcting by hand (CAR-35): texts, a cluster or lines, chapters, the test mark | Principle 1 is met |
 | 6 | The switch comes on by default. What's new, the docs, the gallery cases | Everyone has it |
 
+2026-12-21, the owner: "We can remove the "chapters" toggle, it should be always on". The switch was removed with step 4: chapters show wherever a split exists, and Overview offers "Split into chapters" where none does.
+
 - **The switch** ("Chapters", in Settings) is per browser and off by default until step 6. While it is off, nothing of chapters shows. The tools are there for agents either way, as the layout tools are with Advanced Features off. Unlike a layout, a split doesn't show while the switch is off: nothing of it changes what All shows, so the invariant doesn't depend on the switch. It shows once the switch is on.
 - **Gaps, named:** after step 2 a split can't be corrected by hand (principle 1): the reviewer can ask the agent to change it, or ignore it on All. Before step 3 the since view has no chapters (principle 9): the strip's place there says "Chapters: full diff only", and a chapter's link opens the full diff. From patch set 2 on, the since view is what Files changed opens on, so this gap is in the way after the first push.
 - **Mockups still to draw,** each before its step: a chapter's page in the since view and the emptied chapter (step 3); correcting by hand (step 5). Find's count of hits elsewhere (step 2) is drawn.

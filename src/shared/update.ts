@@ -139,6 +139,13 @@ export interface BusyReport {
 /** A BusyReport's tab id. */
 export const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/**
+ * The header a page's `/api/update` requests carry its tab id in
+ * (CAR-601): an update's restart waits only for the open pages that have
+ * yet to see it coming.
+ */
+export const TAB_HEADER = "x-crb-tab";
+
 /** The release page of `version`: its tag on GitHub. */
 export const releaseUrl = (version: string): string =>
 	`https://github.com/Gilthans/carbonless/releases/tag/v${encodeURIComponent(version)}`;

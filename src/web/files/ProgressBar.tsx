@@ -158,6 +158,20 @@ export const compactCount = (n: number) =>
 	n < 1000 ? String(n) : compactFormat.format(n).toLowerCase();
 
 /**
+ * The bar's count in its unit: "reviewed / shown" (crossed-off left out),
+ * compact when asked (a phone's bar; the chapters' strip, CAR-539).
+ */
+export function barCount(
+	progress: Progress,
+	unit: Unit,
+	compact: boolean,
+): string {
+	const counts = pageCounts(progress, unit);
+	const fmt = (n: number) => (compact ? compactCount(n) : String(n));
+	return `${fmt(counts.reviewed)} / ${fmt(counts.total - counts.crossedOff)}`;
+}
+
+/**
  * Counts shown compact (a phone's "1.2k / 5.7k"): the exact text in a
  * tooltip, on tap or focus. Exact counts are shown as they are.
  */
@@ -190,7 +204,7 @@ function ExactOnTap(props: {
  * saying how many files they leave unfinished. In the line, not under it:
  * it never grows the bar.
  */
-function HiddenLeft({ label }: { label: string }) {
+export function HiddenLeft({ label }: { label: string }) {
 	return (
 		<Tooltip content={label} describe={false}>
 			{(trigger) => (
@@ -212,6 +226,23 @@ function HiddenLeft({ label }: { label: string }) {
 }
 
 /**
+ * What HiddenLeft says, or null when nothing is left that the counts can't
+ * see. In lines, a rename or mode change weighs nothing: with every line
+ * marked, each file not done holds only changes without lines, so it is
+ * said in files (CAR-532): "1 file left". Shared with the chapter cards.
+ */
+export function hiddenLeftNote(progress: Progress, unit: Unit): string | null {
+	const counts = pageCounts(progress, unit);
+	const hidden =
+		unit === "lines" &&
+		counts.total - counts.reviewed - counts.crossedOff === 0 &&
+		clustersLeft(progress) > 0;
+	if (!hidden) return null;
+	const files = filesLeft(progress);
+	return `${files} ${unitWord("files", files)} left`;
+}
+
+/**
  * Sticky review progress in the selected unit: one bar, reviewed out of what
  * isn't crossed off.
  */
@@ -222,6 +253,11 @@ export function ProgressBar(props: {
 	onUnitChange: (unit: Unit) => void;
 	/** At the row's end: what is still loading for the page (a Spinner). */
 	children?: ReactNode;
+	/**
+	 * Before the unit picker, in its group (the chapter chip, CAR-537): as
+	 * tall as the picker, so the bar's height is the same with it or not.
+	 */
+	lead?: ReactNode;
 	/**
 	 * In a comparison the engine answers: how much of the unit still needs
 	 * eyes ("5 to read"); null while it computes (a spinner in the slot).
@@ -271,15 +307,7 @@ export function ProgressBar(props: {
 		? `${counts.crossedOff} ${unitWord(unit, counts.crossedOff)} crossed off, ${counts.reviewed} reviewed`
 		: `${counts.reviewed} / ${shown} ${word} reviewed`;
 	const left = clustersLeft(progress);
-	// In lines, a rename or mode change weighs nothing: say it's still there.
-	const hiddenLeft =
-		unit === "lines" &&
-		counts.total - counts.reviewed - counts.crossedOff === 0 &&
-		left > 0;
-	// Said in files: with every line marked, each file not done holds only
-	// changes without lines (CAR-532).
-	const files = filesLeft(progress);
-	const note = `${files} ${unitWord("files", files)} left`;
+	const note = hiddenLeftNote(progress, unit);
 	// Nothing left unreviewed, counted (not pending, not another state):
 	// the reviewer's own mark getting here blooms (ReviewBloom).
 	const complete =
@@ -296,7 +324,12 @@ export function ProgressBar(props: {
 			className="sticky top-[var(--app-header,0px)] z-20 border-b border-line bg-canvas py-2"
 		>
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-y-2">
-				<div className="flex shrink-0 items-center gap-2">
+				<div
+					data-testid="progress-bar-picker"
+					// It may shrink: a lead's chapter chip truncates before the bar wraps.
+					className="flex min-w-0 shrink items-center gap-2"
+				>
+					{props.lead}
 					<UnitPicker unit={unit} onChange={props.onUnitChange} />
 				</div>
 				{props.pending ? (
@@ -367,7 +400,7 @@ export function ProgressBar(props: {
 						aria-valuetext={
 							empty
 								? `Nothing left to review: ${summary}`
-								: `${value}%, ${summary}${hiddenLeft ? `, ${note}` : ""}${
+								: `${value}%, ${summary}${note !== null ? `, ${note}` : ""}${
 										typeof toRead === "string" && toRead !== "pending"
 											? `, ${toRead}`
 											: ""
@@ -409,7 +442,7 @@ export function ProgressBar(props: {
 									}
 									exact={summary}
 								>
-									{fmt(counts.reviewed)} / {fmt(shown)}
+									{barCount(progress, unit, phone)}
 									{/* The picker beside it names the unit on a phone. */}
 									<span className="hidden sm:inline"> {word} reviewed</span>
 								</ExactOnTap>
@@ -417,7 +450,7 @@ export function ProgressBar(props: {
 							{(props.whitespaceLeftOut ?? 0) > 0 && (
 								<WhitespaceLeftOut count={props.whitespaceLeftOut ?? 0} />
 							)}
-							{hiddenLeft && <HiddenLeft label={note} />}
+							{note !== null && <HiddenLeft label={note} />}
 							{toRead !== null && (
 								<span
 									data-testid="to-read"

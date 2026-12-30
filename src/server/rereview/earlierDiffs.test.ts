@@ -150,6 +150,10 @@ describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 				sinceOf(PUSHES - 1, ps, marked(ps)),
 				earlier,
 				targetOf(target),
+				undefined,
+				// The headings' run (CAR-559) is one git at any N, and may
+				// start after the trace returns: left out of the count.
+				{ headings: false },
 			),
 		);
 	}
