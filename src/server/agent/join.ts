@@ -29,8 +29,8 @@ import { skillList } from "./skills.js";
  * (the watcher's open connection is the keep-alive) and the review's ACP
  * spawn flag (the reviewer's Spawn: only then does the ACP buddy run).
  * Server memory plus two files in the review's agent dir: `joined.json`
- * (token hash, identity, since, the question it holds) and `acp-on`. Never git. A leftover
- * `acp-off` (the old "ACP off" flag) is ignored.
+ * (token hash, identity, since, the question it holds) and `acp-on`.
+ * Never git. A leftover `acp-off` (the old "ACP off" flag) is ignored.
  * Spec: the CAR-81 ticket's spec document.
  */
 
@@ -475,6 +475,7 @@ export class JoinBroker {
 	release(thread: string): void {
 		if (this.#handed?.thread !== thread) return;
 		this.#handed = null;
+		this.#unconfirmed &&= this.#woken;
 		const j = this.#joined;
 		// No contact of the session's: its last one stays.
 		if (j && !j.spawned && !this.#closed) {
@@ -967,7 +968,8 @@ export class JoinBroker {
 	/**
 	 * A joined session with no watcher: reconnecting for JOIN.graceMs (or
 	 * busy for JOIN.busyMs with a question handed out or delivered; after a
-	 * restart, reconnecting until it is heard from), then away until it reconnects (its token still good) or JOIN.idleMs ends it.
+	 * restart, reconnecting until it is heard from), then away until it
+	 * reconnects (its token still good) or JOIN.idleMs ends it.
 	 */
 	#presence(): Presence {
 		if (this.#joined?.spawned) {
