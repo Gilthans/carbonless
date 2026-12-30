@@ -450,6 +450,7 @@ export async function ensureClone(
 				await cloneAside(owner, repo, path, async (partial) => {
 					await disableAutoGc(partial);
 					await rename(partial, path);
+					baseLedgers.delete(path);
 				});
 			});
 			checkedClones.add(path);
@@ -792,20 +793,34 @@ async function fetchOrigin(
 		return { ...result, stderr: result.stderr.replace(TIP_WARNING, "") };
 	};
 	const auth = await fetchAuthEnv(path);
-	const result = await run(auth);
-	if (
+	const noted = baseLedger(path).begin(refspecs);
+	let result: GitResult | null = null;
+	try {
+		result = await run(auth);
+		if (loginRefused(result, auth, opts.signal)) {
+			forgetFetchToken(path);
+			result = await run({});
+		}
+		return result;
+	} finally {
+		noted(result?.code === 0);
+	}
+}
+
+/** Whether a fetch failed because GitHub refused the login sent as a header. */
+const loginRefused = (
+	result: GitResult,
+	auth: Record<string, string>,
+	signal?: AbortSignal,
+): boolean =>
+	!(
 		result.code === 0 ||
 		result.timedOut ||
 		result.stalled ||
 		!auth.GIT_CONFIG_COUNT ||
-		opts.signal?.aborted ||
+		signal?.aborted ||
 		!AUTH_FAILED.test(result.stderr)
-	) {
-		return result;
-	}
-	forgetFetchToken(path);
-	return run({});
-}
+	);
 
 /**
  * git's words for a login GitHub refused (the header's token), or a
@@ -814,6 +829,99 @@ async function fetchOrigin(
  */
 const AUTH_FAILED =
 	/Authentication failed for|Invalid username or token|could not read (Username|Password)|terminal prompts disabled|The requested URL returned error: 40[13]\b|repository '[^'\n]*' not found/i;
+
+/** The base branch a refspec of prRefspecs updates in the clone. */
+const BASE_REFSPEC = /^\+refs\/heads\/(.+):refs\/remotes\/origin\/(.+)$/;
+
+/**
+ * What is known of how current one clone's base refs
+ * (refs/remotes/origin/<base>) are, from the fetches this process ran
+ * (CAR-646). `merge-base(origin/<base>, head)` is the PR's own fork point
+ * only when the ref was fetched after the head was made: a head that took
+ * the base in (merged, or rebased onto it) since would else be diffed
+ * against an older commit, the base's changes shown as the PR's and a base
+ * change the PR undoes left out. baseCovers asks it.
+ */
+class BaseLedger {
+	/** Counts the fetches begun: "a git that began after this moment". */
+	clock = 0;
+	/** When the fetch that last updated each base began (its clock). */
+	readonly #brought = new Map<string, number>();
+	/**
+	 * Bases whose last fetch no other fetch has run beside or after: every
+	 * commit in the clone was there before it, or came with it.
+	 */
+	readonly #fresh = new Set<string>();
+	readonly #running = new Set<{ bases: Set<string>; sure: Set<string> }>();
+	/**
+	 * The heads found covered, newest last (at most COVERED_HEADS), with the
+	 * base oid GitHub gave beside each (null: none given). They stay so: the
+	 * ref only gets newer.
+	 */
+	readonly #covered = new Map<string, string | null>();
+
+	/** A fetch's git starts; call the answer once it has ended. */
+	begin(refspecs: string[]): (ok: boolean) => void {
+		const bases = new Set(
+			refspecs.flatMap((r) => {
+				const m = BASE_REFSPEC.exec(r);
+				return m?.[1] !== undefined && m[1] === m[2] ? [m[1]] : [];
+			}),
+		);
+		const at = ++this.clock;
+		const run = { bases, sure: new Set(bases) };
+		// It may bring commits newer than any base fetched before it.
+		this.#fresh.clear();
+		for (const other of this.#running) {
+			for (const b of bases) if (!other.bases.has(b)) run.sure.delete(b);
+			for (const b of other.sure) if (!bases.has(b)) other.sure.delete(b);
+		}
+		this.#running.add(run);
+		return (ok) => {
+			this.#running.delete(run);
+			if (!ok) return;
+			for (const b of bases) this.#brought.set(b, at);
+			for (const b of run.sure) this.#fresh.add(b);
+		};
+	}
+
+	/** Whether `base`'s ref was updated by a git that began after `asked`. */
+	since(base: string, asked: number): boolean {
+		return (this.#brought.get(base) ?? 0) > asked;
+	}
+
+	fresh(base: string): boolean {
+		return this.#fresh.has(base);
+	}
+
+	covered(base: string, head: string): string | null | undefined {
+		return this.#covered.get(`${head} ${base}`);
+	}
+
+	cover(base: string, head: string, baseOid: string | null): void {
+		const key = `${head} ${base}`;
+		this.#covered.delete(key);
+		this.#covered.set(key, baseOid);
+		if (this.#covered.size > COVERED_HEADS) {
+			const oldest = this.#covered.keys().next().value;
+			if (oldest !== undefined) this.#covered.delete(oldest);
+		}
+	}
+}
+
+const COVERED_HEADS = 1024;
+
+/** Each clone's ledger, by its path. */
+const baseLedgers = new Map<string, BaseLedger>();
+
+function baseLedger(path: string): BaseLedger {
+	let ledger = baseLedgers.get(path);
+	if (!ledger) {
+		ledger = new BaseLedger();
+		baseLedgers.set(path, ledger);
+	}
+	return ledger;
+}
 
 /** git's warning for a negotiation tip that matches no ref. */
 const TIP_WARNING =
@@ -887,6 +995,7 @@ export function forgetFetchHistory(): void {
 	knownHeads.clear();
 	knownReviews.clear();
 	lastBase.clear();
+	baseLedgers.clear();
 }
 
 const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
@@ -996,7 +1105,8 @@ async function defaultBranch(path: string): Promise<string | null> {
  * it (fetching again of its own when that one missed the head), else
  * starts the next at once, beside it, under the same repo lock hold.
  * A `prefetched` fetch against the same base stands in for it when it
- * brought the head.
+ * brought the head. Either is fetched again when the base it brought may
+ * be older than the head (baseCovers, CAR-646).
  */
 export async function fetchPr(
 	path: string,
@@ -1015,6 +1125,7 @@ export async function fetchPr(
 	} = {},
 ): Promise<{ baseTip: string; head: string; mergeBase: string }> {
 	const { asOf, signal, pinned, prefetched, review } = options;
+	const asked = baseLedger(path).clock;
 	if (review) noteReview(path, review);
 	const base = meta.baseBranch;
 	const head = pinned ?? meta.headOid;
@@ -1025,13 +1136,7 @@ export async function fetchPr(
 		throw new GhError(`gh returned an invalid base branch name: ${base}`);
 	}
 	const baseRef = `refs/remotes/origin/${base}`;
-	// Through the clone's shared cat-file, no process of its own (CAR-459):
-	// after a fetch, git rereads its packs for an object it hadn't.
-	const present = () =>
-		readObject(path, head, signal).then(
-			(o) => o?.type === "commit",
-			() => false,
-		);
+	const present = () => hasCommit(path, head, signal);
 	const early =
 		prefetched?.base === base &&
 		(await prefetched.done.then(
@@ -1073,6 +1178,14 @@ export async function fetchPr(
 					: `PR head ${head} is not on GitHub yet (the PR may have just been updated); try again`,
 		);
 	}
+	// The fetch that served this may have begun before the head was made,
+	// the head having come another way (by OID, or in a fetch beside it):
+	// then its base is fetched again. As of a cutoff the base is of then.
+	if (!asOf) {
+		const want = { base, head, baseOid: baseOidFor(meta, head) };
+		while (!(await baseCovers(path, want, asked, signal))) await refs(false);
+		baseLedger(path).cover(base, head, want.baseOid);
+	}
 	const frozen =
 		!asOf && meta.state !== "OPEN" && meta.baseOid
 			? await frozenBase(path, meta.baseOid, signal)
@@ -1090,6 +1203,130 @@ export async function fetchPr(
 	}
 	noteHead(path, meta.number, head);
 	return { baseTip, head, mergeBase };
+}
+
+/**
+ * Whether `oid` is a commit in the clone, through its shared cat-file: no
+ * process of its own (CAR-459). After a fetch, git rereads its packs for an
+ * object it hadn't.
+ */
+const hasCommit = (
+	path: string,
+	oid: string,
+	signal?: AbortSignal,
+): Promise<boolean> =>
+	readObject(path, oid, signal).then(
+		(o) => o?.type === "commit",
+		() => false,
+	);
+
+/** The base oid GitHub gave with `head`: only for the PR's head of that answer. */
+const baseOidFor = (meta: PrMeta, head: string): string | null =>
+	head === meta.headOid && meta.baseOid && OID.test(meta.baseOid)
+		? meta.baseOid
+		: null;
+
+/**
+ * Whether the clone's ref of `base` is current enough for `head` (a commit
+ * in the clone): it holds every commit of the base `head` was made on or
+ * took in, so their merge base is the one GitHub's three-dot comparison
+ * has (CAR-646). Never told from the history's shape, only from:
+ * - a base fetch whose git began after `asked` (a ledger clock), when the
+ *   caller already knew `head`: the commit, so the base in it, was made by
+ *   then;
+ * - the clone's fetches: `head` was there before the last base fetch, or
+ *   came with it;
+ * - GitHub's fact: the ref holds `baseOid`, its base as of the push of
+ *   `head` (PrMeta.baseOid).
+ * The answer is kept per head. `baseOid` moving under a head already
+ * covered (the base took some of its commits in) asks again. Only that
+ * case, and a head fetched beside or after the base by another fetch, cost
+ * a git process (an ancestry check).
+ */
+async function baseCovers(
+	path: string,
+	want: { base: string; head: string; baseOid: string | null },
+	asked: number,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const { base, head, baseOid } = want;
+	const ledger = baseLedger(path);
+	if (ledger.since(base, asked)) return true;
+	const known = ledger.covered(base, head);
+	if (known !== undefined && (baseOid === null || known === baseOid)) {
+		return true;
+	}
+	if (
+		known === undefined &&
+		(baseOid === null || (await hasCommit(path, baseOid, signal))) &&
+		ledger.fresh(base)
+	) {
+		return true;
+	}
+	if (baseOid === null || !(await hasCommit(path, baseOid, signal))) {
+		return false;
+	}
+	const ref = `refs/remotes/origin/${base}`;
+	const tip = await refTip(path, ref).catch(() => null);
+	if (tip === null) return false;
+	if (tip === baseOid) return true;
+	return runGit(path, ["merge-base", "--is-ancestor", baseOid, tip], {
+		signal,
+	}).then(
+		() => true,
+		() => false,
+	);
+}
+
+/** A commit neither the clone nor GitHub's PR refs have, nor GitHub by OID. */
+export class MissingCommitError extends GhError {
+	constructor(oid: string) {
+		super(`commit ${oid} is not in crb's clone and can't be fetched`);
+	}
+}
+
+/**
+ * Brings `head` into the clone, and the PR's base branch to a tip no older
+ * than it (baseCovers), so that merge-base(origin/<base>, head) is right.
+ * Nothing runs when both are so already. Else the PR's refs are fetched
+ * (fetchPrRefs: joining the one under way, once more if that one began too
+ * early), and a commit they don't bring (a force-push dropped it) by OID.
+ * Rejects when either can't be had: the caller has no comparison to show,
+ * never one against an old base (CAR-646).
+ */
+export async function ensureHeadBase(
+	path: string,
+	meta: PrMeta,
+	head: string,
+	options: { signal?: AbortSignal; review?: string | null } = {},
+): Promise<void> {
+	const { signal, review } = options;
+	const asked = baseLedger(path).clock;
+	const base = meta.baseBranch;
+	if (!OID.test(head)) throw new GhError(`Not a commit id: ${head}`);
+	if (base.includes(":") || !(await refFormatOk(path, base))) {
+		throw new GhError(`gh returned an invalid base branch name: ${base}`);
+	}
+	const want = { base, head, baseOid: baseOidFor(meta, head) };
+	const covered = async () =>
+		(await hasCommit(path, head, signal)) &&
+		(await baseCovers(path, want, asked, signal));
+	let join = true;
+	while (!(await covered())) {
+		if (baseLedger(path).since(base, asked)) {
+			// The base is new enough; the PR's refs don't hold the commit.
+			if (await ensureCommit(path, head, signal)) break;
+			if (signal?.aborted) throw new GitError("git was stopped");
+			throw new MissingCommitError(head);
+		}
+		await fetchPrRefs(path, base, meta.number, {
+			signal,
+			tips: prTips(path, meta.number, review),
+			join,
+		});
+		join = false;
+	}
+	baseLedger(path).cover(base, head, want.baseOid);
 }
 
 /**

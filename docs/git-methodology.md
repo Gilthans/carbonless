@@ -10,6 +10,16 @@ history.
 - **Comparison.** Always `merge-base(origin/<base>, head) → head`. The base's
   own commits never show as PR changes, whether the PR branch was rebased onto
   the moved base or the base was merged into it.
+  `origin/<base>` is never older than the head it is compared with (CAR-646,
+  `baseCovers`, `src/server/clone.ts`): against an older one, a head that
+  took the base in shows the base's changes as the PR's, and a base change
+  the PR undoes is missing. crb counts the ref as current enough for a head
+  when its fetch began after crb was asked for that head; or when the head
+  was in the clone before that fetch, or came with it; or when the ref holds
+  GitHub's `baseRefOid` for that head. Else the PR's refs are fetched first
+  (joining a fetch under way), whether the page, the since view or the agent
+  asks. When they can't be, the read fails with git's or GitHub's error: no
+  diff, no patch set.
 - **Merged or closed** comes from GitHub's PR `state`, not from ancestry. A
   squash or rebase-and-merge leaves the PR head outside the base, so "head is
   reachable from the base" misses them.
@@ -160,10 +170,14 @@ alone at the updated stage, for `base-absorbs` the first commit → the head
 
 Every permutation proves:
 
-- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 12 tests × 28):
+- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 16 tests × 28):
   - the snapshot equals the stage's reference (same files, same clusters
     and keys) at the opened and the updated stage, through a refresh and a
     fresh open;
+  - the updated head opened by its commit (`?head=`) before crb fetched
+    anything of the update equals the updated reference (the opened one for
+    a head that didn't move, until the head check names its new base), and
+    the head check then changes nothing (CAR-646);
   - re-review from the opened head to the updated one, with every cluster
     of PS1 marked: the head check (`checkHead`, no Refresh) reports the
     new head with `merge-base(main, head)`; the shape, the interdiff, the carried, reworked, new and

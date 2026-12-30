@@ -181,6 +181,27 @@ describe("fetches of a clone", () => {
 	let clone: string;
 	let base: string;
 
+	/** `meta`, with the base oid GitHub names beside the head: main's tip now. */
+	const metaNow = (n: number, head: string): PrMeta => ({
+		...meta(n, head),
+		baseOid: git(origin.path, "rev-parse", "main"),
+	});
+
+	/** main moves on in origin; its new tip. */
+	const moveMain = () => {
+		const oid = git(
+			origin.path,
+			"commit-tree",
+			`${base}^{tree}`,
+			"-p",
+			git(origin.path, "rev-parse", "main"),
+			"-m",
+			`main moved on ${Math.random()}`,
+		);
+		git(origin.path, "update-ref", "refs/heads/main", oid);
+		return oid;
+	};
+
 	/** A new commit on PR `n`'s head in origin (refs/pull/<n>/head). */
 	const pushPr = (n: number, text = `pr ${n} ${Math.random()}`) => {
 		const oid = git(
@@ -265,7 +286,7 @@ describe("fetches of a clone", () => {
 		const first = fetchPr(clone, meta(1, heads[0] ?? ""));
 		await held.waiting;
 		const rest = [2, 3, 4].map((n) =>
-			fetchPr(clone, meta(n, heads[n - 1] ?? "")),
+			fetchPr(clone, metaNow(n, heads[n - 1] ?? "")),
 		);
 		// Their fetch's git starts while the first's is still held: no
 		// wait for it to end (before CAR-546, they queued behind it).
@@ -374,6 +395,79 @@ describe("fetches of a clone", () => {
 			{ head: heads[0] },
 			{ head: heads[1] },
 		]);
+	});
+
+	// CAR-646: the base ref must be no older than the head it is compared
+	// with, however each came.
+	it("PRs fetched beside the fetch that brings their base, their heads made on a newer one: the base is fetched again, once for all (CAR-646)", async () => {
+		const first = pushPr(1);
+		calls.after = true;
+		const held = holdFetches();
+		const one = fetchPr(clone, meta(1, first));
+		// Its git has run: the main it brought is the old one.
+		await held.waiting;
+		const moved = moveMain();
+		const heads = [2, 3].map((n) => pushPr(n));
+		const rest = [2, 3].map((n) =>
+			fetchPr(clone, metaNow(n, heads[n - 2] ?? "")),
+		);
+		await expect.poll(() => fetches().length).toBe(2);
+		held.release();
+		expect((await one).mergeBase).toBe(base);
+		expect((await Promise.all(rest)).map((f) => f.mergeBase)).toEqual([
+			moved,
+			moved,
+		]);
+		expect(fetches()).toHaveLength(3);
+	});
+
+	it("a head that came by OID while the PR's fetch was under way isn't compared with that fetch's older base (CAR-646)", async () => {
+		git(origin.path, "config", "uploadpack.allowAnySHA1InWant", "true");
+		pushPr(1);
+		calls.after = true;
+		const held = holdFetches();
+		const early = prefetchPr("acme", "widget", 1);
+		await held.waiting;
+		const moved = moveMain();
+		const head = pushPr(1);
+		const byOid = ensureCommit(clone, head);
+		held.release();
+		expect(await byOid).toBe(true);
+		const prefetched = (await early) ?? undefined;
+		await prefetched?.done;
+		// With GitHub's base oid or without it.
+		for (const m of [meta(1, head), metaNow(1, head)]) {
+			const got = await fetchPr(clone, m, { prefetched });
+			expect(got.mergeBase).toBe(moved);
+		}
+	});
+
+	it("the base taking in the PR's commits under the same head is fetched, though a running fetch from before it serves the ask (CAR-646)", async () => {
+		const parent = pushPr(1);
+		const head = git(
+			origin.path,
+			"commit-tree",
+			`${base}^{tree}`,
+			"-p",
+			parent,
+			"-m",
+			"on top",
+		);
+		git(origin.path, "update-ref", "refs/pull/1/head", head);
+		await expect(fetchPr(clone, metaNow(1, head))).resolves.toMatchObject({
+			mergeBase: base,
+		});
+		calls.after = true;
+		const held = holdFetches();
+		const before = fetchPr(clone, meta(1, head));
+		await held.waiting;
+		// Fast-forwarded: a commit the clone has already.
+		git(origin.path, "update-ref", "refs/heads/main", parent);
+		const after = fetchPr(clone, metaNow(1, head));
+		await expect.poll(() => pendingPrAsks(clone)).toBe(2);
+		held.release();
+		await before;
+		expect((await after).mergeBase).toBe(parent);
 	});
 
 	it("an ask whose base a failed fetch was to bring fetches the base itself, never answering on a stale one (CAR-546)", async () => {
@@ -516,12 +610,14 @@ describe("fetches of a clone", () => {
 	it("at most two fetches of a clone run at once; later asks gather in the next (CAR-546)", async () => {
 		const heads = [1, 2, 3, 4].map((n) => pushPr(n));
 		const held = holdFetches();
-		const a = fetchPr(clone, meta(1, heads[0] ?? ""));
+		const a = fetchPr(clone, metaNow(1, heads[0] ?? ""));
 		await held.waiting;
-		const b = fetchPr(clone, meta(2, heads[1] ?? ""));
+		const b = fetchPr(clone, metaNow(2, heads[1] ?? ""));
 		// The second's git started beside the first's.
 		await expect.poll(() => fetches().length).toBe(2);
-		const rest = [3, 4].map((n) => fetchPr(clone, meta(n, heads[n - 1] ?? "")));
+		const rest = [3, 4].map((n) =>
+			fetchPr(clone, metaNow(n, heads[n - 1] ?? "")),
+		);
 		await expect.poll(() => queuedPrAsks(clone)).toBe(2);
 		expect(runningPrFetches(clone)).toBe(2);
 		expect(fetches()).toHaveLength(2);
@@ -862,7 +958,7 @@ describe("fetches of a clone", () => {
 			() => null,
 			(error: Error) => error,
 		);
-		const b = fetchPr(clone, meta(2, heads[1] ?? ""));
+		const b = fetchPr(clone, metaNow(2, heads[1] ?? ""));
 		// Their shared fetch's git started, beside the first's.
 		await expect.poll(() => fetches().length).toBe(2);
 		stop.abort();

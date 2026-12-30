@@ -63,7 +63,11 @@ such commits took 10.7 s one by one on a real PR).
 Opening a review fetches the PR's refs beside `gh pr view`, against the base
 it guesses (the one it fetched the PR against last, else the default branch),
 and fetches again only when GitHub names another base or a newer head
-(CAR-416). Opens of one repo's PRs at once share fetches, and none queues
+(CAR-416), or when the base it brought may be older than the head (CAR-646).
+A head opened by its commit (`?head=`) that the clone has, with a base no
+older than it, costs no fetch; else it waits for one that brings both, and
+fails with that fetch's error, never on a diff against an old base
+(`docs/git-methodology.md`, "Comparison"). Opens of one repo's PRs at once share fetches, and none queues
 behind another (CAR-546): those asked together, or before the running
 fetch's git starts, go in one; one asked later joins a running fetch that
 has its refs (fetching again of its own if that one missed a newer head),
