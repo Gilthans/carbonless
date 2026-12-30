@@ -583,6 +583,7 @@ test.describe("the shared crb serve", () => {
 	test("canary: a client still asking for the review after the test's end fails its test", async ({
 		pr,
 		startCrb,
+		sharedCrb,
 		expectCrbLeak,
 	}) => {
 		await pr();
@@ -591,16 +592,18 @@ test.describe("the shared crb serve", () => {
 		expectCrbLeak(
 			/a request after the test's end, .*: GET \/api\/r\/\w+\/merge$/,
 		);
-		// One at a time, as a page left open polls, until the leak takes the
-		// server with it.
-		const ask = async (): Promise<void> => {
+		// Asked after the reset, before the harness looks: a loop here could
+		// be between two requests just then.
+		const state = sharedCrb.state;
+		sharedCrb.state = async () => {
+			sharedCrb.state = state;
 			const res = await fetch(
 				`${at.origin}/api${at.pathname}/merge${at.search}`,
 			);
-			await res.arrayBuffer();
-			await ask();
+			// Answered only once the door has judged it.
+			expect(res.status).toBe(503);
+			return await sharedCrb.state();
 		};
-		void ask().catch(() => {});
 	});
 
 	test.describe("a server that dies", () => {

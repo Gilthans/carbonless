@@ -106,6 +106,8 @@ export const defaultLimits = (): ServerLimits => ({
  * went away has hung up already: only the server's read of it is late.
  */
 const HANG_UP_MS = 2000;
+/** How long opening the door waits for refused requests to be judged. */
+const OPEN_SETTLE_MS = 5000;
 
 /**
  * Shut between two tests of a shared server (CAR-622). A page's request sent
@@ -115,23 +117,32 @@ const HANG_UP_MS = 2000;
  * request whose client has hung up is such a leftover, and harmless; one
  * whose client still waits for the answer is a real leak (a page or a loop
  * the test left running), kept for the harness to report (takeLate).
+ *
+ * The limit: hung up means within HANG_UP_MS (2 s) of the request. A client
+ * the test left running that gives up sooner (a fetch with a 1 s timeout)
+ * looks like a page that went away: refused, but never reported.
  */
 export class TestDoor {
 	#closed = false;
 	#late: string[] = [];
-	/** Refused requests not yet known to be either. */
-	readonly #judging = new Set<Promise<void>>();
+	/** Refused requests not yet known to be either, to their verdicts. */
+	readonly #judging = new Map<FastifyRequest, Promise<void>>();
+	readonly #hangUpMs: number;
+	readonly #openSettleMs: number;
 
-	constructor(private readonly hangUpMs = HANG_UP_MS) {}
+	constructor(options: { hangUpMs?: number; openSettleMs?: number } = {}) {
+		this.#hangUpMs = options.hangUpMs ?? HANG_UP_MS;
+		this.#openSettleMs = options.openSettleMs ?? OPEN_SETTLE_MS;
+	}
 
 	/** Guards every route of `app` registered after this. */
 	guard(app: FastifyInstance): void {
 		app.addHook("preHandler", async (request, reply) => {
 			if (!this.#closed || request.url.startsWith("/api/_test/")) return;
 			const judged = this.#judge(request, reply);
-			this.#judging.add(judged);
+			this.#judging.set(request, judged);
 			await judged;
-			this.#judging.delete(judged);
+			this.#judging.delete(request);
 			// Hijacked, not sent: with its client gone, a sent reply counts as
 			// over before the app's async onSend hook is done with it, and
 			// Fastify would go on to the route's own preHandler (the reopen).
@@ -148,13 +159,41 @@ export class TestDoor {
 		this.#closed = true;
 	}
 
-	open(): void {
+	/**
+	 * Opens the door once no refused request is still being judged, those
+	 * that come meanwhile too: judged later, one would be the next test's.
+	 * Answers the late ones since the last look. Bounded (a client that asks
+	 * again and again never lets it settle): what isn't judged by then is
+	 * answered as late, by name.
+	 */
+	async open(): Promise<string[]> {
+		let over = false;
+		let timer: NodeJS.Timeout | undefined;
+		const deadline = new Promise<void>((resolve) => {
+			timer = setTimeout(() => {
+				over = true;
+				resolve();
+			}, this.#openSettleMs);
+		});
+		while (this.#judging.size > 0 && !over) {
+			await Promise.race([Promise.all(this.#judging.values()), deadline]);
+		}
+		clearTimeout(timer);
+		// In one turn: nothing is refused between the last look and the opening.
+		for (const request of this.#judging.keys()) {
+			this.#late.push(`${nameOf(request)} (not yet seen to hang up)`);
+		}
+		this.#judging.clear();
 		this.#closed = false;
+		return this.#late.splice(0);
 	}
 
-	/** The late requests with a live client since the last call, every refused one judged. */
+	/**
+	 * The late requests since the last look, once every one refused so far
+	 * is judged.
+	 */
 	async takeLate(): Promise<string[]> {
-		await Promise.all(this.#judging);
+		await Promise.all(this.#judging.values());
 		return this.#late.splice(0);
 	}
 
@@ -167,10 +206,13 @@ export class TestDoor {
 				// After a stall the timer is due before the hang-up is read:
 				// the loop's next turns read it first.
 				setTimeout(() => {
-					if (!gone()) this.#late.push(`${request.method} ${pathOf(request)}`);
+					// Not one open() has already named.
+					if (!gone() && this.#judging.has(request)) {
+						this.#late.push(nameOf(request));
+					}
 					resolve();
 				}, 100);
-			}, this.hangUpMs);
+			}, this.#hangUpMs);
 			reply.raw.once("close", () => {
 				clearTimeout(timer);
 				resolve();
@@ -179,8 +221,9 @@ export class TestDoor {
 	}
 }
 
-/** A request's path: no query (the access key is in it). */
-const pathOf = (request: FastifyRequest) => request.url.split("?")[0] ?? "";
+/** A request's method and path: no query (the access key is in it). */
+const nameOf = (request: FastifyRequest) =>
+	`${request.method} ${request.url.split("?")[0]}`;
 
 export interface TestState {
 	/** Requests refused since the last look whose client still waited (TestDoor). */
@@ -243,9 +286,7 @@ export async function registerTestHooks(
 			}
 		});
 		scope.post<{ Body: unknown }>("/api/_test/open", async () => {
-			const late = await options.door.takeLate();
-			options.door.open();
-			return { late };
+			return { late: await options.door.open() };
 		});
 		scope.post<{ Body: unknown }>(
 			"/api/_test/reset",

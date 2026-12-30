@@ -445,11 +445,13 @@ these checks run. Any that fires fails the test, and the server is replaced:
   `src/server/testHooks.ts`) serves only the test hooks. A page's request
   sent just before it went blank may be read only after the reset; its
   client has hung up, so it is refused and no leak (CAR-622: it used to
-  reopen the review);
+  reopen the review). The limit: a client that gives up within 2 s (a fetch
+  with a short timeout) looks the same, and is refused but never reported.
+  One caught between two requests when the test's checks run is reported at
+  the worker's teardown, as a stray is (below);
 - `stray gh call: …`, one per call: a gh call for a finished test's repo
   (a late read of an earlier test), named in the line. A stray (or such a
-  request) that lands
-  between tests, or after a worker's last, fails the run at the worker's
+  request) that lands between tests, or after a worker's last, fails the run at the worker's
   teardown instead of an innocent test: it shows as a worker-teardown
   error, possibly minutes after its cause, tagged with the test that began
   next;

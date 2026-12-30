@@ -477,15 +477,21 @@ export class SharedServer {
 	/**
 	 * Worker teardown: stops the server and removes its files. Throws (the
 	 * run fails) on strays and late requests no test was running for:
-	 * between tests, or after the last.
+	 * between tests, or after the last. The door stays shut until the server
+	 * is gone.
 	 */
 	async close(): Promise<void> {
 		if (this.#shut && this.#served && alive(this.#served)) {
-			await this.#open().catch((error: unknown) => {
-				this.#between.push(
-					`the door hook failed: ${(error as Error).message} (after the last test)`,
-				);
-			});
+			await this.state().then(
+				({ late }) =>
+					this.#between.push(
+						...late.map((l) => `${LATE} ${l} (after the last test)`),
+					),
+				(error: unknown) =>
+					this.#between.push(
+						`the state route failed: ${(error as Error).message} (after the last test)`,
+					),
+			);
 		}
 		await this.discard();
 		this.#span?.end({ tests: this.#tests, starts: this.#starts });
