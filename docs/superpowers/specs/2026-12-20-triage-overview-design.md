@@ -975,7 +975,10 @@ tools and the page's routes call it.
   - a passed limit;
   - an unknown id;
   - a value that differs from a hand edit with no `suggestions` entry;
-  - an analysis equal to the head's current one ("Nothing to change").
+  - an analysis equal to the head's current one ("Nothing to change"),
+    unless a request is out for that head: then it is stored, so an Analyze
+    again that finds nothing new ends as done, not "finished without an
+    analysis".
 
   `dryRun` stores nothing. The tool takes a strict object: an unknown key
   is refused. It never starts a patch set (call 14).
