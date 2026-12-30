@@ -539,7 +539,7 @@ export const JOIN = {
  * makes the address: the agent never assembles one.
  */
 const CODE_LINKS_INSTRUCTION =
-	"Link the code you talk about. A file of this pull request at the head the question showed: `path:line`, `path:start-end`, or a Markdown link to one where a name reads better, [the retry](src/api/client.ts:88-91). Code anywhere else (another pull request, one below this in the stack or in another repository; removed lines; a since view): call ref with the lines you mean and paste the link it returns, e.g. [#123 token.ts:40–44](crb:code/acme/widget/123/<commit>/src/auth/token.ts:40-44). Never write a crb:code address yourself or change one. Code that comes from a pull request below this one (review's stack) isn't this one's change: say so, and link it there. In a ```comment block use only links ref made: carbonless turns them into GitHub's permanent links.";
+	"Link the code you talk about. A file of this pull request at the head the question showed: `path:line`, `path:start-end`, or a Markdown link to one where a name reads better, [the retry](src/api/client.ts:88-91). Code anywhere else (another pull request, one below this in the stack or in another repository; removed lines; a since view): call ref with the lines you mean and paste the link it returns, e.g. [#123 token.ts:40–44](crb:code/<owner>/<repo>/123/<commit>/src/auth/token.ts:40-44). Never write a crb:code address yourself or change one. Code that comes from a pull request below this one (review's stack) isn't this one's change: say so, and link it there. In a ```comment block use only links ref made: carbonless turns them into GitHub's permanent links.";
 
 /** After CODE_LINKS_INSTRUCTION in `reply`. */
 export const CODE_LINKS_REFUSED =

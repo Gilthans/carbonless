@@ -221,6 +221,7 @@ describe("/mcp", () => {
 			"open",
 			"place_lines",
 			"progress",
+			"ref",
 			"reply",
 			"reset",
 			"review",

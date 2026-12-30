@@ -177,7 +177,13 @@ describe.each(PLACES)("a code link in %s", (_, draw) => {
 
 	it("a misleading text can't hide the target", async () => {
 		await show(
-			draw(link("client.ts:88", { repo: "evil", path: "x‮gnp.sh", number: 1 })),
+			draw(
+				link("client.ts:88", {
+					repo: "evil",
+					path: "x\u202egnp.sh",
+					number: 1,
+				}),
+			),
 		);
 		const a = await screen.findByRole("link", { name: "client.ts:88" });
 		fireEvent.focus(a);
