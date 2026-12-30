@@ -207,6 +207,10 @@ export interface Scenario {
 	 * kind out again (`release`): a gate on the test's cue, not the clock.
 	 */
 	hold?: HoldOp[];
+	/** The repo's default branch, for a PR's stack (default "main"). */
+	defaultBranch?: string;
+	/** Branches' tips, for a PR's stack (default: the head of the newest PR from it). */
+	branchTips?: Record<string, string>;
 	/** Held kinds whose new calls go at once; those already held still wait. */
 	letThrough?: HoldOp[];
 	/**
@@ -747,6 +751,9 @@ export type HoldOp =
 	| `home:${string}`
 	| `homePr:${number}`
 	| "prView"
+	/** The check of an agent's code link, and a PR's stack (CAR-267). */
+	| "codeAt"
+	| "stack"
 	| "threads"
 	| "thread"
 	| "threadContent"

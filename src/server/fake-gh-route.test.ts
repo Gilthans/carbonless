@@ -401,6 +401,22 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"GraphQL what an agent's code link names",
+		graphql(
+			"query CodeAt($owner: String!, $name: String!, $number: Int!, $file: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { number } } }",
+			{ ...R, number: "7", file: `${"0".repeat(40)}:a.ts` },
+		),
+		[REPO],
+	],
+	[
+		"GraphQL a PR's stack",
+		graphql(
+			"query PrStack($owner: String!, $name: String!, $down: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } } }",
+			{ ...R, down: "main" },
+		),
+		[REPO],
+	],
+	[
 		"GraphQL a merge write, by node id",
 		graphql(
 			"mutation PrMerge($id: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) { mergePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }",
