@@ -148,6 +148,8 @@ function onBlur() {
 	ended();
 }
 
+// From the app's start (main.tsx imports this), not once Files loads: a press
+// begun before then counts too.
 if (typeof window !== "undefined") {
 	const options = { capture: true, passive: true };
 	window.addEventListener("pointerdown", onDown, options);

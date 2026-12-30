@@ -570,6 +570,10 @@ async function heldChapter({
 		await route.continue();
 	});
 	await page.goto(reviewPage(s.url, "files", `chapter=${id("Second")}`));
+	// The app is up, so it hears the press.
+	await expect(
+		page.getByRole("button", { name: "Settings", exact: true }),
+	).toBeVisible();
 	const a = card(page, id("Second"), "src/a.ts");
 	const scrollY = () => page.evaluate(() => Math.round(window.scrollY));
 	return {
@@ -619,6 +623,7 @@ test("the reviewer's own wheel as a chapter's page arrives stands: its card open
 	await page.mouse.move(700, 300);
 	await page.mouse.down();
 	await arrive();
+	expect(await scrollY()).toBe(0);
 	await page.mouse.wheel(0, 40);
 	await expect.poll(scrollY).toBe(40);
 	await openAlone(page, a);

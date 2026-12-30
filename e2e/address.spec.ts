@@ -424,6 +424,36 @@ test("a press under way as a reload lands isn't lost: the page moves to the file
 	await expect.poll(() => scrollY(page)).toBeGreaterThan(0);
 });
 
+test("a press begun before the Files page's own code has loaded counts too (CAR-628)", async ({
+	page,
+	pr,
+	startCrb,
+}) => {
+	await pr(longFixture);
+	const s = await startCrb();
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route("**/assets/FilesPage-*.js", async (route) => {
+		await held;
+		await route.continue();
+	});
+	// Asked for by the app itself: it is up.
+	const asked = page.waitForRequest("**/assets/FilesPage-*.js");
+	await page.goto(reviewPage(s.url, "files", `path=${B}&line=40&side=RIGHT`));
+	await asked;
+	await page.mouse.move(200, 300);
+	await page.mouse.down();
+	release();
+	const section = fileSection(page, B);
+	await expect(section.getByTestId("diff-line").first()).toBeAttached();
+	await twoFrames(page);
+	expect(await scrollY(page)).toBe(0);
+	await page.mouse.up();
+	await expect(section.locator('tr[data-new-no="40"]')).toBeInViewport();
+});
+
 test("the reviewer's own wheel during a press stands: the landing never pulls the page back (CAR-628)", async ({
 	page,
 	pr,

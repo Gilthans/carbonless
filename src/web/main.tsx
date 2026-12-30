@@ -3,6 +3,8 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { stripAccessKey } from "./accessKey";
+// Hears presses from the start, before the Files page has loaded.
+import "./files/press";
 import { threadFocus } from "./files/threadFocus";
 import { PetalBursts } from "./flair/PetalBursts";
 import { installHiddenPolling } from "./hiddenPoll";
