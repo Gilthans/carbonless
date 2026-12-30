@@ -2,11 +2,12 @@ import { spawnSync } from "node:child_process";
 import {
 	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
 	readdirSync,
-	readFileSync,
+	readSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -100,7 +101,7 @@ describe("the compile cache across an update", () => {
 			"m.flushCompileCache();",
 			"process.stdout.write(String(r.status));",
 		].join("\n");
-		const fd = openSync(log, "w");
+		const fd = openSync(log, "w+");
 		const run = spawnSync(process.execPath, ["-e", script, dir, app], {
 			encoding: "utf8",
 			env: {
@@ -110,8 +111,11 @@ describe("the compile cache across an update", () => {
 			},
 			stdio: ["ignore", "pipe", fd],
 		});
+		// From the start, whatever the child left the shared offset at.
+		const written = Buffer.alloc(fstatSync(fd).size);
+		readSync(fd, written, 0, written.length, 0);
 		closeSync(fd);
-		const said = readFileSync(log, "utf8");
+		const said = written.toString("utf8");
 		expect(run.status, said.slice(-2000)).toBe(0);
 		const hits: string[] = [];
 		const misses: string[] = [];
