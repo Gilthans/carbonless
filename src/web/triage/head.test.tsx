@@ -138,6 +138,30 @@ describe("the triage of a head past the review's patch set", () => {
 		expect(await screen.findByText("Older push")).toBeInTheDocument();
 	});
 
+	it("a push heard of before the page first knew the head: a triage of the head before it is read again, once", async () => {
+		let reads = 0;
+		const before = ofPush({ head: HEAD, analysis: shownAnalysis(HEAD) });
+		let answer = ofPush({ analysis: shownAnalysis(HEAD, { older: true }) });
+		open(before, {
+			"/api/triage": () => Response.json(reads++ === 0 ? before : answer),
+		});
+		expect(await screen.findByText("Older push")).toBeInTheDocument();
+		cleanup();
+		// A server that can't have the push's diff yet stays on what it has.
+		reads = 0;
+		answer = before;
+		open(before, {
+			"/api/triage": () => {
+				reads++;
+				return Response.json(before);
+			},
+		});
+		await screen.findByRole("group", { name: "Analysis" });
+		await waitFor(() => expect(reads).toBe(2));
+		await act(async () => {});
+		expect(reads).toBe(2);
+	});
+
 	it("an edit refused as the PR moved on stays in its box, and saves on the new head once pressed again", async () => {
 		let head = PUSHED;
 		const moved = "f".repeat(40);

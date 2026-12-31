@@ -260,6 +260,27 @@ function useAgentSync(
 			exact: true,
 		});
 	}, [commits, client]);
+	// The first head this page hears of may be past the one its triage was
+	// read at (a push as it loaded): read again too, once per mismatch, as a
+	// server without the push's diff yet answers of the head it has.
+	const head = session?.head?.oid;
+	const triageOf = useQuery({
+		...triageQuery,
+		enabled: false,
+		select: (view) => view.head,
+	}).data;
+	const headBehind = useRef("");
+	useEffect(() => {
+		if (!head || !triageOf) return;
+		const pair = head === triageOf ? "" : `${head}|${triageOf}`;
+		const again = pair !== "" && pair !== headBehind.current;
+		headBehind.current = pair;
+		if (!again) return;
+		void client.invalidateQueries({
+			queryKey: triageQuery.queryKey,
+			exact: true,
+		});
+	}, [head, triageOf, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

@@ -807,12 +807,13 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
 - **Since you sent it back**, first under the analysis line once the PR
   moved past a Send Back: a row per ask as it was sent, with a 24px round
   mark (`ok` check "Answered", `warn` half circle "Partly answered", `bad`
-  cross "Still open", a `muted` ring "Not checked yet"), why, and the chips
-  that show it.
+  cross "Still open", a `muted` ring "Not checked yet", or "Not checked" once
+  the PR ended and nothing will), why, and the chips that show it.
 - **Valuable and Safe**: two cards side by side, stacked in a narrow place.
   An item is a title, its pencil, chevron and Remove (40px each), and its
   sources as 40px chips, a kind's icon each (a flask for a test, a check in
-  its state's colour); an image has a thumbnail in a slot of a fixed size. A
+  its state's colour); a link keeps its host and its end, its middle cut
+  ("host/…/after.svg"); an image has a thumbnail in a slot of a fixed size. A
   claim without a source has a yellow "No source" chip.
 - **Ask the author**: "Will be sent to <author>", then a comment bubble per
   ask, edited in its very place; under it, in `agent-ink`, the dimension it

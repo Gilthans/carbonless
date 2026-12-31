@@ -10,6 +10,7 @@ import { codeLinkSearch } from "../agent/codeLinks";
 import { blobUrl } from "../api";
 import type { FilesSearch } from "../files/landing";
 import { safeHref } from "../ui";
+import { linkLabel } from "./linkLabel";
 
 export { sourceKey };
 
@@ -74,7 +75,7 @@ type State =
 interface Common {
 	/** The chip's whole text. */
 	label: string;
-	/** Its start, which may be cut short, and its end, which never is (a file's lines). */
+	/** Its start, which may be cut short, and its end, which never is (a file's lines). Of a link neither is (linkLabel.ts). */
 	lead: string;
 	tail: string;
 	/** Everything on one line, for the tooltip. */
@@ -414,13 +415,7 @@ export function sourceTarget(
 		} as SourceTarget;
 	}
 	const { link } = source;
-	let host = link;
-	try {
-		const url = new URL(link);
-		host = url.host
-			? `${url.host}${url.pathname === "/" ? "" : url.pathname}`
-			: link;
-	} catch {}
+	const { host, rest } = linkLabel(link);
 	const href = safeHref(link);
 	let thumb: Thumb | null = null;
 	if (href && imageLike(link)) {
@@ -437,9 +432,9 @@ export function sourceTarget(
 	}
 	return {
 		kind: "link",
-		label: host,
+		label: host + rest,
 		lead: host,
-		tail: "",
+		tail: rest,
 		tip: href ? link : `${link} (not opened: it isn't an http(s) address)`,
 		state: "ready",
 		href,

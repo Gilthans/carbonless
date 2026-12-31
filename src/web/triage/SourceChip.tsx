@@ -153,15 +153,24 @@ export function SourceChip(props: {
 	const nav = useCodeLinkRouter();
 	const [open, setOpen] = useState(false);
 	const quote = useId();
-	// One box with no gap: the end (a file's lines) sits against the cut name.
-	const label = (
-		<span className="flex min-w-0 max-w-full">
-			<span className="min-w-0 truncate [overflow-wrap:anywhere]">
+	const label =
+		target.kind === "link" ? (
+			// Short already (linkLabel): on a second line where there is no room,
+			// the end of it first, never cut.
+			<span className="min-w-0 [overflow-wrap:anywhere]">
 				{target.lead}
+				<wbr />
+				{target.tail}
 			</span>
-			{target.tail && <span className="shrink-0">{target.tail}</span>}
-		</span>
-	);
+		) : (
+			// One box with no gap: the end (a file's lines) sits against the cut name.
+			<span className="flex min-w-0 max-w-full">
+				<span className="min-w-0 truncate [overflow-wrap:anywhere]">
+					{target.lead}
+				</span>
+				{target.tail && <span className="shrink-0">{target.tail}</span>}
+			</span>
+		);
 	const tone =
 		target.state === "failed"
 			? TONE.failed

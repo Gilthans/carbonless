@@ -441,6 +441,29 @@ describe("sources as chips", () => {
 		).toEqual(["https://example.com/doc"]);
 	});
 
+	it("two links that differ only at the end read differently, their ends never cut by the chip", async () => {
+		const at =
+			"https://raw.githubusercontent.com/acme/gallery/refs/heads/base/a";
+		setup(
+			analysis([
+				shownEvidence(1, {
+					title: byAgent("Seen"),
+					sources: [
+						{ link: `${at}/holds-before.svg` },
+						{ link: `${at}/holds-after.svg` },
+					],
+				}),
+			]),
+		);
+		for (const end of ["holds-before.svg", "holds-after.svg"]) {
+			const text = await screen.findByText(
+				`raw.githubusercontent.com/…/${end}`,
+			);
+			expect(text).not.toHaveClass("truncate");
+			expect(text.closest("a")).toHaveAttribute("href", `${at}/${end}`);
+		}
+	});
+
 	it("an image link loads nothing by itself: its thumbnail is the address GitHub's HTML has, and with none there is only the chip", async () => {
 		const link = "https://example.com/shot.png";
 		const { land } = setup(

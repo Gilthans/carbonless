@@ -518,6 +518,8 @@ describe("sourceTarget: a comment, a quote, a link", () => {
 	it("a link opens only when it is http(s); never javascript:, data: or a made-up scheme", () => {
 		expect(of({ link: "https://example.com/a?b=1" })).toMatchObject({
 			kind: "link",
+			label: "example.com/a?b=1",
+			tip: "https://example.com/a?b=1",
 			href: "https://example.com/a?b=1",
 			thumb: null,
 		});
