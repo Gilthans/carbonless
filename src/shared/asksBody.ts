@@ -1,3 +1,4 @@
+import { forGithub } from "./codeRef.js";
 import { escapeTags } from "./markdownEscape.js";
 
 /**
@@ -11,10 +12,11 @@ export const asksBody = (asks: readonly { text: string }[]): string =>
 /**
  * An ask as every comment is posted (escapeTags), and beyond that with
  * nothing in it that GitHub would hide: the author must see every ask. What
- * is escaped here first is then text to escapeTags, not markup it skips.
+ * is escaped here first is then text to escapeTags, not markup it skips. A
+ * crb code address is GitHub's own link there (CAR-267).
  */
 const posted = (text: string): string =>
-	escapeTags(showMarkup(showStart(text)));
+	escapeTags(showMarkup(showStart(forGithub(text))));
 
 /** The lists and quotes an ask may start with: what follows starts a block too. */
 const NESTED = /^(?:(?:[-+*]|\d{1,9}[.)])\s+|>\s?)*/;

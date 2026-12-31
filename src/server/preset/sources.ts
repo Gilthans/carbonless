@@ -6,7 +6,7 @@
  * GitHub's PR artifacts are pulled into the review first: a new review
  * holds none until its first pull, which comes after the open.
  */
-import { GithubArtifactPull } from "../artifacts/github.js";
+import { GithubArtifactPull, pullMemory } from "../artifacts/github.js";
 import { ownOnGithub, syncHashes } from "../artifacts/own.js";
 import { gitArtifactIo } from "../artifacts/snapshot.js";
 import { ArtifactStore } from "../artifacts/store.js";
@@ -78,6 +78,8 @@ export function presetSources(from: {
 				),
 			prUrl: () => from.url,
 			signal,
+			// The open review's: it transfers none of the images again (CAR-623).
+			memory: pullMemory(`${from.reviewId}/${viewer}`),
 			own: ownOnGithub(store, viewer, syncHashes(gitArtifactIo(repo).read)),
 		});
 		pull.start(true);

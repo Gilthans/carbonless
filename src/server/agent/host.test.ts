@@ -5267,6 +5267,13 @@ describe("AgentHost with a session joined through MCP", () => {
 
 		it("a stored analysis ends the triaging mark while the turn goes on; a refused one keeps it (CAR-604)", async () => {
 			let stored = false;
+			const input = {
+				summary: "S",
+				dimensions: [],
+				value: [],
+				safety: [],
+				asks: [],
+			} as unknown as SetTriageInput;
 			sessionExtra = {
 				triage: {
 					revision: async () => "",
@@ -5279,10 +5286,10 @@ describe("AgentHost with a session joined through MCP", () => {
 			const token = await approve();
 			await host.sessionNext(token);
 			host.noteChaptersCall(token);
-			await host.sessionSetTriage(token, {} as SetTriageInput);
+			await host.sessionSetTriage(token, input);
 			expect((await host.status()).triaging).toBe(true);
 			stored = true;
-			await host.sessionSetTriage(token, {} as SetTriageInput);
+			await host.sessionSetTriage(token, input);
 			const after = await host.status();
 			expect(after.triaging).toBeUndefined();
 			expect(after.answering).toBeDefined();

@@ -67,13 +67,14 @@ A score is the attention a dimension needs: 1 is let it loose, 5 is keep it on a
 
 ## Asks
 
-What would make this review easier or this PR safer, one concrete request each, worded to the author: the reviewer may send it as it is. At most 10.
+What would make this review easier or this PR safer, one concrete request each, worded to the author: the reviewer may send it as is. At most 10.
 
 - **A dimension at 4 or 5:** find what would lower it and ask for that, unless the PR already has it. This one isn't optional.
-- **At 3:** only when it is cheap, such as a line in the description or one test.
-- Fit the request to this PR: "Add a test for an expired token", never "add tests". The "Lowers it" lines are places to start, not text to paste.
-- `dimension` names the score the ask would lower. Leave it out when it lowers none.
-- `why` is for the reviewer alone and is never sent.
+- **At 3:** only when cheap, such as a line in the description or one test.
+- Name code as `path:line`, never a link.
+- Fit the request to this PR: "Add a test for an expired token", never "add tests". The "Lowers it" lines are starting points, not text to paste.
+- `dimension` names the score the ask would lower. Leave it out for none.
+- `why` is for the reviewer alone, never sent.
 
 ## Recommendation
 

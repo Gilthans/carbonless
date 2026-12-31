@@ -472,8 +472,18 @@ describe("the triage follows the PR's head", () => {
 			});
 		});
 
-		it("merged by a merge commit, Files changed has no diff at that head: no file is said to be in one", async () => {
+		it("merged by a merge commit, Files changed still has the push's diff, against the base GitHub recorded", async () => {
 			const head = await merged();
+			pr.moveMain(head);
+			await s.refresh();
+			expect(await triage().read()).toMatchObject({
+				sourcesHead: head,
+				sourceFiles: ["later.txt"],
+			});
+		});
+
+		it("merged by a merge commit whose base GitHub doesn't name, Files changed has no diff at that head: no file is said to be in one", async () => {
+			const head = await merged("");
 			// Until a Refresh fetches the base, Files changed has it still.
 			expect((await triage().read()).sourceFiles).toEqual(["later.txt"]);
 			pr.moveMain(head);

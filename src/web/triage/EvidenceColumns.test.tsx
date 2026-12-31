@@ -290,7 +290,7 @@ describe("sources as chips", () => {
 		const chip = await screen.findByRole("link", { name: /c\?d#e\.md:3–9/ });
 		expect(chip).toHaveAttribute(
 			"href",
-			`https://github.com/acme/widget/blob/${HEAD}/docs/a%20b/c%3Fd%23e.md#L3-L9`,
+			`https://github.com/acme/widget/blob/${HEAD}/docs/a%20b/c%3Fd%23e.md?plain=1#L3-L9`,
 		);
 		expect(chip).toHaveAttribute("target", "_blank");
 		expect(chip.getAttribute("rel")).toContain("noopener");

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prView, release, type Scenario } from "../../../test/fake-gh/scenario";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
+import { dimension } from "../../../test/triage";
 import { type CodeAddress, parseCodeAddress } from "../../shared/codeRef";
 import type { ReviewView } from "../../shared/types";
 import { badCodeLinks } from "../agent/codeLinks";
@@ -769,11 +770,24 @@ describe("/mcp code references", () => {
 			});
 		});
 
-		it("checks a conversation it opens, a definition and the chapters' texts", async () => {
+		it("checks a conversation it opens, a definition, the chapters' texts and the triage's", async () => {
 			const s = await joined();
 			await ask(s);
 			const bad = "See [x](crb:code/bad).";
 			const head = pr.head();
+			const { base } = await s.ok("triage");
+			const triage = (over: object) => ({
+				head,
+				base,
+				summary: "s",
+				dimensions: [dimension("blast-radius", 4)],
+				value: [],
+				safety: [],
+				asks: [],
+				recommendation: { path: "prepare", reason: "Large" },
+				...over,
+			});
+			const evidence = { title: "T", details: bad, sources: [] };
 			const files = [{ path: "a.txt", whole: true }];
 			for (const [name, args] of [
 				["open", { text: bad, code: { path: "a.txt", line: 2 } }],
@@ -798,12 +812,24 @@ describe("/mcp code references", () => {
 				],
 				["edit_chapter", { head, chapter: "overview", overview: bad }],
 				["arrange_chapters", { head, chapters: [{ title: "B", intro: bad }] }],
+				["set_triage", triage({ summary: bad })],
+				[
+					"set_triage",
+					triage({
+						dimensions: [{ ...dimension("blast-radius", 4), details: bad }],
+						dryRun: true,
+					}),
+				],
+				["set_triage", triage({ value: [evidence] })],
+				["set_triage", triage({ safety: [evidence] })],
+				["set_triage", triage({ asks: [{ text: bad }] })],
 			] as const) {
 				const r = await s.refused(name, args);
 				expect(r.message, name).toMatch(/crb:code\/bad: not a code link/);
 			}
 			expect((await s.ok("glossary")).entries).toEqual([]);
 			expect((await s.ok("chapters")).split).toBeNull();
+			expect((await s.ok("triage")).analysis).toBeNull();
 		});
 	});
 

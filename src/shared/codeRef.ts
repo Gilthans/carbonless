@@ -181,13 +181,15 @@ export const prName = (
 	here: { owner: string; repo: string },
 ): string => `${sameRepo(a, here) ? "" : `${a.owner}/${a.repo}`}#${a.number}`;
 
+/** What a line anchor on GitHub needs before it: a Markdown file is rendered there, and only its source has lines. */
+export const sourceQuery = (path: string): string =>
+	/\.(md|mdx|markdown)$/i.test(path) ? "?plain=1" : "";
+
 /** GitHub's permanent link to the same lines, on the commit they count on. */
 export function githubPermalink(a: CodeAddress): string {
 	const commit = a.side === "LEFT" ? (a.base ?? a.commit) : a.commit;
-	// GitHub renders Markdown files, where a line anchor needs the source.
-	const plain = /\.(md|mdx|markdown)$/i.test(a.path) ? "?plain=1" : "";
 	const lines = a.end > a.start ? `L${a.start}-L${a.end}` : `L${a.start}`;
-	return `https://github.com/${a.owner}/${a.repo}/blob/${commit}/${encodePath(a.path)}${plain}#${lines}`;
+	return `https://github.com/${a.owner}/${a.repo}/blob/${commit}/${encodePath(a.path)}${sourceQuery(a.path)}#${lines}`;
 }
 
 /** A `crb:code/…` address inside text: up to white space or what ends a Markdown target. */

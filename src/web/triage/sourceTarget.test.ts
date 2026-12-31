@@ -271,7 +271,7 @@ describe("sourceTarget: a file the PR doesn't change", () => {
 		expect(t).toMatchObject({
 			kind: "file",
 			state: "ready",
-			github: `https://github.com/acme/widget/blob/${H2}/docs/a%20b/c%3Fd%23e%26f.md#L3-L9`,
+			github: `https://github.com/acme/widget/blob/${H2}/docs/a%20b/c%3Fd%23e%26f.md?plain=1#L3-L9`,
 		});
 		expect((t as { search?: unknown }).search).toBeUndefined();
 		expect(t.tip).toMatch(/doesn't change/);

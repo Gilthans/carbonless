@@ -894,8 +894,9 @@ export class Session {
 
 	/**
 	 * The files Files changed shows at `head` (TriageSource.filesAt): its
-	 * patch set's, or the head's as it is viewed, against the base branch now
-	 * (none once a merge commit took it in); null when they can't be read,
+	 * patch set's, or the head's as it is viewed (#headSnapshot: against the
+	 * base GitHub recorded once the PR is over; with none, against the base
+	 * branch, so none once that took it in); null when they can't be read,
 	 * tried again after a while. Asked at every read of an ended
 	 * PR's triage, so looked up once while GitHub's head and base stand.
 	 */

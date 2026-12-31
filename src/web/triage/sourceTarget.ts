@@ -1,4 +1,5 @@
 import type { ArtifactFileView } from "../../shared/artifacts";
+import { sourceQuery } from "../../shared/codeRef";
 import { imageTypeOf } from "../../shared/imageTypes";
 import {
 	type Source,
@@ -146,9 +147,7 @@ const blobLink = (
 ) =>
 	`${repo}/blob/${head}/${path.split("/").map(encodeURIComponent).join("/")}${
 		range
-			? range[0] === range[1]
-				? `#L${range[0]}`
-				: `#L${range[0]}-L${range[1]}`
+			? `${sourceQuery(path)}#L${range[0]}${range[0] === range[1] ? "" : `-L${range[1]}`}`
 			: ""
 	}`;
 

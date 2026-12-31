@@ -1687,7 +1687,7 @@ export class AgentHost {
 	}
 
 	/**
-	 * Refuses texts (a reply, a definition, a chapter's intro) with a
+	 * Refuses texts (a reply, a definition, a chapter's intro, a triage) with a
 	 * `crb:code` link crb knows can't open, naming each and why: the agent
 	 * fixes them before the reviewer sees any. What can't be checked now
 	 * goes through (codeLinks.ts).
@@ -2958,6 +2958,14 @@ export class AgentHost {
 	): Promise<TriageCheck> {
 		const agent = await this.sessionAgent(secret);
 		const triage = await this.#triageFor(secret, { triaging: true });
+		// Its Markdown, and the asks, whose links go to GitHub (asksBody).
+		await this.checkCodeLinks([
+			input.summary,
+			...[...input.dimensions, ...input.value, ...input.safety].map(
+				(item) => item.details,
+			),
+			...input.asks.map((ask) => ask.text),
+		]);
 		const check = await this.#triageCall(() => triage.set(input, agent));
 		const mark = check.stored ? this.#marked() : null;
 		if (mark) {

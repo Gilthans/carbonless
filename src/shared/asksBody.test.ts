@@ -13,6 +13,16 @@ describe("asksBody", () => {
 		);
 	});
 
+	it("a crb code address goes as GitHub's permanent link, as in every posted comment (CAR-267)", () => {
+		const oid = "a".repeat(40);
+		const blob = `https://github.com/acme/api/blob/${oid}/src/a.ts#L3-L4`;
+		expect(
+			body(`Test [a.ts:3](crb:code/acme/api/7/${oid}/src/a.ts:3-4), please`),
+		).toBe(`1. Test [a.ts:3](${blob}), please`);
+		// Not an address: as written.
+		expect(body("See crb:code/x")).toBe("1. See crb:code/x");
+	});
+
 	it("escapes as every posted comment: a tag GitHub drops, not one it shows as text, a mention left", () => {
 		expect(body("Return List<String>, @octo-author")).toBe(
 			"1. Return List\\<String>, @octo-author",
