@@ -1058,27 +1058,32 @@ test("View on the new-commits toast from deep in the full diff shows the since v
 			[JUMP]: text(long.map((l) => `${l} changed`)),
 		},
 	});
+	// The push reaches the page only once it is deep in the file: the toast
+	// goes by itself after 20 s (TOAST_MS), which drawing and scrolling the
+	// long file can outlast on a loaded machine (CAR-567).
+	const push = Promise.withResolvers<void>();
+	await page.route("**/api/r/*/head", async (route) => {
+		await push.promise;
+		await route.continue();
+	});
 	await page.reload();
-	await expect(page.getByTestId("ps-tail")).toHaveAttribute(
-		"data-state",
-		"head",
-		{ timeout: 30_000 },
-	);
 	const deep = fileSection(page, JUMP);
 	// The landing opens it, maybe just after it drew closed. No click: the
-	// landing's opening is what this waits for (CAR-567).
+	// landing's opening is what this waits for (CAR-567), the page's whole
+	// load before it.
 	await expect(
 		deep.getByRole("button", { name: "Collapse file", exact: true }),
-	).toBeVisible();
+	).toBeVisible({ timeout: 30_000 });
 	await deep
 		.getByTestId("diff-line")
 		.filter({ hasText: /long 280 changed$/ })
 		.scrollIntoViewIfNeeded();
 	await frames(page);
-	await page
-		.getByTestId("head-toast")
-		.getByRole("button", { name: "View" })
-		.click();
+	const toast = page.getByTestId("head-toast");
+	await expect(toast).toHaveCount(0);
+	push.resolve();
+	await expect(toast).toBeVisible({ timeout: 30_000 });
+	await toast.getByRole("button", { name: "View" }).click();
 	await expect(page).toHaveURL(/head=[0-9a-f]{40}/);
 	await expect(fileSection(page, "a.ts")).toBeVisible();
 	await frames(page);
