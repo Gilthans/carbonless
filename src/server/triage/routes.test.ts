@@ -14,6 +14,7 @@ import type { ReviewView } from "../../shared/types.js";
 import { AgentThreadStore } from "../agent/store.js";
 import { buildApp } from "../app.js";
 import { clonePath } from "../clone.js";
+import { presetTestHooks } from "../preset/fetch.js";
 import { type OpenRequest, SessionRegistry } from "../registry.js";
 import { RefStore } from "../review/refStore.js";
 import { slugify } from "../slug.js";
@@ -323,6 +324,33 @@ describe("triage routes", () => {
 			writable: true,
 			analysis: { older: true, summary: { value: "Adds a thing." } },
 		});
+	});
+
+	it("a reopening review a preset may still apply to: neither answers before its open (never an empty triage first)", async () => {
+		presetTestHooks.repos = ["acme/widget"];
+		await registry.reset();
+		pr.scenario({
+			prs: {
+				12: { view: prView({ headRefOid: pr.head(), baseRefName: "main" }) },
+			},
+			hold: ["prView"],
+		});
+		const answered: string[] = [];
+		const all = ["/triage", "/triage/landing"].map(async (path) => {
+			const res = await call("GET", path);
+			answered.push(path);
+			return res.json();
+		});
+		try {
+			await vi.waitFor(() => expect(pr.ghLog()).toMatch(/pr view/));
+			// A read that needs nothing of the open is in: these aren't.
+			expect((await call("GET", "/glossary")).statusCode).toBe(200);
+			expect(answered).toEqual([]);
+		} finally {
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+			presetTestHooks.repos = [];
+		}
+		expect(await Promise.all(all)).toEqual([NEW, { landing: "overview" }]);
 	});
 
 	it("POST edit and suggestion answer the new triage", async () => {

@@ -1,7 +1,9 @@
+import { useIsMutating } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { agentLabel } from "../../shared/agentHarnesses";
 import type { ShownAnalysis, TriageView } from "../../shared/triage";
-import { SkeletonBar, SpinnerIcon } from "../Spinner";
+import { PRESET_WRITE_KEY } from "../api";
+import { SpinnerIcon } from "../Spinner";
 import { ErrorWithRetry } from "../ui";
 import { AnalysisLine } from "./AnalysisLine";
 import { AnalysisSkeleton } from "./AnalysisSkeleton";
@@ -15,6 +17,7 @@ import { type Problem, RunProblem } from "./RunProblem";
 import { SUGGESTION } from "./Suggestion";
 import { Summary } from "./Summary";
 import { suggestionsOf } from "./suggestions";
+import { TriageLoading } from "./TriageLoading";
 import { TriageUndoToast } from "./UndoToast";
 import { useRefetchOnRead } from "./useRefetchOnRead";
 import { useSourceFacts } from "./useSourceFacts";
@@ -32,20 +35,9 @@ export function Analysis(): ReactNode {
 	const { query, view, triage } = useTriage();
 	const run = useTriageRun(query);
 	useRefetchOnRead(query);
+	const applying = useIsMutating({ mutationKey: PRESET_WRITE_KEY }) > 0;
 	if (view?.landing === "details") return <NoTriage />;
-	if (query.isPending) {
-		return (
-			<Panel busy>
-				<p className="sr-only">Loading the triage</p>
-				<div className="flex h-8 w-full items-center justify-center">
-					<SkeletonBar className="w-56" />
-				</div>
-				<div className="flex h-12 w-full items-center justify-center">
-					<SkeletonBar className="w-28" />
-				</div>
-			</Panel>
-		);
-	}
+	if (query.isPending) return <TriageLoading />;
 	const retry = query.error && (
 		<ErrorWithRetry
 			error={query.error}
@@ -93,6 +85,8 @@ export function Analysis(): ReactNode {
 					</p>
 					{run.ask && <AskAgent ask={run.ask} />}
 				</Panel>
+			) : applying ? (
+				<TriageLoading />
 			) : (
 				<NotTriaged run={run} />
 			)}

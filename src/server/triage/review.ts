@@ -25,7 +25,6 @@ import { oneError } from "../oneError.js";
 import { type CrbEvent, newEvent, type TriageEvent } from "../review/events.js";
 import {
 	checkOn,
-	type Draft,
 	draftOf,
 	limitRefusal,
 	type SetTriageInput,
@@ -41,10 +40,9 @@ import {
 import { foldTriage, type HandEdit, type TriageFold } from "./fold.js";
 import { type RunFacts, runState } from "./runState.js";
 import {
-	checkSources,
 	type HeadCheck,
-	onceEach,
 	type SourceContext,
+	sourceRefusals,
 } from "./sources.js";
 import type { TriageStore } from "./store.js";
 
@@ -100,6 +98,8 @@ export interface TriageSource {
 	question: (message: string) => Promise<AgentThread | null>;
 	/** How much the head changes, as Files changed counts it. */
 	size: () => PrSize;
+	/** The triage changed: an analysis, an edit, a decision or a path was stored here. */
+	changed?: () => void;
 }
 
 /** What the agent is given to triage from (the `triage` tool). */
@@ -253,7 +253,10 @@ export class ReviewTriage {
 		const refused = limit
 			? // Before any source is looked up: how many there are is a limit too.
 				[limitRefusal(limit)]
-			: await this.#sourceRefusals(draft);
+			: await sourceRefusals(
+					draft.analysis,
+					this.source.sources(draft.analysis),
+				);
 		const unsourced = sourcedItems(draft.analysis).flatMap((s) =>
 			s.evidence && s.sources.length === 0 ? [s.item] : [],
 		);
@@ -282,21 +285,8 @@ export class ReviewTriage {
 		if (input.dryRun) build(await this.source.store.events());
 		else await this.source.store.append(build);
 		if (!check) throw new Error("The analysis was never checked");
+		if (check.stored) this.source.changed?.();
 		return check;
-	}
-
-	async #sourceRefusals({ analysis }: Draft): Promise<TriageCheck["refused"]> {
-		const { head, base } = analysis;
-		const ctx = onceEach(this.source.sources({ head, base }));
-		const refused = await Promise.all(
-			sourcedItems(analysis).map(async ({ item, sources }) => {
-				const whys = await Promise.all(checkSources(sources, ctx));
-				return whys.flatMap((why, i) =>
-					why ? [{ item, why: `source ${i + 1}: ${why}` }] : [],
-				);
-			}),
-		);
-		return refused.flat();
 	}
 
 	/** Saves an edit of the reviewer's; answers the triage with it. */
@@ -351,17 +341,21 @@ export class ReviewTriage {
 	}
 
 	/** One event on the head its caller saw, or nothing where `build` gives none. */
-	#write(
+	async #write(
 		summary: string,
 		head: string,
 		build: (on: EditContext) => TriageEvent | null,
 	): Promise<void> {
-		const { store, slug } = this.source;
-		return store.append((events) => {
+		const { store, slug, changed } = this.source;
+		let wrote: TriageEvent["type"] | undefined;
+		await store.append((events) => {
 			this.#checkHead(head);
 			const event = build({ slug, events, at: this.#at() });
+			wrote = event?.type;
 			return event && { summary, events: [event] };
 		});
+		// Asking alone changes nothing of it.
+		if (wrote && wrote !== "triage-requested") changed?.();
 	}
 
 	/** The review's commits now, together: taken with no await between. */

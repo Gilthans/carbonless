@@ -1,5 +1,6 @@
 /*
- * PR presets (CAR-334): the marks a preset couldn't apply, for the banner.
+ * PR presets (CAR-334): the marks, and the patch sets' triages (CAR-604),
+ * a preset couldn't apply, for the banner.
  * Not in git (the tags say what applied; this says what didn't): one small
  * JSON file per review under the state directory
  * (`$XDG_STATE_HOME/carbonless/preset/<review-id>.json`, reviewer → list),
@@ -15,6 +16,14 @@ import { checkReviewId } from "../review/reviews.js";
 
 /** At most this many dropped marks are kept per reviewer. */
 export const NOTE_MAX = 200;
+
+/** The first NOTE_MAX of `dropped`, never a triage left out for a mark. */
+function kept(dropped: readonly DroppedMark[]): DroppedMark[] {
+	if (dropped.length <= NOTE_MAX) return [...dropped];
+	const triages = dropped.filter((d) => d.triage);
+	const marks = dropped.filter((d) => !d.triage);
+	return [...triages, ...marks].slice(0, NOTE_MAX);
+}
 
 export const presetNoteDir = (): string => join(stateDir(), "preset");
 
@@ -53,6 +62,7 @@ export async function readPresetNote(
 		const why = str(r.why, 500);
 		if (!Number.isSafeInteger(r.patchset) || why === null) continue;
 		dropped.push({
+			...(r.triage === true ? { triage: true as const } : {}),
 			patchset: r.patchset as number,
 			file: str(r.file, 1000),
 			line: str(r.line, 1000),
@@ -77,7 +87,7 @@ export async function writePresetNote(
 	const path = notePath(reviewId);
 	const all = await readAll(reviewId);
 	all[slug] = {
-		dropped: note.dropped.slice(0, NOTE_MAX),
+		dropped: kept(note.dropped),
 		...(note.failedAt !== undefined ? { failedAt: note.failedAt } : {}),
 	};
 	await writeFileAtomic(path, `${JSON.stringify(all)}\n`);

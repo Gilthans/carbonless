@@ -6,10 +6,11 @@
  * compared, or, a path, read inside the head's tree by the session.
  */
 import { cleanDefinition, quoted } from "../../shared/text.js";
-import type { Source } from "../../shared/triage.js";
+import type { Analysis, Source } from "../../shared/triage.js";
 import { sourceProblem } from "../../shared/triageLimits.js";
 import type { FileSummary, PrOverview } from "../../shared/types.js";
 import { oneError } from "../oneError.js";
+import { sourcedItems, type TriageCheck } from "./check.js";
 import { shownCheck, shownText } from "./shown.js";
 
 /** A CI check of the head: its name and state, as the page has them. */
@@ -85,6 +86,23 @@ export const checkSources = (
 			return `couldn't be checked, try again: ${oneError(error)}`;
 		}
 	});
+
+/** The sources of `analysis` that don't resolve in `ctx`, each by its item, with why. */
+export async function sourceRefusals(
+	analysis: Analysis,
+	ctx: SourceContext,
+): Promise<TriageCheck["refused"]> {
+	const once = onceEach(ctx);
+	const refused = await Promise.all(
+		sourcedItems(analysis).map(async ({ item, sources }) => {
+			const whys = await Promise.all(checkSources(sources, once));
+			return whys.flatMap((why, i) =>
+				why ? [{ item, why: `source ${i + 1}: ${why}` }] : [],
+			);
+		}),
+	);
+	return refused.flat();
+}
 
 async function problemOf(
 	source: Source,

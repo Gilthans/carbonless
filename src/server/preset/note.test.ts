@@ -35,6 +35,24 @@ describe("preset notes", () => {
 		expect(await readPresetNote(ID, "bob")).toEqual({ dropped: [] });
 	});
 
+	it("keeps a dropped triage as one, however many marks dropped", async () => {
+		const triage: DroppedMark = {
+			triage: true,
+			patchset: 2,
+			file: null,
+			line: null,
+			why: "value 1: source 1: no check",
+		};
+		await writePresetNote(ID, "dan", { dropped: [d(1), triage] });
+		expect((await readPresetNote(ID, "dan"))?.dropped).toEqual([d(1), triage]);
+		await writePresetNote(ID, "dan", {
+			dropped: [...Array.from({ length: 250 }, (_, i) => d(i)), triage],
+		});
+		const kept = (await readPresetNote(ID, "dan"))?.dropped;
+		expect(kept).toHaveLength(NOTE_MAX);
+		expect(kept).toContainEqual(triage);
+	});
+
 	it("keeps at most 200", async () => {
 		await writePresetNote(ID, "dan", {
 			dropped: Array.from({ length: 250 }, (_, i) => d(i)),

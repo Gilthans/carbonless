@@ -36,6 +36,7 @@ import {
 	checkPreset,
 	presetFile,
 	presetMarker,
+	uncheckedSources,
 	withMarker,
 } from "./gallery/preset.js";
 
@@ -273,7 +274,7 @@ async function main() {
 			const s = shas[p.patchset - 1] as { base: string; head: string };
 			const how = p.rewrite ? "force-push" : "push";
 			log(
-				`PS${p.patchset}: ${how} ${s.head.slice(0, 7)}${p.baseMoved ? `, base moves to ${s.base.slice(0, 7)}` : ""}; ${p.marks.length} mark(s)`,
+				`PS${p.patchset}: ${how} ${s.head.slice(0, 7)}${p.baseMoved ? `, base moves to ${s.base.slice(0, 7)}` : ""}; ${p.marks.length} mark(s)${p.triage ? ", a triage" : ""}`,
 			);
 		}
 		log(
@@ -282,18 +283,31 @@ async function main() {
 		log(`marker: ${presetMarker(def)}`);
 		// The bytes crb will read, checked as crb checks them (limits too).
 		const content = JSON.stringify(file, null, "\t");
-		const parsed = parsePresetFile(new TextEncoder().encode(content));
+		const parsed = await parsePresetFile(new TextEncoder().encode(content));
 		if ("error" in parsed) {
 			throw new Error(`crb would refuse the preset: ${parsed.error}`);
 		}
-		// Every mark must apply to the commits as built: a published case
-		// applies whole. A dry run checks it too (it writes nothing remote).
-		log("checking the preset's marks");
-		const dropped = await checkPreset(clone.gitDir, parsed.preset, "main");
+		// Every mark and triage must apply to the commits as built: a published
+		// case applies whole. A dry run checks it too (it writes nothing remote).
+		log("checking the preset's marks and triages");
+		const dropped = await checkPreset(
+			clone.gitDir,
+			parsed.preset,
+			"main",
+			body,
+		);
 		if (dropped.length > 0) {
-			throw new Error(
-				`${dropped.length} mark(s) wouldn't apply:\n  ${dropped.map((d) => `PS${d.patchset} ${d.file ?? ""}: ${d.line ?? ""} (${d.why})`).join("\n  ")}`,
+			const lines = dropped.map((d) =>
+				d.triage
+					? `PS${d.patchset} triage (${d.why})`
+					: `PS${d.patchset} ${d.file ?? ""}: ${d.line ?? ""} (${d.why})`,
 			);
+			throw new Error(
+				`${dropped.length} mark(s) or triage(s) wouldn't apply:\n  ${lines.join("\n  ")}`,
+			);
+		}
+		for (const source of uncheckedSources(parsed.preset)) {
+			log(`not checked before the PR is there: ${source}`);
 		}
 		if (values["dry-run"]) return;
 		const presetCommit = clone.presetCommit(content, [

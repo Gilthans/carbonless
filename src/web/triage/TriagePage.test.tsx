@@ -34,6 +34,7 @@ import {
 } from "../../shared/triage";
 import type {
 	FileSummary,
+	PresetInfo,
 	PrOverview,
 	ReviewThread,
 	ReviewView,
@@ -450,6 +451,57 @@ describe("Not yet triaged", () => {
 			empty: [heading, button],
 			release: () => triage.release(NEW),
 			result: heading,
+		});
+	});
+
+	it("a preset applied by Try again: the skeleton from the press until its triage is in, never not yet triaged", async () => {
+		const preset: PresetInfo = {
+			name: "case",
+			state: "error",
+			commit: null,
+			appliedAt: null,
+			patchsets: null,
+			changed: false,
+			updated: null,
+			dropped: [],
+			error: "fetch failed",
+			otherReviewers: false,
+			actions: true,
+			replacedBy: null,
+		};
+		const retried = heldJson();
+		const triage = heldJson();
+		const reads: Answer[] = [Response.json(NEW), triage.response];
+		open({
+			"/api/session": () => Response.json({ ...info, preset }),
+			"/api/preset/retry": () => retried.response,
+			"/api/triage": () => reads.shift() ?? Response.json(NEW),
+		});
+		await waitFor(() => expect(heading()).toBeInTheDocument());
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Try again" }),
+		);
+		const loading = () => screen.queryByText("Loading the triage");
+		await waitFor(() => expect(loading()).toBeInTheDocument());
+		expect(heading()).toBeNull();
+		retried.release({
+			...info,
+			preset: { ...preset, state: "applied", error: null, updated: false },
+		});
+		// Applied, and the triage it brought still being read.
+		await waitFor(() => expect(reads).toHaveLength(0));
+		await expectLoadingThen({
+			loading,
+			empty: [heading, button],
+			release: () =>
+				triage.release(
+					triageView({
+						analysis: shownAnalysis("a".repeat(40), {
+							summary: byAgent("The preset's own"),
+						}),
+					}),
+				),
+			result: () => screen.queryByText("The preset's own"),
 		});
 	});
 

@@ -35,30 +35,30 @@ const broken = (f: (p: Loose) => void) => {
 };
 
 describe("parsePresetFile", () => {
-	it("reads a valid file", () => {
-		expect(parsePresetFile(enc(valid))).toEqual({ preset: valid });
+	it("reads a valid file", async () => {
+		expect(await parsePresetFile(enc(valid))).toEqual({ preset: valid });
 	});
 
-	it("refuses over 64 KiB before parsing (fails without the size check: JSON error)", () => {
-		expect(parsePresetFile(new Uint8Array(65_537))).toEqual({
+	it("refuses over 256 KiB before parsing (fails without the size check: JSON error)", async () => {
+		expect(await parsePresetFile(new Uint8Array(257 * 1024))).toEqual({
 			error: "too large",
 		});
 	});
 
-	it("refuses 21 patch sets", () => {
+	it("refuses 21 patch sets", async () => {
 		const many = Array.from({ length: 21 }, (_, i) => ({
 			head: i.toString(16).padStart(40, "0"),
 			base: B,
 			marks: [],
 		}));
-		expect(parsePresetFile(enc({ v: 1, patchsets: many }))).toEqual({
+		expect(await parsePresetFile(enc({ v: 1, patchsets: many }))).toEqual({
 			error: "too many patch sets (21 > 20)",
 		});
 	});
 
-	it("refuses 501 marks on one patch set", () => {
+	it("refuses 501 marks on one patch set", async () => {
 		expect(
-			broken((p) => {
+			await broken((p) => {
 				p.patchsets[0].marks = Array.from({ length: 501 }, () => ({
 					do: "review-remaining",
 				}));
@@ -66,15 +66,15 @@ describe("parsePresetFile", () => {
 		).toEqual({ error: "patch set 1: too many marks (501 > 500)" });
 	});
 
-	it("refuses an unknown v", () => {
-		expect(broken((p) => (p.v = 2))).toEqual({ error: "unknown format" });
+	it("refuses an unknown v", async () => {
+		expect(await broken((p) => (p.v = 2))).toEqual({ error: "unknown format" });
 	});
 
-	it("refuses junk", () => {
-		expect(parsePresetFile(new TextEncoder().encode("{nope"))).toEqual({
+	it("refuses junk", async () => {
+		expect(await parsePresetFile(new TextEncoder().encode("{nope"))).toEqual({
 			error: "not JSON",
 		});
-		expect(parsePresetFile(new Uint8Array([0xff, 0xfe]))).toEqual({
+		expect(await parsePresetFile(new Uint8Array([0xff, 0xfe]))).toEqual({
 			error: "not JSON",
 		});
 	});
@@ -85,67 +85,75 @@ describe("parsePresetFile", () => {
 		"a".repeat(39),
 		"A".repeat(40),
 		"--upload-pack=x",
-	])("refuses a non-OID head or base: %s", (oid) => {
-		expect(broken((p) => (p.patchsets[0].head = oid))).toEqual({
+	])("refuses a non-OID head or base: %s", async (oid) => {
+		expect(await broken((p) => (p.patchsets[0].head = oid))).toEqual({
 			error: "patch set 1: head is not a commit id",
 		});
-		expect(broken((p) => (p.patchsets[1].base = oid))).toEqual({
+		expect(await broken((p) => (p.patchsets[1].base = oid))).toEqual({
 			error: "patch set 2: base is not a commit id",
 		});
 	});
 
 	it.each([0, 2, 3, 1.5, -1, "1"])(
 		"refuses a since that isn't an earlier patch set: %s on PS2",
-		(since) => {
-			expect(broken((p) => (p.patchsets[1].marks[0].since = since))).toEqual({
+		async (since) => {
+			expect(
+				await broken((p) => (p.patchsets[1].marks[0].since = since)),
+			).toEqual({
 				error: "patch set 2 mark 1: since must be an earlier patch set",
 			});
 		},
 	);
 
-	it("refuses a since on PS1", () => {
-		expect(broken((p) => (p.patchsets[0].marks[0].since = 1))).toEqual({
+	it("refuses a since on PS1", async () => {
+		expect(await broken((p) => (p.patchsets[0].marks[0].since = 1))).toEqual({
 			error: "patch set 1 mark 1: since must be an earlier patch set",
 		});
 	});
 
-	it("refuses two patch sets of one snapshot (ensurePatchset would merge them)", () => {
-		expect(broken((p) => (p.patchsets[1].head = A))).toEqual({
+	it("refuses two patch sets of one snapshot (ensurePatchset would merge them)", async () => {
+		expect(await broken((p) => (p.patchsets[1].head = A))).toEqual({
 			error: "patch set 2 repeats patch set 1",
 		});
 	});
 
-	it("refuses a cross-off reason over 500 characters", () => {
+	it("refuses a cross-off reason over 500 characters", async () => {
 		expect(
-			broken((p) => (p.patchsets[0].marks[1].reason = "r".repeat(501))),
+			await broken((p) => (p.patchsets[0].marks[1].reason = "r".repeat(501))),
 		).toEqual({ error: "patch set 1 mark 2: reason over 500 characters" });
 	});
 
-	it("refuses a mark #296's markProblems refuses", () => {
+	it("refuses a mark #296's markProblems refuses", async () => {
 		expect(
-			broken((p) => (p.patchsets[0].marks[0] = { do: "tick", file: "a" })),
+			await broken(
+				(p) => (p.patchsets[0].marks[0] = { do: "tick", file: "a" }),
+			),
 		).toEqual({ error: "patch set 1 mark 1: tick needs lines (their text)" });
-		expect(broken((p) => (p.patchsets[0].marks[0] = { do: "erase" }))).toEqual({
+		expect(
+			await broken((p) => (p.patchsets[0].marks[0] = { do: "erase" })),
+		).toEqual({
 			error: 'patch set 1 mark 1: unknown mark "erase"',
 		});
 	});
 
-	it("refuses a mark path with a control character", () => {
-		expect(broken((p) => (p.patchsets[0].marks[0].file = "a\u0000b"))).toEqual({
+	it("refuses a mark path with a control character", async () => {
+		expect(
+			await broken((p) => (p.patchsets[0].marks[0].file = "a\u0000b")),
+		).toEqual({
 			error: "patch set 1 mark 1: file must not have control characters",
 		});
 	});
 
-	it("refuses an unknown key on a mark: a typo never becomes a full-diff mark", () => {
+	it("refuses an unknown key on a mark: a typo never becomes a full-diff mark", async () => {
 		expect(
-			broken(
+			await broken(
 				(p) =>
 					(p.patchsets[1].marks[0] = { ...p.patchsets[1].marks[0], snice: 1 }),
 			),
 		).toEqual({ error: 'patch set 2 mark 1: unknown key "snice"' });
 	});
 
-	it("lists every commit once", () => {
+	it("lists every commit once", async () => {
 		expect(presetOids(valid)).toEqual([A, B, C]);
 	});
 });

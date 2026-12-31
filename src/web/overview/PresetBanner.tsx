@@ -9,10 +9,12 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { GALLERY_TEXT } from "../../shared/preset/marker";
 import type { PresetInfo } from "../../shared/types";
 import {
+	PRESET_WRITE_KEY,
 	postPresetReset,
 	postPresetRetry,
 	presetQuery,
 	sessionQuery,
+	triageQuery,
 } from "../api";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { usePageActive } from "../pageActive";
@@ -37,7 +39,18 @@ const presetResettable = (p: PresetInfo): boolean =>
 	(p.state === "applied" &&
 		(p.changed ||
 			p.updated === true ||
+			// GitHub may not have answered for its sources: a Reset asks again.
+			p.dropped.some((d) => d.triage) ||
 			(p.patchsets !== null && p.patchsets.applied < p.patchsets.of)));
+
+/** "2 marks and 1 triage didn't apply". */
+function droppedText(dropped: PresetInfo["dropped"]): string {
+	const triages = dropped.filter((d) => d.triage).length;
+	const marks = dropped.length - triages;
+	const of = (n: number, one: string) =>
+		n === 0 ? [] : [`${n} ${one}${n === 1 ? "" : "s"}`];
+	return `${[...of(marks, "mark"), ...of(triages, "triage")].join(" and ")} didn't apply`;
+}
 
 /** Whether the banner shows a warning (the stamp by the graph turns warn too). */
 export const presetWarns = (p: PresetInfo): boolean =>
@@ -151,24 +164,32 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 	const [asking, setAsking] = useState(false);
 	const resetButton = useRef<HTMLButtonElement>(null);
 	const reset = useMutation({
+		mutationKey: PRESET_WRITE_KEY,
 		mutationFn: postPresetReset,
 		onSuccess: ({ id }) => {
-			// A new review: the page loads it afresh.
+			// A new review: the page loads it afresh. Applying until it goes.
 			window.location.assign(resetLanding(id));
+			return new Promise<void>(() => {});
 		},
 	});
 	const retry = useMutation({
+		mutationKey: PRESET_WRITE_KEY,
 		mutationFn: postPresetRetry,
 		onSuccess: (info) => {
 			client.setQueryData(sessionQuery.queryKey, info);
 			client.setQueryData(presetQuery.queryKey, info.preset ?? null);
 			void client.invalidateQueries();
+			// Applying until its triage is in: never "not yet triaged" before it.
+			return client.invalidateQueries(
+				{ queryKey: triageQuery.queryKey, exact: true },
+				{ cancelRefetch: false },
+			);
 		},
 	});
 	if (session.isPending || !session.data?.preset) return null;
 	const p: PresetInfo =
 		(fresh.data === undefined ? null : fresh.data) ?? session.data.preset;
-	const busy = reset.isPending || reset.isSuccess || retry.isPending;
+	const busy = reset.isPending || retry.isPending;
 	const error = p.state === "error";
 	const failure = (reset.error ?? retry.error) as Error | null;
 	const frame = error
@@ -278,6 +299,7 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 										{p.dropped.map((d) => (
 											<li key={`${d.patchset} ${d.file} ${d.line} ${d.why}`}>
 												PS{d.patchset}
+												{d.triage ? " triage" : ""}
 												{d.file ? ` ${d.file}` : ""}
 												{d.line ? `: ${d.line}` : ""} ({d.why})
 											</li>
@@ -285,9 +307,7 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 									</ul>
 								}
 							>
-								{dropped === 1
-									? "1 mark didn't apply"
-									: `${dropped} marks didn't apply`}
+								{droppedText(p.dropped)}
 							</Chip>
 						)}
 						{partial && (
@@ -342,8 +362,8 @@ export function PresetBanner(props: { className?: string } = {}): ReactNode {
 					note={
 						<>
 							<p>
-								Your marks and patch sets go back to the preset's. GitHub
-								comments and verdicts stay.
+								Your marks, patch sets and triage go back to the preset's.
+								GitHub comments and verdicts stay.
 							</p>
 							{p.otherReviewers && <p>Other reviewers here start over too.</p>}
 						</>

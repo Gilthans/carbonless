@@ -2186,12 +2186,16 @@ export async function buildApp(
 			});
 			// The tab alone, from the ref: the review's head doesn't change it, so
 			// a reopening review's address goes on at once, whatever its triage
-			// waits for.
+			// waits for, unless the open may bring a preset's triage.
 			review.get("/triage/landing", REOPEN_READ, async (request) => {
 				const opening = reopenings.get(request);
-				const landing = opening
-					? await opening.reads.landing()
-					: await sessionOf(request).triage?.landing();
+				const known = await opening?.reads.landing();
+				const landing =
+					known ??
+					(await (opening
+						? await opening.session
+						: sessionOf(request)
+					).triage?.landing());
 				return { landing: landing ?? NO_TRIAGE.landing };
 			});
 			// The reviewer's edits and decisions: each answers the new triage.

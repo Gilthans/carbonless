@@ -2,6 +2,9 @@ import type { Page } from "@playwright/test";
 import { defineCase, text } from "../scripts/gallery/case";
 import { presetFile, presetMarker } from "../scripts/gallery/preset";
 import { GALLERY_TEXT } from "../src/shared/preset/marker";
+import type { PresetTriage } from "../src/shared/preset/triage";
+import type { Source } from "../src/shared/triage";
+import { dimension } from "../test/triage";
 import {
 	chooseUnit,
 	fileAction,
@@ -18,6 +21,14 @@ import {
 	reviewedSummary,
 	writePresetBranch,
 } from "./preset-case";
+import {
+	details,
+	notTriaged,
+	overviewPage,
+	score,
+	summary,
+	tile,
+} from "./triage-ui";
 
 /*
  * PR presets (CAR-334): a PR whose body names a preset opens, for a
@@ -386,4 +397,153 @@ test("the preset gives what a reviewer walking the case by hand gets", async ({
 			GIT_WAIT,
 		);
 	}
+});
+
+/** `probe`'s first two patch sets, each opening with a triage; PS1's holds the reviewer's score. */
+const triaged = (sources: Source[] = []) => {
+	const triage = (n: number, extra: Partial<PresetTriage> = {}) => ({
+		agent: "claude",
+		analysis: {
+			summary: `Adds a line, as push ${n} has it.`,
+			dimensions: [
+				dimension("blast-radius", 4, {
+					name: "Blast radius",
+					headline: "Nobody reads this file yet",
+				}),
+			],
+			value: [
+				{
+					id: "kept",
+					title: "Nothing else changes",
+					details: "",
+					sources: [{ description: "two appends" }, ...sources],
+				},
+			],
+			safety: [],
+			asks: [],
+			recommendation: { path: "quick" as const, reason: "It is small" },
+			...(n === 1
+				? {}
+				: {
+						suggestions: [
+							{
+								target: { kind: "dimension" as const, id: "blast-radius" },
+								field: "score" as const,
+								why: "It has a reader now",
+							},
+						],
+					}),
+		},
+		...extra,
+	});
+	return defineCase({
+		...probe,
+		name: "triaged",
+		title: "triaged: two appends",
+		patchsets: probe.patchsets.slice(0, 2).map((ps, i) => ({
+			...ps,
+			triage: triage(
+				i + 1,
+				i === 0
+					? {
+							edits: [
+								{
+									target: { kind: "dimension", id: "blast-radius" },
+									field: "score",
+									value: 2,
+								},
+							],
+						}
+					: {},
+			),
+		})),
+	});
+};
+const presetBanner = (page: Page) =>
+	page.locator('[data-testid="preset-banner"]:visible');
+
+test("a preset's triage opens with the review, an edit offers Reset, and Reset brings it back (CAR-604)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(triaged(), { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(s.url);
+	await expect(summary(page)).toContainText("as push 2 has it", GIT_WAIT);
+	const banner = presetBanner(page);
+	await expect(banner).toContainText(GALLERY_TEXT);
+	await expect(banner).not.toContainText("didn't apply");
+	const reset = banner.getByRole("button", { name: "Reset to preset" });
+	await expect(reset).toHaveCount(0);
+	// The first push's score, the reviewer's, stands over the second analysis.
+	await tile(page, "Blast radius").click();
+	await expect(score(page, "Blast radius", 2)).toBeChecked();
+	await expect(details(page, "Blast radius")).toContainText(
+		"It has a reader now",
+	);
+	await details(page, "Blast radius").getByText("5", { exact: true }).click();
+	await expect(score(page, "Blast radius", 5)).toBeChecked();
+	// With no reload: the review now differs from its preset.
+	await expect(banner).toContainText("· changed");
+	const before = page.url();
+	await reset.click();
+	const confirm = page.getByTestId("preset-reset-confirm");
+	await expect(confirm).toContainText("triage");
+	await confirm.getByRole("button", { name: "Reset" }).click();
+	await expect(page).not.toHaveURL(before, GIT_WAIT);
+	await expect(summary(page)).toContainText("as push 2 has it", GIT_WAIT);
+	await expect(banner).not.toContainText("changed");
+	await tile(page, "Blast radius").click();
+	await expect(score(page, "Blast radius", 2)).toBeChecked();
+});
+
+test("while a preset's triage is applied: the loading state, never not yet triaged (CAR-604)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(triaged(), { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	await holdPreset(sharedCrb, true);
+	const opened = startCrb();
+	const served = await sharedCrb.start();
+	await page.goto(new URL(`/pr/${p.ownerRepo}/${p.number}`, served.url).href);
+	await expectLoadingThen({
+		loading: page.getByText("Applying preset"),
+		empty: [notTriaged(page), overviewPage(page)],
+		release: () => holdPreset(sharedCrb, false),
+		result: summary(page),
+		timeout: 30_000,
+	});
+	await expect(notTriaged(page)).toHaveCount(0);
+	await opened;
+});
+
+test("a triage whose source isn't there is named on the banner, and only it is lost (CAR-604)", async ({
+	page,
+	pr,
+	startCrb,
+	sharedCrb,
+}) => {
+	const { p } = await buildPresetCase(triaged([{ file: "gone.txt" }]), { pr });
+	await allowPresets(sharedCrb, [p.ownerRepo]);
+	const s = await startCrb();
+	await page.goto(s.url);
+	const chip = presetBanner(page).getByTestId("preset-dropped");
+	await expect(chip).toContainText("2 triages didn't apply", GIT_WAIT);
+	await expect(notTriaged(page)).toBeVisible();
+	await chip.click();
+	await expect(page.getByRole("tooltip")).toContainText(
+		'PS1 triage (value 1: source 2: no file "gone.txt" in the diff or at the head)',
+	);
+	// A Reset looks its sources up again.
+	await expect(
+		presetBanner(page).getByRole("button", { name: "Reset to preset" }),
+	).toBeVisible();
+	await openFiles(page, s.url, "Lines");
+	await expect(dot(page, "ps2")).toBeVisible(GIT_WAIT);
 });

@@ -499,14 +499,18 @@ a reader drops what breaks them:
   one branch of the PR's repo (`crb-preset/<case>`: one commit holding
   `crb-preset.json`, its parents every commit the file names), fetched by
   `ls-remote` and its tip's OID only when about to apply, never into a ref.
-  The marks it couldn't apply are a local note like the last-seen head
+  A patch set's triage (CAR-604) follows its marks, in the reviewer's
+  `triage` ref ("A preset's triage"). The marks and triages it couldn't
+  apply are a local note like the last-seen head
   (`$XDG_STATE_HOME/carbonless/preset/<review-id>.json`, pruned with the
   seen notes).
 - **Reset to preset** starts a new review of the PR: its `meta` (above), the
   old review's `agent/threads` and `glossary` refs copied as new refs to the
-  same commits (nothing rewritten), the preset applied, the last-seen note
-  copied, then the PR's lookup ref moved from the old review's blob to the
-  new one's with compare-and-swap. A reset that loses the move to another
+  same commits (nothing rewritten), the preset applied (its triage with it:
+  the old review's `triage` ref is never copied, so a preset without one
+  leaves the new review without any), the last-seen note copied, then the
+  PR's lookup ref moved from the old review's blob to the new one's with
+  compare-and-swap. A reset that loses the move to another
   deletes its own refs and answers the winner. The old review's refs stay
   as they were (openable read-only with the hidden `crb <pr> --review
   <id>`). Once sync exists, the lookup's move is a non-fast-forward update
@@ -2130,7 +2134,10 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   `GET /triage/landing` (the tab it opens on) always answers from the ref
   alone, without waiting for the open; `GET /triage` does only while nothing
   was analyzed, asked for or sent back, and else waits for the open, as only
-  the review's head says whether an analysis is of an older push.
+  the review's head says whether an analysis is of an older push. Both wait
+  for it where the open may still write a preset's triage (`presetMayApply`:
+  an allowed repo, and no patch set yet or a preset being applied): what the
+  ref says is about to change.
 - **The folds never meet.** The progress, chapters and glossary folds drop
   every triage event before they compare ids, and the triage fold drops
   every other event the same way. So an event forged into the wrong ref
@@ -2258,6 +2265,18 @@ on read, except the byte cap, which is the writer's alone):
   nothing. A suggestion is accepted only from the analysis shown: accepting
   gives the field back to the agent, whose value is the newest one's.
 - **A deleted file** is a source without lines; its lines aren't at the head.
+- **A preset's triage** (`src/server/preset/triage.ts`; owner, 2026-12-21).
+  A patch set of `crb-preset.json` may hold one: the analysis, the
+  reviewer's edits and the path. Applying it writes, once that patch set is
+  started and marked, one commit: a `triage-set` by `ai` with
+  `agent.version: "preset"`, its `triage-edit`s and its `triage-path` (no
+  `post`) by `human`, each with `details.preset`. The checks are the ones
+  above, but for a previous ask, which is one of an earlier patch set's
+  asks (a preset posts nothing). The evidence and asks go by names in the
+  file; crb mints an id a name, the same on every patch set. What fails a
+  check, a source GitHub didn't answer for included, drops that patch set's
+  triage whole, and with it any later one that names its items. A `triage`
+  ref that holds the reviewer's own events is never added to.
 
 **Fold** (`foldTriage`, `src/server/triage/fold.ts`). Events apply by `(ts,
 id)`, then by their JSON text where two different events share both, and the

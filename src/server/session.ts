@@ -163,13 +163,11 @@ import { redact } from "./errorLog.js";
 import { CommitGoneError, WriteRefusedError } from "./errors.js";
 import {
 	commitOnGithub,
-	fetchCommitChecks,
 	fetchHeadAsOf,
 	fetchMergeBase,
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
-	fetchPrTexts,
 	fetchRuleReads,
 	fetchVerdict,
 	fetchVerdictAsOf,
@@ -193,6 +191,7 @@ import {
 	presetApplies,
 	presetFacts,
 } from "./preset/open.js";
+import { presetSources } from "./preset/sources.js";
 import { presetTag } from "./preset/status.js";
 import { readStack } from "./stack.js";
 
@@ -216,7 +215,6 @@ import {
 	startThread,
 } from "./newThreads.js";
 import { oneError } from "./oneError.js";
-import { mapCheck } from "./overview.js";
 import {
 	type EarlyRead,
 	OverviewRead,
@@ -301,6 +299,7 @@ import { treePath } from "./treePath.js";
 import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
 import { ReviewTriage } from "./triage/review.js";
 import type { RunFacts } from "./triage/runState.js";
+import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
 import { TriageStore } from "./triage/store.js";
 import {
@@ -561,18 +560,15 @@ const COMMIT_TOLD_MS = 30_000;
 /** The artifacts view's snapshots kept for the Files routes (Session.#artifactSnapshots). */
 const ARTIFACT_SNAPSHOTS_KEPT = 8;
 
+/** The PR a preset is applied to, as its triage's sources are looked up in it. */
+const presetOf = ({ owner, repo, number, url, headOid }: PrMeta) => ({
+	ref: { owner, repo, number },
+	url,
+	head: headOid,
+});
+
 /** How old a read of GitHub an analysis's sources may be checked against. */
 const SOURCE_READ_MS = 30_000;
-
-/** Lines of a file's bytes, a last one without its newline counted; null for a binary one (a NUL near its start, as git tells). */
-function linesOf(bytes: Buffer): number | null {
-	if (bytes.subarray(0, 8000).includes(0)) return null;
-	let lines = 0;
-	for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) {
-		lines++;
-	}
-	return bytes.length > 0 && bytes.at(-1) !== 10 ? lines + 1 : lines;
-}
 
 /** A session that writes no artifacts: as of a cutoff, or as someone else (HTTP 404 no-artifacts). */
 export class NoArtifactsError extends Error {
@@ -786,6 +782,7 @@ export class Session {
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
 						size: () => prSize(this.#snapshot.files),
+						changed: () => this.#presetChanged(),
 					})
 				: null;
 		this.#agent = this.writes() === "on" ? this.#makeAgent() : null;
@@ -834,46 +831,17 @@ export class Session {
 		base: string;
 	}): SourceContext {
 		const signal = this.#stop.signal;
-		// Only ever read inside the head's tree, by cat-file's stdin.
-		const blob = async (path: string) => {
-			const checked = treePath(path);
-			return checked === null
-				? null
-				: statBlob(this.repo, `${checkOid(head)}:${checked}`);
-		};
 		return {
+			...treeReads(this.repo, head, signal),
 			head,
 			base,
 			files: this.#snapshot.files,
 			artifacts: () => this.#artifactVersions(),
-			fileSize: async (path) => (await blob(path))?.size ?? null,
-			lineCount: async (path) => {
-				const at = await blob(path);
-				return at && linesOf(await readBlob(this.repo, at.oid, signal));
-			},
-			checks: async () => {
-				const nodes = await fetchCommitChecks(this.#ref(), head, { signal });
-				return nodes.flatMap((n) => mapCheck(n) ?? []);
-			},
+			checks: () => readChecks(this.#ref(), head, signal),
 			description: async () => (await this.overview(SOURCE_READ_MS)).body,
-			comments: async () => {
-				const [texts, { read, threads }] = await Promise.all([
-					fetchPrTexts(this.#ref(), { signal }),
-					this.#agentGithub(SOURCE_READ_MS),
-				]);
-				const found = await read.comments(threads.map((t) => t.id));
-				return [
-					...texts.map(({ id, body }) => ({ ids: [id], body })),
-					...found.threads.flatMap((t) =>
-						t.comments
-							.filter((c) => !c.pending)
-							// A thread's id names its opening comment.
-							.map((c, i) => ({
-								ids: i === 0 ? [c.id, t.threadId] : [c.id],
-								body: c.body,
-							})),
-					),
-				];
+			comments: () => {
+				const read = this.#agentGithub(SOURCE_READ_MS).then((g) => g.read);
+				return readComments(this.#ref(), read, signal);
 			},
 		};
 	}
@@ -1611,6 +1579,8 @@ export class Session {
 			reviewId,
 			viewer,
 			baseBranch: meta.baseBranch,
+			sources: () =>
+				presetSources({ ...presetOf(meta), repo, reviewId, viewer }),
 		};
 		let presetError: PresetInfo | null = null;
 		if (presetOn && meta.preset) {
@@ -1875,6 +1845,11 @@ export class Session {
 	/** The banner's facts (CAR-334); null without a preset. */
 	#preset: PresetInfo | null = null;
 
+	/** The review's marks, or its triage, now differ from the preset's. */
+	#presetChanged(): void {
+		if (this.#preset?.state === "applied") this.#preset.changed = true;
+	}
+
 	/**
 	 * Whether the preset branch moved on since the applied preset (one
 	 * `ls-remote`, never waited for): `updated` is null until it answers.
@@ -1928,14 +1903,25 @@ export class Session {
 		this.#preset = facts;
 	}
 
-	#presetContext() {
+	/** `reviewId`: the review a preset is applied to (a Reset's new one). */
+	#presetContext(reviewId = this.reviewId) {
+		const { repo, viewer } = this;
+		const signal = this.#stop.signal;
 		return {
-			repo: this.repo,
+			repo,
 			reviews: this.reviews,
-			reviewId: this.reviewId,
-			viewer: this.viewer,
+			reviewId,
+			viewer,
 			baseBranch: this.#meta.baseBranch,
-			signal: this.#stop.signal,
+			sources: () =>
+				presetSources({
+					...presetOf(this.#meta),
+					repo,
+					reviewId,
+					viewer,
+					signal,
+				}),
+			signal,
 		};
 	}
 
@@ -2001,10 +1987,7 @@ export class Session {
 				this.reviewId,
 				{ preset: presetTag(loaded.name, loaded.commit) },
 			);
-			const result = await applyPreset(
-				{ ...this.#presetContext(), reviewId: id },
-				loaded,
-			);
+			const result = await applyPreset(this.#presetContext(id), loaded);
 			// Nothing written: the new review goes, the lookup stays.
 			if (result.stopped === "failed" && result.applied === 0) {
 				await this.reviews.dropReview(id).catch(() => {});
@@ -5123,8 +5106,7 @@ export class Session {
 				changes,
 				start,
 			);
-			// The review's marks now differ from the preset's.
-			if (this.#preset?.state === "applied") this.#preset.changed = true;
+			this.#presetChanged();
 			return progress;
 		});
 	}

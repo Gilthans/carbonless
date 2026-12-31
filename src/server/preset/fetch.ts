@@ -76,7 +76,7 @@ export async function loadPreset(
 			return fail("no preset file");
 		}
 		if (bytes > PRESET_LIMITS.fileBytes) return fail("too large");
-		const parsed = parsePresetFile(
+		const parsed = await parsePresetFile(
 			await readBlob(repo, `${commit}:${PRESET_FILE}`, signal),
 		);
 		if ("error" in parsed) return fail(parsed.error);

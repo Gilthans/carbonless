@@ -10,6 +10,7 @@ import {
 	ApiError,
 	overviewQuery,
 	REVIEW_KEY,
+	rereadPreset,
 	sessionQuery,
 	snapshotKey,
 	triageQuery,
@@ -221,6 +222,7 @@ function useAgentSync(
 			queryKey: triageQuery.queryKey,
 			exact: true,
 		});
+		void rereadPreset(client);
 	}, [triageRev, triageRead, client]);
 	// What became of a run is read from the conversation and the agent, with
 	// no new revision of the ref: a turn taken up or ended, a message stored,

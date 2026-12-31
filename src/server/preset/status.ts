@@ -4,9 +4,10 @@
  * reviewer changed anything since (the banner's facts). Read from events,
  * not coverage: any untagged mark event counts as a change, even one that
  * restores the same state (a needless Reset is harmless; a missed change
- * isn't).
+ * isn't). The triage's events (CAR-604) count the same way: an analysis,
+ * an edit, a decision or a path of theirs, but not a request alone.
  */
-import type { CrbEvent } from "../review/events.js";
+import { type CrbEvent, isTriageEvent } from "../review/events.js";
 
 /** A preset's tag: `<case>@<preset commit, 7 hex>`. */
 export const presetTag = (name: string, commit: string) =>
@@ -34,7 +35,15 @@ const MARKS = new Set([
 	"lines-state",
 ]);
 
-const tagOf = (e: CrbEvent): string | null => {
+const TRIAGE_CHANGES = new Set([
+	"triage-set",
+	"triage-edit",
+	"triage-suggestion",
+	"triage-path",
+]);
+
+/** The preset an event was written from; null: none. */
+export const presetTagOf = (e: CrbEvent): string | null => {
 	const t = e.details?.preset;
 	return typeof t === "string" ? t : null;
 };
@@ -53,7 +62,7 @@ export function presetTags(
 		started: false,
 	};
 	for (const e of events) {
-		const tag = tagOf(e);
+		const tag = presetTagOf(e);
 		if (tag !== null && out.appliedAt === null) out.appliedAt = e.ts;
 		if (e.type === "patchset-started") {
 			out.started = true;
@@ -69,3 +78,16 @@ export function presetTags(
 	}
 	return out;
 }
+
+/** Whether `slug`'s triage `events` hold a change the preset didn't make. */
+export const triageChanged = (
+	events: readonly CrbEvent[],
+	slug: string,
+): boolean =>
+	events.some(
+		(e) =>
+			isTriageEvent(e) &&
+			TRIAGE_CHANGES.has(e.type) &&
+			presetTagOf(e) === null &&
+			e.actor === slug,
+	);

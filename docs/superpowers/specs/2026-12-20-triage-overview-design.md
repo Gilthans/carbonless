@@ -1011,8 +1011,11 @@ tools and the page's routes call it.
 - **A preset's triage** (the owner, 2026-12-21). A preset patch set may hold
   `triage`: `{agent, analysis, edits?, path?}`. `analysis` is `set_triage`'s
   input without `head` and `dryRun`, and `agent` is the name it shows.
-  `edits` are `triage-edit` payloads without `head`, and `path` is a path
-  with no post. Applying the preset writes them as that patch set's events
+  `edits` are `triage-edit` payloads without `head` and `analysis` (crb
+  knows both), and `path` is a path with no post. Evidence and asks go by
+  names the preset gives; applying mints their ids, a name the same item on
+  every patch set. A later patch set's triage that names an item of a
+  dropped one is dropped with it. Applying the preset writes them as that patch set's events
   once it starts: a `triage-set` by `ai` with `agent: {name, version:
   "preset"}`, then the edits and the path by `human`. Every event is tagged
   `details.preset`, as the preset's marks are. The sources are checked as

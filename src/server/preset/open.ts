@@ -13,11 +13,14 @@ import {
 import type { PresetInfo } from "../../shared/types.js";
 import { phase } from "../activity.js";
 import { readConfig } from "../config.js";
+import { RefStore } from "../review/refStore.js";
 import type { ReviewService } from "../review/reviews.js";
-import { type ApplyResult, applyPreset } from "./apply.js";
+import { TriageStore } from "../triage/store.js";
+import { type ApplyResult, applyPreset, presetApplying } from "./apply.js";
 import { type LoadedPreset, loadPreset, presetReposExtra } from "./fetch.js";
 import { readPresetNote, writePresetNote } from "./note.js";
-import { presetTags } from "./status.js";
+import type { PresetSources } from "./sources.js";
+import { presetTags, triageChanged } from "./status.js";
 
 /**
  * Whether an open of this PR acts on its marker: the PR is open, the view
@@ -45,8 +48,30 @@ export async function presetApplies(input: {
 	) {
 		return false;
 	}
+	return repoAllows(input);
+}
+
+async function repoAllows(pr: {
+	owner: string;
+	repo: string;
+}): Promise<boolean> {
 	const { config } = await readConfig();
-	return presetAllowed(input.owner, input.repo, presetReposExtra(config));
+	return presetAllowed(pr.owner, pr.repo, presetReposExtra(config));
+}
+
+/**
+ * Whether an open of this review may still write a preset's triage
+ * (CAR-604): its repo allows presets and the reviewer has no patch set yet,
+ * or one is being applied now. Whether the PR names one only the open
+ * knows, so what the triage ref says until then may be about to change.
+ */
+export async function presetMayApply(
+	ctx: Pick<PresetContext, "reviews" | "reviewId" | "viewer">,
+	pr: { owner: string; repo: string },
+): Promise<boolean> {
+	if (!(await repoAllows(pr))) return false;
+	const { patchset } = await ctx.reviews.getPatchsets(ctx.reviewId, ctx.viewer);
+	return !patchset || presetApplying(ctx.reviewId);
 }
 
 const caseOf = (marker: PresetMarker) =>
@@ -58,6 +83,8 @@ export interface PresetContext {
 	reviewId: string;
 	viewer: string;
 	baseBranch: string;
+	/** ApplyContext's. */
+	sources: () => PresetSources;
 	signal?: AbortSignal;
 }
 
@@ -128,6 +155,17 @@ export async function notePresetResult(
 	}).catch(() => {});
 }
 
+/** Whether the reviewer changed the triage since a preset; unreadable, a needless Reset is offered. */
+const ownTriage = ({
+	repo,
+	reviewId,
+	viewer,
+}: Pick<PresetContext, "repo" | "reviewId" | "viewer">): Promise<boolean> =>
+	new TriageStore(new RefStore(repo), reviewId, viewer).events().then(
+		(events) => triageChanged(events, viewer),
+		() => true,
+	);
+
 /**
  * The banner's facts from the reviewer's tags (`updated` left unknown);
  * with no tag, from the marker ("available"), or null when there is
@@ -135,7 +173,7 @@ export async function notePresetResult(
  * or the config say now (principle 2's approved departure rests on it).
  */
 export async function presetFacts(
-	ctx: Pick<PresetContext, "reviews" | "reviewId" | "viewer">,
+	ctx: Pick<PresetContext, "repo" | "reviews" | "reviewId" | "viewer">,
 	marker: PresetMarker | null,
 	actions = marker !== null,
 ): Promise<PresetInfo | null> {
@@ -145,9 +183,10 @@ export async function presetFacts(
 	);
 	// Nothing to telegraph: no more reads (every PR's open passes here).
 	if (tags.tag === null && !marker) return null;
-	const [note, reviewers] = await Promise.all([
+	const [note, reviewers, triaged] = await Promise.all([
 		readPresetNote(ctx.reviewId, ctx.viewer).catch(() => null),
 		ctx.reviews.reviewersWithProgress(ctx.reviewId).catch(() => []),
+		tags.tag !== null && ownTriage(ctx),
 	]);
 	const otherReviewers = reviewers.some((r) => r !== ctx.viewer);
 	if (tags.tag === null) {
@@ -175,7 +214,7 @@ export async function presetFacts(
 		commit: tags.tag.slice(at + 1),
 		appliedAt: tags.appliedAt,
 		patchsets: { applied, of: tags.of },
-		changed: tags.changed,
+		changed: tags.changed || triaged,
 		updated: actions ? null : false,
 		dropped: note?.dropped ?? [],
 		error: null,

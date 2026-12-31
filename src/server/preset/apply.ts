@@ -6,7 +6,8 @@
  * page would send them. Every event carries `details.preset` (informational
  * only). A mark that doesn't resolve exactly is dropped and counted, never
  * widened (principle 2). A failure part-way leaves fewer patch sets and
- * marks: the review only looks less reviewed.
+ * marks: the review only looks less reviewed. A patch set's triage
+ * (CAR-604, triage.ts) comes last, after its marks.
  */
 import type { DroppedMark, PresetMark } from "../../shared/preset/file.js";
 import { type Resolved, resolveMark } from "../../shared/preset/marks.js";
@@ -31,13 +32,17 @@ import {
 	type PatchsetRecord,
 	type ProgressState,
 } from "../review/fold.js";
+import { RefStore } from "../review/refStore.js";
 import {
 	type PatchsetStart,
 	type ReviewService,
 	StaleSnapshotError,
 } from "../review/reviews.js";
+import { TriageStore } from "../triage/store.js";
 import type { LoadedPreset } from "./fetch.js";
+import type { PresetSources } from "./sources.js";
 import { presetTag } from "./status.js";
+import { PresetTriages } from "./triage.js";
 
 export interface ApplyContext {
 	/** The clone. */
@@ -47,6 +52,8 @@ export interface ApplyContext {
 	viewer: string;
 	/** The PR's base branch's name (a patch set start records it). */
 	baseBranch: string;
+	/** Where a triage's sources are looked up: made only for a preset with one. */
+	sources: () => PresetSources;
 	signal?: AbortSignal;
 }
 
@@ -73,6 +80,10 @@ export interface ApplyResult {
 
 /** One apply per review at a time in this process (two tabs). */
 const running = new Map<string, Promise<unknown>>();
+
+/** Whether a preset is being applied to review `reviewId` here now. */
+export const presetApplying = (reviewId: string): boolean =>
+	running.has(reviewId);
 
 /** Test-only: a failure injected before patch set `n`'s start. */
 export const applyTestHooks: {
@@ -150,6 +161,8 @@ async function apply(
 	if ((await reviews.getPatchsets(reviewId, viewer)).patchset) {
 		return result(0, "started");
 	}
+	// The triages' sources too are looked up before anything is written.
+	const triages = await readyTriages();
 
 	const byRevision = new Map(snapshots.map((s) => [s.revision, s]));
 	const target = (s: Snapshot): TargetSnapshot => ({
@@ -235,6 +248,16 @@ async function apply(
 			marking = true;
 			await markPatchset(n, snapshot, ps.marks);
 			marking = false;
+			const why = await triages?.write(i);
+			if (why) {
+				dropped.push({
+					triage: true,
+					patchset: n,
+					file: null,
+					line: null,
+					why,
+				});
+			}
 		}
 	} catch (error) {
 		console.warn(`crb: preset ${loaded.name}: ${(error as Error).message}`);
@@ -244,6 +267,29 @@ async function apply(
 		};
 	}
 	return result(applied, null);
+
+	/** The patch sets' triages, ready to write; null: the preset has none. */
+	async function readyTriages(): Promise<PresetTriages | null> {
+		if (!list.some((ps) => ps.triage)) return null;
+		const ready = new PresetTriages({
+			store: new TriageStore(new RefStore(repo), reviewId, viewer),
+			slug: viewer,
+			tag,
+		});
+		const sources = ctx.sources();
+		try {
+			await ready.prepare(
+				list.map((ps, i) => ({
+					triage: ps.triage,
+					at: snapshots[i] as Snapshot,
+				})),
+				sources,
+			);
+		} finally {
+			await sources.close().catch(() => {});
+		}
+		return ready;
+	}
 
 	/** Patch set `n`'s marks, in order, batched into as few writes as can be. */
 	async function markPatchset(

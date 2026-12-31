@@ -130,6 +130,20 @@ export interface Analysis {
 	}[];
 }
 
+/** An item as it is sent: with the id it is kept by, else crb mints one. */
+export type Sent<T extends { id: string }> = Omit<T, "id"> & { id?: string };
+
+/** An analysis as it is sent: `set_triage`'s, and a preset's. */
+export interface AnalysisInput
+	extends Omit<
+		Analysis,
+		"head" | "base" | "request" | "value" | "safety" | "asks"
+	> {
+	value: Sent<Evidence>[];
+	safety: Sent<Evidence>[];
+	asks: Sent<Ask>[];
+}
+
 /** The tab `/r/<id>` opens on. */
 export type Landing = "overview" | "files" | "details";
 

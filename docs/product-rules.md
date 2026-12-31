@@ -80,7 +80,7 @@ first clone failed fails with that clone's error rather than cloning again
 restarted, or the review closed as idle) answers the reads that need
 nothing of its open while the open runs: the merge block's facts, the
 Final Verdict's GitHub facts (what changed since your verdict still needs
-the open's patch sets), the glossary, the triage (the tab the review opens on always; the rest while nothing was analyzed, asked for or sent back, as only the head says whether an analysis is of an older push) and the agent's status while the
+the open's patch sets), the glossary, the triage (the tab the review opens on always; the rest while nothing was analyzed, asked for or sent back, as only the head says whether an analysis is of an older push; neither where the open may still bring a preset's) and the agent's status while the
 agent is at rest (no spawned agent to start, no joined session to
 restore: those wait for the open; CAR-593) (`src/server/reopenReads.ts`).
 A page's head check never reopens a review closed as idle while GitHub's
@@ -2069,6 +2069,13 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   every review that holds a preset's writes, and isn't dismissable; a stamp
   sits beside the patch set graph. Every event a preset writes carries
   `details.preset`.
+- **A triage comes the same way** (CAR-604; owner, 2026-12-21). A preset may
+  open with a finished triage: the analysis, the reviewer's edits, the path.
+  It marks nothing. Its agent is stored with the version `preset`. One whose
+  sources don't check out, or can't be read, is dropped whole for its patch
+  set and named on the banner ("1 triage didn't apply"), nothing else with
+  it; Reset looks them up again. A triage the reviewer started before the
+  preset applied is kept, not the preset's.
 - **Dropped, never widened.** A mark naming a line that isn't there, or is
   there twice, marks nothing; it is counted on the banner ("2 marks didn't
   apply"). A since-view mark marks a piece only when it names every line of
@@ -2076,8 +2083,10 @@ gallery case" (2026-12-03). So it holds only together with all of these:
   (the owner's mark-only-visible rule, 2026-11-29).
 - **First open only.** A preset applies when the reviewer has no patch set;
   after that the review is theirs. **Reset to preset** (shown once the
-  review differs: a mark, a newer patch set, a partial apply or a rebuilt
-  preset) starts a new review from the preset; the old one stays.
+  review differs: a mark, an analysis, an edit, a decision or a path on the
+  triage, a newer patch set, a partial apply, a dropped triage or a rebuilt
+  preset) starts a new review from the preset; the old one stays. The new
+  one's triage is the preset's, or none ("Otherwise it should clear it").
 
 ## Release notes never gate an update
 

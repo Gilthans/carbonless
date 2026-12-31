@@ -102,9 +102,9 @@ describe("loadPreset", () => {
 		});
 	});
 
-	it("refuses a file over 64 KiB without reading it", async () => {
+	it("refuses a file over 256 KiB without reading it", async () => {
 		const [base, head] = origin.shas as [string, string];
-		presetBranch("big", " ".repeat(65 * 1024), [head, base]);
+		presetBranch("big", " ".repeat(257 * 1024), [head, base]);
 		const read = vi.spyOn(catFile, "readBlob");
 		expect(await loadPreset(clone.path, "crb-preset/big")).toMatchObject({
 			ok: false,

@@ -10,10 +10,11 @@ import { monotonicFactory } from "ulid";
 import { cleanDefinition, cleanName, quoted } from "../../shared/text.js";
 import type {
 	Analysis,
-	Ask,
+	AnalysisInput,
 	Dimension,
 	Evidence,
 	Score,
+	Sent,
 	Source,
 	Target,
 } from "../../shared/triage.js";
@@ -26,15 +27,9 @@ import {
 import type { StoredAnalysis, TriageFold } from "./fold.js";
 import { idsOf, pageAsksProblem, saidOf, sameTarget } from "./items.js";
 
-/** An item the agent sends: with an earlier item's id to keep it, else crb mints one. */
-type Sent<T extends { id: string }> = Omit<T, "id"> & { id?: string };
-
-/** `set_triage`'s input. */
-export interface SetTriageInput
-	extends Omit<Analysis, "base" | "request" | "value" | "safety" | "asks"> {
-	value: Sent<Evidence>[];
-	safety: Sent<Evidence>[];
-	asks: Sent<Ask>[];
+/** `set_triage`'s input: an item with an earlier one's id keeps it. */
+export interface SetTriageInput extends AnalysisInput {
+	head: string;
 	/** Checks all the same, and stores nothing. */
 	dryRun?: boolean;
 }
@@ -68,6 +63,8 @@ export interface Draft {
 	analysis: Analysis;
 	/** The ids minted here; every other one is the agent's to have kept. */
 	minted: ReadonlySet<string>;
+	/** The asks `previousAsks` may be of; without it, the last Send Back's. */
+	asked?: ReadonlySet<string>;
 }
 
 const nextUlid = monotonicFactory();
@@ -186,7 +183,7 @@ export function sourcedItems({ value, safety, previousAsks }: Analysis) {
  * it was.
  */
 export function checkOn(
-	{ analysis, minted }: Draft,
+	{ analysis, minted, asked }: Draft,
 	event: EventOf<"triage-set">,
 	events: readonly CrbEvent[],
 	fold: TriageFold,
@@ -196,7 +193,9 @@ export function checkOn(
 		...before,
 		...idRefusals(analysis, minted, fold),
 		...suggestionRefusals(analysis),
-		...previousAskRefusals(analysis, fold),
+		...(asked
+			? unasked(analysis, asked, "there is no ask")
+			: previousAskRefusals(analysis, fold)),
 	];
 	const { needReason, leftOut } = againstEdits(analysis, fold);
 	if (refused.length === 0) {
@@ -258,23 +257,26 @@ const suggestionRefusals = (analysis: Analysis): TriageCheck["refused"] =>
 
 /** Previous asks that are none of the last Send Back's. */
 function previousAskRefusals(
-	{ previousAsks = [] }: Analysis,
+	analysis: Analysis,
 	fold: TriageFold,
 ): TriageCheck["refused"] {
 	const sent = [...fold.posts.values()].findLast(
 		(p) => p.path === "send-back" && p.state === "posted",
 	);
-	return previousAsks.flatMap(({ ask }, i) =>
-		sent?.asks.some((k) => k.id === ask)
-			? []
-			: [
-					{
-						item: `previous ask ${i + 1}`,
-						why: `the last Send Back has no ask ${quoted(ask)}`,
-					},
-				],
-	);
+	const asks = new Set(sent?.asks.map((k) => k.id));
+	return unasked(analysis, asks, "the last Send Back has no ask");
 }
+
+const unasked = (
+	{ previousAsks = [] }: Analysis,
+	asks: ReadonlySet<string>,
+	why: string,
+): TriageCheck["refused"] =>
+	previousAsks.flatMap(({ ask }, i) =>
+		asks.has(ask)
+			? []
+			: [{ item: `previous ask ${i + 1}`, why: `${why} ${quoted(ask)}` }],
+	);
 
 /** The analysis beside what stands of the reviewer's edits (decision 11). */
 function againstEdits(

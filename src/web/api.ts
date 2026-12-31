@@ -442,6 +442,8 @@ export const postRefresh = () => post<SessionInfo>("/api/refresh");
 export const postPresetRetry = () => post<SessionInfo>("/api/preset/retry");
 /** Reset to preset (CAR-334): the new review's id. */
 export const postPresetReset = () => post<{ id: string }>("/api/preset/reset");
+/** Both under this key: while one is out, a preset is being applied. */
+export const PRESET_WRITE_KEY = ["preset-write"];
 
 /**
  * The PR's preset facts (CAR-334), read again on every mount (a mark made
@@ -458,6 +460,12 @@ export const presetQuery = queryOptions({
 			? 5000
 			: false,
 });
+/**
+ * The preset's facts read again where the banner shows (nothing without a
+ * preset): the triage changed, so the review may differ from the preset.
+ */
+export const rereadPreset = (client: QueryClient) =>
+	client.invalidateQueries({ queryKey: presetQuery.queryKey });
 const fetchHead = () => request<SessionInfo>("/api/head");
 
 /**
@@ -1577,6 +1585,7 @@ export function recordPath(
 			landing: landingAfter(body.path),
 			path: { ...body, at: new Date().toISOString() },
 		});
+		void rereadPreset(client);
 		// Cut short with nothing read before it, a page waiting on it would wait
 		// for good: it is read anew, after the write.
 		if (cut && client.getQueryData(queryKey) === undefined) {
@@ -1625,6 +1634,7 @@ const writeTriage = (client: QueryClient, path: string, body: unknown) =>
 		const { queryKey } = triageQuery;
 		client.setQueryData(queryKey, view);
 		client.removeQueries({ queryKey: landingQuery.queryKey, exact: true });
+		void rereadPreset(client);
 		// The read cut short was after something newer (the agent's, say).
 		if (cut) {
 			void client.refetchQueries({ queryKey, exact: true, type: "active" });
