@@ -145,11 +145,6 @@ describe("startServer", () => {
 		expect(s.url).toBe(`http://127.0.0.1:${port}`);
 	});
 
-	/*
-	 * What starts once it listens (CAR-433): each from the next turn of the
-	 * loop, on its own; close() lets none start after it and stops every
-	 * one that started. Fakes record what ran.
-	 */
 	it("starts the automatic analysis's poll and stops it on close; under the test harness its hook polls instead", async () => {
 		const begun = vi.spyOn(AutoAnalysis.prototype, "start");
 		const stopped = vi.spyOn(AutoAnalysis.prototype, "stop");
@@ -238,6 +233,11 @@ describe("startServer", () => {
 		expect(existsSync(note)).toBe(false);
 	});
 
+	/*
+	 * What starts once it listens (CAR-433): each from the next turn of the
+	 * loop, on its own; close() lets none start after it and stops every
+	 * one that started. Fakes record what ran.
+	 */
 	describe("background starts", () => {
 		interface Fake {
 			start: BackgroundStart;

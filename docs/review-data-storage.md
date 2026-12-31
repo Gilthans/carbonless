@@ -2405,10 +2405,10 @@ first of each id is kept.
   skipped, tried }`: Home's repos whose backlog is noted, the heads that waited
   when the setting went on, and the heads it tried, each written before its
   run opens anything. It is changed only under a lock
-  (`triage-auto/claim.json` beside it), pruned as PRs stop waiting and are
-  over, and removed when the setting goes off. One that doesn't read is a
-  fresh start, never an empty note. Its request is a `triage-requested` by
-  `auto`.
+  (`triage-auto/claim.json` beside it), pruned as PRs are over, and removed
+  when the setting goes off. One that doesn't read, or is of another GitHub
+  login, is a fresh start, never an empty note. Its request is a
+  `triage-requested` by `auto`.
 
 **The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
 `triage`, `set_triage` and `prepare_guide`. None marks a line or reaches

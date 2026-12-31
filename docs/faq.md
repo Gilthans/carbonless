@@ -603,9 +603,10 @@ Analyze on Home: an analysis spends your agent's tokens, and anybody can open a
 PR. Global settings, Overview, **Analyze new PRs automatically** has crb ask by
 itself. With it on, a PR isn't analyzed when:
 
-- it already waited on you when you turned the switch on, or when you added its
-  repo to Home. **Analyze the N waiting** under the switch does those; a new
-  push to one is analyzed by itself.
+- it already waited on you when you turned the switch on, added its repo to
+  Home, or switched `gh` to another login. **Analyze the N waiting** under the
+  switch does those; a new push to one is analyzed by itself, being asked for
+  your review again isn't enough.
 - it doesn't wait on you (it isn't in Your turn on Home), it is your own, or
   you snoozed it.
 - this version was tried already. Each push gets one automatic try, whatever

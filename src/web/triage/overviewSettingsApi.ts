@@ -54,16 +54,20 @@ type BacklogAnswer = { backlog: AutoBacklog | null };
 
 /** How often what waits is asked for until it is counted. */
 const COUNTING_MS = 1_500;
-/** How often after a look at Home that failed: crb's own next one is within 5 minutes. */
+/** How often after a read that failed, crb's of Home (its next one is within 5 minutes) or the page's. */
 const FAILED_MS = 30_000;
 
-/** The PRs that waited when the automatic setting went on, while it is on. */
+/** The PRs that waited when the automatic setting went on; null: it is off by now, or has no agent. */
 export const backlogQuery = queryOptions({
 	queryKey: BACKLOG_KEY,
 	queryFn: async () =>
 		(await fetchJson<BacklogAnswer>(BACKLOG_URL)).backlog ?? null,
-	refetchInterval: ({ state: { data } }) =>
-		data?.counting ? COUNTING_MS : data?.error ? FAILED_MS : false,
+	refetchInterval: ({ state: { data, status } }) =>
+		status === "error" || data?.error
+			? FAILED_MS
+			: data?.counting
+				? COUNTING_MS
+				: false,
 	refetchOnWindowFocus: true,
 	retry: false,
 });

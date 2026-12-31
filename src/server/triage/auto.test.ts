@@ -46,21 +46,26 @@ class FakeHome {
 	/** The repos each read asked GitHub for anew. */
 	anew: string[][] = [];
 	waiting = async (
-		anew: (repo: string) => boolean = () => false,
+		anew: (repo: string, login: string) => boolean = () => false,
 	): Promise<WaitingRead> => {
 		this.reads++;
-		this.anew.push([...this.repos.keys()].filter(anew));
+		this.anew.push(
+			[...this.repos.keys()].filter((repo) => anew(repo, this.viewer)),
+		);
 		await this.hold;
 		return {
 			viewer: this.viewer,
 			repos: structuredClone([...this.repos.values()]),
 		};
 	};
-	waitsNow = async (pr: QueuedPr): Promise<WaitingPr | null> => {
+	viewerLogin = async () => this.viewer;
+	waitsNow = async (
+		pr: QueuedPr,
+	): Promise<(WaitingPr & { viewer: string }) | null> => {
 		const repo = this.repos.get(`${pr.owner}/${pr.repo}`.toLowerCase());
 		if (!repo || repo.failed) return null;
 		const found = repo.prs.find((p) => p.number === pr.number && !p.hidden);
-		return found ?? null;
+		return found ? { ...found, viewer: this.viewer } : null;
 	};
 
 	/** The PRs of a repo that wait, `n` or [n, head]; all of them open. */
@@ -90,23 +95,31 @@ const entry = (n: number, head = A, repo = API) => `${key(n, repo)}@${head}`;
 /** One crb server's: its queue only says what it was given. */
 class Server {
 	readonly added: { key: string; options: AddOptions }[] = [];
-	readonly drops: boolean[] = [];
 	jobs = new Map<string, AddOptions>();
 	/** The PRs whose triage has a request or an analysis for their head. */
 	touched = new Set<string>();
+	/** Holds the triages' reads until it settles. */
+	hold: Promise<unknown> | null = null;
 	slots: Record<string, TriageSlot> = {};
+	/** Runs as the slots are read. */
+	onSlots = () => {};
 	readonly auto: AutoAnalysis;
 	constructor(readonly home: FakeHome) {
 		this.auto = new AutoAnalysis({
 			home,
 			slots: {
-				read: async () => this.slots,
-				touched: async (prs) =>
-					new Set(
+				read: async () => {
+					this.onSlots();
+					return this.slots;
+				},
+				touched: async (prs) => {
+					await this.hold;
+					return new Set(
 						prs
 							.filter((p) => this.touched.has(`${queueKey(p)}@${p.head}`))
 							.map(queueKey),
-					),
+					);
+				},
 			},
 			queue: {
 				add: (pr, options) => {
@@ -160,6 +173,14 @@ const on = async (s = server) => {
 	expect(answer).toMatchObject({ auto: true });
 	await s.auto.settled();
 };
+/** Something held, and its release. */
+const held = () => {
+	let release = () => {};
+	const until = new Promise<void>((r) => {
+		release = r;
+	});
+	return { until, release };
+};
 let warned: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
@@ -203,6 +224,7 @@ describe("automatic analysis (CAR-604)", () => {
 				waitingPr(API, 2),
 				{ ...waitingPr(API, 3), hidden: true },
 			],
+			open: [1, 2, 3],
 		});
 		await on();
 		expect(note()).toMatchObject({
@@ -400,22 +422,28 @@ describe("automatic analysis (CAR-604)", () => {
 		expect([...server.jobs.keys()]).toEqual([key(3)]);
 	});
 
-	it("the note is pruned: skipped once the PR stops waiting, tried only once it is over", async () => {
+	it("the note is pruned only of PRs that are over: one of the backlog reviewed and asked for again, with no push, isn't new", async () => {
 		home.waits(API, 1, 2);
 		await on();
 		home.waits(API, 2, 3);
 		await server.run(3);
 		await server.auto.poll();
-		expect(note()).toMatchObject({ skipped: [entry(2)], tried: [entry(3)] });
-		// #1 is new again: it waits anew.
-		expect(server.keys()).toEqual([]);
+		const kept = { skipped: [entry(1), entry(2)], tried: [entry(3)] };
+		expect(note()).toMatchObject(kept);
+		expect((await server.auto.backlog())?.waiting).toBe(1);
 		home.waits(API, 1);
 		await server.auto.poll();
-		expect(server.keys()).toEqual([key(1)]);
-		expect(note().tried).toEqual([entry(3)]);
+		expect(note()).toMatchObject(kept);
+		expect(server.keys()).toEqual([]);
+		expect((await server.auto.backlog())?.waiting).toBe(1);
+		// #2 and #3 are merged.
 		home.set(API, { open: [1] });
 		await server.auto.poll();
-		expect(note().tried).toEqual([]);
+		expect(note()).toMatchObject({ skipped: [entry(1)], tried: [] });
+		// A push to it is.
+		home.waits(API, [1, B]);
+		await server.auto.poll();
+		expect(server.keys()).toEqual([key(1)]);
 	});
 
 	it("a read that failed or is partial concludes nothing from what is missing", async () => {
@@ -481,6 +509,22 @@ describe("automatic analysis (CAR-604)", () => {
 		expect(note().repos).toEqual([]);
 	});
 
+	it("the last repo taken off Home, and crb restarted before it is back: its backlog is what waits then", async () => {
+		await on();
+		const api = home.repos.get(API) as WaitingRepo;
+		home.repos.clear();
+		// Nobody needed the login since the start.
+		home.viewer = "";
+		await new Server(home).auto.poll();
+		expect(note()).toMatchObject({ repos: [], tried: [] });
+		home.viewer = "Octo";
+		home.repos.set(API, api);
+		home.waits(API, 1, 2);
+		await server.auto.poll();
+		expect(server.added).toEqual([]);
+		expect(note().skipped).toEqual([entry(1), entry(2)]);
+	});
+
 	it("a repo added to Home later brings its own backlog", async () => {
 		await on();
 		home.waits(WEB, 7, 8);
@@ -541,6 +585,8 @@ describe("automatic analysis (CAR-604)", () => {
 		home.waits(API, 1, 2, 3);
 		home.viewer = "someone-else";
 		await server.auto.poll();
+		// Home held these for the other login: read from GitHub now.
+		expect(home.anew.at(-1)).toEqual([API]);
 		expect(note()).toMatchObject({
 			viewer: "someone-else",
 			skipped: [entry(1), entry(2), entry(3)],
@@ -603,6 +649,131 @@ describe("automatic analysis (CAR-604)", () => {
 		await on();
 		expect(note().skipped).toEqual([entry(1)]);
 		expect(await take?.mayAsk(A)).toBe(false);
+	});
+
+	it("what one server queued, the other turned off and on again: of the new backlog, so passed over", async () => {
+		await on();
+		const other = new Server(home);
+		home.waits(API, 1);
+		await other.auto.poll();
+		expect(other.keys()).toEqual([key(1)]);
+		await server.put({ auto: false });
+		await on();
+		expect(note()).toMatchObject({ skipped: [entry(1)], tried: [] });
+		expect(await other.run(1)).toBeNull();
+		expect(note().tried).toEqual([]);
+	});
+
+	it("off and on again during a slow open of a PR pushed since: it doesn't ask, whether or not the new backlog is noted yet", async () => {
+		await on();
+		home.waits(API, 1);
+		await server.auto.poll();
+		const take = await server.run(1);
+		home.waits(API, [1, B]);
+		await server.put({ auto: false });
+		const { until, release } = held();
+		home.hold = until;
+		await server.put({ auto: true });
+		expect(note()).toMatchObject({ repos: [], skipped: [] });
+		expect(await take?.mayAsk(B)).toBe(false);
+		release();
+		await server.auto.settled();
+		expect(note()).toMatchObject({ repos: [API], skipped: [entry(1, B)] });
+		expect(await take?.mayAsk(B)).toBe(false);
+		expect(note().tried).toEqual([]);
+	});
+
+	it("off and on again with its repo not read whole since: neither what waits for its turn nor a run that opens goes on", async () => {
+		home.waits(WEB, 7);
+		await on();
+		home.waits(API, 1, 2);
+		await server.auto.poll();
+		const take = await server.run(1);
+		await server.put({ auto: false });
+		home.set(API, { missing: [3] });
+		await on();
+		// The other repo's backlog is noted, this one's isn't.
+		expect(note()).toMatchObject({ viewer: "octo", repos: [WEB] });
+		expect(await take?.mayAsk(B)).toBe(false);
+		expect(await server.run(2)).toBeNull();
+		expect(note().tried).toEqual([]);
+	});
+
+	it("a PR queued for one GitHub login never runs for another, nor asks if it changes as the run opens", async () => {
+		await on();
+		home.waits(API, 1, 2);
+		await server.auto.poll();
+		const take = await server.run(1);
+		home.viewer = "someone-else";
+		expect(await server.run(2)).toBeNull();
+		expect(note().tried).toEqual([entry(1)]);
+		expect(await take?.mayAsk(A)).toBe(false);
+		expect(await take?.mayAsk(B)).toBe(false);
+		await server.auto.analyzeBacklog();
+		expect(note()).toMatchObject({ viewer: "octo", tried: [entry(1)] });
+	});
+
+	it("turned off and on while a poll is under way: Home is read again for the new backlog", async () => {
+		await on();
+		const { until, release } = held();
+		home.hold = until;
+		const poll = server.auto.poll();
+		await vi.waitFor(() => expect(home.reads).toBe(2));
+		await server.put({ auto: false });
+		await server.put({ auto: true });
+		home.waits(API, 1);
+		release();
+		await poll;
+		await server.auto.settled();
+		expect(home.reads).toBe(3);
+		expect(note()).toMatchObject({ repos: [API], skipped: [entry(1)] });
+	});
+
+	it("turned off while a poll reads the triages: it queues nothing after", async () => {
+		await on();
+		home.waits(API, 1);
+		const { until, release } = held();
+		server.hold = until;
+		const poll = server.auto.poll();
+		await vi.waitFor(() => expect(home.reads).toBe(2));
+		// Noted, and on to the triages.
+		await new AutoNoteFile(() => ({ pid: process.pid, port: 2 })).change(
+			async () => ({ answer: null }),
+		);
+		await server.put({ auto: false });
+		release();
+		await poll;
+		expect(server.added).toEqual([]);
+	});
+
+	it("off by hand and on again as a poll is about to remove the note: it stays", async () => {
+		await on();
+		home.waits(API, 1);
+		await server.run(1);
+		const before = readFileSync(configFile(), "utf8");
+		// Another server is on the note.
+		const lock = join(dirname(noteFile()), "triage-auto", "claim.json");
+		const theirs = { pid: process.pid, port: 2, token: "theirs" };
+		writeFileSync(lock, JSON.stringify(theirs));
+		config({ overview: { auto: false } });
+		const read = vi.spyOn(AutoNoteFile.prototype, "change");
+		const poll = server.auto.poll();
+		await vi.waitFor(() => expect(read).toHaveBeenCalled());
+		writeFileSync(configFile(), before);
+		rmSync(lock);
+		await poll;
+		expect(note().tried).toEqual([entry(1)]);
+	});
+
+	it("the backlog's triages are read before the note is locked", async () => {
+		home.waits(API, 1);
+		await on();
+		const lock = join(dirname(noteFile()), "triage-auto", "claim.json");
+		const locked: boolean[] = [];
+		server.onSlots = () => locked.push(existsSync(lock));
+		await server.auto.analyzeBacklog();
+		expect(server.keys()).toEqual([key(1)]);
+		expect(locked).toEqual([false]);
 	});
 
 	it("turned off while a poll reads Home: that poll queues nothing", async () => {

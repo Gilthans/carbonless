@@ -1287,41 +1287,65 @@ export class HomeService {
 	 * (triage/auto.ts): each repo read as the page has it read, no sooner than
 	 * its period allows, and waited for to its end. One `anew` names is read
 	 * now, as Refresh does, unless its last read failed: then its backoff holds.
+	 *
+	 * All of it is one login's: the one gh has now, not the last one known (a
+	 * `gh auth switch`), and told for no other should that change meanwhile.
 	 */
 	async waiting(
-		anew: (repo: string) => boolean = () => false,
+		anew: (repo: string, login: string) => boolean = () => false,
 	): Promise<WaitingRead> {
 		const names = await this.viewRepos();
-		const repos = await Promise.all(
+		if (names.length === 0) {
+			return { viewer: this.knownViewer() ?? "", repos: [] };
+		}
+		const none = (failed: string) =>
+			names.map((repo) => ({ repo, failed, missing: [], prs: [], open: [] }));
+		const { viewer, error } = await this.#viewerOrBlank(false);
+		const { login } = viewer;
+		if (!login) {
+			return { viewer: "", repos: none(error ?? "Not read from GitHub") };
+		}
+		await Promise.all(
 			names.map(async (name) => {
 				const [owner = "", repo = ""] = name.split("/");
-				const fresh = anew(name) && !this.#repos.get(name)?.failures;
+				const fresh = anew(name, login) && !this.#repos.get(name)?.failures;
 				await this.repo(owner, repo, { fresh });
 				await this.#repos.get(name)?.reading;
-				return this.#waitingIn(name);
 			}),
 		);
-		return { viewer: this.knownViewer() ?? "", repos };
+		if (this.knownViewer() !== login) {
+			return { viewer: login, repos: none("Your GitHub login changed") };
+		}
+		return {
+			viewer: login,
+			repos: await Promise.all(names.map((n) => this.#waitingIn(n, login))),
+		};
 	}
 
-	/** The PR as `waiting` has it, from what Home holds; null when it isn't the reviewer's turn there, or nobody can say. Never reads GitHub. */
+	/**
+	 * The PR as `waiting` has it, from what Home holds, with the login it waits
+	 * on (gh's now); null when it isn't their turn there, or nobody can say.
+	 */
 	async waitsNow(pr: {
 		owner: string;
 		repo: string;
 		number: number;
-	}): Promise<WaitingPr | null> {
+	}): Promise<(WaitingPr & { viewer: string }) | null> {
+		const viewer = await this.viewerLogin();
+		if (!viewer) return null;
 		const { prs } = await this.#waitingIn(
 			`${pr.owner}/${pr.repo}`.toLowerCase(),
+			viewer,
 		);
-		return prs.find((p) => p.number === pr.number && !p.hidden) ?? null;
+		const found = prs.find((p) => p.number === pr.number && !p.hidden);
+		return found ? { ...found, viewer } : null;
 	}
 
-	/** One repo of `waiting`, from what Home holds. */
-	async #waitingIn(name: string): Promise<WaitingRepo> {
+	/** One repo of `waiting` for the login `viewer`, from what Home holds. */
+	async #waitingIn(name: string, viewer: string): Promise<WaitingRepo> {
 		const state = this.#repos.get(name);
-		const viewer = this.knownViewer();
 		const none = { repo: name, missing: [], prs: [], open: [] };
-		if (!state || !viewer) return { ...none, failed: "Not read from GitHub" };
+		if (!state) return { ...none, failed: "Not read from GitHub" };
 		// Its facts are kept through a failed read: old ones.
 		if (state.listedAt === undefined || state.failures > 0) {
 			return { ...none, failed: state.error ?? "Not read from GitHub" };

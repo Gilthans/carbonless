@@ -100,7 +100,14 @@ function serve(
 			return json(now);
 		}),
 	);
-	return { writes, home };
+	return {
+		writes,
+		home,
+		/** Another tab's, or a hand edit. */
+		elsewhere: (change: Partial<OverviewSettings>) => {
+			now = { ...now, ...change };
+		},
+	};
 }
 
 const offer = (waiting: number, extra: Partial<AutoBacklog> = {}) => ({
@@ -725,6 +732,49 @@ describe("Analyze new PRs automatically (CAR-604)", () => {
 		expect(row).not.toHaveTextContent(/None/);
 		await waitFor(() => expect(row).toHaveTextContent("git: busy"));
 		expect(row).not.toHaveTextContent(/None/);
+	});
+
+	it("a first count that failed is asked for again by itself", async () => {
+		let fail = true;
+		serve({ initial: { ...defaults(), auto: true }, offered: offer(2) });
+		const fake = globalThis.fetch;
+		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+			fail && url.endsWith("/backlog")
+				? Promise.resolve(new Response("{}", { status: 500 }))
+				: fake(url, init),
+		);
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		show();
+		await toggle();
+		const row = screen.getByTestId("overview-backlog");
+		await waitFor(() => expect(row).not.toHaveAttribute("aria-busy"));
+		expect(press()).toBeNull();
+		fail = false;
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(31_000);
+		});
+		await waitFor(() => expect(press()).not.toBeNull());
+	});
+
+	it("turned off elsewhere: nothing is said of what waits, and the switch follows", async () => {
+		const { elsewhere } = serve({
+			initial: { ...defaults(), auto: true },
+			offered: offer(2),
+		});
+		const user = show();
+		await waitFor(() => expect(press()).not.toBeNull());
+		elsewhere({ auto: false });
+		const said: string[] = [];
+		const row = screen.getByTestId("overview-backlog");
+		const watch = new MutationObserver(() => said.push(row.textContent ?? ""));
+		watch.observe(row, { childList: true, subtree: true, characterData: true });
+		await user.click(press() as HTMLElement);
+		await waitFor(async () =>
+			expect(await toggle()).toHaveAttribute("aria-checked", "false"),
+		);
+		watch.disconnect();
+		expect(said.join()).not.toMatch(/None/);
+		expect(screen.queryByTestId("overview-backlog")).toBeNull();
 	});
 
 	it("off again: the offer goes", async () => {

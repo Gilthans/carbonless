@@ -14,9 +14,11 @@
  *
  * Reads GitHub as Home does, through its cache, and writes nothing there.
  */
+import type { TriageSlot } from "../../shared/home.js";
 import type { AutoBacklog } from "../../shared/triage.js";
 import type { Holder } from "../agent/claim.js";
 import { readConfig } from "../config.js";
+import { sameLogin } from "../home/facts.js";
 import type {
 	HomeService,
 	WaitingPr,
@@ -45,7 +47,7 @@ export const AUTO_EVERY_MS = 5 * 60_000;
 export const autoPollOn = (testHooks: string | null): boolean => !testHooks;
 
 export interface AutoDeps {
-	home: Pick<HomeService, "waiting" | "waitsNow" | "viewRepos">;
+	home: Pick<HomeService, "waiting" | "waitsNow" | "viewRepos" | "viewerLogin">;
 	slots: Pick<TriageSlotReader, "read" | "touched">;
 	queue: Pick<TriageQueue, "add" | "dropAuto">;
 	/** This server, for the note's lock. */
@@ -172,16 +174,18 @@ export class AutoAnalysis implements AutoSwitch {
 		try {
 			if ((await this.#setting()).state !== "on") return null;
 			const now = await this.#deps.home.waitsNow(pr);
-			if (!now || !(await this.#try(now, now.head))) return null;
+			if (!now || !(await this.#try(now, now.head, now.viewer))) return null;
 			return {
 				mayAsk: async (head) => {
 					try {
 						if ((await this.#setting()).state !== "on") return false;
+						const login = await this.#deps.home.viewerLogin();
+						if (!sameLogin(login, now.viewer)) return false;
 						// Its own try stands only while the note holds it: off and on
 						// again since, the head is of the backlog.
 						return head === now.head
 							? await this.#tried(entryOf(now, head))
-							: await this.#try(now, head);
+							: await this.#try(now, head, now.viewer);
 					} catch (error) {
 						this.#say("poll", oneError(error));
 						return false;
@@ -202,12 +206,14 @@ export class AutoAnalysis implements AutoSwitch {
 		);
 	}
 
-	#try(pr: QueuedPr, head: string): Promise<boolean> {
+	/** Notes the head as tried: false where the note, one of `login`'s, has it already, or not its repo's backlog. */
+	#try(pr: QueuedPr, head: string, login: string): Promise<boolean> {
 		const entry = entryOf(pr, head);
 		return this.#note.change<boolean>(async (was) => {
 			if (
 				!was ||
 				"unreadable" in was ||
+				!sameLogin(was.viewer, login) ||
 				!was.repos.includes(partsOf(entry).repo) ||
 				was.skipped.includes(entry) ||
 				was.tried.includes(entry)
@@ -224,7 +230,9 @@ export class AutoAnalysis implements AutoSwitch {
 		const read = await this.#note.read();
 		const note = read && !("unreadable" in read) ? read : null;
 		const repos = await this.#deps.home.viewRepos();
-		const offered = note ? await this.#offered(note, this.#seen) : [];
+		const offered = note?.skipped.length
+			? offeredOf(note, this.#seen, await this.#deps.slots.read())
+			: [];
 		return {
 			waiting: offered.length,
 			counting:
@@ -239,7 +247,8 @@ export class AutoAnalysis implements AutoSwitch {
 	 * heads count as tried. A repo that can't be read keeps its own.
 	 */
 	async analyzeBacklog(): Promise<void> {
-		if ((await this.#setting()).state !== "on") {
+		const setting = await this.#setting();
+		if (setting.state !== "on") {
 			throw new AutoOffError("Automatic analysis is off");
 		}
 		const read = await this.#deps.home.waiting();
@@ -247,9 +256,12 @@ export class AutoAnalysis implements AutoSwitch {
 		const now = new Map(
 			read.repos.filter((r) => r.failed === null).map((r) => [r.repo, r]),
 		);
-		const asked = await this.#note.change<WaitingPr[]>(async (was) => {
-			if (!was || "unreadable" in was) return { answer: [] };
-			const entries = new Set(await this.#offered(was, now));
+		// Before the note is locked: these are git reads.
+		const slots = await this.#deps.slots.read();
+		const asked = await this.#note.change<WaitingPr[]>(async (stored) => {
+			const was = noteFor(stored, setting.since, read.viewer);
+			if (!was) return { answer: [] };
+			const entries = new Set(offeredOf(was, now, slots));
 			const prs = [...now.values()].flatMap((r) =>
 				r.prs.filter((p) => entries.has(entryOf(p, p.head))),
 			);
@@ -269,25 +281,6 @@ export class AutoAnalysis implements AutoSwitch {
 				{ by: "human", endAfter: true },
 			);
 		}
-	}
-
-	/** The backlog's entries an analysis would add anything to; those of a repo `repos` lacks count too. */
-	async #offered(
-		note: AutoNote,
-		repos: ReadonlyMap<string, WaitingRepo>,
-	): Promise<string[]> {
-		if (note.skipped.length === 0) return [];
-		const slots = await this.#deps.slots.read();
-		return note.skipped.filter((entry) => {
-			const { repo, number } = partsOf(entry);
-			const slot = slots[`${repo}#${number}`];
-			if (slot && !toAsk(slot)) return false;
-			const read = repos.get(repo);
-			if (!read || read.failed !== null || read.missing.includes(number)) {
-				return true;
-			}
-			return read.prs.some((p) => !p.hidden && entryOf(p, p.head) === entry);
-		});
 	}
 
 	async #round(): Promise<void> {
@@ -310,11 +303,16 @@ export class AutoAnalysis implements AutoSwitch {
 		const over = () => this.#ended !== ended || this.#stopped;
 		// A backlog is what waits now: an older read of Home would leave out a PR
 		// that came since, and it would pass for a new one.
-		const noted = noteFor(await this.#note.read(), setting.since)?.repos;
-		const read = await home.waiting((repo) => !noted?.includes(repo));
+		const stored = await this.#note.read();
+		const read = await home.waiting(
+			(repo, login) =>
+				!noteFor(stored, setting.since, login)?.repos.includes(repo),
+		);
 		if (over()) return;
 		this.#notice(read);
-		if (!read.viewer) return;
+		// With no repo on Home nobody's login was needed: the note empties, so a
+		// repo that comes back brings a new backlog.
+		if (!read.viewer && read.repos.length > 0) return;
 		const fresh = await this.#note.change<WaitingPr[] | null>(async (was) => {
 			// Looked at again now that no other server can change the note.
 			const now = await this.#setting();
@@ -342,17 +340,15 @@ export class AutoAnalysis implements AutoSwitch {
 
 	/** The note to go by: the stored one, or a fresh start. */
 	#standing(was: NoteRead, since: string | undefined, login: string): AutoNote {
-		const viewer = login.toLowerCase();
-		const note = noteFor(was, since);
+		const note = noteFor(was, since, login);
 		if (was && "unreadable" in was) {
 			this.#say(
 				"unreadable",
 				`triage-auto.json doesn't read (${was.unreadable}): the PRs that wait now count as the backlog`,
 			);
-		} else if (note && (note.viewer === "" || note.viewer === viewer)) {
-			this.#say("unreadable", null);
-			return { ...note, viewer };
-		}
+		} else this.#say("unreadable", null);
+		const viewer = login.toLowerCase();
+		if (note) return { ...note, viewer };
 		return {
 			since: since ?? new Date().toISOString(),
 			viewer,
@@ -409,11 +405,36 @@ export class AutoAnalysis implements AutoSwitch {
 	}
 }
 
-/** The note, where it is one of the turning on config.json names; null otherwise. */
-const noteFor = (was: NoteRead, since: string | undefined): AutoNote | null =>
-	was && !("unreadable" in was) && (since === undefined || was.since === since)
+/** The note, where it is of the turning on config.json names and of `login` (or of nobody yet); null otherwise. */
+const noteFor = (
+	was: NoteRead,
+	since: string | undefined,
+	login: string,
+): AutoNote | null =>
+	was &&
+	!("unreadable" in was) &&
+	(since === undefined || was.since === since) &&
+	(was.viewer === "" || sameLogin(was.viewer, login))
 		? was
 		: null;
+
+/** The backlog's entries an analysis would add anything to; those of a repo `repos` lacks count too. */
+function offeredOf(
+	note: AutoNote,
+	repos: ReadonlyMap<string, WaitingRepo>,
+	slots: Record<string, TriageSlot>,
+): string[] {
+	return note.skipped.filter((entry) => {
+		const { repo, number } = partsOf(entry);
+		const slot = slots[`${repo}#${number}`];
+		if (slot && !toAsk(slot)) return false;
+		const read = repos.get(repo);
+		if (!read || read.failed !== null || read.missing.includes(number)) {
+			return true;
+		}
+		return read.prs.some((p) => !p.hidden && entryOf(p, p.head) === entry);
+	});
+}
 
 /** The setting is off: nothing is offered (HTTP 409). */
 export class AutoOffError extends Error {}
@@ -443,14 +464,15 @@ function sift(
 			continue;
 		}
 		if (whole(r)) {
-			const waits = new Set(r.prs.map((p) => p.number));
+			// One that stopped waiting stays: asked for again with no push, it is
+			// the version that was skipped, or tried, all the same.
 			const open = new Set(r.open);
-			const here = (entry: string, numbers: ReadonlySet<number>) => {
+			const stands = (entry: string) => {
 				const { repo, number } = partsOf(entry);
-				return repo !== r.repo || numbers.has(number);
+				return repo !== r.repo || open.has(number);
 			};
-			skipped = skipped.filter((e) => here(e, waits));
-			tried = tried.filter((e) => here(e, open));
+			skipped = skipped.filter(stands);
+			tried = tried.filter(stands);
 		}
 		const left = new Set([...skipped, ...tried]);
 		fresh.push(

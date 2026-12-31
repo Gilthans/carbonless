@@ -1066,7 +1066,8 @@ This is decision 2's setting.
   offers (call 16). It is noted per repo, at the repo's first whole read
   (`repos`): nothing of a repo is queued before. So a repo GitHub couldn't
   tell of then, or one added to Home later, brings its own backlog. An entry
-  goes when its PR stops waiting.
+  goes once its PR is over, not when it stops waiting: a PR reviewed and asked
+  for again with no push isn't new.
 - **What it queues.** Every poll queues a PR when all of these hold:
   - it waits on the reviewer, and isn't snoozed;
   - the reviewer isn't its author;
@@ -1081,6 +1082,9 @@ This is decision 2's setting.
   another server never leads to a second try. Home shows the error, and Analyze
   retries by hand. An entry goes once its PR is over. The backlog's heads move
   to `tried` when the reviewer has them analyzed.
+- **One login.** What waits is worked out for the login gh has now, the same
+  for every repo; should it change during the reads, nothing is told. A PR
+  queued for one login never runs for another.
 - **A note that is gone, doesn't read, or is of another turning on or GitHub
   login** is a fresh start: what waits then is the backlog. The log says when
   one didn't read.

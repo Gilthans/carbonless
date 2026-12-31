@@ -8,7 +8,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Holder, takeClaim } from "../agent/claim.js";
+import { type ClaimResult, type Holder, takeClaim } from "../agent/claim.js";
 import { writeFileAtomic } from "../atomicFile.js";
 import { oneError } from "../oneError.js";
 import { stateDir } from "../paths.js";
@@ -63,7 +63,17 @@ function parse(text: string): NoteRead {
 }
 
 export class AutoNoteFile {
-	constructor(private readonly self: () => Holder) {}
+	readonly #staleMs: number;
+	readonly #waitMs: number;
+
+	constructor(
+		private readonly self: () => Holder,
+		/** Other limits (tests). */
+		limits: { staleMs?: number; waitMs?: number } = {},
+	) {
+		this.#staleMs = limits.staleMs ?? LOCK_STALE_MS;
+		this.#waitMs = limits.waitMs ?? LOCK_WAIT_MS;
+	}
 
 	async read(): Promise<NoteRead> {
 		try {
@@ -82,9 +92,13 @@ export class AutoNoteFile {
 	async change<T>(
 		step: (was: NoteRead) => Promise<{ note?: AutoNote | null; answer: T }>,
 	): Promise<T> {
-		const unlock = await this.#lock();
+		const lock = await this.#lock();
 		try {
 			const { note, answer } = await step(await this.read());
+			if (note !== undefined && (await lock.touch?.()) === false) {
+				// Another server took it for a dead one's (this one slept).
+				throw new Error(`crb lost its lock on ${NAME}`);
+			}
 			if (note === null) await rm(noteFile(), { force: true });
 			else if (note) {
 				await writeFileAtomic(
@@ -94,19 +108,19 @@ export class AutoNoteFile {
 			}
 			return answer;
 		} finally {
-			await unlock();
+			await lock.release();
 		}
 	}
 
-	async #lock(): Promise<() => Promise<void>> {
-		const until = performance.now() + LOCK_WAIT_MS;
+	async #lock(): Promise<ClaimResult & { ok: true }> {
+		const until = performance.now() + this.#waitMs;
 		for (;;) {
 			const taken = await takeClaim(
 				join(stateDir(), "triage-auto"),
 				this.self(),
-				{ staleMs: LOCK_STALE_MS },
+				{ staleMs: this.#staleMs },
 			);
-			if (taken.ok) return taken.release;
+			if (taken.ok) return taken;
 			if (performance.now() >= until) {
 				throw new Error(`${NAME} is locked by another crb server`);
 			}

@@ -15,6 +15,7 @@ import { Activity, currentActivity, runIn } from "../activity.js";
 import { clonePath } from "../clone.js";
 import { inBackgroundNow } from "../git.js";
 import { Compactions } from "../review/compact.js";
+import { VIEWER_TTL_MS, ViewerCache } from "../viewerCache.js";
 import type { StartedReview } from "./facts.js";
 import {
 	configAccess,
@@ -1443,8 +1444,11 @@ describe("HomeService, fix round 1", () => {
 			}),
 		];
 		const PR2 = { owner: "acme", repo: "api", number: 2 };
-		const read = async (home: HomeService) => {
-			const { viewer, repos } = await home.waiting();
+		const read = async (
+			home: HomeService,
+			anew?: Parameters<HomeService["waiting"]>[0],
+		) => {
+			const { viewer, repos } = await home.waiting(anew);
 			return {
 				viewer,
 				repos: repos.map((r) => ({
@@ -1476,6 +1480,7 @@ describe("HomeService, fix round 1", () => {
 				...PR2,
 				head: HEAD,
 				hidden: false,
+				viewer: "Octo",
 			});
 			expect(await home.waitsNow({ ...PR2, number: 4 })).toBeNull();
 			expect(await home.waitsNow({ ...PR2, repo: "web" })).toBeNull();
@@ -1589,6 +1594,96 @@ describe("HomeService, fix round 1", () => {
 			} finally {
 				vi.restoreAllMocks();
 			}
+		});
+
+		/** Home on two repos, with a gh login the test switches and holds. */
+		const switching = () => {
+			const asked = (n: number, who: string) =>
+				homePr({ repo: "acme/api", number: n, author: "a", requested: [who] });
+			fx = createHomeFixture({
+				repos: {
+					"acme/api": { prs: [asked(1, "Octo"), asked(2, "Other")] },
+					"acme/web": {
+						prs: [
+							homePr({
+								repo: "acme/web",
+								number: 9,
+								author: "a",
+								requested: ["Octo", "Other"],
+							}),
+						],
+					},
+				},
+			});
+			const clock = { now: T0 };
+			const gh = {
+				login: "Octo",
+				reads: 0,
+				hold: null as Promise<unknown> | null,
+			};
+			const home = new HomeService({
+				config: memoryConfig(["acme/api", "acme/web"], 10).access,
+				started: { list: async () => [] },
+				now: () => clock.now,
+				viewers: new ViewerCache({
+					now: () => clock.now,
+					read: async () => {
+						gh.reads++;
+						await gh.hold;
+						return { login: gh.login, avatarUrl: "" };
+					},
+				}),
+			});
+			/** `gh auth switch`, found as the login's read of 10 minutes ago runs out: api's facts aren't due, web's are. */
+			const later = () => {
+				clock.now += VIEWER_TTL_MS + 1_000;
+				home.ageForTest("acme/api", -5 * 60_000);
+			};
+			return { home, gh, later };
+		};
+
+		it("one login for the whole answer: a switch found as only some repos are due counts for them all", async () => {
+			const { home, gh, later } = switching();
+			expect((await read(home)).repos.map((r) => r.prs)).toEqual([
+				["1"],
+				["9"],
+			]);
+			later();
+			gh.login = "Other";
+			let release = () => {};
+			gh.hold = new Promise<void>((r) => {
+				release = r;
+			});
+			const reading = read(home);
+			await vi.waitFor(() => expect(gh.reads).toBe(2));
+			// A page's ask, answered for the last login known.
+			await home.repo("acme", "api");
+			release();
+			const { viewer, repos } = await reading;
+			expect(viewer).toBe("Other");
+			expect(repos.map((r) => r.prs)).toEqual([["2"], ["9"]]);
+			expect(await home.waitsNow({ ...PR2, number: 1 })).toBeNull();
+			expect(await home.waitsNow(PR2)).toMatchObject({ viewer: "Other" });
+		});
+
+		it("a login that changes during the reads: none of it is told", async () => {
+			const { home, gh, later } = switching();
+			await home.waiting();
+			fx?.scenario({ hold: ["home"] });
+			const reading = read(home, () => true);
+			await vi.waitFor(() =>
+				expect(listReads(fx?.ghLog() ?? "")).toHaveLength(4),
+			);
+			later();
+			gh.login = "Other";
+			expect(await home.viewerLogin()).toBe("Other");
+			release((fx as HomeFixture).path, "home");
+			expect(await reading).toMatchObject({
+				repos: [
+					{ failed: "Your GitHub login changed", prs: [] },
+					{ failed: "Your GitHub login changed", prs: [] },
+				],
+			});
 		});
 
 		it("no login: nothing waits on anybody known", async () => {

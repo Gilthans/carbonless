@@ -1,12 +1,13 @@
 import { AlertIcon, SparkleFillIcon } from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import type { OverviewSettings } from "../../shared/triage";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import {
 	analyzeBacklog,
 	BACKLOG_KEY,
 	backlogQuery,
+	OVERVIEW_SETTINGS_KEY,
 	type OverviewChange,
 } from "../triage/overviewSettingsApi";
 import { BUTTON, SwitchTrack } from "./parts";
@@ -123,6 +124,13 @@ function Backlog(props: { toggle: RefObject<HTMLButtonElement | null> }) {
 		: read.data?.error
 			? `${read.data.error}. Tried again within 5 minutes`
 			: null;
+	/** crb says the setting does nothing: off by now, elsewhere. The settings say so too, read again. */
+	const over = read.data === null;
+	useEffect(() => {
+		if (over) {
+			void client.invalidateQueries({ queryKey: OVERVIEW_SETTINGS_KEY });
+		}
+	}, [over, client]);
 	const analyze = (button: HTMLButtonElement) => {
 		if (queueing) return;
 		setFailed(null);
@@ -136,7 +144,11 @@ function Backlog(props: { toggle: RefObject<HTMLButtonElement | null> }) {
 				}
 				client.setQueryData(BACKLOG_KEY, left);
 			})
-			.catch((e: Error) => setFailed(e.message))
+			.catch((e: Error) => {
+				setFailed(e.message);
+				// Refused as it is off by now, say.
+				void client.invalidateQueries({ queryKey: OVERVIEW_SETTINGS_KEY });
+			})
 			.finally(() => setQueueing(false));
 	};
 	return (
@@ -176,7 +188,7 @@ function Backlog(props: { toggle: RefObject<HTMLButtonElement | null> }) {
 					<span className="min-w-0 break-words">{error}</span>
 				</p>
 			)}
-			{waiting === 0 && !counting && error === null && (
+			{read.data?.waiting === 0 && !counting && error === null && (
 				<p className="text-muted">None left from before</p>
 			)}
 		</div>
