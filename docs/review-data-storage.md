@@ -2126,8 +2126,8 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   `src/server/triage/store.ts`.
 - **Choosing again writes nothing.** A path already the latest one on the
   same head adds no commit (the ref's history is permanent), unless its post
-  failed; another path or another head does. The same asks that posted
-  already, pressed again after another path, write a `triage-path` with the
+  failed; another path or another head does. The same asks whose review still
+  stands, pressed again after another path, write a `triage-path` with the
   same `post`: the review is the one that is there.
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
@@ -2165,7 +2165,7 @@ event names its `agent` `{name, version, via?, machine?}`, required.
 | `triage-edit` | human | `head` (the review's head when made); `analysis` (the `triage-set` id on screen, `null` with none); `target` `{kind, id?}`; `field`; then exactly one of `value`, `removed: true`, `restored: true`, `cleared: true`, or `added: true` with `value` (below) |
 | `triage-suggestion` | human | `analysis` (the `triage-set` id that made it); `target`; `field` (or `presence` for an add-back); `decision` (`accepted` or `dismissed`); `value`: the suggested value decided on (a score, a text, or `true` for an add-back) |
 | `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`); `post` (optional, never on `quick`): `{clientId, asks: [{id, text}], next}`, what is about to post, at least one ask (`clientId`: `tri.<lowercase ULID>`; `next`: `author` or `kept`, the turn hand-off) |
-| `triage-posted` | human | `clientId` (a path's `post`); then `review` (the GitHub review's node id) and its `url`, where GitHub gave one, once GitHub took it, or `failed` (the reason, one line) once it certainly didn't |
+| `triage-posted` | human | `clientId` (a path's `post`); then `review` (the GitHub review's node id) and its `url`, where GitHub gave one, once GitHub took it, or `failed` (the reason, one line) once it certainly didn't; `unfinished: true` beside `review` (optional) while the steps after a Prepare's Comment (dismissing the reviewer's own verdict, keeping their turn) aren't all done: a later one for the same `clientId` without it says they are |
 
 A **source** (`sources[]`) is exactly one of `{artifact: path, side?:
 "base" | "head"}`, `{file: path, range?: [from, to]}`, `{check: name}`,
@@ -2318,13 +2318,25 @@ first of each id is kept.
   written as its `triage-path`, the review on GitHub, then its
   `triage-posted`. When crb stopped in between, or GitHub's answer was lost,
   the next read of the triage starts a look for the review by the marker
-  with its `clientId`, listed up to three times, and never waits for it: the
-  `triage-posted` it writes moves the ref. One look at a time; after one
-  that settled nothing, the next waits 15 seconds, doubled up to 5 minutes.
-  A post this process didn't see end isn't `failed` before it is 90 seconds
-  old: the `gh` of a crb that stopped may still be sending it. A review
-  dismissed since is still that post. A press settles what is in doubt
-  before it posts, and is refused while GitHub can't say.
+  with its `clientId`, and never waits for it: the `triage-posted` it writes
+  moves the ref. A look writes nothing to GitHub: a Prepare's Comment it
+  finds is `unfinished`, and the reviewer's next press runs its steps. One
+  look at a time; after one that settled nothing, the next waits 15 seconds,
+  doubled up to 5 minutes. A review dismissed since is still that post.
+- **When it counts as failed.** At once for GitHub's refusal, and for an
+  error from before the review was sent. Else once it isn't on GitHub 90
+  seconds after its `triage-path`, or after its attempt ended where this
+  process made it. That is a margin we chose: crb kills its own `gh` after a
+  minute, but one whose crb stopped runs on with no limit. To hold it
+  between two crbs on one clone, a post reads the ref again right before it
+  sends its review, and doesn't send it once 20 seconds have gone by since
+  its `triage-path` (a `gh` started then ends 10 seconds before the 90).
+- **A press** settles what is in doubt before it posts, and is refused while
+  GitHub can't say. A resend (the same `clientId`) of one that posted is
+  answered from the ref. The same asks under a new `clientId` are answered
+  with their review only while GitHub's list shows it standing (not
+  dismissed, no later verdict of the reviewer's), else posted anew. Either
+  way the steps left `unfinished` are run then.
 - **The landing** is the latest `triage-path` whose post did not fail:
   `quick` and `prepare` open Files changed, `send-back` (or no path) opens
   the Overview. The head does not change it: after a Quick Review, a new

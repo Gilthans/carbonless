@@ -99,8 +99,8 @@ export interface GhResult {
 	raw?: Buffer;
 }
 
-/** How long a GitHub read may take before gh is killed (0: no limit). */
-const GH_TIMEOUT_MS = 60_000;
+/** How long a gh call, a read or a write, may take before crb kills it (0: no limit). */
+export const GH_TIMEOUT_MS = 60_000;
 
 /** How a gh call is run. */
 interface GhRun {

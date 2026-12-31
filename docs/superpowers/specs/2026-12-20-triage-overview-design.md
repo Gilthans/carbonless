@@ -778,7 +778,7 @@ about, checked as every OID is (40 or 64 lowercase hex; never 40 only). An
 | `triage-edit` | human | `head` (the review's head when made); `analysis` (the `triage-set` id on screen, `null` with none); `target` `{kind, id?}`; `field`; then exactly one of `value`, `removed: true`, `restored: true`, `cleared: true`, or `added: true` with `value` (below) |
 | `triage-suggestion` | human | `analysis` (the `triage-set` id that made it); `target`; `field` (or `presence` for an add-back); `decision` (`accepted` or `dismissed`); `value`: the suggested value decided on (a score, a text, or `true` for an add-back) |
 | `triage-path` | human | `head`; `path` (`send-back`, `prepare` or `quick`); `post` (optional, step 3): `{clientId, asks: [{id, text}], next}`, what is about to post (`next`: `author` or `kept`, the turn hand-off) |
-| `triage-posted` | human | `clientId` (a path's `post`); then `review` and `url` (the GitHub review's node id and link) once GitHub took it, or `failed` (the reason, one line) once it certainly didn't |
+| `triage-posted` | human | `clientId` (a path's `post`); then `review` and `url` (the GitHub review's node id and link) once GitHub took it, or `failed` (the reason, one line) once it certainly didn't; `unfinished: true` beside `review` (optional) while the steps after a Prepare's Comment (dismissing the reviewer's own verdict, keeping their turn) aren't all done: a later one for the same `clientId` without it says they are |
 
 **Targets and fields** (`triage-edit` and `triage-suggestion`):
 
@@ -1001,12 +1001,16 @@ tools and the page's routes call it.
      `clientId` and its body marker.
   3. `triage-posted` with GitHub's answer.
 
-  If crb stops between 2 and 3, the next read of the triage finds the post
-  in doubt. It asks GitHub for the reviewer's reviews on the PR, as the
-  verdict's in-doubt check does, and writes `triage-posted` from the one
-  carrying the marker, or `failed` once there is none. A definite failure
-  writes `failed`: the reviewer stays on the Overview with the error and
-  the box unchanged, and the landing is as before.
+  If crb stops between 2 and 3, or GitHub's answer is lost, the next read of
+  the triage finds the post in doubt. It asks GitHub for the reviewer's
+  reviews on the PR and writes `triage-posted` from the one carrying the
+  marker, or `failed` once there is none and it can no longer land (90
+  seconds). It only looks: the steps after a Prepare's Comment are left as
+  `unfinished` for the reviewer's next press. A refusal writes `failed` at
+  once: the reviewer stays on the Overview with the error and the box
+  unchanged, and the landing is as before. The same asks pressed again are
+  answered with their review only while it stands on GitHub: dismissed, or
+  followed by another verdict of the reviewer's, it is posted anew.
 - **Snooze** writes Home's `pr-snoozed` only.
 - **A preset's triage** (the owner, 2026-12-21). A preset patch set may hold
   `triage`: `{agent, analysis, edits?, path?}`. `analysis` is `set_triage`'s

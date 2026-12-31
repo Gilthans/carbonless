@@ -2,10 +2,18 @@
  * What a path posts (CAR-604, spec "Writing", "A post"): the asks, as one
  * review on GitHub in the reviewer's name, through the verdict's own code.
  * Written in this order: the `triage-path` with its `post`, the review, the
- * `triage-posted` with GitHub's answer. So a post whose answer nobody
- * recorded is in doubt, and is looked for on GitHub by its marker before
- * anything else posts. `failed` is written only for one that certainly
- * isn't there.
+ * `triage-posted` with GitHub's answer.
+ *
+ * Never twice, never "posted" when it isn't:
+ * - One post at a time. None starts while another is in doubt, checked on
+ *   the very tip its own `triage-path` lands on.
+ * - A post in doubt becomes `posted` only from GitHub's list, by its marker,
+ *   and `failed` only once no gh sent for it can still land
+ *   (`mayStillLand`). GitHub's own refusal, and an error from before the
+ *   review was sent, say so at once.
+ * - So a post sends its review soon after its `triage-path`, or not at all.
+ * - The same asks again are the review that is there only while it stands.
+ * - Only a press writes to GitHub. A look reads, and records what it found.
  */
 import { asksBody } from "../../shared/asksBody.js";
 import { cleanName } from "../../shared/text.js";
@@ -17,6 +25,7 @@ import {
 import type { VerdictAnswer, VerdictRequest } from "../../shared/types.js";
 import type { HandoffDeps } from "../attention/handoff.js";
 import { WriteRefusedError } from "../errors.js";
+import { GH_TIMEOUT_MS, type RestReview } from "../gh.js";
 import { oneError } from "../oneError.js";
 import {
 	type CrbEvent,
@@ -24,6 +33,8 @@ import {
 	newEvent,
 	type TriageEvent,
 } from "../review/events.js";
+import { LIST_WAITS_MS, writeWaits } from "../threadWrites.js";
+import { verdictIn } from "../verdict.js";
 import { TriageRefusedError } from "./edits.js";
 import { foldTriage, type StoredPost, type TriageFold } from "./fold.js";
 import { idsOf } from "./items.js";
@@ -36,10 +47,15 @@ export class TriagePostError extends Error {
 		message: string,
 		/**
 		 * `pr-over`: the PR is merged or closed. `triage-posting`: an earlier
-		 * post is still in doubt, so this one didn't start. `triage-in-doubt`:
+		 * post is in doubt, or can't be checked, so this one didn't start.
+		 * `triage-not-sent`: this one took too long to start. `triage-in-doubt`:
 		 * this one may be on GitHub; crb goes on looking for it.
 		 */
-		readonly code: "pr-over" | "triage-posting" | "triage-in-doubt",
+		readonly code:
+			| "pr-over"
+			| "triage-posting"
+			| "triage-not-sent"
+			| "triage-in-doubt",
 	) {
 		super(message);
 	}
@@ -51,16 +67,26 @@ export interface AsksPoster {
 	check(): void;
 	/** The PR is merged or closed. */
 	over(): boolean;
-	/** Who holds the turn after it; undefined when it can't be told. */
-	next(turn: StoredPost["next"]): Promise<string[] | undefined>;
-	/** Posts it (Session.submitVerdict). */
-	send(req: VerdictRequest, handoff?: HandoffDeps): Promise<VerdictAnswer>;
-	/** Looks for it, posting nothing (verdict.ts findVerdict); null when it isn't there. */
-	find(
+	/** The reviewer's slug: whose reviews are theirs. */
+	viewer: string;
+	/** Their login, as GitHub spells it. */
+	login(): string;
+	/** Posts it and runs its steps (Session.submitVerdict); `beforePost` runs last before it goes, and throws to stop it. */
+	send(
 		req: VerdictRequest,
-		opts: { once?: boolean },
+		beforePost: () => Promise<void>,
+		handoff?: HandoffDeps,
+	): Promise<VerdictAnswer>;
+	/** The PR's reviews on GitHub now, oldest first. */
+	reviews(): Promise<RestReview[]>;
+	/** Runs the steps of one that is there (verdict.ts finishVerdict). */
+	finish(
+		req: VerdictRequest,
+		reviews: readonly RestReview[],
 		handoff?: HandoffDeps,
 	): Promise<VerdictAnswer | null>;
+	/** A look found one the session's kept reads of GitHub lack. */
+	found(): void;
 	/** What this session knows is on GitHub under the id, whatever failed after it. */
 	landed(clientId: string): VerdictAnswer | undefined;
 }
@@ -82,7 +108,7 @@ export interface PostInput {
 	clientId: string;
 }
 
-/** The review a press is on GitHub as. */
+/** The review a press is on GitHub as, and what of its steps isn't done. */
 export interface Posted {
 	url?: string;
 	handoffFailed?: string;
@@ -93,25 +119,32 @@ export interface Posted {
 export const postTiming = {
 	now: (): number => Date.now(),
 	/**
-	 * A post this process didn't see end (crb stopped, another crb) may still
-	 * be on its way: the gh it started outlives it. Not there, it counts as
-	 * failed only once this old: longer than gh's own minute (gh.ts).
+	 * How long a review may take to land, from when its `triage-path` was
+	 * written, or from when its attempt ended here. A margin we chose: crb
+	 * kills its gh after a minute (GH_TIMEOUT_MS), but a crb that stopped
+	 * leaves its gh running, with no limit of its own.
 	 */
 	orphanMs: 90_000,
+	/** The part of it kept free: a review is sent only if its gh would end this long before. */
+	spareMs: 10_000,
 	/** The wait after a look that settled nothing, doubled each time up to the last. */
 	againMs: 15_000,
 	againMaxMs: 5 * 60_000,
 };
 
 /**
- * What this process did with each post, by client id: a review closed and
- * opened again in it still knows. Ids are ULIDs, so never two reviews'.
+ * What this process did with each post, by client id: sending it, or when
+ * its attempt ended (ms). A review closed and opened again in it still
+ * knows. Ids are ULIDs, so never two reviews'.
  */
-const attempts = new Map<string, "running" | "ended">();
+const attempts = new Map<string, "running" | number>();
 
 /** How often a press starts over because another crb wrote under it. */
 const MAX_TRIES = 3;
 const NEVER_LANDED = "It never reached GitHub";
+const IS_OVER = "The PR is merged or closed";
+
+type OnGitHub = { review: string; url?: string; unfinished?: true };
 
 export class TriagePosts {
 	/** One at a time: a press, or a look for the posts in doubt. */
@@ -127,9 +160,9 @@ export class TriagePosts {
 	constructor(private readonly source: PostsSource) {}
 
 	/**
-	 * Posts the asks as the reviewer pressed it, once. The same asks on the
-	 * same head and path, on GitHub already, are answered with that review.
-	 * Rejects with GitHub's refusal, or a TriagePostError.
+	 * Posts the asks as the reviewer pressed it, once: a resend, or the same
+	 * asks again while their review stands, are answered with it, its steps
+	 * finished. Rejects with GitHub's refusal, or a TriagePostError.
 	 */
 	press(input: PostInput, handoff?: HandoffDeps): Promise<Posted> {
 		return this.#serial(() => this.#press(input, handoff));
@@ -141,6 +174,7 @@ export class TriagePosts {
 	 */
 	notice(fold: TriageFold): void {
 		this.#doubt = inDoubt(fold).length > 0;
+		if (!this.#doubt) this.#settled();
 		this.due();
 	}
 
@@ -171,6 +205,7 @@ export class TriagePosts {
 	}
 
 	#later(): void {
+		this.#doubt = true;
 		this.#wait = Math.min(
 			this.#wait === 0 ? postTiming.againMs : this.#wait * 2,
 			postTiming.againMaxMs,
@@ -178,75 +213,98 @@ export class TriagePosts {
 		this.#nextLook = postTiming.now() + this.#wait;
 	}
 
-	async #look(): Promise<void> {
-		// As it is now: a press before this look may have settled them.
-		const fold = foldTriage(await this.source.store.events());
-		for (const post of inDoubt(fold)) {
-			if ((await this.#settle(post)) === null) {
-				this.#later();
-				return;
-			}
-		}
+	/** Nothing is in doubt: the next one is looked for at once. */
+	#settled(): void {
 		this.#doubt = false;
 		this.#wait = 0;
 		this.#nextLook = 0;
 	}
 
+	/** Reads the ref and GitHub, and records what it finds. Writes nothing to GitHub. */
+	async #look(): Promise<void> {
+		// As it is now: a press before this look may have settled them.
+		const posts = inDoubt(foldTriage(await this.source.store.events()));
+		const reviews = posts.length > 0 ? await this.#reviews() : [];
+		if (reviews && (await this.#settle(posts, reviews))) this.#settled();
+		else this.#later();
+	}
+
+	/** GitHub's list; null when it can't be read. */
+	#reviews(): Promise<RestReview[] | null> {
+		return this.source.poster.reviews().catch(() => null);
+	}
+
+	/**
+	 * Records what became of `posts` by GitHub's list. False while one that
+	 * isn't there may still land. One recorded as failed stays so, unless it
+	 * is there after all.
+	 */
+	async #settle(
+		posts: readonly StoredPost[],
+		reviews: readonly RestReview[],
+	): Promise<boolean> {
+		let all = true;
+		for (const post of posts) {
+			const found = this.#in(reviews, post)?.review;
+			if (found) {
+				await this.#record(post, recordOf(found, post.path === "prepare"));
+				this.source.poster.found();
+			} else if (post.state === "posting") {
+				if (this.#mayStillLand(post)) all = false;
+				else await this.#record(post, { failed: NEVER_LANDED });
+			}
+		}
+		return all;
+	}
+
+	#mayStillLand({ clientId, at }: StoredPost): boolean {
+		const here = attempts.get(clientId);
+		if (here === "running") return true;
+		const now = postTiming.now();
+		const seen = this.#seen.get(clientId) ?? now;
+		this.#seen.set(clientId, seen);
+		return now - (here ?? Math.min(at, seen)) < postTiming.orphanMs;
+	}
+
 	async #press(input: PostInput, handoff?: HandoffDeps): Promise<Posted> {
 		const { store, poster, checkHead } = this.source;
-		/** Failed ones looked for once more already. */
-		const looked = new Set<string>();
+		const { clientId } = input;
 		for (let tries = 0; tries < MAX_TRIES; tries++) {
 			poster.check();
-			const fold = foldTriage(await store.events());
-			const known = fold.posts.get(input.clientId);
+			const { posts } = foldTriage(await store.events());
+			const known = posts.get(clientId);
 			if (known && !sameReview(known, input)) {
 				refuse("this press was sent before with something else");
 			}
 			// A resend of one that posted is answered, wherever the head is now.
-			if (known?.state !== "posted") checkHead(input.head);
-			// Whatever may be on GitHub already is settled before anything posts:
-			// what is in doubt, and a failed try at this same review, whose post
-			// may have landed after the look that found none.
-			const maybe = [...fold.posts.values()].filter(
-				(p) =>
-					p.state === "posting" ||
-					(p.state === "failed" &&
-						sameReview(p, input) &&
-						!looked.has(p.clientId)),
-			);
-			let there: { post: StoredPost; posted: Posted } | null = null;
-			for (const post of maybe) {
-				looked.add(post.clientId);
-				const became = await this.#settle(post, { pressed: true, handoff });
-				if (became === null) {
+			if (known?.state === "posted") return this.#answer(known, handoff);
+			checkHead(input.head);
+			// What may be on GitHub is settled before anything posts: every post
+			// in doubt, and this same review, posted before or failed.
+			const same = [...posts.values()].filter((p) => sameReview(p, input));
+			const unsure = [...posts.values()].filter((p) => p.state === "posting");
+			if (same.length + unsure.length > 0) {
+				const reviews = await this.#reviews();
+				const gone = same.filter((p) => p.state === "failed");
+				if (!reviews || !(await this.#settle([...unsure, ...gone], reviews))) {
 					throw new TriagePostError(
 						"An earlier one may already be on GitHub, and GitHub can't say yet. Try again in a minute.",
 						"triage-posting",
 					);
 				}
-				if (became !== "failed" && sameReview(post, input)) {
-					there = { post, posted: became };
-				}
-			}
-			const before = [...fold.posts.values()].findLast(
-				(p) => p.state === "posted" && sameReview(p, input),
-			);
-			if (!there && before) {
-				const { url } = before;
-				there = { post: before, posted: url === undefined ? {} : { url } };
-			}
-			if (there) {
-				await this.#again(there.post, input.head).catch(warnUnrecorded);
-				return there.posted;
+				const there =
+					known && this.#in(reviews, known)
+						? known
+						: same.findLast((p) => this.#in(reviews, p)?.stands);
+				if (there) return this.#answer(there, handoff, reviews);
 			}
 			if (poster.over()) {
 				throw new TriagePostError(
-					"This PR is merged or closed: there is no one to send it to.",
+					`${IS_OVER}: there is no one to send it to.`,
 					"pr-over",
 				);
 			}
-			const post = await this.#start(input);
+			const post = await this.#start(input, posts);
 			if (post) return this.#send(post, handoff);
 		}
 		throw new TriagePostError(
@@ -255,32 +313,61 @@ export class TriagePosts {
 		);
 	}
 
-	/** The latest path is again the one that posted `post`: written where another came since. */
-	async #again(post: StoredPost, head: string): Promise<void> {
-		const { clientId, asks, next, path } = post;
+	/**
+	 * A press answered with the review that is there: it is the latest path
+	 * again, and what its steps left undone is done now. `reviews`: GitHub's
+	 * list, where the press read it.
+	 */
+	async #answer(
+		{ clientId, head, path, asks, next }: StoredPost,
+		handoff?: HandoffDeps,
+		reviews?: readonly RestReview[],
+	): Promise<Posted> {
+		const { store, slug, poster, checkHead } = this.source;
 		await this.#append("crb: triage path", (events) => {
-			this.source.checkHead(head);
+			checkHead(head);
 			if (foldTriage(events).latestPost?.clientId === clientId) return null;
-			return newEvent(
-				"triage-path",
-				this.source.slug,
-				{ head, path, post: { clientId, asks, next } },
-				"human",
-			);
+			const post = { clientId, asks, next };
+			return newEvent("triage-path", slug, { head, path, post }, "human");
+		}).catch(warnUnrecorded);
+		// As recorded now: a look, or this press, may have just settled it.
+		const post = foldTriage(await store.events()).posts.get(clientId);
+		const link = post?.url === undefined ? {} : { url: post.url };
+		if (!post?.unfinished) return link;
+		const undone = (why: string): Posted => ({
+			...link,
+			stillStands: why,
+			handoffFailed: why,
 		});
+		if (poster.over()) return undone(IS_OVER);
+		try {
+			const list = reviews ?? (await poster.reviews());
+			const answer = await poster.finish(this.#request(post), list, handoff);
+			return answer
+				? await this.#took(post, answer.review, leftOf(answer))
+				: undone("GitHub doesn't list the comment");
+		} catch (error) {
+			return undone(oneError(error));
+		}
 	}
 
 	/**
-	 * Stores what is about to post. Null where the ref now holds another post
-	 * that is in doubt, or this review posted: another crb wrote since.
+	 * Stores what is about to post. Null where the ref now holds a post that
+	 * is in doubt, or this review posted since the press read `had`: another
+	 * crb wrote.
 	 */
-	async #start(input: PostInput): Promise<StoredPost | null> {
+	async #start(
+		input: PostInput,
+		had: TriageFold["posts"],
+	): Promise<StoredPost | null> {
 		const { head, path, clientId } = input;
 		const next = path === "send-back" ? "author" : "kept";
 		let post = null as StoredPost | null;
+		const isNew = (p: StoredPost) => had.get(p.clientId)?.state !== "posted";
 		// Before the event is there: a read must never take it for one in doubt.
 		const before = attempts.get(clientId);
 		attempts.set(clientId, "running");
+		const at = postTiming.now();
 		try {
 			await this.#append("crb: triage path", (events) => {
 				post = null;
@@ -289,120 +376,106 @@ export class TriagePosts {
 				const taken = [...fold.posts.values()].some(
 					(p) =>
 						p.state === "posting" ||
-						(p.state === "posted" && sameReview(p, input)),
+						(p.state === "posted" && sameReview(p, input) && isNew(p)),
 				);
 				if (taken) return null;
 				const asks = asksOf(input.asks, fold);
-				const event = newEvent(
+				post = { clientId, path, head, at, asks, next, state: "posting" };
+				return newEvent(
 					"triage-path",
 					this.source.slug,
 					{ head, path, post: { clientId, asks, next } },
 					"human",
 				);
-				post = {
-					clientId,
-					path,
-					head,
-					at: event.ts,
-					asks,
-					next,
-					state: "posting",
-				};
-				return event;
 			});
 		} catch (error) {
 			post = null;
 			throw error;
 		} finally {
 			if (!post) {
-				if (before) attempts.set(clientId, before);
-				else attempts.delete(clientId);
+				if (before === undefined) attempts.delete(clientId);
+				else attempts.set(clientId, before);
 			}
 		}
 		return post;
 	}
 
 	async #send(post: StoredPost, handoff?: HandoffDeps): Promise<Posted> {
-		const { poster } = this.source;
+		const { store, poster } = this.source;
 		const { clientId } = post;
+		let sent = false;
 		try {
-			const req = await this.#request(post);
-			let error: unknown;
-			try {
-				return await this.#took(post, await poster.send(req, handoff));
-			} catch (e) {
-				error = e;
+			const beforePost = async () => {
+				const now = foldTriage(await store.events()).posts.get(clientId);
+				const { orphanMs, spareMs } = postTiming;
+				const age = postTiming.now() - post.at;
+				if (
+					now?.state !== "posting" ||
+					age + GH_TIMEOUT_MS + spareMs > orphanMs
+				) {
+					throw new TriagePostError(
+						"It took too long to start, so nothing was posted. Try again.",
+						"triage-not-sent",
+					);
+				}
+				sent = true;
+			};
+			const req = this.#request(post);
+			const answer = await poster.send(req, beforePost, handoff);
+			return await this.#took(post, answer.review, leftOf(answer));
+		} catch (error) {
+			// It landed, and reading the PR for its steps failed: none ran.
+			const there = poster.landed(clientId);
+			if (there) {
+				const why = oneError(error);
+				return await this.#took(post, there.review, {
+					stillStands: why,
+					handoffFailed: why,
+				});
 			}
-			if (error instanceof WriteRefusedError && !poster.landed(clientId)) {
-				await this.#failed(post, error).catch(warnUnrecorded);
+			if (!sent || error instanceof WriteRefusedError) {
+				await this.#record(post, { failed: failureLine(error) }).catch(
+					warnUnrecorded,
+				);
 				throw error;
 			}
-			// It landed and a step after it failed, which is finished now; or
-			// nobody knows: gh's call is over, so GitHub's list says.
-			attempts.set(clientId, "ended");
-			const became = await this.#settle(post, {
-				pressed: true,
-				handoff,
-				why: error,
-			}).catch(() => null);
-			if (became === "failed") throw error;
-			if (became) return became;
-			this.#doubt = true;
+			// Nobody knows: it may be there, or land yet.
+			attempts.set(clientId, postTiming.now());
+			if (await this.#find(post)) return this.#answer(post, handoff);
 			this.#later();
 			throw new TriagePostError(
 				`GitHub didn't answer, so it may be posted: ${oneError(error)}. crb is checking.`,
 				"triage-in-doubt",
 			);
 		} finally {
-			attempts.set(clientId, "ended");
+			if (attempts.get(clientId) === "running") {
+				attempts.set(clientId, postTiming.now());
+			}
 		}
+	}
+
+	/** Looks for a review whose answer was lost, as the verdict's retry does; whether it is there, and recorded. */
+	async #find(post: StoredPost): Promise<boolean> {
+		for (const wait of [0, ...LIST_WAITS_MS]) {
+			if (wait > 0) await writeWaits.sleep(wait);
+			const reviews = await this.#reviews();
+			if (!reviews) return false;
+			if (!this.#in(reviews, post)) continue;
+			return this.#settle([post], reviews).catch(() => false);
+		}
+		return false;
+	}
+
+	/** A post in GitHub's list, by its marker. */
+	#in(reviews: readonly RestReview[], post: StoredPost) {
+		return verdictIn(reviews, this.#request(post), this.source.poster.viewer);
 	}
 
 	/**
-	 * What became of a post nobody recorded the end of, recorded now; null
-	 * while GitHub can't say, or it may still be on its way. A failed one is
-	 * looked for once: it stays failed unless it is there after all.
+	 * The verdict a post is: the asks as stored, nothing else. A review hands
+	 * the turn on by itself; a Comment asks for the reviewer again.
 	 */
-	async #settle(
-		post: StoredPost,
-		{
-			pressed = false,
-			handoff,
-			why,
-		}: { pressed?: boolean; handoff?: HandoffDeps; why?: unknown } = {},
-	): Promise<Posted | "failed" | null> {
-		const { poster } = this.source;
-		const once = post.state === "failed";
-		let found: VerdictAnswer | null;
-		try {
-			found = await poster.find(await this.#request(post), { once }, handoff);
-		} catch (error) {
-			const there = pressed ? poster.landed(post.clientId) : undefined;
-			// Landed or not: in the background, a later look finishes it.
-			if (!there) return null;
-			const posted = await this.#took(post, there);
-			return { ...posted, stillStands: oneError(error) };
-		}
-		if (found) return this.#took(post, found);
-		if (once) return "failed";
-		const here = attempts.get(post.clientId);
-		// Still being sent here, by another session of the review.
-		if (here === "running") return null;
-		if (here === undefined && this.#young(post)) return null;
-		await this.#failed(post, why ?? NEVER_LANDED);
-		return "failed";
-	}
-
-	#young({ clientId, at }: StoredPost): boolean {
-		const now = postTiming.now();
-		const seen = this.#seen.get(clientId) ?? now;
-		this.#seen.set(clientId, seen);
-		return now - Math.min(at, seen) < postTiming.orphanMs;
-	}
-
-	/** The verdict a post is: the asks as stored, nothing else. */
-	async #request(post: StoredPost): Promise<VerdictRequest> {
-		const next = await this.source.poster.next(post.next);
+	#request(post: StoredPost): VerdictRequest {
 		return {
 			clientId: post.clientId,
 			event: post.path === "send-back" ? "REQUEST_CHANGES" : "COMMENT",
@@ -410,40 +483,38 @@ export class TriagePosts {
 			commit: post.head,
 			attemptedAt: new Date(post.at).toISOString(),
 			retry: false,
-			...(next ? { next } : {}),
+			...(post.next === "kept" ? { next: [this.source.poster.login()] } : {}),
 		};
 	}
 
-	/** GitHub has it. A record that can't be written leaves it to a later look. */
-	async #took(post: StoredPost, answer: VerdictAnswer): Promise<Posted> {
-		const { id, url } = answer.review;
-		// A link the ref wouldn't take (never GitHub's own) is no link.
-		const link = url?.startsWith("https://") ? { url } : {};
-		await this.#record(post, { review: id, ...link }).catch(warnUnrecorded);
+	/** GitHub has it, `left` undone. A record that can't be written leaves it to a later look. */
+	async #took(
+		post: StoredPost,
+		review: VerdictAnswer["review"],
+		left: Omit<Posted, "url">,
+	): Promise<Posted> {
+		const { id: nodeId, url } = review;
+		const record = recordOf({ nodeId, url }, Object.keys(left).length > 0);
+		await this.#record(post, record).catch(warnUnrecorded);
 		return {
-			...link,
-			...(answer.handoffFailed !== undefined
-				? { handoffFailed: answer.handoffFailed }
-				: {}),
-			...(answer.stillStands
-				? { stillStands: answer.stillStands.message }
-				: {}),
+			...(record.url === undefined ? {} : { url: record.url }),
+			...left,
 		};
-	}
-
-	#failed(post: StoredPost, why: unknown): Promise<void> {
-		return this.#record(post, { failed: failureLine(why) });
 	}
 
 	async #record(
 		{ clientId }: StoredPost,
-		what: { review: string; url?: string } | { failed: string },
+		what: OnGitHub | { failed: string },
 	): Promise<void> {
 		await this.#append("crb: triage posted", (events) => {
-			const state = foldTriage(events).posts.get(clientId)?.state;
-			// Settled meanwhile (another crb): GitHub's review stands over a failure.
-			if (state === "posted" || state === undefined) return null;
-			if ("failed" in what && state === "failed") return null;
+			const post = foldTriage(events).posts.get(clientId);
+			if (!post) return null;
+			// Settled meanwhile (another crb): GitHub's review stands over a
+			// failure, and its steps, once done, stay done.
+			if (post.state === "posted") {
+				if (!post.unfinished || "failed" in what || what.unfinished)
+					return null;
+			} else if (post.state === "failed" && "failed" in what) return null;
 			return newEvent(
 				"triage-posted",
 				this.source.slug,
@@ -466,6 +537,25 @@ export class TriagePosts {
 		if (wrote) this.source.changed?.();
 	}
 }
+
+/** Why a review's steps aren't all done, in the answer's words; nothing when they are. */
+const leftOf = ({
+	handoffFailed,
+	stillStands,
+}: VerdictAnswer): Omit<Posted, "url"> => ({
+	...(handoffFailed !== undefined ? { handoffFailed } : {}),
+	...(stillStands ? { stillStands: stillStands.message } : {}),
+});
+
+/** What the ref keeps of a review that is on GitHub. A link it wouldn't take (never GitHub's own) is none. */
+const recordOf = (
+	{ nodeId, url }: { nodeId: string; url?: string | undefined },
+	unfinished: boolean,
+): OnGitHub => ({
+	review: nodeId,
+	...(url?.startsWith("https://") ? { url } : {}),
+	...(unfinished ? { unfinished: true } : {}),
+});
 
 const warnUnrecorded = (error: unknown): void =>
 	console.warn(`crb: a triage's post wasn't recorded: ${oneError(error)}`);

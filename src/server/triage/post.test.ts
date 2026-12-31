@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFileAtomic } from "../../../test/fake-gh/atomic.mjs";
 import {
+	letThrough,
 	prView,
 	release,
 	type Scenario,
@@ -13,10 +14,11 @@ import { asksBody } from "../../shared/asksBody.js";
 import { DEFAULT_PREP_PROMPT, type PathInput } from "../../shared/triage.js";
 import { keepsSettled, keepWaits } from "../attention/handoff.js";
 import { clonePath } from "../clone.js";
-import { GhError, WriteRefusedError } from "../errors.js";
+import { WriteRefusedError } from "../errors.js";
 import { markerFor } from "../marker.js";
 import { newEvent, type TriageEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
+import { ReviewService } from "../review/reviews.js";
 import { Session } from "../session.js";
 import { slugify } from "../slug.js";
 import { writeWaits } from "../threadWrites.js";
@@ -175,6 +177,31 @@ describe("a path's post, through the session and the fake gh", () => {
 		vi.waitFor(async () => {
 			const { path } = await triage.read();
 			expect(path?.post?.state).toBe(state);
+		}, 20_000);
+	/** The reviewer's Approve from before, as GitHub lists it. */
+	const approved = () => ({
+		author: user("Octo_Cat"),
+		state: "APPROVED",
+		submittedAt: "2026-01-03T00:00:00Z",
+		commit: { oid: pr.head() },
+		body: "",
+	});
+	const states = () => stored().map((r) => r.state);
+	/** The reviewer approves on the head, from the verdict card. */
+	const approve = () =>
+		session.submitVerdict({
+			clientId: `later-${++ids}`,
+			event: "APPROVE",
+			commit: pr.head(),
+			attemptedAt: new Date().toISOString(),
+			retry: false,
+		});
+	/** The page's poll until the post settled, the wait between looks over each time. */
+	const polls = (state: string) =>
+		vi.waitFor(async () => {
+			now += real.againMaxMs;
+			await triage.revision();
+			expect((await triage.read()).path?.post?.state).toBe(state);
 		}, 20_000);
 	const questions = async () =>
 		((await session.agent?.threads()) ?? [])
@@ -391,6 +418,28 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			expect(answer.handoffFailed).toBeUndefined();
 			expect(writes()).toEqual([]);
+			// The review alone hands it on: nothing is read for it.
+			expect(logged(/^api repos\/acme\/widget\/pulls\/12$/)).toBe(0);
+		});
+
+		it("over a Prepare still keeping the reviewer's turn: it keeps it no more", async () => {
+			const a = await ask("A");
+			let wake = () => {};
+			keepWaits.sleep = () =>
+				new Promise((done) => {
+					wake = done;
+				});
+			// GitHub drops the request some reads after the comment.
+			scenario(
+				{ dropRequestOnComment: 3 },
+				{ reviewRequests: [user("Octo_Cat")] },
+			);
+			await triage.choose(press("prepare", [a]));
+			await triage.choose(press("send-back", [a]));
+			wake();
+			await keepsSettled();
+			expect(states()).toEqual(["COMMENTED", "CHANGES_REQUESTED"]);
+			expect(writes()).toEqual([]);
 		});
 	});
 
@@ -446,7 +495,166 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(await triage.revision()).toBe(tip);
 		});
 
-		it("another crb posting on the review: nothing posts beside it, then its review is the answer", async () => {
+		it.each(["send-back", "prepare"] as const)(
+			"the same %s after an Approve on the same head posts anew: the old review no longer stands",
+			async (path) => {
+				const a = await ask("A");
+				const input = press(path, [a]);
+				const first = await triage.choose(input);
+				await approve();
+				const again = await triage.choose(press(path, [a]));
+				expect(again.review?.url).toEqual(expect.any(String));
+				expect(again.review).not.toEqual(first.review);
+				expect(states()).toEqual(
+					path === "send-back"
+						? ["CHANGES_REQUESTED", "APPROVED", "CHANGES_REQUESTED"]
+						: ["COMMENTED", "DISMISSED", "COMMENTED"],
+				);
+				// The first press's own resend is still answered with its review.
+				expect((await triage.choose(input)).review).toEqual(first.review);
+				expect(stored()).toHaveLength(3);
+			},
+		);
+
+		it("the same Send Back after it was dismissed, by a Prepare here or on GitHub, posts anew", async () => {
+			const a = await ask("A");
+			await triage.choose(press("send-back", [a]));
+			await triage.choose(press("prepare", [a]));
+			await triage.choose(press("send-back", [a]));
+			expect(states()).toEqual(["DISMISSED", "COMMENTED", "CHANGES_REQUESTED"]);
+		});
+
+		it("whether the old review stands can't be read: nothing posts", async () => {
+			const a = await ask("A");
+			await triage.choose(press("send-back", [a]));
+			tweak((s) => {
+				s.unavailable = { match: "reviews --paginate", times: "always" };
+			});
+			expect(
+				await failure(triage.choose(press("send-back", [a]))),
+			).toMatchObject({ code: "triage-posting" });
+			expect(posts()).toBe(1);
+		});
+
+		describe("a crb of its own on the same clone", () => {
+			/** One that shares nothing with this one but the clone and GitHub: its modules are its own. */
+			const another = async () => {
+				vi.resetModules();
+				const at = await import("../session.js");
+				const timing = await import("./post.js");
+				const waits = await import("../threadWrites.js");
+				timing.postTiming.now = () => now;
+				waits.writeWaits.sleep = async () => {};
+				const two = await at.Session.open(pr.arg, process.cwd());
+				if (!two.triage) throw new Error("no triage");
+				return { two, theirs: two.triage };
+			};
+
+			it("one whose gh is out: nothing posts beside it, then its review is the answer", async () => {
+				const a = await ask("A");
+				const { two, theirs } = await another();
+				tweak((s) => {
+					s.hold = ["verdict"];
+				});
+				const first = triage.choose(press("send-back", [a]));
+				await vi.waitFor(() => expect(posts()).toBe(1), 20_000);
+				for (const age of [0, 60_000]) {
+					now += age;
+					expect(
+						await failure(theirs.choose(press("send-back", [a]))),
+					).toMatchObject({ code: "triage-posting" });
+				}
+				release(file(), "verdict");
+				const { review } = await first;
+				expect((await theirs.choose(press("send-back", [a]))).review).toEqual(
+					review,
+				);
+				expect(posts()).toBe(1);
+				await two.close();
+			});
+
+			it("one that posts between this press's look and its write: nothing posts beside it", async () => {
+				const a = await ask("A");
+				const theirs = press("send-back", [a]);
+				const { append } = TriageStore.prototype;
+				vi.spyOn(TriageStore.prototype, "append").mockImplementationOnce(
+					async function (this: TriageStore, build) {
+						await leftBehind(theirs);
+						return append.call(this, build);
+					},
+				);
+				expect(
+					await failure(triage.choose(press("send-back", [a]))),
+				).toMatchObject({ code: "triage-posting" });
+				expect(posts()).toBe(0);
+				expect(await events("triage-path")).toHaveLength(1);
+			});
+
+			it.each([
+				["too long after its path, with nobody giving up on it", 25_000, false],
+				["at once, but given up on", 0, true],
+			])("a press that could send %s doesn't", async (_, age, givenUp) => {
+				const input = press("send-back", [await ask("A")]);
+				tweak((s) => {
+					s.hold = ["verdict"];
+				});
+				const verdict = approve();
+				await vi.waitFor(() => expect(posts()).toBe(1), 20_000);
+				const first = failure(triage.choose(input));
+				await vi.waitFor(
+					async () => expect(await events("triage-path")).toHaveLength(1),
+					20_000,
+				);
+				now += age;
+				if (givenUp) {
+					await store().append(() => ({
+						summary: "crb: triage posted",
+						events: [
+							newEvent("triage-posted", VIEWER, {
+								clientId: input.clientId ?? "",
+								failed: "It never reached GitHub",
+							}),
+						],
+					}));
+				}
+				release(file(), "verdict");
+				await verdict;
+				expect(await first).toMatchObject({ code: "triage-not-sent" });
+				expect(posts()).toBe(1);
+				expect((await triage.read()).path?.post?.state).toBe("failed");
+				// The same press again sends it.
+				await triage.choose(input);
+				expect(states()).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
+			});
+
+			it("one that waited too long to start its gh, given up on meanwhile: it never starts", async () => {
+				const a = await ask("A");
+				const { two, theirs } = await another();
+				// The reviewer's verdict is out: this press waits for it, its path stored.
+				tweak((s) => {
+					s.hold = ["verdict"];
+				});
+				const verdict = approve();
+				await vi.waitFor(() => expect(posts()).toBe(1), 20_000);
+				const first = failure(triage.choose(press("send-back", [a])));
+				await vi.waitFor(
+					async () => expect(await events("triage-path")).toHaveLength(1),
+					20_000,
+				);
+				now += real.orphanMs + 1000;
+				letThrough(file(), "verdict");
+				await theirs.choose(press("send-back", [a]));
+				expect(posts()).toBe(2);
+				release(file(), "verdict");
+				await verdict;
+				expect(await first).toMatchObject({ code: "triage-not-sent" });
+				expect(posts()).toBe(2);
+				expect((await triage.read()).path?.post?.state).toBe("posted");
+				await two.close();
+			});
+		});
+
+		it("another session of this crb posting on the review, however long: nothing posts beside it", async () => {
 			const a = await ask("A");
 			const elsewhere = of(await Session.open(pr.arg, process.cwd()));
 			tweak((s) => {
@@ -552,16 +760,81 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(posts()).toBe(1);
 		});
 
-		it("no answer, and it isn't there: listed three times, then failed with GitHub's error", async () => {
-			const a = await ask("A");
+		it("no answer, and it isn't there yet: in doubt until it can't land any more, then failed", async () => {
+			const [a, b] = [await ask("A"), await ask("B")];
 			tweak((s) => {
 				s.failNext = { op: "verdict", status: 502 };
 			});
-			const error = await failure(triage.choose(press("send-back", [a])));
-			expect(error).toBeInstanceOf(GhError);
-			expect(error).not.toBeInstanceOf(WriteRefusedError);
+			expect(
+				await failure(triage.choose(press("send-back", [a]))),
+			).toMatchObject({ name: "TriagePostError", code: "triage-in-doubt" });
 			expect(lists()).toBe(3);
-			expect((await triage.read()).path?.post?.state).toBe("failed");
+			// Looked for all along; nothing posts beside it, other asks neither.
+			now += real.againMs;
+			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			await vi.waitFor(() => expect(lists()).toBe(4), 20_000);
+			expect(
+				await failure(triage.choose(press("send-back", [a, b]))),
+			).toMatchObject({ code: "triage-posting" });
+			expect(await events("triage-posted")).toHaveLength(0);
+			await polls("failed");
+			expect(posts()).toBe(1);
+			await triage.choose(press("send-back", [a, b]));
+			expect(states()).toEqual(["CHANGES_REQUESTED"]);
+		});
+
+		it("one that lands after its answer was lost and the first looks found none: posted, not failed", async () => {
+			const [a, b] = [await ask("A"), await ask("B")];
+			const input = press("send-back", [a]);
+			tweak((s) => {
+				s.failNext = { op: "verdict", status: 502 };
+			});
+			await failure(triage.choose(input));
+			await landed(input);
+			await restart();
+			await triage.choose(press("send-back", [a, b]));
+			const posted = await events("triage-posted");
+			expect(posted.map((e) => "review" in e && e.review)).toEqual([
+				"PRR_12_0",
+				"PRR_12_1",
+			]);
+		});
+
+		it("an error from before anything was sent is a failure at once", async () => {
+			const a = await ask("A");
+			vi.spyOn(ReviewService.prototype, "ensurePatchset").mockRejectedValueOnce(
+				new Error("disk full"),
+			);
+			const error = await failure(triage.choose(press("send-back", [a])));
+			expect(error.message).toBe("disk full");
+			expect(posts()).toBe(0);
+			expect((await triage.read()).path?.post).toEqual({
+				state: "failed",
+				error: "disk full",
+			});
+		});
+
+		it("the wait between looks starts short again for the next one in doubt, a press having settled the last", async () => {
+			const [a, b] = [await ask("A"), await ask("B")];
+			const lose = async () => {
+				tweak((s) => {
+					s.failNext = { op: "verdict", status: 502 };
+				});
+				await failure(triage.choose(press("send-back", [a])));
+			};
+			const looks = async () => {
+				const before = lists();
+				now += real.againMs;
+				await triage.read();
+				await vi.waitFor(() => expect(lists()).toBe(before + 1), 20_000);
+			};
+			await lose();
+			// Not there, but it may still land: the next wait is longer.
+			await looks();
+			now += real.orphanMs;
+			await triage.choose(press("send-back", [b]));
+			await lose();
+			await looks();
 		});
 
 		it("a failed one that landed after all is found by the next press, and not posted again", async () => {
@@ -571,6 +844,7 @@ describe("a path's post, through the session and the fake gh", () => {
 				s.failNext = { op: "verdict", status: 502 };
 			});
 			await failure(triage.choose(input));
+			await polls("failed");
 			await landed(input);
 			await restart();
 			const answer = await triage.choose(press("send-back", [a]));
@@ -631,7 +905,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await leftBehind(input);
 			await restart();
 			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
-			await vi.waitFor(() => expect(lists()).toBe(3), 20_000);
+			await vi.waitFor(() => expect(lists()).toBe(1), 20_000);
 			// Too young to say: a press waits too, whoever sends it.
 			for (const again of [input, press("send-back", [a])]) {
 				expect(await failure(triage.choose(again))).toMatchObject({
@@ -676,6 +950,11 @@ describe("a path's post, through the session and the fake gh", () => {
 			await restart();
 			await triage.read();
 			await settles("posted");
+			// Its resend is answered; pressed anew, it asks for changes anew.
+			await triage.choose(input);
+			expect(states()).toEqual(["DISMISSED"]);
+			await triage.choose(press("send-back", input.asks));
+			expect(states()).toEqual(["DISMISSED", "CHANGES_REQUESTED"]);
 		});
 
 		it("after GitHub took it, the PR pushed since: settled on the head it was sent for", async () => {
@@ -734,17 +1013,9 @@ describe("a path's post, through the session and the fake gh", () => {
 			]);
 		});
 
-		it("after Prepare's Comment, before the question: recorded, its steps finished, nothing asked until pressed again", async () => {
+		it("after Prepare's Comment, before its steps: a read records it and writes nothing to GitHub; pressing again finishes them, and asks", async () => {
 			const a = await ask("A");
-			scenario({}, { reviewRequests: [user("Octo_Cat")] }, [
-				{
-					author: user("Octo_Cat"),
-					state: "APPROVED",
-					submittedAt: "2026-01-03T00:00:00Z",
-					commit: { oid: pr.head() },
-					body: "",
-				},
-			]);
+			scenario({}, { reviewRequests: [user("Octo_Cat")] }, [approved()]);
 			tweak((s) => {
 				// The comment lands; the crb that sent it stops there.
 				s.failNext = { op: "verdict", status: 502, afterWrite: true };
@@ -756,37 +1027,70 @@ describe("a path's post, through the session and the fake gh", () => {
 			await triage.read();
 			await settles("posted");
 			await keepsSettled();
-			expect(stored().map((r) => r.state)).toEqual(["DISMISSED", "COMMENTED"]);
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posted",
+				url: expect.any(String),
+				unfinished: true,
+			});
+			expect(states()).toEqual(["APPROVED", "COMMENTED"]);
+			expect(writes()).toEqual([]);
+			expect(await questions()).toEqual([]);
+			const answer = await triage.choose(press("prepare", [a]));
+			await keepsSettled();
+			expect(answer).toMatchObject({ asked: true });
+			expect(answer.stillStands).toBeUndefined();
+			expect(answer.view.path?.post).toEqual({
+				state: "posted",
+				url: expect.any(String),
+			});
+			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);
 			expect(writes()).toMatchObject([
 				{ method: "POST", reviewers: ["Octo_Cat"] },
 			]);
-			expect(await questions()).toEqual([]);
-			expect(await triage.choose(press("prepare", [a]))).toMatchObject({
-				asked: true,
-			});
 			expect(await questions()).toEqual([DEFAULT_PREP_PROMPT]);
 			expect(posts()).toBe(1);
 		});
 
-		it("settled long after, a later verdict of the reviewer's stays, and so does the turn it handed on", async () => {
+		it("the PR merged since: nothing is written to GitHub, by a read or a resend", async () => {
+			const input = press("prepare", [await ask("A")]);
+			await leftBehind(input);
+			scenario({}, { state: "MERGED", reviewRequests: [user("Octo_Cat")] }, [
+				approved(),
+				{
+					author: user("Octo_Cat"),
+					state: "COMMENTED",
+					submittedAt: "2026-01-04T00:00:00Z",
+					commit: { oid: pr.head() },
+					body: asksBody(input.asks ?? []) + markerFor(input.clientId ?? ""),
+				},
+			]);
+			await restart();
+			await triage.read();
+			await settles("posted");
+			const answer = await triage.choose(input);
+			await keepsSettled();
+			expect(answer.review?.url).toEqual(expect.any(String));
+			expect(answer.stillStands).toEqual(expect.any(String));
+			expect(states()).toEqual(["APPROVED", "COMMENTED"]);
+			expect(writes()).toEqual([]);
+			expect(posts()).toBe(0);
+		});
+
+		it("settled long after, a later verdict of the reviewer's stays, and so does the turn it handed on, resent too", async () => {
 			const input = press("prepare", [await ask("A")]);
 			await leftBehind(input);
 			tweak((s) => {
 				s.failNext = { op: "verdict", status: 502, afterWrite: true };
 			});
 			await landed(input).catch(() => {});
-			await session.submitVerdict({
-				clientId: "later",
-				event: "APPROVE",
-				commit: pr.head(),
-				attemptedAt: new Date().toISOString(),
-				retry: false,
-			});
+			await approve();
 			await restart();
 			await triage.read();
 			await settles("posted");
+			const answer = await triage.choose(input);
 			await keepsSettled();
-			expect(stored().map((r) => r.state)).toEqual(["COMMENTED", "APPROVED"]);
+			expect(answer.view.path?.post?.unfinished).toBeUndefined();
+			expect(states()).toEqual(["COMMENTED", "APPROVED"]);
 			expect(writes()).toEqual([]);
 		});
 	});
@@ -809,13 +1113,7 @@ describe("a path's post, through the session and the fake gh", () => {
 		it("with asks posts a Comment over the reviewer's Approve, which it dismisses, keeps their turn, then asks once a press", async () => {
 			const a = await ask("A");
 			scenario({}, { reviewRequests: [user("Octo_Cat"), user("rev2")] }, [
-				{
-					author: user("Octo_Cat"),
-					state: "APPROVED",
-					submittedAt: "2026-01-03T00:00:00Z",
-					commit: { oid: pr.head() },
-					body: "",
-				},
+				approved(),
 			]);
 			const input = press("prepare", [a]);
 			const answer = await triage.choose(input);
@@ -842,26 +1140,80 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(posts()).toBe(1);
 		});
 
-		it("the Approve that can't be read again: posted, and said to stand still", async () => {
+		it("the Approve that can't be read again: posted, and said to stand until a resend finishes it", async () => {
 			const a = await ask("A");
-			tweak((s) => {
-				s.unavailable = { match: "reviews --paginate", times: "always" };
-			});
-			const answer = await triage.choose(press("prepare", [a]));
-			expect(answer.view.path?.post?.state).toBe("posted");
-			expect(answer.stillStands).toEqual(expect.any(String));
-			expect(answer.asked).toBe(true);
+			scenario({}, { reviewRequests: [user("Octo_Cat")] }, [approved()]);
+			const down = (unavailable: Scenario["unavailable"]) =>
+				tweak((s) => {
+					s.unavailable = unavailable;
+				});
+			down({ match: "reviews --paginate", times: "always" });
+			const input = press("prepare", [a]);
+			const unfinished = {
+				stillStands: expect.any(String),
+				handoffFailed: expect.any(String),
+				asked: true,
+				view: { path: { post: { state: "posted", unfinished: true } } },
+			};
+			expect(await triage.choose(input)).toMatchObject(unfinished);
+			// Still down, after a restart too: still said.
+			await restart();
+			expect(await triage.choose(input)).toMatchObject(unfinished);
+			down(undefined);
+			const done = await triage.choose(input);
+			await keepsSettled();
+			expect(done.stillStands).toBeUndefined();
+			expect(done.handoffFailed).toBeUndefined();
+			expect(done.view.path?.post?.unfinished).toBeUndefined();
+			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);
+			expect(writes()).toMatchObject([
+				{ method: "POST", reviewers: ["Octo_Cat"] },
+			]);
 			expect(posts()).toBe(1);
+			// Finished: a resend reads and writes nothing more.
+			const before = lists();
+			await triage.choose(input);
+			expect(lists()).toBe(before);
 		});
 
-		it("a hand-off GitHub refuses costs only the hand-off", async () => {
+		it("a dismissal GitHub refuses is said on every press while it is refused", async () => {
+			const a = await ask("A");
+			scenario({}, {}, [approved()]);
+			for (const _ of [1, 2]) {
+				tweak((s) => {
+					s.failNext = { op: "dismiss", status: 403 };
+				});
+				const answer = await triage.choose(press("prepare", [a]));
+				expect(answer.stillStands).toContain("not accessible");
+				expect(answer.view.path?.post?.unfinished).toBe(true);
+			}
+			expect(states()).toEqual(["APPROVED", "COMMENTED"]);
+			// Nothing new to record the second time.
+			expect(await events("triage-posted")).toHaveLength(1);
+			expect(
+				(await triage.choose(press("prepare", [a]))).stillStands,
+			).toBeUndefined();
+			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);
+		});
+
+		it("a hand-off GitHub refuses costs only the hand-off, which the next press makes", async () => {
 			const a = await ask("A");
 			tweak((s) => {
 				s.failNext = { op: "pull", status: 403, message: "No access" };
 			});
 			const answer = await triage.choose(press("prepare", [a]));
 			expect(answer.handoffFailed).toContain("No access");
-			expect(answer.view.path?.post?.state).toBe("posted");
+			expect(answer.view.path?.post).toMatchObject({
+				state: "posted",
+				unfinished: true,
+			});
+			const again = await triage.choose(press("prepare", [a]));
+			await keepsSettled();
+			expect(again.handoffFailed).toBeUndefined();
+			expect(writes()).toMatchObject([
+				{ method: "POST", reviewers: ["Octo_Cat"] },
+			]);
+			expect(posts()).toBe(1);
 		});
 
 		it("a question that can't be stored is never said to be asked; the Comment stays posted", async () => {

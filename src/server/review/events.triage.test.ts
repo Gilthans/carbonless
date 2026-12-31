@@ -197,6 +197,7 @@ describe("triage events", () => {
 				"a post GitHub gave no link for",
 				make("triage-posted", { url: undefined }),
 			],
+			["a post with steps left", make("triage-posted", { unfinished: true })],
 			[
 				"a failed post",
 				make("triage-posted", {
@@ -507,6 +508,19 @@ describe("triage events", () => {
 			make("triage-posted", { review: undefined, url: undefined }),
 		);
 		add("a posted with both", make("triage-posted", { failed: "no" }));
+		add(
+			"a failure with steps left",
+			make("triage-posted", {
+				review: undefined,
+				url: undefined,
+				failed: "no",
+				unfinished: true,
+			}),
+		);
+		add(
+			"steps left that isn't true",
+			make("triage-posted", { unfinished: false }),
+		);
 		add("a link and no review", make("triage-posted", { review: undefined }));
 		add(
 			"a posted link that isn't https",

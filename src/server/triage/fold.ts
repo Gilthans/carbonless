@@ -56,6 +56,8 @@ export interface StoredPost {
 	/** GitHub's node id for the review. */
 	review?: string;
 	url?: string;
+	/** Posted, with steps after it left: the latest record of its review says. */
+	unfinished?: true;
 	error?: string;
 }
 
@@ -290,6 +292,7 @@ function postsOf(events: readonly TriageEvent[]): Map<string, StoredPost> {
 						state: "posted" as const,
 						review: ok.review,
 						...(ok.url !== undefined ? { url: ok.url } : {}),
+						...(ok.unfinished ? { unfinished: true as const } : {}),
 					}
 				: no
 					? { state: "failed" as const, error: no.failed }
@@ -370,6 +373,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 								...(latestPost.url !== undefined
 									? { url: latestPost.url }
 									: {}),
+								...(latestPost.unfinished ? { unfinished: true as const } : {}),
 								...(latestPost.error !== undefined
 									? { error: latestPost.error }
 									: {}),

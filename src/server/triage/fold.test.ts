@@ -243,6 +243,24 @@ describe("path and landing", () => {
 		expect(f.path?.post).toEqual({ state: "posting" });
 	});
 
+	it("a post's steps are left until a later record of its review says otherwise; a failure says nothing of them", () => {
+		const left = at(2, "triage-posted", {
+			clientId: `tri.${itemId(1)}`,
+			review: "PRR_1",
+			unfinished: true,
+		});
+		const events = [pathEvent(1, "prepare", HEAD1, post(1)), left];
+		for (const more of [[], [failed(3, 1)]]) {
+			expect(foldTriage([...events, ...more]).path?.post).toEqual({
+				state: "posted",
+				unfinished: true,
+			});
+		}
+		expect(foldTriage([...events, posted(3, 1)]).path?.post).toEqual({
+			state: "posted",
+		});
+	});
+
 	it("posts: every post by its client id, with its asks and what became of it", () => {
 		const f = foldTriage([
 			pathEvent(1, "send-back", HEAD1, post(1, ["A", "B"])),

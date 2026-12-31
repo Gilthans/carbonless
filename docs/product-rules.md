@@ -819,12 +819,15 @@ them as a Comment (dismissing the reviewer's own standing verdict, as any
 Comment does), keeps the reviewer's turn and asks their agent. The body is
 the asks as a numbered list and nothing else (`src/shared/asksBody.ts`,
 which Preview shows too): never the agent's reason for one, nor an ask it
-only suggests back. An HTML comment in an ask is escaped, so no ask is
-hidden on GitHub. A press posts once: a double press, a resend, a second tab
-and the same asks again on the same head are answered with the review that
-is there. One whose answer was lost, by crb stopping too, is looked for on
-GitHub by its marker before anything else posts, and says "posting" until
-GitHub has said; "failed" only once it certainly isn't there. The agent
+only suggests back. What GitHub would hide in an ask (an HTML comment, a
+link's definition, an open code fence) is escaped, so the author sees every
+word. A press posts once: a double press, a resend and a second tab are
+answered with the review that is there, and so are the same asks again
+while that review stands on GitHub. One whose answer was lost, by crb
+stopping too, is looked for on GitHub by its marker before anything else
+posts, and says "posting" until GitHub has said; "failed" only once it can
+no longer land. Looking never writes to GitHub: steps left after a Comment
+(the dismissal, the turn) wait for the reviewer's next press. The agent
 never presses either.
 A review artifact goes to the PR's GitHub artifacts only once the reviewer
 turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact

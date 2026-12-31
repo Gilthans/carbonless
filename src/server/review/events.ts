@@ -909,6 +909,12 @@ interface TriagePostedEvent extends EventBase {
 	/** GitHub's node id for the review; with its link where GitHub gave one. */
 	review?: string;
 	url?: string;
+	/**
+	 * With `review`: the steps after it (a Comment's dismissal of the
+	 * reviewer's own verdict, their turn kept) aren't all done. A later one
+	 * without it: they are.
+	 */
+	unfinished?: true;
 	failed?: string;
 }
 
@@ -2816,16 +2822,23 @@ function parseTriagePayload(raw: Obj): TriagePayload | null {
 			return post ? { type, head, path, post } : null;
 		}
 		case "triage-posted": {
-			const { clientId, review, url, failed } = raw;
+			const { clientId, review, url, failed, unfinished } = raw;
 			if (!isTriageClientId(clientId)) return null;
 			if (typeof failed === "string") {
-				if (review !== undefined || url !== undefined) return null;
+				if ([review, url, unfinished].some((x) => x !== undefined)) return null;
 				return { type, clientId, failed: cleanName(failed) };
 			}
 			if (failed !== undefined || !isGithubId(review)) return null;
-			if (url === undefined) return { type, clientId, review };
+			if (unfinished !== undefined && unfinished !== true) return null;
+			const posted = {
+				type,
+				clientId,
+				review,
+				...(unfinished ? { unfinished: true as const } : {}),
+			};
+			if (url === undefined) return posted;
 			if (typeof url !== "string" || !isHttpsUrl(url)) return null;
-			return { type, clientId, review, url };
+			return { ...posted, url };
 		}
 		default:
 			return null;

@@ -127,6 +127,7 @@ import {
 } from "./artifacts/store.js";
 import { syncHash } from "./artifacts/syncHash.js";
 import {
+	dropKeeps,
 	type HandoffDeps,
 	type KeepDeps,
 	keepAfterComment,
@@ -164,6 +165,7 @@ import {
 	fetchPinnedHead,
 	fetchPrCommits,
 	fetchPrMeta,
+	fetchReviews,
 	fetchRuleReads,
 	fetchVerdict,
 	fetchVerdictAsOf,
@@ -302,7 +304,7 @@ import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
 import { TriageStore } from "./triage/store.js";
 import {
-	findVerdict,
+	finishVerdict,
 	mapVerdict,
 	ruleOf,
 	sinceOf,
@@ -980,30 +982,33 @@ export class Session {
 				writesOff({ writes: this.writes() });
 			},
 			over: () => this.#meta.state !== "OPEN",
-			next: async (turn) => {
-				if (turn === "kept") return [this.#viewerLogin];
-				// Kept from the page's read; the review hands them the turn anyway.
-				const author = await this.overview().then(
-					(o) => o.author,
-					() => "",
-				);
-				return author ? [author] : undefined;
+			viewer: this.viewer,
+			// Read at the open, after the triage is made.
+			login: () => this.#viewerLogin,
+			send: async (req, beforePost, handoff) => {
+				const answer = await this.submitVerdict(req, handoff, beforePost);
+				if (!req.next) dropKeeps(this.#ref());
+				return answer;
 			},
-			send: (req, handoff) => this.submitVerdict(req, handoff),
-			find: (req, opts, handoff) =>
+			reviews: async () => {
+				if (this.closed) throw new SessionClosedError("The session is closed");
+				return fetchReviews(this.#ref());
+			},
+			finish: (req, reviews, handoff) =>
 				this.#mergeAffecting(
 					this.#threadExclusive(VERDICTS, async () =>
-						findVerdict(
+						finishVerdict(
 							{
 								// Its commit may be an older push's: nothing is posted on it.
 								...this.#verdictTarget(this.#snapshot.head),
 								...(handoff ? { handoff } : {}),
 							},
 							req,
-							opts,
+							reviews,
 						),
 					),
 				),
+			found: () => this.#verdictLanded(),
 			landed: (clientId) => this.#verdicts.get(clientId)?.answer,
 		};
 	}
@@ -4326,10 +4331,12 @@ export class Session {
 	 * Sends the reviewer's verdict to GitHub (verdict.ts), after any
 	 * verdict still being sent: a resend waits for the first attempt, then
 	 * finds it sent. `handoff`: Home's set, for `req.next`'s hand-off.
+	 * `beforePost`: VerdictTarget's.
 	 */
 	submitVerdict(
 		req: VerdictRequest,
 		handoff?: HandoffDeps,
+		beforePost?: () => Promise<void>,
 	): Promise<VerdictAnswer> {
 		// A review can unblock the merge (a required approval), or block it.
 		return this.#mergeAffecting(
@@ -4346,6 +4353,7 @@ export class Session {
 					{
 						...this.#verdictTarget(req.commit),
 						...(handoff ? { handoff } : {}),
+						...(beforePost ? { beforePost } : {}),
 					},
 					req,
 				);
@@ -4605,12 +4613,14 @@ export class Session {
 						.map(([, r]) => r.answer.review.id),
 				),
 			setPendingReview: write.setPendingReview,
-			landed: () => {
-				// Read again when next asked, not now: the answer doesn't wait.
-				this.#verdictRead = null;
-				for (const read of this.#reads) this.#superseded.add(read);
-			},
+			landed: () => this.#verdictLanded(),
 		};
+	}
+
+	/** GitHub has a review the kept reads lack: read again when next asked, not now (no answer waits for it). */
+	#verdictLanded(): void {
+		this.#verdictRead = null;
+		for (const read of this.#reads) this.#superseded.add(read);
 	}
 
 	/**

@@ -219,6 +219,16 @@ function stopKeeps(ref: PrRef): void {
 	for (const k of keeps.get(prKey(ref)) ?? []) k.stop();
 }
 
+/**
+ * The viewer's review just handed `ref`'s PR on with nothing to write (a
+ * triage's Send Back, CAR-604): a keep from before it must not ask for them
+ * again.
+ */
+export function dropKeeps(ref: PrRef): void {
+	handoffOf(prKey(ref)).gen++;
+	stopKeeps(ref);
+}
+
 /** Stops every keep and waits for them (the server closing). */
 export async function stopAllKeeps(): Promise<void> {
 	for (const set of keeps.values()) for (const k of set) k.stop();

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { marked } from "marked";
 import { describe, expect, it } from "vitest";
 import { asksBody } from "./asksBody.js";
@@ -42,5 +43,46 @@ describe("asksBody", () => {
 		expect(body('<b title="`">x</b> <!-- y`')).toBe(
 			'1. <b title="`">x</b> \\<!-- y`',
 		);
+	});
+
+	it("whatever an ask starts with or holds, its words show, and those of the asks around it", () => {
+		for (const text of [
+			"<!-- x --> return List<String>",
+			"a <!-- x --> then List<String>",
+			"<?php tag is missing",
+			"- <?php tag is missing",
+			"<!DOCTYPE is missing",
+			"<![CDATA[ is left open",
+			"[nit]: rename",
+			"[nit]: rename 'the variable'",
+			"[a \\] b]: rename",
+			"> [nit]: rename",
+			"- [nit]: rename",
+			"[^1]: rename this",
+			"``` is left open",
+			"~~~ is left open",
+			"- ```js is left open",
+		]) {
+			const html = marked.parse(body("Before it", text, "After it")) as string;
+			const shown = new DOMParser().parseFromString(html, "text/html").body;
+			const said = shown.textContent?.replace(/\s+/g, " ") ?? "";
+			for (const word of `Before it ${text} After it`.split(/\s+/)) {
+				// Markers of a list or a quote are drawn, not written.
+				if (/^[->]$/.test(word)) continue;
+				expect(said, `${text} -> ${html}`).toContain(word.replace("\\]", "]"));
+			}
+			expect(shown.querySelectorAll("ol > li")).toHaveLength(3);
+		}
+	});
+
+	it("a link, a task's box and code stay as typed", () => {
+		for (const text of [
+			"[nit](https://example.com/a): rename",
+			"[ ] do it",
+			"`<?php` and `<!DOCTYPE>` are missing",
+			"```a``` is code",
+		]) {
+			expect(body(text)).toBe(`1. ${text}`);
+		}
 	});
 });

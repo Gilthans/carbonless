@@ -8,17 +8,39 @@ import { escapeTags } from "./markdownEscape.js";
 export const asksBody = (asks: readonly { text: string }[]): string =>
 	asks.map(({ text }, i) => `${i + 1}. ${posted(text)}`).join("\n");
 
-const posted = (text: string): string => showComments(escapeTags(text));
+/**
+ * An ask as every comment is posted (escapeTags), and beyond that with
+ * nothing in it that GitHub would hide: the author must see every ask. What
+ * is escaped here first is then text to escapeTags, not markup it skips.
+ */
+const posted = (text: string): string =>
+	escapeTags(showMarkup(showStart(text)));
+
+/** The lists and quotes an ask may start with: what follows starts a block too. */
+const NESTED = /^(?:(?:[-+*]|\d{1,9}[.)])\s+|>\s?)*/;
+/**
+ * A block that hides its own line: a link's or a footnote's definition
+ * (`[nit]: rename`), and a code fence, whose first line is never drawn
+ * (one with backticks closes on its line when it is code: no fence).
+ */
+const HIDES_ITSELF = /^(?:\[(?:[^\]\\]|\\.)+\]:|`{3,}[^`]*$|~{3})/;
+
+function showStart(text: string): string {
+	const at = NESTED.exec(text)?.[0].length ?? 0;
+	return HIDES_ITSELF.test(text.slice(at))
+		? `${text.slice(0, at)}\\${text.slice(at)}`
+		: text;
+}
 
 /**
- * `text` with every `<!--` escaped but one in a code span. escapeTags
- * leaves HTML comments alone; here one would be an ask GitHub hides, and
- * one never closed would hide every ask after it. A backtick after any `<`
- * may be a tag's own (`<b title="`">`), so no span is trusted from there on:
- * at worst a backslash shows in some code.
+ * `text` with every `<!` and `<?` escaped but those in a code span: an HTML
+ * comment, a declaration or an instruction isn't drawn, and one never
+ * closed would hide every ask after it. A backtick after any `<` may be a
+ * tag's own (`<b title="`">`), so no span is trusted from there on: at worst
+ * a backslash shows in some code.
  */
-function showComments(text: string): string {
-	if (!text.includes("<!--")) return text;
+function showMarkup(text: string): string {
+	if (!/<[!?]/.test(text)) return text;
 	let out = "";
 	let tags = false;
 	for (let i = 0; i < text.length; ) {
@@ -33,9 +55,9 @@ function showComments(text: string): string {
 			const run = /^`+/.exec(text.slice(i))?.[0].length ?? 1;
 			const span = tags ? 0 : codeSpan(text, i, run);
 			take(span || run);
-		} else if (text.startsWith("<!--", i)) {
+		} else if (c === "<" && /[!?]/.test(text[i + 1] ?? "")) {
 			out += "\\";
-			take(4);
+			take(2);
 		} else {
 			tags ||= c === "<";
 			take(1);

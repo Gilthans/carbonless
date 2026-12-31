@@ -232,6 +232,12 @@ export interface TriageView {
 		post?: {
 			state: "posting" | "posted" | "failed";
 			url?: string;
+			/**
+			 * A Prepare's Comment is on GitHub, but the reviewer's own verdict
+			 * before it may still stand and their turn may not be kept: pressing
+			 * Prepare again finishes it.
+			 */
+			unfinished?: true;
 			error?: string;
 		};
 	} | null;
@@ -292,9 +298,9 @@ export interface PathAnswer {
 	view: TriageView;
 	/** The review the asks are on GitHub as. */
 	review?: { url?: string };
-	/** Posted, but GitHub refused a hand-off write: its message. */
+	/** Prepare's Comment is posted, but the reviewer's turn isn't kept: why. Said on every press until it is. */
 	handoffFailed?: string;
-	/** Prepare's Comment posted, but the reviewer's own verdict before it stands, or may: why. */
+	/** The same, of the reviewer's own verdict before it, which stands, or may. */
 	stillStands?: string;
 	/** `prepare`: the agent has the question, or gets it once there is one. */
 	asked?: true;
