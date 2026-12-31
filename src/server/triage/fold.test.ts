@@ -940,6 +940,7 @@ describe("headlessView", () => {
 			path: { path: "quick", head: HEAD1, at: new Date(20).toISOString() },
 			writable: true,
 			analysis: null,
+			sourceLinks: {},
 			asks: [
 				{ id: itemId(9), text: { value: "Mine", by: "human" }, added: true },
 			],

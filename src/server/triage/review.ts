@@ -14,6 +14,8 @@ import type {
 	EditInput,
 	Landing,
 	Path,
+	ShownAnalysis,
+	Source,
 	TriageRun,
 	TriageView,
 } from "../../shared/triage.js";
@@ -85,6 +87,11 @@ export interface TriageSource {
 	base: () => string;
 	/** The number of the patch set with this head (and base, where one has it); null when none is. */
 	patchset: (head: string, base: string) => number | null;
+	/**
+	 * What has been read of the PR for the sources the page can't resolve
+	 * (links.ts): never waits for GitHub.
+	 */
+	links: (sources: readonly Source[]) => Promise<TriageView["sourceLinks"]>;
 	/** Where an analysis's sources are looked up. */
 	sources: (at: { head: string; base: string }) => SourceContext;
 	/** The conversation that holds the question `message`, and who answers it. */
@@ -146,15 +153,29 @@ export class ReviewTriage {
 			) {
 				continue;
 			}
+			const shown = this.#shown(fold, at);
 			return {
 				rev: tip,
 				landing: fold.landing,
 				path: fold.path,
 				writable: pinned === null,
 				run,
-				...this.#shown(fold, at),
+				...shown,
+				sourceLinks: await this.#links(shown.analysis),
 			};
 		}
+	}
+
+	/** What is read of the PR for the shown evidence's sources that need it. */
+	async #links(
+		analysis: ShownAnalysis | null,
+	): Promise<TriageView["sourceLinks"]> {
+		if (!analysis) return {};
+		const sources = [...analysis.value, ...analysis.safety]
+			.filter((e) => !e.addBack)
+			.flatMap((e) => e.sources)
+			.filter((s) => "check" in s || "comment" in s || "link" in s);
+		return sources.length === 0 ? {} : this.source.links(sources);
 	}
 
 	/** The triage as the agent works from it. Never writes. */

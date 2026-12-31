@@ -206,6 +206,7 @@ import { readStack } from "./stack.js";
 export const STREAM_MIN_BYTES = 1024 * 1024;
 
 import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
+import type { Source, SourceLink } from "../shared/triage.js";
 import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsAfter, noMerge, saveMergePrefs } from "./merge.js";
 import {
@@ -214,6 +215,7 @@ import {
 	type StartedRecord,
 	startThread,
 } from "./newThreads.js";
+import { oneError } from "./oneError.js";
 import { mapCheck } from "./overview.js";
 import {
 	type EarlyRead,
@@ -296,6 +298,7 @@ import {
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
 import { ReviewTriage } from "./triage/review.js";
 import type { RunFacts } from "./triage/runState.js";
 import type { SourceContext } from "./triage/sources.js";
@@ -776,6 +779,7 @@ export class Session {
 							const exact = at.findLast((p) => p.mergeBase === base);
 							return (exact ?? at.at(-1))?.number ?? null;
 						},
+						links: (sources) => this.#triageLinks(sources),
 						sources: (at) => this.#triageSources(at),
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
@@ -870,6 +874,72 @@ export class Session {
 				];
 			},
 		};
+	}
+
+	/**
+	 * What the latest read of the PR holds for the sources the page can't
+	 * resolve (triage/links.ts). Never waits for GitHub: a part not read
+	 * yet is pending, and the page asks again.
+	 */
+	async #triageLinks(
+		sources: readonly Source[],
+	): Promise<Record<string, SourceLink>> {
+		const live = this.#reads.filter((r) => !this.#superseded.has(r));
+		const done = live.findLast((r) => r.ended !== null);
+		const pending: Read<never> = { state: "pending" };
+		const none: LinkFacts = {
+			overview: pending,
+			timeline: pending,
+			threads: pending,
+		};
+		// Only a part that is in: a turn of the timer lets an answered
+		// promise's chain finish, and no more.
+		const peek = <T, U>(
+			promise: Promise<T>,
+			use: (value: T) => U,
+		): Promise<Read<U>> =>
+			Promise.race([
+				promise.then(
+					(value): Read<U> => ({ state: "ready", value: use(value) }),
+					(error: unknown): Read<U> => ({
+						state: "failed",
+						reason: oneError(error),
+					}),
+				),
+				new Promise<Read<U>>((r) => setTimeout(() => r(pending), 0)),
+			]);
+		const read = done ?? live.at(-1);
+		if (!read) return resolveLinks(sources, none);
+		const facts: LinkFacts = {
+			overview: done
+				? await peek(read.overview, (o) => ({
+						checks: o.checks,
+						bodyHtml: o.bodyHtml,
+					}))
+				: pending,
+			timeline: await peek(read.timeline, (t) =>
+				t.events.flatMap((e) =>
+					e.kind === "review"
+						? e.items.flatMap((i) =>
+								i.id
+									? [
+											{
+												id: i.id,
+												...(i.kind === "comment"
+													? { threadId: i.threadId }
+													: {}),
+											},
+										]
+									: [],
+							)
+						: [],
+				),
+			),
+			threads: await peek(read.threads("summary"), (t) =>
+				t.threads.map((x) => x.id),
+			),
+		};
+		return resolveLinks(sources, facts);
 	}
 
 	/** The conversation that holds the question `message`; null when none does. */

@@ -19,6 +19,31 @@ export type Source =
 	| { comment: string }
 	| { link: string };
 
+/** A source's identity: the key of `TriageView.sourceLinks`, and React's. */
+export const sourceKey = (source: Source): string => JSON.stringify(source);
+
+/**
+ * What crb has read of the PR about one source of the analysis shown,
+ * for what the page can't resolve itself (CAR-604, call 5): a check by
+ * the name crb lists it by, a comment by any id the source check takes,
+ * a link's image as GitHub's own rendered HTML has it. Never waited for:
+ * `pending` until the read is in, `failed` with why, `missing` when the
+ * read says there is no such thing.
+ */
+export type SourceLink =
+	| { state: "pending" }
+	| { state: "failed"; reason: string }
+	| { state: "missing" }
+	| {
+			state: "found";
+			/** A check: its state and its page. */
+			check?: { status: "failing" | "pending" | "passing"; url?: string };
+			/** A comment: the review thread it is in, when it is in one. */
+			thread?: string;
+			/** A link: the address of its image in GitHub's HTML (camo or signed), https. */
+			image?: string;
+	  };
+
 /** What a 1, a 3 and a 5 of a dimension look like, a line each (decision 29). */
 export interface Examples {
 	low: string;
@@ -197,6 +222,8 @@ export interface TriageView {
 	/** Whether the reviewer may write here (false: no triage in this review). */
 	writable: boolean;
 	analysis: ShownAnalysis | null;
+	/** What crb has read of the sources of the analysis's evidence that need it, by `sourceKey`. */
+	sourceLinks: Record<string, SourceLink>;
 	/** The asks to post, the agent's first; also with no analysis. */
 	asks: ShownAsk[];
 	/** The run for the review's head; null when none is out. A done run is null. */
@@ -294,6 +321,7 @@ export const emptyTriage = (landing: Landing): TriageView => ({
 	path: null,
 	writable: false,
 	analysis: null,
+	sourceLinks: {},
 	asks: [],
 	run: null,
 	sentBack: null,

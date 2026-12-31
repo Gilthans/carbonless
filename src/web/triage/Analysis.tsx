@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { agentLabel } from "../../shared/agentHarnesses";
-import type { ShownAnalysis } from "../../shared/triage";
+import type { ShownAnalysis, TriageView } from "../../shared/triage";
 import { SkeletonBar, SpinnerIcon } from "../Spinner";
 import { ErrorWithRetry } from "../ui";
 import { AnalysisLine } from "./AnalysisLine";
@@ -66,6 +66,7 @@ export function Analysis(): ReactNode {
 					run={run}
 					problem={problem}
 					triage={triage}
+					links={view.sourceLinks}
 				/>
 			) : problem ? (
 				<RunProblem problem={problem} run={run} over={false} />
@@ -103,8 +104,10 @@ function Analyzed(props: {
 	run: RunView;
 	problem: Problem | null;
 	triage: Triage | null;
+	/** What the server read for the evidence's sources. */
+	links: TriageView["sourceLinks"];
 }): ReactNode {
-	const { analysis, run, triage } = props;
+	const { analysis, run, triage, links } = props;
 	const root = useRef<HTMLDivElement>(null);
 	const store = useFieldEdits();
 	// Back on the page: on what waits on the reviewer, if anything does.
@@ -113,7 +116,7 @@ function Analyzed(props: {
 			[...store.seen.keys()].find((id) => unsavedOf(store, id).waits) ?? null,
 	);
 	const suggestions = suggestionsOf(analysis);
-	const facts = useSourceFacts(analysis);
+	const facts = useSourceFacts(analysis, links);
 	/** Counts the presses of the suggestions chip: each goes to the first. */
 	const [jumps, setJumps] = useState(0);
 	const toFirst = () => {

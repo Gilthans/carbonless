@@ -8,11 +8,12 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { Shown, ShownDimension } from "../../shared/triage";
+import type { ShownDimension } from "../../shared/triage";
 import { afterPress } from "./afterPress";
 import { DimensionDetails } from "./DimensionDetails";
 import { DimensionTile } from "./DimensionTile";
 import { type FieldEdits, unsavedOf, useFieldEdits } from "./fieldEdits";
+import { plain, withKept } from "./kept";
 import type { Triage } from "./useTriage";
 
 /** Tiles a row: on a phone (a narrow page), and from 42rem of room. */
@@ -30,32 +31,23 @@ const PLACE = "order-(--narrow) @2xl:order-(--wide)";
 const place = (at: (perRow: number) => number) =>
 	({ "--narrow": at(NARROW), "--wide": at(WIDE) }) as CSSProperties;
 
-/** A value alone: what an analysis before said of it is over. */
-const plain = <T,>({ value, by, agent }: Shown<T>): Shown<T> => ({
-	value,
-	by,
-	...(agent === undefined ? {} : { agent }),
-});
-
-/** `dimensions`, then those a new analysis left out while they hold what the reviewer hasn't saved, or a box they have open: saved, the server keeps them too. */
-function withKept(
+/** The dimensions, then those a new analysis left out while they hold what the reviewer hasn't saved (kept.ts). */
+function withKeptDimensions(
 	dimensions: readonly ShownDimension[],
 	store: FieldEdits,
 ): readonly ShownDimension[] {
-	const ids = new Set(dimensions.map((d) => d.id));
-	const kept = [...store.seen.values()].filter(
-		(d) => !ids.has(d.id) && unsavedOf(store, d.id).held,
-	);
-	return [
-		...dimensions,
-		...kept.map((d) => ({
+	return withKept(
+		dimensions,
+		store.seen.values(),
+		new Set(dimensions.map((d) => d.id)),
+		(id) => unsavedOf(store, id).held,
+		(d) => ({
 			...d,
 			score: plain(d.score),
 			headline: plain(d.headline),
 			details: plain(d.details),
-			older: true as const,
-		})),
-	];
+		}),
+	);
 }
 
 /**
@@ -106,7 +98,7 @@ export function Dimensions(props: {
 }): ReactNode {
 	const { open, onOpen } = props;
 	const store = useFieldEdits();
-	const dimensions = withKept(props.dimensions, store);
+	const dimensions = withKeptDimensions(props.dimensions, store);
 	const label = useId();
 	const grid = useRef<HTMLDivElement>(null);
 	useEffect(() => {

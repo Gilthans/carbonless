@@ -1,10 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ShownAnalysis, ShownEvidence } from "../../shared/triage";
 import { CARD, SECTION_LABEL } from "./Dimensions";
 import { EvidenceItem } from "./EvidenceItem";
-import { fieldEditsFor, unsavedOf } from "./fieldEdits";
+import { type FieldEdits, unsavedOf, useFieldEdits } from "./fieldEdits";
 import { focusLost } from "./focusField";
+import { plain, withKept } from "./kept";
 import { OneLine } from "./OneLine";
 import { Suggestion } from "./Suggestion";
 import type { SourceFacts } from "./sourceTarget";
@@ -16,27 +16,25 @@ const SIDES: { side: Side; label: "Valuable" | "Safe" }[] = [
 	{ side: "safety", label: "Safe" },
 ];
 
-/**
- * The items of a side, then those a new analysis left out while they hold
- * what the reviewer hasn't saved (the dimensions' rule): marked older.
- */
-function withKept(
+/** The items of a side, then those a new analysis left out while they hold a draft or an open box (kept.ts). */
+function withKeptEvidence(
 	items: readonly ShownEvidence[],
-	all: readonly ShownEvidence[],
+	present: ReadonlySet<string>,
 	side: Side,
-	store: ReturnType<typeof fieldEditsFor>,
+	store: FieldEdits,
 ): readonly ShownEvidence[] {
-	const ids = new Set(all.map((e) => e.id));
-	const kept = [...store.seenEvidence.values()].filter(
-		(s) =>
-			s.side === side &&
-			!ids.has(s.item.id) &&
-			unsavedOf(store, s.item.id, "value").held,
+	return withKept(
+		items,
+		[...store.seenEvidence.values()]
+			.filter((s) => s.side === side)
+			.map((s) => s.item),
+		present,
+		(id) => !store.removing.has(id) && unsavedOf(store, id, "value").held,
+		(e) => {
+			const { addBack: _, ...rest } = e;
+			return { ...rest, title: plain(e.title), details: plain(e.details) };
+		},
 	);
-	return [
-		...items,
-		...kept.map(({ item }) => ({ ...item, older: true as const })),
-	];
 }
 
 /**
@@ -51,8 +49,10 @@ export function EvidenceColumns(props: {
 	facts: SourceFacts;
 }): ReactNode {
 	const { analysis, triage, facts } = props;
-	const store = fieldEditsFor(useQueryClient());
-	const all = [...analysis.value, ...analysis.safety];
+	const store = useFieldEdits();
+	const present = new Set(
+		[...analysis.value, ...analysis.safety].map((e) => e.id),
+	);
 	useEffect(() => {
 		for (const [side, items] of [
 			["value", analysis.value],
@@ -71,14 +71,16 @@ export function EvidenceColumns(props: {
 			if (!next.delete(id)) next.add(id);
 			return next;
 		});
-	/** Where the keyboard goes once the item it was on is gone. */
-	const after = useRef<{ side: Side; index: number } | null>(null);
+	/** Where the keyboard goes once the item it was on is gone: moved once, on the answer that takes the item out. */
+	const after = useRef<{ side: Side; id: string; index: number } | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs as the evidence changes.
 	useEffect(() => {
 		const next = after.current;
-		if (!next || !focusLost()) return;
+		// Still there: the answer isn't in. Gone: this change is the answer's.
+		if (!next || present.has(next.id)) return;
 		after.current = null;
+		if (!focusLost()) return;
 		const column = root.current?.querySelector<HTMLElement>(
 			`[data-evidence-side="${next.side}"]`,
 		);
@@ -93,9 +95,9 @@ export function EvidenceColumns(props: {
 			<div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
 				{SIDES.map(({ side, label }) => {
 					const mine = analysis[side];
-					const items = withKept(
+					const items = withKeptEvidence(
 						mine.filter((e) => !e.addBack),
-						all,
+						present,
 						side,
 						store,
 					);
@@ -113,8 +115,8 @@ export function EvidenceColumns(props: {
 							triage={triage}
 							expanded={expanded}
 							onToggle={toggle}
-							onRemoving={(index) => {
-								after.current = { side, index };
+							onRemoving={(id, index) => {
+								after.current = { side, id, index };
 							}}
 							onRemoveFailed={() => {
 								after.current = null;
@@ -138,7 +140,7 @@ function Column(props: {
 	triage: Triage | null;
 	expanded: ReadonlySet<string>;
 	onToggle: (id: string) => void;
-	onRemoving: (index: number) => void;
+	onRemoving: (id: string, index: number) => void;
 	onRemoveFailed: () => void;
 }): ReactNode {
 	const { side, items, back, triage } = props;
@@ -172,7 +174,7 @@ function Column(props: {
 							triage={triage}
 							expanded={props.expanded.has(item.id)}
 							onToggle={() => props.onToggle(item.id)}
-							onRemoving={() => props.onRemoving(i)}
+							onRemoving={() => props.onRemoving(item.id, i)}
 							onRemoveFailed={props.onRemoveFailed}
 						/>
 					))}
@@ -205,16 +207,31 @@ function AddBack(props: {
 			why={item.addBack?.why ?? ""}
 			decide={
 				triage
-					? (decision) =>
-							triage.decide(
-								{ target, field: "presence", value: true, decision },
-								decision === "accepted"
-									? {
-											what: `“${item.title.value}”`,
-											change: { target, removed: true },
+					? (decision) => {
+							const here = document.activeElement?.closest(
+								"[data-triage-suggestion]",
+							);
+							return (
+								triage
+									// No Undo for an accept: it would take the item out and
+									// lose this row for good, and Remove is on the item.
+									.decide(
+										{ target, field: "presence", value: true, decision },
+										undefined,
+									)
+									.then((view) => {
+										// A dismissed row is gone: the keyboard goes to its column.
+										if (here && decision === "dismissed" && focusLost()) {
+											document
+												.querySelector<HTMLElement>(
+													`[data-evidence-side="${side}"]`,
+												)
+												?.focus();
 										}
-									: undefined,
-							)
+										return view;
+									})
+							);
+						}
 					: undefined
 			}
 		>

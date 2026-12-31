@@ -263,6 +263,7 @@ import { ARTIFACTS_SOURCE } from "../artifacts/artifactsSync";
 import { GithubStatus, githubHasNews } from "../artifacts/GithubStatus";
 import { UploadButton } from "../artifacts/UploadButton";
 import {
+	ARTIFACTS_FOLDER,
 	artifactSectionsShown,
 	useArtifactFiles,
 } from "../artifacts/useArtifactFiles";
@@ -2111,10 +2112,26 @@ export function FilesPage() {
 		// Waiting for the since answer (a gone file?): nothing yet, so a
 		// thread's or agent's card isn't asked for twice.
 		const target = search.path
-			? // A review artifact's path is under Review Artifacts (an Overview
-				// evidence chip, CAR-604); the PR's files come after, as in the tree.
-				landingTarget([...artFiles, ...data.files], gone, search, sinceWaiting)
+			? search.artifact
+				? // A review artifact, by its attached path (an Overview evidence
+					// chip, CAR-604): only among the artifacts, under their folder.
+					landingTarget(
+						artFiles,
+						[],
+						{ ...search, path: `${ARTIFACTS_FOLDER}/${search.path}` },
+						sinceWaiting,
+					)
+				: landingTarget(data.files, gone, search, sinceWaiting)
 			: {};
+		// GitHub's artifacts are still coming in: the one named may be among them.
+		if (
+			search.artifact &&
+			!target.wait &&
+			!target.file &&
+			artifacts.importing
+		) {
+			return;
+		}
 		if (target.wait) return;
 		if (!search.path) {
 			hunksWait.current = null;
@@ -2292,6 +2309,7 @@ export function FilesPage() {
 		active,
 		data,
 		artifacts.answered,
+		artifacts.importing,
 		pendingSeq,
 		resolvedTick,
 		gone,

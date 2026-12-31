@@ -4,7 +4,6 @@ import {
 	HistoryIcon,
 	XIcon,
 } from "@primer/octicons-react";
-import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type {
 	Shown,
@@ -17,7 +16,7 @@ import { Chip } from "../overview/parts";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { Editable } from "./Editable";
-import { fieldEditsFor, fieldKey } from "./fieldEdits";
+import { fieldKey, useFieldEdits } from "./fieldEdits";
 import { fieldName } from "./focusField";
 import { OneLine } from "./OneLine";
 import { OLDER } from "./parts";
@@ -64,10 +63,12 @@ export function EvidenceItem(props: {
 	const { item, side, triage } = props;
 	const target: Target = { kind: side, id: item.id };
 	const name = (what: string) => `the ${what} of "${clip(item.title.value)}"`;
-	const store = fieldEditsFor(useQueryClient());
-	// A save of the details that was refused must be seen, folded or not.
-	const refused = store.get(fieldKey(target, "details")).error !== null;
-	const shown = props.expanded || refused;
+	const store = useFieldEdits();
+	// Details that hold what the reviewer hasn't sent, or a save that was
+	// refused, are seen, folded or not: they can't be folded then.
+	const draft = store.get(fieldKey(target, "details"));
+	const pinned = draft.draft !== null && (draft.error !== null || !draft.out);
+	const shown = props.expanded || pinned;
 	const [removing, setRemoving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const here = useRef(true);
@@ -79,16 +80,27 @@ export function EvidenceItem(props: {
 	}, []);
 	const panel = useId();
 	const li = useRef<HTMLLIElement>(null);
-	const at: SourceAt = { ...props.at, kept: item.older === true };
+	const at: SourceAt = {
+		head: props.head,
+		...props.at,
+		kept: item.older === true,
+	};
+	// The same source twice is one chip.
+	const sources = item.sources.filter(
+		(s, i) =>
+			item.sources.findIndex((o) => sourceKey(o) === sourceKey(s)) === i,
+	);
 	const earlier =
 		item.older === true ||
-		item.sources.some((s) => sourceTarget(s, at, props.facts).older);
+		sources.some((s) => sourceTarget(s, at, props.facts).older);
 
 	const remove = () => {
 		if (!triage || removing) return;
 		if (li.current?.contains(document.activeElement)) props.onRemoving();
 		setRemoving(true);
 		setError(null);
+		// No kept copy of it while the server decides: it goes with its drafts.
+		store.removingItem(item.id, true);
 		triage
 			.edit(
 				{ target, removed: true },
@@ -97,7 +109,9 @@ export function EvidenceItem(props: {
 					change: { target, restored: true },
 				},
 			)
+			.then(() => store.forgetItem(item.id))
 			.catch((e: Error) => {
+				store.removingItem(item.id, false);
 				props.onRemoveFailed();
 				if (here.current) setError(e.message);
 			})
@@ -177,9 +191,12 @@ export function EvidenceItem(props: {
 								type="button"
 								{...trigger}
 								aria-expanded={shown}
+								aria-disabled={pinned || undefined}
 								aria-controls={panel}
 								aria-label={`Details of ${clip(item.title.value)}`}
-								onClick={props.onToggle}
+								onClick={() => {
+									if (!pinned) props.onToggle();
+								}}
 								className={ICON_BUTTON}
 							>
 								<ChevronDownIcon
@@ -247,7 +264,7 @@ export function EvidenceItem(props: {
 				)}
 			</div>
 			<div className="flex flex-wrap items-start gap-1.5">
-				{item.sources.length === 0 ? (
+				{sources.length === 0 ? (
 					<Chip
 						tone="yellow"
 						icon={FlagIcon}
@@ -256,7 +273,7 @@ export function EvidenceItem(props: {
 						No source
 					</Chip>
 				) : (
-					item.sources.map((source) => (
+					sources.map((source) => (
 						<SourceChip
 							key={sourceKey(source)}
 							source={source}

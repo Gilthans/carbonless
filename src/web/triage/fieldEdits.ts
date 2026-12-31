@@ -75,6 +75,8 @@ export class FieldEdits {
 		string,
 		{ side: "value" | "safety"; item: ShownEvidence }
 	>();
+	/** Evidence the reviewer pressed Remove on, until the server answers: no kept copy of it meanwhile. */
+	readonly removing = new Set<string>();
 	#refusals = 0;
 	#version = 0;
 
@@ -95,6 +97,30 @@ export class FieldEdits {
 		const next = { ...this.get(key), ...change };
 		if (next.draft === null && !next.open && !next.out) this.#edits.delete(key);
 		else this.#edits.set(key, next);
+		this.#version++;
+		for (const l of this.#listeners) l();
+	}
+
+	/** Remove is pressed on an item (`on`), or came to nothing. */
+	removingItem(id: string, on: boolean): void {
+		if (on) this.removing.add(id);
+		else this.removing.delete(id);
+		this.#changed();
+	}
+
+	/** The removal of an item was accepted: its drafts and its kept copy go. */
+	forgetItem(id: string): void {
+		for (const field of ["title", "details"] as const) {
+			const key = fieldKey({ kind: "value", id }, field);
+			this.#edits.delete(key);
+			this.#saves.delete(key);
+		}
+		this.seenEvidence.delete(id);
+		this.removing.delete(id);
+		this.#changed();
+	}
+
+	#changed(): void {
 		this.#version++;
 		for (const l of this.#listeners) l();
 	}

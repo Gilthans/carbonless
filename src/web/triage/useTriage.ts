@@ -15,6 +15,7 @@ import type {
 	TriageView,
 } from "../../shared/triage";
 import { decideTriage, editTriage, sessionQuery, triageQuery } from "../api";
+import { hasPendingLinks } from "./sourceTarget";
 import { offerTriageUndo } from "./undoOffer";
 
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -79,7 +80,12 @@ export function useTriage(): {
 	view: TriageView | undefined;
 	triage: Triage | null;
 } {
-	const query = useQuery(triageQuery);
+	// What the server hasn't read of the PR yet (a source's check, comment
+	// or image) is asked for again until it has.
+	const query = useQuery({
+		...triageQuery,
+		refetchInterval: (q) => (hasPendingLinks(q.state.data) ? 2000 : false),
+	});
 	const triage = useTriageWrites();
 	const view = query.data;
 	return { query, view, triage: view?.writable ? triage : null };

@@ -1613,8 +1613,8 @@ const ACTOR = "login __typename avatarUrl(size: 40)";
 /** What the timeline shows of each kind of item (timeline.ts maps it). */
 const TIMELINE_NODE = `__typename
 ... on PullRequestCommit { url commit { oid messageHeadline committedDate pushedDate author { name user { ${ACTOR} } } } }
-... on PullRequestReview { author { ${ACTOR} } state submittedAt bodyText url comments(first: 100) { totalCount nodes { id path line originalLine createdAt publishedAt state bodyText url replyTo { id } } } }
-... on IssueComment { author { ${ACTOR} } createdAt bodyText url }
+... on PullRequestReview { id author { ${ACTOR} } state submittedAt bodyText url comments(first: 100) { totalCount nodes { id path line originalLine createdAt publishedAt state bodyText url replyTo { id } } } }
+... on IssueComment { id author { ${ACTOR} } createdAt bodyText url }
 ... on HeadRefForcePushedEvent { actor { ${ACTOR} } createdAt beforeCommit { oid } afterCommit { oid } }
 ... on BaseRefChangedEvent { actor { ${ACTOR} } createdAt previousRefName currentRefName }
 ... on ReadyForReviewEvent { actor { ${ACTOR} } createdAt }

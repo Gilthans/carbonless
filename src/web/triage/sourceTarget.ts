@@ -1,23 +1,47 @@
 import type { ArtifactFileView } from "../../shared/artifacts";
 import { imageTypeOf } from "../../shared/imageTypes";
-import type { Source } from "../../shared/triage";
-import type { PrOverview, ReviewThread } from "../../shared/types";
+import {
+	type Source,
+	type SourceLink,
+	sourceKey,
+	type TriageView,
+} from "../../shared/triage";
+import { codeLinkSearch } from "../agent/codeLinks";
 import { blobUrl } from "../api";
-import { ARTIFACTS_FOLDER } from "../artifacts/useArtifactFiles";
 import type { FilesSearch } from "../files/landing";
 import { safeHref } from "../ui";
 
-/** What the page knows of the PR that a source's chip needs; undefined while it is read. */
+export { sourceKey };
+
+/** A read of the PR the chips need: not in, failed, or in. Never the same as "there is none". */
+export type Fact<T> =
+	| { state: "pending" }
+	| { state: "failed"; reason: string }
+	| { state: "ready"; value: T };
+
+/** What the page knows of the PR that a source's chip needs (useSourceFacts). */
 export interface SourceFacts {
-	checks: PrOverview["checks"] | undefined;
-	threads: readonly Pick<ReviewThread, "id">[] | undefined;
-	artifacts:
-		| { revision: string; files: readonly ArtifactFileView[] }
-		| undefined;
+	/** The files of the review's diff, its patch sets and the head it shows. */
+	diff: Fact<{
+		paths: ReadonlySet<string>;
+		patchsets: readonly { number: number; head: string }[];
+		currentHead: string;
+	}>;
+	/** The PR's page on GitHub. */
+	prUrl: Fact<string>;
+	artifacts: Fact<{
+		revision: string;
+		importing: boolean;
+		files: readonly ArtifactFileView[];
+	}>;
+	/** What the server read for the check, comment and link sources: `TriageView.sourceLinks`; undefined until the triage is read. */
+	links: TriageView["sourceLinks"] | undefined;
 }
 
 /** Whose sources these are: the analysis's push and whether the item is from an earlier analysis. */
 export interface SourceAt {
+	/** The analysis's head. */
+	head: string;
 	/** The analysis is of a push that is not the review's head now. */
 	older: boolean;
 	/** The patch set of the analysis's head; null when it is none. */
@@ -26,9 +50,26 @@ export interface SourceAt {
 	kept: boolean;
 }
 
+/** What a thumbnail's slot holds: it is there from the first render, whatever is known. */
+export interface Thumb {
+	state: "pending" | "failed" | "none" | "ready";
+	reason?: string;
+	/** Only a `ready` one: the address the image loads from. */
+	src?: string;
+}
+
+type State =
+	| { state: "pending" }
+	| { state: "failed"; reason: string }
+	| { state: "missing" }
+	| { state: "ready" };
+
 interface Common {
-	/** Short, on the chip. */
+	/** The chip's whole text. */
 	label: string;
+	/** Its start, which may be cut short, and its end, which never is (a file's lines). */
+	lead: string;
+	tail: string;
 	/** Everything on one line, for the tooltip. */
 	tip: string;
 	/** It shows what is there now, though the source is of an earlier push. */
@@ -36,39 +77,82 @@ interface Common {
 }
 
 export type SourceTarget = Common &
+	State &
 	(
-		| { kind: "file"; search: FilesSearch }
-		| { kind: "artifact"; search: FilesSearch; image: string | undefined }
+		| {
+				kind: "file";
+				/** In the PR's diff: where Files changed opens it. */
+				search?: FilesSearch;
+				/** Not in the diff: the file on GitHub at the analyzed head. */
+				github?: string;
+		  }
+		| { kind: "artifact"; search?: FilesSearch; thumb: Thumb | null }
 		| {
 				kind: "check";
-				status: PrOverview["checks"][number]["status"] | null;
+				status: "failing" | "pending" | "passing" | null;
 				href: string | undefined;
 		  }
 		| { kind: "quote"; text: string }
 		| { kind: "comment"; thread: string | undefined }
-		| { kind: "link"; href: string | undefined; image: string | undefined }
+		| { kind: "link"; href: string | undefined; thumb: Thumb | null }
 	);
-
-/** A source's identity: React's key and the chip's `Source`. */
-export const sourceKey = (source: Source): string => JSON.stringify(source);
 
 const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const EARLIER = "of an earlier push, shown as it is now";
+const OID = /^[0-9a-f]{40}$/;
 
-/** The address of an image the PR's own HTML would load: https only. */
-function imageLink(link: string): string | undefined {
+/** Whether the address is one GitHub's own HTML would show as an image: https, an image extension or an attachment. */
+function imageLike(link: string): boolean {
 	let url: URL;
 	try {
 		url = new URL(link);
 	} catch {
-		return undefined;
+		return false;
 	}
-	if (url.protocol !== "https:") return undefined;
-	const github =
+	if (url.protocol !== "https:") return false;
+	return (
 		(url.hostname === "github.com" &&
 			url.pathname.startsWith("/user-attachments/assets/")) ||
-		url.hostname.endsWith("user-images.githubusercontent.com");
-	return github || imageTypeOf(url.pathname) !== null ? url.href : undefined;
+		url.hostname.endsWith("user-images.githubusercontent.com") ||
+		imageTypeOf(url.pathname) !== null
+	);
+}
+
+/** `https://github.com/o/r` of a pull page's address; undefined for anything else. */
+function repoPage(prUrl: string): string | undefined {
+	const m = /^(https:\/\/[^/?#]+\/[^/?#]+\/[^/?#]+)\/pull\/\d+/.exec(prUrl);
+	return m ? safeHref(m[1]) : undefined;
+}
+
+/** A file on GitHub at a commit; every path segment encoded. */
+const blobLink = (
+	repo: string,
+	head: string,
+	path: string,
+	range: [number, number] | undefined,
+) =>
+	`${repo}/blob/${head}/${path.split("/").map(encodeURIComponent).join("/")}${
+		range
+			? range[0] === range[1]
+				? `#L${range[0]}`
+				: `#L${range[0]}-L${range[1]}`
+			: ""
+	}`;
+
+/** What the server said of a source, as a state; none yet reads as pending. */
+function linked(
+	source: Source,
+	facts: SourceFacts,
+): {
+	state: State["state"];
+	reason?: string;
+	link?: SourceLink & { state: "found" };
+} {
+	const link = facts.links?.[sourceKey(source)];
+	if (!link || link.state === "pending") return { state: "pending" };
+	if (link.state === "failed") return { state: "failed", reason: link.reason };
+	if (link.state === "missing") return { state: "missing" };
+	return { state: "ready", link };
 }
 
 /** What a source's chip shows and opens (CAR-604, call 5). */
@@ -85,82 +169,213 @@ export function sourceTarget(
 				? `${range[0]}`
 				: `${range[0]}–${range[1]}`
 			: "";
-		const search: FilesSearch = { path: file };
-		if (range) {
-			search.line = range[0];
-			search.side = "RIGHT";
-			if (range[1] > range[0]) search.end = range[1];
-		}
-		// An earlier push that is a patch set opens there; any other, now.
-		const atPatchset = at.older && !at.kept && at.patchset !== null;
-		if (atPatchset) search.ps = at.patchset as number;
-		const older = behind && !atPatchset;
-		return {
-			kind: "file",
+		const common = {
+			kind: "file" as const,
 			label: `${base(file)}${lines ? `:${lines}` : ""}`,
-			tip: `${file}${lines ? `, lines ${lines}` : ""}${atPatchset ? `, at patch set ${at.patchset}` : older ? `, ${EARLIER}` : ""}`,
-			search,
-			older,
+			lead: base(file),
+			tail: lines ? `:${lines}` : "",
+		};
+		const where = `${file}${lines ? `, lines ${lines}` : ""}`;
+		const { diff } = facts;
+		if (diff.state !== "ready") {
+			return diff.state === "failed"
+				? {
+						...common,
+						state: "failed",
+						reason: diff.reason,
+						tip: `${where}: the PR's files couldn't be read (${diff.reason})`,
+						older: false,
+					}
+				: {
+						...common,
+						state: "pending",
+						tip: `${where}: reading the PR's files`,
+						older: false,
+					};
+		}
+		const { paths, patchsets, currentHead } = diff.value;
+		// An earlier push that is a patch set opens there; any other, the
+		// head Files changed shows: always a comparison named, never the one
+		// last viewed.
+		const atPatchset =
+			at.older && !at.kept && at.patchset !== null && OID.test(at.head);
+		const search = paths.has(file)
+			? codeLinkSearch(
+					{
+						path: file,
+						...(range ? { start: range[0], end: range[1] } : {}),
+					},
+					atPatchset ? at.head : currentHead,
+					paths,
+					patchsets,
+				)
+			: null;
+		if (search) {
+			const older = behind && !atPatchset;
+			return {
+				...common,
+				state: "ready",
+				search,
+				tip: `${where}${atPatchset ? `, at patch set ${at.patchset}` : older ? `, ${EARLIER}` : ""}`,
+				older,
+			};
+		}
+		// Not in the diff: the file stands in the head's tree all the same.
+		if (facts.prUrl.state !== "ready") {
+			return facts.prUrl.state === "failed"
+				? {
+						...common,
+						state: "failed",
+						reason: facts.prUrl.reason,
+						tip: `${where}: the PR's address couldn't be read (${facts.prUrl.reason})`,
+						older: false,
+					}
+				: {
+						...common,
+						state: "pending",
+						tip: `${where}: reading the PR`,
+						older: false,
+					};
+		}
+		const repo = repoPage(facts.prUrl.value);
+		if (!repo || !OID.test(at.head)) {
+			return {
+				...common,
+				state: "missing",
+				tip: `${where}: the PR doesn't change it, and there is no GitHub page to open it on`,
+				older: false,
+			};
+		}
+		return {
+			...common,
+			state: "ready",
+			github: blobLink(repo, at.head, file, range),
+			tip: `${where}: the PR doesn't change this file. Opens it on GitHub at ${at.head.slice(0, 7)}`,
+			older: false,
 		};
 	}
 	if ("artifact" in source) {
 		const { artifact, side } = source;
-		const file = facts.artifacts?.files.find(
+		const common = {
+			kind: "artifact" as const,
+			label: base(artifact),
+			lead: base(artifact),
+			tail: "",
+			older: behind,
+		};
+		const tip = `Review artifact ${artifact}${side ? ` (${side})` : ""}${behind ? `, ${EARLIER}` : ""}`;
+		const slot = imageTypeOf(artifact) !== null;
+		const { artifacts } = facts;
+		if (artifacts.state !== "ready") {
+			const failed = artifacts.state === "failed";
+			return {
+				...common,
+				state: failed ? "failed" : "pending",
+				...(failed ? { reason: artifacts.reason } : {}),
+				tip: failed
+					? `${tip}: the artifacts couldn't be read (${artifacts.reason})`
+					: `${tip}: reading the artifacts`,
+				thumb: slot
+					? failed
+						? { state: "failed", reason: artifacts.reason }
+						: { state: "pending" }
+					: null,
+			} as SourceTarget;
+		}
+		const file = artifacts.value.files.find(
 			(f) => f.artifact.path === artifact,
 		);
-		const version = file?.artifact;
-		const old = side === "base" || (side === undefined && !version?.after);
-		let image: string | undefined;
-		if (
-			file &&
-			facts.artifacts &&
-			imageTypeOf(artifact) !== null &&
-			(old ? version?.before : version?.after)
-		) {
-			image = blobUrl(
-				facts.artifacts.revision,
-				file.index,
-				old ? "old" : "new",
-			);
+		if (!file) {
+			// GitHub's artifacts still coming in may hold it.
+			const importing = artifacts.value.importing;
+			return {
+				...common,
+				state: importing ? "pending" : "missing",
+				tip: importing
+					? `${tip}: GitHub's artifacts are being imported`
+					: `${tip}: not among the review's artifacts`,
+				thumb: slot
+					? importing
+						? { state: "pending" }
+						: { state: "none" }
+					: null,
+			} as SourceTarget;
 		}
+		const version = file.artifact;
+		const old = side === "base" || (side === undefined && !version.after);
+		const bytes = old ? version.before : version.after;
 		return {
-			kind: "artifact",
-			label: base(artifact),
-			tip: `Review artifact ${artifact}${side ? ` (${side})` : ""}${behind ? `, ${EARLIER}` : ""}`,
-			search: { path: `${ARTIFACTS_FOLDER}/${artifact}` },
-			image,
-			older: behind,
+			...common,
+			state: "ready",
+			tip,
+			search: { path: artifact, artifact: true },
+			thumb: slot
+				? bytes
+					? {
+							state: "ready",
+							src: blobUrl(
+								artifacts.value.revision,
+								file.index,
+								old ? "old" : "new",
+							),
+						}
+					: { state: "none" }
+				: null,
 		};
 	}
 	if ("check" in source) {
-		const found = facts.checks?.find((c) => c.name === source.check);
+		const got = linked(source, facts);
+		const check = got.link?.check;
 		return {
 			kind: "check",
 			label: source.check,
-			tip: `CI check ${source.check}${found ? `: ${found.status}` : ""}${behind ? `, ${EARLIER}` : ""}`,
-			status: found?.status ?? null,
-			href: safeHref(found?.url),
-			older: behind,
-		};
+			lead: source.check,
+			tail: "",
+			tip:
+				got.state === "failed"
+					? `CI check ${source.check}: couldn't be read (${got.reason})`
+					: got.state === "missing"
+						? `CI check ${source.check}: not among the head's checks`
+						: `CI check ${source.check}${check ? `: ${check.status}` : ""}${behind ? `, ${EARLIER}` : ""}`,
+			state: got.state,
+			...(got.state === "failed" ? { reason: got.reason ?? "" } : {}),
+			status: check?.status ?? null,
+			href: safeHref(check?.url),
+			older: behind && got.state === "ready",
+		} as SourceTarget;
 	}
 	if ("description" in source) {
 		return {
 			kind: "quote",
 			label: "description",
+			lead: "description",
+			tail: "",
 			tip: "A quote from the PR's description",
+			state: "ready",
 			text: source.description,
 			older: false,
 		};
 	}
 	if ("comment" in source) {
-		const thread = facts.threads?.find((t) => t.id === source.comment)?.id;
+		const got = linked(source, facts);
 		return {
 			kind: "comment",
 			label: "comment",
-			tip: thread ? "A comment: its thread on Details" : "A comment on the PR",
-			thread,
+			lead: "comment",
+			tail: "",
+			tip:
+				got.state === "failed"
+					? `A comment: couldn't be read (${got.reason})`
+					: got.state === "missing"
+						? "A comment crb can't find on the PR"
+						: got.link?.thread
+							? "A comment: its thread on Details"
+							: "A comment on the PR: Details",
+			state: got.state,
+			...(got.state === "failed" ? { reason: got.reason ?? "" } : {}),
+			thread: got.link?.thread,
 			older: false,
-		};
+		} as SourceTarget;
 	}
 	const { link } = source;
 	let host = link;
@@ -171,12 +386,32 @@ export function sourceTarget(
 			: link;
 	} catch {}
 	const href = safeHref(link);
+	let thumb: Thumb | null = null;
+	if (href && imageLike(link)) {
+		const got = linked(source, facts);
+		const image = got.link?.image;
+		thumb =
+			got.state === "failed"
+				? { state: "failed", reason: got.reason ?? "" }
+				: got.state === "pending"
+					? { state: "pending" }
+					: image && /^https:\/\//.test(image)
+						? { state: "ready", src: image }
+						: { state: "none" };
+	}
 	return {
 		kind: "link",
 		label: host,
+		lead: host,
+		tail: "",
 		tip: href ? link : `${link} (not opened: it isn't an http(s) address)`,
+		state: "ready",
 		href,
-		image: href ? imageLink(link) : undefined,
+		thumb,
 		older: false,
 	};
 }
+
+/** Whether the triage still waits on something the server is reading: ask again. */
+export const hasPendingLinks = (view: TriageView | undefined): boolean =>
+	Object.values(view?.sourceLinks ?? {}).some((l) => l.state === "pending");

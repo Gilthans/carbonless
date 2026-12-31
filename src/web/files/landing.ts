@@ -21,6 +21,12 @@ export interface FilesSearch {
 	endSide?: "LEFT" | "RIGHT";
 	moved?: boolean;
 	/**
+	 * `path` is a review artifact's attached path, not a file of the PR (the
+	 * Overview's evidence chips, CAR-604): a repo file really named like an
+	 * artifact is never taken for it.
+	 */
+	artifact?: true;
+	/**
 	 * A moved line's commit, the one its number counts on: the since view
 	 * finds a line only its compared patch set had there (CAR-233's rows).
 	 */
@@ -87,6 +93,9 @@ export function parseFilesSearch(raw: Record<string, unknown>): FilesSearch {
 			out.end = end;
 			if (endSide) out.endSide = endSide;
 		}
+	}
+	if (raw.artifact === true || raw.artifact === "true" || raw.artifact === 1) {
+		out.artifact = true;
 	}
 	if (raw.moved === true || raw.moved === "true" || raw.moved === 1) {
 		out.moved = true;

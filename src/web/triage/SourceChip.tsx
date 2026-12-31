@@ -1,4 +1,5 @@
 import {
+	AlertIcon,
 	BeakerIcon,
 	CheckIcon,
 	CommentIcon,
@@ -15,8 +16,15 @@ import { type MouseEvent, type ReactNode, useId, useState } from "react";
 import type { Source } from "../../shared/triage";
 import { useCodeLinkRouter } from "../agent/useCodeLinkRouter";
 import type { FilesSearch } from "../files/landing";
+import { SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
-import { type SourceAt, type SourceFacts, sourceTarget } from "./sourceTarget";
+import {
+	type SourceAt,
+	type SourceFacts,
+	type SourceTarget,
+	sourceTarget,
+	type Thumb,
+} from "./sourceTarget";
 
 const CHIP =
 	"inline-flex min-h-10 max-w-full min-w-0 items-center gap-1.5 rounded-md border bg-canvas px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-accent";
@@ -26,24 +34,94 @@ const TONE = {
 	failing: "border-bad/40 text-bad",
 	pending: "border-warn/40 text-warn",
 	none: "border-line text-ink-soft",
+	failed: "border-bad/40 text-bad",
 } as const;
-const IMAGE =
-	"block max-h-24 max-w-full rounded-sm border border-line object-contain";
+/** A thumbnail's slot: this size whatever it holds, so an answer moves nothing. */
+const SLOT =
+	"flex h-20 w-36 max-w-full shrink-0 items-center justify-center overflow-hidden rounded-sm border border-line bg-raised text-muted";
 
-/** Shown for a name: the test files get the flask, as in the mockups. */
+/** The test files get the beaker, as in the mockups. */
 const isTest = (path: string) =>
 	/(^|[/._-])(tests?|spec|e2e)([/._-]|$)/i.test(path);
 
 const plainClick = (e: MouseEvent) =>
 	e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 
+function ThumbSlot(props: { thumb: Thumb; name: string }): ReactNode {
+	const { thumb } = props;
+	const [broken, setBroken] = useState(false);
+	return (
+		<span data-testid="thumb-slot" data-state={thumb.state} className={SLOT}>
+			{thumb.state === "pending" ? (
+				<SpinnerIcon size={16} />
+			) : thumb.state === "failed" ? (
+				<AlertIcon size={16} className="text-bad" />
+			) : thumb.state === "ready" && thumb.src && !broken ? (
+				<img
+					src={thumb.src}
+					alt={`Preview of ${props.name}`}
+					referrerPolicy="no-referrer"
+					onError={() => setBroken(true)}
+					className="size-full object-contain"
+				/>
+			) : (
+				<ImageIcon size={16} aria-hidden />
+			)}
+		</span>
+	);
+}
+
+/** The icon of a chip: a spinner while it is read, an alert when that failed, a question when there is none. */
+function iconOf(target: SourceTarget): ReactNode {
+	if (target.state === "pending") return <SpinnerIcon size={12} />;
+	if (target.state === "failed") return <AlertIcon size={12} aria-hidden />;
+	if (target.state === "missing") return <QuestionIcon size={12} aria-hidden />;
+	switch (target.kind) {
+		case "file":
+			return target.search || target.github ? (
+				target.github ? (
+					<LinkExternalIcon size={12} aria-hidden />
+				) : isTest(target.search?.path ?? "") ? (
+					<BeakerIcon size={12} aria-hidden />
+				) : (
+					<FileIcon size={12} aria-hidden />
+				)
+			) : null;
+		case "artifact":
+			return target.thumb ? (
+				<ImageIcon size={12} aria-hidden />
+			) : (
+				<PaperclipIcon size={12} aria-hidden />
+			);
+		case "check":
+			return target.status === "passing" ? (
+				<CheckIcon size={12} aria-hidden />
+			) : target.status === "failing" ? (
+				<XIcon size={12} aria-hidden />
+			) : (
+				<DotFillIcon size={12} aria-hidden />
+			);
+		case "quote":
+			return <QuoteIcon size={12} aria-hidden />;
+		case "comment":
+			return <CommentIcon size={12} aria-hidden />;
+		case "link":
+			return <LinkExternalIcon size={12} aria-hidden />;
+	}
+}
+
 /**
  * One source of an evidence item, as a chip (CAR-604, call 5): a file
- * opens its lines in Files changed, an artifact its file there (a
- * thumbnail for an image), a check its CI page, a quote expands, a comment
- * opens its thread on Details and a link opens in a new tab. What the
- * source says (a quote, a name, a path, an address) is drawn as text and
- * reaches a URL only through the router's encoding or `safeHref`.
+ * opens its lines in Files changed (or, when the PR doesn't change it, on
+ * GitHub), an artifact its file there (a thumbnail for an image), a check
+ * its CI page, a quote expands, a comment opens its thread on Details and
+ * a link opens in a new tab. What the source says (a quote, a name, a
+ * path, an address) is drawn as text and reaches a URL only through the
+ * router's encoding, an encoded path or `safeHref`.
+ *
+ * Pending, failed and missing are three states with one element: a chip
+ * keeps its place and its focus when the answer lands, and a thumbnail's
+ * slot is there from the first render.
  */
 export function SourceChip(props: {
 	source: Source;
@@ -52,171 +130,130 @@ export function SourceChip(props: {
 }): ReactNode {
 	const target = sourceTarget(props.source, props.at, props.facts);
 	const nav = useCodeLinkRouter();
-	const [broken, setBroken] = useState(false);
 	const [open, setOpen] = useState(false);
 	const quote = useId();
+	// One box with no gap: the end (a file's lines) sits against the cut name.
 	const label = (
-		<span className="min-w-0 truncate [overflow-wrap:anywhere]">
-			{target.label}
+		<span className="flex min-w-0 max-w-full">
+			<span className="min-w-0 truncate [overflow-wrap:anywhere]">
+				{target.lead}
+			</span>
+			{target.tail && <span className="shrink-0">{target.tail}</span>}
 		</span>
 	);
-	const withTip = (
-		child: (
-			trigger: Parameters<Parameters<typeof Tooltip>[0]["children"]>[0],
-		) => ReactNode,
-	) => (
-		<Tooltip content={target.tip} describe={false} lazy>
-			{child}
-		</Tooltip>
-	);
-	const thumb = (src: string | undefined, name: string) =>
-		src && !broken ? (
-			<img
-				src={src}
-				alt={`Preview of ${name}`}
-				referrerPolicy="no-referrer"
-				onError={() => setBroken(true)}
-				className={IMAGE}
-			/>
-		) : null;
-	/** A chip that is a link: `href` and what a plain click does. */
-	const link = (
-		href: string,
-		go: () => void,
-		icon: ReactNode,
-		image: ReactNode,
-		tone: string = TONE.none,
-		external = false,
-	) =>
-		withTip((trigger) => (
-			<a
-				{...trigger}
-				href={href}
-				{...(external
-					? { target: "_blank", rel: "noreferrer noopener" }
-					: {
-							onClick: (e: MouseEvent) => {
-								if (!plainClick(e)) return;
-								e.preventDefault();
-								go();
-							},
-						})}
-				data-source={target.kind}
-				className={`${CHIP} ${LINKED} ${tone} ${image ? "flex-col items-start gap-1 py-1.5" : ""}`}
-			>
-				{image}
-				<span className="flex min-w-0 max-w-full items-center gap-1.5">
-					{icon}
-					{label}
-				</span>
-			</a>
-		));
-	/** A chip that opens nothing: it only says what the source is. */
-	const still = (icon: ReactNode, tone: string = TONE.none) =>
-		withTip((trigger) => (
-			<span
-				{...trigger}
-				data-source={target.kind}
-				// Focusable so the keyboard and a tap can read the tooltip.
-				// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
-				tabIndex={0}
-				className={`${CHIP} ${tone}`}
-			>
-				{icon}
-				{label}
-			</span>
-		));
-	const icon = (Icon: typeof FileIcon) => <Icon size={12} aria-hidden />;
-	const goFiles = (search: FilesSearch) => () => nav.go(search);
-	const filesHref = (search: FilesSearch) => nav.href(search);
+	const tone =
+		target.state === "failed"
+			? TONE.failed
+			: target.kind === "check" && target.state === "ready" && target.status
+				? TONE[target.status]
+				: TONE.none;
+	const thumb = "thumb" in target ? target.thumb : null;
 
-	switch (target.kind) {
-		case "file": {
-			const href = filesHref(target.search);
-			const mark = icon(
-				isTest(target.search.path ?? "") ? BeakerIcon : FileIcon,
-			);
-			return href
-				? link(href, goFiles(target.search), mark, null)
-				: still(mark);
-		}
-		case "artifact": {
-			const href = filesHref(target.search);
-			const mark = icon(target.image ? ImageIcon : PaperclipIcon);
-			const image = thumb(target.image, target.label);
-			return href
-				? link(href, goFiles(target.search), mark, image)
-				: still(mark);
-		}
-		case "check": {
-			const mark =
-				target.status === "passing"
-					? icon(CheckIcon)
-					: target.status === "failing"
-						? icon(XIcon)
-						: target.status === "pending"
-							? icon(DotFillIcon)
-							: icon(QuestionIcon);
-			const tone = target.status ? TONE[target.status] : TONE.none;
-			return target.href
-				? link(target.href, () => {}, mark, null, tone, true)
-				: still(mark, tone);
-		}
-		case "quote":
-			return (
-				<>
-					{withTip((trigger) => (
+	if (target.kind === "quote") {
+		return (
+			<>
+				<Tooltip content={target.tip} describe={false} lazy>
+					{(trigger) => (
 						<button
 							type="button"
 							{...trigger}
 							aria-expanded={open}
 							aria-controls={quote}
 							data-source="quote"
+							data-state="ready"
 							onClick={() => setOpen((o) => !o)}
 							className={`${CHIP} ${LINKED} ${TONE.none}`}
 						>
-							{icon(QuoteIcon)}
+							{iconOf(target)}
 							{label}
 						</button>
-					))}
-					{open && (
-						<blockquote
-							id={quote}
-							className="w-full min-w-0 border-l-2 border-line-strong pl-3 text-sm whitespace-pre-wrap text-ink-soft [overflow-wrap:anywhere]"
-						>
-							{target.text}
-						</blockquote>
 					)}
-				</>
-			);
-		case "comment": {
-			const mark = icon(CommentIcon);
-			const search = target.thread ? { thread: target.thread } : {};
+				</Tooltip>
+				{open && (
+					<blockquote
+						id={quote}
+						className="w-full min-w-0 border-l-2 border-line-strong pl-3 text-sm whitespace-pre-wrap text-ink-soft [overflow-wrap:anywhere]"
+					>
+						{target.text}
+					</blockquote>
+				)}
+			</>
+		);
+	}
+
+	// Where a ready chip goes: the router's own (encoded) address, or an
+	// external one that was checked (safeHref, an encoded GitHub path).
+	let href: string | undefined;
+	let external = false;
+	let go: (() => void) | undefined;
+	if (target.state === "ready") {
+		const files = (search: FilesSearch) => {
+			const to = nav.href(search);
+			if (to) {
+				href = to;
+				go = () => nav.go(search);
+			}
+		};
+		if (target.kind === "file") {
+			if (target.search) files(target.search);
+			else if (target.github) {
+				href = target.github;
+				external = true;
+			}
+		} else if (target.kind === "artifact") {
+			if (target.search) files(target.search);
+		} else if (target.kind === "check" || target.kind === "link") {
+			if (target.href) {
+				href = target.href;
+				external = true;
+			}
+		} else if (target.kind === "comment") {
 			const { router, id } = nav;
-			if (!router || !id) return still(mark);
-			const where = {
-				to: "/r/$id/details",
-				params: { id },
-				search,
-			} as never;
-			return link(
-				router.buildLocation(where).href,
-				() => void router.navigate(where),
-				mark,
-				null,
-			);
-		}
-		case "link": {
-			const mark = icon(LinkExternalIcon);
-			if (!target.href) return still(mark);
-			return link(
-				target.href,
-				() => {},
-				mark,
-				thumb(target.image, target.label),
-				TONE.none,
-				true,
-			);
+			if (router && id) {
+				const where = {
+					to: "/r/$id/details",
+					params: { id },
+					search: target.thread ? { thread: target.thread } : {},
+				} as never;
+				href = router.buildLocation(where).href;
+				go = () => void router.navigate(where);
+			}
 		}
 	}
+	return (
+		<Tooltip content={target.tip} describe={false} lazy>
+			{(trigger) => (
+				<a
+					{...trigger}
+					{...(href
+						? {
+								href,
+								...(external
+									? { target: "_blank", rel: "noreferrer noopener" }
+									: {
+											onClick: (e: MouseEvent) => {
+												if (!plainClick(e)) return;
+												e.preventDefault();
+												go?.();
+											},
+										}),
+							}
+						: // No place to go (yet): still a link to the keyboard, so the
+							// focus stays when the answer makes it one.
+							{ role: "link", "aria-disabled": true, tabIndex: 0 })}
+					{...(target.state === "pending" ? { "aria-busy": true } : {})}
+					{...(target.kind === "file" ? { "aria-label": target.label } : {})}
+					data-source={target.kind}
+					data-state={target.state}
+					className={`${CHIP} ${href ? LINKED : ""} ${tone} ${thumb ? "flex-col items-start gap-1 py-1.5" : ""}`}
+				>
+					{thumb && <ThumbSlot thumb={thumb} name={target.label} />}
+					<span className="flex max-w-full min-w-0 items-center gap-1.5">
+						{iconOf(target)}
+						{label}
+					</span>
+				</a>
+			)}
+		</Tooltip>
+	);
 }

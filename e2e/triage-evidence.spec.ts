@@ -1,8 +1,15 @@
 import type { Page } from "@playwright/test";
 import type { Analysis, Evidence } from "../src/shared/triage";
+import { timelineComment } from "../test/fake-gh/scenario";
 import { dimension, evidence, itemId } from "../test/triage";
 import { spawnAgent, test } from "./agent-ui";
-import { expectNoPageOverflow, tapHeight } from "./files-ui";
+import {
+	expectNoPageOverflow,
+	fileSection,
+	marksStored,
+	openFiles,
+	tapHeight,
+} from "./files-ui";
 import { expect, expectLoadingThen, type Pr, reviewPage } from "./fixtures";
 import { png } from "./images";
 import { holdApi } from "./layout-shift";
@@ -44,7 +51,17 @@ const sized = async (page: Page, isMobile: boolean) => {
 
 const LONG =
 	"src/webhooks/deliveries/retry/schedules/exponential-backoff-with-jitter.table-driven.test.ts";
+const CAMO = "https://camo.githubusercontent.com/abc/dash";
 const PR = {
+	bodyHTML: `<p>Fixes the lost order events support reported.</p><p><img src="${CAMO}" data-canonical-src="https://example.com/dash.png" alt="chart"></p>`,
+	timeline: [
+		timelineComment({
+			login: "maya-k",
+			at: "2026-01-02T10:00:00Z",
+			text: "Looks right to me",
+			id: "IC_kwDOissuecomment1",
+		}),
+	],
 	files: [
 		{
 			message: "Retry deliveries",
@@ -136,11 +153,15 @@ async function attach(url: string, path: string, content: Uint8Array) {
 }
 
 /** Any https image the page loads: a 1×1 PNG, so the tests stay offline. */
-async function stubImages(page: Page) {
+async function stubImages(page: Page): Promise<string[]> {
 	const body = Buffer.from(png(8, 8, [30, 120, 90, 255]));
-	await page.route("https://example.com/**", (route) =>
-		route.fulfill({ contentType: "image/png", body }),
-	);
+	/** Every remote image address the page asked for. */
+	const asked: string[] = [];
+	await page.route("https://**/*", (route) => {
+		asked.push(route.request().url());
+		return route.fulfill({ contentType: "image/png", body });
+	});
+	return asked;
 }
 
 const analyzed = async (
@@ -155,15 +176,15 @@ const analyzed = async (
 		"page" | "pr" | "startCrb" | "sharedCrb" | "isMobile"
 	>,
 	extra: Partial<Analysis> = ANALYSIS,
-): Promise<{ p: Pr; url: string; env: NodeJS.ProcessEnv }> => {
+): Promise<{ p: Pr; url: string; env: NodeJS.ProcessEnv; asked: string[] }> => {
 	await sized(page, isMobile);
-	await stubImages(page);
+	const asked = await stubImages(page);
 	const p = await pr(PR);
 	const s = await startCrb();
 	const { env } = await sharedCrb.start();
 	await attach(s.url, "perf/failure-rate.png", png(40, 20, [200, 60, 80, 255]));
 	await storeAnalysis(p, s.url, env, extra);
-	return { p, url: s.url, env };
+	return { p, url: s.url, env, asked };
 };
 
 test.describe("the evidence of an analysis", () => {
@@ -284,7 +305,13 @@ test.describe("the evidence of an analysis", () => {
 		sharedCrb,
 		isMobile,
 	}) => {
-		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		const { url, asked } = await analyzed({
+			page,
+			pr,
+			startCrb,
+			sharedCrb,
+			isMobile,
+		});
 		await page.goto(reviewPage(url, "overview"));
 		const quote = evidenceItem(
 			page,
@@ -300,7 +327,13 @@ test.describe("the evidence of an analysis", () => {
 		const link = quote.getByRole("link", { name: /example\.com\/dash\.png/ });
 		await expect(link).toHaveAttribute("href", "https://example.com/dash.png");
 		await expect(link).toHaveAttribute("target", "_blank");
-		await expect(quote.getByRole("img", { name: /dash\.png/ })).toBeVisible();
+		// The thumbnail is GitHub's own address for the image, never the PR's.
+		const thumb = quote.getByRole("img", { name: /dash\.png/ });
+		await expect(thumb).toBeVisible();
+		await expect(thumb).toHaveAttribute("src", CAMO);
+		expect(asked.filter((u) => u.startsWith("https://example.com"))).toEqual(
+			[],
+		);
 		const checks = evidenceItem(
 			page,
 			"Safe",
@@ -309,7 +342,9 @@ test.describe("the evidence of an analysis", () => {
 		await expect(
 			checks.getByRole("link", { name: /e2e-webhooks/ }),
 		).toHaveAttribute("href", "https://ci.example/e2e");
-		await expect(checks.getByRole("link", { name: /lint/ })).toHaveCount(0);
+		await expect(
+			checks.getByRole("link", { name: /lint/ }),
+		).not.toHaveAttribute("href", /./);
 		await expect(checks.locator('a[href^="javascript:"]')).toHaveCount(0);
 		await checks.getByRole("link", { name: /^comment/ }).click();
 		await expect(page).toHaveURL(/\/details/);
@@ -402,6 +437,201 @@ test.describe("the evidence of an analysis", () => {
 		await expect(
 			row.getByRole("link", { name: /^metrics\.ts:1–2/ }),
 		).not.toHaveAttribute("href", /ps=/);
+	});
+
+	test("a file the PR doesn't change opens on GitHub at the analyzed head in a new tab", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const { p, url } = await analyzed(
+			{ page, pr, startCrb, sharedCrb, isMobile },
+			{
+				...ANALYSIS,
+				safety: [
+					item(6, "The base file is untouched", [
+						{ file: "a.txt", range: [2, 4] },
+					]),
+				],
+			},
+		);
+		await page.goto(reviewPage(url, "overview"));
+		const chip = evidenceItem(
+			page,
+			"Safe",
+			"The base file is untouched",
+		).getByRole("link", { name: /^a\.txt:2–4/ });
+		await expect(chip).toHaveAttribute(
+			"href",
+			`https://github.com/${p.ownerRepo}/blob/${p.repo.shas.at(-1)}/a.txt#L2-L4`,
+		);
+		await expect(chip).toHaveAttribute("target", "_blank");
+	});
+
+	test("a source of an earlier patch set opens that patch set's lines, not the comparison last viewed", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		test.setTimeout(120_000);
+		await sized(page, isMobile);
+		await stubImages(page);
+		const p = await pr(PR);
+		const first = p.repo.shas.at(-1) ?? "";
+		const s = await startCrb();
+		const { env } = await sharedCrb.start();
+		// Patch set 1 on the first head, then a push that moves metrics.ts's
+		// first line down, and patch set 2 on it.
+		await openFiles(page, s.url);
+		await fileSection(page, "src/webhooks/delivery.ts")
+			.getByRole("button", { name: "Mark remaining reviewed" })
+			.click();
+		await marksStored(page);
+		p.moveHead({
+			message: "Insert lines",
+			files: {
+				"src/metrics.ts":
+					"export const x = 0;\nexport const y = 0;\nexport const a = 1;\nexport const b = 2;\nexport const c = 3;\n",
+			},
+		});
+		await page.reload();
+		await page
+			.getByRole("status")
+			.getByRole("button", { name: "View" })
+			.click();
+		await fileSection(page, "src/metrics.ts")
+			.getByRole("button", { name: "Mark remaining reviewed" })
+			.click();
+		await marksStored(page);
+		await page.reload();
+		await storeAnalysis(p, s.url, env, {
+			...ANALYSIS,
+			head: first,
+			safety: [
+				item(7, "Numbers of the earlier push", [
+					{ file: "src/metrics.ts", range: [1, 1] },
+				]),
+			],
+		});
+		await page.goto(reviewPage(s.url, "overview"));
+		const chip = evidenceItem(
+			page,
+			"Safe",
+			"Numbers of the earlier push",
+		).getByRole("link", { name: /^metrics\.ts:1/ });
+		await expect(chip).toHaveAttribute("href", /ps=1/);
+		await chip.click();
+		await expect(page).toHaveURL(/\/files\?/);
+		expect(new URL(page.url()).searchParams.get("ps")).toBe("1");
+		// Line 1 of patch set 1, not of the head that moved it down.
+		await expect(
+			page.locator('[data-path="src/metrics.ts"] tr[data-new-no="1"]'),
+		).toContainText("export const a = 1;");
+	});
+
+	test("pending, then in: the chips keep their place and their size, the thumbnail's slot is there from the start; a failed read says why", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		const held = await holdApi(page, /^\/artifacts/);
+		await page.goto(reviewPage(url, "overview"));
+		const row = evidenceItem(
+			page,
+			"Valuable",
+			"Failed deliveries drop from 2.1% to 0.3% in staging",
+		);
+		const chip = row.getByRole("link", { name: /failure-rate\.png/ });
+		await expect(chip).toHaveAttribute("aria-busy", "true");
+		const slot = row.getByTestId("thumb-slot");
+		await expect(slot).toBeVisible();
+		const before = await row.boundingBox();
+		const slotBefore = await slot.boundingBox();
+		await chip.focus();
+		await held.release();
+		await expect(chip).not.toHaveAttribute("aria-busy", "true");
+		await expect(chip).toHaveAttribute("href", /\/files\?/);
+		await expect(chip).toBeFocused();
+		await expect(slot.getByRole("img")).toBeVisible();
+		const after = await row.boundingBox();
+		const slotAfter = await slot.boundingBox();
+		expect(slotAfter?.width).toBe(slotBefore?.width);
+		expect(slotAfter?.height).toBe(slotBefore?.height);
+		expect(after?.height).toBe(before?.height);
+	});
+
+	test("a read that failed is its own state with the reason, not an empty one", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+		expectConsoleError,
+	}) => {
+		expectConsoleError(/Failed to load resource/);
+		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		await page.route(
+			(u) => /\/artifacts(\?|$)/.test(u.pathname + u.search),
+			(route) =>
+				route.request().method() === "GET"
+					? route.fulfill({
+							status: 500,
+							contentType: "application/json",
+							body: JSON.stringify({ error: "Artifacts are down" }),
+						})
+					: route.continue(),
+		);
+		await page.goto(reviewPage(url, "overview"));
+		const chip = evidenceItem(
+			page,
+			"Valuable",
+			"Failed deliveries drop from 2.1% to 0.3% in staging",
+		).getByRole("link", { name: /failure-rate\.png/ });
+		await expect(chip).toHaveAttribute("data-state", "failed");
+		await expect(chip).not.toHaveAttribute("href", /./);
+		await chip.focus();
+		await expect(
+			page
+				.getByRole("tooltip", { includeHidden: true })
+				.filter({ hasText: "Artifacts are down" }),
+		).toBeVisible();
+	});
+
+	test("one chip pending and one failed, in a third column of the same card", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+		expectConsoleError,
+	}) => {
+		expectConsoleError(/Failed to load resource/);
+		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		await page.route(
+			(u) => /\/artifacts(\?|$)/.test(u.pathname + u.search),
+			(route) =>
+				route.fulfill({
+					status: 500,
+					contentType: "application/json",
+					body: JSON.stringify({ error: "Artifacts are down" }),
+				}),
+		);
+		await holdApi(page, /^\/review$/);
+		await page.goto(reviewPage(url, "overview"));
+		await expect(
+			evidenceSide(page, "Valuable").locator('a[data-state="failed"]'),
+		).toBeVisible();
+		await expect(
+			evidenceSide(page, "Safe").locator('a[data-state="pending"]').first(),
+		).toBeVisible();
+		await shot(page, "states");
 	});
 });
 

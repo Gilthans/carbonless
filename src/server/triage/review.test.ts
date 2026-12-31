@@ -5,7 +5,7 @@ import {
 } from "../../../test/git-fixture.js";
 import { dimension, itemId } from "../../../test/triage.js";
 import type { AgentMessage, AgentThread } from "../../shared/agent.js";
-import type { Source, Target } from "../../shared/triage.js";
+import { type Source, sourceKey, type Target } from "../../shared/triage.js";
 import { TRIAGE_LIMITS } from "../../shared/triageLimits.js";
 import { runGit } from "../git.js";
 import type { TriageEvent } from "../review/events.js";
@@ -43,6 +43,8 @@ let head = HEAD;
 /** What the session gives beside the store; tests change it. */
 let run: TriageSource["run"];
 let context: Partial<SourceContext>;
+/** What the session has read of the PR, for the sources the page can't resolve. */
+let links: TriageSource["links"];
 
 const make = (pinned: string | null = null, on = store) =>
 	new ReviewTriage({
@@ -63,6 +65,7 @@ const make = (pinned: string | null = null, on = store) =>
 			comments: async () => [],
 			...context,
 		}),
+		links: (sources) => links(sources),
 		run: (message) => run(message),
 		question: async (message) => (await run(message)).thread,
 		size: () => SIZE,
@@ -74,6 +77,7 @@ beforeEach(() => {
 	store = new TriageStore(refs, REVIEW, "dan");
 	head = HEAD;
 	context = {};
+	links = async () => ({});
 	run = async () => ({ thread: conversation(), connected: false });
 	triage = make();
 });
@@ -1030,5 +1034,32 @@ describe("ReviewTriage.read on another head", () => {
 			older: true,
 			patchset: 1,
 		});
+	});
+});
+
+describe("ReviewTriage.read: sourceLinks", () => {
+	const set = (sources: Source[]) =>
+		triage.set(
+			input({ value: [item("It is fast", { sources })], safety: [] }),
+			AGENT,
+		);
+
+	it("holds what the session says of the shown evidence's check, comment and link sources, and asks for no other", async () => {
+		const asked: Source[][] = [];
+		links = async (sources) => {
+			asked.push([...sources]);
+			return { [sourceKey({ check: "build" })]: { state: "pending" } };
+		};
+		await set([FILE, { check: "build" }, { description: "Adds" }]);
+		const view = await triage.read();
+		expect(view.sourceLinks).toEqual({
+			[sourceKey({ check: "build" })]: { state: "pending" },
+		});
+		expect(asked.at(-1)).toEqual([{ check: "build" }]);
+	});
+
+	it("is empty with no analysis", async () => {
+		const view = await triage.read();
+		expect(view.sourceLinks).toEqual({});
 	});
 });

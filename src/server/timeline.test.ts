@@ -348,6 +348,7 @@ describe("buildTimeline", () => {
 			},
 			{
 				kind: "comment",
+				id: "c1",
 				at: at(1),
 				path: "src/a.ts",
 				line: 7,
@@ -356,6 +357,36 @@ describe("buildTimeline", () => {
 				threadId: null,
 			},
 			expect.objectContaining({ kind: "comment", text: "Ping" }),
+		]);
+	});
+
+	it("keeps the node id of a conversation comment and a review, for a source's lookup (CAR-604)", () => {
+		const { events } = buildTimeline({
+			commitCount: 0,
+			nodes: [
+				{
+					...(timelineComment({
+						login: "ann",
+						at: at(1),
+						text: "Hi",
+					}) as object),
+					id: "IC_1",
+				},
+				{
+					...(timelineReview({
+						login: "bob",
+						at: at(2),
+						text: "Ok",
+						state: "APPROVED",
+					}) as object),
+					id: "PRR_1",
+				},
+			],
+		});
+		const items = events.flatMap((e) => (e.kind === "review" ? e.items : []));
+		expect(items.map((i) => ("id" in i ? i.id : undefined))).toEqual([
+			"IC_1",
+			"PRR_1",
 		]);
 	});
 
