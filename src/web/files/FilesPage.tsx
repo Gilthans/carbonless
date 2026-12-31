@@ -135,6 +135,7 @@ import {
 	sameAddress,
 	withAddress,
 } from "./address";
+import { clearRoom, restoreInPlace, useAnchorRoom } from "./anchorRoom";
 import {
 	type CardId,
 	cardDomId,
@@ -180,9 +181,9 @@ import { ProgressBar, WhitespaceLeftOut } from "./ProgressBar";
 import { SelectionBar } from "./SelectionBar";
 import {
 	captureAnchor,
-	focusedAnchor,
 	restoreAnchor,
 	type ScrollAnchor,
+	workedAnchor,
 } from "./scrollAnchor";
 import { sidebarKey, useSidebarState } from "./sidebarState";
 import {
@@ -1539,30 +1540,50 @@ export function FilesPage() {
 		stripAnchor.current = null;
 		if (a && diffs.current) restoreAnchor(a, diffs.current);
 	}, [stripKey]);
-	// On a chapter's page, the snapshot or the comparison changing under
-	// the reader (a tick on the head's view starts its patch set: the view
-	// becomes the patch set's, the head's "new" rows above go) keeps the
-	// row being worked on where it is: the focused box's row, else the
-	// first row under the bar (CAR-537).
-	const viewKey =
-		page !== null ? `${data?.revision ?? ""}|${sinceView.asked}` : "";
-	const viewWas = useRef(viewKey);
-	const viewAnchor = useRef<ScrollAnchor | null>(null);
-	if (viewWas.current !== viewKey) {
+	// The comparison changing under the reader (a tick on the head's view
+	// starts its patch set: the view becomes the patch set's, the head's
+	// "new" rows above go) keeps what is being worked on where it is: the
+	// row of the box just used, else the first row under the bar (CAR-537;
+	// on All too, CAR-588). At the page's ends, where scrolling falls short,
+	// the box just used keeps its place by room there (anchorRoom.ts).
+	const pressed = useAnchorRoom(diffs);
+	const viewNow = { page, revision: data?.revision, asked: sinceView.asked };
+	const viewKey = `${viewNow.revision ?? ""}|${viewNow.asked}|${onPage ?? ""}`;
+	const viewWas = useRef(viewNow);
+	const viewAnchor = useRef<{ at: ScrollAnchor; room: boolean } | null>(null);
+	{
 		const was = viewWas.current;
-		viewWas.current = viewKey;
+		viewWas.current = viewNow;
+		const sameRevision = was.revision === viewNow.revision;
 		const root = diffs.current;
-		viewAnchor.current =
-			root && active && was !== "" && viewKey !== "" && window.scrollY > 0
-				? (focusedAnchor(root, appHeader + pageSticky) ??
-					captureAnchor(root, appHeader + pageSticky))
-				: null;
+		if (
+			root &&
+			active &&
+			was.revision !== undefined &&
+			viewNow.revision !== undefined &&
+			(!sameRevision || was.asked !== viewNow.asked) &&
+			// Another snapshot's file numbers name other files: on All its
+			// cards aren't this one's.
+			(page !== null ? was.page !== null : was.page === null && sameRevision)
+		) {
+			const line = appHeader + pageSticky;
+			const worked = workedAnchor(root, line, pressed.current);
+			const at =
+				worked ?? (window.scrollY > 0 ? captureAnchor(root, line) : null);
+			viewAnchor.current = at && { at, room: worked !== null };
+		}
 	}
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under a chapter's page changes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after the view under the page changes.
 	useLayoutEffect(() => {
 		const a = viewAnchor.current;
 		viewAnchor.current = null;
-		if (a && diffs.current) restoreAnchor(a, diffs.current);
+		const root = diffs.current;
+		if (!root) return;
+		if (a?.room) restoreInPlace(a.at, root);
+		else {
+			clearRoom(root);
+			if (a) restoreAnchor(a.at, root);
+		}
 	}, [viewKey]);
 	/** The card just opened by a move-on (its key), ignoring marks until `until`. */
 	const [movedOn, setMovedOn] = useState<{
@@ -4425,8 +4446,11 @@ export function FilesPage() {
 														// (--sync-notices, SyncNotices): the last header can always
 														// scroll clear of them; and on touch for the selection bar
 														// under a selection in the last line (--selection-room).
+														// And while a box just used is kept in place at
+														// either end of the page (anchorRoom.ts).
 														style={{
-															paddingBottom: `max(${wide ? "0px" : "5rem"}, var(--sync-notices, 0px), var(--selection-room, 0px))`,
+															paddingTop: "var(--room-above, 0px)",
+															paddingBottom: `calc(max(${wide ? "0px" : "5rem"}, var(--sync-notices, 0px), var(--selection-room, 0px)) + var(--room-below, 0px))`,
 														}}
 														className="min-w-0 flex-1 space-y-3"
 													>
