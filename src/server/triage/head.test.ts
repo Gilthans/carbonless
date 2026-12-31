@@ -527,6 +527,24 @@ describe("the triage follows the PR's head", () => {
 		expect(view.analysis).toMatchObject({ head: first, older: true });
 	});
 
+	it("merged past a Send Back before the review moved on: the agent, on the Send Back's own head, is asked for no report", async () => {
+		await start();
+		await analyze(first);
+		await post("send-back", first);
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		github(head, pr.mergeBase, "MERGED");
+		await s.checkHead();
+		// The page is of the PR's last push; the agent's analysis isn't.
+		expect((await triage().read()).sentBack).toMatchObject({ head: first });
+		const read = await triage().forAgent();
+		expect(read).toMatchObject({ head: first, sentBack: null });
+		await analyze(first, { summary: "Read again." });
+		expect((await triage().forAgent()).analysis).toMatchObject({
+			head: first,
+			summary: { value: "Read again." },
+		});
+	});
+
 	it("merged after a force-push back: the analysis of the last push is shown, not the one stored last", async () => {
 		await start();
 		await analyze(first);

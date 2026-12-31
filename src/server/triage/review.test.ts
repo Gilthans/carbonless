@@ -210,14 +210,21 @@ describe("ReviewTriage.recordPath", () => {
 		expect(await store.revision()).toBe(tip);
 	});
 
+	it("takes no Send Back: one with no post would read as sent (a preset's)", () => {
+		type Recorded = Parameters<ReviewTriage["recordPath"]>[1];
+		// @ts-expect-error A press's Send Back always has its post (choose).
+		const path: Recorded = "send-back";
+		expect(path).toBe("send-back");
+	});
+
 	it("another path, or another head, still appends", async () => {
 		await triage.recordPath(HEAD, "quick");
 		let tip = await store.revision();
-		await triage.recordPath(HEAD, "send-back");
+		await triage.recordPath(HEAD, "prepare");
 		expect(await store.revision()).not.toBe(tip);
 		tip = await store.revision();
 		head = OTHER;
-		await triage.recordPath(OTHER, "send-back");
+		await triage.recordPath(OTHER, "prepare");
 		expect(await store.revision()).not.toBe(tip);
 		tip = await store.revision();
 		// Back to the first path after another: a new choice.
@@ -789,6 +796,41 @@ describe("ReviewTriage.set", () => {
 				{ status: "answered" },
 				{ status: "answered" },
 			]);
+		});
+
+		it("two reports on one ask are refused by its name, never the first taken", async () => {
+			const [a] = await sentBack(1, HEAD, ["Test a 503"]);
+			head = OTHER;
+			const previousAsks = [told(a), { ...told(a), status: "open" as const }];
+			expect(await refusals({ previousAsks })).toEqual([
+				{
+					item: "previous ask 2",
+					why: `the ask "${a}" ("Test a 503") has a report already: one each`,
+				},
+			]);
+		});
+
+		it("the same analysis is an answer again after a newer Send Back on another head", async () => {
+			const [a] = await sentBack(1, HEAD, ["A"]);
+			head = OTHER;
+			const same = { head, previousAsks: [told(a)] };
+			await stored(same);
+			const nothing = [{ item: "analysis", why: "Nothing to change" }];
+			// Kept ids: what is sent is what is stored.
+			expect(await refusals(same)).toEqual(nothing);
+			// Forced back, sent back anew, and forced to this push again.
+			await sentBack(2, HEAD, ["A"]);
+			expect((await triage.read()).sentBack?.asks[0]).not.toHaveProperty(
+				"status",
+			);
+			await stored(same);
+			expect((await triage.read()).sentBack?.asks).toMatchObject([
+				{ status: "answered" },
+			]);
+			expect(await refusals(same)).toEqual(nothing);
+			// Sent back on this very head: it says nothing of that one's asks.
+			await sentBack(3, OTHER, ["A"]);
+			expect(await refusals(same)).toEqual(nothing);
 		});
 
 		it("on the head it was sent back at, nothing is asked for", async () => {

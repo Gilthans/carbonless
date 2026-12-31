@@ -256,9 +256,9 @@ const suggestionRefusals = (analysis: Analysis): TriageCheck["refused"] =>
 	});
 
 /**
- * Previous asks that are none of the last Send Back's, and, on a push after
- * it, those of its asks that none reports, all in one refusal, by the text
- * they were sent with.
+ * Previous asks that are none of the last Send Back's, a second report on
+ * one, and, on a push after it, those of its asks that none reports, all in
+ * one refusal; each by the text it was sent with.
  */
 function previousAskRefusals(
 	{ head, previousAsks = [] }: Analysis,
@@ -267,21 +267,25 @@ function previousAskRefusals(
 ): TriageCheck["refused"] {
 	const sent = fold.sent();
 	const known = sent ? new Set(sent.asks.map((k) => k.id)) : asked;
-	const refused = previousAsks.flatMap(({ ask }, i) =>
-		known.has(ask)
-			? []
-			: [
-					{
-						item: `previous ask ${i + 1}`,
-						why: `the last Send Back has no ask ${quoted(ask)}`,
-					},
-				],
-	);
+	const texts = new Map(sent?.asks.map((k) => [k.id, k.text]));
+	const name = (id: string) => {
+		const text = texts.get(id);
+		return `${quoted(id)}${text === undefined ? "" : ` (${quoted(text)})`}`;
+	};
+	const told = new Set<string>();
+	const refused = previousAsks.flatMap(({ ask }, i) => {
+		const why = !known.has(ask)
+			? `the last Send Back has no ask ${quoted(ask)}`
+			: told.has(ask)
+				? `the ask ${name(ask)} has a report already: one each`
+				: null;
+		told.add(ask);
+		return why ? [{ item: `previous ask ${i + 1}`, why }] : [];
+	});
 	if (!sent || sent.head === head) return refused;
-	const told = new Set(previousAsks.map((p) => p.ask));
 	const missing = sent.asks.filter((k) => !told.has(k.id));
 	if (missing.length > 0) {
-		const named = missing.map((k) => `${quoted(k.id)} (${quoted(k.text)})`);
+		const named = missing.map((k) => name(k.id));
 		refused.push({
 			item: "previous asks",
 			why: `each ask last sent back needs its report, and these have none: ${named.join(", ")}`,
@@ -328,7 +332,8 @@ function againstEdits(
  * Whether the head's analysis says all this already, an item sent with no
  * id being the one in its place. Never while a request is out: the
  * reviewer asked anew, and "the same as before" is its answer; refused,
- * the run would read as finished without an analysis.
+ * the run would read as finished without an analysis. Nor once a Send Back
+ * on another head came after it: its reports are of an earlier one.
  */
 function changesNothing(
 	analysis: Analysis,
@@ -340,6 +345,8 @@ function changesNothing(
 		(a) => a.head === analysis.head,
 	);
 	if (!now) return false;
+	const sent = fold.sent();
+	if (sent && sent.head !== analysis.head && now.at <= sent.at) return false;
 	const placed = <T extends { id: string }>(
 		items: readonly T[],
 		was: readonly T[],

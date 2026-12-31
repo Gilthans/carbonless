@@ -23,6 +23,7 @@ import {
 	summary,
 	tile,
 	tiles,
+	triageOf,
 } from "./triage-ui";
 
 /**
@@ -124,6 +125,72 @@ const second = (head: string, base: string) => ({
 	],
 	recommendation: { path: "send-back", reason: "The cutoff has no test" },
 });
+
+/** Sets a dimension's score as the reviewer, on the analysis shown. */
+async function setScore(url: string, id: string, value: number) {
+	const { head, analysis } = await triageOf(url);
+	const u = new URL(url);
+	const res = await fetch(
+		`${u.origin}/api${u.pathname}/triage/edit${u.search}`,
+		{
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				head,
+				analysis: analysis?.id ?? null,
+				target: { kind: "dimension", id },
+				field: "score",
+				value,
+			}),
+		},
+	);
+	expect(res.status, await res.text()).toBe(200);
+}
+
+/**
+ * What stands wrong in a tile: a mark that isn't what is at its own centre,
+ * or two of its parts (its marks, name, score and ? icon) over each other.
+ */
+const tileProblems = (of: Locator) =>
+	of.evaluate((el) => {
+		el.scrollIntoView({ block: "center" });
+		const about = el.querySelector('button[aria-label^="About"] svg');
+		const named = (x: Element) => x.getAttribute("aria-label") ?? "";
+		const marks = [...el.querySelectorAll('[role="img"]')].map((x) => ({
+			name: named(x),
+			el: x,
+		}));
+		const name = [...el.querySelectorAll("span")].find((x) =>
+			named(el.querySelector("[data-triage-tile]") as Element).startsWith(
+				`${x.textContent}: `,
+			),
+		);
+		const parts = [
+			...marks,
+			{ name: "the name", el: name },
+			{ name: "the score", el: el.querySelector('[data-testid="score"]') },
+			{ name: "the ?", el: about },
+		].map((p) => {
+			if (!p.el) throw new Error(`no ${p.name}`);
+			return { name: p.name, el: p.el, box: p.el.getBoundingClientRect() };
+		});
+		const wrong: string[] = [];
+		for (const m of parts.slice(0, marks.length)) {
+			const { left, top, width, height } = m.box;
+			const at = document.elementFromPoint(left + width / 2, top + height / 2);
+			if (!at || !m.el.contains(at)) wrong.push(`${m.name} is under another`);
+		}
+		for (const [i, a] of parts.entries()) {
+			for (const b of parts.slice(i + 1)) {
+				const x =
+					Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+				const y =
+					Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+				if (x > 0.5 && y > 0.5) wrong.push(`${a.name} over ${b.name}`);
+			}
+		}
+		return wrong;
+	});
 
 const marks = (page: Page, name: string) =>
 	sinceSentBack(page).getByRole("img", { name, exact: true });
@@ -243,11 +310,6 @@ test("sent back, pushed, analyzed and sent back again: what became of each ask, 
 	await expect(moved("Blast radius")).toHaveCount(0);
 	await expectNoPageOverflow(page);
 	await shot(page, "after");
-	await shot(
-		page,
-		"tiles",
-		overviewPage(page).getByRole("region", { name: "Dimensions" }),
-	);
 
 	// By the reviewer's own score: set back to what it was, it didn't move.
 	await tile(page, "Monitoring").click();
@@ -267,4 +329,64 @@ test("sent back, pushed, analyzed and sent back again: what became of each ask, 
 	await expect(marks(page, "Not checked yet")).toHaveCount(1);
 	// The older analysis's own arrows stay.
 	await expect(moved("Fixability")).toHaveAttribute("data-moved", "up");
+});
+
+test("a tile's arrow, person and older marks each stand clear and can be pressed, down to 320px (CAR-604)", async ({
+	page,
+	pr,
+	agentCrb,
+	workdir,
+	isMobile,
+}) => {
+	const p = await pr(PR);
+	const { url } = await agentCrb({ configured: false });
+	// The longest name a triage has by default, a hand-set score that moved.
+	const debt = (score: 2 | 4) =>
+		dimension("comprehension-debt", score, {
+			name: "Comprehension debt",
+			headline: "A new queue state machine in the core delivery path",
+		});
+	const rollout = dimension("rollout", 5, {
+		name: "Rollout",
+		headline: "All customers at once",
+	});
+	const env = crbEnv(workdir);
+	await storeAnalysis(p, url, env, {
+		head: "1".repeat(40),
+		dimensions: [...dimensions(3, 2), debt(4), rollout],
+	});
+	await setScore(url, "rollout", 4);
+	await storeAnalysis(p, url, env, {
+		dimensions: [...dimensions(2, 4), debt(2)],
+	});
+	// Over what the new analysis says, and on the one it left out.
+	await setScore(url, "comprehension-debt", 3);
+	await setScore(url, "monitoring", 1);
+	await setScore(url, "rollout", 3);
+	for (const width of isMobile ? [320, 340, 360, 390] : [1280, 900]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.goto(reviewPage(url, "overview"));
+		await expect(tiles(page)).toHaveCount(5);
+		const imgs = (i: number) => tiles(page).nth(i).getByRole("img");
+		await expect(imgs(1)).toHaveCount(2);
+		await expect(imgs(3)).toHaveCount(2);
+		await expect(imgs(4)).toHaveCount(3);
+		await expect(imgs(4).nth(0)).toHaveAccessibleName("was 4");
+		for (let i = 0; i < 5; i++) {
+			expect(await tileProblems(tiles(page).nth(i)), `${width}, ${i}`).toEqual(
+				[],
+			);
+		}
+		const section = overviewPage(page).getByRole("region", {
+			name: "Dimensions",
+		});
+		expect(
+			await section.evaluate((el) => el.scrollWidth - el.clientWidth),
+		).toBeLessThanOrEqual(0);
+		// Under 360px, narrower than crb is made for, its header is too wide.
+		if (width >= 360) await expectNoPageOverflow(page);
+		if (width === 360 || width === 1280) {
+			await shot(page, "tiles", section);
+		}
+	}
 });

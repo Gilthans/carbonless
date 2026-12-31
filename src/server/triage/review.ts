@@ -645,8 +645,12 @@ export class ReviewTriage {
 		}
 	}
 
-	/** Records the path the reviewer chose on `head`, the head they saw; it posts nothing. */
-	recordPath(head: string, path: Path): Promise<void> {
+	/**
+	 * Records the path the reviewer chose on `head`, the head they saw; it
+	 * posts nothing. Never a Send Back: with no post it would count as sent
+	 * (TriageFold.sent), which only a preset's does.
+	 */
+	recordPath(head: string, path: Exclude<Path, "send-back">): Promise<void> {
 		return this.#write("crb: triage path", head, ({ events, slug }) => {
 			// Choosing again what is already chosen on this head changes nothing:
 			// no commit for it (the ref's history is permanent). A path whose post

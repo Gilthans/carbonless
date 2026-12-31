@@ -61,16 +61,18 @@ export function DimensionTile(props: {
 				onClick={props.onToggle}
 				className="absolute inset-x-0 -top-1 bottom-0 cursor-pointer rounded-lg hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
 			/>
-			{/* Narrow: the name on the whole width, then the score, the person and
-			    the ? along the bottom. Wide: the person and the ? by the name. */}
-			<div className="pointer-events-none grid min-h-0 flex-1 grid-cols-[fit-content(100%)_minmax(0,1fr)] grid-rows-[1fr_auto] gap-x-1.5 gap-y-0.5 @2xl:grid-rows-[auto_auto_1fr] @2xl:gap-y-1">
+			{/* Narrow: the name on the whole width, the person's row, then the
+			    score with its arrow and the ? along the bottom. Wide: the person
+			    and the ? by the name, which wraps before either is covered (the
+			    rows under it, w-0, take no part in the columns' widths). */}
+			<div className="pointer-events-none grid min-h-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(min-content,1fr)] grid-rows-[1fr_auto_auto] gap-x-1.5 gap-y-0.5 @2xl:grid-rows-[auto_auto_1fr] @2xl:gap-y-1">
 				<span
 					aria-hidden
 					className="col-span-full min-w-0 text-[0.6875rem] leading-4 font-semibold break-words hyphens-auto text-ink-soft @2xl:col-span-1 @2xl:pr-5 @2xl:text-[0.8125rem] @2xl:group-data-marked:pr-0"
 				>
 					{d.name}
 				</span>
-				<span className="col-start-1 row-start-2 flex items-center gap-1 font-mono @2xl:col-span-full @2xl:gap-2">
+				<span className="col-span-full row-start-3 flex w-0 min-w-full items-center gap-1 font-mono @2xl:row-start-2 @2xl:gap-2">
 					<span
 						aria-hidden
 						data-testid="score"
@@ -94,7 +96,7 @@ export function DimensionTile(props: {
 					)}
 				</span>
 				{(by === "human" || d.older) && (
-					<span className="pointer-events-auto col-start-2 row-start-2 flex items-center gap-1 self-center justify-self-start @2xl:row-start-1 @2xl:mt-0.5 @2xl:self-start">
+					<span className="pointer-events-auto col-span-full row-start-2 flex items-center gap-2 justify-self-start @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1 @2xl:mt-0.5 @2xl:mr-7.5 @2xl:self-start">
 						{by === "human" && (
 							<LabeledIcon
 								icon={PersonIcon}
@@ -119,7 +121,7 @@ export function DimensionTile(props: {
 				)}
 				<span
 					aria-hidden
-					className="col-span-full row-start-3 hidden text-xs leading-[1.125rem] break-words text-muted @2xl:line-clamp-4"
+					className="col-span-full row-start-3 hidden w-0 min-w-full text-xs leading-[1.125rem] break-words text-muted @2xl:line-clamp-4"
 				>
 					<OneLine text={d.headline.value} />
 				</span>

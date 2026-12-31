@@ -2266,10 +2266,12 @@ on read, except the byte cap, which is the writer's alone):
   every id it keeps is one an earlier analysis holds for the same kind of
   thing (evidence on either side, or an ask; never the reviewer's own ask), a
   suggestion names an item it has, a previous ask is one of the last Send
-  Back's, all of which are there on a head after it, and every value that differs from the reviewer's has its reason
-  (`src/server/triage/check.ts`, inside the append's build). One that says
+  Back's, named once, and every value that differs from the reviewer's has
+  its reason (`src/server/triage/check.ts`, inside the append's build). On a
+  head after a Send Back, every one of its asks has a report. One that says
   what the head's analysis says already is refused, unless a request is out
-  for the head: it is then that request's answer.
+  for the head (it is then that request's answer), or the PR was sent back on
+  another head since.
 - **An edit or a decision** (`src/server/triage/edits.ts`) names an item the
   review has, and an analysis of its ref. One that changes nothing writes
   nothing. A suggestion is accepted only from the analysis shown: accepting
