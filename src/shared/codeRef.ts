@@ -203,8 +203,9 @@ export const addressesIn = (text: string): string[] =>
 		.filter((href) => parseCodeAddress(href) !== null);
 
 /**
- * A comment's text for GitHub: every valid `crb:code` address in it as
- * GitHub's permanent link. An address that isn't one stays as written.
+ * Every valid `crb:code` address in a text as GitHub's permanent link. An
+ * address that isn't one stays as written. A comment's code is not this
+ * function's to know (commentForGithub).
  */
 export const forGithub = (text: string): string =>
 	text.replace(IN_TEXT, (found) => {

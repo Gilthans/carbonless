@@ -83,8 +83,10 @@ async function headsOf(
 /**
  * Whether `oid` is one of the PR's. `known`: heads of it crb has (patch
  * sets', the one last read), which answer without GitHub; `now`: the one
- * of them that is its head as last read, if any. Never throws: what can't
- * be asked or told is null.
+ * of them that is its head as last read, if any. `fetch` gets a commit the
+ * clone lacks (a push crb hasn't read yet): only for the reviewer's own
+ * look; without it nothing is fetched. Never throws: what can't be asked
+ * or told is null.
  */
 export async function commitOfPr(
 	clone: string | null,
@@ -93,6 +95,7 @@ export async function commitOfPr(
 	known: readonly string[],
 	now: string | undefined,
 	signal: AbortSignal,
+	fetch?: (oid: string) => Promise<unknown>,
 ): Promise<PrCommit> {
 	const unknown: PrCommit = { of: null, older: false };
 	if (!OID.test(oid)) return unknown;
@@ -112,7 +115,12 @@ export async function commitOfPr(
 		if (oid === heads.head) return { of: true, older: false };
 		if (had || heads.former.includes(oid)) return { of: true, older: true };
 		let sure = heads.complete;
-		for (const head of new Set([heads.head, ...heads.former])) {
+		// The head first: a normal push on top of it is the common case.
+		await fetch?.(heads.head);
+		if ((await isIn(heads.head)) === true) return { of: true, older: true };
+		const former = [...new Set(heads.former)];
+		if (fetch) await Promise.all(former.map(fetch));
+		for (const head of [heads.head, ...former]) {
 			const inIt = await isIn(head);
 			if (inIt === true) return { of: true, older: true };
 			if (inIt === null) sure = false;

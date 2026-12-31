@@ -904,6 +904,95 @@ describe("FilesPage", () => {
 		box.remove();
 	});
 
+	describe("a commit viewed that is no patch set (a code link's, CAR-267)", () => {
+		const OLD = "9".repeat(40);
+		const HEAD = "b".repeat(40);
+		const PS1 = {
+			number: 1,
+			head: HEAD,
+			mergeBase: "0".repeat(40),
+			revision: "p1",
+			baseBranch: "main",
+			startedAt: 0,
+			since: null,
+			shape: null,
+			commits: 1,
+		};
+		const at = (commit: unknown, over = {}, later?: () => unknown) =>
+			renderPage(
+				{
+					"/api/session": () => ({
+						status: 200,
+						body: { ...session, patchsets: [PS1], patchset: 1, ...over },
+					}),
+					"/api/review": () => ({
+						status: 200,
+						body: { ...emptyReview, files: [oneFile], commit },
+					}),
+					"/api/commit": () => ({ status: 200, body: later?.() ?? commit }),
+				},
+				0,
+				`/files?head=${OLD}&from=branch`,
+			);
+		const older = { oid: OLD, of: true, older: true };
+
+		it.each([
+			["", {}],
+			[
+				" with a preset",
+				{
+					preset: {
+						name: "x",
+						state: "applied",
+						commit: "abc1234",
+						appliedAt: 1,
+						patchsets: { applied: 1, of: 1 },
+						changed: false,
+						updated: false,
+						dropped: [],
+						error: null,
+						otherReviewers: false,
+						actions: true,
+						replacedBy: null,
+					},
+				},
+			],
+			[" merged", { ended: { state: "MERGED", at: null, by: null } }],
+		])("says a newer push exists, on any review%s", async (_, over) => {
+			at(older, over);
+			expect(await screen.findByTestId("ps-newer")).toHaveTextContent(
+				"newer push",
+			);
+			expect(screen.queryByTestId("commit-notice")).toBeNull();
+		});
+
+		it("while crb checks says only that; the PR's own clears the doubt in place", async () => {
+			let answer: unknown = { oid: OLD, of: null, older: false, pending: true };
+			at(answer, {}, () => answer);
+			const notice = await screen.findByTestId("commit-notice");
+			expect(notice).toHaveAttribute("data-state", "checking");
+			expect(notice).toHaveAttribute("role", "status");
+			expect(notice).not.toHaveTextContent(/isn't|couldn't/i);
+			answer = older;
+			await vi.waitFor(
+				() => expect(notice).toHaveAttribute("data-state", "known"),
+				{ timeout: 5_000 },
+			);
+			expect(notice).toHaveTextContent("is a commit of #12");
+			expect(screen.getByTestId("ps-newer")).toBeInTheDocument();
+		});
+
+		it("asks again after it couldn't tell, and takes the later answer", async () => {
+			at({ oid: OLD, of: null, older: false }, {}, () => older);
+			await vi.waitFor(() =>
+				expect(screen.getByTestId("commit-notice")).toHaveAttribute(
+					"data-state",
+					"known",
+				),
+			);
+		});
+	});
+
 	describe("landing from a thread link", () => {
 		const hunks = {
 			newLineCount: 3,

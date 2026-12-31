@@ -10,6 +10,7 @@ import type {
 import {
 	COMMENTS_BATCH,
 	type CommentsView,
+	type CommitStanding,
 	type DiffLine,
 	type EditRequest,
 	type FileHunks,
@@ -979,6 +980,28 @@ export const reviewQuery = (target: ReviewTarget = CURRENT_REVIEW) =>
 					? [...REVIEW_KEY, "ps", target.number]
 					: [...REVIEW_KEY, "head", target.oid],
 		queryFn: () => fetchReview(target),
+	});
+
+/** How soon a page asks again whether a commit viewed is the PR's: while the check runs, and once it couldn't be told. */
+const COMMIT_CHECKING_MS = 2_000;
+const COMMIT_UNKNOWN_MS = 30_000;
+const COMMIT_ASKS = 20;
+
+/** Whether a commit viewed is one of the PR's (CAR-267), asked until crb can tell. */
+export const commitQuery = (oid: string) =>
+	queryOptions({
+		queryKey: ["commit", oid],
+		queryFn: () =>
+			request<CommitStanding>(
+				`/api/commit?${new URLSearchParams({ head: oid })}`,
+			),
+		// A few times, not for as long as the page is open.
+		refetchInterval: ({ state: { data, dataUpdateCount } }) =>
+			data?.of === true || dataUpdateCount >= COMMIT_ASKS
+				? false
+				: data?.pending
+					? COMMIT_CHECKING_MS
+					: COMMIT_UNKNOWN_MS,
 	});
 
 /** A per-revision read answered 409: the review's session doesn't know that revision. */

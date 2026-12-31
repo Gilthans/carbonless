@@ -23,7 +23,7 @@ import { reviewQuery, sessionQuery } from "../api";
 import { parseFilesSearch } from "../files/landing";
 import { GlossaryText } from "../glossary/GlossaryText";
 import { parseSearch, stringifySearch } from "../search";
-import { AgentMarkdown, agentParts } from "./AgentMarkdown";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { addressSearch } from "./codeLinks";
 
 const C1 = "1".repeat(40);
@@ -282,15 +282,12 @@ describe("where a code address of this PR lands", () => {
 });
 
 describe("a suggested comment (CAR-83)", () => {
-	it("holds GitHub's permanent link before the reviewer sees it", () => {
+	it("holds GitHub's permanent link before the reviewer sees it", async () => {
 		const text = `See ${link("the retry", { repo: "api", number: 87 })}.`;
-		expect(agentParts(`\`\`\`comment\n${text}\n\`\`\``)).toEqual([
-			{
-				kind: "comment",
-				block: 0,
-				text: `See [the retry](https://github.com/acme/api/blob/${C2}/src/client.ts#L88-L91).`,
-			},
-		]);
+		await show(<AgentMarkdown text={`\`\`\`comment\n${text}\n\`\`\``} />);
+		expect(await screen.findByTestId("agent-comment")).toHaveTextContent(
+			`See [the retry](https://github.com/acme/api/blob/${C2}/src/client.ts#L88-L91).`,
+		);
 	});
 });
 

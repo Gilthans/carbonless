@@ -866,6 +866,81 @@ describe("/mcp code references", () => {
 			expect(v.mergeBase).toBe(pr.head());
 		});
 
+		it("the PR's own commit is known for it when the review was open before two pushes, the newest not in the clone yet", async () => {
+			const open = await registry.open({ pr: "acme/widget#13" });
+			const h1 = commitOn(upper, { "h1.ts": "one\n" });
+			const h2 = commitOn(h1, { "h2.ts": "two\n" });
+			git("update-ref", "refs/pull/13/head", h2);
+			upper = h2;
+			scenario();
+			const res = await get(open.id, h1);
+			expect(res.statusCode, res.body).toBe(200);
+			expect((res.json() as ReviewView).commit).toEqual({
+				oid: h1,
+				of: true,
+				older: true,
+			});
+		});
+
+		it("a slow check answers pending with the code, then the PR's own once it is in", async () => {
+			const open = await registry.open({ pr: "acme/widget#13" });
+			const h1 = commitOn(upper, { "h1.ts": "one\n" });
+			const h2 = commitOn(h1, { "h2.ts": "two\n" });
+			git("update-ref", "refs/pull/13/head", h2);
+			upper = h2;
+			scenario({ hold: ["prHeads"] });
+			const res = await get(open.id, h1);
+			expect((res.json() as ReviewView).commit).toEqual({
+				oid: h1,
+				of: null,
+				older: false,
+				pending: true,
+			});
+			release(process.env.CRB_FAKE_GH as string, "prHeads");
+			const later = await app.inject({
+				url: `/api/r/${open.id}/commit?head=${h1}`,
+				headers: { host },
+			});
+			expect(later.json()).toEqual({ oid: h1, of: true, older: true });
+		});
+
+		it("an answer that it isn't the PR's isn't kept for good: GitHub's list of heads can lag a push", async () => {
+			const open = await registry.open({ pr: "acme/widget#12" });
+			const lost = commitOn(pr.mergeBase, { "lost.ts": "x\n" });
+			git("update-ref", "refs/pull/99/head", lost);
+			const of = async () =>
+				((await get(open.id, lost)).json() as ReviewView).commit?.of;
+			expect(await of()).toBe(false);
+			scenario({
+				prs: {
+					12: {
+						view: prView({
+							number: 12,
+							headRefOid: pr.head(),
+							baseRefName: "main",
+						}),
+						graphql: {
+							timelineItems: [
+								{
+									__typename: "HeadRefForcePushedEvent",
+									createdAt: "2026-01-01T00:00:00Z",
+									beforeCommit: { oid: lost },
+									afterCommit: { oid: pr.head() },
+								},
+							],
+						},
+					},
+				},
+			});
+			const now = Date.now();
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+			try {
+				expect(await of()).toBe(true);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+
 		it("a commit GitHub no longer has is said to be gone; one it can't be asked about is an error to retry", async () => {
 			const gone = "0123456789".repeat(4);
 			const res = await get(id, gone);

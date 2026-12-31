@@ -28,7 +28,7 @@ export function codeLinksIn(text: string): string[] {
 			if (t.type === "code" && (t.lang ?? "").trim() === "comment") {
 				const { text } = t as Tokens.Code;
 				read(text, false);
-				for (const href of addressesIn(text)) found.add(href);
+				for (const href of addressesOutsideCode(text)) found.add(href);
 			}
 		}
 	};
@@ -39,6 +39,84 @@ export function codeLinksIn(text: string): string[] {
 
 /** Any other scheme's address is no path of the PR. */
 const WEB = /^(https?|mailto):/i;
+
+/** A stretch of a Markdown text: code, or a link. */
+interface Stretch {
+	from: number;
+	to: number;
+	link?: Tokens.Link;
+}
+
+const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+
+/** A token's inner tokens, in the text's order. */
+function inner(t: Token): Token[] {
+	if (t.type === "list") return (t as Tokens.List).items;
+	if (t.type === "table") {
+		const { header, rows } = t as Tokens.Table;
+		return [header, ...rows].flat().flatMap((cell) => cell.tokens);
+	}
+	return (t as { tokens?: Token[] }).tokens ?? [];
+}
+
+/**
+ * Where a text's code and links are. The parser gives no offsets, so each
+ * token is found after the one before it, inside the one that holds it:
+ * the same words elsewhere are never taken for it. A block in a list or a
+ * quote has lost its lines' indent or `>`, which the search allows for.
+ * What is inside a link is the link's.
+ */
+function stretchesOf(md: string): Stretch[] {
+	const out: Stretch[] = [];
+	const find = (raw: string, from: number, to: number) => {
+		if (md.startsWith(raw, from) && from + raw.length <= to) {
+			return { from, to: from + raw.length };
+		}
+		const at = new RegExp(
+			raw.split("\n").map(escaped).join("\\n[ \\t>]*"),
+			"g",
+		);
+		at.lastIndex = from;
+		const m = at.exec(md);
+		return m && m.index + m[0].length <= to
+			? { from: m.index, to: m.index + m[0].length }
+			: null;
+	};
+	/** The tokens between `from` and `to`; where the last of them ends. */
+	const walk = (tokens: readonly Token[], from: number, to: number): number => {
+		let at = from;
+		for (const t of tokens) {
+			const found = find(t.raw, at, to);
+			const isCode = t.type === "code" || t.type === "codespan";
+			if (found && (isCode || t.type === "link")) {
+				out.push({
+					...found,
+					...(isCode ? {} : { link: t as Tokens.Link }),
+				});
+			} else if (!isCode) {
+				// Not found as it is: its parts still are.
+				const end = walk(inner(t), found?.from ?? at, found?.to ?? to);
+				if (!found) at = Math.max(at, end);
+			}
+			if (found) at = found.to;
+		}
+		return at;
+	};
+	walk(new Lexer({ gfm: true }).lex(md), 0, md.length);
+	return out;
+}
+
+/** The valid `crb:code` addresses of a comment, as links or bare, none of its code's. */
+const addressesOutsideCode = (md: string): string[] => {
+	let text = "";
+	let from = 0;
+	for (const s of stretchesOf(md)) {
+		if (s.link) continue;
+		text += `${md.slice(from, s.from)} `;
+		from = s.to;
+	}
+	return addressesIn(text + md.slice(from));
+};
 
 /**
  * A suggested comment's text as GitHub gets it (CAR-267): each `crb:code`
@@ -53,35 +131,29 @@ export function commentForGithub(
 	at: { owner: string; repo: string; number: number; commit: string } | null,
 	files: ReadonlySet<string>,
 ): string {
-	const md = forGithub(text);
-	// In document order: the links to change, and the code to step over.
-	const parts: { raw: string; as?: string }[] = [];
-	void walkTokens(new Lexer({ gfm: true }).lex(md), (t: Token) => {
-		if (t.type === "code" || t.type === "codespan") parts.push({ raw: t.raw });
-		if (t.type !== "link") return;
-		const { href, text: words, raw } = t as Tokens.Link;
+	// As the parser reads line ends.
+	const md = text.replace(/\r\n|\r/g, "\n");
+	const linkFor = ({ href, text: words }: Tokens.Link): string | null => {
 		const lines = WEB.test(href) ? null : parsePathLines(href);
-		if (!lines) return;
+		if (!lines || isCodeAddress(href)) return null;
 		const path = [lines.path, decoded(lines.path)].find(
 			(p) => p !== null && files.has(p),
 		);
 		if (at && path) {
-			const link = githubPermalink({ ...at, ...lines, path, side: "RIGHT" });
-			parts.push({ raw, as: `[${words}](${link})` });
-			return;
+			return `[${words}](${githubPermalink({ ...at, ...lines, path, side: "RIGHT" })})`;
 		}
 		const plain = href.replace(/[\\`*_[\]<>~|&]/g, "\\$&");
-		parts.push({ raw, as: words === href ? plain : `${words} (${plain})` });
-	});
+		return words === href ? plain : `${words} (${plain})`;
+	};
 	let out = "";
 	let from = 0;
-	for (const p of parts) {
-		const i = md.indexOf(p.raw, from);
-		if (i < 0) continue;
-		out += md.slice(from, i) + (p.as ?? p.raw);
-		from = i + p.raw.length;
+	for (const s of stretchesOf(md)) {
+		out += forGithub(md.slice(from, s.from));
+		const raw = md.slice(s.from, s.to);
+		out += s.link ? (linkFor(s.link) ?? forGithub(raw)) : raw;
+		from = s.to;
 	}
-	return out + md.slice(from);
+	return out + forGithub(md.slice(from));
 }
 
 const decoded = (path: string): string | null => {

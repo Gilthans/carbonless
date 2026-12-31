@@ -136,7 +136,7 @@ import {
 	withAddress,
 } from "./address";
 import { CodeGone, isCommitGone } from "./CodeGone";
-import { CommitNotice } from "./CommitNotice";
+import { CommitNotice, useCommitStanding } from "./CommitNotice";
 import {
 	type CardId,
 	cardDomId,
@@ -1079,6 +1079,8 @@ export function FilesPage() {
 				: "pending"
 			: undefined;
 	const data = sinceView.shown;
+	// A commit viewed: whether it is the PR's, and has a newer push after it.
+	const commit = useCommitStanding(data);
 	revisionNow.current = data?.revision;
 	// Whether a review was ever shown here: only the first load's frame is
 	// a screen tall (FilesSkeleton).
@@ -4103,7 +4105,7 @@ export function FilesPage() {
 														session={session}
 														comparison={pickedComparison}
 														live={live}
-														older={data?.commit?.older}
+														older={commit?.older}
 													/>
 												</div>
 												<PresetStamp session={session} />
@@ -4113,6 +4115,7 @@ export function FilesPage() {
 												session={session}
 												comparison={pickedComparison}
 												live={live}
+												older={commit?.older}
 											/>
 										))}
 									{(review.isPending || (served && !servedRaw)) && (
@@ -4322,7 +4325,7 @@ export function FilesPage() {
 											{/* The preset's banner, as on the Overview (CAR-334). */}
 											<PresetBanner className="mt-3" />
 											{session && (
-												<CommitNotice pr={session.pr} commit={data.commit} />
+												<CommitNotice pr={session.pr} commit={commit} />
 											)}
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
 											<MergeBlock page="files" className="mt-3" />

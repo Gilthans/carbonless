@@ -187,7 +187,7 @@ function renderSince(
 	landing: Landing,
 	of: { file: FileView; hunks: FileHunks } = { file, hunks: sinceHunks },
 	/** The hidden lines' answer, when not at once. */
-	context?: Promise<Response>,
+	context?: () => Promise<Response> | Response | null,
 ) {
 	vi.stubGlobal(
 		"fetch",
@@ -195,7 +195,7 @@ function renderSince(
 			const url = new URL(String(input), "http://test");
 			if (url.pathname === "/api/files/0/context") {
 				return (
-					(await context) ??
+					(await context?.()) ??
 					new Response(
 						JSON.stringify(
 							hidden(
@@ -330,7 +330,7 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 
 	it("a hidden line on its way spins, never says it isn't here; one that didn't load says that", async () => {
 		const held = heldJson();
-		renderSince(at(10, "RIGHT"), undefined, held.response);
+		renderSince(at(10, "RIGHT"), undefined, () => held.response);
 		await expectLoadingThen({
 			loading: () => screen.queryByRole("status", { name: "Loading lines" }),
 			empty: [() => screen.queryByTestId("landing-hint")],
@@ -339,14 +339,19 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 		});
 		cleanup();
 		contextRanges.reset();
-		renderSince(
-			at(10, "RIGHT"),
-			undefined,
-			Promise.resolve(new Response('{"error":"no"}', { status: 500 })),
+		let failing = true;
+		renderSince(at(10, "RIGHT"), undefined, () =>
+			failing ? new Response('{"error":"no"}', { status: 500 }) : null,
 		);
 		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
 			"Line 10 didn't load",
 		);
+		// Retry has them now: the link lands after all.
+		failing = false;
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		const row = await vi.waitFor(() => landedRow() ?? Promise.reject());
+		expect(row).toHaveAttribute("data-new-no", "10");
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
 	});
 
 	it("says a RIGHT line past the file isn't in this view, with the way to the full diff", async () => {

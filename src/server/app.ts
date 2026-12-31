@@ -1252,6 +1252,11 @@ export async function buildApp(
 					return { ...view, hasArtifacts };
 				},
 			);
+			// Whether a commit viewed is one of the PR's (CAR-267): asked again
+			// by a page whose view came before the answer did.
+			review.get<{ Querystring: { head?: unknown } }>("/commit", (request) =>
+				sessionOf(request).commitStanding(oidParam("head", request.query.head)),
+			);
 			// The reviewer's split of what a review read shows (CAR-537),
 			// addressed as /review is: `{ split: null }` with none, and where
 			// there are no chapters (as of a cutoff, as someone else, an

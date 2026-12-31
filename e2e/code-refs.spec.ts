@@ -416,6 +416,38 @@ test("a link to lines the diff hides shows them, then lands: new, old, and a ran
 	await expectLanded(page, CLIENT, "RIGHT", 5, 6);
 });
 
+test("a link to a PR whose review is open already, two pushes behind: its lines, no doubt about the commit", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const first = pushOther(p, 8, p.mergeBase, { "first.ts": "first();\n" });
+	const s = await agentCrb({ configured: false });
+	// Open on the first push, and read there.
+	await page.goto(s.url);
+	await page.goto(new URL(`/pr/${p.ownerRepo}/8`, s.url).href);
+	await expect(page).toHaveURL(/\/r\/[0-9a-z]{26}$/);
+	const read = pushOther(p, 8, first, refresh());
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	const link = await a.ref(REFRESH);
+	expect(link).toContain(`/8/${read}/`);
+	await a.answer(link);
+	// A normal push on top, which nothing here has fetched.
+	pushOther(p, 8, read, {
+		[TOKEN]: `// one\n// two\n${edit(token, LOWER)}`,
+	});
+	const popup = page.waitForEvent("popup");
+	await (await openAnswer(page)).getByTestId("agent-code-link").click();
+	const tab = await popup;
+	await expectLanded(tab, TOKEN, "RIGHT", 40, 42);
+	expect(new URL(tab.url()).searchParams.get("head")).toBe(read);
+	await expect(tab.getByTestId("commit-notice")).toHaveCount(0);
+});
+
 test("a link that puts another PR's commit under this one says so before anything can be marked", async ({
 	page,
 	pr,

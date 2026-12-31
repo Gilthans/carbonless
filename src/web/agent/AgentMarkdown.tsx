@@ -14,7 +14,6 @@ import { useRouter } from "@tanstack/react-router";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { forGithub } from "../../shared/codeRef";
 import { commentForGithub } from "../../shared/codeRefLinks";
 import type { HunkLine } from "../../shared/diffHunk";
 import { reviewQuery, sessionQuery } from "../api";
@@ -100,13 +99,7 @@ export function agentParts(text: string): Part[] {
 			const code = token as Tokens.Code;
 			if (!code.codeBlockStyle && (code.lang ?? "").trim() === "comment") {
 				flush();
-				// GitHub knows no `crb:` address: its own links, before the
-				// reviewer reads the text or posts it (CAR-267).
-				parts.push({
-					kind: "comment",
-					block: blocks++,
-					text: forGithub(code.text),
-				});
+				parts.push({ kind: "comment", block: blocks++, text: code.text });
 				continue;
 			}
 			const info = (code.lang ?? "").trim().split(/\s+/)[0]?.toLowerCase();
@@ -292,7 +285,10 @@ function answerHead(at: CommentAt | undefined, head: string | undefined) {
 	return thread.anchor.subject === "review" ? undefined : thread.anchor.commit;
 }
 
-/** A ```comment block's text as GitHub gets it (commentForGithub). */
+/**
+ * A ```comment block's text as GitHub gets it (commentForGithub), before
+ * the reviewer reads it or posts it.
+ */
 function useCommentText(at: CommentAt | undefined, head: string | undefined) {
 	const pr = useQuery({ ...sessionQuery, enabled: false }).data?.pr;
 	const review = useQuery({ ...reviewQuery(), enabled: false }).data;

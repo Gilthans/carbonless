@@ -50,4 +50,66 @@ describe("a suggested comment's links as GitHub gets them (CAR-267)", () => {
 			commentForGithub("`[x](src/a.ts:1)` then [x](src/a.ts:1)", at, files),
 		).toBe(`\`[x](src/a.ts:1)\` then [x](${blob}/src/a.ts#L1)`);
 	});
+
+	const link = (words: string, line: number) =>
+		`[${words}](${blob}/src/a.ts#L${line})`;
+
+	it("finds every link by where it is: code in a link's words, and the same code again later", () => {
+		const as = (text: string) => commentForGithub(text, at, files);
+		expect(
+			as(
+				"See [`refresh`](src/a.ts:4) and [the retry](src/a.ts:9): `refresh` throws.",
+			),
+		).toBe(
+			`See ${link("`refresh`", 4)} and ${link("the retry", 9)}: \`refresh\` throws.`,
+		);
+		// The same link twice, and as code before, between and after.
+		const one = "[x](src/a.ts:1)";
+		expect(as(`\`${one}\` ${one} \`${one}\` ${one} \`${one}\``)).toBe(
+			`\`${one}\` ${link("x", 1)} \`${one}\` ${link("x", 1)} \`${one}\``,
+		);
+		expect(as(`**${one}** and _see ${one}_ | ${one}`)).toBe(
+			`**${link("x", 1)}** and _see ${link("x", 1)}_ | ${link("x", 1)}`,
+		);
+	});
+
+	it("leaves a fence's content alone wherever it is, and changes the same link around it", () => {
+		const as = (text: string) => commentForGithub(text, at, files);
+		const crb = `crb:code/acme/widget/12/${C}/src/a.ts:1`;
+		const fence = (pad: string) =>
+			["```md", "[x](src/a.ts:1)", crb, "```"]
+				.map((l) => `${pad}${l}`)
+				.join("\n");
+		const x = "[x](src/a.ts:1)";
+		const y = link("x", 1);
+		for (const [pad, first] of [
+			["", ""],
+			["  ", "- "],
+			["> ", "> "],
+		] as const) {
+			const at = (l: string) =>
+				`${first}${l} before\n${pad.trimEnd()}\n${fence(pad)}\n${pad.trimEnd()}\n${pad}${l} after`;
+			expect(as(at(x)), pad).toBe(at(y));
+		}
+		expect(as(`\`${crb}\` and ${crb}.`)).toBe(
+			`\`${crb}\` and ${blob}/src/a.ts#L1.`,
+		);
+	});
+
+	it("follows links into lists, tables, quotes and over a line's end", () => {
+		const as = (text: string) => commentForGithub(text, at, files);
+		const x = "[x](src/a.ts:1)";
+		const y = link("x", 1);
+		for (const text of [
+			(l: string) => `- \`x\` ${l}\n  - ${l} \`x\`\n- [ ] ${l}`,
+			(l: string) => `| a | \`x\` |\n| - | - |\n| ${l} | ${l} |`,
+			(l: string) => `> \`x\`\n> ${l}\n>\n> > ${l}`,
+			(l: string) => `# ${l}\n\n<b>${l}</b>\r\n${l}`,
+		]) {
+			expect(as(text(x))).toBe(text(y).replaceAll("\r\n", "\n"));
+		}
+		expect(as("> see [the\n> retry](src/a.ts:2)")).toBe(
+			`> see ${link("the\n> retry", 2)}`.replace("the\n> retry", "the\nretry"),
+		);
+	});
 });

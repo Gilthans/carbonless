@@ -5245,8 +5245,6 @@ function useLanding(
 	const [hint, setHint] = useState<Hint | null>(null);
 	const [landed, setLanded] = useState<Landed | null>(null);
 	const done = useRef(0);
-	const failedNow = useRef(failed);
-	failedNow.current = failed;
 	const leftNow = useRef(left);
 	leftNow.current = left;
 	const earlyNow = useRef(early);
@@ -5265,7 +5263,8 @@ function useLanding(
 	useEffect(() => {
 		const el = root.current;
 		if (!landing || !drawn || !el || done.current === landing.seq) return;
-		done.current = landing.seq;
+		// Its lines that didn't load: landed on again once Retry has them.
+		done.current = failed ? 0 : landing.seq;
 		const section = el.closest("section");
 		const scrollTo = (target: Element, margin: number) =>
 			scrollUnderStack(el, target, margin);
@@ -5325,7 +5324,7 @@ function useLanding(
 								// A code link's (CAR-267) wasn't commented on.
 								tip: `${landing.base ? "Counted" : "Commented"} on another commit: the line may have moved`,
 							}
-						: failedNow.current
+						: failed
 							? {
 									text: `${where} didn't load`,
 									tip: "Retry on the hidden lines loads it",
@@ -5379,7 +5378,7 @@ function useLanding(
 			window.clearTimeout(end);
 			setLanded(null);
 		};
-	}, [root, landing, drawn]);
+	}, [root, landing, drawn, failed]);
 	return { hint, landed, pending };
 }
 

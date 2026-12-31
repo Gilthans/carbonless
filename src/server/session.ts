@@ -528,7 +528,9 @@ export function refusal(
 }
 
 /** How long viewing a commit waits to be told whether it is the PR's. */
-const COMMIT_ASK_MS = 5_000;
+const COMMIT_WAIT_MS = 5_000;
+/** How long that check may take in all (a slow fetch of the PR's new head). */
+const COMMIT_CHECK_MS = 60_000;
 /** How long an answer that may change (unknown, the newest push) is kept. */
 const COMMIT_TOLD_MS = 30_000;
 
@@ -2328,45 +2330,72 @@ export class Session {
 	 * or verdict on it starts the patch set.
 	 */
 	async viewHead(oid: string): Promise<ReviewView> {
-		const [snapshot, commit] = await Promise.all([
-			this.#headSnapshot(oid),
-			this.#commitOf(oid),
+		// The commit is in the clone then, for the check to place it.
+		const snapshot = await this.#headSnapshot(oid);
+		const [view, commit] = await Promise.all([
+			this.#viewSnapshot(snapshot),
+			this.commitStanding(oid),
 		]);
-		return { ...(await this.#viewSnapshot(snapshot)), commit };
+		return { ...view, commit };
 	}
 
-	/** Whether commits viewed are the PR's, as last told (`#commitOf`). */
+	/** Whether commits viewed are the PR's, as last told (`commitStanding`). */
 	readonly #commitTold = new Map<
 		string,
-		{ at: number; told: Promise<PrCommit> }
+		{ at: number; told: Promise<PrCommit>; done: boolean }
 	>();
 
 	/**
-	 * Whether `oid` is one of this PR's commits (prCommits.ts), for the page
-	 * to say when it isn't, or may not be: a link can name any commit, and a
-	 * mark on it would start a patch set here. GitHub is asked only about a
-	 * commit the PR's head doesn't reach, for a few seconds at most. What
-	 * can't change is kept; the rest is told anew after a while.
+	 * Whether `oid`, a commit viewed, is one of this PR's (prCommits.ts),
+	 * for the page to say when it isn't, or may not be: a link can name any
+	 * commit, and a mark on it would start a patch set here. The clone
+	 * answers for what the PR's head reaches; else GitHub is asked for the
+	 * PR's heads, and those the clone lacks are fetched. Waits a few seconds
+	 * at most: `pending` then, while the check goes on, for the next ask.
+	 * Only "the PR's, and older" is kept for good: GitHub's list of heads can
+	 * lag a push, so any other answer is told anew after a while.
 	 */
-	async #commitOf(oid: string): Promise<NonNullable<ReviewView["commit"]>> {
-		const known = this.#commitTold.get(oid);
-		let told = known?.told;
-		if (known) {
+	async commitStanding(
+		oid: string,
+	): Promise<NonNullable<ReviewView["commit"]>> {
+		checkOid(oid);
+		let known = this.#commitTold.get(oid);
+		if (known?.done) {
 			const last = await known.told;
-			if (last.of === false || last.older) return { oid, ...last };
-			if (Date.now() - known.at > COMMIT_TOLD_MS) told = undefined;
+			const kept = last.of === true && last.older;
+			if (!kept && Date.now() - known.at > COMMIT_TOLD_MS) known = undefined;
 		}
-		told ??= commitOfPr(
-			this.repo,
-			this.#meta,
-			oid,
-			[this.#snapshot.head, ...this.#patchsets.map((p) => p.head)],
-			this.#meta.headOid,
-			AbortSignal.any([this.#stop.signal, AbortSignal.timeout(COMMIT_ASK_MS)]),
-		);
-		if (told !== known?.told)
-			this.#commitTold.set(oid, { at: Date.now(), told });
-		return { oid, ...(await told) };
+		if (!known) {
+			const signal = AbortSignal.any([
+				this.#stop.signal,
+				AbortSignal.timeout(COMMIT_CHECK_MS),
+			]);
+			const told = commitOfPr(
+				this.repo,
+				this.#meta,
+				oid,
+				[this.#snapshot.head, ...this.#patchsets.map((p) => p.head)],
+				this.#meta.headOid,
+				signal,
+				(head) => ensureCommit(this.repo, head, signal),
+			);
+			const made = { at: Date.now(), told, done: false };
+			this.#commitTold.set(oid, made);
+			void told.then(() => {
+				made.at = Date.now();
+				made.done = true;
+			});
+			known = made;
+		}
+		let timer: NodeJS.Timeout | undefined;
+		const late = new Promise<null>((resolve) => {
+			timer = setTimeout(() => resolve(null), COMMIT_WAIT_MS);
+		});
+		const answer = await Promise.race([known.told, late]);
+		clearTimeout(timer);
+		return answer
+			? { oid, ...answer }
+			: { oid, of: null, older: false, pending: true };
 	}
 
 	/** viewHead's review of `snapshot`, without what is known of its commit. */
