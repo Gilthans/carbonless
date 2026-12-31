@@ -9,15 +9,17 @@ import {
 import type { Fact, SourceFacts } from "./sourceTarget";
 
 /** A query's answer as a fact: asked and not answered is pending, never empty. */
-function factOf<T, U>(
+export function factOf<T, U>(
 	query: UseQueryResult<T>,
 	value: (data: T) => U | undefined,
 ): Fact<U> {
-	if (query.isError) return { state: "failed", reason: query.error.message };
+	// What is known stays known: a later read that failed (in the
+	// background) doesn't make it failed.
 	const data = query.data === undefined ? undefined : value(query.data);
-	return data === undefined
-		? { state: "pending" }
-		: { state: "ready", value: data };
+	if (data !== undefined) return { state: "ready", value: data };
+	return query.isError
+		? { state: "failed", reason: query.error.message }
+		: { state: "pending" };
 }
 
 /**
@@ -49,6 +51,10 @@ export function useSourceFacts(
 	const artifactsFact = factOf(artifacts, (a) => ({
 		revision: a.revision,
 		importing: a.github.state === "pending",
+		githubError:
+			a.github.state === "error"
+				? (a.github.error ?? "GitHub's artifacts couldn't be read")
+				: null,
 		files: a.files,
 	}));
 	return {

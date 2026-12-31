@@ -58,7 +58,11 @@ export function EvidenceItem(props: {
 	onToggle: () => void;
 	/** The keyboard was on this item when Remove was pressed. */
 	onRemoving: () => void;
+	/** The removal was accepted. */
+	onRemoved: () => void;
 	onRemoveFailed: () => void;
+	/** Pinned open by a draft: it belongs among the open ones, so saving doesn't fold it. */
+	onOpen: () => void;
 }): ReactNode {
 	const { item, side, triage } = props;
 	const target: Target = { kind: side, id: item.id };
@@ -69,6 +73,11 @@ export function EvidenceItem(props: {
 	const draft = store.get(fieldKey(target, "details"));
 	const pinned = draft.draft !== null && (draft.error !== null || !draft.out);
 	const shown = props.expanded || pinned;
+	const { onOpen } = props;
+	const open = props.expanded;
+	useEffect(() => {
+		if (pinned && !open) onOpen();
+	}, [pinned, open, onOpen]);
 	const [removing, setRemoving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const here = useRef(true);
@@ -99,8 +108,9 @@ export function EvidenceItem(props: {
 		if (li.current?.contains(document.activeElement)) props.onRemoving();
 		setRemoving(true);
 		setError(null);
-		// No kept copy of it while the server decides: it goes with its drafts.
-		store.removingItem(item.id, true);
+		// No kept copy of it while the server decides: it goes with its
+		// drafts. A kept item is itself the copy: it goes once it is answered.
+		if (!item.older) store.removingItem(item.id, true);
 		triage
 			.edit(
 				{ target, removed: true },
@@ -109,7 +119,10 @@ export function EvidenceItem(props: {
 					change: { target, restored: true },
 				},
 			)
-			.then(() => store.forgetItem(item.id))
+			.then(() => {
+				store.forgetItem(item.id);
+				props.onRemoved();
+			})
 			.catch((e: Error) => {
 				store.removingItem(item.id, false);
 				props.onRemoveFailed();
@@ -182,7 +195,13 @@ export function EvidenceItem(props: {
 				</div>
 				{hasDetails && (
 					<Tooltip
-						content={shown ? "Hide the details" : "Show the details"}
+						content={
+							pinned
+								? "Save or cancel your edit to hide the details"
+								: shown
+									? "Hide the details"
+									: "Show the details"
+						}
 						describe={false}
 						lazy
 					>
@@ -202,7 +221,7 @@ export function EvidenceItem(props: {
 								<ChevronDownIcon
 									size={16}
 									aria-hidden
-									className={`transition-transform motion-reduce:transition-none ${shown ? "rotate-180" : ""}`}
+									className={`transition-transform motion-reduce:transition-none ${shown ? "rotate-180" : ""} ${pinned ? "opacity-40" : ""}`}
 								/>
 							</button>
 						)}

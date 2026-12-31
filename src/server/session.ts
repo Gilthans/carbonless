@@ -635,6 +635,8 @@ export class Session {
 	readonly #threadCode: ThreadCodeSource;
 	/** Reads of GitHub, oldest first; see overview(). */
 	#reads: OverviewRead[] = [];
+	/** Why the last overview read failed, until one succeeds (the triage's source links). */
+	#overviewFailure: string | null = null;
 	/** Every read not settled yet, kept or not: close() stops them all. */
 	readonly #live = new Set<OverviewRead>();
 	/** The read overview() last served the page (its route): never pushed out by newer reads. */
@@ -779,7 +781,7 @@ export class Session {
 							const exact = at.findLast((p) => p.mergeBase === base);
 							return (exact ?? at.at(-1))?.number ?? null;
 						},
-						links: (sources) => this.#triageLinks(sources),
+						links: (sources) => this.triageLinks(sources),
 						sources: (at) => this.#triageSources(at),
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
@@ -881,7 +883,7 @@ export class Session {
 	 * resolve (triage/links.ts). Never waits for GitHub: a part not read
 	 * yet is pending, and the page asks again.
 	 */
-	async #triageLinks(
+	async triageLinks(
 		sources: readonly Source[],
 	): Promise<Record<string, SourceLink>> {
 		const live = this.#reads.filter((r) => !this.#superseded.has(r));
@@ -908,20 +910,39 @@ export class Session {
 				),
 				new Promise<Read<U>>((r) => setTimeout(() => r(pending), 0)),
 			]);
-		const read = done ?? live.at(-1);
-		if (!read) return resolveLinks(sources, none);
+		if (!done) {
+			// Nothing finished: a read under way is waited for by the page's
+			// next ask; a failed one says why; none at all is started now
+			// (and not waited for: this answers pending).
+			if (!live.some((r) => r.ended === null)) {
+				if (this.#overviewFailure !== null) {
+					const failed = {
+						state: "failed",
+						reason: this.#overviewFailure,
+					} as const;
+					return resolveLinks(sources, {
+						overview: failed,
+						timeline: failed,
+						threads: failed,
+					});
+				}
+				if (!this.closed) {
+					this.#pickRead(Number.POSITIVE_INFINITY).overview.catch(() => {});
+				}
+			}
+			return resolveLinks(sources, none);
+		}
+		const read = done;
 		const facts: LinkFacts = {
-			overview: done
-				? await peek(read.overview, (o) => ({
-						checks: o.checks,
-						bodyHtml: o.bodyHtml,
-					}))
-				: pending,
+			overview: await peek(read.overview, (o) => ({
+				checks: o.checks,
+				bodyHtml: o.bodyHtml,
+			})),
 			timeline: await peek(read.timeline, (t) =>
 				t.events.flatMap((e) =>
 					e.kind === "review"
-						? e.items.flatMap((i) =>
-								i.id
+						? e.items.flatMap((i) => [
+								...(i.id
 									? [
 											{
 												id: i.id,
@@ -930,8 +951,13 @@ export class Session {
 													: {}),
 											},
 										]
-									: [],
-							)
+									: []),
+								// A textless COMMENTED review has no item of its own:
+								// its id finds the thread of its comment.
+								...(i.kind === "comment" && i.review
+									? [{ id: i.review, threadId: i.threadId }]
+									: []),
+							])
 						: [],
 				),
 			),
@@ -4860,9 +4886,16 @@ export class Session {
 		const page = this.#served;
 		if (page && all.includes(page) && !kept.includes(page)) kept.unshift(page);
 		this.#reads = kept;
-		read.overview.catch(() => {
-			this.#reads = this.#reads.filter((r) => r !== read);
-		});
+		read.overview.then(
+			() => {
+				this.#overviewFailure = null;
+			},
+			(error: unknown) => {
+				this.#reads = this.#reads.filter((r) => r !== read);
+				// Kept until a newer read comes in: the triage's chips say why.
+				this.#overviewFailure = oneError(error);
+			},
+		);
 		return read;
 	}
 

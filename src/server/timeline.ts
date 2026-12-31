@@ -168,6 +168,7 @@ function entries(input: TimelineInput, gaps: string[]): Entry[] {
 						item: {
 							kind: "comment",
 							...idOf(c),
+							...(typeof n.id === "string" && n.id ? { review: n.id } : {}),
 							at,
 							path: str(c.path),
 							line: lineOf(c),

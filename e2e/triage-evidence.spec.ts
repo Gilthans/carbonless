@@ -176,10 +176,11 @@ const analyzed = async (
 		"page" | "pr" | "startCrb" | "sharedCrb" | "isMobile"
 	>,
 	extra: Partial<Analysis> = ANALYSIS,
+	prOptions: typeof PR = PR,
 ): Promise<{ p: Pr; url: string; env: NodeJS.ProcessEnv; asked: string[] }> => {
 	await sized(page, isMobile);
 	const asked = await stubImages(page);
-	const p = await pr(PR);
+	const p = await pr(prOptions);
 	const s = await startCrb();
 	const { env } = await sharedCrb.start();
 	await attach(s.url, "perf/failure-rate.png", png(40, 20, [200, 60, 80, 255]));
@@ -632,6 +633,52 @@ test.describe("the evidence of an analysis", () => {
 			evidenceSide(page, "Safe").locator('a[data-state="pending"]').first(),
 		).toBeVisible();
 		await shot(page, "states");
+	});
+
+	test("a check turned red since the first read: Refresh and the chip agrees with the header", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const passing = {
+			__typename: "CheckRun",
+			name: "e2e-webhooks",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "https://ci.example/e2e",
+		};
+		const { p, url } = await analyzed(
+			{ page, pr, startCrb, sharedCrb, isMobile },
+			{
+				...ANALYSIS,
+				safety: [item(8, "CI is green", [{ check: "e2e-webhooks" }])],
+			},
+			{
+				...PR,
+				overview: { ...PR.overview, statusCheckRollup: [passing] },
+			},
+		);
+		await page.goto(reviewPage(url, "overview"));
+		const chip = evidenceItem(page, "Safe", "CI is green").getByRole("link", {
+			name: /e2e-webhooks/,
+		});
+		await expect(chip).toHaveAttribute("data-status", "passing");
+		await expect(
+			overviewPage(page).getByText("1 passing").first(),
+		).toBeVisible();
+		p.editScenario((scenario) => {
+			const view = scenario.prs?.[p.number]?.view as {
+				statusCheckRollup: { conclusion: string }[];
+			};
+			for (const check of view.statusCheckRollup) check.conclusion = "FAILURE";
+		});
+		await page.getByRole("button", { name: /^Refresh/ }).click();
+		await expect(
+			overviewPage(page).getByText("1 failing").first(),
+		).toBeVisible();
+		await expect(chip).toHaveAttribute("data-status", "failing");
 	});
 });
 

@@ -390,6 +390,31 @@ describe("buildTimeline", () => {
 		]);
 	});
 
+	it("a review comment carries its review's node id, so a textless COMMENTED review can be found by it (CAR-604)", () => {
+		const { events } = buildTimeline({
+			commitCount: 0,
+			nodes: [
+				{
+					...(timelineReview({
+						login: "bob",
+						at: at(1),
+						comments: [
+							{ id: "c1", path: "a.ts", line: 1, at: at(1), text: "Hi" },
+						],
+					}) as object),
+					id: "PRR_textless",
+				},
+			],
+		});
+		const items = events.flatMap((e) => (e.kind === "review" ? e.items : []));
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			kind: "comment",
+			id: "c1",
+			review: "PRR_textless",
+		});
+	});
+
 	it("ties review comments to their threads by comment id, replies by the one they answer", () => {
 		const threadOf = threadsByComment([
 			{

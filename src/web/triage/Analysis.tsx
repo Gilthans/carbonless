@@ -16,6 +16,7 @@ import { SUGGESTION } from "./Suggestion";
 import { Summary } from "./Summary";
 import { suggestionsOf } from "./suggestions";
 import { TriageUndoToast } from "./UndoToast";
+import { useRefetchOnRead } from "./useRefetchOnRead";
 import { useSourceFacts } from "./useSourceFacts";
 import { type Triage, useTriage } from "./useTriage";
 import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
@@ -30,6 +31,7 @@ import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
 export function Analysis(): ReactNode {
 	const { query, view, triage } = useTriage();
 	const run = useTriageRun(query);
+	useRefetchOnRead(query);
 	if (view?.landing === "details") return <NoTriage />;
 	if (query.isPending) {
 		return (

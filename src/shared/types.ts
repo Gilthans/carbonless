@@ -1172,6 +1172,8 @@ export interface TimelineReviewComment {
 	kind: "comment";
 	/** Its GitHub node id (absent in a read cached before CAR-604). */
 	id?: string;
+	/** The node id of the review it was made in. */
+	review?: string;
 	/**
 	 * When it was published, i.e. its review submitted (as the review
 	 * threads date comments), not when it was written.

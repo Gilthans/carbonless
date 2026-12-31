@@ -81,6 +81,40 @@ function imageOf(html: string, link: string): string | undefined {
 		const src = https(attributes(m[1] as string).get("src"));
 		if (src) return src;
 	}
+	return signedImageOf(html, link);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The hosts GitHub serves an attachment's image from, signed. */
+const IMAGE_HOSTS = new Set([
+	"private-user-images.githubusercontent.com",
+	"user-images.githubusercontent.com",
+]);
+
+/**
+ * An attachment (`github.com/user-attachments/assets/<uuid>`) as the HTML
+ * has it when its own link is the signed address: the `img` (or the link
+ * around one) on exactly GitHub's image host whose path holds the cited
+ * uuid. https only; a cited address that isn't a uuid matches nothing.
+ */
+function signedImageOf(html: string, link: string): string | undefined {
+	const cited =
+		/^https:\/\/github\.com\/user-attachments\/assets\/([^/?#]+)$/.exec(
+			link,
+		)?.[1];
+	if (!cited || !UUID.test(cited)) return undefined;
+	const holds = (address: string | undefined): address is string => {
+		const url = https(address) && new URL(address as string);
+		return (
+			!!url &&
+			IMAGE_HOSTS.has(url.hostname) &&
+			url.pathname.toLowerCase().includes(cited.toLowerCase())
+		);
+	};
+	for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
+		const src = attributes(m[0]).get("src");
+		if (holds(src)) return src;
+	}
 	return undefined;
 }
 

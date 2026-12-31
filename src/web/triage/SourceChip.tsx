@@ -49,7 +49,9 @@ const plainClick = (e: MouseEvent) =>
 
 function ThumbSlot(props: { thumb: Thumb; name: string }): ReactNode {
 	const { thumb } = props;
-	const [broken, setBroken] = useState(false);
+	// The address that failed: a new (signed) one is tried afresh.
+	const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
+	const broken = brokenSrc !== null && brokenSrc === thumb.src;
 	return (
 		<span data-testid="thumb-slot" data-state={thumb.state} className={SLOT}>
 			{thumb.state === "pending" ? (
@@ -61,7 +63,7 @@ function ThumbSlot(props: { thumb: Thumb; name: string }): ReactNode {
 					src={thumb.src}
 					alt={`Preview of ${props.name}`}
 					referrerPolicy="no-referrer"
-					onError={() => setBroken(true)}
+					onError={() => setBrokenSrc(thumb.src ?? null)}
 					className="size-full object-contain"
 				/>
 			) : (
@@ -73,9 +75,20 @@ function ThumbSlot(props: { thumb: Thumb; name: string }): ReactNode {
 
 /** The icon of a chip: a spinner while it is read, an alert when that failed, a question when there is none. */
 function iconOf(target: SourceTarget): ReactNode {
-	if (target.state === "pending") return <SpinnerIcon size={12} />;
-	if (target.state === "failed") return <AlertIcon size={12} aria-hidden />;
-	if (target.state === "missing") return <QuestionIcon size={12} aria-hidden />;
+	// The state is named: the chip is a disabled link to a screen reader.
+	if (target.state === "pending") {
+		return (
+			<span role="img" aria-label="Reading" className="flex">
+				<SpinnerIcon size={12} />
+			</span>
+		);
+	}
+	if (target.state === "failed") {
+		return <AlertIcon size={12} aria-label="Couldn't be read" />;
+	}
+	if (target.state === "missing") {
+		return <QuestionIcon size={12} aria-label="Not found" />;
+	}
 	switch (target.kind) {
 		case "file":
 			return target.search || target.github ? (
@@ -245,6 +258,9 @@ export function SourceChip(props: {
 					{...(target.kind === "file" ? { "aria-label": target.label } : {})}
 					data-source={target.kind}
 					data-state={target.state}
+					{...(target.kind === "check" && target.status
+						? { "data-status": target.status }
+						: {})}
 					className={`${CHIP} ${href ? LINKED : ""} ${tone} ${thumb ? "flex-col items-start gap-1 py-1.5" : ""}`}
 				>
 					{thumb && <ThumbSlot thumb={thumb} name={target.label} />}

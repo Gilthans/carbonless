@@ -32,6 +32,8 @@ export interface SourceFacts {
 	artifacts: Fact<{
 		revision: string;
 		importing: boolean;
+		/** Why GitHub's artifacts couldn't be read; null when they could (or aren't read yet). */
+		githubError: string | null;
 		files: readonly ArtifactFileView[];
 	}>;
 	/** What the server read for the check, comment and link sources: `TriageView.sourceLinks`; undefined until the triage is read. */
@@ -250,7 +252,9 @@ export function sourceTarget(
 			...common,
 			state: "ready",
 			github: blobLink(repo, at.head, file, range),
-			tip: `${where}: the PR doesn't change this file. Opens it on GitHub at ${at.head.slice(0, 7)}`,
+			tip: behind
+				? `${where}: isn't in the current diff (an earlier push may have changed it). Opens it on GitHub at ${at.head.slice(0, 7)}`
+				: `${where}: the PR doesn't change this file. Opens it on GitHub at ${at.head.slice(0, 7)}`,
 			older: false,
 		};
 	}
@@ -285,6 +289,16 @@ export function sourceTarget(
 		const file = artifacts.value.files.find(
 			(f) => f.artifact.path === artifact,
 		);
+		if (!file && artifacts.value.githubError !== null) {
+			const reason = artifacts.value.githubError;
+			return {
+				...common,
+				state: "failed",
+				reason,
+				tip: `${tip}: GitHub's artifacts couldn't be read (${reason})`,
+				thumb: slot ? { state: "failed", reason } : null,
+			} as SourceTarget;
+		}
 		if (!file) {
 			// GitHub's artifacts still coming in may hold it.
 			const importing = artifacts.value.importing;

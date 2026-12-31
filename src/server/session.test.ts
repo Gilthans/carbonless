@@ -868,6 +868,44 @@ describe("Session", () => {
 			expect((await s.overview(0)).title).toBe("Back");
 		});
 
+		describe("the triage's source links (CAR-604)", () => {
+			const link = { link: "https://example.com/a" } as const;
+			const key = JSON.stringify(link);
+
+			it("with no read yet: pending, and a read is started that a later ask finds, without GET /triage ever waiting", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				const before = reads();
+				expect(await s.triageLinks([link])).toEqual({
+					[key]: { state: "pending" },
+				});
+				await vi.waitFor(async () =>
+					expect(await s.triageLinks([link])).toEqual({
+						[key]: { state: "found" },
+					}),
+				);
+				// One read for all the asks (the open's own early one may serve it).
+				expect(reads()).toBeLessThanOrEqual(before + 1);
+			});
+
+			it("a first read that failed answers failed with its reason, once, and the ask ends; a later read that succeeds recovers it", async () => {
+				const s = await Session.open(pr.arg, process.cwd());
+				pr.scenario({ loggedOut: true });
+				await expect(s.overview(0)).rejects.toThrow(GhError);
+				const failed = await s.triageLinks([link]);
+				expect(failed[key]).toMatchObject({ state: "failed" });
+				expect(JSON.stringify(failed[key])).toContain("not logged in");
+				// Asked again, it doesn't start a read of its own: nothing is pending.
+				const before = reads();
+				expect(await s.triageLinks([link])).toEqual(failed);
+				expect(reads()).toBe(before);
+				titled("Back");
+				await s.overview(0);
+				expect(await s.triageLinks([link])).toEqual({
+					[key]: { state: "found" },
+				});
+			});
+		});
+
 		it("builds thread code, checks and fallbacks included, at most eight at a time, and at most CODE_GITS gits", async () => {
 			const head = pr.head();
 			pr.scenario({

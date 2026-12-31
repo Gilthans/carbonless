@@ -47,6 +47,7 @@ const facts = (
 	artifacts: ready({
 		revision: "rev1",
 		importing: false,
+		githubError: null,
 		files: [
 			artifact("perf/failure-rate.png", 1_000_001, {
 				before: true,
@@ -147,6 +148,18 @@ describe("sourceTarget: a file the PR doesn't change", () => {
 		expect(t.tip).toMatch(/doesn't change/);
 	});
 
+	it("for an analysis of an earlier push, or an item kept from one, the tooltip doesn't claim the PR never changed it", () => {
+		for (const at of [
+			{ ...NOW, head: H2, older: true, patchset: 2 },
+			{ ...NOW, kept: true },
+		]) {
+			const t = of({ file: "docs/old.md" }, at);
+			expect(t.tip).not.toMatch(/doesn't change/);
+			expect(t.tip).toMatch(/isn't in the current diff/);
+			expect((t as { github?: string }).github).toContain("/blob/");
+		}
+	});
+
 	it("claims neither while the files, or the PR's address, are unread; a failed read says why", () => {
 		for (const over of [{ diff: PENDING }, { prUrl: PENDING }]) {
 			const t = of({ file: "docs/x.md" }, NOW, facts(over));
@@ -203,6 +216,34 @@ describe("sourceTarget: an artifact", () => {
 		).toBeNull();
 	});
 
+	it("GitHub's artifacts that couldn't be read are failed with the reason, never 'not among the artifacts'", () => {
+		const f = facts({
+			artifacts: ready({
+				revision: "r",
+				importing: false,
+				githubError: "GitHub answered 502",
+				files: [],
+			}),
+		});
+		expect(of({ artifact: "perf/x.png" }, NOW, f)).toMatchObject({
+			state: "failed",
+			reason: "GitHub answered 502",
+			thumb: { state: "failed" },
+		});
+		// One that is among the files is found whatever GitHub's import says.
+		const found = facts({
+			artifacts: ready({
+				revision: "r",
+				importing: false,
+				githubError: "GitHub answered 502",
+				files: [artifact("perf/x.png", 1_000_009, { after: true })],
+			}),
+		});
+		expect(of({ artifact: "perf/x.png" }, NOW, found)).toMatchObject({
+			state: "ready",
+		});
+	});
+
 	it("pending while the artifacts are read, and while GitHub's are imported; missing once they are in without it", () => {
 		expect(
 			of(
@@ -215,13 +256,23 @@ describe("sourceTarget: an artifact", () => {
 			thumb: { state: "pending" },
 		});
 		const importing = facts({
-			artifacts: ready({ revision: "r", importing: true, files: [] }),
+			artifacts: ready({
+				revision: "r",
+				importing: true,
+				githubError: null,
+				files: [],
+			}),
 		});
 		expect(of({ artifact: "perf/x.png" }, NOW, importing)).toMatchObject({
 			state: "pending",
 		});
 		const done = facts({
-			artifacts: ready({ revision: "r", importing: false, files: [] }),
+			artifacts: ready({
+				revision: "r",
+				importing: false,
+				githubError: null,
+				files: [],
+			}),
 		});
 		expect(of({ artifact: "perf/x.png" }, NOW, done)).toMatchObject({
 			state: "missing",

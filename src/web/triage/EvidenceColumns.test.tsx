@@ -10,6 +10,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -58,7 +59,12 @@ const FACTS: SourceFacts = {
 		currentHead: HEAD,
 	}),
 	prUrl: ready("https://github.com/acme/widget/pull/7"),
-	artifacts: ready({ revision: "rev1", importing: false, files: [] }),
+	artifacts: ready({
+		revision: "rev1",
+		importing: false,
+		githubError: null,
+		files: [],
+	}),
 	links: {},
 };
 
@@ -326,6 +332,7 @@ describe("sources as chips", () => {
 					artifacts: ready({
 						revision: "rev1",
 						importing: false,
+						githubError: null,
 						files: [
 							{
 								index: 1_000_001,
@@ -603,7 +610,12 @@ describe("pending, failed and missing sources", () => {
 			]),
 			{
 				facts: {
-					artifacts: ready({ revision: "r", importing: true, files: [] }),
+					artifacts: ready({
+						revision: "r",
+						importing: true,
+						githubError: null,
+						files: [],
+					}),
 				},
 			},
 		);
@@ -986,5 +998,170 @@ describe("the keyboard after a removal or an add-back", () => {
 			await screen.findByRole("button", { name: /^Accept/ }),
 		);
 		expect(undoOffer.get()).toBeNull();
+	});
+});
+
+describe("round 2", () => {
+	const draftIn = async () => {
+		await userEvent.click(
+			await screen.findByRole("button", { name: /^Details of/ }),
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: /^Edit the details of/ }),
+		);
+		await userEvent.type(screen.getByRole("textbox"), " more");
+	};
+	const withDetails = () =>
+		analysis([
+			shownEvidence(1, {
+				title: byAgent("First"),
+				details: byAgent("Because."),
+			}),
+		]);
+
+	it("a chevron pinned by a draft says so in its own tooltip and is dimmed", async () => {
+		const { remount } = setup(withDetails());
+		await draftIn();
+		remount();
+		const chevron = await screen.findByRole("button", { name: /^Details of/ });
+		expect(chevron).toHaveAttribute("aria-disabled", "true");
+		expect(chevron.querySelector("svg")?.getAttribute("class")).toContain(
+			"opacity-40",
+		);
+		await userEvent.keyboard("{Shift}");
+		act(() => chevron.focus());
+		const tips = await screen.findAllByRole("tooltip", { hidden: true });
+		const text = tips.map((t) => t.textContent ?? "");
+		expect(text).toContain("Save or cancel your edit to hide the details");
+		expect(text).not.toContain("Hide the details");
+	});
+
+	it("saving a draft that was pinned on return doesn't fold the details under the press", async () => {
+		const { remount } = setup(withDetails());
+		await draftIn();
+		remount();
+		const box = await screen.findByRole("textbox", {
+			name: /^Edit the details of/,
+		});
+		box.focus();
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /^Edit the details of/ }),
+			).toBeVisible(),
+		);
+		expect(screen.getByRole("button", { name: /^Details of/ })).toHaveAttribute(
+			"aria-expanded",
+			"true",
+		);
+	});
+
+	describe("Remove on an item kept for a draft", () => {
+		const keep = async (triage?: Partial<Triage>) => {
+			const two = [
+				shownEvidence(1, { title: byAgent("First") }),
+				shownEvidence(2, { title: byAgent("Second") }),
+			];
+			const s = setup(analysis(two), triage ? { triage } : {});
+			await userEvent.click(
+				await screen.findByRole("button", {
+					name: /^Edit the title of "First"/,
+				}),
+			);
+			await userEvent.type(screen.getByRole("textbox"), " more");
+			await s.show(analysis(two.slice(1)));
+			await screen.findByRole("listitem", { name: /^First/ });
+			return s;
+		};
+
+		it("stays until the answer is in, then goes and the keyboard moves on", async () => {
+			let answer: () => void = () => {};
+			const gate = new Promise<TriageView>((r) => {
+				answer = () => r({} as TriageView);
+			});
+			await keep({ edit: vi.fn(() => gate) });
+			const remove = within(item("First")).getByRole("button", {
+				name: /^Remove/,
+			});
+			remove.focus();
+			await userEvent.keyboard("{Enter}");
+			expect(screen.getByRole("listitem", { name: /^First/ })).toBeVisible();
+			await act(async () => answer());
+			await waitFor(() =>
+				expect(screen.queryByRole("listitem", { name: /^First/ })).toBeNull(),
+			);
+			await waitFor(() =>
+				expect(
+					within(item("Second")).getByRole("button", { name: /^Remove/ }),
+				).toHaveFocus(),
+			);
+		});
+
+		it("refused: the item is still there and says why", async () => {
+			await keep({
+				edit: vi.fn().mockRejectedValue(new Error("Not saved: moved on")),
+			});
+			await userEvent.click(
+				within(item("First")).getByRole("button", { name: /^Remove/ }),
+			);
+			await waitFor(() =>
+				expect(
+					within(screen.getByRole("listitem", { name: /^First/ }))
+						.getAllByRole("alert")
+						.some((a) => /moved on/.test(a.textContent ?? "")),
+				).toBe(true),
+			);
+		});
+	});
+
+	it("an image's slot tries a new signed address after one that failed to load", async () => {
+		const link = "https://example.com/shot.png";
+		const at = (image: string) => ({
+			links: { [sourceKey({ link })]: { state: "found" as const, image } },
+		});
+		const { land } = setup(
+			analysis([
+				shownEvidence(1, { title: byAgent("Shot"), sources: [{ link }] }),
+			]),
+			{ facts: at("https://camo.githubusercontent.com/a?jwt=1") },
+		);
+		const img = await screen.findByRole("img", { name: /shot\.png/ });
+		fireEvent.error(img);
+		expect(screen.queryByRole("img", { name: /shot\.png/ })).toBeNull();
+		await land(at("https://camo.githubusercontent.com/a?jwt=2"));
+		expect(
+			await screen.findByRole("img", { name: /shot\.png/ }),
+		).toHaveAttribute("src", "https://camo.githubusercontent.com/a?jwt=2");
+	});
+
+	it("pending, failed and missing have names a screen reader hears", async () => {
+		const k = (check: string) => sourceKey({ check });
+		setup(
+			analysis([
+				shownEvidence(1, {
+					title: byAgent("Checked"),
+					sources: [{ check: "p" }, { check: "f" }, { check: "m" }],
+				}),
+			]),
+			{
+				facts: {
+					links: {
+						[k("p")]: { state: "pending" },
+						[k("f")]: { state: "failed", reason: "down" },
+						[k("m")]: { state: "missing" },
+					},
+				},
+			},
+		);
+		const box = await screen.findByRole("listitem", { name: "Checked" });
+		expect(
+			within(box).getByRole("img", { name: "Reading" }),
+		).toBeInTheDocument();
+		expect(
+			within(box).getByRole("img", { name: "Couldn't be read" }),
+		).toBeInTheDocument();
+		expect(
+			within(box).getByRole("img", { name: "Not found" }),
+		).toBeInTheDocument();
 	});
 });

@@ -111,6 +111,42 @@ describe("resolveLinks: a link's image", () => {
 			image: "https://private-user-images.githubusercontent.com/1/2?jwt=ey&x=y",
 		});
 	});
+	it("an attachment whose own link is the signed address is matched by its uuid, on that exact host only", () => {
+		const uuid = "0a1b2c3d-1111-4222-8333-444455556666";
+		const signed = `https://private-user-images.githubusercontent.com/1/2-${uuid}.png?jwt=ey&amp;x=y`;
+		const html = `<p><a href="${signed}"><img src="${signed}" alt="shot"></a></p>`;
+		const cited = {
+			link: `https://github.com/user-attachments/assets/${uuid}`,
+		};
+		expect(
+			one(cited, facts({ overview: ready({ checks: [], bodyHtml: html }) })),
+		).toEqual({
+			state: "found",
+			image: `https://private-user-images.githubusercontent.com/1/2-${uuid}.png?jwt=ey&x=y`,
+		});
+		// Another host with the uuid in its path is no match; nor is a cited address that is no uuid.
+		const evil = `<img src="https://evil.example/1/2-${uuid}.png">`;
+		expect(
+			one(cited, facts({ overview: ready({ checks: [], bodyHtml: evil }) })),
+		).toEqual({
+			state: "found",
+		});
+		const notUuid = {
+			link: "https://github.com/user-attachments/assets/not-a-uuid",
+		};
+		expect(
+			one(
+				notUuid,
+				facts({
+					overview: ready({
+						checks: [],
+						bodyHtml: html.replaceAll(uuid, "not-a-uuid"),
+					}),
+				}),
+			),
+		).toEqual({ state: "found" });
+	});
+
 	it("a link that is no image in the description is found with no image; an http image address is never given", () => {
 		expect(one({ link: "https://example.com/page" })).toEqual({
 			state: "found",

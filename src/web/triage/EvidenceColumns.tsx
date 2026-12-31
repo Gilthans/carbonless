@@ -65,6 +65,8 @@ export function EvidenceColumns(props: {
 	}, [analysis.value, analysis.safety, store]);
 	// Open by the item's id: an item that changes side stays open.
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+	const open = (id: string) =>
+		setExpanded((now) => (now.has(id) ? now : new Set(now).add(id)));
 	const toggle = (id: string) =>
 		setExpanded((open) => {
 			const next = new Set(open);
@@ -72,13 +74,23 @@ export function EvidenceColumns(props: {
 			return next;
 		});
 	/** Where the keyboard goes once the item it was on is gone: moved once, on the answer that takes the item out. */
-	const after = useRef<{ side: Side; id: string; index: number } | null>(null);
+	const after = useRef<{
+		side: Side;
+		id: string;
+		index: number;
+		/** The item is a kept copy: gone only once its removal is answered. */
+		kept: boolean;
+		answered: boolean;
+	} | null>(null);
+	/** Moves with each accepted removal: the answer itself is a change to act on. */
+	const [removals, setRemovals] = useState(0);
 	const root = useRef<HTMLDivElement>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs as the evidence changes.
 	useEffect(() => {
 		const next = after.current;
 		// Still there: the answer isn't in. Gone: this change is the answer's.
 		if (!next || present.has(next.id)) return;
+		if (next.kept && !next.answered) return;
 		after.current = null;
 		if (!focusLost()) return;
 		const column = root.current?.querySelector<HTMLElement>(
@@ -89,7 +101,7 @@ export function EvidenceColumns(props: {
 		(
 			row?.querySelector<HTMLElement>("[data-evidence-remove]") ?? column
 		)?.focus();
-	}, [analysis.value, analysis.safety]);
+	}, [analysis.value, analysis.safety, removals]);
 	return (
 		<div ref={root} className="@container">
 			<div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
@@ -115,9 +127,14 @@ export function EvidenceColumns(props: {
 							triage={triage}
 							expanded={expanded}
 							onToggle={toggle}
-							onRemoving={(id, index) => {
-								after.current = { side, id, index };
+							onRemoving={(id, index, kept) => {
+								after.current = { side, id, index, kept, answered: false };
 							}}
+							onRemoved={() => {
+								if (after.current) after.current.answered = true;
+								setRemovals((n) => n + 1);
+							}}
+							onOpen={open}
 							onRemoveFailed={() => {
 								after.current = null;
 							}}
@@ -140,7 +157,9 @@ function Column(props: {
 	triage: Triage | null;
 	expanded: ReadonlySet<string>;
 	onToggle: (id: string) => void;
-	onRemoving: (id: string, index: number) => void;
+	onRemoving: (id: string, index: number, kept: boolean) => void;
+	onRemoved: () => void;
+	onOpen: (id: string) => void;
 	onRemoveFailed: () => void;
 }): ReactNode {
 	const { side, items, back, triage } = props;
@@ -174,7 +193,11 @@ function Column(props: {
 							triage={triage}
 							expanded={props.expanded.has(item.id)}
 							onToggle={() => props.onToggle(item.id)}
-							onRemoving={() => props.onRemoving(item.id, i)}
+							onRemoving={() =>
+								props.onRemoving(item.id, i, item.older === true)
+							}
+							onRemoved={props.onRemoved}
+							onOpen={() => props.onOpen(item.id)}
 							onRemoveFailed={props.onRemoveFailed}
 						/>
 					))}
