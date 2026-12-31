@@ -316,8 +316,8 @@ test("a base that asks for resolved conversations: open threads are required, an
 		expect(link?.width ?? 0).toBeGreaterThan(120);
 	}
 	await shot(page, "conversations", isMobile);
-	// To the thread, resolve; then the other one.
-	for (const text of ["My own question", "Changed how?"]) {
+	/** To the thread from its row, and Resolve. */
+	const resolve = async (text: string) => {
 		await rows.filter({ hasText: text }).getByRole("link").click();
 		const card = page
 			.getByRole("region", { name: "Human reviews" })
@@ -325,9 +325,39 @@ test("a base that asks for resolved conversations: open threads are required, an
 			.filter({ hasText: text });
 		await expect(card).toBeFocused();
 		await card.getByRole("button", { name: "Resolve", exact: true }).click();
-		await expect.poll(() => unresolved(p)).not.toContain(text);
-		await openVerdict(page);
-	}
+	};
+	await resolve("My own question");
+	await expect.poll(() => unresolved(p)).not.toContain("My own question");
+	await openVerdict(page);
+	await expect(rows).toHaveCount(1);
+	// The last one, its write held: being checked, never "GitHub doesn't say
+	// why", until the reads after it are back.
+	let send = () => {};
+	const sent = new Promise<void>((done) => {
+		send = done;
+	});
+	await page.route(
+		/\/api\/r\/[^/]+\/threads\/[^/]+\/resolve/,
+		async (route) => {
+			await sent;
+			await route.continue();
+		},
+	);
+	p.editScenario((s) => {
+		s.hold = ["mergeFacts"];
+	});
+	await resolve("Changed how?");
+	await openVerdict(page);
+	const checking = async () => {
+		await expect(status).toContainText("GitHub: checking…");
+		await expect(status).toHaveAttribute("aria-busy", "true");
+		await expect(page.getByText("GitHub doesn't say why")).toHaveCount(0);
+	};
+	await checking();
+	send();
+	await expect.poll(() => unresolved(p)).toBe("[]");
+	await checking();
+	release(p.scenarioPath, "mergeFacts");
 	// GitHub is read again by itself: ready, nothing left in the way.
 	await expect(page.getByTestId("merge-block").first()).toBeVisible();
 	await expect(rows).toHaveCount(0);
