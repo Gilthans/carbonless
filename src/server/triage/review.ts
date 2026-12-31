@@ -94,6 +94,11 @@ export class TriagePinnedError extends Error {
 	}
 }
 
+/** The agent wasn't asked to prepare; the message, for the reviewer, says why. */
+export class NotAskedError extends Error {
+	override name = "NotAskedError";
+}
+
 /**
  * The commits the triage is of now, and the diff between them: always one
  * snapshot's, never one's head with another's files or base.
@@ -125,8 +130,10 @@ export interface TriageSource {
 	follow: () => Promise<void>;
 	/** GitHub's last head of a PR that is merged or closed; null while it is open, and pinned on a head. */
 	ended: () => string | null;
-	/** The files Files changed shows at `head`: none where it can't show it. Never rejects. */
-	filesAt: (head: string) => Promise<readonly Pick<FileSummary, "path">[]>;
+	/** The files Files changed shows at `head`; null when they couldn't be read. Never rejects. */
+	filesAt: (
+		head: string,
+	) => Promise<readonly Pick<FileSummary, "path">[] | null>;
 	/** The number of the patch set with this head (and base, where one has it); null when none is. */
 	patchset: (head: string, base: string) => number | null;
 	/**
@@ -147,7 +154,7 @@ export interface TriageSource {
 	/**
 	 * Asks the agent to prepare `head`, its patch set started, in the review
 	 * conversation: the question's id. One already stored under `clientId`
-	 * isn't asked again.
+	 * isn't asked again. NotAskedError: the review can't be on `head`.
 	 */
 	prepare: (head: string, clientId?: string) => Promise<string>;
 	/** The triage changed: an analysis, an edit, a decision or a path was stored here. */
@@ -268,6 +275,10 @@ export class ReviewTriage {
 			const sourcesHead =
 				analysis && this.source.ended() !== null ? analysis.head : at.head;
 			const named = namedFiles(analysis);
+			const files =
+				named.size === 0 || sourcesHead === at.head
+					? at.files
+					: await this.source.filesAt(sourcesHead);
 			return {
 				rev: this.#rev(tip, queue),
 				landing: fold.landing,
@@ -278,13 +289,10 @@ export class ReviewTriage {
 				run,
 				...shown,
 				sourcesHead,
-				sourceFiles:
-					named.size === 0
-						? []
-						: (sourcesHead === at.head
-								? at.files
-								: await this.source.filesAt(sourcesHead)
-							).flatMap((f) => (named.has(f.path) ? [f.path] : [])),
+				sourceFiles: (files ?? []).flatMap((f) =>
+					named.has(f.path) ? [f.path] : [],
+				),
+				...(files ? {} : { sourceFilesFailed: true as const }),
 				sourceLinks: await this.#links(analysis),
 			};
 		}
@@ -617,7 +625,12 @@ export class ReviewTriage {
 			return { askFailed: "The question wasn't stored" };
 		} catch (error) {
 			console.warn(`crb: a preparation wasn't asked for: ${oneError(error)}`);
-			return { askFailed: "The question couldn't be stored" };
+			return {
+				askFailed:
+					error instanceof NotAskedError
+						? error.message
+						: "The question couldn't be stored",
+			};
 		}
 	}
 

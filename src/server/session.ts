@@ -299,7 +299,7 @@ import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
 import type { AsksPoster } from "./triage/post.js";
-import { ReviewTriage, type TriageAt } from "./triage/review.js";
+import { NotAskedError, ReviewTriage, type TriageAt } from "./triage/review.js";
 import type { QueueState, RunFacts } from "./triage/runState.js";
 import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
@@ -841,7 +841,7 @@ export class Session {
 	#evidence: {
 		key: string;
 		until: number;
-		files: Promise<Snapshot["files"]>;
+		files: Promise<Snapshot["files"] | null>;
 	} | null = null;
 	/** The head snapshot that couldn't be made, by its id, and until when it isn't tried again (ms). */
 	#unfollowed: { id: string; until: number } | null = null;
@@ -876,7 +876,13 @@ export class Session {
 		const failed = this.#unfollowed;
 		if (failed?.id === id && Date.now() < failed.until) return;
 		try {
-			this.#triaged = await this.#built(mergeBase, oid);
+			const made = await this.#built(mergeBase, oid);
+			// Another push may have come, and its diff be ready first.
+			const now = this.#head;
+			const wanted = now && snapshotId(now.mergeBase, now.oid);
+			if (wanted === id || this.#triaged?.revision !== wanted) {
+				this.#triaged = made;
+			}
 		} catch (error) {
 			if (this.closed) return;
 			this.#unfollowed = { id, until: Date.now() + UNFETCHABLE_MS };
@@ -889,10 +895,11 @@ export class Session {
 	/**
 	 * The files Files changed shows at `head` (TriageSource.filesAt): its
 	 * patch set's, or the head's as it is viewed, against the base branch now
-	 * (none once a merge commit took it in). Asked at every read of an ended
+	 * (none once a merge commit took it in); null when they can't be read,
+	 * tried again after a while. Asked at every read of an ended
 	 * PR's triage, so looked up once while GitHub's head and base stand.
 	 */
-	#filesAt(head: string): Promise<Snapshot["files"]> {
+	#filesAt(head: string): Promise<Snapshot["files"] | null> {
 		const key = `${head} ${Session.headKey(this.#meta)}`;
 		const known = this.#evidence;
 		if (known?.key === key && Date.now() < known.until) return known.files;
@@ -904,10 +911,13 @@ export class Session {
 				? this.#snapshotOf(record)
 				: this.#headSnapshot(checkOid(head))
 			).then(
-				(snapshot) => snapshot.files,
-				() => {
+				(snapshot): Snapshot["files"] | null => snapshot.files,
+				(error: unknown) => {
 					entry.until = Date.now() + UNFETCHABLE_MS;
-					return [];
+					console.warn(
+						`crb: the files of a triage's evidence weren't read: ${oneError(error)}`,
+					);
+					return null;
 				},
 			),
 		};
@@ -1117,18 +1127,33 @@ export class Session {
 	/**
 	 * Asks the reviewer's agent to prepare the review (CAR-604), as a
 	 * chapters ask does: on `head`, the one the triage showed, its patch set
-	 * started, as its Comment starts it. With no agent connected the question
-	 * waits. The question's id.
+	 * started first, as its Comment starts it. With no agent connected the
+	 * question waits. The question's id. Asks nothing (NotAskedError) when
+	 * that leaves the review on another: the agent would prepare that one.
 	 */
 	async #askToPrepare(head: string, clientId?: string): Promise<string> {
 		if (!this.#agent) throw new Error("This review has no agent");
 		// Pushed since the press: its Comment has the review on `head`.
 		const on = [this.#triageAt(), this.#snapshot].find((x) => x.head === head);
-		if (!on) throw new Error("The PR moved on");
+		if (!on) throw new NotAskedError("The PR moved on");
 		const { revision } = await this.#snapshotOn(on.base, head);
+		const was = this.#patchset;
+		let failed: unknown;
+		await this.#startChapters(revision).catch((error) => {
+			failed = error;
+		});
+		// It may have landed before it failed: open pages read them again.
+		if (this.#patchset !== was) this.#agent.patchsetStarted();
+		if (this.#snapshot.revision !== revision) {
+			const of = this.#patchsets.find((p) => p.revision === revision);
+			throw new NotAskedError(
+				of
+					? `Patch set ${of.number} is read-only, as patch set ${this.#patchset} is the latest`
+					: `This push's patch set couldn't be started: ${oneError(failed)}`,
+			);
+		}
 		const { prepPrompt } = await readOverviewSettings();
 		const { message } = await this.#agent.askReview(prepPrompt, {
-			chaptersAsk: { revision },
 			...(clientId === undefined ? {} : { clientId: `prep.${clientId}` }),
 		});
 		return message;

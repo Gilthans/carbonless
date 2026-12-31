@@ -269,6 +269,8 @@ export interface TriageView {
 	 */
 	sourcesHead: string | null;
 	sourceFiles: string[];
+	/** They couldn't be read: which are in it isn't known. */
+	sourceFilesFailed?: true;
 	/** The asks to post, the agent's first; also with no analysis. */
 	asks: ShownAsk[];
 	/** The run for the triage's head; null when none is out. A done run is null. */

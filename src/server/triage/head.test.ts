@@ -10,11 +10,17 @@ import { countSpawns } from "../../../test/spawn-count.js";
 import { dimension } from "../../../test/triage.js";
 import type { TriageView } from "../../shared/triage.js";
 import { snapshotId } from "../diff/snapshot.js";
+import { ReviewService } from "../review/reviews.js";
 import { Session } from "../session.js";
 import type { SetTriageInput } from "./review.js";
 
 /** The snapshots built (`base..head`), and whether the next one fails. */
-const builds = vi.hoisted(() => ({ made: [] as string[], fail: false }));
+const builds = vi.hoisted(() => ({
+	made: [] as string[],
+	fail: false,
+	/** Heads whose build waits. */
+	held: new Map<string, Promise<void>>(),
+}));
 vi.mock("../diff/snapshot.js", async (original) => {
 	const real = await original<typeof import("../diff/snapshot.js")>();
 	return {
@@ -22,6 +28,7 @@ vi.mock("../diff/snapshot.js", async (original) => {
 		buildSnapshot: async (repo: string, base: string, head: string) => {
 			builds.made.push(`${base}..${head}`);
 			if (builds.fail) throw new Error("git diff failed");
+			await builds.held.get(head);
 			return real.buildSnapshot(repo, base, head);
 		},
 	};
@@ -40,6 +47,7 @@ describe("the triage follows the PR's head", () => {
 
 	beforeEach(async () => {
 		builds.fail = false;
+		builds.held.clear();
 		pr = createPrFixture();
 		first = pr.head();
 		s = await Session.open(pr.arg, process.cwd());
@@ -476,6 +484,25 @@ describe("the triage follows the PR's head", () => {
 			});
 		});
 
+		it("files that couldn't be read are said to be unknown, never none; read again later", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const head = await merged();
+			await s.close();
+			s = await Session.open(pr.arg, process.cwd());
+			builds.fail = true;
+			expect(await triage().read()).toMatchObject({
+				sourcesHead: head,
+				sourceFiles: [],
+				sourceFilesFailed: true,
+			});
+			builds.fail = false;
+			const now = Date.now();
+			vi.spyOn(Date, "now").mockImplementation(() => now + 10 * 60_000);
+			const view = await triage().read();
+			expect(view.sourceFiles).toEqual(["later.txt"]);
+			expect(view).not.toHaveProperty("sourceFilesFailed");
+		});
+
 		it("the agent's head, base, analysis and diff are one head's", async () => {
 			await merged();
 			const read = await triage().forAgent();
@@ -578,6 +605,71 @@ describe("the triage follows the PR's head", () => {
 		).rejects.toMatchObject({ name: "TriageHeadError", head });
 		expect(s.info()).toMatchObject({ patchset: 1, snapshotHead: first });
 		expect(await s.agent?.threads()).toEqual([]);
+	});
+
+	it("an earlier push's diff that is ready after the newest one's never takes the triage back", async () => {
+		const second = pr.moveHead({ "b.txt": "b\n" });
+		let release = () => {};
+		builds.held.set(second, new Promise((r) => (release = r)));
+		await s.checkHead();
+		const slow = triage().read();
+		await vi.waitFor(() => expect(builds.made).toHaveLength(1));
+		const third = pr.moveHead({ "c.txt": "c\n" });
+		await s.checkHead();
+		expect((await triage().read()).head).toBe(third);
+		release();
+		expect(await slow).toMatchObject({ head: third, size: { files: 4 } });
+		await triage().read();
+		expect(builds.made).toHaveLength(2);
+	});
+
+	describe("Prepare with the review not on the head shown: nothing is asked, and why", () => {
+		const nothingAsked = async () =>
+			expect(await s.agent?.threads()).toEqual([]);
+
+		it("the PR is back on an earlier patch set's head: that one is read-only", async () => {
+			await start();
+			const head = pr.moveHead({ "later.txt": "later\n" });
+			await s.checkHead();
+			await post("send-back", head);
+			expect(s.info()).toMatchObject({ patchset: 2 });
+			pushed(first);
+			await s.checkHead();
+			const answer = await triage().choose({ head: first, path: "prepare" });
+			expect(answer).not.toHaveProperty("asked");
+			expect(answer.askFailed).toBe(
+				"Patch set 1 is read-only, as patch set 2 is the latest",
+			);
+			expect(s.info()).toMatchObject({ patchset: 2, snapshotHead: head });
+			await nothingAsked();
+
+			// With asks the Comment stands, and the agent isn't asked either.
+			const posted = await post("prepare", first, "And this");
+			expect(posted.review?.url).toContain("#pullrequestreview-");
+			expect(posted).not.toHaveProperty("asked");
+			expect(posted.askFailed).toBe(answer.askFailed);
+			await nothingAsked();
+		});
+
+		it("its patch set can't be started; pressed again, it is asked", async () => {
+			await start();
+			const head = pr.moveHead({ "later.txt": "later\n" });
+			await s.checkHead();
+			const fails = vi
+				.spyOn(ReviewService.prototype, "ensurePatchset")
+				.mockRejectedValue(new Error("No space left on device"));
+			const answer = await triage().choose({ head, path: "prepare" });
+			expect(answer).not.toHaveProperty("asked");
+			expect(answer.askFailed).toBe(
+				"This push's patch set couldn't be started: No space left on device",
+			);
+			expect(s.info()).toMatchObject({ patchset: 1, snapshotHead: first });
+			await nothingAsked();
+			fails.mockRestore();
+			const again = await triage().choose({ head, path: "prepare" });
+			expect(again).toMatchObject({ asked: true });
+			expect(s.info()).toMatchObject({ patchset: 2, snapshotHead: head });
+		});
 	});
 
 	it("the push's diff is made once, and only for who reads the triage", async () => {

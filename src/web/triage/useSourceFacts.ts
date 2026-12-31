@@ -37,7 +37,7 @@ export function useSourceFacts(
 	analysis: ShownAnalysis,
 	view: Pick<
 		TriageView,
-		"head" | "sourcesHead" | "sourceFiles" | "sourceLinks"
+		"head" | "sourcesHead" | "sourceFiles" | "sourceFilesFailed" | "sourceLinks"
 	>,
 ): SourceFacts {
 	const sources = [...analysis.value, ...analysis.safety].flatMap(
@@ -71,6 +71,7 @@ export function useSourceFacts(
 			currentHead:
 				view.sourcesHead ?? triageHead(view, session) ?? snapshotHead,
 			paths: view.head === null ? shownPaths : new Set(view.sourceFiles),
+			pathsFailed: view.sourceFilesFailed === true,
 			shownPaths,
 			shownHead: snapshotHead,
 			patchsets: session.patchsets,

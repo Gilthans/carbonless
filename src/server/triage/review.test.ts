@@ -44,6 +44,7 @@ let repo: string;
 let store: TriageStore;
 let triage: ReviewTriage;
 let head = HEAD;
+let base = BASE;
 /** What the session gives beside the store; tests change it. */
 let run: TriageSource["run"];
 let context: Partial<SourceContext>;
@@ -57,7 +58,7 @@ const make = (pinned: string | null = null, on = store) =>
 		store: on,
 		slug: "dan",
 		pinned,
-		at: () => ({ head, base: BASE, files: FILES }),
+		at: () => ({ head, base, files: FILES }),
 		follow: async () => {},
 		ended: () => null,
 		filesAt: async () => [],
@@ -97,6 +98,7 @@ beforeEach(() => {
 	refs = new RefStore(repo);
 	store = new TriageStore(refs, REVIEW, "dan");
 	head = HEAD;
+	base = BASE;
 	context = {};
 	links = async () => ({});
 	queue = null;
@@ -659,6 +661,23 @@ describe("ReviewTriage.set", () => {
 		const error = await refusal(triage.set(input(), AGENT));
 		expect(error).toBeInstanceOf(TriageHeadError);
 		expect((error as TriageHeadError).head).toBe(OTHER);
+		expect(await triage.revision()).toBe("");
+	});
+
+	it("a base that moved is refused naming the new one, before and during the write", async () => {
+		const moved = "c".repeat(40);
+		await expect(
+			triage.set(input({ base: moved }), AGENT),
+		).rejects.toMatchObject({ head: HEAD, base: BASE });
+		context = {
+			fileSize: async () => {
+				base = moved;
+				return 10;
+			},
+		};
+		const error = await refusal(triage.set(input(), AGENT));
+		expect(error).toBeInstanceOf(TriageHeadError);
+		expect(error).toMatchObject({ head: HEAD, base: moved });
 		expect(await triage.revision()).toBe("");
 	});
 

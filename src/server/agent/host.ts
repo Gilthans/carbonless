@@ -1157,7 +1157,6 @@ export class AgentHost {
 	async askReview(
 		text: string,
 		opts: {
-			chaptersAsk?: ChaptersAsk;
 			triage?: TriageAsk & { by: "human" | "auto" };
 			clientId?: string;
 		} = {},
@@ -1176,7 +1175,6 @@ export class AgentHost {
 		) {
 			return { thread: there, message: last };
 		}
-		await this.#startAsked(opts.chaptersAsk);
 		const ask = { by: "human" as const, text, clientId };
 		const t = there
 			? await this.store.message(there, ask)
@@ -1276,6 +1274,11 @@ export class AgentHost {
 	async #startAsked(ask: ChaptersAsk | undefined): Promise<void> {
 		if (!ask || !this.session?.startPatchset) return;
 		if (await this.session.startPatchset(ask.revision)) this.#layoutRev++;
+	}
+
+	/** A patch set was started for a question asked here: open pages read them again (`layoutRev`). */
+	patchsetStarted(): void {
+		this.#layoutRev++;
 	}
 
 	/**

@@ -241,6 +241,18 @@ describe("sourceTarget: once the PR is over, the review on patch set 1", () => {
 		expect(t.tip).toContain("on GitHub at 3333333");
 	});
 
+	it("on GitHub too when that push's files couldn't be read, which is what it says", () => {
+		const f = over(H3, []);
+		if (f.diff.state === "ready") f.diff.value.pathsFailed = true;
+		for (const kept of [false, true]) {
+			const t = of(lines, at({ kept }), f);
+			expect((t as { github?: string }).github).toContain(`/blob/${H3}/a.ts`);
+			expect(t.tip).toBe(
+				"a.ts, lines 120–130: that push's files couldn't be read. Opens it on GitHub at 3333333",
+			);
+		}
+	});
+
 	it("an item kept from an earlier analysis is marked, and says where it opens", () => {
 		const t = of(lines, at({ kept: true }), over(H3));
 		expect(t).toMatchObject({ search: { head: H3 }, older: true });

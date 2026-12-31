@@ -246,6 +246,29 @@ describe("the triage of a head past the review's patch set", () => {
 		expect(searchParams.has("ps")).toBe(false);
 	});
 
+	it("once merged, with the last push's files unread, the chip goes to GitHub and says so", async () => {
+		const evidence = shownEvidence(1, { sources: [{ file: "a.ts" }] });
+		open(
+			ofPush({
+				head: HEAD,
+				sourcesHead: PUSHED,
+				sourceFilesFailed: true,
+				analysis: shownAnalysis(PUSHED, { value: [evidence] }),
+			}),
+			{},
+			{ ...ON_PS1, head: null },
+		);
+		const chip = await screen.findByRole("link", { name: /^a\.ts/ });
+		expect(chip).toHaveAttribute(
+			"href",
+			expect.stringContaining(`/blob/${PUSHED}/a.ts`),
+		);
+		await userEvent.hover(chip);
+		expect(
+			await screen.findByText(/that push's files couldn't be read/),
+		).toBeInTheDocument();
+	});
+
 	it("until the triage is read the status row's size is loading, never the patch set's", async () => {
 		const hold = new Promise<Response>(() => {});
 		open(ofPush(), { "/api/triage": () => hold });

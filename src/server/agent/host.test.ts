@@ -4871,13 +4871,9 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(runner.asked).toHaveBeenLastCalledWith(second.message);
 		});
 
-		it("starts the patch set of a chapters ask first", async () => {
-			const startPatchset = vi.fn(async () => true);
-			sessionExtra = { startPatchset };
-			await host.close();
-			host = make();
-			await host.askReview("Prepare it", { chaptersAsk: { revision: "r1" } });
-			expect(startPatchset).toHaveBeenCalledWith("r1");
+		it("a patch set started for a question tells open pages, by layoutRev", async () => {
+			expect((await host.status()).layoutRev).toBeUndefined();
+			host.patchsetStarted();
 			expect((await host.status()).layoutRev).toBe("1");
 		});
 

@@ -243,7 +243,10 @@ that fills it"). From top to bottom it holds:
 19. **Prepare For Review has no dialog either.** It posts the same box as a
     Comment, keeps the reviewer's turn, sends the preparation prompt and
     moves to Files changed. With asks or none, it prepares the head the
-    Overview shows and starts that head's patch set.
+    Overview shows and starts that head's patch set first. Where the review
+    can't be on that head (it is an earlier patch set's again, read-only, or
+    the start failed), the agent isn't asked and the page says why; a Comment
+    already posted stands.
 20. **What posts:** one review, its body the asks as a numbered list, in
     the reviewer's words. Preview shows exactly that. Send Back hands the
     turn to the author and Prepare keeps it, as the verdict card's Next line

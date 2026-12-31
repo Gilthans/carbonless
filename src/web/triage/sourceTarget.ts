@@ -25,6 +25,8 @@ export interface SourceFacts {
 		/** The head the evidence opens at (TriageView.sourcesHead), and the files Files changed has there, of those the sources name. */
 		currentHead: string;
 		paths: ReadonlySet<string>;
+		/** They couldn't be read: `paths` is empty. */
+		pathsFailed?: boolean;
 		/** The files of the diff Files changed shows: a patch set's, where the PR moved past it. */
 		shownPaths: ReadonlySet<string>;
 		shownHead: string;
@@ -264,9 +266,12 @@ export function sourceTarget(
 			...common,
 			state: "ready",
 			github: blobLink(repo, at.head, file, range),
-			tip: behind
-				? `${where}: isn't in the current diff (an earlier push may have changed it). Opens it on GitHub at ${at.head.slice(0, 7)}`
-				: `${where}: ${opens === shownHead ? "the PR doesn't change this file" : "Files changed has no diff of it at that push"}. Opens it on GitHub at ${at.head.slice(0, 7)}`,
+			tip:
+				!atPatchset && diff.value.pathsFailed
+					? `${where}: that push's files couldn't be read. Opens it on GitHub at ${at.head.slice(0, 7)}`
+					: behind
+						? `${where}: isn't in the current diff (an earlier push may have changed it). Opens it on GitHub at ${at.head.slice(0, 7)}`
+						: `${where}: ${opens === shownHead ? "the PR doesn't change this file" : "Files changed has no diff of it at that push"}. Opens it on GitHub at ${at.head.slice(0, 7)}`,
 			older: false,
 		};
 	}
