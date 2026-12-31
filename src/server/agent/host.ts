@@ -206,10 +206,18 @@ export class SessionTokenError extends Error {
 
 /** A joined session's reply to a thread `next` didn't hand it (code not-handed). */
 export class NotHandedError extends Error {
-	constructor(readonly thread: string) {
-		super(
-			`Thread ${thread} isn't the one handed to you: call next and reply to the thread it gives`,
-		);
+	constructor(
+		readonly thread: string,
+		message = `Thread ${thread} isn't the one handed to you: call next and reply to the thread it gives`,
+	) {
+		super(message);
+	}
+}
+
+/** A reply sent again to a question whose answer landed (code not-handed too). */
+class AlreadyAnsweredError extends NotHandedError {
+	constructor(thread: string) {
+		super(thread, "The answer to this question is already in: call next");
 	}
 }
 
@@ -718,21 +726,25 @@ export class AgentHost {
 
 	/**
 	 * A restored hand-out checked against the threads (CAR-578): crb may
-	 * have stopped between storing its answer and clearing it, or the
-	 * thread closed. Unreadable threads: it is kept, for `next` to check.
+	 * have stopped between storing its answer and clearing it. A closed
+	 * thread's is kept, as without a restart: its answer may be on its way.
+	 * Unreadable threads: it is kept, for `next` to check.
 	 */
 	async #checkRestored(): Promise<void> {
 		const held = this.join.handedOut();
-		if (held) this.#dropOver(held, await this.store.read());
+		if (held) this.#dropOver(held, await this.store.read(), "answered");
 	}
 
 	/**
 	 * Drops the invited session's hand-out when it is still `held` (as it
-	 * was before `threads` were read) and its question is over in them.
+	 * was before `threads` were read) and its question is over in them:
+	 * its thread gone or answered, or closed too (`closed`: the session has
+	 * moved on, by `next` or by opening its watch).
 	 */
 	#dropOver(
 		held: { thread: string; asked: string | undefined } | null,
 		threads: readonly AgentThreadFold[],
+		when: "answered" | "closed",
 	): void {
 		const handed = this.join.handedOut();
 		// A spawned agent's ends with its turn (the runner).
@@ -740,8 +752,8 @@ export class AgentHost {
 		if (held?.thread !== handed.thread || held.asked !== handed.asked) return;
 		const t = threads.find((x) => x.id === handed.thread);
 		if (
-			!t ||
-			!isAgentQuestion(t) ||
+			!t?.waiting ||
+			(when === "closed" && !isOpenToAgent(t)) ||
 			(handed.asked !== undefined && isAnswered(t, handed.asked))
 		) {
 			this.join.release(handed.thread);
@@ -1423,7 +1435,19 @@ export class AgentHost {
 	/** The watcher's lease for `secret`; null for a token not joined here. */
 	async sessionWatch(secret: string): Promise<WatchLease | null> {
 		await this.#restored;
-		return this.join.watcher(secret);
+		const lease = this.join.watcher(secret);
+		// Watching again, it has moved on from a thread closed meanwhile
+		// (else the chip says answering as long as it watches). Never in
+		// the watch's way; unreadable threads: `next` checks.
+		const held = lease && this.join.handedOut();
+		if (held) {
+			void this.store
+				.read()
+				.then((folds) => this.#joined(folds))
+				.then((threads) => this.#dropOver(held, threads, "closed"))
+				.catch(() => {});
+		}
+		return lease;
 	}
 
 	/**
@@ -1654,7 +1678,9 @@ export class AgentHost {
 		const before = this.join.handedOut();
 		const threads = await this.#joined(await this.store.read());
 		// Answered or closed since it was handed out: the next one's turn.
-		if (this.join.check(secret)) this.#dropOver(before, threads);
+		if (this.join.check(secret)) {
+			this.#dropOver(before, threads, "closed");
+		}
 		const handed = this.join.handedOut();
 		const skipped = this.#skipped();
 		const thread =
@@ -1784,6 +1810,19 @@ export class AgentHost {
 		};
 	}
 
+	/** Why a reply isn't taken: its question's answer is in (not a stop or a failure), or it isn't handed out. */
+	#refused(
+		r: { thread: string; replyTo: string },
+		t: Pick<AgentThread, "messages"> | undefined,
+	): NotHandedError {
+		const answered = t?.messages.some(
+			(m) => m.by === "ai" && m.replyTo === r.replyTo && m.stop === "end_turn",
+		);
+		return answered
+			? new AlreadyAnsweredError(r.thread)
+			: new NotHandedError(r.thread);
+	}
+
 	/**
 	 * A joined session's answer to the thread `next` handed it, answering
 	 * human message `replyTo` (a newer one still waits: the fold).
@@ -1801,7 +1840,14 @@ export class AgentHost {
 			throw new NotHandedError(r.thread);
 		}
 		const handed = this.join.handedOut();
-		if (live && handed?.thread !== r.thread) throw new NotHandedError(r.thread);
+		if (live && handed?.thread !== r.thread) {
+			// Unreadable threads: only that it isn't the one handed out.
+			const threads = await this.store.read().catch(() => []);
+			throw this.#refused(
+				r,
+				threads.find((t) => t.id === r.thread),
+			);
+		}
 		const found = (await this.store.read()).find((t) => t.id === r.thread);
 		if (!found) throw new UnknownAgentThreadError(r.thread);
 		// As next gave it: an orphan is a span thread (no suggestion).
@@ -1821,8 +1867,8 @@ export class AgentHost {
 		}
 		// Sent again (its connection dropped as crb stopped): it's in already.
 		if (isAnswered(thread, r.replyTo)) {
-			if (live) this.#dropOver(handed, [thread]);
-			throw new NotHandedError(r.thread);
+			if (live) this.#dropOver(handed, [thread], "answered");
+			throw this.#refused(r, thread);
 		}
 		// Checked again after the read: a leave meanwhile stores nothing.
 		let agent: AgentMessage["agent"];

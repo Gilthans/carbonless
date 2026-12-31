@@ -5220,8 +5220,17 @@ describe("AgentHost with a session joined through MCP", () => {
 			const y = await host.open({ clientId: "c2", text: "Two?", span });
 			expect((await host.sessionNext(token))?.thread).toBe(y.id);
 			await expect(host.sessionReply(token, answer)).rejects.toThrow(
-				NotHandedError,
+				"The answer to this question is already in: call next",
 			);
+			// Another question, unanswered: only that it isn't handed out.
+			const z = await host.open({ clientId: "c3", text: "Three?", span });
+			await expect(
+				host.sessionReply(token, {
+					thread: z.id,
+					replyTo: z.messages[0]?.id as string,
+					text: "No.",
+				}),
+			).rejects.toThrow("isn't the one handed to you");
 			const threads = await store.read();
 			expect(threads.find((t) => t.id === x.id)?.messages).toHaveLength(2);
 		});
@@ -5250,7 +5259,7 @@ describe("AgentHost with a session joined through MCP", () => {
 					replyTo: asked,
 					text: "Answer.",
 				}),
-			).rejects.toThrow(NotHandedError);
+			).rejects.toThrow("The answer to this question is already in: call next");
 			expect((await store.read())[0]?.messages).toHaveLength(2);
 			expect(host.join.handedOut()).toBeNull();
 		});
@@ -5267,7 +5276,23 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(s.answering).toBeUndefined();
 		});
 
-		it("resolved while held, then a restart: nothing held (CAR-578)", async () => {
+		it("resolved while held, then a restart: its answer still lands (CAR-578)", async () => {
+			const x = await host.open({ clientId: "c1", text: "One?", span });
+			const token = await approve();
+			const q = await host.sessionNext(token);
+			await host.setResolved(x.id, true);
+			await host.close();
+			host = make();
+			const { messages } = await host.sessionReply(token, {
+				thread: x.id,
+				replyTo: q?.replyTo as string,
+				text: "Answer.",
+			});
+			expect(messages.at(-1)).toMatchObject({ by: "ai", text: "Answer." });
+			expect(host.join.handedOut()).toBeNull();
+		});
+
+		it("resolved while held, then a restart: not answering once the session watches again (CAR-578)", async () => {
 			const x = await host.open({ clientId: "c1", text: "One?", span });
 			const token = await approve();
 			await host.sessionNext(token);
@@ -5275,10 +5300,12 @@ describe("AgentHost with a session joined through MCP", () => {
 			await host.close();
 			host = make();
 			expect((await host.status()).state).toBe("reconnecting");
-			host.join.watcher(token);
+			const lease = await host.sessionWatch(token);
+			await vi.waitFor(() => expect(host.join.handedOut()).toBeNull());
 			const s = await host.status();
 			expect(s.state).toBe("ready");
 			expect(s.answering).toBeUndefined();
+			lease?.close();
 		});
 
 		it("after a restart an invited session still holds its question: reconnecting until its next call, then answering, and splitting on a chapters call (CAR-578)", async () => {

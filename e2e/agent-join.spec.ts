@@ -528,7 +528,11 @@ test("the full loop: the watcher wakes the session for a question, its reply lan
 
 /** A restarted crb opens the review again before its status answers: 7 s seen on a loaded machine. */
 const REOPENED = { timeout: 30_000 };
-/** The watcher connects (sh, curl), then the chip's next 5 s poll says so: past 10 s when a loaded machine stalls (12 s seen). */
+/**
+ * The watcher connects (sh, curl), then the chip's next 5 s poll says so.
+ * Once, on a loaded machine, that poll got no answer for 6.9 s, past the
+ * usual 10 s in all; the cause isn't confirmed.
+ */
 const WATCHED = { timeout: 30_000 };
 
 test("crb restarts while the session answers: the chip is reconnecting until the session's next call, then answering, and its reply lands without a new `next` (CAR-578)", async ({
