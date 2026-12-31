@@ -6,7 +6,7 @@ import { TEST_HOOK_HEADER, TEST_HOOKS_ENV } from "../src/server/testHooks";
 import { acpLog } from "../test/fake-acp/scenario";
 import { test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
-import { expect, expectLoadingThen, OWNER_REPO } from "./fixtures";
+import { expect, expectLoadingThen, OWNER_REPO, reviewPage } from "./fixtures";
 import {
 	analyze,
 	FIRST_PR,
@@ -16,8 +16,10 @@ import {
 	SECOND_PR,
 	setup,
 	slotOf,
+	stored,
 	TITLE,
 } from "./triage-home-ui";
+import { push, sessionOf, startPatchset } from "./triage-ui";
 
 /**
  * The automatic analysis of new PRs (CAR-604): its switch in Global
@@ -126,6 +128,60 @@ test("on: what waits is offered, a new PR is analyzed by itself, once, and nothi
 			rowOf(page, title).locator('[data-col="coverage"]'),
 		).toBeEmpty();
 	}
+});
+
+test("a push analyzed while the reviewer was away is still news to them: their review opens with its new commits' toast", async ({
+	page,
+	workdir,
+	pr,
+	agentCrb,
+	acpScenario,
+	isMobile,
+}) => {
+	test.setTimeout(120_000);
+	const { p, head, crb, home } = await setup(
+		{ workdir, pr, agentCrb },
+		{ listed: [FIRST_PR], env: { [TEST_HOOKS_ENV]: token } },
+	);
+	await sized(page, isMobile);
+	await startPatchset(crb.url);
+	await page.goto(new URL("/settings", home).href);
+	await toggle(page).click();
+	await expect(offer(page)).toBeVisible();
+	await page.goto("about:blank");
+	// Half an hour on: crb closed the review they left.
+	await hook(home, "reset");
+
+	const pushed = push(p, { "src/webhooks/more.ts": "export {};\n" });
+	listOnHome(p, [FIRST_PR], pushed);
+	writeFileSync(
+		acpScenario,
+		JSON.stringify({
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [
+				{
+					text: "Stored.",
+					tools: [{ name: "set_triage", args: stored(pushed, p.mergeBase) }],
+				},
+			],
+		}),
+	);
+	await poll(home);
+	await page.goto(home);
+	await expect(
+		slotOf(rowOf(page, TITLE)).getByRole("link", { name: /One constant$/ }),
+	).toBeVisible({ timeout: 30_000 });
+	await page.goto("about:blank");
+	await hook(home, "reset");
+
+	await page.goto(reviewPage(crb.url, "files"));
+	const toast = page.getByTestId("head-toast");
+	await expect(toast).toContainText("1 new commit");
+	await expect(toast).toContainText(pushed.slice(0, 7));
+	expect(await sessionOf(crb.url)).toMatchObject({
+		patchset: 1,
+		snapshotHead: head,
+	});
 });
 
 test("a head whose run failed isn't tried again, after a restart either; off lets it all go", async ({

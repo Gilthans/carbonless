@@ -2,7 +2,8 @@
  * One review as the queue of analyses drives it (CAR-604, queue.ts): asks
  * the question as Home's Analyze does, starts the reviewer's configured
  * agent where none is there, follows what comes of it, and ends that agent
- * again. It never starts a patch set, records a path or posts anything.
+ * again. It never starts a patch set, records a path, posts anything or
+ * takes the PR's head for seen by the reviewer.
  */
 import type { AgentHost } from "../agent/host.js";
 import type { HomeService } from "../home/homeService.js";
@@ -31,7 +32,7 @@ export interface AnalyzedReview extends QueuedReview {
 export const openToAnalyze =
 	(
 		home: Pick<HomeService, "toAnalyze" | "sawHead">,
-		registry: Pick<SessionRegistry, "open">,
+		registry: Pick<SessionRegistry, "openUnattended">,
 	) =>
 	async (
 		pr: QueuedPr,
@@ -42,7 +43,7 @@ export const openToAnalyze =
 			pr.repo,
 			pr.number,
 		);
-		const { session } = await registry.open({
+		const { session } = await registry.openUnattended({
 			pr: `${owner}/${repo}#${number}`,
 		});
 		return reviewToAnalyze(

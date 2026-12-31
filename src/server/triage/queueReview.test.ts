@@ -75,7 +75,7 @@ describe("the queue's runs (CAR-604)", () => {
 			dir: `${pr.repo.path}-queue`,
 			self: () => ({ pid: process.pid, port: 1 }),
 			open: async ({ owner, repo, number }) => {
-				const { session } = await registry.open({
+				const { session } = await registry.openUnattended({
 					pr: `${owner}/${repo}#${number}`,
 				});
 				const run = reviewToAnalyze(session);

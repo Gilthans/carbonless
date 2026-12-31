@@ -466,6 +466,11 @@ export interface SessionOptions {
 	 */
 	reuseOpenHead?: boolean;
 	/**
+	 * Opened with no reviewer looking (the queue of analyses): the head isn't
+	 * noted as seen (seen.ts) until they come (Session.noteSeen).
+	 */
+	unattended?: boolean;
+	/**
 	 * Open this review of the PR (an earlier one a Reset to preset left
 	 * behind, CAR-334), read-only.
 	 */
@@ -597,6 +602,8 @@ export class Session {
 	#patchsets: PatchsetRecord[];
 	/** The PR's head on the previous open of this review here; null on the first. */
 	readonly #lastSeen: Seen | null;
+	/** The head of this open is noted as seen (noteSeen). */
+	#seenNoted = false;
 	/**
 	 * Earlier patch sets' snapshots, rebuilt from their pins on request
 	 * (reviewAt), and heads viewed, by snapshot id: their hunks and context
@@ -1095,6 +1102,7 @@ export class Session {
 				writesOff({ writes: this.writes() });
 			},
 			over: () => this.#meta.state !== "OPEN",
+			pr: () => this.#ref(),
 			viewer: this.viewer,
 			// Read at the open, after the triage is made.
 			login: () => this.#viewerLogin,
@@ -1783,10 +1791,10 @@ export class Session {
 		// What the reviewer saw last time, then this time's head in its place.
 		// Losing the note (an unwritable state dir) costs the toast its
 		// "since you last looked", never the review; the open never waits on
-		// writing it.
+		// writing it. An unattended open leaves the note for the reviewer's.
 		const lastSeen =
 			beside?.reviewId === reviewId ? await seen : await readSeen(reviewId);
-		recordSeen(reviewId, meta.headOid);
+		if (!options.unattended) recordSeen(reviewId, meta.headOid);
 		const { mergeBase, head } = state.patchset ?? fetched;
 		const built =
 			beside?.reviewId === reviewId && beside.state === state
@@ -1833,6 +1841,7 @@ export class Session {
 			pinned,
 			headInfo,
 		);
+		session.#seenNoted = !options.unattended;
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
 		session.#viewerAvatarUrl = viewerAvatarUrl;
 		session.#viewerLogin = login;
@@ -1860,6 +1869,18 @@ export class Session {
 		// view of the past or a pinned head (dev modes).
 		else if (!asOf && !pinned) session.#convertOldMarks();
 		return session;
+	}
+
+	/**
+	 * The reviewer is here, on a review that may have been opened without
+	 * them (SessionOptions.unattended): the head they get is noted as seen,
+	 * once per open, as their own open notes it. `info().lastSeen` stays what
+	 * they saw before, so the new commits' toast still shows.
+	 */
+	noteSeen(): void {
+		if (this.#seenNoted) return;
+		this.#seenNoted = true;
+		recordSeen(this.reviewId, this.#head?.oid ?? this.#meta.headOid);
 	}
 
 	/**

@@ -14,6 +14,7 @@ import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { setServerMcp } from "./agent/host";
 import { parseAsOf } from "./asOf";
 import { SessionRegistry, UnknownReviewError } from "./registry";
+import { readSeen } from "./seen";
 import { HEAD_REUSE_MS } from "./session";
 
 // The reopens' lookups of a review by id, in order.
@@ -181,6 +182,65 @@ describe("SessionRegistry", () => {
 		expect(seen).toHaveBeenCalledTimes(1);
 		r.pageSeen("01k9e6m2q8x4v7c3n5b0h1j2zz");
 		expect(seen).toHaveBeenCalledTimes(1);
+	});
+
+	describe("the head the reviewer last saw, with an open made for them (CAR-604)", () => {
+		/** The reviewer looked at the first head, then a push. */
+		let pushes = 0;
+		const pushed = async () => {
+			const mine = registry();
+			const { id } = await mine.open({ pr: pr.arg });
+			const first = pr.head();
+			await mine.closeAll();
+			const second = pr.moveHead({ "later.txt": `later ${++pushes}\n` });
+			const seen = async () => (await readSeen(id))?.head;
+			expect(await seen()).toBe(first);
+			return { id, first, second, seen };
+		};
+
+		it("isn't the queue's: the reviewer's next open has the one from before", async () => {
+			const { first, second, seen } = await pushed();
+			const queues = registry();
+			await queues.openUnattended({ pr: pr.arg });
+			await queues.closeAll();
+			expect(await seen()).toBe(first);
+			const { session } = await registry().open({ pr: pr.arg });
+			expect(session.info()).toMatchObject({
+				currentHead: second,
+				lastSeen: { head: first },
+			});
+			expect(await seen()).toBe(second);
+		});
+
+		it("is noted once they come to the one the queue opened, which still says what they saw before", async () => {
+			for (const come of ["crb", "page"] as const) {
+				const { id, first, second, seen } = await pushed();
+				const r = registry();
+				const { session } = await r.openUnattended({ pr: pr.arg });
+				// An agent at work there isn't the reviewer.
+				await r.get(id);
+				r.touch(id);
+				expect(await seen()).toBe(first);
+				if (come === "crb") {
+					expect((await r.open({ pr: pr.arg })).session).toBe(session);
+				} else r.pageSeen(id);
+				expect(await seen()).toBe(second);
+				expect(session.info().lastSeen?.head).toBe(first);
+				await r.closeAll();
+			}
+		});
+
+		it("is noted for a reviewer who comes while the queue's open is under way", async () => {
+			const { first, second, seen } = await pushed();
+			const r = registry();
+			const [queues, mine] = await Promise.all([
+				r.openUnattended({ pr: pr.arg }),
+				r.open({ pr: pr.arg }),
+			]);
+			expect(mine.session).toBe(queues.session);
+			expect(await seen()).toBe(second);
+			expect(mine.session.info().lastSeen?.head).toBe(first);
+		});
 	});
 
 	it("concurrent opens of one PR share one session", async () => {

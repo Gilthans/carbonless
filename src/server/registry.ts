@@ -151,9 +151,28 @@ export class SessionRegistry {
 	 * The review for `req`, opened unless it already is. `progress` gets the
 	 * slow startup steps (cloning, fetching) of an open.
 	 */
-	open(
+	async open(
 		req: OpenRequest,
 		progress?: (m: string) => void,
+	): Promise<{ id: string; session: Session }> {
+		const opened = await this.#openFor(req, progress, false);
+		// It may be one the queue opened, or is opening.
+		opened.session.noteSeen();
+		return opened;
+	}
+
+	/**
+	 * The same with no reviewer looking (the queue of analyses): what the PR's
+	 * head is by now isn't taken for seen, so its toast shows when they come.
+	 */
+	openUnattended(req: OpenRequest): Promise<{ id: string; session: Session }> {
+		return this.#openFor(req, undefined, true);
+	}
+
+	#openFor(
+		req: OpenRequest,
+		progress: ((m: string) => void) | undefined,
+		unattended: boolean,
 	): Promise<{ id: string; session: Session }> {
 		if (this.#closed) {
 			return Promise.reject(new SessionClosedError("The server is closing"));
@@ -191,6 +210,7 @@ export class SessionRegistry {
 					viewer: req.viewer,
 					viewers: this.viewers,
 					reuseOpenHead: true,
+					unattended,
 					triageState: (pr) => this.triageQueue?.stateOf(queueKey(pr)) ?? null,
 					...(req.review ? { review: req.review } : {}),
 				},
@@ -485,13 +505,15 @@ export class SessionRegistry {
 	}
 
 	/**
-	 * A request from review `id`'s page (never /mcp or the watcher): its
-	 * spawned agent's page-idle clock restarts. A use too. No-op when closed.
+	 * A request from review `id`'s page (never /mcp or the watcher): the
+	 * reviewer is here (Session.noteSeen), and its spawned agent's page-idle
+	 * clock restarts. A use too. No-op when closed.
 	 */
 	pageSeen(id: string): void {
 		const entry = this.#open.get(id);
 		if (!entry || entry.session.closed) return;
 		entry.lastUsed = this.#now();
+		entry.session.noteSeen();
 		entry.session.agent?.pageSeen();
 	}
 
