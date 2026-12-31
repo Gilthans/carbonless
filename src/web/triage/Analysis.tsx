@@ -68,7 +68,7 @@ export function Analysis(): ReactNode {
 			{retry}
 			<SentBackLine view={view} />
 			{view.sentBack && !view.analysis && (
-				<SinceSentBack sentBack={view.sentBack} />
+				<SinceSentBack sentBack={view.sentBack} head={view.head} />
 			)}
 			{view.analysis ? (
 				<Analyzed
@@ -158,6 +158,7 @@ function Analyzed(props: {
 			{props.view.sentBack && (
 				<SinceSentBack
 					sentBack={props.view.sentBack}
+					head={props.view.head}
 					chips={{ analysis, facts }}
 				/>
 			)}

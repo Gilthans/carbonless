@@ -317,7 +317,7 @@ export function Tooltip(props: {
 							top: pos?.top ?? 0,
 							visibility: pos ? "visible" : "hidden",
 						}}
-						className="pointer-events-none fixed z-[1000] w-max max-w-[min(20rem,calc(100vw-1rem))] rounded-md border border-edge bg-overlay px-2 py-1 text-xs leading-5 font-normal whitespace-normal text-ink shadow-float"
+						className="pointer-events-none fixed z-[1000] w-max max-w-[min(20rem,calc(100vw-1rem))] rounded-md border border-edge bg-overlay px-2 py-1 text-xs leading-5 font-normal break-words whitespace-normal text-ink shadow-float"
 					>
 						{props.content}
 					</span>,

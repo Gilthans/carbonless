@@ -8,7 +8,7 @@ import {
 	triageView,
 } from "../../../test/triage";
 import { sourceKey, type TriageView } from "../../shared/triage";
-import { agent, HEAD, withAgent } from "./testing";
+import { agent, HEAD, info, withAgent } from "./testing";
 
 vi.mock("../overview/OverviewPage", () => ({
 	OverviewPage: () => <p>The details</p>,
@@ -175,6 +175,35 @@ describe("Since you sent it back", () => {
 			),
 		).toBe(true);
 	});
+
+	it.each([
+		["merged on the push the triage is of", "MERGED", HEAD, "Not checked yet"],
+		["merged on a later push", "MERGED", "c".repeat(40), "Not checked"],
+		["closed on a later push", "CLOSED", "c".repeat(40), "Not checked"],
+		["open", null, "c".repeat(40), "Not checked yet"],
+	] as const)(
+		"an unchecked ask says yet only while an analysis of the last push can come: %s",
+		async (_, state, currentHead, says) => {
+			const session = {
+				...info,
+				currentHead,
+				ended: state && { state, at: null, by: null },
+			};
+			for (const analysis of [null, shownAnalysis(SENT, { older: true })]) {
+				withAgent({
+					view: view(back(ASKS), { analysis }),
+					answers: { "/api/session": () => Response.json(session) },
+				});
+				await waitFor(async () => {
+					for (const row of await rows()) {
+						expect(mark(row)).toHaveAccessibleName(says);
+						expect(row.dataset.status).toBe("unchecked");
+					}
+				});
+				cleanup();
+			}
+		},
+	);
 
 	it("an analysis older than the PR's head keeps what it said, beside its Older push chip", async () => {
 		withAgent({

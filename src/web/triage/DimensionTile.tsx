@@ -17,7 +17,8 @@ import { SCORE_BAR, SCORE_INK, type ScoreTone, scoreTone } from "./score";
 /**
  * A dimension as a square tile (CAR-604, decision 13): its name, its score
  * as a large number under a bar of the score's colour, and its headline
- * where the page is wide enough. Pressing it anywhere opens its details;
+ * where the page is wide enough; taller than it is wide only where a long
+ * name leaves no room for what is under it. Pressing it anywhere opens its details;
  * the ? says what it asks. An arrow beside the score says it went up or down
  * since the push before, and from what (step 5). A person marks a score set
  * by hand, a teal dot an open suggestion.
@@ -65,7 +66,7 @@ export function DimensionTile(props: {
 			    score with its arrow and the ? along the bottom. Wide: the person
 			    and the ? by the name, which wraps before either is covered (the
 			    rows under it, w-0, take no part in the columns' widths). */}
-			<div className="pointer-events-none grid min-h-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(min-content,1fr)] grid-rows-[1fr_auto_auto] gap-x-1.5 gap-y-0.5 @2xl:grid-rows-[auto_auto_1fr] @2xl:gap-y-1">
+			<div className="pointer-events-none grid grow grid-cols-1 grid-rows-[1fr_auto_auto] gap-x-1.5 gap-y-0.5 @2xl:grid-cols-[minmax(0,max-content)_minmax(min-content,1fr)] @2xl:grid-rows-[auto_auto_1fr] @2xl:gap-y-1">
 				<span
 					aria-hidden
 					className="col-span-full min-w-0 text-[0.6875rem] leading-4 font-semibold break-words hyphens-auto text-ink-soft @2xl:col-span-1 @2xl:pr-5 @2xl:text-[0.8125rem] @2xl:group-data-marked:pr-0"

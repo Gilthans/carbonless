@@ -4,8 +4,10 @@ import {
 	type Icon,
 	XIcon,
 } from "@primer/octicons-react";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId } from "react";
 import type { AskStatus, ShownAnalysis, TriageView } from "../../shared/triage";
+import { sessionQuery } from "../api";
 import { LabeledIcon } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { safeHref } from "../ui";
@@ -49,15 +51,22 @@ const MARKS: Record<
  * Since you sent it back (CAR-604, step 5): the Overview's interdiff. Each
  * ask of the last Send Back, as it was sent, with what the analysis shown
  * says became of it, why, and the sources that show it. Until an analysis of
- * a later push is in, none is checked. Nothing with no asks.
+ * a later push is in, none is checked: "yet", unless the PR ended on a push
+ * past the one the triage is of (`head`), which no analysis can be of any
+ * more. Nothing with no asks.
  */
 export function SinceSentBack(props: {
 	sentBack: SentBack;
+	/** The triage's head (TriageView.head). */
+	head: string | null;
 	/** What the sources' chips need: the analysis that names them. Without one there are none. */
 	chips?: { analysis: ShownAnalysis; facts: SourceFacts };
 }): ReactNode {
-	const { sentBack, chips } = props;
+	const { sentBack, head, chips } = props;
 	const label = useId();
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const never =
+		!!session?.ended && head !== null && head !== session.currentHead;
 	if (sentBack.asks.length === 0) return null;
 	const url = safeHref(sentBack.url);
 	return (
@@ -84,7 +93,7 @@ export function SinceSentBack(props: {
 			</div>
 			<ul>
 				{sentBack.asks.map((ask) => (
-					<AskRow key={ask.id} ask={ask} chips={chips} />
+					<AskRow key={ask.id} ask={ask} never={never} chips={chips} />
 				))}
 			</ul>
 		</section>
@@ -93,11 +102,15 @@ export function SinceSentBack(props: {
 
 function AskRow(props: {
 	ask: SentBack["asks"][number];
+	/** No analysis will say what became of it. */
+	never: boolean;
 	chips: { analysis: ShownAnalysis; facts: SourceFacts } | undefined;
 }): ReactNode {
 	const { ask, chips } = props;
 	const status = ask.status ?? "unchecked";
-	const { icon, label, tone } = MARKS[status];
+	const mark = MARKS[status];
+	const label =
+		status === "unchecked" && props.never ? "Not checked" : mark.label;
 	const sources = chips ? uniqueSources(ask.sources ?? []) : [];
 	return (
 		<li
@@ -105,9 +118,9 @@ function AskRow(props: {
 			className="flex min-w-0 items-start gap-2.5 border-t border-line py-1 text-sm first:border-t-0"
 		>
 			<span
-				className={`mt-2 flex size-6 shrink-0 items-center justify-center rounded-full ${tone}`}
+				className={`mt-2 flex size-6 shrink-0 items-center justify-center rounded-full ${mark.tone}`}
 			>
-				<LabeledIcon icon={icon} size={12} label={label} />
+				<LabeledIcon icon={mark.icon} size={12} label={label} />
 			</span>
 			<div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3">
 				<div className="min-w-0 flex-1 basis-56 py-2.5 [overflow-wrap:anywhere]">
