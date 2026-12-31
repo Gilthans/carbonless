@@ -986,6 +986,11 @@ export interface VerdictFacts {
 	/** When the server finished reading this from GitHub (its clock). */
 	fetchedAt: string;
 	/**
+	 * When the read of the PR's own facts began (the server's clock): what
+	 * MergeFacts.readAt is compared with. The rules' reads may end later.
+	 */
+	readAt: string;
+	/**
 	 * The reviewer's own latest verdict, which `since` compares from: their
 	 * standing approval or change request (or its dismissal), else their
 	 * latest Comment with a message. A review comment posted on its own is

@@ -107,14 +107,15 @@ export const isViewer = (login: string, viewer: string) =>
  * reviewer would want settled (yellow), then one muted green row for
  * what's fine (checks passing, no conflicts; who approved is under Reviews).
  * A block none of GitHub's facts explain says so, never left out. `threads`
- * undefined: still loading, which a row says. Nothing unmet and GitHub saying
+ * undefined: still loading, which a row says; null: they couldn't be
+ * read. Nothing unmet and GitHub saying
  * CLEAN/HAS_HOOKS: one green "Ready to merge" row; an empty list alone
  * never says ready (the rule may be unreadable). Merged or closed: nothing.
  */
 export function blockers(
 	facts: VerdictFacts,
 	overview: PrOverview,
-	threads: readonly ReviewThread[] | undefined,
+	threads: readonly ReviewThread[] | null | undefined,
 	viewer: string,
 ): BlockerRow[] {
 	if (overview.state !== "OPEN") return [];
@@ -280,19 +281,18 @@ export function blockers(
 	// GitHub's merge state says CLEAN or BLOCKED for a draft, never DRAFT
 	// (2026-12-31).
 	if (facts.isDraft || state === "DRAFT") branch("draft", "Draft");
-	// Blocked, and nothing above says why: say so rather than leave it out,
-	// with the rules it may be (once the threads that may be it are in).
-	if (
-		state === "BLOCKED" &&
-		required.length === 0 &&
-		(threads !== undefined || requires?.conversations === false)
-	) {
+	if (state === "BLOCKED") {
 		const other = requires?.other ?? [];
-		// A ruleset's restricted updates hold for every PR: a fact.
+		// A ruleset's restricted updates hold for every PR: a fact, said
+		// beside any other reason, so it doesn't turn up once those are gone.
 		const restricted = other.includes("updates");
 		const unread = requires?.unread === true;
+		// Nothing above says why: say so rather than leave it out, with the
+		// rules it may be (once the threads that may be it are in).
+		const alone = required.length === 0;
 		const maybe = [
-			...(requires?.conversations !== false && unresolved.length > 0
+			...(requires?.conversations !== false &&
+			(unresolved.length > 0 || threads === null)
 				? ["unresolved threads"]
 				: []),
 			...other
@@ -305,23 +305,26 @@ export function blockers(
 				.map((r) => RULE_NAMES[r]),
 			...(restricted && unread ? ["a rule crb couldn't read"] : []),
 		];
-		required.push({
-			id: restricted ? "restricted" : UNEXPLAINED,
-			kind: "branch",
-			tone: "bad",
-			required: true,
-			text: restricted
-				? `Only some people can merge into ${base}`
-				: unread
-					? "Blocked, crb couldn't read the rules"
-					: "Blocked, GitHub doesn't say why",
-			...(maybe.length
-				? {
-						detail: `${restricted ? "Maybe also" : "Maybe"}: ${maybe.join(", ")}`,
-					}
-				: {}),
-			href: pr,
-		});
+		const waits = threads === undefined && requires?.conversations !== false;
+		if (restricted || (alone && !waits)) {
+			required.push({
+				id: restricted ? "restricted" : UNEXPLAINED,
+				kind: "branch",
+				tone: "bad",
+				required: true,
+				text: restricted
+					? `Only some people can merge into ${base}`
+					: unread
+						? "Blocked, crb couldn't read the rules"
+						: "Blocked, GitHub doesn't say why",
+				...(alone && maybe.length
+					? {
+							detail: `${restricted ? "Maybe also" : "Maybe"}: ${maybe.join(", ")}`,
+						}
+					: {}),
+				href: pr,
+			});
+		}
 	}
 	if (threads === undefined) {
 		rest.push({
@@ -533,7 +536,7 @@ export function githubStatus(
 export function mergeView(input: {
 	facts: VerdictFacts;
 	overview: PrOverview;
-	threads: readonly ReviewThread[] | undefined;
+	threads: readonly ReviewThread[] | null | undefined;
 	viewer: string;
 	checking: boolean;
 	settling: boolean;
@@ -567,6 +570,6 @@ export function mergeView(input: {
 		status,
 		checking: onItsWay,
 		required,
-		count: onItsWay || threads === undefined ? null : blockerCount(rows),
+		count: onItsWay || !threads ? null : blockerCount(rows),
 	};
 }

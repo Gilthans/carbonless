@@ -39,6 +39,7 @@ export async function readMergeFacts(
 	viewer: string,
 	signal?: AbortSignal,
 ): Promise<{ facts: MergeFacts; ids: MergeIds | null; read?: MergeRead }> {
+	const readAt = new Date().toISOString();
 	try {
 		const [repository, prefs] = await Promise.all([
 			fetchMergeRead(ref, { signal }),
@@ -49,7 +50,7 @@ export async function readMergeFacts(
 		return {
 			facts: {
 				...mergeFactsOf(repository, prefs),
-				readAt: new Date().toISOString(),
+				readAt,
 			},
 			ids: {
 				pr: typeof pr.id === "string" ? pr.id : "",
@@ -140,6 +141,7 @@ export class ReopenReads {
 	verdict(): Promise<VerdictFacts> {
 		this.#verdict ??= this.#track(async () => {
 			const signal = this.#stop.signal;
+			const readAt = new Date().toISOString();
 			const [viewer, read] = await Promise.all([
 				this.viewer,
 				fetchVerdict(this.ref, { signal }),
@@ -154,6 +156,7 @@ export class ReopenReads {
 				rule: rules && ruleOf(rules),
 				requires: rules && requiresOf(rules),
 				viewer,
+				readAt,
 				fetchedAt: new Date().toISOString(),
 			});
 		});

@@ -172,6 +172,7 @@ const facts = (since: VerdictSince | null): VerdictFacts => {
 		yourVerdict: yours,
 		head: PS2,
 		fetchedAt: "2026-01-05T12:00:00Z",
+		readAt: "2026-01-05T12:00:00Z",
 		since,
 	};
 };

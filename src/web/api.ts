@@ -929,7 +929,8 @@ export const verdictHeadKey = (client: QueryClient) =>
  * Whether the merge facts, read later, say something else than the verdict
  * facts of what a blocked merge's reason hangs on (once GitHub has worked
  * it out): the verdict facts are old, and so is the server's kept read of
- * them (CAR-573). By the server's times: its kept read may be an hour old
+ * them (CAR-573). By the times the server began
+ * them: its kept read may be an hour old
  * when the page gets it.
  */
 export function verdictOutdated(
@@ -941,7 +942,7 @@ export function verdictOutdated(
 		!!merge?.signal &&
 		!merge.computing &&
 		merge.signal !== verdict.signal &&
-		(merge.readAt ?? "") > verdict.fetchedAt
+		(merge.readAt ?? "") > verdict.readAt
 	);
 }
 

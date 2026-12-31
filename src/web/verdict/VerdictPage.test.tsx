@@ -138,6 +138,7 @@ const facts: VerdictFacts = {
 	],
 	head: HEAD,
 	fetchedAt: "2026-01-05T12:00:00Z",
+	readAt: "2026-01-05T12:00:00Z",
 };
 
 const counts = (total: number, reviewed: number, crossedOff: number) => ({
@@ -368,6 +369,7 @@ describe("Final Verdict tab", () => {
 				},
 				signal: now.signal,
 				fetchedAt: time(),
+				readAt: time(),
 				...now.facts,
 			});
 		return { now, merge, verdict };
@@ -494,7 +496,7 @@ describe("Final Verdict tab", () => {
 					JSON.stringify({
 						...(await (await verdict()).json()),
 						signal: "BLOCKED",
-						fetchedAt: facts.fetchedAt,
+						readAt: facts.readAt,
 					}),
 				),
 		});
@@ -599,6 +601,57 @@ describe("Final Verdict tab", () => {
 				.getAllByTestId("blocker")
 				.filter((r) => r.dataset.required).length,
 		).toBe(2);
+	});
+
+	it("threads that couldn't be read: named as what may block it, no spinner", async () => {
+		const { merge, verdict } = github({
+			signal: "BLOCKED",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				requires: {
+					conversations: true,
+					checks: [],
+					other: [],
+					unread: false,
+				},
+			},
+		});
+		renderApp({
+			"/api/merge": merge,
+			"/api/verdict": verdict,
+			"/api/threads": { status: 502, body: { error: "gh failed" } },
+		});
+		expect(
+			await screen.findByText("Maybe: unresolved threads"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Reading threads")).toBeNull();
+	});
+
+	it("a verdict whose rule reads ended after a fresher merge read is still the older one", async () => {
+		const { now, merge, verdict } = github({
+			signal: "BLOCKED running",
+			facts: { mergeStateStatus: "BLOCKED", checks: [running] },
+		});
+		const slow = await (await verdict()).json();
+		Object.assign(now, {
+			signal: "BLOCKED failing",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				checks: [{ ...running, status: "failing" }],
+			},
+		});
+		let served = false;
+		renderApp({
+			"/api/merge": merge,
+			"/api/verdict": async () => {
+				if (served) return verdict();
+				served = true;
+				return new Response(
+					JSON.stringify({ ...slow, fetchedAt: "2026-01-07T00:00:00Z" }),
+				);
+			},
+		});
+		expect(await screen.findByText("e2e failing")).toBeInTheDocument();
 	});
 
 	it("the list is busy, a spinner in its row, while threads are held", async () => {

@@ -318,6 +318,8 @@ export function mapVerdict(input: {
 	/** Whose reviews are "you" (the session's viewer). */
 	viewer: string;
 	asOf?: string;
+	/** When GitHub's own read (not the rules') began; default fetchedAt. */
+	readAt?: string;
 	fetchedAt: string;
 }): VerdictFacts {
 	const { read, viewer, asOf } = input;
@@ -378,6 +380,7 @@ export function mapVerdict(input: {
 		yourVerdict: latest.yours,
 		head: read.head,
 		fetchedAt: input.fetchedAt,
+		readAt: input.readAt ?? input.fetchedAt,
 		// Worked out when served (Session.verdict, sinceTarget), never kept.
 		since: null,
 	};

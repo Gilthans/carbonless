@@ -1548,10 +1548,17 @@ describe("the verdict, through the session and the fake gh", () => {
 			});
 			const signals = async (view: Record<string, unknown>) => {
 				scenario({}, { mergeable: "MERGEABLE", ...view });
-				const facts = await session.verdict(0);
-				const merge = await session.mergeFacts(true);
+				const asked = session.verdict(0);
+				const verdictAt = new Date().toISOString();
+				const facts = await asked;
+				const askedMerge = session.mergeFacts(true);
+				const mergeAt = new Date().toISOString();
+				const merge = await askedMerge;
 				expect(merge.signal).toBe(facts.signal);
-				expect(merge.readAt).toMatch(/Z$/);
+				// By when each began, not when the rules' reads ended.
+				expect(facts.readAt <= verdictAt).toBe(true);
+				expect(merge.readAt).toBeDefined();
+				expect((merge.readAt ?? "") <= mergeAt).toBe(true);
 				return facts.signal;
 			};
 			const running = await signals({
@@ -1562,6 +1569,50 @@ describe("the verdict, through the session and the fake gh", () => {
 			const draft = await signals({ statusCheckRollup: failed, isDraft: true });
 			expect(new Set([running, failing, draft]).size).toBe(3);
 			expect((await session.verdict(0)).isDraft).toBe(true);
+		});
+
+		it("while GitHub works out the merge state, the rules aren't read again, for a minute", async () => {
+			const rule = {
+				approvals: 1,
+				codeOwners: false,
+				strict: false,
+				classic: true,
+			};
+			const ruleReads = () =>
+				(pr.ghLog().match(/rules\/branches/g) ?? []).length;
+			const at = (state: string, more: Partial<Scenario> = {}) =>
+				scenario(more, { mergeStateStatus: state }, [], { rule });
+			at("UNKNOWN");
+			const first = await session.verdict(0);
+			const before = ruleReads();
+			expect(await session.verdict(0)).toMatchObject({ rule: first.rule });
+			// The read that settles too.
+			at("BLOCKED");
+			expect(await session.verdict(0)).toMatchObject({
+				mergeStateStatus: "BLOCKED",
+				rule: { approvals: 1 },
+			});
+			expect(ruleReads()).toBe(before);
+			// Settled: read again from then on.
+			at("UNKNOWN");
+			await session.verdict(0);
+			expect(ruleReads()).toBe(before + 1);
+			// After a minute, and after a Refresh.
+			const now = Date.now();
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+			await session.verdict(0).finally(() => clock.mockRestore());
+			expect(ruleReads()).toBe(before + 2);
+			await session.refresh();
+			await session.verdict(0);
+			expect(ruleReads()).toBe(before + 3);
+			// Ones that failed aren't kept.
+			at("UNKNOWN", { ruleFail: { read: "rules", status: 500 } });
+			await session.refresh();
+			expect((await session.verdict(0)).requires?.unread).toBe(true);
+			const failed = ruleReads();
+			at("UNKNOWN");
+			expect((await session.verdict(0)).requires?.unread).toBe(false);
+			expect(ruleReads()).toBe(failed + 1);
 		});
 
 		it("a failed rule read (403, 404, 500, not JSON, on any of its reads) is no rule, never a failed verdict", async () => {

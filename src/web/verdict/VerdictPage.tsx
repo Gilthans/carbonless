@@ -290,8 +290,7 @@ function Blockers(props: {
 	threads: ReturnType<typeof useThreads>;
 }) {
 	const threads =
-		// Not read: none known, no longer on their way.
-		props.threads.view?.threads ?? (props.threads.error ? [] : undefined);
+		props.threads.view?.threads ?? (props.threads.error ? null : undefined);
 	const { rows, status, required, checking } = mergeView({
 		facts: props.facts,
 		overview: props.overview,

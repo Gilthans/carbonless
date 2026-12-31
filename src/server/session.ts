@@ -161,6 +161,7 @@ import {
 	type PrMeta,
 	type PrRef,
 	postMergeWrite,
+	type RuleReads,
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
@@ -374,12 +375,23 @@ interface MergeReadAnswer {
 	known: MergeKnown | null;
 }
 
+/** How long the base's rule reads serve again while GitHub's merge state is UNKNOWN. */
+const RULES_KEPT_MS = 60_000;
+
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
 	facts: Promise<VerdictFacts>;
 	/** When it started, and came in (ms); null while under way. */
 	started: number;
 	ended: number | null;
+	/** The base's rule reads it used, and when they began; null as of a cutoff. */
+	rules: {
+		base: string;
+		at: number;
+		reads: Promise<RuleReads | null>;
+	} | null;
+	/** GitHub was still working out the merge state, the rules read in full. */
+	undecided: boolean;
 }
 
 /** A read of the overview that is no longer kept (HTTP 410). */
@@ -3860,15 +3872,40 @@ export class Session {
 		) {
 			return last.facts;
 		}
+		const base = this.#meta.baseBranch;
+		// While GitHub works out whether it can merge, the facts are read
+		// again every few seconds: the rules, three calls, don't change then.
+		const kept =
+			last?.undecided &&
+			last.rules?.base === base &&
+			now - last.rules.at <= RULES_KEPT_MS
+				? last.rules
+				: null;
+		const rules = this.options.asOf
+			? // Present-only: not read as of a cutoff.
+				null
+			: (kept ?? {
+					base,
+					at: now,
+					// Any failure is no rule.
+					reads: fetchRuleReads(this.#ref(), base, {
+						signal: this.#stop.signal,
+					}).catch(() => null),
+				});
 		const read: VerdictReadState = {
 			started: now,
 			ended: null,
-			facts: this.#readVerdict(),
+			facts: this.#readVerdict(rules?.reads ?? null),
+			rules,
+			undecided: false,
 		};
 		this.#verdictRead = read;
 		read.facts.then(
-			() => {
+			(facts) => {
 				read.ended = Date.now();
+				read.undecided =
+					facts.mergeStateStatus === "UNKNOWN" &&
+					facts.requires?.unread === false;
 			},
 			() => {
 				if (this.#verdictRead === read) this.#verdictRead = null;
@@ -3877,20 +3914,18 @@ export class Session {
 		return read.facts;
 	}
 
-	async #readVerdict(): Promise<VerdictFacts> {
+	async #readVerdict(
+		ruleReads: Promise<RuleReads | null> | null,
+	): Promise<VerdictFacts> {
 		const { asOf, viewer } = this.options;
 		const ref = this.#ref();
 		const signal = this.#stop.signal;
+		const readAt = new Date().toISOString();
 		const [read, rules] = await Promise.all([
 			asOf
 				? fetchVerdictAsOf(ref, this.#meta.headOid, { signal })
 				: fetchVerdict(ref, { signal }),
-			// Present-only: not read as of a cutoff. Any failure is no rule.
-			asOf
-				? null
-				: fetchRuleReads(ref, this.#meta.baseBranch, { signal }).catch(
-						() => null,
-					),
+			ruleReads,
 		]);
 		return mapVerdict({
 			read,
@@ -3898,6 +3933,7 @@ export class Session {
 			requires: rules && requiresOf(rules),
 			viewer: viewer ?? this.viewer,
 			asOf,
+			readAt,
 			fetchedAt: new Date().toISOString(),
 		});
 	}

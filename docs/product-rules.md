@@ -1360,8 +1360,8 @@ head branch (`deleteRef`), each on one press of its button
   CLEAN or BLOCKED, so a draft is blocked by its own flag, from the same
   read. A code owner's open request is required only while GitHub wants a
   review. A ruleset's restricted updates hold for every PR, so they are
-  said as a fact ("Only some people can merge into <base>"); the rest is
-  a "Maybe". GitHub's review decision counts approvals (code owners', one
+  said as a fact beside any other reason ("Only some people can merge into
+  <base>"); the rest is a "Maybe", and so are threads that couldn't be read. GitHub's review decision counts approvals (code owners', one
   after the last push) and is null while a required reviewer is missing.
   When nothing explains GitHub's BLOCKED the list says so, or that crb
   couldn't read the rules when that read failed.
@@ -1369,8 +1369,9 @@ head branch (`deleteRef`), each on one press of its button
   A later merge read (on focus, every 5 minutes, after a resolve, while
   GitHub computes) that says another merge state, review decision, draft,
   head or number of checks in a state (`mergeSignal`) has the verdict facts
-  read again, once per merge read, by the server's times. Until they are
-  back, and while a resolve is on its way with nothing else explaining the
+  read again, once per merge read, going by when the server began each.
+  While GitHub's merge state is UNKNOWN those re-reads keep the base's rule
+  reads, for a minute. Until the facts are back, and while a resolve is on its way with nothing else explaining the
   block, it says "GitHub: checking…", always with a spinner; with nothing
   on its way, "GitHub: unknown". While the threads load, a row says so.
 - **Off where it can't be the reviewer's.** No writes as of a cutoff

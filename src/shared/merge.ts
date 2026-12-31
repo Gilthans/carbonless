@@ -95,7 +95,7 @@ export interface MergeFacts {
 	computing: boolean;
 	/**
 	 * What GitHub said at this read that a blocked merge's reason hangs on
-	 * (server merge.ts mergeSignal; an open PR's), and when the read ended
+	 * (server merge.ts mergeSignal; an open PR's), and when the read began
 	 * (the server's clock): the Final Verdict reads its facts again when
 	 * theirs are older and say another (CAR-573).
 	 */

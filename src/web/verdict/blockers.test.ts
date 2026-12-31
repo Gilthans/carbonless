@@ -59,6 +59,7 @@ const facts = (more: Partial<VerdictFacts> = {}): VerdictFacts => ({
 	reviews: [],
 	head: "h".repeat(40),
 	fetchedAt: "2026-01-01T00:00:00Z",
+	readAt: "2026-01-01T00:00:00Z",
 	...more,
 });
 
@@ -124,7 +125,7 @@ const AT_REST = { unmet: false, checking: false };
 /** The Final Verdict's view, as the page asks for it. */
 const viewOf = (
 	f: VerdictFacts,
-	threads: ReviewThread[] | undefined,
+	threads: ReviewThread[] | null | undefined,
 	more: Partial<{ checking: boolean; settling: boolean }> = {},
 ) =>
 	mergeView({
@@ -487,6 +488,44 @@ describe("blockers", () => {
 		expect(
 			row({ other: ["reviewers"] }, { reviewDecision: "APPROVED" })?.detail,
 		).toBeUndefined();
+	});
+
+	it("restricted updates are said beside any other reason too: never waiting, then suddenly blocked", () => {
+		const running = facts({
+			...requires({ other: ["code_scanning", "updates"] }),
+			checks: [check("e2e", "pending", true)],
+		});
+		const v = viewOf(running, []);
+		expect(tagged(v.rows)).toEqual([
+			"e2e running",
+			"Only some people can merge into main",
+		]);
+		// What else it may be is for when nothing else is said.
+		expect(v.rows[1]?.detail).toBeUndefined();
+		expect(v.status.text).toBe("GitHub: blocked");
+		// Threads still loading hold a guess back, not a fact.
+		const loading = viewOf(
+			facts(requires({ conversations: true, other: ["updates"] })),
+			undefined,
+		);
+		expect(tagged(loading.rows)).toEqual([
+			"Only some people can merge into main",
+		]);
+		// Only what GitHub blocks.
+		const clean = { ...running, mergeStateStatus: "CLEAN" } as const;
+		expect(tagged(viewOf(clean, []).rows)).toEqual(["e2e running"]);
+	});
+
+	it("threads that couldn't be read may be why, when they must be resolved or that isn't known", () => {
+		const detail = (conversations: boolean | null) => {
+			const v = viewOf(facts(requires({ conversations })), null);
+			// Some may be open: no count.
+			expect(v.count).toBeNull();
+			return v.rows.find((r) => r.id === "blocked")?.detail;
+		};
+		expect(detail(true)).toBe("Maybe: unresolved threads");
+		expect(detail(null)).toBe("Maybe: unresolved threads");
+		expect(detail(false)).toBeUndefined();
 	});
 
 	it("rules crb failed to read: crb's failure, not GitHub's silence", () => {
