@@ -55,7 +55,7 @@ import {
 import { isMermaidPath, MERMAID_MAX_BYTES } from "../shared/mermaidPath.js";
 import { PAGE_BUILD_HEADER, pageEntryOf } from "../shared/pageBuild.js";
 import { isSafePath } from "../shared/repoPath.js";
-import { emptyTriage, PATHS, type Path } from "../shared/triage.js";
+import { emptyTriage } from "../shared/triage.js";
 import {
 	type ClusterState,
 	COMMENTS_BATCH,
@@ -201,6 +201,7 @@ import {
 	type ReviewTriage,
 	TriageHeadError,
 	TriagePinnedError,
+	TriagePostError,
 	TriageRefusedError,
 } from "./triage/review.js";
 import { ignoredRequest } from "./update/idle.js";
@@ -834,6 +835,11 @@ export async function buildApp(
 			});
 		}
 		if (error instanceof TriageRefusedError) return send(400, error.message);
+		if (error instanceof TriagePostError) {
+			return reply
+				.status(error.code === "triage-in-doubt" ? 502 : 409)
+				.send({ error: error.message, code: error.code });
+		}
 		if (error instanceof TriagePinnedError) {
 			return reply
 				.status(409)
@@ -2207,10 +2213,11 @@ export async function buildApp(
 				const body = await parseTriageDecision(request.body);
 				return triageOf(request).decide(body);
 			});
-			review.post("/triage/path", async (request, reply) => {
-				const { head, path } = parseTriagePath(request.body);
-				await triageOf(request).recordPath(head, path);
-				return reply.status(204).send();
+			// The path they chose: its asks go to GitHub as one review, at once,
+			// and Prepare asks their agent (ReviewTriage.choose).
+			review.post("/triage/path", async (request) => {
+				const body = await parseTriagePath(request.body);
+				return triageOf(request).choose(body, options.home);
 			});
 			review.post("/refresh", (request) => sessionOf(request).refresh());
 			// The preset banner's Try again (CAR-334).
@@ -2828,18 +2835,6 @@ function parseGlossarySynonym(body: unknown): {
 	return { synonym: b.synonym, clientId: b.clientId as string };
 }
 
-/** POST triage/path's body: the `head` the reviewer saw and the `path` they chose. */
-function parseTriagePath(body: unknown): { head: string; path: Path } {
-	const b = (typeof body === "object" && body !== null ? body : {}) as Record<
-		string,
-		unknown
-	>;
-	const head = oidParam("head", b.head);
-	const path = PATHS.find((p) => p === b.path);
-	if (!path) throw new BadRequestError(`path must be ${PATHS.join(", ")}`);
-	return { head, path };
-}
-
 /** A join request id (a lowercase ULID); 400 otherwise. */
 function joinRequestParam(raw: string): string {
 	if (!isLowerUlid(raw)) {
@@ -3201,7 +3196,13 @@ async function parseRemoveBody(body: unknown) {
 	return checked.body;
 }
 
-/** POST triage/edit's and triage/suggestion's bodies, their schemas loaded as the chapters' are. */
+/** The bodies of POST triage/path, triage/edit and triage/suggestion, their schemas loaded as the chapters' are. */
+async function parseTriagePath(body: unknown) {
+	const { checkPathBody } = await import("./triage/bodies.js");
+	const checked = checkPathBody(body);
+	if (!checked.ok) throw new BadRequestError(checked.error);
+	return checked.body;
+}
 async function parseTriageEdit(body: unknown) {
 	const { checkEditBody } = await import("./triage/bodies.js");
 	const checked = checkEditBody(body);

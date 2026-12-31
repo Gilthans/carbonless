@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyTriage, type TriageRun, type TriageView } from "../shared/triage";
 import {
 	ApiError,
+	choosePath,
 	decideTriage,
 	editTriage,
 	landingQuery,
@@ -271,5 +272,51 @@ describe("editTriage and decideTriage", () => {
 			rev: written(1).rev,
 			landing: "files",
 		});
+	});
+});
+
+describe("choosePath", () => {
+	const input = {
+		head: HEAD,
+		path: "send-back",
+		asks: [{ id: "a", text: "Split it" }],
+		clientId: "tri.a",
+	} as const;
+	const body = { ...input, asks: [...input.asks] };
+
+	it("posts the asks and keeps the triage answered with them", async () => {
+		const view: TriageView = { ...NEW, rev: "2".repeat(40), landing: "files" };
+		const fetch = vi.fn(async () => Response.json({ view, review: {} }));
+		vi.stubGlobal("fetch", fetch);
+		const client = newQueryClient();
+		client.setQueryData(landingQuery.queryKey, "overview");
+		expect(await choosePath(client, body)).toEqual({ view, review: {} });
+		expect(fetch).toHaveBeenCalledTimes(1);
+		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("/api/triage/path");
+		expect(JSON.parse(String(init.body))).toEqual(body);
+		expect(client.getQueryData(triageQuery.queryKey)).toEqual(view);
+		expect(client.getQueryData(landingQuery.queryKey)).toBeUndefined();
+	});
+
+	it("a refused one rejects with its code, keeps what was read, and marks it to be read again", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				Response.json(
+					{ error: "Not yet", code: "triage-posting" },
+					{ status: 409 },
+				),
+			),
+		);
+		const client = newQueryClient();
+		client.setQueryData(triageQuery.queryKey, NEW);
+		const error = await choosePath(client, body).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ApiError);
+		expect((error as ApiError).body).toMatchObject({ code: "triage-posting" });
+		expect(client.getQueryData(triageQuery.queryKey)).toEqual(NEW);
+		expect(client.getQueryState(triageQuery.queryKey)?.isInvalidated).toBe(
+			true,
+		);
 	});
 });

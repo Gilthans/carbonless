@@ -69,6 +69,16 @@ describe("triage routes", () => {
 	};
 	const choose = (path: string, head = pr.head(), of = id) =>
 		call("POST", "/triage/path", { head, path }, of);
+	/** Send Back with one ask of the reviewer's, added first. */
+	const sendBack = async (text = "Please split it") => {
+		const ask = (await added(text)).json().asks.at(-1);
+		return call("POST", "/triage/path", {
+			head: pr.head(),
+			path: "send-back",
+			asks: [{ id: ask.id, text }],
+			clientId: `tri.${ask.id}`,
+		});
+	};
 	/** The page's own ask, added. */
 	const added = (value: string, of = id, head = pr.head()) =>
 		call(
@@ -125,44 +135,108 @@ describe("triage routes", () => {
 
 	it("POST quick, then GET lands on files", async () => {
 		const res = await choose("quick");
-		expect(res.statusCode, res.body).toBe(204);
-		expect(res.body).toBe("");
-		expect(await triage()).toEqual({
+		expect(res.statusCode, res.body).toBe(200);
+		const view = {
 			...NEW,
 			rev: expect.stringMatching(/^[0-9a-f]{40}$/),
 			landing: "files",
 			path: { path: "quick", head: pr.head(), at: expect.any(String) },
+		};
+		expect(res.json()).toEqual({ view });
+		expect(await triage()).toEqual(view);
+	});
+
+	it("POST send-back posts its asks and answers with the review and the triage", async () => {
+		const res = await sendBack();
+		expect(res.statusCode, res.body).toBe(200);
+		const url = expect.stringContaining("#pullrequestreview-");
+		expect(res.json()).toEqual({ review: { url }, view: await triage() });
+		expect(await triage()).toMatchObject({
+			landing: "overview",
+			path: { path: "send-back", post: { state: "posted", url } },
 		});
 	});
 
+	it("POST prepare says the agent has the question", async () => {
+		const res = await choose("prepare");
+		expect(res.statusCode, res.body).toBe(200);
+		expect(res.json()).toMatchObject({
+			asked: true,
+			view: { landing: "files", path: { path: "prepare" } },
+		});
+		expect((await call("GET", "/agent/threads")).body).toContain(
+			"prepare_guide",
+		);
+	});
+
+	it("POST send-back that GitHub refuses, or whose end nobody knows, says which", async () => {
+		const failing = (over: object) =>
+			pr.scenario({
+				prs: {
+					12: { view: prView({ headRefOid: pr.head(), baseRefName: "main" }) },
+				},
+				...over,
+			});
+		failing({ failNext: { op: "verdict", status: 422, message: "Nope" } });
+		const refused = await sendBack("One");
+		expect(refused.statusCode, refused.body).toBe(400);
+		expect(refused.json()).toMatchObject({ code: "invalid" });
+		expect((await triage()).path.post).toMatchObject({ state: "failed" });
+		failing({
+			failNext: { op: "verdict", status: 502 },
+			unavailable: { match: "reviews --paginate", times: "always" },
+		});
+		// GitHub can't say whether the first is there after all: nothing is sent.
+		const waiting = await sendBack("One");
+		expect(waiting.statusCode, waiting.body).toBe(409);
+		expect(waiting.json()).toMatchObject({ code: "triage-posting" });
+		// Another one goes, and nobody knows whether it got there.
+		const doubt = await sendBack("Two");
+		expect([doubt.statusCode, doubt.json().code]).toEqual([
+			502,
+			"triage-in-doubt",
+		]);
+		expect((await triage()).path.post).toEqual({ state: "posting" });
+	});
+
 	it("the last path chosen wins", async () => {
-		expect((await choose("quick")).statusCode).toBe(204);
-		expect((await choose("send-back")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
+		expect((await sendBack()).statusCode).toBe(200);
 		expect(await triage()).toMatchObject({
 			landing: "overview",
 			path: { path: "send-back" },
 		});
 	});
 
-	it("choosing the path already chosen on this head is 204 and writes nothing", async () => {
-		expect((await choose("quick")).statusCode).toBe(204);
+	it("choosing the path already chosen on this head writes nothing", async () => {
+		expect((await choose("quick")).statusCode).toBe(200);
 		const first = await triage();
 		const again = await choose("quick");
-		expect(again.statusCode, again.body).toBe(204);
+		expect(again.statusCode, again.body).toBe(200);
 		// The path's `at` is its event's stamp: a new commit would move it.
 		expect(await triage()).toEqual(first);
 		// Another path is a new choice, and the same path again after it too.
-		expect((await choose("send-back")).statusCode).toBe(204);
+		expect((await choose("prepare")).statusCode).toBe(200);
 		const second = (await triage()).path;
-		expect(second.path).toBe("send-back");
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect(second.path).toBe("prepare");
+		expect((await choose("quick")).statusCode).toBe(200);
 		expect((await triage()).path.path).toBe("quick");
 		expect((await triage()).path.at).not.toBe(first.path.at);
 	});
 
-	it("POST refuses a short head and an unknown path", async () => {
+	it("POST refuses a short head, an unknown path and asks that can't post", async () => {
 		const head = pr.head();
+		const asks = [{ id: itemId(1), text: "Split it" }];
+		const clientId = `tri.${itemId(2)}`;
 		for (const body of [
+			{ head, path: "send-back" },
+			{ head, path: "send-back", asks: [], clientId },
+			{ head, path: "send-back", asks },
+			{ head, path: "send-back", asks, clientId: itemId(2) },
+			{ head, path: "send-back", asks, clientId: `tri.${itemId(2)} -->` },
+			{ head, path: "send-back", asks, clientId, lines: [] },
+			{ head, path: "send-back", asks: [{ ...asks[0], why: "x" }], clientId },
+			{ head, path: "quick", asks, clientId },
 			{ head: head.slice(0, 8), path: "quick" },
 			{ head: head.toUpperCase().replace(/^./, "A"), path: "quick" },
 			{ head: 7, path: "quick" },
@@ -227,7 +301,7 @@ describe("triage routes", () => {
 	});
 
 	it("as someone else: lands on details whatever you chose, and POST is 409", async () => {
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
 		const other = await reads({ pr: pr.arg, viewer: "someone-else" });
 		expect(await triage(other)).toEqual(NONE);
 		const res = await choose("quick", pr.head(), other);
@@ -244,7 +318,7 @@ describe("triage routes", () => {
 			changes: [{ key, state: "reviewed" }],
 		});
 		expect(marked.statusCode, marked.body).toBe(200);
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
 		await registry.reset();
 		expect(await reads({ pr: pr.arg, review: id })).toBe(id);
 		expect(await triage()).toEqual(NONE);
@@ -254,7 +328,7 @@ describe("triage routes", () => {
 	});
 
 	it("a reopening review answers its triage without its open", async () => {
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
 		// As a restart does: the next request reopens the review, and its PR
 		// read is held, so the open waits.
 		await registry.reset();
@@ -289,7 +363,7 @@ describe("triage routes", () => {
 			return res.json();
 		};
 		expect(await landing()).toEqual({ landing: "overview" });
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
 		expect(await landing()).toEqual({ landing: "files" });
 		// None here: Details, as the triage says.
 		const other = await reads({ pr: pr.arg, viewer: "someone-else" });
@@ -298,7 +372,7 @@ describe("triage routes", () => {
 
 	it("a reopening review with an analysis: its landing answers at once, the analysis waits for the open (only the head tells whether it is older)", async () => {
 		expect((await analyze()).stored).toBe(true);
-		expect((await choose("quick")).statusCode).toBe(204);
+		expect((await choose("quick")).statusCode).toBe(200);
 		await registry.reset();
 		const next = pr.moveHead({ "new.txt": "newer\n" });
 		pr.scenario({

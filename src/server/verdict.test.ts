@@ -768,6 +768,9 @@ describe("findLanded", () => {
 				Number.POSITIVE_INFINITY,
 			),
 		).toBe(mine);
+		// Dismissed since: still the one that was sent.
+		const gone = { ...mine, state: "DISMISSED" };
+		expect(findLanded([gone], req, "octo-cat", at)).toBe(gone);
 		// Time doesn't count where the marker says.
 		expect(findLanded([mine], req, "octo-cat", at + 60_000)).toBe(mine);
 	});

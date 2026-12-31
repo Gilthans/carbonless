@@ -273,6 +273,35 @@ export type EditInput = { head: string; analysis: string | null } & (
 	| { target: { kind: "ask" }; field?: "text"; added: true; value: string }
 );
 
+/**
+ * The path the reviewer chose (`POST triage/path`), on `head`, the review's
+ * head they saw. `asks`: what the page shows at the press, which is what
+ * posts (`send-back` needs one, `quick` takes none). With asks, `clientId`
+ * is `tri.<lowercase ULID>`, a new one for each press: a resend under the
+ * same one never posts twice, nor asks the agent twice.
+ */
+export interface PathInput {
+	head: string;
+	path: Path;
+	asks?: { id: string; text: string }[];
+	clientId?: string;
+}
+
+/** What came of it: always with the triage as it is then. */
+export interface PathAnswer {
+	view: TriageView;
+	/** The review the asks are on GitHub as. */
+	review?: { url?: string };
+	/** Posted, but GitHub refused a hand-off write: its message. */
+	handoffFailed?: string;
+	/** Prepare's Comment posted, but the reviewer's own verdict before it stands, or may: why. */
+	stillStands?: string;
+	/** `prepare`: the agent has the question, or gets it once there is one. */
+	asked?: true;
+	/** `prepare`: the question couldn't be stored, so nobody will answer it: why. */
+	askFailed?: string;
+}
+
 /** What the reviewer decides on a suggestion (`POST triage/suggestion`). */
 export interface DecideInput {
 	head: string;

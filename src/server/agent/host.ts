@@ -1123,24 +1123,33 @@ export class AgentHost {
 	 * reviewer's words sent for them (CAR-604: an automatic triage, a
 	 * preparation), opening it when there is none. `triage` records the
 	 * request it is, `by` the reviewer or their setting. Answers where the
-	 * question is.
+	 * question is. With `clientId`, a question already stored under it isn't
+	 * asked again: the answer names the conversation's latest question.
 	 */
 	async askReview(
 		text: string,
 		opts: {
 			chaptersAsk?: ChaptersAsk;
 			triage?: TriageAsk & { by: "human" | "auto" };
+			clientId?: string;
 		} = {},
 	): Promise<{ thread: string; message: string }> {
-		await this.#startAsked(opts.chaptersAsk);
-		const ask = {
-			by: "human" as const,
-			text,
-			clientId: `crb.${ulid().toLowerCase()}`,
-		};
-		const there = (await this.store.read()).find(
+		const clientId = opts.clientId ?? `crb.${ulid().toLowerCase()}`;
+		const talk = (await this.store.read()).find(
 			(t) => t.anchor.subject === "review",
-		)?.id;
+		);
+		const there = talk?.id;
+		const last = talk && lastAsk(talk);
+		if (
+			there &&
+			last &&
+			((await this.store.openedWith(clientId)) === there ||
+				(await this.store.messagedWith(there, clientId)))
+		) {
+			return { thread: there, message: last };
+		}
+		await this.#startAsked(opts.chaptersAsk);
+		const ask = { by: "human" as const, text, clientId };
 		const t = there
 			? await this.store.message(there, ask)
 			: await this.store

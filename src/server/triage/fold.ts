@@ -79,6 +79,8 @@ export interface HandEdit {
 export interface TriageFold {
 	/** The latest path chosen, also when its post failed (its error shows). */
 	path: TriageView["path"];
+	/** What that path posted, or was to; null where it posts nothing. */
+	latestPost: StoredPost | null;
 	landing: Landing;
 	/** The latest analysis for `head`, else the latest of another head, with the reviewer's edits. */
 	shown(
@@ -630,6 +632,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 
 	return {
 		path,
+		latestPost: latestPost ?? null,
 		landing,
 		shown,
 		request(head) {
@@ -685,7 +688,8 @@ function handEditsOf(log: Log): HandEdit[] {
  * The triage of a review that writes, from its ref alone: the same
  * whatever the review's head is, while nothing was analyzed, asked for or
  * sent back. Null once something was: only the head says whether that
- * analysis is of an older push.
+ * analysis is of an older push. Null too while a post is in doubt: only
+ * the review, once open, can look for it on GitHub.
  */
 export function headlessView(
 	rev: string,
@@ -696,7 +700,9 @@ export function headlessView(
 	if (
 		analyses.size > 0 ||
 		events.some((e) => e.type === "triage-requested") ||
-		[...posts.values()].some((p) => p.path === "send-back")
+		[...posts.values()].some(
+			(p) => p.path === "send-back" || p.state === "posting",
+		)
 	) {
 		return null;
 	}

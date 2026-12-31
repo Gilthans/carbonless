@@ -13,6 +13,8 @@ import {
 	type Landing,
 	landingAfter,
 	type Path,
+	type PathAnswer,
+	type PathInput,
 	type TriageView,
 } from "../shared/triage";
 import {
@@ -1569,7 +1571,7 @@ export const landingQuery = queryOptions({
 });
 
 /**
- * Records the path the reviewer chose on `head`, the review's head they saw
+ * Records a path that posts nothing, chosen on `head`, the review's head they saw
  * (SessionInfo.snapshotHead; 409 on any other), and keeps it (patchTriage),
  * so a later landing follows it without asking.
  */
@@ -1593,6 +1595,30 @@ export function recordPath(
 		}
 	});
 }
+
+/**
+ * A path as the reviewer pressed it (PathInput): its asks posted to GitHub,
+ * and with `prepare` the agent asked. Keeps the triage answered with it.
+ * A refused one leaves what was read, then reads it again where asks were
+ * sent: the path holds what became of its post.
+ */
+export const choosePath = (
+	client: QueryClient,
+	body: PathInput,
+): Promise<PathAnswer> =>
+	inTriageTurn(client, async () => {
+		try {
+			const answer = await post<PathAnswer>("/api/triage/path", body);
+			await keepTriage(client, answer.view);
+			return answer;
+		} catch (error) {
+			if (body.asks?.length) {
+				const { queryKey } = triageQuery;
+				void client.invalidateQueries({ queryKey, exact: true });
+			}
+			throw error;
+		}
+	});
 
 /** Each client's last triage write, settled or not. */
 const triageWrites = new WeakMap<QueryClient, Promise<unknown>>();
@@ -1630,17 +1656,25 @@ async function cutTriageRead(client: QueryClient): Promise<boolean> {
 const writeTriage = (client: QueryClient, path: string, body: unknown) =>
 	inTriageTurn(client, async () => {
 		const view = await post<TriageView>(path, body);
-		const cut = await cutTriageRead(client);
-		const { queryKey } = triageQuery;
-		client.setQueryData(queryKey, view);
-		client.removeQueries({ queryKey: landingQuery.queryKey, exact: true });
-		void rereadPreset(client);
-		// The read cut short was after something newer (the agent's, say).
-		if (cut) {
-			void client.refetchQueries({ queryKey, exact: true, type: "active" });
-		}
+		await keepTriage(client, view);
 		return view;
 	});
+
+/** Keeps the triage a write answered. */
+async function keepTriage(
+	client: QueryClient,
+	view: TriageView,
+): Promise<void> {
+	const cut = await cutTriageRead(client);
+	const { queryKey } = triageQuery;
+	client.setQueryData(queryKey, view);
+	client.removeQueries({ queryKey: landingQuery.queryKey, exact: true });
+	void rereadPreset(client);
+	// The read cut short was after something newer (the agent's, say).
+	if (cut) {
+		void client.refetchQueries({ queryKey, exact: true, type: "active" });
+	}
+}
 
 /** Saves an edit of the reviewer's to the triage; `head` as recordPath's. */
 export const editTriage = (client: QueryClient, body: EditInput) =>

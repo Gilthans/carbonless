@@ -69,6 +69,16 @@ const make = (pinned: string | null = null, on = store) =>
 		run: (message) => run(message),
 		question: async (message) => (await run(message)).thread,
 		size: () => SIZE,
+		// What posts and asks is post.test.ts's.
+		poster: {
+			check: () => {},
+			over: () => false,
+			next: async () => undefined,
+			send: () => Promise.reject(new Error("nothing posts here")),
+			find: async () => null,
+			landed: () => undefined,
+		},
+		prepare: () => Promise.reject(new Error("nothing is asked here")),
 	});
 
 beforeEach(() => {

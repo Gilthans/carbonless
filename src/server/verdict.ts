@@ -495,9 +495,9 @@ export const ATTEMPT_SLACK_MS = 2 * 60_000;
 /**
  * The review in `reviews` that is `req` landed already: the viewer's,
  * in the event's state, not another client id's, and either carrying
- * `req`'s marker (a body was sent) or, with no body sent (nothing to
- * mark), empty, on `req`'s commit and submitted no earlier than `since` (ms). The oldest
- * such one; null if none.
+ * `req`'s marker (a body was sent; one dismissed since is it too) or, with
+ * no body sent (nothing to mark), empty, on `req`'s commit and submitted no
+ * earlier than `since` (ms). The oldest such one; null if none.
  */
 export function findLanded(
 	reviews: readonly RestReview[],
@@ -510,7 +510,8 @@ export function findLanded(
 	const matches = reviews.filter(
 		(r) =>
 			slugify(r.login) === slugify(viewer) &&
-			r.state === STATE_OF[req.event] &&
+			(r.state === STATE_OF[req.event] ||
+				(marked && r.state === "DISMISSED")) &&
 			!claimed.has(r.nodeId) &&
 			(marked
 				? parseMarker(r.body)?.id === req.clientId
@@ -640,7 +641,8 @@ export async function submitVerdict(
 		return settle(target, req, known.answer, known);
 	}
 	if (req.retry) {
-		const found = await lookFor(target, req);
+		const waits = target.inDoubt(req.clientId) ? LIST_WAITS_MS : [];
+		const { found } = await lookFor(target, req, waits);
 		if (found) {
 			target.setInDoubt(req.clientId, false);
 			return settle(target, req, answerOf(found));
@@ -684,6 +686,46 @@ export async function submitVerdict(
 	// It posted: no pending review stands in the way (any more).
 	target.setPendingReview(null);
 	return settle(target, req, answerOf(posted));
+}
+
+/**
+ * Looks for `req` on GitHub and never posts it (CAR-604: a triage's post in
+ * doubt, whoever sent it): null when it isn't there, listed again after
+ * each of LIST_WAITS_MS, as after any unknown outcome, or listed `once`.
+ * Found, the steps after a post are finished as a resend would, but the
+ * hand-off only while no later verdict of the viewer's stands on GitHub: it
+ * may be found long after, and must not undo what they decided since.
+ */
+export async function findVerdict(
+	target: VerdictTarget,
+	req: VerdictRequest,
+	{ once = false }: { once?: boolean } = {},
+): Promise<VerdictAnswer | null> {
+	writesOff(target);
+	const problem = verdictProblem(req);
+	if (problem) throw new WriteRefusedError(problem, "invalid");
+	const known = target.sent(req.clientId);
+	if (known) {
+		return known.settled
+			? known.answer
+			: settle(target, req, known.answer, known);
+	}
+	const { found, reviews } = await lookFor(
+		target,
+		req,
+		once ? [] : LIST_WAITS_MS,
+	);
+	target.setInDoubt(req.clientId, false);
+	if (!found) return null;
+	const { next: _, ...bare } = req;
+	const last = !reviews
+		.slice(reviews.indexOf(found) + 1)
+		.some(
+			(r) =>
+				slugify(r.login) === slugify(target.viewer) &&
+				(r.state === "APPROVED" || r.state === "CHANGES_REQUESTED"),
+		);
+	return settle(target, last ? req : bare, answerOf(found));
 }
 
 /**
@@ -748,33 +790,28 @@ async function settle(
 }
 
 /**
- * `req` among the PR's reviews on GitHub (REST: no GraphQL lag), or
- * undefined. After an attempt whose outcome is unknown (gh killed
- * mid-call, GitHub may still make it), listed again after each of
- * LIST_WAITS_MS, as replies and new threads are.
+ * `req` among the PR's reviews on GitHub (REST: no GraphQL lag, oldest
+ * first), with the list it was found in. Listed again after each of
+ * `waits`: LIST_WAITS_MS after an attempt whose outcome is unknown (gh
+ * killed mid-call, GitHub may still make it), as replies and new threads
+ * are.
  */
 async function lookFor(
 	target: VerdictTarget,
 	req: VerdictRequest,
-): Promise<RestReview | undefined> {
+	waits: readonly number[],
+): Promise<{ found: RestReview | null; reviews: RestReview[] }> {
 	const first = target.firstAttempt(req.clientId);
 	const since =
 		first === undefined
 			? Date.parse(req.attemptedAt) - ATTEMPT_SLACK_MS
 			: first - CLOCK_SLACK_MS;
-	const waits = target.inDoubt(req.clientId) ? LIST_WAITS_MS : [];
 	const claimed = target.claimedIds(req.clientId);
 	for (let i = 0; ; i++) {
-		const found = findLanded(
-			await fetchReviews(target.ref),
-			req,
-			target.viewer,
-			since,
-			claimed,
-		);
-		if (found) return found;
+		const reviews = await fetchReviews(target.ref);
+		const found = findLanded(reviews, req, target.viewer, since, claimed);
 		const wait = waits[i];
-		if (wait === undefined) return undefined;
+		if (found || wait === undefined) return { found, reviews };
 		await writeWaits.sleep(wait);
 	}
 }

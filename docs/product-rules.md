@@ -812,6 +812,20 @@ set becomes who the line shows (`src/server/attention/handoff.ts`). A
 reply or a new thread by a reviewer whose review is requested re-requests
 their own review once GitHub has dropped it (below), so commenting never
 loses them their turn.
+The Overview's two buttons that post (CAR-604) go through the same verdict
+(`src/server/triage/post.ts`): Send Back posts the asks on the page as one
+Request changes and hands the turn to the author; Prepare For Review posts
+them as a Comment (dismissing the reviewer's own standing verdict, as any
+Comment does), keeps the reviewer's turn and asks their agent. The body is
+the asks as a numbered list and nothing else (`src/shared/asksBody.ts`,
+which Preview shows too): never the agent's reason for one, nor an ask it
+only suggests back. An HTML comment in an ask is escaped, so no ask is
+hidden on GitHub. A press posts once: a double press, a resend, a second tab
+and the same asks again on the same head are answered with the review that
+is there. One whose answer was lost, by crb stopping too, is looked for on
+GitHub by its marker before anything else posts, and says "posting" until
+GitHub has said; "failed" only once it certainly isn't there. The agent
+never presses either.
 A review artifact goes to the PR's GitHub artifacts only once the reviewer
 turns its sync on (CAR-613; the owner, 2026-12-16: "Opt-in per artifact
 sounds good"; "The button can be a toggle (greyed out when sync disabled,

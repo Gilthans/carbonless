@@ -352,7 +352,7 @@ test("Quick Review lands on Files changed, and the review reopens there", async 
 		"page",
 	);
 	expect(path(page)).toBe(`${review(s.url)}/files`);
-	expect((await recorded).status()).toBe(204);
+	expect((await recorded).status()).toBe(200);
 	expect(sent).toEqual([{ head: p.repo.shas.at(-1), path: "quick" }]);
 	await page.goto(s.url);
 	await expect(page.locator("[data-file-index]").first()).toBeVisible();
@@ -372,7 +372,7 @@ test("reopening with an analysis: Files changed opens while the open waits, and 
 		r.url().includes("/triage/path"),
 	);
 	await quickReview(page).click();
-	expect((await recorded).status()).toBe(204);
+	expect((await recorded).status()).toBe(200);
 	await expect(page.locator("[data-file-index]").first()).toBeVisible();
 	await storeAnalysis(p, s.url, (await sharedCrb.start()).env);
 	// Away from the review, then every session closed, as a restart would: the

@@ -216,6 +216,7 @@ import {
 	OverviewRead,
 	startEarlyRead,
 } from "./overviewRead.js";
+import { readOverviewSettings } from "./overviewSettings.js";
 import { booksRepoDir } from "./paths.js";
 import type { HeadSpec } from "./pinnedHead.js";
 import {
@@ -289,16 +290,19 @@ import {
 	setResolved,
 	type ThreadNodes,
 	type ThreadWriteTarget,
+	writesOff,
 } from "./threadWrites.js";
 import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
+import type { AsksPoster } from "./triage/post.js";
 import { ReviewTriage } from "./triage/review.js";
 import type { RunFacts } from "./triage/runState.js";
 import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
 import { TriageStore } from "./triage/store.js";
 import {
+	findVerdict,
 	mapVerdict,
 	ruleOf,
 	sinceOf,
@@ -697,6 +701,8 @@ export class Session {
 	readonly #retiredPlacing = new Set<PlacingJob>();
 	/** The gh login's GitHub avatar, as read at open; "" when unknown. */
 	#viewerAvatarUrl = "";
+	/** The gh login as GitHub spells it, as read at open. */
+	#viewerLogin = "";
 	/** Converting the reviewer's old-format marks (#convertOldMarks): close waits for it. */
 	#conversion: Promise<void> = Promise.resolve();
 	/** Compacting the review's refs once its PR is over (#compact): close waits for it. */
@@ -778,6 +784,8 @@ export class Session {
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
 						size: () => prSize(this.#snapshot.files),
+						poster: this.#asksPoster(),
+						prepare: (clientId) => this.#askToPrepare(clientId),
 						changed: () => this.#presetChanged(),
 					})
 				: null;
@@ -962,6 +970,57 @@ export class Session {
 		return (
 			threads.find((t) => t.messages.some((m) => m.id === message)) ?? null
 		);
+	}
+
+	/** What a triage's asks post through: the reviewer's verdicts (triage/post.ts). */
+	#asksPoster(): AsksPoster {
+		return {
+			check: () => {
+				if (this.closed) throw new SessionClosedError("The session is closed");
+				writesOff({ writes: this.writes() });
+			},
+			over: () => this.#meta.state !== "OPEN",
+			next: async (turn) => {
+				if (turn === "kept") return [this.#viewerLogin];
+				// Kept from the page's read; the review hands them the turn anyway.
+				const author = await this.overview().then(
+					(o) => o.author,
+					() => "",
+				);
+				return author ? [author] : undefined;
+			},
+			send: (req, handoff) => this.submitVerdict(req, handoff),
+			find: (req, opts, handoff) =>
+				this.#mergeAffecting(
+					this.#threadExclusive(VERDICTS, async () =>
+						findVerdict(
+							{
+								// Its commit may be an older push's: nothing is posted on it.
+								...this.#verdictTarget(this.#snapshot.head),
+								...(handoff ? { handoff } : {}),
+							},
+							req,
+							opts,
+						),
+					),
+				),
+			landed: (clientId) => this.#verdicts.get(clientId)?.answer,
+		};
+	}
+
+	/**
+	 * Asks the reviewer's agent to prepare the review (CAR-604), as a
+	 * chapters ask does: on the head shown, its patch set started. With no
+	 * agent connected the question waits. The question's id.
+	 */
+	async #askToPrepare(clientId?: string): Promise<string> {
+		if (!this.#agent) throw new Error("This review has no agent");
+		const { prepPrompt } = await readOverviewSettings();
+		const { message } = await this.#agent.askReview(prepPrompt, {
+			chaptersAsk: { revision: this.#snapshot.revision },
+			...(clientId === undefined ? {} : { clientId: `prep.${clientId}` }),
+		});
+		return message;
 	}
 
 	/** That conversation, and who answers it (triage/runState.ts). */
@@ -1437,7 +1496,7 @@ export class Session {
 		ref: PrRef,
 		findReview: (path: string) => Promise<string | null>,
 		prefetch: ReturnType<typeof prefetchPr>,
-		viewerRead: Promise<{ slug: string; avatarUrl: string }>,
+		viewerRead: Promise<{ login: string; slug: string; avatarUrl: string }>,
 		progress: (message: string) => void,
 		options: SessionOptions,
 	): Promise<Session> {
@@ -1448,7 +1507,7 @@ export class Session {
 		// Independent reads: at once (each gh call is a few hundred ms).
 		let metaAt = 0;
 		// The slug and avatar from one read: the same account's, no second call.
-		const [{ slug: viewer, avatarUrl: viewerAvatarUrl }, prMeta] =
+		const [{ login, slug: viewer, avatarUrl: viewerAvatarUrl }, prMeta] =
 			await Promise.all([
 				viewerRead,
 				fetchPrMeta(ref).then((m) => {
@@ -1638,6 +1697,7 @@ export class Session {
 		);
 		if (options.reuseOpenHead && !asOf) session.#openHeadAt = metaAt;
 		session.#viewerAvatarUrl = viewerAvatarUrl;
+		session.#viewerLogin = login;
 		// The banner's facts: from the tags whenever the review holds any,
 		// whatever the marker, the PR's state or the config say now.
 		session.#presetMarker = presetOn && meta.preset ? meta.preset : null;

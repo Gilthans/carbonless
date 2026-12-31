@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { DecideInput, EditInput } from "../../shared/triage.js";
+import {
+	type DecideInput,
+	type EditInput,
+	PATHS,
+	type PathInput,
+} from "../../shared/triage.js";
 import {
 	EDIT_FIELD,
 	EDIT_TARGET,
@@ -32,6 +37,41 @@ const DECISION_BODY = z.strictObject({
 	value: z.union([EDIT_VALUE, YES]),
 });
 
+const PATH_BODY = z
+	.strictObject({
+		head: HEAD,
+		path: z.enum(PATHS, `path must be ${PATHS.join(", ")}`),
+		asks: z
+			.array(
+				z.strictObject({
+					id: z.string().max(100),
+					text: z.string().max(100_000),
+				}),
+			)
+			.max(1000)
+			.optional(),
+		clientId: z
+			.string()
+			.regex(
+				/^tri\.[0-9a-hjkmnp-tv-z]{26}$/,
+				"clientId must be tri. and a lowercase ULID",
+			)
+			.optional(),
+	})
+	.superRefine(({ path, asks = [], clientId }, ctx) => {
+		const refuse = (message: string) =>
+			ctx.addIssue({ code: "custom", message });
+		if (path === "quick" && asks.length > 0) refuse("quick posts no asks");
+		if (path === "send-back" && asks.length === 0) {
+			refuse("send-back needs at least one ask");
+		}
+		if (asks.length > 0 && clientId === undefined) {
+			refuse("asks need a clientId");
+		}
+	});
+
+export const checkPathBody = (body: unknown): Checked<PathInput> =>
+	checkWith(PATH_BODY, body);
 export const checkEditBody = (body: unknown): Checked<EditInput> =>
 	checkWith(EDIT_BODY, body);
 export const checkDecisionBody = (body: unknown): Checked<DecideInput> =>

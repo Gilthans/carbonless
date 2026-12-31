@@ -4849,6 +4849,20 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect((await host.status()).layoutRev).toBe("1");
 		});
 
+		it("a question stored under its clientId isn't asked again, opened with it or added", async () => {
+			const opened = await host.askReview("Prepare it", { clientId: "prep.1" });
+			const added = await host.askReview("And again", { clientId: "prep.2" });
+			runner.asked.mockClear();
+			for (const clientId of ["prep.1", "prep.2"]) {
+				expect(await host.askReview("Prepare it", { clientId })).toEqual({
+					thread: opened.thread,
+					message: added.message,
+				});
+			}
+			expect((await host.threads())[0]?.messages).toHaveLength(2);
+			expect(runner.asked).not.toHaveBeenCalled();
+		});
+
 		it("two at once share the one conversation", async () => {
 			const [a, b] = await Promise.all([
 				host.askReview("One"),

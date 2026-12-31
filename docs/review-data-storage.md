@@ -2125,16 +2125,19 @@ refs/crb/reviews/<review-id>/reviewers/<reviewer>/triage
   format above (empty tree, slug identities, compare-and-swap), written by
   `src/server/triage/store.ts`.
 - **Choosing again writes nothing.** A path already the latest one on the
-  same head adds no commit (the ref's history is permanent); another path
-  or another head does.
+  same head adds no commit (the ref's history is permanent), unless its post
+  failed; another path or another head does. The same asks that posted
+  already, pressed again after another path, write a `triage-path` with the
+  same `post`: the review is the one that is there.
 - **When there is none.** There is no ref before the first write. As of a
   cutoff, as `--viewer`, and in an earlier review (one a Reset replaced),
   there is no triage store: `GET /triage` answers that the review opens on
   Details, and a write is refused (409). While a review reopens,
   `GET /triage/landing` (the tab it opens on) always answers from the ref
   alone, without waiting for the open; `GET /triage` does only while nothing
-  was analyzed, asked for or sent back, and else waits for the open, as only
-  the review's head says whether an analysis is of an older push. Both wait
+  was analyzed, asked for or sent back and no post is in doubt, and else
+  waits for the open, as only the review's head says whether an analysis is
+  of an older push. Both wait
   for it where the open may still write a preset's triage (`presetMayApply`:
   an allowed repo, and no patch set yet or a preset being applied): what the
   ref says is about to change.
@@ -2311,6 +2314,17 @@ first of each id is kept.
 - **A post** is posted once a `triage-posted` holds its review, whatever
   failure is recorded beside it; failed when only a failure was recorded
   since its path; else in doubt.
+- **Settling a post in doubt** (`src/server/triage/post.ts`). A post is
+  written as its `triage-path`, the review on GitHub, then its
+  `triage-posted`. When crb stopped in between, or GitHub's answer was lost,
+  the next read of the triage starts a look for the review by the marker
+  with its `clientId`, listed up to three times, and never waits for it: the
+  `triage-posted` it writes moves the ref. One look at a time; after one
+  that settled nothing, the next waits 15 seconds, doubled up to 5 minutes.
+  A post this process didn't see end isn't `failed` before it is 90 seconds
+  old: the `gh` of a crb that stopped may still be sending it. A review
+  dismissed since is still that post. A press settles what is in doubt
+  before it posts, and is refused while GitHub can't say.
 - **The landing** is the latest `triage-path` whose post did not fail:
   `quick` and `prepare` open Files changed, `send-back` (or no path) opens
   the Overview. The head does not change it: after a Quick Review, a new

@@ -949,7 +949,7 @@ describe("headlessView", () => {
 		});
 	});
 
-	it("null once the review's head matters: an analysis, a request, a Send Back that posts", () => {
+	it("null once the review's head matters (an analysis, a request, a Send Back that posts), or a post is in doubt", () => {
 		const post = {
 			clientId: `tri.${itemId(8)}`,
 			asks: [{ id: itemId(9), text: "Mine" }],
@@ -963,5 +963,11 @@ describe("headlessView", () => {
 		]) {
 			expect(headlessView("rev", [own, event])).toBeNull();
 		}
+		const preparing = [own, pathEvent(2, "prepare", HEAD1, post)];
+		expect(headlessView("rev", preparing)).toBeNull();
+		const failed = { clientId: post.clientId, failed: "No" };
+		expect(
+			headlessView("rev", [...preparing, at(3, "triage-posted", failed)]),
+		).toMatchObject({ path: { post: { state: "failed" } } });
 	});
 });

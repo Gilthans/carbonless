@@ -14,6 +14,8 @@ import type {
 	EditInput,
 	Landing,
 	Path,
+	PathAnswer,
+	PathInput,
 	ShownAnalysis,
 	Source,
 	TriageRun,
@@ -21,6 +23,7 @@ import type {
 } from "../../shared/triage.js";
 import { analysisProblem } from "../../shared/triageLimits.js";
 import { stampAfter } from "../agent/store.js";
+import type { HandoffDeps } from "../attention/handoff.js";
 import { oneError } from "../oneError.js";
 import {
 	type CrbEvent,
@@ -41,8 +44,10 @@ import {
 	type EditContext,
 	editEvent,
 	mintAsk,
+	TriageRefusedError,
 } from "./edits.js";
 import { foldTriage, type HandEdit, type TriageFold } from "./fold.js";
+import { type AsksPoster, TriagePosts } from "./post.js";
 import { type RunFacts, runState } from "./runState.js";
 import {
 	type HeadCheck,
@@ -57,6 +62,7 @@ export {
 	type TriageCheck,
 } from "./check.js";
 export { TriageRefusedError } from "./edits.js";
+export { TriagePostError } from "./post.js";
 
 /** A write on another head than the review's. */
 export class TriageHeadError extends Error {
@@ -103,6 +109,13 @@ export interface TriageSource {
 	question: (message: string) => Promise<AgentThread | null>;
 	/** How much the head changes, as Files changed counts it. */
 	size: () => PrSize;
+	/** The reviewer's verdicts on GitHub, which a path's asks post as. */
+	poster: AsksPoster;
+	/**
+	 * Asks the agent to prepare the review, in the review conversation: the
+	 * question's id. One already stored under `clientId` isn't asked again.
+	 */
+	prepare: (clientId?: string) => Promise<string>;
 	/** The triage changed: an analysis, an edit, a decision or a path was stored here. */
 	changed?: () => void;
 }
@@ -124,29 +137,66 @@ export interface AgentTriage
 const MAX_READS = 3;
 
 export class ReviewTriage {
-	constructor(private readonly source: TriageSource) {}
+	readonly #posts: TriagePosts;
+	/** The presses under way, by client id: a resend while the first is out shares its answer. */
+	readonly #pressing = new Map<
+		string,
+		{ sent: string; answer: Promise<PathAnswer> }
+	>();
 
-	/** Once the triage's writes under way have ended (CAR-601). */
-	settled(): Promise<void> {
-		return this.source.store.settled();
+	constructor(private readonly source: TriageSource) {
+		const { store, slug, poster, changed } = source;
+		this.#posts = new TriagePosts({
+			store,
+			slug,
+			poster,
+			checkHead: (head) => this.#checkHead(head),
+			...(changed ? { changed } : {}),
+		});
 	}
 
-	/** The ref's tip, "" before the first write (`triageRev`). */
+	/**
+	 * Once the triage's writes under way have ended (CAR-601), what a press
+	 * posted recorded too.
+	 */
+	async settled(): Promise<void> {
+		while (this.#pressing.size > 0) {
+			await Promise.allSettled(
+				[...this.#pressing.values()].map((p) => p.answer),
+			);
+		}
+		await this.source.store.settled();
+	}
+
+	/**
+	 * The ref's tip, "" before the first write (`triageRev`). The page polls
+	 * it, so a post still in doubt is looked for again from here.
+	 */
 	revision(): Promise<string> {
+		this.#posts.due();
 		return this.source.store.revision();
 	}
 
 	/** The tab the review opens on, whatever its head is. */
 	async landing(): Promise<Landing> {
-		return foldTriage(await this.source.store.events()).landing;
+		return this.#noticed(foldTriage(await this.source.store.events())).landing;
 	}
 
-	/** The triage of the review's head. Never writes. */
+	/** Starts looking for the posts a read finds in doubt; never waits for it. */
+	#noticed(fold: TriageFold): TriageFold {
+		if (this.source.pinned === null) this.#posts.notice(fold);
+		return fold;
+	}
+
+	/**
+	 * The triage of the review's head. Never writes; what a post in doubt
+	 * became is written behind it, and moves the ref.
+	 */
 	async read(): Promise<TriageView> {
 		const { store, pinned } = this.source;
 		for (let reads = 1; ; reads++) {
 			const { tip, events } = await store.read();
-			const fold = foldTriage(events);
+			const fold = this.#noticed(foldTriage(events));
 			const at = this.#at();
 			const run = await this.#run(fold, at.head);
 			// The conversation was read after the ref: a turn over by then may
@@ -334,13 +384,89 @@ export class ReviewTriage {
 		);
 	}
 
-	/** Records the path the reviewer chose on `head`, the head they saw. */
+	/**
+	 * The path the reviewer chose, all of it: recorded, its asks posted as
+	 * one review (post.ts), and with `prepare` the agent asked. `handoff`:
+	 * Home's set, for the turn. Rejects when nothing was posted, or nobody
+	 * can say yet (TriagePostError); what fails after it posted is in the
+	 * answer.
+	 */
+	choose(input: PathInput, handoff?: HandoffDeps): Promise<PathAnswer> {
+		const { clientId } = input;
+		if (clientId === undefined) return this.#choose(input, handoff);
+		const sent = JSON.stringify([input.head, input.path, input.asks ?? []]);
+		const out = this.#pressing.get(clientId);
+		if (out?.sent === sent) return out.answer;
+		if (out) {
+			return Promise.reject(
+				new TriageRefusedError(
+					"Not sent: this press was sent before with something else",
+				),
+			);
+		}
+		const answer = this.#choose(input, handoff).finally(() =>
+			this.#pressing.delete(clientId),
+		);
+		this.#pressing.set(clientId, { sent, answer });
+		return answer;
+	}
+
+	async #choose(
+		{ head, path, asks = [], clientId }: PathInput,
+		handoff?: HandoffDeps,
+	): Promise<PathAnswer> {
+		if (path === "quick" || (path === "prepare" && asks.length === 0)) {
+			await this.recordPath(head, path);
+			const asked = path === "prepare" ? await this.#prepare(clientId) : {};
+			return { ...asked, view: await this.read() };
+		}
+		if (asks.length === 0) {
+			throw new TriageRefusedError("Not sent: Send Back needs an ask");
+		}
+		if (clientId === undefined) {
+			throw new TriageRefusedError("Not sent: a post needs its clientId");
+		}
+		const { url, ...rest } = await this.#posts.press(
+			{ head, path, asks, clientId },
+			handoff,
+		);
+		const asked = path === "prepare" ? await this.#prepare(clientId) : {};
+		return {
+			review: url === undefined ? {} : { url },
+			...rest,
+			...asked,
+			view: await this.read(),
+		};
+	}
+
+	/** Asks the agent; `asked` only once the question is there to be answered. */
+	async #prepare(
+		clientId?: string,
+	): Promise<Pick<PathAnswer, "asked" | "askFailed">> {
+		try {
+			const message = await this.source.prepare(clientId);
+			if (await this.source.question(message)) return { asked: true };
+			return { askFailed: "The question wasn't stored" };
+		} catch (error) {
+			console.warn(`crb: a preparation wasn't asked for: ${oneError(error)}`);
+			return { askFailed: "The question couldn't be stored" };
+		}
+	}
+
+	/** Records the path the reviewer chose on `head`, the head they saw; it posts nothing. */
 	recordPath(head: string, path: Path): Promise<void> {
 		return this.#write("crb: triage path", head, ({ events, slug }) => {
 			// Choosing again what is already chosen on this head changes nothing:
-			// no commit for it (the ref's history is permanent).
+			// no commit for it (the ref's history is permanent). A path whose post
+			// failed wasn't chosen after all.
 			const latest = foldTriage(events).path;
-			if (latest?.head === head && latest.path === path) return null;
+			if (
+				latest?.head === head &&
+				latest.path === path &&
+				latest.post?.state !== "failed"
+			) {
+				return null;
+			}
 			return newEvent("triage-path", slug, { head, path }, "human");
 		});
 	}
