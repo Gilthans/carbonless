@@ -1,9 +1,22 @@
 // @vitest-environment jsdom
 import { marked } from "marked";
 import { describe, expect, it } from "vitest";
-import { asksBody } from "./asksBody.js";
+import { asksBody, linksToFiles } from "./asksBody.js";
 
-const body = (...texts: string[]) => asksBody(texts.map((text) => ({ text })));
+const OID = "a".repeat(40);
+const AT = {
+	owner: "acme",
+	repo: "api",
+	number: 7,
+	commit: OID,
+	files: new Set(["src/a.ts"]),
+};
+const BLOB = `https://github.com/acme/api/blob/${OID}`;
+const body = (...texts: string[]) =>
+	asksBody(
+		texts.map((text) => ({ text })),
+		AT,
+	);
 
 describe("asksBody", () => {
 	it("is a numbered list, one ask too", () => {
@@ -14,13 +27,54 @@ describe("asksBody", () => {
 	});
 
 	it("a crb code address goes as GitHub's permanent link, as in every posted comment (CAR-267)", () => {
-		const oid = "a".repeat(40);
-		const blob = `https://github.com/acme/api/blob/${oid}/src/a.ts#L3-L4`;
-		expect(
-			body(`Test [a.ts:3](crb:code/acme/api/7/${oid}/src/a.ts:3-4), please`),
-		).toBe(`1. Test [a.ts:3](${blob}), please`);
+		const crb = `crb:code/acme/api/7/${OID}/src/a.ts:3-4`;
+		expect(body(`Test [a.ts:3](${crb}), please`)).toBe(
+			`1. Test [a.ts:3](${BLOB}/src/a.ts#L3-L4), please`,
+		);
+		// In code it is what the ask is about, as written.
+		expect(body(`Drop \`${crb}\``)).toBe(`1. Drop \`${crb}\``);
 		// Not an address: as written.
 		expect(body("See crb:code/x")).toBe("1. See crb:code/x");
+	});
+
+	it("a link to path:line goes as GitHub's permanent link on the head, as a suggested comment's; to a file the PR hasn't, as its words", () => {
+		expect(body("Test [the handler](src/a.ts:10), [it](src/a.ts:3-4)")).toBe(
+			`1. Test [the handler](${BLOB}/src/a.ts#L10), [it](${BLOB}/src/a.ts#L3-L4)`,
+		);
+		expect(body("Test [the handler](lib/b.ts:10)")).toBe(
+			"1. Test the handler (lib/b.ts:10)",
+		);
+		expect(asksBody([{ text: "Test [it](src/a.ts:10)" }], null)).toBe(
+			"1. Test it (src/a.ts:10)",
+		);
+		// Bare, or in code: as typed.
+		const typed = "See src/a.ts:10 and `[it](src/a.ts:10)`";
+		expect(body(typed)).toBe(`1. ${typed}`);
+	});
+
+	it("a link in what is escaped is one all the same, and one that becomes its words hides none of them", () => {
+		expect(body("<!-- [it](src/a.ts:1) -->")).toBe(
+			`1. \\<!-- [it](${BLOB}/src/a.ts#L1) -->`,
+		);
+		expect(body("[nit]: [it](src/a.ts:1)")).toBe(
+			`1. \\[nit]: [it](${BLOB}/src/a.ts#L1)`,
+		);
+		expect(body("[[nit]: rename](lib/b.ts:1)")).toBe(
+			"1. \\[nit]: rename (lib/b.ts:1)",
+		);
+		expect(body("[[nit]: rename](src/a.ts:1)")).toBe(
+			`1. [[nit]: rename](${BLOB}/src/a.ts#L1)`,
+		);
+		expect(body("[~~~ left](lib/b.ts:1)", "b")).toBe(
+			"1. \\~~~ left (lib/b.ts:1)\n2. b",
+		);
+	});
+
+	it("says whether the PR's files matter to it", () => {
+		const says = (text: string) => linksToFiles([{ text: "a" }, { text }]);
+		expect(says("Test [it](src/a.ts:10)")).toBe(true);
+		expect(says("Test [it](<src/(a) b.ts:10>)")).toBe(true);
+		expect(says("Test src/a.ts:10, [it](https://example.com/a)")).toBe(false);
 	});
 
 	it("escapes as every posted comment: a tag GitHub drops, not one it shows as text, a mention left", () => {

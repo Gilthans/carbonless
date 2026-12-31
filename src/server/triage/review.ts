@@ -18,6 +18,7 @@ import type {
 	PathAnswer,
 	PathInput,
 	Source,
+	TriageFiles,
 	TriageRun,
 	TriageView,
 } from "../../shared/triage.js";
@@ -200,6 +201,7 @@ export class ReviewTriage {
 			slug,
 			poster,
 			checkHead: (head) => this.#checkHead(head),
+			files: () => filesOf(this.source.at()),
 			...(changed ? { changed } : {}),
 		});
 	}
@@ -305,6 +307,13 @@ export class ReviewTriage {
 				sourceLinks: await this.#links(sources),
 			};
 		}
+	}
+
+	/** The files an ask's link may name, for the page to show it as it posts. */
+	async files(): Promise<TriageFiles> {
+		await this.source.follow();
+		const at = this.source.at();
+		return { head: at.head, files: filesOf(at) };
 	}
 
 	/** What is read of the PR for the sources shown that need it. */
@@ -698,6 +707,10 @@ export class ReviewTriage {
 		}
 	}
 }
+
+/** The files with lines at `at`'s head: a deleted one has none to link to. */
+const filesOf = ({ files }: TriageAt): string[] =>
+	files.flatMap((f) => (f.status === "deleted" ? [] : [f.path]));
 
 /** The sources the page has chips for: the evidence's, and those of what became of the asks sent back. */
 const sourcesOf = ({

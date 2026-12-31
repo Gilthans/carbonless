@@ -1,31 +1,61 @@
-import { forGithub } from "./codeRef.js";
+import { commentForGithub } from "./codeRefLinks.js";
 import { escapeTags } from "./markdownEscape.js";
+
+/** Where the asks post: the PR, the commit, and the files the PR has there (TriageFiles). */
+export interface AsksAt {
+	owner: string;
+	repo: string;
+	number: number;
+	commit: string;
+	files: ReadonlySet<string>;
+}
 
 /**
  * The one review the asks post as (CAR-604, "What posts"): a numbered list,
  * in the reviewer's words. What Preview renders and what goes to GitHub,
  * character for character (GitHub's copy also has crb's hidden marker).
+ * `at`: where their links to `path:line` lead; null: nowhere, so they are
+ * plain text.
  */
-export const asksBody = (asks: readonly { text: string }[]): string =>
-	asks.map(({ text }, i) => `${i + 1}. ${posted(text)}`).join("\n");
+export const asksBody = (
+	asks: readonly { text: string }[],
+	at: AsksAt | null,
+): string =>
+	asks.map(({ text }, i) => `${i + 1}. ${posted(text, at)}`).join("\n");
+
+/**
+ * Whether what asksBody makes of the asks depends on the PR's files: one may
+ * hold a link to `path:line`.
+ */
+export const linksToFiles = (asks: readonly { text: string }[]): boolean =>
+	asks.some(({ text }) => /\]\(.*:\d/.test(text));
 
 /**
  * An ask as every comment is posted (escapeTags), and beyond that with
  * nothing in it that GitHub would hide: the author must see every ask. What
- * is escaped here first is then text to escapeTags, not markup it skips. A
- * crb code address is GitHub's own link there (CAR-267).
+ * is escaped here first is then text to escapeTags, not markup it skips. Its
+ * code addresses and links to `path:line` are GitHub's own there, as a
+ * suggested comment's (CAR-267): read last, from the Markdown GitHub gets. A
+ * link that becomes its words may leave them at the start.
  */
-const posted = (text: string): string =>
-	escapeTags(showMarkup(showStart(forGithub(text))));
+const posted = (text: string, at: AsksAt | null): string =>
+	showStart(
+		commentForGithub(
+			escapeTags(showMarkup(showStart(text))),
+			at,
+			at?.files ?? new Set(),
+		),
+	);
 
 /** The lists and quotes an ask may start with: what follows starts a block too. */
 const NESTED = /^(?:(?:[-+*]|\d{1,9}[.)])\s+|>\s?)*/;
 /**
  * A block that hides its own line: a link's or a footnote's definition
- * (`[nit]: rename`), and a code fence, whose first line is never drawn
- * (one with backticks closes on its line when it is code: no fence).
+ * (`[nit]: rename`; its label holds no bracket of its own), and a code
+ * fence, whose first line is never drawn (one with backticks closes on its
+ * line when it is code: no fence).
  */
-const HIDES_ITSELF = /^(?:\[(?:[^\]\\]|\\.)+\]:|`{3,}[^`]*$|~{3})/;
+const HIDES_ITSELF = /^(?:\[(?:[^[\]\\]|\\.)+\]:|`{3,}[^`]*$|~{3})/;
 
 function showStart(text: string): string {
 	const at = NESTED.exec(text)?.[0].length ?? 0;

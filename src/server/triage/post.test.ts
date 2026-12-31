@@ -165,7 +165,7 @@ describe("a path's post, through the session and the fake gh", () => {
 		session.submitVerdict({
 			clientId: input.clientId ?? "",
 			event: input.path === "send-back" ? "REQUEST_CHANGES" : "COMMENT",
-			body: asksBody(input.asks ?? []),
+			body: asksBody(input.asks ?? [], null),
 			commit: input.head,
 			attemptedAt: new Date().toISOString(),
 			retry: false,
@@ -270,7 +270,6 @@ describe("a path's post, through the session and the fake gh", () => {
 				commit: { oid: pr.head() },
 			});
 			const body = stored()[0]?.body ?? "";
-			expect(body.startsWith(asksBody(asks))).toBe(true);
 			expect(body).toMatch(
 				/^1\. Return List\\<String>, @octo-author\n2\. <script>x<\/script> \\<!-- hidden\n\n<!-- crb:v1 id=tri\.\w{26} -->$/,
 			);
@@ -293,6 +292,37 @@ describe("a path's post, through the session and the fake gh", () => {
 				type: "triage-posted",
 				review: "PRR_12_0",
 			});
+		});
+
+		it("an ask's link to path:line posts as GitHub's permanent link on that head, as the page's Preview has it", async () => {
+			const head = pr.moveHead({ "new file.ts": "a\n", "a.txt": null });
+			scenario();
+			await session.close();
+			await open();
+			const asks = [
+				await ask("Test [the start](<new file.ts:1>)"),
+				await ask("Keep [this](a.txt:1), as `[this](a.txt:1)`"),
+			];
+			const there = await triage.files();
+			expect(there.head).toBe(head);
+			expect(there.files).toContain("new file.ts");
+			expect(there.files).not.toContain("a.txt");
+			await triage.choose(press("send-back", asks));
+			const body = stored()[0]?.body ?? "";
+			const { owner, repo, number } = session.prMeta();
+			const files = new Set(there.files);
+			expect(
+				body.startsWith(
+					asksBody(asks, { owner, repo, number, commit: head, files }),
+				),
+			).toBe(true);
+			expect(body).toContain(
+				`1. Test [the start](https://github.com/acme/widget/blob/${head}/new%20file.ts#L1)\n`,
+			);
+			expect(body).toContain("2. Keep this (a.txt:1), as `[this](a.txt:1)`");
+			// The ref keeps the reviewer's own words.
+			const posts = (await events()).filter((e) => e.type === "triage-path");
+			expect(posts.at(-1)).toMatchObject({ post: { asks } });
 		});
 
 		it("posts what the page showed, cleaned, over the text the ref has", async () => {
@@ -1251,7 +1281,8 @@ describe("a path's post, through the session and the fake gh", () => {
 					state: "CHANGES_REQUESTED",
 					submittedAt: "2026-01-03T00:00:00Z",
 					commit: { oid: input.head },
-					body: asksBody(input.asks ?? []) + markerFor(input.clientId ?? ""),
+					body:
+						asksBody(input.asks ?? [], null) + markerFor(input.clientId ?? ""),
 				},
 			]);
 			await restart();
@@ -1346,7 +1377,8 @@ describe("a path's post, through the session and the fake gh", () => {
 					state: "COMMENTED",
 					submittedAt: "2026-01-04T00:00:00Z",
 					commit: { oid: pr.head() },
-					body: asksBody(input.asks ?? []) + markerFor(input.clientId ?? ""),
+					body:
+						asksBody(input.asks ?? [], null) + markerFor(input.clientId ?? ""),
 				},
 			]);
 			await restart();
@@ -1479,7 +1511,7 @@ describe("a path's post, through the session and the fake gh", () => {
 						state: "COMMENTED",
 						submittedAt: new Date().toISOString(),
 						commit: { oid: pr.head() },
-						body: asksBody([a]) + markerFor(left.clientId ?? ""),
+						body: asksBody([a], null) + markerFor(left.clientId ?? ""),
 					},
 				]);
 				await restart();

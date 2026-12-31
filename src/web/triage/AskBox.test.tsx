@@ -22,7 +22,15 @@ import {
 import { asksBody } from "../../shared/asksBody";
 import type { ShownAsk, TriageView } from "../../shared/triage";
 import { fieldEditsFor } from "./fieldEdits";
-import { agent, HEAD, info, open, overview, withAgent } from "./testing";
+import {
+	type Answer,
+	agent,
+	HEAD,
+	info,
+	open,
+	overview,
+	withAgent,
+} from "./testing";
 import { undoOffer } from "./undoOffer";
 
 vi.mock("../overview/OverviewPage", () => ({
@@ -71,7 +79,11 @@ const ANALYSIS = shownAnalysis(HEAD, {
 });
 
 /** A server that keeps the asks: each edit answers the triage with it. */
-function serve(asks: ShownAsk[], more: Partial<TriageView> = {}) {
+function serve(
+	asks: ShownAsk[],
+	more: Partial<TriageView> = {},
+	answers: Record<string, () => Answer> = {},
+) {
 	const view = (now: ShownAsk[]) =>
 		triageView({ analysis: ANALYSIS, asks: now, ...more });
 	const state = { asks, next: 50, edits: 0 };
@@ -80,6 +92,7 @@ function serve(asks: ShownAsk[], more: Partial<TriageView> = {}) {
 	const opened = withAgent({
 		view: view(asks),
 		answers: {
+			...answers,
 			[EDIT]: () => {
 				const body = opened.posts.at(-1)?.body as Record<string, unknown> & {
 					target: { id: string };
@@ -386,11 +399,52 @@ describe("Ask the author", () => {
 		expect(preview.innerHTML).not.toMatch(/onerror|javascript:|<script/);
 		expect(within(preview).getByText("now").tagName).toBe("STRONG");
 		// Escaped once: no backslash of asksBody's own shows.
-		expect(asksBody([{ text: "<!-- x" }])).toContain("\\<!--");
+		expect(asksBody([{ text: "<!-- x" }], null)).toContain("\\<!--");
 		expect(preview.textContent).not.toContain("\\");
 		expect(screen.queryByRole("textbox", { name: /^Ask bob/ })).toBeNull();
 		await userEvent.click(button("Write"));
 		expect(composer()).toHaveValue("Typed only");
+	});
+
+	it("Preview shows a link to path:line as it posts: GitHub's on the head, or its words; loading and a failed read are neither", async () => {
+		const reads = [heldJson(), heldJson()];
+		let asked = 0;
+		const text = "Test [the handler](src/a.ts:10) and [it](gone.ts:2)";
+		serve(
+			[shownAsk(1, { text: byAgent(text) })],
+			{},
+			{
+				"/api/triage/files": () => reads[asked++]?.response as Answer,
+			},
+		);
+		await waitFor(() => expect(box()).toBeInTheDocument());
+		// Nothing to know before it is asked for.
+		expect(asked).toBe(0);
+		await userEvent.click(button("Preview"));
+		const preview = screen.getByTestId("asks-preview");
+		expect(preview).toHaveAttribute("aria-busy", "true");
+		expect(preview).toHaveTextContent("Loading the preview");
+		expect(preview).not.toHaveTextContent("handler");
+		reads[0]?.release({ error: "Try later" }, 409);
+		expect(await within(preview).findByRole("alert")).toHaveTextContent(
+			"Try later",
+		);
+		expect(preview).not.toHaveAttribute("aria-busy");
+		await userEvent.click(
+			within(preview).getByRole("button", { name: "Retry" }),
+		);
+		expect(preview).toHaveAttribute("aria-busy", "true");
+		reads[1]?.release({ head: HEAD, files: ["src/a.ts"] });
+		const link = await within(preview).findByRole("link", {
+			name: "the handler",
+		});
+		const { owner, repo } = info.pr;
+		expect(link).toHaveAttribute(
+			"href",
+			`https://github.com/${owner}/${repo}/blob/${HEAD}/src/a.ts#L10`,
+		);
+		expect(preview).toHaveTextContent("it (gone.ts:2)");
+		expect(within(preview).getAllByRole("link")).toHaveLength(1);
 	});
 
 	it("an ask open as Preview is pressed is saved, and shows there as typed", async () => {

@@ -95,7 +95,7 @@ export type Target =
 	| { kind: "summary" }
 	| { kind: "dimension" | "value" | "safety" | "ask"; id: string };
 
-/** A field the reviewer can edit (triageLimits.ts, TARGET_FIELDS: which target has which). */
+/** A field the reviewer can edit (triageLimits.ts, FIELDS: which target has which). */
 export type TargetField = "text" | "score" | "headline" | "details" | "title";
 
 /** What a suggestion is about: a field, or `presence`: to add back an item the reviewer removed. */
@@ -321,6 +321,15 @@ export interface PathInput {
 	path: Path;
 	asks?: { id: string; text: string }[];
 	clientId?: string;
+}
+
+/**
+ * The files the triage's head has among the PR's (`GET triage/files`): what
+ * an ask's link to `path:line` may name (asksBody). None deleted there.
+ */
+export interface TriageFiles {
+	head: string;
+	files: string[];
 }
 
 /** What came of it. */

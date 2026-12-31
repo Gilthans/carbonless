@@ -82,6 +82,7 @@ const make = (pinned: string | null = null, on = store) =>
 		poster: {
 			check: () => {},
 			over: () => false,
+			pr: () => ({ owner: "acme", repo: "widget", number: 12 }),
 			viewer: "dan",
 			login: () => "Dan",
 			send: () => Promise.reject(new Error("nothing posts here")),

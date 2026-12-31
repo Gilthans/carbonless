@@ -7,17 +7,17 @@ import {
 	useLayoutEffect,
 	useRef,
 } from "react";
-import { asksBody } from "../../shared/asksBody";
 import type { TriageView } from "../../shared/triage";
 import { overviewQuery, sessionQuery } from "../api";
 import { useAttention } from "../attention/attentionApi";
-import { CommentHtml, isPreviewKey, PreviewToggle } from "../CommentPreview";
+import { isPreviewKey, PreviewToggle } from "../CommentPreview";
 import { SkeletonBar } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { Avatar, ViewerAvatar } from "../threads/people";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { AddBack } from "./AddBack";
 import { AskBubble, NewAskBubble } from "./AskBubble";
+import { AsksPreview } from "./AsksPreview";
 import {
 	ASK_BOX,
 	addTyped,
@@ -29,6 +29,7 @@ import {
 import { CARD, SECTION_LABEL } from "./Dimensions";
 import { fieldKey, useFieldEdits } from "./fieldEdits";
 import { useFocusAfterRemoval } from "./removal";
+import { triageHead } from "./triageHead";
 import type { Triage } from "./useTriage";
 
 const TITLE = "Ask the author";
@@ -105,6 +106,7 @@ export function AskBox(props: {
 	const { view, triage } = props;
 	const { asks, analysis } = view;
 	const store = useFieldEdits();
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const author = useAuthor();
 	const root = useRef<HTMLElement>(null);
 	const write = useRef<HTMLDivElement>(null);
@@ -240,9 +242,7 @@ export function AskBox(props: {
 						<b className="font-semibold text-ink">you</b>
 						{author.you ? "commented" : "requested changes"} · now
 					</p>
-					<div data-testid="asks-preview" className="min-w-0 px-3 py-2.5">
-						<CommentHtml text={asksBody(toPost)} />
-					</div>
+					<AsksPreview asks={toPost} head={triageHead(view, session)} />
 				</section>
 			)}
 		</section>

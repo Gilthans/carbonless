@@ -303,7 +303,10 @@ test("Send Back posts what Preview shows, once, then Home, where the PR waits on
 	expect(postedReviews(p)).toEqual([
 		{
 			state: "CHANGES_REQUESTED",
-			body: asksBody(texts.map((text) => ({ text }))),
+			body: asksBody(
+				texts.map((text) => ({ text })),
+				null,
+			),
 		},
 	]);
 
@@ -467,7 +470,10 @@ test("Prepare posts the asks as a Comment and opens Files changed, the chapters 
 	expect(postedReviews(p)).toEqual([
 		{
 			state: "COMMENTED",
-			body: asksBody([DASHBOARD, ALERT, CUTOFF].map((text) => ({ text }))),
+			body: asksBody(
+				[DASHBOARD, ALERT, CUTOFF].map((text) => ({ text })),
+				null,
+			),
 		},
 	]);
 	const next = await callTool(agent.mcp, "next", { token: agent.token });

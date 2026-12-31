@@ -2239,6 +2239,8 @@ export async function buildApp(
 					).triage?.landing());
 				return { landing: landing ?? NO_TRIAGE.landing };
 			});
+			// What an ask's link may name, for its preview.
+			review.get("/triage/files", (request) => triageOf(request).files());
 			// The reviewer's edits and decisions: each answers the new triage.
 			review.post("/triage/edit", async (request) => {
 				const body = await parseTriageEdit(request.body);

@@ -16,7 +16,7 @@
  *   review the ref holds is there, whatever GitHub's list lacks.
  * - Only a press writes to GitHub. A look reads, and records what it found.
  */
-import { asksBody } from "../../shared/asksBody.js";
+import { type AsksAt, asksBody } from "../../shared/asksBody.js";
 import { cleanName } from "../../shared/text.js";
 import {
 	cleanValue,
@@ -26,7 +26,7 @@ import {
 import type { VerdictAnswer, VerdictRequest } from "../../shared/types.js";
 import type { HandoffDeps } from "../attention/handoff.js";
 import { WriteRefusedError } from "../errors.js";
-import { GH_TIMEOUT_MS, type RestReview } from "../gh.js";
+import { GH_TIMEOUT_MS, type PrRef, type RestReview } from "../gh.js";
 import { oneError } from "../oneError.js";
 import {
 	type CrbEvent,
@@ -68,6 +68,8 @@ export interface AsksPoster {
 	check(): void;
 	/** The PR is merged or closed. */
 	over(): boolean;
+	/** The PR it all posts on. */
+	pr(): PrRef;
 	/** The reviewer's slug: whose reviews are theirs. */
 	viewer: string;
 	/** Their login, as GitHub spells it. */
@@ -101,6 +103,8 @@ export interface PostsSource {
 	poster: AsksPoster;
 	/** Refuses (throws) a head that isn't the triage's, and a pinned review. */
 	checkHead: (head: string) => void;
+	/** The files the PR has at the triage's head (ReviewTriage.files). */
+	files: () => string[];
 	changed?: () => void;
 }
 
@@ -151,6 +155,9 @@ const attempts = new Map<string, "running" | number>();
 const MAX_TRIES = 3;
 const NEVER_LANDED = "It never reached GitHub";
 const IS_OVER = "The PR is merged or closed";
+
+/** A post about to go, with its text as GitHub gets it. */
+type Started = StoredPost & { body: string };
 
 type OnGitHub = { review: string; url?: string; unfinished?: true };
 
@@ -340,8 +347,8 @@ export class TriagePosts {
 					"pr-over",
 				);
 			}
-			const post = await this.#start(input, posts);
-			if (post) return this.#send(post, handoff);
+			const started = await this.#start(input, posts);
+			if (started) return this.#send(started, handoff);
 		}
 		throw new TriagePostError(
 			"Another crb is posting on this review. Try again in a minute.",
@@ -417,17 +424,19 @@ export class TriagePosts {
 	}
 
 	/**
-	 * Stores what is about to post. Null where the ref now holds a post that
+	 * Stores what is about to post, and answers it with its text on GitHub.
+	 * Null where the ref now holds a post that
 	 * is in doubt, or this review posted since the press read `had`: another
 	 * crb wrote.
 	 */
 	async #start(
 		input: PostInput,
 		had: TriageFold["posts"],
-	): Promise<StoredPost | null> {
+	): Promise<Started | null> {
 		const { head, path, clientId } = input;
+		const { checkHead, files, poster } = this.source;
 		const next = path === "send-back" ? "author" : "kept";
-		let post = null as StoredPost | null;
+		let post = null as Started | null;
 		const isNew = (p: StoredPost) => had.get(p.clientId)?.state !== "posted";
 		// Before the event is there: a read must never take it for one in doubt.
 		const before = attempts.get(clientId);
@@ -436,7 +445,7 @@ export class TriagePosts {
 		try {
 			await this.#append("crb: triage path", (events) => {
 				post = null;
-				this.source.checkHead(head);
+				checkHead(head);
 				const fold = foldTriage(events);
 				const taken = [...fold.posts.values()].some(
 					(p) =>
@@ -445,7 +454,19 @@ export class TriagePosts {
 				);
 				if (taken) return null;
 				const asks = asksOf(input.asks, fold);
-				post = { clientId, path, head, at, asks, next, state: "posting" };
+				// Of the head just checked, so what Preview showed of it.
+				const { owner, repo, number } = poster.pr();
+				const there: AsksAt = {
+					owner,
+					repo,
+					number,
+					commit: head,
+					files: new Set(files()),
+				};
+				post = {
+					...{ clientId, path, head, at, asks, next, state: "posting" },
+					body: asksBody(asks, there),
+				};
 				return newEvent(
 					"triage-path",
 					this.source.slug,
@@ -465,7 +486,7 @@ export class TriagePosts {
 		return post;
 	}
 
-	async #send(post: StoredPost, handoff?: HandoffDeps): Promise<Posted> {
+	async #send(post: Started, handoff?: HandoffDeps): Promise<Posted> {
 		const { store, poster } = this.source;
 		const { clientId } = post;
 		let sent = false;
@@ -490,7 +511,7 @@ export class TriagePosts {
 				}
 				sent = true;
 			};
-			const req = this.#request(post);
+			const req = { ...this.#request(post), body: post.body };
 			const answer = await poster.send(req, beforePost, handoff);
 			const posted = await this.#took(post, answer.review, leftOf(answer));
 			if (post.path !== "prepare") return posted;
@@ -570,13 +591,15 @@ export class TriagePosts {
 
 	/**
 	 * The verdict a post is: the asks as stored, nothing else. A review hands
-	 * the turn on by itself; a Comment asks for the reviewer again.
+	 * the turn on by itself; a Comment asks for the reviewer again. To look for
+	 * one, or finish it: found by its marker or its id, never by its text, so
+	 * its links lead nowhere here (#send has the text that posts).
 	 */
 	#request(post: StoredPost): VerdictRequest {
 		return {
 			clientId: post.clientId,
 			event: post.path === "send-back" ? "REQUEST_CHANGES" : "COMMENT",
-			body: asksBody(post.asks),
+			body: asksBody(post.asks, null),
 			commit: post.head,
 			attemptedAt: new Date(post.at).toISOString(),
 			retry: false,

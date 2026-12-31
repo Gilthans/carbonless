@@ -15,6 +15,7 @@ import {
 	type Path,
 	type PathAnswer,
 	type PathInput,
+	type TriageFiles,
 	type TriageView,
 } from "../shared/triage";
 import {
@@ -1554,6 +1555,18 @@ export const triageQuery = queryOptions({
 	queryFn: () => request<TriageView>("/api/triage"),
 	staleTime: Number.POSITIVE_INFINITY,
 });
+
+/**
+ * The files an ask's link to `path:line` may name at `head` (the triage's):
+ * what Preview needs to show the asks as they post. Asked again each time,
+ * with the last answer meanwhile: a retarget moves them and not the head.
+ */
+export const triageFilesQuery = (head: string) =>
+	queryOptions({
+		queryKey: ["triage-files", head],
+		queryFn: () => request<TriageFiles>("/api/triage/files"),
+		staleTime: 0,
+	});
 
 /**
  * Where the review lands while triageQuery holds no answer: the ref's word,
