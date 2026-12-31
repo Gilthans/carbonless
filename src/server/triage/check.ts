@@ -323,7 +323,7 @@ function changesNothing(
 	minted: ReadonlySet<string>,
 	fold: TriageFold,
 ): boolean {
-	if (fold.request(analysis.head)) return false;
+	if (fold.asked) return false;
 	const now = [...fold.analyses.values()].findLast(
 		(a) => a.head === analysis.head,
 	);

@@ -224,8 +224,9 @@ const all = (events: readonly CrbEvent[]) => {
 		analyses: [...f.analyses],
 		posts: [...f.posts],
 		minted: [...f.minted],
+		asked: f.asked,
 		at: HEADS.flatMap((h) =>
-			BASES.map((b) => [f.shown(h, b), f.request(h), f.handEdits(h, b)]),
+			BASES.map((b) => [f.shown(h, b), f.handEdits(h, b)]),
 		),
 	};
 };

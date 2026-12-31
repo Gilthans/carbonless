@@ -922,10 +922,13 @@ Files Changed"). The Overview is one tab away and shows the new push's
 analysis. A path whose post has no `triage-posted` yet is in doubt: it
 counts, and "Posting" shows until crb settles it ("Writing").
 
-**Run state.** It is read for the review's head, never stored. It starts
-from the latest `triage-requested` for that head, if any:
+**Run state.** It is read, never stored, by one rule for the Overview and
+Home. It starts from the newest `triage-requested`, of whatever head. While
+its question waits or an agent is on it, it shows after a push too: the agent
+reads the PR's head as it starts. Failed or finished without an analysis, it
+shows only while its head is still the head.
 
-- **Done:** a `triage-set` for the head after it.
+- **Done:** a `triage-set` after it, for its head or a later one.
 - **Waiting for your agent:** its question still waits in the
   conversation and no agent holds the review, or an invited one is away.
 - **Running:** the question waits and an agent holds the review.

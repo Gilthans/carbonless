@@ -25,7 +25,7 @@ class StubReview implements QueuedReview {
 	answerer: Answerer = "started";
 	asked: string[] = [];
 	left = 0;
-	ask = async (by: string) => {
+	ask: QueuedReview["ask"] = async (by) => {
 		this.asked.push(by);
 		return this.answerer;
 	};
@@ -138,15 +138,14 @@ describe("TriageQueue", () => {
 		await vi.waitFor(() => expect(existsSync(file)).toBe(false));
 
 		// This process's own pid, by a server that is gone: nobody touches it.
+		const next = make({ staleMs: 50 });
 		writeFileSync(
 			file,
 			JSON.stringify({ pid: process.pid, port: 1, token: "x" }),
 		);
-		const old = new Date(Date.now() - 60 * 60_000);
-		utimesSync(file, old, old);
-		q.add(pr(2), alone);
+		next.add(pr(2), alone);
 		await askedOf(2);
-		expect(JSON.parse(readFileSync(file, "utf8")).port).toBe(4800);
+		expect(JSON.parse(readFileSync(file, "utf8")).port).toBe(4801);
 	});
 
 	it("a run under way keeps its claim fresh", async () => {
@@ -159,6 +158,32 @@ describe("TriageQueue", () => {
 		await vi.waitFor(() =>
 			expect(statTime(file)).toBeGreaterThan(old.getTime() + 60_000),
 		);
+	});
+
+	it("one that lost its claim ends the run it paid for, and starts none until it has the claim again", async () => {
+		const file = join(dir, "claim.json");
+		const q = make({ touchMs: 1 });
+		q.add(pr(1), several);
+		q.add(pr(2), several);
+		await askedOf(1);
+		// Another server took it, and is there.
+		const theirs = { pid: process.pid, port: 1, token: "theirs" };
+		writeFileSync(file, JSON.stringify(theirs));
+		await vi.waitFor(() =>
+			expect(console.warn).toHaveBeenCalledWith(
+				expect.stringMatching(/another server/),
+			),
+		);
+		expect(q.stateOf(key(1))).toEqual({ state: "running" });
+		review(1).looks = "answered";
+		await vi.waitFor(() =>
+			expect(q.waitingFor()).toEqual({ pid: process.pid, port: 1 }),
+		);
+		expect(review(1).left).toBe(1);
+		expect(opened).toEqual([1]);
+		expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(theirs);
+		rmSync(file);
+		await askedOf(2);
 	});
 
 	it("a review that can't open says why, and the next one runs", async () => {
@@ -211,6 +236,26 @@ describe("TriageQueue", () => {
 		review(2).looks = "answered";
 		await idle(q, 2);
 		expect(opened).toEqual([1, 2]);
+	});
+
+	it("pressed again while the agent of its ended run is let go: queued behind it, never lost", async () => {
+		const q = make();
+		let gone = () => {};
+		review(1).leave = () =>
+			new Promise<void>((resolve) => {
+				gone = resolve;
+			});
+		q.add(pr(1), several);
+		await askedOf(1);
+		review(1).looks = "over";
+		await idle(q, 1);
+		q.add(pr(1), alone);
+		expect(q.stateOf(key(1))).toEqual({ state: "queued" });
+		expect(opened).toEqual([1]);
+		review(1).looks = "out";
+		gone();
+		await vi.waitFor(() => expect(review(1).asked).toHaveLength(2));
+		expect(q.stateOf(key(1))).toEqual({ state: "running" });
 	});
 
 	it("a single Analyze goes before those waiting", async () => {
@@ -278,6 +323,41 @@ describe("TriageQueue", () => {
 		});
 		// Opened after all: nothing is asked there any more.
 		expect(review(2).asked).toEqual([]);
+	});
+
+	it("a question on its way as crb closes, or past the limit, is told to stop", async () => {
+		const signals: AbortSignal[] = [];
+		const asking: QueuedReview["ask"] = (_, signal) => {
+			signals.push(signal);
+			return new Promise(() => {});
+		};
+		review(1).ask = asking;
+		review(2).ask = asking;
+		const q = make({ runLimitMs: 30 });
+		q.add(pr(1), several);
+		await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true));
+		const closing = make();
+		closing.add(pr(2), several);
+		await vi.waitFor(() => expect(signals).toHaveLength(2));
+		expect(signals[1]?.aborted).toBe(false);
+		await closing.close();
+		expect(signals[1]?.aborted).toBe(true);
+	});
+
+	it("an agent started as the limit passed is still ended", async () => {
+		let started = (_: Answerer) => {};
+		review(1).ask = () =>
+			new Promise<Answerer>((resolve) => {
+				started = resolve;
+			});
+		const q = make({ runLimitMs: 30 });
+		q.add(pr(1), several);
+		await vi.waitFor(() =>
+			expect(q.stateOf(key(1))).toMatchObject({ state: "failed" }),
+		);
+		expect(review(1).left).toBe(0);
+		started("started");
+		await vi.waitFor(() => expect(review(1).left).toBe(1));
 	});
 
 	it("a look that fails now and then doesn't end the run; one that always does, does", async () => {

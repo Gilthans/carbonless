@@ -19,8 +19,8 @@ export type ClaimResult =
 	| {
 			ok: true;
 			release(): Promise<void>;
-			/** Says its holder is still there, for takers with `staleMs`. */
-			touch?(): Promise<void>;
+			/** Says its holder is still there, for takers with `staleMs`; false once the claim is another's. */
+			touch?(): Promise<boolean>;
 	  }
 	| { ok: false; holder: Holder };
 
@@ -63,16 +63,51 @@ export async function readClaim(dir: string): Promise<ClaimFile | null> {
 }
 
 /**
+ * The claim and lock files this process looked at with `staleMs`: each one's
+ * time as last seen, and since when (this process's own clock).
+ */
+const watched = new Map<string, { mtimeMs: number; since: number }>();
+
+/**
+ * Whether the file at `path` stayed untouched for `staleMs` while this
+ * process watched. Never by the wall clock: after the machine slept, a live
+ * holder's file looks old until its next touch, while `now` stood still.
+ */
+async function untouched(
+	path: string,
+	staleMs: number | undefined,
+	now: () => number,
+): Promise<boolean> {
+	if (staleMs === undefined) return false;
+	const mtimeMs = await stat(path).then(
+		(s) => s.mtimeMs,
+		() => null,
+	);
+	if (mtimeMs === null) {
+		watched.delete(path);
+		return false;
+	}
+	const seen = watched.get(path);
+	if (seen?.mtimeMs === mtimeMs) return now() - seen.since > staleMs;
+	watched.set(path, { mtimeMs, since: now() });
+	return false;
+}
+
+/**
  * One agent per review per machine: `<dir>/claim.json`, created O_EXCL with
  * `self` in it. A claim whose pid is dead, or a file that isn't a claim, is
  * replaced, by one taker at a time (claim.lock); a live holder's is not:
- * `{ ok: false, holder }`. With `staleMs`, a claim its holder didn't touch
- * for that long is a dead one's too: another process may have its pid.
+ * `{ ok: false, holder }`. With `staleMs`, a claim (or a lock) nobody touched
+ * for that long, while this process asked for it, is a dead one's too:
+ * another process may have its pid.
  */
 export async function takeClaim(
 	dir: string,
 	self: Holder,
-	{ staleMs }: { staleMs?: number } = {},
+	{
+		staleMs,
+		now = () => performance.now(),
+	}: { staleMs?: number; now?: () => number } = {},
 ): Promise<ClaimResult> {
 	await mkdir(dir, { recursive: true });
 	const path = join(dir, "claim.json");
@@ -82,6 +117,7 @@ export async function takeClaim(
 	const write = async (): Promise<boolean> => {
 		try {
 			await writeFile(path, JSON.stringify(mine), { flag: "wx" });
+			watched.delete(path);
 			return true;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -96,18 +132,11 @@ export async function takeClaim(
 		},
 		touch: async () => {
 			const at = new Date();
-			const now = await readClaim(dir);
-			if (now?.token === token) await utimes(path, at, at).catch(() => {});
+			const there = await readClaim(dir);
+			if (there?.token !== token) return false;
+			await utimes(path, at, at).catch(() => {});
+			return true;
 		},
-	};
-	/** Not touched for `staleMs`: its holder is gone. */
-	const untouched = async () => {
-		if (staleMs === undefined) return false;
-		const at = await stat(path).then(
-			(s) => s.mtimeMs,
-			() => null,
-		);
-		return at !== null && Date.now() - at > staleMs;
 	};
 	const heldBy = (c: ClaimFile | null): ClaimResult => ({
 		ok: false,
@@ -118,7 +147,7 @@ export async function takeClaim(
 		const stale = await readText(path);
 		if (stale === null) continue;
 		const held = parseClaim(stale);
-		if (held && pidAlive(held.pid) && !(await untouched())) {
+		if (held && pidAlive(held.pid) && !(await untouched(path, staleMs, now))) {
 			return heldBy(held);
 		}
 		// A dead holder's claim is replaced under claim.lock, by one taker at
@@ -128,12 +157,17 @@ export async function takeClaim(
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			const other = parseClaimPid(await readText(lock));
-			if (other !== null && pidAlive(other)) {
+			if (
+				other !== null &&
+				pidAlive(other) &&
+				!(await untouched(lock, staleMs, now))
+			) {
 				// Another taker is replacing it: theirs, once written.
 				return heldBy(await readClaim(dir));
 			}
 			// A lock left by a taker that died mid-way.
 			await unlink(lock).catch(() => {});
+			watched.delete(lock);
 			continue;
 		}
 		try {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -202,7 +202,7 @@ describe("the queue's runs (CAR-604)", () => {
 		const s = await session();
 		const refs = new RefStore((s as unknown as { repo: string }).repo);
 		const run = reviewToAnalyze(s);
-		await run.ask("human");
+		await run.ask("human", new AbortController().signal);
 		expect(await run.reviewerThere()).toBe(false);
 		await s.agent?.askReview("And why is it slow?");
 		expect(await run.reviewerThere()).toBe(true);
@@ -210,7 +210,7 @@ describe("the queue's runs (CAR-604)", () => {
 		// The same question, found waiting by a later run.
 		const next = reviewToAnalyze(s);
 		await vi.waitFor(async () => {
-			await next.ask("human");
+			await next.ask("human", new AbortController().signal);
 			expect(await next.reviewerThere()).toBe(false);
 		});
 		await refs.appendEvent(
@@ -252,6 +252,76 @@ describe("the queue's runs (CAR-604)", () => {
 			expect((await s.triage?.read())?.run?.state).toBe("waiting");
 		},
 	);
+
+	it("a review whose agent another server takes as it is started here: that server's agent and its question stay", async () => {
+		agent();
+		const s = await session();
+		const dir = join(agentsDir(), s.id);
+		const theirs = JSON.stringify({
+			pid: process.pid,
+			port: 4999,
+			token: "theirs",
+		});
+		const { join: broker } = s.agent ?? {};
+		if (!broker) throw new Error("no agent");
+		const check = broker.claimCheck.bind(broker);
+		vi.spyOn(broker, "claimCheck").mockImplementation(async () => {
+			const free = await check();
+			// Its page was open there: it takes the claim first.
+			writeFileSync(join(dir, "claim.json"), theirs);
+			return free;
+		});
+		queue.add(PR, several);
+		await done();
+		expect(existsSync(join(dir, "acp-on"))).toBe(true);
+		expect(readFileSync(join(dir, "claim.json"), "utf8")).toBe(theirs);
+		const [t] = (await s.agent?.threads()) ?? [];
+		expect(t).toMatchObject({ waiting: true, messages: [{ by: "human" }] });
+		expect((await s.triage?.read())?.run?.state).toBe("waiting");
+	});
+
+	it("told to stop, it asks nothing and starts no agent", async () => {
+		agent();
+		const s = await session();
+		const early = new AbortController();
+		early.abort(new Error("closing"));
+		await expect(reviewToAnalyze(s).ask("human", early.signal)).rejects.toThrow(
+			"closing",
+		);
+		expect(await types()).toEqual([]);
+
+		const late = new AbortController();
+		const { agent: host } = s;
+		if (!host) throw new Error("no agent");
+		const ask = host.askReview.bind(host);
+		vi.spyOn(host, "askReview").mockImplementation(async (...args) => {
+			const asked = await ask(...args);
+			late.abort(new Error("closing"));
+			return asked;
+		});
+		await expect(reviewToAnalyze(s).ask("human", late.signal)).rejects.toThrow(
+			"closing",
+		);
+		expect(await types()).toEqual(["triage-requested"]);
+		expect(host.join.spawned()).toBe(false);
+	});
+
+	it("a question that waits since an earlier push is the new push's request, not asked twice", async () => {
+		const s = await session();
+		queue.add(PR, alone);
+		await done();
+		const pushed = pr.moveHead({ "later.txt": "later\n" });
+		agent({ answers: [{ text: "Looks fine." }] });
+		queue.add(PR, alone);
+		await done();
+		expect(await asked()).toHaveLength(1);
+		expect(await events()).toMatchObject([
+			{ type: "triage-requested", head: expect.not.stringMatching(pushed) },
+			{ type: "triage-requested", head: pushed },
+		]);
+		// What came of it is of the push: it shows.
+		expect((await s.triage?.read())?.run).toEqual({ state: "unfinished" });
+	});
 
 	it("the reviewer's own joined session answers, and stays joined; the configured agent never replaces it", async () => {
 		agent();
@@ -340,14 +410,27 @@ describe("the queue's runs (CAR-604)", () => {
 	it("an agent that takes the question and never ends is stopped at the limit; the question doesn't wait again", async () => {
 		agent({ hold: ["prompt"] });
 		await queue.close();
+		const runLimitMs = 1_234_567;
 		queue = new TriageQueue({
 			dir: `${pr.repo.path}-queue`,
 			self: () => ({ pid: process.pid, port: 1 }),
 			open: async () => reviewToAnalyze(await session()),
 			pollMs: 10,
-			runLimitMs: 6_000,
+			runLimitMs,
 		});
+		// The limit passes on the test's cue: once the agent has the question.
+		const timers = vi.spyOn(globalThis, "setTimeout");
 		queue.add(PR, several);
+		await vi.waitFor(
+			() =>
+				expect(acpLog(fake?.log ?? "").map((e) => e.method)).toContain(
+					"mcp/next",
+				),
+			{ timeout: 20_000 },
+		);
+		const limit = timers.mock.calls.find(([, ms]) => ms === runLimitMs)?.[0];
+		if (!limit) throw new Error("no limit");
+		(limit as () => void)();
 		await done();
 		const s = await session();
 		expect((await s.triage?.read())?.run).toEqual({ state: "unfinished" });
@@ -381,7 +464,7 @@ describe("the queue's runs (CAR-604)", () => {
 
 		registry.pageSeen(s.id);
 		pr.moveHead({ "more.txt": "more\n" });
-		await reviewToAnalyze(s).ask("human");
+		await reviewToAnalyze(s).ask("human", new AbortController().signal);
 		expect(s.info().snapshotHead).toBe(pushed);
 	});
 

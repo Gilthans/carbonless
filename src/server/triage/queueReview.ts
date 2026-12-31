@@ -77,7 +77,7 @@ class Run implements AnalyzedReview {
 		private readonly sawHead: (head: string) => void,
 	) {}
 
-	async ask(by: AddOptions["by"]): Promise<Answerer> {
+	async ask(by: AddOptions["by"], signal: AbortSignal): Promise<Answerer> {
 		await this.#toNewestHead();
 		const { ended, snapshotHead: head } = this.session.info();
 		if (ended) {
@@ -89,15 +89,22 @@ class Run implements AnalyzedReview {
 		if (analyzed) return "done";
 		this.#since = Date.now();
 		this.#progress = await this.session.progressTip();
-		if (waits) this.#message = waits;
-		else {
+		if (waits) {
+			const { message, thread } = waits;
+			this.#message = message;
+			signal.throwIfAborted();
+			if (waits.head !== head) {
+				await this.triage.request({ head, thread, message, by });
+			}
+		} else {
 			const { analysisPrompt } = await readOverviewSettings();
+			signal.throwIfAborted();
 			const { message } = await this.agent.askReview(analysisPrompt, {
 				triage: { head, by },
 			});
 			this.#message = message;
 		}
-		return this.#answerer();
+		return this.#answerer(signal);
 	}
 
 	/**
@@ -120,7 +127,7 @@ class Run implements AnalyzedReview {
 	}
 
 	/** Who answers, the configured agent started where nobody would. */
-	async #answerer(): Promise<Answerer> {
+	async #answerer(signal: AbortSignal): Promise<Answerer> {
 		const { agent } = this;
 		const status = await agent.status();
 		const own = agent.join.isJoined() && !agent.join.isSpawned();
@@ -132,6 +139,7 @@ class Run implements AnalyzedReview {
 		if (!status.configured) return "nobody";
 		// Another server has this review's agent: it answers there.
 		if (!(await agent.join.claimCheck()).ok) return "nobody";
+		signal.throwIfAborted();
 		const was = agent.join.spawned();
 		await agent.startAcp();
 		this.#mine = !was;
@@ -173,23 +181,37 @@ class Run implements AnalyzedReview {
 		return wrote || asked || progress !== this.#progress;
 	}
 
+	/**
+	 * This run's agent is still the one here. Another server may have taken
+	 * the review's claim as it was started: the question, the spawn flag and
+	 * the agent are that server's then.
+	 */
+	#holds(): boolean {
+		const { agent, session } = this;
+		return (
+			this.#mine &&
+			!session.closed &&
+			// Cleared: detached by the reviewer, whose question waits.
+			agent.join.spawned() &&
+			agent.runsSpawned()
+		);
+	}
+
 	async leave(): Promise<void> {
 		const { agent } = this;
-		// Detached already, by the reviewer: their question waits.
-		if (!this.#mine || this.session.closed || !agent.join.spawned()) return;
-		if (await this.reviewerThere()) return;
-		// A question left unanswered would wait: the next agent to come would
-		// analyze it all again, and why this one failed goes with it.
+		if (!this.#holds() || (await this.reviewerThere())) return;
 		try {
 			await agent.cancel();
+			// A question left unanswered would wait: the next agent to come would
+			// analyze it all again, and why this one failed goes with it.
+			if (!this.#holds()) return;
 			await agent.failQuestion(this.#message, this.#error);
 		} catch (error) {
 			// It waits then; its agent goes all the same.
 			console.warn(`crb: a question's end wasn't stored: ${oneError(error)}`);
 		}
 		// The last look, with nothing awaited after it.
-		if (agent.pageLately()) return;
-		if (agent.join.isJoined() && !agent.join.isSpawned()) return;
+		if (agent.pageLately() || !this.#holds()) return;
 		await agent.detach();
 	}
 }

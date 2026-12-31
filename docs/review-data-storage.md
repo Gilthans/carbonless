@@ -2359,8 +2359,12 @@ first of each id is kept.
 - **A dimension's previous score** is the one the page showed for the latest
   earlier analysis of another head, with the reviewer's edits made until the
   next analysis.
-- **A request** is out for a head until a `triage-set` for that head follows
-  it. What became of it is read, never stored (`src/server/triage/runState.ts`):
+- **A request** is out until a `triage-set` follows it, of whatever head: the
+  agent reads the PR's head as it starts, so an analysis of a push made since
+  answers it. The run Home and the Overview show is the newest request's
+  (`runOf`). While its question waits, or an agent is on it, it shows whatever
+  its head is; over with nothing stored, only while its head is still the
+  head. What became of it is read, never stored (`src/server/triage/runState.ts`):
   the turn that answered its question failed, or ended with no analysis; else
   the question waits, for an agent or on one that holds the review (an invited
   session that is away doesn't). An agent that failed since the question was
@@ -2370,7 +2374,8 @@ first of each id is kept.
   reads as a turn that ended with no analysis: nothing will answer it.
 - **Recording a request.** The page's send carries the head it is about
   (`triageAsk`). The server stores the question, records the request, then
-  tells the agent. A request that can't be recorded (the review moved to
+  tells the agent. A question that still waits after a push isn't asked twice:
+  a second request, of the new head, names it. A request that can't be recorded (the review moved to
   another head, a failed write) never fails the send.
 - **The queue** (`src/server/triage/queue.ts`: Home's Analyze) is in memory:
   nothing of it is stored but the question and the request, once a PR's turn
@@ -2378,7 +2383,9 @@ first of each id is kept.
   what the ref does, and `triageRev` moves with it (`<tip>+queued`): the page
   then reads the triage again. One analysis runs at a time on a cache
   directory, whichever servers share it: a claim file beside the clones
-  (`<cache>/triage-queue/claim.json`), taken over when its server is gone.
+  (`<cache>/triage-queue/claim.json`), taken over when its server is gone: its
+  pid dead, or the file untouched for 5 minutes while the taker watched, on
+  the taker's own clock (a laptop's sleep makes no claim old).
   A run that ends its agent with the question unanswered ends the question
   too (an `agent-message` with `stop: "error"` and why), so no later agent
   analyzes the PR for it.
@@ -2413,7 +2420,7 @@ the slots start no process, however often they are asked for, and they never
 read GitHub. A PR's review is found by its lookup ref. Then one `git log` reads
 the triages whose tips moved, and a second one the conversations, only where a
 request is out; each fold is kept by its tip (GitDB 17). The slot is of the
-newest request with no analysis after it, whatever its head, else of the
+run the Overview shows (above), else of the
 analysis of the PR's head as Home last read it, else of the latest one, marked
 older. Its scores are the page's, so the reviewer's where they edited, and its
 path is the one they chose on that version, else the agent's. With no review

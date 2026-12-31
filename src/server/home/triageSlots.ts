@@ -19,7 +19,7 @@ import type { RefStore } from "../review/refStore.js";
 import { ReviewService } from "../review/reviews.js";
 import { foldTriage, type TriageFold } from "../triage/fold.js";
 import type { TriageQueue } from "../triage/queue.js";
-import { type RunFacts, runState, withQueue } from "../triage/runState.js";
+import { type RunFacts, runOf, withQueue } from "../triage/runState.js";
 import { triageRef } from "../triage/store.js";
 import type { StartedReviews } from "./started.js";
 
@@ -189,7 +189,7 @@ export class TriageSlotReader {
 		}
 		if (pr.open) {
 			const run = withQueue(
-				triaged && this.#run(triaged),
+				triaged && this.#run(triaged, pr.head),
 				this.deps.queue.stateOf(slotKey(pr)),
 				fold?.askedAt ?? 0,
 			);
@@ -206,19 +206,16 @@ export class TriageSlotReader {
 		return pr.open ? { state: "none", ...review } : undefined;
 	}
 
-	/** The newest request's run: with no review open here, no agent of ours is on it. */
-	#run({ id, fold, threads }: Triaged): TriageRun | null {
+	/** Its run, as the review's Overview has it (runOf): with no review open here, no agent of ours is on it. */
+	#run({ id, fold, threads }: Triaged, head: string): TriageRun | null {
 		const asked = fold?.asked;
 		if (!asked) return null;
-		const live = this.deps.live(id);
-		return runState(
-			asked,
+		const live = this.deps.live(id) ?? { connected: false };
+		const thread =
 			threads.find((t) => t.messages.some((m) => m.id === asked.message)) ??
-				null,
-			live?.connected ?? false,
-			live?.answering,
-			live?.failed,
-		);
+			null;
+		// A head GitHub didn't give says nothing of a push.
+		return runOf(asked, head || asked.head, { ...live, thread });
 	}
 }
 

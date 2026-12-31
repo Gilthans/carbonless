@@ -855,7 +855,7 @@ export class AgentHost {
 		// holding the claim. Not the shared spawn flag alone: that may be
 		// another server's agent (this runner `elsewhere`), or set beside
 		// an outside session joined here.
-		if (!this.#runsSpawned()) return;
+		if (!this.runsSpawned()) return;
 		// An answer in progress still lands: it ends at the turn's end, or
 		// at the latest after idleTurnMs (a turn that never ends, or a
 		// long turn that outlasts it: it is ended then; what it stored
@@ -866,7 +866,7 @@ export class AgentHost {
 				this.#pageTimer = null;
 				if (!this.#idleDue || this.#closed) return;
 				this.#idleDue = false;
-				if (this.#pageStale() && this.#runsSpawned()) {
+				if (this.#pageStale() && this.runsSpawned()) {
 					void this.detach().catch(() => {});
 				}
 			}, this.#idleTurnMs);
@@ -877,7 +877,7 @@ export class AgentHost {
 	}
 
 	/** This server runs the review's spawned agent (not just the shared flag). */
-	#runsSpawned(): boolean {
+	runsSpawned(): boolean {
 		// An outside session joined here: whatever the runner still holds
 		// (its claim until a status winds it down), the timer leaves it be.
 		if (this.join.isJoined() && !this.join.isSpawned()) return false;
@@ -887,7 +887,7 @@ export class AgentHost {
 	#turnEnded(): void {
 		if (!this.#idleDue || this.#closed) return;
 		this.#idleDue = false;
-		if (this.#pageStale() && this.#runsSpawned()) {
+		if (this.#pageStale() && this.runsSpawned()) {
 			void this.detach().catch(() => {});
 		} else this.#armPage();
 	}

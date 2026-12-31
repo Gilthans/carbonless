@@ -105,7 +105,7 @@ describe("path and landing", () => {
 			asks: [],
 			sentBack: null,
 		});
-		expect(f.request(HEAD1)).toBeNull();
+		expect(f.asked).toBeNull();
 		expect(f.handEdits(HEAD1, BASE)).toEqual([]);
 	});
 
@@ -905,31 +905,6 @@ describe("items", () => {
 });
 
 describe("for the writers", () => {
-	it("request: the latest for the head with no analysis for it after", () => {
-		const request = (i: number, head: string, by: "human" | "auto" = "human") =>
-			at(
-				i,
-				"triage-requested",
-				{ head, thread: itemId(i), message: itemId(i + 1) },
-				by,
-			);
-		const of = (events: CrbEvent[], head = HEAD1) =>
-			foldTriage(events).request(head);
-		const first = request(1, HEAD1);
-		const second = request(2, HEAD1, "auto");
-		expect(of([first, second])).toEqual({
-			id: id(2),
-			thread: itemId(2),
-			message: itemId(3),
-			by: "auto",
-			at: 20,
-		});
-		expect(of([first], HEAD2)).toBeNull();
-		expect(of([first, set(3, HEAD1)])).toBeNull();
-		expect(of([first, set(3, HEAD2)])?.id).toBe(id(1));
-		expect(of([first, set(3, HEAD1), request(4, HEAD1)])?.id).toBe(id(4));
-	});
-
 	it("asked: the newest request, of whatever head, with no analysis after it; askedAt: the newest of either", () => {
 		const request = (i: number, head: string) =>
 			at(i, "triage-requested", {
@@ -941,12 +916,19 @@ describe("for the writers", () => {
 		expect(none.asked).toBeNull();
 		expect(none.askedAt).toBe(0);
 		const out = foldTriage([request(1, HEAD1), request(2, HEAD2)]);
-		expect(out.asked).toMatchObject({ head: HEAD2, message: itemId(3) });
+		expect(out.asked).toEqual({
+			id: id(2),
+			head: HEAD2,
+			thread: itemId(2),
+			message: itemId(3),
+		});
 		expect(out.askedAt).toBe(20);
 		// The agent stored for the push that came meanwhile: answered.
 		const done = foldTriage([request(1, HEAD1), set(3, HEAD2)]);
 		expect(done.asked).toBeNull();
 		expect(done.askedAt).toBe(30);
+		const again = [request(1, HEAD1), set(3, HEAD1), request(4, HEAD1)];
+		expect(foldTriage(again).asked?.id).toBe(id(4));
 	});
 
 	it("analyses: each by its id, as stored", () => {

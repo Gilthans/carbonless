@@ -91,20 +91,11 @@ export interface TriageFold {
 		head: string,
 		base: string,
 	): Pick<TriageView, "analysis" | "asks" | "sentBack" | "unfinished">;
-	/** The latest request for `head` with no analysis for it after. */
-	request(head: string): {
-		id: string;
-		thread: string;
-		message: string;
-		by: "human" | "auto";
-		at: number;
-	} | null;
 	/**
 	 * The newest request, of whatever head, with no analysis stored after it:
-	 * one stored for a push that came meanwhile answers it too. For Home and
-	 * the queue, which follow what was asked rather than a head.
+	 * one stored for a push that came meanwhile answers it too.
 	 */
-	asked: { head: string; message: string; at: number } | null;
+	asked: { id: string; head: string; thread: string; message: string } | null;
 	/** When the newest request or analysis was stored (ms); 0 with none. */
 	askedAt: number;
 	/** Raw, for the writers: every analysis by its id, oldest first. */
@@ -658,22 +649,13 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		latestPost: latestPost ?? null,
 		landing,
 		shown,
-		request(head) {
-			const at = all.findLastIndex(
-				(e) => e.type === "triage-requested" && e.head === head,
-			);
-			const e = all[at];
-			if (e?.type !== "triage-requested") return null;
-			if (sets.some((s) => s.head === head && s.order > at)) return null;
-			const { id, thread, message, by, ts } = e;
-			return { id, thread, message, by, at: ts };
-		},
 		asked:
 			lastAsked && (lastSet?.order ?? -1) < all.indexOf(lastAsked)
 				? {
+						id: lastAsked.id,
 						head: lastAsked.head,
+						thread: lastAsked.thread,
 						message: lastAsked.message,
-						at: lastAsked.ts,
 					}
 				: null,
 		askedAt: Math.max(lastAsked?.ts ?? 0, lastSet?.at ?? 0),

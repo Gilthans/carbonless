@@ -52,6 +52,7 @@ import { type AsksPoster, TriagePosts } from "./post.js";
 import {
 	type QueueState,
 	type RunFacts,
+	runOf,
 	runState,
 	withQueue,
 } from "./runState.js";
@@ -298,39 +299,33 @@ export class ReviewTriage {
 		};
 	}
 
-	/** The run for `head`, as the refs and its agent say: withQueue adds the queue's part. */
+	/** The run, as the refs and its agent say: withQueue adds the queue's part. */
 	async #run(fold: TriageFold, head: string): Promise<TriageRun | null> {
-		const request = fold.request(head);
-		if (!request) return null;
-		const facts = await this.source.run(request.message);
-		const run = runState(
-			request,
-			facts.thread,
-			facts.connected,
-			facts.answering,
-			facts.failed,
-		);
-		// Over, there is nothing to stop.
-		return run?.state === "waiting" || run?.state === "running"
-			? { ...run, message: request.message }
-			: run;
+		const { asked } = fold;
+		return asked && runOf(asked, head, await this.source.run(asked.message));
 	}
 
 	/**
-	 * Whether the review's head is analyzed already, and the request's
-	 * question that still waits for its answer (after a crash too).
+	 * Whether the review's head is analyzed already, and the question asked
+	 * for one, whatever its head, that still waits for its answer (after a
+	 * crash too).
 	 */
-	async standing(): Promise<{ analyzed: boolean; waits: string | null }> {
+	async standing(): Promise<{
+		analyzed: boolean;
+		waits: { message: string; thread: string; head: string } | null;
+	}> {
 		const fold = foldTriage(await this.source.store.events());
 		const at = this.#at();
-		const request = fold.request(at.head);
-		if (request) {
-			const { thread } = await this.source.run(request.message);
-			const run = runState(request, thread, false, undefined);
-			return {
-				analyzed: false,
-				waits: run?.state === "waiting" ? request.message : null,
-			};
+		const { asked } = fold;
+		if (asked) {
+			const { message, thread, head } = asked;
+			const facts = await this.source.run(message);
+			const run = runState(asked, facts.thread, false, undefined);
+			if (run?.state === "waiting") {
+				return { analyzed: false, waits: { message, thread, head } };
+			}
+			// It came to nothing: asked for again, whatever stood before it.
+			if (head === at.head) return { analyzed: false, waits: null };
 		}
 		const { analysis } = fold.shown(at.head, at.base);
 		return { analyzed: analysis !== null && !analysis.older, waits: null };
@@ -358,7 +353,10 @@ export class ReviewTriage {
 			stored: events.some((e) => e.type === "triage-set" && e.ts >= from),
 			wrote: events.some(
 				(e) =>
-					isTriageEvent(e) && e.by === "human" && e !== request && e.ts >= from,
+					isTriageEvent(e) &&
+					e.by === "human" &&
+					!(e.type === "triage-requested" && e.message === message) &&
+					e.ts >= from,
 			),
 			run: runState(
 				{ message },
@@ -394,7 +392,7 @@ export class ReviewTriage {
 		const build = (events: CrbEvent[]) => {
 			this.#checkHead(input.head);
 			const fold = foldTriage(events);
-			const request = fold.request(input.head)?.id;
+			const request = fold.asked?.id;
 			const event = newEvent(
 				"triage-set",
 				this.source.slug,
@@ -439,7 +437,8 @@ export class ReviewTriage {
 	/**
 	 * Records that an analysis of `head` was asked for: `message` is the
 	 * question, in the review conversation `thread`; `auto`, the setting
-	 * asked. Once per question, and only once that question is stored: one
+	 * asked. Once per question and head (a question that still waits after a
+	 * push is that push's too), and only once that question is stored: one
 	 * whose question isn't there reads as gone (runState).
 	 */
 	async request(input: {
@@ -453,7 +452,12 @@ export class ReviewTriage {
 			throw new Error(`The question ${message} isn't stored: ask it first`);
 		}
 		return this.#write("crb: triage requested", head, ({ events, slug }) =>
-			events.some((e) => e.type === "triage-requested" && e.message === message)
+			events.some(
+				(e) =>
+					e.type === "triage-requested" &&
+					e.message === message &&
+					e.head === head,
+			)
 				? null
 				: newEvent("triage-requested", slug, { head, thread, message }, by),
 		);

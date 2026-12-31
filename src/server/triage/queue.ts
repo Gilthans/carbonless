@@ -8,7 +8,9 @@
  * Nothing holds it up for good. A run ends when the analysis is stored, when
  * the agent's turn ends or the agent goes, at once where nobody is there to
  * answer, and in any case after `runLimitMs`. A server that died with the
- * claim is recognized by its pid, or by a claim it no longer touches.
+ * claim is recognized by its pid, or by a claim it no longer touches. One
+ * that finds its claim taken ends the run it is on, already paid for, and
+ * takes the claim again before the next.
  */
 import type { ClaimResult, Holder } from "../agent/claim.js";
 import { takeClaim } from "../agent/claim.js";
@@ -49,8 +51,8 @@ export type Look = "out" | "stored" | "answered" | "over";
 
 /** A PR's review, open, as a run drives it (queueReview.ts). */
 export interface QueuedReview {
-	/** Asks for the analysis, and starts the agent where there is none. */
-	ask(by: AddOptions["by"]): Promise<Answerer>;
+	/** Asks for the analysis, and starts the agent where there is none; neither once `signal` aborts. */
+	ask(by: AddOptions["by"], signal: AbortSignal): Promise<Answerer>;
 	look(): Promise<Look>;
 	/** Ends the agent `ask` started, unless the reviewer is there or wrote since. */
 	leave(): Promise<void>;
@@ -66,6 +68,8 @@ export interface TriageQueueDeps {
 	pollMs?: number;
 	/** How often the claim is touched. */
 	touchMs?: number;
+	/** How long a claim stays untouched, watched from here, before it is a dead server's. */
+	staleMs?: number;
 	/** How long the agent may take to end its answer once the analysis is stored. */
 	graceMs?: number;
 	/** The longest a run takes, from its opening. */
@@ -112,16 +116,20 @@ export class TriageQueue {
 		this.#deps = {
 			pollMs: POLL_MS,
 			touchMs: TOUCH_MS,
+			staleMs: STALE_MS,
 			graceMs: GRACE_MS,
 			runLimitMs: RUN_LIMIT_MS,
 			...deps,
 		};
 	}
 
-	/** Adds a PR; one that waits or runs already stays as it is. */
+	/**
+	 * Adds a PR; one that waits or runs already stays as it is. One whose run
+	 * is over, its agent only being let go, is queued behind that.
+	 */
 	add(pr: QueuedPr, options: AddOptions): void {
 		const key = queueKey(pr);
-		if (this.#closed || this.#current?.key === key) return;
+		if (this.#closed || this.#running(key)) return;
 		if (this.#jobs.some((j) => j.key === key)) return;
 		this.#failures.delete(key);
 		const job = { key, pr, ...options };
@@ -132,11 +140,13 @@ export class TriageQueue {
 
 	/** What there is to say of a PR beside what its refs do; null: nothing. */
 	stateOf(key: string): QueueState | null {
-		if (this.#current?.key === key) {
-			return this.#current.shown ? { state: "running" } : null;
-		}
+		if (this.#running(key)) return { state: "running" };
 		if (this.#jobs.some((j) => j.key === key)) return { state: "queued" };
 		return this.#failures.get(key) ?? null;
+	}
+
+	#running(key: string): boolean {
+		return this.#current?.key === key && this.#current.shown;
 	}
 
 	/** Nothing waits and nothing runs. */
@@ -183,7 +193,13 @@ export class TriageQueue {
 				this.#holder = null;
 				continue;
 			}
-			const touch = setInterval(() => void claim.touch?.(), this.#deps.touchMs);
+			let released = false;
+			const touch = setInterval(async () => {
+				// One still on its way as the claim is let go finds none.
+				if ((await claim.touch?.()) !== false || released) return;
+				clearInterval(touch);
+				console.warn("crb: another server took the analyses' claim over");
+			}, this.#deps.touchMs);
 			touch.unref();
 			try {
 				// Taken only now: a press may have changed what comes first.
@@ -191,6 +207,7 @@ export class TriageQueue {
 				if (job) await this.#run(job, signal);
 			} finally {
 				clearInterval(touch);
+				released = true;
 				await claim.release();
 			}
 		}
@@ -199,7 +216,7 @@ export class TriageQueue {
 	async #claim(): Promise<ClaimResult> {
 		try {
 			return await takeClaim(this.#deps.dir, this.#deps.self(), {
-				staleMs: STALE_MS,
+				staleMs: this.#deps.staleMs,
 			});
 		} catch (error) {
 			// No place to keep it: better two at once than none ever.
@@ -227,7 +244,13 @@ export class TriageQueue {
 		let answered = false;
 		try {
 			review = await until(open(job.pr), signal);
-			const who = await until(review.ask(job.by), signal);
+			const opened = review;
+			const asking = opened.ask(job.by, signal);
+			const who = await until(asking, signal).catch((error: unknown) => {
+				// An agent it was just starting has nobody else to end it.
+				if (job.endAfter) this.#leaveLate(job.key, opened, asking, stop);
+				throw error;
+			});
 			asked = true;
 			answered = who === "started" || who === "there";
 			if (!answered) return;
@@ -277,6 +300,24 @@ export class TriageQueue {
 			storedAt ??= performance.now();
 			if (performance.now() - storedAt >= this.#deps.graceMs) return;
 		}
+	}
+
+	/** The run ended before `asking` did: should it have started an agent after all, that ends too. */
+	#leaveLate(
+		key: string,
+		review: QueuedReview,
+		asking: Promise<Answerer>,
+		stop: AbortSignal,
+	): void {
+		asking.then(
+			async (who) => {
+				if (who === "started" && !stop.aborted) {
+					await this.#leave(key, review, stop);
+				}
+			},
+			// Why is said already.
+			() => {},
+		);
 	}
 
 	/** Never longer than the grace: an agent that won't go holds nobody up. */

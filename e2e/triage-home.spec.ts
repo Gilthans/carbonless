@@ -447,7 +447,7 @@ test("every state in one list, each with its place, on the viewer's own PR a bla
 			dimensions: [dimension("blast-radius", score)],
 			recommendation: { path, reason },
 		});
-	await seed(workdir, [
+	await seed(workdir, head, [
 		[482, done("prepare", 4, "New delivery logic that is worth a close read")],
 		[479, done("quick", 1, "Deletes dead code, nothing calls it")],
 		[476, done("send-back", 5, "No test covers the rounding", "9".repeat(40))],
@@ -523,6 +523,8 @@ test("every state in one list, each with its place, on the viewer's own PR a bla
 /** Writes triages as crb's store does, before Home first reads the clone. */
 async function seed(
 	workdir: string,
+	/** The head the requests are of. */
+	head: string,
 	prs: [number, Analysis | "waiting" | "failed", Path?][],
 ) {
 	const env = crbEnv(workdir);
@@ -568,7 +570,7 @@ async function seed(
 						"triage-requested",
 						VIEWER,
 						{
-							head: "9".repeat(40),
+							head,
 							thread: t.id,
 							message: t.messages[0]?.id ?? "",
 						},

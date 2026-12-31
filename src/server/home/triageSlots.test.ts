@@ -13,6 +13,7 @@ import { clonePath } from "../clone.js";
 import { newEvent, type TriageEvent } from "../review/events.js";
 import { RefStore } from "../review/refStore.js";
 import { ReviewService } from "../review/reviews.js";
+import { ReviewTriage, type TriageSource } from "../triage/review.js";
 import type { QueueState } from "../triage/runState.js";
 import { TriageStore } from "../triage/store.js";
 import { StartedReviews } from "./started.js";
@@ -253,6 +254,80 @@ describe("Home's triage slots (CAR-604)", () => {
 			state: "failed",
 			error: "The agent finished without an analysis",
 			review: id,
+		});
+	});
+
+	describe("after a push, Home and the review's Overview say the same of a request of the version before", () => {
+		/** The Overview's triage of review `id`, on the head Home has. */
+		const overview = async (id: string) => {
+			const threads = new AgentThreadStore(refs, id, SLUG);
+			return new ReviewTriage({
+				store: triage(id),
+				slug: SLUG,
+				pinned: null,
+				head: () => prs[0]?.head ?? "",
+				base: () => "b".repeat(40),
+				patchset: () => null,
+				links: async () => ({}),
+				run: async (message: string) => ({
+					thread:
+						(await threads.read()).find((t) =>
+							t.messages.some((m) => m.id === message),
+						) ?? null,
+					connected: false,
+					...live.get(id),
+				}),
+			} as unknown as TriageSource).read();
+		};
+		type View = Awaited<ReturnType<typeof overview>>;
+		/** What the page shows, in the slot's words. */
+		const said = ({ run, analysis }: View): string =>
+			run
+				? run.state === "unfinished"
+					? "failed"
+					: run.state
+				: analysis
+					? analysis.older
+						? "older"
+						: "done"
+					: "none";
+		const slotSays = (s: TriageSlot | undefined): string | undefined =>
+			s?.state === "done" ? (s.older ? "older" : "done") : s?.state;
+		const crashed = {
+			connected: false,
+			failed: { error: "crashed", at: "2999-01-01T00:00:00.000Z" },
+		};
+
+		it.each([
+			// The question is still to be answered: for the push too.
+			["waiting", "waiting", "waiting"],
+			["running", "running", "running"],
+			// Over: it was about the version before.
+			["failed", "failed", null],
+			["crashed", "failed", null],
+			["unfinished", "failed", null],
+		] as const)("%s", async (how, before, after) => {
+			for (const analyzed of [false, true]) {
+				const n = analyzed ? 2 : 1;
+				prs = [pr(n)];
+				const id = await open(n);
+				if (analyzed) await write(id, set({}, "9".repeat(40)));
+				const q = await ask(id);
+				if (how === "running") live.set(id, { connected: true });
+				if (how === "crashed") live.set(id, crashed);
+				if (how === "failed") {
+					await answer(q, { stop: "error", error: "Out of credit" });
+				}
+				if (how === "unfinished") await answer(q, { stop: "end_turn" });
+				const both = async () => [
+					slotSays(await slot(n)),
+					said(await overview(id)),
+				];
+				expect(await both(), `analyzed: ${analyzed}`).toEqual([before, before]);
+				prs = [pr(n, { head: PUSHED })];
+				const then = after ?? (analyzed ? "older" : "none");
+				expect(await both(), `analyzed: ${analyzed}`).toEqual([then, then]);
+			}
 		});
 	});
 

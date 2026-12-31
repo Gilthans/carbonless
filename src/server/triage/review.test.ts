@@ -973,10 +973,39 @@ describe("ReviewTriage.request and the run", () => {
 		expect((await triage.read()).run).toBeNull();
 	});
 
-	it("on another head, an old head's run is out no more", async () => {
+	it("on another head, a question that waits is still the run, and one that is over is no more", async () => {
 		await request();
 		head = OTHER;
+		expect((await triage.read()).run).toEqual({
+			state: "waiting",
+			message: ASKED,
+		});
+		run = async () => ({ thread: conversation({}), connected: true });
 		expect((await triage.read()).run).toBeNull();
+		head = HEAD;
+		expect((await triage.read()).run).toEqual({ state: "unfinished" });
+	});
+
+	it("the analysis of a push answers the request made before it, and says so", async () => {
+		await request();
+		head = OTHER;
+		await triage.set(input({ head: OTHER }), AGENT);
+		const [asked, set] = await events();
+		expect(set).toMatchObject({ type: "triage-set", request: asked?.id });
+		expect((await triage.read()).run).toBeNull();
+	});
+
+	it("a question asked for again on another head is a request of that head", async () => {
+		await request();
+		head = OTHER;
+		await request();
+		await request();
+		expect(await events()).toMatchObject([
+			{ head: HEAD, message: ASKED },
+			{ head: OTHER, message: ASKED },
+		]);
+		run = async () => ({ thread: conversation({}), connected: true });
+		expect((await triage.read()).run).toEqual({ state: "unfinished" });
 	});
 
 	it("an analysis stored while the turn is read is never 'finished without one'", async () => {
@@ -1063,7 +1092,19 @@ describe("ReviewTriage and the queue", () => {
 	it("standing: whether the head is analyzed, and the question that waits", async () => {
 		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
 		await request();
-		expect(await triage.standing()).toEqual({ analyzed: false, waits: ASKED });
+		const waits = { message: ASKED, thread: THREAD, head: HEAD };
+		expect(await triage.standing()).toEqual({ analyzed: false, waits });
+		// Pushed: the same question, still to be answered.
+		head = OTHER;
+		expect(await triage.standing()).toEqual({ analyzed: false, waits });
+		head = HEAD;
+		// Its agent crashed: it waits all the same.
+		run = async () => ({
+			thread: conversation(),
+			connected: false,
+			failed: { error: "crashed", at: "2999-01-01T00:00:00.000Z" },
+		});
+		expect(await triage.standing()).toEqual({ analyzed: false, waits });
 		run = async () => ({ thread: conversation({}), connected: false });
 		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
 		await stored();

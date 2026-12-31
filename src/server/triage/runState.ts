@@ -54,6 +54,33 @@ export function withQueue(
 	};
 }
 
+/**
+ * The run both pages show, of the newest request with no analysis after it
+ * (foldTriage's `asked`). While its question waits, or an agent is on it, it
+ * shows whatever its head is: the agent reads the PR's head as it starts, so
+ * it answers for a push made since. Over with nothing stored, it was about
+ * its own head: `head`, the PR's now, being another, it is gone.
+ */
+export function runOf(
+	asked: { head: string; message: string } | null,
+	head: string,
+	facts: RunFacts,
+): TriageRun | null {
+	const run = runState(
+		asked,
+		facts.thread,
+		facts.connected,
+		facts.answering,
+		facts.failed,
+	);
+	if (!asked || !run) return null;
+	// `message`: over, there is nothing to stop.
+	if (run.state === "waiting" || run.state === "running") {
+		return { ...run, message: asked.message };
+	}
+	return asked.head === head ? run : null;
+}
+
 /** Why a turn failed, when the agent gave no reason. */
 const NO_REASON = "The agent's turn failed";
 
