@@ -15,7 +15,8 @@ import { shownCheck } from "./shown.js";
 export type Read<T> =
 	| { state: "pending" }
 	| { state: "failed"; reason: string }
-	| { state: "ready"; value: T };
+	/** `stale`: from an older read than the newest, whose own part isn't in yet. */
+	| { state: "ready"; value: T; stale?: true };
 
 /** The reads the sources are looked up in. */
 export interface LinkFacts {
@@ -133,6 +134,12 @@ function combine(
 	return { state: "missing" };
 }
 
+/** `link` marked stale when the read it came from is an older one's. */
+const from = (read: Read<unknown>, link: SourceLink): SourceLink =>
+	read.state === "ready" && read.stale && link.state === "found"
+		? { ...link, stale: true }
+		: link;
+
 /** The links of the sources that need one (a check, a comment, a link), by `sourceKey`. */
 export function resolveLinks(
 	sources: readonly Source[],
@@ -151,13 +158,13 @@ export function resolveLinks(
 							(c) => c.name === check || shownCheck(c.name) === check,
 						);
 						return c
-							? {
+							? from(facts.overview, {
 									state: "found",
 									check: {
 										status: c.status,
 										...(c.url ? { url: c.url } : {}),
 									},
-								}
+								})
 							: null;
 					},
 				],
@@ -170,16 +177,16 @@ export function resolveLinks(
 					() =>
 						facts.threads.state === "ready" &&
 						facts.threads.value.includes(comment)
-							? { state: "found", thread: comment }
+							? from(facts.threads, { state: "found", thread: comment })
 							: null,
 					() => {
 						if (facts.timeline.state !== "ready") return null;
 						const item = facts.timeline.value.find((i) => i.id === comment);
 						if (!item) return null;
-						return {
+						return from(facts.timeline, {
 							state: "found",
 							...(item.threadId ? { thread: item.threadId } : {}),
-						};
+						});
 					},
 				],
 			);
@@ -187,12 +194,13 @@ export function resolveLinks(
 			const { link } = source;
 			out[sourceKey(source)] =
 				facts.overview.state === "ready"
-					? (() => {
-							const image = imageOf(facts.overview.value.bodyHtml, link);
-							return image
-								? ({ state: "found", image } as const)
-								: ({ state: "found" } as const);
-						})()
+					? from(facts.overview, {
+							state: "found",
+							...(() => {
+								const image = imageOf(facts.overview.value.bodyHtml, link);
+								return image ? { image } : {};
+							})(),
+						})
 					: facts.overview.state === "failed"
 						? { state: "failed", reason: facts.overview.reason }
 						: { state: "pending" };

@@ -887,6 +887,86 @@ describe("Session", () => {
 				expect(reads()).toBeLessThanOrEqual(before + 1);
 			});
 
+			const withThread = (over: Partial<Scenario> = {}) =>
+				pr.scenario({
+					...over,
+					prs: {
+						12: {
+							view: prView({ headRefOid: pr.head(), baseRefName: "main" }),
+							graphql: {
+								reviewThreads: [
+									reviewThread({ path: "a.txt", line: 2 }, [
+										threadComment({
+											login: "rev1",
+											text: "Hm",
+											commit: pr.head(),
+										}),
+									]),
+								],
+							},
+						},
+					},
+				});
+			const gate = () => process.env.CRB_FAKE_GH ?? "";
+
+			it("after a Refresh a found comment stays found from the last finished read while the newest one's threads are out: stale, asked again, fresh once they are in", async () => {
+				withThread();
+				const s = await Session.open(pr.arg, process.cwd());
+				const first = await s.overview();
+				const [threads] = await Promise.all([
+					s.threads(first.readId, "summary"),
+					s.timeline(first.readId),
+				]);
+				const id = threads.threads[0]?.id ?? "";
+				const comment = { comment: id } as const;
+				const k = JSON.stringify(comment);
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([comment]))[k]).toEqual({
+						state: "found",
+						thread: id,
+					}),
+				);
+				withThread({ hold: ["threads", "timeline"] });
+				await s.refresh();
+				expect((await s.triageLinks([comment]))[k]).toEqual({
+					state: "found",
+					thread: id,
+					stale: true,
+				});
+				release(gate(), "threads");
+				release(gate(), "timeline");
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([comment]))[k]).toEqual({
+						state: "found",
+						thread: id,
+					}),
+				);
+			});
+
+			it("a part that failed in the newest read says failed, whatever an older read held", async () => {
+				withThread();
+				const s = await Session.open(pr.arg, process.cwd());
+				const first = await s.overview();
+				await Promise.all([
+					s.threads(first.readId, "summary"),
+					s.timeline(first.readId),
+				]);
+				const unknown = { comment: "IC_unknown" } as const;
+				const k = JSON.stringify(unknown);
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([unknown]))[k]).toEqual({
+						state: "missing",
+					}),
+				);
+				withThread({ failGraphql: "timelineItems" });
+				await s.refresh();
+				await vi.waitFor(async () =>
+					expect((await s.triageLinks([unknown]))[k]).toMatchObject({
+						state: "failed",
+					}),
+				);
+			});
+
 			it("a first read that failed answers failed with its reason, once, and the ask ends; a later read that succeeds recovers it", async () => {
 				const s = await Session.open(pr.arg, process.cwd());
 				pr.scenario({ loggedOut: true });

@@ -36,6 +36,8 @@ export type SourceLink =
 	| { state: "missing" }
 	| {
 			state: "found";
+			/** Found in an older read, the newest one's part not being in yet: asked again until it is. */
+			stale?: true;
 			/** A check: its state and its page. */
 			check?: { status: "failing" | "pending" | "passing"; url?: string };
 			/** A comment: the review thread it is in, when it is in one. */

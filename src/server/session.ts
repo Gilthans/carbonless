@@ -887,7 +887,9 @@ export class Session {
 		sources: readonly Source[],
 	): Promise<Record<string, SourceLink>> {
 		const live = this.#reads.filter((r) => !this.#superseded.has(r));
-		const done = live.findLast((r) => r.ended !== null);
+		// Any finished read, a superseded one too: its parts stand in (stale)
+		// for those a newer read hasn't brought yet.
+		const done = this.#reads.some((r) => r.ended !== null);
 		const pending: Read<never> = { state: "pending" };
 		const none: LinkFacts = {
 			overview: pending,
@@ -932,37 +934,60 @@ export class Session {
 			}
 			return resolveLinks(sources, none);
 		}
-		const read = done;
+		// Each part from the newest read that has it: a Refresh's read
+		// brings its threads and timeline late, and the chips keep what the
+		// last one found (marked stale, so the page asks again) until then.
+		// A part that failed in the newest read says failed.
+		const reads = [...this.#reads].reverse();
+		const newest = reads[0];
+		const pick = async <T, U>(
+			get: (r: OverviewRead) => Promise<T>,
+			use: (value: T) => U,
+		): Promise<Read<U>> => {
+			const seen = await Promise.all(
+				reads.map((r) => peek(get(r), use).then((p) => [r, p] as const)),
+			);
+			for (const [r, p] of seen) {
+				if (p.state === "ready") {
+					return r === newest ? p : { ...p, stale: true };
+				}
+				if (p.state === "failed" && r === newest) return p;
+			}
+			return pending;
+		};
 		const facts: LinkFacts = {
-			overview: await peek(read.overview, (o) => ({
-				checks: o.checks,
-				bodyHtml: o.bodyHtml,
-			})),
-			timeline: await peek(read.timeline, (t) =>
-				t.events.flatMap((e) =>
-					e.kind === "review"
-						? e.items.flatMap((i) => [
-								...(i.id
-									? [
-											{
-												id: i.id,
-												...(i.kind === "comment"
-													? { threadId: i.threadId }
-													: {}),
-											},
-										]
-									: []),
-								// A textless COMMENTED review has no item of its own:
-								// its id finds the thread of its comment.
-								...(i.kind === "comment" && i.review
-									? [{ id: i.review, threadId: i.threadId }]
-									: []),
-							])
-						: [],
-				),
+			overview: await pick(
+				(r) => r.overview,
+				(o) => ({ checks: o.checks, bodyHtml: o.bodyHtml }),
 			),
-			threads: await peek(read.threads("summary"), (t) =>
-				t.threads.map((x) => x.id),
+			timeline: await pick(
+				(r) => r.timeline,
+				(t) =>
+					t.events.flatMap((e) =>
+						e.kind === "review"
+							? e.items.flatMap((i) => [
+									...(i.id
+										? [
+												{
+													id: i.id,
+													...(i.kind === "comment"
+														? { threadId: i.threadId }
+														: {}),
+												},
+											]
+										: []),
+									// A textless COMMENTED review has no item of its own:
+									// its id finds the thread of its comment.
+									...(i.kind === "comment" && i.review
+										? [{ id: i.review, threadId: i.threadId }]
+										: []),
+								])
+							: [],
+					),
+			),
+			threads: await pick(
+				(r) => r.threads("summary"),
+				(t) => t.threads.map((x) => x.id),
 			),
 		};
 		return resolveLinks(sources, facts);

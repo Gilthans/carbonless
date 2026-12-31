@@ -116,6 +116,7 @@ function setup(
 		edit,
 		decide,
 		router,
+		unmount: () => mounted.unmount(),
 		client,
 		/** The page left and come back to (Home, Back): the reviewer's drafts stay in the store. */
 		remount: () => {
@@ -1163,5 +1164,84 @@ describe("round 2", () => {
 		expect(
 			within(box).getByRole("img", { name: "Not found" }),
 		).toBeInTheDocument();
+	});
+});
+
+describe("round 3", () => {
+	it("a file chip's name carries its state: Reading, Couldn't be read, Not found", async () => {
+		const file = (path: string) =>
+			analysis([
+				shownEvidence(1, { title: byAgent("File"), sources: [{ file: path }] }),
+			]);
+		const pending = setup(file("docs/x.md"), {
+			facts: { diff: { state: "pending" } },
+		});
+		expect(
+			await screen.findByRole("link", { name: "x.md: Reading" }),
+		).toBeInTheDocument();
+		pending.unmount();
+		const failed = setup(file("docs/x.md"), {
+			facts: { diff: { state: "failed", reason: "no session" } },
+		});
+		expect(
+			await screen.findByRole("link", { name: "x.md: Couldn't be read" }),
+		).toBeInTheDocument();
+		failed.unmount();
+		setup(file("docs/x.md"), {
+			facts: { prUrl: ready("javascript:alert(1)") },
+		});
+		expect(
+			await screen.findByRole("link", { name: "x.md: Not found" }),
+		).toBeInTheDocument();
+	});
+
+	it("two removals out at once: the first answer doesn't use up the second's focus move", async () => {
+		const items = [
+			shownEvidence(1, { title: byAgent("First") }),
+			shownEvidence(2, { title: byAgent("Second") }),
+			shownEvidence(3, { title: byAgent("Third") }),
+		];
+		const answers = new Map<string, () => void>();
+		const edit = vi.fn((change: Change) => {
+			// A removal waits for the test; a text's save never answers, so its draft stays held.
+			if (!("removed" in change)) return new Promise<TriageView>(() => {});
+			return new Promise<TriageView>((r) => {
+				const id = "id" in change.target ? change.target.id : "";
+				answers.set(id, () => r({} as TriageView));
+			});
+		});
+		const s = setup(analysis(items), { triage: { edit } });
+		for (const title of ["First", "Second"]) {
+			await userEvent.click(
+				await screen.findByRole("button", {
+					name: new RegExp(`^Edit the title of "${title}"`),
+				}),
+			);
+			await userEvent.type(screen.getByRole("textbox"), " more");
+		}
+		await s.show(analysis(items.slice(2)));
+		const remove = (title: string) =>
+			within(
+				screen.getByRole("listitem", { name: new RegExp(`^${title}`) }),
+			).getByRole("button", { name: /^Remove/ });
+		remove("First").focus();
+		await userEvent.keyboard("{Enter}");
+		remove("Second").focus();
+		await userEvent.keyboard("{Enter}");
+		await act(async () => answers.get(itemId(1))?.());
+		await waitFor(() =>
+			expect(screen.queryByRole("listitem", { name: /^First/ })).toBeNull(),
+		);
+		expect(remove("Second")).toHaveFocus();
+		// The second removal's own answer still moves the keyboard on.
+		await act(async () => answers.get(itemId(2))?.());
+		await waitFor(() =>
+			expect(
+				within(screen.getByRole("listitem", { name: /^Third/ })).getByRole(
+					"button",
+					{ name: /^Remove/ },
+				),
+			).toHaveFocus(),
+		);
 	});
 });

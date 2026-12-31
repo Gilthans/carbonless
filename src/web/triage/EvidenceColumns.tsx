@@ -130,8 +130,9 @@ export function EvidenceColumns(props: {
 							onRemoving={(id, index, kept) => {
 								after.current = { side, id, index, kept, answered: false };
 							}}
-							onRemoved={() => {
-								if (after.current) after.current.answered = true;
+							onRemoved={(id) => {
+								// Only the removal the keyboard waits on: another one's answer isn't it.
+								if (after.current?.id === id) after.current.answered = true;
 								setRemovals((n) => n + 1);
 							}}
 							onOpen={open}
@@ -158,7 +159,7 @@ function Column(props: {
 	expanded: ReadonlySet<string>;
 	onToggle: (id: string) => void;
 	onRemoving: (id: string, index: number, kept: boolean) => void;
-	onRemoved: () => void;
+	onRemoved: (id: string) => void;
 	onOpen: (id: string) => void;
 	onRemoveFailed: () => void;
 }): ReactNode {
@@ -196,7 +197,7 @@ function Column(props: {
 							onRemoving={() =>
 								props.onRemoving(item.id, i, item.older === true)
 							}
-							onRemoved={props.onRemoved}
+							onRemoved={() => props.onRemoved(item.id)}
 							onOpen={() => props.onOpen(item.id)}
 							onRemoveFailed={props.onRemoveFailed}
 						/>

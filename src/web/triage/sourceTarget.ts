@@ -428,4 +428,6 @@ export function sourceTarget(
 
 /** Whether the triage still waits on something the server is reading: ask again. */
 export const hasPendingLinks = (view: TriageView | undefined): boolean =>
-	Object.values(view?.sourceLinks ?? {}).some((l) => l.state === "pending");
+	Object.values(view?.sourceLinks ?? {}).some(
+		(l) => l.state === "pending" || (l.state === "found" && l.stale === true),
+	);

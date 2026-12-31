@@ -164,6 +164,33 @@ describe("resolveLinks: a link's image", () => {
 	});
 });
 
+it("what a part taken from an older read finds is marked stale, so the page asks again; a part of the newest read is not", () => {
+	const stale = facts({
+		threads: { state: "ready", value: ["PRRT_thread1"], stale: true },
+	});
+	expect(one({ comment: "PRRT_thread1" }, stale)).toEqual({
+		state: "found",
+		thread: "PRRT_thread1",
+		stale: true,
+	});
+	expect(one({ comment: "PRRT_thread1" })).toEqual({
+		state: "found",
+		thread: "PRRT_thread1",
+	});
+	const old = facts({
+		overview: {
+			state: "ready",
+			stale: true,
+			value: { checks: [{ name: "build", status: "passing" }], bodyHtml: "" },
+		},
+	});
+	expect(one({ check: "build" }, old)).toEqual({
+		state: "found",
+		check: { status: "passing" },
+		stale: true,
+	});
+});
+
 it("keys by the source's JSON, and leaves out the sources the page resolves itself", () => {
 	const out = resolveLinks(
 		[

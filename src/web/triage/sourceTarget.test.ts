@@ -3,6 +3,7 @@ import type { ArtifactFileView } from "../../shared/artifacts";
 import { type Source, type SourceLink, sourceKey } from "../../shared/triage";
 import {
 	type Fact,
+	hasPendingLinks,
 	type SourceAt,
 	type SourceFacts,
 	sourceTarget,
@@ -484,5 +485,26 @@ describe("sourceTarget: a comment, a quote, a link", () => {
 		expect(
 			(of({ link: "http://example.com/a.png" }) as { thumb: unknown }).thumb,
 		).toBeNull();
+	});
+});
+
+describe("hasPendingLinks", () => {
+	const view = (links: Record<string, SourceLink>) =>
+		({ sourceLinks: links }) as never;
+	it("a link pending, or found from an older read, is still to be asked again; the rest is done", () => {
+		expect(hasPendingLinks(view({ a: { state: "pending" } }))).toBe(true);
+		expect(hasPendingLinks(view({ a: { state: "found", stale: true } }))).toBe(
+			true,
+		);
+		expect(
+			hasPendingLinks(
+				view({
+					a: { state: "found" },
+					b: { state: "failed", reason: "x" },
+					c: { state: "missing" },
+				}),
+			),
+		).toBe(false);
+		expect(hasPendingLinks(undefined)).toBe(false);
 	});
 });

@@ -40,4 +40,58 @@ describe("useRefetchOnRead", () => {
 		await set("r3");
 		expect(refetch).toHaveBeenCalledTimes(2);
 	});
+
+	it("the first read the page sees also asks again when the triage held has a link that failed (the first read failed, then Refresh recovered it)", async () => {
+		const client = newQueryClient();
+		const refetch = vi.fn();
+		const failed = {
+			sourceLinks: { k: { state: "failed", reason: "gh was logged out" } },
+		};
+		function Probe() {
+			const id = useQuery({ ...overviewQuery, enabled: false }).data?.readId;
+			return <p>{`read ${id ?? "none"}`}</p>;
+		}
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>
+				<Probe />
+				{children}
+			</QueryClientProvider>
+		);
+		renderHook(() => useRefetchOnRead({ refetch, data: failed } as never), {
+			wrapper,
+		});
+		act(() => {
+			client.setQueryData(overviewQuery.queryKey, { readId: "r1" } as never);
+		});
+		await screen.findByText("read r1");
+		expect(refetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("but not for a triage with nothing failed", async () => {
+		const client = newQueryClient();
+		const refetch = vi.fn();
+		function Probe() {
+			const id = useQuery({ ...overviewQuery, enabled: false }).data?.readId;
+			return <p>{`read ${id ?? "none"}`}</p>;
+		}
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>
+				<Probe />
+				{children}
+			</QueryClientProvider>
+		);
+		renderHook(
+			() =>
+				useRefetchOnRead({
+					refetch,
+					data: { sourceLinks: { k: { state: "found" } } },
+				} as never),
+			{ wrapper },
+		);
+		act(() => {
+			client.setQueryData(overviewQuery.queryKey, { readId: "r1" } as never);
+		});
+		await screen.findByText("read r1");
+		expect(refetch).not.toHaveBeenCalled();
+	});
 });

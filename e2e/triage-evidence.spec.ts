@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Analysis, Evidence } from "../src/shared/triage";
-import { timelineComment } from "../test/fake-gh/scenario";
+import { type Scenario, timelineComment } from "../test/fake-gh/scenario";
 import { dimension, evidence, itemId } from "../test/triage";
 import { spawnAgent, test } from "./agent-ui";
 import {
@@ -176,7 +176,7 @@ const analyzed = async (
 		"page" | "pr" | "startCrb" | "sharedCrb" | "isMobile"
 	>,
 	extra: Partial<Analysis> = ANALYSIS,
-	prOptions: typeof PR = PR,
+	prOptions: typeof PR & { scenario?: Partial<Scenario> } = PR,
 ): Promise<{ p: Pr; url: string; env: NodeJS.ProcessEnv; asked: string[] }> => {
 	await sized(page, isMobile);
 	const asked = await stubImages(page);
@@ -679,6 +679,51 @@ test.describe("the evidence of an analysis", () => {
 			overviewPage(page).getByText("1 failing").first(),
 		).toBeVisible();
 		await expect(chip).toHaveAttribute("data-status", "failing");
+	});
+
+	test("a first overview read that failed, then Refresh: the header and the chips are both right", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+		expectConsoleError,
+	}) => {
+		expectConsoleError(/Failed to load resource/);
+		const passing = {
+			__typename: "CheckRun",
+			name: "e2e-webhooks",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "https://ci.example/e2e",
+		};
+		const { p, url } = await analyzed(
+			{ page, pr, startCrb, sharedCrb, isMobile },
+			{
+				...ANALYSIS,
+				safety: [item(9, "CI is green", [{ check: "e2e-webhooks" }])],
+			},
+			{
+				...PR,
+				overview: { ...PR.overview, statusCheckRollup: [passing] },
+				scenario: { failGraphql: "query PrOverview(" },
+			},
+		);
+		await page.goto(reviewPage(url, "overview"));
+		const chip = evidenceItem(page, "Safe", "CI is green").getByRole("link", {
+			name: /e2e-webhooks/,
+		});
+		await expect(chip).toHaveAttribute("data-state", "failed");
+		// GitHub answers again.
+		p.editScenario((scenario) => {
+			delete scenario.failGraphql;
+		});
+		await page.getByRole("button", { name: /^Refresh/ }).click();
+		await expect(
+			overviewPage(page).getByText("1 passing").first(),
+		).toBeVisible();
+		await expect(chip).toHaveAttribute("data-status", "passing");
+		await expect(chip).toHaveAttribute("data-state", "ready");
 	});
 });
 

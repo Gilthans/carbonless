@@ -40,6 +40,14 @@ const TONE = {
 const SLOT =
 	"flex h-20 w-36 max-w-full shrink-0 items-center justify-center overflow-hidden rounded-sm border border-line bg-raised text-muted";
 
+/** What a file chip's name adds to its label while it isn't a ready link: heard by a screen reader. */
+const STATE_NAME = {
+	ready: "",
+	pending: ": Reading",
+	failed: ": Couldn't be read",
+	missing: ": Not found",
+} as const;
+
 /** The test files get the beaker, as in the mockups. */
 const isTest = (path: string) =>
 	/(^|[/._-])(tests?|spec|e2e)([/._-]|$)/i.test(path);
@@ -255,7 +263,9 @@ export function SourceChip(props: {
 							// focus stays when the answer makes it one.
 							{ role: "link", "aria-disabled": true, tabIndex: 0 })}
 					{...(target.state === "pending" ? { "aria-busy": true } : {})}
-					{...(target.kind === "file" ? { "aria-label": target.label } : {})}
+					{...(target.kind === "file"
+						? { "aria-label": `${target.label}${STATE_NAME[target.state]}` }
+						: {})}
 					data-source={target.kind}
 					data-state={target.state}
 					{...(target.kind === "check" && target.status
