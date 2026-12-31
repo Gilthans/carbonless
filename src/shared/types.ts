@@ -1,6 +1,7 @@
 import type { ReviewChaptersInfo } from "./chapters.js";
 import type { StoredLayout } from "./layout.js";
 import type { LineRanges } from "./lineRanges.js";
+import type { MergeHint } from "./merge.js";
 import type { SincePiece } from "./pieces.js";
 import type { DroppedMark } from "./preset/file.js";
 import type { MovedInfo } from "./rereview/moves.js";
@@ -514,6 +515,14 @@ export interface PrOverview {
 	}[];
 	/** As-of mode: the cutoff everything here is filtered to. */
 	asOf?: string;
+	/**
+	 * What the merge block will likely offer (CAR-594), so the page keeps
+	 * its place until `/merge` answers: the server's last merge answer for
+	 * this review, else a guess from this read's facts (guessMergeHint).
+	 * Only a guess for its place: what the block shows is `/merge`'s.
+	 * Absent as of a cutoff, or when this session doesn't write.
+	 */
+	mergeHint?: MergeHint;
 	/**
 	 * "on", or why this session can't write to GitHub: an as-of view, or
 	 * `--viewer` someone other than the gh login.

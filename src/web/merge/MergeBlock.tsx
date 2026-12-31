@@ -32,6 +32,8 @@ import {
 	ApiError,
 	fetchMergeFacts,
 	mergeQuery,
+	mergeStillComputing,
+	overviewQuery,
 	postMerge,
 	postMergePrefs,
 	refreshReview,
@@ -45,7 +47,7 @@ import {
 } from "../files/comparison";
 import { parseFilesSearch } from "../files/landing";
 import { useReviewId } from "../reviewId";
-import { Spinner } from "../Spinner";
+import { SkeletonBar, Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 
 const BUTTON =
@@ -83,8 +85,16 @@ export function MergeBlock(props: {
 	className?: string;
 }) {
 	const shown = useMergeShown();
+	const slot = useMergeSlot(props.page);
+	useMergeAskOnOpen();
 	if (!shown || !mergeBlockOn(props.page, shown.facts.yours)) {
-		return <>{props.replaces}</>;
+		return slot ? (
+			<div className={props.className}>
+				<MergeBlockLoading />
+			</div>
+		) : (
+			(props.replaces ?? null)
+		);
 	}
 	const { facts, shownHead } = shown;
 	const block = (
@@ -139,6 +149,81 @@ function useMergeShown(): { facts: MergeFacts; shownHead: string } | null {
 			facts.headOid,
 		),
 	};
+}
+
+/**
+ * Whether the block's place is kept by its frame (CAR-594): on the
+ * Overview and Files changed, while the merge read is out (or GitHub is
+ * still computing and the page still asks again briefly) and the
+ * overview says the block will likely show (PrOverview.mergeHint), or
+ * once the read has said so while the session is still on its way. Never
+ * after a read failed, nor while one is asked again after a failure
+ * (nothing then, never a frame for good or one that flashes), and the
+ * empty place only once it answered no. The Final Verdict keeps its
+ * GitHub line meanwhile.
+ */
+function useMergeSlot(page: MergePage): boolean {
+	const merge = useQuery(mergeQuery);
+	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
+	if (page === "verdict") return false;
+	// The last ask failed: nothing (an older "computing" answer never
+	// holds the frame through failed asks again).
+	if (merge.isError) return false;
+	const facts = merge.data;
+	if (facts) {
+		if (facts.offer !== null) return mergeBlockOn(page, facts.yours);
+		if (!mergeStillComputing(facts)) return false;
+	} else if (merge.errorUpdateCount > 0) {
+		return false;
+	}
+	const hint = overview?.mergeHint;
+	return (
+		overview?.writes === "on" &&
+		hint?.offer != null &&
+		mergeBlockOn(page, hint.yours)
+	);
+}
+
+/**
+ * A page with the block, opened once the session is in, asks a failed
+ * merge read again, as every page that mounts did before CAR-594
+ * (mergeQuery's retryOnMount is off: before the session's answer, the
+ * re-ask is useMergeReask's alone, once). Joins a read already out.
+ */
+function useMergeAskOnOpen() {
+	const merge = useQuery(mergeQuery);
+	const sessionIn = useQuery({ ...sessionQuery, enabled: false }).isSuccess;
+	const done = useRef(false);
+	const failed = merge.isError;
+	const refetch = merge.refetch;
+	useEffect(() => {
+		if (done.current || !sessionIn) return;
+		done.current = true;
+		if (failed) void refetch({ cancelRefetch: false });
+	}, [sessionIn, failed, refetch]);
+}
+
+/** The block's frame while its read is out: its one row, to the pixel. */
+function MergeBlockLoading() {
+	return (
+		<section
+			aria-label="Merge"
+			aria-busy="true"
+			data-testid="merge-block-loading"
+			className="rounded-xl border border-line bg-surface"
+		>
+			<div className="flex items-center gap-2 px-2 py-1.5 sm:px-3">
+				<span className="-mx-2 flex h-10 w-10 shrink-0 items-center justify-center">
+					<Spinner label="Loading merge" size={16} />
+				</span>
+				<SkeletonBar className="w-32 max-w-[40%]" />
+				<div
+					aria-hidden
+					className="skeleton-sweep ml-auto h-10 w-28 shrink-0 rounded-md bg-overlay"
+				/>
+			</div>
+		</section>
+	);
 }
 
 /** Files changed's address (`/r/<id>/files`). */

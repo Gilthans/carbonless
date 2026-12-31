@@ -1187,7 +1187,11 @@ export async function buildApp(
 						true,
 					);
 					// The server's clock: the page judges the age by it, not its own.
-					return { ...overview, servedAt: new Date().toISOString() };
+					return {
+						...overview,
+						...sessionOf(request).mergeHintFor(overview),
+						servedAt: new Date().toISOString(),
+					};
 				},
 			);
 			// A read's review threads, once `stage` is in (OverviewRead).
@@ -1697,10 +1701,18 @@ export async function buildApp(
 			review.get<{ Querystring: { fresh?: string } }>(
 				"/merge",
 				REOPEN_READ,
-				(request) => {
+				async (request) => {
 					const fresh = request.query.fresh === "1";
 					const opening = reopenings.get(request);
-					if (opening) return opening.reads.merge(fresh);
+					if (opening) {
+						const facts = await opening.reads.merge(fresh);
+						// The open's session keeps it for the overview's guess.
+						opening.session.then(
+							(s) => s.rememberMerge(facts),
+							() => {},
+						);
+						return facts;
+					}
 					return sessionOf(request).mergeFacts(fresh);
 				},
 			);

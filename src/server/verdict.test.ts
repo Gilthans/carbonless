@@ -1554,6 +1554,8 @@ describe("the verdict, through the session and the fake gh", () => {
 				// No patch set: nothing to compare the verdict with.
 				since: null,
 			});
+			// Its overview too (CAR-594): no merge facts as of a cutoff.
+			await s.overview();
 			expect(pr.ghLog()).not.toMatch(
 				/mergeStateStatus|isRequired|protection|rules\/branches/,
 			);

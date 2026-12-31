@@ -185,7 +185,13 @@ import { presetTag } from "./preset/status.js";
  */
 export const STREAM_MIN_BYTES = 1024 * 1024;
 
-import type { MergeFacts, MergePrefs, MergeRequest } from "../shared/merge.js";
+import {
+	guessMergeHint,
+	type MergeFacts,
+	type MergeHint,
+	type MergePrefs,
+	type MergeRequest,
+} from "../shared/merge.js";
 import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsAfter, noMerge, saveMergePrefs } from "./merge.js";
 import {
@@ -3940,7 +3946,38 @@ export class Session {
 	 * nothing either, with why (never an HTTP failure: the banner is extra).
 	 */
 	mergeFacts(fresh = false): Promise<MergeFacts> {
-		return this.#mergeReadShared(fresh).then((r) => r.facts);
+		return this.#mergeReadShared(fresh).then((r) =>
+			this.rememberMerge(r.facts),
+		);
+	}
+
+	/** The last merge answer GitHub gave (not an error), for mergeHintFor. */
+	#lastMerge: MergeFacts | null = null;
+
+	/** Keeps `facts` as the last merge answer (not an error, not computing) for mergeHintFor. */
+	rememberMerge(facts: MergeFacts): MergeFacts {
+		// Not an error, nor GitHub still computing (no block, though it
+		// hasn't decided): the earlier answer, or the guess, stays.
+		if (!facts.error && !facts.computing) this.#lastMerge = facts;
+		return facts;
+	}
+
+	/**
+	 * The overview's guess at the merge block (CAR-594, PrOverview.mergeHint):
+	 * the last merge answer this session holds, else one from the overview's
+	 * own facts. None as of a cutoff or when this session doesn't write
+	 * (no block then).
+	 */
+	mergeHintFor(
+		overview: Parameters<typeof guessMergeHint>[0] & { asOf?: string },
+	): { mergeHint?: MergeHint } {
+		if (overview.asOf || this.writes() !== "on") return {};
+		const last = this.#lastMerge;
+		return {
+			mergeHint: last
+				? { offer: last.offer, yours: last.yours }
+				: guessMergeHint(overview),
+		};
 	}
 
 	#mergeReadShared(fresh: boolean): Promise<MergeReadAnswer> {
@@ -4142,7 +4179,7 @@ export class Session {
 			// GitHub's answer says it: the page has it at once, and the
 			// banner's next ask joins this read (never waited for here).
 			this.mergeFacts(true).catch(() => {});
-			return after;
+			return this.rememberMerge(after);
 		});
 	}
 
