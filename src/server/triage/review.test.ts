@@ -60,6 +60,7 @@ const make = (pinned: string | null = null, on = store) =>
 		at: () => ({ head, base: BASE, files: FILES }),
 		follow: async () => {},
 		ended: () => null,
+		filesAt: async () => [],
 		patchset: (h) => (h === HEAD ? 1 : null),
 		sources: (at) => ({
 			...at,
@@ -113,6 +114,7 @@ const item = (title: string, extra: object = {}) => ({
 });
 const input = (extra: Partial<SetTriageInput> = {}): SetTriageInput => ({
 	head: HEAD,
+	base: BASE,
 	summary: "Adds a thing.",
 	dimensions: [dimension("blast-radius", 4)],
 	value: [item("It is fast")],

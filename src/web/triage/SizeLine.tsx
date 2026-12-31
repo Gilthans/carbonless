@@ -1,11 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { type PrSize, prSize } from "../../shared/prSize";
-import { sessionQuery, triageQuery } from "../api";
+import { triageQuery } from "../api";
 import { useReviewView } from "../files/useSetStates";
 import { SkeletonBar } from "../Spinner";
 import { sizeText } from "./size";
-import { triageHead } from "./triageHead";
 
 interface Size {
 	size: PrSize | null;
@@ -19,17 +18,15 @@ export function useSize(): Size {
 }
 
 /**
- * The size of the head the Overview speaks of: the review's own, or, once
- * the PR moved past its patch set, the triage's, null until that is read.
+ * The size of the head the Overview speaks of: the triage's, which may be
+ * past the review's patch set, or over another merge base; the review's own
+ * where the triage gives none. Null until it is known which.
  */
 export function useHeadSize(): Size {
 	const shown = useSize();
-	const triage = useQuery({ ...triageQuery, enabled: false });
-	const session = useQuery({ ...sessionQuery, enabled: false }).data;
-	const past = triageHead(triage.data, session) !== session?.snapshotHead;
-	if (!past || triage.isError) return shown;
-	if (triage.isPending) return { size: null, error: null };
-	return triage.data.size ? { size: triage.data.size, error: null } : shown;
+	const { data, isPending } = useQuery({ ...triageQuery, enabled: false });
+	if (isPending) return { size: null, error: null };
+	return data?.size ? { size: data.size, error: null } : shown;
 }
 
 /** The size, its added and deleted lines in their colors; a bar until it is in. */

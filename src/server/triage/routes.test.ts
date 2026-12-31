@@ -26,6 +26,7 @@ vi.setConfig(GIT_TEST_TIMEOUTS);
 /** What the review's session adds to what the ref holds. */
 const OF_HEAD = {
 	head: expect.stringMatching(/^[0-9a-f]{40}$/),
+	sourcesHead: expect.stringMatching(/^[0-9a-f]{40}$/),
 	size: { files: 2, additions: 3, deletions: 2 },
 };
 const NEW = { ...emptyTriage("overview"), writable: true, ...OF_HEAD };
@@ -96,6 +97,7 @@ describe("triage routes", () => {
 	const BLAST = { kind: "dimension" as const, id: "blast-radius" };
 	const input = (extra: Partial<SetTriageInput> = {}): SetTriageInput => ({
 		head: pr.head(),
+		base: pr.mergeBase,
 		summary: "Adds a thing.",
 		dimensions: [dimension("blast-radius", 4)],
 		value: [],

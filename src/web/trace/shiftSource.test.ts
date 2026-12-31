@@ -97,6 +97,8 @@ describe("shiftSource (CAR-600)", () => {
 			"*-box",
 			"*-note",
 			"*-undo",
+			// What a path of the triage left to say: its kinds (PathToast.tsx).
+			"*-toast",
 		]);
 		const web = join(import.meta.dirname, "..");
 		const found: string[] = [];

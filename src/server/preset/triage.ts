@@ -140,24 +140,22 @@ export class PresetTriages {
 				return { ...x, id: this.#id(x.id) };
 			});
 		const asked = new Set(speaksOf.map((name) => this.#id(name)));
-		const drafted = draftOf(
-			{
-				...analysis,
-				head,
-				value: items(analysis.value),
-				safety: items(analysis.safety),
-				asks: items(analysis.asks),
-				suggestions: analysis.suggestions?.map((s) => ({
-					...s,
-					target: this.#target(s.target),
-				})),
-				previousAsks: analysis.previousAsks?.map((p) => ({
-					...p,
-					ask: this.#id(p.ask),
-				})),
-			},
+		const drafted = draftOf({
+			...analysis,
+			head,
 			base,
-		);
+			value: items(analysis.value),
+			safety: items(analysis.safety),
+			asks: items(analysis.asks),
+			suggestions: analysis.suggestions?.map((s) => ({
+				...s,
+				target: this.#target(s.target),
+			})),
+			previousAsks: analysis.previousAsks?.map((p) => ({
+				...p,
+				ask: this.#id(p.ask),
+			})),
+		});
 		// Every name's id was minted here, on this patch set or an earlier one.
 		const minted = new Set([
 			...drafted.minted,

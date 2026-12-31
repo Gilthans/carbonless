@@ -263,7 +263,11 @@ export interface TriageView {
 	analysis: ShownAnalysis | null;
 	/** What crb has read of the sources of the analysis's evidence that need it, by `sourceKey`. */
 	sourceLinks: Record<string, SourceLink>;
-	/** The files its evidence names that are in the diff of `head`. */
+	/**
+	 * The head the evidence's files open at: `head`, or, once the PR is over,
+	 * the analysis's own. Of the files named, those Files changed shows there.
+	 */
+	sourcesHead: string | null;
 	sourceFiles: string[];
 	/** The asks to post, the agent's first; also with no analysis. */
 	asks: ShownAsk[];
@@ -394,6 +398,7 @@ export const emptyTriage = (landing: Landing): TriageView => ({
 	head: null,
 	analysis: null,
 	sourceLinks: {},
+	sourcesHead: null,
 	sourceFiles: [],
 	asks: [],
 	run: null,

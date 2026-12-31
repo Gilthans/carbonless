@@ -669,10 +669,11 @@ test.describe("with an agent", () => {
 			.click();
 		await reviewDrawer(page).getByRole("button", { name: "Close" }).click();
 	}
-	const set = (head: string, a: Partial<Analysis>) => ({
+	const set = (p: Pr, a: Partial<Analysis>) => ({
 		name: "set_triage",
 		args: {
-			head,
+			head: p.head(),
+			base: p.mergeBase,
 			summary: "Computes the total.",
 			value: [],
 			safety: [],
@@ -699,10 +700,7 @@ test.describe("with an agent", () => {
 				answers: [
 					{
 						text: "Quick Review.",
-						tools: [
-							{ name: "triage_guide" },
-							set(p.repo.shas.at(-1) ?? "", ANALYSIS),
-						],
+						tools: [{ name: "triage_guide" }, set(p, ANALYSIS)],
 					},
 				],
 			},
@@ -741,9 +739,7 @@ test.describe("with an agent", () => {
 			spawn: false,
 			scenario: {
 				agent: AGENT,
-				answers: [
-					{ text: "Done.", tools: [set(p.repo.shas.at(-1) ?? "", ANALYSIS)] },
-				],
+				answers: [{ text: "Done.", tools: [set(p, ANALYSIS)] }],
 			},
 		});
 		await page.goto(reviewPage(s.url, "overview"));
@@ -793,7 +789,7 @@ test.describe("with an agent", () => {
 				answers: [
 					{
 						text: "Done.",
-						tools: [set(p.repo.shas.at(-1) ?? "", suggesting)],
+						tools: [set(p, suggesting)],
 					},
 				],
 			},

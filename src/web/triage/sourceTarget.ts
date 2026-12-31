@@ -22,11 +22,12 @@ export type Fact<T> =
 /** What the page knows of the PR that a source's chip needs (useSourceFacts). */
 export interface SourceFacts {
 	diff: Fact<{
-		/** The triage's head, and the files its diff has of those the sources name. */
+		/** The head the evidence opens at (TriageView.sourcesHead), and the files Files changed has there, of those the sources name. */
 		currentHead: string;
 		paths: ReadonlySet<string>;
 		/** The files of the diff Files changed shows: a patch set's, where the PR moved past it. */
 		shownPaths: ReadonlySet<string>;
+		shownHead: string;
 		patchsets: readonly { number: number; head: string }[];
 	}>;
 	/** The PR's page on GitHub. */
@@ -197,32 +198,40 @@ export function sourceTarget(
 						older: false,
 					};
 		}
-		const { shownPaths, patchsets, currentHead } = diff.value;
+		const { shownPaths, shownHead, patchsets, currentHead } = diff.value;
 		// An earlier push that is a patch set opens there; any other, the
-		// triage's head, viewed as a head while no patch set is on it: always
-		// a comparison named, never the one last viewed.
+		// head the evidence opens at now, viewed as a head while no patch set
+		// is on it: always a comparison named, never the one last viewed.
 		const atPatchset =
 			at.older && !at.kept && at.patchset !== null && OID.test(at.head);
 		const paths = atPatchset ? shownPaths : diff.value.paths;
+		const opens = atPatchset ? at.head : currentHead;
+		/** It opens where the agent read it. */
+		const own = !at.kept && opens === at.head;
+		const ps = patchsets.find((p) => p.head === opens);
+		const place = ps ? `patch set ${ps.number}` : opens.slice(0, 7);
 		const search = paths.has(file)
 			? codeLinkSearch(
 					{
 						path: file,
 						...(range ? { start: range[0], end: range[1] } : {}),
 					},
-					atPatchset ? at.head : currentHead,
+					opens,
 					paths,
 					patchsets,
 				)
 			: null;
 		if (search) {
-			const older = behind && !atPatchset;
 			return {
 				...common,
 				state: "ready",
 				search,
-				tip: `${where}${atPatchset ? `, at patch set ${at.patchset}` : older ? `, ${EARLIER}` : ""}`,
-				older,
+				tip: !own
+					? `${where}, of an earlier push, shown at ${place}`
+					: at.older || opens !== shownHead
+						? `${where}, at ${place}`
+						: where,
+				older: !own,
 			};
 		}
 		// Not in the diff: the file stands in the head's tree all the same.
@@ -257,7 +266,7 @@ export function sourceTarget(
 			github: blobLink(repo, at.head, file, range),
 			tip: behind
 				? `${where}: isn't in the current diff (an earlier push may have changed it). Opens it on GitHub at ${at.head.slice(0, 7)}`
-				: `${where}: the PR doesn't change this file. Opens it on GitHub at ${at.head.slice(0, 7)}`,
+				: `${where}: ${opens === shownHead ? "the PR doesn't change this file" : "Files changed has no diff of it at that push"}. Opens it on GitHub at ${at.head.slice(0, 7)}`,
 			older: false,
 		};
 	}

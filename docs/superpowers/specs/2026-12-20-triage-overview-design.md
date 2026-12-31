@@ -242,7 +242,8 @@ that fills it"). From top to bottom it holds:
     recommendation reason of up to 140.
 19. **Prepare For Review has no dialog either.** It posts the same box as a
     Comment, keeps the reviewer's turn, sends the preparation prompt and
-    moves to Files changed.
+    moves to Files changed. With asks or none, it prepares the head the
+    Overview shows and starts that head's patch set.
 20. **What posts:** one review, its body the asks as a numbered list, in
     the reviewer's words. Preview shows exactly that. Send Back hands the
     turn to the author and Prepare keeps it, as the verdict card's Next line
@@ -479,10 +480,12 @@ None of them opens a dialog: the Ask the author box is what posts.
   The PR moves to Waiting on others as Home already does.
 - **Prepare For Review** posts the box as a Comment when it has asks
   (call 19), keeps the turn, sends the preparation prompt to the review
-  conversation and moves to Files changed. The chapters strip shows its
+  conversation and moves to Files changed, on the patch set of the head the
+  Overview showed, started with asks or none. The chapters strip shows its
   spinner there while the split is on its way (CAR-34's "While the agent
   works").
-- **Quick Review** records the path and moves to Files changed.
+- **Quick Review** records the path and moves to Files changed, on the patch
+  set the reviewer is on.
 - **Snooze** opens Home's snooze choices over the button. A choice snoozes
   the PR as a Home row's snooze does, then returns to Home.
 
@@ -561,15 +564,18 @@ since view stays the place to read the code that changed.
     of a cutoff, and in an earlier review) or "No analysis for another
     reviewer's view".
   - Landing opens Details.
-- **Merged or closed PRs:** the Overview shows the last analysis. Send Back
-  and Prepare For Review are off, since the verdict no longer counts.
+- **Merged or closed PRs:** the Overview shows the last analysis: of the
+  PR's last head when there is one, else the last stored. Its evidence opens
+  at the head it was made for, or on GitHub at that commit where Files
+  changed has no diff there. Send Back and Prepare For Review are off, since
+  the verdict no longer counts.
 
 ## The agent (MCP)
 
 | Tool | Input | Answer |
 |---|---|---|
-| `triage` | | The current analysis of the PR's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
-| `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
+| `triage` | | The current analysis of the PR's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head and the merge base to analyze, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
+| `set_triage` | `head` and `base` (as `triage` gave them), `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
 
@@ -970,7 +976,8 @@ is an analysis like any other.
 - **Sources** were checked on write against their analysis's head. They are
   not checked again on read. A source of an older head opens at that head:
   a file source opens Files changed at that patch set when the head is one,
-  else the current diff with the "older push" mark.
+  else the current diff with the "older push" mark (once the PR is over, that
+  head all the same).
 - **Agent text** goes through the existing Markdown pipeline, links through
   `safeHref`. An agent identity read from the ref is cleaned as a join
   stores it.
@@ -986,8 +993,9 @@ tools and the page's routes call it.
   that lands during a `set_triage` is seen: its "differs without a reason"
   check is against the tip.
 - **Only on the triage's head,** the PR's (call 14). Every write names the
-  `head` its caller read. Any other is refused, naming the head it is now. A
-  session pinned to another head (`--head`) reads and never writes.
+  `head` its caller read, and an analysis its merge base too, which can move
+  alone. Any other is refused, naming what they are now. A session pinned to
+  another head (`--head`) reads and never writes.
 - **`set_triage`** checks every source against `head` and refuses:
   - a source that doesn't resolve;
   - a passed limit;

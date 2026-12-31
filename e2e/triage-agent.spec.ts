@@ -55,6 +55,7 @@ test("Triage, sent: the agent stores its analysis, and the page reads it with no
 							name: "set_triage",
 							args: {
 								head,
+								base: p.mergeBase,
 								summary: "Computes the total.",
 								dimensions: [dimension("blast-radius", 1)],
 								value: [],

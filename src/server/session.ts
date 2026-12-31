@@ -599,8 +599,9 @@ export class Session {
 	readonly #lastSeen: Seen | null;
 	/**
 	 * Earlier patch sets' snapshots, rebuilt from their pins on request
-	 * (reviewAt), by snapshot id: their hunks and context serve like the
-	 * current one's. Few per reviewer, so never evicted.
+	 * (reviewAt), and heads viewed, by snapshot id: their hunks and context
+	 * serve like the current one's. Few per reviewer, so never evicted: a
+	 * head only the triage reads isn't kept here (#triaged).
 	 */
 	readonly #snapshots = new Map<string, Snapshot>();
 	/**
@@ -792,7 +793,8 @@ export class Session {
 						question: (message) => this.#questionThread(message),
 						queue: () => options.triageState?.(this.#meta) ?? null,
 						poster: this.#asksPoster(),
-						prepare: (clientId) => this.#askToPrepare(clientId),
+						filesAt: (head) => this.#filesAt(head),
+						prepare: (head, clientId) => this.#askToPrepare(head, clientId),
 						changed: () => this.#presetChanged(),
 					})
 				: null;
@@ -829,8 +831,18 @@ export class Session {
 		return this.#triage;
 	}
 
-	/** The snapshot the triage was last on, for while a newer head's isn't made. */
+	/**
+	 * The snapshot the triage was last on, for while a newer head's isn't
+	 * made. One made for the triage alone is only here, so the next push lets
+	 * it go; whoever else asks for it has it kept (#snapshotOn).
+	 */
 	#triaged: Snapshot | null = null;
+	/** The files at the head an ended PR's evidence opens at (#filesAt), until when (ms). */
+	#evidence: {
+		key: string;
+		until: number;
+		files: Promise<Snapshot["files"]>;
+	} | null = null;
 	/** The head snapshot that couldn't be made, by its id, and until when it isn't tried again (ms). */
 	#unfollowed: { id: string; until: number } | null = null;
 
@@ -844,10 +856,10 @@ export class Session {
 		const head = this.#head;
 		if (!head) return this.#snapshot;
 		const id = snapshotId(head.mergeBase, head.oid);
-		const known =
+		const kept =
 			this.#snapshot.revision === id ? this.#snapshot : this.#snapshots.get(id);
-		if (known) this.#triaged = known;
-		return known ?? this.#triaged ?? this.#snapshot;
+		if (kept) this.#triaged = kept;
+		return this.#triaged ?? this.#snapshot;
 	}
 
 	/**
@@ -864,7 +876,7 @@ export class Session {
 		const failed = this.#unfollowed;
 		if (failed?.id === id && Date.now() < failed.until) return;
 		try {
-			this.#triaged = await this.#snapshotOn(mergeBase, oid);
+			this.#triaged = await this.#built(mergeBase, oid);
 		} catch (error) {
 			if (this.closed) return;
 			this.#unfollowed = { id, until: Date.now() + UNFETCHABLE_MS };
@@ -872,6 +884,35 @@ export class Session {
 				`crb: the triage stays on an earlier push: ${oneError(error)}`,
 			);
 		}
+	}
+
+	/**
+	 * The files Files changed shows at `head` (TriageSource.filesAt): its
+	 * patch set's, or the head's as it is viewed, against the base branch now
+	 * (none once a merge commit took it in). Asked at every read of an ended
+	 * PR's triage, so looked up once while GitHub's head and base stand.
+	 */
+	#filesAt(head: string): Promise<Snapshot["files"]> {
+		const key = `${head} ${Session.headKey(this.#meta)}`;
+		const known = this.#evidence;
+		if (known?.key === key && Date.now() < known.until) return known.files;
+		const record = this.#patchsets.findLast((p) => p.head === head);
+		const entry = {
+			key,
+			until: Number.POSITIVE_INFINITY,
+			files: (record
+				? this.#snapshotOf(record)
+				: this.#headSnapshot(checkOid(head))
+			).then(
+				(snapshot) => snapshot.files,
+				() => {
+					entry.until = Date.now() + UNFETCHABLE_MS;
+					return [];
+				},
+			),
+		};
+		this.#evidence = entry;
+		return entry.files;
 	}
 
 	/**
@@ -1075,14 +1116,19 @@ export class Session {
 
 	/**
 	 * Asks the reviewer's agent to prepare the review (CAR-604), as a
-	 * chapters ask does: on the head shown, its patch set started. With no
-	 * agent connected the question waits. The question's id.
+	 * chapters ask does: on `head`, the one the triage showed, its patch set
+	 * started, as its Comment starts it. With no agent connected the question
+	 * waits. The question's id.
 	 */
-	async #askToPrepare(clientId?: string): Promise<string> {
+	async #askToPrepare(head: string, clientId?: string): Promise<string> {
 		if (!this.#agent) throw new Error("This review has no agent");
+		// Pushed since the press: its Comment has the review on `head`.
+		const on = [this.#triageAt(), this.#snapshot].find((x) => x.head === head);
+		if (!on) throw new Error("The PR moved on");
+		const { revision } = await this.#snapshotOn(on.base, head);
 		const { prepPrompt } = await readOverviewSettings();
 		const { message } = await this.#agent.askReview(prepPrompt, {
-			chaptersAsk: { revision: this.#snapshot.revision },
+			chaptersAsk: { revision },
 			...(clientId === undefined ? {} : { clientId: `prep.${clientId}` }),
 		});
 		return message;
@@ -3548,14 +3594,25 @@ export class Session {
 		if (this.#snapshot.revision === revision) return this.#snapshot;
 		const kept = this.#snapshots.get(revision);
 		if (kept) return kept;
+		const snapshot =
+			this.#triaged?.revision === revision
+				? this.#triaged
+				: await this.#built(base, oid);
+		// Another ask may have kept it meanwhile: one object for all.
+		const same = this.#snapshots.get(revision);
+		if (same) return same;
+		this.#snapshots.set(revision, snapshot);
+		return snapshot;
+	}
+
+	/** The snapshot of `base`..`oid`, built once for those asking together, and not kept. */
+	#built(base: string, oid: string): Promise<Snapshot> {
+		const revision = snapshotId(base, oid);
 		let building = this.#building.get(revision);
 		if (!building) {
-			building = buildSnapshot(this.repo, base, oid)
-				.then((snapshot) => {
-					this.#snapshots.set(snapshot.revision, snapshot);
-					return snapshot;
-				})
-				.finally(() => this.#building.delete(revision));
+			building = buildSnapshot(this.repo, base, oid).finally(() =>
+				this.#building.delete(revision),
+			);
 			this.#building.set(revision, building);
 		}
 		return building;
@@ -5999,6 +6056,8 @@ export class Session {
 					review: this.reviewId,
 				});
 				this.#setMeta(seq, meta);
+				// The base branch as fetched now may have taken the head in.
+				this.#evidence = null;
 				const progress = await this.#progress();
 				// An unstarted review of a merged or closed PR keeps the snapshot it
 				// opened on (headMoved tells the UI): the PR is over, its head no

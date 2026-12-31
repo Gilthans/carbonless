@@ -1007,6 +1007,7 @@ describe("headlessView", () => {
 			head: null,
 			analysis: null,
 			sourceLinks: {},
+			sourcesHead: null,
 			sourceFiles: [],
 			asks: [
 				{ id: itemId(9), text: { value: "Mine", by: "human" }, added: true },

@@ -73,12 +73,13 @@ export {
 export { TriageRefusedError } from "./edits.js";
 export { TriagePostError } from "./post.js";
 
-/** A write on another head than the triage's. */
+/** A write on another head than the triage's, or an analysis of it over another merge base. */
 export class TriageHeadError extends Error {
 	override name = "TriageHeadError";
 	constructor(
-		/** The triage's head now. */
+		/** The triage's head and merge base now. */
 		readonly head: string,
+		readonly base: string,
 	) {
 		// Shown to the reviewer as it is; the head itself is in the 409's `head`.
 		super("The PR moved on. Look at what changed, then try again.");
@@ -124,6 +125,8 @@ export interface TriageSource {
 	follow: () => Promise<void>;
 	/** GitHub's last head of a PR that is merged or closed; null while it is open, and pinned on a head. */
 	ended: () => string | null;
+	/** The files Files changed shows at `head`: none where it can't show it. Never rejects. */
+	filesAt: (head: string) => Promise<readonly Pick<FileSummary, "path">[]>;
 	/** The number of the patch set with this head (and base, where one has it); null when none is. */
 	patchset: (head: string, base: string) => number | null;
 	/**
@@ -142,10 +145,11 @@ export interface TriageSource {
 	/** The reviewer's verdicts on GitHub, which a path's asks post as. */
 	poster: AsksPoster;
 	/**
-	 * Asks the agent to prepare the review, in the review conversation: the
-	 * question's id. One already stored under `clientId` isn't asked again.
+	 * Asks the agent to prepare `head`, its patch set started, in the review
+	 * conversation: the question's id. One already stored under `clientId`
+	 * isn't asked again.
 	 */
-	prepare: (clientId?: string) => Promise<string>;
+	prepare: (head: string, clientId?: string) => Promise<string>;
 	/** The triage changed: an analysis, an edit, a decision or a path was stored here. */
 	changed?: () => void;
 }
@@ -153,8 +157,9 @@ export interface TriageSource {
 /** What the agent is given to triage from (the `triage` tool). */
 export interface AgentTriage
 	extends Pick<TriageView, "analysis" | "asks" | "sentBack"> {
-	/** The triage's head now: the one `set` takes. */
+	/** The triage's head and merge base now: what `set` takes. */
 	head: string;
+	base: string;
 	/** How much it changes, as Files changed counts it. */
 	size: PrSize;
 	/** What stands of the reviewer's, with the agent's values they dismissed. */
@@ -257,6 +262,12 @@ export class ReviewTriage {
 				continue;
 			}
 			const shown = this.#shown(fold, at);
+			const { analysis } = shown;
+			// Once the PR is over, the analysis's own head: the triage's is the
+			// review's then, which may be an earlier patch set.
+			const sourcesHead =
+				analysis && this.source.ended() !== null ? analysis.head : at.head;
+			const named = namedFiles(analysis);
 			return {
 				rev: this.#rev(tip, queue),
 				landing: fold.landing,
@@ -266,8 +277,15 @@ export class ReviewTriage {
 				size: prSize(at.files),
 				run,
 				...shown,
-				sourceFiles: namedFiles(shown.analysis, at.files),
-				sourceLinks: await this.#links(shown.analysis),
+				sourcesHead,
+				sourceFiles:
+					named.size === 0
+						? []
+						: (sourcesHead === at.head
+								? at.files
+								: await this.source.filesAt(sourcesHead)
+							).flatMap((f) => (named.has(f.path) ? [f.path] : [])),
+				sourceLinks: await this.#links(analysis),
 			};
 		}
 	}
@@ -299,10 +317,14 @@ export class ReviewTriage {
 				),
 		]);
 		const fold = foldTriage(events);
-		// The page's own business: the reviewer's press, not the agent's.
-		const { unfinished: _, ...shown } = this.#shown(fold, at);
+		// The page's own business: the reviewer's press, not the agent's. Of
+		// `at` alone, as its diff and what it may store are, a PR that is over too.
+		const { unfinished: _, ...shown } = this.#numbered(
+			fold.shown(at.head, at.base),
+		);
 		return {
 			head: at.head,
+			base: at.base,
 			size: prSize(at.files),
 			...shown,
 			edits: fold.handEdits(at.head, at.base),
@@ -311,31 +333,36 @@ export class ReviewTriage {
 	}
 
 	/**
-	 * The commits the analysis shown is looked up by: the triage's, or, once
-	 * the PR is over, the last analysis's own, whatever patch set the review
-	 * stayed on (spec, "Merged or closed PRs").
+	 * What the page shows: of the triage's head, or, once the PR is over, of
+	 * its last head on GitHub, whatever patch set the review stayed on.
 	 */
-	#lookup(fold: TriageFold, at: TriageAt): Pick<TriageAt, "head" | "base"> {
-		const over = this.source.ended() !== null;
-		return (over && [...fold.analyses.values()].at(-1)) || at;
+	#shown(fold: TriageFold, at: TriageAt): ReturnType<TriageFold["shown"]> {
+		const ended = this.source.ended();
+		const shown = this.#numbered(fold.shown(ended ?? at.head, at.base));
+		const { analysis } = shown;
+		// Its merge base then isn't known: only another head makes it older.
+		return ended === null || !analysis
+			? shown
+			: {
+					...shown,
+					analysis: { ...analysis, older: analysis.head !== ended },
+				};
 	}
 
-	/** What the fold shows on those commits, the analysis's patch set named. */
-	#shown(
-		fold: TriageFold,
-		at: TriageAt,
-	): Pick<TriageView, "analysis" | "asks" | "sentBack" | "unfinished"> {
-		const { head, base } = this.#lookup(fold, at);
-		const { analysis, ...rest } = fold.shown(head, base);
-		const ended = this.source.ended();
-		return {
-			analysis: analysis && {
-				...analysis,
-				older: analysis.older || (ended !== null && analysis.head !== ended),
-				patchset: this.source.patchset(analysis.head, analysis.base),
-			},
-			...rest,
-		};
+	/** `shown` with the analysis's patch set named. */
+	#numbered(
+		shown: ReturnType<TriageFold["shown"]>,
+	): ReturnType<TriageFold["shown"]> {
+		const { analysis } = shown;
+		return !analysis
+			? shown
+			: {
+					...shown,
+					analysis: {
+						...analysis,
+						patchset: this.source.patchset(analysis.head, analysis.base),
+					},
+				};
 	}
 
 	/** The run, as the refs and its agent say: withQueue adds the queue's part. */
@@ -413,15 +440,16 @@ export class ReviewTriage {
 
 	/**
 	 * Stores the agent's analysis of the triage's head, or answers why not:
-	 * a limit passed, a source that doesn't resolve, an id nobody holds, a
+	 * the head or its merge base moved since the agent read it, a limit
+	 * passed, a source that doesn't resolve, an id nobody holds, a
 	 * value that differs from the reviewer's with no reason. With `dryRun`,
 	 * the same check and nothing stored.
 	 */
 	async set(input: SetTriageInput, agent: AgentIdentity): Promise<TriageCheck> {
 		await this.source.follow();
-		this.#checkHead(input.head);
+		this.#checkHead(input.head, input.base);
 		const at = this.source.at();
-		const draft = draftOf(input, at.base);
+		const draft = draftOf(input);
 		const limit = analysisProblem(draft.analysis);
 		const refused = limit
 			? // Before any source is looked up: how many there are is a limit too.
@@ -432,7 +460,7 @@ export class ReviewTriage {
 		);
 		let check: TriageCheck | undefined;
 		const build = (events: CrbEvent[]) => {
-			this.#checkHead(input.head);
+			this.#checkHead(input.head, input.base);
 			const fold = foldTriage(events);
 			const request = fold.asked?.id;
 			const event = newEvent(
@@ -544,7 +572,7 @@ export class ReviewTriage {
 		if (path === "prepare" && asks.length === 0) {
 			await this.recordPath(head, path);
 			const left = await this.#posts.finish(head, handoff);
-			const asked = await this.#prepare(clientId);
+			const asked = await this.#prepare(head, clientId);
 			return { ...left, ...asked, ...(await this.#after()) };
 		}
 		if (asks.length === 0) {
@@ -557,7 +585,7 @@ export class ReviewTriage {
 			{ head, path, asks, clientId },
 			handoff,
 		);
-		const asked = path === "prepare" ? await this.#prepare(clientId) : {};
+		const asked = path === "prepare" ? await this.#prepare(head, clientId) : {};
 		return {
 			review: url === undefined ? {} : { url },
 			...rest,
@@ -580,10 +608,11 @@ export class ReviewTriage {
 
 	/** Asks the agent; `asked` only once the question is there to be answered. */
 	async #prepare(
+		head: string,
 		clientId?: string,
 	): Promise<Pick<PathAnswer, "asked" | "askFailed">> {
 		try {
-			const message = await this.source.prepare(clientId);
+			const message = await this.source.prepare(head, clientId);
 			if (await this.source.question(message)) return { asked: true };
 			return { askFailed: "The question wasn't stored" };
 		} catch (error) {
@@ -621,7 +650,9 @@ export class ReviewTriage {
 		let wrote: TriageEvent | null = null as TriageEvent | null;
 		await store.append((events) => {
 			this.#checkHead(head);
-			const at = this.#lookup(foldTriage(events), this.source.at());
+			const { head: now, base } = this.source.at();
+			// The commits #shown looks the analysis up by.
+			const at = { head: this.source.ended() ?? now, base };
 			const event = build({ slug, events, at });
 			wrote = event;
 			return event && { summary, events: [event] };
@@ -629,23 +660,21 @@ export class ReviewTriage {
 		if (wrote && isTriageChange(wrote)) changed?.();
 	}
 
-	#checkHead(head: string): void {
+	/** `base`: the merge base the caller read too, where it matters. */
+	#checkHead(head: string, base?: string): void {
 		const { pinned } = this.source;
 		if (pinned !== null) throw new TriagePinnedError(pinned);
-		const now = this.source.at().head;
-		if (head !== now) throw new TriageHeadError(now);
+		const now = this.source.at();
+		if (head !== now.head || (base !== undefined && base !== now.base)) {
+			throw new TriageHeadError(now.head, now.base);
+		}
 	}
 }
 
-/** The files the analysis's sources name that are in the diff. */
-function namedFiles(
-	analysis: ShownAnalysis | null,
-	files: TriageAt["files"],
-): string[] {
-	const named = new Set(
+/** The files the analysis's evidence names. */
+const namedFiles = (analysis: ShownAnalysis | null): ReadonlySet<string> =>
+	new Set(
 		[...(analysis?.value ?? []), ...(analysis?.safety ?? [])].flatMap((e) =>
 			e.sources.flatMap((s) => ("file" in s ? [s.file] : [])),
 		),
 	);
-	return files.flatMap((f) => (named.has(f.path) ? [f.path] : []));
-}

@@ -311,6 +311,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			const check = await triage.set(
 				{
 					head,
+					base: pr.mergeBase,
 					summary: "Adds a thing.",
 					dimensions: [dimension("blast-radius", 4)],
 					value: [{ title: "Fast", details: "", sources: [] }],
@@ -367,6 +368,7 @@ describe("a path's post, through the session and the fake gh", () => {
 		it("an ask the agent only suggests back is not posted", async () => {
 			const head = pr.head();
 			const input = {
+				base: pr.mergeBase,
 				head,
 				summary: "Adds a thing.",
 				dimensions: [dimension("blast-radius", 4)],

@@ -28,13 +28,17 @@ export function factOf<T, U>(
  * What the chips of an analysis's evidence need of the PR (CAR-604): its
  * files and patch sets, its address, its artifacts (each asked for only
  * when a source names one), and what the server says with the triage
- * (`view`): the head it is of, which of the files named are in that head's
- * diff, and what it read for the checks, comments and links. Each is pending, failed or in: the chips
- * never take a read not in for an empty answer.
+ * (`view`): the head the files open at, which of those named Files changed
+ * has there, and what it read for the checks, comments and links. Each is
+ * pending, failed or in: the chips never take a read not in for an empty
+ * answer.
  */
 export function useSourceFacts(
 	analysis: ShownAnalysis,
-	view: Pick<TriageView, "head" | "sourceFiles" | "sourceLinks">,
+	view: Pick<
+		TriageView,
+		"head" | "sourcesHead" | "sourceFiles" | "sourceLinks"
+	>,
 ): SourceFacts {
 	const sources = [...analysis.value, ...analysis.safety].flatMap(
 		(e) => e.sources,
@@ -62,14 +66,13 @@ export function useSourceFacts(
 	}));
 	const inDiff = (session: SessionInfo, { files }: ReviewView) => {
 		const shownPaths = new Set(files.map((f) => f.path));
-		const currentHead = triageHead(view, session) ?? session.snapshotHead;
+		const { snapshotHead } = session;
 		return {
-			currentHead,
-			paths:
-				currentHead === session.snapshotHead
-					? shownPaths
-					: new Set(view.sourceFiles),
+			currentHead:
+				view.sourcesHead ?? triageHead(view, session) ?? snapshotHead,
+			paths: view.head === null ? shownPaths : new Set(view.sourceFiles),
 			shownPaths,
+			shownHead: snapshotHead,
 			patchsets: session.patchsets,
 		};
 	};

@@ -30,6 +30,8 @@ import { idsOf, pageAsksProblem, saidOf, sameTarget } from "./items.js";
 /** `set_triage`'s input: an item with an earlier one's id keeps it. */
 export interface SetTriageInput extends AnalysisInput {
 	head: string;
+	/** The merge base its diff was read over, as `triage` gave it. */
+	base: string;
 	/** Checks all the same, and stores nothing. */
 	dryRun?: boolean;
 }
@@ -69,7 +71,7 @@ export interface Draft {
 
 const nextUlid = monotonicFactory();
 
-export function draftOf(input: SetTriageInput, base: string): Draft {
+export function draftOf(input: SetTriageInput): Draft {
 	const minted = new Set<string>();
 	const idOf = (id: string | undefined): string => {
 		if (id !== undefined) return id;
@@ -86,7 +88,7 @@ export function draftOf(input: SetTriageInput, base: string): Draft {
 	const { suggestions, previousAsks } = input;
 	const analysis: Analysis = {
 		head: input.head,
-		base,
+		base: input.base,
 		summary: cleanDefinition(input.summary),
 		dimensions: input.dimensions.map(cleanDimension),
 		value: input.value.map(evidence),

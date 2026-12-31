@@ -161,7 +161,7 @@ async function setup(
 			answers: [
 				{
 					text: "Stored.",
-					tools: [{ name: "set_triage", args: stored(head) }],
+					tools: [{ name: "set_triage", args: stored(head, p.mergeBase) }],
 				},
 			],
 			...scenario,
@@ -191,8 +191,9 @@ async function setup(
 }
 
 /** What the fake agent stores. */
-const stored = (head: string) => ({
+const stored = (head: string, base: string) => ({
 	head,
+	base,
 	summary: "Deliveries that fail are retried.",
 	dimensions: [dimension("blast-radius", 2)],
 	value: [],
@@ -315,7 +316,10 @@ test("a failed analysis says why and is asked again; one of an older push has th
 	const s = JSON.stringify({
 		agent: { name: "Fake Agent", version: "9.9.9" },
 		answers: [
-			{ text: "Stored.", tools: [{ name: "set_triage", args: stored(head) }] },
+			{
+				text: "Stored.",
+				tools: [{ name: "set_triage", args: stored(head, p.mergeBase) }],
+			},
 		],
 	});
 	writeFileSync(acpScenario, s);
@@ -400,7 +404,7 @@ test("after a push on a review with a patch set, Analyze covers the PR's head: t
 			answers: [
 				{
 					text: "Stored.",
-					tools: [{ name: "set_triage", args: stored(head) }],
+					tools: [{ name: "set_triage", args: stored(head, p.mergeBase) }],
 				},
 			],
 		}),

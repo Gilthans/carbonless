@@ -60,6 +60,7 @@ const ON_PS1: SessionInfo = {
 const ofPush = (more: Partial<TriageView> = {}) =>
 	triageView({
 		head: PUSHED,
+		sourcesHead: PUSHED,
 		size: { files: 9, additions: 90, deletions: 9 },
 		asks: [shownAsk(1, { text: byAgent("Attach the dashboard") })],
 		analysis: shownAnalysis(PUSHED),
@@ -187,6 +188,62 @@ describe("the triage of a head past the review's patch set", () => {
 		expect(
 			await screen.findByRole("link", { name: `Quick Review ${SIZE}` }),
 		).toBeInTheDocument();
+	});
+
+	it("the base alone moved: the status row's size and the chips' files are the view's, not the patch set's", async () => {
+		const evidence = shownEvidence(1, { sources: [{ file: "a.ts" }] });
+		open(
+			ofPush({
+				head: HEAD,
+				sourcesHead: HEAD,
+				size: { files: 1, additions: 3, deletions: 0 },
+				sourceFiles: [],
+				analysis: shownAnalysis(HEAD, { value: [evidence] }),
+			}),
+			{},
+			{
+				...ON_PS1,
+				currentHead: HEAD,
+				head: {
+					oid: HEAD,
+					mergeBase: "d".repeat(40),
+					baseBranch: "main",
+					commits: 0,
+				},
+			},
+		);
+		const status = await screen.findByRole("list", { name: "Status" });
+		expect(
+			await within(status).findByRole("img", { name: "1 file +3 \u22120" }),
+		).toBeInTheDocument();
+		// The patch set changes a.ts; the PR, over its base now, doesn't.
+		expect(await screen.findByRole("link", { name: /^a\.ts/ })).toHaveAttribute(
+			"href",
+			expect.stringContaining(`/blob/${HEAD}/a.ts`),
+		);
+	});
+
+	it("once merged, evidence of the last push opens there, not at patch set 1", async () => {
+		const evidence = shownEvidence(1, {
+			sources: [{ file: "a.ts", range: [120, 130] }],
+		});
+		open(
+			ofPush({
+				head: HEAD,
+				sourcesHead: PUSHED,
+				sourceFiles: ["a.ts"],
+				analysis: shownAnalysis(PUSHED, { value: [evidence] }),
+			}),
+			{},
+			{ ...ON_PS1, head: null },
+		);
+		const chip = await screen.findByRole("link", { name: /^a\.ts:120/ });
+		const { searchParams } = new URL(
+			chip.getAttribute("href") ?? "",
+			"http://test",
+		);
+		expect(searchParams.get("head")).toBe(PUSHED);
+		expect(searchParams.has("ps")).toBe(false);
 	});
 
 	it("until the triage is read the status row's size is loading, never the patch set's", async () => {

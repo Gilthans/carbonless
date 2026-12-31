@@ -9,6 +9,7 @@ import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import { countSpawns } from "../../../test/spawn-count.js";
 import { dimension } from "../../../test/triage.js";
 import type { TriageView } from "../../shared/triage.js";
+import { snapshotId } from "../diff/snapshot.js";
 import { Session } from "../session.js";
 import type { SetTriageInput } from "./review.js";
 
@@ -99,6 +100,8 @@ describe("the triage follows the PR's head", () => {
 		extra: Partial<SetTriageInput> = {},
 	): SetTriageInput => ({
 		head,
+		// As `triage` gives it, unless a test says another.
+		base: s.info().head?.mergeBase ?? s.snapshot().base,
 		summary: `Of ${head.slice(0, 7)}.`,
 		dimensions: [dimension("blast-radius", 4)],
 		value: [],
@@ -380,6 +383,201 @@ describe("the triage follows the PR's head", () => {
 			head,
 			older: true,
 		});
+	});
+
+	/** Sends the page's asks back, or prepares with them, on `head`. */
+	const post = async (
+		path: "send-back" | "prepare",
+		head: string,
+		text = "Please split it",
+	) => {
+		const { asks } = await triage().edit({
+			head,
+			analysis: null,
+			target: { kind: "ask" },
+			added: true,
+			value: text,
+		});
+		return triage().choose({
+			head,
+			path,
+			asks: asks.map((k) => ({ id: k.id, text: k.text.value })),
+			clientId: `tri.${asks.at(-1)?.id}`,
+		});
+	};
+
+	it("the base moves between the agent's read and its write: refused as a moved head is, dry too, and nothing is stored", async () => {
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		await s.refresh();
+		const read = await triage().forAgent();
+		expect(read).toMatchObject({
+			head,
+			base: pr.mergeBase,
+			size: { files: 3 },
+		});
+		pr.moveMain(first);
+		github(head, first);
+		await s.checkHead();
+		const { rev } = await triage().read();
+		for (const dryRun of [true, false]) {
+			await expect(
+				triage().set(input(head, { base: read.base, dryRun }), AGENT),
+			).rejects.toMatchObject({ name: "TriageHeadError", head, base: first });
+		}
+		expect((await triage().read()).rev).toBe(rev);
+		const again = await triage().forAgent();
+		expect(again).toMatchObject({ head, base: first, size: { files: 1 } });
+		await analyze(head, { base: again.base });
+	});
+
+	describe("once merged, on patch set 1, with the last analysis of the push", () => {
+		const evidence = (file: string) => ({
+			value: [{ title: file, details: "", sources: [{ file }] }],
+		});
+		/** Sent back at patch set 1, pushed, analyzed, merged. */
+		const merged = async (base = pr.mergeBase) => {
+			await start();
+			await analyze(first);
+			const head = pr.moveHead({ "later.txt": "later\n", "new.txt": null });
+			await s.checkHead();
+			await analyze(head, evidence("later.txt"));
+			github(head, base, "MERGED");
+			await s.checkHead();
+			return head;
+		};
+
+		it("its evidence is looked up in the push's files, never patch set 1's", async () => {
+			const head = await merged();
+			const view = await triage().read();
+			expect(view.head).toBe(first);
+			expect(view.analysis).toMatchObject({ head, older: false });
+			expect(view).toMatchObject({
+				sourcesHead: head,
+				sourceFiles: ["later.txt"],
+			});
+			// So is it in a session that never read the push.
+			await s.close();
+			s = await Session.open(pr.arg, process.cwd());
+			expect(await triage().read()).toMatchObject({
+				sourcesHead: head,
+				sourceFiles: ["later.txt"],
+			});
+		});
+
+		it("merged by a merge commit, Files changed has no diff at that head: no file is said to be in one", async () => {
+			const head = await merged();
+			// Until a Refresh fetches the base, Files changed has it still.
+			expect((await triage().read()).sourceFiles).toEqual(["later.txt"]);
+			pr.moveMain(head);
+			await s.refresh();
+			expect(await triage().read()).toMatchObject({
+				sourcesHead: head,
+				sourceFiles: [],
+			});
+		});
+
+		it("the agent's head, base, analysis and diff are one head's", async () => {
+			await merged();
+			const read = await triage().forAgent();
+			expect(read).toMatchObject({ head: first, base: pr.mergeBase });
+			expect(read.analysis).toMatchObject({ head: first, older: false });
+			expect((await s.agentDiff({ to: "triage" })).head).toBe(first);
+		});
+	});
+
+	it("once merged, a Send Back on its last push still reads as one, with no analysis of that push", async () => {
+		await start();
+		await analyze(first);
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		await s.checkHead();
+		await post("send-back", head);
+		expect((await triage().read()).sentBack).toBeNull();
+		github(head, pr.mergeBase, "MERGED");
+		await s.checkHead();
+		const view = await triage().read();
+		expect(view.path).toMatchObject({ path: "send-back", head });
+		expect(view.sentBack).toBeNull();
+		expect(view.analysis).toMatchObject({ head: first, older: true });
+	});
+
+	it("merged after a force-push back: the analysis of the last push is shown, not the one stored last", async () => {
+		await start();
+		await analyze(first);
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		await s.checkHead();
+		await analyze(head);
+		pushed(first);
+		await s.checkHead();
+		github(first, pr.mergeBase, "MERGED");
+		await s.checkHead();
+		expect((await triage().read()).analysis).toMatchObject({
+			head: first,
+			older: false,
+		});
+	});
+
+	it("a push read by the triage alone is let go once the next one comes; one that was viewed is kept", async () => {
+		await start();
+		const lines = (head: string) =>
+			s.fileHunks(snapshotId(pr.mergeBase, head), 0);
+		const second = pr.moveHead({ "b.txt": "b\n" });
+		await s.checkHead();
+		await triage().read();
+		const third = pr.moveHead({ "c.txt": "c\n" });
+		await s.checkHead();
+		await triage().read();
+		await expect(lines(second)).rejects.toThrow(/another snapshot/);
+		// Viewed: it isn't made again, and stays.
+		builds.made = [];
+		await s.viewHead(third);
+		expect(builds.made).toEqual([]);
+		pr.moveHead({ "d.txt": "d\n" });
+		await s.checkHead();
+		await triage().read();
+		expect((await lines(third)).hunks.length).toBeGreaterThan(0);
+		expect((await lines(first)).hunks.length).toBeGreaterThan(0);
+	});
+
+	it("Prepare after a push is of the push, with asks or without: the same patch set, the same marks", async () => {
+		const outcome = async (prepare: (head: string) => Promise<unknown>) => {
+			await start();
+			const head = pr.moveHead({ "later.txt": "later\n" });
+			await s.checkHead();
+			expect(await prepare(head)).toMatchObject({ asked: true });
+			const { patchset, snapshotHead, patchsets, headMoved } = s.info();
+			expect(snapshotHead).toBe(head);
+			const { files, progress } = await s.review();
+			return {
+				patchset,
+				headMoved,
+				patchsets: patchsets.map((p) => [p.number, p.since, p.shape]),
+				progress,
+				files: files.map((f) => [
+					f.path,
+					f.clusters.map((c) => [c.key, c.state]),
+				]),
+			};
+		};
+		const none = await outcome((head) =>
+			triage().choose({ head, path: "prepare" }),
+		);
+		expect(none).toMatchObject({ patchset: 2, headMoved: false });
+		expect(none.progress.clusters.reviewed).toBe(1);
+		await pr.cleanup();
+		pr = createPrFixture();
+		s = await Session.open(pr.arg, process.cwd());
+		expect(await outcome((head) => post("prepare", head))).toEqual(none);
+	});
+
+	it("Prepare on the head before a push is refused, and starts nothing", async () => {
+		await start();
+		const head = pr.moveHead({ "later.txt": "later\n" });
+		await s.checkHead();
+		await expect(
+			triage().choose({ head: first, path: "prepare" }),
+		).rejects.toMatchObject({ name: "TriageHeadError", head });
+		expect(s.info()).toMatchObject({ patchset: 1, snapshotHead: first });
+		expect(await s.agent?.threads()).toEqual([]);
 	});
 
 	it("the push's diff is made once, and only for who reads the triage", async () => {

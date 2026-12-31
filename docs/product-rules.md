@@ -816,7 +816,8 @@ The Overview's two buttons that post (CAR-604) go through the same verdict
 (`src/server/triage/post.ts`): Send Back posts the asks on the page as one
 Request changes and hands the turn to the author; Prepare For Review posts
 them as a Comment (dismissing the reviewer's own standing verdict, as any
-Comment does), keeps the reviewer's turn and asks their agent. The body is
+Comment does), keeps the reviewer's turn and asks their agent. With asks or
+none it prepares the head the Overview shows, whose patch set it starts. The body is
 the asks as a numbered list and nothing else (`src/shared/asksBody.ts`,
 which Preview shows too): never the agent's reason for one, nor an ask it
 only suggests back. What GitHub would hide in an ask (an HTML comment, a

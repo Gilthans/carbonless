@@ -45,6 +45,7 @@ describe("the queue's runs (CAR-604)", () => {
 
 	const input = (head: string) => ({
 		head,
+		base: pr.mergeBase,
 		summary: "Changes two lines of a file.",
 		dimensions: [dimension("blast-radius", 2)],
 		value: [],

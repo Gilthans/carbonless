@@ -718,6 +718,7 @@ describe("a preset on open (CAR-334)", () => {
 							...(sent.analysis as unknown as SetTriageInput),
 							value: [],
 							head: heads[1],
+							base: pr.mergeBase,
 							dimensions: [dimension("blast-radius", 2)],
 						},
 						{ name: "claude", version: "1" },

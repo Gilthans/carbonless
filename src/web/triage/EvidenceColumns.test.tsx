@@ -58,6 +58,7 @@ const FACTS: SourceFacts = {
 			{ number: 3, head: HEAD },
 		],
 		currentHead: HEAD,
+		shownHead: HEAD,
 	}),
 	prUrl: ready("https://github.com/acme/widget/pull/7"),
 	artifacts: ready({

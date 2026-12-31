@@ -44,6 +44,7 @@ const facts = (
 			{ number: 3, head: H3 },
 		],
 		currentHead: H3,
+		shownHead: H3,
 	}),
 	prUrl: ready("https://github.com/acme/widget/pull/7"),
 	artifacts: ready({
@@ -146,6 +147,7 @@ describe("sourceTarget: a head past the patch set Files changed shows", () => {
 				{ number: 2, head: H2 },
 			],
 			currentHead: H3,
+			shownHead: H2,
 		}),
 	});
 	const now: SourceAt = { ...NOW, head: H3 };
@@ -185,6 +187,66 @@ describe("sourceTarget: a head past the patch set Files changed shows", () => {
 			search: { path: "src/later.ts", head: H3 },
 			older: true,
 		});
+	});
+});
+
+describe("sourceTarget: once the PR is over, the review on patch set 1", () => {
+	/** The last analysis is of H3, which no patch set has; or of a patch set. */
+	const over = (sourcesHead: string, paths = ["a.ts"]) =>
+		facts({
+			diff: ready({
+				paths: new Set(paths),
+				shownPaths: new Set(["a.ts"]),
+				patchsets: [
+					{ number: 1, head: H1 },
+					{ number: 2, head: H2 },
+				],
+				currentHead: sourcesHead,
+				shownHead: H1,
+			}),
+		});
+	const lines: Source = { file: "a.ts", range: [120, 130] };
+	const at = (over: Partial<SourceAt> = {}): SourceAt => ({
+		head: H3,
+		older: false,
+		patchset: null,
+		kept: false,
+		...over,
+	});
+
+	it("opens at the analysis's own head, and says which", () => {
+		for (const older of [false, true]) {
+			const t = of(lines, at({ older }), over(H3));
+			expect(t).toMatchObject({
+				search: { path: "a.ts", line: 120, end: 130, head: H3 },
+				older: false,
+			});
+			expect((t as { search: object }).search).not.toHaveProperty("ps");
+			expect(t.tip).toBe("a.ts, lines 120–130, at 3333333");
+		}
+	});
+
+	it("at its patch set when it is one", () => {
+		const t = of(lines, at({ head: H2, patchset: 2 }), over(H2));
+		expect(t).toMatchObject({ search: { ps: 2 }, older: false });
+		expect(t.tip).toBe("a.ts, lines 120–130, at patch set 2");
+	});
+
+	it("on GitHub at that commit when Files changed has no diff of it there (a merge commit took it in)", () => {
+		const t = of(lines, at(), over(H3, []));
+		expect(t).toMatchObject({
+			github: `https://github.com/acme/widget/blob/${H3}/a.ts#L120-L130`,
+		});
+		expect(t.tip).not.toMatch(/doesn't change/);
+		expect(t.tip).toContain("on GitHub at 3333333");
+	});
+
+	it("an item kept from an earlier analysis is marked, and says where it opens", () => {
+		const t = of(lines, at({ kept: true }), over(H3));
+		expect(t).toMatchObject({ search: { head: H3 }, older: true });
+		expect(t.tip).toBe(
+			"a.ts, lines 120–130, of an earlier push, shown at 3333333",
+		);
 	});
 });
 

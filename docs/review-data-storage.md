@@ -2252,8 +2252,9 @@ on read, except the byte cap, which is the writer's alone):
 - **Only on the triage's head** (`ReviewTriage`,
   `src/server/triage/review.ts`): a write names the `head` its caller saw,
   checked inside the append's build against the head the triage is of. Any
-  other is refused, naming the head it is now. A session pinned on a head
-  (`--head`) reads and never writes.
+  other is refused, naming the head it is now. An analysis names its merge
+  base too, as `triage` gave it: a base that moved alone refuses it the same
+  way. A session pinned on a head (`--head`) reads and never writes.
 - **Which head that is** (`TriageSource.at`). An open PR's triage follows the
   PR's head as the session last learned it, with its own merge base and diff,
   whatever patch set the review is on. It starts or moves no patch set, nor
@@ -2294,8 +2295,8 @@ first of each id is kept.
 - **The analysis shown** is the latest `triage-set` for the triage's head,
   else the latest of another head, flagged older. It is flagged older too
   when the PR's merge base isn't its `base` (principle 7). Once the PR is
-  over it is the last one stored, flagged older when it isn't of the PR's
-  last head.
+  over it is the one of the PR's last head on GitHub, else the last one
+  stored, flagged older. Its files open at its own head.
 - **A field** takes the newest of the reviewer's edits to that `(target,
   field)` and the accepted suggestions for it, from any head and any
   analysis. A `value` sets it; `cleared` and an accepted suggestion give it
@@ -2402,7 +2403,7 @@ first of each id is kept.
 **The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
 `triage`, `set_triage` and `prepare_guide`. None marks a line or reaches
 GitHub, and each takes a strict object, as the chapters tools do. `triage`
-answers the review's head, its size and CI checks, what is stored with the
+answers the triage's head and merge base, its size and CI checks, what is stored with the
 reviewer's edits and what they dismissed, and the dimensions to score
 (`src/server/triage/defaults.ts`). `set_triage` answers what it checked; one
 that stored nothing is an error that says so, a dry run is not. Every text in

@@ -5,7 +5,7 @@ import {
 	DEFAULT_ANALYSIS_PROMPT,
 	type Evidence,
 } from "../src/shared/triage";
-import type { SessionInfo } from "../src/shared/types";
+import type { ReviewView, SessionInfo } from "../src/shared/types";
 import { ask, dimension, itemId } from "../test/triage";
 import { chip, reviewDrawer, spawnAgent, test } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
@@ -18,6 +18,7 @@ import {
 	pathButton,
 	storeAnalysis,
 	summary,
+	triageOf,
 } from "./triage-ui";
 
 /**
@@ -78,8 +79,9 @@ const FIRST: Partial<Analysis> = {
 	recommendation: { path: "send-back", reason: "No test of the cutoff" },
 };
 /** What the agent stores of the push. */
-const second = (head: string) => ({
+const second = (head: string, base: string) => ({
 	head,
+	base,
 	summary: "Deliveries that fail are retried, and the cutoff is tested.",
 	dimensions: [
 		dimension("verifiability", 2, {
@@ -194,7 +196,7 @@ test("sent back, pushed with the page open, analyzed again and sent back again: 
 			answers: [
 				{
 					text: "Quick Review: a constant and its test.",
-					tools: [{ name: "set_triage", args: second(head) }],
+					tools: [{ name: "set_triage", args: second(head, p.mergeBase) }],
 				},
 			],
 		}),
@@ -240,4 +242,54 @@ test("sent back, pushed with the page open, analyzed again and sent back again: 
 		snapshotHead: head,
 		headMoved: false,
 	});
+});
+
+test("Prepare after a push with no asks: Files changed opens on the push's patch set, and the agent is asked for it", async ({
+	page,
+	pr,
+	agentCrb,
+	isMobile,
+}) => {
+	await page.setViewportSize(
+		isMobile ? { width: 360, height: 780 } : { width: 1280, height: 900 },
+	);
+	const p = await pr(PR);
+	const first = p.head();
+	const { url } = await agentCrb();
+	const u = new URL(url);
+	const api = (path: string) =>
+		`${u.origin}/api${u.pathname}${path}${u.search}`;
+	const view = (await (await fetch(api("/review"))).json()) as ReviewView;
+	const key = view.files[0]?.clusters[0]?.key;
+	const marked = await fetch(api("/review/states"), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			revision: view.revision,
+			changes: [{ key, state: "reviewed" }],
+		}),
+	});
+	expect(marked.status).toBe(200);
+	const head = push(p, { [TESTED]: "export const last = 6;\n" });
+	expect((await fetch(api("/head"))).status).toBe(200);
+	await page.goto(reviewPage(url, "overview"));
+	// crb's open may have answered the first check: this one hears of the push.
+	await page.getByRole("button", { name: "Refresh", exact: true }).click();
+	await expect.poll(async () => (await triageOf(url)).head).toBe(head);
+	expect(await sessionOf(url)).toMatchObject({
+		patchset: 1,
+		snapshotHead: first,
+	});
+	const prepare = pathButton(page, "Prepare For Review");
+	await expect(prepare).not.toHaveAttribute("aria-disabled");
+	await prepare.click();
+	await expect(page).toHaveURL((at) => at.pathname.endsWith("/files"));
+	expect(await sessionOf(url)).toMatchObject({
+		patchset: 2,
+		snapshotHead: head,
+	});
+	// The page follows by itself: the file only the push has.
+	await expect(page.locator(`[data-path="${TESTED}"]`).first()).toBeVisible();
+	await expect(page.getByTestId("ps-node-ps2")).toBeVisible();
+	expect(postedOn(p)).toEqual([]);
 });

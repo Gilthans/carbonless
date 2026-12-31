@@ -167,6 +167,7 @@ describe("/mcp triage tools (CAR-604)", () => {
 
 	const input = (extra: Record<string, unknown> = {}) => ({
 		head: pr.head(),
+		base: pr.mergeBase,
 		summary: "Changes two lines of a file.",
 		dimensions: [dimension("blast-radius", 4)],
 		value: [],
@@ -228,10 +229,11 @@ describe("/mcp triage tools (CAR-604)", () => {
 		});
 	});
 
-	it("triage with nothing stored: the head, the size and the dimensions to score", async () => {
+	it("triage with nothing stored: the head and base, the size and the dimensions to score", async () => {
 		const a = await joined();
 		expect(await a.ok<Triage>("triage")).toEqual({
 			head: pr.head(),
+			base: pr.mergeBase,
 			size: { files: 2, additions: 3, deletions: 2 },
 			analysis: null,
 			asks: [],
@@ -441,6 +443,22 @@ describe("/mcp triage tools (CAR-604)", () => {
 		await a.ok("artifact", { ...report, commit: now });
 		expect(await a.ok("set_triage", args)).toMatchObject({ stored: true });
 		expect(s.info()).toMatchObject({ patchset: 1, headMoved: true });
+	});
+
+	it("set_triage takes back the head and base triage gave, and is refused as for a push when the base moved", async () => {
+		const a = await joined();
+		const read = await a.ok<Triage>("triage");
+		expect(read).toMatchObject({ head: pr.head(), base: pr.mergeBase });
+		const { base: _, ...without } = input();
+		expect(
+			(await raw(a.client, "set_triage", { token: a.token, ...without })).error,
+		).toBe(true);
+		const base = "b".repeat(40);
+		const { error, message } = await a.refused("set_triage", input({ base }));
+		expect(error).toBe("triage-refused");
+		expect(message).toContain("Nothing was stored");
+		expect(message).toContain(`${pr.head()} over the base ${pr.mergeBase}`);
+		expect(await stored()).toEqual([]);
 	});
 
 	it("an unknown key is refused at every level, and nothing is stored", async () => {
