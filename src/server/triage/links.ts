@@ -128,7 +128,12 @@ function combine(
 		const link = f();
 		if (link) return link;
 	}
-	if (reads.some((r) => r.state === "pending")) return { state: "pending" };
+	// A read of an older one holds nothing newer: what it lacks may just have come.
+	if (
+		reads.some((r) => r.state === "pending" || (r.state === "ready" && r.stale))
+	) {
+		return { state: "pending" };
+	}
 	const bad = reads.find((r) => r.state === "failed");
 	if (bad?.state === "failed") return { state: "failed", reason: bad.reason };
 	return { state: "missing" };

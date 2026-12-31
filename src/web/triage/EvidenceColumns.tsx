@@ -136,8 +136,9 @@ export function EvidenceColumns(props: {
 								setRemovals((n) => n + 1);
 							}}
 							onOpen={open}
-							onRemoveFailed={() => {
-								after.current = null;
+							onRemoveFailed={(id) => {
+								// Only the removal the keyboard waits on: another one's refusal isn't it.
+								if (after.current?.id === id) after.current = null;
 							}}
 						/>
 					);
@@ -161,7 +162,7 @@ function Column(props: {
 	onRemoving: (id: string, index: number, kept: boolean) => void;
 	onRemoved: (id: string) => void;
 	onOpen: (id: string) => void;
-	onRemoveFailed: () => void;
+	onRemoveFailed: (id: string) => void;
 }): ReactNode {
 	const { side, items, back, triage } = props;
 	return (
@@ -199,7 +200,7 @@ function Column(props: {
 							}
 							onRemoved={() => props.onRemoved(item.id)}
 							onOpen={() => props.onOpen(item.id)}
-							onRemoveFailed={props.onRemoveFailed}
+							onRemoveFailed={() => props.onRemoveFailed(item.id)}
 						/>
 					))}
 				</ul>

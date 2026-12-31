@@ -191,6 +191,27 @@ it("what a part taken from an older read finds is marked stale, so the page asks
 	});
 });
 
+it("an id that isn't in what an older read held isn't missing yet: pending, asked again; with the newest read's parts it is missing", () => {
+	const stale = facts({
+		threads: { state: "ready", value: [], stale: true },
+		timeline: { state: "ready", value: [], stale: true },
+	});
+	expect(one({ comment: "IC_just_posted" }, stale)).toEqual({
+		state: "pending",
+	});
+	expect(one({ comment: "IC_just_posted" })).toEqual({ state: "missing" });
+	const oldOverview = facts({
+		overview: {
+			state: "ready",
+			stale: true,
+			value: { checks: [], bodyHtml: "" },
+		},
+	});
+	expect(one({ check: "new-check" }, oldOverview)).toEqual({
+		state: "pending",
+	});
+});
+
 it("keys by the source's JSON, and leaves out the sources the page resolves itself", () => {
 	const out = resolveLinks(
 		[

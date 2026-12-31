@@ -944,10 +944,9 @@ export class Session {
 			get: (r: OverviewRead) => Promise<T>,
 			use: (value: T) => U,
 		): Promise<Read<U>> => {
-			const seen = await Promise.all(
-				reads.map((r) => peek(get(r), use).then((p) => [r, p] as const)),
-			);
-			for (const [r, p] of seen) {
+			// Newest first, and no further than the first that answers.
+			for (const r of reads) {
+				const p = await peek(get(r), use);
 				if (p.state === "ready") {
 					return r === newest ? p : { ...p, stale: true };
 				}

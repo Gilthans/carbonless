@@ -1244,4 +1244,39 @@ describe("round 3", () => {
 			).toHaveFocus(),
 		);
 	});
+
+	it("a first removal refused doesn't take the second's focus move with it", async () => {
+		const items = [
+			shownEvidence(1, { title: byAgent("First") }),
+			shownEvidence(2, { title: byAgent("Second") }),
+			shownEvidence(3, { title: byAgent("Third") }),
+		];
+		const answers = new Map<string, { ok: () => void; refuse: () => void }>();
+		const edit = vi.fn(
+			(change: Change) =>
+				new Promise<TriageView>((resolve, reject) => {
+					const id = "id" in change.target ? change.target.id : "";
+					answers.set(id, {
+						ok: () => resolve({} as TriageView),
+						refuse: () => reject(new Error("Not saved: moved on")),
+					});
+				}),
+		);
+		const s = setup(analysis(items), { triage: { edit } });
+		const remove = (title: string) =>
+			within(
+				screen.getByRole("listitem", { name: new RegExp(`^${title}`) }),
+			).getByRole("button", { name: /^Remove/ });
+		await screen.findByText("Third");
+		remove("First").focus();
+		await userEvent.keyboard("{Enter}");
+		remove("Second").focus();
+		await userEvent.keyboard("{Enter}");
+		await act(async () => answers.get(itemId(1))?.refuse());
+		await act(async () => answers.get(itemId(2))?.ok());
+		await s.show(
+			analysis([items[0] as ShownEvidence, items[2] as ShownEvidence]),
+		);
+		await waitFor(() => expect(remove("Third")).toHaveFocus());
+	});
 });
