@@ -753,8 +753,10 @@ changed" don't fit beside Refresh; the links keep their full names).
   When the base asks for resolved conversations, each open thread is a red
   requirement, bots' too. A required check nothing has reported is yellow
   ("X hasn't reported"). A draft is always listed. A block crb can't
-  explain says so ("Blocked, GitHub doesn't say why"), with the base's
-  rules it may be ("Maybe: signed commits").
+  explain says so ("Blocked, GitHub doesn't say why", or "crb couldn't read
+  the rules"), with the base's rules it may be ("Maybe: signed commits");
+  restricted updates are a fact ("Only some people can merge into main").
+  While the threads load, a spinner row ("Reading threads") stands in.
   Unknown is grey ("Required approvals unknown"), never left out. Last, one
   muted row for what's fine; "Ready to merge" (green, linking to GitHub)
   only when GitHub says so and nothing is listed (checks passing, no

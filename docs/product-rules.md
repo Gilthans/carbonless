@@ -1355,14 +1355,24 @@ head branch (`deleteRef`), each on one press of its button
   blockers. Beside the checks and the review decision, the rule reads say
   whether conversations must be resolved (then every open thread is
   required, bots' too), which required checks nothing has reported, and
-  which rules crb can't check on the PR (signed commits, restricted
-  updates…; `requiresOf`, each read on its own). GitHub calls a draft's
-  merge state CLEAN or BLOCKED, so a draft is blocked by its own flag.
-  When nothing explains GitHub's BLOCKED, the list says so, with the rules
-  it may be. The verdict facts are read again when a later merge read (on
-  focus, after a resolve, while GitHub computes) says another merge state;
-  until they are back it says "GitHub: checking…"
-  (`src/web/verdict/useVerdictFacts.ts`).
+  which rules crb can't check on the PR (signed commits, code scanning…;
+  `requiresOf`, each read on its own). GitHub calls a draft's merge state
+  CLEAN or BLOCKED, so a draft is blocked by its own flag, from the same
+  read. A code owner's open request is required only while GitHub wants a
+  review. A ruleset's restricted updates hold for every PR, so they are
+  said as a fact ("Only some people can merge into <base>"); the rest is
+  a "Maybe". GitHub's review decision counts approvals (code owners', one
+  after the last push) and is null while a required reviewer is missing.
+  When nothing explains GitHub's BLOCKED the list says so, or that crb
+  couldn't read the rules when that read failed.
+- **The reason is the current one** (`src/web/verdict/useVerdictFacts.ts`).
+  A later merge read (on focus, every 5 minutes, after a resolve, while
+  GitHub computes) that says another merge state, review decision, draft,
+  head or number of checks in a state (`mergeSignal`) has the verdict facts
+  read again, once per merge read, by the server's times. Until they are
+  back, and while a resolve is on its way with nothing else explaining the
+  block, it says "GitHub: checking…", always with a spinner; with nothing
+  on its way, "GitHub: unknown". While the threads load, a row says so.
 - **Off where it can't be the reviewer's.** No writes as of a cutoff
   (`--as-of`) or as `--viewer` someone other than the `gh` login
   (`PrOverview.writes`); merged, closed and `--head` views write as GitHub
