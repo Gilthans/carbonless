@@ -421,7 +421,7 @@ describe("Final Verdict tab", () => {
 		expect(verdictReads()).toBe(before + 1);
 		expect(
 			fetchMock.mock.calls.some(([input]) =>
-				String(input).endsWith("/verdict?maxAge=0"),
+				/\/verdict\?after=2026-01-06T/.test(String(input)),
 			),
 		).toBe(true);
 	});

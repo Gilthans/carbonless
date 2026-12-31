@@ -1571,6 +1571,21 @@ describe("the verdict, through the session and the fake gh", () => {
 			expect((await session.verdict(0)).isDraft).toBe(true);
 		});
 
+		it("asked for a read since the merge read: one GitHub read serves every ask, the one still out too", async () => {
+			scenario();
+			await session.verdict();
+			const reads = () =>
+				(pr.ghLog().match(/state mergeStateStatus reviewDecision/g) ?? [])
+					.length;
+			const before = reads();
+			const at = Date.parse((await session.mergeFacts(true)).readAt ?? "");
+			const asks = [1, 2, 3].map(() => session.verdict(undefined, at));
+			const [first, ...rest] = await Promise.all(asks);
+			expect(rest).toEqual([first, first]);
+			await session.verdict(undefined, at);
+			expect(reads()).toBe(before + 1);
+		});
+
 		it("while GitHub works out the merge state, the rules aren't read again, for a minute", async () => {
 			const rule = {
 				approvals: 1,

@@ -35,16 +35,13 @@ class FakeGhExit extends Error {
  * true once the caller killed gh.
  */
 /**
- * A PR's mergeStateStatus when its view gives none. Not one value on
- * purpose: the Final Verdict's read keeps GitHub's "not known yet"
- * (UNKNOWN), which its tests' cards are built on (as BLOCKED, update.spec's
- * unsaved-work test fails); the merge banner's read says BLOCKED, as
- * UNKNOWN would make every page re-read it every 5 s as if GitHub were
- * still computing (and knock on a crb an update restarts). A test that
- * cares sets the view's own.
+ * A PR's mergeStateStatus when its view gives none, the same in the merge
+ * banner's read and the Final Verdict's: as two values, every page would
+ * keep asking which is so (CAR-573), as it would with UNKNOWN (GitHub still
+ * computing), and knock on a crb a test restarts. A test that cares sets
+ * the view's own.
  */
-const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
-const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
+const DEFAULT_MERGE_STATE = "BLOCKED";
 
 /** How many checks are in each state, as a rollup's contexts say it. */
 function checkCounts(checks) {
@@ -1988,7 +1985,7 @@ async function call(io) {
 								state,
 								isDraft: v.isDraft ?? false,
 								mergeable: v.mergeable ?? "UNKNOWN",
-								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_MERGE_STATE),
 								headRefOid: v.headRefOid,
 								isMergeQueueEnabled: r.mergeQueue === true,
 								isInMergeQueue: v.isInMergeQueue === true,
@@ -2136,7 +2133,7 @@ async function call(io) {
 							pullRequest: {
 								state: v.state ?? "OPEN",
 								isDraft: v.isDraft ?? false,
-								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_VERDICT_MERGE_STATE),
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_MERGE_STATE),
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",

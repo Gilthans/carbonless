@@ -3811,11 +3811,16 @@ export class Session {
 	 * ago, else a new read. A Refresh or a verdict landing drops it; a
 	 * failed read isn't kept.
 	 */
-	verdict(maxAgeMs = Number.POSITIVE_INFINITY): Promise<VerdictFacts> {
+	verdict(
+		maxAgeMs = Number.POSITIVE_INFINITY,
+		after = Number.NEGATIVE_INFINITY,
+	): Promise<VerdictFacts> {
 		if (this.closed) {
 			return Promise.reject(new SessionClosedError("The session is closed"));
 		}
-		return this.#verdictFacts(maxAgeMs).then((facts) => this.#withSince(facts));
+		return this.#verdictFacts(maxAgeMs, after).then((facts) =>
+			this.#withSince(facts),
+		);
 	}
 
 	/**
@@ -3862,13 +3867,14 @@ export class Session {
 	}
 
 	/** The kept read of GitHub's verdict facts, or a new one (see verdict). */
-	#verdictFacts(maxAgeMs: number): Promise<VerdictFacts> {
+	#verdictFacts(maxAgeMs: number, after: number): Promise<VerdictFacts> {
 		const now = Date.now();
 		const last = this.#verdictRead;
 		if (
 			last &&
 			maxAgeMs > 0 &&
-			now - (last.ended ?? last.started) <= maxAgeMs
+			now - (last.ended ?? last.started) <= maxAgeMs &&
+			last.started > after
 		) {
 			return last.facts;
 		}

@@ -3546,6 +3546,11 @@ describe("API", () => {
 				const res = await inject(`/api/verdict?maxAge=${bad}`);
 				expect(res.statusCode, bad).toBe(400);
 			}
+			expect((await inject("/api/verdict?after=soon")).statusCode).toBe(400);
+			const after = encodeURIComponent(new Date().toISOString());
+			expect((await get(`/api/verdict?after=${after}`)).readAt).not.toBe(
+				facts.readAt,
+			);
 			await setup({ failGraphql: "mergeStateStatus" });
 			expect((await inject("/api/verdict?maxAge=0")).statusCode).toBe(502);
 		});

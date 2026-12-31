@@ -425,9 +425,11 @@ export const deleteComment = (threadId: string, commentId: string) =>
 export const postVerdict = (req: VerdictRequest) =>
 	post<VerdictAnswer>("/api/verdict", req);
 
-/** The verdict facts; `fresh`: a new GitHub read, not the server's kept one. */
-const fetchVerdict = (fresh: boolean) =>
-	request<VerdictFacts>(fresh ? "/api/verdict?maxAge=0" : "/api/verdict");
+/** The verdict facts; `after`: from a GitHub read that began since, never an older kept one. */
+const fetchVerdict = (after?: string) =>
+	request<VerdictFacts>(
+		after ? `/api/verdict?after=${encodeURIComponent(after)}` : "/api/verdict",
+	);
 
 export const postRefresh = () => post<SessionInfo>("/api/refresh");
 
@@ -955,11 +957,13 @@ export const verdictQuery = queryOptions({
 	queryKey: ["verdict"],
 	queryFn: async ({ client, signal }) => {
 		const under = sinceHeadKey(client.getQueryData(sessionQuery.queryKey));
+		// Asked again meanwhile (a new head, a Refresh): the server's read that
+		// is out already serves, as it began after the merge read.
+		const merge = client.getQueryData<MergeFacts>(["merge"]);
 		const facts = await fetchVerdict(
-			verdictOutdated(
-				client.getQueryData<VerdictFacts>(["verdict"]),
-				client.getQueryData<MergeFacts>(["merge"]),
-			),
+			verdictOutdated(client.getQueryData<VerdictFacts>(["verdict"]), merge)
+				? merge?.readAt
+				: undefined,
 		);
 		// A read cancelled by a newer one (the head moved again) keeps out:
 		// its answer never shows, so neither does the key it was asked under.
