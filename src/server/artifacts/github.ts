@@ -1,6 +1,7 @@
 import {
 	ARTIFACT_LIMITS,
 	type ArtifactOrigin,
+	artifactContentMatches,
 	displayLabel,
 	type GithubArtifactsState,
 	type GithubArtifactType,
@@ -11,8 +12,13 @@ import {
 	ORIGIN_LIMITS,
 	originKey,
 } from "../../shared/artifacts.js";
+import {
+	githubImageTypeOf,
+	singleAssetImage,
+} from "../../shared/githubAssets.js";
 import { GhError, type PrRef, runGh } from "../gh.js";
 import { slugify } from "../slug.js";
+import { type Download, downloadAsset } from "./assets.js";
 import type { ArtifactStore, ImportItem } from "./store.js";
 import { syncHash } from "./syncHash.js";
 
@@ -86,7 +92,7 @@ interface Answer {
 }
 
 /** GitHub's rate limit (a 403 that is not "none for you"): tried again later. */
-class RateLimited extends GhError {
+export class RateLimited extends GhError {
 	constructor(
 		message: string,
 		/** The answer's header lines: they say when to come back. */
@@ -309,6 +315,48 @@ export async function readArtifactVersions(
 	return { kind: "ok", versions, more: raw.has_next_page === true };
 }
 
+/** The first wait before an image that couldn't be read is asked for again; then doubled. */
+export const IMAGE_RETRY_FIRST_MS = 60_000;
+const IMAGE_RETRY_MAX_MS = 60 * 60_000;
+
+/**
+ * What a review's pulls remember of its images for as long as crb serves
+ * (CAR-623), so a new session doesn't transfer them again.
+ */
+export interface PullMemory {
+	/** Per asset: it has more bytes than this (not fetched while no more can be taken). */
+	over: Map<string, number>;
+	/** `<asset> <media type>` whose bytes turned out not to be that image. */
+	wrong: Set<string>;
+	/**
+	 * Per artifact number with an image that couldn't be read: not read again
+	 * before `until` (unless GitHub's changes, or a Refresh); `rows` says so
+	 * meanwhile.
+	 */
+	retries: Map<
+		number,
+		{ tries: number; until: number; updatedAt: string; rows: GithubSkipped[] }
+	>;
+}
+
+export const newPullMemory = (): PullMemory => ({
+	over: new Map(),
+	wrong: new Set(),
+	retries: new Map(),
+});
+
+const memories = new Map<string, PullMemory>();
+
+/** The memory of the review and reviewer `key`, this process's. */
+export function pullMemory(key: string): PullMemory {
+	let memory = memories.get(key);
+	if (!memory) {
+		memory = newPullMemory();
+		memories.set(key, memory);
+	}
+	return memory;
+}
+
 /** What the pull needs of its surroundings. */
 export interface PullIo {
 	ref: PrRef;
@@ -336,6 +384,8 @@ export interface PullIo {
 		hashes: ReadonlySet<string>;
 	}>;
 	viewer?: string;
+	/** Kept past this session (pullMemory); else this pull's own. */
+	memory?: PullMemory;
 }
 
 const ODD_ENTRY = "Not a valid artifact";
@@ -385,7 +435,12 @@ export class GithubArtifactPull {
 	#again = false;
 	/** A forced pull is coming (expect): busy until it has run. */
 	#expected = false;
-	constructor(private readonly io: PullIo) {}
+	/** The pull under way was asked for with `force`. */
+	#forced = false;
+	readonly #memory: PullMemory;
+	constructor(private readonly io: PullIo) {
+		this.#memory = io.memory ?? newPullMemory();
+	}
 
 	#now = () => (this.io.now ?? Date.now)();
 
@@ -443,6 +498,7 @@ export class GithubArtifactPull {
 		if (!force && now < this.#quietUntil) return;
 		if (!force && now - this.#lastStart < MIN_PULL_GAP_MS) return;
 		this.#lastStart = now;
+		this.#forced = force;
 		this.#isRunning = true;
 		this.#running = this.#run().finally(() => {
 			this.#isRunning = false;
@@ -476,7 +532,15 @@ export class GithubArtifactPull {
 
 	async #pull(): Promise<void> {
 		const { ref, signal } = this.io;
-		const list = await fetchArtifactList(ref, { etag: this.#etag, signal });
+		// An image due to be asked for again: the list in full (a 304 would
+		// end the pull before it).
+		const due = [...this.#memory.retries.values()].some(
+			(r) => this.#forced || this.#now() >= r.until,
+		);
+		const list = await fetchArtifactList(ref, {
+			etag: due ? null : this.#etag,
+			signal,
+		});
 		this.#quietUntil = 0;
 		if (list.kind === "unchanged") {
 			// The 304 proves the last good answer still holds: an error since
@@ -510,6 +574,15 @@ export class GithubArtifactPull {
 			this.#removed = new Set(
 				[...imported.numbers].filter((n) => !listed.has(n)),
 			);
+			for (const n of this.#memory.retries.keys()) {
+				if (!listed.has(n)) this.#memory.retries.delete(n);
+			}
+		}
+		// The rate limit met among the images: what was read is kept, and
+		// GitHub is left until the time it names.
+		if (imported.limited) {
+			this.#etag = null;
+			throw imported.limited;
 		}
 		// Only now, and only when every artifact was read: one that wasn't is
 		// asked for again (a 304 would skip it) on the next cycle.
@@ -518,10 +591,28 @@ export class GithubArtifactPull {
 		this.#state = "ok";
 	}
 
-	/** Imports what the list says is new; returns the numbers ever imported and whether every artifact was read. */
-	async #import(
-		page: Extract<ListRead, { kind: "ok" }>,
-	): Promise<{ numbers: Set<number>; complete: boolean }> {
+	/** Puts off `a`, whose images couldn't all be read, longer each time. */
+	#postpone(a: ListedArtifact, rows: GithubSkipped[], named?: number): void {
+		const was = this.#memory.retries.get(a.number);
+		const tries = was?.updatedAt === a.updatedAt ? was.tries + 1 : 1;
+		const wait = Math.min(
+			IMAGE_RETRY_FIRST_MS * 2 ** (tries - 1),
+			IMAGE_RETRY_MAX_MS,
+		);
+		this.#memory.retries.set(a.number, {
+			tries,
+			until: Math.max(this.#now() + wait, named ?? 0),
+			updatedAt: a.updatedAt,
+			rows,
+		});
+	}
+
+	/** Imports what the list says is new; returns the numbers ever imported, whether every artifact was read, and the rate limit if it stopped the images. */
+	async #import(page: Extract<ListRead, { kind: "ok" }>): Promise<{
+		numbers: Set<number>;
+		complete: boolean;
+		limited?: RateLimited;
+	}> {
 		const { store, signal } = this.io;
 		// Read after the list: a push that landed before it was answered had
 		// its name recorded before it was sent (the toggle writes it), so
@@ -584,7 +675,21 @@ export class GithubArtifactPull {
 				stored !== undefined &&
 				Number.isFinite(updated) &&
 				Date.parse(stored) >= updated;
-			if (done || this.#settled.get(a.number) === a.updatedAt) continue;
+			// One with an image still to read is read whatever we hold of it,
+			// once its wait is over.
+			const retry = this.#memory.retries.get(a.number);
+			if (retry) {
+				if (
+					!this.#forced &&
+					retry.updatedAt === a.updatedAt &&
+					this.#now() < retry.until
+				) {
+					skipped.push(...retry.rows);
+					continue;
+				}
+			} else if (done || this.#settled.get(a.number) === a.updatedAt) {
+				continue;
+			}
 			work.push(a);
 		}
 		// A few at a time: each is one GET, and the machine is shared. One
@@ -611,18 +716,40 @@ export class GithubArtifactPull {
 			);
 		}
 		const settled: [number, string][] = [];
+		/** The viewer's own images imported: their asset, per version (originKey). */
+		const ownImages = new Map<string, string>();
+		let limited: RateLimited | undefined;
 		for (const a of work) {
 			const who = shown(a);
 			if (unreadable.has(a.number)) {
-				skipped.push({ ...who, reason: UNREADABLE });
+				const row = { ...who, reason: UNREADABLE };
+				skipped.push(row);
+				if (this.#memory.retries.has(a.number)) this.#postpone(a, [row]);
 				continue;
 			}
 			const got = reads.get(a.number);
 			// Deleted between the list and this read: it shows as removed next time.
 			if (!got) continue;
-			const path = githubArtifactPath(a.creator, a.name, a.type);
-			if (!path) continue;
+			// Its newest version is one image and its name an image's: an image
+			// file (CAR-623). One held as Markdown stays Markdown.
+			const imageType =
+				a.type === "generic" && !have.asMarkdown.has(a.number)
+					? githubImageTypeOf(a.name)
+					: null;
+			const newest = got.versions.at(-1);
+			const isImage =
+				imageType !== null && singleAssetImage(newest?.body ?? "") !== null;
+			const textPath = githubArtifactPath(a.creator, a.name, a.type);
+			const imagePath = isImage
+				? githubArtifactPath(a.creator, a.name, "image")
+				: null;
+			if (!textPath) continue;
 			let all = true;
+			/** Rows of the images that couldn't be read: asked for again later. */
+			const failed: GithubSkipped[] = [];
+			// The newest image isn't in: the older text waits, as alone it would
+			// make the artifact Markdown for good.
+			let newestPending = false;
 			const first = got.versions[0];
 			// Older ones are "left out" only when GitHub holds more than was
 			// sent and the one just before the oldest sent isn't ours yet.
@@ -648,26 +775,81 @@ export class GithubArtifactPull {
 					continue;
 				}
 				if (have.keys.has(originKey(origin))) continue;
-				const content = new TextEncoder().encode(v.body);
-				if (content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+				// An image artifact's version that isn't an image is Markdown,
+				// in the artifact's `.md` file.
+				const asset = isImage ? singleAssetImage(v.body) : null;
+				if (isImage && asset === null && newestPending) continue;
+				const path = asset === null ? textPath : imagePath;
+				if (!path) continue;
+				const skip = (reason: string) =>
 					skipped.push({
 						...who,
-						reason: `Over ${MiB(ARTIFACT_LIMITS.fileBytes)} (version ${v.version})`,
+						reason: `${reason} (version ${v.version})`,
 					});
+				const tooLarge = `Over ${MiB(ARTIFACT_LIMITS.fileBytes)}`;
+				let content: Uint8Array = new TextEncoder().encode(v.body);
+				if (asset === null && content.byteLength > ARTIFACT_LIMITS.fileBytes) {
+					skip(tooLarge);
 					continue;
 				}
 				if (room <= 0) {
-					skipped.push({
-						...who,
-						reason: `Over the import version limit (version ${v.version})`,
-					});
+					skip("Over the import version limit");
 					continue;
 				}
+				if (asset !== null) {
+					// Never more than can still be taken, and nothing that is
+					// known not to be taken.
+					const cap = Math.min(ARTIFACT_LIMITS.fileBytes, budget);
+					const over = this.#memory.over.get(asset);
+					const overCap =
+						cap < ARTIFACT_LIMITS.fileBytes
+							? "Over the import limit"
+							: tooLarge;
+					const wrong = `${asset} ${imageType}`;
+					const notIt = "Not the image its name says";
+					if (cap <= 0 || (over !== undefined && cap <= over)) {
+						skip(overCap);
+						continue;
+					}
+					if (this.#memory.wrong.has(wrong)) {
+						skip(notIt);
+						continue;
+					}
+					let image: Download;
+					try {
+						image = await downloadAsset(asset, { maxBytes: cap, signal });
+					} catch (error) {
+						if (signal.aborted) throw error;
+						// This version alone: the others are read and kept.
+						failed.push({ ...who, reason: UNREADABLE });
+						if (v === newest) newestPending = true;
+						if (error instanceof RateLimited) {
+							limited = error;
+							break;
+						}
+						continue;
+					}
+					if (image.kind === "gone") {
+						skip("Image not found");
+						continue;
+					}
+					if (image.kind === "too-large") {
+						this.#memory.over.set(asset, cap);
+						skip(overCap);
+						continue;
+					}
+					if (!artifactContentMatches(imageType ?? "", image.bytes)) {
+						this.#memory.wrong.add(wrong);
+						skip(notIt);
+						continue;
+					}
+					content = image.bytes;
+					if (slugify(a.creator) === this.io.viewer) {
+						ownImages.set(originKey(origin), asset);
+					}
+				}
 				if (content.byteLength > budget) {
-					skipped.push({
-						...who,
-						reason: `Over the import limit (version ${v.version})`,
-					});
+					skip("Over the import limit");
 					continue;
 				}
 				room--;
@@ -676,13 +858,28 @@ export class GithubArtifactPull {
 				items.push({
 					path,
 					content,
-					mediaType: githubMediaType(a.type),
+					mediaType:
+						asset !== null && imageType !== null
+							? imageType
+							: githubMediaType(a.type),
 					commit,
 					origin,
 					sort: [origin.at, origin.version],
 				});
 			}
-			if (all) settled.push([a.number, a.updatedAt]);
+			if (failed.length > 0) {
+				const named = limited?.until(this.#now()) ?? undefined;
+				this.#postpone(
+					a,
+					failed,
+					named && Math.min(named, this.#now() + NAMED_BACKOFF_MAX_MS),
+				);
+				skipped.push(...failed);
+			} else {
+				this.#memory.retries.delete(a.number);
+				if (all) settled.push([a.number, a.updatedAt]);
+			}
+			if (limited) break;
 		}
 		// Oldest first. An artifact's versions go by version number, whatever
 		// their times say; artifacts go by when each first appears.
@@ -710,13 +907,23 @@ export class GithubArtifactPull {
 				reason: r.reason,
 			});
 		}
+		// The viewer's own image, imported: the asset is known for these bytes,
+		// so turning their sync on never uploads them again.
+		for (const v of result.added) {
+			const asset = v.origin && ownImages.get(originKey(v.origin));
+			if (asset) await store.recordAsset(v.blob, asset);
+		}
 		for (const [n, at] of settled) this.#settled.set(n, at);
 		this.#skipped = this.#mergeSkipped(skipped, work, listed);
 		const numbers = new Set<number>([
 			...have.newestAt.keys(),
 			...result.added.flatMap((v) => (v.origin ? [v.origin.number] : [])),
 		]);
-		return { numbers, complete: unreadable.size === 0 };
+		return {
+			numbers,
+			complete: unreadable.size === 0,
+			...(limited ? { limited } : {}),
+		};
 	}
 
 	/**

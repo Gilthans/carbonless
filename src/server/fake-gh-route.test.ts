@@ -445,6 +445,29 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		graphql(PR_Q("bodyHTML"), { ...R, number: "7" }),
 		[REPO],
 	],
+	[
+		"an image upload (by repository id)",
+		[
+			"api",
+			"https://uploads.github.com/user-attachments/assets?name=a.png&content_type=image%2Fpng&repository_id=4242",
+			"-i",
+		],
+		"none",
+	],
+	[
+		"an asset's bytes",
+		[
+			"api",
+			"https://github.com/user-attachments/assets/0a1b2c3d-1111-4222-8333-0123456789ab",
+			"-i",
+		],
+		"none",
+	],
+	[
+		"the repository (its id)",
+		["api", "repos/acme/widget", "-i"],
+		["acme/widget"],
+	],
 ];
 
 describe("the fake gh's router: which repo a call is about", () => {

@@ -10,9 +10,15 @@ import {
 	type ArtifactVersion,
 	type GithubArtifactsState,
 	githubArtifactName,
+	githubBaseName,
 	isArtifactPath,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
+import {
+	githubImageBody,
+	isGithubImageType,
+	syncRefusal,
+} from "../shared/githubAssets.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
 import { isSafePath } from "../shared/repoPath.js";
@@ -83,7 +89,12 @@ import {
 } from "./agent/reads.js";
 import { AgentThreadStore, type MovesCheck } from "./agent/store.js";
 import { withAges } from "./artifacts/age.js";
-import { fetchArtifactList, GithubArtifactPull } from "./artifacts/github.js";
+import { type Download, downloadAsset } from "./artifacts/assets.js";
+import {
+	fetchArtifactList,
+	GithubArtifactPull,
+	pullMemory,
+} from "./artifacts/github.js";
 import {
 	type ArtifactsState,
 	artifactsState,
@@ -168,6 +179,7 @@ import {
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
 import { booksAt } from "./glossary/books.js";
 import { ReviewGlossary } from "./glossary/compose.js";
+import { limiter } from "./limiter.js";
 import { commitOfPr, type PrCommit } from "./prCommits.js";
 import { applyPreset } from "./preset/apply.js";
 import { loadPreset } from "./preset/fetch.js";
@@ -2496,6 +2508,27 @@ export class Session {
 			prefix,
 			expected: size,
 		});
+	}
+
+	/** Asset reads under way (both sides of a view ask at once), and their limit. */
+	#assetReads = new Map<string, Promise<Download>>();
+	#assetLimit = limiter(4);
+
+	/**
+	 * A user-attachments asset an artifact's Markdown shows (CAR-623), read
+	 * with `gh`, at most `maxBytes`. Never stored: the browser caches it.
+	 */
+	githubAsset(id: string, maxBytes: number): Promise<Download> {
+		let read = this.#assetReads.get(id);
+		if (!read) {
+			read = this.#assetLimit(() =>
+				downloadAsset(id, { maxBytes, signal: this.#stop.signal }),
+			);
+			const done = () => this.#assetReads.delete(id);
+			read.then(done, done);
+			this.#assetReads.set(id, read);
+		}
+		return read;
 	}
 
 	/**
@@ -5068,9 +5101,8 @@ export class Session {
 					any ? AGENT_ONLY : `No artifact at ${path}`,
 				);
 			}
-			if (newest.mediaType !== "text/markdown") {
-				throw new ArtifactLimitError("Only Markdown syncs to GitHub");
-			}
+			const refusal = syncRefusal(newest.mediaType);
+			if (refusal !== null) throw new ArtifactLimitError(refusal);
 			let name = was?.name;
 			if (!name) {
 				// Names taken: other links', and the viewer's own on GitHub
@@ -5122,6 +5154,7 @@ export class Session {
 			prUrl: () => this.#meta.url,
 			signal: this.#stop.signal,
 			viewer: this.viewer,
+			memory: pullMemory(`${this.reviewId}/${this.viewer}`),
 			// What the viewer's toggles push is theirs, never imported (CAR-613).
 			own: async () => {
 				const store = this.#artifactStore;
@@ -5158,17 +5191,27 @@ export class Session {
 	/**
 	 * The texts (syncHash) of the viewer's own versions of the paths they
 	 * synced (CAR-613): GitHub's versions of their linked artifacts with
-	 * one of these are their own pushes.
+	 * one of these are their own pushes. An image's text is the one image
+	 * it was pushed as (CAR-623), under its name or its base name.
 	 */
 	async #ownSyncHashes(
-		links: Pick<ArtifactLinks, "paths">,
+		links: Pick<ArtifactLinks, "paths"> & Partial<ArtifactLinks>,
 		versions: readonly ArtifactVersion[],
 	): Promise<Set<string>> {
 		const out = new Set<string>();
 		for (const v of versions) {
 			if (v.origin || v.reviewer !== this.viewer) continue;
-			if (!links.paths.has(v.path)) continue;
-			out.add(await this.#syncHashOf(v.blob));
+			const link = links.paths.get(v.path);
+			if (!link) continue;
+			if (!isGithubImageType(v.mediaType)) {
+				out.add(await this.#syncHashOf(v.blob));
+				continue;
+			}
+			for (const asset of links.assets?.get(v.blob) ?? []) {
+				for (const name of [link.name, githubBaseName(link.name)]) {
+					out.add(syncHash(githubImageBody(name, asset)));
+				}
+			}
 		}
 		return out;
 	}
@@ -5521,23 +5564,47 @@ export class Session {
 			const candidates = versions.filter((v) => v.origin && synced(v.origin));
 			if (candidates.length > 0) {
 				const own = await this.#ownSyncHashes(links, versions);
+				// An imported image is its bytes (CAR-623): the same blob.
+				const images = new Set(
+					versions
+						.filter(
+							(v) =>
+								!v.origin &&
+								v.reviewer === this.viewer &&
+								links.paths.has(v.path) &&
+								isGithubImageType(v.mediaType),
+						)
+						.map((v) => v.blob),
+				);
 				for (const v of candidates) {
-					if (own.has(await this.#syncHashOf(v.blob))) hidden.add(v.id);
+					const same = isGithubImageType(v.mediaType)
+						? images.has(v.blob)
+						: own.has(await this.#syncHashOf(v.blob));
+					if (same) hidden.add(v.id);
 				}
 			}
 		}
+		const replaced =
+			mine >= 0
+				? await new ArtifactStore(
+						refs,
+						this.reviewId,
+						this.viewer,
+					).replacedImports()
+				: new Set<string>();
 		const out: ArtifactVersion[] = [];
 		slugs.forEach((slug, i) => {
 			for (const v of all[i] ?? []) {
 				if (!v.origin) {
 					out.push(v);
 				} else if (slug === this.viewer && !hidden.has(v.id)) {
-					// Gone from GitHub: ours stays, marked.
-					out.push(
-						gone?.has(v.origin.number)
-							? { ...v, origin: { ...v.origin, removed: true } }
-							: v,
-					);
+					// Gone from GitHub, or text there now: ours stays, marked.
+					const mark = gone?.has(v.origin.number)
+						? { removed: true as const }
+						: replaced.has(v.id)
+							? { replaced: true as const }
+							: null;
+					out.push(mark ? { ...v, origin: { ...v.origin, ...mark } } : v);
 				}
 			}
 		});
@@ -5612,7 +5679,7 @@ export class Session {
 		const settled = () => this.#githubArtifacts?.start(true);
 		moved.then(settled, settled);
 		// And where each synced artifact stands there (CAR-613).
-		this.#githubPush?.check().catch(() => {});
+		this.#githubPush?.check({ refresh: true }).catch(() => {});
 		return join(moved);
 	}
 

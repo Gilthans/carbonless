@@ -7,7 +7,7 @@
 // $CRB_FAKE_GH_SERVER; any other closes the connection), its pid, cwd, "1" when stdin
 // follows, argc, the args, NAME=value per environment variable, an empty
 // field, then stdin when it follows. Answer: "<code> <stderr bytes> <stdout
-// bytes>\n", stderr, stdout; before it, with a log to write ($CRB_FAKE_GH_LOG,
+// bytes>\n" (" b" after them when stdout holds bytes), stderr, stdout; before it, with a log to write ($CRB_FAKE_GH_LOG,
 // or a router's test log: route.mjs), "log <path>\n", which the shim answers
 // "k" once it has appended the call to that file. The
 // shim closing first means it was killed: the call ends at its next wait
@@ -112,10 +112,16 @@ async function answer(conn, req, start) {
 		end: Date.now(),
 		code,
 	});
-	const o = Buffer.from(out.join(""));
+	const o = Buffer.concat(out.map((chunk) => Buffer.from(chunk)));
 	const e = Buffer.from(err.join(""));
+	// " b": bytes bash can't hold in a variable (a NUL), passed on as they are.
+	const binary = o.includes(0) ? " b" : "";
 	conn.socket.end(
-		Buffer.concat([Buffer.from(`${code} ${e.length} ${o.length}\n`), e, o]),
+		Buffer.concat([
+			Buffer.from(`${code} ${e.length} ${o.length}${binary}\n`),
+			e,
+			o,
+		]),
 	);
 }
 

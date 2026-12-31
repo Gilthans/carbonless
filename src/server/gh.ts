@@ -95,6 +95,8 @@ export interface GhResult {
 	code: number | null;
 	stdout: string;
 	stderr: string;
+	/** With `binary`: stdout's bytes (`stdout` then holds only its start). */
+	raw?: Buffer;
 }
 
 /** How long a GitHub read may take before gh is killed (0: no limit). */
@@ -122,7 +124,14 @@ interface GhRun {
 	stallMs?: number;
 	/** A read's second try (spawnRead): on its span. */
 	attempt?: number;
+	/** stdout is bytes (GhResult.raw), not text. */
+	binary?: boolean;
+	/** Kills gh once its stdout is over this: GhTooLargeError. */
+	maxBytes?: number;
 }
+
+/** A gh call killed for writing more than its `maxBytes`. */
+export class GhTooLargeError extends GhError {}
 
 /** A gh call killed for making no progress for its `stallMs`. */
 export class GhStalledError extends GhError {}
@@ -141,6 +150,11 @@ function ghCommand(args: readonly string[]): string {
 	const path =
 		args.slice(1).find((x) => !x.startsWith("-") && !methods.has(x)) ?? "";
 	if (path === "graphql") return "api graphql";
+	// Never a file's name or an asset's id (CAR-623).
+	if (path.startsWith("https://uploads.github.com/")) return "api upload";
+	if (path.startsWith("https://github.com/user-attachments/")) {
+		return "api attachment";
+	}
 	const shape = path
 		.replace(/^repos\/[^/]+\/[^/]+/, "repos")
 		.replace(/\/compare\/.*/, "/compare")
@@ -279,7 +293,13 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 			clearTimeout(drain);
 			signal?.removeEventListener("abort", onAbort);
 		};
+		let size = 0;
 		child.stdout.on("data", (c: Buffer) => {
+			size += c.length;
+			if (run.maxBytes !== undefined && size > run.maxBytes) {
+				stop(new GhTooLargeError(`Too large: ${what}`));
+				return;
+			}
 			out.push(c);
 			watchStall();
 		});
@@ -326,9 +346,13 @@ function spawnGh(args: string[], run: GhRun = {}): Promise<GhResult> {
 					: undefined,
 			);
 			done();
+			const all = Buffer.concat(out);
 			resolve({
 				code,
-				stdout: Buffer.concat(out).toString("utf8"),
+				// Bytes: only their start as text (an `-i` answer's status).
+				...(run.binary
+					? { stdout: all.toString("latin1", 0, 8192), raw: all }
+					: { stdout: all.toString("utf8") }),
 				stderr,
 			});
 		};
@@ -602,7 +626,22 @@ export function runGh(
 	args: string[],
 	opts: Parameters<typeof runGhNow>[1] = {},
 ): Promise<string> {
-	return tracked(args, () => runGhNow(args, opts));
+	return tracked(args, async () => (await runGhNow(args, opts)).stdout);
+}
+
+/**
+ * A read whose stdout is bytes (a user-attachments asset, CAR-623), as
+ * runGh reads; over `maxBytes` gh is killed (GhTooLargeError).
+ */
+export function runGhBytes(
+	args: string[],
+	opts: Parameters<typeof runGhNow>[1] & { maxBytes: number },
+): Promise<Buffer> {
+	return tracked(
+		args,
+		async () =>
+			(await runGhNow(args, { ...opts, binary: true })).raw ?? Buffer.alloc(0),
+	);
 }
 
 async function runGhNow(
@@ -614,7 +653,7 @@ async function runGhNow(
 		 */
 		partial?: (stdout: string) => boolean;
 	} = {},
-): Promise<string> {
+): Promise<GhResult> {
 	// The environment of the moment the call starts, for every gh it runs:
 	// the logged-out check below starts later, when process.env (PATH, the
 	// account) may have changed, and must ask the gh the call was made with.
@@ -624,8 +663,8 @@ async function runGhNow(
 		env,
 		timeoutMs: opts.timeoutMs ?? GH_TIMEOUT_MS,
 	});
-	if (result.code === 0) return result.stdout;
-	if (opts.partial?.(result.stdout)) return result.stdout;
+	if (result.code === 0) return result;
+	if (opts.partial?.(result.stdout)) return result;
 	if (LOGGED_OUT.test(result.stderr)) throw loggedOut();
 	// GitHub unavailable or unreachable: no login check (gh's would fail the
 	// same way, and call the token invalid).
@@ -2086,11 +2125,17 @@ async function runWriteNow(
  */
 export function runGhOnce(
 	args: string[],
-	opts: { input?: string; what: string; signal?: AbortSignal },
+	opts: {
+		input?: string;
+		what: string;
+		signal?: AbortSignal;
+		/** Longer than GH_TIMEOUT_MS for a large transfer (an image upload). */
+		timeoutMs?: number;
+	},
 ): Promise<GhResult> {
 	return tracked(args, async () => {
 		const result = await spawnGh(args, {
-			timeoutMs: GH_TIMEOUT_MS,
+			timeoutMs: opts.timeoutMs ?? GH_TIMEOUT_MS,
 			what: opts.what,
 			input: opts.input,
 			signal: opts.signal,

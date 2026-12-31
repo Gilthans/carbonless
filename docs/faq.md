@@ -532,7 +532,10 @@ version on GitHub appears within a minute while the review is open in
 `crb serve` (below). If it is deleted on GitHub,
 your copy stays, with its marks, and says "Removed on GitHub". One that is
 too big, or has a name that can't be a path, is listed under the title with its
-reason. Nothing of theirs is written back to GitHub.
+reason. Nothing of theirs is written back to GitHub. One that is just a
+screenshot, named like one, is an image file, with the image view; a
+screenshot inside a Markdown artifact shows in its rendered view, fetched by
+`crb serve` with your `gh` login.
 
 ## Who can see an artifact I sync?
 
@@ -542,13 +545,21 @@ until you turn it on with the cloud toggle in its header (it asks first).
 From then on each new version you attach goes up on its own; one your agent
 attaches does not (the toggle says so). It goes up only as you: if `gh` is
 signed in as another account by then, nothing is sent and the toggle says so
-(switch back and Refresh). Only Markdown syncs; the base side
-goes as `<name> - base`. If you edit it on GitHub, crb never overwrites that
+(switch back and Refresh). Markdown and images (PNG, JPEG, GIF, WebP,
+SVG) sync; the base side goes as `<name> - base`. If you edit it on GitHub, crb never overwrites that
 edit with an older version: the toggle says "Changed on GitHub", your edit
 shows under Review Artifacts, and your next version goes up over it.
 Turning it off stops the pushes and leaves what is on GitHub there: crb never
 deletes from GitHub. Your marks and coverage are never sent. If you have no
 write access to the PR, the toggle shows an alert and nothing is sent.
+
+## Can I take back a screenshot I synced?
+
+Not the upload. GitHub's artifacts hold text, so an image is uploaded to
+GitHub's attachments and the artifact links it (CAR-623). GitHub offers no way
+to delete an attachment: turning sync off, or removing the file in crb, stops
+later uploads and leaves this one. An image linked in a Markdown artifact's
+text is not uploaded: only the file you turned sync on for is.
 
 ## When do artifacts sync?
 

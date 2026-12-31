@@ -20,6 +20,7 @@ import {
 	useState,
 } from "react";
 import type { SpanAgentThread } from "../../../../shared/agent";
+import { isArtifactIndex } from "../../../../shared/artifacts";
 import {
 	type LayoutView,
 	layoutChanges,
@@ -113,6 +114,7 @@ import { VIEW_BAR } from "../ViewSwitch";
 import { ImageChangeDialog } from "./ImageChangeDialog";
 import {
 	failedImageWhy,
+	githubAssetSrc,
 	type ImageFile,
 	imageChange,
 	imageResolver,
@@ -296,6 +298,11 @@ export function MarkdownView(props: {
 			const side = (s: "old" | "new") =>
 				imageResolver({ ...where(s), revision });
 			const change = (s: "old" | "new") => imageChange(where(s));
+			// An artifact's GitHub images load here (CAR-623); a repo file's
+			// stay click-to-load, as any remote image.
+			const asset = isArtifactIndex(file.index)
+				? { asset: githubAssetSrc }
+				: {};
 			const oldSide = sideBlocks(sides.old, oldBlocks);
 			const newSide = sideBlocks(sides.new, newBlocks);
 			const pairs = new Map<string, PairHtml | null>();
@@ -304,10 +311,12 @@ export function MarkdownView(props: {
 				oldBlocks,
 				newBlocks,
 				oldHtml: renderBlocks(sides.old, oldBlocks, {
+					...asset,
 					image: side("old"),
 					imageChange: change("old"),
 				}),
 				newHtml: renderBlocks(sides.new, newBlocks, {
+					...asset,
 					image: side("new"),
 					imageChange: change("new"),
 				}),
@@ -317,6 +326,7 @@ export function MarkdownView(props: {
 						pairs.set(
 							key,
 							renderPair(oldSide, o, newSide, n, {
+								...asset,
 								image: side("new"),
 								oldImage: side("old"),
 								imageChange: change("new"),
@@ -336,6 +346,7 @@ export function MarkdownView(props: {
 		count,
 		file.path,
 		file.oldPath,
+		file.index,
 		files,
 		revision,
 		from,

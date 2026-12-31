@@ -5,6 +5,7 @@ import {
 	type MdBlock,
 	markdownBlocks,
 } from "../../../../shared/markdownBlocks";
+import { githubAssetSrc } from "./images";
 import {
 	imageSettled,
 	type RenderedBlock,
@@ -985,5 +986,74 @@ describe("ordered list numbering (CAR-344)", () => {
 		expect(start(pair?.old ?? "")).toBe("3");
 		expect(start(pair?.new ?? "")).toBe("4");
 		expect(start(pair?.merged ?? "")).toBe("4");
+	});
+});
+
+describe("an artifact's GitHub images (CAR-623)", () => {
+	const ID = "0a1b2c3d-1111-4222-8333-0123456789ab";
+	const url = `https://github.com/user-attachments/assets/${ID}`;
+	const own = `/api/github-asset/${ID}`;
+	const withAsset: RenderOptions = { ...opts, asset: githubAssetSrc };
+	const imagesOf = (el: HTMLElement) =>
+		[...el.querySelectorAll("img")].map((i) => i.getAttribute("src"));
+
+	it("an asset loads through this server, as a repo image does; without it, a click away", () => {
+		for (const text of [`![g](${url})`, `<img alt="g" src="${url}">`]) {
+			const img = only(text, withAsset).querySelector("img");
+			expect(img?.getAttribute("src"), text).toBe(own);
+			expect(img?.getAttribute("alt"), text).toBe("g");
+			expect(img?.getAttribute("aria-busy"), text).toBe("true");
+			// Without it: nothing loads.
+			expect(imagesOf(only(text)), text).toEqual([]);
+		}
+	});
+
+	it("only exactly an asset's URL: any other remote image stays a placeholder", () => {
+		for (const other of [
+			"https://example.com/x.png",
+			`${url}?x=1`,
+			`${url}/..%2F..`,
+			url.replace("github.com", "github.com.evil.example"),
+			url.replace("https://", "//"),
+		]) {
+			const out = only(`![g](${other})`, withAsset);
+			expect(imagesOf(out), other).toEqual([]);
+			expect(
+				out.querySelector("button[data-remote-src]"),
+				other,
+			).not.toBeNull();
+		}
+	});
+
+	it("GitHub's `<img>` with its size shows whole; any other HTML stays source", () => {
+		const tag = `<img width="2" height="2" alt="Image" src="${url}" />`;
+		const out = render(`${tag}\n${tag}`, withAsset);
+		expect(out.map((b) => b.hidden)).toEqual([undefined]);
+		expect(imagesOf(dom(out[0]?.html ?? ""))).toEqual([own, own]);
+		for (const other of [
+			`<div>\n<img src="${url}">\n</div>`,
+			`<img src="${url}">\n<script>x</script>`,
+			`<img src="https://example.com/x.png">`,
+		]) {
+			const html = only(other, withAsset);
+			expect(html.querySelector("img"), other).toBeNull();
+			expect(html.querySelector("pre.md-source"), other).not.toBeNull();
+		}
+		// A repo file's: source, as before.
+		expect(only(tag).querySelector("pre.md-source")).not.toBeNull();
+	});
+
+	it("in a changed block's word marks too", () => {
+		const side = (text: string) => sideBlocks([text], markdownBlocks([text]));
+		const pair = renderPair(
+			side(`one ![g](${url}) two`),
+			0,
+			side(`one ![g](${url}) three`),
+			0,
+			{ image: opts.image, asset: githubAssetSrc },
+		);
+		for (const html of [pair?.merged, pair?.old, pair?.new]) {
+			expect(imagesOf(dom(html ?? ""))).toEqual([own]);
+		}
 	});
 });

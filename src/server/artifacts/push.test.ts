@@ -175,7 +175,7 @@ describe("pushing review artifacts to the PR's GitHub artifacts (CAR-613)", () =
 		});
 		expect(syncOf(view, "data.json")).toMatchObject({
 			state: "unsupported",
-			reason: "Only Markdown syncs to GitHub",
+			reason: "Only Markdown and images sync to GitHub",
 		});
 		// Nothing written: the toggle is the explicit action.
 		expect(puts()).toEqual([]);
@@ -1071,7 +1071,12 @@ describe("pushing review artifacts to the PR's GitHub artifacts (CAR-613)", () =
 				),
 			],
 			"octo-cat",
-			{ paths: new Map(), numbers: new Map(), names: new Set() },
+			{
+				paths: new Map(),
+				numbers: new Map(),
+				names: new Set(),
+				assets: new Map(),
+			},
 			{ stateOf: () => ({ state: "ok" }), notice: () => {} },
 		);
 		expect(states).toEqual([
@@ -1110,6 +1115,7 @@ describe("pushing review artifacts to the PR's GitHub artifacts (CAR-613)", () =
 				paths: new Map([["since.md", { on: true, name: "since.md" }]]),
 				numbers: new Map([["since.md", 3]]),
 				names: new Set(["since.md"]),
+				assets: new Map(),
 			},
 			{ stateOf: () => ({ state: "ok" }), notice: () => {} },
 		);

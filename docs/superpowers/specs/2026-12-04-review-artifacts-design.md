@@ -241,7 +241,7 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   on GitHub, `<PR url>/artifacts/<number>` (`safeHref`); "Removed on GitHub" (a trash icon) once the
   artifact is gone from GitHub's list. The header's sync toggle (step 2,
   below) shows on and locked on an import. The section's title stays
-  "Review Artifacts".
+  "Review Artifacts". Images are step 4 ("GitHub artifacts (images)").
 - **Limits.** 5 MiB a file (GitHub's own cap is 15 MiB), 10 MiB of imports,
   30 artifacts, the newest 10 versions of each per pull and 300 versions in
   all per review (the newest win), and at most 20 distinct commits that
@@ -264,8 +264,7 @@ leaves "Removed on GitHub" and keeps our copy and its marks.
   out is a row with its reason.
 - **Left to later steps.** Pushing a local version to GitHub and the sync
   switch (step 2, below), the background loop for reviews not on screen
-  (step 3, below), images (artifact bodies are text; images are user-assets
-  on GitHub), versions beyond the newest ten, placing a version on a commit
+  (step 3, below), images (step 4, below), versions beyond the newest ten, placing a version on a commit
   the clone fetches later (it stays on the head it was first seen on).
 
 ## GitHub artifacts (push)
@@ -319,19 +318,19 @@ alert in yellow), is below under "Reconcile".
 
 Also disabled, said in the tooltip, never hidden: an import ("From GitHub:
 always synced", the cloud in full colour, locked), a type that can't sync
-("Can't sync: Only Markdown syncs to GitHub"), a path whose name can't be
+("Can't sync: Only Markdown and images sync to GitHub"), a path whose name can't be
 made valid, another reviewer's file, and a read-only view (as of a cutoff or
 as someone else: "Read-only here").
 
 **What is pushed.** Turning it on (the confirm is the only text: one
-sentence, Cancel focused, Escape cancels) writes an `artifact-sync` event
+sentence, two for an image, Cancel focused, Escape cancels) writes an `artifact-sync` event
 (the toggle, the GitHub name) and starts a push at once; while it runs the
 toggle reads "pushing", never "in sync". From then on every new version of
 that path the reviewer attaches is pushed with no click. Never their agent's
 (AI text goes public only on a click, as with suggested comments; ruled
 2026-12-21, open with the owner): the toggle says "your agent's newer version
-isn't sent", and a path only the agent attached can't be turned on. Only
-Markdown (`generic`); images are step 4 and HTML is not in the allow-list.
+isn't sent", and a path only the agent attached can't be turned on. Markdown,
+and images as below (step 4), both `generic`; HTML is not in the allow-list.
 `PUT repos/{o}/{r}/pulls/{n}/artifacts/{url-encoded name}` with JSON
 `{type: "generic", body, commit_oid}` on stdin (`gh api -i … --input -`), the
 review's current head as `commit_oid` (a label, principle 7). The answer's
@@ -503,6 +502,96 @@ agent end on their own idle times.
   or in the next session: no tick looks for it.
 - A `gh auth switch` in the moment between the login's read and the write
   still writes as the new account.
+
+## GitHub artifacts (images)
+
+CAR-623, step 4 of the two-way sync (CAR-560). The owner (2026-12-16): "I want
+a two way sync - like comments and threads"; imports "do count. They're a
+review artifact like any other". Screenshots are the main reason reviewers
+attach artifacts.
+
+**GitHub's side** (checked 2026-12-30). Artifacts are text only: an image is a
+user-attachments asset the Markdown body links. Upload:
+`gh api "https://uploads.github.com/user-attachments/assets?name=&content_type=&repository_id="
+--method POST --input <file>` answers 201 `{url}` (the endpoint of `gh`'s
+`--attach`; not in the public REST docs; png, jpg, gif, webp, svg). Download:
+`gh api <asset url>` gives the bytes; without a token GitHub answers 404, so a
+browser can't load them. **Nothing deletes an upload.**
+
+**Push.** The same toggle and states as Markdown, for PNG, JPEG, GIF, WebP and
+SVG (AVIF, BMP and ICO say "GitHub takes PNG, JPEG, GIF, WebP and SVG images
+only"). The confirm adds "An uploaded image can't be deleted." The push
+uploads the version's bytes (checked to be what the name says), then PUTs the
+artifact as that one image, `![<name, escaped>](<asset url>)`. The asset is
+recorded per blob (`artifact-asset`) before the PUT, so the same bytes are
+uploaded once. Any asset known for a version's bytes counts as that version,
+however GitHub's text writes the image (`<img>`, another alt text); and before
+uploading over a GitHub version that is one image this machine knows nothing
+of, its bytes are compared once, and equal ones are adopted.
+Upload errors are the PUT's: a 404 or plain 403 is "no write access", another
+4xx "GitHub refused it: …", neither retried as is; the rate limit waits the
+time GitHub names (for the PUT and the reads too, at most an hour); anything
+else is retried with the backoff. The `gh` login is asked right before the
+upload (everything read for it comes first) and again before the PUT.
+
+**Lost answers to uploads.** Nothing lists uploads, so an unanswered one (no
+answer in 10 minutes, a 408, a 5xx) may have stored an asset, and sending it
+again may add another. After **3** unanswered uploads of the same bytes crb
+stops ("GitHub didn't confirm the upload; Refresh tries again") until a
+Refresh, a new version or a toggle, which allows 3 more; two sides with the
+same bytes share one try. So each round of 3 can leave up to 3 assets unused
+(2 when the third lands). The count is crb serve's memory: a restart starts it
+again. The rate limit's refusals don't count.
+
+**Pull.** An artifact whose newest body is just one attachment image (Markdown's
+form, or the `<img>` GitHub's editor writes) and whose name ends in one of
+those extensions is an **image file**, `github/<creator>/<name>`: the image
+view, compare between versions, the since view. Its bytes are downloaded,
+checked against the name (an SVG is only served sandboxed, as repo SVGs), and
+stored under the import caps; over a cap, gone or not that image, the row says
+so. Each version is read on its own:
+
+- A **4xx** (but 401, 408 and the rate limit) is final: "Image not found".
+- A **failure that may pass** (408, 5xx, no answer) keeps every version that
+  was read, says "Couldn't be read, tried again later", and reads that
+  artifact again after 1 minute, doubling to 1 hour; at once on a Refresh or a
+  change on GitHub. The **rate limit** also keeps what was read, and waits the
+  time GitHub names.
+- A version read late is ordered by GitHub's version numbers, not by when it
+  was read: an older one is never the current one.
+- A download stops at what can still be accepted (the file cap or what is left
+  of the import cap), and what was skipped for good (too big for either, not
+  that image) is remembered while crb serves, so a new session doesn't fetch it
+  again.
+
+An older version that isn't an image goes into the artifact's `.md` file (once
+its newest image is read). Everything else is Markdown, as before. An artifact
+whose highest imported version is `.md` stays `.md`; an image file whose
+artifact's newest version is text now becomes a new `.md` file. The file that
+isn't the artifact's newest (the image then, or the older text) says
+"**Replaced on GitHub**": it keeps its marks and never reads as what GitHub
+shows, also after the other file is removed here. Our own pushed image is
+recognised by its body and never imported; the reviewer's other machine
+imports it as an image file (and records its asset, so attaching the same
+bytes there uploads nothing), hidden once the link reaches it.
+
+**Images in Markdown artifacts.** `GET /api/r/<id>/github-asset/<uuid>`
+(behind the access key) fetches an asset with `gh`: the id alone is taken and
+matched exactly, the URL is built from it, at most 10 MiB, image bytes only (an
+SVG with the sandbox CSP), an immutable cache, nothing stored. The rendered
+view of an artifact loads exactly such URLs through it, on their own, with the
+loading skeleton; an HTML block made only of such `<img>`s shows the images.
+Other remote images stay click-to-load, and repo Markdown is unchanged.
+
+**Known limits.** A version that couldn't be read, older than the newest one
+that was, is not asked for again after `crb serve` restarts (until GitHub's
+artifact changes). What was skipped for good is downloaded once more after a
+restart (never past the cap). A Markdown artifact that links other local files
+is pushed as it is: those files are not uploaded and the links are not rewritten. An image
+version over 5 MiB (GitHub takes 10) is not imported. An edit on GitHub that
+changes only an imported-back image's alt text, not the image, is not shown
+(the file is the image's bytes). An image in a repository's own Markdown, or in
+a comment, that is an asset still loads on a click.
 
 Release note (new): Review artifacts. Attach screenshots, metrics and reports
 to any commit, shown first in Files changed.
