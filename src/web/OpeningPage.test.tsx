@@ -288,6 +288,30 @@ describe("/pr/<owner>/<repo>/<n>", () => {
 		expect(JSON.parse(String(post?.[1]?.body))).toEqual({ pr: "acme/api#87" });
 	});
 
+	it("removed code lands on the patch set that counts it, of two at one commit (CAR-267)", async () => {
+		const api = serve(() => json(200, { id: ID }));
+		const posts = api.fetch.getMockImplementation();
+		api.fetch.mockImplementation(async (input: string, init?: RequestInit) =>
+			input === `/api/r/${ID}/session`
+				? json(200, {
+						patchsets: [
+							{ number: 1, head: C, mergeBase: "1".repeat(40) },
+							{ number: 2, head: C, mergeBase: B },
+						],
+					})
+				: (posts?.(input, init) ?? json(404, {})),
+		);
+		const router = renderAt(
+			`/pr/acme/api/87?commit=${C}&path=src%2Fa.ts&line=3&side=LEFT&base=${B}`,
+		);
+		await waitFor(() =>
+			expect(router.state.resolvedLocation?.pathname).toBe(`/r/${ID}/files`),
+		);
+		const landed = parseFilesSearch(router.state.location.search);
+		expect(landed.ps).toBe(2);
+		expect(landed.head).toBeUndefined();
+	});
+
 	it("a code link's odd parts are dropped: the review opens as any", async () => {
 		serve(() => json(200, { id: ID }));
 		const router = renderAt(

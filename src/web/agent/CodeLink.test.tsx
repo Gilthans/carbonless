@@ -16,6 +16,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentMessage, AgentThread } from "../../shared/agent";
 import { type CodeAddress, codeAddress } from "../../shared/codeRef";
 import type { ReviewView, SessionInfo } from "../../shared/types";
 import { reviewQuery, sessionQuery } from "../api";
@@ -290,5 +291,38 @@ describe("a suggested comment (CAR-83)", () => {
 				text: `See [the retry](https://github.com/acme/api/blob/${C2}/src/client.ts#L88-L91).`,
 			},
 		]);
+	});
+});
+
+describe("a path:line link in a suggested comment (CAR-267)", () => {
+	const text = "Do:\n\n```comment\nSee [the retry](src/client.ts:88).\n```";
+	const answered = (view?: { right: string }) => {
+		const message = {
+			id: "a1",
+			by: "ai",
+			at: "",
+			text,
+			replyTo: "h1",
+		} as AgentMessage;
+		const thread = {
+			id: "t1",
+			anchor: { subject: "review" },
+			messages: [{ id: "h1", by: "human", at: "", text: "?", view }, message],
+		} as unknown as AgentThread;
+		return <AgentMarkdown text={text} comment={{ thread, message }} />;
+	};
+
+	it("shows GitHub's permanent link at the head the question was asked on", async () => {
+		await show(answered({ right: C2 }));
+		expect(await screen.findByTestId("agent-comment")).toHaveTextContent(
+			`See [the retry](https://github.com/Acme/widget/blob/${C2}/src/client.ts#L88).`,
+		);
+	});
+
+	it("shows plain text when no head is known: never an address that leads nowhere", async () => {
+		await show(answered());
+		expect(await screen.findByTestId("agent-comment")).toHaveTextContent(
+			"See the retry (src/client.ts:88).",
+		);
 	});
 });

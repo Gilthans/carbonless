@@ -72,7 +72,7 @@ const E2E_MAP = [
 	],
 	// Agent code references (CAR-267): the link form, `ref` and the links.
 	[
-		/^src\/(shared\/codeRef(Links)?|server\/agent\/(otherPrs|codeLinks)|web\/agent\/(CodeLink|CodeLinkMount|linkMarks|codeLinks|useCodeLinkRouter)|web\/files\/CodeGone|web\/OpeningPage)\.tsx?$|^e2e\/code-refs\.spec\.ts$/,
+		/^src\/(shared\/codeRef(Links)?|server\/agent\/(otherPrs|codeLinks)|web\/agent\/(CodeLink|CodeLinkMount|linkMarks|codeLinks|useCodeLinkRouter)|web\/files\/(CodeGone|CommitNotice|landingGaps)|server\/prCommits|web\/OpeningPage)\.tsx?$|^e2e\/code-refs\.spec\.ts$/,
 		["code-refs", "agent", "chapters", "glossary", "home"],
 	],
 	// The agent's `review` lists the PR's stack (CAR-267).

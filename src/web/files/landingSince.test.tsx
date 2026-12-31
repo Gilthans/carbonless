@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../test/in-router";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
@@ -362,6 +362,22 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 			side: "RIGHT",
 			from: "branch",
 		});
+	});
+
+	it("a moved line's tip says commented only of a comment's line, not a code link's (CAR-267)", async () => {
+		const tipOf = async (more: Partial<Landing>) => {
+			renderSince(at(2, "LEFT", { moved: true, commit: H1, ...more }));
+			fireEvent.focus(
+				(await screen.findByTestId("landing-hint")).querySelector(
+					"p",
+				) as HTMLElement,
+			);
+			const tip = (await screen.findByRole("tooltip")).textContent;
+			cleanup();
+			return tip;
+		};
+		expect(await tipOf({})).toMatch(/^Commented on another commit/);
+		expect(await tipOf({ base: H1 })).toMatch(/^Counted on another commit/);
 	});
 
 	it("a link to a line only the compared patch set had (on its commit) lands on the removed row showing it", async () => {

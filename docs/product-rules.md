@@ -2089,7 +2089,9 @@ file, the lines, and for removed code the merge base they count on
 (`src/shared/codeRef.ts`, CAR-267). The address carries everything; crb stores
 nothing for it. So the link opens the exact code the agent meant whatever was
 pushed since, and when crb can't show that code it says so: never nearby or
-newer code in its place.
+newer code in its place. Lines the diff hides are loaded and shown, which
+marks nothing. A commit that isn't the PR's, or that crb can't confirm, is
+said to be so with the code, before a mark could start a patch set on it.
 
 - **crb builds the link.** The agent's address is untrusted: crb reads its
   parts, checks each, and makes its own crb or GitHub address from them. One
@@ -2108,6 +2110,7 @@ newer code in its place.
   mark or patch set there; the reviewer's click opens their own review of it,
   never a second one pinned to the old commit.
 - **GitHub gets GitHub's links.** A suggested comment holds its permanent
-  link before the reviewer reads or posts it.
+  link before the reviewer reads or posts it, for `path:line` links too; with
+  no commit or file to link to, the words and `path:line` as text.
 
 New kinds of link take their own `crb:<kind>/…` and follow the same rules.

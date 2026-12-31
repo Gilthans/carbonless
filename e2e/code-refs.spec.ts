@@ -5,7 +5,12 @@ import type { Locator, Page } from "@playwright/test";
 import { prView, release } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import { askReviewByApi, chip, expect, reviewDrawer, test } from "./agent-ui";
-import { expectNoPageOverflow, fileSection, tapHeight } from "./files-ui";
+import {
+	expectNoPageOverflow,
+	fileSection,
+	progress,
+	tapHeight,
+} from "./files-ui";
 import { installClock, type Pr, reviewPage } from "./fixtures";
 import { callTool, join as joinSession } from "./mcp-tools";
 
@@ -93,19 +98,40 @@ function pushOther(
 	return sha;
 }
 
-/** A joined session that answers the review's next question with `text`. */
+/** A joined session: `ask` puts the reviewer's question to it, `answer` answers it. */
 async function agent(page: Page, url: string) {
 	const { token: t, mcp } = await joinSession(page, url);
+	let q: Record<string, unknown> | undefined;
+	const u = new URL(url);
+	/** Asked in the comparison `view`, as the page sends it. */
+	const ask = async (view?: unknown) => {
+		if (!view) await askReviewByApi(url, "Where does this come from?");
+		else {
+			const res = await page.request.post(
+				`${u.origin}/api${u.pathname}/agent/threads${u.search}`,
+				{
+					data: {
+						clientId: "e2e-since",
+						text: "Where does this come from?",
+						review: true,
+						view,
+					},
+				},
+			);
+			expect(res.ok(), await res.text()).toBe(true);
+		}
+		q = await callTool(mcp, "next", { token: t });
+	};
 	return {
+		ask,
 		ref: async (args: Record<string, unknown>) =>
 			String((await callTool(mcp, "ref", { token: t, ...args })).link),
 		answer: async (answer: string) => {
-			await askReviewByApi(url, "Where does this come from?");
-			const q = await callTool(mcp, "next", { token: t });
+			if (!q) await ask();
 			await callTool(mcp, "reply", {
 				token: t,
-				thread: q.thread,
-				replyTo: q.replyTo,
+				thread: q?.thread,
+				replyTo: q?.replyTo,
 				text: answer,
 			});
 		},
@@ -139,10 +165,10 @@ async function expectLanded(
 		);
 	}
 	await expect(picked(page, path, side, from)).toBeInViewport();
-	await expect(picked(page, path, side, to + 1)).not.toHaveAttribute(
-		"aria-pressed",
-		"true",
-	);
+	// Nothing past it (the next line may have no row).
+	await expect(
+		picked(page, path, side, to + 1).and(page.locator('[aria-pressed="true"]')),
+	).toHaveCount(0);
 }
 
 const refresh = (l: Record<number, string> = LOWER) => ({
@@ -241,7 +267,24 @@ test("a force-push that drops the commit doesn't move the link; removed lines op
 	test.slow();
 	await installClock(page);
 	const p = await pr(fixture);
+	// Dropped before crb's clone ever had it: only GitHub has it, by its id.
+	const unread = pushOther(p, 8, p.mergeBase, refresh({ 40: "early();" }));
 	const read = pushOther(p, 8, p.mergeBase, refresh());
+	p.editScenario((x) => {
+		const other = x.prs[8];
+		if (other) {
+			other.graphql = {
+				timelineItems: [
+					{
+						__typename: "HeadRefForcePushedEvent",
+						createdAt: "2026-01-01T00:00:00Z",
+						beforeCommit: { oid: unread },
+						afterCommit: { oid: read },
+					},
+				],
+			};
+		}
+	});
 	const s = await agentCrb({ configured: false });
 	await page.goto(s.url);
 	const a = await agent(page, s.url);
@@ -253,11 +296,23 @@ test("a force-push that drops the commit doesn't move the link; removed lines op
 		line: 41,
 		expect: ["const t41 = 41;"],
 	});
-	await a.answer(`${added} replaces ${removed}.`);
+	await a.answer(
+		`${added} replaces ${removed}; at first [it](crb:code/${p.ownerRepo}/8/${unread}/${TOKEN}:40).`,
+	);
+	// Opened before the next push: its history still names that head.
+	const early = async (tab: Page) => {
+		await expectLanded(tab, TOKEN, "RIGHT", 40, 40);
+		await expect(fileSection(tab, TOKEN)).toContainText("early();");
+		await expect(tab.getByTestId("commit-notice")).toHaveCount(0);
+	};
+	const answered = (await openAnswer(page)).getByTestId("agent-code-link");
+	const opened = page.waitForEvent("popup");
+	await answered.nth(2).click();
+	await early(await opened);
 	pushOther(p, 8, p.mergeBase, { [TOKEN]: `// rewritten\n${text(token)}` });
 
 	const links = (await openAnswer(page)).getByTestId("agent-code-link");
-	await expect(links).toHaveCount(2);
+	await expect(links).toHaveCount(3);
 	const open = async (i: number) => {
 		const popup = page.waitForEvent("popup");
 		await links.nth(i).click();
@@ -310,6 +365,90 @@ test("removed lines whose merge base moved open the file at its top, saying so",
 	);
 });
 
+test("a link to lines the diff hides shows them, then lands: new, old, and a range over a hunk's edge; nothing is marked", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	const at = (side: string, startLine: number, line: number, text: string[]) =>
+		a.ref({ pr: 8, path: TOKEN, side, startLine, line, expect: text });
+	const t = (n: number) => `const t${n} = ${n};`;
+	await a.answer(
+		[
+			await at("RIGHT", 3, 4, [t(3), t(4)]),
+			await at("LEFT", 12, 12, [t(12)]),
+			await at("RIGHT", 33, 41, [
+				...[33, 34, 35, 36, 37, 38, 39].map(t),
+				LOWER[40] as string,
+				LOWER[41] as string,
+			]),
+			`\`${CLIENT}:5-6\``,
+		].join(" and "),
+	);
+	const links = (await openAnswer(page)).getByTestId("agent-code-link");
+	const open = async (i: number) => {
+		const popup = page.waitForEvent("popup");
+		await links.nth(i).click();
+		return popup;
+	};
+	const first = await open(0);
+	await expectLanded(first, TOKEN, "RIGHT", 3, 4);
+	await expect(first.getByTestId("landing-hint")).toHaveCount(0);
+	// Shown, not marked: the count is the diff's lines, all to read.
+	await expect(progress(first)).toHaveAttribute(
+		"aria-valuetext",
+		/\b0 \/ 6 lines reviewed/,
+	);
+	const old = await open(1);
+	// An unchanged line has one row, named by its new number: here the same.
+	await expectLanded(old, TOKEN, "RIGHT", 12, 12);
+	const across = await open(2);
+	await expectLanded(across, TOKEN, "RIGHT", 33, 41);
+	// path:line of this PR, as any answer writes it.
+	await links.nth(3).click();
+	await expectLanded(page, CLIENT, "RIGHT", 5, 6);
+});
+
+test("a link that puts another PR's commit under this one says so before anything can be marked", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	test.slow();
+	await installClock(page);
+	const p = await pr(fixture);
+	const other = pushOther(p, 8, p.mergeBase, refresh());
+	const s = await agentCrb({ configured: false });
+	await page.goto(s.url);
+	const a = await agent(page, s.url);
+	// Written by hand while GitHub can't say what the PR's commits were: crb
+	// can't prove it wrong, so the answer goes through.
+	p.editScenario((x) => {
+		x.unavailable = { match: "PrHeads", times: "always" };
+	});
+	await a.answer(
+		`[token.ts](crb:code/${p.ownerRepo}/${p.number}/${other}/${TOKEN}:40)`,
+	);
+	p.editScenario((x) => {
+		delete x.unavailable;
+	});
+	await (await openAnswer(page)).getByTestId("agent-code-link").click();
+	const notice = page.getByTestId("commit-notice");
+	await expect(notice).toHaveText(
+		`${other.slice(0, 7)} isn't a commit of #${p.number}`,
+	);
+	await expect(page.getByTestId("ps-newer")).toHaveCount(0);
+	await expect(page.getByTestId("ps-dot-ps1")).toHaveCount(0);
+	await expectNoPageOverflow(page);
+});
+
 test("a link to this PR opens here, in the since view the agent read; Back returns", async ({
 	page,
 	pr,
@@ -360,14 +499,28 @@ test("a link to this PR opens here, in the since view the agent read; Back retur
 	await markAll(`head=${h2}`);
 	await page.goto(s.url);
 	const a = await agent(page, s.url);
-	const full = await a.ref({
+	await a.ask({ target: { patchset: 2 }, from: { patchset: 1 } });
+	const since = await a.ref({
 		path: CLIENT,
 		line: 30,
 		expect: ["again();"],
 	});
-	// As ref makes it for a question asked in the since view.
-	const since = full.replace(/\)$/, `?from=${h1})`);
-	await a.answer(`Since: ${since}. In full: ${full}.`);
+	expect(since).toContain(`from=${h1}`);
+	const removed = await a.ref({
+		path: CLIENT,
+		side: "LEFT",
+		line: 30,
+		expect: ["const c30 = 30;"],
+	});
+	// Unchanged since PS1: hidden there until the link shows it.
+	const hidden = await a.ref({
+		path: CLIENT,
+		side: "LEFT",
+		startLine: 4,
+		line: 5,
+		expect: ["const c4 = 4;", "const c5 = 5;"],
+	});
+	await a.answer(`Since: ${since}, for ${removed}; see ${hidden}.`);
 
 	const links = (await openAnswer(page)).getByTestId("agent-code-link");
 	await expect(links.first()).toHaveAttribute("data-opens", "here");
@@ -384,6 +537,20 @@ test("a link to this PR opens here, in the since view the agent read; Back retur
 	);
 	await page.goBack();
 	await expect(page).not.toHaveURL(/\/files/);
+	const inSince = () =>
+		expect(page.getByTestId("ps-dot-ps1")).toHaveAttribute("data-base", "true");
+	const again = async (i: number) => {
+		await openAnswer(page);
+		await links.nth(i).click();
+	};
+	await again(1);
+	await expectLanded(page, CLIENT, "LEFT", 30, 30);
+	await inSince();
+	await page.goBack();
+	await again(2);
+	// A base line both sides keep: picked on its row, the head's line it is.
+	await expectLanded(page, CLIENT, "RIGHT", 4, 5);
+	await inSince();
 });
 
 test("a commit GitHub no longer has is said to be gone, never replaced by the code now", async ({
