@@ -1612,8 +1612,8 @@ describe("the verdict, through the session and the fake gh", () => {
 			);
 			expect((await session.mergeFacts(true)).signal).not.toBe(facts.signal);
 			expect(names((await session.verdict(0)).checks)).toEqual([
-				"release-gate passing",
 				"release-note passing",
+				"release-gate passing",
 			]);
 		});
 
