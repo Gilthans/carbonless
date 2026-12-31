@@ -576,7 +576,7 @@ that was still waiting when `crb serve` restarted.
 ## Where are my triage and preparation prompts kept?
 
 In the same `config.json`, under `overview`, written only once you edit a
-prompt on Global settings, Overview:
+prompt on Global settings, Overview (Triage prompt and Preparation prompt):
 
 ```json
 {
@@ -587,11 +587,11 @@ prompt on Global settings, Overview:
 }
 ```
 
-`analysisPrompt` is what Analyze sends your agent, `prepPrompt` what Prepare
+`analysisPrompt` (the Triage prompt) is what Triage sends your agent, `prepPrompt` what Prepare
 for review sends. Each is 1 to 8,000 characters, trimmed; a prompt that
 starts with `/name` runs that skill of your agent's. One that is absent is
 crb's default (and follows later versions' defaults); Reset to default
-removes it. A prompt that breaks these is reported as a config problem and
+(it asks first, then offers Undo) removes it. A prompt that breaks these is reported as a config problem and
 shows the default, and crb leaves your text as written until you fix or
 reset it. `overview` also holds `auto` and `autoSince` (crb keeps them, and
 any key it doesn't know, through a save).

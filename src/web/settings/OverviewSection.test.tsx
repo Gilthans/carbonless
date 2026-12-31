@@ -2,6 +2,7 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -12,6 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
+import type { LatestSkills } from "../../shared/quickQuestions";
 import {
 	DEFAULT_ANALYSIS_PROMPT,
 	DEFAULT_PREP_PROMPT,
@@ -19,6 +21,7 @@ import {
 	type OverviewSettings,
 } from "../../shared/triage";
 import { newQueryClient } from "../queryClient";
+import { CONFIRM_MS, UNDO_MS } from "./confirmUndo";
 import { OverviewSection } from "./OverviewSection";
 
 const defaults = (): OverviewSettings => ({
@@ -36,6 +39,7 @@ function serve(
 		/** A write's own answer instead of the fake's (null: the fake's). */
 		refuse?: () => Response | null;
 		hold?: Promise<unknown>;
+		latest?: LatestSkills;
 	} = {},
 ) {
 	let now = opts.initial ?? defaults();
@@ -45,14 +49,16 @@ function serve(
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (url: string, init?: RequestInit) => {
-			if (url === "/api/skills/latest") return json({ latest: null });
+			if (url === "/api/skills/latest") {
+				return json({ latest: opts.latest ?? null });
+			}
 			if (url !== "/api/overview-settings") return json({}, 404);
 			if ((init?.method ?? "GET") === "GET") {
 				return opts.read ? opts.read() : json(now);
 			}
+			await opts.hold;
 			const refused = opts.refuse?.();
 			if (refused) return refused;
-			await opts.hold;
 			const body = JSON.parse(String(init?.body)) as Record<
 				string,
 				string | null
@@ -82,7 +88,7 @@ function show() {
 	return userEvent.setup();
 }
 
-const analysis = () => screen.getByRole("textbox", { name: "Analysis prompt" });
+const analysis = () => screen.getByRole("textbox", { name: "Triage prompt" });
 const prep = () => screen.getByRole("textbox", { name: "Preparation prompt" });
 const resetOf = (testId: string) =>
 	within(screen.getByTestId(testId)).getByRole("button", {
@@ -91,6 +97,7 @@ const resetOf = (testId: string) =>
 
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -168,24 +175,6 @@ describe("Overview prompts on Global settings (CAR-604)", () => {
 		expect(writes).toEqual([]);
 	});
 
-	it("Reset to default goes back at once", async () => {
-		const { writes } = serve({
-			initial: {
-				...defaults(),
-				analysisPrompt: "Mine",
-				own: { analysisPrompt: true, prepPrompt: false },
-			},
-		});
-		const user = show();
-		await screen.findByTestId("overview-analysis");
-		await user.click(resetOf("overview-analysis"));
-		await waitFor(() =>
-			expect(analysis()).toHaveValue(DEFAULT_ANALYSIS_PROMPT),
-		);
-		expect(writes).toEqual([{ analysisPrompt: null }]);
-		expect(resetOf("overview-analysis")).toBeDisabled();
-	});
-
 	it("a blank box is a reset to the default", async () => {
 		const { writes } = serve({
 			initial: {
@@ -231,7 +220,7 @@ describe("Overview prompts on Global settings (CAR-604)", () => {
 		const box = screen.getByTestId("overview-analysis");
 		await waitFor(() => expect(box).toHaveAttribute("aria-busy", "true"));
 		expect(
-			within(box).getByRole("status", { name: "Saving Analysis prompt" }),
+			within(box).getByRole("status", { name: "Saving Triage prompt" }),
 		).toBeInTheDocument();
 		// The reviewer's text stays while it saves.
 		expect(analysis()).toHaveValue(`${DEFAULT_ANALYSIS_PROMPT} more`);
@@ -272,5 +261,250 @@ describe("Overview prompts on Global settings (CAR-604)", () => {
 			expect(screen.queryByTestId("overview-config-error")).toBeNull(),
 		);
 		expect(prep()).toHaveValue("Mine");
+	});
+
+	it("typing again while a save is out keeps the newer text (and keeps it when the save fails)", async () => {
+		for (const fails of [false, true]) {
+			cleanup();
+			const held = heldJson();
+			const { writes } = serve({
+				hold: held.response,
+				refuse: () =>
+					fails
+						? new Response(JSON.stringify({ error: "disk full" }), {
+								status: 500,
+							})
+						: null,
+			});
+			const user = show();
+			await screen.findByTestId("overview-analysis");
+			await user.type(analysis(), " one");
+			await user.tab();
+			const box = screen.getByTestId("overview-analysis");
+			await waitFor(() => expect(box).toHaveAttribute("aria-busy", "true"));
+			await user.click(analysis());
+			await user.type(analysis(), " two");
+			held.release({});
+			await waitFor(() => expect(box).not.toHaveAttribute("aria-busy"));
+			expect(analysis()).toHaveValue(`${DEFAULT_ANALYSIS_PROMPT} one two`);
+			if (fails) {
+				expect(screen.getByTestId("overview-save-error")).toBeInTheDocument();
+			} else {
+				// Leaving the box saves the newer text.
+				await user.tab();
+				await waitFor(() => expect(writes).toHaveLength(2));
+				expect(writes[1]).toEqual({
+					analysisPrompt: `${DEFAULT_ANALYSIS_PROMPT} one two`,
+				});
+			}
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("both prompts changed one after the other, the first still saving: neither is lost", async () => {
+		const held = heldJson();
+		const { writes } = serve({ hold: held.response });
+		const user = show();
+		await screen.findByTestId("overview-analysis");
+		await user.type(analysis(), " A");
+		await user.tab();
+		await user.type(prep(), " B");
+		await user.tab();
+		held.release({});
+		await waitFor(() => expect(writes).toHaveLength(2));
+		await waitFor(() =>
+			expect(screen.getByTestId("overview-prep")).not.toHaveAttribute(
+				"aria-busy",
+			),
+		);
+		expect(writes).toEqual([
+			{ analysisPrompt: `${DEFAULT_ANALYSIS_PROMPT} A` },
+			{ prepPrompt: `${DEFAULT_PREP_PROMPT} B` },
+		]);
+		expect(analysis()).toHaveValue(`${DEFAULT_ANALYSIS_PROMPT} A`);
+		expect(prep()).toHaveValue(`${DEFAULT_PREP_PROMPT} B`);
+		expect(resetOf("overview-analysis")).toBeEnabled();
+		expect(resetOf("overview-prep")).toBeEnabled();
+	});
+
+	it("Reset to default asks first, then shows the default at once and offers Undo", async () => {
+		const { writes } = serve({
+			initial: {
+				...defaults(),
+				analysisPrompt: "Mine",
+				own: { analysisPrompt: true, prepPrompt: false },
+			},
+		});
+		const user = show();
+		await screen.findByTestId("overview-analysis");
+		await user.click(resetOf("overview-analysis"));
+		// Asked, nothing sent, the text still the reviewer's.
+		const confirm = within(screen.getByTestId("overview-analysis")).getByRole(
+			"button",
+			{ name: "Reset Triage prompt to default?" },
+		);
+		expect(confirm).toHaveTextContent("Reset?");
+		expect(writes).toEqual([]);
+		expect(analysis()).toHaveValue("Mine");
+		await user.click(confirm);
+		expect(analysis()).toHaveValue(DEFAULT_ANALYSIS_PROMPT);
+		await waitFor(() => expect(writes).toEqual([{ analysisPrompt: null }]));
+		const undo = await within(
+			screen.getByTestId("overview-analysis"),
+		).findByRole("button", { name: "Undo: Reset Triage prompt" });
+		await user.click(undo);
+		expect(analysis()).toHaveValue("Mine");
+		await waitFor(() =>
+			expect(writes).toEqual([
+				{ analysisPrompt: null },
+				{ analysisPrompt: "Mine" },
+			]),
+		);
+		await waitFor(() => expect(resetOf("overview-analysis")).toBeEnabled());
+		expect(analysis()).toHaveValue("Mine");
+	});
+
+	it("Reset with an unsaved draft: leaving the box saves it, Reset goes back, Undo brings the draft back", async () => {
+		const { writes } = serve();
+		const user = show();
+		await screen.findByTestId("overview-prep");
+		await user.type(prep(), " draft");
+		// Pressing Reset leaves the box: the draft saves first.
+		await user.click(resetOf("overview-prep"));
+		await waitFor(() =>
+			expect(writes).toEqual([{ prepPrompt: `${DEFAULT_PREP_PROMPT} draft` }]),
+		);
+		await user.click(
+			await within(screen.getByTestId("overview-prep")).findByRole("button", {
+				name: "Reset Preparation prompt to default?",
+			}),
+		);
+		expect(prep()).toHaveValue(DEFAULT_PREP_PROMPT);
+		await waitFor(() => expect(writes).toHaveLength(2));
+		expect(writes[1]).toEqual({ prepPrompt: null });
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Undo: Reset Preparation prompt",
+			}),
+		);
+		expect(prep()).toHaveValue(`${DEFAULT_PREP_PROMPT} draft`);
+		await waitFor(() => expect(writes).toHaveLength(3));
+		expect(writes[2]).toEqual({ prepPrompt: `${DEFAULT_PREP_PROMPT} draft` });
+	});
+
+	it("a failed Reset puts the reviewer's text back, with Retry", async () => {
+		let refuse: Response | null = new Response(
+			JSON.stringify({ error: "disk full" }),
+			{ status: 500 },
+		);
+		serve({
+			initial: {
+				...defaults(),
+				prepPrompt: "Mine",
+				own: { analysisPrompt: false, prepPrompt: true },
+			},
+			refuse: () => refuse,
+		});
+		const user = show();
+		await screen.findByTestId("overview-prep");
+		await user.click(resetOf("overview-prep"));
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Reset Preparation prompt to default?",
+			}),
+		);
+		await screen.findByTestId("overview-save-error");
+		expect(prep()).toHaveValue("Mine");
+		refuse = null;
+		await user.click(
+			within(screen.getByTestId("overview-save-error")).getByRole("button", {
+				name: "Retry",
+			}),
+		);
+		await waitFor(() => expect(prep()).toHaveValue(DEFAULT_PREP_PROMPT));
+	});
+
+	it("the Reset? question ends after a few seconds, on Escape and on a press elsewhere; Undo ends after a few seconds", async () => {
+		const { writes } = serve({
+			initial: {
+				...defaults(),
+				prepPrompt: "Mine",
+				own: { analysisPrompt: false, prepPrompt: true },
+			},
+		});
+		show();
+		await screen.findByTestId("overview-prep");
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const asking = () =>
+			screen.queryByRole("button", {
+				name: "Reset Preparation prompt to default?",
+			});
+		const press = () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: /^Reset Preparation prompt to default/,
+				}),
+			);
+		press();
+		act(() => {
+			vi.advanceTimersByTime(CONFIRM_MS - 100);
+		});
+		expect(asking()).not.toBeNull();
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(asking()).toBeNull();
+		press();
+		fireEvent.keyDown(document, { key: "Escape" });
+		expect(asking()).toBeNull();
+		press();
+		fireEvent.pointerDown(prep());
+		expect(asking()).toBeNull();
+		expect(writes).toEqual([]);
+		press();
+		fireEvent.click(asking() as HTMLElement);
+		for (let i = 0; i < 20 && writes.length === 0; i++) {
+			await act(async () => {});
+		}
+		expect(writes).toEqual([{ prepPrompt: null }]);
+		const undo = () => screen.queryByRole("button", { name: /^Undo/ });
+		expect(undo()).not.toBeNull();
+		act(() => {
+			vi.advanceTimersByTime(UNDO_MS - 100);
+		});
+		expect(undo()).not.toBeNull();
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(undo()).toBeNull();
+	});
+
+	it("/ in a prompt picks one of the agent's skills; the pick is saved on leaving the box", async () => {
+		const { writes } = serve({
+			latest: {
+				agent: "claude",
+				at: new Date().toISOString(),
+				skills: [
+					{ name: "deep-review-prep", description: "Prep" },
+					{ name: "other", description: "Other" },
+				],
+			},
+		});
+		const user = show();
+		await screen.findByTestId("overview-prep");
+		await user.clear(prep());
+		await user.type(prep(), "/deep");
+		const picker = await screen.findByTestId("skill-picker");
+		await waitFor(() =>
+			expect(within(picker).getAllByRole("option")).toHaveLength(1),
+		);
+		await user.keyboard("{Enter}");
+		expect(prep()).toHaveValue("/deep-review-prep ");
+		expect(writes).toEqual([]);
+		await user.tab();
+		await waitFor(() =>
+			expect(writes).toEqual([{ prepPrompt: "/deep-review-prep" }]),
+		);
+		expect(prep()).toHaveValue("/deep-review-prep");
 	});
 });

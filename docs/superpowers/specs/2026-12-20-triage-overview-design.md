@@ -511,7 +511,9 @@ A new **Overview** section in global settings, beside One-tap questions:
 - **Analyze new PRs automatically:** a toggle, off by default. The line
   under it says it uses the reviewer's agent and tokens for every new PR
   waiting on them.
-- **Analysis prompt:** a text box, with **Reset to default**. The default
+- **Triage prompt:** a text box, with **Reset to default** (it asks
+  "Reset?" first, then offers Undo for a few seconds, as One-tap questions
+  does). The default
   asks the agent to follow `triage_guide`. A prompt that starts with
   `/name` calls the agent's own skill.
 - **Preparation prompt:** the same, with `prepare_guide`.

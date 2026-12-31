@@ -2,6 +2,7 @@ import { AlertIcon, FileIcon } from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import {
+	DEFAULT_OVERVIEW_PROMPTS,
 	OVERVIEW_PROMPT_MAX,
 	type OverviewPrompt,
 	type OverviewSettings,
@@ -14,14 +15,22 @@ import {
 	overviewSettingsQuery,
 	saveOverviewSettings,
 } from "../triage/overviewSettingsApi";
+import {
+	TEXT_BUTTON,
+	UndoButton,
+	useConfirmWindow,
+	useUndoWindow,
+} from "./confirmUndo";
 import { SECTION_HEADER } from "./parts";
 import { SkillTextarea } from "./SkillTextarea";
 
 /**
  * Global settings' "Overview" (CAR-604): the two prompts the triage
- * Overview sends the reviewer's agent, Analysis and Preparation. A prompt
- * saves when its box loses focus; Reset to default is off while it is the
- * default. A failed save keeps the reviewer's text on screen with Retry.
+ * Overview sends the reviewer's agent, Triage and Preparation. A prompt
+ * saves when its box loses focus. Reset to default asks first ("Reset?"),
+ * then offers Undo for a few seconds (as One-tap questions does), and is
+ * off while the prompt is the default. Text typed while a save is out
+ * stays in the box. A failed save keeps the reviewer's text on screen with Retry.
  * `/` at a prompt's start picks one of the agent's skills.
  */
 
@@ -32,7 +41,7 @@ const PROMPTS: Array<{
 }> = [
 	{
 		promptKey: "analysisPrompt",
-		name: "Analysis prompt",
+		name: "Triage prompt",
 		testId: "overview-analysis",
 	},
 	{
@@ -41,9 +50,6 @@ const PROMPTS: Array<{
 		testId: "overview-prep",
 	},
 ];
-
-const TEXT_BUTTON =
-	"inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-accent";
 
 export function OverviewSection() {
 	const read = useQuery(overviewSettingsQuery);
@@ -118,6 +124,7 @@ function PromptBox(props: {
 	const key = props.promptKey;
 	const saved = props.settings[key];
 	const own = props.settings.own[key];
+	const defaultText = DEFAULT_OVERVIEW_PROMPTS[key];
 	/** The reviewer's text while it differs from the saved one, or saves. */
 	const [draft, setDraft] = useState<string | null>(null);
 	const [note, setNote] = useState<string | null>(null);
@@ -128,24 +135,37 @@ function PromptBox(props: {
 		/** crb refused: config.json doesn't read (left as written). */
 		unreadable: boolean;
 	} | null>(null);
+	/** Reset waits for its second press. */
+	const [confirming, setConfirming] = useState(false);
+	/** What Undo puts back after a reset: the text the box held. */
+	const [undo, setUndo] = useState<{ before: string } | null>(null);
 	const seq = useRef(0);
 	const text = draft ?? saved;
+	useConfirmWindow(confirming, () => setConfirming(false));
+	useUndoWindow(undo, () => setUndo(null));
 
-	const send = (value: string | null, shown: string | null) => {
+	/**
+	 * Sends `value` (`null`: the default) for the box that showed `shown`.
+	 * The box gives way to the saved text only if it still shows `shown`
+	 * when the answer comes: text typed meanwhile stays. A failure puts
+	 * `back` in the box, again only if it still shows `shown`.
+	 */
+	const send = (value: string | null, shown: string, back: string) => {
 		const mine = ++seq.current;
 		setFailed(null);
 		setSaving((n) => n + 1);
 		props
 			.write({ [key]: value })
-			.then(() => {
-				if (mine === seq.current) setDraft(null);
-			})
+			.then(() => setDraft((d) => (d === shown ? null : d)))
 			.catch((error: Error) => {
+				setDraft((d) => (d === shown ? back : d));
 				if (mine !== seq.current) return;
-				setDraft(shown ?? saved);
 				setFailed({
 					message: error.message,
-					retry: () => send(value, shown),
+					retry: () => {
+						setDraft(shown);
+						send(value, shown, back);
+					},
 					unreadable: error instanceof ApiError && error.status === 409,
 				});
 			})
@@ -163,13 +183,25 @@ function PromptBox(props: {
 			return;
 		}
 		// Blank goes back to the default.
-		send(t || null, draft);
+		send(t || null, draft, draft);
 	};
-	const reset = () => {
+	const doReset = () => {
+		const before = draft ?? saved;
+		setConfirming(false);
 		setNote(null);
-		setDraft(null);
-		send(null, null);
+		setUndo({ before });
+		setDraft(defaultText);
+		send(null, defaultText, before);
 	};
+	const doUndo = () => {
+		if (!undo) return;
+		const { before } = undo;
+		setUndo(null);
+		setDraft(before);
+		send(before.trim() || null, before, before);
+	};
+	// Off while the box is the default and nothing of the reviewer's waits.
+	const resetOff = !own && (draft === null || draft.trim() === defaultText);
 	const id = `${props.testId}-name`;
 	return (
 		<section
@@ -185,16 +217,40 @@ function PromptBox(props: {
 				<span className="flex w-4 shrink-0 items-center">
 					{saving > 0 && <Spinner label={`Saving ${props.name}`} size={14} />}
 				</span>
-				<button
-					type="button"
-					data-testid={`${props.testId}-reset`}
-					aria-label={`Reset ${props.name} to default`}
-					disabled={!own}
-					onClick={reset}
-					className={`${TEXT_BUTTON} ml-auto text-link hover:bg-overlay disabled:text-faint disabled:opacity-50 disabled:hover:bg-transparent`}
-				>
-					Reset to default
-				</button>
+				{/* One slot as wide as "Reset to default": Reset, Reset? and Undo take its place and move nothing. */}
+				<span className="ml-auto grid justify-items-end">
+					<span
+						aria-hidden
+						className={`${TEXT_BUTTON} invisible col-start-1 row-start-1`}
+					>
+						Reset to default
+					</span>
+					<span className="col-start-1 row-start-1">
+						{undo ? (
+							<UndoButton
+								onUndo={doUndo}
+								what={`Reset ${props.name}`}
+								testId={`${props.testId}-undo`}
+							/>
+						) : (
+							<button
+								type="button"
+								data-testid={`${props.testId}-reset`}
+								data-confirm={confirming || undefined}
+								aria-label={`Reset ${props.name} to default${confirming ? "?" : ""}`}
+								disabled={resetOff}
+								onClick={() => (confirming ? doReset() : setConfirming(true))}
+								className={`${TEXT_BUTTON} ${
+									confirming
+										? "bg-bad/15 text-bad hover:bg-bad/25"
+										: "text-link hover:bg-overlay disabled:text-faint disabled:opacity-50 disabled:hover:bg-transparent"
+								}`}
+							>
+								{confirming ? "Reset?" : "Reset to default"}
+							</button>
+						)}
+					</span>
+				</span>
 			</div>
 			{failed && (
 				<p

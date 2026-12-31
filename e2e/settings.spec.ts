@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expectNoPageOverflow } from "./files-ui";
 import { expect, expectFiligree, reviewPage, test } from "./fixtures";
 
@@ -267,7 +267,7 @@ test.describe("Overview prompts (CAR-604)", () => {
 		await expect(
 			section.getByRole("heading", { level: 2, name: "Overview" }),
 		).toBeVisible();
-		const analysis = section.getByRole("textbox", { name: "Analysis prompt" });
+		const analysis = section.getByRole("textbox", { name: "Triage prompt" });
 		const prep = section.getByRole("textbox", { name: "Preparation prompt" });
 		const resetPrep = section.getByRole("button", {
 			name: "Reset Preparation prompt to default",
@@ -294,11 +294,52 @@ test.describe("Overview prompts (CAR-604)", () => {
 			expect((await el.boundingBox())?.height).toBeGreaterThanOrEqual(40);
 		}
 
+		// Reset asks first and then offers Undo; nothing around it moves
+		// (the title and the box keep their place, whichever button shows).
+		// Page coordinates: pressing a button may scroll the page.
+		const place = (el: Locator) =>
+			el.evaluate((node) => {
+				const r = node.getBoundingClientRect();
+				return {
+					x: r.x + window.scrollX,
+					y: r.y + window.scrollY,
+					width: r.width,
+				};
+			});
+		const geometry = async () => ({
+			title: await place(
+				section.getByRole("heading", { name: "Preparation prompt" }),
+			),
+			box: await place(prep),
+		});
+		const before = await geometry();
 		await resetPrep.click();
-		await expect(prep).toHaveValue(/prepare_guide/);
-		await expect(resetPrep).toBeDisabled();
+		const sure = section.getByRole("button", {
+			name: "Reset Preparation prompt to default?",
+		});
+		await expect(sure).toBeVisible();
+		expect(await geometry()).toEqual(before);
 		expect(await prompts(page)).toMatchObject({
-			own: { analysisPrompt: false, prepPrompt: false },
+			prepPrompt: "/deep-review-prep",
+		});
+		await sure.click();
+		await expect(prep).toHaveValue(/prepare_guide/);
+		const undo = section.getByRole("button", {
+			name: "Undo: Reset Preparation prompt",
+		});
+		await expect(undo).toBeVisible();
+		expect((await undo.boundingBox())?.height).toBeGreaterThanOrEqual(40);
+		expect(await geometry()).toEqual(before);
+		await expectNoPageOverflow(page);
+		await expect
+			.poll(async () => (await prompts(page)).own.prepPrompt)
+			.toBe(false);
+		await undo.click();
+		await expect(prep).toHaveValue("/deep-review-prep");
+		await expect(resetPrep).toBeEnabled();
+		expect(await prompts(page)).toMatchObject({
+			prepPrompt: "/deep-review-prep",
+			own: { analysisPrompt: false, prepPrompt: true },
 		});
 	});
 
@@ -315,7 +356,7 @@ test.describe("Overview prompts (CAR-604)", () => {
 		u.pathname = "/settings";
 		await page.goto(u.href);
 		const section = page.getByTestId("settings-overview");
-		const analysis = section.getByRole("textbox", { name: "Analysis prompt" });
+		const analysis = section.getByRole("textbox", { name: "Triage prompt" });
 		await analysis.fill("x".repeat(8001));
 		await section.getByRole("textbox", { name: "Preparation prompt" }).focus();
 		await expect(section.getByTestId("overview-analysis-note")).toContainText(

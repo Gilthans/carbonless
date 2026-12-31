@@ -160,4 +160,35 @@ describe("overview settings (CAR-604)", () => {
 		);
 		expect(readFileSync(file(), "utf8")).toBe("{ not json");
 	});
+
+	it("two saves at once (one per prompt) keep both", async () => {
+		write(JSON.stringify({ overview: { auto: true, note: "mine" } }));
+		const [a, b] = await Promise.all([
+			saveOverviewSettings({ analysisPrompt: "A" }),
+			saveOverviewSettings({ prepPrompt: "B" }),
+		]);
+		expect(a).not.toHaveProperty("error");
+		expect(b).not.toHaveProperty("error");
+		expect(onDisk().overview).toEqual({
+			auto: true,
+			note: "mine",
+			analysisPrompt: "A",
+			prepPrompt: "B",
+		});
+		expect(await readOverviewSettings()).toMatchObject({
+			analysisPrompt: "A",
+			prepPrompt: "B",
+			own: { analysisPrompt: true, prepPrompt: true },
+		});
+		// A reset and a save at once, too.
+		await Promise.all([
+			saveOverviewSettings({ analysisPrompt: null }),
+			saveOverviewSettings({ prepPrompt: "C" }),
+		]);
+		expect(onDisk().overview).toEqual({
+			auto: true,
+			note: "mine",
+			prepPrompt: "C",
+		});
+	});
 });

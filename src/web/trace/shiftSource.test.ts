@@ -96,6 +96,7 @@ describe("shiftSource (CAR-600)", () => {
 			"*-reset",
 			"*-box",
 			"*-note",
+			"*-undo",
 		]);
 		const web = join(import.meta.dirname, "..");
 		const found: string[] = [];
