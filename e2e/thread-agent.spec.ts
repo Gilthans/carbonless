@@ -99,6 +99,9 @@ async function expectClosed(card: Locator) {
 	await expect(card.getByTestId("thread-agent-strip")).toHaveCount(0);
 	await expect(card.getByRole("textbox", { name: "Reply" })).toBeVisible();
 	await expect(agentButton(card)).toBeFocused();
+	// Its slide out over, the panel goes and the card gives up its room: the
+	// agent button has moved up to where the next press finds it.
+	await expect(panel(card)).toBeHidden();
 }
 
 /** Types `text` in the open panel's composer and sends it. */
