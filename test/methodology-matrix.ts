@@ -304,6 +304,39 @@ function matrix(m: (typeof METHODOLOGIES)[number]) {
 		},
 	);
 
+	it("an earlier commit of the PR viewed (a code link's, CAR-267) reads the same once it is merged or closed as while it was open, and is known for the PR's", async () => {
+		stage("updated");
+		const viewed = async () => {
+			const v = await (await open()).viewHead(repo.heads.opened);
+			return {
+				mergeBase: v.mergeBase,
+				files: v.files.map((f) => [f.path, f.clusters.map((c) => c.key)]),
+				of: v.commit?.of,
+				older: v.commit?.older,
+			};
+		};
+		const before = await viewed();
+		expect(before.files.length).toBeGreaterThan(0);
+		expect(before).toMatchObject({
+			of: true,
+			older: repo.heads.opened !== repo.heads.updated,
+		});
+		stage("landed");
+		expect(await viewed()).toEqual(before);
+		// Closed instead, the base branch moved all the same.
+		await Session.closeAll();
+		const entry = repo.prEntry("landed");
+		process.env.CRB_FAKE_GH = writeScenario(tmp, {
+			repoPath: repo.path,
+			user: { login: "Octo_Cat" },
+			nameWithOwner: "acme/widget",
+			prs: {
+				[NUMBER]: { ...entry, view: { ...entry.view, state: "CLOSED" } },
+			},
+		});
+		expect(await viewed()).toEqual(before);
+	});
+
 	it("keeps a started review pinned through the update and the landing, and gc", async () => {
 		const s = await open();
 		const key = s.snapshot().files[0]?.clusters[0]?.key ?? "";

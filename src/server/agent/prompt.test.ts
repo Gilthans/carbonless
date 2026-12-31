@@ -17,7 +17,6 @@ import {
 	type GithubThreadFacts,
 	headBaseNotice,
 	headBases,
-	isSafePath,
 	type PromptCodeEnvelope,
 	type PromptEnvelope,
 	type PromptReview,
@@ -536,15 +535,6 @@ describe("sanitizeEnvelope: the review conversation", () => {
 			thread: { id: env.thread.id, anchor: { subject: "review" } },
 			notice: "xy",
 		});
-	});
-});
-
-describe("isSafePath", () => {
-	it("refuses absolute paths and .. segments", () => {
-		expect(isSafePath("src/x.ts")).toBe(true);
-		expect(isSafePath("a..b/c")).toBe(true);
-		for (const p of ["", "/etc/passwd", "../x", "a/../../x", "a/..", "a\0b"])
-			expect(isSafePath(p)).toBe(false);
 	});
 });
 

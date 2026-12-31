@@ -150,6 +150,7 @@ import { languageFor } from "./highlight";
 import { hunkLayout, type LaidRun, piecesByFirstLine } from "./hunkLayout";
 import { InconclusiveChip, KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
+import { landingGaps } from "./landingGaps";
 import {
 	gapsInside,
 	insideOf,
@@ -174,6 +175,7 @@ import {
 } from "./linePicks";
 import { partMark } from "./partMark";
 import { type Marker, pieceMark } from "./pieceMark";
+import { whenNotPressed } from "./press";
 import {
 	cellsOf,
 	isHeaderLine,
@@ -2988,6 +2990,8 @@ export function DiffBody(props: {
 	/** The patch set's marks on such pieces (ReviewView.sinceMarks). */
 	sinceMarks?: SinceMark[];
 	landing?: Landing;
+	/** Told while the landing's hidden lines load, and once they are in (or it goes). */
+	onLandingLoads?: (loading: boolean) => void;
 	/** Review threads to place on the lines (annotations only: they change no review state). */
 	threads?: DiffThreads;
 	/** These hunks are the viewed head's (not a Refresh's moment of the old ones). */
@@ -3391,10 +3395,49 @@ export function DiffBody(props: {
 			since: props.from,
 		};
 	}, [props.from, left, hunks.data]);
+	// The landing's lines no hunk shows (CAR-267): loaded first, as the
+	// expand buttons load them (a view of the file: no mark or count reads
+	// them), then landed on.
+	const gaps = useMemo(
+		() =>
+			hunks.data
+				? fileGaps(
+						hunks.data.hunks,
+						hunks.data.newLineCount,
+						hunks.data.wholeGap,
+					)
+				: [],
+		[hunks.data],
+	);
+	const needed = useMemo(
+		() => landingGaps(lineLanding, gaps, hunks.data?.hunks ?? [], left),
+		[lineLanding, gaps, hunks.data, left],
+	);
+	const covering = needed.map(([from, to]) =>
+		ranges.findIndex(([f, t]) => f <= from && t >= to),
+	);
+	const landingLoads = covering.some(
+		(i) => i === -1 || contexts[i]?.isPending !== false,
+	);
+	const landingFailed = covering.some((i) => contexts[i]?.isError);
+	useEffect(() => {
+		for (const [from, to] of needed) {
+			const have = contextRanges.get(rangesKey, file.index);
+			if (!have.some(([f, t]) => f <= from && t >= to)) {
+				contextRanges.add(rangesKey, file.index, from, to);
+			}
+		}
+	}, [needed, rangesKey, file.index]);
+	const onLandingLoads = props.onLandingLoads;
+	useEffect(() => {
+		onLandingLoads?.(landingLoads);
+		return () => onLandingLoads?.(false);
+	}, [landingLoads, onLandingLoads]);
 	const { hint, landed, pending } = useLanding(
 		root,
 		lineLanding,
-		hunks.isSuccess,
+		hunks.isSuccess && !landingLoads,
+		landingFailed,
 		left,
 		early,
 		notHere,
@@ -3432,9 +3475,6 @@ export function DiffBody(props: {
 			for (let n = from; n <= to; n++) taken.add(n);
 		}
 	}
-	const gaps = hunks.data
-		? fileGaps(hunks.data.hunks, hunks.data.newLineCount, hunks.data.wholeGap)
-		: [];
 	const addRange = (from: number, to: number) =>
 		contextRanges.add(rangesKey, file.index, from, to);
 
@@ -5190,6 +5230,8 @@ function useLanding(
 	root: RefObject<HTMLDivElement | null>,
 	landing: Landing | undefined,
 	ready: boolean,
+	/** Its hidden lines didn't load (their row offers Retry). */
+	failed: boolean,
 	/** The since view's base lines on its rows (landingRow); read as the landing runs. */
 	left: SinceLeft | undefined,
 	/** The since view's lines only its compared patch set had (earlierRow). */
@@ -5222,10 +5264,18 @@ function useLanding(
 	useEffect(() => {
 		const el = root.current;
 		if (!landing || !drawn || !el || done.current === landing.seq) return;
-		done.current = landing.seq;
+		// Its lines that didn't load: landed on again once Retry has them.
+		done.current = failed ? 0 : landing.seq;
 		const section = el.closest("section");
-		const scrollTo = (target: Element, margin: number) =>
-			scrollUnderStack(el, target, margin);
+		// Never while the reviewer presses something: the page moving under a
+		// press loses its click (CAR-628), nor once they moved it meanwhile. A
+		// row drawn anew meanwhile: its file. `settled`: scrolled, or theirs.
+		const scrollTo = (target: Element, margin: number, settled?: () => void) =>
+			whenNotPressed(() => {
+				if (target.isConnected) scrollUnderStack(el, target, margin);
+				else if (section?.isConnected) scrollUnderStack(el, section, -1);
+				settled?.();
+			}, settled);
 		const side = landing.side ?? "RIGHT";
 		const where = `${side === "LEFT" ? "Old line" : "Line"} ${landing.line}`;
 		// The row it is on, as this view numbers its rows: in the since view
@@ -5279,21 +5329,42 @@ function useLanding(
 					: landing.moved
 						? {
 								text: `${where} is from another commit`,
-								tip: "Commented on another commit: the line may have moved",
+								// A code link's (CAR-267) wasn't commented on.
+								tip: `${landing.base ? "Counted" : "Commented"} on another commit: the line may have moved`,
 							}
-						: since
-							? sinceHint(landing.path, landing.line, side, where)
-							: {
-									text: `${where} isn't in this diff`,
-									tip: "Outdated, or an unchanged line the diff doesn't show",
-								},
+						: failed
+							? {
+									text: `${where} didn't load`,
+									tip: "Retry on the hidden lines loads it",
+								}
+							: since
+								? sinceHint(landing.path, landing.line, side, where)
+								: {
+										text: `${where} isn't in this diff`,
+										tip: "Outdated, or an unchanged line the diff doesn't show",
+									},
 			);
-			if (section) scrollTo(section, -1);
-			return;
+			return section ? scrollTo(section, -1) : undefined;
 		}
 		setHint(null);
+		// The highlight's time counts from the scroll, and from when the page is
+		// next idle: the line's first paint often comes with heavy work (the
+		// highlighter's first load), and a highlight that faded while the page
+		// was busy, or before it got there, would never have been looked at.
+		let idle: (() => void) | undefined;
+		let fade: number | undefined;
+		let end: number | undefined;
+		const start = () => {
+			fade = window.setTimeout(
+				() => setLanded({ keys, phase: "fading" }),
+				LANDED_MS,
+			);
+			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);
+		};
 		// A few lines of context above it stay in view.
-		scrollTo(row, 60);
+		const cancelScroll = scrollTo(row, 60, () => {
+			idle = whenIdle(start);
+		});
 		// The link's line (or range) is picked again, quietly: the address
 		// keeps naming it, the bar waits for a click (CAR-449). A moved
 		// line found on its row (earlierRow: the compared patch set's own
@@ -5310,27 +5381,14 @@ function useLanding(
 			recordNow.current,
 		);
 		setLanded({ keys, phase: "on" });
-		// The highlight's time counts from when the page is next idle: the
-		// line's first paint often comes with heavy work (the highlighter's
-		// first load), and a highlight that faded while the page was busy
-		// would never have been looked at.
-		let fade: number | undefined;
-		let end: number | undefined;
-		const start = () => {
-			fade = window.setTimeout(
-				() => setLanded({ keys, phase: "fading" }),
-				LANDED_MS,
-			);
-			end = window.setTimeout(() => setLanded(null), LANDED_MS + FADE_MS);
-		};
-		const idle = whenIdle(start);
 		return () => {
-			idle();
+			cancelScroll();
+			idle?.();
 			window.clearTimeout(fade);
 			window.clearTimeout(end);
 			setLanded(null);
 		};
-	}, [root, landing, drawn]);
+	}, [root, landing, drawn, failed]);
 	return { hint, landed, pending };
 }
 

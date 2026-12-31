@@ -22,6 +22,8 @@ history.
     PR's changes never empties it (the base branch's tip only when
     GitHub gives no `baseRefOid`, or the clone can't have it). A banner
     over every page says Merged (by whom, when) or Closed (when).
+    An earlier commit of it viewed (an agent's code link, CAR-267) is
+    against the same base, never the tip that took it in.
   - The reviewer has a patch set: it opens pinned on that patch set, as always.
   - A running session with no patch set keeps its snapshot on refresh once the
     PR is merged or closed (a merge commit would otherwise empty it).
@@ -160,7 +162,7 @@ alone at the updated stage, for `base-absorbs` the first commit → the head
 
 Every permutation proves:
 
-- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 12 tests × 28):
+- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 13 tests × 28):
   - the snapshot equals the stage's reference (same files, same clusters
     and keys) at the opened and the updated stage, through a refresh and a
     fresh open;
@@ -189,6 +191,9 @@ Every permutation proves:
     a new open, merged or not, shows the PR's own changes of the updated
     stage (merged: against `baseRefOid`) and says merged only
     when GitHub does;
+  - an earlier commit of the PR viewed (an agent's code link, CAR-267) shows
+    the same files, clusters and merge base merged, or closed, as while it
+    was open, and is told to be one of the PR's (`commitOfPr`);
   - a review started at the opened stage stays pinned through the update and
     the landing, survives `reflog expire` + `gc --prune=now`, and keeps its
     progress;

@@ -2087,3 +2087,36 @@ counted ("1 note couldn't be read"), and an RC's merged changes that
 have no note yet show as "N more changes, no notes yet", never hidden.
 Note text is plain text from the registry: rendered as React text, links
 built by crb from validated PR numbers and versions only.
+
+## Agent references
+
+A link the agent makes to code names its commit: the PR's head it read, the
+file, the lines, and for removed code the merge base they count on
+(`src/shared/codeRef.ts`, CAR-267). The address carries everything; crb stores
+nothing for it. So the link opens the exact code the agent meant whatever was
+pushed since, and when crb can't show that code it says so: never nearby or
+newer code in its place. Lines the diff hides are loaded and shown, which
+marks nothing. A commit that isn't the PR's, or that crb can't confirm, is
+said to be so with the code, before a mark could start a patch set on it.
+
+- **crb builds the link.** The agent's address is untrusted: crb reads its
+  parts, checks each, and makes its own crb or GitHub address from them. One
+  that isn't an address is muted words with a tooltip. The words are the
+  agent's, so the tooltip always names the real target. Drawing a link
+  fetches nothing.
+- **Only a link that leaves the review opens a new tab**, and has the icon.
+  This PR's code opens in place, in the comparison the agent read, the since
+  view included.
+- **Checked before the reviewer sees it.** `ref` makes a link only when the
+  lines are the ones the agent expects. Every tool that takes the agent's text
+  refuses a link crb knows can't open, naming it and why. What can't be
+  checked now (GitHub unreachable) goes through: an answer is never lost to a
+  network failure.
+- **Reading another PR is only a read.** It may clone, but starts no review,
+  mark or patch set there; the reviewer's click opens their own review of it,
+  never a second one pinned to the old commit.
+- **GitHub gets GitHub's links.** A suggested comment holds its permanent
+  link before the reviewer reads or posts it, for `path:line` links too; with
+  no commit or file to link to, the words and `path:line` as text.
+
+New kinds of link take their own `crb:<kind>/…` and follow the same rules.

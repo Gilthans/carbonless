@@ -21,7 +21,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture";
 import { type CrbConfig, DEFAULT_CONFIG } from "../config";
-import { inBackgroundNow, runGit } from "../git";
+import { gitChildren, inBackgroundNow, runGit } from "../git";
 import { cacheDir, stateDir } from "../paths";
 import { sanitize, scrubText } from "./collect";
 import {
@@ -34,8 +34,19 @@ import {
 } from "./mailbox";
 import { startMailboxTimer } from "./schedule";
 
-// Real git processes: see GIT_TEST_TIMEOUTS.
-vi.setConfig(GIT_TEST_TIMEOUTS);
+/*
+ * Real git processes: see GIT_TEST_TIMEOUTS. Windows gets three times that:
+ * its CI runner can stall in the job's first seconds, which this file runs
+ * in (CAR-626). Three times is a choice, room for such a stall, not derived:
+ * once in 97 jobs one added at least 22 s (the 30 s limit cut it off), and
+ * the slowest test, six pushes, takes 6 to 11 s there without one. Under a
+ * push's own git limit (2 min), so one that hangs still fails its test.
+ */
+const LIMIT_MS =
+	GIT_TEST_TIMEOUTS.testTimeout * (process.platform === "win32" ? 3 : 1);
+vi.setConfig({ testTimeout: LIMIT_MS, hookTimeout: LIMIT_MS });
+/** A wait inside a test or hook: two thirds of its limit (20 s; Windows 60 s). */
+const WAIT_MS = (LIMIT_MS * 2) / 3;
 
 const KEY = "Zx9-accessKeyValue-0123456789abcdef";
 const TOKEN = `ghp_${"A".repeat(36)}`;
@@ -201,8 +212,45 @@ describe("the telemetry mailbox", () => {
 			...over,
 		};
 	};
+	/** Aborted when the test ends: stops a push it left under way. */
+	let ended: AbortController;
+	/** What the test started, each to be over before its files are removed. */
+	let started: { stop?: () => unknown; done: Promise<unknown> }[];
+	/** pushMailbox, stopped with the test. */
+	const push = (over: Partial<PushOptions> = {}) => {
+		// A timed-out test's body goes on once its push is stopped: no more.
+		ended.signal.throwIfAborted();
+		const signal = over.signal
+			? AbortSignal.any([ended.signal, over.signal])
+			: ended.signal;
+		const done = pushMailbox(opts({ ...over, signal }));
+		started.push({ done });
+		return done;
+	};
+	/**
+	 * Stops what the test left running and waits until it's gone. A test
+	 * that timed out has a push under way: it holds push.lock and the
+	 * remote's files, and would make the next test's push "busy".
+	 */
+	const endPushes = async () => {
+		ended.abort();
+		for (const s of started) s.stop?.();
+		await Promise.allSettled(started.map((s) => s.done));
+		await vi.waitFor(() => expect(gitChildren()).toEqual([]), {
+			timeout: WAIT_MS,
+			interval: 20,
+		});
+	};
+	/** Windows: a killed git's tree may hold its files a moment. */
+	const remove = (path: string) =>
+		rmSync(path, {
+			recursive: true,
+			force: true,
+			maxRetries: 10,
+			retryDelay: 100,
+		});
 	const pushed = async (over: Partial<PushOptions> = {}) => {
-		const r = await pushMailbox(opts(over));
+		const r = await push(over);
 		if (!r.status) throw new Error("busy");
 		return r.status;
 	};
@@ -218,6 +266,8 @@ describe("the telemetry mailbox", () => {
 	};
 
 	beforeEach(() => {
+		ended = new AbortController();
+		started = [];
 		remote = createBareRepo();
 		work = mkdtempSync(join(tmpdir(), "crb-mailbox-"));
 		traces = join(work, "traces");
@@ -230,11 +280,19 @@ describe("the telemetry mailbox", () => {
 			`crb: carbonless listening on http://127.0.0.1:4747/?key=${KEY}\r\nline two\n`,
 		);
 	});
-	afterEach(() => {
-		remote.cleanup();
-		rmSync(work, { recursive: true, force: true });
-		rmSync(stateDir(), { recursive: true, force: true });
-		rmSync(cacheDir(), { recursive: true, force: true });
+	afterEach(async () => {
+		// Read before the wait: past the hook's limit the next test has begun,
+		// with its own `work` and `remote`, and in the shared folders.
+		const mine = { ended, dirs: [work, remote.path] };
+		try {
+			await endPushes();
+		} finally {
+			// Also when a git outlived the wait: this test fails, not the next.
+			// The shared folders first: the next test needs them gone.
+			if (ended === mine.ended)
+				for (const d of [stateDir(), cacheDir()]) remove(d);
+			for (const dir of mine.dirs) remove(dir);
+		}
 	});
 
 	it("pushes traces, logs and state to device/<device>, secrets removed", async () => {
@@ -352,28 +410,45 @@ describe("the telemetry mailbox", () => {
 		]);
 	});
 
+	// Three pushes, no more: each is ~10 gits (~1.2 s on a Windows runner),
+	// and the third already replaces a commit that replaced one (CAR-626).
+	// Earlier days' history and files are seeded, not pushed.
 	it("keeps the branch one commit over many pushes; traces stay for 7 days, then leave", async () => {
 		const name = (i: number) => `crb-1-abc.20261127.00000${i}.jsonl`;
-		for (let i = 0; i < 6; i++) {
-			// Rotated: each push finds one more closed file.
-			traceFile(name(i), `{"push":${i}}\n`, (6 - i) * 60_000);
-			expect((await pushed()).ok).toBe(true);
-		}
-		expect(remoteGit("rev-list", "--count", "device/laptop")).toBe("1");
 		const traced = () =>
 			tree()
 				.filter((p) => p.includes("/traces/"))
 				.map((p) => p.split("/").at(-1));
-		expect(traced()).toEqual([0, 1, 2, 3, 4, 5].map(name));
-		// The state's history carries every push.
-		expect(show("state-history.jsonl").split("\n")).toHaveLength(6);
-		expect(remoteGit("tag")).toBe("");
+		const day = 24 * 60 * 60_000;
+		const history = join(stateDir(), "telemetry", "state-history.jsonl");
+		mkdirSync(join(stateDir(), "telemetry"), { recursive: true });
+		// One line past the 7 days, five within.
+		const at = (d: number) => new Date(Date.now() - d * day).toISOString();
+		writeFileSync(
+			history,
+			[8, 6, 5, 4, 3, 2]
+				.map((d) => `${JSON.stringify({ at: at(d) })}\n`)
+				.join(""),
+		);
+		for (const i of [3, 4, 5, 6]) traceFile(name(i), "{}\n", 3 * 60_000);
+		for (let i = 0; i < 2; i++) {
+			// Rotated: each push finds one more closed file.
+			traceFile(name(i), `{"push":${i}}\n`, (2 - i) * 60_000);
+			expect((await pushed()).ok).toBe(true);
+		}
+		expect(remoteGit("rev-list", "--count", "device/laptop")).toBe("1");
+		expect(traced()).toEqual([0, 1, 3, 4, 5, 6].map(name));
 
 		// Past the window: gone from the next snapshot.
-		const old = (Date.now() - 8 * 24 * 60 * 60_000) / 1000;
-		for (const i of [0, 1]) utimesSync(join(traces, name(i)), old, old);
+		const old = (Date.now() - 8 * day) / 1000;
+		for (const i of [0, 3]) utimesSync(join(traces, name(i)), old, old);
+		traceFile(name(2), '{"push":2}\n');
 		expect((await pushed()).ok).toBe(true);
-		expect(traced()).toEqual([2, 3, 4, 5].map(name));
+		expect(traced()).toEqual([1, 2, 4, 5, 6].map(name));
+		expect(remoteGit("rev-list", "--count", "device/laptop")).toBe("1");
+		// The state's history carries every push of the last 7 days.
+		expect(show("state-history.jsonl").split("\n")).toHaveLength(5 + 3);
+		expect(remoteGit("tag")).toBe("");
 	});
 
 	it("caps new data per push, newest first; what was sent stays; the rest follows", async () => {
@@ -526,8 +601,9 @@ describe("the telemetry mailbox", () => {
 				every: 15,
 			},
 		};
-		for (let i = 0; i < 4; i++) {
-			writeFileSync(join(traces, name), line.repeat(1000), { flag: "a" });
+		// Over two caps in all, none of it sent: each push fails.
+		for (let i = 0; i < 2; i++) {
+			writeFileSync(join(traces, name), line.repeat(1600), { flag: "a" });
 			const failed = await pushed({ ...missing, newCap: cap });
 			expect(failed.ok).toBe(false);
 		}
@@ -545,9 +621,14 @@ describe("the telemetry mailbox", () => {
 		expect(size % line.length).toBe(0);
 		expect(landed.newBytes).toBeGreaterThanOrEqual(size);
 		expect(landed.newBytes).toBeLessThanOrEqual(cap);
-		// The rest follows, a cap at a time.
-		for (let i = 0; i < 3; i++) await pushed({ newCap: cap });
-		expect(blob(`traces/${name}`)).toBe(line.repeat(4000).trimEnd());
+		// The next push goes on from there, by a cap at most, more waiting.
+		const next = await pushed({ newCap: cap });
+		expect(next.tracesWaiting).toBe(1);
+		const sent = blob(`traces/${name}`);
+		const more = sent.length + 1; // The last newline, trimmed.
+		expect(more).toBeGreaterThan(size);
+		expect(more).toBeLessThanOrEqual(size + cap);
+		expect(sent).toBe(line.repeat(more / line.length).trimEnd());
 	});
 
 	it("a deleted branch gets the window back a cap at a time, not in one push", async () => {
@@ -689,13 +770,13 @@ describe("the telemetry mailbox", () => {
 		over: Partial<PushOptions> = {},
 	) => {
 		const stop = new AbortController();
-		const push = pushMailbox(opts({ ...over, signal: stop.signal }));
+		const stopped = push({ ...over, signal: stop.signal });
 		await vi.waitFor(() => expect(hook.started()).toBe(true), {
-			timeout: 20_000,
+			timeout: WAIT_MS,
 			interval: 50,
 		});
 		stop.abort();
-		await expect(push).rejects.toThrow();
+		await expect(stopped).rejects.toThrow();
 		hook.remove();
 	};
 	const unconfirmed = () =>
@@ -726,13 +807,7 @@ describe("the telemetry mailbox", () => {
 				telemetry: { mailbox: hung.path, device: "laptop", every: 15 },
 			});
 		} finally {
-			// Windows: the killed tree may hold its files a moment.
-			rmSync(hung.path, {
-				recursive: true,
-				force: true,
-				maxRetries: 10,
-				retryDelay: 100,
-			});
+			remove(hung.path);
 		}
 		expect(remoteGit("rev-parse", "device/laptop")).toBe(landed);
 		// Both kept: the one that landed isn't the newest.
@@ -745,6 +820,25 @@ describe("the telemetry mailbox", () => {
 		expect(back.ok).toBe(true);
 		expect(back.tookOver).toBeUndefined();
 		expect(back.newBytes).toBeLessThan(big.length);
+	});
+
+	it("a push a timed-out test left under way ends with the test, not in the next one", async () => {
+		const hook = blockingHook("pre-receive", 1);
+		const left = push();
+		await vi.waitFor(() => expect(hook.started()).toBe(true), {
+			timeout: WAIT_MS,
+			interval: 50,
+		});
+		const lock = join(stateDir(), "telemetry", "push.lock");
+		expect(existsSync(lock)).toBe(true);
+		// What afterEach does.
+		await endPushes();
+		expect(existsSync(lock)).toBe(false);
+		expect(gitChildren()).toEqual([]);
+		await expect(left).rejects.toThrow();
+		// The test's body, going on after its time ran out, pushes no more.
+		await expect(pushed()).rejects.toThrow();
+		hook.remove();
 	});
 
 	it("keeps the last pushed commit, the next push's base, also past a failed push", async () => {
@@ -1069,7 +1163,9 @@ describe("the telemetry mailbox", () => {
 				log: () => {},
 				timer: false,
 			});
-			await t.tick();
+			const ticked = t.tick();
+			started.push({ stop: t.stop, done: ticked });
+			await ticked;
 			expect(tree()).toContain("devices/laptop/state.json");
 			const status = JSON.parse(
 				readFileSync(join(stateDir(), "telemetry", "status.json"), "utf8"),

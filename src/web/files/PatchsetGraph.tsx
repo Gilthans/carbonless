@@ -1,4 +1,4 @@
-import { AlertIcon, CheckIcon } from "@primer/octicons-react";
+import { AlertIcon, CheckIcon, GitCommitIcon } from "@primer/octicons-react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
 	type ReactNode,
@@ -163,8 +163,11 @@ export function railDots(
 			...(latest ? { baseBranch: latest.baseBranch } : {}),
 		});
 	}
+	// Newer than every dot: than the newest one the reviewer has, or, with an
+	// older commit viewed in the snapshot's place, on none of them (CAR-267).
 	const head =
-		session.head && headIsNewer(session)
+		session.head &&
+		(headIsNewer(session) || !dots.some((d) => d.oid === session.head?.oid))
 			? {
 					id: "head",
 					kind: "head" as const,
@@ -861,6 +864,8 @@ export function PatchsetGraph(props: {
 	 * units, as marked): its connector says that, not the engine's count.
 	 */
 	live?: { from: number; to: Viewing; toRead: ToRead };
+	/** The commit viewed has a newer push after it, as the server knows (ReviewView.commit). */
+	older?: boolean;
 	onViewHead?: () => void;
 }) {
 	const { comparison } = props;
@@ -908,7 +913,11 @@ export function PatchsetGraph(props: {
 						: (answers[at]?.data ?? { pending: true }),
 			commits:
 				to.kind === "head" && session.head
-					? session.head.commits
+					? // Counted over the reviewer's newest dot, never over an older
+						// commit viewed (CAR-267): no count then, not a wrong one.
+						from.kind === "snapshot" && from.oid !== session.snapshotHead
+						? null
+						: session.head.commits
 					: typeof count === "number"
 						? count
 						: null,
@@ -1106,7 +1115,15 @@ export function PatchsetGraph(props: {
 		}
 	}, []);
 	const popoverId = useId();
-	const upToDate = session.head !== null && !head;
+	// Another commit than the head as last read: up to date is never said
+	// of it, and "newer push" only once the server knows (`commit.older`).
+	const elsewhere =
+		comparison.viewing?.kind === "head" &&
+		session.asOf === null &&
+		session.pinnedHead === null &&
+		comparison.viewing.oid !== session.currentHead;
+	const older = elsewhere && props.older === true;
+	const upToDate = session.head !== null && !head && !elsewhere;
 
 	const node = (dot: Dot) => {
 		const isViewing = sameViewing(dot.viewing, comparison.viewing);
@@ -1245,7 +1262,9 @@ export function PatchsetGraph(props: {
 			))}
 			<div
 				data-testid="ps-tail"
-				data-state={head ? "head" : upToDate ? "up-to-date" : "none"}
+				data-state={
+					head ? "head" : older ? "older" : upToDate ? "up-to-date" : "none"
+				}
 				// On a phone the head dot's "comp. target" marker is wider than
 				// the slot leaves it: the slot widens while the head is the
 				// target, so its connector keeps a line to hover or tap (CAR-266).
@@ -1265,6 +1284,26 @@ export function PatchsetGraph(props: {
 						/>
 						{node(head)}
 					</>
+				) : older ? (
+					<Tooltip
+						content="An earlier commit of the PR: a newer push exists"
+						describe={false}
+					>
+						{(trigger) => (
+							<span
+								{...trigger}
+								role="img"
+								aria-label="newer push"
+								data-testid="ps-newer"
+								// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
+								tabIndex={0}
+								className="mt-4 inline-flex items-center gap-1 rounded-sm pl-2 text-[11px] whitespace-nowrap text-warn focus-visible:outline-2 focus-visible:outline-accent"
+							>
+								<GitCommitIcon size={12} aria-hidden />
+								newer push
+							</span>
+						)}
+					</Tooltip>
 				) : upToDate ? (
 					<Tooltip
 						content={`The PR's head is this ${session.patchsets.length ? "patch set" : "snapshot"}: nothing new was pushed`}

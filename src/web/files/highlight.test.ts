@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { cacheUntilRejected, highlightLine, languageFor } from "./highlight";
 
 describe("languageFor", () => {
@@ -40,6 +40,28 @@ describe("highlightLine", () => {
 		const tokens = await highlightLine("public class Foo { }", "csharp");
 		expect(tokens.map((t) => t.content).join("")).toBe("public class Foo { }");
 		expect(new Set(tokens.map((t) => t.color)).size).toBeGreaterThan(1);
+	});
+
+	it("a slow machine doesn't cut a line's colors short; a very long line keeps the limit (CAR-628)", async () => {
+		// Each look at the clock is 600 ms on: past shiki's limit at once.
+		let now = 0;
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => {
+			now += 600;
+			return now;
+		});
+		try {
+			const line = "public class Foo { } // the end";
+			const tokens = await highlightLine(line, "csharp");
+			expect(tokens.at(-1)?.content).toContain("the end");
+			expect(tokens.at(-1)?.color).not.toBe(tokens.at(0)?.color);
+			expect(tokens.length).toBeGreaterThan(3);
+			const long = "int a; ".repeat(200);
+			const cut = await highlightLine(long, "csharp");
+			expect(cut.map((t) => t.content).join("")).toBe(long);
+			expect(cut.length).toBeLessThan(5);
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it("returns one plain token without a language", async () => {

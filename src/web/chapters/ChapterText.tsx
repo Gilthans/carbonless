@@ -1,10 +1,9 @@
 /**
  * A chapter's intro, or the split's overview (CAR-537, spec "Server and
  * page", calls 16 and 17): the glossary's rendering path (GlossaryText:
- * Markdown, the GitHub sanitizer, code references and term links), plus
- * one form of its own, a Markdown link to `path:line` of the PR's files,
- * drawn as a file link labelled with the link's text and built from the
- * checked path and numbers only (definition.ts). The text is untrusted (a
+ * Markdown, the GitHub sanitizer, code references and term links); a
+ * link to code is built from its checked parts only (definition.ts). The
+ * text is untrusted (a
  * forged event's as much as an agent's): nothing in it runs, and no
  * address or attribute of it survives.
  */
@@ -40,7 +39,6 @@ export function ChapterText(props: {
 					text={text.text}
 					index={index}
 					onLink={(id) => openGlossary({ kind: "entry", id })}
-					links
 					commit={commit}
 				/>
 			</div>

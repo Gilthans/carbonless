@@ -590,6 +590,23 @@ branch (PRs only), and never create or move a `v*` tag.
   `docs/agents/dependabot-sweep.md` (CAR-273). Routine version updates
   (`.github/dependabot.yml`), and any other session, still need the
   owner's word.
+- Second exception to the merge rule (the owner, 2026-12-30): the session
+  that runs the owner's daily flake check may `--admin`-merge its own PRs
+  for `flaky-test` tickets without the owner's word, when all of this holds:
+  - Test-only: the diff touches only tests, their fixtures and helpers
+    (`*.test.ts(x)`, `e2e/`, `test/`) and docs about them. Anything else
+    waits for the owner: other code in `src/` (test hooks too), `scripts/`,
+    `.github/`, dependencies, this file, and whatever is in doubt.
+  - It is measured to fix the flake: the cause shown or reproduced, a test
+    or repro that fails without the fix, and `pnpm flake-check` 10/10, also
+    with `--load 4` (on Windows CI: the job and four reruns of it).
+  - A fresh review found that coverage isn't significantly damaged: every
+    assertion or case removed or weakened is listed, with what covers it.
+  - The usual gates: green required checks, `pnpm release merge-ok`, a
+    release note.
+  It reports each merge to the owner, with what changed. A PR that fixes an
+  app bug, or is delicate, stays open for the owner's word. Other sessions
+  still need the owner's word for every PR.
 - Every edge case we find or fix gets a gallery PR (its own `base/<case>`
   and `case/<case>` branches, a description of what to look at, a row in
   the gallery README). A case over several pushes is a preset

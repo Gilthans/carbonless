@@ -8,7 +8,13 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGlossaryIndex, type GlossaryEntry } from "../../shared/glossary";
@@ -151,7 +157,7 @@ function show(
 	text: string,
 	at: string,
 	onFile = () => {},
-	extra: { links?: boolean; commit?: string } = {},
+	extra: { commit?: string } = {},
 ) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, enabled: false } },
@@ -235,24 +241,27 @@ describe("file links in a definition", () => {
 		expect(onFile).toHaveBeenCalledOnce();
 	});
 
-	it("without `links`, a Markdown link to a line is its text, as before chapters (CAR-537); a plain path:line still links", async () => {
+	it("a Markdown link to a line links in any definition (CAR-267), a range with its end; a plain path:line too", async () => {
 		show(
 			`See [foldBook](${FILE}:12) and \`${FILE}:3\`, [range](${FILE}:4-9).`,
 			"/r/RV1/files",
 		);
 		const links = await screen.findAllByTestId("glossary-file-link");
-		expect(links.map((l) => l.getAttribute("href"))).toEqual([
-			"/r/RV1/files?path=src%2Fenrich%2Froles.ts&line=3&side=RIGHT",
+		const at = (lines: string) =>
+			`/r/RV1/files?path=src%2Fenrich%2Froles.ts&${lines}`;
+		expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+			["foldBook", at("line=12&side=RIGHT")],
+			[`${FILE}:3`, at("line=3&side=RIGHT")],
+			["range", at("line=4&side=RIGHT&end=9")],
 		]);
-		expect(screen.queryByRole("link", { name: "foldBook" })).toBeNull();
-		expect(screen.queryByRole("link", { name: "range" })).toBeNull();
-		expect(screen.getByText(/foldBook/).closest("a")).toBeNull();
-		expect(document.body.innerHTML).not.toMatch(/crb-ref\.invalid|moved=|end=/);
+		// Its own words don't hide where it goes.
+		fireEvent.focus(links[0] as HTMLElement);
+		expect((await screen.findByRole("tooltip")).textContent).toBe(`${FILE}:12`);
+		expect(document.body.innerHTML).not.toMatch(/crb-ref\.invalid|moved=/);
 	});
 
 	it("a commit that is no commit id is ignored where the link is built", async () => {
 		show(`[x](${FILE}:12)`, "/r/RV1/files", () => {}, {
-			links: true,
 			commit: "HEAD~1",
 		});
 		expect(
@@ -261,7 +270,6 @@ describe("file links in a definition", () => {
 		cleanup();
 		const oid = "b".repeat(40);
 		show(`[x](${FILE}:12)`, "/r/RV1/files", () => {}, {
-			links: true,
 			commit: oid,
 		});
 		expect(

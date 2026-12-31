@@ -1915,6 +1915,91 @@ async function call(io) {
 					},
 				};
 			};
+			// An agent's code link (codeLinks.ts): the PR, the commits and the
+			// file (`<commit>:<path>`) it names, from the repository.
+			if (/^query CodeAt\(/.test(f.query ?? "")) {
+				await delay("codeAt", 0);
+				const read = (...a) =>
+					repoGit(...a).catch((error) => {
+						if (error instanceof FakeGhExit) throw error;
+						return null;
+					});
+				const repository = { pullRequest: pr0() ? { number: Number(f.number) } : null };
+				for (const [k, oid] of Object.entries(f)) {
+					if (!/^c\d+$/.test(k)) continue;
+					const type = (await read("cat-file", "-t", oid))?.trim();
+					repository[k] = type ? { __typename: type === "commit" ? "Commit" : "Blob" } : null;
+				}
+				const text = await read("cat-file", "blob", f.file);
+				repository.file =
+					text === null ? null : { text, isBinary: text.includes("\0"), isTruncated: false };
+				if (!pr0()) {
+					const message = `Could not resolve to a PullRequest with the number of ${f.number}.`;
+					writeOut(`${JSON.stringify({ data: { repository }, errors: [{ type: "NOT_FOUND", path: ["repository", "pullRequest"], message }] })}\n`);
+					fail(`gh: ${message}`);
+				}
+				print({ data: { repository } });
+			}
+			// Whether GitHub has a commit (gh.ts commitOnGithub).
+			if (/^query CommitAt\(/.test(f.query ?? "")) {
+				const object = await repoGit("cat-file", "-t", f.oid).then(
+					(type) => (type.trim() === "commit" ? { __typename: "Commit" } : null),
+					(error) => {
+						if (error instanceof FakeGhExit) throw error;
+						return null;
+					},
+				);
+				print({ data: { repository: { object } } });
+			}
+			// The PR's head and the ones force-pushes took away (prCommits.ts).
+			if (/^query PrHeads\(/.test(f.query ?? "")) {
+				await delay("prHeads", 0);
+				const pr = pr0();
+				if (!pr) notFound(f.number);
+				const nodes = (pr.graphql?.timelineItems ?? [])
+					.filter((n) => n.__typename === "HeadRefForcePushedEvent")
+					.map(({ beforeCommit = null, afterCommit = null }) => ({ beforeCommit, afterCommit }));
+				print({
+					data: {
+						repository: {
+							pullRequest: {
+								headRefOid: pr.view.headRefOid,
+								timelineItems: { filteredCount: nodes.length, nodes },
+							},
+						},
+					},
+				});
+			}
+			// A PR's stack (stack.ts): the scenario's PRs by their branches.
+			if (/^query PrStack\(/.test(f.query ?? "")) {
+				await delay("stack", 0);
+				const all = Object.entries(s.prs)
+					.map(([n, p]) => ({
+						number: Number(n),
+						title: p.view.title ?? "",
+						state: p.view.state ?? "OPEN",
+						isDraft: p.view.isDraft === true,
+						headRefName: p.view.headRefName,
+						headRefOid: p.view.headRefOid,
+						baseRefName: p.view.baseRefName,
+						isCrossRepository: p.view.isCrossRepository === true,
+					}))
+					.sort((a, b) => a.number - b.number);
+				const repository = { defaultBranchRef: { name: s.defaultBranch ?? "main" } };
+				for (const [k, branch] of Object.entries(f)) {
+					if (k === "down") {
+						const nodes = all.filter((p) => p.headRefName === branch).reverse();
+						const tip = s.branchTips?.[branch] ?? nodes[0]?.headRefOid;
+						repository.down = { nodes };
+						repository.tip = tip ? { target: { oid: tip } } : null;
+					}
+					if (/^up\d+$/.test(k)) {
+						const nodes = all.filter((p) => p.state === "OPEN" && p.baseRefName === branch);
+						repository[k] = { totalCount: nodes.length, nodes: nodes.slice(0, 20) };
+					}
+				}
+				print({ data: { repository } });
+			}
 			// The overview's one query (gh.ts overviewQuery): the PR's fields
 			// from its `view` (gh pr view's), its description, the first and
 			// last pages of comments and reviews, and the checks: the head's,

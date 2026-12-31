@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inRouter } from "../../../test/in-router";
+import { expectLoadingThen, heldJson } from "../../../test/loading";
 import type {
 	DiffLine,
 	FileHunks,
@@ -55,7 +56,8 @@ const line = (
  * two lines at its top, gone since): its old 5 is base line 3 (baseNo),
  * its old 2 one of the branch's own lines (no baseNo; PS1's line 2,
  * psNo). Base line 4 was gone by PS1 already: no row of the since view is
- * it. The head's lines 5 to 20 are unchanged since PS1: no row either.
+ * it. The head's lines 5 to 20 are unchanged since PS1: hidden, until a
+ * landing on them loads them (CAR-267).
  */
 const sinceHunks: FileHunks = {
 	newLineCount: 20,
@@ -175,14 +177,35 @@ describe("a gone file's rows for a landing (CAR-515)", () => {
 	});
 });
 
+/** The file's unchanged lines `from..to`, as the server answers them. */
+const hidden = (from: number, to: number) =>
+	Array.from({ length: to - from + 1 }, (_, i) =>
+		line("context", from + i + 1, from + i, `line ${from + i}`),
+	);
+
 function renderSince(
 	landing: Landing,
 	of: { file: FileView; hunks: FileHunks } = { file, hunks: sinceHunks },
+	/** The hidden lines' answer, when not at once. */
+	context?: () => Promise<Response> | Response | null,
 ) {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: RequestInfo | URL) => {
 			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/files/0/context") {
+				return (
+					(await context?.()) ??
+					new Response(
+						JSON.stringify(
+							hidden(
+								Number(url.searchParams.get("newFrom")),
+								Number(url.searchParams.get("newTo")),
+							),
+						),
+					)
+				);
+			}
 			const body =
 				url.pathname === "/api/files/0/hunks"
 					? of.hunks
@@ -294,19 +317,72 @@ describe("the since view lands a LEFT link on the base line's row", () => {
 		});
 	});
 
-	it("says a RIGHT line no row is (unchanged since) isn't in this view, with the way to the full diff", async () => {
+	it("loads a hidden line (unchanged since), then lands on it (CAR-267)", async () => {
 		renderSince(at(10, "RIGHT"));
+		const row = await vi.waitFor(() => landedRow() ?? Promise.reject());
+		expect(row).toHaveAttribute("data-new-no", "10");
+		expect(row).toHaveTextContent("line 10");
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+		// Its own lines and a little around them: not the whole gap.
+		expect(screen.getByText("line 7")).toBeInTheDocument();
+		expect(screen.queryByText("line 18")).toBeNull();
+	});
+
+	it("a hidden line on its way spins, never says it isn't here; one that didn't load says that", async () => {
+		const held = heldJson();
+		renderSince(at(10, "RIGHT"), undefined, () => held.response);
+		await expectLoadingThen({
+			loading: () => screen.queryByRole("status", { name: "Loading lines" }),
+			empty: [() => screen.queryByTestId("landing-hint")],
+			release: () => held.release(hidden(7, 13)),
+			result: landedRow,
+		});
+		cleanup();
+		contextRanges.reset();
+		let failing = true;
+		renderSince(at(10, "RIGHT"), undefined, () =>
+			failing ? new Response('{"error":"no"}', { status: 500 }) : null,
+		);
+		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
+			"Line 10 didn't load",
+		);
+		// Retry has them now: the link lands after all.
+		failing = false;
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		const row = await vi.waitFor(() => landedRow() ?? Promise.reject());
+		expect(row).toHaveAttribute("data-new-no", "10");
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("says a RIGHT line past the file isn't in this view, with the way to the full diff", async () => {
+		renderSince(at(40, "RIGHT"));
 		await screen.findByText("new four");
 		const hint = await screen.findByTestId("landing-hint");
-		expect(hint).toHaveTextContent("Line 10 isn't in this view");
+		expect(hint).toHaveTextContent("Line 40 isn't in this view");
 		const link = screen.getByTestId("landing-full-diff");
 		const href = new URL(link.getAttribute("href") ?? "", "http://test");
 		expect(Object.fromEntries(href.searchParams)).toMatchObject({
 			path: PATH,
-			line: "10",
+			line: "40",
 			side: "RIGHT",
 			from: "branch",
 		});
+	});
+
+	it("a moved line's tip says commented only of a comment's line, not a code link's (CAR-267)", async () => {
+		const tipOf = async (more: Partial<Landing>) => {
+			renderSince(at(2, "LEFT", { moved: true, commit: H1, ...more }));
+			fireEvent.focus(
+				(await screen.findByTestId("landing-hint")).querySelector(
+					"p",
+				) as HTMLElement,
+			);
+			const tip = (await screen.findByRole("tooltip")).textContent;
+			cleanup();
+			return tip;
+		};
+		expect(await tipOf({})).toMatch(/^Commented on another commit/);
+		expect(await tipOf({ base: H1 })).toMatch(/^Counted on another commit/);
 	});
 
 	it("a link to a line only the compared patch set had (on its commit) lands on the removed row showing it", async () => {
@@ -404,14 +480,21 @@ describe("a range's landing highlights every row of it (CAR-126)", () => {
 		await vi.waitFor(() => expect(landedRows()).toEqual(["n2", "o5"]));
 	});
 
-	it("partly past the view: what is shown of it, no hint", async () => {
+	it("past the view: its hidden lines are loaded, and every row of it lands (CAR-267)", async () => {
 		renderSince(at(3, 9));
-		await screen.findByText("new four");
-		await vi.waitFor(() => expect(landedRows()).toEqual(["n3", "n4"]));
+		await vi.waitFor(() =>
+			expect(landedRows()).toEqual(["n3", "n4", "n5", "n6", "n7", "n8", "n9"]),
+		);
 		expect(screen.queryByTestId("landing-hint")).toBeNull();
 	});
 
-	it("its first line not shown: from the first one that is", async () => {
+	it("partly past the file: what there is of it, no hint", async () => {
+		renderSince(at(19, 30));
+		await vi.waitFor(() => expect(landedRows()).toEqual(["n19", "n20"]));
+		expect(screen.queryByTestId("landing-hint")).toBeNull();
+	});
+
+	it("its first line hidden above the hunk: from it all the same", async () => {
 		const later: FileHunks = {
 			newLineCount: 9,
 			hunks: [
@@ -431,15 +514,17 @@ describe("a range's landing highlights every row of it (CAR-126)", () => {
 		};
 		renderSince(at(5, 8), { file, hunks: later });
 		await screen.findByText("eight");
-		await vi.waitFor(() => expect(landedRows()).toEqual(["n7", "n8"]));
+		await vi.waitFor(() =>
+			expect(landedRows()).toEqual(["n5", "n6", "n7", "n8"]),
+		);
 		expect(screen.queryByTestId("landing-hint")).toBeNull();
 	});
 
-	it("wholly outside the view: the hint, as for its first line", async () => {
-		renderSince(at(10, 12));
+	it("wholly past the file: the hint, as for its first line", async () => {
+		renderSince(at(30, 32));
 		await screen.findByText("new four");
 		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
-			"Line 10 isn't in this view",
+			"Line 30 isn't in this view",
 		);
 		expect(landedRows()).toEqual([]);
 	});
@@ -460,16 +545,16 @@ describe("a range's landing highlights every row of it (CAR-126)", () => {
 
 	it("a long range looks its lines up in the view's rows, never searches the DOM line by line", async () => {
 		const searches = countRowSearches();
-		renderSince(at(10, 100_010));
+		renderSince(at(30, 100_030));
 		await screen.findByText("new four");
 		expect(await screen.findByTestId("landing-hint")).toHaveTextContent(
-			"Line 10 isn't in this view",
+			"Line 30 isn't in this view",
 		);
 		expect(landedRows()).toEqual([]);
 		cleanup();
 		renderSince({ ...at(3, 100_000), seq: 2 });
 		await screen.findByText("new four");
-		await vi.waitFor(() => expect(landedRows()).toEqual(["n3", "n4"]));
+		await vi.waitFor(() => expect(landedRows()).toHaveLength(18));
 		// A few per landing, however long the range (a search per line was
 		// 100,000 of them).
 		expect(searches.n).toBeLessThan(100);

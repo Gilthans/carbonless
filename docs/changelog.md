@@ -1,5 +1,288 @@
 # Changelog
 
+## 0.7.0 (2026-12-30)
+
+### New
+
+- Glossary entries list where their term is used in the review. (CAR-382, #359)
+- Glossary books: keep your terms in books and use them in any review. (CAR-377, #360)
+- Split and merge review clusters (CAR-240, #361)
+- Mermaid diagrams drawn in the review, with their changes marked. (CAR-436, #368)
+- Review CSV files as a table. (CAR-437, #369)
+- Links follow the file and lines you're reading (CAR-449, #377)
+- PRs with pre-made marks. (CAR-334, #385)
+  <details><summary>More</summary>
+
+  Gallery and scratch PRs can open with patch sets and marks already made, under a banner with Reset to preset.
+
+  </details>
+
+- Merge from crb. (CAR-454, #386)
+  <details><summary>More</summary>
+
+  A Ready to merge block: two clicks, your merge method remembered.
+
+  </details>
+
+- Sort Home by repo, title or date; filter by author or draft. (CAR-453, #387)
+- Review artifacts. (CAR-438, #388)
+  <details><summary>More</summary>
+
+  Attach reports and files to a review; they're read and marked in Files changed.
+
+  </details>
+
+- Click a Table row's number to comment on or ask about the whole row. (CAR-516, #419)
+- GitHub's PR artifacts show up in Review Artifacts on their own. (CAR-575, #471)
+- Read a PR by chapters. (CAR-539, #490)
+  <details><summary>More</summary>
+
+  Ask your agent to split a PR into chapters, then review it chapter by chapter, with progress per chapter.
+
+  </details>
+
+- Sync a review artifact to the PR's GitHub artifacts with one toggle. (CAR-613, #499)
+
+### Improved
+
+- Faster "since last review" on PRs with many pushes. (CAR-418, #345)
+- Background tabs check on the agent far less often. (CAR-421, #349)
+- Faster start after an update. (CAR-433, #363)
+- Your agent reads your progress on any patch set or since view. (CAR-451, #382)
+- What's new: a cleaner header (CAR-452, #384)
+- Home loads faster. (CAR-462, #390)
+- Reviews open faster. (CAR-459, #391)
+- The turn chip shows at once when opening a review. (CAR-463, #392)
+- Posting a new thread is faster. (CAR-464, #393)
+- Faster first start after an update. (CAR-461, #394)
+- Invited agents rejoin on their own. (CAR-495, #398)
+  <details><summary>More</summary>
+
+  They see your Approve without being told, and a dropped watcher no longer needs a new Approve.
+
+  </details>
+
+- Mermaid diagrams in Markdown show their changes inline (CAR-511, #416)
+- Comment marks and glossary terms show inside CSV table cells. (CAR-510, #417)
+- No progress icon on file rows. (CAR-533, #430)
+- The progress unit is a dropdown. (CAR-534, #431)
+- Progress counts lines and files only. (CAR-532, #432)
+- Avatars show GitHub pictures, yours too. (CAR-529, #433)
+- Agent links to a line range highlight the whole range. (CAR-126, #434)
+- Merged and closed PRs stay viewable, under a Merged/Closed banner. (CAR-527, #436)
+- Resolve is one click away on every thread. (CAR-525, #438)
+- The merge block shows once the last conversation is resolved. (CAR-526, #440)
+- An invited agent stays shown as answering while it works. (CAR-536, #442)
+- Posting an agent's suggested comment is faster. (CAR-550, #445)
+- GitHub hiccups retry once. (CAR-547, #446)
+  <details><summary>More</summary>
+
+  A brief GitHub outage no longer fails at once or reads as 'not logged in'.
+
+  </details>
+
+- A stalled fetch retries by itself after 30 s; a slow one is never cut off. (CAR-447, #447)
+- Faster when opening several reviews at once, and after a restart. (CAR-546, #449)
+- The overview stays put while it loads. (CAR-549, #450)
+- Function names in the since view (CAR-559, #461)
+- Opening a second review of a repo still being cloned or fetched waits for it instead of failing after 2 minutes. (CAR-596, #478)
+- The agent's status shows at once while a review reopens. (CAR-593, #479)
+- Merging is faster. (CAR-598, #480)
+- Spawning an agent is faster. (CAR-599, #485)
+- Updates restart faster. (CAR-601, #486)
+- Posting a comment is faster. (CAR-603, #487)
+- The since view loads faster. (CAR-602, #489)
+- Artifacts keep syncing with GitHub in the background. (CAR-617, #502)
+
+### Fixed
+
+- Updated glob to 13.0.7, which closes security advisory GHSA-3g3m-2fjr-6pw4 (#327)
+- Updated dompurify to 3.5.0, which closes security advisories GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q (#374)
+- Thread places recover after the server drops a stale read (CAR-446, #378)
+- A fast second tick right after a new patch set starts closes the finished file (CAR-445, #380)
+- Since view: changed lines show next to their old versions. (CAR-429, #381)
+- Windows: fewer leftover processes after an agent crash (CAR-411, #395)
+- Opening a file while the page moves on keeps it in view (CAR-465, #396)
+- Agent conversations keep following new answers until you scroll (CAR-410, #397)
+- Windows: stopping a git or agent no longer kills unrelated processes (CAR-499, #401)
+- Lines, images and diagrams load after crb restarts, instead of 'stale' (CAR-489, #402)
+- Home shows a new mark's coverage right away (CAR-409, #403)
+- A comment posted from an agent card stays where you wrote it (CAR-492, #405)
+- A tick on a new push no longer drops carried marks (CAR-488, #406)
+- A suggested comment cut short by leaving the page shows Posted where it can't be posted again (CAR-502, #411)
+- A failed comparison no longer flickers or retries every 2 s (CAR-504, #412)
+- A mode or binary row no longer shows then vanishes while the since view loads (CAR-503, #413)
+- Links to a line in a gone file land on the line. (CAR-515, #422)
+- Typed text no longer lost now and then (CAR-500, #423)
+- A thread on a deleted line no longer lands on a copy of its code (CAR-522, #424)
+- The progress bar no longer jumps on a phone when its counts arrive. (CAR-523, #426)
+- Earlier patch set no longer stuck loading. (CAR-521, #427)
+- No "Conflicts unknown" on a merged or closed PR. (CAR-531, #435)
+- Hidden-lines labels stay in view when scrolling sideways. (CAR-384, #437)
+- A partly crossed-off cluster's box crosses off the rest. (CAR-513, #439)
+- A tab left open across an update reloads instead of misreading crb. (CAR-544, #444)
+- An agent's answer no longer stays hidden behind 'waiting for an agent' when it arrives as the page opens. (CAR-552, #451)
+- Mark remaining reviewed keeps crossed-off lines crossed off (CAR-557, #455)
+- A file no longer in the latest patch set takes no marks in Table view before its table loads (CAR-564, #457)
+- A thread on a deleted line no longer lands on a copy elsewhere in the file (CAR-563, #459)
+- On a phone, the function name on a file's first row shows again (CAR-558, #460)
+- A link's file loads its comments first (CAR-566, #463)
+- Updated vite to 8.3.7, which closes security advisory GHSA-p4f5-76q4-ffq7 (#467)
+- Updated semver to 7.8.6, which closes security advisory GHSA-rfgr-cjwv-66j6 (#469)
+- The agent sees the code you asked about on a head that isn't a patch set yet. (CAR-576, #470)
+- Asking the agent in the since view shows it the change since your last pass. (CAR-590, #473)
+- An agent that crashes shows its error, not 'ready' (CAR-587, #475)
+- On Windows, stopping a stuck fetch no longer leaves git running in the background. (CAR-595, #481)
+- The Files page no longer jumps while it loads. (CAR-600, #482)
+- Security update for starting agents on Windows. (CAR-612, #495)
+  <details><summary>More</summary>
+
+  Updates cross-spawn to 7.1.2, which closes GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f.
+
+  </details>
+
+- Security updates for glob, minimatch and hono. (CAR-615, #500)
+
+<details><summary>Every PR (136)</summary>
+
+- crb serve listens before loading what no page needs (CAR-433) (#363)
+- Convert old-format marks when a review is opened (CAR-383) (#340)
+- Illustrated empty states (CAR-405) (#332)
+- Agent's progress reads any comparison, with or without a question (CAR-451) (#382)
+- A tick while a new patch set is switched to closes the finished file (CAR-445) (#380)
+- What's new: no side icon, the version range under the title (CAR-452) (#384)
+- Since view: trace only earlier patch sets with marks, each diff once (CAR-418) (#345)
+- A hidden tab reads the agent every 20 min, not every 15 s (CAR-421) (#349)
+- Home: author avatars, Created column, sortable columns, quick filter chips (CAR-453) (#387)
+- Thread places re-read after a read gone, instead of an error (CAR-446) (#378)
+- The since view keeps a removed line with the line it pairs with (CAR-429, CAR-442) (#381)
+- Mermaid renderer: review a .mmd diagram as a picture (CAR-436) (#368)
+- pnpm score-diff: a corpus of bad diffs, replayed through the page's code (CAR-450) (#379)
+- An invited session learns of its approval by itself; a dropped watcher no longer ends its join (CAR-495) (#398)
+- Merge a ready PR from crb (CAR-454) (#386)
+- Corner filigree on avatars (CAR-407) (#334)
+- Split and merge review clusters (CAR-240) (#361)
+- Glossary: an entry lists where its term is used in the review (CAR-382) (#359)
+- Flaky: markable file-level clusters, a move on's scroll stops when a file is opened (CAR-465) (#396)
+- Agent conversations keep following new answers until you scroll (CAR-410) (#397)
+- A file's lines load after the review's session is replaced, never 409 'stale' (CAR-489) (#402)
+- Home shows a mark's coverage right after leaving the review (CAR-409) (#403)
+- Flaky: agent-comment tests; a posted comment lands in place while the agent threads are read again (CAR-492) (#405)
+- Flaky: maintenance.test's waits for a step's git on Windows (CAR-493) (#399)
+- Flaky: homeService.turn failed-repo count, update.spec unsaved-work setup (CAR-494) (#400)
+- Flaky: 900px drawer test scrolls a settled page (CAR-491) (#407)
+- Windows: a crashed agent's leftover processes are swept (CAR-411) (#395)
+- Windows: a process tree kill never takes a process that reused a dead pid (CAR-499) (#401)
+- A tick on a new push waits for its comparison, never dropping carried marks (CAR-488) (#406)
+- The address follows the open file and picked lines (CAR-449) (#377)
+- verify:fast maps review fold, events and store to cluster-layout e2e (CAR-457) (#408)
+- Test: a split cluster layout carries across a file rename (CAR-455) (#409)
+- Ignore whitespace keeps a custom layout's clusters memoized across renders (CAR-456) (#410)
+- Flaky: the stalled remote's death is told by its connection, not its pid (CAR-507) (#415)
+- Flaky: view-bar since-view switch waits for the comparison (CAR-506) (#414)
+- A failing comparison backs off and keeps its failure sign steady (CAR-504) (#412)
+- The since view's file-level rows wait for their answer, never showing then going (CAR-503) (#413)
+- A suggested comment cut short where its box can't post is found on GitHub, Posted (CAR-502) (#411)
+- Gallery and scratch PRs can carry preset patch sets and marks (CAR-334) (#385)
+- CSV renderer: review a .csv file as a spreadsheet-like table (CAR-437) (#369)
+- Glossary books: your terms in books, used in any review (CAR-377) (#360)
+- Markdown: a changed mermaid fence draws its diff, merged or side by side (CAR-511) (#416)
+- Table view: thread spans, glossary terms and selections inside cells (CAR-510) (#417)
+- One compile cache for every crb build: an update's first start finds its dependencies compiled (CAR-461) (#394)
+- Since view: a link to a line in a gone file lands on the line (CAR-515) (#422)
+- Posting a thread no longer reads the newest threads' comments (CAR-464) (#393)
+- Review header's turn shows at once from cached details (CAR-463) (#392)
+- CI e2e: 6 time-balanced shards, 3 workers each (CAR-524) (#418)
+- Flaky: typed message lost right after the fill (CAR-500) (#423)
+- Flaky: placement property counterexample and blob-streams buffer (CAR-522) (#424)
+- Flaky: markable since view and agent-comment post (CAR-521) (#427)
+- The progress bar keeps its height when its counts arrive (CAR-523) (#426)
+- Flaky: CPU-ratio checks read the median of paired rounds (CAR-498) (#425)
+- Flaky: GoneFile marks test caught an earlier test's 500 retry (CAR-501) (#421)
+- Flaky: markdown-renderer image dialog and since-view marks wait (CAR-518) (#420)
+- Master typecheck: findThread passes answer() its fresh flag (#429)
+- Progress counts lines and files only, no cluster counts (CAR-532) (#432)
+- Avatars show the person's GitHub picture, the viewer's too (CAR-529) (#433)
+- Resolving the last open thread shows the merge block without a reload (CAR-526) (#440)
+- A partly carried crossed-off cluster shows partly crossed off; its box crosses off the rest (CAR-513) (#439)
+- A merged or closed PR stays viewable, under a big Merged/Closed banner (CAR-527) (#436)
+- Agent code links to a line range highlight the whole range (CAR-126) (#434)
+- Overview shows no conflicts chip on a merged or closed PR (CAR-531) (#435)
+- Trace an update from the click to the new crb listening (CAR-460) (#389)
+- The progress unit is chosen from a combobox (CAR-534) (#431)
+- Home answers from the known login and asks repos alongside the view (CAR-462) (#390)
+- No progress icon on Files changed's file rows (CAR-533) (#430)
+- Opening a review: GitHub's first read and a started review's snapshot beside the fetch (CAR-459) (#391)
+- Hidden-lines label and function name stay in view when the diff scrolls sideways (CAR-384) (#437)
+- Review artifacts: attach evidence to any commit, own tab (CAR-438) (#388)
+- compileCache's warm start check holds on Windows CI (CAR-545) (#443)
+- A tab left open across an update reloads instead of showing every Home row as closed (CAR-544) (#444)
+- Every comment thread has Resolve one click away (CAR-525) (#438)
+- flake-check --changed reads the config's testDir again (CAR-554) (#453)
+- Telemetry explains failures: git/gh error line, memory, page spans on the server's clock (CAR-548) (#448)
+- An agent's suggested comment posts without listing the PR's comments first (CAR-550) (#445)
+- Flaky: an agent answer stored before the page's first status read stays hidden (CAR-552) (#451)
+- The overview hardly moves while its parts arrive (CAR-549) (#450)
+- Flaky: acp.test cleanup EPERM on Windows (CAR-530) (#428)
+- Flaky: the head toast test waits for the page's first head check before the push (CAR-551) (#452)
+- Opens of one repo share fetches; a reopening review's merge, verdict and glossary reads don't wait (CAR-546) (#449)
+- A stalled fetch stops after 30 s without progress and retries once (CAR-447) (#447)
+- Bump vite from 8.3.4 to 8.3.7 (#467)
+- Chapters, step 1: an agent records a split of a PR into chapters (CAR-536) (#442)
+- Files changed names its cards by an id, not a file index (CAR-537) (#441)
+- Agent: a question on a head that isn't a patch set yet reads what the reviewer saw (CAR-576) (#470)
+- Flaky: the open file's comments are read first (CAR-566) (#463)
+- Flaky: the new-commits toast test waits for Expand file instead of racing it (CAR-567) (#464)
+- Flaky: preset-banner.spec replaced review (CAR-570) (#468)
+- Flaky: glossary-books.spec (CAR-568) (#466)
+- Flaky: ws-split seam test ends once its last save has landed (CAR-555) (#454)
+- A gone file in Table view waits for its table before marks (CAR-564) (#457)
+- Thread carry-over: a deleted line next to an edit in another hunk of its function stays unplaced (CAR-563) (#459)
+- A GitHub 5xx or network failure on a read is retried once, and never reads as not logged in (CAR-547) (#446)
+- Agent: a question asked in the since view gets the since view's hunk (CAR-590) (#473)
+- Opens waiting on the repo keep waiting while the clone or fetch they wait on runs (CAR-596) (#478)
+- Agent status answers while a review reopens; idle reviews' head checks don't reopen them (CAR-593) (#479)
+- On Windows, a stopped git never leaves its helper processes running (CAR-595) (#481)
+- The Files page stays put while it loads (CAR-600) (#482)
+- Posting a thread answers once GitHub accepts it; the thread id comes after (CAR-603) (#487)
+- The since view runs one git diff per comparison, not three (CAR-602) (#489)
+- Mark remaining reviewed keeps crossed-off lines crossed off (CAR-557) (#455)
+- On a phone, the function name on a file's first row shows (CAR-558) (#460)
+- Merging no longer waits for two extra merge-facts reads (CAR-598) (#480)
+- Table view: click a row's number to comment on or ask about the whole row (CAR-516) (#419)
+- score-diff page: counts jump to their section, only changed hunks shown (CAR-497) (#404)
+- Bump glob from 13.0.6 to 13.0.7 (#327)
+- Spawn starts the agent once, its checkout cloned meanwhile (CAR-599) (#485)
+- GitHub's PR artifacts show in Files changed as Review Artifacts (CAR-575) (#471)
+- Bump dompurify from 3.4.17 to 3.5.0 (#374)
+- Bump semver from 7.8.5 to 7.8.6 (#469)
+- Sync a review artifact to the PR's GitHub artifacts with one toggle (CAR-613) (#499)
+- Updates restart faster: the grace ends once pages saw it, the shutdown is bounded and traced (CAR-601) (#486)
+- Restart spans on the server's clock; LCP leaves out pages that start hidden (CAR-592) (#488)
+- Update cross-spawn to 7.1.2 (CAR-612) (#495)
+- The since view's hunks show their function name (CAR-559) (#461)
+- A selection survives the file's highlighting arriving (CAR-591) (#477)
+- Close the security alerts in glob, minimatch, hono and qs (CAR-615) (#500)
+- A crashed agent isn't restarted by the question it crashed on (CAR-587) (#475)
+- Flaky: browser-trace.spec sees no refused connection (CAR-605) (#484)
+- Flaky: spawnCounts.test head step no longer depends on wall clock (CAR-577) (#476)
+- Shared-server e2e tests wait for their last save before the leak check (CAR-562) (#456)
+- Chapters, step 2 (2 of 3): the split reaches the page (CAR-537) (#462)
+- Chapters, step 2 (3 of 3): a chapter's page (CAR-537) (#465)
+- Chapters: ask buttons, move to chapter, remove chapters (CAR-539) (#490)
+- pnpm release promote first sees open Dependabot PRs and security alerts through (CAR-611) (#494)
+- Routine Dependabot updates, and alerts without a PR are reported (CAR-616) (#501)
+- Revert the selection fix that slowed long files (CAR-591) (#504)
+- Keep GitHub artifacts syncing with no page open (CAR-617) (#502)
+- The stalled-fetch tests no longer race on Windows (CAR-553) (#506)
+- Bump the dependencies group with 5 updates (#508)
+- Bump the dev-dependencies group with 27 updates (#509)
+- chapterRows CPU check: an 8x check with room for CI's noise (CAR-620) (#510)
+- Fix the minimatch security alert (dev only) (#517)
+- A page's late request no longer fails an e2e test as a leak (CAR-622, CAR-619) (#513)
+- Rendered Markdown in the since view counts its changed paragraphs: regression tests (CAR-556) (#458)
+</details>
+
 ## 0.6.0 (2026-12-06)
 
 ### New

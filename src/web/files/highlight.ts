@@ -116,6 +116,16 @@ const languageLoaders = new Map(
 );
 
 /**
+ * Up to this many characters a line is always highlighted whole. Shiki stops
+ * after 500 ms and leaves the rest of the line in one color, for good; the
+ * first line also pays for compiling the grammar, which on a slow machine
+ * takes that long by itself (CAR-628). Longer lines (minified code) keep the
+ * limit: there it stops the page from freezing.
+ */
+const WHOLE_LINE_MAX = 1000;
+const LONG_LINE_LIMIT_MS = 500;
+
+/**
  * Tokens of one line. Lines are highlighted on their own, so constructs that
  * span lines (block comments, strings) may lose their state.
  */
@@ -126,5 +136,10 @@ export async function highlightLine(
 	const loadLanguage = lang ? languageLoaders.get(lang) : undefined;
 	if (!lang || !loadLanguage) return [{ content: text, offset: 0 }];
 	const core = await loadLanguage();
-	return core.codeToTokensBase(text, { lang, theme: THEME })[0] ?? [];
+	const tokenizeTimeLimit =
+		text.length <= WHOLE_LINE_MAX ? 0 : LONG_LINE_LIMIT_MS;
+	return (
+		core.codeToTokensBase(text, { lang, theme: THEME, tokenizeTimeLimit })[0] ??
+		[]
+	);
 }

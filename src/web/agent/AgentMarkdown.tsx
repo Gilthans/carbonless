@@ -14,7 +14,9 @@ import { useRouter } from "@tanstack/react-router";
 import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { commentForGithub } from "../../shared/codeRefLinks";
 import type { HunkLine } from "../../shared/diffHunk";
+import { reviewQuery, sessionQuery } from "../api";
 import { languageFor } from "../files/highlight";
 import { type FilesSearch, parseFilesSearch } from "../files/landing";
 import { GithubHtml } from "../GithubHtml";
@@ -22,14 +24,32 @@ import { CodeRows } from "../threads/CommentBody";
 import { AgentComment, type CommentAt } from "./AgentComment";
 import { agentThreadsQuery } from "./api";
 import { Citation } from "./Citation";
+import { CodeLinkMount } from "./CodeLinkMount";
 import { codeLinkSearch, linkCodeRefs } from "./codeLinks";
 import { linkCitations } from "./conversationLinks";
+import { LinkMarks, type NamedCode, namedCode, namedWords } from "./linkMarks";
 import { useCodeLinkRouter } from "./useCodeLinkRouter";
 
-const md = new Marked({ gfm: true, breaks: false, async: false });
+/** The marked links of the render under way; parsing is synchronous. */
+let marking: LinkMarks<NamedCode> | null = null;
+
+const md = new Marked({
+	gfm: true,
+	breaks: false,
+	async: false,
+	renderer: {
+		// A link that names code (CAR-267): a marker address, which
+		// useCodeLinkMounts turns into the link crb builds.
+		link({ href, tokens }) {
+			const named = marking && namedCode(href);
+			if (!marking || !named) return false;
+			return `<a href="${marking.href(named)}">${this.parser.parseInline(tokens)}</a>`;
+		},
+	},
+});
 
 type Part =
-	| { kind: "html"; html: string }
+	| { kind: "html"; html: string; marks: LinkMarks<NamedCode> }
 	| { kind: "code"; path: string; lines: HunkLine[] }
 	/** A ```comment block (CAR-83): its raw text, and its index in the message. */
 	| { kind: "comment"; block: number; text: string };
@@ -65,7 +85,13 @@ export function agentParts(text: string): Part[] {
 	const flush = () => {
 		if (!prose.length) return;
 		const list = Object.assign(prose, { links: tokens.links }) as TokensList;
-		parts.push({ kind: "html", html: md.parser(list) });
+		const marks = new LinkMarks<NamedCode>();
+		marking = marks;
+		try {
+			parts.push({ kind: "html", html: md.parser(list), marks });
+		} finally {
+			marking = null;
+		}
 		prose = [];
 	};
 	for (const token of tokens) {
@@ -126,7 +152,8 @@ function useCodeLinks(
 		}
 		const onClick = (e: MouseEvent) => {
 			const link = (e.target as Element | null)?.closest<HTMLElement>("a");
-			if (!link || link.dataset.testid !== "agent-code-link") return;
+			// Those made above; a CodeLink follows itself.
+			if (!link?.dataset.search) return;
 			if (e.button !== 0) return;
 			if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 			e.preventDefault();
@@ -144,6 +171,66 @@ function useCodeLinks(
 		el.addEventListener("click", onClick);
 		return () => el.removeEventListener("click", onClick);
 	}, [root, router, id, files, patchsets, head, href, go, text]);
+}
+
+/** One link to code: what it names, and the sanitized link it was, for its words. */
+interface CodeLinkAt {
+	named: NamedCode;
+	words: Element;
+}
+
+/**
+ * The Markdown links that name code (CAR-267), each marked by the
+ * renderer: the sanitized link makes way for an empty
+ * `span[data-code-link]`, before anything is painted, where AgentMarkdown
+ * mounts a CodeLinkMount (a portal). Runs again when the text changes;
+ * spans already made are kept.
+ */
+function useCodeLinkMounts(
+	root: React.RefObject<HTMLDivElement | null>,
+	parts: readonly Part[],
+): { span: HTMLElement; at: CodeLinkAt }[] {
+	const made = useRef(new WeakMap<Element, CodeLinkAt>());
+	const [mounts, setMounts] = useState<{ span: HTMLElement; at: CodeLinkAt }[]>(
+		[],
+	);
+	useLayoutEffect(() => {
+		const el = root.current;
+		if (!el) return;
+		const marks = parts.flatMap((p) => (p.kind === "html" ? [p.marks] : []));
+		el.querySelectorAll<HTMLElement>(".markdown-body[data-prose]").forEach(
+			(prose, i) => {
+				const own = marks[i];
+				if (!own) return;
+				for (const a of prose.querySelectorAll("a[href]")) {
+					const named = own.read(a);
+					if (named === undefined) continue;
+					if (named === null) {
+						a.replaceWith(...a.childNodes);
+						continue;
+					}
+					const span = el.ownerDocument.createElement("span");
+					span.dataset.codeLink = "";
+					a.replaceWith(span);
+					made.current.set(span, { named, words: a });
+				}
+				own.scrub(prose, namedWords);
+			},
+		);
+		const found = [
+			...el.querySelectorAll<HTMLElement>("span[data-code-link]"),
+		].flatMap((span) => {
+			const at = made.current.get(span);
+			return at ? [{ span, at }] : [];
+		});
+		setMounts((was) =>
+			was.length === found.length &&
+			was.every((m, i) => m.span === found[i]?.span)
+				? was
+				: found,
+		);
+	}, [root, parts]);
+	return mounts;
 }
 
 /**
@@ -186,6 +273,36 @@ function useCitationMounts(
 	return mounts;
 }
 
+/**
+ * The commit an answer talks about: its own, else the head the question it
+ * answers was asked on, else the one the conversation the agent opened is on.
+ */
+function answerHead(at: CommentAt | undefined, head: string | undefined) {
+	if (head || !at) return head;
+	const { thread, message } = at;
+	const asked = thread.messages.find((m) => m.id === message.replyTo);
+	if (message.replyTo) return asked?.view?.right;
+	return thread.anchor.subject === "review" ? undefined : thread.anchor.commit;
+}
+
+/**
+ * A ```comment block's text as GitHub gets it (commentForGithub), before
+ * the reviewer reads it or posts it.
+ */
+function useCommentText(at: CommentAt | undefined, head: string | undefined) {
+	const pr = useQuery({ ...sessionQuery, enabled: false }).data?.pr;
+	const review = useQuery({ ...reviewQuery(), enabled: false }).data;
+	const commit = answerHead(at, head);
+	return useMemo(() => {
+		// A deleted file has no lines at the head to link to.
+		const files = new Set(
+			review?.files.filter((f) => f.status !== "deleted").map((f) => f.path),
+		);
+		const where = pr && commit ? { ...pr, commit } : null;
+		return (text: string) => commentForGithub(text, where, files);
+	}, [pr, review, commit]);
+}
+
 export function AgentMarkdown(props: {
 	text: string;
 	/** The commit the answer was written on: its code links open there. */
@@ -197,11 +314,21 @@ export function AgentMarkdown(props: {
 	comment?: CommentAt;
 }) {
 	const parts = useMemo(() => agentParts(props.text), [props.text]);
+	const toGithub = useCommentText(props.comment, props.head);
 	const root = useRef<HTMLDivElement>(null);
+	// First: the other links leave its mounts alone.
+	const codeLinks = useCodeLinkMounts(root, parts);
 	useCodeLinks(root, props.text, props.head);
 	const citations = useCitationMounts(root, props.text);
 	return (
 		<div ref={root} className="min-w-0">
+			{codeLinks.map(({ span, at }, i) =>
+				createPortal(
+					<CodeLinkMount named={at.named} words={at.words} head={props.head} />,
+					span,
+					`code:${i}`,
+				),
+			)}
 			{citations.map((span) =>
 				createPortal(
 					<Citation thread={span.dataset.cite ?? ""} />,
@@ -213,12 +340,12 @@ export function AgentMarkdown(props: {
 				part.kind === "html" ? (
 					// Parts keep their order while the text grows.
 					// biome-ignore lint/suspicious/noArrayIndexKey: see above.
-					<GithubHtml key={i} html={part.html} />
+					<GithubHtml key={i} html={part.html} prose />
 				) : part.kind === "comment" ? (
 					<AgentComment
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
 						key={i}
-						text={part.text}
+						text={toGithub(part.text)}
 						block={part.block}
 						at={props.comment}
 					/>

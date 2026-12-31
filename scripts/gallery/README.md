@@ -64,6 +64,9 @@ Cases:
 - `rr-markable.sh`: the since view's units: a gone piece beside the
   reworked cluster's removed line, a gone file, a whitespace-only rework,
   a new mode change; the head left unstarted.
+- `agent-code-refs.sh`: a stack of three PRs, the lowest force-pushed after
+  the agent read it (CAR-267): links to its code still open the commit read.
+  Seeds no review, so it needs no running crb.
 
 `verdict` gives a verdict through carbonless; the gallery's PRs are the gh
 login's own, so GitHub takes only Comment from it.

@@ -9,10 +9,10 @@ import {
 	createRereviewHistory,
 	type RereviewHistory,
 } from "../../../test/rereview-fixture";
+import { spawnsOf } from "../../../test/spawn-count";
 import type { ClusterState, Snapshot } from "../../shared/types";
 import { buildSnapshot } from "../diff/snapshot";
 import type { StateEntry } from "../review/fold";
-import { onSpawn } from "../spawnWatch";
 import {
 	answerRereview,
 	type EarlierPatchset,
@@ -90,19 +90,14 @@ const carriedOnly = (snapshot: Snapshot): Map<string, StateEntry> =>
 			]),
 	);
 
-/** The git processes `run` starts. */
-async function gitsOf(run: () => Promise<unknown>): Promise<number> {
-	let count = 0;
-	const stop = onSpawn((note) => {
-		if (note.tool === "git") count++;
-	});
-	try {
-		await run();
-	} finally {
-		stop();
-	}
-	return count;
-}
+/**
+ * The git command lines `run` starts itself, sorted (some start side by
+ * side). Not those of the snapshots built before it: each starts a headings
+ * run that nothing waits for, whose git could start during the first count
+ * and make that one too high (CAR-621).
+ */
+const gitsOf = async (run: () => Promise<unknown>): Promise<string[]> =>
+	(await spawnsOf(run)).calls.sort();
 
 describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 	let fx: GitFixture;
@@ -132,11 +127,11 @@ describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 	const base = () => fx.shas[0] as string;
 	const snap = (head: string) => buildSnapshot(fx.path, base(), head);
 
-	/** Git processes of a trace from the last push but one to the last, with `n` earlier patch sets in `states`. */
+	/** The gits of a trace from the last push but one to the last, with `n` earlier patch sets in `states`. */
 	async function traceCost(
 		n: number,
 		states: (s: Snapshot) => Map<string, StateEntry>,
-	): Promise<number> {
+	): Promise<string[]> {
 		const target = await snap(heads[PUSHES - 1] as string);
 		const ps = await snap(heads[PUSHES - 2] as string);
 		const earlier: EarlierPatchset[] = [];
@@ -165,14 +160,16 @@ describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 		const carried = await traceCost(4, carriedOnly);
 		expect([few, many, carried]).toEqual([none, none, none]);
 		// A marked one still costs its diffs (the guard above counts them).
-		expect(await traceCost(1, (s) => marked(s))).toBeGreaterThan(none);
+		expect((await traceCost(1, (s) => marked(s))).length).toBeGreaterThan(
+			none.length,
+		);
 	});
 
 	it("an untick is a human state too: that patch set is traced (it blocks an older mark)", async () => {
 		const none = await traceCost(0, () => new Map());
-		expect(await traceCost(1, (s) => marked(s, "unreviewed"))).toBeGreaterThan(
-			none,
-		);
+		expect(
+			(await traceCost(1, (s) => marked(s, "unreviewed"))).length,
+		).toBeGreaterThan(none.length);
 	});
 
 	it("identical diffs run once: two marked patch sets on one head cost what one does", async () => {
@@ -186,6 +183,9 @@ describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 					sinceOf(4, ps, marked(ps)),
 					earlier,
 					targetOf(target),
+					undefined,
+					// Its headings' run is counted: waited for, however slow.
+					{ headingWaitMs: 60_000 },
 				),
 			);
 		const one = await trace([earlierOf(1, old, marked(old))]);
@@ -193,7 +193,7 @@ describe("earlier patch sets in the since view's trace (CAR-418)", () => {
 			earlierOf(2, old, marked(old)),
 			earlierOf(1, old, marked(old)),
 		]);
-		expect(twice).toBe(one);
+		expect(twice).toEqual(one);
 	});
 });
 

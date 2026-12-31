@@ -80,7 +80,13 @@ const answer = (over: Partial<RereviewAnswer> = {}): RereviewAnswer => ({
 
 function renderGraph(
 	s: SessionInfo,
-	comparison: { viewing: Viewing; base: ComparisonBase; baseChosen?: boolean },
+	comparison: {
+		viewing: Viewing;
+		base: ComparisonBase;
+		baseChosen?: boolean;
+		/** The server knows of a newer push than the commit viewed. */
+		older?: boolean;
+	},
 	rereview: (
 		url: URL,
 	) => { status: number; body: unknown } | Promise<Response> = () => ({
@@ -135,7 +141,12 @@ function renderGraph(
 	const tree = (next: SessionInfo) => (
 		<QueryClientProvider client={client}>
 			<ShortcutsProvider>
-				<PatchsetGraph session={next} comparison={c} onViewHead={onViewHead} />
+				<PatchsetGraph
+					session={next}
+					comparison={c}
+					older={comparison.older}
+					onViewHead={onViewHead}
+				/>
 			</ShortcutsProvider>
 		</QueryClientProvider>
 	);
@@ -164,6 +175,55 @@ afterEach(() => {
 	resetRereviewRuns();
 	cleanup();
 	vi.unstubAllGlobals();
+});
+
+describe("an older commit viewed (a code link's, CAR-267)", () => {
+	const at = (c: string): Viewing => ({ kind: "head", oid: oid(c) });
+
+	it("shows the PR's head as a dot of its own, never up to date", () => {
+		// No patch set yet: the review's snapshot is the PR's head.
+		const s = session([], oid("a"));
+		const { dots, head } = railDots(s, at("9"));
+		expect(dots.map((d) => d.oid)).toContain(oid("9"));
+		expect(head?.oid).toBe(oid("a"));
+		renderGraph(s, { viewing: at("9"), base: { kind: "branch" } });
+		expect(screen.getByTestId("ps-dot-head")).toBeInTheDocument();
+		// The session's count is over its own snapshot: none is shown here.
+		expect(screen.getByTestId("ps-conn-head")).toHaveAccessibleName(
+			`${oid("9").slice(0, 7)} to head`,
+		);
+		expect(screen.queryByTestId("ps-upto")).toBeNull();
+	});
+
+	it("says a newer push exists when the head is a patch set's dot already", () => {
+		const s = session([1, 2], oid("2"));
+		const view = { viewing: at("9"), base: { kind: "branch" } } as const;
+		renderGraph(s, { ...view, older: true });
+		expect(screen.getByTestId("ps-newer")).toHaveTextContent("newer push");
+		expect(screen.queryByTestId("ps-upto")).toBeNull();
+		cleanup();
+		// Not known (another PR's commit, or a push the page hasn't read yet):
+		// neither newer nor up to date is said.
+		renderGraph(s, view);
+		expect(screen.queryByTestId("ps-newer")).toBeNull();
+		expect(screen.queryByTestId("ps-upto")).toBeNull();
+	});
+
+	it("says it on a merged PR too, and nothing on the head itself", () => {
+		renderGraph(session([], null), {
+			viewing: at("9"),
+			base: { kind: "branch" },
+			older: true,
+		});
+		expect(screen.getByTestId("ps-newer")).toBeInTheDocument();
+		cleanup();
+		renderGraph(session([], oid("a")), {
+			viewing: at("a"),
+			base: { kind: "branch" },
+		});
+		expect(screen.queryByTestId("ps-newer")).toBeNull();
+		expect(screen.getByTestId("ps-upto")).toBeInTheDocument();
+	});
 });
 
 describe("railDots", () => {

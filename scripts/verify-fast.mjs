@@ -70,6 +70,13 @@ const E2E_MAP = [
 			"chapters-invariant",
 		],
 	],
+	// Agent code references (CAR-267): the link form, `ref` and the links.
+	[
+		/^src\/(shared\/codeRef(Links)?|server\/agent\/(otherPrs|codeLinks)|web\/agent\/(CodeLink|CodeLinkMount|linkMarks|codeLinks|useCodeLinkRouter)|web\/files\/(CodeGone|CommitNotice|landingGaps)|server\/prCommits|web\/OpeningPage)\.tsx?$|^e2e\/code-refs\.spec\.ts$/,
+		["code-refs", "agent", "chapters", "glossary", "home"],
+	],
+	// The agent's `review` lists the PR's stack (CAR-267).
+	[/^src\/(shared|server)\/stack\.ts$/, ["code-refs", "agent-reads"]],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],
@@ -444,6 +451,10 @@ const E2E_MAP = [
 	// The move on's smooth scroll (CAR-401): the bloom spec checks it; the
 	// move on itself is the files spec's.
 	[/^src\/web\/files\/smoothScroll\.ts$/, ["bloom", "files"]],
+	// Syntax colors: the hidden-characters spec reads them on its lines.
+	[/^src\/web\/files\/highlight\.ts$/, ["invisibles"]],
+	// A landing's and a chapter page's scroll wait for a press (CAR-628).
+	[/^src\/web\/files\/press\.ts$/, ["address", "chapters-links"]],
 	[/^src\/web\/pageActive\.ts$/, ["keepalive"]],
 	[/^src\/server\/access\.ts$|^src\/web\/accessKey\.ts$/, ["cli", "keepalive"]],
 	// The server log's failure line (CAR-271): placements failing.
