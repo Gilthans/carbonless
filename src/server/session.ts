@@ -6140,7 +6140,13 @@ export class Session {
 		const seq = ++this.#metaSeq;
 		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
 		this.#setMeta(seq, meta);
-		if (this.#meta === meta) await this.#noteHead(meta);
+		// Another check's answer, or a Refresh's, may take this one's place, also
+		// while this one fetches: the newest one's head is noted then, so the
+		// answer never has the head GitHub has now beside an older info().head.
+		for (let noted: PrMeta | null = null; noted !== this.#meta; ) {
+			noted = this.#meta;
+			await this.#noteHead(noted);
+		}
 		return this.info();
 	}
 
@@ -6206,6 +6212,8 @@ export class Session {
 				: await this.#headInfo(meta, mergeBase);
 		// A newer check may have answered meanwhile.
 		if (this.#meta === meta) {
+			// Or a Refresh moved the review: counted from where it is now.
+			if (this.#snapshot !== snapshot) return this.#noteHead(meta);
 			this.#head = head;
 			this.#headFor = Session.headKey(meta);
 		}

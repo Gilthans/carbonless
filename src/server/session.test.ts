@@ -643,6 +643,19 @@ describe("Session", () => {
 		});
 	});
 
+	it("checks side by side each answer with the head GitHub has now, never one's commit with another's head", async () => {
+		const s = await Session.open(pr.arg, process.cwd());
+		await s.setStates(s.snapshot().revision, [
+			{ key: firstKey(s), state: "reviewed" },
+		]);
+		const newHead = pr.moveHead({ "later.txt": "later\n" });
+		// Each takes the other's answer in while it fetches the push.
+		const answers = await Promise.all([1, 2, 3].map(() => s.checkHead()));
+		expect(answers.map((a) => [a.currentHead, a.head?.oid])).toEqual(
+			answers.map(() => [newHead, newHead]),
+		);
+	});
+
 	describe("gh calls of an overview read", () => {
 		const callsSince = (from: number) => ghCallKinds(pr.ghLog(), from);
 		const withThread = (over: Partial<Scenario> = {}) =>
