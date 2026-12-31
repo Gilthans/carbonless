@@ -1008,6 +1008,53 @@ describe("a cluster in pieces", () => {
 		await userEvent.setup().click(box as HTMLElement);
 		expect(onToggle).toHaveBeenLastCalledWith(whole);
 	});
+
+	it("Ignore whitespace: a whitespace-only piece's fold counts the lines it holds, not its cluster's (CAR-574)", async () => {
+		ignoreWhitespace.set(true);
+		onTestFinished(() => ignoreWhitespace.set(false));
+		// A ten-line cluster; since PS1 only its line 7 moved a level in.
+		const hunks: FileHunks = {
+			newLineCount: 12,
+			hunks: [
+				{
+					oldStart: 6,
+					oldCount: 3,
+					newStart: 6,
+					newCount: 3,
+					lines: [
+						line("context", 6, 6, "n6"),
+						line("del", 7, undefined, "  n7", "k"),
+						line("add", undefined, 7, "    n7", "k"),
+						line("context", 8, 8, "n8"),
+					],
+				},
+			],
+			pieces: [
+				{
+					hunk: 0,
+					line: 1,
+					key: "k",
+					owns: [[5, 6]],
+					old: [[7, 8]],
+					new: [[7, 8]],
+					whitespaceOnly: true,
+				},
+			],
+		};
+		renderBody({ clusters: [ten()], hunks, from: 1, kinds: kindsOfK });
+		const fold = await screen.findByTestId("ws-cluster");
+		// One `~` row: its removed and its added line.
+		expect(
+			within(fold).getByRole("button", { name: "Whitespace only · 2 lines" }),
+		).toBeInTheDocument();
+		await userEvent
+			.setup()
+			.click(within(fold).getByRole("button", { expanded: false }));
+		const shown = fold
+			.closest("tbody")
+			?.querySelectorAll('tr[data-testid="diff-line"]');
+		expect(shown).toHaveLength(1);
+	});
 });
 
 describe("ProgressBar's to-read slot", () => {

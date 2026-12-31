@@ -147,7 +147,12 @@ import type { GroupSpan } from "./groupSpans";
 import { Labelled } from "./HunkHeading";
 import { hiddenLines } from "./hiddenLines";
 import { languageFor } from "./highlight";
-import { hunkLayout, type LaidRun, piecesByFirstLine } from "./hunkLayout";
+import {
+	foldedLines,
+	hunkLayout,
+	type LaidRun,
+	piecesByFirstLine,
+} from "./hunkLayout";
 import { InconclusiveChip, KindChip } from "./KindChip";
 import { earlierRow, type Landing, landingRow } from "./landing";
 import {
@@ -5928,9 +5933,7 @@ function HunkRows(props: {
 								<WhitespaceCluster
 									key={runKey}
 									state={state}
-									lines={
-										lv ? run.lines.length : (cluster?.lines ?? run.lines.length)
-									}
+									lines={foldedLines(run)}
 									layout={lv?.cluster.id}
 									pinned={pinned}
 									columns={columns}

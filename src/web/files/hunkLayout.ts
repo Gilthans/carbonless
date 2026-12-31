@@ -232,3 +232,12 @@ function cutBefore(
 	out.push({ lines: run.lines.slice(from), rows: run.rows.slice(from) });
 	return out;
 }
+
+/**
+ * How many lines a whitespace-only fold says it holds ("Whitespace only ·
+ * N lines"): its run's own changed lines, each side's (a two-sided `~` row
+ * is two), as the file's counts are. Never its cluster's: the since view's
+ * piece is often a few lines of a larger cluster (CAR-574).
+ */
+export const foldedLines = (run: Pick<LaidRun, "lines">): number =>
+	run.lines.filter((l) => l.kind !== "context").length;

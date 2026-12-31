@@ -15,6 +15,7 @@ import {
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
 import splitLineCarry from "./cases/split-line-carry";
+import wsFoldCount from "./cases/ws-fold-count";
 
 const def = (over: Partial<CaseDef> = {}): CaseDef => ({
 	name: "probe",
@@ -33,6 +34,7 @@ describe("caseProblems", () => {
 	it("passes the checked-in cases", () => {
 		expect(caseProblems(carriedLinesTick)).toEqual([]);
 		expect(caseProblems(splitLineCarry)).toEqual([]);
+		expect(caseProblems(wsFoldCount)).toEqual([]);
 	});
 
 	it("names each problem", () => {
