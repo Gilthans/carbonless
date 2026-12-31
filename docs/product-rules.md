@@ -2081,8 +2081,10 @@ prompt; the reviewer decides.
   edit or path changes a line's state, the coverage or what Files changed
   lists, whatever the agent recommends, and there is no Approve here. The
   size, as Files changed counts it, is always on the page, so "quick" never
-  hides how much there is to read. A Send Back starts a patch set, as the
-  same verdict from Final Verdict does, with the same marks.
+  hides how much there is to read. Send Back and Prepare For Review start
+  the head's patch set, as any verdict does: after a push the marks carry and
+  the counts are the new patch set's, just as the same verdict from Final
+  Verdict leaves them.
   `e2e/triage-invariant.spec.ts` holds all of it.
 - **The agent may** store an analysis of the PR's head, suggest a path, and
   say what became of the asks sent back. **It may not** press a button, edit

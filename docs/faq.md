@@ -611,7 +611,7 @@ review by you:
   requested changes, the comment replaces that. With no asks it posts nothing.
 
 The agent's scores, reasons and evidence are never posted. No triage marks a
-line reviewed: Files changed has the same lines to read whatever you chose.
+line reviewed or hides one.
 
 ## Why didn't my PRs get analyzed?
 

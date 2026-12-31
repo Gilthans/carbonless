@@ -267,7 +267,11 @@ test("Prepare after a push with no asks: Files changed opens on the push's patch
 	await page.goto(reviewPage(url, "overview"));
 	// crb's open may have answered the first check: this one hears of the push.
 	await page.getByRole("button", { name: "Refresh", exact: true }).click();
-	await expect.poll(async () => (await triageOf(url)).head).toBe(head);
+	// On the page, not only the server: a press names the head the page has.
+	await expect(
+		overviewPage(page).getByRole("img", { name: /^2 files / }),
+	).toHaveCount(1);
+	expect((await triageOf(url)).head).toBe(head);
 	expect(await sessionOf(url)).toMatchObject({
 		patchset: 1,
 		snapshotHead: first,

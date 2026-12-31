@@ -41,6 +41,7 @@ import {
 	TITLE,
 } from "./triage-home-ui";
 import {
+	analysisLine,
 	askBox,
 	details,
 	evidenceSide,
@@ -62,8 +63,8 @@ import {
  * The triage Overview (CAR-604), principle 2: whatever the agent stores and
  * whatever the reviewer does on the page, no line's state and no count
  * changes, and every changed line git reports stays a row with a box on
- * Files changed. A Send Back starts a patch set, as any verdict does: it
- * leaves what the same verdict from Final Verdict leaves.
+ * Files changed. Send Back and Prepare start the head's patch set, as any
+ * verdict does: they leave what the same verdict from Final Verdict leaves.
  */
 
 // Its own crb serve: agents join it, and Home's view is in its config.
@@ -302,6 +303,7 @@ test("an analysis, each recommendation, every hand edit, Accept and Dismiss leav
 			asks: [kept, gone].map(({ id }) => ({ id, text: `Now ${n}` })),
 			suggestions: [
 				...texts.map(({ target, field }) => ({ target, field, why })),
+				{ target: gone, field: "text", why },
 				{ target: blast, field: "score", why },
 				...[safety, gone].map((target) => ({
 					target,
@@ -313,8 +315,19 @@ test("an analysis, each recommendation, every hand edit, Accept and Dismiss leav
 		await same(`an analysis that differs from every edit (${n})`);
 	};
 	for (const decision of ["dismissed", "accepted"] as const) {
-		// Dismissed first: a value dismissed isn't offered again, another is.
-		await over(decision === "dismissed" ? 6 : 8);
+		// Dismissed first: a value dismissed isn't offered again, another is
+		// (a score of 2, then of 4), and an item once it was edited since.
+		if (decision === "accepted") {
+			for (const [target, field] of [
+				[safety, "title"],
+				[gone, "text"],
+			] as const) {
+				await edit({ target, restored: true });
+				await edit({ target, field, value: "Mine again" });
+				await edit({ target, removed: true });
+			}
+		}
+		await over(decision === "dismissed" ? 6 : 9);
 		const open = suggested(await triageOf(url));
 		const of = open.map(({ target, field }) => `${target.kind} ${field}`);
 		expect(of).toEqual(
@@ -324,9 +337,9 @@ test("an analysis, each recommendation, every hand edit, Accept and Dismiss leav
 				"value title",
 				"value details",
 				"ask text",
-				...(decision === "dismissed"
-					? ["dimension score", "safety presence", "ask presence"]
-					: []),
+				"dimension score",
+				"safety presence",
+				"ask presence",
 			]),
 		);
 		for (const on of open) {
@@ -419,6 +432,8 @@ test("each path leaves every line as it was and on Files changed, and the size i
 
 	await quickReview(page).click();
 	await toFiles(page);
+	// Recorded behind the page.
+	await expect.poll(async () => (await triageOf(url)).path?.path).toBe("quick");
 	await same("Quick Review");
 
 	await pathButton(page, "Snooze").click();
@@ -462,73 +477,102 @@ const readLines = (view: ReviewView): string[] =>
 		)
 		.sort();
 
-test("a Send Back leaves what Request changes from Final Verdict leaves: on a first look, and after a push past the marks", async ({
-	page,
-	pr,
-	agentCrb,
-	workdir,
-}) => {
-	// Two whole crbs, two verdicts on each.
-	test.setTimeout(120_000);
-	const p = await pr({ ...CHANGE, overview: { author: { login: "maya-k" } } });
-	const one = await agentCrb({ configured: false });
-	// Another clone and state: the same reviewer, who never saw the Overview.
-	const cache = { XDG_CACHE_HOME: `${workdir}/cache-2` };
-	const other = await agentCrb({
-		configured: false,
-		state: "state-2",
-		env: cache,
-	});
-	await storeAnalysis(p, one.url, crbEnv(workdir), { asks: [ask(1)] });
-	const both = [one.url, other.url];
-	/** The same verdict on each: patch set `n` started by it. */
-	const verdicts = async (n: number) => {
+for (const { press, verdict, says } of [
+	{
+		press: "Send Back",
+		verdict: "Request changes",
+		says: "You requested changes",
+	},
+	{ press: "Prepare For Review", verdict: "Comment", says: "You commented" },
+]) {
+	test(`${press} leaves what ${verdict} from Final Verdict leaves: on a first look, and after a push past the marks`, async ({
+		page,
+		pr,
+		agentCrb,
+		workdir,
+	}) => {
+		// Two whole crbs, two verdicts on each.
+		test.setTimeout(120_000);
+		await installClock(page);
+		const p = await pr({
+			...CHANGE,
+			overview: { author: { login: "maya-k" } },
+		});
+		const one = await agentCrb({ configured: false });
+		// Another clone and state: the same reviewer, who never saw the Overview.
+		const cache = { XDG_CACHE_HOME: `${workdir}/cache-2` };
+		const other = await agentCrb({
+			configured: false,
+			state: "state-2",
+			env: cache,
+		});
+		await storeAnalysis(p, one.url, crbEnv(workdir), { asks: [ask(1)] });
 		await page.goto(reviewPage(one.url, "overview"));
-		await page.getByRole("button", { name: "Refresh", exact: true }).click();
-		await expect
-			.poll(async () => (await triageOf(one.url)).head)
-			.toBe(p.head());
-		await pathButton(page, "Send Back 1 ask").click();
-		await toHome(page);
-		await page.goto(reviewPage(other.url, "verdict", `?head=${p.head()}`));
-		const card = page.getByTestId("verdict-card-tab");
-		await card.getByRole("checkbox", { name: "Include a message" }).check();
-		await card.getByRole("textbox", { name: "Message" }).fill("Please test it");
-		await card
-			.getByRole("button", { name: "Request changes", exact: true })
-			.click();
-		await expect(card.getByTestId("your-verdict")).toContainText(
-			"You requested changes",
-		);
-		await expect
-			.poll(async () => (await sessionOf(other.url)).patchset)
-			.toBe(n);
-		return Promise.all(both.map(reviewOf));
-	};
+		// Prepare is for a connected agent.
+		await join(page, one.url);
+		const both = [one.url, other.url];
+		const refresh = () =>
+			page.getByRole("button", { name: "Refresh", exact: true }).click();
+		/**
+		 * The same verdict on each, patch set `n` started by it. After a push
+		 * each page is waited for until it shows the new head: a press names
+		 * the head its page has, whatever the server knows by then. The other
+		 * crb first: both post to one GitHub, and a verdict on a head it has
+		 * no patch set of would leave its card nothing to compare with.
+		 */
+		const verdicts = async (n: number) => {
+			await page.goto(reviewPage(other.url, "verdict", `?head=${p.head()}`));
+			const card = page.getByTestId("verdict-card-tab");
+			if (n > 1) {
+				await refresh();
+				// With a verdict before it, the card names the commit it goes on.
+				await expect(card.getByTestId("verdict-approve")).toHaveAccessibleName(
+					new RegExp(`^Approve .*${p.head().slice(0, 7)}$`),
+				);
+			}
+			await card.getByRole("checkbox", { name: "Include a message" }).check();
+			await card.getByRole("textbox", { name: "Message" }).fill("Please test");
+			await card.getByRole("button", { name: verdict, exact: true }).click();
+			await expect(card.getByTestId("your-verdict")).toContainText(says);
+			await expect
+				.poll(async () => (await sessionOf(other.url)).patchset)
+				.toBe(n);
 
-	const [first, theirs] = await verdicts(1);
-	expect(first).toEqual(theirs);
-	expect(first).toMatchObject({
-		patchset: 1,
-		progress: { lines: { total: 11, reviewed: 0, crossedOff: 0 } },
-	});
+			await page.goto(reviewPage(one.url, "overview"));
+			if (n > 1) {
+				await refresh();
+				await expect(analysisLine(page).getByText("Older push")).toBeVisible();
+			}
+			await pathButton(page, `${press} 1 ask`).click();
+			await (press === "Send Back" ? toHome : toFiles)(page);
+			expect((await sessionOf(one.url)).patchset).toBe(n);
+			return Promise.all(both.map(reviewOf));
+		};
 
-	const [was] = await Promise.all(both.map(marked));
-	// Read lines kept, one reworked, others added; an unread one too.
-	push(p, {
-		[B]: text(...lines("beta", [5, 12])),
-		[C]: text("gamma 1, reworded", "gamma 2", "gamma 3"),
+		const [first, theirs] = await verdicts(1);
+		expect(first).toEqual(theirs);
+		expect(first).toMatchObject({
+			patchset: 1,
+			progress: { lines: { total: 11, reviewed: 0, crossedOff: 0 } },
+		});
+
+		const [was] = await Promise.all(both.map(marked));
+		// Read lines kept, one reworked, others added; an unread one too.
+		push(p, {
+			[B]: text(...lines("beta", [5, 12])),
+			[C]: text("gamma 1, reworded", "gamma 2", "gamma 3"),
+		});
+		const [second, theirSecond] = await verdicts(2);
+		expect(second).toEqual(theirSecond);
+		expect(second).toMatchObject({ patchset: 2 });
+		const read = readLines(second as ReviewView);
+		expect(read.length).toBeGreaterThan(0);
+		expect(readLines(was as ReviewView)).toEqual(expect.arrayContaining(read));
+		expect(read.join()).not.toContain("reworded");
+		await page.goto(reviewPage(one.url, "files", "?from=branch"));
+		await everyLineShown(page, p, `after ${press} past a push`);
 	});
-	const [second, theirSecond] = await verdicts(2);
-	expect(second).toEqual(theirSecond);
-	expect(second).toMatchObject({ patchset: 2 });
-	const read = readLines(second as ReviewView);
-	expect(read.length).toBeGreaterThan(0);
-	expect(readLines(was as ReviewView)).toEqual(expect.arrayContaining(read));
-	expect(read.join()).not.toContain("reworded");
-	await page.goto(reviewPage(one.url, "files", "?from=branch"));
-	await everyLineShown(page, p, "after a Send Back past a push");
-});
+}
 
 test("Home's Analyze leaves every line as it was, of a review begun and of one never opened", async ({
 	page,
@@ -837,7 +881,7 @@ for (const [kind, fill] of Object.entries(FILL)) {
 				name: /suggests, for .*headline/,
 			}),
 		).toContainText(fill(L.headline));
-		for (const width of isMobile ? [360, 412] : [1280, 1000, 700]) {
+		for (const width of isMobile ? [412, 360] : [1280, 1000, 700]) {
 			await page.setViewportSize({ width, height: 900 });
 			await expectNoPageOverflow(page);
 			expect(await unreadable(page), `at ${width}`).toEqual([]);
