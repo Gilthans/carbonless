@@ -410,8 +410,12 @@ describe("Ask the author", () => {
 		const reads = [heldJson(), heldJson()];
 		let asked = 0;
 		const text = "Test [the handler](src/a.ts:10) and [it](gone.ts:2)";
+		const root = "Keep <Makefile:3>";
 		serve(
-			[shownAsk(1, { text: byAgent(text) })],
+			[
+				shownAsk(1, { text: byAgent(text) }),
+				shownAsk(2, { text: byAgent(root) }),
+			],
 			{},
 			{
 				"/api/triage/files": () => reads[asked++]?.response as Answer,
@@ -434,7 +438,7 @@ describe("Ask the author", () => {
 			within(preview).getByRole("button", { name: "Retry" }),
 		);
 		expect(preview).toHaveAttribute("aria-busy", "true");
-		reads[1]?.release({ head: HEAD, files: ["src/a.ts"] });
+		reads[1]?.release({ head: HEAD, files: ["src/a.ts", "Makefile"] });
 		const link = await within(preview).findByRole("link", {
 			name: "the handler",
 		});
@@ -444,7 +448,38 @@ describe("Ask the author", () => {
 			`https://github.com/${owner}/${repo}/blob/${HEAD}/src/a.ts#L10`,
 		);
 		expect(preview).toHaveTextContent("it (gone.ts:2)");
-		expect(within(preview).getAllByRole("link")).toHaveLength(1);
+		expect(
+			within(preview).getByRole("link", { name: "Makefile:3" }),
+		).toHaveAttribute(
+			"href",
+			`https://github.com/${owner}/${repo}/blob/${HEAD}/Makefile#L3`,
+		);
+		expect(within(preview).getAllByRole("link")).toHaveLength(2);
+	});
+
+	it("Preview asks for the PR's files for a link to a root file in angle brackets alone, never for a bare path:line", async () => {
+		for (const [text, asks] of [
+			["Keep <Makefile:3>", 1],
+			["Keep src/a.ts:10 as it is", 0],
+		] as const) {
+			let asked = 0;
+			const files = () => {
+				asked++;
+				return Response.json({ head: HEAD, files: ["Makefile"] });
+			};
+			serve(
+				[shownAsk(1, { text: byAgent(text) })],
+				{},
+				{ "/api/triage/files": files },
+			);
+			await waitFor(() => expect(box()).toBeInTheDocument());
+			await userEvent.click(button("Preview"));
+			const preview = screen.getByTestId("asks-preview");
+			await waitFor(() => expect(preview).toHaveTextContent("Keep"));
+			expect(within(preview).queryAllByRole("link")).toHaveLength(asks);
+			expect(asked).toBe(asks);
+			cleanup();
+		}
 	});
 
 	it("an ask open as Preview is pressed is saved, and shows there as typed", async () => {

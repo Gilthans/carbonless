@@ -74,6 +74,21 @@ describe("asksBody", () => {
 		const says = (text: string) => linksToFiles([{ text: "a" }, { text }]);
 		expect(says("Test [it](src/a.ts:10)")).toBe(true);
 		expect(says("Test [it](<src/(a) b.ts:10>)")).toBe(true);
+		// Each of these posts another text once the PR has the file.
+		const all = { ...AT, files: new Set(["a.ts", "Makefile", "README.md"]) };
+		for (const text of [
+			"Test <a.ts:10>",
+			"<Makefile:3>",
+			"<README.md:5-6>",
+			"[it](a.ts:1 'title')",
+			"[it](a.ts\\:1)",
+			"[it](\n a.ts:1)",
+			"[it][a]\n\n[a]: a.ts:1",
+		]) {
+			const asks = [{ text }];
+			expect(asksBody(asks, all), text).not.toBe(asksBody(asks, null));
+			expect(linksToFiles(asks), text).toBe(true);
+		}
 		expect(says("Test src/a.ts:10, [it](https://example.com/a)")).toBe(false);
 	});
 

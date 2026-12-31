@@ -25,10 +25,12 @@ export const asksBody = (
 
 /**
  * Whether what asksBody makes of the asks depends on the PR's files: one may
- * hold a link to `path:line`.
+ * hold a link to `path:line`, in any of Markdown's forms (`[it](a.ts:1)`,
+ * `<a.ts:1>`, a definition's `[it]: a.ts:1`). Bare, it is no link. Too often
+ * yes only costs a read; a no that is wrong would show another text than posts.
  */
 export const linksToFiles = (asks: readonly { text: string }[]): boolean =>
-	asks.some(({ text }) => /\]\(.*:\d/.test(text));
+	asks.some(({ text }) => /(?:\]\(|\]:|<).*:\d/s.test(text));
 
 /**
  * An ask as every comment is posted (escapeTags), and beyond that with
