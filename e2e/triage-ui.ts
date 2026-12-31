@@ -4,7 +4,7 @@ import { newEvent } from "../src/server/review/events";
 import { RefStore } from "../src/server/review/refStore";
 import { TriageStore } from "../src/server/triage/store";
 import type { Analysis, TriageView } from "../src/shared/triage";
-import type { SessionInfo } from "../src/shared/types";
+import type { ReviewView, SessionInfo } from "../src/shared/types";
 import { analysis } from "../test/triage";
 import type { Pr } from "./fixtures";
 
@@ -49,6 +49,24 @@ export async function sessionOf(url: string): Promise<SessionInfo> {
 	const u = new URL(url);
 	const res = await fetch(`${u.origin}/api${u.pathname}/session${u.search}`);
 	return (await res.json()) as SessionInfo;
+}
+
+/** Marks the review's first cluster as the page does: patch set 1 starts. */
+export async function startPatchset(url: string): Promise<void> {
+	const u = new URL(url);
+	const api = (path: string) =>
+		`${u.origin}/api${u.pathname}${path}${u.search}`;
+	const view = (await (await fetch(api("/review"))).json()) as ReviewView;
+	const key = view.files[0]?.clusters[0]?.key;
+	const marked = await fetch(api("/review/states"), {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			revision: view.revision,
+			changes: [{ key, state: "reviewed" }],
+		}),
+	});
+	expect(marked.status).toBe(200);
 }
 
 /** Pushes onto the PR, what was posted on it kept. The new head. */
@@ -134,3 +152,19 @@ export const evidenceItem = (
 	side: "Valuable" | "Safe",
 	title: string,
 ) => evidenceSide(page, side).getByRole("listitem", { name: title });
+
+/** Attaches a file as a review artifact the way the upload dialog does. */
+export async function attach(url: string, path: string, content: Uint8Array) {
+	const u = new URL(url);
+	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
+	const key = u.searchParams.get("key");
+	const form = new FormData();
+	form.set("side", "head");
+	form.set("path", path);
+	form.set("file", new Blob([content as BlobPart]), path.split("/").at(-1));
+	const res = await fetch(
+		`${u.origin}/api/r/${id}/artifacts${key ? `?${new URLSearchParams({ key })}` : ""}`,
+		{ method: "POST", body: form },
+	);
+	if (!res.ok) throw new Error(`attach answered ${res.status}`);
+}

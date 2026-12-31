@@ -151,8 +151,9 @@ function AskRow(props: {
 }
 
 /** The push the reports' sources are of: the analysis's. */
-const atOf = ({ head, older, patchset }: ShownAnalysis): SourceAt => ({
+const atOf = ({ head, base, older, patchset }: ShownAnalysis): SourceAt => ({
 	head,
+	base,
 	older,
 	patchset,
 	kept: false,

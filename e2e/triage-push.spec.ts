@@ -10,14 +10,17 @@ import { ask, dimension, itemId } from "../test/triage";
 import { chip, reviewDrawer, spawnAgent, test } from "./agent-ui";
 import { expectNoPageOverflow } from "./files-ui";
 import { expect, installClock, type Pr, reviewPage } from "./fixtures";
+import { png } from "./images";
 import { crbEnv } from "./pr-setup";
 import {
 	analysisLine,
+	attach,
 	evidenceItem,
 	overviewPage,
 	pathButton,
 	push,
 	sessionOf,
+	sinceSentBack,
 	storeAnalysis,
 	summary,
 	triageOf,
@@ -234,6 +237,81 @@ test("sent back, pushed with the page open, analyzed again and sent back again: 
 		snapshotHead: head,
 		headMoved: false,
 	});
+});
+
+test("after a push that left them alone, the evidence's file and artifact open in the full diff, not in what changed since it was sent back", async ({
+	page,
+	pr,
+	agentCrb,
+	workdir,
+	isMobile,
+}) => {
+	await page.setViewportSize(
+		isMobile ? { width: 360, height: 780 } : { width: 1280, height: 900 },
+	);
+	const p = await pr({
+		...PR,
+		files: [
+			{
+				message: "Retry deliveries",
+				files: {
+					[DELIVERY]: "export const tries = 6;\nexport const wait = 2;\n",
+				},
+			},
+		],
+	});
+	const { url } = await agentCrb({ configured: false });
+	const env = crbEnv(workdir);
+	const CHART = "perf/rate.png";
+	await attach(url, CHART, png(40, 20, [200, 60, 80, 255]));
+	await storeAnalysis(p, url, env, FIRST);
+	const overview = reviewPage(url, "overview");
+	await page.goto(overview);
+	await sendBack(page);
+	const head = push(p, { [TESTED]: "export const last = 6;\n" });
+	const file = { file: DELIVERY, range: [1, 2] as [number, number] };
+	await storeAnalysis(p, url, env, {
+		...FIRST,
+		head,
+		safety: [
+			{ id: itemId(11), title: "Two constants", details: "", sources: [file] },
+			{
+				id: itemId(12),
+				title: "Measured",
+				details: "",
+				sources: [{ artifact: CHART, side: "head" }],
+			},
+		],
+		previousAsks: [
+			{ ask: itemId(1), status: "open", why: "No test", sources: [file] },
+		],
+	});
+	const inFull = () =>
+		expect(new URL(page.url()).searchParams.get("from")).toBe("branch");
+	const chips = [
+		evidenceItem(page, "Safe", "Two constants").getByRole("link"),
+		sinceSentBack(page).getByRole("listitem").getByRole("link"),
+	];
+	for (const link of chips) {
+		await page.goto(overview);
+		await page.getByRole("button", { name: "Refresh", exact: true }).click();
+		await link.click();
+		for (const n of [1, 2]) {
+			const line = page.locator(
+				`[data-path="${DELIVERY}"] tr[data-new-no="${n}"]`,
+			);
+			await expect(line).toBeInViewport();
+			// Since the first patch set it is no change at all.
+			await expect(line).toHaveAttribute("data-kind", "add");
+		}
+		inFull();
+	}
+	await page.goto(overview);
+	await evidenceItem(page, "Safe", "Measured").getByRole("link").click();
+	await expect(
+		page.locator(`[data-path="Review Artifacts/${CHART}"]`).first(),
+	).toBeInViewport();
+	inFull();
 });
 
 test("Prepare after a push with no asks: Files changed opens on the push's patch set, and the agent is asked for it", async ({

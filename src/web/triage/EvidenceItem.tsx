@@ -44,7 +44,7 @@ export function EvidenceItem(props: {
 	side: "value" | "safety";
 	/** The analysis's push, as the chips need it. */
 	head: string;
-	at: Pick<SourceAt, "older" | "patchset">;
+	at: Pick<SourceAt, "base" | "older" | "patchset">;
 	facts: SourceFacts;
 	triage: Triage | null;
 	expanded: boolean;

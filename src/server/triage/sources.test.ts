@@ -235,9 +235,9 @@ describe("a link", () => {
 	});
 
 	it("a made-up one is refused, one that only starts a real one too", async () => {
-		expect(await check({ link: url }, say("No links here"))).toMatch(
-			/"https:\/\/ci\.example\.com\/run\/7".*description/,
-		);
+		const refused = await check({ link: url }, say("No links here"));
+		expect(refused).toContain(JSON.stringify(url));
+		expect(refused).toMatch(/description/);
 		expect(await check({ link: url }, say(`${url}8`))).toMatch(/description/);
 		expect(await check({ link: "https://ci.example.co" }, say(url))).toMatch(
 			/description/,

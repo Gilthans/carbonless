@@ -14,6 +14,7 @@ import { expect, expectLoadingThen, type Pr, reviewPage } from "./fixtures";
 import { png } from "./images";
 import { holdApi } from "./layout-shift";
 import {
+	attach,
 	evidenceItem,
 	evidenceSide,
 	overviewPage,
@@ -135,22 +136,6 @@ const ANALYSIS: Partial<Analysis> = {
 	value: VALUABLE,
 	safety: SAFE,
 };
-
-/** Attaches the chart as a review artifact the way the upload dialog does. */
-async function attach(url: string, path: string, content: Uint8Array) {
-	const u = new URL(url);
-	const id = /^\/r\/([^/]+)/.exec(u.pathname)?.[1];
-	const key = u.searchParams.get("key");
-	const form = new FormData();
-	form.set("side", "head");
-	form.set("path", path);
-	form.set("file", new Blob([content as BlobPart]), path.split("/").at(-1));
-	const res = await fetch(
-		`${u.origin}/api/r/${id}/artifacts${key ? `?${new URLSearchParams({ key })}` : ""}`,
-		{ method: "POST", body: form },
-	);
-	if (!res.ok) throw new Error(`attach answered ${res.status}`);
-}
 
 /** Any https image the page loads: a 1×1 PNG, so the tests stay offline. */
 async function stubImages(page: Page): Promise<string[]> {
@@ -325,16 +310,15 @@ test.describe("the evidence of an analysis", () => {
 			quote.getByText("Fixes the lost order events <b>support</b> reported"),
 		).toBeVisible();
 		await expect(quote.locator("b")).toHaveCount(0);
-		const link = quote.getByRole("link", { name: /example\.com\/dash\.png/ });
+		const link = quote.locator('a[data-source="link"]');
+		await expect(link).toHaveText("example.com/dash.png");
 		await expect(link).toHaveAttribute("href", "https://example.com/dash.png");
 		await expect(link).toHaveAttribute("target", "_blank");
 		// The thumbnail is GitHub's own address for the image, never the PR's.
 		const thumb = quote.getByRole("img", { name: /dash\.png/ });
 		await expect(thumb).toBeVisible();
 		await expect(thumb).toHaveAttribute("src", CAMO);
-		expect(asked.filter((u) => u.startsWith("https://example.com"))).toEqual(
-			[],
-		);
+		expect(asked.map((u) => new URL(u).host)).not.toContain("example.com");
 		const checks = evidenceItem(
 			page,
 			"Safe",

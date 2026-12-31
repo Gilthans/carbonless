@@ -101,7 +101,11 @@ export function EvidenceColumns(props: {
 							items={items}
 							back={back}
 							head={analysis.head}
-							at={{ older: analysis.older, patchset: analysis.patchset }}
+							at={{
+								base: analysis.base,
+								older: analysis.older,
+								patchset: analysis.patchset,
+							}}
 							facts={facts}
 							triage={triage}
 							expanded={expanded}
@@ -126,7 +130,7 @@ function Column(props: {
 	items: readonly ShownEvidence[];
 	back: readonly ShownEvidence[];
 	head: string;
-	at: { older: boolean; patchset: number | null };
+	at: { base: string; older: boolean; patchset: number | null };
 	facts: SourceFacts;
 	triage: Triage | null;
 	expanded: ReadonlySet<string>;

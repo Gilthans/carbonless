@@ -12,7 +12,15 @@ import {
 const H1 = "1".repeat(40);
 const H2 = "2".repeat(40);
 const H3 = "3".repeat(40);
-const NOW: SourceAt = { head: H3, older: false, patchset: null, kept: false };
+const B1 = "a".repeat(40);
+const B2 = "b".repeat(40);
+const NOW: SourceAt = {
+	head: H3,
+	base: B1,
+	older: false,
+	patchset: null,
+	kept: false,
+};
 const ready = <T>(value: T): Fact<T> => ({ state: "ready", value });
 const PENDING: Fact<never> = { state: "pending" };
 
@@ -81,6 +89,8 @@ describe("sourceTarget: a file of the diff", () => {
 				side: "RIGHT",
 				end: 58,
 				ps: 3,
+				// The diff the agent read, not what changed since patch set 2.
+				from: "branch",
 			},
 			older: false,
 		});
@@ -113,25 +123,53 @@ describe("sourceTarget: a file of the diff", () => {
 				} as never),
 			},
 		);
-		expect((t as { search: { head?: string } }).search.head).toBe(H3);
+		expect((t as { search: object }).search).toEqual({
+			path: "src/metrics.ts",
+			head: H3,
+			from: "branch",
+		});
+	});
+
+	it("of two patch sets of one head (a retarget), the one on the analysis's merge base; on neither, the newest", () => {
+		const f = facts();
+		if (f.diff.state === "ready") {
+			f.diff.value.patchsets = [
+				{ number: 1, head: H3, mergeBase: B1 },
+				{ number: 2, head: H3, mergeBase: B2 },
+			];
+		}
+		const ps = (base: string, over: Partial<SourceAt> = {}) => {
+			const t = of({ file: "src/metrics.ts" }, { ...NOW, base, ...over }, f);
+			return (t as { search: { ps?: number } }).search.ps;
+		};
+		expect(ps(B1)).toBe(1);
+		expect(ps(B2)).toBe(2);
+		expect(ps(B1, { older: true, patchset: 1 })).toBe(1);
+		expect(ps("c".repeat(40))).toBe(2);
 	});
 
 	it("of an earlier push that is a patch set: at that patch set, not the one last viewed", () => {
 		const t = of(
 			{ file: "src/metrics.ts", range: [1, 2] },
-			{ head: H2, older: true, patchset: 2, kept: false },
+			{ ...NOW, head: H2, older: true, patchset: 2 },
 		);
-		expect(t).toMatchObject({ search: { ps: 2 }, older: false });
+		expect(t).toMatchObject({
+			search: { ps: 2, from: "branch" },
+			older: false,
+		});
 	});
 
 	it("of an earlier push that is none, or kept from one: the current head, marked", () => {
 		for (const at of [
-			{ head: H1, older: true, patchset: null, kept: false },
-			{ head: H3, older: false, patchset: null, kept: true },
-			{ head: H2, older: true, patchset: 2, kept: true },
+			{ ...NOW, head: H1, older: true },
+			{ ...NOW, kept: true },
+			{ ...NOW, head: H2, older: true, patchset: 2, kept: true },
 		]) {
 			const t = of({ file: "src/metrics.ts" }, at);
-			expect(t).toMatchObject({ older: true, search: { ps: 3 } });
+			expect(t).toMatchObject({
+				older: true,
+				search: { ps: 3, from: "branch" },
+			});
 		}
 	});
 });
@@ -169,7 +207,7 @@ describe("sourceTarget: a head past the patch set Files changed shows", () => {
 	});
 
 	it("the patch set's own analysis, older now, opens at the patch set, by its files", () => {
-		const at: SourceAt = { head: H2, older: true, patchset: 2, kept: false };
+		const at: SourceAt = { ...NOW, head: H2, older: true, patchset: 2 };
 		expect(of({ file: "src/metrics.ts" }, at, past)).toMatchObject({
 			search: { path: "src/metrics.ts", ps: 2 },
 			older: false,
@@ -177,12 +215,7 @@ describe("sourceTarget: a head past the patch set Files changed shows", () => {
 	});
 
 	it("one of an earlier push that is no patch set opens at that head, marked", () => {
-		const at: SourceAt = {
-			head: "4".repeat(40),
-			older: true,
-			patchset: null,
-			kept: false,
-		};
+		const at: SourceAt = { ...NOW, head: "4".repeat(40), older: true };
 		expect(of({ file: "src/later.ts" }, at, past)).toMatchObject({
 			search: { path: "src/later.ts", head: H3 },
 			older: true,
@@ -206,13 +239,7 @@ describe("sourceTarget: once the PR is over, the review on patch set 1", () => {
 			}),
 		});
 	const lines: Source = { file: "a.ts", range: [120, 130] };
-	const at = (over: Partial<SourceAt> = {}): SourceAt => ({
-		head: H3,
-		older: false,
-		patchset: null,
-		kept: false,
-		...over,
-	});
+	const at = (over: Partial<SourceAt> = {}): SourceAt => ({ ...NOW, ...over });
 
 	it("opens at the analysis's own head, and says which", () => {
 		for (const older of [false, true]) {
@@ -322,7 +349,8 @@ describe("sourceTarget: an artifact", () => {
 			kind: "artifact",
 			state: "ready",
 			label: "failure-rate.png",
-			search: { path: "perf/failure-rate.png", artifact: true },
+			// One the push didn't change is only in the full diff.
+			search: { path: "perf/failure-rate.png", artifact: true, from: "branch" },
 			thumb: { state: "ready" },
 		});
 		expect((t as { thumb: { src?: string } }).thumb.src).toMatch(

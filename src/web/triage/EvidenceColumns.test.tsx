@@ -241,6 +241,7 @@ describe("sources as chips", () => {
 		const params = new URL(href, "http://x").searchParams;
 		expect(params.get("path")).toBe("src/a b/x?y#z&q.test.ts");
 		expect(params.get("ps")).toBe("3");
+		expect(params.get("from")).toBe("branch");
 		await userEvent.click(chip);
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe("/r/RV1/files"),
@@ -250,6 +251,7 @@ describe("sources as chips", () => {
 			line: "12",
 			end: "58",
 			ps: "3",
+			from: "branch",
 		});
 	});
 
@@ -432,7 +434,7 @@ describe("sources as chips", () => {
 				}),
 			]),
 		);
-		const ok = await screen.findByRole("link", { name: /example\.com/ });
+		const ok = await screen.findByRole("link", { name: "example.com/doc" });
 		expect(ok).toHaveAttribute("href", "https://example.com/doc");
 		expect(ok).toHaveAttribute("target", "_blank");
 		const box = item("Linked");

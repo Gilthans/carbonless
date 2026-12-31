@@ -7,7 +7,7 @@ import {
 	sourceKey,
 	type TriageView,
 } from "../../shared/triage";
-import { codeLinkSearch } from "../agent/codeLinks";
+import { codeLinkSearch, patchsetAt } from "../agent/codeLinks";
 import { blobUrl } from "../api";
 import type { FilesSearch } from "../files/landing";
 import { safeHref } from "../ui";
@@ -32,7 +32,7 @@ export interface SourceFacts {
 		/** The files of the diff Files changed shows: a patch set's, where the PR moved past it. */
 		shownPaths: ReadonlySet<string>;
 		shownHead: string;
-		patchsets: readonly { number: number; head: string }[];
+		patchsets: readonly { number: number; head: string; mergeBase?: string }[];
 	}>;
 	/** The PR's page on GitHub. */
 	prUrl: Fact<string>;
@@ -51,6 +51,8 @@ export interface SourceFacts {
 export interface SourceAt {
 	/** The analysis's head. */
 	head: string;
+	/** Its merge base: of two patch sets with that head (a retarget), says which. */
+	base: string;
 	/** The analysis is of a push that is not the triage's head now. */
 	older: boolean;
 	/** The patch set of the analysis's head; null when it is none. */
@@ -112,6 +114,12 @@ export const uniqueSources = (sources: readonly Source[]): Source[] => [
 ];
 
 const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/**
+ * What a source opens in Files changed is the diff the agent read: the full
+ * one. The page's own default, once there is an earlier patch set, is what
+ * changed since it, where the lines may be no change, or not there.
+ */
+const FULL_DIFF = { from: "branch" } as const;
 const EARLIER = "of an earlier push, shown as it is now";
 const OID = /^[0-9a-f]{40}$/;
 
@@ -215,24 +223,20 @@ export function sourceTarget(
 		const opens = atPatchset ? at.head : currentHead;
 		/** It opens where the agent read it. */
 		const own = !at.kept && opens === at.head;
-		const ps = patchsets.find((p) => p.head === opens);
+		// On none's merge base: the newest, as the server says it.
+		const ps = patchsetAt([...patchsets].reverse(), opens, at.base);
 		const place = ps ? `patch set ${ps.number}` : opens.slice(0, 7);
-		const search = paths.has(file)
-			? codeLinkSearch(
-					{
-						path: file,
-						...(range ? { start: range[0], end: range[1] } : {}),
-					},
-					opens,
-					paths,
-					patchsets,
-				)
-			: null;
-		if (search) {
+		const lined = codeLinkSearch(
+			{ path: file, ...(range ? { start: range[0], end: range[1] } : {}) },
+			opens,
+			paths,
+			ps ? [ps] : [],
+		);
+		if (lined) {
 			return {
 				...common,
 				state: "ready",
-				search,
+				search: { ...lined, ...FULL_DIFF },
 				tip: !own
 					? `${where}, of an earlier push, shown at ${place}`
 					: at.older || opens !== shownHead
@@ -344,7 +348,7 @@ export function sourceTarget(
 			...common,
 			state: "ready",
 			tip,
-			search: { path: artifact, artifact: true },
+			search: { path: artifact, artifact: true, ...FULL_DIFF },
 			thumb: slot
 				? bytes
 					? {
