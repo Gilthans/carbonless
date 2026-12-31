@@ -60,7 +60,9 @@ export interface RunGitOptions {
 	/**
 	 * On a timeout or an abort, settle only once git has exited: for a
 	 * holder of the repo lock, which must not hand it over while its git
-	 * still runs.
+	 * still runs. With a `signal`, what git started (a hook) is killed too,
+	 * as a timed git's is (CAR-625): waited for as well on Windows, where it
+	 * holds the folder; elsewhere only git itself is waited for.
 	 */
 	waitForExit?: boolean;
 	/**
@@ -225,6 +227,24 @@ export function gitChildren(): string[] {
 			`(queued) git ${args.join(" ")}`.slice(0, 160),
 		),
 	];
+}
+
+/**
+ * Kills every git still running and waits until each has exited (tests: a
+ * git one test left behind never reaches the next).
+ */
+export async function killRunningGits(): Promise<void> {
+	await Promise.all(
+		[...running.keys()].map(async (child) => {
+			const closed = new Promise<void>((r) => child.once("close", () => r()));
+			if (detached.has(child)) void killGroup(child);
+			else child.kill("SIGKILL");
+			// Its pipes may be held by what it started.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			await closed;
+		}),
+	);
 }
 
 /**
@@ -600,9 +620,12 @@ function startGit(
 		return;
 	}
 	const name = `git ${gitCommand(args)}`;
-	// A timed or stall-watched git: its own process group, its tree killed.
+	// A timed or stall-watched git, or one whose stop is waited for: its own
+	// process group, its tree killed.
 	const watched =
-		(opts.timeoutMs !== undefined || opts.stallMs !== undefined) &&
+		(opts.timeoutMs !== undefined ||
+			opts.stallMs !== undefined ||
+			(opts.waitForExit === true && opts.signal !== undefined)) &&
 		!opts.attached;
 	let endStep = () => {};
 	let span: ReturnType<typeof traced.start> | null = null;

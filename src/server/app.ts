@@ -182,7 +182,7 @@ import {
 	UnknownReadError,
 } from "./session.js";
 import { listenedAt } from "./startup.js";
-import { defaultLimits, registerTestHooks } from "./testHooks.js";
+import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
@@ -562,6 +562,9 @@ export async function buildApp(
 	traceRequests(app, traced);
 	trackActivity(app);
 	if (options.updater) watchIdle(app, options.updater.idle);
+	// The test hooks' only: a shared test server refuses requests between tests.
+	const door = options.testHooks ? new TestDoor() : null;
+	door?.guard(app);
 	// Lowered only by a test (/api/_test/limits).
 	const limits = defaultLimits();
 	/**
@@ -2287,10 +2290,11 @@ export async function buildApp(
 		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
 		await registerAttentionRoutes(app, options.home);
 	}
-	if (options.testHooks) {
+	if (options.testHooks && door) {
 		await registerTestHooks(app, {
 			token: options.testHooks,
 			registry,
+			door,
 			home: options.home,
 			limits,
 		});

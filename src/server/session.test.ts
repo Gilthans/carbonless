@@ -25,7 +25,7 @@ import { ghCallKinds, ghCallsOf } from "../../test/gh-log";
 import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { quietFor } from "../../test/sleep";
-import { countSpawns } from "../../test/spawn-count";
+import { spawnsOf } from "../../test/spawn-count";
 import { orderedRows } from "../shared/displayOrder";
 import { MAX_MOVES_PER_THREAD } from "../shared/rereview/moves";
 import type { Snapshot } from "../shared/types";
@@ -160,13 +160,10 @@ describe("Session", () => {
 		const s = await Session.open(pr.arg, process.cwd());
 		// Warm: the clone's cat-file and the progress fold are up.
 		expect((await s.review()).chapters).toEqual({ rev: "", split: false });
-		const spawns = countSpawns();
-		try {
-			expect((await s.review()).chapters).toEqual({ rev: "", split: false });
-		} finally {
-			spawns.stop();
-		}
-		expect(spawns.calls).toEqual([]);
+		// Its own: the open's headings run may still be starting its git.
+		const { answer, calls } = await spawnsOf(() => s.review());
+		expect(answer.chapters).toEqual({ rev: "", split: false });
+		expect(calls).toEqual([]);
 	});
 
 	it("gives the viewer's GitHub avatar beside their login (CAR-529)", async () => {

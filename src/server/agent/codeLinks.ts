@@ -21,10 +21,7 @@ import type { OtherPrs } from "./otherPrs.js";
 
 /** Its lines, or why a file has none to link to. */
 export type FileLinesRead =
-	| { lines: string[] }
-	| "missing"
-	| "binary"
-	| { tooLarge: number };
+	{ lines: string[] } | "missing" | "binary" | { tooLarge: number };
 
 export interface LinkReads {
 	/** The PR under review, and its clone. */

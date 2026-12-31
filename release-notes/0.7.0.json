@@ -1,0 +1,773 @@
+{
+	"version": "0.7.0",
+	"date": "2026-12-30",
+	"notes": [
+		{
+			"id": "CAR-382",
+			"kind": "new",
+			"prs": [359],
+			"text": "Glossary entries list where their term is used in the review."
+		},
+		{
+			"id": "CAR-377",
+			"kind": "new",
+			"prs": [360],
+			"text": "Glossary books: keep your terms in books and use them in any review."
+		},
+		{
+			"id": "CAR-240",
+			"kind": "new",
+			"prs": [361],
+			"text": "Split and merge review clusters"
+		},
+		{
+			"id": "CAR-436",
+			"kind": "new",
+			"prs": [368],
+			"text": "Mermaid diagrams drawn in the review, with their changes marked."
+		},
+		{
+			"id": "CAR-437",
+			"kind": "new",
+			"prs": [369],
+			"text": "Review CSV files as a table."
+		},
+		{
+			"id": "CAR-449",
+			"kind": "new",
+			"prs": [377],
+			"text": "Links follow the file and lines you're reading"
+		},
+		{
+			"id": "CAR-334",
+			"kind": "new",
+			"prs": [385],
+			"text": "PRs with pre-made marks. Gallery and scratch PRs can open with patch sets and marks already made, under a banner with Reset to preset."
+		},
+		{
+			"id": "CAR-454",
+			"kind": "new",
+			"prs": [386],
+			"text": "Merge from crb. A Ready to merge block: two clicks, your merge method remembered."
+		},
+		{
+			"id": "CAR-453",
+			"kind": "new",
+			"prs": [387],
+			"text": "Sort Home by repo, title or date; filter by author or draft."
+		},
+		{
+			"id": "CAR-438",
+			"kind": "new",
+			"prs": [388],
+			"text": "Review artifacts. Attach reports and files to a review; they're read and marked in Files changed."
+		},
+		{
+			"id": "CAR-516",
+			"kind": "new",
+			"prs": [419],
+			"text": "Click a Table row's number to comment on or ask about the whole row."
+		},
+		{
+			"id": "CAR-575",
+			"kind": "new",
+			"prs": [471],
+			"text": "GitHub's PR artifacts show up in Review Artifacts on their own."
+		},
+		{
+			"id": "CAR-539",
+			"kind": "new",
+			"prs": [490],
+			"text": "Read a PR by chapters. Ask your agent to split a PR into chapters, then review it chapter by chapter, with progress per chapter."
+		},
+		{
+			"id": "CAR-613",
+			"kind": "new",
+			"prs": [499],
+			"text": "Sync a review artifact to the PR's GitHub artifacts with one toggle."
+		},
+		{
+			"id": "CAR-418",
+			"kind": "improved",
+			"prs": [345],
+			"text": "Faster \"since last review\" on PRs with many pushes."
+		},
+		{
+			"id": "CAR-421",
+			"kind": "improved",
+			"prs": [349],
+			"text": "Background tabs check on the agent far less often."
+		},
+		{
+			"id": "CAR-433",
+			"kind": "improved",
+			"prs": [363],
+			"text": "Faster start after an update."
+		},
+		{
+			"id": "CAR-451",
+			"kind": "improved",
+			"prs": [382],
+			"text": "Your agent reads your progress on any patch set or since view."
+		},
+		{
+			"id": "CAR-452",
+			"kind": "improved",
+			"prs": [384],
+			"text": "What's new: a cleaner header"
+		},
+		{
+			"id": "CAR-462",
+			"kind": "improved",
+			"prs": [390],
+			"text": "Home loads faster."
+		},
+		{
+			"id": "CAR-459",
+			"kind": "improved",
+			"prs": [391],
+			"text": "Reviews open faster."
+		},
+		{
+			"id": "CAR-463",
+			"kind": "improved",
+			"prs": [392],
+			"text": "The turn chip shows at once when opening a review."
+		},
+		{
+			"id": "CAR-464",
+			"kind": "improved",
+			"prs": [393],
+			"text": "Posting a new thread is faster."
+		},
+		{
+			"id": "CAR-461",
+			"kind": "improved",
+			"prs": [394],
+			"text": "Faster first start after an update."
+		},
+		{
+			"id": "CAR-495",
+			"kind": "improved",
+			"prs": [398],
+			"text": "Invited agents rejoin on their own. They see your Approve without being told, and a dropped watcher no longer needs a new Approve."
+		},
+		{
+			"id": "CAR-511",
+			"kind": "improved",
+			"prs": [416],
+			"text": "Mermaid diagrams in Markdown show their changes inline"
+		},
+		{
+			"id": "CAR-510",
+			"kind": "improved",
+			"prs": [417],
+			"text": "Comment marks and glossary terms show inside CSV table cells."
+		},
+		{
+			"id": "CAR-533",
+			"kind": "improved",
+			"prs": [430],
+			"text": "No progress icon on file rows."
+		},
+		{
+			"id": "CAR-534",
+			"kind": "improved",
+			"prs": [431],
+			"text": "The progress unit is a dropdown."
+		},
+		{
+			"id": "CAR-532",
+			"kind": "improved",
+			"prs": [432],
+			"text": "Progress counts lines and files only."
+		},
+		{
+			"id": "CAR-529",
+			"kind": "improved",
+			"prs": [433],
+			"text": "Avatars show GitHub pictures, yours too."
+		},
+		{
+			"id": "CAR-126",
+			"kind": "improved",
+			"prs": [434],
+			"text": "Agent links to a line range highlight the whole range."
+		},
+		{
+			"id": "CAR-527",
+			"kind": "improved",
+			"prs": [436],
+			"text": "Merged and closed PRs stay viewable, under a Merged/Closed banner."
+		},
+		{
+			"id": "CAR-525",
+			"kind": "improved",
+			"prs": [438],
+			"text": "Resolve is one click away on every thread."
+		},
+		{
+			"id": "CAR-526",
+			"kind": "improved",
+			"prs": [440],
+			"text": "The merge block shows once the last conversation is resolved."
+		},
+		{
+			"id": "CAR-536",
+			"kind": "improved",
+			"prs": [442],
+			"text": "An invited agent stays shown as answering while it works."
+		},
+		{
+			"id": "CAR-550",
+			"kind": "improved",
+			"prs": [445],
+			"text": "Posting an agent's suggested comment is faster."
+		},
+		{
+			"id": "CAR-547",
+			"kind": "improved",
+			"prs": [446],
+			"text": "GitHub hiccups retry once. A brief GitHub outage no longer fails at once or reads as 'not logged in'."
+		},
+		{
+			"id": "CAR-447",
+			"kind": "improved",
+			"prs": [447],
+			"text": "A stalled fetch retries by itself after 30 s; a slow one is never cut off."
+		},
+		{
+			"id": "CAR-546",
+			"kind": "improved",
+			"prs": [449],
+			"text": "Faster when opening several reviews at once, and after a restart."
+		},
+		{
+			"id": "CAR-549",
+			"kind": "improved",
+			"prs": [450],
+			"text": "The overview stays put while it loads."
+		},
+		{
+			"id": "CAR-559",
+			"kind": "improved",
+			"prs": [461],
+			"text": "Function names in the since view"
+		},
+		{
+			"id": "CAR-596",
+			"kind": "improved",
+			"prs": [478],
+			"text": "Opening a second review of a repo still being cloned or fetched waits for it instead of failing after 2 minutes."
+		},
+		{
+			"id": "CAR-593",
+			"kind": "improved",
+			"prs": [479],
+			"text": "The agent's status shows at once while a review reopens."
+		},
+		{
+			"id": "CAR-598",
+			"kind": "improved",
+			"prs": [480],
+			"text": "Merging is faster."
+		},
+		{
+			"id": "CAR-599",
+			"kind": "improved",
+			"prs": [485],
+			"text": "Spawning an agent is faster."
+		},
+		{
+			"id": "CAR-601",
+			"kind": "improved",
+			"prs": [486],
+			"text": "Updates restart faster."
+		},
+		{
+			"id": "CAR-603",
+			"kind": "improved",
+			"prs": [487],
+			"text": "Posting a comment is faster."
+		},
+		{
+			"id": "CAR-602",
+			"kind": "improved",
+			"prs": [489],
+			"text": "The since view loads faster."
+		},
+		{
+			"id": "CAR-617",
+			"kind": "improved",
+			"prs": [502],
+			"text": "Artifacts keep syncing with GitHub in the background."
+		},
+		{
+			"id": "#327",
+			"kind": "fixed",
+			"prs": [327],
+			"text": "Updated glob to 13.0.7, which closes security advisory GHSA-3g3m-2fjr-6pw4"
+		},
+		{
+			"id": "#374",
+			"kind": "fixed",
+			"prs": [374],
+			"text": "Updated dompurify to 3.5.0, which closes security advisories GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q"
+		},
+		{
+			"id": "CAR-446",
+			"kind": "fixed",
+			"prs": [378],
+			"text": "Thread places recover after the server drops a stale read"
+		},
+		{
+			"id": "CAR-445",
+			"kind": "fixed",
+			"prs": [380],
+			"text": "A fast second tick right after a new patch set starts closes the finished file"
+		},
+		{
+			"id": "CAR-429",
+			"kind": "fixed",
+			"prs": [381],
+			"text": "Since view: changed lines show next to their old versions."
+		},
+		{
+			"id": "CAR-411",
+			"kind": "fixed",
+			"prs": [395],
+			"text": "Windows: fewer leftover processes after an agent crash"
+		},
+		{
+			"id": "CAR-465",
+			"kind": "fixed",
+			"prs": [396],
+			"text": "Opening a file while the page moves on keeps it in view"
+		},
+		{
+			"id": "CAR-410",
+			"kind": "fixed",
+			"prs": [397],
+			"text": "Agent conversations keep following new answers until you scroll"
+		},
+		{
+			"id": "CAR-499",
+			"kind": "fixed",
+			"prs": [401],
+			"text": "Windows: stopping a git or agent no longer kills unrelated processes"
+		},
+		{
+			"id": "CAR-489",
+			"kind": "fixed",
+			"prs": [402],
+			"text": "Lines, images and diagrams load after crb restarts, instead of 'stale'"
+		},
+		{
+			"id": "CAR-409",
+			"kind": "fixed",
+			"prs": [403],
+			"text": "Home shows a new mark's coverage right away"
+		},
+		{
+			"id": "CAR-492",
+			"kind": "fixed",
+			"prs": [405],
+			"text": "A comment posted from an agent card stays where you wrote it"
+		},
+		{
+			"id": "CAR-488",
+			"kind": "fixed",
+			"prs": [406],
+			"text": "A tick on a new push no longer drops carried marks"
+		},
+		{
+			"id": "CAR-502",
+			"kind": "fixed",
+			"prs": [411],
+			"text": "A suggested comment cut short by leaving the page shows Posted where it can't be posted again"
+		},
+		{
+			"id": "CAR-504",
+			"kind": "fixed",
+			"prs": [412],
+			"text": "A failed comparison no longer flickers or retries every 2 s"
+		},
+		{
+			"id": "CAR-503",
+			"kind": "fixed",
+			"prs": [413],
+			"text": "A mode or binary row no longer shows then vanishes while the since view loads"
+		},
+		{
+			"id": "CAR-515",
+			"kind": "fixed",
+			"prs": [422],
+			"text": "Links to a line in a gone file land on the line."
+		},
+		{
+			"id": "CAR-500",
+			"kind": "fixed",
+			"prs": [423],
+			"text": "Typed text no longer lost now and then"
+		},
+		{
+			"id": "CAR-522",
+			"kind": "fixed",
+			"prs": [424],
+			"text": "A thread on a deleted line no longer lands on a copy of its code"
+		},
+		{
+			"id": "CAR-523",
+			"kind": "fixed",
+			"prs": [426],
+			"text": "The progress bar no longer jumps on a phone when its counts arrive."
+		},
+		{
+			"id": "CAR-521",
+			"kind": "fixed",
+			"prs": [427],
+			"text": "Earlier patch set no longer stuck loading."
+		},
+		{
+			"id": "CAR-531",
+			"kind": "fixed",
+			"prs": [435],
+			"text": "No \"Conflicts unknown\" on a merged or closed PR."
+		},
+		{
+			"id": "CAR-384",
+			"kind": "fixed",
+			"prs": [437],
+			"text": "Hidden-lines labels stay in view when scrolling sideways."
+		},
+		{
+			"id": "CAR-513",
+			"kind": "fixed",
+			"prs": [439],
+			"text": "A partly crossed-off cluster's box crosses off the rest."
+		},
+		{
+			"id": "CAR-544",
+			"kind": "fixed",
+			"prs": [444],
+			"text": "A tab left open across an update reloads instead of misreading crb."
+		},
+		{
+			"id": "CAR-552",
+			"kind": "fixed",
+			"prs": [451],
+			"text": "An agent's answer no longer stays hidden behind 'waiting for an agent' when it arrives as the page opens."
+		},
+		{
+			"id": "CAR-557",
+			"kind": "fixed",
+			"prs": [455],
+			"text": "Mark remaining reviewed keeps crossed-off lines crossed off"
+		},
+		{
+			"id": "CAR-564",
+			"kind": "fixed",
+			"prs": [457],
+			"text": "A file no longer in the latest patch set takes no marks in Table view before its table loads"
+		},
+		{
+			"id": "CAR-563",
+			"kind": "fixed",
+			"prs": [459],
+			"text": "A thread on a deleted line no longer lands on a copy elsewhere in the file"
+		},
+		{
+			"id": "CAR-558",
+			"kind": "fixed",
+			"prs": [460],
+			"text": "On a phone, the function name on a file's first row shows again"
+		},
+		{
+			"id": "CAR-566",
+			"kind": "fixed",
+			"prs": [463],
+			"text": "A link's file loads its comments first"
+		},
+		{
+			"id": "#467",
+			"kind": "fixed",
+			"prs": [467],
+			"text": "Updated vite to 8.3.7, which closes security advisory GHSA-p4f5-76q4-ffq7"
+		},
+		{
+			"id": "#469",
+			"kind": "fixed",
+			"prs": [469],
+			"text": "Updated semver to 7.8.6, which closes security advisory GHSA-rfgr-cjwv-66j6"
+		},
+		{
+			"id": "CAR-576",
+			"kind": "fixed",
+			"prs": [470],
+			"text": "The agent sees the code you asked about on a head that isn't a patch set yet."
+		},
+		{
+			"id": "CAR-590",
+			"kind": "fixed",
+			"prs": [473],
+			"text": "Asking the agent in the since view shows it the change since your last pass."
+		},
+		{
+			"id": "CAR-587",
+			"kind": "fixed",
+			"prs": [475],
+			"text": "An agent that crashes shows its error, not 'ready'"
+		},
+		{
+			"id": "CAR-595",
+			"kind": "fixed",
+			"prs": [481],
+			"text": "On Windows, stopping a stuck fetch no longer leaves git running in the background."
+		},
+		{
+			"id": "CAR-600",
+			"kind": "fixed",
+			"prs": [482],
+			"text": "The Files page no longer jumps while it loads."
+		},
+		{
+			"id": "CAR-612",
+			"kind": "fixed",
+			"prs": [495],
+			"text": "Security update for starting agents on Windows. Updates cross-spawn to 7.1.2, which closes GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f."
+		},
+		{
+			"id": "CAR-615",
+			"kind": "fixed",
+			"prs": [500],
+			"text": "Security updates for glob, minimatch and hono."
+		}
+	],
+	"none": [
+		{
+			"id": "CAR-405",
+			"prs": [332],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-407",
+			"prs": [334],
+			"why": "covered by the single design flair note, CAR-387"
+		},
+		{
+			"id": "CAR-383",
+			"prs": [340],
+			"why": "storage only; nothing the reviewer sees changes"
+		},
+		{
+			"id": "CAR-450",
+			"prs": [379],
+			"why": "tooling"
+		},
+		{
+			"id": "CAR-442",
+			"prs": [381],
+			"why": "covered by the CAR-429 note, same PR"
+		},
+		{
+			"id": "CAR-460",
+			"prs": [389],
+			"why": "internal tracing for diagnosing update restarts"
+		},
+		{
+			"id": "CAR-493",
+			"prs": [399],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-494",
+			"prs": [400],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-497",
+			"prs": [404],
+			"why": "tooling"
+		},
+		{
+			"id": "CAR-491",
+			"prs": [407],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-457",
+			"prs": [408],
+			"why": "tooling"
+		},
+		{
+			"id": "CAR-455",
+			"prs": [409],
+			"why": "tests only"
+		},
+		{
+			"id": "CAR-456",
+			"prs": [410],
+			"why": "performance internals; no visible change"
+		},
+		{
+			"id": "CAR-506",
+			"prs": [414],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-507",
+			"prs": [415],
+			"why": "test fix"
+		},
+		{
+			"id": "CAR-524",
+			"prs": [418],
+			"why": "CI test sharding only"
+		},
+		{
+			"id": "CAR-518",
+			"prs": [420],
+			"why": "Test-side fix for flaky tests; a test hook only"
+		},
+		{
+			"id": "CAR-501",
+			"prs": [421],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-498",
+			"prs": [425],
+			"why": "Test-only fix for a flaky CPU check"
+		},
+		{
+			"id": "CAR-530",
+			"prs": [428],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "#429",
+			"prs": [429],
+			"why": "fixes master's typecheck; no behaviour change"
+		},
+		{
+			"id": "CAR-537",
+			"prs": [441, 462, 465],
+			"why": "chapters get one note, on CAR-539"
+		},
+		{
+			"id": "CAR-545",
+			"prs": [443],
+			"why": "test only"
+		},
+		{
+			"id": "CAR-548",
+			"prs": [448],
+			"why": "tooling: telemetry only"
+		},
+		{
+			"id": "CAR-551",
+			"prs": [452],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-554",
+			"prs": [453],
+			"why": "Test tooling only"
+		},
+		{
+			"id": "CAR-555",
+			"prs": [454],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-562",
+			"prs": [456],
+			"why": "Test tooling only"
+		},
+		{
+			"id": "CAR-556",
+			"prs": [458],
+			"why": "tests only: the counts already worked"
+		},
+		{
+			"id": "CAR-567",
+			"prs": [464],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-568",
+			"prs": [466],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-570",
+			"prs": [468],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-577",
+			"prs": [476],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-591",
+			"prs": [477, 504],
+			"why": "the fix was reverted before the release"
+		},
+		{
+			"id": "CAR-605",
+			"prs": [484],
+			"why": "Test-only fix for a flaky test"
+		},
+		{
+			"id": "CAR-592",
+			"prs": [488],
+			"why": "tooling: telemetry only"
+		},
+		{
+			"id": "CAR-611",
+			"prs": [494],
+			"why": "release tooling"
+		},
+		{
+			"id": "CAR-616",
+			"prs": [501],
+			"why": "Dependabot tooling"
+		},
+		{
+			"id": "CAR-553",
+			"prs": [506],
+			"why": "tests only"
+		},
+		{
+			"id": "#508",
+			"prs": [508],
+			"why": "dependency update"
+		},
+		{
+			"id": "#509",
+			"prs": [509],
+			"why": "dependency updates"
+		},
+		{
+			"id": "CAR-620",
+			"prs": [510],
+			"why": "a test's limit"
+		},
+		{
+			"id": "CAR-619",
+			"prs": [513],
+			"why": "tests only"
+		},
+		{
+			"id": "CAR-622",
+			"prs": [513],
+			"why": "tests only"
+		},
+		{
+			"id": "#517",
+			"prs": [517],
+			"why": "a development dependency"
+		}
+	]
+}

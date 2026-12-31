@@ -1507,10 +1507,7 @@ export function sinceOnlyPieces(
 
 /** A file header's whole-file action (sinceFileChange). */
 export type SinceFileAction =
-	| "reviewed"
-	| "crossed-off"
-	| "reset-reviewed"
-	| "reset-crossed-off";
+	"reviewed" | "crossed-off" | "reset-reviewed" | "reset-crossed-off";
 
 /**
  * The file header's whole-file action on a file's since-only pieces, as

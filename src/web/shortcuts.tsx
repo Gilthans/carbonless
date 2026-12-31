@@ -17,11 +17,7 @@ import { usePageActive } from "./pageActive";
 import { Tooltip, TooltipLayer } from "./Tooltip";
 
 export type ShortcutGroup =
-	| "Global"
-	| "Home"
-	| "Files changed"
-	| "Overview"
-	| "Threads";
+	"Global" | "Home" | "Files changed" | "Overview" | "Threads";
 
 /**
  * A keyboard shortcut. `keys` is the key (`e.key`: "c", "?", "Enter"),
