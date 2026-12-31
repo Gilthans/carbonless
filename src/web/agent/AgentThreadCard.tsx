@@ -458,13 +458,18 @@ function ViewChip(props: { view: AgentView }) {
 			{(trigger) => (
 				<span
 					{...trigger}
+					// Read as the tip, which says the label in full (a bare span takes no name).
+					role="img"
+					aria-label={tip}
 					data-testid="agent-view-chip"
 					// Focusable so keyboard and touch users get the tip.
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip opens on focus.
 					tabIndex={0}
 					className="inline-flex rounded-full focus-visible:outline-2 focus-visible:outline-accent"
 				>
-					<Badge tone="gray">{label}</Badge>
+					<Badge tone="gray">
+						<span aria-hidden>{label}</span>
+					</Badge>
 				</span>
 			)}
 		</Tooltip>

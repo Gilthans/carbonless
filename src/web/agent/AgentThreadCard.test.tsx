@@ -812,6 +812,16 @@ describe("activitySummary", () => {
 		);
 		const chips = screen.getAllByTestId("agent-view-chip");
 		expect(chips.map((c) => c.textContent)).toEqual(["PS 3", "abcdef1"]);
+		// Read out as its tip: a name on a span with no role would be ignored.
+		expect(screen.getByRole("img", { name: "Asked viewing patch set 3" })).toBe(
+			chips[0],
+		);
+		expect(
+			screen.getByRole("img", { name: "Asked viewing commit abcdef1" }),
+		).toBe(chips[1]);
+		// The label isn't read a second time.
+		for (const label of ["PS 3", "abcdef1"])
+			expect(screen.getByText(label).getAttribute("aria-hidden")).toBe("true");
 	});
 });
 
