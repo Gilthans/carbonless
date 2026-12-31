@@ -312,6 +312,18 @@ L, 2026-11-02: Add took two clicks while the list was open). Tested by
 comparing the buttons' bounding boxes with the list open and closed, then
 one click (a tap) with it open.
 
+## A ticked box stays under the pointer
+
+Marking never moves the control the reviewer just used (CAR-537, CAR-588),
+on any view. The first mark on a pushed head starts its patch set and the
+head's "new" rows go: the page scrolls by what went above the row of the box
+(or the file header) just used, which keeps the focus. At the page's top or
+end, where there is nothing to scroll by, the file list keeps empty room
+there instead (`src/web/files/anchorRoom.ts`), only after a tick. It goes
+once the reader scrolls it out of sight; on a page too short for that, when
+they next open or close a file or scroll (wheel, touch). The exception is a mark that finishes the
+open file: the page moves on to the next one.
+
 ## Marks carry only exact changes
 
 After a push, a reviewer's mark moves to the new patch set only when the

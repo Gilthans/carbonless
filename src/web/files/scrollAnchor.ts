@@ -106,39 +106,51 @@ export function captureAnchor(
 }
 
 /**
- * The row the reader is working on: the first diff row of the box (or
- * row) that holds the focus, as a mark leaves it (CAR-537); null when the
- * focus is outside `root` or on no row, or when that row's top isn't on
- * screen, between `line` (the sticky stack's bottom) and the viewport's
- * bottom: the reader has scrolled away from it, and what they see is the
- * anchor then (`captureAnchor`).
+ * What the reader is working on: the first diff row of the box (or row)
+ * that holds the focus, as a mark leaves it (CAR-537), or the file whose
+ * header does; else, by the same rule, of `pressed`, the control last
+ * clicked (Safari never focuses a box it clicks, CAR-588). Null when neither
+ * is in a file of `root`, or its top isn't on screen, between `line` (the
+ * sticky stack's bottom) and the viewport's bottom: the reader has scrolled
+ * away from it, and what they see is the anchor then (`captureAnchor`).
  */
-export function focusedAnchor(
+export function workedAnchor(
 	root: ParentNode & Node,
 	line: number,
+	pressed: Element | null = null,
 ): ScrollAnchor | null {
 	const f = document.activeElement;
-	if (!f || f === document.body || !root.contains(f)) return null;
+	const at = f && f !== document.body && root.contains(f) ? f : pressed;
+	if (!at || !root.contains(at)) return null;
+	const section = at.closest("[data-file-index]");
+	if (!section) return null;
 	const el =
-		f.closest("[data-file-index] [data-testid=diff-line]") ??
-		f.closest("tbody")?.querySelector("[data-testid=diff-line]") ??
-		null;
-	if (!el?.closest("[data-file-index]")) return null;
+		at.closest("[data-testid=diff-line]") ??
+		at.closest("tbody")?.querySelector("[data-testid=diff-line]") ??
+		(section.firstElementChild?.contains(at) ? section : null);
+	if (!el) return null;
 	const top = boxOf(el).top;
 	if (top < line || top >= window.innerHeight) return null;
 	return { el, selectors: selectorsOf(el), top };
 }
 
-/** Scrolls so the anchor is back at its viewport top; no-op if it's gone. */
-export function restoreAnchor(anchor: ScrollAnchor, root: ParentNode): void {
+/** How far the anchor is from its viewport top now; null if it's gone. */
+export function anchorDrift(
+	anchor: ScrollAnchor,
+	root: ParentNode,
+): number | null {
 	let el: Element | null = anchor.el.isConnected ? anchor.el : null;
 	for (const selector of anchor.selectors) {
 		if (el) break;
 		el = root.querySelector(selector);
 	}
-	if (!el) return;
-	const delta = boxOf(el).top - anchor.top;
-	if (Math.abs(delta) >= 1) window.scrollBy(0, delta);
+	return el && boxOf(el).top - anchor.top;
+}
+
+/** Scrolls so the anchor is back at its viewport top; no-op if it's gone. */
+export function restoreAnchor(anchor: ScrollAnchor, root: ParentNode): void {
+	const delta = anchorDrift(anchor, root);
+	if (delta !== null && Math.abs(delta) >= 1) window.scrollBy(0, delta);
 }
 
 /**

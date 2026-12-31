@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	captureAnchor,
 	firstBelow,
-	focusedAnchor,
 	restoreAnchor,
 	selectorsOf,
+	workedAnchor,
 } from "./scrollAnchor";
 
 describe("firstBelow", () => {
@@ -350,7 +350,7 @@ describe("by card (data-card, as the page draws its sections)", () => {
 	});
 });
 
-describe("focusedAnchor", () => {
+describe("workedAnchor", () => {
 	afterEach(() => {
 		document.body.innerHTML = "";
 		vi.unstubAllGlobals();
@@ -368,24 +368,45 @@ describe("focusedAnchor", () => {
 	}
 
 	it("follows the focused row while its top is on screen, under the sticky stack", () => {
-		const anchor = focusedAnchor(focused([90, 110, 130]), 100);
+		const anchor = workedAnchor(focused([90, 110, 130]), 100);
 		expect(anchor?.el.getAttribute("data-new-no")).toBe("3");
 		expect(anchor?.top).toBe(130);
 	});
 
 	it("is null when the focused row is under the sticky stack, above the screen or below it", () => {
-		expect(focusedAnchor(focused([40, 60, 80]), 100)).toBeNull();
+		expect(workedAnchor(focused([40, 60, 80]), 100)).toBeNull();
 		document.body.innerHTML = "";
-		expect(focusedAnchor(focused([-500, -480, -460]), 100)).toBeNull();
+		expect(workedAnchor(focused([-500, -480, -460]), 100)).toBeNull();
 		document.body.innerHTML = "";
-		expect(focusedAnchor(focused([1200, 1220, 1240]), 100)).toBeNull();
+		expect(workedAnchor(focused([1200, 1220, 1240]), 100)).toBeNull();
 		document.body.innerHTML = "";
-		expect(focusedAnchor(focused([760, 780, 800]), 100)).toBeNull();
+		expect(workedAnchor(focused([760, 780, 800]), 100)).toBeNull();
 	});
 
 	it("is null with the focus outside the diffs", () => {
 		const root = focused([90, 110, 130]);
 		(document.activeElement as HTMLElement).blur();
-		expect(focusedAnchor(root, 100)).toBeNull();
+		expect(workedAnchor(root, 100)).toBeNull();
+	});
+
+	it("follows the control last clicked when it took no focus (Safari)", () => {
+		const root = focused([90, 110, 130]);
+		const box = document.activeElement as HTMLElement;
+		box.blur();
+		expect(workedAnchor(root, 100, box)?.top).toBe(130);
+		box.remove();
+		expect(workedAnchor(root, 100, box)).toBeNull();
+	});
+
+	it("follows a file whose header holds the focus, unless its top is under the stack", () => {
+		vi.stubGlobal("innerHeight", 800);
+		const root = page({ files: [300, 400], rows: [440, 460, 480] });
+		const mark = document.createElement("button");
+		root.querySelector("header")?.append(mark);
+		mark.focus();
+		const section = root.querySelector("section");
+		expect(workedAnchor(root, 100)?.el).toBe(section);
+		expect(workedAnchor(root, 100)?.top).toBe(300);
+		expect(workedAnchor(root, 301)).toBeNull();
 	});
 });

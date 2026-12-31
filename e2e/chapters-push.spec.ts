@@ -300,6 +300,35 @@ test.describe("on crb's own serve", () => {
 		});
 	}
 
+	test("after a push a tick on All, with chapters, keeps the box where it was (CAR-588)", async ({
+		page,
+		pr,
+		agentCrb,
+	}) => {
+		const { p, open } = await withSplit({ page, pr, agentCrb }, TWO);
+		await pushed(p, open);
+		await expect(chapterItem(page, 1)).toBeVisible();
+		const d = fileSection(page, "src/d.ts");
+		if ((await cardToggle(d).getAttribute("aria-expanded")) !== "true") {
+			await cardToggle(d).click();
+		}
+		await expect(d.getByTestId("cluster-kind").first()).toBeVisible();
+		await marksReady(page, d);
+		// Line 18's, under line 12's "new" row.
+		const box = boxes(d).last();
+		await box.evaluate((el) => el.scrollIntoView({ block: "center" }));
+		const topOf = async () => (await box.boundingBox())?.y ?? Number.NaN;
+		const before = await topOf();
+		await box.click();
+		await expect(page).toHaveURL(/ps=2/, GIT_WAIT);
+		await expect(page.getByTestId("ps-node-ps2")).toBeVisible();
+		await expect(d.getByTestId("cluster-kind")).toHaveCount(0);
+		await marksStored(page);
+		await expect(box).toBeChecked();
+		await expect(box).toBeFocused();
+		expect(Math.abs((await topOf()) - before)).toBeLessThanOrEqual(1);
+	});
+
 	test("the since view of a pushed head: the strip counts what is new in each chapter (CAR-538); All's files carry their chapters' chips; a chapter picked opens its since page", async ({
 		page,
 		pr,

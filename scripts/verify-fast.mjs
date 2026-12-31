@@ -435,6 +435,11 @@ const E2E_MAP = [
 		/^src\/web\/(brand\/|Tooltip\.tsx$|theme)|^src\/web\/index\.css$/,
 		["design", "mobile", "canvas"],
 	],
+	// A tick starting a patch set keeps its box in place (CAR-588).
+	[
+		/^src\/web\/files\/(anchorRoom|scrollAnchor|FilesPage|DiffBody|useSince|comparison)\.tsx?$|^e2e\/tick-in-place\.spec\.ts$/,
+		["tick-in-place", "chapters-push"],
+	],
 	// The marigold bloom (CAR-401): where it hooks in (a file's status, the
 	// meter, the own-mark note) and its own spec.
 	[
