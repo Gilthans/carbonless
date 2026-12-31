@@ -128,9 +128,9 @@ import {
 import { syncHash } from "./artifacts/syncHash.js";
 import {
 	type HandoffDeps,
+	holdKeeps,
 	type KeepDeps,
 	keepAfterComment,
-	pauseKeeps,
 } from "./attention/handoff.js";
 import { readBlob } from "./catFile.js";
 import { ReviewChapters } from "./chapters/review.js";
@@ -987,7 +987,7 @@ export class Session {
 			login: () => this.#viewerLogin,
 			send: (req, beforePost, handoff) =>
 				this.submitVerdict(req, handoff, beforePost),
-			pauseKeeps: () => pauseKeeps(this.#ref()),
+			holdKeeps: () => holdKeeps(this.#ref()),
 			reviews: async () => {
 				if (this.closed) throw new SessionClosedError("The session is closed");
 				return fetchReviews(this.#ref());

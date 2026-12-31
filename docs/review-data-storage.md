@@ -2343,8 +2343,11 @@ first of each id is kept.
   on the same head left `unfinished`.
 - **The turn while a Send Back is out.** A Prepare may still be keeping the
   reviewer's turn (it asks for them again once GitHub drops their request).
-  A Send Back holds that from right before it is sent until it is settled:
-  posted, the turn is kept no more; refused or never landed, it goes on.
+  A Send Back holds that right before it is sent, after a request already on
+  its way, until its press ends. Posted, the turn is kept no more. Refused,
+  it goes on being kept. In doubt, it stops for good, and that Prepare's post
+  is `unfinished` again (a newer `triage-posted` with it), for the next
+  Prepare press: nothing a read starts writes to GitHub.
 - **The landing** is the latest `triage-path` whose post did not fail:
   `quick` and `prepare` open Files changed, `send-back` (or no path) opens
   the Overview. The head does not change it: after a Quick Review, a new

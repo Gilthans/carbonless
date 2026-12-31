@@ -182,8 +182,8 @@ interface Keep {
 	done: Promise<void>;
 	stopped: boolean;
 	stop: () => void;
-	/** Held (pauseKeeps): it asks for nobody before this resolves. */
-	held: Promise<void> | null;
+	/** Its request's end, once it is on its way (never rejects). */
+	asking: Promise<unknown> | null;
 }
 
 /** keepRequest runs not yet done, by PR (`owner/repo#n`, lowercased). */
@@ -205,12 +205,16 @@ export async function keepsSettled(): Promise<void> {
  * those under way. A keep writes only if neither moved since it started,
  * so a keep that began while a hand-off ran never undoes it. Entries stay
  * (one per PR handed off), so a generation never comes round again.
+ * `hold`: no keep asks for anybody before it resolves (holdKeeps).
  */
-const handoffs = new Map<string, { gen: number; running: number }>();
+const handoffs = new Map<
+	string,
+	{ gen: number; running: number; hold: Promise<void> | null }
+>();
 const handoffOf = (key: string) => {
 	let h = handoffs.get(key);
 	if (!h) {
-		h = { gen: 0, running: 0 };
+		h = { gen: 0, running: 0, hold: null };
 		handoffs.set(key, h);
 	}
 	return h;
@@ -222,21 +226,31 @@ function stopKeeps(ref: PrRef): void {
 }
 
 /**
- * Holds the keeps of `ref`'s PR while a review that hands the turn on by
- * itself goes to GitHub (a triage's Send Back, CAR-604): none asks for the
- * viewer again until the answer is called, once, with whether that review is
- * there. It is: they stop. It isn't: they go on as if it never was sent.
+ * Before a review that hands the turn on by itself goes to GitHub (a
+ * triage's Send Back, CAR-604): from here no keep of `ref`'s PR asks for the
+ * viewer, and a request already on its way has ended, so GitHub has it
+ * before the review. Answers how to end that, once the review's own end is
+ * known (a second call does nothing): `goOn`, it certainly isn't there, and
+ * the keeps go on; else they all stop. True when that stopped one.
  */
-export function pauseKeeps(ref: PrRef): (handedOn: boolean) => void {
-	const held = [...(keeps.get(prKey(ref)) ?? [])];
-	let go = () => {};
-	const gate = new Promise<void>((r) => {
-		go = r;
+export async function holdKeeps(
+	ref: PrRef,
+): Promise<(goOn: boolean) => boolean> {
+	const key = prKey(ref);
+	const h = handoffOf(key);
+	let open = () => {};
+	const hold = new Promise<void>((r) => {
+		open = r;
 	});
-	for (const k of held) k.held = gate;
-	return (handedOn) => {
-		if (handedOn) for (const k of held) k.stop();
-		go();
+	h.hold = hold;
+	await Promise.all([...(keeps.get(key) ?? [])].map((k) => k.asking));
+	return (goOn) => {
+		if (h.hold !== hold) return false;
+		h.hold = null;
+		const stops = !goOn && (keeps.get(key)?.size ?? 0) > 0;
+		if (stops) stopKeeps(ref);
+		open();
+		return stops;
 	};
 }
 
@@ -315,7 +329,7 @@ export function keepRequest(
 			keep.stopped = true;
 			wake();
 		},
-		held: null,
+		asking: null,
 	};
 	const run = async () => {
 		try {
@@ -334,15 +348,16 @@ export function keepRequest(
 				if (opts.afterComment && (await withdrawnSince(ref, viewer, startedAt)))
 					return;
 				if (keep.stopped || handedOff()) return;
-				const gate = keep.held;
-				if (gate !== null) {
-					await Promise.race([gate, woken]);
-					if (keep.held === gate) keep.held = null;
+				const { hold } = handoff;
+				if (hold !== null) {
+					await Promise.race([hold, woken]);
 					// What was read is old by now: the same poll again.
 					i--;
 					continue;
 				}
-				await requestReviewers(ref, [viewer], []);
+				const asking = requestReviewers(ref, [viewer], []);
+				keep.asking = asking.catch(() => {});
+				await asking;
 				await opts.deps
 					?.refreshPr(ref.owner, ref.repo, ref.number)
 					.catch(() => undefined);

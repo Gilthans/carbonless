@@ -80,8 +80,8 @@ export interface AsksPoster {
 	): Promise<VerdictAnswer>;
 	/** The PR's reviews on GitHub now, oldest first. */
 	reviews(): Promise<RestReview[]>;
-	/** Holds what still keeps the reviewer's turn (handoff.ts pauseKeeps) until told whether a Send Back is there. */
-	pauseKeeps(): (handedOn: boolean) => void;
+	/** Holds what still keeps the reviewer's turn while a Send Back is out (handoff.ts holdKeeps). */
+	holdKeeps(): Promise<(goOn: boolean) => boolean>;
 	/** Runs the steps of one that is there as review `id` (verdict.ts finishVerdict); null when `reviews` doesn't list it. */
 	finish(
 		req: VerdictRequest,
@@ -147,13 +147,6 @@ export const postTiming = {
  */
 const attempts = new Map<string, "running" | number>();
 
-/** What a Send Back holds until it is settled (AsksPoster.pauseKeeps), kept as `attempts` is. */
-const paused = new Map<string, (handedOn: boolean) => void>();
-function endPause(clientId: string, handedOn: boolean): void {
-	paused.get(clientId)?.(handedOn);
-	paused.delete(clientId);
-}
-
 /** How often a press starts over because another crb wrote under it. */
 const MAX_TRIES = 3;
 const NEVER_LANDED = "It never reached GitHub";
@@ -199,13 +192,6 @@ export class TriagePosts {
 	 * background, unless a look is out or the last one was just now.
 	 */
 	notice(fold: TriageFold): void {
-		// Another crb may have settled one of this one's.
-		for (const id of paused.keys()) {
-			const state = fold.posts.get(id)?.state;
-			if (state === "posted" || state === "failed") {
-				endPause(id, state === "posted");
-			}
-		}
 		this.#doubt = inDoubt(fold).length > 0;
 		if (!this.#doubt) this.#settled();
 		this.due();
@@ -483,8 +469,13 @@ export class TriagePosts {
 		const { store, poster } = this.source;
 		const { clientId } = post;
 		let sent = false;
+		let endHold = (_goOn: boolean): boolean => false;
+		/** It certainly isn't on GitHub: whatever kept their turn goes on. */
+		let refused = false;
 		try {
 			const beforePost = async () => {
+				// It hands the turn on by itself: nothing asks for them meanwhile.
+				if (post.next === "author") endHold = await poster.holdKeeps();
 				const now = foldTriage(await store.events()).posts.get(clientId);
 				const { orphanMs, spareMs } = postTiming;
 				const age = postTiming.now() - post.at;
@@ -498,10 +489,6 @@ export class TriagePosts {
 					);
 				}
 				sent = true;
-				// It hands the turn on by itself: nothing asks for them meanwhile.
-				if (post.next === "author") {
-					paused.set(clientId, poster.pauseKeeps());
-				}
 			};
 			const req = this.#request(post);
 			const answer = await poster.send(req, beforePost, handoff);
@@ -521,6 +508,7 @@ export class TriagePosts {
 				});
 			}
 			if (!sent || error instanceof WriteRefusedError) {
+				refused = true;
 				await this.#record(post, { failed: failureLine(error) }).catch(
 					warnUnrecorded,
 				);
@@ -529,16 +517,37 @@ export class TriagePosts {
 			// Nobody knows: it may be there, or land yet.
 			attempts.set(clientId, postTiming.now());
 			if (await this.#find(post)) return this.#answer(post, handoff);
+			// Only a press writes to GitHub, and this one ends here: their turn is
+			// the next Prepare's to keep.
+			if (endHold(false)) await this.#leaveTurn().catch(warnUnrecorded);
 			this.#later();
 			throw new TriagePostError(
 				`GitHub didn't answer, so it may be posted: ${oneError(error)}. crb is checking.`,
 				"triage-in-doubt",
 			);
 		} finally {
+			endHold(refused);
 			if (attempts.get(clientId) === "running") {
 				attempts.set(clientId, postTiming.now());
 			}
 		}
+	}
+
+	/** The turn the last Prepare was keeping isn't kept any more: its steps are undone again. */
+	#leaveTurn(): Promise<void> {
+		return this.#append("crb: triage turn not kept", (events) => {
+			const last = [...foldTriage(events).posts.values()].findLast(
+				(p) => p.path === "prepare" && p.state === "posted",
+			);
+			if (!last?.review || last.unfinished) return null;
+			const { clientId, review: nodeId, url } = last;
+			return newEvent(
+				"triage-posted",
+				this.source.slug,
+				{ clientId, ...recordOf({ nodeId, url }, true) },
+				"human",
+			);
+		});
 	}
 
 	/** Looks for a review whose answer was lost, as the verdict's retry does; whether it is there, and recorded. */
@@ -594,7 +603,6 @@ export class TriagePosts {
 		{ clientId }: StoredPost,
 		what: OnGitHub | { failed: string },
 	): Promise<void> {
-		endPause(clientId, "review" in what);
 		await this.#append("crb: triage posted", (events) => {
 			const post = foldTriage(events).posts.get(clientId);
 			if (!post) return null;

@@ -78,7 +78,7 @@ const make = (pinned: string | null = null, on = store) =>
 			send: () => Promise.reject(new Error("nothing posts here")),
 			reviews: async () => [],
 			finish: async () => null,
-			pauseKeeps: () => () => {},
+			holdKeeps: async () => () => false,
 			found: () => {},
 			landed: () => undefined,
 		},

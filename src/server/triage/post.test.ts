@@ -12,7 +12,7 @@ import { createPrFixture, type PrFixture } from "../../../test/pr-fixture.js";
 import { dimension, itemId } from "../../../test/triage.js";
 import { asksBody } from "../../shared/asksBody.js";
 import { DEFAULT_PREP_PROMPT, type PathInput } from "../../shared/triage.js";
-import { keepsSettled, keepWaits } from "../attention/handoff.js";
+import { keepRequest, keepsSettled, keepWaits } from "../attention/handoff.js";
 import { clonePath } from "../clone.js";
 import { WriteRefusedError } from "../errors.js";
 import { markerFor } from "../marker.js";
@@ -89,6 +89,9 @@ describe("a path's post, through the session and the fake gh", () => {
 	const lists = () =>
 		logged(/^api repos\/acme\/widget\/pulls\/12\/reviews --paginate/);
 	const writes = () => read().requestWrites ?? [];
+	/** The hand-offs' requests sent, and the reads of who is asked. */
+	const requests = () => logged(/requested_reviewers/);
+	const pulls = () => logged(/^api repos\/acme\/widget\/pulls\/12$/);
 
 	const of = (s: Session): ReviewTriage => {
 		if (!s.triage) throw new Error("no triage");
@@ -496,50 +499,123 @@ describe("a path's post, through the session and the fake gh", () => {
 			]);
 		});
 
-		it("held, then not there after all, the PR merged meanwhile: it reads anew, and asks for nobody", async () => {
+		it("refused, the PR merged meanwhile: what goes on reads anew, and asks for nobody", async () => {
 			const { a, wake } = await keeping();
-			const pulls = () => logged(/^api repos\/acme\/widget\/pulls\/12$/);
 			tweak((s) => {
-				s.failNext = { op: "verdict", status: 502 };
+				s.hold = ["verdict"];
+				// GitHub refuses it: a review of theirs is pending.
+				s.prs[12]?.graphql?.reviews?.push({
+					author: user("Octo_Cat"),
+					state: "PENDING",
+					body: "",
+				});
 			});
-			await failure(triage.choose(press("send-back", [a])));
-			// Its last read finds the request dropped: held from there on.
-			tweak((s) => {
-				s.dropRequestOnComment = undefined;
-				const view = s.prs[12]?.view as Record<string, unknown>;
-				view.reviewRequests = [];
-			});
+			const sending = failure(triage.choose(press("send-back", [a])));
+			await vi.waitFor(() => expect(posts()).toBe(2), 20_000);
+			// The keep's reads find the request dropped: it waits from there on.
 			const before = pulls();
 			wake();
-			await vi.waitFor(() => expect(pulls()).toBe(before + 1), 20_000);
+			await vi.waitFor(() => expect(pulls()).toBeGreaterThan(before), 20_000);
 			await triage.read();
 			tweak((s) => {
 				const view = s.prs[12]?.view as Record<string, unknown>;
 				view.state = "MERGED";
 			});
-			await polls("failed");
+			release(file(), "verdict");
+			expect(await sending).toMatchObject({ code: "pending-review" });
 			await keepsSettled();
-			expect(writes()).toEqual([]);
+			expect(requests()).toBe(0);
 		});
 
-		it("in doubt: nothing is written until GitHub says; not there after all, it goes on being kept", async () => {
+		it("in doubt, then never landed: no read asks for them again; the next Prepare does", async () => {
 			const { a, wake } = await keeping();
-			const pulls = () => logged(/^api repos\/acme\/widget\/pulls\/12$/);
+			tweak((s) => {
+				s.failNext = { op: "verdict", status: 502 };
+			});
+			expect(
+				await failure(triage.choose(press("send-back", [a]))),
+			).toMatchObject({ code: "triage-in-doubt" });
+			wake();
+			await keepsSettled();
+			await polls("failed");
+			await restart();
+			await triage.read();
+			await keepsSettled();
+			expect(requests()).toBe(0);
+			// Its turn is said to be left undone, and pressing again keeps it.
+			const answer = await triage.choose({ head: pr.head(), path: "prepare" });
+			await keepsSettled();
+			expect(answer.handoffFailed).toBeUndefined();
+			expect(writes()).toMatchObject([
+				{ method: "POST", reviewers: ["Octo_Cat"] },
+			]);
+			await triage.choose({ head: pr.head(), path: "prepare" });
+			await keepsSettled();
+			expect(requests()).toBe(1);
+		});
+
+		it("in doubt with no turn being kept: no Prepare is left undone", async () => {
+			const a = await ask("A");
+			await triage.choose(press("prepare", [a]));
+			await keepsSettled();
 			tweak((s) => {
 				s.failNext = { op: "verdict", status: 502 };
 			});
 			await failure(triage.choose(press("send-back", [a])));
+			const [prepared] = await events("triage-posted");
+			expect(prepared).toBeDefined();
+			expect(await events("triage-posted")).toHaveLength(1);
+		});
+
+		it("a keep that starts while it is out (a reply's) stops with it", async () => {
+			const a = await ask("A");
+			tweak((s) => {
+				s.hold = ["verdict"];
+			});
+			const sending = triage.choose(press("send-back", [a]));
+			await vi.waitFor(() => expect(posts()).toBe(1), 20_000);
 			const before = pulls();
-			wake();
-			// The read that finds the request dropped, and then it waits.
-			await vi.waitFor(() => expect(pulls()).toBeGreaterThan(before), 20_000);
+			const ref = { owner: "acme", repo: "widget", number: 12 };
+			void keepRequest(ref, "Octo_Cat");
+			await vi.waitFor(() => expect(pulls()).toBe(before + 1), 20_000);
 			await triage.read();
-			expect(writes()).toEqual([]);
-			await polls("failed");
+			release(file(), "verdict");
+			await sending;
 			await keepsSettled();
-			expect(writes()).toMatchObject([
-				{ method: "POST", reviewers: ["Octo_Cat"] },
-			]);
+			expect(requests()).toBe(0);
+		});
+
+		it.each([
+			["the review goes after it, and takes them out again", 0],
+			["too slow, the review isn't sent, and they stay asked", 25_000],
+		])("the keep's request already on its way: %s", async (_, age) => {
+			const a = await ask("A");
+			tweak((s) => {
+				s.hold = ["requested_reviewers"];
+			});
+			await triage.choose(press("prepare", [a]));
+			await vi.waitFor(() => expect(requests()).toBe(1), 20_000);
+			const sending = triage.choose(press("send-back", [a])).then(
+				() => "posted",
+				(e: { code?: string }) => e.code,
+			);
+			await vi.waitFor(
+				async () => expect(await events("triage-path")).toHaveLength(2),
+				20_000,
+			);
+			for (let i = 0; i < 3; i++) await triage.read();
+			// Only the Prepare's: the review waits for the request.
+			expect(posts()).toBe(1);
+			now += age;
+			release(file(), "requested_reviewers");
+			expect(await sending).toBe(age ? "triage-not-sent" : "posted");
+			await keepsSettled();
+			expect(requests()).toBe(1);
+			expect(states()).toEqual(
+				age ? ["COMMENTED"] : ["COMMENTED", "CHANGES_REQUESTED"],
+			);
+			const asked = JSON.stringify(read().prs[12]?.view?.reviewRequests);
+			expect(asked.includes("Octo_Cat")).toBe(age > 0);
 		});
 	});
 
