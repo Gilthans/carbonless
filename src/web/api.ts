@@ -926,29 +926,29 @@ export const verdictHeadKey = (client: QueryClient) =>
 	verdictAskedUnder.get(client);
 
 /**
- * Whether the merge facts, read after the verdict facts, say another merge
- * state (once GitHub has worked it out): the verdict facts are old, and so
- * is the server's kept read of them (CAR-573).
+ * Whether the merge facts, read later, say something else than the verdict
+ * facts of what a blocked merge's reason hangs on (once GitHub has worked
+ * it out): the verdict facts are old, and so is the server's kept read of
+ * them (CAR-573). By the server's times: its kept read may be an hour old
+ * when the page gets it.
  */
 export function verdictOutdated(
-	verdict: { data?: VerdictFacts; dataUpdatedAt: number } | undefined,
-	merge: { data?: MergeFacts; dataUpdatedAt: number } | undefined,
+	verdict: VerdictFacts | undefined,
+	merge: MergeFacts | undefined,
 ): boolean {
-	const was = verdict?.data?.mergeStateStatus;
-	const now = merge?.data?.state;
 	return (
-		!!was &&
-		!!now &&
-		now !== "UNKNOWN" &&
-		now !== was &&
-		(merge?.dataUpdatedAt ?? 0) > (verdict?.dataUpdatedAt ?? 0)
+		!!verdict?.signal &&
+		!!merge?.signal &&
+		!merge.computing &&
+		merge.signal !== verdict.signal &&
+		(merge.readAt ?? "") > verdict.fetchedAt
 	);
 }
 
 /**
  * What GitHub says about merging, for the Final Verdict tab: read the first
  * time something shows it (never on first open), again on Refresh, once a
- * verdict lands and when the merge facts say another state (useVerdictFacts).
+ * verdict lands and when the merge facts say otherwise (useVerdictFacts).
  */
 export const verdictQuery = queryOptions({
 	queryKey: ["verdict"],
@@ -956,8 +956,8 @@ export const verdictQuery = queryOptions({
 		const under = sinceHeadKey(client.getQueryData(sessionQuery.queryKey));
 		const facts = await fetchVerdict(
 			verdictOutdated(
-				client.getQueryState<VerdictFacts>(["verdict"]),
-				client.getQueryState<MergeFacts>(["merge"]),
+				client.getQueryData<VerdictFacts>(["verdict"]),
+				client.getQueryData<MergeFacts>(["merge"]),
 			),
 		);
 		// A read cancelled by a newer one (the head moved again) keeps out:
@@ -1483,9 +1483,9 @@ export const postArtifact = (req: {
 };
 
 /** How long a merge read waits before asking again while GitHub computes. */
-const MERGE_COMPUTING_MS = 5_000;
+export const MERGE_COMPUTING_MS = 5_000;
 /** How many times it asks again while GitHub computes (then the head check's pace). */
-const MERGE_COMPUTING_TRIES = 6;
+export const MERGE_COMPUTING_TRIES = 6;
 
 /**
  * What the merge banner offers (CAR-454), read on the head check's pace

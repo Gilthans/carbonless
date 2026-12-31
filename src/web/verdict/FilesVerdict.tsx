@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReviewThread } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
 import { SkeletonBar, Spinner } from "../Spinner";
-import { blockerCount, blockers } from "./blockers";
+import { mergeView } from "./blockers";
 import { useMergedOverview } from "./mergedOverview";
 import { useVerdictFacts } from "./useVerdictFacts";
 import { VerdictCard } from "./VerdictCard";
@@ -51,10 +51,17 @@ export function FilesVerdict(props: {
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, [near, settled]);
-	const { facts, checking } = useVerdictFacts(near);
+	const { facts, checking, settling } = useVerdictFacts(near);
 	const count =
-		facts && !checking && overview && session
-			? blockerCount(blockers(facts, overview, props.threads, session.viewer))
+		facts && overview && session
+			? mergeView({
+					facts,
+					overview,
+					threads: props.threads,
+					viewer: session.viewer,
+					checking,
+					settling,
+				}).count
 			: null;
 	return (
 		<div ref={box} id="files-verdict">

@@ -20,6 +20,7 @@ import { mergeWriteArgs } from "./gh";
 import {
 	mergeFactsAfter,
 	mergeFactsOf,
+	mergeSignal,
 	readMergePrefs,
 	saveMergePrefs,
 } from "./merge";
@@ -101,19 +102,66 @@ describe("mergeFactsOf: when the banner shows, from GitHub's facts", () => {
 		expect(f).toMatchObject({ offer: null, computing: true });
 	});
 
-	it("says the merge state of an open PR to every viewer, on a draft too", () => {
+	it("says what a block's reason hangs on to every viewer, on a draft too, and that GitHub computes", () => {
 		for (const [pr, repo] of [
 			[{}, { viewerPermission: "READ" }],
 			[{ isDraft: true }, {}],
 		]) {
-			expect(
-				mergeFactsOf(read({ ...pr, mergeStateStatus: "BLOCKED" }, repo), {}),
-			).toMatchObject({ offer: null, computing: false, state: "BLOCKED" });
-			expect(
-				mergeFactsOf(read({ ...pr, mergeable: "UNKNOWN" }, repo), {}),
-			).toMatchObject({ offer: null, computing: true, state: "UNKNOWN" });
+			const f = (more: Record<string, unknown>) =>
+				mergeFactsOf(read({ ...pr, ...more }, repo), {});
+			const blocked = f({ mergeStateStatus: "BLOCKED" });
+			expect(blocked).toMatchObject({ offer: null, computing: false });
+			expect(blocked.signal).toMatch(/^BLOCKED /);
+			expect(f({ mergeable: "UNKNOWN" })).toMatchObject({ computing: true });
 		}
-		expect(mergeFactsOf(read({ state: "MERGED" }), {}).state).toBeUndefined();
+		expect(mergeFactsOf(read({ state: "MERGED" }), {}).signal).toBeUndefined();
+	});
+
+	it("the signal changes with the decision, a draft, the head or a check's state, not with the counts' order", () => {
+		const commits = (runs: Record<string, number>, state = "SUCCESS") => ({
+			nodes: [
+				{
+					commit: {
+						statusCheckRollup: {
+							contexts: {
+								checkRunCountsByState: Object.entries(runs).map(
+									([state, count]) => ({ state, count }),
+								),
+								statusContextCountsByState: [{ state, count: 1 }],
+							},
+						},
+					},
+				},
+			],
+		});
+		const pr = {
+			mergeStateStatus: "BLOCKED",
+			reviewDecision: "APPROVED",
+			isDraft: false,
+			headRefOid: HEAD,
+		};
+		const was = mergeSignal(pr, commits({ IN_PROGRESS: 1, SUCCESS: 2 }));
+		expect(
+			mergeSignal(pr, commits({ SUCCESS: 2, FAILURE: 0, IN_PROGRESS: 1 })),
+		).toBe(was);
+		for (const other of [
+			mergeSignal(pr, commits({ FAILURE: 1, SUCCESS: 2 })),
+			mergeSignal(pr, commits({ IN_PROGRESS: 1, SUCCESS: 2 }, "FAILURE")),
+			mergeSignal(
+				{ ...pr, reviewDecision: "REVIEW_REQUIRED" },
+				commits({ IN_PROGRESS: 1, SUCCESS: 2 }),
+			),
+			mergeSignal(
+				{ ...pr, isDraft: true },
+				commits({ IN_PROGRESS: 1, SUCCESS: 2 }),
+			),
+			mergeSignal(
+				{ ...pr, headRefOid: "b".repeat(40) },
+				commits({ IN_PROGRESS: 1, SUCCESS: 2 }),
+			),
+		]) {
+			expect(other).not.toBe(was);
+		}
 	});
 
 	it("a merged PR offers nothing, or Delete branch while the viewer may delete it", () => {

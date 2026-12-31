@@ -46,6 +46,23 @@ class FakeGhExit extends Error {
 const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
 const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
 
+/** How many checks are in each state, as a rollup's contexts say it. */
+function checkCounts(checks) {
+	const count = (list, stateOf) => {
+		const by = {};
+		for (const c of list) by[stateOf(c)] = (by[stateOf(c)] ?? 0) + 1;
+		return Object.entries(by).map(([state, count]) => ({ state, count }));
+	};
+	const status = (c) => c.__typename === "StatusContext" || "context" in c;
+	return {
+		checkRunCountsByState: count(
+			checks.filter((c) => !status(c)),
+			(c) => c.conclusion || c.status || "QUEUED",
+		),
+		statusContextCountsByState: count(checks.filter(status), (c) => c.state ?? "EXPECTED"),
+	};
+}
+
 /**
  * The PR's mergeStateStatus as a read says it: BLOCKED while its base
  * requires conversation resolution (`mergeRepo.requiresConversationResolution`)
@@ -1994,6 +2011,7 @@ async function call(io) {
 															)
 																? "SUCCESS"
 																: "FAILURE",
+															contexts: checkCounts(v.statusCheckRollup),
 														}
 													: null,
 											},
@@ -2117,6 +2135,7 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
+								isDraft: v.isDraft ?? false,
 								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_VERDICT_MERGE_STATE),
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
@@ -2133,7 +2152,9 @@ async function call(io) {
 										{
 											commit: {
 												oid: v.headRefOid,
-												statusCheckRollup: checks.length ? { contexts: page(checks) } : null,
+												statusCheckRollup: checks.length
+													? { contexts: { ...page(checks), ...checkCounts(v.statusCheckRollup) } }
+													: null,
 											},
 										},
 									],

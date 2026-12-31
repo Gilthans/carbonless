@@ -893,6 +893,8 @@ export type BlockingRule =
 	| "deployments"
 	| "files"
 	| "locked"
+	| "push"
+	| "reviewers"
 	| "signatures"
 	| "updates"
 	| "workflows";
@@ -948,7 +950,13 @@ export interface VerdictFacts {
 		checks: string[];
 		/** Rules that can block the merge and that crb can't check on the PR. */
 		other: BlockingRule[];
+		/** A read of the rules failed (not one GitHub hides): more may be asked. */
+		unread: boolean;
 	} | null;
+	/** A draft at this read; null as-of, merged or closed. */
+	isDraft: boolean | null;
+	/** MergeFacts.signal, as this read says it; null as-of, merged or closed. */
+	signal: string | null;
 	/**
 	 * Requested reviewers GitHub asked as code owners (`asCodeOwner`); [] in
 	 * as-of views (who GitHub asks is known only now).

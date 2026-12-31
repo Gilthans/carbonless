@@ -549,6 +549,8 @@ describe("mapVerdict", () => {
 				reviewDecision: null,
 				rule: null,
 				requires: null,
+				isDraft: null,
+				signal: null,
 				checks: [{ name: "ci", status: "failing", required: true }],
 				reviews: [{ author: "ravi", state: "APPROVED" }],
 			});
@@ -719,11 +721,13 @@ describe("requiresOf", () => {
 			conversations: null,
 			checks: ["unit"],
 			other: [],
+			unread: false,
 		});
 		expect(requiresOf({ ...hidden, rules: RULES })).toEqual({
 			conversations: true,
 			checks: ["unit", "e2e"],
 			other: ["code_scanning", "updates"],
+			unread: false,
 		});
 	});
 
@@ -742,7 +746,8 @@ describe("requiresOf", () => {
 		).toEqual({
 			conversations: true,
 			checks: ["unit", "lint"],
-			other: ["locked", "signatures", "updates"],
+			other: ["locked", "push", "signatures"],
+			unread: false,
 		});
 	});
 
@@ -756,7 +761,39 @@ describe("requiresOf", () => {
 		).toBeNull();
 		expect(
 			requiresOf({ branch: no(500), protection: no(500), rules: no(500) }),
-		).toEqual({ conversations: null, checks: [], other: [] });
+		).toEqual({ conversations: null, checks: [], other: [], unread: true });
+	});
+
+	it("unread: a read that failed, never one GitHub hides or refuses this viewer", () => {
+		const unread = (more: Partial<RuleReads>) =>
+			requiresOf({ ...hidden, ...more }).unread;
+		expect(unread({})).toBe(false);
+		expect(unread({ protection: no(403, "Forbidden") })).toBe(false);
+		expect(unread({ rules: no(403, "Upgrade to GitHub Pro") })).toBe(false);
+		const limited = no(403, "API rate limit exceeded for user ID 1.");
+		for (const read of ["branch", "protection", "rules"] as const) {
+			expect(unread({ [read]: no(500) }), read).toBe(true);
+			expect(unread({ [read]: limited }), read).toBe(true);
+		}
+		expect(unread({ rules: ok({ nope: 1 }) })).toBe(true);
+	});
+
+	it("a required reviewer: only one that must approve", () => {
+		const other = (minimum_approvals: number) =>
+			requiresOf({
+				...hidden,
+				rules: ok([
+					[
+						{
+							type: "pull_request",
+							parameters: { required_reviewers: [{ minimum_approvals }] },
+						},
+					],
+				]),
+			}).other;
+		expect(other(1)).toEqual(["reviewers"]);
+		// For visibility only.
+		expect(other(0)).toEqual([]);
 	});
 });
 
@@ -1377,7 +1414,13 @@ describe("the verdict, through the session and the fake gh", () => {
 				mergeStateStatus: "BLOCKED",
 				reviewDecision: "REVIEW_REQUIRED",
 				rule: { approvals: 1, codeOwners: true, strict: false },
-				requires: { conversations: false, checks: [], other: [] },
+				requires: {
+					conversations: false,
+					checks: [],
+					other: [],
+					unread: false,
+				},
+				isDraft: false,
 				codeOwnerRequests: [{ name: "platform", team: true }],
 				checks: [
 					{
@@ -1496,6 +1539,31 @@ describe("the verdict, through the session and the fake gh", () => {
 			});
 		});
 
+		it("the verdict's read and the merge read say the same of one PR, and another once a check fails or it turns draft", async () => {
+			const run = (more: Record<string, unknown>) => ({
+				__typename: "CheckRun",
+				name: "e2e",
+				required: true,
+				...more,
+			});
+			const signals = async (view: Record<string, unknown>) => {
+				scenario({}, { mergeable: "MERGEABLE", ...view });
+				const facts = await session.verdict(0);
+				const merge = await session.mergeFacts(true);
+				expect(merge.signal).toBe(facts.signal);
+				expect(merge.readAt).toMatch(/Z$/);
+				return facts.signal;
+			};
+			const running = await signals({
+				statusCheckRollup: [run({ status: "IN_PROGRESS" })],
+			});
+			const failed = [run({ status: "COMPLETED", conclusion: "FAILURE" })];
+			const failing = await signals({ statusCheckRollup: failed });
+			const draft = await signals({ statusCheckRollup: failed, isDraft: true });
+			expect(new Set([running, failing, draft]).size).toBe(3);
+			expect((await session.verdict(0)).isDraft).toBe(true);
+		});
+
 		it("a failed rule read (403, 404, 500, not JSON, on any of its reads) is no rule, never a failed verdict", async () => {
 			// Classic protection: a ruleset alone stays known without the
 			// protection read (the branch says it has none).
@@ -1516,6 +1584,9 @@ describe("the verdict, through the session and the fake gh", () => {
 					const facts = await session.verdict(0);
 					const what = `${read} ${JSON.stringify(fail)}`;
 					expect(facts.rule, what).toBeNull();
+					expect(facts.requires?.unread, what).toBe(
+						"malformed" in fail || fail.status === 500,
+					);
 					expect(facts.mergeStateStatus, what).toBe("BLOCKED");
 				}
 			}
@@ -1561,6 +1632,8 @@ describe("the verdict, through the session and the fake gh", () => {
 				reviewDecision: null,
 				rule: null,
 				requires: null,
+				isDraft: null,
+				signal: null,
 				reviews: [{ author: "ravi" }],
 			});
 			expect(facts.checks.length).toBeGreaterThan(0);
@@ -1631,6 +1704,8 @@ describe("the verdict, through the session and the fake gh", () => {
 				reviewDecision: null,
 				rule: null,
 				requires: null,
+				isDraft: null,
+				signal: null,
 				codeOwnerRequests: [],
 				checks: [{ name: "ci", status: "passing", required: null }],
 				reviews: [

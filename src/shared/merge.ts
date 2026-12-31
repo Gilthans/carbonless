@@ -94,10 +94,13 @@ export interface MergeFacts {
 	 */
 	computing: boolean;
 	/**
-	 * GitHub's mergeStateStatus at this read (an open PR's): the Final
-	 * Verdict reads its facts again when theirs is another (CAR-573).
+	 * What GitHub said at this read that a blocked merge's reason hangs on
+	 * (server merge.ts mergeSignal; an open PR's), and when the read ended
+	 * (the server's clock): the Final Verdict reads its facts again when
+	 * theirs are older and say another (CAR-573).
 	 */
-	state?: string;
+	signal?: string;
+	readAt?: string;
 	/** The PR's head on GitHub at this read: what a merge expects. */
 	headOid: string;
 	/** The methods the repo allows (none offered for a merge queue). */

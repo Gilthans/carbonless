@@ -391,12 +391,25 @@ test("a blocked PR always says why: a check that never reported, a rule crb can'
 	});
 	await page.getByRole("button", { name: "Refresh" }).click();
 	await expect(required).toHaveText([
-		/Blocked, GitHub doesn't say why\s*Maybe: signed commits, restricted updates/,
+		/Only some people can merge into main\s*Maybe also: signed commits/,
 	]);
 	await expect(required.getByRole("link")).toHaveAttribute(
 		"href",
 		new RegExp(`/pull/${p.number}$`),
 	);
+	await shot(page, "restricted", isMobile);
+	p.editScenario((s) => {
+		prOf(s, p).rule = {
+			approvals: 0,
+			codeOwners: false,
+			strict: false,
+			other: ["required_signatures"],
+		};
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(required).toHaveText([
+		/Blocked, GitHub doesn't say why\s*Maybe: signed commits/,
+	]);
 	await shot(page, "unexplained", isMobile);
 	// GitHub calls a draft's merge state CLEAN: still blocked.
 	p.editScenario((s) => {

@@ -47,7 +47,10 @@ export async function readMergeFacts(
 		const pr = repository.pullRequest as Record<string, unknown>;
 		const headRef = pr.headRef as Record<string, unknown> | null;
 		return {
-			facts: mergeFactsOf(repository, prefs),
+			facts: {
+				...mergeFactsOf(repository, prefs),
+				readAt: new Date().toISOString(),
+			},
 			ids: {
 				pr: typeof pr.id === "string" ? pr.id : "",
 				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,

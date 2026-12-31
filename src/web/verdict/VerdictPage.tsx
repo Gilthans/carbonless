@@ -30,17 +30,15 @@ import {
 } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { useReviewId } from "../reviewId";
-import { Spinner } from "../Spinner";
+import { Spinner, SpinnerIcon } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage, safeHref } from "../ui";
 import {
 	type BlockerRow,
 	blockerCount,
-	blockers,
 	type GithubStatus,
-	githubStatus,
-	requiredCount,
+	mergeView,
 } from "./blockers";
 import { useMergedOverview } from "./mergedOverview";
 import { useVerdictFacts } from "./useVerdictFacts";
@@ -147,7 +145,8 @@ function RowText({ row }: { row: BlockerRow }) {
 
 function Row({ row }: { row: BlockerRow }) {
 	const { icon, label } = rowIcon(row);
-	const muted = row.kind === "summary";
+	const loading = row.kind === "loading";
+	const muted = row.kind === "summary" || loading;
 	return (
 		<li
 			data-testid="blocker"
@@ -156,7 +155,15 @@ function Row({ row }: { row: BlockerRow }) {
 			data-required={row.required || undefined}
 			className="flex min-h-11 items-center gap-2.5 px-4 py-1.5 text-sm"
 		>
-			<LabeledIcon icon={icon} label={label} className={TONE_TEXT[row.tone]} />
+			{loading ? (
+				<SpinnerIcon size={16} />
+			) : (
+				<LabeledIcon
+					icon={icon}
+					label={label}
+					className={TONE_TEXT[row.tone]}
+				/>
+			)}
 			<div
 				className={`min-w-0 flex-1 ${muted ? "text-muted" : ""} ${row.kind === "ready" ? "font-semibold text-ok" : ""}`}
 			>
@@ -243,10 +250,9 @@ function StatusLine(props: {
 	/** GitHub's answer is on its way. */
 	checking: boolean;
 }) {
-	const { status } = props;
+	const { status, checking } = props;
 	const style = STATUS_STYLE[status.tone];
 	const IconEl = style.icon;
-	const checking = props.checking && status.tone === "unknown";
 	return (
 		<p
 			data-testid="github-status"
@@ -278,20 +284,22 @@ function StatusLine(props: {
 function Blockers(props: {
 	facts: VerdictFacts;
 	checking: boolean;
+	settling: boolean;
 	overview: PrOverview;
 	session: SessionInfo;
 	threads: ReturnType<typeof useThreads>;
 }) {
-	const { facts, overview } = props;
-	const rows = blockers(
-		facts,
-		overview,
+	const threads =
 		// Not read: none known, no longer on their way.
-		props.threads.view?.threads ?? (props.threads.error ? [] : undefined),
-		props.session.viewer,
-	);
-	const required = requiredCount(rows);
-	const status = githubStatus(facts, overview, required > 0);
+		props.threads.view?.threads ?? (props.threads.error ? [] : undefined);
+	const { rows, status, required, checking } = mergeView({
+		facts: props.facts,
+		overview: props.overview,
+		threads,
+		viewer: props.session.viewer,
+		checking: props.checking,
+		settling: props.settling,
+	});
 	const headingId = useId();
 	const n = blockerCount(rows);
 	return (
@@ -301,11 +309,7 @@ function Blockers(props: {
 			<MergeBlock
 				page="verdict"
 				replaces={
-					<StatusLine
-						status={status}
-						required={required}
-						checking={props.checking}
-					/>
+					<StatusLine status={status} required={required} checking={checking} />
 				}
 			/>
 			{rows.length > 0 && (
@@ -324,12 +328,11 @@ function Blockers(props: {
 							<ErrorMessage error={props.threads.error} />
 						</div>
 					)}
-					{!props.threads.view && !props.threads.error && (
-						<div className="px-4 pt-3">
-							<SkeletonBar className="w-1/2" />
-						</div>
-					)}
-					<ul aria-label="Blockers" className="divide-y divide-line">
+					<ul
+						aria-label="Blockers"
+						aria-busy={threads === undefined || undefined}
+						className="divide-y divide-line"
+					>
 						{rows.map((r) =>
 							r.kind === "more" ? (
 								<MoreRow key={r.id} row={r} />
@@ -471,7 +474,7 @@ function ReviewLine({ review, head }: { review: ReviewRow; head: string }) {
 export function VerdictPage() {
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const overview = useQuery(overviewQuery);
-	const { facts, checking, error, isPending } = useVerdictFacts();
+	const { facts, checking, settling, error, isPending } = useVerdictFacts();
 	const threads = useThreads(overview.data?.readId);
 	// Merged at once from the merge's answer (CAR-572).
 	const pr = useMergedOverview(overview.data);
@@ -497,6 +500,7 @@ export function VerdictPage() {
 				<Blockers
 					facts={facts}
 					checking={checking}
+					settling={settling}
 					overview={pr}
 					session={session}
 					threads={threads}

@@ -25,6 +25,7 @@ import {
 	type VerdictRead,
 } from "./gh.js";
 import { MARKER_ID, markerFor, parseMarker, stripMarker } from "./marker.js";
+import { mergeSignal } from "./merge.js";
 import {
 	CHECK_ORDER,
 	checksAsOf,
@@ -141,6 +142,10 @@ const OTHER_RULES: Record<string, BlockingRule> = {
 	workflows: "workflows",
 };
 
+/** A read that failed, not one GitHub refuses this viewer or has nothing for. */
+const failed = (a: RestAnswer) =>
+	!a.ok && (!hidden(a) || /rate limit/i.test(a.message));
+
 /**
  * What else the base branch requires (VerdictFacts.requires), from the
  * same reads as ruleOf, each part on its own: what a read says is
@@ -168,7 +173,9 @@ export function requiresOf(
 	if (enabled("required_conversation_resolution")) conversations = true;
 	if (enabled("required_signatures")) other.add("signatures");
 	if (enabled("lock_branch")) other.add("locked");
-	if (classic.restrictions) other.add("updates");
+	// Who may push there: whether that keeps this viewer from merging isn't
+	// said (a ruleset's `update` applies to every PR).
+	if (classic.restrictions) other.add("push");
 	const listed = rules.ok && Array.isArray(rules.json);
 	for (const raw of listed ? (rules.json as unknown[]).flat() : []) {
 		const rule = obj(raw);
@@ -178,6 +185,18 @@ export function requiresOf(
 			params.required_review_thread_resolution === true
 		) {
 			conversations = true;
+		}
+		// The review decision counts approvals (code owners, one after the
+		// last push, an extra one for an unattributed Copilot PR too); an
+		// unmet required reviewer leaves it null (2026-12-31, on electron's
+		// and PostHog's PRs).
+		if (
+			rule.type === "pull_request" &&
+			arr(params.required_reviewers).some(
+				(r) => Number(obj(r).minimum_approvals) > 0,
+			)
+		) {
+			other.add("reviewers");
 		}
 		if (rule.type === "required_status_checks") {
 			names(arr(params.required_status_checks).map((c) => obj(c).context));
@@ -192,6 +211,10 @@ export function requiresOf(
 		conversations: conversations || (allRead ? false : null),
 		checks: [...checks],
 		other: [...other].sort(),
+		unread:
+			failed(branch) ||
+			failed(protection) ||
+			(rules.ok ? !listed : failed(rules)),
 	};
 }
 
@@ -290,7 +313,7 @@ function standingOf<T extends { state: string; submittedAt: string }>(
 export function mapVerdict(input: {
 	read: VerdictRead;
 	rule: VerdictFacts["rule"];
-	/** What else the base requires (requiresOf); null: not read. */
+	/** What else the base requires (requiresOf); none given: unread. */
 	requires?: VerdictFacts["requires"];
 	/** Whose reviews are "you" (the session's viewer). */
 	viewer: string;
@@ -340,7 +363,16 @@ export function mapVerdict(input: {
 				: null,
 		checks,
 		rule: open ? input.rule : null,
-		requires: open ? (input.requires ?? null) : null,
+		requires: open
+			? (input.requires ?? {
+					conversations: null,
+					checks: [],
+					other: [],
+					unread: true,
+				})
+			: null,
+		isDraft: open ? pr.isDraft === true : null,
+		signal: open ? mergeSignal(pr, pr.commits) : null,
 		codeOwnerRequests,
 		reviews: latest.reviews,
 		yourVerdict: latest.yours,

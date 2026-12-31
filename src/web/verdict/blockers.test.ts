@@ -9,6 +9,7 @@ import {
 	blockerCount,
 	blockers,
 	githubStatus,
+	mergeView,
 	requiredCount,
 	THREADS_SHOWN,
 } from "./blockers";
@@ -51,7 +52,9 @@ const facts = (more: Partial<VerdictFacts> = {}): VerdictFacts => ({
 	reviewDecision: null,
 	checks: [],
 	rule: { approvals: 0, codeOwners: false, strict: false },
-	requires: { conversations: false, checks: [], other: [] },
+	requires: { conversations: false, checks: [], other: [], unread: false },
+	isDraft: false,
+	signal: null,
 	codeOwnerRequests: [],
 	reviews: [],
 	head: "h".repeat(40),
@@ -114,6 +117,25 @@ function thread(id: string, more: Partial<ReviewThread> = {}): ReviewThread {
 const texts = (rows: BlockerRow[]) => rows.map((r) => r.text);
 const tagged = (rows: BlockerRow[]) =>
 	rows.filter((r) => r.required).map((r) => r.text);
+
+/** What a status needs beyond the facts: nothing unmet, nothing on its way. */
+const AT_REST = { unmet: false, checking: false };
+
+/** The Final Verdict's view, as the page asks for it. */
+const viewOf = (
+	f: VerdictFacts,
+	threads: ReviewThread[] | undefined,
+	more: Partial<{ checking: boolean; settling: boolean }> = {},
+) =>
+	mergeView({
+		facts: f,
+		overview: overview(),
+		threads,
+		viewer: "o",
+		checking: false,
+		settling: false,
+		...more,
+	});
 
 describe("blockers", () => {
 	it("lists GitHub's requirements first, tagged and red, then the rest in yellow", () => {
@@ -297,29 +319,48 @@ describe("blockers", () => {
 		more: Partial<NonNullable<VerdictFacts["requires"]>>,
 	): Partial<VerdictFacts> => ({
 		mergeStateStatus: "BLOCKED",
-		requires: { conversations: false, checks: [], other: [], ...more },
+		requires: {
+			conversations: false,
+			checks: [],
+			other: [],
+			unread: false,
+			...more,
+		},
 	});
 
-	it("a draft is never ready, whatever merge state GitHub gives it", () => {
+	it("a draft is never ready, whatever merge state GitHub gives it and however old the overview is", () => {
 		for (const state of ["CLEAN", "UNSTABLE", "BLOCKED"] as const) {
-			const f = facts({ mergeStateStatus: state });
-			const draft = overview({ isDraft: true });
-			const rows = blockers(f, draft, [], "o");
-			expect(tagged(rows), state).toEqual(["Draft"]);
-			expect(rows.some((r) => r.kind === "ready")).toBe(false);
-			expect(githubStatus(f, draft).text).toBe("GitHub: blocked");
+			const v = viewOf(facts({ mergeStateStatus: state, isDraft: true }), []);
+			expect(tagged(v.rows), state).toEqual(["Draft"]);
+			expect(v.rows.some((r) => r.kind === "ready")).toBe(false);
+			expect(v.status.text).toBe("GitHub: blocked");
 		}
-		// As of a cutoff, today's draft isn't then's.
-		expect(
-			tagged(
-				blockers(
-					facts({ mergeStateStatus: null, requires: null }),
-					overview({ isDraft: true, asOf: "2026-01-03T00:00:00Z" }),
-					[],
-					"o",
-				),
-			),
-		).toEqual([]);
+		// Marked ready since the overview was read: not a draft any more.
+		const ready = blockers(facts(), overview({ isDraft: true }), [], "o");
+		expect(ready.map((r) => r.kind)).toEqual(["ready"]);
+	});
+
+	it("another code owner's open request is GitHub's requirement only while a review is", () => {
+		const approved = facts({
+			reviewDecision: "APPROVED",
+			rule: { approvals: 1, codeOwners: true, strict: false },
+			reviews: [review("maya", "APPROVED")],
+			codeOwnerRequests: [{ name: "docs", team: true }],
+		});
+		const clean = blockers(approved, overview(), [], "o");
+		expect(tagged(clean)).toEqual([]);
+		expect(clean[0]).toMatchObject({
+			text: "@docs · code owner",
+			tone: "warn",
+		});
+		// Blocked by something else: it neither takes the blame nor hides it.
+		const signed = blockers(
+			{ ...approved, ...requires({ other: ["signatures"] }) },
+			overview(),
+			[],
+			"o",
+		);
+		expect(tagged(signed)).toEqual(["Blocked, GitHub doesn't say why"]);
 	});
 
 	it("names a required check nothing has reported, on a blocked or behind PR only", () => {
@@ -373,14 +414,93 @@ describe("blockers", () => {
 		).toEqual([]);
 		// Beside a running required check: blocked, not only waiting.
 		const running = { ...f, checks: [check("e2e", "pending", true)] };
-		const unmet = requiredCount(blockers(running, overview(), list, "o")) > 0;
-		expect(githubStatus(running, overview(), unmet).text).toBe(
-			"GitHub: blocked",
-		);
-		// Still loading: no reason given yet, none said missing.
-		expect(blockers(f, overview(), undefined, "o").map((r) => r.id)).toEqual([
+		expect(viewOf(running, list).status.text).toBe("GitHub: blocked");
+	});
+
+	it("threads still loading: a row says so, no reason or readiness is claimed yet", () => {
+		const f = facts(requires({ conversations: true }));
+		const v = viewOf(f, undefined);
+		expect(v.rows.map((r) => r.id)).toEqual(["threads:loading", "summary"]);
+		expect(v.rows[0]).toMatchObject({ kind: "loading", required: false });
+		expect(v.status.text).toBe("GitHub: blocked");
+		// How many stand in the way isn't known: never a 0.
+		expect(v.count).toBeNull();
+		// Whether threads must be resolved can't be read: they may be why.
+		const hidden = viewOf(facts(requires({ conversations: null })), undefined);
+		expect(hidden.rows.some((r) => r.id === "blocked")).toBe(false);
+		// A running check: only waiting, or blocked by threads too, isn't known.
+		const running = { ...f, checks: [check("e2e", "pending", true)] };
+		expect(viewOf(running, undefined).status.text).toBe("GitHub: checking…");
+		expect(viewOf(running, undefined).checking).toBe(true);
+		expect(viewOf(running, []).status.text).toBe("GitHub: waiting");
+		// GitHub would merge: not "Ready to merge" before the threads are in.
+		expect(viewOf(facts(), undefined).rows.map((r) => r.kind)).toEqual([
+			"loading",
 			"summary",
 		]);
+	});
+
+	it("the last thread just resolved: checking, not unexplained, until GitHub is read again", () => {
+		const f = facts(requires({ conversations: true }));
+		const done = [thread("a", { resolved: true })];
+		const v = viewOf(f, done, { settling: true });
+		expect(tagged(v.rows)).toEqual([]);
+		expect(v.status.text).toBe("GitHub: checking…");
+		expect(v.checking).toBe(true);
+		expect(v.count).toBeNull();
+		// Read, and still blocked: then it says so.
+		expect(tagged(viewOf(f, done).rows)).toEqual([
+			"Blocked, GitHub doesn't say why",
+		]);
+		// A reason still there stays said meanwhile.
+		const failing = { ...f, checks: [check("jira", "failing", true)] };
+		expect(tagged(viewOf(failing, done, { settling: true }).rows)).toEqual([
+			"jira failing",
+		]);
+	});
+
+	it("restricted updates are a fact, the other rules a maybe beside it", () => {
+		const row = (
+			more: Partial<NonNullable<VerdictFacts["requires"]>>,
+			f: Partial<VerdictFacts> = {},
+		) =>
+			blockers(facts({ ...requires(more), ...f }), overview(), [], "o").find(
+				(r) => r.required,
+			);
+		const only = "Only some people can merge into main";
+		expect(row({ other: ["updates"] })?.text).toBe(only);
+		expect(row({ other: ["updates"] })?.detail).toBeUndefined();
+		expect(row({ other: ["code_scanning", "updates"] })).toMatchObject({
+			text: only,
+			detail: "Maybe also: code scanning",
+			tone: "bad",
+		});
+		// Classic protection's: who may push there, not that it is why.
+		expect(row({ other: ["push"] })).toMatchObject({
+			text: "Blocked, GitHub doesn't say why",
+			detail: "Maybe: limited push access",
+		});
+		// A required reviewer still missing leaves no review decision.
+		expect(row({ other: ["reviewers"] })?.detail).toBe(
+			"Maybe: a required reviewer",
+		);
+		expect(
+			row({ other: ["reviewers"] }, { reviewDecision: "APPROVED" })?.detail,
+		).toBeUndefined();
+	});
+
+	it("rules crb failed to read: crb's failure, not GitHub's silence", () => {
+		const row = (more: Partial<NonNullable<VerdictFacts["requires"]>>) =>
+			blockers(
+				facts(requires({ unread: true, ...more })),
+				overview(),
+				[],
+				"o",
+			).find((r) => r.required);
+		expect(row({})?.text).toBe("Blocked, crb couldn't read the rules");
+		expect(row({ other: ["updates"] })?.detail).toBe(
+			"Maybe also: a rule crb couldn't read",
+		);
 	});
 
 	it("a block nothing explains says so, with the rules it may be", () => {
@@ -393,8 +513,8 @@ describe("blockers", () => {
 			);
 		expect(row({})).toMatchObject({ required: true, tone: "bad", href: PR });
 		expect(row({})?.detail).toBeUndefined();
-		expect(row({ other: ["code_scanning", "updates"] })?.detail).toBe(
-			"Maybe: code scanning, restricted updates",
+		expect(row({ other: ["code_scanning", "signatures"] })?.detail).toBe(
+			"Maybe: code scanning, signed commits",
 		);
 		// Whether threads must be resolved can't be read.
 		expect(row({ conversations: null }, [thread("a")])?.detail).toBe(
@@ -594,7 +714,11 @@ describe("githubStatus", () => {
 		state: VerdictFacts["mergeStateStatus"],
 		more: Partial<VerdictFacts> = {},
 	) =>
-		githubStatus(facts({ mergeStateStatus: state, ...more }), overview()).text;
+		githubStatus(
+			facts({ mergeStateStatus: state, ...more }),
+			overview(),
+			AT_REST,
+		).text;
 
 	it("maps every merge state", () => {
 		expect(of("CLEAN")).toBe("GitHub: ready to merge");
@@ -603,7 +727,12 @@ describe("githubStatus", () => {
 		expect(of("DIRTY")).toBe("GitHub: blocked");
 		expect(of("BEHIND")).toBe("GitHub: blocked");
 		expect(of("DRAFT")).toBe("GitHub: blocked");
-		expect(of("UNKNOWN")).toBe("GitHub: checking…");
+		// Checking only while an answer is on its way, else unknown.
+		expect(of("UNKNOWN")).toBe("GitHub: unknown");
+		expect(
+			viewOf(facts({ mergeStateStatus: "UNKNOWN" }), [], { checking: true })
+				.status.text,
+		).toBe("GitHub: checking…");
 		expect(of(null)).toBe("GitHub: unknown");
 		expect(of("UNSTABLE")).toBe("GitHub: ready to merge");
 		expect(of("UNSTABLE", { checks: [check("jira", "failing", true)] })).toBe(
@@ -627,10 +756,14 @@ describe("githubStatus", () => {
 
 	it("says merged, closed, or as of the cutoff", () => {
 		const f = facts({ mergeStateStatus: null });
-		expect(githubStatus(f, overview({ state: "MERGED" })).text).toBe("Merged");
-		expect(githubStatus(f, overview({ state: "CLOSED" })).text).toBe("Closed");
-		expect(githubStatus(f, overview({ asOf: "2026-01-03T00:00:00Z" }))).toEqual(
-			{ tone: "asof", text: "As of", asOf: "2026-01-03T00:00:00Z" },
+		expect(githubStatus(f, overview({ state: "MERGED" }), AT_REST).text).toBe(
+			"Merged",
 		);
+		expect(githubStatus(f, overview({ state: "CLOSED" }), AT_REST).text).toBe(
+			"Closed",
+		);
+		expect(
+			githubStatus(f, overview({ asOf: "2026-01-03T00:00:00Z" }), AT_REST),
+		).toEqual({ tone: "asof", text: "As of", asOf: "2026-01-03T00:00:00Z" });
 	});
 });

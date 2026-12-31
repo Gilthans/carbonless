@@ -1831,6 +1831,11 @@ const pages = new WeakMap<QueryClient, ThreadWrites>();
  * while no facts are in yet); the facts on screen stay while it reads.
  */
 function rereadMerge(client: QueryClient): void {
+	// Known old from now, not from when the cancelled read is out.
+	void client.invalidateQueries({
+		queryKey: mergeQuery.queryKey,
+		refetchType: "none",
+	});
 	void client
 		.cancelQueries({ queryKey: mergeQuery.queryKey })
 		.then(() => client.invalidateQueries({ queryKey: mergeQuery.queryKey }));
