@@ -18,26 +18,16 @@ export interface PathProblem {
 export interface PressError extends PathProblem {
 	/** `refused`: certainly nothing was done. `no-answer`: it may be done all the same. */
 	sure: "refused" | "no-answer";
-	/** The same said beside an earlier post (pressSays). */
-	words: {
-		/** That one stands on GitHub: words that don't deny it. */
-		again: string;
-		/** It is over and doesn't stand; absent: as `text`. */
-		over?: string;
-	};
+	/** A lost answer, said while an earlier review stands on GitHub: of this press alone. */
+	beside?: string;
+	/** It was refused for an earlier post in doubt, whose end changes the words (pressSays). */
+	waited?: true;
 }
 
-const again = (text: string): string =>
-	text.replace(/^Not (posted|sent)/, "Not $1 again");
 const refused = (
 	text: string,
 	link?: { url: string; label: string },
-): PressError => ({
-	text,
-	sure: "refused",
-	words: { again: again(text) },
-	...(link ? { link } : {}),
-});
+): PressError => ({ text, sure: "refused", ...(link ? { link } : {}) });
 
 export const NOT_SAVED: PressError = refused(
 	"Not posted: a change to the asks wasn't saved.",
@@ -45,8 +35,6 @@ export const NOT_SAVED: PressError = refused(
 /** crb gave no answer, so nobody knows whether the agent was asked. */
 const NOT_ASKED =
 	"crb didn't answer, so your agent may not have been asked. Press Prepare For Review again.";
-const EARLIER =
-	"Not posted: an earlier one was on its way. Press again to send this one.";
 
 const OF_CODE: Record<string, string> = {
 	gone: "Not posted: GitHub doesn't show you this PR any more.",
@@ -85,19 +73,17 @@ const unposted = (why: PressError): PressError => {
 		why.sure === "no-answer"
 			? NOT_ASKED
 			: why.text.replace(/^Not (posted|sent)/, "Not prepared");
-	return { ...why, text, words: { again: text } };
+	return { ...why, text };
 };
 
 function reasonOf(error: Error, path: Path): PressError {
 	const unanswered: PressError = {
 		text: "crb didn't answer, so it may be posted. Press again: it is never posted twice.",
 		sure: "no-answer",
-		words: {
-			again:
-				path === "prepare"
-					? NOT_ASKED
-					: "crb didn't answer. Press again: it is never posted twice.",
-		},
+		beside:
+			path === "prepare"
+				? "crb didn't answer, so this one may not be posted, nor your agent asked. Press again: it is never posted twice."
+				: "crb didn't answer, so this one may not be posted. Press again: it is never posted twice.",
 	};
 	if (!(error instanceof ApiError)) return unanswered;
 	const body = error.body as { code?: unknown; url?: unknown } | null;
@@ -114,7 +100,8 @@ function reasonOf(error: Error, path: Path): PressError {
 		return {
 			text: "GitHub didn't answer, so it may be posted. crb is checking.",
 			sure: "no-answer",
-			words: { again: "GitHub didn't answer this time. crb is checking." },
+			beside:
+				"GitHub didn't answer, so this one may not be posted. crb is checking.",
 		};
 	}
 	if (code === "triage-posting") {
@@ -122,7 +109,7 @@ function reasonOf(error: Error, path: Path): PressError {
 			...refused(
 				"Not posted: an earlier one may be on GitHub already. crb is checking; try again in a minute.",
 			),
-			words: { again: again(EARLIER), over: EARLIER },
+			waited: true,
 		};
 	}
 	const known = OF_CODE[code];

@@ -818,7 +818,7 @@ describe("one sentence for a press, the ref's word first", () => {
 	const lost = () => new Response("", { status: 504 });
 	const over = () => refused(409, { code: "pr-over" });
 
-	it("refused over an earlier one in doubt, which posted while they were away: not posted again", async () => {
+	it("refused over an earlier one in doubt, which posted while they were away: this one isn't", async () => {
 		const { now, client, router } = page({
 			path: () => refused(409, { code: "triage-posting" }),
 		});
@@ -833,7 +833,7 @@ describe("one sentence for a press, the ref's word first", () => {
 		expect(await sentBack()).toBeInTheDocument();
 		await ready();
 		expect(alert()).toHaveTextContent(
-			"Not posted again: an earlier one was on its way. Press again to send this one.",
+			"Not posted: an earlier one was on its way. Press again to send this one.",
 		);
 	});
 
@@ -841,9 +841,9 @@ describe("one sentence for a press, the ref's word first", () => {
 		[
 			"the answer lost",
 			lost,
-			"crb didn't answer. Press again: it is never posted twice.",
+			"crb didn't answer, so this one may not be posted. Press again: it is never posted twice.",
 		],
-		["refused", over, "Not posted again: the PR is merged or closed."],
+		["refused", over, "Not posted: the PR is merged or closed."],
 	])(
 		"Send Back again over one that stands, %s: told, beside Sent back",
 		async (_, answer, says) => {
@@ -856,8 +856,12 @@ describe("one sentence for a press, the ref's word first", () => {
 	);
 
 	it.each([
-		["the answer lost", lost, AGENT],
-		["refused", over, "Not posted again: the PR is merged or closed."],
+		[
+			"the answer lost",
+			lost,
+			"crb didn't answer, so this one may not be posted, nor your agent asked. Press again: it is never posted twice.",
+		],
+		["refused", over, "Not posted: the PR is merged or closed."],
 	])("Prepare again after it posted, %s: told", async (_, answer, says) => {
 		page({
 			view: withAsks({ path: path("posted", { to: "prepare" }) }),
@@ -866,6 +870,43 @@ describe("one sentence for a press, the ref's word first", () => {
 		await ready();
 		await userEvent.click(prepare());
 		expect(await screen.findByRole("alert")).toHaveTextContent(says);
+	});
+
+	it.each([
+		["it stands", { ...overview }, 200, true],
+		[
+			"an approval took its place",
+			{ ...overview, ...approvedSince },
+			200,
+			false,
+		],
+		["the PR can't be read", { error: "gh failed" }, 502, true],
+	] as const)(
+		"Sent back waits for the PR's first read, then: %s",
+		async (_, answer, status, shows) => {
+			const read = heldJson();
+			withAgent({
+				view: withAsks({ path: path("posted") }),
+				answers: { "/api/overview": () => read.response },
+			});
+			const loading = () => screen.queryByText("Loading what you sent back");
+			await waitFor(() => expect(loading()).toBeInTheDocument());
+			expect(loading()?.closest("[aria-busy=true]")).not.toBeNull();
+			expect(screen.queryByTestId("sent-back")).toBeNull();
+			read.release(answer, status);
+			await waitFor(() => expect(loading()).toBeNull());
+			if (shows) expect(await sentBack()).toBeInTheDocument();
+			else expect(screen.queryByTestId("sent-back")).toBeNull();
+		},
+	);
+
+	it("never sent back: nothing holds its place while the PR is read", async () => {
+		withAgent({
+			view: withAsks(),
+			answers: { "/api/overview": () => heldJson().response },
+		});
+		await screen.findByRole("region", { name: "Ask the author" });
+		expect(screen.queryByText("Loading what you sent back")).toBeNull();
 	});
 
 	it("a Send Back that an Approve took the place of: no Sent back, and the next one refused is not posted", async () => {

@@ -14,8 +14,15 @@ const recordOf = (kept: PressProblem, path: Path) =>
 		? path.post
 		: undefined;
 
+const AFTER_EARLIER =
+	"Not posted: an earlier one was on its way. Press again to send this one.";
+const reason = (error: string | undefined) => error ?? "GitHub refused it";
+/** Refused for an earlier post, which then failed too. */
+const neither = (error: string | undefined): PathProblem => ({
+	text: `Not posted, nor was the earlier one: ${reason(error).replace(/\.$/, "")}. Press again to send this one.`,
+});
 const failure = (error: string | undefined): PathProblem => ({
-	text: `Not posted: ${error ?? "GitHub refused it"}`,
+	text: `Not posted: ${reason(error)}`,
 });
 
 /**
@@ -23,8 +30,8 @@ const failure = (error: string | undefined): PathProblem => ({
  * been, done; null with nothing to say (the table: pressSays.test.ts).
  * - The ref's latest post is this very press's: the ref speaks. Of the
  *   agent it knows nothing, nor more than GitHub's refusal said itself.
- * - It isn't: the press's own answer speaks, always, in words that don't
- *   deny an earlier review of the reviewer's that stands.
+ * - It isn't: the press's own answer speaks, always, and of this press
+ *   alone: the earlier one may be another path's, or hold other asks.
  * - No press is kept: what the ref says failed.
  */
 export function pressSays(
@@ -52,12 +59,13 @@ export function pressSays(
 		return ours.state === "failed" ? failure(ours.error) : { text: CHECKING };
 	}
 	if (!kept.press.posts) return kept;
-	const { words } = kept;
-	if (post?.state === "posted" && now.stands) {
-		return { ...kept, text: words.again };
+	if (kept.waited) {
+		if (post?.state === "posted") return { text: AFTER_EARLIER };
+		return post?.state === "failed" ? neither(post.error) : kept;
 	}
-	const over = post !== undefined && post.state !== "posting";
-	return over ? { ...kept, text: words.over ?? kept.text } : kept;
+	return kept.beside && post?.state === "posted" && now.stands
+		? { text: kept.beside }
+		: kept;
 }
 
 /**

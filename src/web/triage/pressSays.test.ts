@@ -93,7 +93,7 @@ const TABLE: Record<
 			"this press, failed": FAILED,
 			"an earlier one, posting": LOST,
 			"an earlier one, standing":
-				"crb didn't answer. Press again: it is never posted twice.",
+				"crb didn't answer, so this one may not be posted. Press again: it is never posted twice.",
 			"an earlier one, no longer standing": LOST,
 			"an earlier one, failed": LOST,
 			none: LOST,
@@ -101,18 +101,17 @@ const TABLE: Record<
 		refused: {
 			"this press, failed": OVER,
 			"an earlier one, posting": OVER,
-			"an earlier one, standing":
-				"Not posted again: the PR is merged or closed.",
+			"an earlier one, standing": OVER,
 			"an earlier one, no longer standing": OVER,
 			"an earlier one, failed": OVER,
 			none: OVER,
 		},
 		"triage-posting": {
 			"an earlier one, posting": DOUBT,
-			"an earlier one, standing":
-				"Not posted again: an earlier one was on its way. Press again to send this one.",
+			"an earlier one, standing": EARLIER,
 			"an earlier one, no longer standing": EARLIER,
-			"an earlier one, failed": EARLIER,
+			"an earlier one, failed":
+				"Not posted, nor was the earlier one: 422. Press again to send this one.",
 			none: DOUBT,
 		},
 	},
@@ -123,7 +122,8 @@ const TABLE: Record<
 				"Your asks are on GitHub, but your agent may not have been asked. Press Prepare For Review again.",
 			"this press, failed": FAILED,
 			"an earlier one, posting": LOST,
-			"an earlier one, standing": AGENT,
+			"an earlier one, standing":
+				"crb didn't answer, so this one may not be posted, nor your agent asked. Press again: it is never posted twice.",
 			"an earlier one, no longer standing": LOST,
 			"an earlier one, failed": LOST,
 			none: LOST,
@@ -131,18 +131,17 @@ const TABLE: Record<
 		refused: {
 			"this press, failed": OVER,
 			"an earlier one, posting": OVER,
-			"an earlier one, standing":
-				"Not posted again: the PR is merged or closed.",
+			"an earlier one, standing": OVER,
 			"an earlier one, no longer standing": OVER,
 			"an earlier one, failed": OVER,
 			none: OVER,
 		},
 		"triage-posting": {
 			"an earlier one, posting": DOUBT,
-			"an earlier one, standing":
-				"Not posted again: an earlier one was on its way. Press again to send this one.",
+			"an earlier one, standing": EARLIER,
 			"an earlier one, no longer standing": EARLIER,
-			"an earlier one, failed": EARLIER,
+			"an earlier one, failed":
+				"Not posted, nor was the earlier one: 422. Press again to send this one.",
 			none: DOUBT,
 		},
 	},
@@ -188,11 +187,11 @@ describe("the sentence of a press that came to nothing, or may have", () => {
 		}
 	});
 
-	it("never denies an earlier review that stands", () => {
+	it("beside an earlier review that stands, speaks of this press alone", () => {
 		for (const pressed of ["Send Back", "Prepare with asks"] as const) {
 			for (const answer of Object.keys(ANSWERS) as Answer[]) {
-				expect(says(pressed, answer, "an earlier one, standing")).not.toMatch(
-					/may be posted|^Not posted[:,]/,
+				expect(says(pressed, answer, "an earlier one, standing")).toMatch(
+					/this one|^Not posted: /,
 				);
 			}
 		}
