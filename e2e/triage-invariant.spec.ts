@@ -210,6 +210,9 @@ test("an analysis, each recommendation, every hand edit, Accept and Dismiss leav
 	pr,
 	agentCrb,
 }) => {
+	// Several analyses, and every field of one edited by hand: half the default
+	// limit on a quiet machine, all of it on a loaded one.
+	test.setTimeout(60_000);
 	await installClock(page);
 	const p = await pr(CHANGE);
 	const { url } = await agentCrb({ spawn: false });
