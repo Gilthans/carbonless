@@ -420,21 +420,27 @@ describe("triage routes", () => {
 			hold: ["prView"],
 		});
 		const answered: string[] = [];
-		const all = ["/triage", "/triage/landing"].map(async (path) => {
-			const res = await call("GET", path);
-			answered.push(path);
-			return res.json();
-		});
+		const all = Promise.all(
+			["/triage", "/triage/landing"].map(async (path) => {
+				const res = await call("GET", path);
+				answered.push(path);
+				return res.json();
+			}),
+		);
 		try {
 			await vi.waitFor(() => expect(pr.ghLog()).toMatch(/pr view/));
 			// A read that needs nothing of the open is in: these aren't.
 			expect((await call("GET", "/glossary")).statusCode).toBe(200);
 			expect(answered).toEqual([]);
+			release(process.env.CRB_FAKE_GH ?? "", "prView");
+			expect(await all).toEqual([NEW, { landing: "overview" }]);
 		} finally {
 			release(process.env.CRB_FAKE_GH ?? "", "prView");
+			// Only once both answered: a request may look at the allowed repos
+			// late, and would then answer from the ref.
+			await Promise.allSettled([all]);
 			presetTestHooks.repos = [];
 		}
-		expect(await Promise.all(all)).toEqual([NEW, { landing: "overview" }]);
 	});
 
 	it("POST edit and suggestion answer the new triage", async () => {

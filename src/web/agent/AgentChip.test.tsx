@@ -21,7 +21,7 @@ import {
 	type AgentThread,
 } from "../../shared/agent";
 import { emptyTriage } from "../../shared/triage";
-import type { PrOverview } from "../../shared/types";
+import type { PrOverview, SessionInfo } from "../../shared/types";
 import {
 	ApiError,
 	overviewQuery,
@@ -1387,6 +1387,72 @@ describe("the agent chip", () => {
 				exact: true,
 			}),
 		);
+	});
+
+	it("reads the triage again once per push heard of, the first one the page hears of too (CAR-604)", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false, enabled: false } },
+		});
+		client.setQueryData(overviewQuery.queryKey, { writes: "on" } as PrOverview);
+		client.setQueryData(agentStatusQuery.queryKey, status({ triageRev: "a" }));
+		const fetching = vi.fn((_: string) => new Promise<Response>(() => {}));
+		vi.stubGlobal("fetch", fetching);
+		const reads = () =>
+			fetching.mock.calls.filter(([url]) => url.endsWith("/triage")).length;
+		const [h1, h2, h3] = ["1", "2", "3"].map((c) => c.repeat(40));
+		const hears = async (oid = "") => {
+			await act(async () =>
+				client.setQueryData(sessionQuery.queryKey, {
+					snapshotHead: h1,
+					head: { oid, mergeBase: "0".repeat(40), baseBranch: "main" },
+				} as SessionInfo),
+			);
+			await waitFor(() =>
+				expect(screen.getByTestId("heads")).toHaveTextContent(`hears ${oid}`),
+			);
+		};
+		const read = async (head = "") => {
+			await act(async () =>
+				client.setQueryData(triageQuery.queryKey, {
+					...emptyTriage("overview"),
+					rev: "a",
+					head,
+				}),
+			);
+			await waitFor(() =>
+				expect(screen.getByTestId("heads")).toHaveTextContent(`read ${head}`),
+			);
+		};
+		function Heads() {
+			const s = useQuery({ ...sessionQuery, enabled: false }).data;
+			// The page's own read: what is asked for again goes out.
+			const t = useQuery({ ...triageQuery, enabled: true }).data;
+			return (
+				<p data-testid="heads">{`hears ${s?.head?.oid}, read ${t?.head}`}</p>
+			);
+		}
+		client.setQueryData(triageQuery.queryKey, {
+			...emptyTriage("overview"),
+			rev: "a",
+			head: h1 as string,
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<AgentChip />
+				<Heads />
+			</QueryClientProvider>,
+		);
+		// Pushed as the page loaded: its triage is of the head before.
+		await hears(h2);
+		expect(reads()).toBe(1);
+		await read(h2);
+		// Pushed while it shows.
+		await hears(h3);
+		expect(reads()).toBe(2);
+		// A server without the push's diff yet answers of the head it has.
+		await read(h2);
+		await read(h3);
+		expect(reads()).toBe(2);
 	});
 
 	it("on a server showing elsewhere, reads the threads again when the stored threads move, though nothing else does (CAR-187)", async () => {

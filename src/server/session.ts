@@ -6083,6 +6083,8 @@ export class Session {
 					review: this.reviewId,
 				});
 				this.#setMeta(seq, meta);
+				// With the facts: a head check from now on fetches none of it again.
+				this.#fetched(meta, fetched.mergeBase);
 				// The base branch as fetched now may have taken the head in.
 				this.#evidence = null;
 				const progress = await this.#progress();
@@ -6097,9 +6099,7 @@ export class Session {
 					return this.info();
 				}
 				await this.#moveTo(progress, fetched);
-				this.#fetched(meta, fetched.mergeBase);
-				this.#head = await this.#headInfo(meta, fetched.mergeBase);
-				this.#headFor = Session.headKey(meta);
+				await this.#noteNewestHead();
 				await this.#rereadPreset(meta);
 				this.#checkPresetUpdated();
 				return this.info();
@@ -6141,14 +6141,21 @@ export class Session {
 		const seq = ++this.#metaSeq;
 		const meta = await fetchPrMeta(this.#ref(), { signal: this.#stop.signal });
 		this.#setMeta(seq, meta);
-		// Another check's answer, or a Refresh's, may take this one's place, also
-		// while this one fetches: the newest one's head is noted then, so the
-		// answer never has the head GitHub has now beside an older info().head.
+		await this.#noteNewestHead();
+		return this.info();
+	}
+
+	/**
+	 * Sets info().head for the newest answer of GitHub's. Another check's, or
+	 * a Refresh's, may take the caller's place, also while this fetches: that
+	 * one's head is noted then, so info() never has the head GitHub has now
+	 * beside an older `head`.
+	 */
+	async #noteNewestHead(): Promise<void> {
 		for (let noted: PrMeta | null = null; noted !== this.#meta; ) {
 			noted = this.#meta;
 			await this.#noteHead(noted);
 		}
-		return this.info();
 	}
 
 	/** info().head for `meta`'s head once its merge base is known. */

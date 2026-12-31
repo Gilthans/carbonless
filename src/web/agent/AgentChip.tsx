@@ -244,26 +244,14 @@ function useAgentSync(
 	}, [around, client]);
 	// The review's commits and the PR's: whether the analysis is of an older
 	// push, and which run is out, go by them, and they move with no write to
-	// the triage.
+	// the triage. The first head this page hears of may be past the one its
+	// triage was read at (a push as it loaded): read again too, once per
+	// mismatch, as a server without the push's diff yet answers of the head it
+	// has. One effect, so a push that is both is one read.
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
-	const commits =
-		session &&
-		`${snapshotKey(session)} ${session.head?.oid} ${session.head?.mergeBase}`;
-	useEffect(() => {
-		if (commits === undefined) return;
-		const was = triageCommits.get(client);
-		if (commits === was) return;
-		triageCommits.set(client, commits);
-		if (was === undefined) return;
-		void client.invalidateQueries({
-			queryKey: triageQuery.queryKey,
-			exact: true,
-		});
-	}, [commits, client]);
-	// The first head this page hears of may be past the one its triage was
-	// read at (a push as it loaded): read again too, once per mismatch, as a
-	// server without the push's diff yet answers of the head it has.
 	const head = session?.head?.oid;
+	const commits =
+		session && `${snapshotKey(session)} ${head} ${session.head?.mergeBase}`;
 	const triageOf = useQuery({
 		...triageQuery,
 		enabled: false,
@@ -271,16 +259,19 @@ function useAgentSync(
 	}).data;
 	const headBehind = useRef("");
 	useEffect(() => {
-		if (!head || !triageOf) return;
-		const pair = head === triageOf ? "" : `${head}|${triageOf}`;
-		const again = pair !== "" && pair !== headBehind.current;
-		headBehind.current = pair;
-		if (!again) return;
+		const was = triageCommits.get(client);
+		if (commits !== undefined) triageCommits.set(client, commits);
+		const moved = commits !== undefined && was !== undefined && commits !== was;
+		const pair =
+			head && triageOf && head !== triageOf ? `${head}|${triageOf}` : "";
+		const behind = pair !== "" && pair !== headBehind.current;
+		if (head && triageOf) headBehind.current = pair;
+		if (!moved && !behind) return;
 		void client.invalidateQueries({
 			queryKey: triageQuery.queryKey,
 			exact: true,
 		});
-	}, [head, triageOf, client]);
+	}, [commits, head, triageOf, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,
