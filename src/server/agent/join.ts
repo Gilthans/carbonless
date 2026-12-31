@@ -29,8 +29,8 @@ import { skillList } from "./skills.js";
  * (the watcher's open connection is the keep-alive) and the review's ACP
  * spawn flag (the reviewer's Spawn: only then does the ACP buddy run).
  * Server memory plus two files in the review's agent dir: `joined.json`
- * (token hash, identity, since) and `acp-on`. Never git. A leftover
- * `acp-off` (the old "ACP off" flag) is ignored.
+ * (token hash, identity, since, the question it holds) and `acp-on`.
+ * Never git. A leftover `acp-off` (the old "ACP off" flag) is ignored.
  * Spec: the CAR-81 ticket's spec document.
  */
 
@@ -45,6 +45,9 @@ export function joinGraceGate(
 ): string | undefined {
 	return env.CRB_JOIN_GRACE_GATE?.trim() || undefined;
 }
+
+/** This server's start (ms): see JoinBrokerDeps.startedAt. */
+const PROCESS_START = performance.timeOrigin;
 
 /** At most one write of the last contact to joined.json this often (a lease's close always writes). */
 const SEEN_WRITE_MS = 60_000;
@@ -105,6 +108,11 @@ export interface JoinBrokerDeps {
 	claim?: ReviewClaim;
 	/** Test only: see joinGraceGate. Default: CRB_JOIN_GRACE_GATE. */
 	graceGate?: string;
+	/**
+	 * When this server started (ms), default the process's start: before
+	 * it no session could reach crb, so its silence says nothing.
+	 */
+	startedAt?: number;
 }
 
 type Presence = "listening" | "busy" | "reconnecting" | "away";
@@ -220,6 +228,12 @@ export class JoinBroker {
 	#wokenStale = false;
 	#handed: { thread: string; asked: string | undefined } | null = null;
 	/**
+	 * Restored with a question held or delivered, and not heard from since:
+	 * reconnecting, not busy (the session may have died with the last
+	 * server), until its first contact or the busy window's end.
+	 */
+	#unconfirmed = false;
+	/**
 	 * No watcher: an approved join never collected leaves as `lost` when it
 	 * fires (JOIN.expiryMs); a collected one, after JOIN.idleMs with no
 	 * contact at all.
@@ -249,7 +263,8 @@ export class JoinBroker {
 
 	/**
 	 * A `joined.json` left by the last server: joined again, reconnecting,
-	 * the grace window running. Only on the server that takes the claim.
+	 * the grace window running (the busy one with a question it held, kept
+	 * for its reply). Only on the server that takes the claim.
 	 * A join whose token was never collected (its request died with the
 	 * last server) or with no contact for JOIN.idleMs is dropped quietly:
 	 * the file goes, no `left` (no toast for a session long gone).
@@ -293,6 +308,8 @@ export class JoinBroker {
 			collected?: unknown;
 			skills?: unknown;
 			nexted?: unknown;
+			handed?: { thread?: unknown; asked?: unknown } | null;
+			woken?: unknown;
 		};
 		const ok =
 			typeof r.tokenHash === "string" &&
@@ -342,10 +359,24 @@ export class JoinBroker {
 		this.#seen = seen;
 		this.#seenWritten = seen;
 		this.#arm();
+		// The question it held (CAR-578): it may still be answering, its
+		// watcher closed meanwhile, so only its next call says it's there.
+		const { thread, asked } = r.handed ?? {};
+		if (typeof thread === "string") {
+			this.#handed = {
+				thread,
+				asked: typeof asked === "string" ? asked : undefined,
+			};
+		}
+		this.#woken = r.woken === true;
+		this.#unconfirmed = this.#handed !== null || this.#woken;
 		// Absent since its last contact, not since this restore: a session
-		// long away (an evicted review reopened) shows away at once, and one
-		// just dropped (a restart) reconnecting for the rest of its window.
-		this.#absentSince = seen;
+		// long away (an evicted review reopened) shows away at once. But
+		// never since before this server started: no watcher could reach it
+		// then, so after a restart it is reconnecting, however long crb was
+		// down (CAR-578).
+		const started = this.#deps.startedAt ?? PROCESS_START;
+		this.#absentSince = Math.min(Math.max(seen, started), this.#now());
 	}
 
 	/** A session asks to join; replaces any pending request. */
@@ -440,11 +471,25 @@ export class JoinBroker {
 		if (this.isSpawned()) this.leave(why);
 	}
 
-	/** The thread a hand-out ended on without a reply (cancelled, failed): it waits again. */
+	/**
+	 * The thread a hand-out ended on without a reply (cancelled, failed: it
+	 * waits again), or whose question is over (answered, closed). The wake
+	 * for it goes too. Restored and not heard from yet, the session's
+	 * window goes on (from its last contact or crb's start), as if it had
+	 * held nothing; else it starts again.
+	 */
 	release(thread: string): void {
 		if (this.#handed?.thread !== thread) return;
+		const restored = this.#unconfirmed;
 		this.#handed = null;
-		this.#arm();
+		this.#woken = false;
+		this.#unconfirmed = false;
+		const j = this.#joined;
+		// No contact of the session's: its last one stays.
+		if (j && !j.spawned && !this.#closed) {
+			this.#save(j, this.#seen ?? j.since);
+		}
+		if (!restored) this.#arm();
 	}
 
 	/**
@@ -707,6 +752,7 @@ export class JoinBroker {
 	handOut(thread: string, asked: string | undefined): void {
 		if (!this.#joined) return;
 		this.#handed = { thread, asked };
+		this.#contact(true);
 		this.#arm();
 	}
 
@@ -725,7 +771,9 @@ export class JoinBroker {
 
 	/** The session's `next` found no question: a delivery before it is stale for toolCalled(). */
 	nextFoundNone(): void {
-		if (this.#woken) this.#wokenStale = true;
+		if (!this.#woken || this.#wokenStale) return;
+		this.#wokenStale = true;
+		this.#contact(true);
 	}
 
 	handedOut(): { thread: string; asked: string | undefined } | null {
@@ -737,6 +785,7 @@ export class JoinBroker {
 		if (this.#handed?.thread !== thread) return;
 		this.#handed = null;
 		this.#woken = false;
+		this.#contact(true);
 		this.#arm();
 	}
 
@@ -771,7 +820,10 @@ export class JoinBroker {
 			},
 		};
 		this.#lease = lease;
-		this.#woken = false;
+		if (this.#woken) {
+			this.#woken = false;
+			this.#contact(true);
+		}
 		this.#arm();
 		void this.#deps
 			.waiting?.()
@@ -788,11 +840,11 @@ export class JoinBroker {
 			close: () => {
 				if (this.#lease !== lease) return;
 				this.#lease = null;
-				this.#contact(true);
 				if (lease.delivered) {
 					this.#woken = true;
 					this.#wokenStale = false;
 				}
+				this.#contact(true);
 				this.#arm();
 			},
 		};
@@ -813,6 +865,7 @@ export class JoinBroker {
 		if (!j) return;
 		this.#joined = null;
 		this.#handed = null;
+		this.#unconfirmed = false;
 		this.#seen = null;
 		this.#woken = false;
 		this.#busy = false;
@@ -922,8 +975,9 @@ export class JoinBroker {
 
 	/**
 	 * A joined session with no watcher: reconnecting for JOIN.graceMs (or
-	 * busy for JOIN.busyMs with a question handed out or delivered), then
-	 * away until it reconnects (its token still good) or JOIN.idleMs ends it.
+	 * busy for JOIN.busyMs with a question handed out or delivered; after a
+	 * restart, reconnecting until it is heard from), then away until it
+	 * reconnects (its token still good) or JOIN.idleMs ends it.
 	 */
 	#presence(): Presence {
 		if (this.#joined?.spawned) {
@@ -931,6 +985,10 @@ export class JoinBroker {
 		}
 		if (this.#lease) return this.#handed ? "busy" : "listening";
 		const absent = this.#now() - this.#absentSince;
+		if (this.#unconfirmed) {
+			const over = this.#gate ? existsSync(this.#gate) : absent >= JOIN.busyMs;
+			return over ? "away" : "reconnecting";
+		}
 		if (this.#handed || this.#woken) {
 			return absent < JOIN.busyMs ? "busy" : "away";
 		}
@@ -948,10 +1006,20 @@ export class JoinBroker {
 		if (!j) return;
 		const now = this.#now();
 		this.#seen = now;
+		if (this.#unconfirmed) {
+			// Heard from since the restart: its busy window runs from here.
+			this.#unconfirmed = false;
+			this.#absentSince = now;
+		}
 		if (j.spawned || this.#closed) return;
 		if (!force && now - this.#seenWritten < SEEN_WRITE_MS) return;
+		this.#save(j, now);
+	}
+
+	/** #writeJoined, a failure only logged: the join goes on in memory. */
+	#save(j: Joined, seen: number): void {
 		try {
-			this.#writeJoined(j, now);
+			this.#writeJoined(j, seen);
 		} catch (error) {
 			console.warn(`crb: joined.json: ${(error as Error).message}`);
 		}
@@ -976,6 +1044,10 @@ export class JoinBroker {
 				// the skill picker's list, and whether `next` was called.
 				...(j.skills ? { skills: j.skills.skills } : {}),
 				...(j.nexted ? { nexted: true } : {}),
+				// What it holds, so a restart mid-answer finds it answering,
+				// not away, and takes its reply (CAR-578).
+				...(this.#handed ? { handed: this.#handed } : {}),
+				...(this.#woken && !this.#wokenStale ? { woken: true } : {}),
 			}),
 		);
 		this.#seenWritten = seen;

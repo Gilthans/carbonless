@@ -1030,6 +1030,19 @@ describe("the agent chip", () => {
 		expect(screen.getByTestId("agent-chip")).not.toHaveAttribute("aria-busy");
 	});
 
+	it("reconnecting (a dropped watcher, crb restarted): a spinner in the icon's place; away: the icon again (CAR-578)", () => {
+		chipOver(status(joined({ state: "reconnecting" })));
+		const chip = screen.getByTestId("agent-chip");
+		expect(chip).toHaveAttribute("aria-busy", "true");
+		expect(screen.getByTestId("agent-chip-loading")).toBeTruthy();
+		expect(screen.queryByTestId("agent-chip-icon")).toBeNull();
+		expect(chip).toHaveAccessibleName(/carbonless · main · reconnecting/);
+		cleanup();
+		chipOver(status(joined({ state: "away" })));
+		expect(screen.getByTestId("agent-chip")).not.toHaveAttribute("aria-busy");
+		expect(screen.getByTestId("agent-chip-icon")).toBeTruthy();
+	});
+
 	it("keeps its place, spinning, until the overview says whether there is an agent; none as of a cutoff", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);

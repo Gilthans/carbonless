@@ -914,7 +914,11 @@ watcher, no tool call): then it leaves as lost.
 **Restarts.** The approval survives a crb restart (`joined.json` in
 `<cache>/agents/<review-id>/`, with the token's hash only, and the last
 contact, written atomically at most once a minute): the watch loop
-reconnects with the same token. A join whose last contact is 7 days old,
+reconnects with the same token. Until the session is heard from, the chip
+says reconnecting, then away: a minute from crb's start, or 10 minutes
+from its last contact (or crb's start, if later) when it held a question.
+The question it held is kept there too: its next tool call shows it
+answering, and its `reply` lands. A join whose last contact is 7 days old,
 or whose token was never collected before the restart, is dropped on
 restore (no toast).
 A new session (a restart on the session's side without `--continue`)

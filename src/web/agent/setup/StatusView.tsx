@@ -60,7 +60,12 @@ function pillOf(status: AgentStatus): {
 		case "busy":
 			return { label: "Busy", tone: "text-agent-ink", dot: "bg-agent-ink" };
 		case "reconnecting":
-			return { label: "Reconnecting", tone: "text-warn", dot: "bg-warn" };
+			return {
+				label: "Reconnecting",
+				tone: "text-warn",
+				dot: "",
+				spin: true,
+			};
 		case "away":
 			return { label: "Away", tone: "text-warn", dot: "bg-warn" };
 		case "error":
@@ -97,7 +102,7 @@ function questionOf(thread: AgentThread, asked: string | undefined): string {
  * Review Agent: the agent connected to this review (a joined session, or
  * this review's spawned ACP agent). Status (who, its state, since when,
  * last seen, where, leash), Activity (the thread it answers, with its tool
- * calls, or Idle; the questions waiting; Stop current), and the footer's
+ * calls, Reconnecting or Idle; the questions waiting; Stop current), and the footer's
  * Detach. The view follows the status: once it says no agent, the setup
  * view takes over.
  */
@@ -317,7 +322,8 @@ function Fact(props: { term: string; children: React.ReactNode }) {
 
 /**
  * What the agent is doing: the thread it answers (a link that closes the
- * modal and goes there), with an ACP agent's tool calls, or Idle; how many
+ * modal and goes there), with an ACP agent's tool calls, Reconnecting (crb can't
+ * tell what it does) or Idle; how many
  * questions wait besides; and Stop current (an ACP reply only: a joined
  * session's turn is stopped in the session).
  */
@@ -407,6 +413,16 @@ function Activity(props: { status: AgentStatus; onClose(): void }) {
 								<ActivityLine activity={answering.activity} />
 							</div>
 						)}
+					</div>
+				) : status.state === "reconnecting" ? (
+					// Not known to be idle: it may hold a question (CAR-578).
+					<div
+						role="status"
+						aria-busy="true"
+						className="flex items-center gap-2.5 text-sm text-muted"
+					>
+						<SpinnerIcon size={16} />
+						Reconnecting
 					</div>
 				) : (
 					<div className="flex items-center gap-2.5 text-sm text-muted">

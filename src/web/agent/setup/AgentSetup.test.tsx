@@ -483,6 +483,16 @@ describe("AgentSetup: Invite, the joined session away (CAR-495)", () => {
 		).toBeTruthy();
 		expect(within(dialog).queryByTestId("join-away")).toBeNull();
 	});
+
+	it("reconnecting: the activity spins too, never Idle (it may hold a question, CAR-578)", async () => {
+		current = away({ state: "reconnecting", waiting: 1 });
+		const { dialog } = await opened(openInviteSetup);
+		const activity = await within(dialog).findByRole("status");
+		expect(activity).toHaveTextContent("Reconnecting");
+		expect(activity).toHaveAttribute("aria-busy", "true");
+		expect(activity.querySelector("[data-spinner]")).toBeTruthy();
+		expect(within(dialog).queryByText("Idle")).toBeNull();
+	});
 });
 
 describe("AgentSetup: Spawn", () => {
