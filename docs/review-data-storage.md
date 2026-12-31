@@ -1411,6 +1411,7 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
 | `artifact-sync` | human only | `path`, `on` (boolean), `name` (the GitHub name it syncs as) |
 | `artifact-linked` | auto only | `name`, `number` (the artifact's number on the PR) |
 | `artifact-asset` | auto only | `blob` (OID), `asset` (a GitHub user-attachments id holding the blob's bytes) |
+| `artifact-left-out` | auto only | `number` (the artifact's on the PR), `version` (one the pull left out for good) |
 
 - **Imports from GitHub** (CAR-575, "GitHub artifacts (pull)" in the spec): the
   PR's artifacts on GitHub are written into the viewer's own artifacts ref as
@@ -1431,7 +1432,8 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   it). Origin text is GitHub's and untrusted: a creator, actor or name with a
   control or bidi character, or one that cannot be a safe path, is dropped on
   read and skipped on write. The ETag, what was seen and what was skipped are
-  the server's memory (in process), not review data; "Removed on GitHub" is
+  the server's memory (in process), not review data (but see "Versions left
+  out" below); "Removed on GitHub" is
   derived at read time (an imported number the PR's list no longer holds). Two
   reviewers importing the same version show it once (read time, by
   `(number, version)`).
@@ -1459,6 +1461,15 @@ themselves stay in the message, as everywhere. GitDB 6 names this case under
   tree change, so each is one small commit and no new ref). What each push is
   doing (pushing, failed, retrying) is the server's memory, not review data:
   each push reconciles against GitHub, so there is no outbox to keep.
+- **Versions left out** (CAR-651): when a pull leaves a version out for good
+  (over a cap, gone, not the image its name says, not text, an unsafe name) and
+  the ref holds an older version of that artifact and none newer,
+  `artifact-left-out` records its number, in the commit of that pull's imports
+  (once per artifact and version). While it is newer than every imported
+  version, the artifact's imports read "Replaced on GitHub" (without asking
+  GitHub), it isn't held to stay Markdown, and each session reads it again, so
+  it is listed with why. About 0.3 KiB, no tree change. An older crb skips the
+  type.
 - **Uploaded images** (CAR-623): `artifact-asset` records a GitHub asset that
   holds an image blob: the one it was uploaded as (written after the upload and
   before the artifact is), one GitHub's artifact was found showing, or the one

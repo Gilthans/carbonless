@@ -565,12 +565,20 @@ so. Each version is read on its own:
   again.
 
 An older version that isn't an image goes into the artifact's `.md` file (once
-its newest image is read). Everything else is Markdown, as before. An artifact
-whose highest imported version is `.md` stays `.md`; an image file whose
-artifact's newest version is text now becomes a new `.md` file. The file that
-isn't the artifact's newest (the image then, or the older text) says
-"**Replaced on GitHub**": it keeps its marks and never reads as what GitHub
-shows, also after the other file is removed here. Our own pushed image is
+its newest image is read, or left out for good). Everything else is Markdown, as
+before. An artifact whose highest imported version is `.md` stays `.md`; an
+image file whose artifact's newest version is text now becomes a new `.md` file.
+The file that isn't the artifact's newest (the image then, or the older text)
+says "**Replaced on GitHub**": it keeps its marks and never reads as what GitHub
+shows, also after the other file is removed here.
+
+**A newer version left out for good** (over a cap, gone, not that image, not
+text, an unsafe maker's name; CAR-651): everything imported of that artifact says
+"Replaced on GitHub", and the version stays listed as left out, with its reason,
+in every session (the mark is recorded, `artifact-left-out`, so it holds after a
+restart and before GitHub is read again). Such an artifact doesn't count as `.md`
+to stay so: a next version that is one image is an image file. A newer version
+that imports clears the mark from its file. Our own pushed image is
 recognised by its body and never imported; the reviewer's other machine
 imports it as an image file (and records its asset, so attaching the same
 bytes there uploads nothing), hidden once the link reaches it.

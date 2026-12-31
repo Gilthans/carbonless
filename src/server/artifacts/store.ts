@@ -184,8 +184,10 @@ function inVersionOrder(versions: ArtifactVersion[]): ArtifactVersion[] {
 		.sort((x, y) => x.at.localeCompare(y.at) || x.id.localeCompare(y.id));
 }
 
-/** Per artifact number: the path its highest imported version is at. */
-function newestImportPaths(events: readonly CrbEvent[]): Map<number, string> {
+/** Per artifact number: its highest imported version and that one's path. */
+function newestImports(
+	events: readonly CrbEvent[],
+): Map<number, { version: number; path: string }> {
 	const newest = new Map<number, { version: number; path: string }>();
 	for (const e of events) {
 		if (e.type !== "artifact-attached" || !e.origin) continue;
@@ -193,7 +195,23 @@ function newestImportPaths(events: readonly CrbEvent[]): Map<number, string> {
 		if (was && was.version > e.origin.version) continue;
 		newest.set(e.origin.number, { version: e.origin.version, path: e.path });
 	}
-	return new Map([...newest].map(([n, v]) => [n, v.path]));
+	return newest;
+}
+
+/**
+ * The artifacts with a version left out for good that is newer than every
+ * imported one (CAR-651): none of what is held is GitHub's current file.
+ */
+function behindGithub(events: readonly CrbEvent[]): Set<number> {
+	const newest = newestImports(events);
+	return new Set(
+		events.flatMap((e) =>
+			e.type === "artifact-left-out" &&
+			e.version > (newest.get(e.number)?.version ?? 0)
+				? [e.number]
+				: [],
+		),
+	);
 }
 
 /** Thrown out of a build: write nothing. */
@@ -406,17 +424,21 @@ export class ArtifactStore {
 		claimedPins: Set<string>;
 		/**
 		 * Artifacts whose highest imported version is Markdown
-		 * (`…/<name>.md`): they stay so (CAR-623).
+		 * (`…/<name>.md`): they stay so (CAR-623). Not one `behind`: the
+		 * version left out may be the image it is now (CAR-651).
 		 */
 		asMarkdown: Set<number>;
+		/** Artifacts with a newer version left out for good (behindGithub). */
+		behind: Set<number>;
 	}> {
 		const { events } = await this.store.readEventsAt(this.#ref);
 		const keys = new Set<string>();
 		const newestAt = new Map<number, string>();
 		const claimedPins = new Set<string>();
+		const behind = behindGithub(events);
 		const asMarkdown = new Set(
-			[...newestImportPaths(events)].flatMap(([n, path]) =>
-				path.endsWith(".md") ? [n] : [],
+			[...newestImports(events)].flatMap(([n, { path }]) =>
+				path.endsWith(".md") && !behind.has(n) ? [n] : [],
 			),
 		);
 		let bytes = 0;
@@ -431,23 +453,26 @@ export class ArtifactStore {
 				newestAt.set(e.origin.number, e.origin.at);
 			}
 		}
-		return { keys, bytes, newestAt, claimedPins, asMarkdown };
+		return { keys, bytes, newestAt, claimedPins, asMarkdown, behind };
 	}
 
 	/**
 	 * The ids of the imports that aren't the file GitHub's artifact is now
 	 * (CAR-623): its highest imported version is at another path (an image
-	 * artifact edited into text, or one with older text). Removed versions
-	 * count: removing the newer file doesn't make the older one current.
+	 * artifact edited into text, or one with older text), or a newer version
+	 * was left out for good (CAR-651). Removed versions count: removing the
+	 * newer file doesn't make the older one current.
 	 */
 	async replacedImports(): Promise<Set<string>> {
 		const { events } = await this.store.readEventsAt(this.#ref);
-		const newest = newestImportPaths(events);
+		const newest = newestImports(events);
+		const behind = behindGithub(events);
 		return new Set(
 			events.flatMap((e) =>
 				e.type === "artifact-attached" &&
 				e.origin &&
-				newest.get(e.origin.number) !== e.path
+				(behind.has(e.origin.number) ||
+					newest.get(e.origin.number)?.path !== e.path)
 					? [e.id]
 					: [],
 			),
@@ -464,8 +489,16 @@ export class ArtifactStore {
 	 * `refused` with why and nothing else is affected. Over the import
 	 * limits (ARTIFACT_LIMITS.importBytes and importTotal) an item is
 	 * refused too.
+	 *
+	 * `leftOut` is, per artifact number, the newest version the pull left out
+	 * for good; with the refused ones, it is recorded in the same commit when
+	 * the ref holds an older version of that artifact and none newer
+	 * (`artifact-left-out`, CAR-651).
 	 */
-	async importVersions(items: readonly ImportItem[]): Promise<{
+	async importVersions(
+		items: readonly ImportItem[],
+		leftOut: ReadonlyMap<number, number> = new Map(),
+	): Promise<{
 		added: ArtifactVersion[];
 		refused: { item: ImportItem; reason: string }[];
 	}> {
@@ -476,7 +509,8 @@ export class ArtifactStore {
 			if (problem) refused.push({ item, reason: problem });
 			else checked.push(item);
 		}
-		if (checked.length === 0) return { added: [], refused };
+		if (checked.length === 0 && refused.length === 0 && leftOut.size === 0)
+			return { added: [], refused };
 		const blobs = new Map<ImportItem, string>();
 		for (const item of checked) {
 			blobs.set(
@@ -558,10 +592,40 @@ export class ArtifactStore {
 						shared: true,
 					});
 				}
-				if (out.length === 0) throw new Unchanged();
+				const skipped = new Map(leftOut);
+				for (const { item } of refused) {
+					const { number, version } = item.origin;
+					skipped.set(number, Math.max(version, skipped.get(number) ?? 0));
+				}
+				const newest = newestImports([...events, ...out]);
+				const marks: CrbEvent[] = [];
+				for (const [number, version] of skipped) {
+					const held = newest.get(number);
+					if (!held || version <= held.version) continue;
+					const known = events.some(
+						(e) =>
+							e.type === "artifact-left-out" &&
+							e.number === number &&
+							e.version >= version,
+					);
+					if (known) continue;
+					const event = newEvent(
+						"artifact-left-out",
+						this.slug,
+						{ number, version },
+						"auto",
+						ts,
+					);
+					ts = event.ts + 1;
+					marks.push(event);
+				}
+				if (out.length === 0 && marks.length === 0) throw new Unchanged();
 				return {
-					summary: "crb: artifacts imported from GitHub",
-					events: out,
+					summary:
+						out.length > 0
+							? "crb: artifacts imported from GitHub"
+							: "crb: artifact version left out",
+					events: [...out, ...marks],
 					files,
 					pins,
 					result: versions,
