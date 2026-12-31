@@ -168,6 +168,7 @@ import {
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
 import { booksAt } from "./glossary/books.js";
 import { ReviewGlossary } from "./glossary/compose.js";
+import { commitOfPr, type PrCommit } from "./prCommits.js";
 import { applyPreset } from "./preset/apply.js";
 import { loadPreset } from "./preset/fetch.js";
 import {
@@ -525,6 +526,11 @@ export function refusal(
 ): string {
 	return `Could not open the review of PR ${meta.owner}/${meta.repo}#${meta.number}`;
 }
+
+/** How long viewing a commit waits to be told whether it is the PR's. */
+const COMMIT_ASK_MS = 5_000;
+/** How long an answer that may change (unknown, the newest push) is kept. */
+const COMMIT_TOLD_MS = 30_000;
 
 /** The artifacts view's snapshots kept for the Files routes (Session.#artifactSnapshots). */
 const ARTIFACT_SNAPSHOTS_KEPT = 8;
@@ -2322,7 +2328,49 @@ export class Session {
 	 * or verdict on it starts the patch set.
 	 */
 	async viewHead(oid: string): Promise<ReviewView> {
-		const snapshot = await this.#headSnapshot(oid);
+		const [snapshot, commit] = await Promise.all([
+			this.#headSnapshot(oid),
+			this.#commitOf(oid),
+		]);
+		return { ...(await this.#viewSnapshot(snapshot)), commit };
+	}
+
+	/** Whether commits viewed are the PR's, as last told (`#commitOf`). */
+	readonly #commitTold = new Map<
+		string,
+		{ at: number; told: Promise<PrCommit> }
+	>();
+
+	/**
+	 * Whether `oid` is one of this PR's commits (prCommits.ts), for the page
+	 * to say when it isn't, or may not be: a link can name any commit, and a
+	 * mark on it would start a patch set here. GitHub is asked only about a
+	 * commit the PR's head doesn't reach, for a few seconds at most. What
+	 * can't change is kept; the rest is told anew after a while.
+	 */
+	async #commitOf(oid: string): Promise<NonNullable<ReviewView["commit"]>> {
+		const known = this.#commitTold.get(oid);
+		let told = known?.told;
+		if (known) {
+			const last = await known.told;
+			if (last.of === false || last.older) return { oid, ...last };
+			if (Date.now() - known.at > COMMIT_TOLD_MS) told = undefined;
+		}
+		told ??= commitOfPr(
+			this.repo,
+			this.#meta,
+			oid,
+			[this.#snapshot.head, ...this.#patchsets.map((p) => p.head)],
+			this.#meta.headOid,
+			AbortSignal.any([this.#stop.signal, AbortSignal.timeout(COMMIT_ASK_MS)]),
+		);
+		if (told !== known?.told)
+			this.#commitTold.set(oid, { at: Date.now(), told });
+		return { oid, ...(await told) };
+	}
+
+	/** viewHead's review of `snapshot`, without what is known of its commit. */
+	async #viewSnapshot(snapshot: Snapshot): Promise<ReviewView> {
 		const progress = await this.#progress([snapshot.revision]);
 		// A head that is no patch set: whether the latest has a split,
 		// which the carry then gives it.
@@ -2718,6 +2766,11 @@ export class Session {
 			...interdiff.answer.files.map((f) => [f.index, f.path] as const),
 			...target.files.map((f) => [f.index, f.path] as const),
 		]);
+		// Where LEFT lines are: the head's own full diff says, never the
+		// interdiff, whose old side is the earlier patch set's.
+		const basePaths = new Map(
+			target.files.map((f) => [f.index, f.oldPath ?? f.path] as const),
+		);
 		const binary = new Set(
 			target.files.filter((f) => f.binary).map((f) => f.index),
 		);
@@ -2725,12 +2778,14 @@ export class Session {
 			.sort((a, b) => a - b)
 			.map((index) => {
 				const path = pathOf.get(index) as string;
+				const basePath = basePaths.get(index);
+				const base = basePath === undefined ? {} : { basePath };
 				let facts: ReturnType<typeof interdiff.facts>;
 				try {
 					facts = interdiff.facts(index);
 				} catch {
 					// Not known to the answer: listed as changed, never as unchanged.
-					return { index, path, changed: true };
+					return { index, path, ...base, changed: true };
 				}
 				// What the page's since view shows of it: its changes since
 				// (CAR-444). Listed whenever it shows something.
@@ -2743,6 +2798,7 @@ export class Session {
 				return {
 					index,
 					path,
+					...base,
 					...(facts.oldPath !== undefined ? { oldPath: facts.oldPath } : {}),
 					...(binary.has(index) ? { binary: true } : {}),
 					changed: facts.changed,

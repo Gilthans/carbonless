@@ -409,6 +409,14 @@ const FORMS: [string, string[], string[] | "none"][] = [
 		[REPO],
 	],
 	[
+		"GraphQL the PR's heads",
+		graphql(
+			"query PrHeads($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid } } }",
+			{ ...R, number: "7" },
+		),
+		[REPO],
+	],
+	[
 		"GraphQL whether GitHub has a commit",
 		graphql(
 			"query CommitAt($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { object(oid: $oid) { __typename } } }",

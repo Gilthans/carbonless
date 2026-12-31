@@ -162,7 +162,7 @@ alone at the updated stage, for `base-absorbs` the first commit → the head
 
 Every permutation proves:
 
-- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 12 tests × 28):
+- `test/methodology-matrix.ts`, run by `src/server/methodology-<update>.test.ts` (unit, 13 tests × 28):
   - the snapshot equals the stage's reference (same files, same clusters
     and keys) at the opened and the updated stage, through a refresh and a
     fresh open;
@@ -191,6 +191,9 @@ Every permutation proves:
     a new open, merged or not, shows the PR's own changes of the updated
     stage (merged: against `baseRefOid`) and says merged only
     when GitHub does;
+  - an earlier commit of the PR viewed (an agent's code link, CAR-267) shows
+    the same files, clusters and merge base merged, or closed, as while it
+    was open, and is told to be one of the PR's (`commitOfPr`);
   - a review started at the opened stage stays pinned through the update and
     the landing, survives `reflog expire` + `gc --prune=now`, and keeps its
     progress;

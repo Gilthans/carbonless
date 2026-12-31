@@ -349,6 +349,14 @@ export interface ReviewView {
 	revision: string;
 	/** The merge base its old side is numbered on. */
 	mergeBase?: string;
+	/**
+	 * GET /review?head= only: whether the commit is one of the PR's (a head
+	 * it has or had, or an ancestor of one; CAR-267). `of` false: proven not
+	 * to be; null: crb couldn't tell. `older`: the PR has a newer push, for
+	 * sure. The page says the first two before a mark can start a patch set
+	 * on such a commit.
+	 */
+	commit?: { oid: string; of: boolean | null; older: boolean };
 	patchset: number | null;
 	files: FileView[];
 	progress: Progress;

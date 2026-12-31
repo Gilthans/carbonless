@@ -51,6 +51,7 @@ export function fullDiff(
 			return {
 				index: f.index,
 				path: f.path,
+				basePath: f.oldPath ?? f.path,
 				...(f.oldPath !== undefined ? { oldPath: f.oldPath } : {}),
 				status: f.status,
 				...(f.binary ? { binary: true } : {}),
@@ -133,17 +134,14 @@ export class OtherPrs {
 		}
 	}
 
-	/** Whether PR `ref` was read here: it exists, and the reviewer can read it. */
-	async has(ref: PrRef): Promise<boolean> {
+	/** PR `ref`'s head as read here (it exists, and the reviewer can read it); undefined when it wasn't. */
+	async headOf(ref: PrRef): Promise<string | undefined> {
 		const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
 		const known = this.#reads.get(key);
-		return (
-			known !== undefined &&
-			known.at !== Number.POSITIVE_INFINITY &&
-			known.pr.then(
-				() => true,
-				() => false,
-			)
+		if (!known || known.at === Number.POSITIVE_INFINITY) return undefined;
+		return known.pr.then(
+			(pr) => pr.head,
+			() => undefined,
 		);
 	}
 }

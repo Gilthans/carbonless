@@ -7,12 +7,13 @@ import {
 import { codeLinksIn } from "../../shared/codeRefLinks.js";
 import { clonePath, isCloning, missingCommits } from "../clone.js";
 import { type PrRef, runGh } from "../gh.js";
+import { commitOfPr } from "../prCommits.js";
 import type { OtherPrs } from "./otherPrs.js";
 
 /**
  * The check on the code links (`crb:code/…`, src/shared/codeRef.ts) in a
  * text the agent sends (CAR-267): the PR, the commits, the file and the
- * lines must exist, or the text is refused and the agent fixes it. Only
+ * lines must exist, and the commit be one of the PR's, or the text is refused and the agent fixes it. Only
  * what crb knows is wrong is refused: what can't be checked now (GitHub
  * unreachable, a rate limit, a clone still running) goes through, so an
  * answer is never lost to a network failure, and a click says what's
@@ -34,7 +35,9 @@ export interface LinkReads {
 		commit: string,
 		path: string,
 	): Promise<FileLinesRead>;
-	others: Pick<OtherPrs, "has">;
+	/** The PR's head there, as last read. */
+	head: string;
+	others: Pick<OtherPrs, "headOf">;
 }
 
 /** How long the whole check may take; what isn't checked by then goes through. */
@@ -134,18 +137,16 @@ function fileProblem(
 		: null;
 }
 
-/** Why link `href` can't open, or null: it can, as far as crb can tell now. */
+/** Why address `a` can't open, or null: it can, as far as crb can tell now. */
 async function problemOf(
-	href: string,
+	a: CodeAddress,
 	reads: LinkReads,
 	signal: AbortSignal,
 ): Promise<string | null> {
-	const a = parseCodeAddress(href);
-	if (!a) return "not a code link crb can open";
 	const ours = samePr(a, reads.here);
+	const patchsets = ours ? await reads.patchsetHeads() : null;
 	if (ours && a.from !== undefined) {
-		const heads = await reads.patchsetHeads();
-		if (heads && !heads.has(a.from)) {
+		if (patchsets && !patchsets.has(a.from)) {
 			return `from (${short(a.from)}) is no patch set's head`;
 		}
 	}
@@ -166,7 +167,24 @@ async function problemOf(
 			a,
 			await reads.fileLines(clone, countedOn(a), a.path),
 		);
-		if (problem || ours || (await reads.others.has(a))) return problem;
+		if (problem) return problem;
+		// A commit of another PR would open under this one's name, and a
+		// mark there start its patch set on it: refused once proven.
+		const now = ours ? reads.head : await reads.others.headOf(a);
+		const { of } = patchsets?.has(a.commit)
+			? { of: true }
+			: await commitOfPr(
+					clone,
+					a,
+					a.commit,
+					[...(patchsets ?? [])],
+					now,
+					signal,
+				);
+		if (of === false) {
+			return `${short(a.commit)} isn't a commit of ${a.owner}/${a.repo}#${a.number}`;
+		}
+		if (ours || now !== undefined || of === true) return null;
 	}
 	const said = await askGithub(a, signal);
 	if (!ours && !said.pr) {
@@ -186,16 +204,22 @@ export async function badCodeLinks(
 ): Promise<{ link: string; why: string }[]> {
 	const links = [...new Set(texts.flatMap(codeLinksIn))];
 	if (links.length === 0) return [];
+	const bad: { link: string; why: string }[] = [];
+	// What is no address needs no time and no answer: never let through.
+	const queue: { link: string; a: CodeAddress }[] = [];
+	for (const link of links) {
+		const a = parseCodeAddress(link);
+		if (a) queue.push({ link, a });
+		else bad.push({ link, why: "not a code link crb can open" });
+	}
 	const signal = AbortSignal.timeout(checkMs);
 	const late = new Promise<null>((resolve) => {
 		signal.addEventListener("abort", () => resolve(null), { once: true });
 	});
-	const bad: { link: string; why: string }[] = [];
-	const queue = [...links];
 	const worker = async () => {
-		for (let link = queue.shift(); link !== undefined; link = queue.shift()) {
+		for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
 			const why = await Promise.race([
-				problemOf(link, reads, signal).catch((error: unknown) => {
+				problemOf(at.a, reads, signal).catch((error: unknown) => {
 					console.warn(
 						`crb: a code link wasn't checked: ${(error as Error).message.split("\n")[0]}`,
 					);
@@ -203,7 +227,7 @@ export async function badCodeLinks(
 				}),
 				late,
 			]);
-			if (why !== null) bad.push({ link, why });
+			if (why !== null) bad.push({ link: at.link, why });
 		}
 	};
 	await Promise.all(Array.from({ length: AT_ONCE }, worker));

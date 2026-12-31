@@ -104,6 +104,16 @@ const addressLines = (a: CodeAddress): FilesSearch => ({
 	...(a.base !== undefined ? { base: a.base } : {}),
 });
 
+/** The patch set at a commit; of two (a retarget), the one on merge base `base`. */
+export function patchsetAt<P extends { head: string; mergeBase?: string }>(
+	patchsets: readonly P[],
+	commit: string,
+	base: string | undefined,
+): P | undefined {
+	const at = patchsets.filter((p) => p.head === commit);
+	return at.find((p) => p.mergeBase === base) ?? at[0];
+}
+
 /**
  * Where a code address of this PR lands (CAR-267): its lines, in the
  * comparison the agent read. That is the patch set at its commit (the one
@@ -115,8 +125,7 @@ export function addressSearch(
 	a: CodeAddress,
 	patchsets: readonly { number: number; head: string; mergeBase?: string }[],
 ): FilesSearch {
-	const at = patchsets.filter((p) => p.head === a.commit);
-	const ps = at.find((p) => p.mergeBase === a.base) ?? at[0];
+	const ps = patchsetAt(patchsets, a.commit, a.base);
 	const from = patchsets.find((p) => p.head === a.from);
 	return {
 		...addressLines(a),

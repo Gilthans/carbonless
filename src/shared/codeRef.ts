@@ -193,12 +193,22 @@ export function githubPermalink(a: CodeAddress): string {
 /** A `crb:code/…` address inside text: up to white space or what ends a Markdown target. */
 const IN_TEXT = /crb:code\/[^\s<>()[\]"'`\\]+/g;
 
+/** Punctuation after a bare address is the sentence's, never the address's. */
+const trimmed = (href: string): string => href.replace(/[.,;:!?]+$/, "");
+
+/** The valid addresses in a text, as links or bare. */
+export const addressesIn = (text: string): string[] =>
+	[...text.matchAll(IN_TEXT)]
+		.map((m) => trimmed(m[0]))
+		.filter((href) => parseCodeAddress(href) !== null);
+
 /**
  * A comment's text for GitHub: every valid `crb:code` address in it as
  * GitHub's permanent link. An address that isn't one stays as written.
  */
 export const forGithub = (text: string): string =>
-	text.replace(IN_TEXT, (href) => {
+	text.replace(IN_TEXT, (found) => {
+		const href = trimmed(found);
 		const a = parseCodeAddress(href);
-		return a ? githubPermalink(a) : href;
+		return a ? githubPermalink(a) + found.slice(href.length) : found;
 	});

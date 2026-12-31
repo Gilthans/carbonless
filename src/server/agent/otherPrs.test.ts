@@ -38,7 +38,7 @@ describe("another PR, read for the agent", () => {
 		scenario({ hold: ["clone"] });
 		const others = new OtherPrs(0);
 		await expect(others.read(API)).rejects.toThrow(StillReadingError);
-		expect(await others.has(API)).toBe(false);
+		expect(await others.headOf(API)).toBeUndefined();
 		// Held until then: cloning, by name.
 		await vi.waitFor(
 			async () =>
@@ -52,7 +52,7 @@ describe("another PR, read for the agent", () => {
 			async () => expect((await others.read(API)).head).toBe(pr.head()),
 			{ timeout: 20_000 },
 		);
-		expect(await others.has(API)).toBe(true);
+		expect(await others.headOf(API)).toBe(pr.head());
 		// One clone for them all.
 		expect(pr.ghLog().match(/repo clone/g)).toHaveLength(1);
 	});

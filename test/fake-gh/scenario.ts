@@ -753,6 +753,7 @@ export type HoldOp =
 	| "prView"
 	/** The check of an agent's code link, and a PR's stack (CAR-267). */
 	| "codeAt"
+	| "prHeads"
 	| "stack"
 	| "threads"
 	| "thread"

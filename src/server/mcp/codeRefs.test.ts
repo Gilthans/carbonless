@@ -9,8 +9,9 @@ import { GIT_TEST_TIMEOUTS, testGitEnv } from "../../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../../test/pr-fixture";
 import { type CodeAddress, parseCodeAddress } from "../../shared/codeRef";
 import type { ReviewView } from "../../shared/types";
+import { badCodeLinks } from "../agent/codeLinks";
 import { buildApp } from "../app";
-import { clonePath } from "../clone";
+import { clonePath, isCloning } from "../clone";
 import { SessionRegistry } from "../registry";
 
 // Real git and fake-gh processes: see GIT_TEST_TIMEOUTS.
@@ -315,16 +316,63 @@ describe("/mcp code references", () => {
 			const unchanged = await refTo("new.txt", "new");
 			expect(unchanged.commit).toBe(h2);
 			expect(unchanged.from).toBeUndefined();
-			const q = await ask(s, {
-				target: { patchset: 1 },
-				from: { branch: true },
-			}).catch(() => null);
-			// Still held: the next question waits for this one's answer.
-			expect(q?.thread).toBeDefined();
 		});
 
-		it("links to another PR of this repo at its current head", async () => {
+		it("links to removed lines from a since view: the merge base's path, however the file was renamed since", async () => {
+			const api2 = async (query: string) => {
+				const v = (await api(`/review${query}`)) as ReviewView;
+				await api("/review/states", "POST", {
+					revision: v.revision,
+					changes: v.files.flatMap((f) =>
+						f.clusters.map((c) => ({ key: c.key, state: "reviewed" })),
+					),
+				});
+			};
+			const NOW = "src/new (name).ts";
+			await api2("");
+			// PS2 edits the file PS1 had renamed; PS3 renames it again.
+			const h2 = pr.moveHead({ [NOW]: "one\nTWO\nthree\nfour\nFIVE\n" });
+			await api("/refresh", "POST");
+			await api2(`?head=${h2}`);
+			const h3 = pr.moveHead({
+				[NOW]: null,
+				"src/again.ts": "one\nTWO\nthree\nfour\nFIVE\n",
+			});
+			await api("/refresh", "POST");
+			await api2(`?head=${h3}`);
 			const s = await joined();
+			const left = async (path: string) =>
+				addressOf(
+					(await s.ok("ref", { path, side: "LEFT", line: 2, expect: ["two"] }))
+						.link,
+				);
+			const q = await ask(s, {
+				target: { patchset: 2 },
+				from: { patchset: 1 },
+			});
+			for (const path of [NOW, "old name.ts"]) {
+				expect(await left(path), path).toMatchObject({
+					path: "old name.ts",
+					side: "LEFT",
+					base: pr.mergeBase,
+					commit: h2,
+				});
+			}
+			await s.ok("reply", { ...q, text: "Done." });
+			await ask(s, { target: { patchset: 3 }, from: { patchset: 2 } });
+			// Its name now, at the base, and in the patch set compared from.
+			for (const path of ["src/again.ts", "old name.ts", NOW]) {
+				expect(await left(path), path).toMatchObject({
+					path: "old name.ts",
+					base: pr.mergeBase,
+					commit: h3,
+				});
+			}
+		});
+
+		it("links to another PR of this repo at its current head, and starts no review there either", async () => {
+			const s = await joined();
+			const refsBefore = refsIn(clonePath("acme", "widget"));
 			const args = { pr: 13, path: "up.ts", line: 1 };
 			const { link } = await s.ok("ref", {
 				...args,
@@ -332,6 +380,10 @@ describe("/mcp code references", () => {
 			});
 			expect(link).toMatch(/^\[#13 up\.ts:1\]/);
 			expect(addressOf(link)).toMatchObject({ number: 13, commit: upper });
+			// A read: this repo's clone holds the reviewer's data, and none is
+			// written; no review of #13 opens.
+			expect(refsIn(clonePath("acme", "widget"))).toBe(refsBefore);
+			expect(registry.openIds()).toEqual([id]);
 			// #13 sits on #12: #12's own change isn't #13's.
 			expect(
 				(
@@ -373,8 +425,8 @@ describe("/mcp code references", () => {
 				url: "https://github.com/acme/widget/pull/13",
 				state: "MERGED",
 				headRefOid: upper,
-				headRefName: "api",
-				baseRefName: "main",
+				headRefName: "two",
+				baseRefName: "one",
 				baseRefOid: pr.head(),
 			});
 			scenario({
@@ -390,6 +442,9 @@ describe("/mcp code references", () => {
 				expect: ["export const up = 1;"],
 			});
 			expect(addressOf(link).commit).toBe(upper);
+			// Against `one` as it is now, which took #13 in, it changes nothing.
+			const d = await s.ok("diff", { pr: 13 });
+			expect((d.comparison as { base: string }).base).toBe(pr.head());
 		});
 
 		it("says a PR can't be read: none of that number, a bad repo, GitHub down", async () => {
@@ -554,12 +609,137 @@ describe("/mcp code references", () => {
 			await s.ok("reply", { ...q, text: `Good: [a](${code({})}).` });
 		});
 
-		it("lets a link through that can't be checked now: GitHub down, or a clone running", async () => {
+		it("lets links through that can't be checked now: GitHub down", async () => {
 			const s = await joined();
 			const q = await ask(s);
 			const text = `[x](${code({ commit: X })}) [y](${code({ repo: "acme/api", pr: 87 })})`;
 			scenario({ unavailable: { match: "CodeAt", times: "always" } });
 			await s.ok("reply", { ...q, text });
+		});
+
+		it("never waits for a clone that is running", async () => {
+			const s = await joined();
+			const q = await ask(s);
+			scenario({ hold: ["clone"] });
+			const at = { repo: "acme/api", pr: 87 };
+			const ref = s.ok("ref", {
+				...at,
+				path: "up.ts",
+				line: 1,
+				expect: ["export const up = 1;"],
+			});
+			await vi.waitFor(() => expect(isCloning("acme", "api")).toBe(true), {
+				timeout: 20_000,
+			});
+			await s.ok("reply", {
+				...q,
+				text: `[x](${code({ ...at, commit: upper, at: "up.ts:1" })})`,
+			});
+			expect(isCloning("acme", "api")).toBe(true);
+			release(process.env.CRB_FAKE_GH as string, "clone");
+			await ref;
+		});
+
+		describe("a commit under a PR it isn't of", () => {
+			/** #12 with these force-pushes in its timeline (null: GitHub forgot the commit). */
+			const pushed = (...before: (string | null)[]) => ({
+				prs: {
+					12: {
+						view: prView({
+							number: 12,
+							headRefOid: pr.head(),
+							headRefName: "one",
+							baseRefName: "main",
+						}),
+						graphql: {
+							timelineItems: before.map((oid) => ({
+								__typename: "HeadRefForcePushedEvent",
+								createdAt: "2026-01-01T00:00:00Z",
+								beforeCommit: oid === null ? null : { oid },
+								afterCommit: { oid: pr.head() },
+							})),
+						},
+					},
+				},
+			});
+			const foreign = () => code({ commit: upper, at: "up.ts:1" });
+
+			it("is refused once proven, naming both; #13's own link to it is fine", async () => {
+				const s = await joined();
+				// In the clone, as after any look at #13.
+				await s.ok("diff", { pr: 13 });
+				const q = await ask(s);
+				const r = await s.refused("reply", {
+					...q,
+					text: `[up](${foreign()})`,
+				});
+				expect(r.message).toContain(
+					`${upper.slice(0, 7)} isn't a commit of acme/widget#12`,
+				);
+				await s.ok("reply", {
+					...q,
+					text: `[up](${code({ pr: 13, commit: upper, at: "up.ts:1" })})`,
+				});
+			});
+
+			it.each([
+				["a head a force-push took away", () => pushed(upper)],
+				["GitHub forgot which commit one took away", () => pushed(null)],
+				[
+					"GitHub can't be asked",
+					() => ({
+						unavailable: { match: "PrHeads", times: "always" as const },
+					}),
+				],
+			])(
+				"goes through when it was the PR's, or may have been: %s",
+				async (_, over) => {
+					const s = await joined();
+					await s.ok("diff", { pr: 13 });
+					const q = await ask(s);
+					scenario(over());
+					await s.ok("reply", { ...q, text: `[up](${foreign()})` });
+				},
+			);
+
+			it("viewed, says whose it is with the code, before a mark can start a patch set on it", async () => {
+				const s = await joined();
+				await s.ok("diff", { pr: 13 });
+				const told = async (oid: string) =>
+					((await api(`/review?head=${oid}`)) as ReviewView).commit;
+				expect(await told(upper)).toEqual({
+					oid: upper,
+					of: false,
+					older: false,
+				});
+				expect(await told(pr.head())).toMatchObject({ of: true, older: false });
+				// Unknown is told as such, and asked again later: never kept as an answer.
+				const other = commitOn(pr.mergeBase, { "z.ts": "z\n" });
+				git("update-ref", "refs/pull/99/head", other);
+				scenario({ unavailable: { match: "PrHeads", times: "always" } });
+				expect(await told(other)).toMatchObject({ of: null, older: false });
+			});
+		});
+
+		it("refuses what is no address even when its time is spent on others", async () => {
+			const slow = [1, 2, 3, 4, 5].map(
+				(n) => `[x](${code({ repo: "acme/api", pr: n })})`,
+			);
+			const bad = await badCodeLinks(
+				[`${slow.join(" ")} [y](crb:code/x)`],
+				{
+					here: { owner: "acme", repo: "widget", number: 12 },
+					clone: "/nowhere",
+					head: X,
+					patchsetHeads: async () => null,
+					fileLines: async () => "missing",
+					others: { headOf: async () => undefined },
+				},
+				0,
+			);
+			expect(bad).toEqual([
+				{ link: "crb:code/x", why: "not a code link crb can open" },
+			]);
 		});
 
 		it("checks a comment block's links, not code's", async () => {
@@ -574,6 +754,15 @@ describe("/mcp code references", () => {
 					})
 				).message,
 			).toMatch(/crb:code\/bad/);
+			// A bare address becomes GitHub's link there: checked too, its full stop left out.
+			expect(
+				(
+					await s.refused("reply", {
+						...q,
+						text: `\`\`\`comment\nSee ${code({ at: "nope.ts:1" })}.\n\`\`\``,
+					})
+				).message,
+			).toMatch(/there is no nope\.ts/);
 			await s.ok("reply", {
 				...q,
 				text: `\`${bad}\` and\n\n\`\`\`md\n${bad}\n\`\`\``,
@@ -692,19 +881,25 @@ describe("/mcp code references", () => {
 		});
 	});
 
-	it("ref says a clone still runs, and answers once it is in", async () => {
-		// The wait is 20 s of the real clock in crb: moved past with fake timers
-		// would stall git, so the wait itself is OtherPrs' own test. Here the
-		// clone is held, let go, and the call that waited answers.
+	it("a ref that waited on the first clone answers once it is in", async () => {
 		scenario({ hold: ["clone"] });
 		const s = await joined();
-		const waiting = s.ok("ref", {
-			repo: "acme/api",
-			pr: 87,
-			path: "up.ts",
-			line: 1,
-			expect: ["export const up = 1;"],
+		let answered = false;
+		const waiting = s
+			.ok("ref", {
+				repo: "acme/api",
+				pr: 87,
+				path: "up.ts",
+				line: 1,
+				expect: ["export const up = 1;"],
+			})
+			.finally(() => {
+				answered = true;
+			});
+		await vi.waitFor(() => expect(isCloning("acme", "api")).toBe(true), {
+			timeout: 20_000,
 		});
+		expect(answered).toBe(false);
 		release(process.env.CRB_FAKE_GH as string, "clone");
 		expect(addressOf((await waiting).link).repo).toBe("api");
 	});

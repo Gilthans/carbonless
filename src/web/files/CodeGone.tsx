@@ -1,6 +1,7 @@
 import { LinkExternalIcon } from "@primer/octicons-react";
 import { useRouterState } from "@tanstack/react-router";
 import { githubPermalink } from "../../shared/codeRef";
+import { isSafePath } from "../../shared/repoPath";
 import type { SessionInfo } from "../../shared/types";
 import { ApiError } from "../api";
 import { parseFilesSearch } from "./landing";
@@ -9,6 +10,18 @@ import { parseFilesSearch } from "./landing";
 export const isCommitGone = (error: Error | null): boolean =>
 	error instanceof ApiError &&
 	(error.body as { code?: unknown } | null)?.code === "commit-gone";
+
+/** A path GitHub's link can hold: no climb out of the repo, nothing it can't encode. */
+const linkable = (path: string | undefined): path is string => {
+	if (path === undefined || !isSafePath(path)) return false;
+	if (path.split("/").includes(".")) return false;
+	try {
+		encodeURIComponent(path);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 /**
  * A comparison whose commit GitHub no longer has (CAR-267): crb says so,
@@ -23,7 +36,8 @@ export function CodeGone(props: { pr: SessionInfo["pr"]; commit: string }) {
 			unknown
 		>,
 	);
-	const href = path
+	// The page's address is anyone's: only a path of a tree goes in the link.
+	const href = linkable(path)
 		? githubPermalink({
 				owner: pr.owner,
 				repo: pr.repo,

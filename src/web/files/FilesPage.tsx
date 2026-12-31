@@ -136,6 +136,7 @@ import {
 	withAddress,
 } from "./address";
 import { CodeGone, isCommitGone } from "./CodeGone";
+import { CommitNotice } from "./CommitNotice";
 import {
 	type CardId,
 	cardDomId,
@@ -4102,6 +4103,7 @@ export function FilesPage() {
 														session={session}
 														comparison={pickedComparison}
 														live={live}
+														older={data?.commit?.older}
 													/>
 												</div>
 												<PresetStamp session={session} />
@@ -4319,6 +4321,9 @@ export function FilesPage() {
 											</ProgressBar>
 											{/* The preset's banner, as on the Overview (CAR-334). */}
 											<PresetBanner className="mt-3" />
+											{session && (
+												<CommitNotice pr={session.pr} commit={data.commit} />
+											)}
 											{/* Ready to merge: under the progress bar, the since view's too (CAR-454). */}
 											<MergeBlock page="files" className="mt-3" />
 											{stale && (

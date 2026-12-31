@@ -12,7 +12,7 @@ import {
 	firstCloneMessage,
 } from "../shared/firstClone";
 import type { SessionInfo } from "../shared/types";
-import type { OpeningSearch } from "./agent/codeLinks";
+import { type OpeningSearch, patchsetAt } from "./agent/codeLinks";
 import { ApiError, fetchJson } from "./api";
 import { Logo } from "./brand/Brand";
 import { type FilesSearch, parseFilesSearch } from "./files/landing";
@@ -65,18 +65,27 @@ export function parseOpeningSearch(
  */
 async function landingOf(
 	id: string,
-	{ commit, since, ...lines }: OpeningSearch,
+	code: OpeningSearch,
 ): Promise<FilesSearch> {
-	const patchsets = since
-		? await fetchJson<SessionInfo>(`/api/r/${id}/session`).then(
-				(s) => s.patchsets,
-				() => [],
-			)
-		: [];
-	return {
+	const { commit, since, ...lines } = code;
+	const landing: FilesSearch = {
 		...lines,
 		...(commit ? { head: commit } : {}),
-		from: patchsets.find((p) => p.head === since)?.number ?? "branch",
+		from: "branch",
+	};
+	// Only these two depend on the reviewer's patch sets there: a since view,
+	// and removed lines, on the one of two at this commit that counts them.
+	if (!commit || (!since && !lines.base)) return landing;
+	const patchsets = await fetchJson<SessionInfo>(`/api/r/${id}/session`).then(
+		(s) => s.patchsets,
+		() => [],
+	);
+	const ps = patchsetAt(patchsets, commit, lines.base);
+	const from = patchsets.find((p) => p.head === since);
+	const { head: _, ...rest } = landing;
+	return {
+		...(ps ? { ...rest, ps: ps.number } : landing),
+		from: from?.number ?? "branch",
 	};
 }
 

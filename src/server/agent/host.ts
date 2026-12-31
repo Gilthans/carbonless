@@ -1642,8 +1642,10 @@ export class AgentHost {
 		const named = (path: string | undefined) =>
 			path !== undefined && (path === args.path || s(path) === args.path);
 		const file =
-			(side === "LEFT" ? c.files.find((f) => named(f.oldPath)) : undefined) ??
-			c.files.find((f) => named(f.path));
+			(side === "LEFT" ? c.files.find((f) => named(f.basePath)) : undefined) ??
+			c.files.find((f) => named(f.path)) ??
+			// The since view's old name, as its diff gives it to the agent.
+			(side === "LEFT" ? c.files.find((f) => named(f.oldPath)) : undefined);
 		if (!file) {
 			throw new BadReadError(
 				`${name} doesn't change ${args.path}: ref links only to files the pull request changes (diff lists them)`,
@@ -1651,7 +1653,7 @@ export class AgentHost {
 		}
 		const base = c.mergeBase ?? c.base;
 		const commit = side === "LEFT" ? base : c.head;
-		const path = side === "LEFT" ? (file.oldPath ?? file.path) : file.path;
+		const path = side === "LEFT" ? (file.basePath ?? file.path) : file.path;
 		const read = other
 			? await session.linesIn?.(other.clone, commit, path)
 			: await session.fileLines?.(commit, path);
@@ -4412,6 +4414,7 @@ export function reviewAgentHost(src: ReviewAgentSource): AgentHost {
 								src.patchsets()
 							).map((p) => p.head),
 						),
+					head: src.currentHead(),
 					fileLines: linesIn,
 					others,
 				}),

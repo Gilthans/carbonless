@@ -15,7 +15,9 @@ import { Marked, type Token, type Tokens, type TokensList } from "marked";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { forGithub } from "../../shared/codeRef";
+import { commentForGithub } from "../../shared/codeRefLinks";
 import type { HunkLine } from "../../shared/diffHunk";
+import { reviewQuery, sessionQuery } from "../api";
 import { languageFor } from "../files/highlight";
 import { type FilesSearch, parseFilesSearch } from "../files/landing";
 import { GithubHtml } from "../GithubHtml";
@@ -278,6 +280,33 @@ function useCitationMounts(
 	return mounts;
 }
 
+/**
+ * The commit an answer talks about: its own, else the head the question it
+ * answers was asked on, else the one the conversation the agent opened is on.
+ */
+function answerHead(at: CommentAt | undefined, head: string | undefined) {
+	if (head || !at) return head;
+	const { thread, message } = at;
+	const asked = thread.messages.find((m) => m.id === message.replyTo);
+	if (message.replyTo) return asked?.view?.right;
+	return thread.anchor.subject === "review" ? undefined : thread.anchor.commit;
+}
+
+/** A ```comment block's text as GitHub gets it (commentForGithub). */
+function useCommentText(at: CommentAt | undefined, head: string | undefined) {
+	const pr = useQuery({ ...sessionQuery, enabled: false }).data?.pr;
+	const review = useQuery({ ...reviewQuery(), enabled: false }).data;
+	const commit = answerHead(at, head);
+	return useMemo(() => {
+		// A deleted file has no lines at the head to link to.
+		const files = new Set(
+			review?.files.filter((f) => f.status !== "deleted").map((f) => f.path),
+		);
+		const where = pr && commit ? { ...pr, commit } : null;
+		return (text: string) => commentForGithub(text, where, files);
+	}, [pr, review, commit]);
+}
+
 export function AgentMarkdown(props: {
 	text: string;
 	/** The commit the answer was written on: its code links open there. */
@@ -289,6 +318,7 @@ export function AgentMarkdown(props: {
 	comment?: CommentAt;
 }) {
 	const parts = useMemo(() => agentParts(props.text), [props.text]);
+	const toGithub = useCommentText(props.comment, props.head);
 	const root = useRef<HTMLDivElement>(null);
 	// First: the other links leave its mounts alone.
 	const codeLinks = useCodeLinkMounts(root, parts);
@@ -319,7 +349,7 @@ export function AgentMarkdown(props: {
 					<AgentComment
 						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
 						key={i}
-						text={part.text}
+						text={toGithub(part.text)}
 						block={part.block}
 						at={props.comment}
 					/>

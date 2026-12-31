@@ -91,19 +91,6 @@ export function headIsNewer(session: SessionInfo): boolean {
 	return head.oid !== newest;
 }
 
-/** The commit viewed is no patch set, and the PR's head is another, newer push. */
-function viewsOlderCommit(
-	session: SessionInfo,
-	viewing: Viewing | null,
-): boolean {
-	return (
-		viewing?.kind === "head" &&
-		session.asOf === null &&
-		session.pinnedHead === null &&
-		viewing.oid !== session.currentHead
-	);
-}
-
 /** The rail's dots, left to right, and whether the last slot holds the head. */
 export function railDots(
 	session: SessionInfo,
@@ -877,6 +864,8 @@ export function PatchsetGraph(props: {
 	 * units, as marked): its connector says that, not the engine's count.
 	 */
 	live?: { from: number; to: Viewing; toRead: ToRead };
+	/** The commit viewed has a newer push after it, as the server knows (ReviewView.commit). */
+	older?: boolean;
 	onViewHead?: () => void;
 }) {
 	const { comparison } = props;
@@ -1126,8 +1115,15 @@ export function PatchsetGraph(props: {
 		}
 	}, []);
 	const popoverId = useId();
-	const older = viewsOlderCommit(session, comparison.viewing);
-	const upToDate = session.head !== null && !head && !older;
+	// Another commit than the head as last read: up to date is never said
+	// of it, and "newer push" only once the server knows (`commit.older`).
+	const elsewhere =
+		comparison.viewing?.kind === "head" &&
+		session.asOf === null &&
+		session.pinnedHead === null &&
+		comparison.viewing.oid !== session.currentHead;
+	const older = elsewhere && props.older === true;
+	const upToDate = session.head !== null && !head && !elsewhere;
 
 	const node = (dot: Dot) => {
 		const isViewing = sameViewing(dot.viewing, comparison.viewing);

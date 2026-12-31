@@ -1,6 +1,7 @@
 import { Lexer, type Tokens, walkTokens } from "marked";
 import { describe, expect, it } from "vitest";
 import {
+	addressesIn,
 	type CodeAddress,
 	codeAddress,
 	forGithub,
@@ -162,6 +163,14 @@ describe("GitHub's permanent link", () => {
 		expect(githubPermalink(address({ path: "docs/a b#1.md" }))).toBe(
 			`https://github.com/acme/widget/blob/${C}/docs/a%20b%231.md?plain=1#L40-L44`,
 		);
+	});
+
+	it("leaves a sentence's punctuation after a bare address out of it", () => {
+		const url = `https://github.com/acme/widget/blob/${C}/src/auth/token.ts#L40-L44`;
+		expect(forGithub(`See ${GOOD}. Or ${GOOD}, or ${GOOD}?!`)).toBe(
+			`See ${url}. Or ${url}, or ${url}?!`,
+		);
+		expect(addressesIn(`See ${GOOD}. And crb:code/x.`)).toEqual([GOOD]);
 	});
 
 	it("replaces every valid address in a comment, and nothing else", () => {

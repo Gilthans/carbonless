@@ -1890,6 +1890,25 @@ async function call(io) {
 				);
 				print({ data: { repository: { object } } });
 			}
+			// The PR's head and the ones force-pushes took away (prCommits.ts).
+			if (/^query PrHeads\(/.test(f.query ?? "")) {
+				await delay("prHeads", 0);
+				const pr = pr0();
+				if (!pr) notFound(f.number);
+				const nodes = (pr.graphql?.timelineItems ?? [])
+					.filter((n) => n.__typename === "HeadRefForcePushedEvent")
+					.map(({ beforeCommit = null, afterCommit = null }) => ({ beforeCommit, afterCommit }));
+				print({
+					data: {
+						repository: {
+							pullRequest: {
+								headRefOid: pr.view.headRefOid,
+								timelineItems: { filteredCount: nodes.length, nodes },
+							},
+						},
+					},
+				});
+			}
 			// A PR's stack (stack.ts): the scenario's PRs by their branches.
 			if (/^query PrStack\(/.test(f.query ?? "")) {
 				await delay("stack", 0);
