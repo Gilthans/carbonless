@@ -3,18 +3,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GIT_TEST_TIMEOUTS } from "../../test/git-fixture";
 import { runGit } from "./git";
 import {
 	type killWindowsTree,
 	type LookAnswer,
 	look,
+	type Proc,
 	type TreeMember,
 	treeOf,
 } from "./winTree";
 
-// Real processes (git, sh, node, PowerShell's look).
-vi.setConfig(GIT_TEST_TIMEOUTS);
+// Real processes (git, sh, node, PowerShell's look). The limit is a net for
+// a hang, above what a slow machine may take: two looks (LOOK_TIMEOUT_MS
+// each) and the kill (KILL_BUDGET_MS).
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 /**
  * Every tree kill git.ts asks for: its options, and what it did. The first
@@ -57,15 +59,23 @@ const alive = (pid: number): boolean => {
 	}
 };
 
-/** Those of `members` still running, each under its pid with its start. */
+/** Every process now, from a look that answered; fails saying `when`. */
+async function processes(when: string): Promise<Proc[]> {
+	const table = await look();
+	if (table === null)
+		throw new Error(`no answer from the look at every process ${when}`);
+	return table;
+}
+
+/**
+ * Those of `members` still running. Killed, a process has its exit code at
+ * once, though it may take a while to be gone: only one without it runs.
+ * Then a look, to tell it from a stranger that got the pid since.
+ */
 async function running(members: TreeMember[]): Promise<TreeMember[]> {
-	// Killed, a process has its exit code at once, though it may take a
-	// while to be gone: only one without it is running.
 	const up = members.filter((m) => alive(m.pid));
 	if (up.length === 0) return [];
-	// Not a stranger that got the pid since. A failed look clears none.
-	const table = await look();
-	if (table === null) return up;
+	const table = await processes("after the kill");
 	return up.filter((m) =>
 		table.some((p) => p.pid === m.pid && Math.abs(p.born - m.born) <= 1),
 	);
@@ -82,12 +92,17 @@ const named = (pid: number): string => {
 };
 
 let dir = "";
+/** Stops the test's git and waits for its tree's kill. */
+let stopGit = async () => {};
 /** Every process of the test's git: the wrapper, its gits, shell, helpers. */
 let tree: TreeMember[] = [];
 afterEach(async () => {
+	// A test that failed before its kill leaves git running.
+	await stopGit();
+	stopGit = async () => {};
 	kills.length = 0;
 	// What a failed test left running (it said which).
-	for (const { pid } of await running(tree)) {
+	for (const { pid } of await running(tree).catch(() => [])) {
 		try {
 			process.kill(pid);
 		} catch {
@@ -137,6 +152,11 @@ ${HANG}`,
 			],
 			{ lowPriority: true, timeoutMs: 120_000, signal: stop.signal },
 		).catch(() => "stopped");
+		stopGit = async () => {
+			stop.abort();
+			await run;
+			await Promise.all(kills.map((k) => k.result.swept));
+		};
 		await vi.waitFor(
 			() => expect(readFileSync(pidFile, "utf8")).toMatch(/^\d+ \d+$/),
 			{ timeout: 60_000, interval: 100 },
@@ -144,8 +164,7 @@ ${HANG}`,
 		const [node, grandchild] = readFileSync(pidFile, "utf8")
 			.split(" ")
 			.map(Number) as [number, number];
-		const table = await look();
-		tree = treeOf(table ?? [], process.pid, since);
+		tree = treeOf(await processes("before the kill"), process.pid, since);
 		const pids = tree.map((m) => m.pid);
 		expect(pids).toEqual(expect.arrayContaining([node, grandchild]));
 		stop.abort();
@@ -162,16 +181,14 @@ ${HANG}`,
 			fallback: "late-look",
 			wrapped: "known",
 		});
-		let left = tree;
+		// Up to 5 s for each to have its exit code; then whoever is up is
+		// judged by a look of its own, however long that takes.
 		await vi
-			.waitFor(
-				async () => {
-					left = await running(tree);
-					expect(left).toEqual([]);
-				},
-				{ timeout: 5_000 },
-			)
+			.waitFor(() => expect(tree.some((m) => alive(m.pid))).toBe(false), {
+				timeout: 5_000,
+			})
 			.catch(() => {});
+		const left = await running(tree);
 		expect(
 			left.map((m) => named(m.pid)),
 			"of git's tree, still running",
