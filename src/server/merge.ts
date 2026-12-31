@@ -55,6 +55,34 @@ function queueReady(pr: Json): boolean {
 	);
 }
 
+/**
+ * What GitHub says of an open PR that the reason its merge is blocked
+ * hangs on, as one string to compare two reads by (CAR-573): the merge
+ * state (BLOCKED for most reasons alike), the review decision, a draft,
+ * the head, and how many of its checks are in each state. `commits`: the
+ * read's `commits(last: 1)`.
+ */
+export function mergeSignal(pr: Json, commits: unknown): string {
+	const nodes = obj(commits).nodes;
+	const commit = obj(obj(Array.isArray(nodes) ? nodes[0] : null).commit);
+	const contexts = obj(obj(commit.statusCheckRollup).contexts);
+	const counts = (list: unknown) =>
+		(Array.isArray(list) ? list : [])
+			.map(obj)
+			.filter((c) => typeof c.count === "number" && c.count > 0)
+			.map((c) => `${str(c.state)}:${c.count}`)
+			.sort()
+			.join(",");
+	return [
+		str(pr.mergeStateStatus),
+		str(pr.reviewDecision),
+		pr.isDraft === true ? "draft" : "",
+		str(pr.headRefOid),
+		counts(contexts.checkRunCountsByState),
+		counts(contexts.statusContextCountsByState),
+	].join(" ");
+}
+
 const isMethod = (v: unknown): v is MergeMethod =>
 	typeof v === "string" && (MERGE_METHODS as readonly string[]).includes(v);
 
@@ -138,8 +166,16 @@ export function mergeFactsOf(
 			: { ...base, final: true };
 	}
 	if (state === "CLOSED") return { ...base, final: true };
-	if (state !== "OPEN" || pr.isDraft !== false) return base;
-	if (!CAN_MERGE.has(str(repo.viewerPermission))) return base;
+	if (state !== "OPEN") return base;
+	// Still being worked out (after a push, or the base moving): either
+	// field says UNKNOWN for a while. Said to every viewer: the Final
+	// Verdict waits for it too.
+	const computing =
+		pr.mergeable === "UNKNOWN" || pr.mergeStateStatus === "UNKNOWN";
+	base.signal = mergeSignal(pr, pr.headChecks);
+	if (pr.isDraft !== false || !CAN_MERGE.has(str(repo.viewerPermission))) {
+		return { ...base, computing };
+	}
 	if (pr.isInMergeQueue === true) {
 		const entry = obj(pr.mergeQueueEntry);
 		const position = entry.position;
@@ -154,11 +190,7 @@ export function mergeFactsOf(
 			},
 		};
 	}
-	// Still being worked out (after a push, or the base moving): either
-	// field says UNKNOWN for a while.
-	if (pr.mergeable === "UNKNOWN" || pr.mergeStateStatus === "UNKNOWN") {
-		return { ...base, computing: true };
-	}
+	if (computing) return { ...base, computing: true };
 	if (pr.mergeable !== "MERGEABLE") return base;
 	const status = str(pr.mergeStateStatus);
 	// The queue is the PR's base's: enabled or not per PR.

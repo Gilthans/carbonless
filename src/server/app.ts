@@ -1647,16 +1647,20 @@ export async function buildApp(
 						commentIdParam(request.params.commentId),
 					),
 			);
-			// What blocks the merge (read only when asked); `maxAge` as for the overview.
-			review.get<{ Querystring: { maxAge?: string } }>(
+			// What blocks the merge (read only when asked); `maxAge` as for the overview, `after` (ISO): from a read that began since.
+			review.get<{ Querystring: { maxAge?: string; after?: string } }>(
 				"/verdict",
 				REOPEN_READ,
 				async (request) => {
-					const { maxAge } = request.query;
+					const { maxAge, after } = request.query;
 					if (maxAge !== undefined && !INDEX.test(maxAge)) {
 						throw new BadRequestError(
 							"maxAge must be a number of milliseconds",
 						);
+					}
+					const afterMs = after === undefined ? undefined : Date.parse(after);
+					if (Number.isNaN(afterMs)) {
+						throw new BadRequestError("after must be a date");
 					}
 					const opening = reopenings.get(request);
 					if (opening) {
@@ -1669,6 +1673,7 @@ export async function buildApp(
 					}
 					return sessionOf(request).verdict(
 						maxAge === undefined ? undefined : Number(maxAge),
+						afterMs,
 					);
 				},
 			);

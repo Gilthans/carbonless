@@ -884,6 +884,21 @@ export const isPendingThread = (id: string) => id.startsWith(PENDING_THREAD);
 /** A verdict the reviewer can send: one submitted review (Final Verdict). */
 export type VerdictEvent = "APPROVE" | "COMMENT" | "REQUEST_CHANGES";
 
+/** A base branch's rule crb knows of but can't check on a PR (VerdictFacts.requires). */
+export type BlockingRule =
+	| "code_quality"
+	| "code_scanning"
+	| "commit_email"
+	| "commit_message"
+	| "deployments"
+	| "files"
+	| "locked"
+	| "push"
+	| "reviewers"
+	| "signatures"
+	| "updates"
+	| "workflows";
+
 /**
  * `GET /api/verdict`: what GitHub says about merging, read for the Final
  * Verdict tab only (never on first open). Present-only facts are null in
@@ -924,6 +939,25 @@ export interface VerdictFacts {
 		strict: boolean | null;
 	} | null;
 	/**
+	 * What else the base branch requires, as far as GitHub lets the viewer
+	 * read it (each part on its own, so a hidden classic protection doesn't
+	 * hide the rulesets'); null as-of, merged or closed.
+	 */
+	requires: {
+		/** Every conversation resolved; null = can't be read. */
+		conversations: boolean | null;
+		/** The required checks by name, whether they reported or not. */
+		checks: string[];
+		/** Rules that can block the merge and that crb can't check on the PR. */
+		other: BlockingRule[];
+		/** A read of the rules failed (not one GitHub hides): more may be asked. */
+		unread: boolean;
+	} | null;
+	/** A draft at this read; null as-of, merged or closed. */
+	isDraft: boolean | null;
+	/** MergeFacts.signal, as this read says it; null as-of, merged or closed. */
+	signal: string | null;
+	/**
 	 * Requested reviewers GitHub asked as code owners (`asCodeOwner`); [] in
 	 * as-of views (who GitHub asks is known only now).
 	 */
@@ -951,6 +985,11 @@ export interface VerdictFacts {
 	head: string;
 	/** When the server finished reading this from GitHub (its clock). */
 	fetchedAt: string;
+	/**
+	 * When the read of the PR's own facts began (the server's clock): what
+	 * MergeFacts.readAt is compared with. The rules' reads may end later.
+	 */
+	readAt: string;
 	/**
 	 * The reviewer's own latest verdict, which `since` compares from: their
 	 * standing approval or change request (or its dismissal), else their

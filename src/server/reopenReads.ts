@@ -14,7 +14,7 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
-import { mapVerdict, ruleOf } from "./verdict.js";
+import { mapVerdict, requiresOf, ruleOf } from "./verdict.js";
 
 /** The PR's node id and its head branch's, from a merge read (the merge write's). */
 export interface MergeIds {
@@ -39,6 +39,7 @@ export async function readMergeFacts(
 	viewer: string,
 	signal?: AbortSignal,
 ): Promise<{ facts: MergeFacts; ids: MergeIds | null; read?: MergeRead }> {
+	const readAt = new Date().toISOString();
 	try {
 		const [repository, prefs] = await Promise.all([
 			fetchMergeRead(ref, { signal }),
@@ -47,7 +48,10 @@ export async function readMergeFacts(
 		const pr = repository.pullRequest as Record<string, unknown>;
 		const headRef = pr.headRef as Record<string, unknown> | null;
 		return {
-			facts: mergeFactsOf(repository, prefs),
+			facts: {
+				...mergeFactsOf(repository, prefs),
+				readAt,
+			},
 			ids: {
 				pr: typeof pr.id === "string" ? pr.id : "",
 				headRef: headRef && typeof headRef.id === "string" ? headRef.id : null,
@@ -137,22 +141,22 @@ export class ReopenReads {
 	verdict(): Promise<VerdictFacts> {
 		this.#verdict ??= this.#track(async () => {
 			const signal = this.#stop.signal;
+			const readAt = new Date().toISOString();
 			const [viewer, read] = await Promise.all([
 				this.viewer,
 				fetchVerdict(this.ref, { signal }),
 			]);
 			const base = read.pr?.baseRefName;
-			const rule =
+			const rules =
 				typeof base === "string" && base
-					? await fetchRuleReads(this.ref, base, { signal }).then(
-							ruleOf,
-							() => null,
-						)
+					? await fetchRuleReads(this.ref, base, { signal }).catch(() => null)
 					: null;
 			return mapVerdict({
 				read,
-				rule,
+				rule: rules && ruleOf(rules),
+				requires: rules && requiresOf(rules),
 				viewer,
+				readAt,
 				fetchedAt: new Date().toISOString(),
 			});
 		});

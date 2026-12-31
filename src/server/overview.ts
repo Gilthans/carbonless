@@ -99,7 +99,7 @@ export function mapCheck(raw: unknown): Check | null {
  * A commit's check contexts as they stood at `cutoff`: started later, left
  * out; finished later, pending.
  */
-export function checksAsOf(nodes: unknown[], cutoff: string): unknown[] {
+function checksAsOf(nodes: unknown[], cutoff: string): unknown[] {
 	const out: unknown[] = [];
 	for (const raw of nodes) {
 		const c = obj(raw);
@@ -115,6 +115,68 @@ export function checksAsOf(nodes: unknown[], cutoff: string): unknown[] {
 		);
 	}
 	return out;
+}
+
+/**
+ * A commit's check contexts that still count, now or as of `cutoff`
+ * (checksAsOf): a check run again counts once, by its newest run (CAR-573),
+ * as GitHub's required checks do (its rollup lists every run, and PRs merge
+ * with a cancelled run of a required check beside a newer passing one).
+ *
+ * One replaces another only when both are of the same name, workflow and
+ * event, in different runs of that workflow. Anything else stays: the same
+ * name from another workflow or event, twice in one run (two jobs), or
+ * from an app without workflow runs, where nothing says which one stands.
+ */
+export function currentChecks(nodes: unknown[], cutoff?: string): unknown[] {
+	const all = cutoff ? checksAsOf(nodes, cutoff) : nodes;
+	/** By check: its newest runs (more than one when none is known newer). */
+	const newest = new Map<string, { check: Json; runs: Set<number> }>();
+	for (const raw of all) {
+		const of = runOf(raw);
+		if (!of) continue;
+		const check = obj(raw);
+		const known = newest.get(of.key);
+		const order = known ? compareRuns(check, known.check) : 1;
+		if (!known || order > 0) {
+			newest.set(of.key, { check, runs: new Set([of.run]) });
+		} else if (order === 0) known.runs.add(of.run);
+	}
+	return all.filter((raw) => {
+		const of = runOf(raw);
+		return !of || newest.get(of.key)?.runs.has(of.run) === true;
+	});
+}
+
+/** The workflow run a check is of, and what makes another run's check the same one. */
+function runOf(raw: unknown): { key: string; run: number } | null {
+	const c = obj(raw);
+	const run = obj(obj(c.checkSuite).workflowRun);
+	const workflow = obj(run.workflow).databaseId;
+	const name = str(c.name);
+	const event = str(run.event);
+	if (
+		typeof run.databaseId !== "number" ||
+		typeof workflow !== "number" ||
+		!name ||
+		!event
+	) {
+		return null;
+	}
+	return { key: JSON.stringify([workflow, event, name]), run: run.databaseId };
+}
+
+/**
+ * Which of two runs of a check is the newer (positive: `a`), by GitHub's
+ * ids, which grow as checks are made (one still queued has started
+ * nothing), else by when they started; 0 when neither says.
+ */
+function compareRuns(a: Json, b: Json): number {
+	if (typeof a.databaseId === "number" && typeof b.databaseId === "number") {
+		return a.databaseId - b.databaseId;
+	}
+	const at = (c: Json) => Date.parse(str(c.startedAt));
+	return at(a) - at(b) || 0;
 }
 
 export const CHECK_ORDER = { failing: 0, pending: 1, passing: 2 } as const;
@@ -718,8 +780,9 @@ export function mapOverview(
 		reviewers.some(([, r]) => isOtherHuman(r.author, r.bot)) ||
 		commenters.some((c) => isOtherHuman(c.author, c.bot));
 
-	const checks = (
-		asOf ? checksAsOf(arr(g.checks), asOf) : arr(v.statusCheckRollup)
+	const checks = currentChecks(
+		asOf ? arr(g.checks) : arr(v.statusCheckRollup),
+		asOf,
 	)
 		.map(mapCheck)
 		.filter((c): c is Check => c !== null)

@@ -1,5 +1,6 @@
 import { lineProblem } from "../shared/attention.js";
 import {
+	type BlockingRule,
 	MAX_REPLY,
 	type PrOverview,
 	type RereviewAnswer,
@@ -24,9 +25,10 @@ import {
 	type VerdictRead,
 } from "./gh.js";
 import { MARKER_ID, markerFor, parseMarker, stripMarker } from "./marker.js";
+import { mergeSignal } from "./merge.js";
 import {
 	CHECK_ORDER,
-	checksAsOf,
+	currentChecks,
 	isBotAuthor,
 	mapCheck,
 	REVIEW_STATES,
@@ -61,16 +63,14 @@ const DECISIONS: readonly string[] = [
  * classic protection and the rulesets' rules together (the most approvals
  * either asks; code owners or up to date if either does). Null when it
  * can't be known: a read failed, or the protection is hidden (403/404,
- * no admin access) on a branch GitHub says is protected (an empty rules
- * list there is unknown, not none). An unprotected branch, or GitHub's
- * "Branch not protected" (an admin's answer), has no classic protection,
- * so its rules alone say (none: zeros).
+ * no admin access) on a branch that may have one (an empty rules list
+ * there is unknown, not none). A branch without classic protection
+ * (noClassic) has its rules alone say (none: zeros).
  */
 export function ruleOf(reads: RuleReads): VerdictFacts["rule"] {
 	const { branch, protection, rules } = reads;
 	if (!branch.ok || !rules.ok || !Array.isArray(rules.json)) return null;
-	const isProtected = obj(branch.json).protected;
-	if (typeof isProtected !== "boolean") return null;
+	if (typeof obj(branch.json).protected !== "boolean") return null;
 	let approvals = 0;
 	let codeOwners = false;
 	let strict = false;
@@ -87,7 +87,7 @@ export function ruleOf(reads: RuleReads): VerdictFacts["rule"] {
 		if (checks !== undefined && checks !== null) {
 			strict = obj(checks).strict === true;
 		}
-	} else if (!unprotected(protection) && (!hidden(protection) || isProtected)) {
+	} else if (!noClassic(reads)) {
 		return null;
 	}
 	for (const raw of rules.json.flat()) {
@@ -112,6 +112,111 @@ const hidden = (a: RestAnswer) =>
 /** GitHub's answer to an admin for a branch without classic protection. */
 const unprotected = (a: RestAnswer) =>
 	!a.ok && a.status === 404 && /branch not protected/i.test(a.message);
+
+/**
+ * Whether the branch surely has no classic protection. A viewer who may
+ * not read it still sees whether there is one (`protection.enabled` of
+ * `GET branches/{b}`, 2026-12-31): off on a branch only rulesets protect.
+ */
+function noClassic({ branch, protection }: RuleReads): boolean {
+	if (unprotected(protection)) return true;
+	if (!hidden(protection) || !branch.ok) return false;
+	const b = obj(branch.json);
+	return b.protected === false || obj(b.protection).enabled === false;
+}
+
+/** The rulesets' rules that can block a merge and that crb can't check. */
+const OTHER_RULES: Record<string, BlockingRule> = {
+	code_quality: "code_quality",
+	code_scanning: "code_scanning",
+	commit_author_email_pattern: "commit_email",
+	commit_message_pattern: "commit_message",
+	committer_email_pattern: "commit_email",
+	file_extension_restriction: "files",
+	file_path_restriction: "files",
+	max_file_path_length: "files",
+	max_file_size: "files",
+	required_deployments: "deployments",
+	required_signatures: "signatures",
+	update: "updates",
+	workflows: "workflows",
+};
+
+/** A read that failed, not one GitHub refuses this viewer or has nothing for. */
+const failed = (a: RestAnswer) =>
+	!a.ok && (!hidden(a) || /rate limit/i.test(a.message));
+
+/**
+ * What else the base branch requires (VerdictFacts.requires), from the
+ * same reads as ruleOf, each part on its own: what a read says is
+ * required is, whatever another hides. Conversations are null, not false,
+ * while a rule that could ask for them can't be read.
+ */
+export function requiresOf(
+	reads: RuleReads,
+): NonNullable<VerdictFacts["requires"]> {
+	const { branch, protection, rules } = reads;
+	const checks = new Set<string>();
+	const other = new Set<BlockingRule>();
+	let conversations = false;
+	const names = (list: unknown[]) => {
+		for (const c of list) if (str(c)) checks.add(str(c));
+	};
+	if (branch.ok) {
+		// Readable without admin access.
+		const classic = obj(obj(branch.json).protection);
+		names(arr(obj(classic.required_status_checks).contexts));
+	}
+	const classic = protection.ok ? obj(protection.json) : {};
+	const enabled = (key: string) => obj(classic[key]).enabled === true;
+	names(arr(obj(classic.required_status_checks).contexts));
+	if (enabled("required_conversation_resolution")) conversations = true;
+	if (enabled("required_signatures")) other.add("signatures");
+	if (enabled("lock_branch")) other.add("locked");
+	// Who may push there: whether that keeps this viewer from merging isn't
+	// said (a ruleset's `update` applies to every PR).
+	if (classic.restrictions) other.add("push");
+	const listed = rules.ok && Array.isArray(rules.json);
+	for (const raw of listed ? (rules.json as unknown[]).flat() : []) {
+		const rule = obj(raw);
+		const params = obj(rule.parameters);
+		if (
+			rule.type === "pull_request" &&
+			params.required_review_thread_resolution === true
+		) {
+			conversations = true;
+		}
+		// The review decision counts approvals (code owners, one after the
+		// last push, an extra one for an unattributed Copilot PR too); an
+		// unmet required reviewer leaves it null (2026-12-31, on electron's
+		// and PostHog's PRs).
+		if (
+			rule.type === "pull_request" &&
+			arr(params.required_reviewers).some(
+				(r) => Number(obj(r).minimum_approvals) > 0,
+			)
+		) {
+			other.add("reviewers");
+		}
+		if (rule.type === "required_status_checks") {
+			names(arr(params.required_status_checks).map((c) => obj(c).context));
+		}
+		const known = Object.hasOwn(OTHER_RULES, str(rule.type))
+			? OTHER_RULES[str(rule.type)]
+			: undefined;
+		if (known) other.add(known);
+	}
+	const allRead = listed && (protection.ok || noClassic(reads));
+	return {
+		conversations: conversations || (allRead ? false : null),
+		checks: [...checks],
+		other: [...other].sort(),
+		unread:
+			failed(branch) ||
+			failed(protection) ||
+			(rules.ok ? !listed : failed(rules)),
+	};
+}
 
 type Review = VerdictFacts["reviews"][number];
 
@@ -208,9 +313,13 @@ function standingOf<T extends { state: string; submittedAt: string }>(
 export function mapVerdict(input: {
 	read: VerdictRead;
 	rule: VerdictFacts["rule"];
+	/** What else the base requires (requiresOf); none given: unread. */
+	requires?: VerdictFacts["requires"];
 	/** Whose reviews are "you" (the session's viewer). */
 	viewer: string;
 	asOf?: string;
+	/** When GitHub's own read (not the rules') began; default fetchedAt. */
+	readAt?: string;
 	fetchedAt: string;
 }): VerdictFacts {
 	const { read, viewer, asOf } = input;
@@ -218,7 +327,7 @@ export function mapVerdict(input: {
 	const open = !asOf && read.pr !== null && pr.state === "OPEN";
 	const merge = str(pr.mergeStateStatus);
 	const decision = str(pr.reviewDecision);
-	const checks = (asOf ? checksAsOf(read.checks, asOf) : read.checks)
+	const checks = currentChecks(read.checks, asOf)
 		.flatMap((raw): VerdictFacts["checks"] => {
 			const check = mapCheck(raw);
 			if (!check) return [];
@@ -256,11 +365,22 @@ export function mapVerdict(input: {
 				: null,
 		checks,
 		rule: open ? input.rule : null,
+		requires: open
+			? (input.requires ?? {
+					conversations: null,
+					checks: [],
+					other: [],
+					unread: true,
+				})
+			: null,
+		isDraft: open ? pr.isDraft === true : null,
+		signal: open ? mergeSignal(pr, pr.commits) : null,
 		codeOwnerRequests,
 		reviews: latest.reviews,
 		yourVerdict: latest.yours,
 		head: read.head,
 		fetchedAt: input.fetchedAt,
+		readAt: input.readAt ?? input.fetchedAt,
 		// Worked out when served (Session.verdict, sinceTarget), never kept.
 		since: null,
 	};

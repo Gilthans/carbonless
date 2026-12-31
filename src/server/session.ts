@@ -161,6 +161,7 @@ import {
 	type PrMeta,
 	type PrRef,
 	postMergeWrite,
+	type RuleReads,
 	resolvePrRef,
 } from "./gh.js";
 import { GitError, inBackground, runGit, spawnGitStream } from "./git.js";
@@ -277,6 +278,7 @@ import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import {
 	mapVerdict,
+	requiresOf,
 	ruleOf,
 	sinceOf,
 	sinceTarget,
@@ -373,12 +375,23 @@ interface MergeReadAnswer {
 	known: MergeKnown | null;
 }
 
+/** How long the base's rule reads serve again while GitHub's merge state is UNKNOWN. */
+const RULES_KEPT_MS = 60_000;
+
 /** A read of what blocks the merge (Session.verdict). */
 interface VerdictReadState {
 	facts: Promise<VerdictFacts>;
 	/** When it started, and came in (ms); null while under way. */
 	started: number;
 	ended: number | null;
+	/** The base's rule reads it used, and when they began; null as of a cutoff. */
+	rules: {
+		base: string;
+		at: number;
+		reads: Promise<RuleReads | null>;
+	} | null;
+	/** GitHub was still working out the merge state, the rules read in full. */
+	undecided: boolean;
 }
 
 /** A read of the overview that is no longer kept (HTTP 410). */
@@ -3798,11 +3811,16 @@ export class Session {
 	 * ago, else a new read. A Refresh or a verdict landing drops it; a
 	 * failed read isn't kept.
 	 */
-	verdict(maxAgeMs = Number.POSITIVE_INFINITY): Promise<VerdictFacts> {
+	verdict(
+		maxAgeMs = Number.POSITIVE_INFINITY,
+		after = Number.NEGATIVE_INFINITY,
+	): Promise<VerdictFacts> {
 		if (this.closed) {
 			return Promise.reject(new SessionClosedError("The session is closed"));
 		}
-		return this.#verdictFacts(maxAgeMs).then((facts) => this.#withSince(facts));
+		return this.#verdictFacts(maxAgeMs, after).then((facts) =>
+			this.#withSince(facts),
+		);
 	}
 
 	/**
@@ -3849,25 +3867,51 @@ export class Session {
 	}
 
 	/** The kept read of GitHub's verdict facts, or a new one (see verdict). */
-	#verdictFacts(maxAgeMs: number): Promise<VerdictFacts> {
+	#verdictFacts(maxAgeMs: number, after: number): Promise<VerdictFacts> {
 		const now = Date.now();
 		const last = this.#verdictRead;
 		if (
 			last &&
 			maxAgeMs > 0 &&
-			now - (last.ended ?? last.started) <= maxAgeMs
+			now - (last.ended ?? last.started) <= maxAgeMs &&
+			last.started > after
 		) {
 			return last.facts;
 		}
+		const base = this.#meta.baseBranch;
+		// While GitHub works out whether it can merge, the facts are read
+		// again every few seconds: the rules, three calls, don't change then.
+		const kept =
+			last?.undecided &&
+			last.rules?.base === base &&
+			now - last.rules.at <= RULES_KEPT_MS
+				? last.rules
+				: null;
+		const rules = this.options.asOf
+			? // Present-only: not read as of a cutoff.
+				null
+			: (kept ?? {
+					base,
+					at: now,
+					// Any failure is no rule.
+					reads: fetchRuleReads(this.#ref(), base, {
+						signal: this.#stop.signal,
+					}).catch(() => null),
+				});
 		const read: VerdictReadState = {
 			started: now,
 			ended: null,
-			facts: this.#readVerdict(),
+			facts: this.#readVerdict(rules?.reads ?? null),
+			rules,
+			undecided: false,
 		};
 		this.#verdictRead = read;
 		read.facts.then(
-			() => {
+			(facts) => {
 				read.ended = Date.now();
+				read.undecided =
+					facts.mergeStateStatus === "UNKNOWN" &&
+					facts.requires?.unread === false;
 			},
 			() => {
 				if (this.#verdictRead === read) this.#verdictRead = null;
@@ -3876,27 +3920,26 @@ export class Session {
 		return read.facts;
 	}
 
-	async #readVerdict(): Promise<VerdictFacts> {
+	async #readVerdict(
+		ruleReads: Promise<RuleReads | null> | null,
+	): Promise<VerdictFacts> {
 		const { asOf, viewer } = this.options;
 		const ref = this.#ref();
 		const signal = this.#stop.signal;
-		const [read, rule] = await Promise.all([
+		const readAt = new Date().toISOString();
+		const [read, rules] = await Promise.all([
 			asOf
 				? fetchVerdictAsOf(ref, this.#meta.headOid, { signal })
 				: fetchVerdict(ref, { signal }),
-			// Present-only: not read as of a cutoff. Any failure is no rule.
-			asOf
-				? null
-				: fetchRuleReads(ref, this.#meta.baseBranch, { signal }).then(
-						ruleOf,
-						() => null,
-					),
+			ruleReads,
 		]);
 		return mapVerdict({
 			read,
-			rule,
+			rule: rules && ruleOf(rules),
+			requires: rules && requiresOf(rules),
 			viewer: viewer ?? this.viewer,
 			asOf,
+			readAt,
 			fetchedAt: new Date().toISOString(),
 		});
 	}

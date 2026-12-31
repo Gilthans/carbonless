@@ -164,11 +164,15 @@ const facts = (since: VerdictSince | null): VerdictFacts => {
 		reviewDecision: null,
 		checks: [],
 		rule: null,
+		requires: null,
+		isDraft: false,
+		signal: null,
 		codeOwnerRequests: [],
 		reviews: yours ? [yours] : [],
 		yourVerdict: yours,
 		head: PS2,
 		fetchedAt: "2026-01-05T12:00:00Z",
+		readAt: "2026-01-05T12:00:00Z",
 		since,
 	};
 };

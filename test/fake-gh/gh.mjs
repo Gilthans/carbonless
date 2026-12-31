@@ -35,16 +35,30 @@ class FakeGhExit extends Error {
  * true once the caller killed gh.
  */
 /**
- * A PR's mergeStateStatus when its view gives none. Not one value on
- * purpose: the Final Verdict's read keeps GitHub's "not known yet"
- * (UNKNOWN), which its tests' cards are built on (as BLOCKED, update.spec's
- * unsaved-work test fails); the merge banner's read says BLOCKED, as
- * UNKNOWN would make every page re-read it every 5 s as if GitHub were
- * still computing (and knock on a crb an update restarts). A test that
- * cares sets the view's own.
+ * A PR's mergeStateStatus when its view gives none, the same in the merge
+ * banner's read and the Final Verdict's: as two values, every page would
+ * keep asking which is so (CAR-573), as it would with UNKNOWN (GitHub still
+ * computing), and knock on a crb a test restarts. A test that cares sets
+ * the view's own.
  */
-const DEFAULT_VERDICT_MERGE_STATE = "UNKNOWN";
-const DEFAULT_BANNER_MERGE_STATE = "BLOCKED";
+const DEFAULT_MERGE_STATE = "BLOCKED";
+
+/** How many checks are in each state, as a rollup's contexts say it. */
+function checkCounts(checks) {
+	const count = (list, stateOf) => {
+		const by = {};
+		for (const c of list) by[stateOf(c)] = (by[stateOf(c)] ?? 0) + 1;
+		return Object.entries(by).map(([state, count]) => ({ state, count }));
+	};
+	const status = (c) => c.__typename === "StatusContext" || "context" in c;
+	return {
+		checkRunCountsByState: count(
+			checks.filter((c) => !status(c)),
+			(c) => c.conclusion || c.status || "QUEUED",
+		),
+		statusContextCountsByState: count(checks.filter(status), (c) => c.state ?? "EXPECTED"),
+	};
+}
 
 /**
  * The PR's mergeStateStatus as a read says it: BLOCKED while its base
@@ -414,10 +428,20 @@ async function call(io) {
 	};
 	/**
 	 * Check contexts as GraphQL answers them: with `isRequired` (a context's
-	 * `required`, default false) when asked, never the scenario's own field.
+	 * `required`, default false) when asked, never the scenario's own field;
+	 * a CheckRun's id and the workflow run it is of (`databaseId`,
+	 * `checkSuite`) only when asked too.
 	 */
-	const checkContexts = (contexts, required) =>
-		contexts.map(({ required: r, ...c }) => (required ? { ...c, isRequired: r === true } : c));
+	const checkContexts = (contexts, query) => {
+		const required = /\bisRequired\b/.test(query);
+		const runs = /databaseId name status[^]*?checkSuite \{ workflowRun \{ databaseId event workflow \{ databaseId \}/.test(query);
+		return contexts.map(({ required: r, databaseId, checkSuite, ...c }) => ({
+			...c,
+			...(runs && databaseId !== undefined ? { databaseId } : {}),
+			...(runs && checkSuite !== undefined ? { checkSuite } : {}),
+			...(required ? { isRequired: r === true } : {}),
+		}));
+	};
 	/** A comment without its text, as a summary lists it. */
 	const summaryOf = ({ body, bodyText, bodyHTML, diffHunk, ...rest }) => rest;
 	/**
@@ -1321,8 +1345,23 @@ async function call(io) {
 		// its rule hidden (no admin access: 404 Not Found, an empty rules list).
 		const none = { approvals: 0, codeOwners: false, strict: false };
 		const rule = pr ? pr.rule : none;
-		const any = rule && (rule.approvals > 0 || rule.codeOwners || rule.strict);
-		if (read === "branch") print({ name: branch, protected: rule ? Boolean(any) : true });
+		const conversations = rule?.conversations === true;
+		const contexts = rule?.contexts ?? [];
+		const other = rule?.other ?? [];
+		const reviewRule = rule && (rule.approvals > 0 || rule.codeOwners);
+		const any = reviewRule || rule?.strict || conversations || contexts.length > 0 || other.length > 0;
+		if (read === "branch") {
+			// Whether there is classic protection, and its checks: anyone may see.
+			const enabled = rule ? Boolean(rule.classic && any) : true;
+			print({
+				name: branch,
+				protected: rule ? Boolean(any) : true,
+				protection: {
+					enabled,
+					required_status_checks: { contexts: enabled ? contexts : [] },
+				},
+			});
+		}
 		if (read === "protection") {
 			if (!rule) httpFail(404, "Not Found");
 			// An admin's answer for a branch without classic protection.
@@ -1332,29 +1371,35 @@ async function call(io) {
 					required_approving_review_count: rule.approvals,
 					require_code_owner_reviews: rule.codeOwners,
 				},
-				required_status_checks: { strict: rule.strict, contexts: [] },
+				required_status_checks: { strict: rule.strict, contexts },
+				required_conversation_resolution: { enabled: conversations },
 			});
 		}
 		const list = [];
-		if (rule && !rule.classic && (rule.approvals > 0 || rule.codeOwners)) {
+		if (rule && !rule.classic && (reviewRule || conversations)) {
 			list.push({
 				type: "pull_request",
 				parameters: {
 					required_approving_review_count: rule.approvals,
 					require_code_owner_review: rule.codeOwners,
+					required_review_thread_resolution: conversations,
 				},
 				ruleset_source_type: "Repository",
 				ruleset_id: 1,
 			});
 		}
-		if (rule && !rule.classic && rule.strict) {
+		if (rule && !rule.classic && (rule.strict || contexts.length > 0)) {
 			list.push({
 				type: "required_status_checks",
-				parameters: { strict_required_status_checks_policy: true, required_status_checks: [] },
+				parameters: {
+					strict_required_status_checks_policy: rule.strict,
+					required_status_checks: contexts.map((context) => ({ context })),
+				},
 				ruleset_source_type: "Repository",
 				ruleset_id: 1,
 			});
 		}
+		for (const type of rule?.classic ? [] : other) list.push({ type });
 		print([list]);
 	}
 	// A PR artifact's write (CAR-613), answered below.
@@ -1845,7 +1890,7 @@ async function call(io) {
 			/** A commit's checks as a statusCheckRollup (null: none reported). */
 			const rollupOf = (contexts) => {
 				if (contexts === null) return null;
-				const all = checkContexts(contexts ?? [], false);
+				const all = checkContexts(contexts ?? [], f.query ?? "");
 				const hasNextPage = endSize < all.length;
 				return {
 					contexts: {
@@ -1950,7 +1995,7 @@ async function call(io) {
 								state,
 								isDraft: v.isDraft ?? false,
 								mergeable: v.mergeable ?? "UNKNOWN",
-								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_BANNER_MERGE_STATE),
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_MERGE_STATE),
 								headRefOid: v.headRefOid,
 								isMergeQueueEnabled: r.mergeQueue === true,
 								isInMergeQueue: v.isInMergeQueue === true,
@@ -1973,6 +2018,7 @@ async function call(io) {
 															)
 																? "SUCCESS"
 																: "FAILURE",
+															contexts: checkCounts(v.statusCheckRollup),
 														}
 													: null,
 											},
@@ -2083,7 +2129,7 @@ async function call(io) {
 				const v = pr.view ?? {};
 				const size = s.pageSize ?? 100;
 				const reviews = pr.graphql?.reviews ?? [];
-				const checks = checkContexts(v.statusCheckRollup ?? [], f.query.includes("isRequired"));
+				const checks = checkContexts(v.statusCheckRollup ?? [], f.query);
 				const page = (all) => ({
 					pageInfo: {
 						hasNextPage: all.length > size,
@@ -2096,7 +2142,8 @@ async function call(io) {
 						repository: {
 							pullRequest: {
 								state: v.state ?? "OPEN",
-								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_VERDICT_MERGE_STATE),
+								isDraft: v.isDraft ?? false,
+								mergeStateStatus: mergeStateOf(s, pr, DEFAULT_MERGE_STATE),
 								reviewDecision: v.reviewDecision ?? null,
 								headRefOid: v.headRefOid,
 								baseRefName: v.baseRefName ?? "main",
@@ -2112,7 +2159,9 @@ async function call(io) {
 										{
 											commit: {
 												oid: v.headRefOid,
-												statusCheckRollup: checks.length ? { contexts: page(checks) } : null,
+												statusCheckRollup: checks.length
+													? { contexts: { ...page(checks), ...checkCounts(v.statusCheckRollup) } }
+													: null,
 											},
 										},
 									],
@@ -2586,7 +2635,7 @@ async function call(io) {
 				if (commit.contexts === null) {
 					print({ data: { repository: { object: { statusCheckRollup: null } } } });
 				}
-				const all = checkContexts(commit.contexts ?? [], f.query.includes("isRequired"));
+				const all = checkContexts(commit.contexts ?? [], f.query);
 				const size = s.pageSize ?? 100;
 				const start = f.endCursor ? Number(f.endCursor.replace("cursor:", "")) : 0;
 				const end = start + size;

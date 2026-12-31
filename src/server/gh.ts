@@ -927,11 +927,16 @@ const CONNECTION_NAMES: Record<keyof typeof QUERIES, string> = {
 	commits: "the PR's commits",
 };
 
-/** A check context's fields; with `required`, GitHub's isRequired for PR `$number`. */
+/**
+ * A check context's fields; with `required`, GitHub's isRequired for PR
+ * `$number`. The workflow run it is of tells a check run again from another
+ * of the same name (overview.ts currentChecks); gh reads the same to list
+ * a PR's checks.
+ */
 const checkFields = (required: boolean) => {
 	const r = required ? " isRequired(pullRequestNumber: $number)" : "";
 	return `__typename
-              ... on CheckRun { name status conclusion detailsUrl startedAt completedAt${r} }
+              ... on CheckRun { databaseId name status conclusion detailsUrl startedAt completedAt${r} checkSuite { workflowRun { databaseId event workflow { databaseId } } } }
               ... on StatusContext { context state targetUrl createdAt${r} }`;
 };
 
@@ -958,6 +963,10 @@ const commitChecksQuery = (
   }
 }`;
 
+/** How many of a rollup's checks are in each state (merge.ts mergeSignal). */
+const CHECK_COUNTS =
+	"checkRunCountsByState { state count } statusContextCountsByState { state count }";
+
 /**
  * What the Final Verdict tab reads of the PR in one round trip: GitHub's
  * merge state and review decision, the requested reviewers (which as code
@@ -969,7 +978,7 @@ const verdictQuery = (
 ) => `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state mergeStateStatus reviewDecision headRefOid baseRefName
+      state mergeStateStatus reviewDecision isDraft headRefOid baseRefName
       reviewRequests(first: 100) {
         nodes {
           asCodeOwner
@@ -992,6 +1001,7 @@ const verdictQuery = (
             oid
             statusCheckRollup {
               contexts(first: 100) {
+                ${CHECK_COUNTS}
                 pageInfo { hasNextPage endCursor }
                 nodes {
               ${checkFields(required)}
@@ -3184,7 +3194,7 @@ const MERGE_FACTS_QUERY = `query PrMergeFacts($owner: String!, $name: String!, $
     pullRequest(number: $number) {
       id state isDraft mergeable mergeStateStatus headRefOid viewerDidAuthor
       reviewDecision
-      headChecks: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      headChecks: commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { ${CHECK_COUNTS} } } } } }
       isMergeQueueEnabled isInMergeQueue
       mergeQueueEntry { position state }
       viewerCanDeleteHeadRef

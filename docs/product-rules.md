@@ -1341,7 +1341,8 @@ head branch (`deleteRef`), each on one press of its button
   read again without it, `required` then null) beside the base branch's rule
   (branch, protection and `rules/branches` reads, `src/server/verdict.ts`
   `ruleOf`), never on first open. A rule that can't be read (no admin
-  access: protection 403/404 on a protected branch, where an empty rules
+  access: protection 403/404 on a branch with classic protection, which
+  `GET branches/<b>` tells anyone, where an empty rules
   list means unknown, not none; a private repo on a free plan; any
   failed read) is `null`, never an error. Each reviewer counts by their
   latest approval, change request or dismissal (GitHub's
@@ -1350,6 +1351,37 @@ head branch (`deleteRef`), each on one press of its button
   present-only facts (merge state, decision, rule, required flags,
   code-owner requests) are null, never today's; on a merged or closed PR
   the merge state, decision and rule are.
+- **A blocked merge always has a reason** (CAR-573), in the one list of
+  blockers. Beside the checks and the review decision, the rule reads say
+  whether conversations must be resolved (then every open thread is
+  required, bots' too), which required checks nothing has reported, and
+  which rules crb can't check on the PR (signed commits, code scanning…;
+  `requiresOf`, each read on its own). GitHub calls a draft's merge state
+  CLEAN or BLOCKED, so a draft is blocked by its own flag, from the same
+  read. A code owner's open request is required only while GitHub wants a
+  review. A ruleset's restricted updates hold for every PR, so they are
+  said as a fact beside any other reason ("Only some people can merge into
+  <base>"); the rest is a "Maybe", and so are threads that couldn't be read. GitHub's review decision counts approvals (code owners', one
+  after the last push) and is null while a required reviewer is missing.
+  When nothing explains GitHub's BLOCKED the list says so, or that crb
+  couldn't read the rules when that read failed.
+- **A check run again counts once**, by its newest run (`currentChecks`,
+  `src/server/overview.ts`), wherever crb lists or counts checks: GitHub
+  lists every run, but a required check is its newest one (PRs merge with a
+  cancelled run beside a passing one, 2026-12-30). As of a cutoff, the
+  newest started by then. A run replaces another only when both are of the
+  same name, workflow and event, in different workflow runs; when that
+  isn't known, both stay.
+- **The reason is the current one** (`src/web/verdict/useVerdictFacts.ts`).
+  A later merge read (on focus, every 5 minutes, after a resolve, while
+  GitHub computes) that says another merge state, review decision, draft,
+  head or number of checks in a state (`mergeSignal`) has the verdict facts
+  read again, once per merge read, going by when the server began each.
+  While GitHub's merge state is UNKNOWN those re-reads keep the base's rule
+  reads, for a minute. Until the facts are back, and while a resolve is on
+  its way with nothing else explaining the block, it says "GitHub:
+  checking…", always with a spinner; with nothing on its way, "GitHub:
+  unknown". While the threads load, a row says so.
 - **Off where it can't be the reviewer's.** No writes as of a cutoff
   (`--as-of`) or as `--viewer` someone other than the `gh` login
   (`PrOverview.writes`); merged, closed and `--head` views write as GitHub

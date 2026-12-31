@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectLoadingThen, heldJson } from "../../../test/loading";
 import type { PrAttention } from "../../shared/attention";
 import type {
 	PrOverview,
@@ -121,6 +122,9 @@ const facts: VerdictFacts = {
 		{ name: "unit", status: "passing", required: true },
 	],
 	rule: null,
+	requires: null,
+	isDraft: false,
+	signal: null,
 	codeOwnerRequests: [{ name: "acme/platform", team: true }],
 	reviews: [
 		{
@@ -134,6 +138,7 @@ const facts: VerdictFacts = {
 	],
 	head: HEAD,
 	fetchedAt: "2026-01-05T12:00:00Z",
+	readAt: "2026-01-05T12:00:00Z",
 };
 
 const counts = (total: number, reviewed: number, crossedOff: number) => ({
@@ -318,6 +323,368 @@ describe("Final Verdict tab", () => {
 			"GitHub: blocked",
 		);
 		expect(verdictReads()).toBe(1);
+	});
+
+	/**
+	 * GitHub's state behind the merge and verdict reads: each answer says
+	 * `now` and the server's time of its read, one tick after the last.
+	 */
+	const github = (now: {
+		signal: string;
+		facts?: Partial<VerdictFacts>;
+		computing?: boolean;
+	}) => {
+		let ticks = 0;
+		const time = () =>
+			new Date(Date.UTC(2026, 0, 6) + ++ticks * 1000).toISOString();
+		const json = (body: unknown) => new Response(JSON.stringify(body));
+		const merge = async () =>
+			json({
+				offer: null,
+				computing: now.computing === true,
+				signal: now.signal,
+				readAt: time(),
+				headOid: HEAD,
+				methods: [],
+				method: null,
+				edit: false,
+				messages: {},
+				queue: null,
+				branch: null,
+				final: false,
+				merged: false,
+				yours: false,
+			});
+		const verdict = async () =>
+			json({
+				...facts,
+				checks: [],
+				reviewDecision: null,
+				codeOwnerRequests: [],
+				requires: {
+					conversations: false,
+					checks: [],
+					other: [],
+					unread: false,
+				},
+				signal: now.signal,
+				fetchedAt: time(),
+				readAt: time(),
+				...now.facts,
+			});
+		return { now, merge, verdict };
+	};
+	const mergeReads = () =>
+		fetchMock.mock.calls.filter(([input]) => local(input) === "/api/merge")
+			.length;
+	const mergeAgain = (client: QueryClient) =>
+		client.invalidateQueries({ queryKey: ["merge"] });
+	const settled = async (client: QueryClient) => {
+		await screen.findByTestId("github-status");
+		await waitFor(() => expect(mergeReads()).toBeGreaterThan(0));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+	};
+	const running = {
+		name: "e2e",
+		status: "pending",
+		required: true,
+	} as const;
+
+	it("GitHub still computing: a spinner, no reason claimed; settled, the facts are read anew and say why", async () => {
+		const { now, merge, verdict } = github({
+			signal: "UNKNOWN",
+			computing: true,
+			facts: { mergeStateStatus: "UNKNOWN" },
+		});
+		const { client } = renderApp({
+			"/api/merge": merge,
+			"/api/verdict": verdict,
+		});
+		const status = await screen.findByTestId("github-status");
+		await waitFor(() => expect(status).toHaveAttribute("aria-busy", "true"));
+		expect(status).toHaveTextContent("GitHub: checking…");
+		expect(
+			within(status).getByRole("status", { name: "Checking" }),
+		).toBeInTheDocument();
+		await settled(client);
+		const before = verdictReads();
+		Object.assign(now, {
+			signal: "BLOCKED",
+			computing: false,
+			facts: { mergeStateStatus: "BLOCKED", checks: [running] },
+		});
+		await mergeAgain(client);
+		expect(await screen.findByText("e2e running")).toBeInTheDocument();
+		expect(status).toHaveTextContent("GitHub: waiting");
+		expect(status).not.toHaveAttribute("aria-busy");
+		// One new read, past the server's kept one.
+		expect(verdictReads()).toBe(before + 1);
+		expect(
+			fetchMock.mock.calls.some(([input]) =>
+				/\/verdict\?after=2026-01-06T/.test(String(input)),
+			),
+		).toBe(true);
+	});
+
+	it("still blocked, for another reason: read again and said, once per merge read that disagrees", async () => {
+		const { now, merge, verdict } = github({
+			signal: "BLOCKED running",
+			facts: { mergeStateStatus: "BLOCKED", checks: [running] },
+		});
+		const { client } = renderApp({
+			"/api/merge": merge,
+			"/api/verdict": verdict,
+		});
+		await settled(client);
+		const status = screen.getByTestId("github-status");
+		expect(status).toHaveTextContent("GitHub: waiting");
+		const before = verdictReads();
+		// Nothing changed: a merge read asks for no verdict read.
+		await mergeAgain(client);
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(verdictReads()).toBe(before);
+		Object.assign(now, {
+			signal: "BLOCKED failing",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				checks: [{ ...running, status: "failing" }],
+			},
+		});
+		await mergeAgain(client);
+		expect(await screen.findByText("e2e failing")).toBeInTheDocument();
+		await waitFor(() => expect(status).toHaveTextContent("GitHub: blocked"));
+		expect(verdictReads()).toBe(before + 1);
+	});
+
+	it("the server's kept verdict read, older than the merge read, isn't shown as now: a draft since never reads ready", async () => {
+		const { now, merge, verdict } = github({
+			signal: "CLEAN",
+			facts: { mergeStateStatus: "CLEAN", reviews: [] },
+		});
+		const kept = await (await verdict()).json();
+		let served = false;
+		Object.assign(now, {
+			signal: "CLEAN draft",
+			facts: { ...now.facts, isDraft: true },
+		});
+		const { client } = renderApp({
+			"/api/merge": merge,
+			// It lands after the merge read, though it was read before.
+			"/api/verdict": async () => {
+				if (served) return verdict();
+				served = true;
+				await waitFor(() =>
+					expect(client.getQueryData(["merge"])).toBeDefined(),
+				);
+				return new Response(JSON.stringify(kept));
+			},
+		});
+		expect(await screen.findByText("Draft")).toBeInTheDocument();
+		expect(screen.getByTestId("github-status")).toHaveTextContent(
+			"GitHub: blocked",
+		);
+		expect(screen.queryByText("Ready to merge")).toBeNull();
+	});
+
+	it("a verdict read that keeps disagreeing with the merge read is asked once per merge read, never in a loop", async () => {
+		const { merge, verdict } = github({ signal: "CLEAN" });
+		const { client } = renderApp({
+			"/api/merge": merge,
+			// Even one whose time never passes the merge read's.
+			"/api/verdict": async () =>
+				new Response(
+					JSON.stringify({
+						...(await (await verdict()).json()),
+						signal: "BLOCKED",
+						readAt: facts.readAt,
+					}),
+				),
+		});
+		await settled(client);
+		const before = verdictReads();
+		await mergeAgain(client);
+		await waitFor(() => expect(verdictReads()).toBe(before + 1));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(verdictReads()).toBe(before + 1);
+		// Not left checking either: what GitHub said last.
+		expect(screen.getByTestId("github-status")).toHaveTextContent(
+			"GitHub: blocked",
+		);
+	});
+
+	it("the verdict read says UNKNOWN after the merge read settled: a spinner, and the merge facts are asked again", async () => {
+		const { now, merge, verdict } = github({
+			signal: "UNKNOWN",
+			facts: { mergeStateStatus: "UNKNOWN" },
+		});
+		let reads = 0;
+		const held = heldJson();
+		const { client } = renderApp({
+			"/api/merge": async () => {
+				// The first settled before the base moved.
+				if (++reads === 2) return held.response;
+				return new Response(
+					JSON.stringify({
+						...(await (await merge()).json()),
+						signal: "CLEAN",
+					}),
+				);
+			},
+			"/api/verdict": async () => {
+				await waitFor(() =>
+					expect(client.getQueryData(["merge"])).toBeDefined(),
+				);
+				return verdict();
+			},
+		});
+		// Asked by itself, no focus or poll; meanwhile it spins.
+		await waitFor(() => expect(reads).toBe(2));
+		const status = screen.getByTestId("github-status");
+		expect(status).toHaveTextContent("GitHub: checking…");
+		expect(status).toHaveAttribute("aria-busy", "true");
+		Object.assign(now, {
+			signal: "BLOCKED",
+			facts: { mergeStateStatus: "BLOCKED", checks: [running] },
+		});
+		held.release(await (await merge()).json());
+		expect(await screen.findByText("e2e running")).toBeInTheDocument();
+		expect(status).not.toHaveAttribute("aria-busy");
+	});
+
+	it("UNKNOWN with nothing on its way (merge facts this session can't have): unknown, never checking without a spinner", async () => {
+		const { merge, verdict } = github({
+			signal: "UNKNOWN",
+			facts: { mergeStateStatus: "UNKNOWN" },
+		});
+		const { client } = renderApp({
+			"/api/merge": async () => {
+				const { signal, readAt, ...none } = await (await merge()).json();
+				return new Response(JSON.stringify(none));
+			},
+			"/api/verdict": verdict,
+		});
+		await settled(client);
+		const status = screen.getByTestId("github-status");
+		expect(status).toHaveTextContent("GitHub: unknown");
+		expect(status).not.toHaveAttribute("aria-busy");
+	});
+
+	it("threads held: a spinner row says they are being read; then the ones GitHub requires", async () => {
+		const { merge, verdict } = github({
+			signal: "BLOCKED",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				requires: {
+					conversations: true,
+					checks: [],
+					other: [],
+					unread: false,
+				},
+			},
+		});
+		const held = heldJson();
+		renderApp({
+			"/api/merge": merge,
+			"/api/verdict": verdict,
+			"/api/threads": async () => (await held.response).clone(),
+		});
+		const list = await screen.findByRole("list", { name: "Blockers" });
+		await expectLoadingThen({
+			loading: () => within(list).queryByText("Reading threads"),
+			empty: [() => screen.queryByText(/GitHub doesn't say why/)],
+			release: () => held.release({ threads, complete: true }),
+			result: () => within(list).queryByText("About t1"),
+		});
+		expect(list).not.toHaveAttribute("aria-busy");
+		expect(
+			within(list)
+				.getAllByTestId("blocker")
+				.filter((r) => r.dataset.required).length,
+		).toBe(2);
+	});
+
+	it("threads that couldn't be read: named as what may block it, no spinner", async () => {
+		const { merge, verdict } = github({
+			signal: "BLOCKED",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				requires: {
+					conversations: true,
+					checks: [],
+					other: [],
+					unread: false,
+				},
+			},
+		});
+		renderApp({
+			"/api/merge": merge,
+			"/api/verdict": verdict,
+			"/api/threads": { status: 502, body: { error: "gh failed" } },
+		});
+		expect(
+			await screen.findByText("Maybe: unresolved threads"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Reading threads")).toBeNull();
+	});
+
+	it("a verdict whose rule reads ended after a fresher merge read is still the older one", async () => {
+		const { now, merge, verdict } = github({
+			signal: "BLOCKED running",
+			facts: { mergeStateStatus: "BLOCKED", checks: [running] },
+		});
+		const slow = await (await verdict()).json();
+		Object.assign(now, {
+			signal: "BLOCKED failing",
+			facts: {
+				mergeStateStatus: "BLOCKED",
+				checks: [{ ...running, status: "failing" }],
+			},
+		});
+		let served = false;
+		renderApp({
+			"/api/merge": merge,
+			"/api/verdict": async () => {
+				if (served) return verdict();
+				served = true;
+				return new Response(
+					JSON.stringify({ ...slow, fetchedAt: "2026-01-07T00:00:00Z" }),
+				);
+			},
+		});
+		expect(await screen.findByText("e2e failing")).toBeInTheDocument();
+	});
+
+	it("the list is busy, a spinner in its row, while threads are held", async () => {
+		renderApp({ "/api/threads": () => new Promise<Response>(() => {}) });
+		const list = await screen.findByRole("list", { name: "Blockers" });
+		expect(list).toHaveAttribute("aria-busy", "true");
+		const row = within(list).getByText("Reading threads").closest("li");
+		expect(row?.querySelector("[data-spinner]")).not.toBeNull();
+	});
+
+	it("after a write, a block nothing explains is being checked until the merge facts are back", async () => {
+		const { merge, verdict } = github({
+			signal: "BLOCKED",
+			facts: { mergeStateStatus: "BLOCKED" },
+		});
+		let hold: ReturnType<typeof heldJson> | null = null;
+		const { client } = renderApp({
+			"/api/merge": async () => (hold ? hold.response : merge()),
+			"/api/verdict": verdict,
+		});
+		await settled(client);
+		const why = "Blocked, GitHub doesn't say why";
+		expect(await screen.findByText(why)).toBeInTheDocument();
+		hold = heldJson();
+		// As a resolve GitHub took does (threadWrites.ts rereadMerge).
+		void mergeAgain(client);
+		const status = screen.getByTestId("github-status");
+		await waitFor(() => expect(status).toHaveAttribute("aria-busy", "true"));
+		expect(status).toHaveTextContent("GitHub: checking…");
+		expect(screen.queryByText(why)).toBeNull();
+		hold.release(await (await merge()).json());
+		expect(await screen.findByText(why)).toBeInTheDocument();
+		expect(status).toHaveTextContent("GitHub: blocked");
 	});
 
 	it("shows GitHub's status, then one list: required rows tagged, the rest untagged", async () => {

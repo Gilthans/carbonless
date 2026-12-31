@@ -349,8 +349,7 @@ export interface Scenario {
 	 * allowed, MERGE the viewer's default, WRITE permission, branches kept
 	 * on merge, no merge queue. The PR's own facts come from its `view`:
 	 * `state`, `isDraft`, `mergeable`, `mergeStateStatus` (default
-	 * BLOCKED here: no banner; UNKNOWN is GitHub still computing; the
-	 * verdict's read defaults to UNKNOWN), `headRefName`, and the fake's own
+	 * BLOCKED: no banner; UNKNOWN is GitHub still computing), `headRefName`, and the fake's own
 	 * `isInMergeQueue`, `queuePosition` (default 1) and `headDeleted`.
 	 */
 	mergeRepo?: {
@@ -402,11 +401,11 @@ export interface Scenario {
 			/**
 			 * `gh pr view --json` object; only the requested fields are printed.
 			 * The Final Verdict's GraphQL read takes its `state`,
-			 * `mergeStateStatus` (default UNKNOWN; the merge banner's read:
-			 * BLOCKED), `reviewDecision` (default
+			 * `mergeStateStatus` (default BLOCKED), `reviewDecision` (default
 			 * null), `reviewRequests` (each with `asCodeOwner`, default false)
 			 * and `statusCheckRollup` (each with `required`, GitHub's
-			 * isRequired, default false) from here too.
+			 * isRequired, default false; checkRun below makes one of a
+			 * workflow run) from here too.
 			 */
 			view: Record<string, unknown>;
 			/**
@@ -425,6 +424,12 @@ export interface Scenario {
 				codeOwners: boolean;
 				strict: boolean;
 				classic?: boolean;
+				/** Every conversation resolved before merging. */
+				conversations?: boolean;
+				/** The required checks' names. */
+				contexts?: string[];
+				/** Rulesets' other rules, by GitHub's type (`update`, `required_signatures`…). */
+				other?: string[];
 			};
 			/** Full node lists of each PR connection; the fake pages them. */
 			graphql?: {
@@ -663,6 +668,87 @@ export function reviewThread(
 /** GitHub's rendering of the synthetic fixture's description. */
 export const FIXTURE_BODY_HTML =
 	'<p dir="auto">Caches widgets.</p>\n<p dir="auto">Fixes a slow path.</p>';
+
+/**
+ * A CheckRun of a workflow run, as GitHub lists every run of a check:
+ * `run` numbers the workflow run, `workflow` names its workflow, `id`
+ * grows with each check made. `conclusion` null: still running.
+ */
+export function checkRun(c: {
+	id: number;
+	name: string;
+	conclusion: string | null;
+	startedAt: string;
+	completedAt?: string;
+	run: number;
+	workflow: number;
+	event?: string;
+	required?: boolean;
+}) {
+	return {
+		__typename: "CheckRun",
+		databaseId: c.id,
+		name: c.name,
+		status: c.conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+		conclusion: c.conclusion,
+		detailsUrl: `https://ci.example/${c.name}/${c.id}`,
+		startedAt: c.startedAt,
+		completedAt: c.conclusion === null ? null : (c.completedAt ?? c.startedAt),
+		required: c.required ?? true,
+		checkSuite: {
+			workflowRun: {
+				databaseId: c.run,
+				event: c.event ?? "pull_request",
+				workflow: { databaseId: c.workflow },
+			},
+		},
+	};
+}
+
+/**
+ * This repo's PR #507 as GitHub listed its head's checks (2026-12-31):
+ * release-gate cancelled, then failed; release-note cancelled, then passed.
+ */
+export const RUN_AGAIN = [
+	checkRun({
+		id: 163386051132,
+		name: "release-gate",
+		conclusion: "FAILURE",
+		startedAt: "2026-12-30T15:56:43Z",
+		completedAt: "2026-12-30T15:56:49Z",
+		run: 52750968916,
+		workflow: 420053311,
+	}),
+	checkRun({
+		id: 163267526699,
+		name: "release-gate",
+		conclusion: "CANCELLED",
+		startedAt: "2026-12-30T12:34:21Z",
+		completedAt: "2026-12-30T12:34:22Z",
+		run: 52750966888,
+		workflow: 420053311,
+	}),
+	checkRun({
+		id: 163267523367,
+		name: "release-note",
+		conclusion: "CANCELLED",
+		startedAt: "2026-12-30T12:34:20Z",
+		completedAt: "2026-12-30T12:34:22Z",
+		run: 52750965802,
+		workflow: 422823073,
+		event: "pull_request_target",
+	}),
+	checkRun({
+		id: 163267544834,
+		name: "release-note",
+		conclusion: "SUCCESS",
+		startedAt: "2026-12-30T12:35:49Z",
+		completedAt: "2026-12-30T12:36:13Z",
+		run: 52750969053,
+		workflow: 422823073,
+		event: "pull_request_target",
+	}),
+];
 
 /**
  * A review comment node: `text` is the plain text, `html` GitHub's rendering

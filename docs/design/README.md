@@ -742,7 +742,7 @@ changed" don't fit beside Refresh; the links keep their full names).
 - **GitHub's status first**, one prominent box: "GitHub: ready to merge"
   (`ok`), "GitHub: blocked" (`bad`, with how many required rows), "GitHub:
   waiting" (`warn`: only required checks still running), "GitHub:
-  checking…" (grey), "As of <date>", or "Merged" / "Closed" (`done`) with
+  checking…" (grey, a spinner while it is on its way), "As of <date>", or "Merged" / "Closed" (`done`) with
   no list under it.
 - **One blocker list**, a row per item with its kind's icon (check,
   thread, person, branch). GitHub's requirements first, each with a
@@ -750,6 +750,13 @@ changed" don't fit beside Refresh; the links keep their full names).
   without it), red while unmet, yellow while a required check runs; the
   rest yellow, never red. Threads link to their card on the Overview
   (the reviewer's own first, five then "N more", bots as one count).
+  When the base asks for resolved conversations, each open thread is a red
+  requirement, bots' too. A required check nothing has reported is yellow
+  ("X hasn't reported"). A draft is always listed. A block crb can't
+  explain says so ("Blocked, GitHub doesn't say why", or "crb couldn't read
+  the rules"), with the base's rules it may be ("Maybe: signed commits");
+  restricted updates are a fact ("Only some people can merge into main").
+  While the threads load, a spinner row ("Reading threads") stands in.
   Unknown is grey ("Required approvals unknown"), never left out. Last, one
   muted row for what's fine; "Ready to merge" (green, linking to GitHub)
   only when GitHub says so and nothing is listed (checks passing, no
