@@ -294,6 +294,133 @@ test.describe("with an analysis stored", () => {
 		await expect(tip).toBeVisible();
 	});
 
+	test("the ? popup wraps a word longer than itself", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const long = "x".repeat(100);
+		const { url } = await analyzed(
+			{ page, pr, startCrb, sharedCrb, isMobile },
+			{
+				dimensions: [
+					dimension("blast-radius", 4, {
+						name: "Blast radius",
+						question: long,
+						examples: { low: long, mid: long, high: long },
+					}),
+				],
+			},
+		);
+		await page.goto(reviewPage(url, "overview"));
+		const about = overviewPage(page).getByRole("button", {
+			name: "About Blast radius",
+		});
+		if (isMobile) await about.tap();
+		else await about.hover();
+		const tip = page.getByRole("tooltip").filter({ hasText: "let it loose" });
+		await expect(tip).toBeVisible();
+		expect(
+			await tip.evaluate((el) => el.scrollWidth - el.clientWidth),
+		).toBeLessThanOrEqual(0);
+	});
+
+	test("text in a box: the page asks before a reload, and it is there again after Home and Back", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		// Home first, so Back from the review leads there within the page.
+		const home = new URL(url);
+		home.pathname = "/";
+		await page.goto(home.href);
+		await page.evaluate(
+			(to) => {
+				history.pushState(null, "", to);
+				dispatchEvent(new PopStateEvent("popstate"));
+			},
+			reviewPage(url, "overview"),
+		);
+		await tile(page, "Monitoring").click();
+		await details(page, "Monitoring")
+			.getByRole("button", { name: "Edit the headline of Monitoring" })
+			.click();
+		const box = page.getByRole("textbox", {
+			name: "Edit the headline of Monitoring",
+		});
+		await box.fill("Mine, not saved yet");
+		// Dismissed, the page stays: the reload never comes.
+		const prompt = page.waitForEvent("dialog");
+		await page.evaluate(() => {
+			setTimeout(() => location.reload(), 0);
+		});
+		const dialog = await prompt;
+		expect(dialog.type()).toBe("beforeunload");
+		await dialog.dismiss();
+		await expect(box).toHaveValue("Mine, not saved yet");
+		await page.goBack();
+		await expect(page).toHaveURL((u) => u.pathname === "/");
+		await expect(box).toHaveCount(0);
+		await page.goForward();
+		await expect(box).toHaveValue("Mine, not saved yet");
+		await box.press("Enter");
+		await expect(tiles(page).nth(2)).toContainText("Mine, not saved yet");
+	});
+
+	test("a headline too long, then a press on another tile: its tile comes back with the text and why", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const { url } = await analyzed({ page, pr, startCrb, sharedCrb, isMobile });
+		await page.goto(reviewPage(url, "overview"));
+		await tile(page, "Monitoring").click();
+		const open = details(page, "Monitoring");
+		await open
+			.getByRole("button", { name: "Edit the headline of Monitoring" })
+			.click();
+		const box = open.getByRole("textbox");
+		await box.fill("x".repeat(141));
+		await tile(page, "Verifiability").click();
+		await expect(open.getByRole("alert")).toContainText("at most 140");
+		await expect(box).toHaveValue("x".repeat(141));
+		await expect(details(page, "Verifiability")).toBeHidden();
+	});
+
+	test("code in a headline", async ({
+		page,
+		pr,
+		startCrb,
+		sharedCrb,
+		isMobile,
+	}) => {
+		const headline =
+			"`Backfiller` fired with `void` in `enrich/dispatch.ts`; no log or metric anywhere";
+		const { url } = await analyzed(
+			{ page, pr, startCrb, sharedCrb, isMobile },
+			{
+				...ANALYSIS,
+				dimensions: FIVE.map((d) =>
+					d.id === "monitoring" ? { ...d, headline } : d,
+				),
+			},
+		);
+		await page.goto(reviewPage(url, "overview"));
+		await tile(page, "Monitoring").click();
+		await expect(
+			details(page, "Monitoring").locator("code", { hasText: /^void$/ }),
+		).toBeVisible();
+		await expectNoPageOverflow(page);
+		await shot(page, "code-headline");
+	});
+
 	test("six dimensions start a second row on a desktop", async ({
 		page,
 		pr,

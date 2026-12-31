@@ -1,0 +1,214 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import type {
+	Score,
+	Shown,
+	ShownDimension,
+	Target,
+	TargetField,
+} from "../../shared/triage";
+import { boundReviewId } from "../api";
+import { offerTriageUndo } from "./undoOffer";
+import { backTo, type Change, type EditTriage } from "./useTriage";
+
+type Value = string | Score;
+
+/** One field of the triage while the reviewer changes it. */
+export interface FieldEdit {
+	/** What they typed or picked, until the server has it. */
+	draft: Value | null;
+	/** Its box is open (a text's). */
+	open: boolean;
+	/** A save of it is on its way. */
+	out: boolean;
+	/** Why its last save was refused, until they change it or save again. */
+	error: string | null;
+	/** Its place among every refusal so far; 0 with none. */
+	refusal: number;
+}
+const NONE: FieldEdit = {
+	draft: null,
+	open: false,
+	out: false,
+	error: null,
+	refusal: 0,
+};
+
+/** The saves of a field whose answers are still to come. */
+interface Saves {
+	/** How many were sent: the latest's number. */
+	sent: number;
+	/** What the latest sent, and that as it was typed. */
+	latest: Value;
+	typed: Value | null;
+	/** What the server holds, as far as it has answered: Undo goes back to it. */
+	accepted: Shown<Value>;
+}
+
+/** A field's key: its review, target and field. */
+export const fieldKey = (target: Target, field: TargetField): string =>
+	[
+		boundReviewId() ?? "",
+		target.kind,
+		"id" in target ? target.id : "",
+		field,
+	].join("|");
+
+/**
+ * The reviewer's changes to the triage's fields that the server doesn't
+ * hold yet (CAR-604): what is typed, on its way or refused. Kept here, not
+ * in the boxes: a box goes with its page (Home, Back) or its dimension (a
+ * new analysis), and neither may take the text, or the answer to its save,
+ * with it. In memory: a page asks before it is left with any
+ * (useTriageUnsaved).
+ */
+export class FieldEdits {
+	readonly #edits = new Map<string, FieldEdit>();
+	readonly #saves = new Map<string, Saves>();
+	readonly #listeners = new Set<() => void>();
+	/** The dimensions as last shown: one a new analysis leaves out keeps its place while it holds a draft. */
+	readonly seen = new Map<string, ShownDimension>();
+	#refusals = 0;
+	#version = 0;
+
+	readonly subscribe = (l: () => void): (() => void) => {
+		this.#listeners.add(l);
+		return () => {
+			this.#listeners.delete(l);
+		};
+	};
+	/** Moves with every change. */
+	readonly version = (): number => this.#version;
+
+	get(key: string): FieldEdit {
+		return this.#edits.get(key) ?? NONE;
+	}
+
+	set(key: string, change: Partial<FieldEdit>): void {
+		const next = { ...this.get(key), ...change };
+		if (next.draft === null && !next.open && !next.out) this.#edits.delete(key);
+		else this.#edits.set(key, next);
+		this.#version++;
+		for (const l of this.#listeners) l();
+	}
+
+	/** Whether any field holds what the server doesn't. */
+	readonly unsaved = (): boolean =>
+		[...this.#edits.values()].some((e) => e.draft !== null);
+
+	/** What the server will hold once the saves out are in; undefined with none out. */
+	pending(key: string): Value | undefined {
+		return this.#saves.get(key)?.latest;
+	}
+
+	/** Gives up a draft for what the server has or is about to. */
+	drop(key: string): void {
+		this.set(key, {
+			draft: this.#saves.get(key)?.typed ?? null,
+			error: null,
+		});
+	}
+
+	/** Refused: `error` shows on the field, its text still there. */
+	refuse(key: string, error: string): void {
+		this.set(key, { error, open: true, refusal: ++this.#refusals });
+	}
+
+	/**
+	 * Sends `value`, then offers Undo. The draft gives way only to the
+	 * answer to itself: what was typed meanwhile stays. A refusal counts
+	 * only for the latest save: an earlier one's text was given up for it.
+	 */
+	send(
+		key: string,
+		save: {
+			target: Target;
+			field: TargetField;
+			change: Change;
+			value: Value;
+			/** As the page shows the field now. */
+			shown: Shown<Value>;
+			/** What it is, for Undo. */
+			what: string;
+			edit: EditTriage;
+		},
+	): void {
+		const { change, value } = save;
+		const saves = this.#saves.get(key) ?? {
+			sent: 0,
+			latest: value,
+			typed: null,
+			accepted: save.shown,
+		};
+		this.#saves.set(key, saves);
+		const mine = ++saves.sent;
+		saves.latest = value;
+		const typed = this.get(key).draft;
+		saves.typed = typed;
+		this.set(key, { out: true, error: null });
+		save
+			.edit(change)
+			.then(
+				() => {
+					const before = saves.accepted;
+					saves.accepted = {
+						value,
+						by: "cleared" in change ? "ai" : "human",
+					};
+					offerTriageUndo({
+						what: save.what,
+						change: backTo(save.target, save.field, before),
+					});
+					if (this.get(key).draft === typed) this.set(key, { draft: null });
+				},
+				(error: Error) => {
+					if (mine === saves.sent) this.refuse(key, error.message);
+				},
+			)
+			.finally(() => {
+				if (mine !== saves.sent) return;
+				this.#saves.delete(key);
+				this.set(key, { out: false });
+			});
+	}
+}
+
+const stores = new WeakMap<QueryClient, FieldEdits>();
+/** The page's one store: a page shows one review for its life (api.ts bindReview). */
+export function fieldEditsFor(client: QueryClient): FieldEdits {
+	const known = stores.get(client);
+	if (known) return known;
+	const made = new FieldEdits();
+	stores.set(client, made);
+	return made;
+}
+
+/** The store, read again on its every change. */
+export function useFieldEdits(): FieldEdits {
+	const store = fieldEditsFor(useQueryClient());
+	useSyncExternalStore(store.subscribe, store.version, store.version);
+	return store;
+}
+
+/** Whether the triage holds text or a score the server doesn't: leaving the page would lose it. */
+export function useTriageUnsaved(): boolean {
+	const store = fieldEditsFor(useQueryClient());
+	return useSyncExternalStore(store.subscribe, store.unsaved, store.unsaved);
+}
+
+const FIELDS = ["score", "headline", "details"] as const;
+/** What a dimension holds that isn't saved: a draft, and its latest refusal. */
+export function unsavedOf(
+	store: FieldEdits,
+	id: string,
+): { draft: boolean; waits: boolean; refusal: number } {
+	const edits = FIELDS.map((f) =>
+		store.get(fieldKey({ kind: "dimension", id }, f)),
+	).filter((e) => e.draft !== null);
+	return {
+		draft: edits.length > 0,
+		// On the reviewer: refused, or still in an open box.
+		waits: edits.some((e) => e.error !== null || (e.open && !e.out)),
+		refusal: Math.max(0, ...edits.map((e) => (e.error ? e.refusal : 0))),
+	};
+}

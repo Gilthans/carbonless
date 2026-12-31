@@ -1,87 +1,60 @@
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-import type { Score, Shown, Target } from "../../shared/triage";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import type { Score, Shown } from "../../shared/triage";
 import { Spinner } from "../Spinner";
+import { fieldName } from "./focusField";
 import { SCORE_INK, SCORES, scoreTone } from "./score";
-import { backTo, changeTo, type EditTriage } from "./useTriage";
+import { useFieldEdit, useLeave } from "./useFieldEdit";
+import type { EditTriage } from "./useTriage";
 
 /**
  * A dimension's score, set by hand: a radio group of 1 to 5 (CAR-604). A
  * press saves at once. The arrows only move the choice, which Enter,
  * Space or leaving the group saves: a save is for good, never one per
- * key. A refused score stays picked, with why.
+ * key. A refused score stays picked, with why, until it is pressed again.
  */
 export function ScorePicker(props: {
 	/** The dimension's name. */
 	name: string;
 	shown: Shown<Score>;
-	target: Target;
+	target: { kind: "dimension"; id: string };
 	edit: EditTriage;
-	/** As Editable's. */
-	onFailed: () => void;
 }): ReactNode {
-	const { name, shown, target } = props;
-	/** The score picked, until the server has it. */
-	const [picked, setPicked] = useState<Score | null>(null);
-	const [out, setOut] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const latest = useRef<Score | null>(null);
+	const { name, shown, target, edit } = props;
+	const score = useFieldEdit({
+		shown,
+		target,
+		field: "score",
+		what: name,
+		edit,
+	});
+	const { out, error } = score.state;
 	const byArrow = useRef(false);
-	/** Refused: leaving the group doesn't send it again. */
-	const refused = useRef<Score | null>(null);
-	const value = picked ?? shown.value;
-	const save = (score: Score) => {
-		setPicked(score);
-		if (score === (latest.current ?? shown.value)) {
-			if (latest.current === null) setPicked(null);
-			return;
-		}
-		const before = latest.current;
-		latest.current = score;
-		refused.current = null;
-		setOut(true);
-		setError(null);
-		props
-			.edit(changeTo(target, "score", shown, score), {
-				what: name,
-				change:
-					before === null
-						? backTo(target, "score", shown)
-						: { target, field: "score", value: before },
-			})
-			.then(() => setPicked((p) => (p === score ? null : p)))
-			.catch((e: Error) => {
-				if (latest.current !== score) return;
-				refused.current = score;
-				setError(e.message);
-				props.onFailed();
-			})
-			.finally(() => {
-				if (latest.current !== score) return;
-				latest.current = null;
-				setOut(false);
-			});
+	const pick = (n: Score) => {
+		score.change(n);
+		score.save();
 	};
 	const onKeyDown = (e: KeyboardEvent) => {
 		byArrow.current = e.key.startsWith("Arrow");
 		if (e.key !== "Enter" && e.key !== " ") return;
 		e.preventDefault();
-		save(value);
+		pick(score.value);
 	};
+	const leave = useLeave(() => {
+		const { draft, error: refused } = score.read();
+		if (draft !== null && refused === null) score.save();
+	});
 	return (
 		<div className="min-w-0">
 			{/* The spinner after it on a phone, before it at the row's right end. */}
 			<div className="flex items-center gap-2 sm:flex-row-reverse">
 				<div
+					{...leave}
 					role="radiogroup"
 					aria-label={`Score of ${name}`}
+					data-triage-field={fieldName(target, "score")}
 					onKeyDown={onKeyDown}
 					onKeyUp={() => {
 						byArrow.current = false;
-					}}
-					onBlur={(e) => {
-						if (e.currentTarget.contains(e.relatedTarget)) return;
-						if (document.activeElement === e.target) return;
-						if (picked !== null && picked !== refused.current) save(picked);
 					}}
 					className="flex overflow-hidden rounded-md outline outline-line-strong -outline-offset-1"
 				>
@@ -89,20 +62,21 @@ export function ScorePicker(props: {
 						<label
 							key={n}
 							className={`flex size-10 cursor-pointer items-center justify-center font-mono text-base font-bold has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-accent ${
-								n === value
+								n === score.value
 									? `bg-pressed ${SCORE_INK[scoreTone(n)]}`
 									: "text-muted hover:bg-overlay hover:text-ink"
 							}`}
 						>
 							<input
 								type="radio"
-								name={`score-${name}`}
+								// By its id: two dimensions may have one name.
+								name={`score-${target.id}`}
 								value={n}
 								aria-label={String(n)}
-								checked={n === value}
-								onChange={() => setPicked(n)}
+								checked={n === score.value}
+								onChange={() => score.change(n)}
 								onClick={() => {
-									if (!byArrow.current) save(n);
+									if (!byArrow.current) pick(n);
 								}}
 								className="sr-only"
 							/>

@@ -3,30 +3,23 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
+import type { Target } from "../../shared/triage";
 import { Spinner } from "../Spinner";
 import { UndoButton, useUndoWindow } from "../settings/confirmUndo";
 import { ErrorToast, ToastSlot } from "../Toasts";
+import { focusField, focusLost } from "./focusField";
+import { undoOffer } from "./undoOffer";
 import type { Triage, Undoable } from "./useTriage";
 
-let offered: Undoable | null = null;
-const listeners = new Set<() => void>();
-const set = (next: Undoable | null) => {
-	offered = next;
-	for (const l of listeners) l();
-};
-const subscribe = (l: () => void) => {
-	listeners.add(l);
-	return () => {
-		listeners.delete(l);
-	};
-};
-const get = () => offered;
-
-/** Offers Undo for a change of the triage just saved, in place of the one before. */
-export const offerTriageUndo = (undo: Undoable): void => set(undo);
+const toField = ({ change }: Undoable) =>
+	focusField(
+		change.target as Target,
+		"field" in change ? (change.field ?? "") : "",
+	);
 
 /**
  * "Changed <what>" with Undo for a few seconds, after each edit of the
@@ -34,15 +27,27 @@ export const offerTriageUndo = (undo: Undoable): void => set(undo);
  * the server refuses says why. Mounted once, by the Overview.
  */
 export function TriageUndoToast({ triage }: { triage: Triage }): ReactNode {
-	const offer = useSyncExternalStore(subscribe, get, get);
+	const offer = useSyncExternalStore(
+		undoOffer.subscribe,
+		undoOffer.get,
+		undoOffer.get,
+	);
 	const [out, setOut] = useState<Undoable | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const undoing = offer !== null && out === offer;
-	useUndoWindow(undoing ? null : offer, () => set(null));
-	useEffect(() => () => set(null), []);
+	const toast = useRef<HTMLDivElement>(null);
+	const focused = () =>
+		toast.current?.contains(document.activeElement) === true;
+	useUndoWindow(undoing ? null : offer, () => {
+		const back = offer && focused();
+		undoOffer.clear();
+		if (back) toField(offer);
+	});
+	useEffect(() => () => undoOffer.clear(), []);
 	const undo = useCallback(() => {
-		const mine = get();
+		const mine = undoOffer.get();
 		if (!mine) return;
+		const had = toast.current?.contains(document.activeElement) === true;
 		setOut(mine);
 		setFailed(null);
 		triage
@@ -50,7 +55,9 @@ export function TriageUndoToast({ triage }: { triage: Triage }): ReactNode {
 			.catch((error: Error) => setFailed(error.message))
 			.finally(() => {
 				setOut(null);
-				if (get() === mine) set(null);
+				if (undoOffer.get() === mine) undoOffer.clear();
+				// The button is gone, the keyboard with it: on to what it changed.
+				if (had && focusLost()) toField(mine);
 			});
 	}, [triage]);
 	return (
@@ -65,6 +72,7 @@ export function TriageUndoToast({ triage }: { triage: Triage }): ReactNode {
 			{offer && (
 				<ToastSlot>
 					<div
+						ref={toast}
 						role="status"
 						data-testid="triage-undo-toast"
 						className="pointer-events-auto flex min-h-12 w-full items-center gap-2 rounded-lg border border-edge bg-overlay py-1 pr-1 pl-3 text-sm text-ink shadow-float"

@@ -36,6 +36,8 @@ export function Summary(props: {
 				<Suggestion
 					key={suggested.value}
 					what={NAME}
+					target={TARGET}
+					field="text"
 					why={suggested.why}
 					decide={
 						triage

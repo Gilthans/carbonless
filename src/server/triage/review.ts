@@ -206,13 +206,17 @@ export class ReviewTriage {
 		const request = fold.request(head);
 		if (!request) return null;
 		const facts = await this.source.run(request.message);
-		return runState(
+		const run = runState(
 			request,
 			facts.thread,
 			facts.connected,
 			facts.answering,
 			facts.failed,
 		);
+		// Over, there is nothing to stop.
+		return run?.state === "waiting" || run?.state === "running"
+			? { ...run, message: request.message }
+			: run;
 	}
 
 	/**

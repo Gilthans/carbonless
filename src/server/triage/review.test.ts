@@ -416,7 +416,10 @@ describe("ReviewTriage.set", () => {
 			message: ASKED,
 			by: "human",
 		});
-		expect((await triage.read()).run).toEqual({ state: "waiting" });
+		expect((await triage.read()).run).toEqual({
+			state: "waiting",
+			message: ASKED,
+		});
 		await stored();
 		expect((await triage.read()).run).toBeNull();
 		const all = await events();
@@ -917,7 +920,10 @@ describe("ReviewTriage.request and the run", () => {
 		expect((await triage.read()).run).toBeNull();
 		expect(facts).not.toHaveBeenCalled();
 		await request();
-		expect((await triage.read()).run).toEqual({ state: "running" });
+		expect((await triage.read()).run).toEqual({
+			state: "running",
+			message: ASKED,
+		});
 		expect(facts).toHaveBeenLastCalledWith(ASKED);
 		await stored();
 		expect((await triage.read()).run).toBeNull();

@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { byAgent, byHand } from "../../../test/triage";
 import type { Shown, TriageView } from "../../shared/triage";
+import { newQueryClient } from "../queryClient";
 import { Editable } from "./Editable";
-import type { Change, EditTriage, Undoable } from "./useTriage";
+import { TriageUndoToast } from "./UndoToast";
+import type { Change, EditTriage } from "./useTriage";
 
 const SUMMARY = { kind: "summary" } as const;
 
@@ -13,16 +23,13 @@ const SUMMARY = { kind: "summary" } as const;
 function setup(first: Shown<string>, line = false) {
 	const sent: {
 		change: Change;
-		undo?: Undoable;
 		land: (shown: Shown<string>) => void;
 		fail: (why: string) => void;
 	}[] = [];
-	const onFailed = vi.fn();
-	const edit: EditTriage = (change, undo) =>
+	const edit: EditTriage = (change) =>
 		new Promise<TriageView>((resolve, reject) => {
 			sent.push({
 				change,
-				...(undo ? { undo } : {}),
 				land: (shown) => {
 					ui.rerender(at(shown));
 					resolve({} as TriageView);
@@ -30,8 +37,9 @@ function setup(first: Shown<string>, line = false) {
 				fail: (why) => reject(new Error(why)),
 			});
 		});
+	const client = newQueryClient();
 	const at = (shown: Shown<string>, writable = true) => (
-		<>
+		<QueryClientProvider client={client}>
 			<Editable
 				shown={shown}
 				target={line ? { kind: "dimension", id: "a" } : SUMMARY}
@@ -39,17 +47,18 @@ function setup(first: Shown<string>, line = false) {
 				name="the summary"
 				line={line}
 				edit={writable ? edit : undefined}
-				onFailed={onFailed}
 			>
 				{(text) => <p data-testid="text">{text}</p>}
 			</Editable>
 			<button type="button">Elsewhere</button>
-		</>
+			<TriageUndoToast triage={{ edit, decide: vi.fn() }} />
+		</QueryClientProvider>
 	);
 	const ui = render(at(first));
-	return { sent, onFailed, readOnly: () => ui.rerender(at(first, false)) };
+	return { sent, readOnly: () => ui.rerender(at(first, false)) };
 }
 
+const undo = () => screen.findByRole("button", { name: "Undo: the summary" });
 const pencil = () => screen.getByRole("button", { name: "Edit the summary" });
 const box = () => screen.queryByRole("textbox", { name: "Edit the summary" });
 const openBox = async () => {
@@ -63,7 +72,10 @@ const retype = async (text: string) => {
 	return el;
 };
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
 
 describe("Editable", () => {
 	it("the pencil opens the text in a box, focused; a blur saves it, shown at once as the reviewer's", async () => {
@@ -77,10 +89,6 @@ describe("Editable", () => {
 		expect(sent.map((s) => s.change)).toEqual([
 			{ target: SUMMARY, field: "text", value: "Old and new" },
 		]);
-		expect(sent[0]?.undo).toEqual({
-			what: "the summary",
-			change: { target: SUMMARY, field: "text", cleared: true },
-		});
 		await waitFor(() => expect(box()).toBeNull());
 		expect(screen.getByTestId("text")).toHaveTextContent("Old and new");
 		expect(screen.getByRole("img", { name: "Edited by you" })).toBeVisible();
@@ -90,6 +98,12 @@ describe("Editable", () => {
 		sent[0]?.land(byHand("Old and new", "Old"));
 		await waitFor(() => expect(pencil()).not.toHaveAttribute("aria-busy"));
 		expect(screen.getByTestId("text")).toHaveTextContent("Old and new");
+		await userEvent.click(await undo());
+		expect(sent[1]?.change).toEqual({
+			target: SUMMARY,
+			field: "text",
+			cleared: true,
+		});
 	});
 
 	it("an unchanged text sends nothing on blur", async () => {
@@ -112,7 +126,9 @@ describe("Editable", () => {
 			field: "text",
 			cleared: true,
 		});
-		expect(sent[0]?.undo?.change).toEqual({
+		sent[0]?.land(byAgent("Theirs"));
+		await userEvent.click(await undo());
+		expect(sent[1]?.change).toEqual({
 			target: SUMMARY,
 			field: "text",
 			value: "Mine",
@@ -145,7 +161,7 @@ describe("Editable", () => {
 	});
 
 	it("a failed save opens the box again with the text as typed and the error; nothing resends it until it is committed", async () => {
-		const { sent, onFailed } = setup(byAgent("Old"));
+		const { sent } = setup(byAgent("Old"));
 		await retype("Mine");
 		await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
 		await waitFor(() => expect(box()).toBeNull());
@@ -154,7 +170,6 @@ describe("Editable", () => {
 			"Not saved: the head moved",
 		);
 		expect(box()).toHaveValue("Mine");
-		expect(onFailed).toHaveBeenCalledTimes(1);
 		expect(sent).toHaveLength(1);
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 		expect(sent).toHaveLength(2);
@@ -222,6 +237,43 @@ describe("Editable", () => {
 			value: "New",
 		});
 		await waitFor(() => expect(box()).toBeNull());
+	});
+
+	it("a press on the box's own buttons where they take no focus (Safari): Cancel saves nothing, Preview opens", async () => {
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+		const { sent } = setup(byAgent("Old"));
+		/** The press as Safari makes it: the box blurs, and nothing gets the focus. */
+		const press = (name: string) => {
+			const button = screen.getByRole("button", { name });
+			fireEvent.pointerDown(button);
+			act(() => (document.activeElement as HTMLElement).blur());
+			fireEvent.pointerUp(button);
+			fireEvent.click(button);
+		};
+		await retype("New");
+		press("Preview");
+		expect(screen.getByTestId("comment-preview")).toHaveTextContent("New");
+		press("Write");
+		press("Cancel");
+		await waitFor(() => expect(box()).toBeNull());
+		expect(sent).toEqual([]);
+		expect(screen.getByTestId("text")).toHaveTextContent("Old");
+	});
+
+	it("Undo puts back what the server last took, not a text it refused", async () => {
+		const { sent } = setup(byAgent("Old"));
+		await retype("First");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		await retype("Second");
+		await userEvent.keyboard("{Control>}{Enter}{/Control}");
+		sent[0]?.fail("Not saved: no");
+		sent[1]?.land(byHand("Second", "Old"));
+		await userEvent.click(await undo());
+		expect(sent[2]?.change).toEqual({
+			target: SUMMARY,
+			field: "text",
+			cleared: true,
+		});
 	});
 
 	it("where nothing can be written there is no pencil", () => {

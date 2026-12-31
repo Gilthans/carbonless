@@ -635,11 +635,11 @@ describe("/mcp triage tools (CAR-604)", () => {
 	it("an invited session gone quiet with the request reads as waiting, not running", async () => {
 		const a = await joined();
 		await question(a);
-		expect((await page()).run).toEqual({ state: "running" });
+		expect((await page()).run).toMatchObject({ state: "running" });
 		const now = Date.now();
 		vi.spyOn(Date, "now").mockReturnValue(now + JOIN.busyMs + 1_000);
 		expect((await status()).state).toBe("away");
-		expect((await page()).run).toEqual({ state: "waiting" });
+		expect((await page()).run).toMatchObject({ state: "waiting" });
 	});
 
 	it("the status carries triageRev, which moves with a write, and triaging from the turn's first call but triage", async () => {
@@ -648,7 +648,7 @@ describe("/mcp triage tools (CAR-604)", () => {
 		await question(a);
 		const asked = (await status()).triageRev;
 		expect(asked).toMatch(/^[0-9a-f]{40}$/);
-		expect((await page()).run).toEqual({ state: "running" });
+		expect((await page()).run).toMatchObject({ state: "running" });
 		await a.ok("triage");
 		expect((await status()).triaging).toBeUndefined();
 		await a.ok("triage_guide");

@@ -1,3 +1,4 @@
+import { HistoryIcon } from "@primer/octicons-react";
 import type { CSSProperties, ReactNode } from "react";
 import type {
 	Score,
@@ -6,7 +7,10 @@ import type {
 	TargetField,
 } from "../../shared/triage";
 import { AgentMarkdown } from "../agent/AgentMarkdown";
+import { Chip } from "../overview/parts";
 import { Editable } from "./Editable";
+import { OneLine } from "./OneLine";
+import { OLDER } from "./parts";
 import { ScorePicker } from "./ScorePicker";
 import { Suggestion } from "./Suggestion";
 import { SCORE_BAR, SCORE_INK, scoreTone } from "./score";
@@ -25,12 +29,10 @@ export function DimensionDetails(props: {
 	triage: Triage | null;
 	/** Kept on the page while another tile is open: what is typed or refused in it stays. */
 	hidden: boolean;
-	/** A save here was refused. */
-	onFailed: () => void;
 	style: CSSProperties;
 	className: string;
 }): ReactNode {
-	const { dimension: d, head, triage, onFailed } = props;
+	const { dimension: d, head, triage } = props;
 	const target = { kind: "dimension", id: d.id } as const;
 	const suggestion = <T extends string | Score>(
 		field: TargetField,
@@ -45,6 +47,8 @@ export function DimensionDetails(props: {
 				// Another value is another suggestion.
 				key={`${field} ${value}`}
 				what={field === "score" ? d.name : `${d.name}: ${field}`}
+				target={target}
+				field={field}
 				why={why}
 				decide={
 					triage
@@ -79,13 +83,21 @@ export function DimensionDetails(props: {
 					</span>
 					<span className="text-muted">{d.question}</span>
 				</p>
+				{d.older && (
+					<Chip
+						tone="yellow"
+						icon={HistoryIcon}
+						tip="Not in the latest analysis: kept for your edit"
+					>
+						{OLDER}
+					</Chip>
+				)}
 				{triage && (
 					<ScorePicker
 						name={d.name}
 						shown={d.score}
 						target={target}
 						edit={triage.edit}
-						onFailed={onFailed}
 					/>
 				)}
 			</div>
@@ -104,19 +116,23 @@ export function DimensionDetails(props: {
 				field="headline"
 				name={`the headline of ${d.name}`}
 				edit={triage?.edit}
-				onFailed={onFailed}
 				line
 			>
-				{(text) => <p className="font-semibold break-words text-ink">{text}</p>}
+				{(text) => (
+					<p className="font-semibold break-words text-ink">
+						<OneLine text={text} />
+					</p>
+				)}
 			</Editable>
-			{suggestion("headline", d.headline, (text) => text)}
+			{suggestion("headline", d.headline, (text) => (
+				<OneLine text={text} />
+			))}
 			<Editable
 				shown={d.details}
 				target={target}
 				field="details"
 				name={`the details of ${d.name}`}
 				edit={triage?.edit}
-				onFailed={onFailed}
 			>
 				{(text) =>
 					text ? markdown(text) : <p className="text-muted">No details</p>

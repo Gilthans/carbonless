@@ -7,6 +7,9 @@ import type { ReactNode } from "react";
 import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 
+/** The mark of what an analysis of an earlier push says. */
+export const OLDER = "Older push";
+
 const LINE_BUTTON =
 	"inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-sm font-semibold text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
 

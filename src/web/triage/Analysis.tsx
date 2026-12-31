@@ -6,6 +6,8 @@ import { ErrorWithRetry } from "../ui";
 import { AnalysisLine } from "./AnalysisLine";
 import { AnalysisSkeleton } from "./AnalysisSkeleton";
 import { Dimensions } from "./Dimensions";
+import { unsavedOf, useFieldEdits } from "./fieldEdits";
+import { NoTriage } from "./NoTriage";
 import { NotTriaged } from "./NotTriaged";
 import { AskAgent, Panel } from "./parts";
 import { type Problem, RunProblem } from "./RunProblem";
@@ -20,14 +22,13 @@ import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
  * The agent's part of the Overview (CAR-604): its analysis with the line
  * about it, or what there is in its place: the read under way or failed,
  * a PR not triaged yet, a run waiting, under way or come to nothing. An
- * analysis stays readable whatever a new run does. Nothing where the
- * review has no triage: as of a cutoff, as another viewer, or an earlier
- * review.
+ * analysis stays readable whatever a new run does. Where the review has no
+ * triage, why (NoTriage).
  */
 export function Analysis(): ReactNode {
 	const { query, view, triage } = useTriage();
-	const run = useTriageRun(view);
-	if (view?.landing === "details") return null;
+	const run = useTriageRun(query);
+	if (view?.landing === "details") return <NoTriage />;
 	if (query.isPending) {
 		return (
 			<Panel busy>
@@ -103,7 +104,12 @@ function Analyzed(props: {
 }): ReactNode {
 	const { analysis, run, triage } = props;
 	const root = useRef<HTMLDivElement>(null);
-	const [open, setOpen] = useState<string | null>(null);
+	const store = useFieldEdits();
+	// Back on the page: on what waits on the reviewer, if anything does.
+	const [open, setOpen] = useState<string | null>(
+		() =>
+			[...store.seen.keys()].find((id) => unsavedOf(store, id).waits) ?? null,
+	);
 	const suggestions = suggestionsOf(analysis);
 	/** Counts the presses of the suggestions chip: each goes to the first. */
 	const [jumps, setJumps] = useState(0);

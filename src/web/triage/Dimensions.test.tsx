@@ -169,10 +169,7 @@ describe("Dimensions", () => {
 		await userEvent.click(radio(2));
 		const target = { kind: "dimension", id: "blast-radius" } as const;
 		expect(edits).toEqual([{ target, field: "score", value: 2 }]);
-		expect(edit).toHaveBeenLastCalledWith(edits[0], {
-			what: "Blast radius",
-			change: { target, field: "score", cleared: true },
-		});
+		expect(edit).toHaveBeenCalledTimes(1);
 		await waitFor(() => expect(radio(4)).toBeChecked());
 		radio(4).focus();
 		await userEvent.keyboard("{ArrowRight}");
@@ -212,6 +209,7 @@ describe("Dimensions", () => {
 		).toBeInTheDocument();
 		await userEvent.click(tile(/^Monitoring: /));
 		await act(async () => fail(new Error("Not saved: git failed")));
+		await waitFor(() => expect(details("Blast radius")).toBeVisible());
 		const open = details("Blast radius") as HTMLElement;
 		expect(within(open).getByRole("alert")).toHaveTextContent("git failed");
 		expect(within(open).getByRole("radio", { name: "1" })).toBeChecked();
@@ -240,6 +238,50 @@ describe("Dimensions", () => {
 			{ ...what, decision: "dismissed" },
 			undefined,
 		);
+	});
+
+	it("two dimensions of one name have a radio group each", async () => {
+		setup([
+			shownDimension("one", 1, { name: "Same" }),
+			shownDimension("two", 5, { name: "Same" }),
+		]);
+		const names = [];
+		for (const n of [1, 5]) {
+			await userEvent.click(tile(new RegExp(`^Same: ${n}`)));
+			const radio = screen.getByRole("radio", { name: `${n}` });
+			expect(radio).toBeChecked();
+			names.push((radio as HTMLInputElement).name);
+		}
+		expect(new Set(names).size).toBe(2);
+	});
+
+	it("a dimension kept from an older analysis says so, on its tile and in its details", async () => {
+		setup([
+			shownDimension("kept", 2, { name: "Kept", older: true }),
+			shownDimension("new", 2, { name: "New" }),
+		]);
+		const [kept, fresh] = screen.getAllByTestId("dimension-tile");
+		expect(
+			within(kept as HTMLElement).getByRole("img", { name: "Older push" }),
+		).toBeInTheDocument();
+		expect(within(fresh as HTMLElement).queryByRole("img")).toBeNull();
+		await userEvent.click(tile(/^Kept: /));
+		expect(details("Kept")).toHaveTextContent("Older push");
+	});
+
+	it("a headline's backticked words are code, on the tile and in the details; the name and the box have the text", async () => {
+		const headline = "Fired with `void`, a stray ` stays";
+		setup([shownDimension("x", 5, { name: "X", headline: byAgent(headline) })]);
+		const [t] = screen.getAllByTestId("dimension-tile");
+		expect(within(t as HTMLElement).getByText("void").tagName).toBe("CODE");
+		await userEvent.click(tile(`X: 5 of 5. ${headline}`));
+		const open = details("X") as HTMLElement;
+		expect(within(open).getByText("void").tagName).toBe("CODE");
+		expect(open).toHaveTextContent("Fired with void, a stray ` stays");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Edit the headline of X" }),
+		);
+		expect(screen.getByRole("textbox")).toHaveValue(headline);
 	});
 
 	it("hostile Markdown in the details renders inert, and the one-line texts as text", async () => {

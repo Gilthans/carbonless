@@ -1,8 +1,15 @@
-import { PersonIcon, QuestionIcon } from "@primer/octicons-react";
+import {
+	AlertFillIcon,
+	HistoryIcon,
+	PersonIcon,
+	QuestionIcon,
+} from "@primer/octicons-react";
 import type { CSSProperties, ReactNode } from "react";
 import type { Examples, ShownDimension } from "../../shared/triage";
 import { LabeledIcon, plural } from "../overview/parts";
 import { Tooltip } from "../Tooltip";
+import { OneLine } from "./OneLine";
+import { OLDER } from "./parts";
 import { SCORE_BAR, SCORE_INK, type ScoreTone, scoreTone } from "./score";
 
 /**
@@ -17,6 +24,8 @@ export function DimensionTile(props: {
 	/** The agent's name, for what it said where the reviewer set the score. */
 	agent: string;
 	open: boolean;
+	/** Its closed details hold what isn't saved: refused, or in an open box. */
+	unsaved: boolean;
 	onToggle: () => void;
 	/** Its details' id, once they are on the page. */
 	controls: string | undefined;
@@ -33,7 +42,7 @@ export function DimensionTile(props: {
 		<div
 			data-testid="dimension-tile"
 			data-tone={tone}
-			data-hand={by === "human" || undefined}
+			data-marked={by === "human" || d.older || undefined}
 			style={props.style}
 			className={`group relative flex aspect-square min-w-0 flex-col self-stretch rounded-lg border border-t-4 border-line bg-raised px-1.5 pt-1.5 pb-2 @2xl:px-2.5 ${SCORE_BAR[tone]} ${
 				open ? "ring-2 ring-accent" : ""
@@ -42,6 +51,7 @@ export function DimensionTile(props: {
 			{/* Under the ? and the marks, over all the rest of the tile. */}
 			<button
 				type="button"
+				data-triage-tile={d.id}
 				aria-label={`${d.name}: ${value} of 5. ${d.headline.value}`}
 				aria-expanded={open}
 				aria-controls={props.controls}
@@ -53,7 +63,7 @@ export function DimensionTile(props: {
 			<div className="pointer-events-none grid min-h-0 flex-1 grid-cols-[fit-content(100%)_minmax(0,1fr)] grid-rows-[1fr_auto] gap-x-1.5 gap-y-0.5 @2xl:grid-rows-[auto_auto_1fr] @2xl:gap-y-1">
 				<span
 					aria-hidden
-					className="col-span-full min-w-0 text-[0.6875rem] leading-4 font-semibold break-words hyphens-auto text-ink-soft @2xl:col-span-1 @2xl:pr-5 @2xl:text-[0.8125rem] @2xl:group-data-hand:pr-0"
+					className="col-span-full min-w-0 text-[0.6875rem] leading-4 font-semibold break-words hyphens-auto text-ink-soft @2xl:col-span-1 @2xl:pr-5 @2xl:text-[0.8125rem] @2xl:group-data-marked:pr-0"
 				>
 					{d.name}
 				</span>
@@ -64,23 +74,35 @@ export function DimensionTile(props: {
 				>
 					{value}
 				</span>
-				{by === "human" && (
-					<LabeledIcon
-						icon={PersonIcon}
-						size={12}
-						label={
-							agent === undefined
-								? "Set by you"
-								: `Set by you. ${props.agent} said ${agent}`
-						}
-						className="pointer-events-auto col-start-2 row-start-2 self-center justify-self-start text-accent @2xl:row-start-1 @2xl:mt-0.5 @2xl:self-start"
-					/>
+				{(by === "human" || d.older) && (
+					<span className="pointer-events-auto col-start-2 row-start-2 flex items-center gap-1 self-center justify-self-start @2xl:row-start-1 @2xl:mt-0.5 @2xl:self-start">
+						{by === "human" && (
+							<LabeledIcon
+								icon={PersonIcon}
+								size={12}
+								label={
+									agent === undefined
+										? "Set by you"
+										: `Set by you. ${props.agent} said ${agent}`
+								}
+								className="text-accent"
+							/>
+						)}
+						{d.older && (
+							<LabeledIcon
+								icon={HistoryIcon}
+								size={12}
+								label={OLDER}
+								className="text-warn"
+							/>
+						)}
+					</span>
 				)}
 				<span
 					aria-hidden
 					className="col-span-full row-start-3 hidden text-xs leading-[1.125rem] break-words text-muted @2xl:line-clamp-4"
 				>
-					{d.headline.value}
+					<OneLine text={d.headline.value} />
 				</span>
 			</div>
 			<AboutDimension
@@ -88,6 +110,14 @@ export function DimensionTile(props: {
 				question={d.question}
 				examples={d.examples}
 			/>
+			{props.unsaved && (
+				<LabeledIcon
+					icon={AlertFillIcon}
+					size={16}
+					label="Not saved"
+					className="absolute! -top-2.5 -left-1.5 rounded-full bg-surface text-bad ring-2 ring-surface"
+				/>
+			)}
 			{suggestions > 0 && (
 				<Tooltip content={plural(suggestions, "suggestion")} describe={false}>
 					{(trigger) => (
@@ -114,7 +144,7 @@ function AboutDimension(props: {
 	return (
 		<Tooltip
 			content={
-				<span className="block space-y-1.5 p-1">
+				<span className="block space-y-1.5 p-1 [overflow-wrap:anywhere]">
 					<span className="block text-sm font-semibold">{props.name}</span>
 					<span className="block text-ink-soft">{props.question}</span>
 					<span className="block text-muted">

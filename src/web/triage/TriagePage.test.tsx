@@ -14,7 +14,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import {
+	byAgent,
 	byHand,
+	itemId,
 	shownAnalysis,
 	shownDimension,
 	triageView,
@@ -24,6 +26,9 @@ import {
 	DEFAULT_ANALYSIS_PROMPT,
 	DEFAULT_PREP_PROMPT,
 	type OverviewSettings,
+	type Score,
+	type Shown,
+	type ShownDimension,
 	type TriageRun,
 	type TriageView,
 } from "../../shared/triage";
@@ -198,6 +203,7 @@ const landing = (client: ReturnType<typeof newQueryClient>) =>
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	resetAgentDrafts();
 	closeReviewDrawer();
 	closeAgentSetup();
@@ -524,6 +530,7 @@ describe("Not yet triaged", () => {
 			"/api/triage": () => Response.json({ landing: "details", path: null }),
 		});
 		await waitFor(() => expect(landing(client)).toBe("details"));
+		await waitFor(() => expect(status()).toBeInTheDocument());
 		expect(await quick()).toBeInTheDocument();
 		expect(heading()).toBeNull();
 		expect(button()).toBeNull();
@@ -863,6 +870,418 @@ describe("Analyzed", () => {
 		await waitFor(() => expect(summary()).toBeInTheDocument());
 		expect(screen.queryByRole("button", { name: /^Edit/ })).toBeNull();
 		expect(screen.queryByRole("button", { name: "Analyze again" })).toBeNull();
+	});
+});
+
+/** Whether closing or reloading the page would ask first. */
+const asksToLeave = () => {
+	const event = new Event("beforeunload", { cancelable: true });
+	window.dispatchEvent(event);
+	return event.defaultPrevented;
+};
+const TWO = [
+	shownDimension("a", 1, { name: "Alpha" }),
+	shownDimension("b", 2, { name: "Beta" }),
+];
+const two = (more: Partial<TriageView> = {}) =>
+	analyzed({ analysis: shownAnalysis(HEAD, { dimensions: TWO }), ...more });
+const tileOf = (name: string) =>
+	screen.findByRole("button", { name: new RegExp(`^${name}: `) });
+const detailsOf = (name: string) =>
+	screen.queryByRole("region", { name: `${name}: details` });
+const headlineBox = (name: string) =>
+	screen.queryByRole("textbox", { name: `Edit the headline of ${name}` });
+/** Opens a tile's headline in its box, `text` in place of what it held. */
+async function typeHeadline(name: string, text: string) {
+	if (!detailsOf(name)) await userEvent.click(await tileOf(name));
+	await userEvent.click(
+		screen.getByRole("button", { name: `Edit the headline of ${name}` }),
+	);
+	const box = headlineBox(name) as HTMLElement;
+	await userEvent.clear(box);
+	await userEvent.click(box);
+	await userEvent.paste(text);
+	return box;
+}
+type Router = ReturnType<typeof createAppRouter>;
+const goHome = (router: Router) => act(() => router.navigate({ to: "/" }));
+const goTo = (router: Router, tab: "overview" | "files") =>
+	act(() =>
+		router.navigate({ to: `/r/$id/${tab}`, params: { id: REVIEW } } as never),
+	);
+
+describe("text not saved yet", () => {
+	it("a new analysis that drops the dimension being edited: its tile and box stay, and save", async () => {
+		const { now, poll, posts } = withAgent({ view: two() });
+		await typeHeadline("Alpha", "Mine");
+		now.view = analyzed({
+			rev: "2".repeat(40),
+			analysis: shownAnalysis(HEAD, {
+				id: itemId(901),
+				summary: byAgent("A second look."),
+				dimensions: TWO.slice(1),
+			}),
+		});
+		now.says = agent({ triageRev: "2".repeat(40) });
+		await poll();
+		await waitFor(() => expect(summary()).toHaveTextContent("A second look."));
+		expect(headlineBox("Alpha")).toHaveValue("Mine");
+		expect(detailsOf("Alpha")).toHaveTextContent("Older push");
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(posts.at(-1)?.body).toEqual({
+				head: HEAD,
+				analysis: itemId(901),
+				target: { kind: "dimension", id: "a" },
+				field: "headline",
+				value: "Mine",
+			}),
+		);
+	});
+
+	it("leaving the page asks while a box holds text, and no more once it is dropped", async () => {
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+		withAgent({ view: two() });
+		await typeHeadline("Alpha", "Mine");
+		expect(asksToLeave()).toBe(true);
+		await userEvent.keyboard("{Escape}");
+		expect(headlineBox("Alpha")).toBeNull();
+		expect(asksToLeave()).toBe(false);
+	});
+
+	it("a save refused once the reviewer is on Home: leaving asks, and back on the page the text and why are there", async () => {
+		const answer = heldJson();
+		const { router, posts } = withAgent({
+			view: two(),
+			answers: { "/api/triage/edit": () => answer.response },
+		});
+		await typeHeadline("Alpha", "Mine");
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await goHome(router);
+		expect(line()).toBeNull();
+		await act(async () => answer.release({ error: "Not saved: no" }, 400));
+		expect(asksToLeave()).toBe(true);
+		await goTo(router, "overview");
+		await waitFor(() => expect(headlineBox("Alpha")).toHaveValue("Mine"));
+		expect(detailsOf("Alpha")).toBeVisible();
+		expect(
+			within(detailsOf("Alpha") as HTMLElement).getByRole("alert"),
+		).toHaveTextContent("Not saved: no");
+	});
+
+	it("Back with a box open: the text is in its box when the reviewer returns", async () => {
+		const { router, posts } = withAgent({ view: two() });
+		await typeHeadline("Alpha", "Mine");
+		await goHome(router);
+		expect(asksToLeave()).toBe(true);
+		await goTo(router, "overview");
+		await waitFor(() => expect(headlineBox("Alpha")).toHaveValue("Mine"));
+		expect(posts).toEqual([]);
+	});
+
+	it("a headline too long, then a press on another tile: its own tile comes back with the text and why", async () => {
+		const { posts } = withAgent({ view: two() });
+		await typeHeadline("Alpha", "x".repeat(141));
+		await userEvent.click(await tileOf("Beta"));
+		await waitFor(() => expect(detailsOf("Alpha")).toBeInTheDocument());
+		expect(headlineBox("Alpha")).toHaveValue("x".repeat(141));
+		expect(
+			within(detailsOf("Alpha") as HTMLElement).getByRole("alert"),
+		).toHaveTextContent("a headline of 141 characters");
+		expect(posts).toEqual([]);
+	});
+
+	it("a save refused while another tile's box is typed in: that one stays, the refused tile is marked", async () => {
+		const answer = heldJson();
+		let sent = 0;
+		withAgent({
+			view: two(),
+			answers: {
+				"/api/triage/edit": () =>
+					++sent === 1 ? answer.response : Response.json(two()),
+			},
+		});
+		await typeHeadline("Alpha", "Mine");
+		await userEvent.click(await tileOf("Beta"));
+		await waitFor(() => expect(detailsOf("Beta")).toBeInTheDocument());
+		const box = await typeHeadline("Beta", "Typing");
+		await act(async () => answer.release({ error: "Not saved: no" }, 400));
+		const mark = await screen.findByRole("img", { name: "Not saved" });
+		expect(mark.closest("[data-testid=dimension-tile]")).toHaveTextContent(
+			"Alpha",
+		);
+		expect(box).toHaveFocus();
+		expect(detailsOf("Alpha")).toBeNull();
+		await userEvent.click(await tileOf("Alpha"));
+		expect(headlineBox("Alpha")).toHaveValue("Mine");
+	});
+
+	it("a first save refused behind a second: Undo goes back to what the server had, not to the text it refused", async () => {
+		const first = heldJson();
+		let sent = 0;
+		const { posts } = withAgent({
+			view: two(),
+			answers: {
+				"/api/triage/edit": () =>
+					++sent === 1 ? first.response : Response.json(two()),
+			},
+		});
+		await typeHeadline("Alpha", "First");
+		await userEvent.keyboard("{Enter}");
+		await typeHeadline("Alpha", "Second");
+		await userEvent.keyboard("{Enter}");
+		await act(async () => first.release({ error: "Not saved: no" }, 400));
+		await userEvent.click(await screen.findByRole("button", { name: /^Undo/ }));
+		await waitFor(() => expect(posts).toHaveLength(3));
+		expect(posts.map((p) => p.body)).toMatchObject([
+			{ value: "First" },
+			{ value: "Second" },
+			{ field: "headline", cleared: true },
+		]);
+	});
+
+	it("a save that lands on Home offers no Undo, then or on the next visit", async () => {
+		const answer = heldJson();
+		const { router, posts } = withAgent({
+			view: two(),
+			answers: { "/api/triage/edit": () => answer.response },
+		});
+		await typeHeadline("Alpha", "Mine");
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(posts).toHaveLength(1));
+		await goHome(router);
+		await act(async () => answer.release(two()));
+		await waitFor(() => expect(asksToLeave()).toBe(false));
+		await goTo(router, "overview");
+		await waitFor(() => expect(line()).toBeInTheDocument());
+		expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
+	});
+});
+
+describe("where the keyboard is", () => {
+	const suggested = (score = byHand(2, 4, "It grew") as Shown<Score>) =>
+		analyzed({
+			analysis: shownAnalysis(HEAD, {
+				dimensions: [
+					shownDimension("a", 1, { name: "Alpha" }),
+					shownDimension("b", 2, { name: "Beta", score }),
+				],
+			}),
+		});
+
+	it.each([
+		["Accept", { value: 4, by: "ai" }, "4"],
+		["Dismiss", byHand(2, 4), "2"],
+	] as const)("%s: on the score it decided", async (press, after, checked) => {
+		let view = suggested();
+		withAgent({
+			answers: {
+				"/api/triage": () => Response.json(view),
+				"/api/triage/suggestion": () => {
+					view = suggested(after as Shown<Score>);
+					return Response.json(view);
+				},
+			},
+		});
+		await userEvent.click(await tileOf("Beta"));
+		const button = screen.getByRole("button", {
+			name: new RegExp(`^${press}`),
+		});
+		button.focus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(button).not.toBeInTheDocument());
+		await waitFor(() =>
+			expect(screen.getByRole("radio", { name: checked })).toHaveFocus(),
+		);
+	});
+
+	it("Undo: on the field it changed, or its tile once that is closed", async () => {
+		let view = two();
+		withAgent({
+			answers: {
+				"/api/triage": () => Response.json(view),
+				"/api/triage/edit": () => {
+					const { value } = view.analysis?.dimensions[0]?.score ?? {};
+					view = analyzed({
+						analysis: shownAnalysis(HEAD, {
+							dimensions: [
+								shownDimension("a", 1, {
+									name: "Alpha",
+									...(value === 1 ? { score: byHand(3, 1) } : {}),
+								}),
+								TWO[1] as ShownDimension,
+							],
+						}),
+					});
+					return Response.json(view);
+				},
+			},
+		});
+		const set3 = async () =>
+			userEvent.click(screen.getByRole("radio", { name: "3" }));
+		await userEvent.click(await tileOf("Alpha"));
+		await set3();
+		(await screen.findByRole("button", { name: /^Undo/ })).focus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(screen.getByRole("radio", { name: "1" })).toHaveFocus(),
+		);
+		await set3();
+		const undo = await screen.findByRole("button", { name: /^Undo/ });
+		await userEvent.click(await tileOf("Alpha"));
+		undo.focus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(async () => expect(await tileOf("Alpha")).toHaveFocus());
+	});
+});
+
+describe("the run and the commits it goes by", () => {
+	it("one asked for in the reviewer's own words, just over: analyzing until the read after it answers, never not yet triaged", async () => {
+		const read = heldJson();
+		let held = false;
+		let view: TriageView = NEW;
+		const { now, poll } = withAgent({
+			says: agent({ state: "busy", triaging: true }),
+			answers: {
+				"/api/triage": () =>
+					held ? read.response.then((r) => r.clone()) : Response.json(view),
+			},
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		held = true;
+		view = analyzed({ rev: "2".repeat(40) });
+		now.says = agent({ triageRev: "2".repeat(40) });
+		await poll();
+		await waitFor(() =>
+			expect(screen.getByTestId("agent-chip").getAttribute("data-state")).toBe(
+				"ready",
+			),
+		);
+		expect(analyzing()).toBeInTheDocument();
+		expect(NOT_YET()).toBeNull();
+		read.release(view);
+		await waitFor(() => expect(summary()).toBeInTheDocument());
+	});
+
+	it("over with nothing stored, or its read failed: no longer analyzing", async () => {
+		let later: () => Answer = () => Response.json(NEW);
+		const { client, now, poll } = withAgent({
+			says: agent({ state: "busy", triaging: true }),
+			answers: { "/api/triage": () => later() },
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		// The two revisions never become equal.
+		now.says = agent({ triageRev: "9".repeat(40) });
+		await poll();
+		await waitFor(() => expect(NOT_YET()).toBeInTheDocument());
+		// Nor again while a later read is out, which is about something else.
+		const again = heldJson();
+		later = () => again.response.then((r) => r.clone());
+		now.says = agent({ triageRev: "8".repeat(40) });
+		await poll();
+		await waitFor(() =>
+			expect(client.isFetching({ queryKey: triageQuery.queryKey })).toBe(1),
+		);
+		expect(NOT_YET()).toBeInTheDocument();
+		expect(analyzing()).toBeNull();
+		again.release(NEW);
+		cleanup();
+
+		let fail = false;
+		const failing = withAgent({
+			says: agent({ state: "busy", triaging: true }),
+			answers: {
+				"/api/triage": () =>
+					fail
+						? Response.json({ error: "git failed" }, { status: 500 })
+						: Response.json(NEW),
+			},
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		fail = true;
+		failing.now.says = agent({ triageRev: "2".repeat(40) });
+		await failing.poll();
+		expect(await screen.findByText("git failed")).toBeInTheDocument();
+		await waitFor(() => expect(analyzing()).toBeNull());
+	});
+
+	it("a push seen on another tab of the review: the Overview opened again says older push", async () => {
+		const { router, client, now } = withAgent({ view: analyzed() });
+		await waitFor(() => expect(line()).toBeInTheDocument());
+		await goHome(router);
+		await goTo(router, "files");
+		expect(await screen.findByText("The files")).toBeInTheDocument();
+		now.view = analyzed({ analysis: shownAnalysis(HEAD, { older: true }) });
+		act(() => {
+			client.setQueryData(sessionQuery.queryKey, {
+				...info,
+				snapshotHead: "d".repeat(40),
+			});
+		});
+		await goTo(router, "overview");
+		expect(await screen.findByText("Older push")).toBeInTheDocument();
+	});
+
+	it("Stop only while the turn answers the triage's question, not one asked before it in the same conversation", async () => {
+		const conversation = {
+			id: itemId(50),
+			anchor: { subject: "review" },
+			openedBy: "human",
+			at: "2026-01-05T10:00:00Z",
+			messages: [],
+			resolved: false,
+			waiting: true,
+			unread: false,
+		};
+		const answering = (asked: string) =>
+			agent({
+				state: "busy",
+				answering: { thread: itemId(50), text: "", activity: [], asked },
+			});
+		const { now, poll } = withAgent({
+			view: triageView(run({ state: "running", message: itemId(7) })),
+			says: answering(itemId(6)),
+			answers: {
+				"/api/agent/threads": () =>
+					Response.json({ threads: [conversation], revision: "t1" }),
+			},
+		});
+		await waitFor(() => expect(analyzing()).toBeInTheDocument());
+		const stop = () => screen.queryByRole("button", { name: "Stop" });
+		expect(stop()).toBeNull();
+		now.says = answering(itemId(8));
+		await poll();
+		await waitFor(() => expect(stop()).toBeInTheDocument());
+		now.says = answering(itemId(7));
+		await poll();
+		await waitFor(() => expect(stop()).toBeInTheDocument());
+	});
+});
+
+describe("a review with no triage", () => {
+	const none = { landing: "details", path: null };
+	it.each([
+		["as of a cutoff", "as-of", "No analysis for an earlier moment"],
+		[
+			"another reviewer's view",
+			"viewer",
+			"No analysis for another reviewer's view",
+		],
+	] as const)("%s says why, in the panel's place", async (_, writes, says) => {
+		const pr = heldJson();
+		open({
+			"/api/overview": () => pr.response,
+			"/api/triage": () => Response.json(none),
+		});
+		await expectLoadingThen({
+			loading: () => screen.queryByText("Loading the triage"),
+			empty: [() => screen.queryByText(/^No analysis/), NOT_YET],
+			release: () => pr.release({ ...overview, writes }),
+			result: () => screen.queryByText(says),
+		});
+		expect(NOT_YET()).toBeNull();
+		expect(screen.queryByRole("button", { name: "Triage" })).toBeNull();
 	});
 });
 

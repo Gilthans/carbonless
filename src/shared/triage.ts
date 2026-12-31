@@ -174,7 +174,8 @@ export interface ShownAnalysis {
 }
 
 export type TriageRun =
-	| { state: "queued" | "waiting" | "running" }
+	/** `message`: the request's question, in the review conversation. */
+	| { state: "queued" | "waiting" | "running"; message?: string }
 	| { state: "failed"; error: string }
 	| { state: "unfinished" };
 

@@ -6,7 +6,14 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type { AgentStatus } from "../../shared/agent";
-import { ApiError, overviewQuery, REVIEW_KEY, triageQuery } from "../api";
+import {
+	ApiError,
+	overviewQuery,
+	REVIEW_KEY,
+	sessionQuery,
+	snapshotKey,
+	triageQuery,
+} from "../api";
 import { CHAPTERS_KEY } from "../chapters/api";
 import { layoutMoved } from "../files/useLayoutEdit";
 import { GLOSSARY_KEY } from "../glossary/api";
@@ -99,6 +106,9 @@ export function agentTip(
 			return who || "Ready";
 	}
 }
+
+/** The commits the triage was last read for, over the review's pages coming and going (Home and back). */
+const triageCommits = new WeakMap<QueryClient, string>();
 
 /**
  * Keeps the agent threads in step with the status: whenever its state
@@ -230,6 +240,21 @@ function useAgentSync(
 		if (first && !read?.run) return;
 		void client.invalidateQueries({ queryKey, exact: true });
 	}, [around, client]);
+	// The review's commits: whether the analysis is of an older push, and
+	// which run is out, go by them, and they move with no write to the triage.
+	const session = useQuery({ ...sessionQuery, enabled: false }).data;
+	const commits = session && snapshotKey(session);
+	useEffect(() => {
+		if (commits === undefined) return;
+		const was = triageCommits.get(client);
+		if (commits === was) return;
+		triageCommits.set(client, commits);
+		if (was === undefined) return;
+		void client.invalidateQueries({
+			queryKey: triageQuery.queryKey,
+			exact: true,
+		});
+	}, [commits, client]);
 	// The agent's layout edits (CAR-240: split, merge, reset): the review
 	// (its clusters), the engine's answers and the since view's hunks (their
 	// pieces cut at the layout) are read again. Absent until the first edit,

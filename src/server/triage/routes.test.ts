@@ -615,7 +615,10 @@ describe("triage routes", () => {
 			message: thread.messages[0].id,
 			by: "human",
 		});
-		expect((await triage()).run).toEqual({ state: "waiting" });
+		expect((await triage()).run).toEqual({
+			state: "waiting",
+			message: thread.messages[0].id,
+		});
 		const store = new AgentThreadStore(
 			new RefStore(clonePath("acme", "widget")),
 			id,

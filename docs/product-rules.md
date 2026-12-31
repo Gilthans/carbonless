@@ -1399,7 +1399,9 @@ head branch (`deleteRef`), each on one press of its button
 - **Leaving asks only when something would be lost or left unsettled** (owner: "refresh
   should only be dirty if information is lost"; `useUnsavedGuard`). It
   asks for review states not yet stored, for Home's view list not yet
-  saved (it retries on its own while the page lasts), for a resolve,
+  saved (it retries on its own while the page lasts), for a text or a score
+  of the triage not saved (typed, on its way or refused: only the page's
+  memory keeps it), for a resolve,
   unresolve or delete not yet on GitHub (a delete in its undo window too:
   nothing is sent yet and no later page sends it), and for any refused
   write until its Retry lands or it is dropped (owner: "Until dropped or

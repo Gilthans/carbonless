@@ -1,8 +1,9 @@
 import { CheckIcon, SparkleFillIcon, XIcon } from "@primer/octicons-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { DecideInput } from "../../shared/triage";
+import type { DecideInput, SuggestionField, Target } from "../../shared/triage";
 import { LabeledIcon } from "../overview/parts";
 import { Spinner } from "../Spinner";
+import { focusField, focusLost } from "./focusField";
 
 type Choice = DecideInput["decision"];
 
@@ -20,6 +21,9 @@ const BUTTON =
 export function Suggestion(props: {
 	/** What it is for: "Fixability". */
 	what: string;
+	/** The field it is about: the keyboard goes there once it is decided. */
+	target: Target;
+	field: SuggestionField;
 	/** The agent's reason, plain text. */
 	why: string;
 	/** Absent: nothing can be written here. */
@@ -31,6 +35,7 @@ export function Suggestion(props: {
 	const [error, setError] = useState<string | null>(null);
 	// Accepted or dismissed, the row goes: nothing to set on it by then.
 	const here = useRef(true);
+	const row = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		here.current = true;
 		return () => {
@@ -39,9 +44,13 @@ export function Suggestion(props: {
 	}, []);
 	const press = (choice: Choice) => {
 		if (!decide || out) return;
+		const had = row.current?.contains(document.activeElement) === true;
 		setOut(choice);
 		setError(null);
 		decide(choice)
+			.then(() => {
+				if (had && focusLost()) focusField(props.target, props.field);
+			})
 			.catch((e: Error) => here.current && setError(e.message))
 			.finally(() => here.current && setOut(null));
 	};
@@ -70,6 +79,7 @@ export function Suggestion(props: {
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form's fields.
 		<div
+			ref={row}
 			role="group"
 			aria-label={`Your agent suggests, for ${what}`}
 			data-triage-suggestion=""

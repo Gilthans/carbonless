@@ -759,8 +759,9 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   conversation's box with the reviewer's triage prompt and opens it, as the
   chapters' "Place them" does; "Waiting for your agent" with a spinner; a run
   that failed (`bad`) or ended with nothing stored (`warn`), with Analyze
-  again and Ask. It isn't there where a review has no triage (as of a
-  cutoff, as another viewer, an earlier review).
+  again and Ask. Where a review has no triage, one `muted` line says so in
+  its place: "No analysis for an earlier moment" (as of a cutoff), "for
+  another reviewer's view".
 - **The analysis line**, on an opaque `canvas` strip: the sparkle and the
   agent's name in `agent-ink`, when, the patch set and short SHA (mono), a
   yellow "Older push" chip, a teal chip with the open suggestions (it goes to
@@ -780,7 +781,10 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   `accent` ring on its tile); the **?** (a 40px target, a tooltip) holds the
   question, the scale and an example each for a 1, a 3 and a 5. A person
   icon in `accent` marks a score set by hand, its tooltip the agent's; a
-  teal dot on the tile's corner an open suggestion.
+  teal dot on the tile's corner an open suggestion, a `warn` clock ("Older
+  push", also a chip in the details) a dimension the latest analysis left
+  out, kept for the reviewer's edit, and a `bad` alert on the other corner
+  text in the closed details that isn't saved.
 - **Setting a score**: five 40px radios as one segmented control. A press
   saves; the arrows only move, and Enter, Space or leaving saves.
 - **Editing a text** (`Editable`): a 40px pencil at its right opens a
@@ -788,8 +792,12 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   line: Enter saves, no Preview). A press elsewhere saves it. The box closes
   at once, the new text and the person icon ("Edited by you") show, and the
   pencil is a spinner until the answer, which moves nothing. Refused, the
-  box is open again with the text and why. Each save offers Undo in a toast
+  box is open again with the text and why, its tile with it unless the
+  reviewer is typing in another. Text not saved outlives its box, its page
+  and its dimension, and the page asks before it is closed or reloaded. Each save offers Undo in a toast
   for a few seconds.
+- **A text of one line** (`OneLine`: headlines): plain, but words in
+  backticks are inline code on `overlay`; as typed in its box and in names.
 - **A suggestion** (`Suggestion`): a half `agent` wash in `agent-edge` under the
   reviewer's value, with the sparkle, the agent's value, its reason, and
   Accept and Dismiss.

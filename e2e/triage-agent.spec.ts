@@ -72,7 +72,7 @@ test("Triage, sent: the agent stores its analysis, and the page reads it with no
 	// The agent holds the question: the run is out.
 	await expect
 		.poll(async () => (await triageOf(s.url)).run)
-		.toEqual({ state: "running" });
+		.toMatchObject({ state: "running" });
 	expect((await triageOf(s.url)).analysis).toBeNull();
 	const read = page.waitForResponse(
 		async (r) =>

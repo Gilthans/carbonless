@@ -11,7 +11,7 @@ import { Chip, plural } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { ErrorMessage } from "../ui";
-import { AnalyzeAgain, AskAgent, LineButton } from "./parts";
+import { AnalyzeAgain, AskAgent, LineButton, OLDER } from "./parts";
 import { ANALYZING, type RunView, WAITING } from "./useTriageRun";
 
 /** Words that show only where the line has the room (its container). */
@@ -82,7 +82,7 @@ export function AnalysisLine(props: {
 									icon={HistoryIcon}
 									tip="The PR moved on after this analysis"
 								>
-									Older push
+									{OLDER}
 								</Chip>
 							)}
 							{suggestions > 0 && (

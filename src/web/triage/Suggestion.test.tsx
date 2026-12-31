@@ -6,6 +6,10 @@ import { Suggestion } from "./Suggestion";
 
 afterEach(cleanup);
 
+const AT = {
+	target: { kind: "dimension", id: "fixability" },
+	field: "score",
+} as const;
 const accept = () => screen.getByRole("button", { name: /^Accept/ });
 const dismiss = () => screen.getByRole("button", { name: /^Dismiss/ });
 
@@ -13,7 +17,12 @@ describe("Suggestion", () => {
 	it("shows the agent's value and why, as text, with Accept and Dismiss", async () => {
 		const decide = vi.fn(async () => {});
 		render(
-			<Suggestion what="Fixability" why="<b>A migration</b>" decide={decide}>
+			<Suggestion
+				what="Fixability"
+				{...AT}
+				why="<b>A migration</b>"
+				decide={decide}
+			>
 				3
 			</Suggestion>,
 		);
@@ -37,7 +46,7 @@ describe("Suggestion", () => {
 				}),
 		);
 		render(
-			<Suggestion what="Fixability" why="Why" decide={decide}>
+			<Suggestion what="Fixability" {...AT} why="Why" decide={decide}>
 				3
 			</Suggestion>,
 		);
@@ -58,7 +67,7 @@ describe("Suggestion", () => {
 
 	it("where nothing can be written: no buttons", () => {
 		render(
-			<Suggestion what="Fixability" why="Why">
+			<Suggestion what="Fixability" {...AT} why="Why">
 				3
 			</Suggestion>,
 		);

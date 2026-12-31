@@ -4,7 +4,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo } from "react";
 import type {
 	DecideInput,
 	EditInput,
@@ -14,14 +14,8 @@ import type {
 	TargetField,
 	TriageView,
 } from "../../shared/triage";
-import {
-	decideTriage,
-	editTriage,
-	sessionQuery,
-	snapshotKey,
-	triageQuery,
-} from "../api";
-import { offerTriageUndo } from "./UndoToast";
+import { decideTriage, editTriage, sessionQuery, triageQuery } from "../api";
+import { offerTriageUndo } from "./undoOffer";
 
 type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** What an edit changes: useTriage adds the head and the analysis on screen. */
@@ -34,10 +28,7 @@ export interface Undoable {
 	change: Change;
 }
 
-export type EditTriage = (
-	change: Change,
-	undo?: Undoable,
-) => Promise<TriageView>;
+export type EditTriage = (change: Change) => Promise<TriageView>;
 
 /** The reviewer's writes to the triage. A refused one rejects, with a sentence for them to read. */
 export interface Triage {
@@ -64,8 +55,7 @@ function useTriageWrites(): Triage {
 			return view;
 		};
 		return {
-			edit: async (change, undo) =>
-				done(editTriage(client, { ...on(), ...change }), undo),
+			edit: async (change) => done(editTriage(client, { ...on(), ...change })),
 			decide: async (decision, undo) => {
 				const { head, analysis } = on();
 				if (!analysis) throw new Error("Not saved: there is no analysis");
@@ -84,24 +74,8 @@ export function useTriage(): {
 	view: TriageView | undefined;
 	triage: Triage | null;
 } {
-	const client = useQueryClient();
 	const query = useQuery(triageQuery);
 	const triage = useTriageWrites();
-	// Whether it is of an older push, and which run is out, go by the
-	// review's commits, which move with no write to the triage.
-	const session = useQuery({ ...sessionQuery, enabled: false }).data;
-	const commits = session && snapshotKey(session);
-	const last = useRef(commits);
-	useEffect(() => {
-		const was = last.current;
-		if (commits === undefined || commits === was) return;
-		last.current = commits;
-		if (was === undefined) return;
-		void client.invalidateQueries({
-			queryKey: triageQuery.queryKey,
-			exact: true,
-		});
-	}, [commits, client]);
 	const view = query.data;
 	return { query, view, triage: view?.writable ? triage : null };
 }
