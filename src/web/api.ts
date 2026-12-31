@@ -1599,8 +1599,8 @@ export function recordPath(
 /**
  * A path as the reviewer pressed it (PathInput): its asks posted to GitHub,
  * and with `prepare` the agent asked. Keeps the triage answered with it.
- * A refused one leaves what was read, then reads it again where asks were
- * sent: the path holds what became of its post.
+ * A refused one, or one with no answer, leaves what was read, then reads it
+ * again: the path holds what became of it.
  */
 export const choosePath = (
 	client: QueryClient,
@@ -1613,7 +1613,7 @@ export const choosePath = (
 			else rereadTriage(client);
 			return answer;
 		} catch (error) {
-			if (body.asks?.length) rereadTriage(client);
+			rereadTriage(client);
 			throw error;
 		}
 	});

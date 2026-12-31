@@ -635,7 +635,10 @@ describe("a path's post, through the session and the fake gh", () => {
 			await vi.waitFor(() => expect(posts()).toBe(1), 20_000);
 			const second = triage.choose(input);
 			// A read meanwhile: posting, and never looked for.
-			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posting",
+				asks: ["A"],
+			});
 			release(file(), "verdict");
 			expect(await second).toEqual(await first);
 			expect(await triage.choose(input)).toMatchObject({
@@ -1036,7 +1039,10 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(lists()).toBe(3);
 			// Looked for all along; nothing posts beside it, other asks neither.
 			now += real.againMs;
-			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posting",
+				asks: ["A"],
+			});
 			await vi.waitFor(() => expect(lists()).toBe(4), 20_000);
 			expect(
 				await failure(triage.choose(press("send-back", [a, b]))),
@@ -1075,6 +1081,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(posts()).toBe(0);
 			expect((await triage.read()).path?.post).toEqual({
 				state: "failed",
+				asks: ["A"],
 				error: "disk full",
 			});
 		});
@@ -1127,7 +1134,10 @@ describe("a path's post, through the session and the fake gh", () => {
 			const error = await failure(triage.choose(press("send-back", [a])));
 			expect(error).toBeInstanceOf(TriagePostError);
 			expect(error.code).toBe("triage-in-doubt");
-			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posting",
+				asks: ["A"],
+			});
 			// Send Back again, the same or not: never beside one in doubt.
 			const refused = async (...asks: { id: string; text: string }[]) =>
 				expect(
@@ -1169,7 +1179,10 @@ describe("a path's post, through the session and the fake gh", () => {
 			const input = press("send-back", [a]);
 			await leftBehind(input);
 			await restart();
-			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posting",
+				asks: ["A"],
+			});
 			await vi.waitFor(() => expect(lists()).toBe(1), 20_000);
 			// Too young to say: a press waits too, whoever sends it.
 			for (const again of [input, press("send-back", [a])]) {
@@ -1193,7 +1206,10 @@ describe("a path's post, through the session and the fake gh", () => {
 			await leftBehind(input);
 			await landed(input);
 			await restart();
-			expect((await triage.read()).path?.post).toEqual({ state: "posting" });
+			expect((await triage.read()).path?.post).toEqual({
+				state: "posting",
+				asks: ["A"],
+			});
 			await settles("posted");
 			expect((await triage.choose(input)).review?.url).toContain("#pull");
 			expect(
@@ -1294,6 +1310,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posted",
+				asks: ["A"],
 				url: expect.any(String),
 				unfinished: true,
 			});
@@ -1306,6 +1323,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(answer.stillStands).toBeUndefined();
 			expect(answer.view?.path?.post).toEqual({
 				state: "posted",
+				asks: ["A"],
 				url: expect.any(String),
 			});
 			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);

@@ -374,6 +374,7 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 					? {
 							post: {
 								state: latestPost.state,
+								asks: latestPost.asks.map((k) => k.text),
 								...(latestPost.url !== undefined
 									? { url: latestPost.url }
 									: {}),

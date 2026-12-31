@@ -231,6 +231,8 @@ export interface TriageView {
 		at: string;
 		post?: {
 			state: "posting" | "posted" | "failed";
+			/** The texts it posts, in order: whether a press is this same review. */
+			asks: string[];
 			url?: string;
 			/**
 			 * A Prepare's Comment is on GitHub, but the reviewer's own verdict

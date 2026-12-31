@@ -24,8 +24,9 @@ import { type Opinion, offReason, standingOpinion } from "../verdict/standing";
 import { asksToPost } from "./asks";
 import { BigButton, BigFace, BigSlot, bigButton } from "./BigButton";
 import { useFieldEdits } from "./fieldEdits";
-import { PATH_NAME } from "./pathError";
-import { type PressProblem, pathToast, pressProblem } from "./pathNote";
+import { PATH_NAME, type PathProblem } from "./pathError";
+import { pathToast, pressProblem } from "./pathNote";
+import { pressSays } from "./pressSays";
 import { recordQuick } from "./quick";
 import { SizeLine, useSize } from "./SizeLine";
 import { SnoozeButton } from "./SnoozeButton";
@@ -64,12 +65,15 @@ export function PathButtons(): ReactNode {
 	useEffect(() => {
 		if (was.current && !inDoubt) {
 			// GitHub has said: what the page knows of it is older.
-			pressProblem.show(null);
 			rereadAfterVerdict(client);
 		}
 		was.current = inDoubt;
 	}, [inDoubt, client]);
-	const problem = useProblem(view?.path ?? null, session?.snapshotHead);
+	const problem = useProblem(
+		view?.path ?? null,
+		session?.snapshotHead,
+		pressing !== null,
+	);
 
 	const readOnly =
 		view?.landing === "details" ||
@@ -130,12 +134,6 @@ export function PathButtons(): ReactNode {
 			: path === "prepare" && asks === 0
 				? "Asking your agent"
 				: "Posting";
-	const failed =
-		post?.state === "failed" &&
-		view?.path?.head === session?.snapshotHead &&
-		!pressing
-			? `Not posted: ${post.error ?? "GitHub refused it"}`
-			: null;
 	return (
 		<div className="space-y-3">
 			<Grid>
@@ -172,10 +170,8 @@ export function PathButtons(): ReactNode {
 				{!readOnly && <SnoozeButton />}
 			</Grid>
 			{sizeError && <ErrorMessage error={sizeError} onCanvas />}
-			{readOnly ? null : problem ? (
-				<Problem text={problem.text} link={problem.link} />
-			) : (
-				failed && <Problem text={failed} />
+			{!readOnly && problem && (
+				<Problem key={problem.text} text={problem.text} link={problem.link} />
 			)}
 			{!readOnly && view?.unfinished && !pressing && !cant && (
 				<Tooltip content={KEEP_TURN_TIP}>
@@ -198,32 +194,28 @@ export function PathButtons(): ReactNode {
 }
 
 /**
- * Why the last press came to nothing, while that is still so: not on
- * another version of the PR, nor once what may have been posted is known.
- * A toast that leads here has done its part once they are here.
+ * What there is to say of the last press (pressSays), nothing while one is
+ * out. The toast that told of the same press goes once they are here, where
+ * it is said, or the ref has the better word; any other toast stays.
  */
 function useProblem(
 	path: TriageView["path"],
 	head: string | undefined,
-): PressProblem | null {
+	pressing: boolean,
+): PathProblem | null {
 	const kept = useSyncExternalStore(
 		pressProblem.subscribe,
 		pressProblem.get,
 		pressProblem.get,
 	);
-	const said =
-		path?.at !== kept?.pathAt &&
-		(path?.post?.state === "posted" || path?.post?.state === "failed");
-	const stands = kept?.heads.includes(head) && !(kept.unsure && said);
 	const active = usePageActive();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: again as another is kept.
+	const spoken = kept?.heads.includes(head) ?? false;
 	useEffect(() => {
 		const toast = pathToast.get();
-		if (active && toast?.kind === "problem" && toast.back !== undefined) {
-			pathToast.show(null);
-		}
-	}, [active, kept]);
-	return stands ? kept : null;
+		if (!active || !spoken || toast?.kind !== "problem") return;
+		if (toast.of === kept) pathToast.show(null);
+	}, [active, spoken, kept]);
+	return pressing ? null : pressSays(kept, path, head);
 }
 
 /** One column on a phone, then two, then all four in a row. Toasts keep off it (Toasts.tsx). */

@@ -73,6 +73,10 @@ export function SnoozeButton(): ReactNode {
 	}, [open]);
 	const save = useMutation({
 		mutationFn: async (op: AnnotationOp) => {
+			const told = pathToast.get();
+			if (told?.kind === "problem" && told.of === "snooze") {
+				pathToast.show(null);
+			}
 			const { pr } = await client.ensureQueryData(sessionQuery);
 			await snooze(client, pr, op).catch((error: Error) => {
 				const why = `Not snoozed: ${error.message}`;
@@ -80,6 +84,7 @@ export function SnoozeButton(): ReactNode {
 					pathToast.show({
 						kind: "problem",
 						text: `#${pr.number} · ${why}`,
+						of: "snooze",
 						...(here() ? {} : { back: id }),
 					});
 				}

@@ -1,16 +1,17 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { DecideInput, EditInput, TriageView } from "../../shared/triage";
+import type { TriageView } from "../../shared/triage";
+import type { Change, Decision } from "./useTriage";
 
 /** A write of the reviewer's to the triage that has no answer yet. */
-interface WriteOut {
-	target: EditInput["target"] | DecideInput["target"];
+export interface WriteOut {
+	what: Change | Decision;
 	/** The triage as it is after it; rejects when refused. */
 	answer: Promise<TriageView>;
 }
 
 const outs = new WeakMap<QueryClient, Set<WriteOut>>();
 
-/** Keeps `answer` among the writes out until it is in. */
+/** Keeps a write among those out until its answer is in. */
 export function trackWrite(client: QueryClient, write: WriteOut): void {
 	const out = outs.get(client) ?? new Set();
 	outs.set(client, out);

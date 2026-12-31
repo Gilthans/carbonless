@@ -12,12 +12,20 @@ export interface PathProblem {
 	text: string;
 	/** Where on GitHub it is put right. */
 	link?: { url: string; label: string };
-	/** It may be posted all the same: nobody has said. */
-	unsure?: true;
 }
 
-export const NOT_SAVED: PathProblem = {
+/** A press that came to nothing, or may have. */
+export interface PressError extends PathProblem {
+	/**
+	 * `refused`: certainly nothing was done. `no-answer`: it may be done all
+	 * the same. `earlier-first`: refused while an earlier post is in doubt.
+	 */
+	sure: "refused" | "no-answer" | "earlier-first";
+}
+
+export const NOT_SAVED: PressError = {
 	text: "Not posted: a change to the asks wasn't saved.",
+	sure: "refused",
 };
 
 const OF_CODE: Record<string, string> = {
@@ -31,8 +39,6 @@ const OF_CODE: Record<string, string> = {
 	"triage-pinned":
 		"Not posted: this review is pinned on one version, so it only reads.",
 	"pr-over": "Not posted: the PR is merged or closed.",
-	"triage-posting":
-		"Not posted: an earlier one may be on GitHub already. crb is checking; try again in a minute.",
 	"triage-not-sent":
 		"Not posted: it took too long to start. Press again to send it.",
 };
@@ -41,38 +47,60 @@ const OF_CODE: Record<string, string> = {
  * Why a press came to nothing, in words the reviewer can act on. "Not
  * posted" only where that is certain: crb refused it (a 4xx, or a code of
  * its own). Any other answer (a gateway's, an error crb has no name for)
- * may hide a review that is on GitHub.
+ * may hide a review that is on GitHub. `posts`: it had asks to post; one
+ * without never speaks of posting.
  */
-export function pathProblem(error: Error): PathProblem {
-	const unanswered: PathProblem = {
+export function pathProblem(error: Error, posts: boolean): PressError {
+	const why = reasonOf(error);
+	if (posts) return why;
+	return why.sure === "no-answer"
+		? {
+				text: "crb didn't answer, so your agent may not have been asked. Press Prepare For Review again if it hasn't.",
+				sure: "no-answer",
+			}
+		: { ...why, text: why.text.replace(/^Not (posted|sent)/, "Not prepared") };
+}
+
+function reasonOf(error: Error): PressError {
+	const unanswered: PressError = {
 		text: "crb didn't answer, so it may be posted. Press again: it is never posted twice.",
-		unsure: true,
+		sure: "no-answer",
 	};
 	if (!(error instanceof ApiError)) return unanswered;
 	const body = error.body as { code?: unknown; url?: unknown } | null;
 	const code = typeof body?.code === "string" ? body.code : "";
+	const refused = (
+		text: string,
+		link?: { url: string; label: string },
+	): PressError => ({ text, sure: "refused", ...(link ? { link } : {}) });
 	if (code === "pending-review") {
-		return {
-			text: "Not posted: you have a review started on GitHub. Submit or discard it first.",
-			...(typeof body?.url === "string"
-				? { link: { url: body.url, label: "Open it" } }
-				: {}),
-		};
+		return refused(
+			"Not posted: you have a review started on GitHub. Submit or discard it first.",
+			typeof body?.url === "string"
+				? { url: body.url, label: "Open it" }
+				: undefined,
+		);
 	}
 	if (code === "triage-in-doubt") {
 		return {
 			text: "GitHub didn't answer, so it may be posted. crb is checking.",
-			unsure: true,
+			sure: "no-answer",
+		};
+	}
+	if (code === "triage-posting") {
+		return {
+			text: "Not posted: an earlier one may be on GitHub already. crb is checking; try again in a minute.",
+			sure: "earlier-first",
 		};
 	}
 	const known = OF_CODE[code];
-	if (known) return { text: known };
+	if (known) return refused(known);
 	// 0 is no answer at all.
 	if (error.status < 400 || error.status >= 500) return unanswered;
 	if (code === "forbidden" || code === "invalid") {
-		return { text: `Not posted, GitHub refused it: ${error.message}` };
+		return refused(`Not posted, GitHub refused it: ${error.message}`);
 	}
 	// crb's own refusals say what wasn't done ("Not sent: ask 2 …").
 	const said = /^not /i.test(error.message);
-	return { text: said ? error.message : `Not posted: ${error.message}` };
+	return refused(said ? error.message : `Not posted: ${error.message}`);
 }

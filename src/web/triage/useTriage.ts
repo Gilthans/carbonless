@@ -23,7 +23,7 @@ type Without<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** What an edit changes: useTriage adds the head and the analysis on screen. */
 export type Change = Without<EditInput, "head" | "analysis">;
 /** What the reviewer decides on a suggestion, as Change. */
-type Decision = Without<DecideInput, "head" | "analysis">;
+export type Decision = Without<DecideInput, "head" | "analysis">;
 /** What Undo puts back once a write is in, and what it is about ("the summary"). */
 export interface Undoable {
 	what: string;
@@ -53,11 +53,11 @@ function useTriageWrites(): Triage {
 			return { head, analysis: view?.analysis?.id ?? null };
 		};
 		const done = async (
-			target: Change["target"],
+			what: Change | Decision,
 			write: Promise<TriageView>,
 			undo?: Undoable,
 		) => {
-			trackWrite(client, { target, answer: write });
+			trackWrite(client, { what, answer: write });
 			const view = await write;
 			// Once the page shows the answer: a box that lets go of its text
 			// earlier would flash the old one.
@@ -67,12 +67,12 @@ function useTriageWrites(): Triage {
 		};
 		return {
 			edit: async (change, undo) =>
-				done(change.target, editTriage(client, { ...on(), ...change }), undo),
+				done(change, editTriage(client, { ...on(), ...change }), undo),
 			decide: async (decision, undo) => {
 				const { head, analysis } = on();
 				if (!analysis) throw new Error("Not saved: there is no analysis");
 				return done(
-					decision.target,
+					decision,
 					decideTriage(client, { head, analysis, ...decision }),
 					undo,
 				);

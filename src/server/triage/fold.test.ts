@@ -204,7 +204,10 @@ describe("path and landing", () => {
 		];
 		const doubt = foldTriage(events);
 		expect(doubt.landing).toBe("overview");
-		expect(doubt.path?.post).toEqual({ state: "posting" });
+		expect(doubt.path?.post).toEqual({
+			state: "posting",
+			asks: ["Add a test"],
+		});
 
 		const f = foldTriage([...events, failed(3, 1)]);
 		expect(f.landing).toBe("files");
@@ -218,6 +221,7 @@ describe("path and landing", () => {
 		expect(ok.landing).toBe("overview");
 		expect(ok.path?.post).toEqual({
 			state: "posted",
+			asks: ["Add a test"],
 			url: "https://github.com/r",
 		});
 	});
@@ -240,7 +244,10 @@ describe("path and landing", () => {
 			failed(2, 1),
 			pathEvent(3, "send-back", HEAD1, post(1)),
 		]);
-		expect(f.path?.post).toEqual({ state: "posting" });
+		expect(f.path?.post).toEqual({
+			state: "posting",
+			asks: ["Add a test"],
+		});
 	});
 
 	it("a post is on GitHub since its first record, whatever came after", () => {
@@ -263,11 +270,13 @@ describe("path and landing", () => {
 		for (const more of [[], [failed(3, 1)]]) {
 			expect(foldTriage([...events, ...more]).path?.post).toEqual({
 				state: "posted",
+				asks: ["Add a test"],
 				unfinished: true,
 			});
 		}
 		expect(foldTriage([...events, posted(3, 1)]).path?.post).toEqual({
 			state: "posted",
+			asks: ["Add a test"],
 		});
 	});
 

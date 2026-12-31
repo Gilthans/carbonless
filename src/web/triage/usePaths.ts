@@ -22,8 +22,8 @@ import { useReviewId } from "../reviewId";
 import { rereadAfterVerdict } from "../threads/threadWrites";
 import { commitAsks, type SentAsks, showRefusedAsk } from "./asks";
 import { fieldEditsFor } from "./fieldEdits";
-import { NOT_SAVED, type PathProblem, pathProblem } from "./pathError";
-import { pathToast, pressProblem } from "./pathNote";
+import { NOT_SAVED, type PressError, pathProblem } from "./pathError";
+import { type PressProblem, pathToast, pressProblem } from "./pathNote";
 import type { Triage } from "./useTriage";
 
 /** The paths that post the asks. */
@@ -97,14 +97,19 @@ export function usePaths(triage: Triage | null): {
 		router.state.location.pathname.replace(/\/$/, "") === `/r/${id}/overview`;
 	const run = async (made: Press): Promise<void> => {
 		const { path, pr, head, author } = made;
-		const failed = (why: PathProblem, now?: string) => {
-			const heads = [head, now];
-			pressProblem.show({ ...why, heads, pathAt: made.pathAt });
+		const asks = await made.asks;
+		const failed = (why: PressError, now?: string) => {
+			const problem: PressProblem = {
+				...why,
+				press: { path, head, asks: (asks ?? []).map((a) => a.text) },
+				heads: [head, now],
+				pathAt: made.pathAt,
+			};
+			pressProblem.show(problem);
 			if (here()) return;
 			const text = `#${pr.number} · ${why.text}`;
-			pathToast.show({ kind: "problem", text, back: id });
+			pathToast.show({ kind: "problem", text, back: id, of: problem });
 		};
-		const asks = await made.asks;
 		if (!asks) {
 			failed(NOT_SAVED);
 			if (here()) showRefusedAsk(fieldEditsFor(client));
@@ -147,7 +152,7 @@ export function usePaths(triage: Triage | null): {
 			const body = error instanceof ApiError ? error.body : null;
 			const now = (body as { head?: unknown } | null)?.head;
 			failed(
-				pathProblem(error as Error),
+				pathProblem(error as Error, asks.length > 0),
 				typeof now === "string" ? now : undefined,
 			);
 		} finally {

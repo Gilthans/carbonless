@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { ShownAsk, TriageView } from "../../shared/triage";
+import type { ShownAsk } from "../../shared/triage";
 import {
 	cleanValue,
 	editProblem,
@@ -11,7 +11,7 @@ import { clip } from "./parts";
 import { SUGGESTION } from "./Suggestion";
 import { saveField } from "./useFieldEdit";
 import type { Triage } from "./useTriage";
-import { writesOut } from "./writesOut";
+import { type WriteOut, writesOut } from "./writesOut";
 
 /** The box that adds an ask holds its text as a field's, so it outlives the page. */
 export const COMPOSER = { kind: "ask", id: "new" } as const;
@@ -103,34 +103,50 @@ const COMPOSER_CHECK = askTarget("0".repeat(26));
 /** The asks as a press sends them, with their ids. */
 export type SentAsks = { id: string; text: string }[];
 
-/** `posts` with the ask `id` as a write's answer has it: its text, its place where it is new, or gone. */
-function settle(posts: SentAsks, id: string, asks: readonly ShownAsk[]): void {
-	const at = posts.findIndex((p) => p.id === id);
+/** What a write makes of an ask's text: the text, `null` for the agent's own again; undefined when it leaves it alone. */
+function textOfWrite(what: WriteOut["what"]): string | null | undefined {
+	if ("decision" in what) {
+		return what.decision === "accepted" && what.field !== "presence"
+			? String(what.value)
+			: undefined;
+	}
+	if ("cleared" in what) return null;
+	return "value" in what ? String(what.value) : undefined;
+}
+
+/** Whether a write puts an ask on the page or takes it off; undefined when it does neither. */
+function presenceOfWrite(what: WriteOut["what"]): boolean | undefined {
+	if ("removed" in what) return false;
+	if ("restored" in what) return true;
+	return "decision" in what &&
+		what.decision === "accepted" &&
+		what.field === "presence"
+		? true
+		: undefined;
+}
+
+/** `posts` with the ask `id` too, where a write's answer has it among them. */
+function putBack(posts: SentAsks, id: string, asks: readonly ShownAsk[]): void {
 	const on = asks.filter((k) => !k.addBack);
 	const place = on.findIndex((k) => k.id === id);
-	const now = on[place];
-	if (!now) {
-		if (at >= 0) posts.splice(at, 1);
-		return;
-	}
-	const post = { id, text: cleanAsk(now.text.value) };
-	if (at >= 0) {
-		posts[at] = post;
-		return;
-	}
+	const ask = on[place];
+	if (!ask || posts.some((p) => p.id === id)) return;
 	const before = on
 		.slice(0, place)
 		.findLast((k) => posts.some((p) => p.id === k.id));
-	posts.splice(posts.findIndex((p) => p.id === before?.id) + 1, 0, post);
+	const at = posts.findIndex((p) => p.id === before?.id) + 1;
+	posts.splice(at, 0, { id, text: cleanAsk(ask.text.value) });
 }
 
 /**
  * The asks a press posts, as they are at that moment: taken before any
  * wait, so nothing that comes later (an analysis, more typing) changes
- * them. What is typed is saved first, and what was pressed before (a save,
- * a removal, an Accept, an Undo) is waited for and counts as its answer has
- * it. Null when one of these is refused: its place says why, and nothing
- * may be posted. Never rejects.
+ * them. What is typed and not sent yet is saved first. Then, for each ask,
+ * the last write to its text in the order they were pressed (a save, an
+ * Accept, an Undo; this press's own saves are the last) is its text, and
+ * the last one that put it there or took it off says whether it posts.
+ * Null when one of those is refused, unless a later one took its place:
+ * the ask's own place says why, and nothing may be posted. Never rejects.
  */
 export async function commitAsks(
 	client: QueryClient,
@@ -140,13 +156,11 @@ export async function commitAsks(
 ): Promise<SentAsks | null> {
 	const shown = staying(store, asks);
 	const posts = shown.map((k) => ({ id: k.id, text: textOf(store, k) }));
-	/** The reviewer's own text of these, saved now: over any answer before it. */
-	const typed = new Set<string>();
 	let refused = false;
 	for (const k of shown) {
 		const target = askTarget(k.id);
 		if (store.get(fieldKey(target, "text")).draft === null) continue;
-		typed.add(k.id);
+		// Nothing goes out for a draft that is already on its way.
 		const saved = saveField(store, {
 			shown: k.text,
 			target,
@@ -163,28 +177,38 @@ export async function commitAsks(
 	if (refused) return null;
 	// Not one the page shows already, its own answer a moment behind.
 	const added = store.newAsks.waiting(asks);
-	/** The last write out of each ask: an earlier one's refusal is made up for. */
-	const last = new Map<string, Promise<TriageView | null>>();
-	for (const { target, answer } of writesOut(client)) {
+	const texts = new Map<string, WriteOut>();
+	const presences = new Map<string, WriteOut>();
+	for (const write of writesOut(client)) {
+		const { what } = write;
+		const { target } = what;
 		if (target.kind !== "ask" || !("id" in target)) continue;
-		// In the order of the last ones: a later answer has the earlier's too.
-		last.delete(target.id);
-		last.set(
-			target.id,
-			answer.catch(() => null),
-		);
+		if (textOfWrite(what) !== undefined) texts.set(target.id, write);
+		if (presenceOfWrite(what) !== undefined) presences.set(target.id, write);
 	}
-	for (const [id, answer] of last) {
-		const view = await answer;
+	/** Taken off by a write that was accepted: its text no longer matters. */
+	const off = new Set<string>();
+	for (const [id, { what, answer }] of presences) {
+		const view = await answer.catch(() => null);
 		if (!view) refused = true;
-		else if (!typed.has(id)) settle(posts, id, view.asks);
+		else if (presenceOfWrite(what)) putBack(posts, id, view.asks);
+		else off.add(id);
+	}
+	for (const [id, { what, answer }] of texts) {
+		const view = await answer.catch(() => null);
+		if (off.has(id)) continue;
+		if (!view) refused = true;
+		const post = posts.find((p) => p.id === id);
+		const text =
+			textOfWrite(what) ?? view?.asks.find((k) => k.id === id)?.text.value;
+		if (post && text !== undefined) post.text = cleanAsk(text);
 	}
 	for (const { text, sent } of added) {
 		const id = await sent;
 		if (id === null) refused = true;
 		else posts.push({ id, text });
 	}
-	return refused ? null : posts;
+	return refused ? null : posts.filter((p) => !off.has(p.id));
 }
 
 /** Puts the keyboard, and so the page, on the first ask that was refused. */

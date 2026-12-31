@@ -196,7 +196,10 @@ describe("triage routes", () => {
 			502,
 			"triage-in-doubt",
 		]);
-		expect((await triage()).path.post).toEqual({ state: "posting" });
+		expect((await triage()).path.post).toEqual({
+			state: "posting",
+			asks: ["Two"],
+		});
 	});
 
 	it("the last path chosen wins", async () => {
