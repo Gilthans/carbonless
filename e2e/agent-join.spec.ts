@@ -528,6 +528,8 @@ test("the full loop: the watcher wakes the session for a question, its reply lan
 
 /** A restarted crb opens the review again before its status answers: 7 s seen on a loaded machine. */
 const REOPENED = { timeout: 30_000 };
+/** The watcher connects (sh, curl), then the chip's next 5 s poll says so: past 10 s when a loaded machine stalls (12 s seen). */
+const WATCHED = { timeout: 30_000 };
 
 test("crb restarts while the session answers: the chip is reconnecting until the session's next call, then answering, and its reply lands without a new `next` (CAR-578)", async ({
 	page,
@@ -582,7 +584,7 @@ test("crb restarts while the session answers: the chip is reconnecting until the
 	await page.goto(s.url);
 	await expect(chip(page)).toHaveAttribute("data-state", "away", REOPENED);
 	startWatcher(approved.watch, approved.token);
-	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	await expect(chip(page)).toHaveAttribute("data-state", "ready", WATCHED);
 });
 
 test("crb is down longer than the grace window: the chip is reconnecting, not away, until the session's watcher is back (CAR-578)", async ({
@@ -615,7 +617,7 @@ test("crb is down longer than the grace window: the chip is reconnecting, not aw
 		REOPENED,
 	);
 	startWatcher(approved.watch, approved.token);
-	await expect(chip(page)).toHaveAttribute("data-state", "ready");
+	await expect(chip(page)).toHaveAttribute("data-state", "ready", WATCHED);
 });
 
 test("crb restarts and the session never comes back: reconnecting, then away (CAR-578)", async ({
