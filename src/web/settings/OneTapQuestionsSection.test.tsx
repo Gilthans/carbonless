@@ -283,7 +283,7 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 		await ready();
 		const top = entry("newPr", DEFAULT_QUESTIONS.newPr[0] as string);
 		expect(within(top).getByRole("button", { name: "Move up" })).toBeDisabled();
-		const last = entry("newPr", DEFAULT_QUESTIONS.newPr[2] as string);
+		const last = entry("newPr", DEFAULT_QUESTIONS.newPr.at(-1) as string);
 		expect(
 			within(last).getByRole("button", { name: "Move down" }),
 		).toBeDisabled();
@@ -293,7 +293,7 @@ describe("One-tap questions on Global settings (CAR-204)", () => {
 		expect(writes[0]?.questions).toEqual([
 			DEFAULT_QUESTIONS.newPr[1],
 			DEFAULT_QUESTIONS.newPr[0],
-			DEFAULT_QUESTIONS.newPr[2],
+			...DEFAULT_QUESTIONS.newPr.slice(2),
 		]);
 		// The moved entry's arrow keeps focus.
 		expect(

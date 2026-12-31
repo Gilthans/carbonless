@@ -26,6 +26,16 @@ export const QUESTION_LIST_NAMES: Record<QuestionList, string> = {
 export const questionListAnchor = (list: QuestionList): string =>
 	`one-tap-${list}`;
 
+/**
+ * The asks of chapters (CAR-539, CAR-540): what Overview's "Split into
+ * chapters" and Unplaced's "Place them" put in the review conversation's
+ * box, and crb's default one-tap questions with the same text, so a
+ * tapped one is the button's ask.
+ */
+export const SPLIT_ASK = "Split this PR into chapters.";
+export const PLACE_ASK = "Place the unplaced lines into chapters.";
+export const CHAPTERS_ASKS: readonly string[] = [SPLIT_ASK, PLACE_ASK];
+
 export const DEFAULT_QUESTIONS: Readonly<
 	Record<QuestionList, readonly string[]>
 > = Object.freeze({
@@ -41,12 +51,14 @@ export const DEFAULT_QUESTIONS: Readonly<
 		"Please summarize the changes",
 		"Please highlight all decisions made in code that I might object to",
 		"Please highlight all code that can't be tested directly",
+		SPLIT_ASK,
 	]),
 	/** The whole review conversation, on a re-review (an earlier patch set reviewed). */
 	rereview: Object.freeze([
 		"Please summarize what changed",
 		"Please confirm all comments I wrote have been addressed and highlight those that haven't",
 		"Please highlight any change that isn't related to a comment I've made",
+		PLACE_ASK,
 	]),
 });
 

@@ -4,6 +4,7 @@ import {
 	act,
 	cleanup,
 	render,
+	renderHook,
 	screen,
 	waitFor,
 	within,
@@ -17,10 +18,12 @@ import { defaultQuestions, seedQuestions } from "../../../test/quickQuestions";
 import type { AgentStatus, AgentThread } from "../../shared/agent";
 import type { PrOverview, SessionInfo } from "../../shared/types";
 import { overviewQuery, sessionQuery } from "../api";
+import { splitAgainAsk, splitAsk } from "../chapters/asks";
 import { ShortcutsProvider } from "../shortcuts";
 import { openSetupOverDrawer, resetAgentChipPress } from "./AgentChip";
 import { resetAgentWrites } from "./agentWrites";
 import { agentStatusQuery, agentThreadsQuery } from "./api";
+import { useChaptersAskPage } from "./chaptersAsk";
 import {
 	closeReviewDrawer,
 	isReviewDrawerOpen,
@@ -775,7 +778,64 @@ describe("the review conversation's one-tap questions (CAR-203)", () => {
 			"Please summarize the changes",
 			"Please highlight all decisions made in code that I might object to",
 			"Please highlight all code that can't be tested directly",
+			"Split this PR into chapters.",
 		]);
+	});
+
+	it("a tapped chapters ask is its button's (CAR-540): sent from a page that makes asks, it carries that page's revision; another question doesn't", async () => {
+		const page = renderHook(() => useChaptersAskPage("rev-1"));
+		openReviewDrawer();
+		const { user } = show({ threads: [], session: firstReview });
+		const tap = (name: string) =>
+			user.click(within(drawer()).getByRole("button", { name }));
+		const send = () => user.keyboard("{Control>}{Enter}{/Control}");
+		await tap("Split this PR into chapters.");
+		await send();
+		expect(posts[0]?.body).toMatchObject({
+			text: "Split this PR into chapters.",
+			chaptersAsk: { revision: "rev-1" },
+		});
+		await tap("Please summarize the changes");
+		await send();
+		expect(posts[1]?.body.text).toBe("Please summarize the changes");
+		expect(posts[1]?.body).not.toHaveProperty("chaptersAsk");
+		// No page that makes asks on screen: the tap marks nothing.
+		page.unmount();
+		await tap("Split this PR into chapters.");
+		await send();
+		expect(posts[2]?.body).not.toHaveProperty("chaptersAsk");
+	});
+
+	it("a tapped Split once the page knows a split (CAR-540): its Split again, counting the corrections; with none the plain ask", async () => {
+		const page = renderHook(
+			({ ask }: { ask?: string }) => useChaptersAskPage("rev-1", ask),
+			{ initialProps: { ask: splitAgainAsk(3) as string | undefined } },
+		);
+		openReviewDrawer();
+		const { user } = show({ threads: [], session: firstReview });
+		const box = () => composer() as HTMLTextAreaElement;
+		const tap = () =>
+			user.click(
+				within(drawer()).getByRole("button", {
+					name: "Split this PR into chapters.",
+				}),
+			);
+		await tap();
+		expect(box().value).toBe(splitAgainAsk(3));
+		await user.keyboard("{Control>}{Enter}{/Control}");
+		expect(posts[0]?.body).toMatchObject({
+			text: splitAgainAsk(3),
+			chaptersAsk: { revision: "rev-1" },
+		});
+		page.rerender({ ask: splitAsk() });
+		await tap();
+		expect(box().value).toBe("Split this PR into chapters.");
+		// The split not known yet: the plain ask.
+		page.rerender({ ask: undefined });
+		await user.clear(box());
+		await tap();
+		expect(box().value).toBe("Split this PR into chapters.");
+		page.unmount();
 	});
 
 	it("before any patch set: the new PR questions", () => {
@@ -794,6 +854,7 @@ describe("the review conversation's one-tap questions (CAR-203)", () => {
 			"Please summarize what changed",
 			"Please confirm all comments I wrote have been addressed and highlight those that haven't",
 			"Please highlight any change that isn't related to a comment I've made",
+			"Place the unplaced lines into chapters.",
 		]);
 	});
 

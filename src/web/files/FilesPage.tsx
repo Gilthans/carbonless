@@ -56,7 +56,7 @@ import {
 	sessionQuery,
 } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
-import { placeAsk, useAsk } from "../chapters/asks";
+import { placeAsk, splitAskOf, useAsk } from "../chapters/asks";
 import { ChapterCard, cardSize, startsFolded } from "../chapters/ChapterCard";
 import { CHIP_HEIGHT, CHIP_SLOT, ChapterChip } from "../chapters/ChapterChip";
 import { ChapterFoot } from "../chapters/ChapterFoot";
@@ -1150,8 +1150,6 @@ export function FilesPage() {
 	// nothing; only where the review takes the reviewer's writes.
 	// Before the agent status is read the press waits on the button's spinner.
 	const placeAsking = useAsk();
-	// A chapters ask made here starts this page's head only (CAR-539).
-	useChaptersAskPage(data?.revision);
 	const askPlace = readOnly
 		? undefined
 		: () => void placeAsking.ask(placeAsk(), data?.revision);
@@ -1183,6 +1181,13 @@ export function FilesPage() {
 		data,
 		since: chaptersSince(sinceView, viewedNumber(comparison.viewing, session)),
 	});
+	// A chapters ask made here starts this page's head only (CAR-539);
+	// registered only where this page's buttons ask (askPlace), with the
+	// split ask the strip's "Split again" makes (CAR-540).
+	useChaptersAskPage(
+		askPlace && chapters.kind !== "off" ? data?.revision : undefined,
+		splitAskOf(chapters),
+	);
 	// With the switch off the address's chapter is neither read nor written.
 	const choice = usePage(chapters, active && chapters.kind !== "off");
 	// The since view (CAR-538): a chapter's page is its since page

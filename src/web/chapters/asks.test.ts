@@ -4,6 +4,11 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentStatus } from "../../shared/agent";
+import {
+	checkQuestions,
+	DEFAULT_QUESTIONS,
+	QUESTION_LISTS,
+} from "../../shared/quickQuestions";
 import type { PrOverview } from "../../shared/types";
 import { agentStatusQuery } from "../agent/api";
 import {
@@ -34,8 +39,10 @@ import {
 	placeAsk,
 	splitAgainAsk,
 	splitAsk,
+	splitAskOf,
 	useAsk,
 } from "./asks";
+import type { ChaptersState } from "./useChapters";
 
 afterEach(() => {
 	cleanup();
@@ -51,6 +58,33 @@ describe("the asks' words", () => {
 	it("are the plan's", () => {
 		expect(splitAsk()).toBe("Split this PR into chapters.");
 		expect(placeAsk()).toBe("Place the unplaced lines into chapters.");
+	});
+
+	it("are crb's default one-tap questions (CAR-540): Split under First review, Place under Re-review", () => {
+		expect(DEFAULT_QUESTIONS.newPr).toContain(splitAsk());
+		expect(DEFAULT_QUESTIONS.rereview).toContain(placeAsk());
+		expect(DEFAULT_QUESTIONS.newPr).not.toContain(placeAsk());
+		expect(DEFAULT_QUESTIONS.rereview).not.toContain(splitAsk());
+		expect(DEFAULT_QUESTIONS.span).not.toContain(splitAsk());
+		// Each list still saves as it is (the limits, no question twice).
+		for (const list of QUESTION_LISTS) {
+			expect(checkQuestions([...DEFAULT_QUESTIONS[list]])).toEqual({
+				questions: [...DEFAULT_QUESTIONS[list]],
+			});
+		}
+	});
+
+	it("a page's split ask follows its split (CAR-540): none, Split; a split, Split again with its corrections; unknown, nothing", () => {
+		expect(splitAskOf({ kind: "none", splitting: false })).toBe(splitAsk());
+		const ready = {
+			kind: "ready",
+			splitting: false,
+			model: { split: { corrections: 4 } },
+		} as unknown as ChaptersState;
+		expect(splitAskOf(ready)).toBe(splitAgainAsk(4));
+		expect(splitAskOf({ kind: "loading", splitting: false })).toBeUndefined();
+		expect(splitAskOf({ kind: "off" })).toBeUndefined();
+		expect(splitAskOf({ kind: "failed" })).toBeUndefined();
 	});
 
 	it("Split again counts the reviewer's corrections: none, one, four", () => {

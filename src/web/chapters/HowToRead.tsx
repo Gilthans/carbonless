@@ -37,7 +37,13 @@ import { Tooltip } from "../Tooltip";
 import { ErrorWithRetry } from "../ui";
 import { NOT_PHONE, useMedia } from "../useMedia";
 import { ignoreWhitespace } from "../viewSettings";
-import { ASK_WAIT_LABEL, splitAgainAsk, splitAsk, useAsk } from "./asks";
+import {
+	ASK_WAIT_LABEL,
+	splitAgainAsk,
+	splitAsk,
+	splitAskOf,
+	useAsk,
+} from "./asks";
 import { cardSize } from "./ChapterCard";
 import { ChapterText } from "./ChapterText";
 import { type FilePart, nextUnread, type SplitModel, UNPLACED } from "./model";
@@ -58,12 +64,17 @@ export function HowToRead() {
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const shown = state.kind === "ready" ? state.model.split.patchset : null;
 	const asking = useAsk();
-	// A chapters ask made here starts this page's head only (CAR-539).
-	useChaptersAskPage(data?.revision);
 	// The asks (CAR-539) only where the review takes the reviewer's writes:
 	// no chapters at all as of a cutoff or as someone else ("off"), none on
 	// an earlier review.
 	const writable = !session?.earlierReview;
+	// A chapters ask made here starts this page's head only (CAR-539);
+	// registered only where this page's buttons ask, with the split ask
+	// they make (CAR-540).
+	useChaptersAskPage(
+		writable && state.kind !== "off" ? data?.revision : undefined,
+		splitAskOf(state),
+	);
 	return (
 		<HowToReadView
 			state={state}

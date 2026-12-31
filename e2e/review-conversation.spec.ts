@@ -866,6 +866,7 @@ test("one-tap questions (CAR-203): a first review's fill the box; PS1 the new PR
 		"Please summarize the changes",
 		"Please highlight all decisions made in code that I might object to",
 		"Please highlight all code that can't be tested directly",
+		"Split this PR into chapters.",
 	]);
 	for (const b of await questions.all()) {
 		expect((await b.boundingBox())?.height).toBeGreaterThanOrEqual(40);
@@ -915,6 +916,7 @@ test("one-tap questions (CAR-203): a first review's fill the box; PS1 the new PR
 		"Please summarize what changed",
 		"Please confirm all comments I wrote have been addressed and highlight those that haven't",
 		"Please highlight any change that isn't related to a comment I've made",
+		"Place the unplaced lines into chapters.",
 	]);
 	await expectNoPageOverflow(page);
 	await shot(page, "review-conversation-rereview-questions", isMobile);
@@ -924,16 +926,16 @@ test("one-tap questions (CAR-203): a first review's fill the box; PS1 the new PR
 	await page.setViewportSize(
 		isMobile ? { width: 360, height: 780 } : { width: 1024, height: 720 },
 	);
-	// As tall as the loading skeleton (QuickQuestionChips: three 40px rows,
+	// As tall as the loading skeleton (QuickQuestionChips: four 40px rows,
 	// 6px apart), so nothing moves when the questions arrive: one chip a
 	// row, each exactly 40px (its edge a ring, no border). The skeleton
 	// itself can't be held in a browser: the chip and Shift+A wait for the
 	// session that the questions wait for.
 	const list = reviewDrawer(page).getByTestId("agent-quick-questions");
-	await expect(list.getByTestId("agent-quick-question")).toHaveCount(3);
+	await expect(list.getByTestId("agent-quick-question")).toHaveCount(4);
 	await expect
 		.poll(async () => (await list.boundingBox())?.height)
-		.toBeCloseTo(3 * 40 + 2 * 6, 0);
+		.toBeCloseTo(4 * 40 + 3 * 6, 0);
 	const rr = reviewDrawer(page);
 	await expect(
 		rr
