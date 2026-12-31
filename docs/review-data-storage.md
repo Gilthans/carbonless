@@ -2384,8 +2384,9 @@ first of each id is kept.
   then reads the triage again. One analysis runs at a time on a cache
   directory, whichever servers share it: a claim file beside the clones
   (`<cache>/triage-queue/claim.json`), taken over when its server is gone: its
-  pid dead, or the file untouched for 5 minutes while the taker watched, on
-  the taker's own clock (a laptop's sleep makes no claim old).
+  pid dead, or the file untouched for 5 minutes of the taker's own watching.
+  Only the gaps between its looks count, each for 10 seconds at most, so a
+  laptop's sleep, one long gap, makes no claim old.
   A run that ends its agent with the question unanswered ends the question
   too (an `agent-message` with `stop: "error"` and why), so no later agent
   analyzes the PR for it.

@@ -157,6 +157,36 @@ describe("takeClaim with staleMs", () => {
 		expect(JSON.parse(readFileSync(file(), "utf8")).port).toBe(4801);
 	});
 
+	it.each(["claim", "lock"])(
+		"one long gap between two looks counts for little: where the clock runs on through a sleep, a live holder keeps its %s",
+		async (which) => {
+			const look = () =>
+				takeClaim(dir, second, { staleMs: 60_000, now: () => clock });
+			if (which === "claim") {
+				await takeClaim(dir, { pid: process.pid, port: 4800 });
+			} else {
+				writeFileSync(file(), JSON.stringify({ pid: deadPid(), port: 1 }));
+				writeFileSync(lock(), JSON.stringify({ pid: process.pid }));
+			}
+			expect((await look()).ok).toBe(false);
+			clock += 3_600_000;
+			expect((await look()).ok).toBe(false);
+		},
+	);
+
+	it("watched steadily, as the queue's polls do, it is taken over once the looks add up to staleMs", async () => {
+		await takeClaim(dir, { pid: process.pid, port: 4800 });
+		let looks = 0;
+		while (
+			!(await takeClaim(dir, second, { staleMs: 60_000, now: () => clock })).ok
+		) {
+			clock += 2_000;
+			looks++;
+			expect(looks).toBeLessThan(100);
+		}
+		expect(looks).toBe(31);
+	});
+
 	it("a lock left by a taker that died, its pid another's now, blocks nobody for good", async () => {
 		writeFileSync(file(), JSON.stringify({ pid: deadPid(), port: 1 }));
 		writeFileSync(lock(), JSON.stringify({ pid: process.pid }));

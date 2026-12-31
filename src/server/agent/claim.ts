@@ -63,15 +63,27 @@ export async function readClaim(dir: string): Promise<ClaimFile | null> {
 }
 
 /**
- * The claim and lock files this process looked at with `staleMs`: each one's
- * time as last seen, and since when (this process's own clock).
+ * The most one gap between two looks at a file counts for. The queue looks
+ * every 2 s; a longer gap may be the machine's sleep, through which the
+ * monotonic clock runs on (macOS, Windows) or stands still (Linux).
  */
-const watched = new Map<string, { mtimeMs: number; since: number }>();
+const MAX_GAP_MS = 10_000;
+
+/**
+ * The claim and lock files this process looks at with `staleMs`: each one's
+ * time as last seen, when that was (this process's own clock), and how long
+ * it was watched with that time.
+ */
+const watched = new Map<
+	string,
+	{ mtimeMs: number; last: number; forMs: number }
+>();
 
 /**
  * Whether the file at `path` stayed untouched for `staleMs` while this
- * process watched. Never by the wall clock: after the machine slept, a live
- * holder's file looks old until its next touch, while `now` stood still.
+ * process watched: its looks' gaps added up, none for more than MAX_GAP_MS.
+ * So neither the file's age nor one long gap makes it stale: after a sleep a
+ * live holder has the time to touch it again.
  */
 async function untouched(
 	path: string,
@@ -87,10 +99,14 @@ async function untouched(
 		watched.delete(path);
 		return false;
 	}
+	const at = now();
 	const seen = watched.get(path);
-	if (seen?.mtimeMs === mtimeMs) return now() - seen.since > staleMs;
-	watched.set(path, { mtimeMs, since: now() });
-	return false;
+	const forMs =
+		seen?.mtimeMs === mtimeMs
+			? seen.forMs + Math.min(at - seen.last, MAX_GAP_MS)
+			: 0;
+	watched.set(path, { mtimeMs, last: at, forMs });
+	return forMs > staleMs;
 }
 
 /**

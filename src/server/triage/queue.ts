@@ -231,7 +231,9 @@ export class TriageQueue {
 		const run = { key: job.key, shown: true };
 		this.#current = run;
 		const { open, runLimitMs } = this.#deps;
-		// Once over, whatever still runs of it does nothing more.
+		// Once over, whatever still runs of it does nothing more. Should the
+		// limit pass in the very moment an agent is started, that one ends by the
+		// page rule, as any agent whose review no page shows (AgentHost).
 		const over = new AbortController();
 		const signal = AbortSignal.any([stop, over.signal]);
 		const limit = setTimeout(
@@ -244,13 +246,7 @@ export class TriageQueue {
 		let answered = false;
 		try {
 			review = await until(open(job.pr), signal);
-			const opened = review;
-			const asking = opened.ask(job.by, signal);
-			const who = await until(asking, signal).catch((error: unknown) => {
-				// An agent it was just starting has nobody else to end it.
-				if (job.endAfter) this.#leaveLate(job.key, opened, asking, stop);
-				throw error;
-			});
+			const who = await until(review.ask(job.by, signal), signal);
 			asked = true;
 			answered = who === "started" || who === "there";
 			if (!answered) return;
@@ -300,24 +296,6 @@ export class TriageQueue {
 			storedAt ??= performance.now();
 			if (performance.now() - storedAt >= this.#deps.graceMs) return;
 		}
-	}
-
-	/** The run ended before `asking` did: should it have started an agent after all, that ends too. */
-	#leaveLate(
-		key: string,
-		review: QueuedReview,
-		asking: Promise<Answerer>,
-		stop: AbortSignal,
-	): void {
-		asking.then(
-			async (who) => {
-				if (who === "started" && !stop.aborted) {
-					await this.#leave(key, review, stop);
-				}
-			},
-			// Why is said already.
-			() => {},
-		);
 	}
 
 	/** Never longer than the grace: an agent that won't go holds nobody up. */

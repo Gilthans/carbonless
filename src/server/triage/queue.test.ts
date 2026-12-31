@@ -344,22 +344,6 @@ describe("TriageQueue", () => {
 		expect(signals[1]?.aborted).toBe(true);
 	});
 
-	it("an agent started as the limit passed is still ended", async () => {
-		let started = (_: Answerer) => {};
-		review(1).ask = () =>
-			new Promise<Answerer>((resolve) => {
-				started = resolve;
-			});
-		const q = make({ runLimitMs: 30 });
-		q.add(pr(1), several);
-		await vi.waitFor(() =>
-			expect(q.stateOf(key(1))).toMatchObject({ state: "failed" }),
-		);
-		expect(review(1).left).toBe(0);
-		started("started");
-		await vi.waitFor(() => expect(review(1).left).toBe(1));
-	});
-
 	it("a look that fails now and then doesn't end the run; one that always does, does", async () => {
 		const q = make();
 		let fails = 2;
