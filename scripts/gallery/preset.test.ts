@@ -13,8 +13,17 @@ import {
 	text,
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
+import chaptersMechanical from "./cases/chapters-mechanical";
+import chaptersMixed from "./cases/chapters-mixed";
+import chaptersPush from "./cases/chapters-push";
 import splitLineCarry from "./cases/split-line-carry";
-import { checkPreset, presetFile, presetMarker, withMarker } from "./preset";
+import {
+	checkPreset,
+	presetFile,
+	presetMarker,
+	withMarker,
+	writeTree,
+} from "./preset";
 
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
@@ -115,21 +124,7 @@ describe("checkPreset", () => {
 	function build(def: CaseDef) {
 		const index = join(dir, "index");
 		const commit = (parent: string | null, c: PlannedCommit) => {
-			const env = { GIT_INDEX_FILE: index };
-			if (parent) git(["read-tree", parent], env);
-			else git(["read-tree", "--empty"], env);
-			for (const [path, content] of Object.entries(c.files)) {
-				if (content === null) {
-					git(["update-index", "--force-remove", "--", path], env);
-					continue;
-				}
-				const blob = git(["hash-object", "-w", "--stdin"], {}, content);
-				git(
-					["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`],
-					env,
-				);
-			}
-			const tree = git(["write-tree"], env);
+			const tree = writeTree(git, index, parent, c.files);
 			const who = {
 				GIT_AUTHOR_NAME: "t",
 				GIT_AUTHOR_EMAIL: "t@t",
@@ -157,15 +152,19 @@ describe("checkPreset", () => {
 		});
 	}
 
-	it.each([carriedLinesTick, splitLineCarry, three])(
-		"applies the shipped case $name whole",
-		async (def) => {
-			const shas = build(def);
-			expect(
-				await checkPreset(join(dir, "r.git"), presetFile(def, shas), "main"),
-			).toEqual([]);
-		},
-	);
+	it.each([
+		carriedLinesTick,
+		splitLineCarry,
+		chaptersMixed,
+		chaptersMechanical,
+		chaptersPush,
+		three,
+	])("applies the shipped case $name whole", async (def) => {
+		const shas = build(def);
+		expect(
+			await checkPreset(join(dir, "r.git"), presetFile(def, shas), "main"),
+		).toEqual([]);
+	});
 
 	it("lists a mark edited to name a missing line", async () => {
 		const shas = build(three);

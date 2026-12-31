@@ -7,11 +7,7 @@
  * it against the fake gh.
  */
 import type { PresetMark } from "../../src/shared/preset/file.js";
-import {
-	type Mark,
-	markProblems,
-	pathProblem,
-} from "../../src/shared/preset/marks.js";
+import { markProblems, pathProblem } from "../../src/shared/preset/marks.js";
 
 /** Files a commit writes: path to content, `null` to delete it. */
 export type Files = Record<string, string | null>;
@@ -69,6 +65,18 @@ export interface CaseDef {
 
 /** A case's text file: its lines joined, with the final newline. */
 export const text = (...lines: string[]) => `${lines.join("\n")}\n`;
+
+/**
+ * A case's text file from a template literal, as typed: raw (a backslash
+ * in the code stays one), the newline after the opening backtick dropped.
+ * A backslash before a backtick or a dollar-brace keeps it the code's own;
+ * any other placeholder puts its value in.
+ */
+export const code = (s: TemplateStringsArray, ...values: string[]) =>
+	String.raw({ raw: s.raw }, ...values)
+		.replace(/^\n/, "")
+		.replaceAll("\\`", "`")
+		.replaceAll("\\${", "${");
 
 /** The description, typed (a case file's default export). */
 export const defineCase = (def: CaseDef): CaseDef => def;

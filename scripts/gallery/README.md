@@ -132,6 +132,19 @@ and pushes to the playground's URL. crb itself applies a marker only on
 those two repos (and any the reviewer adds as `presets.repos` in their own
 config).
 
+Chapter cases (CAR-540) are presets with no marks: a split is private, so
+the viewer's own agent makes it (a preset that seeds one is CAR-541).
+
+- `chapters-mixed`: one feature across every layer, with tests, a
+  regenerated lockfile, a rename and quote-only formatting (~1,420 lines;
+  the reminders ~670, past the guide's 600 for subchapters).
+- `chapters-mechanical`: one call-site edit in 41 files beside the
+  change it serves (the closed view).
+- `chapters-push`: the split has to come before the second push, so it is
+  built in two runs: `--upto 1 --reuse-pr` puts the PR on PS1 (the state
+  to leave it in), the viewer splits it, then `--reuse-pr` pushes PS2 (a
+  fast-forward: every build makes the same commits).
+
 To add a case: copy one of `cases/*.ts`, describe the pushes and marks,
 `--dry-run` it, build it on `--repo scratch` first and open it, then on the
 gallery with `--readme`. `e2e/preset-case.ts` builds the same description

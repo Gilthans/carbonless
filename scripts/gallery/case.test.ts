@@ -4,6 +4,7 @@ import {
 	type CaseDef,
 	caseProblems,
 	cleanGitEnv,
+	code,
 	fillBody,
 	flatten,
 	playgroundRepo,
@@ -14,6 +15,9 @@ import {
 	upsertReadmeRow,
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
+import chaptersMechanical from "./cases/chapters-mechanical";
+import chaptersMixed from "./cases/chapters-mixed";
+import chaptersPush from "./cases/chapters-push";
 import splitLineCarry from "./cases/split-line-carry";
 
 const def = (over: Partial<CaseDef> = {}): CaseDef => ({
@@ -33,6 +37,9 @@ describe("caseProblems", () => {
 	it("passes the checked-in cases", () => {
 		expect(caseProblems(carriedLinesTick)).toEqual([]);
 		expect(caseProblems(splitLineCarry)).toEqual([]);
+		expect(caseProblems(chaptersMixed)).toEqual([]);
+		expect(caseProblems(chaptersMechanical)).toEqual([]);
+		expect(caseProblems(chaptersPush)).toEqual([]);
 	});
 
 	it("names each problem", () => {
@@ -210,6 +217,45 @@ describe("pushPlan", () => {
 		expect(pushPlan(splitLineCarry, 2).map((p) => p.marks.length)).toEqual([
 			1, 0,
 		]);
+	});
+});
+
+describe("code", () => {
+	it("keeps the code as typed, without the first newline", () => {
+		const v = "x";
+		expect(code`
+a\n\`b\` \${c} ${v}
+`).toBe(`a\\n\`b\` \${c} x\n`);
+	});
+});
+
+describe("chapters-push (CAR-540)", () => {
+	const [ps1, ps2] = pushPlan(chaptersPush).map((p) => flatten(p.head));
+	const lines = (s: string | null | undefined) => (s ?? "").split("\n");
+
+	it("adds one line inside TokenBucket.take and one inside the 429 branch: lines between kept lines", () => {
+		for (const path of ["src/limit/bucket.ts", "src/api/middleware.ts"]) {
+			const before = lines(ps1?.[path]);
+			const after = lines(ps2?.[path]);
+			expect(after.length, path).toBe(before.length + 1);
+			const at = after.findIndex((l, i) => l !== before[i]);
+			// Between two of PS1's lines, never appended at the end.
+			expect(at, path).toBeGreaterThan(0);
+			expect(at, path).toBeLessThan(before.length - 1);
+			expect([...after.slice(0, at), ...after.slice(at + 1)], path).toEqual(
+				before,
+			);
+		}
+	});
+
+	it("adds a file PS1 hadn't", () => {
+		expect(ps1?.["src/limit/store.ts"]).toBeUndefined();
+		expect(ps2?.["src/limit/store.ts"]).toContain("class RedisStore");
+	});
+
+	it("names no later head in its body: the first build stops at PS1", () => {
+		expect(chaptersPush.body).toContain("{ps1}");
+		expect(chaptersPush.body).not.toMatch(/\{ps[2-9]\}/);
 	});
 });
 
