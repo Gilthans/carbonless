@@ -388,11 +388,14 @@ export class ReviewTriage {
 		head: string;
 		analyzed: boolean;
 		waits: { message: string; thread: string; head: string } | null;
+		/** Any request for it, whatever came of it, or an analysis of it. */
+		touched: boolean;
 	}> {
 		await this.source.follow();
 		const fold = foldTriage(await this.source.store.events());
 		const at = this.source.at();
-		const no = { head: at.head, analyzed: false };
+		const touched = fold.heads.has(at.head);
+		const no = { head: at.head, analyzed: false, touched };
 		const { asked } = fold;
 		if (asked) {
 			const { message, thread, head } = asked;

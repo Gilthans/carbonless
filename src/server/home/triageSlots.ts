@@ -33,6 +33,12 @@ export interface SlotPr {
 	open: boolean;
 }
 
+/** Whether an analysis of the PR adds anything: not while one is on its way, nor of a version that has one. */
+export const toAsk = (slot: TriageSlot): boolean =>
+	slot.state !== "queued" &&
+	slot.state !== "running" &&
+	!(slot.state === "done" && !slot.older);
+
 /** Who answers in a review that is open here. */
 export type LiveReview = Omit<RunFacts, "thread">;
 
@@ -44,6 +50,9 @@ export interface SlotDeps {
 	/** Of the review by this id; null while it isn't open here. */
 	live: (review: string) => LiveReview | null;
 }
+
+const repoName = (pr: { owner: string; repo: string }) =>
+	`${pr.owner}/${pr.repo}`.toLowerCase();
 
 const UNREADABLE = "The triage couldn't be read";
 const NO_ANALYSIS = "The agent finished without an analysis";
@@ -84,7 +93,7 @@ export class TriageSlotReader {
 		if (!slug) return {};
 		const byRepo = new Map<string, SlotPr[]>();
 		for (const pr of prs) {
-			const name = `${pr.owner}/${pr.repo}`.toLowerCase();
+			const name = repoName(pr);
 			byRepo.set(name, [...(byRepo.get(name) ?? []), pr]);
 		}
 		const all = await Promise.all(
@@ -100,6 +109,52 @@ export class TriageSlotReader {
 			}),
 		);
 		return Object.fromEntries(all.flat());
+	}
+
+	/**
+	 * Those of `asked` (slotKey) whose triage has a request, whoever's, or an
+	 * analysis for the head named. One whose triage can't be read, or that Home
+	 * doesn't know, counts as one that has: nobody can say it hasn't.
+	 */
+	async touched(
+		asked: readonly Pick<SlotPr, "owner" | "repo" | "number" | "head">[],
+	): Promise<Set<string>> {
+		const { slug, prs } = this.deps.prs();
+		const byRepo = new Map<string, SlotPr[]>();
+		const names = new Set(asked.map(repoName));
+		for (const pr of slug ? prs : []) {
+			const name = repoName(pr);
+			// All of the repo's, as read() asks: what it keeps stays whole.
+			if (names.has(name)) {
+				byRepo.set(name, [...(byRepo.get(name) ?? []), pr]);
+			}
+		}
+		const triages = new Map(
+			await Promise.all(
+				[...byRepo].map(
+					async ([name, list]) =>
+						[
+							name,
+							{
+								known: new Set(list.map((pr) => pr.number)),
+								triaged: await this.#triaged(slug, name, list),
+							},
+						] as const,
+				),
+			),
+		);
+		return new Set(
+			asked
+				.filter((pr) => {
+					const repo = triages.get(repoName(pr));
+					if (!repo?.triaged || !repo.known.has(pr.number)) return true;
+					const triage = repo.triaged.get(pr.number);
+					return (
+						triage !== undefined && triage.fold?.heads.has(pr.head) !== false
+					);
+				})
+				.map(slotKey),
+		);
 	}
 
 	/** The reviews of `prs` that have a triage, by PR number; undefined: the clone can't be read. */

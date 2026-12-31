@@ -498,6 +498,70 @@ describe("the queue's runs (CAR-604)", () => {
 		expect(await reviewToAnalyze(s).ask("human", signal)).toBe("done");
 	});
 
+	describe("the setting's own", () => {
+		const auto: AddOptions = { by: "auto", endAfter: true };
+		const { signal } = new AbortController();
+		const asks = async (mayAsk: (head: string) => Promise<boolean>) =>
+			reviewToAnalyze(await session(), undefined, mayAsk).ask("auto", signal);
+
+		it("asks once for a head, in the setting's name; its agent ends, and no patch set, path or GitHub write comes of it", async () => {
+			agent();
+			queue.add(PR, auto);
+			await done();
+			const all = await events();
+			expect(all.map((e) => [e.type, e.by])).toEqual([
+				["triage-requested", "auto"],
+				["triage-set", "ai"],
+			]);
+			const s = await session();
+			expect(await s.agent?.status()).toMatchObject({ state: "off" });
+			expect(s.info().patchset).toBeNull();
+			expect((await s.triage?.read())?.path).toBeNull();
+			expect(await s.progressTip()).toBe("");
+			expect(pr.ghLog()).not.toMatch(/mutation|--method|-X /);
+			queue.add(PR, auto);
+			await done();
+			expect(await types()).toHaveLength(2);
+			expect(spawns()).toBe(1);
+		});
+
+		it("asks nothing where a person's question for that head waits, or came to nothing", async () => {
+			agent({ answers: [{ text: "", stop: "error", error: "Out of credit" }] });
+			const s = await session();
+			await s.agent?.askReview("Triage this", {
+				triage: { head: pr.head(), by: "human" },
+			});
+			queue.add(PR, auto);
+			await done();
+			expect(await types()).toEqual(["triage-requested"]);
+			expect(spawns()).toBe(0);
+			await s.agent?.startAcp();
+			await vi.waitFor(async () =>
+				expect((await s.triage?.read())?.run?.state).toBe("failed"),
+			);
+			queue.add(PR, auto);
+			await done();
+			expect(await types()).toEqual(["triage-requested"]);
+			expect(await asked()).toHaveLength(1);
+		});
+
+		it("asks only for a head it may, the one GitHub has now", async () => {
+			agent();
+			const heads: string[] = [];
+			await session();
+			const pushed = pr.moveHead({ "later.txt": "later\n" });
+			const answer = await asks(async (head) => {
+				heads.push(head);
+				return false;
+			});
+			expect(answer).toBe("done");
+			expect(heads).toEqual([pushed]);
+			expect(await types()).toEqual([]);
+			expect(await asked()).toEqual([]);
+			expect(spawns()).toBe(0);
+		});
+	});
+
 	it("a merged PR is refused, whatever Home still thought", async () => {
 		pr.scenario({
 			prs: {

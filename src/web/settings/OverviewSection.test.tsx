@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectLoadingThen, heldJson } from "../../../test/loading";
 import type { LatestSkills } from "../../shared/quickQuestions";
 import {
+	type AutoBacklog,
 	DEFAULT_ANALYSIS_PROMPT,
 	DEFAULT_PREP_PROMPT,
 	OVERVIEW_PROMPT_MAX,
@@ -26,6 +27,7 @@ import { OverviewSection } from "./OverviewSection";
 
 const defaults = (): OverviewSettings => ({
 	auto: false,
+	agent: true,
 	analysisPrompt: DEFAULT_ANALYSIS_PROMPT,
 	prepPrompt: DEFAULT_PREP_PROMPT,
 	own: { analysisPrompt: false, prepPrompt: false },
@@ -39,11 +41,18 @@ function serve(
 		/** A write's own answer instead of the fake's (null: the fake's). */
 		refuse?: () => Response | null;
 		hold?: Promise<unknown>;
+		/** GET /backlog's answer while the setting is on. */
+		offered?: AutoBacklog;
+		/** POST /backlog's own answer (default: what is offered goes). */
+		press?: () => Promise<Response>;
 		latest?: LatestSkills;
 	} = {},
 ) {
 	let now = opts.initial ?? defaults();
 	const writes: unknown[] = [];
+	let offered = opts.offered ?? offer(0);
+	/** How many wait, once Home is read. */
+	const home = { counted: 0 };
 	const json = (body: unknown, status = 200) =>
 		new Response(JSON.stringify(body), { status });
 	vi.stubGlobal(
@@ -51,6 +60,16 @@ function serve(
 		vi.fn(async (url: string, init?: RequestInit) => {
 			if (url === "/api/skills/latest") {
 				return json({ latest: opts.latest ?? null });
+			}
+			if (url === "/api/overview-settings/backlog") {
+				if (init?.method === "POST") {
+					writes.push("backlog");
+					if (opts.press) return opts.press();
+					offered = offer(0);
+				} else if (offered.counting && home.counted) {
+					offered = offer(home.counted);
+				}
+				return json({ backlog: now.auto ? offered : null });
 			}
 			if (url !== "/api/overview-settings") return json({}, 404);
 			if ((init?.method ?? "GET") === "GET") {
@@ -64,6 +83,11 @@ function serve(
 				string | null
 			>;
 			writes.push(body);
+			const { auto } = body as { auto?: unknown };
+			if (typeof auto === "boolean") {
+				now = { ...now, auto };
+				offered = offer(0, { counting: true });
+			}
 			for (const key of ["analysisPrompt", "prepPrompt"] as const) {
 				if (!(key in body)) continue;
 				const v = body[key];
@@ -76,8 +100,15 @@ function serve(
 			return json(now);
 		}),
 	);
-	return { writes };
+	return { writes, home };
 }
+
+const offer = (waiting: number, extra: Partial<AutoBacklog> = {}) => ({
+	waiting,
+	counting: false,
+	error: null,
+	...extra,
+});
 
 function show() {
 	render(
@@ -506,5 +537,263 @@ describe("Overview prompts on Global settings (CAR-604)", () => {
 			expect(writes).toEqual([{ prepPrompt: "/deep-review-prep" }]),
 		);
 		expect(prep()).toHaveValue("/deep-review-prep");
+	});
+
+	it("a reset and its Undo keep the keyboard's place: on Undo, then on Reset, then on the prompt's name as Undo ends", async () => {
+		const { writes } = serve({
+			initial: {
+				...defaults(),
+				prepPrompt: "Mine",
+				own: { analysisPrompt: false, prepPrompt: true },
+			},
+		});
+		const user = show();
+		await screen.findByTestId("overview-prep");
+		const undo = () =>
+			screen.getByRole("button", { name: "Undo: Reset Preparation prompt" });
+		resetOf("overview-prep").focus();
+		await user.keyboard("{Enter}");
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(undo()).toHaveFocus());
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(resetOf("overview-prep")).toHaveFocus());
+		expect(prep()).toHaveValue("Mine");
+
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		fireEvent.click(resetOf("overview-prep"));
+		fireEvent.click(document.activeElement as HTMLElement);
+		expect(undo()).toHaveFocus();
+		// The save lands well before.
+		const saving = () => screen.queryByRole("status", { name: /^Saving/ });
+		for (let i = 0; i < 40 && (writes.length < 3 || saving()); i++) {
+			await act(async () => {});
+		}
+		expect(saving()).toBeNull();
+		act(() => {
+			vi.advanceTimersByTime(UNDO_MS + 1);
+		});
+		// Reset is off now: nothing to press there.
+		expect(
+			screen.getByRole("heading", { name: "Preparation prompt" }),
+		).toHaveFocus();
+	});
+
+	it("a reset pressed elsewhere takes no focus from where the reviewer is", async () => {
+		serve({
+			initial: {
+				...defaults(),
+				prepPrompt: "Mine",
+				own: { analysisPrompt: false, prepPrompt: true },
+			},
+		});
+		show();
+		await screen.findByTestId("overview-prep");
+		fireEvent.click(resetOf("overview-prep"));
+		analysis().focus();
+		fireEvent.click(
+			screen.getByRole("button", { name: /^Reset Preparation .*\?$/ }),
+		);
+		expect(analysis()).toHaveFocus();
+	});
+
+	it("typing after a Reset ends the Undo offer, so Undo never throws the new text away", async () => {
+		const { writes } = serve({
+			initial: {
+				...defaults(),
+				prepPrompt: "Mine",
+				own: { analysisPrompt: false, prepPrompt: true },
+			},
+		});
+		const user = show();
+		await screen.findByTestId("overview-prep");
+		await user.click(resetOf("overview-prep"));
+		await user.click(resetOf("overview-prep"));
+		await screen.findByRole("button", { name: /^Undo/ });
+		await user.type(prep(), " and more");
+		expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
+		expect(prep()).toHaveValue(`${DEFAULT_PREP_PROMPT} and more`);
+		await user.click(analysis());
+		await waitFor(() =>
+			expect(writes).toEqual([
+				{ prepPrompt: null },
+				{ prepPrompt: `${DEFAULT_PREP_PROMPT} and more` },
+			]),
+		);
+	});
+});
+
+describe("Analyze new PRs automatically (CAR-604)", () => {
+	const toggle = () =>
+		screen.findByRole("switch", { name: "Analyze new PRs automatically" });
+	const press = () => screen.queryByRole("button", { name: /^Analyze the/ });
+	const counting = () =>
+		screen.queryByRole("status", { name: "Counting the PRs that wait" });
+
+	it("off by default, saying what it costs; nothing is offered", async () => {
+		serve();
+		show();
+		expect(await toggle()).toHaveAttribute("aria-checked", "false");
+		expect(await toggle()).not.toHaveAttribute("aria-disabled");
+		const auto = screen.getByTestId("overview-auto");
+		expect(auto).toHaveTextContent(/your agent/i);
+		expect(auto).toHaveTextContent(/tokens/);
+		expect(press()).toBeNull();
+		expect(screen.queryByTestId("overview-backlog")).toBeNull();
+	});
+
+	it("on: saved, a spinner while what waits is counted, never 0; then the offer, which goes once pressed", async () => {
+		const { writes, home } = serve();
+		const user = show();
+		await user.click(await toggle());
+		await waitFor(() => expect(counting()).not.toBeNull());
+		expect(await toggle()).toHaveAttribute("aria-checked", "true");
+		expect(writes).toEqual([{ auto: true }]);
+		const row = screen.getByTestId("overview-backlog");
+		expect(row).toHaveAttribute("aria-busy", "true");
+		expect(row).not.toHaveTextContent(/None|0/);
+		home.counted = 3;
+		await waitFor(() => expect(press()).not.toBeNull(), { timeout: 5_000 });
+		expect(counting()).toBeNull();
+		expect(press()).toHaveTextContent("Analyze the 3 waiting");
+		press()?.focus();
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(press()).toBeNull());
+		expect(writes).toEqual([{ auto: true }, "backlog"]);
+		expect(screen.getByTestId("overview-backlog")).toHaveTextContent(
+			"None left from before",
+		);
+		// The button is gone: the keyboard stays in the section.
+		expect(await toggle()).toHaveFocus();
+	});
+
+	it("the press shows it is on its way, once; a failed one says why and stays", async () => {
+		const held = heldJson();
+		let answer = () => held.response;
+		const { writes } = serve({
+			initial: { ...defaults(), auto: true },
+			offered: offer(2),
+			press: () => answer(),
+		});
+		const user = show();
+		await waitFor(() => expect(press()).not.toBeNull());
+		await user.click(press() as HTMLElement);
+		expect(
+			await screen.findByRole("status", { name: "Queueing" }),
+		).toBeInTheDocument();
+		await user.click(press() as HTMLElement);
+		expect(writes).toEqual(["backlog"]);
+		held.release({ backlog: offer(2) });
+		await waitFor(() =>
+			expect(screen.queryByRole("status", { name: "Queueing" })).toBeNull(),
+		);
+		answer = async () =>
+			new Response(JSON.stringify({ error: "disk full" }), { status: 500 });
+		await user.click(press() as HTMLElement);
+		expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+		expect(press()).not.toBeNull();
+	});
+
+	it("what couldn't be read is an error, not an empty count", async () => {
+		serve({
+			initial: { ...defaults(), auto: true },
+			offered: offer(0, { error: "acme/api: Rate limited by GitHub" }),
+		});
+		show();
+		await toggle();
+		const row = screen.getByTestId("overview-backlog");
+		await waitFor(() =>
+			expect(row).toHaveTextContent("acme/api: Rate limited by GitHub"),
+		);
+		expect(row).not.toHaveTextContent(/None/);
+	});
+
+	it("a count that can't be asked for is an error too, never none", async () => {
+		serve({ initial: { ...defaults(), auto: true } });
+		const fake = globalThis.fetch;
+		vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+			url.endsWith("/backlog")
+				? Promise.resolve(
+						new Response(JSON.stringify({ error: "git: busy" }), {
+							status: 500,
+						}),
+					)
+				: fake(url, init),
+		);
+		show();
+		await toggle();
+		const row = screen.getByTestId("overview-backlog");
+		expect(row).not.toHaveTextContent(/None/);
+		await waitFor(() => expect(row).toHaveTextContent("git: busy"));
+		expect(row).not.toHaveTextContent(/None/);
+	});
+
+	it("off again: the offer goes", async () => {
+		const { writes } = serve({
+			initial: { ...defaults(), auto: true },
+			offered: offer(2),
+		});
+		const user = show();
+		await user.click(await toggle());
+		await waitFor(() =>
+			expect(screen.queryByTestId("overview-backlog")).toBeNull(),
+		);
+		expect(writes).toEqual([{ auto: false }]);
+		expect(await toggle()).toHaveAttribute("aria-checked", "false");
+	});
+
+	it("without an agent: off, can't be turned on, and says so", async () => {
+		const { writes } = serve({ initial: { ...defaults(), agent: false } });
+		const user = show();
+		expect(await toggle()).toHaveAttribute("aria-disabled", "true");
+		expect(await toggle()).toHaveAttribute("aria-checked", "false");
+		expect(screen.getByTestId("overview-auto-why")).toHaveTextContent(
+			/No agent is configured/,
+		);
+		await user.click(await toggle());
+		expect(writes).toEqual([]);
+	});
+
+	it("the agent removed while it is on: paused, saying why, and it can still be turned off", async () => {
+		const { writes } = serve({
+			initial: { ...defaults(), auto: true, agent: false },
+		});
+		const user = show();
+		expect(await toggle()).toHaveAttribute("aria-checked", "true");
+		expect(screen.getByTestId("overview-auto-why")).toHaveTextContent(
+			/Paused: no agent is configured/,
+		);
+		expect(screen.queryByTestId("overview-backlog")).toBeNull();
+		await user.click(await toggle());
+		await waitFor(() => expect(writes).toEqual([{ auto: false }]));
+		await waitFor(async () =>
+			expect(await toggle()).toHaveAttribute("aria-disabled", "true"),
+		);
+	});
+
+	it("a save that is out shows a spinner in the switch's place; one that fails says why and changes nothing", async () => {
+		let let_ = () => {};
+		const hold = new Promise<void>((r) => {
+			let_ = r;
+		});
+		serve({
+			hold,
+			refuse: () =>
+				new Response(JSON.stringify({ error: "No agent is configured" }), {
+					status: 400,
+				}),
+		});
+		const user = show();
+		await user.click(await toggle());
+		const saving = "Saving Analyze new PRs automatically";
+		expect(
+			await screen.findByRole("status", { name: saving }),
+		).toBeInTheDocument();
+		expect(await toggle()).toHaveAttribute("aria-busy", "true");
+		let_();
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Not saved: No agent is configured",
+		);
+		expect(await toggle()).toHaveAttribute("aria-checked", "false");
+		expect(screen.queryByRole("status", { name: saving })).toBeNull();
 	});
 });

@@ -198,6 +198,7 @@ import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import { type AutoAnalysis, AutoOffError } from "./triage/auto.js";
 import type { TriageQueue } from "./triage/queue.js";
 import {
 	type ReviewTriage,
@@ -253,8 +254,8 @@ export interface AppOptions {
 	progress?: (message: string) => void;
 	/** Home (`/api/home/*`); omit for a server without it (tests). */
 	home?: HomeService;
-	/** The queue Home's Analyze adds to; with `home`, its rows' triage slots too. */
-	triageQueue?: TriageQueue;
+	/** Its rows' triage slots, the queue Analyze adds to, and the setting that adds to it by itself. */
+	triage?: HomeTriage;
 	/** The MCP watcher's keep-alive period (tests; default JOIN.keepAliveMs). */
 	mcpKeepAliveMs?: number;
 	/**
@@ -571,12 +572,12 @@ function watchIdle(
 	});
 }
 
-/** Home's triage slots and the queue behind them, forgotten with Home (the test hook's reset). */
-function homeTriage(
+/** Home's triage slots, forgotten with Home as the queue behind them is (the test hook's reset). */
+export function triageSlots(
 	registry: SessionRegistry,
 	home: HomeService,
 	queue: TriageQueue,
-) {
+): TriageSlotReader {
 	const slots = new TriageSlotReader({
 		prs: () => home.slotPrs(),
 		started: {
@@ -590,7 +591,14 @@ function homeTriage(
 		queue.reset();
 		slots.reset();
 	});
-	return { slots, queue };
+	return slots;
+}
+
+/** What Home's rows, their Analyze and the automatic analysis share. */
+interface HomeTriage {
+	slots: TriageSlotReader;
+	queue: TriageQueue;
+	auto: AutoAnalysis;
 }
 
 export async function buildApp(
@@ -798,6 +806,7 @@ export async function buildApp(
 		}
 		if (error instanceof BadRequestError) return send(400, error.message);
 		if (error instanceof UpdateRefusedError) return send(409, error.message);
+		if (error instanceof AutoOffError) return send(409, error.message);
 		if (error instanceof ChannelSaveError) return send(500, error.message);
 		// A save from Global settings over a config.json that doesn't read
 		// (the one-tap questions): as the channel switch refuses it.
@@ -2404,12 +2413,22 @@ export async function buildApp(
 			return resetQuestions(list);
 		},
 	);
-	// The triage Overview's prompts (CAR-604): this machine's, every repo's.
+	// The triage Overview's settings (CAR-604): this machine's, every repo's.
+	const auto = options.triage?.auto;
 	app.get("/api/overview-settings", () => readOverviewSettings());
 	app.put("/api/overview-settings", async (request) => {
-		const saved = await saveOverviewSettings(request.body);
+		const saved = await saveOverviewSettings(request.body, auto);
 		if ("error" in saved) throw new BadRequestError(saved.error);
 		return saved;
+	});
+	// "Analyze the N waiting": the PRs the automatic setting skipped. Settings
+	// asks for them alone: the reviews' pages read the prompts, and never wait
+	// for this.
+	const backlog = async () => ({ backlog: (await auto?.backlog()) ?? null });
+	app.get("/api/overview-settings/backlog", backlog);
+	app.post("/api/overview-settings/backlog", async () => {
+		await auto?.analyzeBacklog();
+		return backlog();
 	});
 	// The latest skill list from any agent: the Settings picker's.
 	app.get("/api/skills/latest", async () => ({
@@ -2468,9 +2487,7 @@ export async function buildApp(
 			app,
 			options.home,
 			new HomeSearch(options.home),
-			options.triageQueue
-				? { triage: homeTriage(registry, options.home, options.triageQueue) }
-				: {},
+			options.triage ? { triage: options.triage } : {},
 		);
 		await registerAttentionRoutes(app, options.home);
 	}
@@ -2480,6 +2497,7 @@ export async function buildApp(
 			registry,
 			door,
 			home: options.home,
+			auto: options.triage?.auto,
 			limits,
 		});
 	}

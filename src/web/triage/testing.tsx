@@ -113,6 +113,7 @@ export const review: ReviewView = {
 export const NEW = triageView();
 export const settings: OverviewSettings = {
 	auto: false,
+	agent: true,
 	analysisPrompt: DEFAULT_ANALYSIS_PROMPT,
 	prepPrompt: DEFAULT_PREP_PROMPT,
 	own: { analysisPrompt: false, prepPrompt: false },

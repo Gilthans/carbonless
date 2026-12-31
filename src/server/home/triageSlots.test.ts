@@ -459,4 +459,41 @@ describe("Home's triage slots (CAR-604)", () => {
 		});
 		expect(all["acme/api#2"]?.state).toBe("done");
 	});
+
+	it("touched: any request or analysis for the head named, whatever came of it; another head's isn't", async () => {
+		prs = [1, 2, 3, 4, 5].map((n) => pr(n));
+		await write(await open(1), set());
+		const failed = await ask(await open(2));
+		await answer(failed, { stop: "error", error: "Out of credit" });
+		await ask(await open(3), PUSHED);
+		await open(4);
+		expect(await slots.touched(prs)).toEqual(
+			new Set(["acme/api#1", "acme/api#2"]),
+		);
+		expect(
+			await slots.touched([pr(1, { head: PUSHED }), pr(3, { head: PUSHED })]),
+		).toEqual(new Set(["acme/api#3"]));
+	});
+
+	it("touched: what can't be read, or Home doesn't know, counts as touched", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		prs = [pr(1), pr(2)];
+		await write(await open(1), set({}, PUSHED));
+		expect(await slots.touched([pr(9), pr(2)])).toEqual(
+			new Set(["acme/api#9"]),
+		);
+		const read = vi
+			.spyOn(RefStore.prototype, "eventsOfTips")
+			.mockImplementation(async (tips) => {
+				return new Map([...tips].map((t) => [t, new Error("bad object")]));
+			});
+		slots.reset();
+		expect(await slots.touched(prs)).toEqual(new Set(["acme/api#1"]));
+		read.mockRestore();
+		slots = reader();
+		vi.spyOn(started, "refs").mockRejectedValue(new Error("git: busy"));
+		expect(await slots.touched(prs)).toEqual(
+			new Set(["acme/api#1", "acme/api#2"]),
+		);
+	});
 });

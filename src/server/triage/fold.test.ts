@@ -931,6 +931,20 @@ describe("for the writers", () => {
 		expect(foldTriage(again).asked?.id).toBe(id(4));
 	});
 
+	it("heads: each with a request, whoever's and whatever came of it, or an analysis", () => {
+		expect(
+			foldTriage([edit(1, null, SUMMARY, { removed: true })]).heads,
+		).toEqual(new Set());
+		const asked = at(1, "triage-requested", {
+			head: HEAD1,
+			thread: itemId(1),
+			message: itemId(2),
+		});
+		expect(foldTriage([asked, set(3, HEAD2)]).heads).toEqual(
+			new Set([HEAD1, HEAD2]),
+		);
+	});
+
 	it("analyses: each by its id, as stored", () => {
 		const f = foldTriage([set(1, HEAD1), set(2, HEAD2, blast(1))]);
 		expect([...f.analyses.keys()]).toEqual([id(1), id(2)]);

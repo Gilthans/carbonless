@@ -33,7 +33,10 @@ export const openToAnalyze =
 		home: Pick<HomeService, "toAnalyze" | "sawHead">,
 		registry: Pick<SessionRegistry, "open">,
 	) =>
-	async (pr: QueuedPr): Promise<QueuedReview> => {
+	async (
+		pr: QueuedPr,
+		mayAsk?: (head: string) => Promise<boolean>,
+	): Promise<QueuedReview> => {
 		const { owner, repo, number } = await home.toAnalyze(
 			pr.owner,
 			pr.repo,
@@ -42,8 +45,10 @@ export const openToAnalyze =
 		const { session } = await registry.open({
 			pr: `${owner}/${repo}#${number}`,
 		});
-		return reviewToAnalyze(session, (head) =>
-			home.sawHead(owner, repo, number, head),
+		return reviewToAnalyze(
+			session,
+			(head) => home.sawHead(owner, repo, number, head),
+			mayAsk,
 		);
 	};
 
@@ -52,10 +57,12 @@ export function reviewToAnalyze(
 	session: Session,
 	/** Told the PR's head, as GitHub has it now. */
 	sawHead: (head: string) => void = () => {},
+	/** Whether the setting may ask for this head (auto.ts): asked right before anything is. */
+	mayAsk: (head: string) => Promise<boolean> = async () => true,
 ): AnalyzedReview {
 	const { agent, triage } = session;
 	if (!agent || !triage) throw new Error("This review has no triage");
-	return new Run(session, agent, triage, sawHead);
+	return new Run(session, agent, triage, sawHead, mayAsk);
 }
 
 class Run implements AnalyzedReview {
@@ -75,6 +82,7 @@ class Run implements AnalyzedReview {
 		private readonly agent: AgentHost,
 		private readonly triage: ReviewTriage,
 		private readonly sawHead: (head: string) => void,
+		private readonly mayAsk: (head: string) => Promise<boolean>,
 	) {}
 
 	async ask(by: AddOptions["by"], signal: AbortSignal): Promise<Answerer> {
@@ -85,8 +93,11 @@ class Run implements AnalyzedReview {
 				ended.state === "MERGED" ? "The PR is merged" : "The PR is closed",
 			);
 		}
-		const { head, analyzed, waits } = await this.triage.standing();
+		const { head, analyzed, waits, touched } = await this.triage.standing();
 		if (analyzed) return "done";
+		// One automatic try per head, and none where a person asked for it, also
+		// where their question still waits (auto.ts).
+		if (by === "auto" && (touched || !(await this.mayAsk(head)))) return "done";
 		this.#since = Date.now();
 		this.#progress = await this.session.progressTip();
 		if (waits) {

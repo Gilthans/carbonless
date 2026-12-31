@@ -2399,6 +2399,16 @@ first of each id is kept.
   A run that ends its agent with the question unanswered ends the question
   too (an `agent-message` with `stop: "error"` and why), so no later agent
   analyzes the PR for it.
+- **The automatic analysis** (`src/server/triage/auto.ts`, off by default)
+  adds to that queue. What it must remember isn't review data and is in no
+  ref: `$XDG_STATE_HOME/carbonless/triage-auto.json`, `{ since, viewer, repos,
+  skipped, tried }`: Home's repos whose backlog is noted, the heads that waited
+  when the setting went on, and the heads it tried, each written before its
+  run opens anything. It is changed only under a lock
+  (`triage-auto/claim.json` beside it), pruned as PRs stop waiting and are
+  over, and removed when the setting goes off. One that doesn't read is a
+  fresh start, never an empty note. Its request is a `triage-requested` by
+  `auto`.
 
 **The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
 `triage`, `set_triage` and `prepare_guide`. None marks a line or reaches

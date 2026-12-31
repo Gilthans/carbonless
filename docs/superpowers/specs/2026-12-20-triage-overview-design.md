@@ -518,7 +518,9 @@ A new **Overview** section in global settings, beside One-tap questions:
 
 - **Analyze new PRs automatically:** a toggle, off by default. The line
   under it says it uses the reviewer's agent and tokens for every new PR
-  waiting on them.
+  waiting on them. Without an agent it is off, and says so. On, the row under
+  it counts what waits (a spinner, never 0), then offers **Analyze the N
+  waiting**, which goes once pressed.
 - **Triage prompt:** a text box, with **Reset to default** (it asks
   "Reset?" first, then offers Undo for a few seconds, as One-tap questions
   does). The default
@@ -736,7 +738,7 @@ Step 2 adds the analysis events, and step 3 adds the post.
 | Whether a run is waiting, running, failed or finished without an analysis | Never stored: read from the two above (Fold, "Run state") |
 | Snooze | Home's inbox ref (`pr-snoozed`), as a Home row's snooze. No triage event |
 | The setting and the two prompts | `config.json`, `overview`: `auto`, `autoSince`, `analysisPrompt`, `prepPrompt` |
-| The PRs and heads the automatic setting skips | A local note, `$XDG_STATE_HOME/carbonless/triage-auto.json` ("The automatic queue") |
+| The PRs and heads the automatic setting skips, and those it tried | A local note, `$XDG_STATE_HOME/carbonless/triage-auto.json` ("The automatic queue") |
 | The automatic queue | Memory only, rebuilt from the poll and the ref after a restart |
 | Typing not yet saved in an ask or a text | The page's draft, as other comment boxes keep one |
 
@@ -1054,25 +1056,46 @@ tools and the page's routes call it.
 
 This is decision 2's setting.
 
-- **What it skips.** When the setting turns on, crb writes `autoSince` and
-  the note `triage-auto.json`: `{since, skipped: ["<pr key>@<head>"]}`,
-  the PRs waiting on the reviewer then. That is the backlog "Analyze the N
-  waiting" offers (call 16). The note's entries are pruned when their PR
-  stops waiting.
+- **The note.** `$XDG_STATE_HOME/carbonless/triage-auto.json`: `{since,
+  viewer, repos, skipped, tried}`, the last two `<pr key>@<head>`. Every
+  change reads it again under a lock, so servers that share the state dir
+  don't undo each other's.
+- **What it skips.** When the setting turns on, crb writes a new note, then
+  `auto` and `autoSince`, and reads Home. The PRs waiting on the reviewer then
+  (snoozed ones too) are the backlog, `skipped`, which "Analyze the N waiting"
+  offers (call 16). It is noted per repo, at the repo's first whole read
+  (`repos`): nothing of a repo is queued before. So a repo GitHub couldn't
+  tell of then, or one added to Home later, brings its own backlog. An entry
+  goes when its PR stops waiting.
 - **What it queues.** Every poll queues a PR when all of these hold:
-  - it waits on the reviewer;
+  - it waits on the reviewer, and isn't snoozed;
   - the reviewer isn't its author;
-  - its `<pr key>@<head>` is not skipped;
-  - its review's `triage` holds no `triage-requested` by `auto` for that
-    head.
-- **One automatic try per head.** A run writes its `triage-requested`
-  (`auto`) when it sends the question, so a restart never asks twice. A
-  failed run is not retried. Home shows the error, and Analyze retries by
-  hand.
+  - its `<pr key>@<head>` is neither `skipped` nor `tried`;
+  - its review's `triage` holds no `triage-requested`, by the setting or a
+    person, and no analysis for that head. A triage that can't be read counts
+    as one that does.
+- **One automatic try per head.** As its turn comes, a run checks that the
+  setting is on and the PR still waits, then writes the head to `tried`, and
+  only then opens anything; the head GitHub has by then, if another, is written
+  before the question is sent. So an open that failed, a crash, a restart or
+  another server never leads to a second try. Home shows the error, and Analyze
+  retries by hand. An entry goes once its PR is over. The backlog's heads move
+  to `tried` when the reviewer has them analyzed.
+- **A note that is gone, doesn't read, or is of another turning on or GitHub
+  login** is a fresh start: what waits then is the backlog. The log says when
+  one didn't read.
+- **A read that failed, or is partial,** says nothing of what it doesn't hold:
+  nothing is pruned or taken to have stopped waiting. The settings show why.
+- **Turned off,** the note and the setting's queued PRs go; what a person
+  queued stays, and the run under way ends by itself. One that hasn't asked
+  yet doesn't.
+- **Without an agent** it can't be turned on. An agent removed while it is on
+  pauses it: nothing is read or queued.
+- **In the queue** the setting's PRs are behind every one a person asked for.
 - **A PR with no review yet:** the run starts one (its `meta` and lookup,
-  never a patch set) before it writes.
+  never a patch set) before it asks.
 - **After a restart,** the queue is rebuilt from the next poll by the same
-  rules.
+  rules. That poll comes 5 minutes after the start, not at once.
 
 ### Home's read
 

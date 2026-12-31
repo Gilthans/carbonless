@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { killHelpers } from "./agent/acp.js";
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
-import { buildApp } from "./app.js";
+import { buildApp, triageSlots } from "./app.js";
 import {
 	readConfig,
 	saveUpdateAutoInstall,
@@ -29,6 +29,7 @@ import { startupStep } from "./startup.js";
 import { startOwnLog } from "./telemetry/ownLog.js";
 import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
 import { tracer } from "./trace.js";
+import { AutoAnalysis, autoPollOn, openWith } from "./triage/auto.js";
 import { TriageQueue } from "./triage/queue.js";
 import { openToAnalyze } from "./triage/queueReview.js";
 import { serveChecksOff, updaterFor } from "./update/updater.js";
@@ -207,61 +208,59 @@ export async function startServer(opts: {
 	}
 	let url = "";
 	let actualPort = port;
-	const { registry, home, triageQueue, updater } = startupStep(
-		"services",
-		() => {
-			// One gh login for the server: every open and Home read it from here.
-			// Its last login kept across restarts: Home's first load after one
-			// doesn't wait for it (CAR-462).
-			const viewers = new ViewerCache({ file: viewerFile() });
-			const registry = new SessionRegistry({ viewers });
-			// Home reads GitHub only when its page asks (no timer to stop).
-			const home = new HomeService({
-				config: configAccess(readConfig, updateConfig),
-				viewers,
-				// Kept across restarts: Home's first load after one doesn't wait.
-				teams: new ViewerTeams({ file: teamsFile() }),
-			});
-			// Beside the clones, as the agents' claims are: servers that share the
-			// one share the other.
-			const triageQueue = new TriageQueue({
-				dir: join(cacheDir(), "triage-queue"),
-				self: () => ({ pid: process.pid, port: actualPort }),
-				open: openToAnalyze(home, registry),
-			});
-			registry.triageQueue = triageQueue;
-			return {
-				registry,
-				triageQueue,
-				home,
-				updater: updaterFor({
-					build: BUILD,
-					off: serveChecksOff({
-						canRestart: opts.exit !== undefined,
-						configCheck: config.updates.check,
-					}),
-					...(config.updates.channel
-						? { channel: config.updates.channel }
-						: {}),
-					// Global settings' switch: the same setting as a hand edit.
-					saveChannel: saveUpdateChannel,
-					// Auto-install (CAR-423): off unless config.json says so; it
-					// waits for an agent's turn as for a request.
-					...(config.updates.autoInstall ? { autoInstall: true } : {}),
-					saveAutoInstall: saveUpdateAutoInstall,
-					busyElsewhere: () =>
-						registry.list().some(({ session }) => session.agent?.join.inTurn()),
-					exit: (code) => opts.exit?.(code),
-					port: () => actualPort,
+	const { registry, home, triage, updater } = startupStep("services", () => {
+		// One gh login for the server: every open and Home read it from here.
+		// Its last login kept across restarts: Home's first load after one
+		// doesn't wait for it (CAR-462).
+		const viewers = new ViewerCache({ file: viewerFile() });
+		const registry = new SessionRegistry({ viewers });
+		// Home reads GitHub only when its page asks (no timer to stop).
+		const home = new HomeService({
+			config: configAccess(readConfig, updateConfig),
+			viewers,
+			// Kept across restarts: Home's first load after one doesn't wait.
+			teams: new ViewerTeams({ file: teamsFile() }),
+		});
+		// Beside the clones, as the agents' claims are: servers that share the
+		// one share the other.
+		const self = () => ({ pid: process.pid, port: actualPort });
+		const queue = new TriageQueue({
+			dir: join(cacheDir(), "triage-queue"),
+			self,
+			open: (pr, by) => openWith(auto, openToAnalyze(home, registry))(pr, by),
+		});
+		registry.triageQueue = queue;
+		const slots = triageSlots(registry, home, queue);
+		const auto = new AutoAnalysis({ home, slots, queue, self });
+		return {
+			registry,
+			triage: { slots, queue, auto },
+			home,
+			updater: updaterFor({
+				build: BUILD,
+				off: serveChecksOff({
+					canRestart: opts.exit !== undefined,
+					configCheck: config.updates.check,
 				}),
-			};
-		},
-	);
+				...(config.updates.channel ? { channel: config.updates.channel } : {}),
+				// Global settings' switch: the same setting as a hand edit.
+				saveChannel: saveUpdateChannel,
+				// Auto-install (CAR-423): off unless config.json says so; it
+				// waits for an agent's turn as for a request.
+				...(config.updates.autoInstall ? { autoInstall: true } : {}),
+				saveAutoInstall: saveUpdateAutoInstall,
+				busyElsewhere: () =>
+					registry.list().some(({ session }) => session.agent?.join.inTurn()),
+				exit: (code) => opts.exit?.(code),
+				port: () => actualPort,
+			}),
+		};
+	});
 	const app = await startupStep("app", () =>
 		buildApp(registry, {
 			updater,
 			home,
-			triageQueue,
+			triage,
 			accessKey: key,
 			loopback,
 			...(publicUrl ? { publicUrl } : {}),
@@ -321,6 +320,7 @@ export async function startServer(opts: {
 			log,
 			testHooks,
 			registry,
+			auto: triage.auto,
 			mailboxOn: (on) => {
 				mailboxOn = on;
 			},
@@ -380,7 +380,10 @@ export async function startServer(opts: {
 				updater.stop();
 				const steps = serverShutdownSteps({
 					stopBackground: async () => {
-						await triageQueue.close();
+						// Not waited for: a poll may be on a slow read of Home, and
+						// does nothing more once that is over.
+						void triage.auto.stop();
+						await triage.queue.close();
 						await background;
 						for (const stop of stops.splice(0).reverse()) {
 							try {
@@ -438,12 +441,13 @@ export function selfMcp(
 
 /**
  * crb serve's background starts (CAR-433): the mailbox, cache upkeep,
- * maintenance, the artifact sync.
+ * maintenance, the artifact sync, the automatic analysis.
  */
 function defaultBackground(o: {
 	log: (message: string) => void;
 	testHooks: string | null;
 	registry: SessionRegistry;
+	auto: AutoAnalysis;
 	mailboxOn: (on: boolean) => void;
 }): BackgroundStart[] {
 	return [
@@ -505,6 +509,16 @@ function defaultBackground(o: {
 					});
 					return () => sync.stop();
 				};
+			},
+		},
+		{
+			// The automatic analysis's poll (CAR-604): it reads only config.json
+			// while the setting is off.
+			name: "automatic analysis",
+			load: async () => () => {
+				// close() stops it, with what a page's switch started.
+				if (autoPollOn(o.testHooks)) o.auto.start();
+				return null;
 			},
 		},
 	];

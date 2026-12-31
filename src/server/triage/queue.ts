@@ -62,8 +62,8 @@ export interface TriageQueueDeps {
 	/** The machine-wide claim's directory. */
 	dir: string;
 	self: () => Holder;
-	/** Opens a PR's review, or rejects with why it can't be analyzed. */
-	open: (pr: QueuedPr) => Promise<QueuedReview>;
+	/** Opens a PR's review, or rejects with why it can't be analyzed; null: there is nothing to do for it any more. */
+	open: (pr: QueuedPr, by: AddOptions["by"]) => Promise<QueuedReview | null>;
 	/** How often a run looks, and a server that waits for the claim tries. */
 	pollMs?: number;
 	/** How often the claim is touched. */
@@ -124,18 +124,29 @@ export class TriageQueue {
 	}
 
 	/**
-	 * Adds a PR; one that waits or runs already stays as it is. One whose run
-	 * is over, its agent only being let go, is queued behind that.
+	 * Adds a PR; one that waits or runs already stays as it is, but one the
+	 * setting queued is a person's once they ask. One whose run is over, its
+	 * agent only being let go, is queued behind that. The setting's wait
+	 * behind every person's.
 	 */
 	add(pr: QueuedPr, options: AddOptions): void {
 		const key = queueKey(pr);
 		if (this.#closed || this.#running(key)) return;
-		if (this.#jobs.some((j) => j.key === key)) return;
+		const waits = this.#jobs.find((j) => j.key === key);
+		if (waits && (waits.by === "human" || options.by === "auto")) return;
+		this.#jobs = this.#jobs.filter((j) => j !== waits);
 		this.#failures.delete(key);
 		const job = { key, pr, ...options };
+		const autos = this.#jobs.findIndex((j) => j.by === "auto");
 		if (options.front) this.#jobs.unshift(job);
-		else this.#jobs.push(job);
+		else if (options.by === "auto" || autos < 0) this.#jobs.push(job);
+		else this.#jobs.splice(autos, 0, job);
 		this.#start();
+	}
+
+	/** Drops the setting's PRs that wait, but those `keep` names; a person's stay, and so does the run under way. */
+	dropAuto(keep: (key: string) => boolean = () => false): void {
+		this.#jobs = this.#jobs.filter((j) => j.by !== "auto" || keep(j.key));
 	}
 
 	/** What there is to say of a PR beside what its refs do; null: nothing. */
@@ -245,7 +256,8 @@ export class TriageQueue {
 		let asked = false;
 		let answered = false;
 		try {
-			review = await until(open(job.pr), signal);
+			review = await until(open(job.pr, job.by), signal);
+			if (!review) return;
 			const who = await until(review.ask(job.by, signal), signal);
 			asked = true;
 			answered = who === "started" || who === "there";

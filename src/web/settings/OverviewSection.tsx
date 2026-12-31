@@ -1,6 +1,6 @@
 import { AlertIcon, FileIcon } from "@primer/octicons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
 	DEFAULT_OVERVIEW_PROMPTS,
 	OVERVIEW_PROMPT_MAX,
@@ -12,9 +12,11 @@ import { FiligreeLabel } from "../brand/Filigree";
 import { SkeletonBar, Spinner } from "../Spinner";
 import {
 	OVERVIEW_SETTINGS_KEY,
+	type OverviewChange,
 	overviewSettingsQuery,
 	saveOverviewSettings,
 } from "../triage/overviewSettingsApi";
+import { AutoAnalysis } from "./AutoAnalysis";
 import {
 	TEXT_BUTTON,
 	UndoButton,
@@ -25,12 +27,13 @@ import { SECTION_HEADER } from "./parts";
 import { SkillTextarea } from "./SkillTextarea";
 
 /**
- * Global settings' "Overview" (CAR-604): the two prompts the triage
- * Overview sends the reviewer's agent, Triage and Preparation. A prompt
- * saves when its box loses focus. Reset to default asks first ("Reset?"),
- * then offers Undo for a few seconds (as One-tap questions does), and is
- * off while the prompt is the default. Text typed while a save is out
- * stays in the box. A failed save keeps the reviewer's text on screen with Retry.
+ * Global settings' "Overview" (CAR-604): the automatic analysis
+ * (AutoAnalysis.tsx), and the two prompts the triage Overview sends the
+ * reviewer's agent, Triage and Preparation. A prompt saves when its box
+ * loses focus. Reset to default asks first ("Reset?"), then offers Undo for
+ * a few seconds (as One-tap questions does), or until they type, and is off
+ * while the prompt is the default. Text typed while a save is out stays in
+ * the box. A failed save keeps the reviewer's text on screen with Retry.
  * `/` at a prompt's start picks one of the agent's skills.
  */
 
@@ -54,11 +57,9 @@ const PROMPTS: Array<{
 export function OverviewSection() {
 	const read = useQuery(overviewSettingsQuery);
 	const client = useQueryClient();
-	// One write after the last, across both prompts: the last one wins.
+	// One write after the last, across the section: the last one wins.
 	const chain = useRef<Promise<unknown>>(Promise.resolve());
-	const write = (
-		change: Partial<Record<OverviewPrompt, string | null>>,
-	): Promise<OverviewSettings> => {
+	const write = (change: OverviewChange): Promise<OverviewSettings> => {
 		const run = chain.current.then(() => saveOverviewSettings(change));
 		chain.current = run.catch(() => {});
 		return run.then((answer) => {
@@ -80,6 +81,7 @@ export function OverviewSection() {
 			</h2>
 			{data ? (
 				<div className="space-y-4 text-sm">
+					<AutoAnalysis settings={data} write={write} />
 					{PROMPTS.map((p) => (
 						<PromptBox key={p.promptKey} {...p} settings={data} write={write} />
 					))}
@@ -117,9 +119,7 @@ function PromptBox(props: {
 	name: string;
 	testId: string;
 	settings: OverviewSettings;
-	write: (
-		change: Partial<Record<OverviewPrompt, string | null>>,
-	) => Promise<OverviewSettings>;
+	write: (change: OverviewChange) => Promise<OverviewSettings>;
 }) {
 	const key = props.promptKey;
 	const saved = props.settings[key];
@@ -142,7 +142,32 @@ function PromptBox(props: {
 	const seq = useRef(0);
 	const text = draft ?? saved;
 	useConfirmWindow(confirming, () => setConfirming(false));
-	useUndoWindow(undo, () => setUndo(null));
+	const root = useRef<HTMLElement>(null);
+	/** Where the keyboard's focus goes as the buttons swap places: only when it was here, or fell to the body. */
+	const focusNext = useRef<"undo" | "reset" | null>(null);
+	const planFocus = (to: "undo" | "reset") => {
+		const a = document.activeElement;
+		if (!a || a === document.body || root.current?.contains(a)) {
+			focusNext.current = to;
+		}
+	};
+	useUndoWindow(undo, () => {
+		if (document.activeElement?.matches(`[data-testid=${props.testId}-undo]`)) {
+			planFocus("reset");
+		}
+		setUndo(null);
+	});
+	useLayoutEffect(() => {
+		const to = focusNext.current;
+		if (!to) return;
+		focusNext.current = null;
+		const button = root.current?.querySelector<HTMLButtonElement>(
+			`[data-testid=${props.testId}-${to}]`,
+		);
+		// Reset is off at the default: the prompt's name takes it.
+		if (button && !button.disabled) button.focus();
+		else root.current?.querySelector<HTMLElement>("h3")?.focus();
+	});
 
 	/**
 	 * Sends `value` (`null`: the default) for the box that showed `shown`.
@@ -187,6 +212,7 @@ function PromptBox(props: {
 	};
 	const doReset = () => {
 		const before = draft ?? saved;
+		planFocus("undo");
 		setConfirming(false);
 		setNote(null);
 		setUndo({ before });
@@ -196,6 +222,7 @@ function PromptBox(props: {
 	const doUndo = () => {
 		if (!undo) return;
 		const { before } = undo;
+		planFocus("reset");
 		setUndo(null);
 		setDraft(before);
 		send(before.trim() || null, before, before);
@@ -205,12 +232,17 @@ function PromptBox(props: {
 	const id = `${props.testId}-name`;
 	return (
 		<section
+			ref={root}
 			data-testid={props.testId}
 			aria-labelledby={id}
 			aria-busy={saving > 0 || undefined}
 		>
 			<div className="flex min-h-10 flex-wrap items-center gap-2">
-				<h3 id={id} className="font-semibold text-ink">
+				<h3
+					id={id}
+					tabIndex={-1}
+					className="font-semibold text-ink focus-visible:outline-2 focus-visible:outline-accent"
+				>
 					{props.name}
 				</h3>
 				{/* A kept slot: the spinner moves nothing. */}
@@ -284,6 +316,8 @@ function PromptBox(props: {
 				onChange={(t) => {
 					setDraft(t);
 					setNote(null);
+					// It would throw what they type away.
+					setUndo(null);
 				}}
 				label={props.name}
 				testId={`${props.testId}-box`}

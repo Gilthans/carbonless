@@ -367,12 +367,28 @@ export const DEFAULT_OVERVIEW_PROMPTS: Record<OverviewPrompt, string> = {
 };
 
 /**
+ * The PRs that waited on the reviewer when `auto` went on: never analyzed by
+ * themselves, offered. GET /api/overview-settings/backlog, `{ backlog }`: null
+ * while `auto` does nothing. POST analyzes them, and answers the same.
+ */
+export interface AutoBacklog {
+	waiting: number;
+	/** Home isn't read whole yet since: there may be more. */
+	counting: boolean;
+	/** Why the last look at Home couldn't read all of it; it is tried again. */
+	error: string | null;
+}
+
+/**
  * What Settings' Overview section gets (config.json `overview` over the
  * defaults). `own`: the reviewer set that prompt (else it follows later
  * defaults).
  */
 export interface OverviewSettings {
+	/** Analyze new PRs automatically. */
 	auto: boolean;
+	/** An agent is configured: without one `auto` does nothing. */
+	agent: boolean;
 	analysisPrompt: string;
 	prepPrompt: string;
 	own: { analysisPrompt: boolean; prepPrompt: boolean };

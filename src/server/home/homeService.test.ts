@@ -25,6 +25,7 @@ import {
 	KEEP_MS,
 	staleDetailsMs,
 } from "./homeService.js";
+import { InboxStore } from "./inbox.js";
 import { DETAILS_MAX_AGE_MS } from "./prFacts.js";
 
 // Each fake gh call is a node process: give a loaded machine time.
@@ -1408,6 +1409,199 @@ describe("HomeService, fix round 1", () => {
 			expect(repoOf(view, "acme/api")?.failures).toBe(0);
 			expect(ids(view, "mine")).toEqual([1]);
 		}
+	});
+
+	describe("waiting (CAR-604)", () => {
+		const HEAD = "a".repeat(40);
+		/** Octo's turn on #2 and #5; #1 is theirs, #3 is a team's, #4 bob's. */
+		const waitingPrs = () => [
+			homePr({ repo: "acme/api", number: 1, author: "Octo" }),
+			homePr({
+				repo: "acme/api",
+				number: 2,
+				author: "alice",
+				requested: ["Octo"],
+				head: HEAD,
+			}),
+			homePr({
+				repo: "acme/api",
+				number: 3,
+				author: "alice",
+				requested: ["acme/core"],
+			}),
+			homePr({
+				repo: "acme/api",
+				number: 4,
+				author: "alice",
+				requested: ["bob"],
+			}),
+			homePr({
+				repo: "acme/api",
+				number: 5,
+				author: "bob",
+				requested: ["octo"],
+			}),
+		];
+		const PR2 = { owner: "acme", repo: "api", number: 2 };
+		const read = async (home: HomeService) => {
+			const { viewer, repos } = await home.waiting();
+			return {
+				viewer,
+				repos: repos.map((r) => ({
+					...r,
+					prs: r.prs
+						.map((p) => `${p.number}${p.hidden ? " hidden" : ""}`)
+						.sort(),
+					open: r.open.sort(),
+				})),
+			};
+		};
+
+		it("the PRs of others that wait on the reviewer, theirs, a team's and others' aside; a snoozed one says so", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: waitingPrs() } } });
+			const { home, clock } = service();
+			expect(await read(home)).toEqual({
+				viewer: "Octo",
+				repos: [
+					{
+						repo: "acme/api",
+						failed: null,
+						missing: [],
+						prs: ["2", "5"],
+						open: [1, 2, 3, 4, 5],
+					},
+				],
+			});
+			expect(await home.waitsNow(PR2)).toEqual({
+				...PR2,
+				head: HEAD,
+				hidden: false,
+			});
+			expect(await home.waitsNow({ ...PR2, number: 4 })).toBeNull();
+			expect(await home.waitsNow({ ...PR2, repo: "web" })).toBeNull();
+			await home.annotate("acme", "api", 2, {
+				op: "snooze",
+				until: iso(clock.now + H),
+				wakeOnActivity: false,
+			});
+			expect((await read(home)).repos[0]?.prs).toEqual(["2 hidden", "5"]);
+			expect(await home.waitsNow(PR2)).toBeNull();
+		});
+
+		it("shares Home's cache: no read within its period, and a due one is waited for", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: waitingPrs() } } });
+			const { home, clock } = service();
+			await load(home);
+			await home.waiting();
+			expect(listReads(fx.ghLog())).toHaveLength(1);
+			fx.scenario({
+				repos: { "acme/api": { prs: waitingPrs().slice(0, 2) } },
+				homeDelayMs: 50,
+			});
+			clock.now += 5 * 60_000;
+			fx.scenario({
+				repos: {
+					"acme/api": {
+						prs: [
+							...waitingPrs(),
+							homePr({
+								repo: "acme/api",
+								number: 6,
+								author: "bob",
+								requested: ["Octo"],
+								updatedAt: iso(clock.now),
+							}),
+						],
+					},
+				},
+			});
+			expect((await read(home)).repos[0]?.prs).toEqual(["2", "5", "6"]);
+			expect(listReads(fx.ghLog())).toHaveLength(2);
+		});
+
+		it("reads a repo it is told to anew at once, but one that keeps failing as its backoff has it", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: waitingPrs() } } });
+			const { home, clock } = service({ repos: ["acme/api", "acme/apii"] });
+			await load(home);
+			const reads = () => listReads(fx?.ghLog() ?? "");
+			expect(reads().sort()).toEqual(["api", "apii"]);
+			await home.waiting((repo) => repo === "acme/api");
+			expect(reads().sort()).toEqual(["api", "api", "apii"]);
+			clock.now += FRESH_MS;
+			await home.waiting(() => true);
+			expect(reads().sort()).toEqual(["api", "api", "api", "apii"]);
+		});
+
+		it("a failed read is none, whatever Home still shows; a PR GitHub didn't tell of is named", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: waitingPrs() } } });
+			const { home, clock } = service();
+			await home.waiting();
+			fx.scenario({ rateLimited: true });
+			clock.now += 5 * 60_000;
+			expect(await read(home)).toMatchObject({
+				repos: [{ failed: "Rate limited by GitHub", prs: [], open: [] }],
+			});
+			expect(row(await load(home), 2)).toBeDefined();
+			expect(await home.waitsNow(PR2)).toBeNull();
+
+			const moved = waitingPrs().map((p) => ({
+				...p,
+				updatedAt: iso(clock.now),
+			}));
+			fx.scenario({
+				rateLimited: false,
+				repos: { "acme/api": { prs: moved } },
+				homeDetailsNull: { "acme/api": [2] },
+			});
+			clock.now += 10 * 60_000;
+			expect(await read(home)).toMatchObject({
+				repos: [
+					{ failed: null, missing: [2], prs: ["5"], open: [1, 2, 3, 4, 5] },
+				],
+			});
+			// Old facts of it are no word of its head now.
+			expect(await home.waitsNow(PR2)).toBeNull();
+		});
+
+		it("teams that can't be read take nothing away: a team's request is never the reviewer's turn", async () => {
+			fx = createHomeFixture({
+				repos: { "acme/api": { prs: waitingPrs() } },
+				viewerTeams: null,
+			});
+			const { home } = service();
+			expect(await read(home)).toMatchObject({
+				repos: [{ failed: null, missing: [], prs: ["2", "5"] }],
+			});
+		});
+
+		it("snoozes that can't be read: the repo is as good as unread", async () => {
+			fx = createHomeFixture({ repos: { "acme/api": { prs: waitingPrs() } } });
+			const { home } = service();
+			await home.waiting();
+			vi.spyOn(InboxStore.prototype, "read").mockRejectedValue(
+				new Error("bad object"),
+			);
+			try {
+				expect(await read(home)).toMatchObject({
+					repos: [{ failed: expect.stringMatching(/snoozes/), prs: [] }],
+				});
+				expect(await home.waitsNow(PR2)).toBeNull();
+			} finally {
+				vi.restoreAllMocks();
+			}
+		});
+
+		it("no login: nothing waits on anybody known", async () => {
+			fx = createHomeFixture({
+				repos: { "acme/api": { prs: waitingPrs() } },
+				loggedOut: true,
+			});
+			const { home } = service();
+			expect(await read(home)).toMatchObject({
+				viewer: "",
+				repos: [{ failed: expect.any(String), prs: [] }],
+			});
+		});
 	});
 
 	it("GET works when the login can't be read: the reason, no rows, no throw", async () => {

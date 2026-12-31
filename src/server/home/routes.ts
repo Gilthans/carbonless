@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import {
 	type AnnotationOp,
 	slotKey,
-	type TriageSlot,
 	type TriageSlots,
 } from "../../shared/home.js";
 import { GhError } from "../errors.js";
@@ -16,7 +15,7 @@ import {
 } from "./homeService.js";
 import { HomePeople } from "./people.js";
 import type { HomeSearch } from "./search.js";
-import type { TriageSlotReader } from "./triageSlots.js";
+import { type TriageSlotReader, toAsk } from "./triageSlots.js";
 
 /**
  * Home's API, `/api/home/*` (contract: src/shared/home.ts). Registered as
@@ -93,13 +92,6 @@ function parseAnalyze(body: unknown): QueuedPr[] {
 	}
 	return [...named.values()];
 }
-
-/** Whether an analysis of the PR adds anything: not while one is on its way, nor of a version that has one. */
-const toAsk = (slot: TriageSlot | undefined): boolean =>
-	slot !== undefined &&
-	slot.state !== "queued" &&
-	slot.state !== "running" &&
-	!(slot.state === "done" && !slot.older);
 
 export async function registerHomeRoutes(
 	app: FastifyInstance,
@@ -196,7 +188,8 @@ export async function registerHomeRoutes(
 				const now = (await slots()).slots;
 				const several = prs.length > 1;
 				for (const pr of prs) {
-					if (!toAsk(now[slotKey(pr)])) continue;
+					const slot = now[slotKey(pr)];
+					if (!slot || !toAsk(slot)) continue;
 					const { owner, repo, number } = pr;
 					triage.queue.add(
 						{ owner, repo, number },

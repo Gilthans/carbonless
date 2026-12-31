@@ -82,7 +82,7 @@ const E2E_MAP = [
 	// unmapped: all specs.
 	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|home|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
+		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|home|home-ui|auto|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
 		[
 			"triage-overview",
 			"triage-agent",
@@ -91,6 +91,7 @@ const E2E_MAP = [
 			"triage-paths",
 			"triage-push",
 			"triage-home",
+			"triage-auto",
 		],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
@@ -107,11 +108,11 @@ const E2E_MAP = [
 		/^src\/(shared|web\/agent)\/quickQuestions\.ts$|^src\/web\/agent\/(QuickQuestionChips\.tsx|questionsApi\.ts)$|^src\/server\/(questions|agent\/latestSkills)\.ts$|^src\/web\/settings\/OneTapQuestionsSection\.tsx$|^e2e\/one-tap-questions\.spec\.ts$|^test\/quickQuestions\.ts$/,
 		["one-tap-questions", "review-conversation"],
 	],
-	// The triage Overview's prompts (CAR-604): Settings' section, its
+	// The triage Overview's prompts and switch (CAR-604): Settings' section, its
 	// server file and the shared text field (also One-tap questions').
 	[
-		/^src\/server\/overviewSettings(\.test)?\.ts$|^src\/web\/settings\/(OverviewSection|SkillTextarea)\.tsx$|^src\/web\/triage\/overviewSettingsApi\.ts$/,
-		["settings", "one-tap-questions"],
+		/^src\/server\/overviewSettings(\.test)?\.ts$|^src\/web\/settings\/(OverviewSection|AutoAnalysis|SkillTextarea)\.tsx$|^src\/web\/triage\/overviewSettingsApi\.ts$/,
+		["settings", "one-tap-questions", "triage-auto"],
 	],
 	// The merge banner (CAR-454): its own spec. Where it mounts (App) and
 	// the session, gh.ts and the fake gh stay unmapped: every page.

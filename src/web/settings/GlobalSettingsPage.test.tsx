@@ -133,6 +133,7 @@ function serve(opts: {
 			if (url === "/api/overview-settings") {
 				return json(200, {
 					auto: false,
+					agent: false,
 					analysisPrompt: "a",
 					prepPrompt: "p",
 					own: { analysisPrompt: false, prepPrompt: false },

@@ -69,6 +69,7 @@ const make = (extra: Partial<TriageQueueDeps> = {}) => {
 };
 const alone = { by: "human" as const, endAfter: false, front: true };
 const several = { by: "human" as const, endAfter: true };
+const auto = { by: "auto" as const, endAfter: true };
 /** Once PR `n`'s question is asked. */
 const askedOf = (n: number) =>
 	vi.waitFor(() => expect(review(n).asked).toHaveLength(1));
@@ -267,6 +268,71 @@ describe("TriageQueue", () => {
 		review(1).looks = "answered";
 		await askedOf(3);
 		expect(opened).toEqual([1, 3]);
+	});
+
+	it("the setting's PRs wait behind every one a person asked for", async () => {
+		const q = make();
+		q.add(pr(1), auto);
+		await askedOf(1);
+		q.add(pr(2), auto);
+		q.add(pr(3), auto);
+		q.add(pr(4), several);
+		q.add(pr(5), several);
+		q.add(pr(6), alone);
+		for (const n of [1, 6, 4, 5, 2, 3]) {
+			await askedOf(n);
+			review(n).looks = "answered";
+		}
+		await idle(q, 3);
+		expect(opened).toEqual([1, 6, 4, 5, 2, 3]);
+	});
+
+	it("a PR the setting queued is a person's once they press: before the others, and not dropped with them", async () => {
+		const q = make();
+		q.add(pr(1), auto);
+		await askedOf(1);
+		q.add(pr(2), auto);
+		q.add(pr(3), auto);
+		q.add(pr(3), alone);
+		// The setting never takes a person's back.
+		q.add(pr(3), auto);
+		q.dropAuto();
+		expect(q.stateOf(key(2))).toBeNull();
+		expect(q.stateOf(key(3))).toEqual({ state: "queued" });
+		// The one under way ends by itself.
+		expect(q.stateOf(key(1))).toEqual({ state: "running" });
+		review(1).looks = "answered";
+		await askedOf(3);
+		expect(review(3).asked).toEqual(["human"]);
+		expect(review(1).left).toBe(1);
+	});
+
+	it("dropAuto keeps those it is told to", async () => {
+		const q = make();
+		q.add(pr(1), alone);
+		await askedOf(1);
+		q.add(pr(2), auto);
+		q.add(pr(3), auto);
+		q.dropAuto((k) => k === key(3));
+		expect(q.stateOf(key(2))).toBeNull();
+		expect(q.stateOf(key(3))).toEqual({ state: "queued" });
+	});
+
+	it("a PR there is nothing to do for any more is passed over: no failure, and the next one runs", async () => {
+		const asked: string[] = [];
+		const q = make({
+			open: async ({ number }, by) => {
+				asked.push(`${number} ${by}`);
+				return number === 1 ? null : review(number);
+			},
+		});
+		q.add(pr(1), auto);
+		q.add(pr(2), several);
+		await askedOf(2);
+		review(2).looks = "answered";
+		await idle(q, 2);
+		await idle(q, 1);
+		expect(asked).toEqual(["2 human", "1 auto"]);
 	});
 
 	it("one of several: its agent has a moment to end its answer, then is left; no longer running meanwhile", async () => {

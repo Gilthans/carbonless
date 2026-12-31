@@ -593,8 +593,35 @@ starts with `/name` runs that skill of your agent's. One that is absent is
 crb's default (and follows later versions' defaults); Reset to default
 (it asks first, then offers Undo) removes it. A prompt that breaks these is reported as a config problem and
 shows the default, and crb leaves your text as written until you fix or
-reset it. `overview` also holds `auto` and `autoSince` (crb keeps them, and
-any key it doesn't know, through a save).
+reset it. `overview` also holds `auto` and `autoSince`, the switch below and
+when it went on; crb keeps any key it doesn't know through a save.
+
+## Why didn't my PRs get analyzed?
+
+By default nothing is analyzed until you ask, with Triage in the review or
+Analyze on Home: an analysis spends your agent's tokens, and anybody can open a
+PR. Global settings, Overview, **Analyze new PRs automatically** has crb ask by
+itself. With it on, a PR isn't analyzed when:
+
+- it already waited on you when you turned the switch on, or when you added its
+  repo to Home. **Analyze the N waiting** under the switch does those; a new
+  push to one is analyzed by itself.
+- it doesn't wait on you (it isn't in Your turn on Home), it is your own, or
+  you snoozed it.
+- this version was tried already. Each push gets one automatic try, whatever
+  came of it, and none if you asked for its analysis yourself. Home's icon
+  says what went wrong; press it to try again.
+- its turn hasn't come. crb looks every 5 minutes while it runs (the first
+  time 5 minutes after it starts), and analyzes one PR at a time, those you
+  asked for first.
+- no agent is configured ("Setting up an agent", below), or GitHub couldn't be
+  read; the switch's section says so.
+
+**What it costs:** one run of your agent, with the Triage prompt, for every new
+PR that waits on you and every push to one. The agent stops once its analysis is
+stored, unless you have the review open or wrote in it. Nothing is posted to
+GitHub, and no line is marked reviewed. Turning the switch off drops what was
+queued by it; an analysis under way finishes.
 
 ## Where are my one-tap questions kept?
 

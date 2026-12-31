@@ -119,6 +119,7 @@ describe("test hooks", () => {
 		expect((await call("POST", "/api/_test/turn-age")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/placing")).statusCode).toBe(404);
 		expect((await call("POST", "/api/_test/home-age")).statusCode).toBe(404);
+		expect((await call("POST", "/api/_test/auto-poll")).statusCode).toBe(404);
 		expect(registry.openIds()).toHaveLength(1);
 	});
 
@@ -134,6 +135,7 @@ describe("test hooks", () => {
 				["POST", "/api/_test/turn-age"],
 				["POST", "/api/_test/placing"],
 				["POST", "/api/_test/home-age"],
+				["POST", "/api/_test/auto-poll"],
 			] as const) {
 				const res = await call(method, url, token);
 				expect(res.statusCode, `${method} ${url} ${token}`).toBe(403);

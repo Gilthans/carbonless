@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 import { newEvent, type TriageEvent } from "../src/server/review/events";
@@ -8,24 +7,26 @@ import { ReviewService } from "../src/server/review/reviews";
 import { TriageStore } from "../src/server/triage/store";
 import type { Analysis, Path, Score } from "../src/shared/triage";
 import type { ReviewView } from "../src/shared/types";
-import {
-	type AcpScenario,
-	acpLog,
-	releaseAcp,
-} from "../test/fake-acp/scenario";
-import { homePr, type Scenario } from "../test/fake-gh/scenario";
-import { testGitEnv } from "../test/git-fixture";
+import { acpLog, releaseAcp } from "../test/fake-acp/scenario";
+import type { Scenario } from "../test/fake-gh/scenario";
 import { analysis, dimension } from "../test/triage";
-import { type AgentOptions, test } from "./agent-ui";
+import { test } from "./agent-ui";
 import { expectNoPageOverflow, tapHeight, tapWidth } from "./files-ui";
-import {
-	expect,
-	expectLoadingThen,
-	OWNER_REPO,
-	PR_NUMBER,
-	type Pr,
-} from "./fixtures";
+import { expect, expectLoadingThen, OWNER_REPO, PR_NUMBER } from "./fixtures";
 import { crbEnv } from "./pr-setup";
+import {
+	analyze,
+	analyzing,
+	FIRST_PR,
+	type ListedPr,
+	rowOf,
+	SECOND,
+	SECOND_PR,
+	setup,
+	slotOf,
+	stored,
+	TITLE,
+} from "./triage-home-ui";
 import { storeAnalysis, triageOf } from "./triage-ui";
 
 /**
@@ -41,18 +42,6 @@ const VIEWER = "octo-cat";
 const [OWNER = "", REPO = ""] = OWNER_REPO.split("/");
 /** The PR as Home's routes name it. */
 const KEY = { owner: OWNER, repo: REPO, number: PR_NUMBER };
-const TITLE = "Retry failed webhook deliveries with backoff";
-const SECOND = "Pin the base image digest";
-const PR = {
-	files: [
-		{
-			message: "Retry deliveries",
-			files: { "src/webhooks/delivery.ts": "export const tries = 6;\n" },
-		},
-	],
-	overview: { title: TITLE, author: { login: "maya-k" } },
-};
-
 const shots = process.env.DESIGN_SHOTS;
 async function shot(page: Page, name: string, fullPage = true) {
 	if (!shots) return;
@@ -67,140 +56,6 @@ const sized = (page: Page, isMobile: boolean) =>
 	page.setViewportSize(
 		isMobile ? { width: 360, height: 780 } : { width: 1280, height: 900 },
 	);
-
-const rowOf = (page: Page, title: string) =>
-	page.getByTestId("home-row").filter({ hasText: title });
-const slotOf = (row: Locator) => row.locator('[data-col="triage"]');
-const analyze = (row: Locator) =>
-	slotOf(row).getByRole("button", { name: "Analyze", exact: true });
-const analyzing = (row: Locator) =>
-	slotOf(row).getByRole("status", { name: "Analyzing" });
-
-interface ListedPr {
-	number: number;
-	title: string;
-	author: string;
-	minutes: number;
-	checks?: "SUCCESS" | "FAILURE" | "PENDING";
-}
-
-const FIRST_PR: ListedPr = {
-	number: PR_NUMBER,
-	title: TITLE,
-	author: "maya-k",
-	minutes: 1,
-};
-const SECOND_PR: ListedPr = {
-	number: 8,
-	title: SECOND,
-	author: "dan-n",
-	minutes: 2,
-};
-
-/**
- * PR #7 served with a fake agent configured (never started), and `listed`
- * on the reviewer's Home, their turn on each. #8 is a real PR too: the same
- * commits under another number.
- */
-async function setup(
-	{
-		pr,
-		agentCrb,
-		workdir,
-	}: {
-		pr: (opts?: object) => Promise<Pr>;
-		agentCrb: (
-			opts?: AgentOptions,
-		) => Promise<{ url: string; stop: () => Promise<void> }>;
-		workdir: string;
-	},
-	{
-		listed = [FIRST_PR, SECOND_PR],
-		scenario = {},
-		agent = true,
-	}: {
-		listed?: ListedPr[];
-		scenario?: Partial<AcpScenario>;
-		agent?: boolean;
-	} = {},
-) {
-	const p = await pr(PR);
-	const head = p.repo.shas.at(-1) ?? "";
-	execFileSync("git", ["update-ref", "refs/pull/8/head", head], {
-		cwd: p.repo.path,
-		env: testGitEnv(),
-	});
-	p.editScenario((s) => {
-		const first = s.prs[PR_NUMBER];
-		if (first) {
-			s.prs[8] = {
-				...first,
-				view: { ...first.view, number: 8, title: SECOND } as never,
-			};
-		}
-		s.repos = {
-			[OWNER_REPO]: {
-				prs: listed.map((l) =>
-					homePr({
-						repo: OWNER_REPO,
-						number: l.number,
-						title: l.title,
-						author: l.author,
-						requested: [s.user.login],
-						head,
-						checks: l.checks ?? "SUCCESS",
-						updatedAt: new Date(Date.now() - l.minutes * 60_000).toISOString(),
-					}),
-				),
-			},
-		};
-	});
-	const crb = await agentCrb({
-		scenario: {
-			agent: { name: "Fake Agent", version: "9.9.9" },
-			answers: [
-				{
-					text: "Stored.",
-					tools: [{ name: "set_triage", args: stored(head, p.mergeBase) }],
-				},
-			],
-			...scenario,
-		},
-		spawn: false,
-		configured: agent,
-	});
-	const config = joinPath(workdir, "config", "carbonless");
-	mkdirSync(config, { recursive: true });
-	writeFileSync(
-		joinPath(config, "config.json"),
-		JSON.stringify({
-			views: [{ name: "My PRs", repos: [OWNER_REPO] }],
-			...(agent
-				? {
-						agent: {
-							command: "claude-agent-acp",
-							args: [],
-							env: {},
-							leash: "open",
-						},
-					}
-				: {}),
-		}),
-	);
-	return { p, head, crb, home: new URL("/", crb.url).href };
-}
-
-/** What the fake agent stores. */
-const stored = (head: string, base: string) => ({
-	head,
-	base,
-	summary: "Deliveries that fail are retried.",
-	dimensions: [dimension("blast-radius", 2)],
-	value: [],
-	safety: [],
-	asks: [],
-	recommendation: { path: "quick", reason: "One constant" },
-});
 
 /** Where each part of the rows is, their slots' content aside. */
 const boxes = (page: Page) =>

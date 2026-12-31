@@ -51,7 +51,7 @@ import {
 import { ExtensionSection } from "./ExtensionSection";
 import { OneTapQuestionsSection } from "./OneTapQuestionsSection";
 import { OverviewSection } from "./OverviewSection";
-import { BUTTON, Row, Section } from "./parts";
+import { BUTTON, Row, Section, SwitchTrack } from "./parts";
 
 /** Why crb never checks, in a few words. */
 const OFF_REASON: Record<ChecksOff, string> = {
@@ -176,20 +176,7 @@ function AutoInstallSwitch(props: {
 								off ? "cursor-default opacity-60 hover:bg-transparent" : ""
 							}`}
 						>
-							<span
-								aria-hidden
-								className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${props.pending !== null ? "invisible" : ""} ${
-									shown
-										? "border-accent bg-accent"
-										: "border-line-strong bg-pressed"
-								}`}
-							>
-								<span
-									className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-[left] motion-reduce:transition-none ${
-										shown ? "left-[1.125rem] bg-canvas" : "left-0.5 bg-muted"
-									}`}
-								/>
-							</span>
+							<SwitchTrack on={shown} hidden={props.pending !== null} />
 						</button>
 					)}
 				</Tooltip>

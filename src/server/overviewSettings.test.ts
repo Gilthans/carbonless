@@ -42,6 +42,7 @@ describe("overview settings (CAR-604)", () => {
 	it("reads the defaults with nothing own", async () => {
 		expect(await readOverviewSettings()).toEqual({
 			auto: false,
+			agent: false,
 			analysisPrompt: DEFAULT_ANALYSIS_PROMPT,
 			prepPrompt: DEFAULT_PREP_PROMPT,
 			own: { analysisPrompt: false, prepPrompt: false },
@@ -54,6 +55,7 @@ describe("overview settings (CAR-604)", () => {
 		});
 		expect(saved).toEqual({
 			auto: false,
+			agent: false,
 			analysisPrompt: "/triage-it please",
 			prepPrompt: DEFAULT_PREP_PROMPT,
 			own: { analysisPrompt: true, prepPrompt: false },
@@ -189,6 +191,80 @@ describe("overview settings (CAR-604)", () => {
 			auto: true,
 			note: "mine",
 			prepPrompt: "C",
+		});
+	});
+
+	describe("auto", () => {
+		const agent = { command: "claude-agent-acp", args: [], env: {} };
+		/** Hears of each step, with what config.json held then. */
+		const heard = () => {
+			const steps: [string, unknown][] = [];
+			const say = (step: string) =>
+				steps.push([step, onDisk().overview?.auto ?? null]);
+			return {
+				steps,
+				begin: async () => void say("begin"),
+				began: () => void say("began"),
+				end: async () => void say("end"),
+			};
+		};
+
+		it("on: noted first, then saved with its start; off drops the start; the prompts stay", async () => {
+			write(JSON.stringify({ agent, overview: { prepPrompt: "/mine" } }));
+			const auto = heard();
+			expect(await saveOverviewSettings({ auto: true }, auto)).toMatchObject({
+				auto: true,
+				agent: true,
+				prepPrompt: "/mine",
+			});
+			expect(auto.steps).toEqual([
+				["begin", null],
+				["began", true],
+			]);
+			expect(onDisk().overview).toEqual({
+				auto: true,
+				autoSince: expect.stringMatching(/^\d{4}-.*Z$/),
+				prepPrompt: "/mine",
+			});
+			// On already, or a prompt saved: nothing starts again.
+			const { autoSince } = onDisk().overview;
+			await saveOverviewSettings({ auto: true, prepPrompt: "/other" }, auto);
+			expect(auto.steps).toHaveLength(2);
+			expect(onDisk().overview).toMatchObject({
+				autoSince,
+				prepPrompt: "/other",
+			});
+			await saveOverviewSettings({ auto: false }, auto);
+			expect(auto.steps[2]).toEqual(["end", false]);
+			expect(onDisk().overview).toEqual({ auto: false, prepPrompt: "/other" });
+		});
+
+		it("a start that can't be noted leaves it off", async () => {
+			write(JSON.stringify({ agent }));
+			const auto = {
+				...heard(),
+				begin: () => Promise.reject(new Error("disk full")),
+			};
+			await expect(saveOverviewSettings({ auto: true }, auto)).rejects.toThrow(
+				"disk full",
+			);
+			expect((await readOverviewSettings()).auto).toBe(false);
+		});
+
+		it("refuses anything but true or false, and on with no agent", async () => {
+			write("{}");
+			const auto = heard();
+			expect(await saveOverviewSettings({ auto: "yes" }, auto)).toEqual({
+				error: "auto must be true or false",
+			});
+			expect(await saveOverviewSettings({ auto: null }, auto)).toHaveProperty(
+				"error",
+			);
+			expect(await saveOverviewSettings({ auto: true }, auto)).toEqual({
+				error: "No agent is configured",
+			});
+			expect(auto.steps).toEqual([]);
+			expect(onDisk()).toEqual({});
 		});
 	});
 });
