@@ -99,7 +99,7 @@ export function mapCheck(raw: unknown): Check | null {
  * A commit's check contexts as they stood at `cutoff`: started later, left
  * out; finished later, pending.
  */
-export function checksAsOf(nodes: unknown[], cutoff: string): unknown[] {
+function checksAsOf(nodes: unknown[], cutoff: string): unknown[] {
 	const out: unknown[] = [];
 	for (const raw of nodes) {
 		const c = obj(raw);
