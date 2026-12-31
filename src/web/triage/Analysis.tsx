@@ -72,7 +72,7 @@ export function Analysis(): ReactNode {
 					run={run}
 					problem={problem}
 					triage={triage}
-					links={view.sourceLinks}
+					view={view}
 				/>
 			) : problem ? (
 				<RunProblem problem={problem} run={run} over={false} />
@@ -114,10 +114,9 @@ function Analyzed(props: {
 	run: RunView;
 	problem: Problem | null;
 	triage: Triage | null;
-	/** What the server read for the evidence's sources. */
-	links: TriageView["sourceLinks"];
+	view: TriageView;
 }): ReactNode {
-	const { analysis, run, triage, links } = props;
+	const { analysis, run, triage } = props;
 	const store = useFieldEdits();
 	// Back on the page: on what waits on the reviewer, if anything does.
 	const [open, setOpen] = useState<string | null>(
@@ -125,7 +124,7 @@ function Analyzed(props: {
 			[...store.seen.keys()].find((id) => unsavedOf(store, id).waits) ?? null,
 	);
 	const suggestions = suggestionsOf(analysis, props.asks);
-	const facts = useSourceFacts(analysis, links);
+	const facts = useSourceFacts(analysis, props.view);
 	/** Counts the presses of the suggestions chip: each goes to the first. */
 	const [jumps, setJumps] = useState(0);
 	const toFirst = () => {

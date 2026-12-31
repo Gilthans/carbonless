@@ -37,6 +37,7 @@ const facts = (
 ): SourceFacts => ({
 	diff: ready({
 		paths: new Set(["src/metrics.ts", "src/a b/x.test.ts"]),
+		shownPaths: new Set(["src/metrics.ts", "src/a b/x.test.ts"]),
 		patchsets: [
 			{ number: 1, head: H1 },
 			{ number: 2, head: H2 },
@@ -131,6 +132,59 @@ describe("sourceTarget: a file of the diff", () => {
 			const t = of({ file: "src/metrics.ts" }, at);
 			expect(t).toMatchObject({ older: true, search: { ps: 3 } });
 		}
+	});
+});
+
+describe("sourceTarget: a head past the patch set Files changed shows", () => {
+	/** The review is on patch set 2; the triage's head is H3, no patch set yet. */
+	const past = facts({
+		diff: ready({
+			paths: new Set(["src/later.ts"]),
+			shownPaths: new Set(["src/metrics.ts"]),
+			patchsets: [
+				{ number: 1, head: H1 },
+				{ number: 2, head: H2 },
+			],
+			currentHead: H3,
+		}),
+	});
+	const now: SourceAt = { ...NOW, head: H3 };
+
+	it("a file of that head's diff opens at it, never at the patch set", () => {
+		const t = of({ file: "src/later.ts", range: [2, 2] }, now, past);
+		expect(t).toMatchObject({
+			search: { path: "src/later.ts", line: 2, head: H3 },
+			older: false,
+		});
+		expect((t as { search: object }).search).not.toHaveProperty("ps");
+	});
+
+	it("a file only the patch set changes opens on GitHub at that head", () => {
+		const t = of({ file: "src/metrics.ts" }, now, past);
+		expect(t).toMatchObject({
+			github: `https://github.com/acme/widget/blob/${H3}/src/metrics.ts`,
+		});
+	});
+
+	it("the patch set's own analysis, older now, opens at the patch set, by its files", () => {
+		const at: SourceAt = { head: H2, older: true, patchset: 2, kept: false };
+		expect(of({ file: "src/metrics.ts" }, at, past)).toMatchObject({
+			search: { path: "src/metrics.ts", ps: 2 },
+			older: false,
+		});
+	});
+
+	it("one of an earlier push that is no patch set opens at that head, marked", () => {
+		const at: SourceAt = {
+			head: "4".repeat(40),
+			older: true,
+			patchset: null,
+			kept: false,
+		};
+		expect(of({ file: "src/later.ts" }, at, past)).toMatchObject({
+			search: { path: "src/later.ts", head: H3 },
+			older: true,
+		});
 	});
 });
 

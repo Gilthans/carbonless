@@ -38,7 +38,7 @@ export function pressSays(
 	kept: PressProblem | null,
 	path: Path,
 	now: {
-		/** The review's head. */
+		/** The triage's head. */
 		head: string | undefined;
 		/** Whether the review the latest path posted still stands on GitHub (standing.ts). */
 		stands: boolean;

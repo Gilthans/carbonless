@@ -16,6 +16,7 @@ import type {
 } from "../../shared/triage";
 import { decideTriage, editTriage, sessionQuery, triageQuery } from "../api";
 import { hasPendingLinks } from "./sourceTarget";
+import { triageHead } from "./triageHead";
 import { offerTriageUndo } from "./undoOffer";
 import { trackWrite } from "./writesOut";
 
@@ -46,14 +47,15 @@ export interface Triage {
 	decide: (decision: Decision, undo?: Undoable) => Promise<TriageView>;
 }
 
-/** The writes, on the review's head and the analysis the page shows now. */
+/** The writes, on the head and the analysis the page shows now. */
 function useTriageWrites(): Triage {
 	const client = useQueryClient();
 	return useMemo(() => {
 		const on = () => {
-			const head = client.getQueryData(sessionQuery.queryKey)?.snapshotHead;
-			if (!head) throw new Error("Not saved: the review is still loading");
 			const view = client.getQueryData(triageQuery.queryKey);
+			const session = client.getQueryData(sessionQuery.queryKey);
+			const head = triageHead(view, session);
+			if (!head) throw new Error("Not saved: the review is still loading");
 			return { head, analysis: view?.analysis?.id ?? null };
 		};
 		const done = async (

@@ -412,6 +412,37 @@ describe("/mcp triage tools (CAR-604)", () => {
 		expect(await stored()).toHaveLength(1);
 	});
 
+	it("after a push past the reviewer's patch set, triage, diff to triage and the evidence are of the push", async () => {
+		const s = await session();
+		const key = (await s.review()).files[0]?.clusters[0]?.key ?? "";
+		await s.setStates(s.snapshot().revision, [{ key, state: "reviewed" }]);
+		const now = pr.moveHead({ "later.txt": "later\n" });
+		await s.checkHead();
+		const a = await joined();
+		expect((await a.ok<Triage>("triage")).head).toBe(now);
+		type Diff = { comparison: { head: string }; files: { path: string }[] };
+		const diff = await a.ok<Diff>("diff", { to: "triage" });
+		expect(diff.comparison.head).toBe(now);
+		expect(diff.files.map((f) => f.path)).toContain("later.txt");
+		// Attached with no commit, an artifact is on the reviewer's patch set:
+		// the refusal names the commit to attach it at.
+		const report = { path: "report.md", side: "head", content: "# Fast\n" };
+		await a.ok("artifact", report);
+		const value = [
+			{
+				title: "It is fast",
+				details: "",
+				sources: [{ artifact: "report.md" }, { file: "later.txt" }],
+			},
+		];
+		const args = input({ head: now, value });
+		const { message } = await a.refused("set_triage", args);
+		expect(message).toContain(`attach it again with commit ${now}`);
+		await a.ok("artifact", { ...report, commit: now });
+		expect(await a.ok("set_triage", args)).toMatchObject({ stored: true });
+		expect(s.info()).toMatchObject({ patchset: 1, headMoved: true });
+	});
+
 	it("an unknown key is refused at every level, and nothing is stored", async () => {
 		const a = await joined();
 		const evidence = { title: "T", details: "", sources: [] };

@@ -453,7 +453,7 @@ describe("the queue's runs (CAR-604)", () => {
 		expect((await s.triage?.read())?.run?.state).toBe("waiting");
 	});
 
-	it("a review open since an earlier push is analyzed on the PR's head, unless its page is open", async () => {
+	it("a review open since an earlier push moves to the PR's head, unless its page is open; it is analyzed on it either way", async () => {
 		const s = await session();
 		const pushed = pr.moveHead({ "later.txt": "later\n" });
 		agent();
@@ -463,9 +463,38 @@ describe("the queue's runs (CAR-604)", () => {
 		expect((await events())[0]).toMatchObject({ head: pushed });
 
 		registry.pageSeen(s.id);
-		pr.moveHead({ "more.txt": "more\n" });
+		const again = pr.moveHead({ "more.txt": "more\n" });
 		await reviewToAnalyze(s).ask("human", new AbortController().signal);
 		expect(s.info().snapshotHead).toBe(pushed);
+		expect((await events()).at(-1)).toMatchObject({
+			type: "triage-requested",
+			head: again,
+		});
+	});
+
+	it("a review on a patch set is analyzed on the PR's head after a push, and stays on the patch set", async () => {
+		const s = await session();
+		const key = (await s.review()).files[0]?.clusters[0]?.key ?? "";
+		await s.setStates(s.snapshot().revision, [{ key, state: "reviewed" }]);
+		const first = pr.head();
+		const pushed = pr.moveHead({ "later.txt": "later\n" });
+		agent();
+		queue.add(PR, alone);
+		await done();
+		expect(await types()).toEqual(["triage-requested", "triage-set"]);
+		expect((await events()).map((e) => "head" in e && e.head)).toEqual([
+			pushed,
+			pushed,
+		]);
+		expect(await s.triage?.read()).toMatchObject({
+			head: pushed,
+			run: null,
+			analysis: { head: pushed, older: false, patchset: null },
+		});
+		expect(s.info()).toMatchObject({ patchset: 1, snapshotHead: first });
+		// Pressed again: it is analyzed.
+		const { signal } = new AbortController();
+		expect(await reviewToAnalyze(s).ask("human", signal)).toBe("done");
 	});
 
 	it("a merged PR is refused, whatever Home still thought", async () => {

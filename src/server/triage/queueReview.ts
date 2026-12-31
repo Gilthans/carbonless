@@ -79,13 +79,13 @@ class Run implements AnalyzedReview {
 
 	async ask(by: AddOptions["by"], signal: AbortSignal): Promise<Answerer> {
 		await this.#toNewestHead();
-		const { ended, snapshotHead: head } = this.session.info();
+		const { ended } = this.session.info();
 		if (ended) {
 			throw new Error(
 				ended.state === "MERGED" ? "The PR is merged" : "The PR is closed",
 			);
 		}
-		const { analyzed, waits } = await this.triage.standing();
+		const { head, analyzed, waits } = await this.triage.standing();
 		if (analyzed) return "done";
 		this.#since = Date.now();
 		this.#progress = await this.session.progressTip();
@@ -110,8 +110,8 @@ class Run implements AnalyzedReview {
 	/**
 	 * A review left open since an earlier push moves to the PR's head, as
 	 * Refresh does: with a patch set it stays on that one, and one whose page
-	 * is open isn't moved under the reviewer. GitHub not answering: the head
-	 * it has.
+	 * is open isn't moved under the reviewer. The triage is of the new head
+	 * all the same (Session.#triageAt). GitHub not answering: the head it has.
 	 */
 	async #toNewestHead(): Promise<void> {
 		try {

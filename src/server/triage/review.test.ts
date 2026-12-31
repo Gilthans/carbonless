@@ -32,6 +32,9 @@ const BASE = "b".repeat(40);
 const AGENT = { name: "claude", version: "1.0.0" };
 const THREAD = itemId(90);
 const ASKED = itemId(91);
+const FILES = [
+	{ path: "a.ts", status: "modified" as const, additions: 3, deletions: 2 },
+];
 const SIZE = { files: 1, additions: 3, deletions: 2 };
 const BLAST: Target = { kind: "dimension", id: "blast-radius" };
 
@@ -54,12 +57,12 @@ const make = (pinned: string | null = null, on = store) =>
 		store: on,
 		slug: "dan",
 		pinned,
-		head: () => head,
-		base: () => BASE,
+		at: () => ({ head, base: BASE, files: FILES }),
+		follow: async () => {},
+		ended: () => null,
 		patchset: (h) => (h === HEAD ? 1 : null),
 		sources: (at) => ({
 			...at,
-			files: [{ path: "a.ts", status: "modified" }],
 			artifacts: async () => [],
 			fileSize: async (path) => (path === "a.ts" ? 10 : null),
 			lineCount: async () => 20,
@@ -72,7 +75,6 @@ const make = (pinned: string | null = null, on = store) =>
 		run: (message) => run(message),
 		queue: () => queue,
 		question: async (message) => (await run(message)).thread,
-		size: () => SIZE,
 		// What posts and asks is post.test.ts's.
 		poster: {
 			check: () => {},
@@ -1090,13 +1092,25 @@ describe("ReviewTriage and the queue", () => {
 	});
 
 	it("standing: whether the head is analyzed, and the question that waits", async () => {
-		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits: null,
+		});
 		await request();
 		const waits = { message: ASKED, thread: THREAD, head: HEAD };
-		expect(await triage.standing()).toEqual({ analyzed: false, waits });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits,
+		});
 		// Pushed: the same question, still to be answered.
 		head = OTHER;
-		expect(await triage.standing()).toEqual({ analyzed: false, waits });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits,
+		});
 		head = HEAD;
 		// Its agent crashed: it waits all the same.
 		run = async () => ({
@@ -1104,13 +1118,29 @@ describe("ReviewTriage and the queue", () => {
 			connected: false,
 			failed: { error: "crashed", at: "2999-01-01T00:00:00.000Z" },
 		});
-		expect(await triage.standing()).toEqual({ analyzed: false, waits });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits,
+		});
 		run = async () => ({ thread: conversation({}), connected: false });
-		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits: null,
+		});
 		await stored();
-		expect(await triage.standing()).toEqual({ analyzed: true, waits: null });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: true,
+			waits: null,
+		});
 		head = OTHER;
-		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+		expect(await triage.standing()).toMatchObject({
+			head,
+			analyzed: false,
+			waits: null,
+		});
 	});
 
 	it("became: what came of a question asked, whatever head the review is on since", async () => {

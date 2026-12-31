@@ -26,6 +26,7 @@ import { fieldEditsFor } from "./fieldEdits";
 import { NOT_SAVED, type PressError, pathProblem } from "./pathError";
 import { type PressProblem, pathToast, pressProblem } from "./pathNote";
 import { pressSays } from "./pressSays";
+import { triageHead } from "./triageHead";
 import type { Triage } from "./useTriage";
 
 /** The paths that post the asks. */
@@ -71,7 +72,7 @@ function leftUndone(answer: PathAnswer): string | null {
 interface Press {
 	path: PostingPath;
 	pr: SessionInfo["pr"];
-	/** The review's head they saw. */
+	/** The triage's head they saw. */
 	head: string;
 	author: string;
 	/** What was typed or pressed before it, saved first (commitAsks). */
@@ -188,13 +189,14 @@ export function usePaths(triage: Triage | null): {
 			if (client.isMutating({ mutationKey: PATH_KEY }) > 0) return;
 			const session = client.getQueryData(sessionQuery.queryKey);
 			const view = client.getQueryData(triageQuery.queryKey);
-			if (!triage || !session || !view) return;
+			const head = triageHead(view, session);
+			if (!triage || !session || !view || !head) return;
 			pressProblem.show(null);
 			pathToast.show(null);
 			mutation.mutate({
 				path,
 				pr: session.pr,
-				head: session.snapshotHead,
+				head,
 				author:
 					client.getQueryData(overviewQuery.queryKey)?.author ?? "the author",
 				asks: commitAsks(client, fieldEditsFor(client), view.asks, triage),

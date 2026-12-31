@@ -1,5 +1,6 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import type { ShownAnalysis, TriageView } from "../../shared/triage";
+import type { ReviewView, SessionInfo } from "../../shared/types";
 import {
 	artifactsQuery,
 	overviewQuery,
@@ -7,6 +8,7 @@ import {
 	sessionQuery,
 } from "../api";
 import type { Fact, SourceFacts } from "./sourceTarget";
+import { triageHead } from "./triageHead";
 
 /** A query's answer as a fact: asked and not answered is pending, never empty. */
 export function factOf<T, U>(
@@ -25,13 +27,14 @@ export function factOf<T, U>(
 /**
  * What the chips of an analysis's evidence need of the PR (CAR-604): its
  * files and patch sets, its address, its artifacts (each asked for only
- * when a source names one), and what the server read for the checks,
- * comments and links (`links`). Each is pending, failed or in: the chips
+ * when a source names one), and what the server says with the triage
+ * (`view`): the head it is of, which of the files named are in that head's
+ * diff, and what it read for the checks, comments and links. Each is pending, failed or in: the chips
  * never take a read not in for an empty answer.
  */
 export function useSourceFacts(
 	analysis: ShownAnalysis,
-	links: TriageView["sourceLinks"] | undefined,
+	view: Pick<TriageView, "head" | "sourceFiles" | "sourceLinks">,
 ): SourceFacts {
 	const sources = [...analysis.value, ...analysis.safety].flatMap(
 		(e) => e.sources,
@@ -57,6 +60,19 @@ export function useSourceFacts(
 				: null,
 		files: a.files,
 	}));
+	const inDiff = (session: SessionInfo, { files }: ReviewView) => {
+		const shownPaths = new Set(files.map((f) => f.path));
+		const currentHead = triageHead(view, session) ?? session.snapshotHead;
+		return {
+			currentHead,
+			paths:
+				currentHead === session.snapshotHead
+					? shownPaths
+					: new Set(view.sourceFiles),
+			shownPaths,
+			patchsets: session.patchsets,
+		};
+	};
 	return {
 		diff:
 			diff.state !== "ready"
@@ -65,14 +81,10 @@ export function useSourceFacts(
 					? sessionFact
 					: {
 							state: "ready",
-							value: {
-								paths: new Set(diff.value.files.map((f) => f.path)),
-								patchsets: sessionFact.value.patchsets,
-								currentHead: sessionFact.value.snapshotHead,
-							},
+							value: inDiff(sessionFact.value, diff.value),
 						},
 		prUrl,
 		artifacts: artifactsFact,
-		links,
+		links: view.sourceLinks,
 	};
 }

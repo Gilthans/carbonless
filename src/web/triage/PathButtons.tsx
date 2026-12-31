@@ -36,6 +36,7 @@ import { isSettled, pressSays } from "./pressSays";
 import { recordQuick } from "./quick";
 import { SizeLine, useSize } from "./SizeLine";
 import { SnoozeButton } from "./SnoozeButton";
+import { triageHead } from "./triageHead";
 import { type PostingPath, usePaths } from "./usePaths";
 import { useTriage } from "./useTriage";
 
@@ -77,7 +78,7 @@ export function PathButtons(): ReactNode {
 	}, [inDoubt, client]);
 	const problem = useProblem(
 		view?.path ?? null,
-		session?.snapshotHead,
+		triageHead(view, session),
 		overview,
 		pressing !== null,
 	);

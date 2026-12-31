@@ -13,6 +13,7 @@ import { markTriageAsk } from "../agent/triageAsk";
 import { sessionQuery, triageQuery } from "../api";
 import { ASK_WAIT_LABEL, openConversation, useAsk } from "../chapters/asks";
 import { overviewSettingsQuery } from "./overviewSettingsApi";
+import { triageHead } from "./triageHead";
 
 /** The run as the page shows it, and what the reviewer can do about it. */
 export interface RunView {
@@ -88,7 +89,10 @@ export function useTriageRun(query: UseQueryResult<TriageView>): RunView {
 		if (prompt.isPending || asking.waiting) return;
 		prompt.mutate(undefined, {
 			onSuccess: ({ analysisPrompt }) => {
-				const head = client.getQueryData(sessionQuery.queryKey)?.snapshotHead;
+				const head = triageHead(
+					client.getQueryData(triageQuery.queryKey),
+					client.getQueryData(sessionQuery.queryKey),
+				);
 				if (head) markTriageAsk(analysisPrompt, head);
 				latestAsk.current(analysisPrompt);
 			},

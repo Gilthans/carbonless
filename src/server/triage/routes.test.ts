@@ -23,7 +23,12 @@ import type { SetTriageInput } from "./review.js";
 // Real git processes: see GIT_TEST_TIMEOUTS.
 vi.setConfig(GIT_TEST_TIMEOUTS);
 
-const NEW = { ...emptyTriage("overview"), writable: true };
+/** What the review's session adds to what the ref holds. */
+const OF_HEAD = {
+	head: expect.stringMatching(/^[0-9a-f]{40}$/),
+	size: { files: 2, additions: 3, deletions: 2 },
+};
+const NEW = { ...emptyTriage("overview"), writable: true, ...OF_HEAD };
 const NONE = emptyTriage("details");
 
 describe("triage routes", () => {
@@ -256,7 +261,7 @@ describe("triage routes", () => {
 		expect(await triage()).toEqual(NEW);
 	});
 
-	it("POST with a head that isn't the review's is 409, names the head it is now, and writes nothing", async () => {
+	it("POST with a head that isn't the triage's is 409, names the head it is now, and writes nothing", async () => {
 		// A 64-hex head is an OID too: past the parser, refused as another head.
 		for (const head of ["1".repeat(40), "1".repeat(64)]) {
 			const res = await choose("quick", head);
@@ -267,7 +272,7 @@ describe("triage routes", () => {
 			});
 			// Words for the reviewer's toast: no OID in them (it is in `head`).
 			expect(res.json().error).toBe(
-				"The review moved to another version. Refresh and try again.",
+				"The PR moved on. Look at what changed, then try again.",
 			);
 		}
 		expect(await triage()).toEqual(NEW);
@@ -279,7 +284,7 @@ describe("triage routes", () => {
 			head: { kind: "sha", prefix: pr.head() },
 		});
 		expect(pinned).not.toBe(id);
-		const READ_ONLY = emptyTriage("overview");
+		const READ_ONLY = { ...emptyTriage("overview"), ...OF_HEAD };
 		expect(await triage(pinned)).toEqual(READ_ONLY);
 		// Its own head, right for any other session.
 		const res = await choose("quick", pr.head(), pinned);

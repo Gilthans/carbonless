@@ -6,6 +6,7 @@ import {
 	sessionQuery,
 	triageQuery,
 } from "../api";
+import { triageHead } from "./triageHead";
 
 /** The server's refusal of a write to a review with no triage. */
 const noTriage = (error: unknown) =>
@@ -28,8 +29,9 @@ export async function recordQuick(client: QueryClient): Promise<void> {
 	const triage = await client.ensureQueryData(triageQuery).catch(() => null);
 	if (triage?.landing === "details") return;
 	patchTriage(client, { landing: "files", path: triage?.path ?? null });
+	const head = triageHead(triage ?? undefined, session) ?? "";
 	try {
-		await recordPath(client, { head: session.snapshotHead, path: "quick" });
+		await recordPath(client, { head, path: "quick" });
 	} catch (error) {
 		void client.resetQueries({ queryKey: triageQuery.queryKey });
 		// It can't write after all, which the failed landing read didn't say.

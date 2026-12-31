@@ -52,6 +52,7 @@ const ready = <T,>(value: T): Fact<T> => ({ state: "ready", value });
 const FACTS: SourceFacts = {
 	diff: ready({
 		paths: new Set(["src/a b/x?y#z&q.test.ts", "a.ts", "src/metrics.ts"]),
+		shownPaths: new Set(["a.ts"]),
 		patchsets: [
 			{ number: 2, head: H2 },
 			{ number: 3, head: HEAD },

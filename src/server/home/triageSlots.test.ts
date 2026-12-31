@@ -265,8 +265,13 @@ describe("Home's triage slots (CAR-604)", () => {
 				store: triage(id),
 				slug: SLUG,
 				pinned: null,
-				head: () => prs[0]?.head ?? "",
-				base: () => "b".repeat(40),
+				at: () => ({
+					head: prs[0]?.head ?? "",
+					base: "b".repeat(40),
+					files: [],
+				}),
+				follow: async () => {},
+				ended: () => null,
 				patchset: () => null,
 				links: async () => ({}),
 				run: async (message: string) => ({

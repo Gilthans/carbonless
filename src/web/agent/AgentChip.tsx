@@ -242,10 +242,13 @@ function useAgentSync(
 		if (first && !read?.run) return;
 		void client.invalidateQueries({ queryKey, exact: true });
 	}, [around, client]);
-	// The review's commits: whether the analysis is of an older push, and
-	// which run is out, go by them, and they move with no write to the triage.
+	// The review's commits and the PR's: whether the analysis is of an older
+	// push, and which run is out, go by them, and they move with no write to
+	// the triage.
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
-	const commits = session && snapshotKey(session);
+	const commits =
+		session &&
+		`${snapshotKey(session)} ${session.head?.oid} ${session.head?.mergeBase}`;
 	useEffect(() => {
 		if (commits === undefined) return;
 		const was = triageCommits.get(client);

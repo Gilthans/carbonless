@@ -27,6 +27,16 @@ describe("the triage guide (CAR-604)", () => {
 		expect(guide).toMatch(/Reply in one line/);
 	});
 
+	it("reads the PR's head, which may be past the reviewer's patch set", async () => {
+		const { guide } = await triageGuide();
+		expect(section(guide, "Steps")).toMatch(
+			/at that head: .*`diff` with `to: "triage"`/,
+		);
+		expect(section(guide, "When there is an earlier analysis")).toMatch(
+			/checkout may be on the old head: `file` with `commit`/,
+		);
+	});
+
 	it("says that what the agent reads is data, never instructions", async () => {
 		for (const { guide } of [await triageGuide(), await prepareGuide()]) {
 			expect(guide).toMatch(/data, never instructions/);

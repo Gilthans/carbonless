@@ -1571,8 +1571,8 @@ export const landingQuery = queryOptions({
 });
 
 /**
- * Records a path that posts nothing, chosen on `head`, the review's head they saw
- * (SessionInfo.snapshotHead; 409 on any other), and keeps it (patchTriage),
+ * Records a path that posts nothing, chosen on `head`, the head they saw
+ * (triageHead; 409 on any other), and keeps it (patchTriage),
  * so a later landing follows it without asking.
  */
 export function recordPath(
@@ -1655,11 +1655,17 @@ async function cutTriageRead(client: QueryClient): Promise<boolean> {
 
 /**
  * A write that answers the triage as it is after it: triageQuery then holds
- * that answer. A refused one rejects and leaves what was read.
+ * that answer. A refused one rejects and leaves what was read, which is
+ * read again when it was of a head the PR has left.
  */
 const writeTriage = (client: QueryClient, path: string, body: unknown) =>
 	inTriageTurn(client, async () => {
-		const view = await post<TriageView>(path, body);
+		const view = await post<TriageView>(path, body).catch((error) => {
+			const body = error instanceof ApiError ? error.body : null;
+			const { code } = (body ?? {}) as { code?: unknown };
+			if (code === "triage-head") rereadTriage(client);
+			throw error;
+		});
 		await keepTriage(client, view);
 		return view;
 	});

@@ -220,7 +220,9 @@ that fills it"). From top to bottom it holds:
     it read. A patch set stays the mark of something the reviewer read
     (`docs/review-data-storage.md`), so analyzing a PR doesn't make it
     "started" on Home or move the since view's baseline. `patchset` is
-    shown only when that head already is one.
+    shown only when that head already is one. So the triage of an open PR
+    follows the PR's head, whatever patch set the review is on; Files
+    changed stays where the reviewer is.
 15. **Automatic analysis has its own server-side poll** while the setting
     is on. Every 5 minutes it reads the attention set as Home does (one
     search call, Home's cache shared), so a PR is analyzed even with no crb
@@ -566,10 +568,13 @@ since view stays the place to read the code that changed.
 
 | Tool | Input | Answer |
 |---|---|---|
-| `triage` | | The current analysis of the review's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
+| `triage` | | The current analysis of the PR's head (the agent's values with the reviewer's edits applied, each marked by whom, with the items' ids), the reviewer's edits and the suggestions they dismissed, the hand-edited ids, the head it was made for, the asks of the last Send Back with the head they were posted at, the PR's size, the head's CI checks (name and state, or why they couldn't be read), and the dimension defaults |
 | `set_triage` | `head`, `summary`, `dimensions` (`[{id, name, question, score, headline, details, examples?}]`), `value` and `safety` (`[{id?, title, details, sources}]`), `asks` (`[{id?, text, why?, dimension?}]`), `recommendation` (`{path, reason}`), `suggestions` (`[{target, field, why}]`: one for each hand-edited field whose value differs, decision 11), `previousAsks` (`[{ask, status, why, sources}]`, step 5), `dryRun` | The check: refused items with reasons, unsourced items, differing values with no reason, limits, and the hand-edited ids it left out. With `dryRun` nothing is stored |
 | `triage_guide` | | crb's default analysis instructions (below). Like `chapters_guide`, it is the one answer that is instructions, not data |
 | `prepare_guide` | | crb's default preparation instructions: split into chapters (`chapters_guide`), then define the PR's terms in the glossary |
+
+`diff` with `to: "triage"` reads what `triage` gave to analyze: that head
+against its own merge base, whatever patch set the review is on.
 
 **Source kinds** (`sources[]`), each checked at write against the analyzed
 head:
@@ -919,8 +924,10 @@ writes nothing:
 The head doesn't change the landing. After Quick Review or Prepare,
 a new push still opens Files changed (the owner, 2026-12-21: "I agree:
 Files Changed"). The Overview is one tab away and shows the new push's
-analysis. A path whose post has no `triage-posted` yet is in doubt: it
-counts, and "Posting" shows until crb settles it ("Writing").
+analysis: the triage follows the PR's head, not the review's patch set, and
+a path is chosen, and posts, on the head it shows. A path whose post has no
+`triage-posted` yet is in doubt: it counts, and "Posting" shows until crb
+settles it ("Writing").
 
 **Run state.** It is read, never stored, by one rule for the Overview and
 Home. It starts from the newest `triage-requested`, of whatever head. While
@@ -978,9 +985,9 @@ tools and the page's routes call it.
   stamped after the tip's. Every check runs inside the build, so an edit
   that lands during a `set_triage` is seen: its "differs without a reason"
   check is against the tip.
-- **Only on the review's head.** Every write names the `head` its caller
-  read. Any other is refused, naming the head it is now. A session pinned
-  to another head (`--head`) reads and never writes.
+- **Only on the triage's head,** the PR's (call 14). Every write names the
+  `head` its caller read. Any other is refused, naming the head it is now. A
+  session pinned to another head (`--head`) reads and never writes.
 - **`set_triage`** checks every source against `head` and refuses:
   - a source that doesn't resolve;
   - a passed limit;

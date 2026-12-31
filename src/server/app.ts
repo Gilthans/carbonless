@@ -3000,7 +3000,7 @@ function parseAsks(
 	};
 }
 
-/** A question's `triageAsk` (CAR-604): absent, or `{head}`, the review's head the reviewer saw. 400 otherwise. */
+/** A question's `triageAsk` (CAR-604): absent, or `{head}`, the triage's head the reviewer saw. 400 otherwise. */
 function parseTriageAsk(raw: unknown): TriageAsk | undefined {
 	if (raw === undefined) return undefined;
 	const { head, ...more } = Object(raw) as Record<string, unknown>;

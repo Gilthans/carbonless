@@ -99,7 +99,7 @@ export interface PostsSource {
 	store: TriageStore;
 	slug: string;
 	poster: AsksPoster;
-	/** Refuses (throws) a head that isn't the review's, and a pinned review. */
+	/** Refuses (throws) a head that isn't the triage's, and a pinned review. */
 	checkHead: (head: string) => void;
 	changed?: () => void;
 }

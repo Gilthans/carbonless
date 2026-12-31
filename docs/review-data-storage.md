@@ -2249,11 +2249,17 @@ on read, except the byte cap, which is the writer's alone):
   measured, and again as it is read (`src/shared/text.ts`): `cleanName` for
   one-line texts (name, question, headline, an example, title, an ask, a
   reason, a `why`), `cleanDefinition` for Markdown (summary, details) and a quote.
-- **Only on the review's head** (`ReviewTriage`,
+- **Only on the triage's head** (`ReviewTriage`,
   `src/server/triage/review.ts`): a write names the `head` its caller saw,
-  checked inside the append's build against the head the review shows. Any
+  checked inside the append's build against the head the triage is of. Any
   other is refused, naming the head it is now. A session pinned on a head
   (`--head`) reads and never writes.
+- **Which head that is** (`TriageSource.at`). An open PR's triage follows the
+  PR's head as the session last learned it, with its own merge base and diff,
+  whatever patch set the review is on. It starts or moves no patch set, nor
+  what Files changed shows. Until that diff can be had, it stays whole on the
+  head it has. Once the PR is over, or in a review pinned on a head, it is
+  the review's own head.
 - **An analysis** (`ReviewTriage.set`) is stored only when, besides the
   limits, every source resolves at its head (`src/server/triage/sources.ts`),
   every id it keeps is one an earlier analysis holds for the same kind of
@@ -2285,9 +2291,11 @@ on read, except the byte cap, which is the writer's alone):
 id)`, then by their JSON text where two different events share both, and the
 first of each id is kept.
 
-- **The analysis shown** is the latest `triage-set` for the review's head,
+- **The analysis shown** is the latest `triage-set` for the triage's head,
   else the latest of another head, flagged older. It is flagged older too
-  when the PR's merge base isn't its `base` (principle 7).
+  when the PR's merge base isn't its `base` (principle 7). Once the PR is
+  over it is the last one stored, flagged older when it isn't of the PR's
+  last head.
 - **A field** takes the newest of the reviewer's edits to that `(target,
   field)` and the accepted suggestions for it, from any head and any
   analysis. A `value` sets it; `cleared` and an accepted suggestion give it

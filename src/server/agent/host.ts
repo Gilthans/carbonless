@@ -143,6 +143,7 @@ import {
 } from "./prompt.js";
 import {
 	type AgentDiff,
+	type AgentDiffRequest,
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
@@ -422,7 +423,7 @@ export interface SessionFacts {
 		opts?: { carries?: boolean },
 	): Promise<SessionCoverage>;
 	/** A comparison's files and hunks for `diff` (Session.agentDiff). */
-	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
+	diff?(c: AgentDiffRequest): Promise<AgentDiff>;
 	/** A comparison's coverage for `progress` with from/to (Session.agentProgress, CAR-451). */
 	progress?(c: AgentProgressRequest): Promise<AgentProgressRead>;
 	/** The reviewer's patch sets, read now, and the review's head's (Session.agentPatchsets). */
@@ -2828,13 +2829,14 @@ export class AgentHost {
 	}
 
 	/** The comparison `diff` is asked for, by from/to. */
-	async #requestedDiff(
-		c: Extract<AgentProgressRequest, { from?: unknown }>,
-	): Promise<AgentDiff> {
+	async #requestedDiff(c: {
+		from?: number | "last";
+		to?: number | "head" | "triage";
+	}): Promise<AgentDiff> {
 		const { diff } = this.#facts();
 		if (!diff) throw diffUnavailable("this review has no diff for agents");
 		try {
-			return await diff(c);
+			return await diff(c as AgentDiffRequest);
 		} catch (error) {
 			// Only the request's own faults are the agent's: the rest is ours.
 			if (error instanceof AgentDiffRequestError) {
@@ -2965,7 +2967,8 @@ export class AgentHost {
 	/**
 	 * The `diff` read (CAR-182), read-only towards review state: the full
 	 * diff of the review's head (or of patch set `to`, or of the PR's head:
-	 * `to: "head"`), or with `from` the since view from that patch set
+	 * `to: "head"`; `to: "triage"`: of what the triage is of), or with
+	 * `from` the since view from that patch set
 	 * ("last": the reviewer's last pass before the compared head), from
 	 * crb's clone with the page's own hunks and analysis. Whole hunks
 	 * within MAX_DIFF_CHARS: once it is spent, the remaining files are
@@ -2981,7 +2984,7 @@ export class AgentHost {
 			pr?: number;
 			path?: string;
 			from?: number | "last";
-			to?: number | "head";
+			to?: number | "head" | "triage";
 			fromHunk?: number;
 		},
 	): Promise<SessionDiff> {
@@ -4257,7 +4260,7 @@ export interface ReviewAgentSource {
 		resolvedFailed?: string;
 	}>;
 	/** A comparison's files and hunks for `diff`. */
-	diff?(c: AgentProgressRequest): Promise<AgentDiff>;
+	diff?(c: AgentDiffRequest): Promise<AgentDiff>;
 	/** The PR's stack, read from GitHub now. */
 	stack?(): Promise<PrStack>;
 	/** The since view a question was asked in, for its hunk (Session.agentSinceFile, CAR-590). */

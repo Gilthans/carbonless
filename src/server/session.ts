@@ -17,7 +17,6 @@ import { diffRows } from "../shared/chapterRows.js";
 import { isGithubImageType, syncRefusal } from "../shared/githubAssets.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
-import { prSize } from "../shared/prSize.js";
 import { isSafePath } from "../shared/repoPath.js";
 import {
 	foldMoves,
@@ -79,6 +78,7 @@ import { type AgentHost, fileClusters, reviewAgentHost } from "./agent/host.js";
 import { fullDiff } from "./agent/otherPrs.js";
 import {
 	type AgentDiff,
+	type AgentDiffRequest,
 	AgentDiffRequestError,
 	type AgentProgressRead,
 	type AgentProgressRequest,
@@ -299,7 +299,7 @@ import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
 import type { AsksPoster } from "./triage/post.js";
-import { ReviewTriage } from "./triage/review.js";
+import { ReviewTriage, type TriageAt } from "./triage/review.js";
 import type { QueueState, RunFacts } from "./triage/runState.js";
 import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
@@ -777,8 +777,10 @@ export class Session {
 						store: new TriageStore(new RefStore(repo), reviewId, viewer),
 						slug: viewer,
 						pinned,
-						head: () => this.#snapshot.head,
-						base: () => this.#snapshot.base,
+						at: () => this.#triageAt(),
+						follow: () => this.#followHead(),
+						ended: () =>
+							pinned || this.#meta.state === "OPEN" ? null : this.#meta.headOid,
 						patchset: (head, base) => {
 							const at = this.#patchsets.filter((p) => p.head === head);
 							const exact = at.findLast((p) => p.mergeBase === base);
@@ -789,7 +791,6 @@ export class Session {
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
 						queue: () => options.triageState?.(this.#meta) ?? null,
-						size: () => prSize(this.#snapshot.files),
 						poster: this.#asksPoster(),
 						prepare: (clientId) => this.#askToPrepare(clientId),
 						changed: () => this.#presetChanged(),
@@ -828,24 +829,63 @@ export class Session {
 		return this.#triage;
 	}
 
+	/** The snapshot the triage was last on, for while a newer head's isn't made. */
+	#triaged: Snapshot | null = null;
+	/** The head snapshot that couldn't be made, by its id, and until when it isn't tried again (ms). */
+	#unfollowed: { id: string; until: number } | null = null;
+
+	/**
+	 * What the triage is of (TriageSource.at): the PR's head as last fetched
+	 * (`#head`, only set once its commits and merge base are here), read
+	 * from a snapshot beside the review's own, which stays on its patch set.
+	 * With no such head (the PR is over, a pinned view), the review's.
+	 */
+	#triageAt(): Snapshot {
+		const head = this.#head;
+		if (!head) return this.#snapshot;
+		const id = snapshotId(head.mergeBase, head.oid);
+		const known =
+			this.#snapshot.revision === id ? this.#snapshot : this.#snapshots.get(id);
+		if (known) this.#triaged = known;
+		return known ?? this.#triaged ?? this.#snapshot;
+	}
+
+	/**
+	 * Makes that head's snapshot when the triage is read or written, and
+	 * only then: a page that never looks at it pays for none. One that
+	 * can't be made leaves the triage on what it has (#triageAt).
+	 */
+	async #followHead(): Promise<void> {
+		const head = this.#head;
+		if (!head) return;
+		const { oid, mergeBase } = head;
+		const id = snapshotId(mergeBase, oid);
+		if (this.#triageAt().revision === id) return;
+		const failed = this.#unfollowed;
+		if (failed?.id === id && Date.now() < failed.until) return;
+		try {
+			this.#triaged = await this.#snapshotOn(mergeBase, oid);
+		} catch (error) {
+			if (this.closed) return;
+			this.#unfollowed = { id, until: Date.now() + UNFETCHABLE_MS };
+			console.warn(
+				`crb: the triage stays on an earlier push: ${oneError(error)}`,
+			);
+		}
+	}
+
 	/**
 	 * The review at `head` and `base`, as an analysis's sources are looked
 	 * up in it (triage/sources.ts). GitHub's texts are at most
 	 * SOURCE_READ_MS old: the agent may cite a comment just posted.
 	 */
-	#triageSources({
-		head,
-		base,
-	}: {
-		head: string;
-		base: string;
-	}): SourceContext {
+	#triageSources({ head, base, files }: TriageAt): SourceContext {
 		const signal = this.#stop.signal;
 		return {
 			...treeReads(this.repo, head, signal),
 			head,
 			base,
-			files: this.#snapshot.files,
+			files,
 			artifacts: () => this.#artifactVersions(),
 			checks: () => readChecks(this.#ref(), head, signal),
 			description: async () => (await this.overview(SOURCE_READ_MS)).body,
@@ -3016,9 +3056,11 @@ export class Session {
 	 * The comparison a `diff` or `progress` read names (CAR-182, CAR-451):
 	 * the review's snapshot (`to` omitted), patch set `to`, or the PR's
 	 * head (`to: "head"`, the page's head dot: #headSnapshot, only when the
-	 * PR moved past the review's head); with `from`, the patch set the
-	 * since view compares from ("last": the newest patch set before the
-	 * compared head, the page's defaultBase). `nothingPushed`: "since my
+	 * PR moved past the review's head), or what the triage is of (`to:
+	 * "triage"`, #triageAt: also where only the merge base moved); with
+	 * `from`, the patch set the since view compares from ("last": the newest
+	 * patch set before the compared head, the page's defaultBase).
+	 * `nothingPushed`: "since my
 	 * last pass" with nothing pushed since it. An AgentDiffRequestError for
 	 * a request it can't serve as made (an unknown patch set, a `from` not
 	 * before the head). Or a question's own view (`view`, CAR-576): its
@@ -3026,7 +3068,7 @@ export class Session {
 	 * head's own merge base, a head no patch set has too), and the patch
 	 * set its since view compares from. Nothing is written.
 	 */
-	async #agentComparison(c: AgentProgressRequest): Promise<{
+	async #agentComparison(c: AgentDiffRequest): Promise<{
 		target: Snapshot;
 		to: number | null;
 		since: PatchsetRecord | null;
@@ -3059,6 +3101,15 @@ export class Session {
 				throw bad(`Patch set ${since.number} isn't before the compared head`);
 			}
 			return { target, to, since };
+		}
+		if (c.to === "triage") {
+			if (c.from !== undefined) {
+				throw bad('"triage" is a full diff: leave from out');
+			}
+			await this.#followHead();
+			const target = this.#triageAt();
+			const at = progress.patchsets.find((p) => p.revision === target.revision);
+			return { target, to: at?.number ?? null, since: null };
 		}
 		// The head dot only when the PR moved past the review's head; else
 		// the review's own snapshot, as the page shows no head dot then.
@@ -3124,7 +3175,7 @@ export class Session {
 	 * interdiffFileHunks, interdiffFileFacts). Nothing is written. An
 	 * AgentDiffRequestError for a request it can't serve as made.
 	 */
-	async agentDiff(c: AgentProgressRequest): Promise<AgentDiff> {
+	async agentDiff(c: AgentDiffRequest): Promise<AgentDiff> {
 		const { target, to, since, nothingPushed } = await this.#agentComparison(c);
 		if (since === null) {
 			return fullDiff(this.repo, target, to);
@@ -3488,6 +3539,11 @@ export class Session {
 			}
 			base = await mergeBase();
 		}
+		return this.#snapshotOn(base, oid);
+	}
+
+	/** The snapshot of `base`..`oid`: the current one, a kept one, or built now and kept. */
+	async #snapshotOn(base: string, oid: string): Promise<Snapshot> {
 		const revision = snapshotId(base, oid);
 		if (this.#snapshot.revision === revision) return this.#snapshot;
 		const kept = this.#snapshots.get(revision);

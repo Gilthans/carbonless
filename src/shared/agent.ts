@@ -450,7 +450,7 @@ export interface ChaptersAsk {
 /**
  * A triage ask sent (CAR-604): the question still holds the prompt the
  * Triage button put in the box. crb records the request on `head`, the
- * review's head the reviewer saw, before the agent is told of the question;
+ * triage's head the reviewer saw, before the agent is told of the question;
  * a request it can't record never fails the send.
  */
 export interface TriageAsk {

@@ -7,12 +7,13 @@ import { RefStore } from "../src/server/review/refStore";
 import { ReviewService } from "../src/server/review/reviews";
 import { TriageStore } from "../src/server/triage/store";
 import type { Analysis, Path, Score } from "../src/shared/triage";
+import type { ReviewView } from "../src/shared/types";
 import {
 	type AcpScenario,
 	acpLog,
 	releaseAcp,
 } from "../test/fake-acp/scenario";
-import { homePr } from "../test/fake-gh/scenario";
+import { homePr, type Scenario } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import { analysis, dimension } from "../test/triage";
 import { type AgentOptions, test } from "./agent-ui";
@@ -25,7 +26,7 @@ import {
 	type Pr,
 } from "./fixtures";
 import { crbEnv } from "./pr-setup";
-import { triageOf } from "./triage-ui";
+import { storeAnalysis, triageOf } from "./triage-ui";
 
 /**
  * Home's triage slot, Analyze and the queue behind them (CAR-604, step 4):
@@ -37,6 +38,9 @@ import { triageOf } from "./triage-ui";
 test.use({ crbServer: "own" });
 
 const VIEWER = "octo-cat";
+const [OWNER = "", REPO = ""] = OWNER_REPO.split("/");
+/** The PR as Home's routes name it. */
+const KEY = { owner: OWNER, repo: REPO, number: PR_NUMBER };
 const TITLE = "Retry failed webhook deliveries with backoff";
 const SECOND = "Pin the base image digest";
 const PR = {
@@ -345,6 +349,91 @@ test("a failed analysis says why and is asked again; one of an older push has th
 	).toBeVisible();
 	await expect(done.getByTestId("triage-older")).toBeVisible();
 	expect(await boxes(page)).toEqual(still);
+});
+
+test("after a push on a review with a patch set, Analyze covers the PR's head: the yellow dot goes, and the review stays on its patch set", async ({
+	page,
+	workdir,
+	pr,
+	agentCrb,
+	acpScenario,
+}) => {
+	const { p, head: first, crb, home } = await setup({ workdir, pr, agentCrb });
+	const api = (path: string, body?: object) => {
+		const u = new URL(crb.url);
+		return fetch(`${u.origin}/api${u.pathname}${path}${u.search}`, {
+			...(body
+				? {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(body),
+					}
+				: {}),
+		});
+	};
+	const view = (await (await api("/review")).json()) as ReviewView;
+	const key = view.files[0]?.clusters[0]?.key;
+	const marked = await api("/review/states", {
+		revision: view.revision,
+		changes: [{ key, state: "reviewed" }],
+	});
+	expect(marked.status).toBe(200);
+	await storeAnalysis(p, crb.url, crbEnv(workdir));
+
+	let repos: Scenario["repos"];
+	p.editScenario((s) => {
+		repos = s.repos;
+	});
+	const head = p.moveHead({
+		message: "More",
+		files: { "src/webhooks/more.ts": "export {};\n" },
+	});
+	p.editScenario((s) => {
+		s.repos = repos;
+		const [listed] = repos?.[OWNER_REPO]?.prs ?? [];
+		if (listed) (listed as { headRefOid?: string }).headRefOid = head;
+	});
+	writeFileSync(
+		acpScenario,
+		JSON.stringify({
+			agent: { name: "Fake Agent", version: "9.9.9" },
+			answers: [
+				{
+					text: "Stored.",
+					tools: [{ name: "set_triage", args: stored(head) }],
+				},
+			],
+		}),
+	);
+	await page.goto(home);
+	const slot = slotOf(rowOf(page, TITLE));
+	await expect(slot.getByTestId("triage-older")).toBeVisible();
+	// As "Analyze the N waiting" will: a done slot has no button of its own.
+	const asked = await page.evaluate(async (pr) => {
+		const res = await fetch("/api/home/triage/analyze", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ prs: [pr] }),
+		});
+		return res.status;
+	}, KEY);
+	expect(asked).toBe(202);
+	await page.reload();
+	await expect(
+		slot.getByRole("link", {
+			name: "Quick Review suggested, highest score 2: One constant",
+			exact: true,
+		}),
+	).toBeVisible({ timeout: 30_000 });
+	await expect(slot.getByTestId("triage-older")).toHaveCount(0);
+	expect(await triageOf(crb.url)).toMatchObject({
+		head,
+		analysis: { head, older: false },
+	});
+	expect(await (await api("/session")).json()).toMatchObject({
+		patchset: 1,
+		snapshotHead: first,
+	});
 });
 
 test("with no agent the question waits; after crb restarts, what was queued is asked for anew and nothing reads as running", async ({

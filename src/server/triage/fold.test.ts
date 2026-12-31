@@ -1003,8 +1003,11 @@ describe("headlessView", () => {
 			landing: "files",
 			path: { path: "quick", head: HEAD1, at: new Date(20).toISOString() },
 			writable: true,
+			// Only the review says which head it is of.
+			head: null,
 			analysis: null,
 			sourceLinks: {},
+			sourceFiles: [],
 			asks: [
 				{ id: itemId(9), text: { value: "Mine", by: "human" }, added: true },
 			],

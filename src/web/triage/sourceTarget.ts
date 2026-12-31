@@ -21,11 +21,13 @@ export type Fact<T> =
 
 /** What the page knows of the PR that a source's chip needs (useSourceFacts). */
 export interface SourceFacts {
-	/** The files of the review's diff, its patch sets and the head it shows. */
 	diff: Fact<{
-		paths: ReadonlySet<string>;
-		patchsets: readonly { number: number; head: string }[];
+		/** The triage's head, and the files its diff has of those the sources name. */
 		currentHead: string;
+		paths: ReadonlySet<string>;
+		/** The files of the diff Files changed shows: a patch set's, where the PR moved past it. */
+		shownPaths: ReadonlySet<string>;
+		patchsets: readonly { number: number; head: string }[];
 	}>;
 	/** The PR's page on GitHub. */
 	prUrl: Fact<string>;
@@ -44,7 +46,7 @@ export interface SourceFacts {
 export interface SourceAt {
 	/** The analysis's head. */
 	head: string;
-	/** The analysis is of a push that is not the review's head now. */
+	/** The analysis is of a push that is not the triage's head now. */
 	older: boolean;
 	/** The patch set of the analysis's head; null when it is none. */
 	patchset: number | null;
@@ -195,12 +197,13 @@ export function sourceTarget(
 						older: false,
 					};
 		}
-		const { paths, patchsets, currentHead } = diff.value;
+		const { shownPaths, patchsets, currentHead } = diff.value;
 		// An earlier push that is a patch set opens there; any other, the
-		// head Files changed shows: always a comparison named, never the one
-		// last viewed.
+		// triage's head, viewed as a head while no patch set is on it: always
+		// a comparison named, never the one last viewed.
 		const atPatchset =
 			at.older && !at.kept && at.patchset !== null && OID.test(at.head);
+		const paths = atPatchset ? shownPaths : diff.value.paths;
 		const search = paths.has(file)
 			? codeLinkSearch(
 					{

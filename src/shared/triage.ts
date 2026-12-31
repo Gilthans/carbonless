@@ -4,6 +4,7 @@
  * what an analysis stores, and what the page and the agent's tools read.
  * Limits and checks: triageLimits.ts.
  */
+import type { PrSize } from "./prSize.js";
 
 /** The attention a dimension needs: 1 is "let it loose", 5 "keep it on a leash". */
 export type Score = 1 | 2 | 3 | 4 | 5;
@@ -205,7 +206,7 @@ export interface ShownAnalysis {
 	agent: { name: string; version: string };
 	/** Set by the reader: the patch set whose head this is; null when none is. */
 	patchset: number | null;
-	/** Not the review's head and merge base now. */
+	/** Not of the PR's head and merge base now. */
 	older: boolean;
 	summary: Shown<string>;
 	dimensions: ShownDimension[];
@@ -244,19 +245,29 @@ export interface TriageView {
 		};
 	} | null;
 	/**
-	 * A Prepare's Comment posted on the review's head is without its last
+	 * A Prepare's Comment posted on the triage's head is without its last
 	 * steps (`path.post.unfinished`), whatever path was chosen since: the
 	 * reviewer's turn isn't kept until they press Prepare again.
 	 */
 	unfinished?: true;
 	/** Whether the reviewer may write here (false: no triage in this review). */
 	writable: boolean;
+	/**
+	 * What the triage is of now, and what every write names: an open PR's
+	 * head, whatever patch set the review is on. Null where only the ref
+	 * answered, while the review opens.
+	 */
+	head: string | null;
+	/** How much that head changes; absent with no head. */
+	size?: PrSize;
 	analysis: ShownAnalysis | null;
 	/** What crb has read of the sources of the analysis's evidence that need it, by `sourceKey`. */
 	sourceLinks: Record<string, SourceLink>;
+	/** The files its evidence names that are in the diff of `head`. */
+	sourceFiles: string[];
 	/** The asks to post, the agent's first; also with no analysis. */
 	asks: ShownAsk[];
-	/** The run for the review's head; null when none is out. A done run is null. */
+	/** The run for the triage's head; null when none is out. A done run is null. */
 	run: TriageRun | null;
 	/** The last Send Back that posted, once the head moved past it (step 5). */
 	sentBack: {
@@ -274,7 +285,7 @@ export interface TriageView {
 }
 
 /**
- * What the reviewer changes (`POST triage/edit`): `head` is the review's
+ * What the reviewer changes (`POST triage/edit`): `head` is the triage's
  * head they saw, `analysis` the one on screen (null with none). A field's
  * new value, or back to the agent's (`cleared`); an item removed or
  * brought back; or a new ask of their own, whose id crb mints.
@@ -288,7 +299,7 @@ export type EditInput = { head: string; analysis: string | null } & (
 );
 
 /**
- * The path the reviewer chose (`POST triage/path`), on `head`, the review's
+ * The path the reviewer chose (`POST triage/path`), on `head`, the triage's
  * head they saw. `asks`: what the page shows at the press, which is what
  * posts (`send-back` needs one, `quick` takes none). With asks, `clientId`
  * is `tri.<lowercase ULID>`, a new one for each press: a resend under the
@@ -380,8 +391,10 @@ export const emptyTriage = (landing: Landing): TriageView => ({
 	landing,
 	path: null,
 	writable: false,
+	head: null,
 	analysis: null,
 	sourceLinks: {},
+	sourceFiles: [],
 	asks: [],
 	run: null,
 	sentBack: null,

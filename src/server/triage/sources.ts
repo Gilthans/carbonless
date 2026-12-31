@@ -172,7 +172,7 @@ async function artifactProblem(
 				: "the head or the merge base";
 	const [old] = all;
 	return old
-		? `the artifact ${name} is attached at ${old.commit.slice(0, 7)} only, not at ${where} now: attach it again`
+		? `the artifact ${name} is attached at ${old.commit.slice(0, 7)} only, not at ${where} now: attach it again with commit ${side === "base" ? ctx.base : ctx.head}`
 		: `no artifact ${name} at ${where}`;
 }
 
