@@ -1371,9 +1371,10 @@ head branch (`deleteRef`), each on one press of its button
   head or number of checks in a state (`mergeSignal`) has the verdict facts
   read again, once per merge read, going by when the server began each.
   While GitHub's merge state is UNKNOWN those re-reads keep the base's rule
-  reads, for a minute. Until the facts are back, and while a resolve is on its way with nothing else explaining the
-  block, it says "GitHub: checking…", always with a spinner; with nothing
-  on its way, "GitHub: unknown". While the threads load, a row says so.
+  reads, for a minute. Until the facts are back, and while a resolve is on
+  its way with nothing else explaining the block, it says "GitHub:
+  checking…", always with a spinner; with nothing on its way, "GitHub:
+  unknown". While the threads load, a row says so.
 - **Off where it can't be the reviewer's.** No writes as of a cutoff
   (`--as-of`) or as `--viewer` someone other than the `gh` login
   (`PrOverview.writes`); merged, closed and `--head` views write as GitHub
