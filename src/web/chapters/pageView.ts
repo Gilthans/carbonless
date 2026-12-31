@@ -7,10 +7,10 @@
 import type { SinceUnit } from "../../shared/pieces";
 import { countedProgress, reviewProgress } from "../../shared/progress";
 import { sinceProgress } from "../../shared/rereview/sinceProgress";
-import type { FileView, Progress } from "../../shared/types";
+import type { FileView, Progress, RereviewAnswer } from "../../shared/types";
 import type { CardId } from "../files/cards";
 import { fileLeft, nextFile } from "../files/fileFinish";
-import { countedUnits, goneFileView } from "../files/since";
+import { countedUnits, goneFileView, gonePartCount } from "../files/since";
 import type { Unit } from "../files/unit";
 import type { FootNext } from "./ChapterFoot";
 import {
@@ -251,7 +251,11 @@ export function sinceFootNext(
 }
 
 /** An outline's row on a since page: the part, counted by what is new in it. */
-type OutlinePart = FilePart & { progress?: Progress };
+type OutlinePart = FilePart & {
+	progress?: Progress;
+	/** A gone file whose change is the base's (the answer's `gone.base`, CAR-565). */
+	byBase?: true;
+};
 
 /**
  * A since page's outline (CAR-538): its sections in the page's order
@@ -259,8 +263,10 @@ type OutlinePart = FilePart & { progress?: Progress };
  * each counted by SinceModel.progress; a row per since part, its file's
  * kind, test flag, cut and +/− from the viewed split's part (step 2's
  * row), its lines and meter from the part's own units. A part the full
- * diff hasn't (a gone file, taken-back lines) is a whole file's row with
- * no +/−.
+ * diff hasn't is a whole file's row: a gone file's (`gone`, the answer's)
+ * with its kind and the +/− of its pieces here (CAR-565: one deleted
+ * since reads deleted, as in the tree), and cut when other pieces of it
+ * are in another chapter; taken-back lines' with none.
  */
 export function sinceOutlineSections(
 	model: SplitModel,
@@ -269,6 +275,7 @@ export function sinceOutlineSections(
 	files: readonly FileView[],
 	unit: Unit,
 	ignoreWs: boolean,
+	gone: RereviewAnswer["files"] = [],
 ): Section[] {
 	const out: (Section & { parts: OutlinePart[] })[] = [];
 	for (const p of since.parts(page)) {
@@ -287,24 +294,28 @@ export function sinceOutlineSections(
 		}
 		const units = countedUnits(p.units, ignoreWs).units;
 		const full = model.partsOf(p.index).find((x) => x.chapter === p.chapter);
+		const own = files.find((f) => f.index === p.index);
+		const goneFile = own ? undefined : gone.find((f) => f.index === p.index);
+		const count = gonePartCount(goneFile?.pieces, p.whole);
 		const base: FilePart = full ?? {
 			chapter: p.chapter,
 			index: p.index,
 			pieces: [],
 			whole: [],
 			counted:
-				files.find((f) => f.index === p.index) ??
-				goneFileView({ index: p.index, path: p.path }),
+				own ?? goneFileView(goneFile ?? { index: p.index, path: p.path }),
 			lines: 0,
-			added: 0,
-			removed: 0,
-			entire: true,
+			added: count.additions,
+			removed: count.deletions,
+			// A gone file cut over chapters: some of its pieces are elsewhere.
+			entire: p.whole.length >= (goneFile?.pieces?.length ?? 0),
 			others: [],
 		};
 		section.parts.push({
 			...base,
 			lines: units.reduce((t, u) => t + u.lines, 0),
 			progress: sinceProgress(units),
+			...(goneFile?.gone?.base ? { byBase: true as const } : {}),
 		});
 	}
 	return out;

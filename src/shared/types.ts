@@ -36,6 +36,12 @@ export interface Shape {
 	virtualRebase: "ok" | "conflict" | "unrelated" | "shallow" | "error";
 	/** The virtual rebase's tree OID (`H1'`); null when none could be built. */
 	virtualHead: string | null;
+	/**
+	 * The old head is an ancestor of the new one: what differs between them
+	 * was changed by commits pushed since (CAR-565). `code` can't say it:
+	 * a retarget (S7) hides it.
+	 */
+	headKept?: true;
 }
 
 export interface Cluster {
@@ -1351,6 +1357,23 @@ export interface RereviewAnswer {
 		 * compared patch set is the full diff's alone (CAR-444).
 		 */
 		fileLevelSince?: true;
+		/**
+		 * A file only the interdiff has (past the snapshot's files): how the
+		 * interdiff changes it, as a full diff's file says it (CAR-565: one
+		 * deleted since is listed as deleted). `base`: neither the compared
+		 * patch set's diff nor the snapshot's changes the path, so its change
+		 * is the base's (the old base's history was rewritten: a stacked
+		 * parent squashed or force-pushed), not the author's; never when the
+		 * new head holds the old one (Shape.headKept). Absent on the
+		 * snapshot's files and without an interdiff.
+		 */
+		gone?: {
+			status: FileStatus;
+			oldPath?: string;
+			additions: number;
+			deletions: number;
+			base?: true;
+		};
 	}[];
 	/** Files with a reworked or new cluster (or a conflict), and those clusters. */
 	toRead: {

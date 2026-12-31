@@ -14,6 +14,7 @@ import {
 	upsertReadmeRow,
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
+import sinceDeletedFile from "./cases/since-deleted-file";
 import splitLineCarry from "./cases/split-line-carry";
 
 const def = (over: Partial<CaseDef> = {}): CaseDef => ({
@@ -33,6 +34,7 @@ describe("caseProblems", () => {
 	it("passes the checked-in cases", () => {
 		expect(caseProblems(carriedLinesTick)).toEqual([]);
 		expect(caseProblems(splitLineCarry)).toEqual([]);
+		expect(caseProblems(sinceDeletedFile)).toEqual([]);
 	});
 
 	it("names each problem", () => {

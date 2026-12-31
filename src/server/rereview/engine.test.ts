@@ -379,6 +379,7 @@ describe("the engine", () => {
 				index: 2,
 				path: "extra.txt",
 				conflict: false,
+				gone: { status: "deleted", additions: 0, deletions: 1 },
 				clusters: [
 					{
 						key: extraKey,
@@ -1227,6 +1228,192 @@ describe("the engine", () => {
 		]);
 	});
 
+	it("a file only the interdiff has says how it changed: deleted since by the author, or by a rewritten base (not the author's); a file renamed, deleted at both ends or put back since is no such file (CAR-565)", async () => {
+		const lines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`);
+		const text = (ls: string[]) => `${ls.join("\n")}\n`;
+		const fx = createGitFixture([
+			{
+				message: "base",
+				files: { "shared.txt": text(lines), "old.txt": "old\n" },
+			},
+		]);
+		try {
+			const git = (...args: string[]) =>
+				execFileSync("git", args, {
+					cwd: fx.path,
+					encoding: "utf8",
+					stdio: "pipe",
+					env: testGitEnv(),
+				}).trim();
+			const commit = (
+				message: string,
+				files: Record<string, string>,
+				remove: string[] = [],
+			) => {
+				for (const [path, content] of Object.entries(files)) {
+					writeFileSync(join(fx.path, path), content);
+				}
+				for (const path of remove) git("rm", "--quiet", path);
+				git("add", "-A");
+				git("commit", "--quiet", "-m", message);
+				return git("rev-parse", "HEAD");
+			};
+			const m0 = fx.shas[0] as string;
+			const parentOne = lines.map((l) => (l === "line 1" ? "parent one" : l));
+			const childTen = (ls: string[]) =>
+				ls.map((l) => (l === "line 10" ? "child ten" : l));
+			// The parent PR (the old base): head.go, and shared.txt's line 1.
+			const b1 = commit("parent", {
+				"head.go": "h\n",
+				"shared.txt": text(parentOne),
+			});
+			// PS1 on it: own.go, extra.go and ren.txt added, old.txt deleted.
+			const h1 = commit(
+				"child PS1",
+				{
+					"own.go": "own\n",
+					"extra.go": "e1\ne2\n",
+					"ren.txt": "r1\nr2\nr3\n",
+					"shared.txt": text(childTen(parentOne)),
+				},
+				["old.txt"],
+			);
+			// The parent rewritten (squashed, without head.go): the new base.
+			git("checkout", "--quiet", "--detach", m0);
+			const b2 = commit("parent rewritten", { "x.go": "x\n" });
+			// PS2 on it: extra.go gone, ren.txt moved, old.txt still deleted.
+			const h2Files = {
+				"own.go": "own\n",
+				"moved.txt": "r1\nr2\nr3\n",
+				"shared.txt": text(childTen(lines)),
+			};
+			const h2 = commit("child PS2", h2Files, ["old.txt"]);
+			// PS3: extra.go put back.
+			const h3 = commit("child PS3", { "extra.go": "e1\ne2\n" });
+			const ps1 = await buildSnapshot(fx.path, b1, h1);
+			const answerOf = async (head: string) => {
+				const r = await buildSnapshot(fx.path, b2, head);
+				const { answer } = await computeRereview(
+					fx.path,
+					since(1, ps1, new Map()),
+					[],
+					targetOf(r),
+				);
+				return { answer, r };
+			};
+			const { answer, r } = await answerOf(h2);
+			expect(r.files.map((f) => f.path).sort()).toEqual([
+				"moved.txt",
+				"old.txt",
+				"own.go",
+				"shared.txt",
+			]);
+			const past = answer.files.filter((f) => f.index >= r.files.length);
+			expect(Object.fromEntries(past.map((f) => [f.path, f.gone]))).toEqual({
+				// The author's: PS1 added it, PS2 deleted it.
+				"extra.go": { status: "deleted", additions: 0, deletions: 2 },
+				// The old base's, left in by its rewrite: never the author's.
+				"head.go": {
+					status: "deleted",
+					additions: 0,
+					deletions: 1,
+					base: true,
+				},
+			});
+			// Both still to read: their deletion is the since view's pieces.
+			for (const f of past) expect(f.pieces?.length).toBeGreaterThan(0);
+			// The snapshot's files carry none, the moved one included (its
+			// old path is no file of its own), nor the one deleted at both ends.
+			for (const f of answer.files.slice(0, r.files.length)) {
+				expect(f.gone).toBeUndefined();
+			}
+			expect(answer.files.map((f) => f.path)).not.toContain("ren.txt");
+			// Put back since: a file of the snapshot again, gone no more.
+			const back = await answerOf(h3);
+			expect(
+				back.answer.files
+					.filter((f) => f.gone && !f.gone.base)
+					.map((f) => f.path),
+			).toEqual([]);
+			expect(back.r.files.map((f) => f.path)).toContain("extra.go");
+		} finally {
+			fx.cleanup();
+		}
+	});
+
+	it("a stacked parent's file the author deleted, or whose edit they reverted, on the same history is the author's change, though the merge base moved back past the parent (CAR-565)", async () => {
+		const fx = createGitFixture([
+			{ message: "main", files: { "a.txt": "a\n" } },
+			{
+				message: "parent",
+				files: { "head.go": "h1\nh2\n", "a.txt": "parent\n" },
+			},
+			{ message: "child PS1", files: { "own.go": "own\n" } },
+			// PS2: one more commit, on PS1. The parent then lands squashed and
+			// the child is retargeted to main: its merge base is main's root.
+			{
+				message: "child PS2",
+				files: { "a.txt": "a\n" },
+				delete: ["head.go"],
+			},
+		]);
+		try {
+			const [m, b1, h1, h2] = fx.shas as [string, string, string, string];
+			const ps1 = await buildSnapshot(fx.path, b1, h1);
+			const r = await buildSnapshot(fx.path, m, h2);
+			const { answer } = await computeRereview(
+				fx.path,
+				{ ...since(1, ps1, new Map()), baseBranch: "parent" },
+				[],
+				targetOf(r),
+			);
+			expect(answer.shape.code).toBe("S7");
+			const own = answer.files.find((f) => f.path === "head.go");
+			expect(own?.gone).toEqual({
+				status: "deleted",
+				additions: 0,
+				deletions: 2,
+			});
+			expect(own?.pieces?.length).toBeGreaterThan(0);
+			const reverted = answer.files.find((f) => f.path === "a.txt");
+			expect(reverted?.gone).toEqual({
+				status: "modified",
+				additions: 1,
+				deletions: 1,
+			});
+		} finally {
+			fx.cleanup();
+		}
+	});
+
+	it("a rename undone since: the path it left reads deleted with no lines, never modified (CAR-565)", async () => {
+		const body = "r1\nr2\nr3\nr4\nr5\nr6\n";
+		const fx = createGitFixture([
+			{ message: "base", files: { "old.txt": body } },
+			{ message: "PS1", files: {}, rename: { "old.txt": "new.txt" } },
+			{ message: "PS2", files: {}, rename: { "new.txt": "old.txt" } },
+		]);
+		try {
+			const [b0, h1, h2] = fx.shas as [string, string, string];
+			const ps1 = await buildSnapshot(fx.path, b0, h1);
+			const { answer } = await computeRereview(
+				fx.path,
+				since(1, ps1, marked(ps1)),
+				[],
+				targetOf(await buildSnapshot(fx.path, b0, h2)),
+			);
+			const away = answer.files.find((f) => f.path === "new.txt");
+			expect(away?.gone).toEqual({
+				status: "deleted",
+				additions: 0,
+				deletions: 0,
+			});
+			expect(away?.pieces?.length).toBe(1);
+		} finally {
+			fx.cleanup();
+		}
+	});
+
 	it("S8: a stacked parent landed in the base: its clusters are absorbed, not gone; a reverted one stays gone", async () => {
 		const ps1 = await snap(h.b0, h.child);
 		const r = await snap(h.parentLanded, h.childRebased);
@@ -1289,6 +1476,12 @@ describe("the engine", () => {
 			);
 			expect(result.answer.shape.code).toBe("S1");
 			expect(kinds(result.answer)).toEqual({ "bin.dat": ["gone:1"] });
+			// Deleted with no lines: still a deleted file with a piece to read
+			// (CAR-565), so the page lists it.
+			expect(result.answer.files[0]).toMatchObject({
+				gone: { status: "deleted", additions: 0, deletions: 0 },
+				pieces: [{ kind: "reverted" }],
+			});
 			expect(result.absorbed).toEqual([]);
 		} finally {
 			fx.cleanup();

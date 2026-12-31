@@ -4,6 +4,7 @@ import {
 	crossedCount,
 	marksOf,
 	reviewedCount,
+	type SincePiece,
 	type SinceUnit,
 } from "../../shared/pieces";
 import { fileFlags, withoutWhitespaceOnly } from "../../shared/progress";
@@ -330,20 +331,49 @@ export function goneFiles(
  * A gone file (goneFiles) as a file the diff and the search read: no
  * clusters of its own, its lines are the since view's hunks.
  */
-export function goneFileView(file: { index: number; path: string }): FileView {
+export function goneFileView(file: {
+	index: number;
+	path: string;
+	gone?: RereviewAnswer["files"][number]["gone"];
+}): FileView {
+	// How the interdiff changes it (CAR-565): one deleted since is a
+	// deleted file, as the full diff lists one.
+	const gone = file.gone;
 	return {
 		index: file.index,
 		path: file.path,
-		status: "modified",
+		status: gone?.status ?? "modified",
+		...(gone?.oldPath !== undefined ? { oldPath: gone.oldPath } : {}),
 		binary: false,
 		submodule: false,
-		additions: 0,
-		deletions: 0,
+		additions: gone?.additions ?? 0,
+		deletions: gone?.deletions ?? 0,
 		clusters: [],
 		done: false,
 		reviewed: false,
 		crossedOff: false,
 	};
+}
+
+/**
+ * A gone file's +n −m on one chapter's since page (CAR-565): the lines of
+ * the pieces placed there (`whole`: positions in the file's `pieces`),
+ * never the whole file's when it is cut over chapters.
+ */
+export function gonePartCount(
+	pieces: readonly SincePiece[] | undefined,
+	whole: readonly number[],
+): { additions: number; deletions: number } {
+	let additions = 0;
+	let deletions = 0;
+	for (const i of whole) {
+		const p = pieces?.[i];
+		// A file-level piece has no lines (its line 0 is the change itself).
+		if (!p || p.file !== undefined) continue;
+		additions += rangesSize(p.new);
+		deletions += rangesSize(p.old);
+	}
+	return { additions, deletions };
 }
 
 /**

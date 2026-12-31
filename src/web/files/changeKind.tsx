@@ -63,14 +63,17 @@ export function ChangeKindIcon({
 	file,
 	tooltip = false,
 	tone,
+	label: labelOver,
 }: {
 	file: ChangedFile;
 	tooltip?: boolean;
 	/** A color token class in place of the kind's own (the tree's renames). */
 	tone?: string;
+	/** Its name in place of changeKindLabel's (a base's change, baseChange). */
+	label?: string;
 }) {
 	const kind = KIND[file.status] ?? KIND.modified;
-	const label = changeKindLabel(file);
+	const label = labelOver ?? changeKindLabel(file);
 	const icon = <kind.icon size={12} aria-hidden className="block" />;
 	const className = `inline-flex shrink-0 items-center ${tone ?? kind.className}`;
 	if (!tooltip) {
@@ -105,4 +108,15 @@ export function ChangeKindIcon({
 			)}
 		</Tooltip>
 	);
+}
+
+/**
+ * A since-view file whose change is the base's, not the author's (the
+ * answer's `gone.base`, CAR-565): its icon muted, named for the base.
+ */
+export function baseChange(file: ChangedFile): { tone: string; label: string } {
+	return {
+		tone: "text-muted",
+		label: `${changeKindLabel(file)} by the base`,
+	};
 }

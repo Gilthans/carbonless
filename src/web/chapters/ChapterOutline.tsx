@@ -19,7 +19,7 @@ import type { ReactNode } from "react";
 import { reviewProgress } from "../../shared/progress";
 import type { Progress } from "../../shared/types";
 import type { CardId } from "../files/cards";
-import { ChangeKindIcon } from "../files/changeKind";
+import { baseChange, ChangeKindIcon } from "../files/changeKind";
 import { useFolds } from "../files/folderFold";
 import { Meter } from "../files/ProgressBar";
 import { ChangeCount } from "../files/status";
@@ -147,8 +147,8 @@ export function ChapterOutline(props: {
 }
 
 function FileRow(props: {
-	/** A since page's row carries its own progress (CAR-538). */
-	part: FilePart & { progress?: Progress };
+	/** A since page's row carries its own progress (CAR-538), and says when its change is the base's (CAR-565). */
+	part: FilePart & { progress?: Progress; byBase?: true };
 	current: boolean;
 	unit: Unit;
 	onClick: () => void;
@@ -159,13 +159,15 @@ function FileRow(props: {
 	const progress = part.progress ?? reviewProgress([part.counted]);
 	const done = finished(progress);
 	const words = progressWords(progress, unit);
-	const name = `${path}, ${count(part.lines)} ${part.lines === 1 ? "line" : "lines"} here${part.test ? ", a test" : ""}${part.entire ? "" : ", cut"}, ${words}`;
+	// Said, not only muted: the row's own name hides the icon's.
+	const byBase = part.byBase ? baseChange(part.counted) : undefined;
+	const name = `${path}, ${byBase ? `${byBase.label}, ` : ""}${count(part.lines)} ${part.lines === 1 ? "line" : "lines"} here${part.test ? ", a test" : ""}${part.entire ? "" : ", cut"}, ${words}`;
 	return (
 		<button
 			type="button"
 			aria-label={name}
 			aria-current={props.current ? "true" : undefined}
-			title={path}
+			title={byBase ? `${path}\n${byBase.label}` : path}
 			onClick={props.onClick}
 			data-testid="chapter-outline-file"
 			className="flex min-h-10 w-full items-center gap-1 rounded-md px-2 text-left text-sm text-ink-soft hover:bg-overlay focus-visible:outline-2 focus-visible:outline-accent aria-[current=true]:bg-overlay aria-[current=true]:text-ink pointer-fine:min-h-8"
@@ -173,7 +175,7 @@ function FileRow(props: {
 			<span className="flex w-4 shrink-0 justify-center">
 				{done && <CheckIcon size={14} aria-hidden className="text-ok" />}
 			</span>
-			<ChangeKindIcon file={part.counted} />
+			<ChangeKindIcon file={part.counted} {...byBase} />
 			<span className="min-w-0 flex-1 truncate font-mono text-[0.8125rem]">
 				{base}
 			</span>

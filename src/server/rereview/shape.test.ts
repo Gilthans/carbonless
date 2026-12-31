@@ -56,6 +56,7 @@ describe("detectShape", () => {
 			conflicts: [],
 			virtualRebase: "ok",
 			virtualHead: tree(h.p2),
+			headKept: true,
 		});
 	});
 

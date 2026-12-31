@@ -38,6 +38,7 @@ import type {
 	DiffLine,
 	FileHunks,
 	FileView,
+	RereviewAnswer,
 	SinceMark,
 	StateChange,
 } from "../../shared/types";
@@ -103,7 +104,7 @@ import {
 } from "../viewSettings";
 import { FAILED_TIP, WAITING_TIP } from "./ClusterControls";
 import { type CardId, cardDomId, fileCard } from "./cards";
-import { ChangeKindIcon, changeKindLabel } from "./changeKind";
+import { baseChange, ChangeKindIcon, changeKindLabel } from "./changeKind";
 import {
 	DiffBody,
 	type DiffFind,
@@ -155,7 +156,7 @@ import {
 } from "./renderers/ViewSwitch";
 import { useResolveCollapse } from "./resolveCollapse";
 import { type CodeSpan, commentAvailable } from "./selectionActions";
-import { type FileSince, goneFileView } from "./since";
+import { type FileSince, goneFileView, gonePartCount } from "./since";
 import { useReviewSource } from "./source";
 import { isStale } from "./stateSync";
 import { ChangeCount, fileProgress as fileStatus, lineCount } from "./status";
@@ -2709,6 +2710,8 @@ export function GoneFile(props: {
 	headSure?: boolean;
 	/** A link landing in this file (FilesPage): on its line, as any file's (CAR-515). */
 	landing?: Landing;
+	/** How the interdiff changes it (the answer's `gone`): its kind and counts, as a full diff's file shows them (CAR-565). */
+	gone?: RereviewAnswer["files"][number]["gone"];
 	/**
 	 * A chapter's since page (CAR-538): the card shows this part of the
 	 * file alone. It draws, marks, finishes and resets only the part's
@@ -3040,11 +3043,21 @@ export function GoneFile(props: {
 				>
 					{expanded ? "▾" : "▸"}
 				</button>
+				{props.gone && (
+					<ChangeKindIcon
+						file={file}
+						tooltip
+						{...(props.gone.base ? baseChange(file) : {})}
+					/>
+				)}
 				<PathScroller
 					text={props.path}
 					marks={props.pathFind}
 					kind="Reviewed work gone"
 				/>
+				{props.gone && (
+					<ChangeCount file={part ? gonePartCount(pieces, part.whole) : file} />
+				)}
 				{props.extra && (
 					<span data-testid="file-extra" className="flex shrink-0 items-center">
 						{props.extra}

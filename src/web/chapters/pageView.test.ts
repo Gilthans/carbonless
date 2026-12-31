@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { SinceUnit } from "../../shared/pieces";
+import type { SincePiece, SinceUnit } from "../../shared/pieces";
 import { reviewProgress } from "../../shared/progress";
 import type { ClusterView } from "../../shared/types";
 import type { CardId } from "../files/cards";
-import { nextUnread, splitModel, UNPLACED } from "./model";
+import { type FilePart, nextUnread, splitModel, UNPLACED } from "./model";
 import { chapter, file, ID, lines, split } from "./modelFixture";
 import { pageCards } from "./pageCards";
 import {
@@ -392,5 +392,61 @@ describe("a since page's outline (CAR-538)", () => {
 		// A row's meter counts its units: 2 of 3 lines left on A1's.
 		const p = (a1 as { progress?: { lines: { total: number } } }).progress;
 		expect(p?.lines.total).toBe(3);
+	});
+
+	it("a gone file's row says how it changed, with the +/− of its pieces here; the base's change is named so (CAR-565)", () => {
+		const m = splitModel(theSplit(), files());
+		const del = (from: number, to: number): SincePiece => ({
+			hunk: 0,
+			line: 0,
+			owns: null,
+			old: [[from, to]],
+			new: [],
+			kind: "reverted",
+		});
+		const gone = (index: number, path: string, base?: true) => ({
+			index,
+			path,
+			conflict: false,
+			clusters: [],
+			pieces: [del(1, 3), del(8, 12)],
+			gone: {
+				status: "deleted" as const,
+				additions: 0,
+				deletions: 6,
+				...(base ? { base } : {}),
+			},
+		});
+		const parts = [
+			// Cut over two chapters: each row counts its own piece.
+			{ ...sp(A1, 9, "src/gone.ts", [unit("unreviewed", 2)]), whole: [0] },
+			{ ...sp(A2, 9, "src/gone.ts", [unit("unreviewed", 4)]), whole: [1] },
+			{
+				...sp(A2, 10, "kb/head.go", [unit("unreviewed", 6)]),
+				whole: [0, 1],
+			},
+		];
+		const since = {
+			parts: (id: string) => (id === A ? parts : []),
+			progress: () => reviewProgress([]),
+		};
+		const rows = sinceOutlineSections(m, since, A, files(), "lines", false, [
+			gone(9, "src/gone.ts"),
+			gone(10, "kb/head.go", true),
+		]).flatMap((s) => s.parts as (FilePart & { byBase?: true })[]);
+		expect(
+			rows.map((r) => [
+				r.counted.path,
+				r.counted.status,
+				r.added,
+				r.removed,
+				r.byBase,
+				r.entire,
+			]),
+		).toEqual([
+			["src/gone.ts", "deleted", 0, 2, undefined, false],
+			["src/gone.ts", "deleted", 0, 4, undefined, false],
+			["kb/head.go", "deleted", 0, 6, true, true],
+		]);
 	});
 });

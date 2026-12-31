@@ -67,6 +67,48 @@ describe("ChapterOutline", () => {
 		expect(onPick.mock.calls.map((c) => c[0])).toEqual(ids);
 	});
 
+	it("a row whose change is the base's has its kind muted and named so, never the author's red (CAR-565)", () => {
+		const [section] = pageSections(piecesModel(), CH2);
+		const [first] = section?.parts ?? [];
+		if (!section || !first) throw new Error("no part");
+		const deleted = {
+			...first,
+			counted: { ...first.counted, status: "deleted" as const },
+		};
+		const kindOf = (byBase?: true) => {
+			const parts = [{ ...deleted, ...(byBase ? { byBase } : {}) }];
+			render(
+				<ChapterOutline
+					sections={[{ ...section, parts }]}
+					current={undefined}
+					unit="lines"
+					onPick={() => {}}
+				/>,
+			);
+			const icon = screen.getByTestId("change-kind");
+			const row = screen.getByTestId("chapter-outline-file");
+			const said = [
+				icon.getAttribute("aria-label"),
+				icon.className,
+				row.getAttribute("aria-label"),
+				row.title,
+			] as const;
+			cleanup();
+			return said;
+		};
+		const [own, ownClass, ownRow, ownTip] = kindOf();
+		expect(own).toBe("Deleted");
+		expect(ownClass).toContain("text-bad");
+		expect(ownRow).not.toContain("by the base");
+		expect(ownTip).not.toContain("by the base");
+		const [based, basedClass, basedRow, basedTip] = kindOf(true);
+		expect(based).toBe("Deleted by the base");
+		expect(basedClass).toContain("text-muted");
+		expect(basedClass).not.toContain("text-bad");
+		expect(basedRow).toContain(", Deleted by the base, ");
+		expect(basedTip).toContain("Deleted by the base");
+	});
+
 	it("a title holding HTML is text", () => {
 		const model = piecesModel({ ch1: { title: "<img src=x>" } });
 		const { container } = render(

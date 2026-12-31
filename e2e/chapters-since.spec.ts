@@ -26,6 +26,7 @@ import {
 	marksStored,
 	progress,
 	tapFilesButton,
+	withTree,
 } from "./files-ui";
 import { expectLoadingThen, installClock, reviewPage } from "./fixtures";
 
@@ -855,6 +856,36 @@ test("a gone file in two chapters: each page's card draws its own piece and a ro
 		rest.getByRole("checkbox", { name: /Mark .*reviewed/ }).first(),
 	).not.toBeChecked();
 	await expect(fileActionButton(rest, "Mark remaining reviewed")).toBeEnabled();
+});
+
+test("a file deleted since reads deleted on its chapter's since page, in the outline and on its card, and in All's tree (CAR-565)", async ({
+	page,
+	pr,
+	agentCrb,
+}) => {
+	const { ids } = await sinceOf({ page, pr, agentCrb }, TAKE_BACK, {
+		chapter: "Gamma",
+	});
+	const c = card(page, ids.get("Gamma") as string, "src/c.ts");
+	await expect(c).toHaveAttribute("data-gone-file", "src/c.ts", GIT_WAIT);
+	const says = async (at: Locator) => {
+		await expect(at.getByTestId("change-kind")).toHaveAttribute(
+			"data-kind",
+			"deleted",
+		);
+		await expect(at.getByTestId("change-count")).toHaveText("+0 −3");
+	};
+	await says(c.locator("header"));
+	await withOutline(page, async () => {
+		await says(outlineRow(page, "src/c.ts"));
+	});
+	await expectNoPageOverflow(page);
+	await strip(page).getByTestId("chapter-strip-all").click();
+	await withTree(page, async (tree) => {
+		await says(
+			tree.getByTestId("tree-gone").getByRole("button", { name: /c\.ts/ }),
+		);
+	});
 });
 
 test("All in the since view: a file's header and each since piece carry their chapter's chip, a title with markup as text; a chip opens that chapter's since page", async ({

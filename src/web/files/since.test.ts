@@ -14,6 +14,8 @@ import {
 	eyesOf,
 	fullDiffToRead,
 	goneFiles,
+	goneFileView,
+	gonePartCount,
 	liveToRead,
 	marksMore,
 	nothingSince,
@@ -180,6 +182,72 @@ describe("sinceByFile", () => {
 describe("goneFiles", () => {
 	it("lists the answer's files past the view's that have gone clusters", () => {
 		expect(goneFiles(a, v).map((f) => f.path)).toEqual(["removed.ts"]);
+	});
+});
+
+describe("goneFileView (CAR-565)", () => {
+	it("is a deleted file when the interdiff deleted it, with its counts and old path; modified with none", () => {
+		const deleted = goneFileView({
+			index: 4,
+			path: "src/extra.go",
+			gone: { status: "deleted", additions: 0, deletions: 7 },
+		});
+		expect(deleted).toMatchObject({
+			status: "deleted",
+			additions: 0,
+			deletions: 7,
+			clusters: [],
+		});
+		expect(deleted.oldPath).toBeUndefined();
+		expect(
+			goneFileView({
+				index: 4,
+				path: "b.ts",
+				gone: {
+					status: "renamed",
+					oldPath: "a.ts",
+					additions: 1,
+					deletions: 1,
+				},
+			}),
+		).toMatchObject({ status: "renamed", oldPath: "a.ts" });
+		expect(goneFileView({ index: 4, path: "x.ts" })).toMatchObject({
+			status: "modified",
+			additions: 0,
+			deletions: 0,
+		});
+	});
+});
+
+describe("gonePartCount (CAR-565)", () => {
+	it("counts the lines of the pieces placed on the part alone; a file-level one has none", () => {
+		const piece = (
+			old: [number, number][],
+			added: [number, number][],
+			file?: string,
+		) => ({
+			hunk: 0,
+			line: 0,
+			owns: null,
+			old,
+			new: added,
+			kind: "reverted" as const,
+			...(file ? { file } : {}),
+		});
+		const pieces = [
+			piece([[1, 4]], [[1, 2]]),
+			piece([[9, 14]], []),
+			piece([[0, 1]], [[0, 1]], "Binary file changed"),
+		];
+		expect(gonePartCount(pieces, [0])).toEqual({ additions: 1, deletions: 3 });
+		expect(gonePartCount(pieces, [0, 1, 2])).toEqual({
+			additions: 1,
+			deletions: 8,
+		});
+		expect(gonePartCount(undefined, [0])).toEqual({
+			additions: 0,
+			deletions: 0,
+		});
 	});
 });
 
