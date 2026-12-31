@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { itemId } from "../../../test/triage.js";
 import type { AgentMessage, AgentThread } from "../../shared/agent.js";
-import { runState } from "./runState.js";
+import { runState, withQueue } from "./runState.js";
 
 const AT = "2026-01-01T00:00:00.000Z";
 const THREAD = itemId(90);
@@ -143,5 +143,43 @@ describe("runState", () => {
 				});
 			}
 		}
+	});
+});
+
+describe("withQueue", () => {
+	const RUNNING = { state: "running", message: itemId(1) } as const;
+	const WAITING = { state: "waiting", message: itemId(1) } as const;
+	const FAILED = { state: "failed", error: "It crashed" } as const;
+
+	it("with nothing in the queue, or done there: the ref's run", () => {
+		expect(withQueue(null, null, 0)).toBeNull();
+		expect(withQueue(FAILED, null, 0)).toBe(FAILED);
+	});
+
+	it("queued: whatever became of an earlier request; one an agent is on already is running", () => {
+		const queued = { state: "queued" } as const;
+		expect(withQueue(null, queued, 0)).toEqual(queued);
+		expect(withQueue(FAILED, queued, 0)).toEqual(queued);
+		expect(withQueue(WAITING, queued, 0)).toEqual({
+			state: "queued",
+			message: itemId(1),
+		});
+		expect(withQueue(RUNNING, queued, 0)).toBe(RUNNING);
+	});
+
+	it("running: from its opening on, with the question once there is one", () => {
+		const running = { state: "running" } as const;
+		expect(withQueue(null, running, 0)).toEqual(running);
+		expect(withQueue({ state: "unfinished" }, running, 0)).toEqual(running);
+		expect(withQueue(WAITING, running, 0)).toEqual(RUNNING);
+	});
+
+	it("failed before it asked: until something newer is in the ref", () => {
+		const failed = { state: "failed", error: "No such PR", at: 50 } as const;
+		const shown = { state: "failed", error: "No such PR" };
+		expect(withQueue(null, failed, 0)).toEqual(shown);
+		expect(withQueue(FAILED, failed, 49)).toEqual(shown);
+		expect(withQueue(null, failed, 51)).toBeNull();
+		expect(withQueue(FAILED, failed, 51)).toBe(FAILED);
 	});
 });

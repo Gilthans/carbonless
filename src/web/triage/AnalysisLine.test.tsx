@@ -58,13 +58,14 @@ describe("AnalysisLine", () => {
 		).toBeInTheDocument();
 	});
 
-	it.each(["waiting", "queued"] as const)(
-		"%s: it waits for the agent, with nothing to stop and nothing to ask twice",
-		(state) => {
+	it.each([
+		["waiting", "Waiting for your agent"],
+		["queued", "Queued"],
+	] as const)(
+		"%s: it says what it waits for, with nothing to stop and nothing to ask twice",
+		(state, name) => {
 			setup({ state });
-			expect(
-				screen.getByRole("status", { name: "Waiting for your agent" }),
-			).toBeInTheDocument();
+			expect(screen.getByRole("status", { name })).toBeInTheDocument();
 			expect(button("Stop")).toBeNull();
 			expect(button("Analyze again")).toBeNull();
 			expect(button("Ask")).toBeInTheDocument();

@@ -16,7 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import type { RepoHome } from "../../shared/home";
+import { type RepoHome, slotKey } from "../../shared/home";
 import { composeSections } from "../../shared/homeSections";
 import { Logo } from "../brand/Brand";
 import { useLoadingStep } from "../loadingStep";
@@ -30,12 +30,15 @@ import { ErrorMessage } from "../ui";
 import { HomeToolbar } from "./HomeToolbar";
 import {
 	askRememberedRepos,
+	hasSlot,
 	homeQuery,
 	incomplete,
 	refetchRepo,
 	refreshing,
 	rememberRepos,
 	repoQuery,
+	triageSlotsKey,
+	triageSlotsQuery,
 } from "./homeApi";
 import {
 	filtering,
@@ -290,6 +293,34 @@ export function HomeRoute() {
 }
 
 /**
+ * Keeps the rows' triage slots read (CAR-604), for each row's own to show:
+ * again as a repo's rows come in, since a push makes an analysis an older
+ * one, and often while one is on its way.
+ */
+function useTriageSlots(
+	repos: readonly { query: RepoResult }[],
+	viewer: string,
+	minutes: number,
+): void {
+	const client = useQueryClient();
+	const expected = repos
+		.flatMap(({ query }) => query.data?.rows ?? [])
+		.filter((r) => hasSlot(r, viewer))
+		.map(slotKey);
+	useQuery({
+		...triageSlotsQuery(minutes, expected),
+		enabled: repos.length > 0,
+	});
+	const read = Math.max(0, ...repos.map(({ query }) => query.dataUpdatedAt));
+	const last = useRef(read);
+	useEffect(() => {
+		if (last.current === read) return;
+		last.current = read;
+		void client.invalidateQueries({ queryKey: triageSlotsKey });
+	}, [read, client]);
+}
+
+/**
  * Home: the view's PRs in six sections, the open box, the view's repos
  * and the refresh. Each view repo is its own query (repoQuery), read again
  * every refresh.minutes; the sections are composed here from all of them,
@@ -435,6 +466,7 @@ export function HomePage(
 			? `Waiting for the save: ${adding.map(({ name }) => name).join(", ")}`
 			: undefined;
 	const shownRows = shown.flatMap(({ query }) => query.data?.rows ?? []);
+	useTriageSlots(repos, home.data?.viewer.login ?? "", minutes);
 	const composed = composeSections(shownRows);
 	// One sort for every section, kept for the next visit; filters only
 	// for this one (CAR-453).

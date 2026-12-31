@@ -12,7 +12,7 @@ import { RelativeTime } from "../RelativeTime";
 import { Spinner, SpinnerIcon } from "../Spinner";
 import { ErrorMessage } from "../ui";
 import { AnalyzeAgain, AskAgent, LineButton, OLDER } from "./parts";
-import { ANALYZING, type RunView, WAITING } from "./useTriageRun";
+import { ANALYZING, type RunView, waitsFor } from "./useTriageRun";
 
 /** Words that show only where the line has the room (its container). */
 const WORDS = "hidden @xl:inline";
@@ -37,7 +37,7 @@ export function AnalysisLine(props: {
 		state === "running"
 			? ANALYZING(run.agent)
 			: state === "waiting" || state === "queued"
-				? WAITING
+				? waitsFor(state)
 				: null;
 	return (
 		<div className="space-y-2">

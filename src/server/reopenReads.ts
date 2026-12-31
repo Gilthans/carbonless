@@ -101,6 +101,8 @@ export class ReopenReads {
 			busy?: (reads: ReopenReads) => void;
 			/** What a read asked after close() fails with. */
 			closed?: () => Error;
+			/** The queue of analyses has something to say of the PR: only its review's session does. */
+			queued?: () => boolean;
 			/** False once it belongs to a server state gone (a reset): it closes. */
 			live?: () => boolean;
 		} = {},
@@ -188,6 +190,7 @@ export class ReopenReads {
 	 */
 	async triage(): Promise<TriageView | null> {
 		return this.#track(async () => {
+			if (this.hooks.queued?.()) return null;
 			const read = await this.#triageRef();
 			return read && headlessView(read.tip, read.events);
 		});

@@ -11,6 +11,7 @@ import {
 	testGitEnv,
 } from "../../../test/git-fixture.js";
 import {
+	AGENT_PAGE_IDLE_MS,
 	type AgentAnchor,
 	type AgentSpanAnchor,
 	type AgentStatus,
@@ -739,6 +740,7 @@ describe("AgentHost with a session joined through MCP", () => {
 		stop: ReturnType<typeof vi.fn<(ms: number) => Promise<void>>>;
 		detach: ReturnType<typeof vi.fn<() => Promise<void>>>;
 		holdsAgent: ReturnType<typeof vi.fn<() => boolean>>;
+		answerer: ReturnType<typeof vi.fn<HostRunner["answerer"]>>;
 		touched: ReturnType<typeof vi.fn<() => void>>;
 		longTurn: ReturnType<typeof vi.fn<() => void>>;
 	};
@@ -920,6 +922,7 @@ describe("AgentHost with a session joined through MCP", () => {
 			takeNotice: () => undefined,
 			fenced: () => [],
 			holdsAgent: vi.fn(() => false),
+			answerer: vi.fn(() => ({ connected: false })),
 			trial: async () => ({ kind: "failed", error: "stub", stderr: "" }),
 			trying: () => false,
 			pastLimit: vi.fn(() => false),
@@ -4792,6 +4795,35 @@ describe("AgentHost with a session joined through MCP", () => {
 			expect(t.waiting).toBe(false);
 			expect(host.join.handedOut()).toBeNull();
 		});
+	});
+
+	it("answerer: who answers, without reading the status, which can start an agent", async () => {
+		const status = vi.spyOn(host, "status");
+		expect(host.answerer()).toEqual({ connected: false });
+		const failed = { error: "exited", at: "2026-01-01T00:00:00.000Z" };
+		runner.answerer.mockReturnValue({ connected: true, failed });
+		expect(host.answerer()).toEqual({ connected: true, failed });
+		const t = await host.open({ clientId: "q", text: "Hi", review: true });
+		await spawnedHolds();
+		expect(host.answerer()).toMatchObject({ answering: t.id });
+		// The reviewer's own session took over: the runner says nothing of it.
+		await approve();
+		expect(host.answerer()).toEqual({ connected: true });
+		expect(status).not.toHaveBeenCalled();
+		expect(runner.poke).not.toHaveBeenCalled();
+	});
+
+	it("pageLately: only once a page asked something, and until it has been gone for long", async () => {
+		await host.close();
+		let now = Date.now();
+		host = make(() => now);
+		expect(host.pageLately()).toBe(false);
+		host.pageSeen();
+		expect(host.pageLately()).toBe(true);
+		now += AGENT_PAGE_IDLE_MS - 1;
+		expect(host.pageLately()).toBe(true);
+		now += 1;
+		expect(host.pageLately()).toBe(false);
 	});
 
 	describe("askReview: a question crb puts in the review conversation (CAR-604)", () => {

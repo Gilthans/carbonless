@@ -24,7 +24,7 @@ import { TriageUndoToast } from "./UndoToast";
 import { useRefetchOnRead } from "./useRefetchOnRead";
 import { useSourceFacts } from "./useSourceFacts";
 import { type Triage, useTriage } from "./useTriage";
-import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
+import { type RunView, useTriageRun, waitsFor } from "./useTriageRun";
 
 /**
  * The agent's part of the Overview (CAR-604): its analysis with the line
@@ -93,7 +93,7 @@ export function Analysis(): ReactNode {
 						className="flex items-center gap-2.5 text-lg font-semibold text-ink"
 					>
 						<SpinnerIcon size={20} />
-						{WAITING}
+						{waitsFor(run.run.state)}
 					</p>
 					{run.ask && <AskAgent ask={run.ask} />}
 				</Panel>

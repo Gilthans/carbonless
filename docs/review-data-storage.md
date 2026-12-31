@@ -2372,6 +2372,16 @@ first of each id is kept.
   (`triageAsk`). The server stores the question, records the request, then
   tells the agent. A request that can't be recorded (the review moved to
   another head, a failed write) never fails the send.
+- **The queue** (`src/server/triage/queue.ts`: Home's Analyze) is in memory:
+  nothing of it is stored but the question and the request, once a PR's turn
+  comes. While a PR is queued, or its run is on, its triage says so beside
+  what the ref does, and `triageRev` moves with it (`<tip>+queued`): the page
+  then reads the triage again. One analysis runs at a time on a cache
+  directory, whichever servers share it: a claim file beside the clones
+  (`<cache>/triage-queue/claim.json`), taken over when its server is gone.
+  A run that ends its agent with the question unanswered ends the question
+  too (an `agent-message` with `stop: "error"` and why), so no later agent
+  analyzes the PR for it.
 
 **The agent's tools** (`src/server/mcp/triageTools.ts`): `triage_guide`,
 `triage`, `set_triage` and `prepare_guide`. None marks a line or reaches
@@ -2395,6 +2405,21 @@ missing event never hides an item the events before it show, and no triage
 event is read by the progress fold, so nothing here can mark a line or raise
 coverage (principle 2). Sources are not resolved again on read. An agent
 identity is cleaned as a join stores it.
+
+**Home's read** (`src/server/home/triageSlots.ts`, `GET /api/home/triage`).
+Home's one `for-each-ref` of a clone also lists the viewer's `triage` and
+`agent/threads` refs (`src/server/home/started.ts`), so while no crb ref moved
+the slots start no process, however often they are asked for, and they never
+read GitHub. A PR's review is found by its lookup ref. Then one `git log` reads
+the triages whose tips moved, and a second one the conversations, only where a
+request is out; each fold is kept by its tip (GitDB 17). The slot is of the
+newest request with no analysis after it, whatever its head, else of the
+analysis of the PR's head as Home last read it, else of the latest one, marked
+older. Its scores are the page's, so the reviewer's where they edited, and its
+path is the one they chose on that version, else the agent's. With no review
+open on this server no agent of it is at work: such a request reads as waiting,
+never as running. A `triage` or `agent/threads` ref makes no review started:
+that is still the progress ref.
 
 **Size,** measured 2026-12-30 (`src/server/triage/size.test.ts`; git 2.53,
 this machine, loaded), with every text drawn at random from 5,000 invented

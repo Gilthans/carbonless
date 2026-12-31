@@ -270,6 +270,7 @@ import {
 	type LayoutAuthor,
 	type PatchsetStart,
 	prKey,
+	progressRef,
 	ReadOnlyPatchsetError,
 	ReviewService,
 	StaleSnapshotError,
@@ -299,7 +300,7 @@ import { treePath } from "./treePath.js";
 import { type LinkFacts, type Read, resolveLinks } from "./triage/links.js";
 import type { AsksPoster } from "./triage/post.js";
 import { ReviewTriage } from "./triage/review.js";
-import type { RunFacts } from "./triage/runState.js";
+import type { QueueState, RunFacts } from "./triage/runState.js";
 import { readChecks, readComments, treeReads } from "./triage/sourceReads.js";
 import type { SourceContext } from "./triage/sources.js";
 import { TriageStore } from "./triage/store.js";
@@ -469,6 +470,8 @@ export interface SessionOptions {
 	 * behind, CAR-334), read-only.
 	 */
 	review?: string;
+	/** What the server's queue of analyses says of the PR (triage/queue.ts). */
+	triageState?: (pr: PrRef) => QueueState | null;
 }
 
 /** Comparison endpoints: merge-base(origin/<base>, head) → head. */
@@ -785,6 +788,7 @@ export class Session {
 						sources: (at) => this.#triageSources(at),
 						run: (message) => this.#triageRun(message),
 						question: (message) => this.#questionThread(message),
+						queue: () => options.triageState?.(this.#meta) ?? null,
 						size: () => prSize(this.#snapshot.files),
 						poster: this.#asksPoster(),
 						prepare: (clientId) => this.#askToPrepare(clientId),
@@ -972,6 +976,23 @@ export class Session {
 		return (
 			threads.find((t) => t.messages.some((m) => m.id === message)) ?? null
 		);
+	}
+
+	/** Whether the reviewer asked anything here from `since` (ms) on, beside the question `message`. */
+	async askedSince(since: number, message: string): Promise<boolean> {
+		const threads = await this.#threadStore.read();
+		return threads.some((t) =>
+			t.messages.some(
+				(m) =>
+					m.by === "human" && m.id !== message && Date.parse(m.at) >= since,
+			),
+		);
+	}
+
+	/** The tip of the reviewer's progress ref, "" with none: every mark moves it. */
+	async progressTip(): Promise<string> {
+		const ref = progressRef(this.reviewId, this.viewer);
+		return (await new RefStore(this.repo).tip(ref)) ?? "";
 	}
 
 	/** What a triage's asks post through: the reviewer's verdicts (triage/post.ts). */

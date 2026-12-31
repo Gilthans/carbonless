@@ -626,6 +626,16 @@ describe("Analyzed", () => {
 		expect(screen.queryByTestId("analysis-skeleton")).toBeNull();
 	});
 
+	it("asked for on Home, others going first: queued, never 'not yet triaged'", async () => {
+		withAgent({
+			view: triageView(run({ state: "queued" })),
+			says: agent({ state: "off", connected: false }),
+		});
+		await waitFor(() => expect(screen.getByText("Queued")).toBeInTheDocument());
+		expect(waitingFor()).toBeNull();
+		expect(NOT_YET()).toBeNull();
+	});
+
 	it("a run that waits over an analysis: the line says it waits", async () => {
 		withAgent({
 			view: analyzed(run({ state: "waiting" })),

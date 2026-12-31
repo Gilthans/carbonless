@@ -19,6 +19,41 @@ export interface RunFacts {
 	failed?: { error: string; at: string };
 }
 
+/**
+ * What the queue says of a PR (queue.ts): it waits for its turn, its run is
+ * on, or its last run failed before it asked anything (`at`, ms). What came
+ * of a question asked is in the refs, never here.
+ */
+export type QueueState =
+	| { state: "queued" }
+	| { state: "running" }
+	| { state: "failed"; error: string; at: number };
+
+/**
+ * The run as Home and the review's Overview both show it: the refs' (`run`),
+ * with what the queue knows and they can't. `since`: when the newest request
+ * or analysis was stored (ms; 0 with none): a failure older than that is over.
+ */
+export function withQueue(
+	run: TriageRun | null,
+	queue: QueueState | null,
+	since: number,
+): TriageRun | null {
+	if (!queue) return run;
+	if (queue.state === "failed") {
+		if (queue.at < since) return run;
+		return { state: "failed", error: queue.error };
+	}
+	// An agent is on the question already: nothing is waited for.
+	if (run?.state === "running") return run;
+	return {
+		state: queue.state,
+		...(run?.state === "waiting" && run.message
+			? { message: run.message }
+			: {}),
+	};
+}
+
 /** Why a turn failed, when the agent gave no reason. */
 const NO_REASON = "The agent's turn failed";
 

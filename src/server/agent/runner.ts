@@ -621,15 +621,7 @@ export class AgentRunner {
 					: undefined;
 		const hand = this.#liveHand();
 		const skills = stopping ? undefined : this.skills();
-		// The current process up and usable, whatever its last turn did (a
-		// failed turn keeps it) and whatever config it was started with (one
-		// replaced by a config change is connected until it stops).
-		const connected =
-			!stopping &&
-			!this.#closed &&
-			!this.#off() &&
-			!this.#proc?.stopping &&
-			Boolean(this.#proc?.agent?.alive);
+		const connected = !stopping && this.#connected();
 		return {
 			state: stopping ? "off" : this.#state,
 			configured: this.#configured,
@@ -651,6 +643,40 @@ export class AgentRunner {
 			waiting,
 			...(threadsRev !== undefined ? { threadsRev } : {}),
 			...(skills ? { skills: skillsState(skills) } : {}),
+		};
+	}
+
+	/**
+	 * The current process up and usable, whatever its last turn did (a
+	 * failed turn keeps it) and whatever config it was started with (one
+	 * replaced by a config change is connected until it stops).
+	 */
+	#connected(): boolean {
+		return (
+			!this.#closed &&
+			!this.#off() &&
+			!this.#proc?.stopping &&
+			Boolean(this.#proc?.agent?.alive)
+		);
+	}
+
+	/**
+	 * Whether the agent is up, and why it last failed: the status's words,
+	 * without reading it, which can start the agent (Home asks this of every
+	 * open review, again and again).
+	 */
+	answerer(): { connected: boolean; failed?: { error: string; at: string } } {
+		const failed = this.#state === "error" && !this.#off();
+		return {
+			connected: this.#connected(),
+			...(failed
+				? {
+						failed: {
+							error: this.#error ?? "The agent failed",
+							at: new Date(this.#errorAt).toISOString(),
+						},
+					}
+				: {}),
 		};
 	}
 

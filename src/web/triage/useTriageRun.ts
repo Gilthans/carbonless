@@ -33,7 +33,10 @@ export interface RunView {
 }
 
 export const ANALYZING = (agent: string) => `${agent} is analyzing`;
-export const WAITING = "Waiting for your agent";
+const WAITING = "Waiting for your agent";
+/** What a run that hasn't begun waits for: others go first (`queued`, asked for on Home), or an agent. */
+export const waitsFor = (state: TriageRun["state"]): string =>
+	state === "queued" ? "Queued" : WAITING;
 
 /**
  * Whether a turn that was triaging has just ended and the triage hasn't

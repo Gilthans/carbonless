@@ -1,4 +1,5 @@
 import { flushCompileCache } from "node:module";
+import { join } from "node:path";
 import { killHelpers } from "./agent/acp.js";
 import { sweepStaleCheckouts } from "./agent/checkout.js";
 import { setServerMcp, setServerPort } from "./agent/host.js";
@@ -13,6 +14,7 @@ import { booksSettled } from "./glossary/books.js";
 import { configAccess, HomeService } from "./home/homeService.js";
 import { teamsFile, ViewerTeams } from "./home/teams.js";
 import { loadMcp } from "./mcp/routes.js";
+import { cacheDir } from "./paths.js";
 import { SessionRegistry } from "./registry.js";
 import {
 	accessKey,
@@ -27,6 +29,8 @@ import { startupStep } from "./startup.js";
 import { startOwnLog } from "./telemetry/ownLog.js";
 import { TEST_HOOKS_ENV, testHookToken } from "./testHooks.js";
 import { tracer } from "./trace.js";
+import { TriageQueue } from "./triage/queue.js";
+import { openToAnalyze } from "./triage/queueReview.js";
 import { serveChecksOff, updaterFor } from "./update/updater.js";
 import { BUILD } from "./version.js";
 import { ViewerCache, viewerFile } from "./viewerCache.js";
@@ -203,45 +207,61 @@ export async function startServer(opts: {
 	}
 	let url = "";
 	let actualPort = port;
-	const { registry, home, updater } = startupStep("services", () => {
-		// One gh login for the server: every open and Home read it from here.
-		// Its last login kept across restarts: Home's first load after one
-		// doesn't wait for it (CAR-462).
-		const viewers = new ViewerCache({ file: viewerFile() });
-		const registry = new SessionRegistry({ viewers });
-		return {
-			registry,
+	const { registry, home, triageQueue, updater } = startupStep(
+		"services",
+		() => {
+			// One gh login for the server: every open and Home read it from here.
+			// Its last login kept across restarts: Home's first load after one
+			// doesn't wait for it (CAR-462).
+			const viewers = new ViewerCache({ file: viewerFile() });
+			const registry = new SessionRegistry({ viewers });
 			// Home reads GitHub only when its page asks (no timer to stop).
-			home: new HomeService({
+			const home = new HomeService({
 				config: configAccess(readConfig, updateConfig),
 				viewers,
 				// Kept across restarts: Home's first load after one doesn't wait.
 				teams: new ViewerTeams({ file: teamsFile() }),
-			}),
-			updater: updaterFor({
-				build: BUILD,
-				off: serveChecksOff({
-					canRestart: opts.exit !== undefined,
-					configCheck: config.updates.check,
+			});
+			// Beside the clones, as the agents' claims are: servers that share the
+			// one share the other.
+			const triageQueue = new TriageQueue({
+				dir: join(cacheDir(), "triage-queue"),
+				self: () => ({ pid: process.pid, port: actualPort }),
+				open: openToAnalyze(home, registry),
+			});
+			registry.triageQueue = triageQueue;
+			return {
+				registry,
+				triageQueue,
+				home,
+				updater: updaterFor({
+					build: BUILD,
+					off: serveChecksOff({
+						canRestart: opts.exit !== undefined,
+						configCheck: config.updates.check,
+					}),
+					...(config.updates.channel
+						? { channel: config.updates.channel }
+						: {}),
+					// Global settings' switch: the same setting as a hand edit.
+					saveChannel: saveUpdateChannel,
+					// Auto-install (CAR-423): off unless config.json says so; it
+					// waits for an agent's turn as for a request.
+					...(config.updates.autoInstall ? { autoInstall: true } : {}),
+					saveAutoInstall: saveUpdateAutoInstall,
+					busyElsewhere: () =>
+						registry.list().some(({ session }) => session.agent?.join.inTurn()),
+					exit: (code) => opts.exit?.(code),
+					port: () => actualPort,
 				}),
-				...(config.updates.channel ? { channel: config.updates.channel } : {}),
-				// Global settings' switch: the same setting as a hand edit.
-				saveChannel: saveUpdateChannel,
-				// Auto-install (CAR-423): off unless config.json says so; it
-				// waits for an agent's turn as for a request.
-				...(config.updates.autoInstall ? { autoInstall: true } : {}),
-				saveAutoInstall: saveUpdateAutoInstall,
-				busyElsewhere: () =>
-					registry.list().some(({ session }) => session.agent?.join.inTurn()),
-				exit: (code) => opts.exit?.(code),
-				port: () => actualPort,
-			}),
-		};
-	});
+			};
+		},
+	);
 	const app = await startupStep("app", () =>
 		buildApp(registry, {
 			updater,
 			home,
+			triageQueue,
 			accessKey: key,
 			loopback,
 			...(publicUrl ? { publicUrl } : {}),
@@ -360,6 +380,7 @@ export async function startServer(opts: {
 				updater.stop();
 				const steps = serverShutdownSteps({
 					stopBackground: async () => {
+						await triageQueue.close();
 						await background;
 						for (const stop of stops.splice(0).reverse()) {
 							try {

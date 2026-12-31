@@ -12,6 +12,7 @@ import {
 	rememberReviewClone,
 } from "./review/reviews.js";
 import { Session, SessionClosedError } from "./session.js";
+import { queueKey, type TriageQueue } from "./triage/queue.js";
 import { ViewerCache } from "./viewerCache.js";
 
 /** What opens a review: today's `crb <pr>` arguments. */
@@ -120,6 +121,9 @@ export class SessionRegistry {
 	 */
 	readonly #closing = new Map<Promise<void>, string>();
 
+	/** The server's queue of analyses, which every review's triage shows its part of. */
+	triageQueue: Pick<TriageQueue, "stateOf"> | null = null;
+
 	/** The gh login every open reads (the server's, shared with Home). */
 	readonly viewers: ViewerCache;
 
@@ -187,6 +191,7 @@ export class SessionRegistry {
 					viewer: req.viewer,
 					viewers: this.viewers,
 					reuseOpenHead: true,
+					triageState: (pr) => this.triageQueue?.stateOf(queueKey(pr)) ?? null,
 					...(req.review ? { review: req.review } : {}),
 				},
 			).catch((error: unknown) => {
@@ -427,6 +432,7 @@ export class SessionRegistry {
 				});
 			},
 			closed: () => new SessionClosedError("The server was reset"),
+			queued: () => Boolean(this.triageQueue?.stateOf(queueKey(ref))),
 			live: () => generation === this.#generation,
 		});
 		// Until its reopen ends (then busy() tracks it while a read is out).

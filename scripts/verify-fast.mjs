@@ -82,13 +82,14 @@ const E2E_MAP = [
 	// unmapped: all specs.
 	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
+		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|home|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
 		[
 			"triage-overview",
 			"triage-agent",
 			"triage-analysis",
 			"triage-evidence",
 			"triage-paths",
+			"triage-home",
 		],
 	],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
@@ -437,6 +438,12 @@ const E2E_MAP = [
 		["home-api", "home"],
 	],
 	[/^src\/web\/home\/|^src\/web\/router\.tsx$/, ["home"]],
+	// Home's triage slots (CAR-604): their read, Analyze and the row's place
+	// for them. The queue behind them is triage/'s, above.
+	[
+		/^src\/server\/home\/(triageSlots|routes|started)\.ts$|^src\/web\/home\/(TriageSlot|PrRow|HomePage|homeApi)\.tsx?$/,
+		["triage-home"],
+	],
 	// What the triage Overview's buttons share with Home and the verdict:
 	// Snooze's choices and writes, and what a review would replace.
 	[

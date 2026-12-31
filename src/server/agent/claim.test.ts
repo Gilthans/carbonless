@@ -4,6 +4,8 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -110,5 +112,33 @@ describe("ReviewClaim", () => {
 		await claim.drop("acp");
 		expect(existsSync(file())).toBe(false);
 		expect(claim.held()).toBe(false);
+	});
+});
+
+describe("takeClaim with staleMs", () => {
+	it("replaces a claim nobody touched for that long, whoever has its pid now", async () => {
+		const first = await takeClaim(dir, { pid: process.pid, port: 4800 });
+		const old = new Date(Date.now() - 10_000);
+		utimesSync(file(), old, old);
+		const second = { pid: process.pid, port: 4801 };
+		expect((await takeClaim(dir, second)).ok).toBe(false);
+		expect((await takeClaim(dir, second, { staleMs: 60_000 })).ok).toBe(false);
+		expect((await takeClaim(dir, second, { staleMs: 5_000 })).ok).toBe(true);
+		// The one it was taken from neither freshens nor removes the new one's.
+		if (!first.ok) throw new Error("not taken");
+		utimesSync(file(), old, old);
+		await first.touch?.();
+		expect(statSync(file()).mtimeMs).toBe(old.getTime());
+		await first.release();
+		expect(JSON.parse(readFileSync(file(), "utf8")).port).toBe(4801);
+	});
+
+	it("touch keeps a claim fresh", async () => {
+		const mine = await takeClaim(dir, { pid: process.pid, port: 4800 });
+		const old = new Date(Date.now() - 10_000);
+		utimesSync(file(), old, old);
+		if (!mine.ok) throw new Error("not taken");
+		await mine.touch?.();
+		expect(statSync(file()).mtimeMs).toBeGreaterThan(old.getTime());
 	});
 });

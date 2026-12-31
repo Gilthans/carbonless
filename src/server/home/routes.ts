@@ -1,8 +1,14 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
-import type { AnnotationOp } from "../../shared/home.js";
+import {
+	type AnnotationOp,
+	slotKey,
+	type TriageSlot,
+	type TriageSlots,
+} from "../../shared/home.js";
 import { GhError } from "../errors.js";
 import { validOwnerRepo } from "../gh.js";
 import { GitError } from "../git.js";
+import type { QueuedPr, TriageQueue } from "../triage/queue.js";
 import {
 	HomeRequestError,
 	type HomeService,
@@ -10,6 +16,7 @@ import {
 } from "./homeService.js";
 import { HomePeople } from "./people.js";
 import type { HomeSearch } from "./search.js";
+import type { TriageSlotReader } from "./triageSlots.js";
 
 /**
  * Home's API, `/api/home/*` (contract: src/shared/home.ts). Registered as
@@ -21,6 +28,8 @@ import type { HomeSearch } from "./search.js";
 export const MAX_NOTE = 500;
 const MAX_REPOS = 100;
 const MAX_QUERY = 300;
+/** PRs one request may ask to analyze. */
+const MAX_ANALYZED = 100;
 const NUMBER = /^[1-9]\d{0,9}$/;
 
 /** The op a request body names, or a HomeRequestError saying what's wrong. */
@@ -61,6 +70,37 @@ export function parseAnnotationOp(
 	}
 }
 
+/** The PRs a request asks to analyze, each once. */
+function parseAnalyze(body: unknown): QueuedPr[] {
+	const prs = (body as { prs?: unknown } | null)?.prs;
+	if (!Array.isArray(prs) || prs.length === 0 || prs.length > MAX_ANALYZED) {
+		throw new HomeRequestError(`prs must be 1 to ${MAX_ANALYZED} PRs`);
+	}
+	const named = new Map<string, QueuedPr>();
+	for (const p of prs as unknown[]) {
+		const { owner, repo, number } = (p ?? {}) as Record<string, unknown>;
+		if (
+			typeof owner !== "string" ||
+			typeof repo !== "string" ||
+			typeof number !== "number" ||
+			!validOwnerRepo(owner, repo) ||
+			!NUMBER.test(String(number))
+		) {
+			throw new HomeRequestError("Each PR must be { owner, repo, number }");
+		}
+		const pr = { owner, repo, number };
+		named.set(slotKey(pr), pr);
+	}
+	return [...named.values()];
+}
+
+/** Whether an analysis of the PR adds anything: not while one is on its way, nor of a version that has one. */
+const toAsk = (slot: TriageSlot | undefined): boolean =>
+	slot !== undefined &&
+	slot.state !== "queued" &&
+	slot.state !== "running" &&
+	!(slot.state === "done" && !slot.older);
+
 export async function registerHomeRoutes(
 	app: FastifyInstance,
 	home: HomeService,
@@ -68,6 +108,11 @@ export async function registerHomeRoutes(
 	options: {
 		/** The people picker's suggestions; one for `home` by default. */
 		people?: HomePeople;
+		/** The rows' triage slots, and what Analyze adds to; none: no such routes. */
+		triage?: {
+			slots: Pick<TriageSlotReader, "read">;
+			queue: Pick<TriageQueue, "add">;
+		};
 	} = {},
 ): Promise<void> {
 	const people = options.people ?? new HomePeople(home);
@@ -135,6 +180,33 @@ export async function registerHomeRoutes(
 				);
 			},
 		);
+		const { triage } = options;
+		if (triage) {
+			const slots = async (): Promise<TriageSlots> => ({
+				slots: await triage.slots.read(),
+			});
+			scope.get("/api/home/triage", slots);
+			scope.post("/api/home/triage/analyze", async (request, reply) => {
+				// All of them, before any is queued.
+				const prs = await Promise.all(
+					parseAnalyze(request.body).map((p) =>
+						home.toAnalyze(p.owner, p.repo, p.number),
+					),
+				);
+				const now = (await slots()).slots;
+				const several = prs.length > 1;
+				for (const pr of prs) {
+					if (!toAsk(now[slotKey(pr)])) continue;
+					const { owner, repo, number } = pr;
+					triage.queue.add(
+						{ owner, repo, number },
+						// An agent for one PR stays ready; one of several ends (call 26).
+						{ by: "human", endAfter: several, front: !several },
+					);
+				}
+				return reply.status(202).send(await slots());
+			});
+		}
 		scope.put("/api/home/view", (request) => {
 			const repos = (request.body as { repos?: unknown } | null)?.repos;
 			if (

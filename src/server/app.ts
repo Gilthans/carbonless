@@ -148,6 +148,7 @@ import {
 import type { HomeService } from "./home/homeService.js";
 import { registerHomeRoutes } from "./home/routes.js";
 import { HomeSearch } from "./home/search.js";
+import { TriageSlotReader } from "./home/triageSlots.js";
 import { lazyCompilers } from "./lazyCompilers.js";
 import { MARKER_ID } from "./marker.js";
 import { joinableDeps, listJoinable, registerMcp } from "./mcp/routes.js";
@@ -197,6 +198,7 @@ import { defaultLimits, registerTestHooks, TestDoor } from "./testHooks.js";
 import { editProblem, replyProblem } from "./threadWrites.js";
 import { parseTraceparent, type Span, type Tracer, tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
+import type { TriageQueue } from "./triage/queue.js";
 import {
 	type ReviewTriage,
 	TriageHeadError,
@@ -251,6 +253,8 @@ export interface AppOptions {
 	progress?: (message: string) => void;
 	/** Home (`/api/home/*`); omit for a server without it (tests). */
 	home?: HomeService;
+	/** The queue Home's Analyze adds to; with `home`, its rows' triage slots too. */
+	triageQueue?: TriageQueue;
 	/** The MCP watcher's keep-alive period (tests; default JOIN.keepAliveMs). */
 	mcpKeepAliveMs?: number;
 	/**
@@ -565,6 +569,28 @@ function watchIdle(
 		end(request);
 		done();
 	});
+}
+
+/** Home's triage slots and the queue behind them, forgotten with Home (the test hook's reset). */
+function homeTriage(
+	registry: SessionRegistry,
+	home: HomeService,
+	queue: TriageQueue,
+) {
+	const slots = new TriageSlotReader({
+		prs: () => home.slotPrs(),
+		started: {
+			refs: async (slug, name) =>
+				(await home.startedSource().refs?.(slug, name)) ?? null,
+		},
+		queue,
+		live: (id) => registry.peek(id)?.agent?.answerer() ?? null,
+	});
+	home.onReset(() => {
+		queue.reset();
+		slots.reset();
+	});
+	return { slots, queue };
 }
 
 export async function buildApp(
@@ -2438,7 +2464,14 @@ export async function buildApp(
 	// with the server: nothing writes after it closed.
 	app.addHook("onClose", () => stopAllKeeps());
 	if (options.home) {
-		await registerHomeRoutes(app, options.home, new HomeSearch(options.home));
+		await registerHomeRoutes(
+			app,
+			options.home,
+			new HomeSearch(options.home),
+			options.triageQueue
+				? { triage: homeTriage(registry, options.home, options.triageQueue) }
+				: {},
+		);
 		await registerAttentionRoutes(app, options.home);
 	}
 	if (options.testHooks && door) {

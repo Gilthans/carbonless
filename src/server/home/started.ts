@@ -281,6 +281,12 @@ interface Listing {
 	tips: Map<string, string>;
 }
 
+/**
+ * The reviewer's refs a listing holds. Only `progress` makes a review
+ * started; the others are the triage slots' (triageSlots.ts).
+ */
+const LISTED = ["progress", "triage", "agent/threads"];
+
 const PROGRESS_REF =
 	/^refs\/crb\/reviews\/([0-9a-z]{26})\/reviewers\/([^/]+)\/progress$/;
 const META_REF = /^refs\/crb\/reviews\/([0-9a-z]{26})\/meta$/;
@@ -473,6 +479,50 @@ export class StartedReviews {
 		return out;
 	}
 
+	/**
+	 * `owner/repo`'s clone with the tips of `slug`'s refs the last listing
+	 * holds (LISTED), for another reader of them (Home's triage slots): no git
+	 * of its own while nothing was written, and the same map then. Null: no
+	 * clone of it here.
+	 */
+	async refs(
+		slug: string,
+		name: string,
+	): Promise<{ store: RefStore; tips: ReadonlyMap<string, string> } | null> {
+		const repo = cloneOf(name);
+		if (repo === null || !existsSync(repo)) return null;
+		return { store: this.#store(repo), tips: await this.#tips(repo, slug) };
+	}
+
+	/** The tips of `slug`'s refs in a clone: listed anew only once a crb ref was written there (refStamp.ts), or after TRUST_MS. */
+	async #tips(repo: string, slug: string): Promise<Map<string, string>> {
+		const memoKey = `${repo}\0${slug}`;
+		// Read before the listing it vouches for (refStamp.ts).
+		const stamp = await refStamp(repo);
+		const now = this.#now();
+		const listed = this.#listings.get(memoKey);
+		if (
+			stamp !== null &&
+			listed?.stamp === stamp &&
+			now - listed.at >= 0 &&
+			now - listed.at < TRUST_MS
+		) {
+			return listed.tips;
+		}
+		// The viewer's refs Home reads and every meta ref, tips only: one git.
+		const tips = await this.#store(repo).tips(
+			[
+				...LISTED.map((ref) => `refs/crb/reviews/*/reviewers/${slug}/${ref}`),
+				"refs/crb/reviews/*/meta",
+			],
+			// A listing that failed is never kept as an empty one.
+			{ strict: true },
+		);
+		if (stamp === null) this.#listings.delete(memoKey);
+		else this.#listings.set(memoKey, { stamp, at: now, tips });
+		return tips;
+	}
+
 	async #inRepo(
 		repo: string,
 		slug: string,
@@ -480,31 +530,7 @@ export class StartedReviews {
 	): Promise<StartedReview[]> {
 		const store = this.#store(repo);
 		const memoKey = `${repo}\0${slug}`;
-		// Read before the listing it vouches for (refStamp.ts).
-		const stamp = await refStamp(repo);
-		const now = this.#now();
-		const listed = this.#listings.get(memoKey);
-		let tips: Map<string, string>;
-		if (
-			stamp !== null &&
-			listed?.stamp === stamp &&
-			now - listed.at >= 0 &&
-			now - listed.at < TRUST_MS
-		) {
-			tips = listed.tips;
-		} else {
-			// The viewer's progress refs and every meta ref, tips only: one git.
-			tips = await store.tips(
-				[
-					`refs/crb/reviews/*/reviewers/${slug}/progress`,
-					"refs/crb/reviews/*/meta",
-				],
-				// A listing that failed is never kept as an empty one.
-				{ strict: true },
-			);
-			if (stamp === null) this.#listings.delete(memoKey);
-			else this.#listings.set(memoKey, { stamp, at: now, tips });
-		}
+		const tips = await this.#tips(repo, slug);
 		const metas = new Map<string, string>();
 		const progresses = new Map<string, string>();
 		for (const [ref, tip] of tips) {

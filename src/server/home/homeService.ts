@@ -37,6 +37,7 @@ import {
 import { RECENTLY_CLOSED_MS, sectionOf } from "./sections.js";
 import { prKey, StartedReviews } from "./started.js";
 import { ViewerTeams } from "./teams.js";
+import type { SlotPr } from "./triageSlots.js";
 
 /**
  * Home's state: GitHub's PR facts per view repo (a PR started elsewhere
@@ -175,6 +176,8 @@ export interface StartedSource {
 		slug: string,
 		reviews: readonly StartedReview[],
 	): Promise<Map<string, Coverage | null>>;
+	/** Its clone's refs of the viewer's, for the triage slots (StartedReviews.refs). */
+	refs?: StartedReviews["refs"];
 	/** Forgets what it cached (the test hook's reset). */
 	reset?(): void;
 }
@@ -1176,13 +1179,12 @@ export class HomeService {
 		return facts;
 	}
 
-	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
-	async annotate(
+	/** A PR Home lists, for a write in the viewer's name about it; NotOnHomeError for any other. */
+	async #listed(
 		owner: string,
 		repo: string,
 		number: number,
-		op: AnnotationOp,
-	): Promise<HomeRow> {
+	): Promise<{ state: RepoState; known: Known; viewer: Person }> {
 		const name = `${owner}/${repo}`.toLowerCase();
 		const state = this.#repos.get(name);
 		const known = state?.facts.get(number);
@@ -1201,6 +1203,64 @@ export class HomeService {
 			);
 		if (!state || !known || !viewer || !shown)
 			throw new NotOnHomeError(`${owner}/${repo}#${number} is not on Home`);
+		return { state, known, viewer };
+	}
+
+	/**
+	 * The PR `owner/repo#number` as an analysis may be asked for it (CAR-604):
+	 * one Home lists, open, that someone else wrote. NotOnHomeError or
+	 * HomeRequestError says why not.
+	 */
+	async toAnalyze(
+		owner: string,
+		repo: string,
+		number: number,
+	): Promise<PrFacts> {
+		const { known, viewer } = await this.#listed(owner, repo, number);
+		const { facts } = known;
+		const name = `${facts.owner}/${facts.repo}#${number}`;
+		if (sameLogin(facts.author.login, viewer.login)) {
+			throw new HomeRequestError(`${name} is your own PR`);
+		}
+		if (facts.state !== "OPEN") {
+			throw new HomeRequestError(`${name} is ${facts.state.toLowerCase()}`);
+		}
+		return facts;
+	}
+
+	/** The PRs whose rows have a triage slot, and the viewer's slug ("" until it is known). Reads nothing. */
+	slotPrs(): { slug: string; prs: SlotPr[] } {
+		const viewer = this.knownViewer();
+		if (!viewer) return { slug: "", prs: [] };
+		return {
+			slug: slugify(viewer),
+			prs: this.knownPrs()
+				.filter((pr) => !sameLogin(pr.author.login, viewer))
+				.map(({ owner, repo, number, headOid, state }) => ({
+					owner,
+					repo,
+					number,
+					head: headOid,
+					open: state === "OPEN",
+				})),
+		};
+	}
+
+	/** GitHub has the PR on `head` now: one Home read before that push is read again, behind. */
+	sawHead(owner: string, repo: string, number: number, head: string): void {
+		const known = this.cachedPr(owner, repo, number);
+		if (!known || known.headOid === head) return;
+		this.#readShared(owner, repo, number).catch(() => {});
+	}
+
+	/** Writes the viewer's annotation of a PR Home lists and returns its row. */
+	async annotate(
+		owner: string,
+		repo: string,
+		number: number,
+		op: AnnotationOp,
+	): Promise<HomeRow> {
+		const { state, known, viewer } = await this.#listed(owner, repo, number);
 		if (op.op === "snooze" && !(Date.parse(op.until) > this.#now())) {
 			throw new HomeRequestError("A snooze must end in the future");
 		}

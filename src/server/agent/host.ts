@@ -111,6 +111,7 @@ import {
 	TriageHeadError,
 	TriagePinnedError,
 } from "../triage/review.js";
+import type { RunFacts } from "../triage/runState.js";
 import { agentsDir } from "./checkout.js";
 import { ReviewClaim } from "./claim.js";
 import type { FileLinesRead } from "./codeLinks.js";
@@ -214,6 +215,7 @@ export type HostRunner = Pick<
 	| "skills"
 	| "trial"
 	| "trying"
+	| "answerer"
 >;
 
 /** A joined session's token isn't (or is no longer) this review's (code unknown-token). */
@@ -799,8 +801,10 @@ export class AgentHost {
 	readonly #pageIdleMs: number;
 	/** The longest a closed page's agent waits for its turn to end. */
 	readonly #idleTurnMs: number;
-	/** The review page's last request (ms): its status polls count, MCP doesn't. */
+	/** The review page's last request (ms), the review's opening before the first: its status polls count, MCP doesn't. */
 	#pageSeenAt: number;
+	/** A page asked for something. */
+	#hadPage = false;
 	#pageTimer: ReturnType<typeof setTimeout> | null = null;
 	/** The page went idle during a turn: the spawned agent ends at its end. */
 	#idleDue = false;
@@ -813,8 +817,18 @@ export class AgentHost {
 	 */
 	pageSeen(): void {
 		this.#pageSeenAt = this.#now();
+		this.#hadPage = true;
 		this.#idleDue = false;
 		this.#armPage();
+	}
+
+	/**
+	 * Whether the reviewer may have the review open: a page of it asked for
+	 * something within the time after which a page counts as closed. A review
+	 * the queue opened (triage/queueReview.ts) has none until they do.
+	 */
+	pageLately(): boolean {
+		return this.#hadPage && !this.#pageStale();
 	}
 
 	#armPage(): void {
@@ -973,6 +987,19 @@ export class AgentHost {
 						},
 					}
 				: {}),
+		};
+	}
+
+	/** Who answers a question here, as the status says it, without reading that (AgentRunner.answerer). */
+	answerer(): Omit<RunFacts, "thread"> {
+		const { joined, presence } = this.join.view();
+		const away = presence === "away";
+		const handed = away ? null : this.join.handedOut();
+		return {
+			...(joined && !this.join.isSpawned()
+				? { connected: !away }
+				: this.runner.answerer()),
+			...(handed ? { answering: handed.thread } : {}),
 		};
 	}
 
@@ -1334,6 +1361,27 @@ export class AgentHost {
 
 	cancel(): Promise<void> {
 		return this.runner.cancel();
+	}
+
+	/**
+	 * Ends the wait of the question `message` with why nobody answered it, as
+	 * a crash does for one the agent held; nothing where it has its answer.
+	 */
+	async failQuestion(message: string, error: string): Promise<void> {
+		const thread = (await this.store.read()).find((t) =>
+			t.messages.some((m) => m.id === message),
+		);
+		if (!thread?.waiting) return;
+		const { agent } = await this.runner.status();
+		await this.store.message(thread.id, {
+			by: "ai",
+			text: "",
+			agent: { ...(agent ?? { name: "agent", version: "" }), via: "acp" },
+			stop: "error",
+			activity: [],
+			replyTo: message,
+			error,
+		});
 	}
 
 	/** Spawns the agent if one is configured and answers the backlog (never awaited). */

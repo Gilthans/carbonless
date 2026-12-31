@@ -28,6 +28,7 @@ import { oneError } from "../oneError.js";
 import {
 	type CrbEvent,
 	isTriageChange,
+	isTriageEvent,
 	newEvent,
 	type TriageEvent,
 } from "../review/events.js";
@@ -48,7 +49,12 @@ import {
 } from "./edits.js";
 import { foldTriage, type HandEdit, type TriageFold } from "./fold.js";
 import { type AsksPoster, TriagePosts } from "./post.js";
-import { type RunFacts, runState } from "./runState.js";
+import {
+	type QueueState,
+	type RunFacts,
+	runState,
+	withQueue,
+} from "./runState.js";
 import {
 	type HeadCheck,
 	type SourceContext,
@@ -105,6 +111,8 @@ export interface TriageSource {
 	sources: (at: { head: string; base: string }) => SourceContext;
 	/** The conversation that holds the question `message`, and who answers it. */
 	run: (message: string) => Promise<RunFacts>;
+	/** What the queue of analyses says of this PR (queue.ts); absent: there is no queue. */
+	queue?: () => QueueState | null;
 	/** That conversation alone, read without the agent's status (which may wake it). */
 	question: (message: string) => Promise<AgentThread | null>;
 	/** How much the head changes, as Files changed counts it. */
@@ -169,12 +177,23 @@ export class ReviewTriage {
 	}
 
 	/**
-	 * The ref's tip, "" before the first write (`triageRev`). The page polls
-	 * it, so a post still in doubt is looked for again from here.
+	 * The ref's tip, "" before the first write (`triageRev`), and the queue's
+	 * word on the PR, which moves the run with no write. The page polls it,
+	 * so a post still in doubt is looked for again from here.
 	 */
-	revision(): Promise<string> {
+	async revision(): Promise<string> {
 		this.#posts.due();
-		return this.source.store.revision();
+		return this.#rev(await this.source.store.revision(), this.#queue());
+	}
+
+	#rev(tip: string, queue: QueueState | null): string {
+		return queue ? `${tip}+${queue.state}` : tip;
+	}
+
+	/** Nothing is queued for a review pinned on a head: it only reads. */
+	#queue(): QueueState | null {
+		const { pinned, queue } = this.source;
+		return pinned === null ? (queue?.() ?? null) : null;
 	}
 
 	/** The tab the review opens on, whatever its head is. */
@@ -198,7 +217,12 @@ export class ReviewTriage {
 			const { tip, events } = await store.read();
 			const fold = this.#noticed(foldTriage(events));
 			const at = this.#at();
-			const run = await this.#run(fold, at.head);
+			const queue = this.#queue();
+			const run = withQueue(
+				await this.#run(fold, at.head),
+				queue,
+				fold.askedAt,
+			);
 			// The conversation was read after the ref: a turn over by then may
 			// have stored its analysis in between. Never "finished without one".
 			if (
@@ -210,7 +234,7 @@ export class ReviewTriage {
 			}
 			const shown = this.#shown(fold, at);
 			return {
-				rev: tip,
+				rev: this.#rev(tip, queue),
 				landing: fold.landing,
 				path: fold.path,
 				writable: pinned === null,
@@ -274,11 +298,7 @@ export class ReviewTriage {
 		};
 	}
 
-	/**
-	 * The run for `head`. A request still in the agent queue (`queued`,
-	 * CAR-604's step 4) has no question in a conversation yet: that state
-	 * is read here, before the request's.
-	 */
+	/** The run for `head`, as the refs and its agent say: withQueue adds the queue's part. */
 	async #run(fold: TriageFold, head: string): Promise<TriageRun | null> {
 		const request = fold.request(head);
 		if (!request) return null;
@@ -294,6 +314,60 @@ export class ReviewTriage {
 		return run?.state === "waiting" || run?.state === "running"
 			? { ...run, message: request.message }
 			: run;
+	}
+
+	/**
+	 * Whether the review's head is analyzed already, and the request's
+	 * question that still waits for its answer (after a crash too).
+	 */
+	async standing(): Promise<{ analyzed: boolean; waits: string | null }> {
+		const fold = foldTriage(await this.source.store.events());
+		const at = this.#at();
+		const request = fold.request(at.head);
+		if (request) {
+			const { thread } = await this.source.run(request.message);
+			const run = runState(request, thread, false, undefined);
+			return {
+				analyzed: false,
+				waits: run?.state === "waiting" ? request.message : null,
+			};
+		}
+		const { analysis } = fold.shown(at.head, at.base);
+		return { analyzed: analysis !== null && !analysis.older, waits: null };
+	}
+
+	/**
+	 * What came of the question `message`, for the run that asked it at
+	 * `since` (ms), whatever the review's head is by now: whether an analysis
+	 * was stored after it, its turn (an agent's failure from before `since`
+	 * says nothing of it), and whether the reviewer wrote in the triage since.
+	 */
+	async became(
+		message: string,
+		since: number,
+	): Promise<{ stored: boolean; wrote: boolean; run: TriageRun | null }> {
+		// The conversation first: a turn it says is over stored before that.
+		const facts = await this.source.run(message);
+		const events = await this.source.store.events();
+		const request = events.find(
+			(e) => e.type === "triage-requested" && e.message === message,
+		);
+		const from = request?.ts ?? since;
+		const { failed } = facts;
+		return {
+			stored: events.some((e) => e.type === "triage-set" && e.ts >= from),
+			wrote: events.some(
+				(e) =>
+					isTriageEvent(e) && e.by === "human" && e !== request && e.ts >= from,
+			),
+			run: runState(
+				{ message },
+				facts.thread,
+				facts.connected,
+				facts.answering,
+				failed && Date.parse(failed.at) >= since ? failed : undefined,
+			),
+		};
 	}
 
 	/**

@@ -2605,7 +2605,7 @@ test("an open popover is on top of the rows after it", async ({
 	).toBeVisible();
 });
 
-test("rows end at their age; the actions float over the row's end, clear of the age, on hover and focus", async ({
+test("rows end at their age and triage slot; the actions float over the row's end, clear of both, on hover and focus", async ({
 	page,
 	workdir,
 	pr,
@@ -2622,10 +2622,10 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		if (!row || !age) throw new Error("no box");
 		return row.x + row.width - (age.x + age.width);
 	};
-	// Only the row's own padding (12px) after the age: no room kept for
-	// the actions.
+	// Only the triage slot (40px and its gap, CAR-604) and the row's own
+	// padding (12px each) after the age: no room kept for the actions.
 	const gap = await ageRight();
-	expect(gap).toBeLessThanOrEqual(13);
+	expect(gap).toBeLessThanOrEqual(65);
 	if (isMobile) {
 		const more = r.getByRole("button", { name: /^Actions for #/ });
 		const box = await more.boundingBox();
@@ -2650,7 +2650,10 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		const barBox = await bar.boundingBox();
 		const rowBox = await r.boundingBox();
 		const ageBox = await r.locator("[data-col=updated] time").boundingBox();
-		if (!barBox || !rowBox || !ageBox) throw new Error("no box");
+		const slotBox = await r
+			.getByRole("button", { name: "Analyze", exact: true })
+			.boundingBox();
+		if (!barBox || !rowBox || !ageBox || !slotBox) throw new Error("no box");
 		expect(barBox.x + barBox.width, `${width}`).toBeLessThanOrEqual(
 			rowBox.x + rowBox.width,
 		);
@@ -2658,22 +2661,23 @@ test("rows end at their age; the actions float over the row's end, clear of the 
 		expect(barBox.y + barBox.height, `${width}`).toBeLessThanOrEqual(
 			rowBox.y + rowBox.height + 0.5,
 		);
-		const overlaps =
-			barBox.x < ageBox.x + ageBox.width &&
-			ageBox.x < barBox.x + barBox.width &&
-			barBox.y < ageBox.y + ageBox.height &&
-			ageBox.y < barBox.y + barBox.height;
-		expect(overlaps, `bar over the age at ${width}px`).toBe(false);
+		const over = (box: typeof ageBox) =>
+			barBox.x < box.x + box.width &&
+			box.x < barBox.x + barBox.width &&
+			barBox.y < box.y + box.height &&
+			box.y < barBox.y + barBox.height;
+		expect(over(ageBox), `bar over the age at ${width}px`).toBe(false);
+		expect(over(slotBox), `bar over the slot at ${width}px`).toBe(false);
 	}
 	await page.setViewportSize({ width: 1280, height: 800 });
 	// Keyboard: focus in the row shows it too.
 	await page.mouse.move(0, 0);
 	await r.getByRole("link").focus();
 	await expect(bar).toHaveCSS("opacity", "1");
-	// Past the row's focusable signs (the age's exact date), to the bar.
+	// Past the row's focusable signs (the age's exact date) and Analyze, to the bar.
 	for (
 		let i = 0;
-		i < 5 && !(await snooze.evaluate((el) => el === document.activeElement));
+		i < 6 && !(await snooze.evaluate((el) => el === document.activeElement));
 		i++
 	) {
 		await page.keyboard.press("Tab");
@@ -2884,6 +2888,8 @@ test("at desktop width: every title in full, and the header names the columns in
 		"Reviewed",
 		"Created",
 		"Updated",
+		// Triage: an icon, with its name.
+		"",
 	]);
 	// Each name starts where its column does, on every row.
 	const misaligned = await page.evaluate(() => {

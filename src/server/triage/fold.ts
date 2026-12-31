@@ -99,6 +99,14 @@ export interface TriageFold {
 		by: "human" | "auto";
 		at: number;
 	} | null;
+	/**
+	 * The newest request, of whatever head, with no analysis stored after it:
+	 * one stored for a push that came meanwhile answers it too. For Home and
+	 * the queue, which follow what was asked rather than a head.
+	 */
+	asked: { head: string; message: string; at: number } | null;
+	/** When the newest request or analysis was stored (ms); 0 with none. */
+	askedAt: number;
 	/** Raw, for the writers: every analysis by its id, oldest first. */
 	analyses: ReadonlyMap<string, StoredAnalysis>;
 	/** Every post by its client id, oldest first. */
@@ -642,6 +650,9 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 		};
 	};
 
+	const lastAsked = all.findLast((e) => e.type === "triage-requested");
+	const lastSet = sets.at(-1);
+
 	return {
 		path,
 		latestPost: latestPost ?? null,
@@ -657,6 +668,15 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 			const { id, thread, message, by, ts } = e;
 			return { id, thread, message, by, at: ts };
 		},
+		asked:
+			lastAsked && (lastSet?.order ?? -1) < all.indexOf(lastAsked)
+				? {
+						head: lastAsked.head,
+						message: lastAsked.message,
+						at: lastAsked.ts,
+					}
+				: null,
+		askedAt: Math.max(lastAsked?.ts ?? 0, lastSet?.at ?? 0),
 		analyses: new Map(sets.map(({ order: _, ...a }) => [a.id, a] as const)),
 		posts,
 		minted,

@@ -16,6 +16,7 @@ import {
 	NoteIcon,
 	PinIcon,
 	QuestionIcon,
+	SparkleFillIcon,
 	XCircleIcon,
 	ZapIcon,
 } from "@primer/octicons-react";
@@ -46,6 +47,7 @@ import {
 	type SortKey,
 	type SortLevel,
 } from "./homeSort";
+import { TriageSlot } from "./TriageSlot";
 
 /** An icon (or a few) that means something: a tooltip and an accessible name. */
 export function Sign(props: {
@@ -466,11 +468,12 @@ function TitleLink({ row }: { row: HomeRow }) {
 const COLUMNS = {
 	repo: "lg:w-32 lg:shrink-0",
 	title: "lg:flex-1",
-	status: "lg:w-32 lg:shrink-0",
-	turn: "lg:w-36 lg:shrink-0",
+	status: "lg:w-28 lg:shrink-0 xl:w-32",
+	turn: "lg:w-28 lg:shrink-0 xl:w-32",
 	coverage: "lg:w-36 lg:shrink-0",
 	created: "lg:w-28 lg:shrink-0 lg:justify-end",
 	updated: "lg:w-28 lg:shrink-0 lg:justify-end",
+	triage: "lg:w-10 lg:shrink-0",
 } as const;
 type Column = keyof typeof COLUMNS;
 
@@ -482,6 +485,7 @@ const COLUMN_TITLES: Record<Column, string> = {
 	coverage: "Reviewed",
 	created: "Created",
 	updated: "Updated",
+	triage: "Triage",
 };
 
 /**
@@ -564,6 +568,11 @@ export function ColumnHeader(props: {
 									{COLUMN_TITLES[c]}
 									{sorted && <SortArrow level={first} />}
 								</button>
+							) : c === "triage" ? (
+								// Its column is an icon wide, its name isn't.
+								<Sign label={COLUMN_TITLES[c]} className="mx-auto">
+									<SparkleFillIcon size={12} aria-hidden />
+								</Sign>
 							) : (
 								COLUMN_TITLES[c]
 							)}
@@ -754,6 +763,9 @@ export function PrRow(props: {
 							<RelativeTime iso={row.updatedAt} />
 						</span>
 					</Cell>
+					<Cell col="triage">
+						<TriageSlot row={row} viewer={viewer} />
+					</Cell>
 				</span>
 				{props.actions}
 			</li>
@@ -812,6 +824,8 @@ function SubRow({
 						<RelativeTime iso={review.lastActedAt} />
 					</span>
 				</Cell>
+				{/* The PR row's Triage: it is the PR's. */}
+				<Cell col="triage" />
 			</span>
 		</li>
 	);

@@ -930,6 +930,25 @@ describe("for the writers", () => {
 		expect(of([first, set(3, HEAD1), request(4, HEAD1)])?.id).toBe(id(4));
 	});
 
+	it("asked: the newest request, of whatever head, with no analysis after it; askedAt: the newest of either", () => {
+		const request = (i: number, head: string) =>
+			at(i, "triage-requested", {
+				head,
+				thread: itemId(i),
+				message: itemId(i + 1),
+			});
+		const none = foldTriage([edit(1, null, SUMMARY, { removed: true })]);
+		expect(none.asked).toBeNull();
+		expect(none.askedAt).toBe(0);
+		const out = foldTriage([request(1, HEAD1), request(2, HEAD2)]);
+		expect(out.asked).toMatchObject({ head: HEAD2, message: itemId(3) });
+		expect(out.askedAt).toBe(20);
+		// The agent stored for the push that came meanwhile: answered.
+		const done = foldTriage([request(1, HEAD1), set(3, HEAD2)]);
+		expect(done.asked).toBeNull();
+		expect(done.askedAt).toBe(30);
+	});
+
 	it("analyses: each by its id, as stored", () => {
 		const f = foldTriage([set(1, HEAD1), set(2, HEAD2, blast(1))]);
 		expect([...f.analyses.keys()]).toEqual([id(1), id(2)]);

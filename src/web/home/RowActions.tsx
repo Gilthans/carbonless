@@ -333,12 +333,12 @@ export function RowActions(props: {
 			data-row-actions
 			// A small bar floating over the row's right end, inside the row
 			// (never up under the sticky column header) and clear of its age:
-			// in columns (lg) just left of Updated (w-28 plus the row's
-			// padding), stacked at the title line's end (the age is on the
+			// in columns (lg) just left of Updated (w-28, the triage slot after
+			// it, their gap and the row's padding), stacked at the title line's end (the age is on the
 			// line below). Shown on hover and keyboard focus, taking no room
 			// in the row. Open, above the later rows' z-10 icons (one stacking
 			// context).
-			className={`absolute top-1.5 right-2 flex lg:top-1/2 lg:right-[8.25rem] lg:-translate-y-1/2 items-center gap-0.5 rounded-lg border border-edge bg-overlay p-0.5 shadow-float ${
+			className={`absolute top-1.5 right-2 flex lg:top-1/2 lg:right-[11.5rem] lg:-translate-y-1/2 items-center gap-0.5 rounded-lg border border-edge bg-overlay p-0.5 shadow-float ${
 				panel
 					? "z-30"
 					: "pointer-events-none z-20 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"

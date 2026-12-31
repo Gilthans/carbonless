@@ -18,6 +18,7 @@ import {
 	TriageRefusedError,
 	type TriageSource,
 } from "./review.js";
+import type { QueueState } from "./runState.js";
 import type { SourceContext } from "./sources.js";
 import { TriageStore } from "./store.js";
 
@@ -45,6 +46,8 @@ let run: TriageSource["run"];
 let context: Partial<SourceContext>;
 /** What the session has read of the PR, for the sources the page can't resolve. */
 let links: TriageSource["links"];
+/** What the queue says of the PR. */
+let queue: QueueState | null;
 
 const make = (pinned: string | null = null, on = store) =>
 	new ReviewTriage({
@@ -67,6 +70,7 @@ const make = (pinned: string | null = null, on = store) =>
 		}),
 		links: (sources) => links(sources),
 		run: (message) => run(message),
+		queue: () => queue,
 		question: async (message) => (await run(message)).thread,
 		size: () => SIZE,
 		// What posts and asks is post.test.ts's.
@@ -92,6 +96,7 @@ beforeEach(() => {
 	head = HEAD;
 	context = {};
 	links = async () => ({});
+	queue = null;
 	run = async () => ({ thread: conversation(), connected: false });
 	triage = make();
 });
@@ -1009,6 +1014,93 @@ describe("ReviewTriage.request and the run", () => {
 		await request();
 		run = async () => ({ thread: conversation({}), connected: true });
 		expect((await triage.read()).run).toEqual({ state: "unfinished" });
+	});
+});
+
+describe("ReviewTriage and the queue", () => {
+	const request = () =>
+		triage.request({ head, thread: THREAD, message: ASKED, by: "human" });
+
+	it("queued, then running from the open on; the revision moves with it, so an open page reads it", async () => {
+		const plain = await triage.read();
+		expect(plain.run).toBeNull();
+		queue = { state: "queued" };
+		const queued = await triage.read();
+		expect(queued.run).toEqual({ state: "queued" });
+		expect(await triage.revision()).toBe(queued.rev);
+		expect(queued.rev).not.toBe(plain.rev);
+		queue = { state: "running" };
+		expect((await triage.read()).run).toEqual({ state: "running" });
+		await request();
+		run = async () => ({ thread: conversation(), connected: false });
+		expect((await triage.read()).run).toEqual({
+			state: "running",
+			message: ASKED,
+		});
+		expect(await triage.revision()).not.toBe(queued.rev);
+		queue = null;
+		expect((await triage.read()).run?.state).toBe("waiting");
+	});
+
+	it("a run that couldn't start says why, until the reviewer asks here", async () => {
+		queue = { state: "failed", error: "No such PR", at: Date.now() };
+		expect((await triage.read()).run).toEqual({
+			state: "failed",
+			error: "No such PR",
+		});
+		queue = { ...queue, at: 1 };
+		await request();
+		expect((await triage.read()).run?.state).toBe("waiting");
+	});
+
+	it("a review pinned on a head has no part in it", async () => {
+		queue = { state: "queued" };
+		const pinned = make(HEAD);
+		expect((await pinned.read()).run).toBeNull();
+		expect(await pinned.revision()).toBe("");
+	});
+
+	it("standing: whether the head is analyzed, and the question that waits", async () => {
+		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+		await request();
+		expect(await triage.standing()).toEqual({ analyzed: false, waits: ASKED });
+		run = async () => ({ thread: conversation({}), connected: false });
+		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+		await stored();
+		expect(await triage.standing()).toEqual({ analyzed: true, waits: null });
+		head = OTHER;
+		expect(await triage.standing()).toEqual({ analyzed: false, waits: null });
+	});
+
+	it("became: what came of a question asked, whatever head the review is on since", async () => {
+		await request();
+		const since = Date.now();
+		const now = () => triage.became(ASKED, since);
+		expect(await now()).toEqual({
+			stored: false,
+			wrote: false,
+			run: { state: "waiting" },
+		});
+		// A failure from before this run says nothing of it.
+		run = async () => ({
+			thread: conversation(),
+			connected: false,
+			failed: { error: "crashed", at: new Date(since - 1).toISOString() },
+		});
+		expect((await now()).run).toEqual({ state: "waiting" });
+		run = async () => ({
+			thread: conversation(),
+			connected: false,
+			failed: { error: "crashed", at: new Date(since).toISOString() },
+		});
+		expect((await now()).run).toEqual({ state: "failed", error: "crashed" });
+		// Pushed meanwhile: the agent stored for the new head.
+		head = OTHER;
+		run = async () => ({ thread: conversation({}), connected: true });
+		await triage.set(input({ head: OTHER }), AGENT);
+		expect(await now()).toMatchObject({ stored: true, wrote: false });
+		await add("My ask");
+		expect((await now()).wrote).toBe(true);
 	});
 });
 
