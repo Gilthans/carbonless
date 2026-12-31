@@ -254,6 +254,163 @@ test("the tab isn't read on first open of the Overview, only once shown; it list
 	await expect(card).toBeInViewport();
 });
 
+/** The PR's scenario entry and its view, to edit in place. */
+function prOf(s: Scenario, p: Pr) {
+	const entry = s.prs[p.number];
+	if (!entry) throw new Error("no PR in the scenario");
+	return entry;
+}
+
+/** The PR's unresolved threads as the fake gh stores them. */
+function unresolved(p: Pr): string {
+	const s = JSON.parse(readFileSync(p.scenarioPath, "utf8")) as Scenario;
+	const threads = (prOf(s, p).graphql?.reviewThreads ?? []) as {
+		isResolved: boolean;
+	}[];
+	return JSON.stringify(threads.filter((t) => !t.isResolved));
+}
+
+test("a base that asks for resolved conversations: open threads are required, and resolving them clears the reason", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await setup(
+		pr,
+		{ mergeRepo: { requiresConversationResolution: true } },
+		{
+			overview: {
+				...fixture().overview,
+				mergeable: "MERGEABLE",
+				mergeStateStatus: "CLEAN",
+				reviewDecision: null,
+				reviewRequests: [],
+				statusCheckRollup: [],
+			},
+		},
+	);
+	p.editScenario((s) => {
+		prOf(s, p).rule = {
+			approvals: 0,
+			codeOwners: false,
+			strict: false,
+			conversations: true,
+		};
+	});
+	if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const status = page.getByTestId("github-status");
+	await expect(status).toContainText("GitHub: blocked");
+	await expect(status).toContainText("2 required");
+	const rows = page
+		.getByRole("list", { name: "Blockers" })
+		.locator('[data-kind="thread"]');
+	await expect(rows).toHaveCount(2);
+	for (const row of await rows.all()) {
+		await expect(row).toHaveAttribute("data-required", "true");
+		await expect(row).toHaveAttribute("data-tone", "bad");
+		// Its words keep room beside the chip, on a phone too.
+		const link = await row.getByRole("link").boundingBox();
+		expect(link?.width ?? 0).toBeGreaterThan(120);
+	}
+	await shot(page, "conversations", isMobile);
+	// To the thread, resolve; then the other one.
+	for (const text of ["My own question", "Changed how?"]) {
+		await rows.filter({ hasText: text }).getByRole("link").click();
+		const card = page
+			.getByRole("region", { name: "Human reviews" })
+			.getByTestId("thread")
+			.filter({ hasText: text });
+		await expect(card).toBeFocused();
+		await card.getByRole("button", { name: "Resolve", exact: true }).click();
+		await expect.poll(() => unresolved(p)).not.toContain(text);
+		await openVerdict(page);
+	}
+	// GitHub is read again by itself: ready, nothing left in the way.
+	await expect(page.getByTestId("merge-block").first()).toBeVisible();
+	await expect(rows).toHaveCount(0);
+	await expect(
+		page.getByRole("list", { name: "Blockers" }).getByTestId("blocker"),
+	).toHaveText([/Ready to merge/]);
+});
+
+/** The Final Verdict tab, whatever takes the GitHub line's place. */
+async function openVerdict(page: Page) {
+	await page.getByRole("link", { name: "Final Verdict" }).click();
+	await expect(page.getByTestId("verdict-page")).toBeVisible();
+}
+
+test("a blocked PR always says why: a check that never reported, a rule crb can't check, a draft", async ({
+	page,
+	pr,
+	startCrb,
+	isMobile,
+}) => {
+	const p = await setup(
+		pr,
+		{},
+		{
+			overview: {
+				...fixture().overview,
+				mergeable: "MERGEABLE",
+				reviewDecision: null,
+				reviewRequests: [],
+				statusCheckRollup: [],
+			},
+		},
+	);
+	p.editScenario((s) => {
+		const entry = prOf(s, p);
+		if (entry.graphql) entry.graphql.reviewThreads = [];
+		entry.rule = {
+			approvals: 0,
+			codeOwners: false,
+			strict: false,
+			contexts: ["license/cla"],
+		};
+	});
+	if (isMobile) await page.setViewportSize({ width: 360, height: 740 });
+	const s = await startCrb();
+	await page.goto(reviewPage(s.url, "verdict"));
+	const status = page.getByTestId("github-status");
+	const required = page
+		.getByRole("list", { name: "Blockers" })
+		.locator('[data-required="true"]');
+	await expect(status).toContainText("GitHub: blocked");
+	await expect(required).toHaveText([/license\/cla hasn't reported/]);
+	await shot(page, "check-not-reported", isMobile);
+	p.editScenario((s) => {
+		prOf(s, p).rule = {
+			approvals: 0,
+			codeOwners: false,
+			strict: false,
+			other: ["update", "required_signatures"],
+		};
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(required).toHaveText([
+		/Blocked, GitHub doesn't say why\s*Maybe: signed commits, restricted updates/,
+	]);
+	await expect(required.getByRole("link")).toHaveAttribute(
+		"href",
+		new RegExp(`/pull/${p.number}$`),
+	);
+	await shot(page, "unexplained", isMobile);
+	// GitHub calls a draft's merge state CLEAN: still blocked.
+	p.editScenario((s) => {
+		const entry = prOf(s, p);
+		entry.rule = { approvals: 0, codeOwners: false, strict: false };
+		entry.view.isDraft = true;
+		entry.view.mergeStateStatus = "CLEAN";
+	});
+	await page.getByRole("button", { name: "Refresh" }).click();
+	await expect(required).toHaveText([/Draft/]);
+	await expect(status).toContainText("GitHub: blocked");
+	await shot(page, "draft", isMobile);
+});
+
 test("approve with no message: You approved, and the Overview's reviewer list shows it", async ({
 	page,
 	pr,

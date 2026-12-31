@@ -9,6 +9,7 @@ import {
 	blockerCount,
 	blockers,
 	githubStatus,
+	requiredCount,
 	THREADS_SHOWN,
 } from "./blockers";
 
@@ -50,6 +51,7 @@ const facts = (more: Partial<VerdictFacts> = {}): VerdictFacts => ({
 	reviewDecision: null,
 	checks: [],
 	rule: { approvals: 0, codeOwners: false, strict: false },
+	requires: { conversations: false, checks: [], other: [] },
 	codeOwnerRequests: [],
 	reviews: [],
 	head: "h".repeat(40),
@@ -281,7 +283,7 @@ describe("blockers", () => {
 		expect(of("BEHIND")).toEqual(["Branch is behind main"]);
 		expect(of("DRAFT")).toEqual(["Draft"]);
 		// Blocked with no reason given: said, not left out.
-		expect(of("BLOCKED")).toEqual(["Blocked by a branch rule"]);
+		expect(of("BLOCKED")).toEqual(["Blocked, GitHub doesn't say why"]);
 		const dirty = blockers(
 			facts({ mergeStateStatus: "DIRTY" }),
 			overview(),
@@ -289,6 +291,136 @@ describe("blockers", () => {
 			"o",
 		);
 		expect(dirty[0]).toMatchObject({ kind: "branch", href: PR, tone: "bad" });
+	});
+
+	const requires = (
+		more: Partial<NonNullable<VerdictFacts["requires"]>>,
+	): Partial<VerdictFacts> => ({
+		mergeStateStatus: "BLOCKED",
+		requires: { conversations: false, checks: [], other: [], ...more },
+	});
+
+	it("a draft is never ready, whatever merge state GitHub gives it", () => {
+		for (const state of ["CLEAN", "UNSTABLE", "BLOCKED"] as const) {
+			const f = facts({ mergeStateStatus: state });
+			const draft = overview({ isDraft: true });
+			const rows = blockers(f, draft, [], "o");
+			expect(tagged(rows), state).toEqual(["Draft"]);
+			expect(rows.some((r) => r.kind === "ready")).toBe(false);
+			expect(githubStatus(f, draft).text).toBe("GitHub: blocked");
+		}
+		// As of a cutoff, today's draft isn't then's.
+		expect(
+			tagged(
+				blockers(
+					facts({ mergeStateStatus: null, requires: null }),
+					overview({ isDraft: true, asOf: "2026-01-03T00:00:00Z" }),
+					[],
+					"o",
+				),
+			),
+		).toEqual([]);
+	});
+
+	it("names a required check nothing has reported, on a blocked or behind PR only", () => {
+		const f = facts({
+			...requires({ checks: ["unit", "License/CLA"] }),
+			checks: [check("unit", "passing", true)],
+		});
+		const rows = blockers(f, overview(), [], "o");
+		expect(tagged(rows)).toEqual(["License/CLA hasn't reported"]);
+		expect(rows[0]).toMatchObject({ kind: "check", tone: "warn", href: PR });
+		for (const state of ["DIRTY", "CLEAN", "UNKNOWN"] as const) {
+			expect(
+				texts(
+					blockers({ ...f, mergeStateStatus: state }, overview(), [], "o"),
+				).join(),
+				state,
+			).not.toContain("hasn't reported");
+		}
+		const many = blockers(
+			facts(requires({ checks: ["a", "b", "c", "d", "e", "f", "g"] })),
+			overview(),
+			[],
+			"o",
+		);
+		expect(many.find((r) => r.kind === "more")?.text).toBe("2 more");
+		expect(blockerCount(many)).toBe(7);
+	});
+
+	it("unresolved threads are GitHub's requirement when the base asks for it, bots' too, each linked", () => {
+		const list = [
+			thread("b1", { bot: true, author: "ci-bot" }),
+			thread("m1"),
+			thread("m2", { resolved: true }),
+		];
+		const f = facts(requires({ conversations: true }));
+		const rows = blockers(f, overview(), list, "octo");
+		expect(tagged(rows)).toEqual(["About m1", "About b1"]);
+		expect(rows.slice(0, 2).map((r) => [r.tone, r.threadId])).toEqual([
+			["bad", "m1"],
+			["bad", "b1"],
+		]);
+		expect(requiredCount(rows)).toBe(2);
+		// Folded ones count too.
+		const seven = Array.from({ length: 7 }, (_, i) => thread(`t${i}`));
+		expect(requiredCount(blockers(f, overview(), seven, "octo"))).toBe(7);
+		// GitHub would merge: not required.
+		expect(
+			tagged(
+				blockers({ ...f, mergeStateStatus: "CLEAN" }, overview(), list, "o"),
+			),
+		).toEqual([]);
+		// Beside a running required check: blocked, not only waiting.
+		const running = { ...f, checks: [check("e2e", "pending", true)] };
+		const unmet = requiredCount(blockers(running, overview(), list, "o")) > 0;
+		expect(githubStatus(running, overview(), unmet).text).toBe(
+			"GitHub: blocked",
+		);
+		// Still loading: no reason given yet, none said missing.
+		expect(blockers(f, overview(), undefined, "o").map((r) => r.id)).toEqual([
+			"summary",
+		]);
+	});
+
+	it("a block nothing explains says so, with the rules it may be", () => {
+		const row = (
+			more: Partial<NonNullable<VerdictFacts["requires"]>>,
+			list: ReviewThread[] = [],
+		) =>
+			blockers(facts(requires(more)), overview(), list, "o").find(
+				(r) => r.id === "blocked",
+			);
+		expect(row({})).toMatchObject({ required: true, tone: "bad", href: PR });
+		expect(row({})?.detail).toBeUndefined();
+		expect(row({ other: ["code_scanning", "updates"] })?.detail).toBe(
+			"Maybe: code scanning, restricted updates",
+		);
+		// Whether threads must be resolved can't be read.
+		expect(row({ conversations: null }, [thread("a")])?.detail).toBe(
+			"Maybe: unresolved threads",
+		);
+		expect(row({ conversations: null })?.detail).toBeUndefined();
+		// One that must be, but crb couldn't read it.
+		expect(
+			row({ conversations: true }, [thread("a", { unavailable: "unreadable" })])
+				?.detail,
+		).toBe("Maybe: unresolved threads");
+	});
+
+	it("enough approvals, but GitHub still wants one: never 1 of 1", () => {
+		const rows = blockers(
+			facts({
+				mergeStateStatus: "BLOCKED",
+				reviewDecision: "REVIEW_REQUIRED",
+				rule: { approvals: 1, codeOwners: false, strict: false },
+				reviews: [review("maya", "APPROVED")],
+			}),
+			overview(),
+			[],
+			"octo",
+		);
+		expect(tagged(rows)).toEqual(["Another approval required"]);
 	});
 
 	it("lists requested reviewers who haven't answered, not those in a required row", () => {

@@ -121,6 +121,7 @@ const facts: VerdictFacts = {
 		{ name: "unit", status: "passing", required: true },
 	],
 	rule: null,
+	requires: null,
 	codeOwnerRequests: [{ name: "acme/platform", team: true }],
 	reviews: [
 		{
@@ -318,6 +319,84 @@ describe("Final Verdict tab", () => {
 			"GitHub: blocked",
 		);
 		expect(verdictReads()).toBe(1);
+	});
+
+	/** The merge read's answer (api.ts mergeQuery), as `state` says. */
+	const merge = (state: string) =>
+		ok({
+			offer: null,
+			computing: state === "UNKNOWN",
+			state,
+			headOid: HEAD,
+			methods: [],
+			method: null,
+			edit: false,
+			messages: {},
+			queue: null,
+			branch: null,
+			final: false,
+			merged: false,
+			yours: false,
+		});
+	const mergeReads = () =>
+		fetchMock.mock.calls.filter(([input]) => local(input) === "/api/merge")
+			.length;
+
+	it("GitHub still computing: a spinner, no reason claimed; settled, the facts are read anew and say why", async () => {
+		let settled = false;
+		const { client } = renderApp({
+			"/api/merge": async () => {
+				const { body } = merge(settled ? "BLOCKED" : "UNKNOWN");
+				return new Response(JSON.stringify(body));
+			},
+			"/api/verdict": async () =>
+				new Response(
+					JSON.stringify({
+						...facts,
+						checks: [],
+						reviewDecision: null,
+						mergeStateStatus: settled ? "BLOCKED" : "UNKNOWN",
+						requires: { conversations: false, checks: ["cla"], other: [] },
+					}),
+				),
+		});
+		const status = await screen.findByTestId("github-status");
+		await waitFor(() => expect(status).toHaveAttribute("aria-busy", "true"));
+		expect(status).toHaveTextContent("GitHub: checking…");
+		expect(
+			within(status).getByRole("status", { name: "Checking" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("cla hasn't reported")).toBeNull();
+		const before = verdictReads();
+		settled = true;
+		await client.invalidateQueries({ queryKey: ["merge"] });
+		expect(await screen.findByText("cla hasn't reported")).toBeInTheDocument();
+		const now = screen.getByTestId("github-status");
+		expect(now).toHaveTextContent("GitHub: blocked");
+		expect(now).not.toHaveAttribute("aria-busy");
+		// One new read, past the server's kept one.
+		expect(verdictReads()).toBe(before + 1);
+		expect(
+			fetchMock.mock.calls.some(([input]) =>
+				String(input).endsWith("/verdict?maxAge=0"),
+			),
+		).toBe(true);
+	});
+
+	it("a verdict read that keeps disagreeing with the merge read is asked once per merge read, never in a loop", async () => {
+		const { client } = renderApp({
+			"/api/merge": merge("CLEAN"),
+			"/api/verdict": ok(facts),
+		});
+		const status = await screen.findByTestId("github-status");
+		await waitFor(() => expect(mergeReads()).toBeGreaterThan(0));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		const before = verdictReads();
+		await client.invalidateQueries({ queryKey: ["merge"] });
+		await waitFor(() => expect(verdictReads()).toBe(before + 1));
+		await waitFor(() => expect(client.isFetching()).toBe(0));
+		expect(verdictReads()).toBe(before + 1);
+		await waitFor(() => expect(status).toHaveTextContent("GitHub: blocked"));
 	});
 
 	it("shows GitHub's status, then one list: required rows tagged, the rest untagged", async () => {

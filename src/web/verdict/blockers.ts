@@ -1,4 +1,5 @@
 import type {
+	BlockingRule,
 	PrOverview,
 	ReviewThread,
 	VerdictFacts,
@@ -38,6 +39,42 @@ export interface BlockerRow {
 /** Unresolved threads listed one by one before the rest fold under "N more". */
 export const THREADS_SHOWN = 5;
 
+/** The rules crb can't check on the PR, in GitHub's words. */
+const RULE_NAMES: Record<BlockingRule, string> = {
+	code_quality: "code quality",
+	code_scanning: "code scanning",
+	commit_email: "commit emails",
+	commit_message: "commit messages",
+	deployments: "deployments",
+	files: "restricted files",
+	locked: "locked branch",
+	signatures: "signed commits",
+	updates: "restricted updates",
+	workflows: "required workflows",
+};
+
+/** `rows`, those past THREADS_SHOWN folded under one "N more". */
+function folded(rows: BlockerRow[], id: string): BlockerRow[] {
+	const more = rows.slice(THREADS_SHOWN);
+	const first = more[0];
+	if (!first) return rows;
+	return [
+		...rows.slice(0, THREADS_SHOWN),
+		{
+			id,
+			kind: "more",
+			tone: first.tone,
+			required: first.required,
+			text: `${more.length} more`,
+			more,
+		},
+	];
+}
+
+/** Whether GitHub would merge the PR as far as its rules go. */
+const mergeable = (state: VerdictFacts["mergeStateStatus"]) =>
+	state === "CLEAN" || state === "HAS_HOOKS" || state === "UNSTABLE";
+
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /**
@@ -52,12 +89,21 @@ export const isViewer = (login: string, viewer: string) =>
 		.slice(0, 64) === viewer.toLowerCase();
 
 /**
+ * A draft now: GitHub's merge state says CLEAN or BLOCKED for one, never
+ * DRAFT (2026-12-31). Not known as of a cutoff.
+ */
+const isDraft = (overview: Pick<PrOverview, "isDraft" | "asOf">) =>
+	overview.isDraft && !overview.asOf;
+
+/**
  * Everything between the PR and merging, as one list: GitHub's own
  * requirements first (tagged, red while unmet), then what a careful
  * reviewer would want settled (yellow), then one muted green row for
- * what's fine (checks passing, no conflicts; who approved is under Reviews). Nothing unmet and GitHub saying CLEAN/HAS_HOOKS: one green
- * "Ready to merge" row; an empty list alone never says ready (the rule may
- * be unreadable). Merged or closed: nothing.
+ * what's fine (checks passing, no conflicts; who approved is under Reviews).
+ * A block none of GitHub's facts explain says so, never left out. `threads`
+ * undefined: still loading. Nothing unmet and GitHub saying
+ * CLEAN/HAS_HOOKS: one green "Ready to merge" row; an empty list alone
+ * never says ready (the rule may be unreadable). Merged or closed: nothing.
  */
 export function blockers(
 	facts: VerdictFacts,
@@ -96,6 +142,28 @@ export function blockers(
 	for (const c of running.filter((c) => c.required === true)) {
 		required.push(checkRow(c, "warn", true));
 	}
+	const state = facts.mergeStateStatus;
+	const requires = facts.requires;
+	// Required, but nothing has reported them: GitHub lists no check for
+	// them. Not on a conflict, where they can't run.
+	if (state === "BLOCKED" || state === "BEHIND") {
+		const missing = (requires?.checks ?? []).filter(
+			(name) => !facts.checks.some((c) => same(c.name, name)),
+		);
+		required.push(
+			...folded(
+				missing.map((name) => ({
+					id: `missing:${name}`,
+					kind: "check",
+					tone: "warn",
+					required: true,
+					text: `${name} hasn't reported`,
+					href: pr,
+				})),
+				"checks:more",
+			),
+		);
+	}
 
 	// Approvals: GitHub's decision is the source of truth; the detail rows explain it.
 	const approved = facts.reviews.filter((r) => r.state === "APPROVED");
@@ -117,9 +185,13 @@ export function blockers(
 			tone: "bad",
 			required: true,
 			text:
-				typeof need === "number" && need > 0
-					? `${Math.min(approved.length, need)} of ${need} approvals`
-					: "Review required",
+				typeof need !== "number" || need === 0
+					? "Review required"
+					: approved.length < need
+						? `${approved.length} of ${need} approvals`
+						: // Enough of them, but not the ones GitHub asks for (a code
+							// owner's, one after the last push).
+							"Another approval required",
 			...(detail ? { detail } : {}),
 			href: pr,
 		});
@@ -155,8 +227,36 @@ export function blockers(
 		}
 	}
 
+	// Threads: GitHub's requirement when the base asks for every
+	// conversation resolved (bots' too), else what a reviewer would want.
+	const unresolved = (threads ?? []).filter((t) => !t.resolved);
+	const open = unresolved.filter(
+		(t) => t.unavailable === undefined && t.id !== "",
+	);
+	const mustResolve = requires?.conversations === true && !mergeable(state);
+	const human = open.filter((t) => !t.bot);
+	const bots = open.filter((t) => t.bot);
+	const threadRows = folded(
+		[
+			...human.filter((t) => isViewer(t.author, viewer)),
+			...human.filter((t) => !isViewer(t.author, viewer)),
+			...(mustResolve ? bots : []),
+		].map((t) => ({
+			id: `thread:${t.id}`,
+			kind: "thread",
+			tone: mustResolve ? "bad" : "warn",
+			required: mustResolve,
+			text: t.excerpt,
+			detail: threadLabel(t),
+			who: isViewer(t.author, viewer) ? "you" : t.author,
+			at: t.lastActivityAt,
+			threadId: t.id,
+		})),
+		"threads:more",
+	);
+	if (mustResolve) required.push(...threadRows);
+
 	// Branch: GitHub's merge state.
-	const state = facts.mergeStateStatus;
 	const branch = (id: string, text: string) =>
 		required.push({
 			id,
@@ -168,10 +268,29 @@ export function blockers(
 		});
 	if (state === "DIRTY") branch("conflicts", `Conflicts with ${base}`);
 	if (state === "BEHIND") branch("behind", `Branch is behind ${base}`);
-	if (state === "DRAFT") branch("draft", "Draft");
-	// Blocked, and nothing above says why: say so rather than leave it out.
-	if (state === "BLOCKED" && required.length === 0) {
-		branch("blocked", "Blocked by a branch rule");
+	if (isDraft(overview) || state === "DRAFT") branch("draft", "Draft");
+	// Blocked, and nothing above says why: say so rather than leave it out,
+	// with the rules it may be (once the threads that may be it are in).
+	if (
+		state === "BLOCKED" &&
+		required.length === 0 &&
+		!(mustResolve && threads === undefined)
+	) {
+		const maybe = [
+			...(requires && requires.conversations !== false && unresolved.length > 0
+				? ["unresolved threads"]
+				: []),
+			...(requires?.other ?? []).map((r) => RULE_NAMES[r]),
+		];
+		required.push({
+			id: "blocked",
+			kind: "branch",
+			tone: "bad",
+			required: true,
+			text: "Blocked, GitHub doesn't say why",
+			...(maybe.length ? { detail: `Maybe: ${maybe.join(", ")}` } : {}),
+			href: pr,
+		});
 	}
 
 	// The rest: never red.
@@ -181,46 +300,17 @@ export function blockers(
 	for (const c of running.filter((c) => c.required !== true)) {
 		rest.push(checkRow(c, "warn", false));
 	}
-	const open = (threads ?? []).filter(
-		(t) => !t.resolved && t.unavailable === undefined && t.id !== "",
-	);
-	const human = open.filter((t) => !t.bot);
-	const mine = human.filter((t) => isViewer(t.author, viewer));
-	const theirs = human.filter((t) => !isViewer(t.author, viewer));
-	const threadRows = [...mine, ...theirs].map(
-		(t): BlockerRow => ({
-			id: `thread:${t.id}`,
-			kind: "thread",
-			tone: "warn",
-			required: false,
-			text: t.excerpt,
-			detail: threadLabel(t),
-			who: isViewer(t.author, viewer) ? "you" : t.author,
-			at: t.lastActivityAt,
-			threadId: t.id,
-		}),
-	);
-	rest.push(...threadRows.slice(0, THREADS_SHOWN));
-	const folded = threadRows.slice(THREADS_SHOWN);
-	if (folded.length > 0) {
-		rest.push({
-			id: "threads:more",
-			kind: "more",
-			tone: "warn",
-			required: false,
-			text: `${folded.length} more`,
-			more: folded,
-		});
-	}
-	const bots = open.filter((t) => t.bot).length;
-	if (bots > 0) {
-		rest.push({
-			id: "threads:bots",
-			kind: "thread",
-			tone: "warn",
-			required: false,
-			text: `${bots} unresolved bot ${bots === 1 ? "thread" : "threads"}`,
-		});
+	if (!mustResolve) {
+		rest.push(...threadRows);
+		if (bots.length > 0) {
+			rest.push({
+				id: "threads:bots",
+				kind: "thread",
+				tone: "warn",
+				required: false,
+				text: `${bots.length} unresolved bot ${bots.length === 1 ? "thread" : "threads"}`,
+			});
+		}
 	}
 	if (!ownersShown) {
 		for (const o of owners) {
@@ -306,6 +396,12 @@ export function blockers(
 	return out;
 }
 
+/** How many of GitHub's own requirements are unmet (red), folded ones counted. */
+export const requiredCount = (rows: readonly BlockerRow[]): number =>
+	rows
+		.filter((r) => r.required && r.tone === "bad")
+		.reduce((n, r) => n + (r.more?.length ?? 1), 0);
+
 /** How many rows stand in the way (folded ones counted; summary, ready and unknown not). */
 export function blockerCount(rows: readonly BlockerRow[]): number {
 	let n = 0;
@@ -326,12 +422,15 @@ export type GithubStatus =
 
 /**
  * GitHub's own verdict on merging, from its merge state: ready, blocked,
- * waiting (only required checks still running), checking (UNKNOWN). As of
- * a cutoff: "As of <date>" (today's merge state isn't shown as then's).
+ * waiting (only required checks still running), checking (UNKNOWN). A
+ * draft is blocked. `unmet`: the list has a red requirement (blockers), so
+ * a running check isn't all it waits for. As of a cutoff: "As of <date>"
+ * (today's merge state isn't shown as then's).
  */
 export function githubStatus(
 	facts: Pick<VerdictFacts, "mergeStateStatus" | "checks" | "reviewDecision">,
-	overview: Pick<PrOverview, "state" | "asOf">,
+	overview: Pick<PrOverview, "state" | "asOf" | "isDraft">,
+	unmet = false,
 ): GithubStatus {
 	if (overview.state === "MERGED") return { tone: "done", text: "Merged" };
 	if (overview.state === "CLOSED") return { tone: "done", text: "Closed" };
@@ -349,12 +448,13 @@ export function githubStatus(
 	const ready = { tone: "ok", text: "GitHub: ready to merge" } as const;
 	const blocked = { tone: "bad", text: "GitHub: blocked" } as const;
 	const waiting = { tone: "warn", text: "GitHub: waiting" } as const;
+	if (isDraft(overview)) return blocked;
 	switch (facts.mergeStateStatus) {
 		case "CLEAN":
 		case "HAS_HOOKS":
 			return ready;
 		case "BLOCKED":
-			return requiredRunning && !requiredFailing && !reviewsBlock
+			return requiredRunning && !requiredFailing && !reviewsBlock && !unmet
 				? waiting
 				: blocked;
 		case "DIRTY":

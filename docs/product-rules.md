@@ -1341,7 +1341,8 @@ head branch (`deleteRef`), each on one press of its button
   read again without it, `required` then null) beside the base branch's rule
   (branch, protection and `rules/branches` reads, `src/server/verdict.ts`
   `ruleOf`), never on first open. A rule that can't be read (no admin
-  access: protection 403/404 on a protected branch, where an empty rules
+  access: protection 403/404 on a branch with classic protection, which
+  `GET branches/<b>` tells anyone, where an empty rules
   list means unknown, not none; a private repo on a free plan; any
   failed read) is `null`, never an error. Each reviewer counts by their
   latest approval, change request or dismissal (GitHub's
@@ -1350,6 +1351,18 @@ head branch (`deleteRef`), each on one press of its button
   present-only facts (merge state, decision, rule, required flags,
   code-owner requests) are null, never today's; on a merged or closed PR
   the merge state, decision and rule are.
+- **A blocked merge always has a reason** (CAR-573), in the one list of
+  blockers. Beside the checks and the review decision, the rule reads say
+  whether conversations must be resolved (then every open thread is
+  required, bots' too), which required checks nothing has reported, and
+  which rules crb can't check on the PR (signed commits, restricted
+  updates…; `requiresOf`, each read on its own). GitHub calls a draft's
+  merge state CLEAN or BLOCKED, so a draft is blocked by its own flag.
+  When nothing explains GitHub's BLOCKED, the list says so, with the rules
+  it may be. The verdict facts are read again when a later merge read (on
+  focus, after a resolve, while GitHub computes) says another merge state;
+  until they are back it says "GitHub: checking…"
+  (`src/web/verdict/useVerdictFacts.ts`).
 - **Off where it can't be the reviewer's.** No writes as of a cutoff
   (`--as-of`) or as `--viewer` someone other than the `gh` login
   (`PrOverview.writes`); merged, closed and `--head` views write as GitHub

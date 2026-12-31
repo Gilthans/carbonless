@@ -425,6 +425,12 @@ export interface Scenario {
 				codeOwners: boolean;
 				strict: boolean;
 				classic?: boolean;
+				/** Every conversation resolved before merging. */
+				conversations?: boolean;
+				/** The required checks' names. */
+				contexts?: string[];
+				/** Rulesets' other rules, by GitHub's type (`update`, `required_signatures`…). */
+				other?: string[];
 			};
 			/** Full node lists of each PR connection; the fake pages them. */
 			graphql?: {

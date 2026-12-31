@@ -93,6 +93,11 @@ export interface MergeFacts {
 	 * the page asks again a few times, briefly.
 	 */
 	computing: boolean;
+	/**
+	 * GitHub's mergeStateStatus at this read (an open PR's): the Final
+	 * Verdict reads its facts again when theirs is another (CAR-573).
+	 */
+	state?: string;
 	/** The PR's head on GitHub at this read: what a merge expects. */
 	headOid: string;
 	/** The methods the repo allows (none offered for a merge queue). */

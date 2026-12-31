@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import type { PrOverview, SessionInfo, VerdictFacts } from "../../shared/types";
-import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { overviewQuery, sessionQuery } from "../api";
 import { FiligreeLabel } from "../brand/Filigree";
 import { MergeBlock } from "../merge/MergeBlock";
 import { PresetBanner } from "../overview/PresetBanner";
@@ -30,6 +30,7 @@ import {
 } from "../overview/parts";
 import { RelativeTime } from "../RelativeTime";
 import { useReviewId } from "../reviewId";
+import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { useThreads } from "../threads/useThreads";
 import { ErrorMessage, safeHref } from "../ui";
@@ -39,8 +40,10 @@ import {
 	blockers,
 	type GithubStatus,
 	githubStatus,
+	requiredCount,
 } from "./blockers";
 import { useMergedOverview } from "./mergedOverview";
+import { useVerdictFacts } from "./useVerdictFacts";
 import { VerdictCard } from "./VerdictCard";
 
 const TONE_TEXT = {
@@ -56,7 +59,12 @@ function rowIcon(row: BlockerRow): { icon: Icon; label: string } {
 		case "check":
 			return row.text.endsWith("failing")
 				? { icon: XIcon, label: "Check failing" }
-				: { icon: DotFillIcon, label: "Check running" };
+				: {
+						icon: DotFillIcon,
+						label: row.text.endsWith("running")
+							? "Check running"
+							: "Check not reported",
+					};
 		case "thread":
 			return { icon: CommentDiscussionIcon, label: "Unresolved thread" };
 		case "person":
@@ -157,14 +165,17 @@ function Row({ row }: { row: BlockerRow }) {
 					<span className="block text-xs text-muted">{row.detail}</span>
 				)}
 			</div>
-			{(row.who || row.at) && (
-				<span className="shrink-0 text-xs whitespace-nowrap text-muted">
-					{row.who}
-					{row.who && row.at ? " · " : ""}
-					{row.at && <RelativeTime iso={row.at} />}
-				</span>
-			)}
-			{row.required && <RequiredTag />}
+			{/* Stacked on a phone: the row's words keep their room. */}
+			<div className="flex shrink-0 flex-col items-end sm:flex-row sm:items-center sm:gap-2.5">
+				{(row.who || row.at) && (
+					<span className="shrink-0 text-xs whitespace-nowrap text-muted">
+						{row.who}
+						{row.who && row.at ? " · " : ""}
+						{row.at && <RelativeTime iso={row.at} />}
+					</span>
+				)}
+				{row.required && <RequiredTag />}
+			</div>
 		</li>
 	);
 }
@@ -226,17 +237,28 @@ const STATUS_STYLE: Record<GithubStatus["tone"], { box: string; icon: Icon }> =
 	};
 
 /** GitHub's own verdict, first and prominent: why is the list under it. */
-function StatusLine(props: { status: GithubStatus; required: number }) {
+function StatusLine(props: {
+	status: GithubStatus;
+	required: number;
+	/** GitHub's answer is on its way. */
+	checking: boolean;
+}) {
 	const { status } = props;
 	const style = STATUS_STYLE[status.tone];
 	const IconEl = style.icon;
+	const checking = props.checking && status.tone === "unknown";
 	return (
 		<p
 			data-testid="github-status"
 			data-tone={status.tone}
+			aria-busy={checking || undefined}
 			className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-3 ${style.box}`}
 		>
-			<IconEl size={20} aria-hidden className="shrink-0" />
+			{checking ? (
+				<Spinner label="Checking" size={20} />
+			) : (
+				<IconEl size={20} aria-hidden className="shrink-0" />
+			)}
 			<span className="font-display text-lg font-semibold">
 				{status.tone === "asof" ? (
 					<>
@@ -255,6 +277,7 @@ function StatusLine(props: { status: GithubStatus; required: number }) {
 
 function Blockers(props: {
 	facts: VerdictFacts;
+	checking: boolean;
 	overview: PrOverview;
 	session: SessionInfo;
 	threads: ReturnType<typeof useThreads>;
@@ -263,11 +286,12 @@ function Blockers(props: {
 	const rows = blockers(
 		facts,
 		overview,
-		props.threads.view?.threads,
+		// Not read: none known, no longer on their way.
+		props.threads.view?.threads ?? (props.threads.error ? [] : undefined),
 		props.session.viewer,
 	);
-	const status = githubStatus(facts, overview);
-	const required = rows.filter((r) => r.required && r.tone === "bad").length;
+	const required = requiredCount(rows);
+	const status = githubStatus(facts, overview, required > 0);
 	const headingId = useId();
 	const n = blockerCount(rows);
 	return (
@@ -276,7 +300,13 @@ function Blockers(props: {
 			    there's nothing to merge, the line says why. */}
 			<MergeBlock
 				page="verdict"
-				replaces={<StatusLine status={status} required={required} />}
+				replaces={
+					<StatusLine
+						status={status}
+						required={required}
+						checking={props.checking}
+					/>
+				}
 			/>
 			{rows.length > 0 && (
 				<section
@@ -441,7 +471,7 @@ function ReviewLine({ review, head }: { review: ReviewRow; head: string }) {
 export function VerdictPage() {
 	const session = useQuery({ ...sessionQuery, enabled: false }).data;
 	const overview = useQuery(overviewQuery);
-	const facts = useQuery(verdictQuery);
+	const { facts, checking, error, isPending } = useVerdictFacts();
 	const threads = useThreads(overview.data?.readId);
 	// Merged at once from the merge's answer (CAR-572).
 	const pr = useMergedOverview(overview.data);
@@ -451,8 +481,8 @@ export function VerdictPage() {
 			{/* The preset's banner, as on the Overview (CAR-334). */}
 			<PresetBanner />
 			{overview.isError && <ErrorMessage error={overview.error} onCanvas />}
-			{facts.isError && <ErrorMessage error={facts.error} onCanvas />}
-			{(facts.isPending || overview.isPending) && !facts.isError && (
+			{error && <ErrorMessage error={error} onCanvas />}
+			{(isPending || overview.isPending) && !error && (
 				<div
 					data-testid="verdict-loading"
 					aria-busy="true"
@@ -463,19 +493,20 @@ export function VerdictPage() {
 					<SkeletonBar className="w-2/3" />
 				</div>
 			)}
-			{facts.data && pr && session && (
+			{facts && pr && session && (
 				<Blockers
-					facts={facts.data}
+					facts={facts}
+					checking={checking}
 					overview={pr}
 					session={session}
 					threads={threads}
 				/>
 			)}
-			{facts.data && <Reviews facts={facts.data} />}
+			{facts && <Reviews facts={facts} />}
 			{pr && session && (
 				<VerdictCard
 					place="tab"
-					facts={facts.data}
+					facts={facts}
 					overview={pr}
 					session={session}
 					threads={threads.view?.threads}

@@ -277,6 +277,7 @@ import { tracer } from "./trace.js";
 import { treePath } from "./treePath.js";
 import {
 	mapVerdict,
+	requiresOf,
 	ruleOf,
 	sinceOf,
 	sinceTarget,
@@ -3880,21 +3881,21 @@ export class Session {
 		const { asOf, viewer } = this.options;
 		const ref = this.#ref();
 		const signal = this.#stop.signal;
-		const [read, rule] = await Promise.all([
+		const [read, rules] = await Promise.all([
 			asOf
 				? fetchVerdictAsOf(ref, this.#meta.headOid, { signal })
 				: fetchVerdict(ref, { signal }),
 			// Present-only: not read as of a cutoff. Any failure is no rule.
 			asOf
 				? null
-				: fetchRuleReads(ref, this.#meta.baseBranch, { signal }).then(
-						ruleOf,
+				: fetchRuleReads(ref, this.#meta.baseBranch, { signal }).catch(
 						() => null,
 					),
 		]);
 		return mapVerdict({
 			read,
-			rule,
+			rule: rules && ruleOf(rules),
+			requires: rules && requiresOf(rules),
 			viewer: viewer ?? this.viewer,
 			asOf,
 			fetchedAt: new Date().toISOString(),

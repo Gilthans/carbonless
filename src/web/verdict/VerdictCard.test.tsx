@@ -164,6 +164,7 @@ const facts = (since: VerdictSince | null): VerdictFacts => {
 		reviewDecision: null,
 		checks: [],
 		rule: null,
+		requires: null,
 		codeOwnerRequests: [],
 		reviews: yours ? [yours] : [],
 		yourVerdict: yours,

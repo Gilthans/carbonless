@@ -425,7 +425,9 @@ export const deleteComment = (threadId: string, commentId: string) =>
 export const postVerdict = (req: VerdictRequest) =>
 	post<VerdictAnswer>("/api/verdict", req);
 
-const fetchVerdict = () => request<VerdictFacts>("/api/verdict");
+/** The verdict facts; `fresh`: a new GitHub read, not the server's kept one. */
+const fetchVerdict = (fresh: boolean) =>
+	request<VerdictFacts>(fresh ? "/api/verdict?maxAge=0" : "/api/verdict");
 
 export const postRefresh = () => post<SessionInfo>("/api/refresh");
 
@@ -924,15 +926,40 @@ export const verdictHeadKey = (client: QueryClient) =>
 	verdictAskedUnder.get(client);
 
 /**
+ * Whether the merge facts, read after the verdict facts, say another merge
+ * state (once GitHub has worked it out): the verdict facts are old, and so
+ * is the server's kept read of them (CAR-573).
+ */
+export function verdictOutdated(
+	verdict: { data?: VerdictFacts; dataUpdatedAt: number } | undefined,
+	merge: { data?: MergeFacts; dataUpdatedAt: number } | undefined,
+): boolean {
+	const was = verdict?.data?.mergeStateStatus;
+	const now = merge?.data?.state;
+	return (
+		!!was &&
+		!!now &&
+		now !== "UNKNOWN" &&
+		now !== was &&
+		(merge?.dataUpdatedAt ?? 0) > (verdict?.dataUpdatedAt ?? 0)
+	);
+}
+
+/**
  * What GitHub says about merging, for the Final Verdict tab: read the first
- * time something shows it (never on first open), again on Refresh and once
- * a verdict lands.
+ * time something shows it (never on first open), again on Refresh, once a
+ * verdict lands and when the merge facts say another state (useVerdictFacts).
  */
 export const verdictQuery = queryOptions({
 	queryKey: ["verdict"],
 	queryFn: async ({ client, signal }) => {
 		const under = sinceHeadKey(client.getQueryData(sessionQuery.queryKey));
-		const facts = await fetchVerdict();
+		const facts = await fetchVerdict(
+			verdictOutdated(
+				client.getQueryState<VerdictFacts>(["verdict"]),
+				client.getQueryState<MergeFacts>(["merge"]),
+			),
+		);
 		// A read cancelled by a newer one (the head moved again) keeps out:
 		// its answer never shows, so neither does the key it was asked under.
 		if (!signal.aborted) verdictAskedUnder.set(client, under);

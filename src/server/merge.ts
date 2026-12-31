@@ -138,8 +138,16 @@ export function mergeFactsOf(
 			: { ...base, final: true };
 	}
 	if (state === "CLOSED") return { ...base, final: true };
-	if (state !== "OPEN" || pr.isDraft !== false) return base;
-	if (!CAN_MERGE.has(str(repo.viewerPermission))) return base;
+	if (state !== "OPEN") return base;
+	// Still being worked out (after a push, or the base moving): either
+	// field says UNKNOWN for a while. Said to every viewer: the Final
+	// Verdict waits for it too.
+	const computing =
+		pr.mergeable === "UNKNOWN" || pr.mergeStateStatus === "UNKNOWN";
+	base.state = computing ? "UNKNOWN" : str(pr.mergeStateStatus);
+	if (pr.isDraft !== false || !CAN_MERGE.has(str(repo.viewerPermission))) {
+		return { ...base, computing };
+	}
 	if (pr.isInMergeQueue === true) {
 		const entry = obj(pr.mergeQueueEntry);
 		const position = entry.position;
@@ -154,11 +162,7 @@ export function mergeFactsOf(
 			},
 		};
 	}
-	// Still being worked out (after a push, or the base moving): either
-	// field says UNKNOWN for a while.
-	if (pr.mergeable === "UNKNOWN" || pr.mergeStateStatus === "UNKNOWN") {
-		return { ...base, computing: true };
-	}
+	if (computing) return { ...base, computing: true };
 	if (pr.mergeable !== "MERGEABLE") return base;
 	const status = str(pr.mergeStateStatus);
 	// The queue is the PR's base's: enabled or not per PR.

@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { ReviewThread } from "../../shared/types";
-import { overviewQuery, sessionQuery, verdictQuery } from "../api";
+import { overviewQuery, sessionQuery } from "../api";
 import { SkeletonBar, Spinner } from "../Spinner";
 import { blockerCount, blockers } from "./blockers";
 import { useMergedOverview } from "./mergedOverview";
+import { useVerdictFacts } from "./useVerdictFacts";
 import { VerdictCard } from "./VerdictCard";
 
 /**
@@ -50,19 +51,17 @@ export function FilesVerdict(props: {
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, [near, settled]);
-	const facts = useQuery({ ...verdictQuery, enabled: near });
+	const { facts, checking } = useVerdictFacts(near);
 	const count =
-		facts.data && overview && session
-			? blockerCount(
-					blockers(facts.data, overview, props.threads, session.viewer),
-				)
+		facts && !checking && overview && session
+			? blockerCount(blockers(facts, overview, props.threads, session.viewer))
 			: null;
 	return (
 		<div ref={box} id="files-verdict">
 			{overview && session ? (
 				<VerdictCard
 					place="files"
-					facts={facts.data}
+					facts={facts}
 					overview={overview}
 					session={session}
 					threads={props.threads}

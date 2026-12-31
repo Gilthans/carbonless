@@ -14,7 +14,7 @@ import { GlossaryStore } from "./glossary/store.js";
 import { mergeFactsOf, noMerge, readMergePrefs } from "./merge.js";
 import { booksRepoDir } from "./paths.js";
 import { RefStore } from "./review/refStore.js";
-import { mapVerdict, ruleOf } from "./verdict.js";
+import { mapVerdict, requiresOf, ruleOf } from "./verdict.js";
 
 /** The PR's node id and its head branch's, from a merge read (the merge write's). */
 export interface MergeIds {
@@ -142,16 +142,14 @@ export class ReopenReads {
 				fetchVerdict(this.ref, { signal }),
 			]);
 			const base = read.pr?.baseRefName;
-			const rule =
+			const rules =
 				typeof base === "string" && base
-					? await fetchRuleReads(this.ref, base, { signal }).then(
-							ruleOf,
-							() => null,
-						)
+					? await fetchRuleReads(this.ref, base, { signal }).catch(() => null)
 					: null;
 			return mapVerdict({
 				read,
-				rule,
+				rule: rules && ruleOf(rules),
+				requires: rules && requiresOf(rules),
 				viewer,
 				fetchedAt: new Date().toISOString(),
 			});

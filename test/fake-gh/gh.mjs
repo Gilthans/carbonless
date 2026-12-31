@@ -1321,8 +1321,23 @@ async function call(io) {
 		// its rule hidden (no admin access: 404 Not Found, an empty rules list).
 		const none = { approvals: 0, codeOwners: false, strict: false };
 		const rule = pr ? pr.rule : none;
-		const any = rule && (rule.approvals > 0 || rule.codeOwners || rule.strict);
-		if (read === "branch") print({ name: branch, protected: rule ? Boolean(any) : true });
+		const conversations = rule?.conversations === true;
+		const contexts = rule?.contexts ?? [];
+		const other = rule?.other ?? [];
+		const reviewRule = rule && (rule.approvals > 0 || rule.codeOwners);
+		const any = reviewRule || rule?.strict || conversations || contexts.length > 0 || other.length > 0;
+		if (read === "branch") {
+			// Whether there is classic protection, and its checks: anyone may see.
+			const enabled = rule ? Boolean(rule.classic && any) : true;
+			print({
+				name: branch,
+				protected: rule ? Boolean(any) : true,
+				protection: {
+					enabled,
+					required_status_checks: { contexts: enabled ? contexts : [] },
+				},
+			});
+		}
 		if (read === "protection") {
 			if (!rule) httpFail(404, "Not Found");
 			// An admin's answer for a branch without classic protection.
@@ -1332,29 +1347,35 @@ async function call(io) {
 					required_approving_review_count: rule.approvals,
 					require_code_owner_reviews: rule.codeOwners,
 				},
-				required_status_checks: { strict: rule.strict, contexts: [] },
+				required_status_checks: { strict: rule.strict, contexts },
+				required_conversation_resolution: { enabled: conversations },
 			});
 		}
 		const list = [];
-		if (rule && !rule.classic && (rule.approvals > 0 || rule.codeOwners)) {
+		if (rule && !rule.classic && (reviewRule || conversations)) {
 			list.push({
 				type: "pull_request",
 				parameters: {
 					required_approving_review_count: rule.approvals,
 					require_code_owner_review: rule.codeOwners,
+					required_review_thread_resolution: conversations,
 				},
 				ruleset_source_type: "Repository",
 				ruleset_id: 1,
 			});
 		}
-		if (rule && !rule.classic && rule.strict) {
+		if (rule && !rule.classic && (rule.strict || contexts.length > 0)) {
 			list.push({
 				type: "required_status_checks",
-				parameters: { strict_required_status_checks_policy: true, required_status_checks: [] },
+				parameters: {
+					strict_required_status_checks_policy: rule.strict,
+					required_status_checks: contexts.map((context) => ({ context })),
+				},
 				ruleset_source_type: "Repository",
 				ruleset_id: 1,
 			});
 		}
+		for (const type of rule?.classic ? [] : other) list.push({ type });
 		print([list]);
 	}
 	// A PR artifact's write (CAR-613), answered below.

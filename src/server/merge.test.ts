@@ -101,6 +101,21 @@ describe("mergeFactsOf: when the banner shows, from GitHub's facts", () => {
 		expect(f).toMatchObject({ offer: null, computing: true });
 	});
 
+	it("says the merge state of an open PR to every viewer, on a draft too", () => {
+		for (const [pr, repo] of [
+			[{}, { viewerPermission: "READ" }],
+			[{ isDraft: true }, {}],
+		]) {
+			expect(
+				mergeFactsOf(read({ ...pr, mergeStateStatus: "BLOCKED" }, repo), {}),
+			).toMatchObject({ offer: null, computing: false, state: "BLOCKED" });
+			expect(
+				mergeFactsOf(read({ ...pr, mergeable: "UNKNOWN" }, repo), {}),
+			).toMatchObject({ offer: null, computing: true, state: "UNKNOWN" });
+		}
+		expect(mergeFactsOf(read({ state: "MERGED" }), {}).state).toBeUndefined();
+	});
+
 	it("a merged PR offers nothing, or Delete branch while the viewer may delete it", () => {
 		expect(mergeFactsOf(read({ state: "MERGED" }), {}).offer).toBeNull();
 		expect(

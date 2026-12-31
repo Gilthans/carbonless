@@ -27,6 +27,7 @@ import {
 	ATTEMPT_SLACK_MS,
 	findLanded,
 	mapVerdict,
+	requiresOf,
 	ruleOf,
 	sinceOf,
 	sinceTarget,
@@ -547,6 +548,7 @@ describe("mapVerdict", () => {
 				mergeStateStatus: null,
 				reviewDecision: null,
 				rule: null,
+				requires: null,
 				checks: [{ name: "ci", status: "failing", required: true }],
 				reviews: [{ author: "ravi", state: "APPROVED" }],
 			});
@@ -600,6 +602,17 @@ describe("ruleOf", () => {
 		expect(
 			ruleOf(reads({ ...unprotected, protection: no(403, "Upgrade") })),
 		).toEqual({ approvals: 0, codeOwners: false, strict: false });
+	});
+
+	it("protection hidden, but the branch says it has none: its rulesets' values", () => {
+		const branch = ok({ protected: true, protection: { enabled: false } });
+		expect(ruleOf(reads({ branch, rules: ok(RULESET) }))).toEqual({
+			approvals: 2,
+			codeOwners: true,
+			strict: true,
+		});
+		const classic = ok({ protected: true, protection: { enabled: true } });
+		expect(ruleOf(reads({ branch: classic, rules: ok(RULESET) }))).toBeNull();
 	});
 
 	it("rulesets read: their values; GitHub's 'Branch not protected' means no classic protection", () => {
@@ -663,6 +676,87 @@ describe("ruleOf", () => {
 		] satisfies Partial<RuleReads>[]) {
 			expect(ruleOf(reads(bad)), JSON.stringify(bad)).toBeNull();
 		}
+	});
+});
+
+describe("requiresOf", () => {
+	const ok = (json: unknown): RestAnswer => ({ ok: true, json });
+	const no = (status: number, message = "Not Found"): RestAnswer => ({
+		ok: false,
+		status,
+		message,
+	});
+	const hidden: RuleReads = {
+		branch: ok({
+			protected: true,
+			protection: {
+				enabled: true,
+				required_status_checks: { contexts: ["unit"] },
+			},
+		}),
+		protection: no(404),
+		rules: ok([[]]),
+	};
+	const RULES = ok([
+		[
+			{ type: "deletion" },
+			{ type: "update" },
+			{ type: "constructor" },
+			{ type: "code_scanning", parameters: {} },
+			{
+				type: "pull_request",
+				parameters: { required_review_thread_resolution: true },
+			},
+			{
+				type: "required_status_checks",
+				parameters: { required_status_checks: [{ context: "e2e" }, {}] },
+			},
+		],
+	]);
+
+	it("classic protection hidden: its checks and the rulesets still known, conversations unknown unless a ruleset asks", () => {
+		expect(requiresOf(hidden)).toEqual({
+			conversations: null,
+			checks: ["unit"],
+			other: [],
+		});
+		expect(requiresOf({ ...hidden, rules: RULES })).toEqual({
+			conversations: true,
+			checks: ["unit", "e2e"],
+			other: ["code_scanning", "updates"],
+		});
+	});
+
+	it("classic protection read: conversations, signatures, a lock, who may push", () => {
+		expect(
+			requiresOf({
+				...hidden,
+				protection: ok({
+					required_status_checks: { contexts: ["unit", "lint"] },
+					required_conversation_resolution: { enabled: true },
+					required_signatures: { enabled: true },
+					lock_branch: { enabled: true },
+					restrictions: { users: [] },
+				}),
+			}),
+		).toEqual({
+			conversations: true,
+			checks: ["unit", "lint"],
+			other: ["locked", "signatures", "updates"],
+		});
+	});
+
+	it("conversations: false only when every rule was read", () => {
+		const none = no(404, "Branch not protected");
+		expect(requiresOf({ ...hidden, protection: none }).conversations).toBe(
+			false,
+		);
+		expect(
+			requiresOf({ ...hidden, protection: none, rules: no(500) }).conversations,
+		).toBeNull();
+		expect(
+			requiresOf({ branch: no(500), protection: no(500), rules: no(500) }),
+		).toEqual({ conversations: null, checks: [], other: [] });
 	});
 });
 
@@ -1283,6 +1377,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				mergeStateStatus: "BLOCKED",
 				reviewDecision: "REVIEW_REQUIRED",
 				rule: { approvals: 1, codeOwners: true, strict: false },
+				requires: { conversations: false, checks: [], other: [] },
 				codeOwnerRequests: [{ name: "platform", team: true }],
 				checks: [
 					{
@@ -1402,7 +1497,14 @@ describe("the verdict, through the session and the fake gh", () => {
 		});
 
 		it("a failed rule read (403, 404, 500, not JSON, on any of its reads) is no rule, never a failed verdict", async () => {
-			const rule = { approvals: 1, codeOwners: false, strict: false };
+			// Classic protection: a ruleset alone stays known without the
+			// protection read (the branch says it has none).
+			const rule = {
+				approvals: 1,
+				codeOwners: false,
+				strict: false,
+				classic: true,
+			};
 			for (const read of ["branch", "protection", "rules"] as const) {
 				for (const fail of [
 					{ status: 403 },
@@ -1458,6 +1560,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				mergeStateStatus: null,
 				reviewDecision: null,
 				rule: null,
+				requires: null,
 				reviews: [{ author: "ravi" }],
 			});
 			expect(facts.checks.length).toBeGreaterThan(0);
@@ -1527,6 +1630,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				mergeStateStatus: null,
 				reviewDecision: null,
 				rule: null,
+				requires: null,
 				codeOwnerRequests: [],
 				checks: [{ name: "ci", status: "passing", required: null }],
 				reviews: [
