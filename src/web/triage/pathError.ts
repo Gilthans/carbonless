@@ -16,17 +16,37 @@ export interface PathProblem {
 
 /** A press that came to nothing, or may have. */
 export interface PressError extends PathProblem {
-	/**
-	 * `refused`: certainly nothing was done. `no-answer`: it may be done all
-	 * the same. `earlier-first`: refused while an earlier post is in doubt.
-	 */
-	sure: "refused" | "no-answer" | "earlier-first";
+	/** `refused`: certainly nothing was done. `no-answer`: it may be done all the same. */
+	sure: "refused" | "no-answer";
+	/** The same said beside an earlier post (pressSays). */
+	words: {
+		/** That one stands on GitHub: words that don't deny it. */
+		again: string;
+		/** It is over and doesn't stand; absent: as `text`. */
+		over?: string;
+	};
 }
 
-export const NOT_SAVED: PressError = {
-	text: "Not posted: a change to the asks wasn't saved.",
+const again = (text: string): string =>
+	text.replace(/^Not (posted|sent)/, "Not $1 again");
+const refused = (
+	text: string,
+	link?: { url: string; label: string },
+): PressError => ({
+	text,
 	sure: "refused",
-};
+	words: { again: again(text) },
+	...(link ? { link } : {}),
+});
+
+export const NOT_SAVED: PressError = refused(
+	"Not posted: a change to the asks wasn't saved.",
+);
+/** crb gave no answer, so nobody knows whether the agent was asked. */
+const NOT_ASKED =
+	"crb didn't answer, so your agent may not have been asked. Press Prepare For Review again.";
+const EARLIER =
+	"Not posted: an earlier one was on its way. Press again to send this one.";
 
 const OF_CODE: Record<string, string> = {
 	gone: "Not posted: GitHub doesn't show you this PR any more.",
@@ -50,29 +70,38 @@ const OF_CODE: Record<string, string> = {
  * may hide a review that is on GitHub. `posts`: it had asks to post; one
  * without never speaks of posting.
  */
-export function pathProblem(error: Error, posts: boolean): PressError {
-	const why = reasonOf(error);
-	if (posts) return why;
-	return why.sure === "no-answer"
-		? {
-				text: "crb didn't answer, so your agent may not have been asked. Press Prepare For Review again if it hasn't.",
-				sure: "no-answer",
-			}
-		: { ...why, text: why.text.replace(/^Not (posted|sent)/, "Not prepared") };
+export function pathProblem(
+	error: Error,
+	path: Path,
+	posts: boolean,
+): PressError {
+	const why = reasonOf(error, path);
+	return posts ? why : unposted(why);
 }
 
-function reasonOf(error: Error): PressError {
+/** A Prepare with nothing to post: only its agent wasn't asked. */
+const unposted = (why: PressError): PressError => {
+	const text =
+		why.sure === "no-answer"
+			? NOT_ASKED
+			: why.text.replace(/^Not (posted|sent)/, "Not prepared");
+	return { ...why, text, words: { again: text } };
+};
+
+function reasonOf(error: Error, path: Path): PressError {
 	const unanswered: PressError = {
 		text: "crb didn't answer, so it may be posted. Press again: it is never posted twice.",
 		sure: "no-answer",
+		words: {
+			again:
+				path === "prepare"
+					? NOT_ASKED
+					: "crb didn't answer. Press again: it is never posted twice.",
+		},
 	};
 	if (!(error instanceof ApiError)) return unanswered;
 	const body = error.body as { code?: unknown; url?: unknown } | null;
 	const code = typeof body?.code === "string" ? body.code : "";
-	const refused = (
-		text: string,
-		link?: { url: string; label: string },
-	): PressError => ({ text, sure: "refused", ...(link ? { link } : {}) });
 	if (code === "pending-review") {
 		return refused(
 			"Not posted: you have a review started on GitHub. Submit or discard it first.",
@@ -85,12 +114,15 @@ function reasonOf(error: Error): PressError {
 		return {
 			text: "GitHub didn't answer, so it may be posted. crb is checking.",
 			sure: "no-answer",
+			words: { again: "GitHub didn't answer this time. crb is checking." },
 		};
 	}
 	if (code === "triage-posting") {
 		return {
-			text: "Not posted: an earlier one may be on GitHub already. crb is checking; try again in a minute.",
-			sure: "earlier-first",
+			...refused(
+				"Not posted: an earlier one may be on GitHub already. crb is checking; try again in a minute.",
+			),
+			words: { again: again(EARLIER), over: EARLIER },
 		};
 	}
 	const known = OF_CODE[code];

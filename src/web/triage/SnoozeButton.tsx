@@ -27,7 +27,7 @@ import { Spinner } from "../Spinner";
 import { ErrorMessage } from "../ui";
 import { useMedia } from "../useMedia";
 import { BigButton } from "./BigButton";
-import { pathToast } from "./pathNote";
+import { pathToast, pressProblem } from "./pathNote";
 
 /** Snoozes the PR as its Home row does, and puts the answer in Home's rows. */
 async function snooze(
@@ -73,6 +73,8 @@ export function SnoozeButton(): ReactNode {
 	}, [open]);
 	const save = useMutation({
 		mutationFn: async (op: AnnotationOp) => {
+			// Another path starts: what became of the last press is over.
+			pressProblem.show(null);
 			const told = pathToast.get();
 			if (told?.kind === "problem" && told.of === "snooze") {
 				pathToast.show(null);

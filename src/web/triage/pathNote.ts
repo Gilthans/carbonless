@@ -21,15 +21,13 @@ export type PathNote =
 export interface PressProblem extends PressError {
 	press: {
 		path: Path;
-		/** The review's head they saw. */
-		head: string;
-		/** The asks' texts as they were to post; none where nothing was. */
-		asks: readonly string[];
+		/** It had asks to post. */
+		posts: boolean;
+		/** Its own id: the ref's post with the same one is this press's. */
+		clientId: string;
 	};
 	/** The review's head as it was pressed, and as the refusal gave it: on any other it is old news. */
 	heads: readonly (string | undefined)[];
-	/** The path the page knew before the press (its time): a later one's outcome says what became of it (pressSays). */
-	pathAt: string | null;
 }
 
 /** One value for the whole page: the press outlives the Overview it was made on. */

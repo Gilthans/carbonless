@@ -206,7 +206,7 @@ describe("path and landing", () => {
 		expect(doubt.landing).toBe("overview");
 		expect(doubt.path?.post).toEqual({
 			state: "posting",
-			asks: ["Add a test"],
+			clientId: `tri.${itemId(1)}`,
 		});
 
 		const f = foldTriage([...events, failed(3, 1)]);
@@ -221,7 +221,7 @@ describe("path and landing", () => {
 		expect(ok.landing).toBe("overview");
 		expect(ok.path?.post).toEqual({
 			state: "posted",
-			asks: ["Add a test"],
+			clientId: `tri.${itemId(1)}`,
 			url: "https://github.com/r",
 		});
 	});
@@ -246,7 +246,7 @@ describe("path and landing", () => {
 		]);
 		expect(f.path?.post).toEqual({
 			state: "posting",
-			asks: ["Add a test"],
+			clientId: `tri.${itemId(1)}`,
 		});
 	});
 
@@ -270,13 +270,13 @@ describe("path and landing", () => {
 		for (const more of [[], [failed(3, 1)]]) {
 			expect(foldTriage([...events, ...more]).path?.post).toEqual({
 				state: "posted",
-				asks: ["Add a test"],
+				clientId: `tri.${itemId(1)}`,
 				unfinished: true,
 			});
 		}
 		expect(foldTriage([...events, posted(3, 1)]).path?.post).toEqual({
 			state: "posted",
-			asks: ["Add a test"],
+			clientId: `tri.${itemId(1)}`,
 		});
 	});
 

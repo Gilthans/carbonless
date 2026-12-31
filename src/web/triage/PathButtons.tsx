@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
 import type { PrSize } from "../../shared/prSize";
 import type { Path, TriageView } from "../../shared/triage";
+import type { PrOverview } from "../../shared/types";
 import { chipOpensDrawer } from "../agent/AgentChip";
 import { agentStatusQuery } from "../agent/api";
 import { overviewQuery, sessionQuery } from "../api";
@@ -20,13 +21,18 @@ import { ErrorToast } from "../Toasts";
 import { Tooltip } from "../Tooltip";
 import { rereadAfterVerdict } from "../threads/threadWrites";
 import { ErrorMessage, safeHref } from "../ui";
-import { type Opinion, offReason, standingOpinion } from "../verdict/standing";
+import {
+	type Opinion,
+	offReason,
+	postStands,
+	standingOpinion,
+} from "../verdict/standing";
 import { asksToPost } from "./asks";
 import { BigButton, BigFace, BigSlot, bigButton } from "./BigButton";
 import { useFieldEdits } from "./fieldEdits";
 import { PATH_NAME, type PathProblem } from "./pathError";
 import { pathToast, pressProblem } from "./pathNote";
-import { pressSays } from "./pressSays";
+import { isSettled, pressSays } from "./pressSays";
 import { recordQuick } from "./quick";
 import { SizeLine, useSize } from "./SizeLine";
 import { SnoozeButton } from "./SnoozeButton";
@@ -72,6 +78,7 @@ export function PathButtons(): ReactNode {
 	const problem = useProblem(
 		view?.path ?? null,
 		session?.snapshotHead,
+		overview,
 		pressing !== null,
 	);
 
@@ -195,12 +202,15 @@ export function PathButtons(): ReactNode {
 
 /**
  * What there is to say of the last press (pressSays), nothing while one is
- * out. The toast that told of the same press goes once they are here, where
- * it is said, or the ref has the better word; any other toast stays.
+ * out. Once the reviewer is here:
+ * - the toast that told of the same press goes, as it is said here;
+ * - a press the ref has settled, or of another version of the PR, is
+ *   dropped for good: whatever path comes next, it never comes back.
  */
 function useProblem(
 	path: TriageView["path"],
 	head: string | undefined,
+	overview: PrOverview | undefined,
 	pressing: boolean,
 ): PathProblem | null {
 	const kept = useSyncExternalStore(
@@ -209,13 +219,17 @@ function useProblem(
 		pressProblem.get,
 	);
 	const active = usePageActive();
-	const spoken = kept?.heads.includes(head) ?? false;
 	useEffect(() => {
+		if (!active || !kept || head === undefined) return;
+		const gone = !kept.heads.includes(head);
 		const toast = pathToast.get();
-		if (!active || !spoken || toast?.kind !== "problem") return;
-		if (toast.of === kept) pathToast.show(null);
-	}, [active, spoken, kept]);
-	return pressing ? null : pressSays(kept, path, head);
+		if (!gone && toast?.kind === "problem" && toast.of === kept) {
+			pathToast.show(null);
+		}
+		if (gone || isSettled(kept, path)) pressProblem.show(null);
+	}, [active, kept, head, path]);
+	if (pressing) return null;
+	return pressSays(kept, path, { head, stands: postStands(path, overview) });
 }
 
 /** One column on a phone, then two, then all four in a row. Toasts keep off it (Toasts.tsx). */
@@ -273,7 +287,13 @@ function Quick(props: {
 }): ReactNode {
 	const id = useReviewId();
 	const client = useQueryClient();
-	const record = useMutation({ mutationFn: () => recordQuick(client) });
+	const record = useMutation({
+		mutationFn: () => {
+			// Another path starts: what became of the last press is over.
+			pressProblem.show(null);
+			return recordQuick(client);
+		},
+	});
 	const suggested = props.why !== null;
 	return (
 		<>

@@ -26,6 +26,8 @@ export type Change = Without<EditInput, "head" | "analysis">;
 export type Decision = Without<DecideInput, "head" | "analysis">;
 /** What Undo puts back once a write is in, and what it is about ("the summary"). */
 export interface Undoable {
+	/** The text it brings back, whatever the agent says by then. */
+	reads?: string;
 	what: string;
 	change: Change;
 }
@@ -34,6 +36,8 @@ export type EditTriage = (
 	change: Change,
 	/** What Undo puts back, offered once the write is in. */
 	undo?: Undoable,
+	/** What the text reads after an Undo (Undoable). */
+	reads?: string,
 ) => Promise<TriageView>;
 
 /** The reviewer's writes to the triage. A refused one rejects, with a sentence for them to read. */
@@ -56,8 +60,13 @@ function useTriageWrites(): Triage {
 			what: Change | Decision,
 			write: Promise<TriageView>,
 			undo?: Undoable,
+			reads?: string,
 		) => {
-			trackWrite(client, { what, answer: write });
+			trackWrite(client, {
+				what,
+				answer: write,
+				...(reads === undefined ? {} : { reads }),
+			});
 			const view = await write;
 			// Once the page shows the answer: a box that lets go of its text
 			// earlier would flash the old one.
@@ -66,8 +75,8 @@ function useTriageWrites(): Triage {
 			return view;
 		};
 		return {
-			edit: async (change, undo) =>
-				done(change, editTriage(client, { ...on(), ...change }), undo),
+			edit: async (change, undo, reads) =>
+				done(change, editTriage(client, { ...on(), ...change }), undo, reads),
 			decide: async (decision, undo) => {
 				const { head, analysis } = on();
 				if (!analysis) throw new Error("Not saved: there is no analysis");

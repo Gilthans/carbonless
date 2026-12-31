@@ -198,7 +198,7 @@ describe("triage routes", () => {
 		]);
 		expect((await triage()).path.post).toEqual({
 			state: "posting",
-			asks: ["Two"],
+			clientId: expect.stringMatching(/^tri\./),
 		});
 	});
 

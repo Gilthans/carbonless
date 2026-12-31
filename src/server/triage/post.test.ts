@@ -637,7 +637,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			// A read meanwhile: posting, and never looked for.
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posting",
-				asks: ["A"],
+				clientId: input.clientId,
 			});
 			release(file(), "verdict");
 			expect(await second).toEqual(await first);
@@ -1041,7 +1041,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			now += real.againMs;
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posting",
-				asks: ["A"],
+				clientId: expect.stringMatching(/^tri\./),
 			});
 			await vi.waitFor(() => expect(lists()).toBe(4), 20_000);
 			expect(
@@ -1081,7 +1081,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(posts()).toBe(0);
 			expect((await triage.read()).path?.post).toEqual({
 				state: "failed",
-				asks: ["A"],
+				clientId: expect.stringMatching(/^tri\./),
 				error: "disk full",
 			});
 		});
@@ -1136,7 +1136,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(error.code).toBe("triage-in-doubt");
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posting",
-				asks: ["A"],
+				clientId: expect.stringMatching(/^tri\./),
 			});
 			// Send Back again, the same or not: never beside one in doubt.
 			const refused = async (...asks: { id: string; text: string }[]) =>
@@ -1181,7 +1181,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await restart();
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posting",
-				asks: ["A"],
+				clientId: input.clientId,
 			});
 			await vi.waitFor(() => expect(lists()).toBe(1), 20_000);
 			// Too young to say: a press waits too, whoever sends it.
@@ -1208,7 +1208,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await restart();
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posting",
-				asks: ["A"],
+				clientId: input.clientId,
 			});
 			await settles("posted");
 			expect((await triage.choose(input)).review?.url).toContain("#pull");
@@ -1310,7 +1310,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			expect((await triage.read()).path?.post).toEqual({
 				state: "posted",
-				asks: ["A"],
+				clientId: input.clientId,
 				url: expect.any(String),
 				unfinished: true,
 			});
@@ -1323,7 +1323,7 @@ describe("a path's post, through the session and the fake gh", () => {
 			expect(answer.stillStands).toBeUndefined();
 			expect(answer.view?.path?.post).toEqual({
 				state: "posted",
-				asks: ["A"],
+				clientId: input.clientId,
 				url: expect.any(String),
 			});
 			expect(states()).toEqual(["DISMISSED", "COMMENTED"]);

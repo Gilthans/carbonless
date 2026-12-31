@@ -1,14 +1,19 @@
 import { ReplyIcon } from "@primer/octicons-react";
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { TriageView } from "../../shared/triage";
+import { overviewQuery } from "../api";
 import { RelativeTime } from "../RelativeTime";
 import { safeHref } from "../ui";
+import { postStands } from "../verdict/standing";
 
-/** That the reviewer sent this push back (CAR-604, call 4), with the review on GitHub; nothing once the PR moved on, or they chose another path. */
+/** That the reviewer sent this push back (CAR-604, call 4), with the review on GitHub; nothing once the PR moved on, or they said or chose something else. */
 export function SentBackLine({ view }: { view: TriageView }): ReactNode {
 	const { path, sentBack } = view;
+	const overview = useQuery({ ...overviewQuery, enabled: false }).data;
 	if (path?.path !== "send-back" || path.post?.state !== "posted") return null;
-	if (sentBack) return null;
+	// Another verdict since took its place.
+	if (sentBack || !postStands(path, overview)) return null;
 	const url = safeHref(path.post.url);
 	return (
 		<p

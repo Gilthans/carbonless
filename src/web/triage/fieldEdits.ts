@@ -240,6 +240,9 @@ export class FieldEdits {
 					offerTriageUndo({
 						what: save.what,
 						change: backTo(save.target, save.field, before),
+						...(typeof before.value === "string"
+							? { reads: before.value }
+							: {}),
 					});
 					if (mine === saves.sent && this.#answered(key, typed, save)) {
 						this.set(key, { draft: null });

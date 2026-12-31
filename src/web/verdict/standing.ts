@@ -1,3 +1,4 @@
+import type { TriageView } from "../../shared/triage";
 import type { PrOverview, VerdictFacts } from "../../shared/types";
 
 /*
@@ -22,6 +23,26 @@ export function standingOpinion(
 		? facts.reviews.find((r) => r.you)?.state
 		: overview.reviews.find((r) => r.you)?.opinion;
 	return state === "APPROVED" || state === "CHANGES_REQUESTED" ? state : null;
+}
+
+/**
+ * Whether the review a triage's path posted is still what the reviewer last
+ * said on GitHub: no later opinion of theirs took its place, by the
+ * Overview's read. One that read doesn't have yet (GitHub's list is behind,
+ * or it isn't in) stands.
+ */
+export function postStands(
+	path: TriageView["path"],
+	overview: PrOverview | undefined,
+): boolean {
+	if (path?.post?.state !== "posted") return false;
+	const mine = overview?.reviews.find((r) => r.you);
+	if (!mine || Date.parse(mine.submittedAt) <= Date.parse(path.at)) return true;
+	// A Send Back is an opinion itself; a Prepare is a comment, over once one
+	// follows it (never by one from before, that a comment can leave).
+	return path.path === "send-back"
+		? mine.opinion === "CHANGES_REQUESTED"
+		: mine.state === "COMMENTED";
 }
 
 /** Why every button is off here, if they are: as-of, another viewer, merged, closed. */

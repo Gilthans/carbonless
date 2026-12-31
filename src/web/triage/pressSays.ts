@@ -2,51 +2,74 @@ import type { TriageView } from "../../shared/triage";
 import type { PathProblem } from "./pathError";
 import type { PressProblem } from "./pathNote";
 
-/** An earlier post stood in the way, and is on GitHub by now: these asks aren't. */
-const AFTER_EARLIER =
-	"Not posted: an earlier one was on its way. Press again to send these.";
+const CHECKING = "It may be posted: crb is checking.";
+const NOT_ASKED =
+	"Your asks are on GitHub, but your agent may not have been asked. Press Prepare For Review again.";
 
-const sameTexts = (a: readonly string[], b: readonly string[]): boolean =>
-	a.length === b.length && a.every((text, i) => text === b[i]);
+type Path = TriageView["path"];
+
+/** The ref's own record of the press: its latest post carries the press's id. */
+const recordOf = (kept: PressProblem, path: Path) =>
+	kept.press.posts && path?.post?.clientId === kept.press.clientId
+		? path.post
+		: undefined;
+
+const failure = (error: string | undefined): PathProblem => ({
+	text: `Not posted: ${error ?? "GitHub refused it"}`,
+});
 
 /**
  * The one sentence under the buttons about what wasn't, or may not have
- * been, done: null when there is none. The ref's outcome goes first, the
- * press's own answer (`kept`) second, so it never stands against the "Sent
- * back" line, which is the ref's alone, about the same press.
+ * been, done; null with nothing to say (the table: pressSays.test.ts).
+ * - The ref's latest post is this very press's: the ref speaks. Of the
+ *   agent it knows nothing, nor more than GitHub's refusal said itself.
+ * - It isn't: the press's own answer speaks, always, in words that don't
+ *   deny an earlier review of the reviewer's that stands.
+ * - No press is kept: what the ref says failed.
  */
 export function pressSays(
 	kept: PressProblem | null,
-	path: TriageView["path"],
-	/** The review's head now. */
-	head: string | undefined,
+	path: Path,
+	now: {
+		/** The review's head. */
+		head: string | undefined;
+		/** Whether the review the latest path posted still stands on GitHub (standing.ts). */
+		stands: boolean;
+	},
 ): PathProblem | null {
 	const post = path?.post;
-	const failed: PathProblem | null =
-		post?.state === "failed" && path?.head === head
-			? { text: `Not posted: ${post.error ?? "GitHub refused it"}` }
-			: null;
 	// Old news on another version of the PR.
-	if (!kept?.heads.includes(head)) return failed;
-	const { press } = kept;
-	const samePath = path?.path === press.path && path.head === press.head;
-	/** The latest path posts just what the press would: they are one review on GitHub. */
-	const same =
-		samePath && post !== undefined && sameTexts(post.asks, press.asks);
-	if (same && post.state === "posted") return null;
-	/** That path was recorded since the press: it is this one's. */
-	const ours = samePath && path.at !== kept.pathAt;
-	switch (kept.sure) {
-		case "refused":
-			return kept;
-		case "earlier-first":
-			return post?.state === "posted"
-				? { text: AFTER_EARLIER }
-				: (failed ?? kept);
-		case "no-answer":
-			// Nothing to post: the ref having it is all there is to it.
-			if (press.asks.length === 0) return ours ? null : kept;
-			// An older failure says nothing of this press.
-			return ours && failed ? failed : kept;
+	if (!kept?.heads.includes(now.head)) {
+		return post?.state === "failed" && path?.head === now.head
+			? failure(post.error)
+			: null;
 	}
+	const ours = recordOf(kept, path);
+	if (ours?.state === "posted") {
+		return kept.press.path === "prepare" ? { text: NOT_ASKED } : null;
+	}
+	if (ours && kept.sure === "no-answer") {
+		return ours.state === "failed" ? failure(ours.error) : { text: CHECKING };
+	}
+	if (!kept.press.posts) return kept;
+	const { words } = kept;
+	if (post?.state === "posted" && now.stands) {
+		return { ...kept, text: words.again };
+	}
+	const over = post !== undefined && post.state !== "posting";
+	return over ? { ...kept, text: words.over ?? kept.text } : kept;
+}
+
+/**
+ * Whether the ref has settled what the press's own answer couldn't say:
+ * the press is then the ref's to speak of, for good. Not of a Prepare that
+ * posted, whose agent the ref doesn't know of.
+ */
+export function isSettled(kept: PressProblem, path: Path): boolean {
+	const ours = recordOf(kept, path);
+	if (kept.sure !== "no-answer" || !ours) return false;
+	return (
+		ours.state === "failed" ||
+		(ours.state === "posted" && kept.press.path !== "prepare")
+	);
 }

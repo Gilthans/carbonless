@@ -52,7 +52,7 @@ export function TriageUndoToast({ triage }: { triage: Triage }): ReactNode {
 		setOut(mine);
 		setFailed(null);
 		triage
-			.edit(mine.change)
+			.edit(mine.change, undefined, mine.reads)
 			.catch((error: Error) => setFailed(error.message))
 			.finally(() => {
 				setOut(null);

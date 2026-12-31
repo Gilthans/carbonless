@@ -103,7 +103,7 @@ const COMPOSER_CHECK = askTarget("0".repeat(26));
 /** The asks as a press sends them, with their ids. */
 export type SentAsks = { id: string; text: string }[];
 
-/** What a write makes of an ask's text: the text, `null` for the agent's own again; undefined when it leaves it alone. */
+/** What a write makes of an ask's text: the text, `null` for the agent's own again (which an Undo names: WriteOut.reads); undefined when it leaves it alone. */
 function textOfWrite(what: WriteOut["what"]): string | null | undefined {
 	if ("decision" in what) {
 		return what.decision === "accepted" && what.field !== "presence"
@@ -194,13 +194,14 @@ export async function commitAsks(
 		else if (presenceOfWrite(what)) putBack(posts, id, view.asks);
 		else off.add(id);
 	}
-	for (const [id, { what, answer }] of texts) {
+	for (const [id, { what, reads, answer }] of texts) {
 		const view = await answer.catch(() => null);
 		if (off.has(id)) continue;
 		if (!view) refused = true;
 		const post = posts.find((p) => p.id === id);
-		const text =
-			textOfWrite(what) ?? view?.asks.find((k) => k.id === id)?.text.value;
+		// Never the answer's: an analysis may have landed with it. Without
+		// either it is a save back to the agent's text, as it was typed.
+		const text = textOfWrite(what) ?? reads;
 		if (post && text !== undefined) post.text = cleanAsk(text);
 	}
 	for (const { text, sent } of added) {

@@ -20,10 +20,12 @@ import { attentionKey } from "../attention/attentionApi";
 import { isOnHome, refetchRepo } from "../home/homeApi";
 import { useReviewId } from "../reviewId";
 import { rereadAfterVerdict } from "../threads/threadWrites";
+import { postStands } from "../verdict/standing";
 import { commitAsks, type SentAsks, showRefusedAsk } from "./asks";
 import { fieldEditsFor } from "./fieldEdits";
 import { NOT_SAVED, type PressError, pathProblem } from "./pathError";
 import { type PressProblem, pathToast, pressProblem } from "./pathNote";
+import { pressSays } from "./pressSays";
 import type { Triage } from "./useTriage";
 
 /** The paths that post the asks. */
@@ -74,8 +76,8 @@ interface Press {
 	author: string;
 	/** What was typed or pressed before it, saved first (commitAsks). */
 	asks: Promise<SentAsks | null>;
-	/** PressProblem's. */
-	pathAt: string | null;
+	/** Its own, for its post and what the ref says of it. */
+	clientId: string;
 }
 
 /**
@@ -96,19 +98,27 @@ export function usePaths(triage: Triage | null): {
 	const here = () =>
 		router.state.location.pathname.replace(/\/$/, "") === `/r/${id}/overview`;
 	const run = async (made: Press): Promise<void> => {
-		const { path, pr, head, author } = made;
+		const { path, pr, head, author, clientId } = made;
 		const asks = await made.asks;
 		const failed = (why: PressError, now?: string) => {
 			const problem: PressProblem = {
 				...why,
-				press: { path, head, asks: (asks ?? []).map((a) => a.text) },
+				press: { path, posts: asks === null || asks.length > 0, clientId },
 				heads: [head, now],
-				pathAt: made.pathAt,
 			};
 			pressProblem.show(problem);
 			if (here()) return;
-			const text = `#${pr.number} · ${why.text}`;
-			pathToast.show({ kind: "problem", text, back: id, of: problem });
+			const said = client.getQueryData(triageQuery.queryKey)?.path ?? null;
+			const seen = client.getQueryData(overviewQuery.queryKey);
+			const { text } =
+				pressSays(problem, said, { head, stands: postStands(said, seen) }) ??
+				why;
+			pathToast.show({
+				kind: "problem",
+				text: `#${pr.number} · ${text}`,
+				back: id,
+				of: problem,
+			});
 		};
 		if (!asks) {
 			failed(NOT_SAVED);
@@ -120,7 +130,7 @@ export function usePaths(triage: Triage | null): {
 				head,
 				path,
 				...(asks.length > 0 ? { asks } : {}),
-				clientId: `tri.${ulid().toLowerCase()}`,
+				clientId,
 			});
 			const url = answer.review?.url ? { url: answer.review.url } : {};
 			if (path === "send-back") {
@@ -152,7 +162,7 @@ export function usePaths(triage: Triage | null): {
 			const body = error instanceof ApiError ? error.body : null;
 			const now = (body as { head?: unknown } | null)?.head;
 			failed(
-				pathProblem(error as Error, asks.length > 0),
+				pathProblem(error as Error, path, asks.length > 0),
 				typeof now === "string" ? now : undefined,
 			);
 		} finally {
@@ -188,7 +198,7 @@ export function usePaths(triage: Triage | null): {
 				author:
 					client.getQueryData(overviewQuery.queryKey)?.author ?? "the author",
 				asks: commitAsks(client, fieldEditsFor(client), view.asks, triage),
-				pathAt: view.path?.at ?? null,
+				clientId: `tri.${ulid().toLowerCase()}`,
 			});
 		},
 		pressing,
