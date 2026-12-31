@@ -66,6 +66,7 @@ import { safeHref } from "../ui";
 import { ignoreWhitespace } from "../viewSettings";
 import { isViewer } from "./blockers";
 import { useKeptSlot } from "./keptSlot";
+import { OWN_PR_TIP, offReason, standingOpinion } from "./standing";
 import { verdictCommitOf } from "./verdictCommit";
 import { useVerdictDraft, verdictDraftFor } from "./verdictDraft";
 
@@ -76,27 +77,11 @@ export const VERDICT_TIPS: Record<VerdictEvent, string> = {
 	REQUEST_CHANGES: "Disallow merging without another review",
 };
 
-export const OWN_PR_TIP = "Authors can't approve their own PR";
-
 /** The viewer's standing opinion, as Comment's tooltip and its notice name it. */
 const OPINION_NAME = {
 	APPROVED: "approval",
 	CHANGES_REQUESTED: "request for changes",
 } as const;
-
-/**
- * The viewer's approval or change request standing on GitHub (Comment
- * withdraws it): the verdict read's, else the Overview's opinion.
- */
-function standingOpinion(
-	facts: VerdictFacts | undefined,
-	overview: PrOverview,
-): keyof typeof OPINION_NAME | null {
-	const state = facts
-		? facts.reviews.find((r) => r.you)?.state
-		: overview.reviews.find((r) => r.you)?.opinion;
-	return state === "APPROVED" || state === "CHANGES_REQUESTED" ? state : null;
-}
 
 /** A verdict's icon: a calavera for each verdict, an octicon for dismissed. */
 // Decorative either way: SkullIcon always is, and so is an unlabelled octicon.
@@ -160,16 +145,6 @@ const STATE_OF: Record<VerdictEvent, ReviewVerdict> = {
 	COMMENT: "COMMENTED",
 	REQUEST_CHANGES: "CHANGES_REQUESTED",
 };
-
-/** Why every button is off here, if they are: as-of, another viewer, merged, closed. */
-function offReason(overview: PrOverview): string | null {
-	if (overview.writes === "as-of") return "Shown as of a past moment";
-	if (overview.writes === "viewer") return "Viewing as someone else";
-	if (overview.writes === "old-review") return "An earlier review";
-	if (overview.state === "MERGED") return "Merged: a verdict no longer counts";
-	if (overview.state === "CLOSED") return "Closed: a verdict no longer counts";
-	return null;
-}
 
 /** The reviewer's verdict on GitHub now: one on its way first, then the read's. */
 function CurrentVerdict(props: {

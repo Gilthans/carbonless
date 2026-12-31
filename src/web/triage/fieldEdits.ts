@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import type {
 	Score,
 	Shown,
+	ShownAsk,
 	ShownDimension,
 	ShownEvidence,
 	Target,
@@ -10,6 +11,7 @@ import type {
 } from "../../shared/triage";
 import { boundReviewId } from "../api";
 import { groupKind } from "./focusField";
+import { NewAsks } from "./newAsks";
 import { offerTriageUndo } from "./undoOffer";
 import { backTo, type Change, type EditTriage } from "./useTriage";
 
@@ -56,6 +58,13 @@ export const fieldKey = (target: Target, field: TargetField): string =>
 		field,
 	].join("|");
 
+/** The fields of each kind of item (an evidence item's `kind` is "value" on either side). */
+const FIELDS = {
+	dimension: ["score", "headline", "details"],
+	value: ["title", "details"],
+	ask: ["text"],
+} as const;
+
 /**
  * The reviewer's changes to the triage's fields that the server doesn't
  * hold yet (CAR-604): what is typed, on its way or refused. Kept here, not
@@ -75,8 +84,14 @@ export class FieldEdits {
 		string,
 		{ side: "value" | "safety"; item: ShownEvidence }
 	>();
-	/** Evidence the reviewer pressed Remove on, until the server answers: no kept copy of it meanwhile. */
-	readonly removing = new Set<string>();
+	/** The same for asks. */
+	readonly seenAsks = new Map<string, ShownAsk>();
+	/** Items the reviewer pressed Remove on, until the server answers; true for one that is itself a kept copy. */
+	readonly removing = new Map<string, boolean>();
+	/** The asks they added, until the page shows them. */
+	readonly newAsks = new NewAsks(() => this.#changed());
+	/** Whether the asks show as they will be posted, not to be edited. */
+	previewing = false;
 	#refusals = 0;
 	#version = 0;
 
@@ -101,23 +116,51 @@ export class FieldEdits {
 		for (const l of this.#listeners) l();
 	}
 
-	/** Remove is pressed on an item (`on`), or came to nothing. */
-	removingItem(id: string, on: boolean): void {
-		if (on) this.removing.add(id);
-		else this.removing.delete(id);
+	/** Remove is pressed on an item; `kept`: it is itself a kept copy. */
+	removingItem(id: string, kept: boolean): void {
+		this.removing.set(id, kept);
 		this.#changed();
 	}
 
+	/** Its removal came to nothing. */
+	staysItem(id: string): void {
+		this.removing.delete(id);
+		this.#changed();
+	}
+
+	/** On its way out, so once the page drops it there is no kept copy of it. */
+	readonly leaving = (id: string): boolean => this.removing.get(id) === false;
+
 	/** The removal of an item was accepted: its drafts and its kept copy go. */
-	forgetItem(id: string): void {
-		for (const field of ["title", "details"] as const) {
-			const key = fieldKey({ kind: "value", id }, field);
+	forgetItem(kind: "value" | "ask", id: string): void {
+		for (const field of FIELDS[kind]) {
+			const key = fieldKey({ kind, id }, field);
 			this.#edits.delete(key);
 			this.#saves.delete(key);
 		}
 		this.seenEvidence.delete(id);
+		this.seenAsks.delete(id);
 		this.removing.delete(id);
 		this.#changed();
+	}
+
+	preview(on: boolean): void {
+		this.previewing = on;
+		this.#changed();
+	}
+
+	/** Once nothing of the triage is on its way: every save and removal has its answer. */
+	async settled(): Promise<void> {
+		const busy = () =>
+			this.removing.size > 0 || [...this.#edits.values()].some((e) => e.out);
+		if (!busy()) return;
+		await new Promise<void>((done) => {
+			const stop = this.subscribe(() => {
+				if (busy()) return;
+				stop();
+				done();
+			});
+		});
 	}
 
 	#changed(): void {
@@ -127,6 +170,7 @@ export class FieldEdits {
 
 	/** Whether any field holds what the server doesn't. */
 	readonly unsaved = (): boolean =>
+		this.newAsks.list.length > 0 ||
 		[...this.#edits.values()].some((e) => e.draft !== null);
 
 	/** What the server will hold once the saves out are in; undefined with none out. */
@@ -250,15 +294,11 @@ export function useTriageUnsaved(): boolean {
 	return useSyncExternalStore(store.subscribe, store.unsaved, store.unsaved);
 }
 
-const FIELDS = {
-	dimension: ["score", "headline", "details"],
-	value: ["title", "details"],
-} as const;
-/** What a dimension (or an evidence item: `kind` "value") holds that isn't saved: a draft or an open box (`held`), one that waits on the reviewer, and its latest refusal. */
+/** What a dimension (or an evidence item, `kind` "value", or an ask) holds that isn't saved: a draft or an open box (`held`), one that waits on the reviewer, and its latest refusal. */
 export function unsavedOf(
 	store: FieldEdits,
 	id: string,
-	kind: "dimension" | "value" = "dimension",
+	kind: keyof typeof FIELDS = "dimension",
 ): { held: boolean; waits: boolean; refusal: number } {
 	const all = FIELDS[kind].map((f) => store.get(fieldKey({ kind, id }, f)));
 	const edits = all.filter((e) => e.draft !== null);

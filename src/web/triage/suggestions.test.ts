@@ -4,9 +4,25 @@ import {
 	byHand,
 	itemId,
 	shownAnalysis,
+	shownAsk,
 	shownEvidence,
 } from "../../../test/triage";
 import { suggestionsOf } from "./suggestions";
+
+describe("suggestionsOf: the asks", () => {
+	it("counts another text and an ask to add back, after the rest, each once", () => {
+		const a = shownAnalysis("a".repeat(40), {
+			summary: byHand("Mine", "Theirs", "why"),
+		});
+		expect(
+			suggestionsOf(a, [
+				shownAsk(1),
+				shownAsk(2, { text: byHand("Mine", "Theirs", "why") }),
+				shownAsk(3, { addBack: { why: "Still untested" } }),
+			]),
+		).toEqual([{ summary: true }, { ask: itemId(2) }, { ask: itemId(3) }]);
+	});
+});
 
 describe("suggestionsOf: the evidence", () => {
 	it("counts a suggestion on an item's title or details, and an item to add back, each once", () => {
@@ -23,7 +39,7 @@ describe("suggestionsOf: the evidence", () => {
 				shownEvidence(4),
 			],
 		});
-		expect(suggestionsOf(a)).toEqual([
+		expect(suggestionsOf(a, [])).toEqual([
 			{ evidence: itemId(1) },
 			{ evidence: itemId(2) },
 			{ evidence: itemId(3) },

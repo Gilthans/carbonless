@@ -248,10 +248,12 @@ export class ReviewTriage {
 				),
 		]);
 		const fold = foldTriage(events);
+		// The page's own business: the reviewer's press, not the agent's.
+		const { unfinished: _, ...shown } = this.#shown(fold, at);
 		return {
 			head: at.head,
 			size,
-			...this.#shown(fold, at),
+			...shown,
 			edits: fold.handEdits(at.head, at.base),
 			...checks,
 		};
@@ -261,15 +263,14 @@ export class ReviewTriage {
 	#shown(
 		fold: TriageFold,
 		at: { head: string; base: string },
-	): Pick<TriageView, "analysis" | "asks" | "sentBack"> {
-		const { analysis, asks, sentBack } = fold.shown(at.head, at.base);
+	): Pick<TriageView, "analysis" | "asks" | "sentBack" | "unfinished"> {
+		const { analysis, ...rest } = fold.shown(at.head, at.base);
 		return {
 			analysis: analysis && {
 				...analysis,
 				patchset: this.source.patchset(analysis.head, analysis.base),
 			},
-			asks,
-			sentBack,
+			...rest,
 		};
 	}
 

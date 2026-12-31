@@ -7,7 +7,7 @@ import { useThreads } from "../threads/useThreads";
 import { ErrorMessage } from "../ui";
 import { Analysis } from "./Analysis";
 import { HeaderSkeleton } from "./HeaderSkeleton";
-import { QuickReview } from "./QuickReview";
+import { PathButtons } from "./PathButtons";
 import { StatusRow } from "./StatusRow";
 
 /**
@@ -44,7 +44,7 @@ export function TriagePage(): ReactNode {
 				</div>
 			)}
 			<Analysis />
-			<QuickReview />
+			<PathButtons />
 		</section>
 	);
 }

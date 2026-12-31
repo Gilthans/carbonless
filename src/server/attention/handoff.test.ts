@@ -9,6 +9,7 @@ import { type HomeConfig, HomeService } from "../home/homeService";
 import {
 	applyHandoff,
 	handOffAfterReview,
+	holdKeeps,
 	keepAfterComment,
 	keepRequest,
 	keepsSettled,
@@ -443,6 +444,58 @@ describe("keepRequest", () => {
 		expect(fx.current().requestWrites).toEqual([
 			{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
 		]);
+	});
+});
+
+describe("holdKeeps", () => {
+	/** A keep of bob's, GitHub having dropped his request, that waits on the hold there is. */
+	const waiting = async () => {
+		fx = createHomeFixture({ repos: { "acme/api": { prs: [pr([])] } } });
+		keepWaits.sleep = async () => {};
+		const first = await holdKeeps(ref);
+		const kept = keepRequest(ref, "bob", { everyMs: 0 });
+		const reads = () =>
+			fx?.ghLog().match(/^api repos\/acme\/api\/pulls\/1$/gm)?.length;
+		await vi.waitFor(() => expect(reads()).toBe(1));
+		return { first, kept };
+	};
+	const ASKED = [
+		{ method: "POST", number: 1, reviewers: ["bob"], team_reviewers: [] },
+	];
+
+	it("a hold that another took the place of still lets go of the keep waiting on it", async () => {
+		const { first, kept } = await waiting();
+		const second = await holdKeeps(ref);
+		expect(second(true)).toBe(false);
+		expect(first(true)).toBe(false);
+		await kept;
+		expect(fx?.current().requestWrites).toEqual(ASKED);
+	});
+
+	it("nobody is asked while the later hold is on, whichever ends first", async () => {
+		const { first, kept } = await waiting();
+		const second = await holdKeeps(ref);
+		first(true);
+		// The keep reads the requests again, then waits on the later one.
+		await vi.waitFor(() =>
+			expect(
+				fx?.ghLog().match(/^api repos\/acme\/api\/pulls\/1$/gm),
+			).toHaveLength(2),
+		);
+		expect(fx?.current().requestWrites).toBeUndefined();
+		second(true);
+		await kept;
+		expect(fx?.current().requestWrites).toEqual(ASKED);
+	});
+
+	it("a replaced hold whose review posted stops the keeps all the same, once", async () => {
+		const { first, kept } = await waiting();
+		const second = await holdKeeps(ref);
+		expect(first(false)).toBe(true);
+		await kept;
+		expect(first(false)).toBe(false);
+		second(true);
+		expect(fx?.current().requestWrites).toBeUndefined();
 	});
 });
 

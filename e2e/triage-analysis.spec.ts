@@ -760,7 +760,7 @@ test.describe("with an agent", () => {
 		const waits = overviewPage(page).getByText("Waiting for your agent");
 		await expect(waits).toBeVisible();
 		await expect(
-			overviewPage(page).getByRole("button", { name: "Ask" }),
+			overviewPage(page).getByRole("button", { name: "Ask", exact: true }),
 		).toBeVisible();
 		await shot(page, "waiting");
 		await expectLoadingThen({
@@ -847,7 +847,9 @@ test.describe("with an agent", () => {
 		).toBeVisible();
 		await expect(notTriaged(page)).toHaveCount(0);
 		await shot(page, "unfinished");
-		await overviewPage(page).getByRole("button", { name: "Ask" }).click();
+		await overviewPage(page)
+			.getByRole("button", { name: "Ask", exact: true })
+			.click();
 		await expect(
 			reviewDrawer(page).getByText("Looks fine to me."),
 		).toBeVisible();

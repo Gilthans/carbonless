@@ -1,12 +1,13 @@
 import { useIsMutating } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { agentLabel } from "../../shared/agentHarnesses";
-import type { ShownAnalysis, TriageView } from "../../shared/triage";
+import type { ShownAnalysis, ShownAsk, TriageView } from "../../shared/triage";
 import { PRESET_WRITE_KEY } from "../api";
 import { SpinnerIcon } from "../Spinner";
 import { ErrorWithRetry } from "../ui";
 import { AnalysisLine } from "./AnalysisLine";
 import { AnalysisSkeleton } from "./AnalysisSkeleton";
+import { AskBox, AskBoxSkeleton } from "./AskBox";
 import { Dimensions } from "./Dimensions";
 import { EvidenceColumns } from "./EvidenceColumns";
 import { unsavedOf, useFieldEdits } from "./fieldEdits";
@@ -14,6 +15,7 @@ import { NoTriage } from "./NoTriage";
 import { NotTriaged } from "./NotTriaged";
 import { AskAgent, Panel } from "./parts";
 import { type Problem, RunProblem } from "./RunProblem";
+import { SentBackLine } from "./SentBackLine";
 import { SUGGESTION } from "./Suggestion";
 import { Summary } from "./Summary";
 import { suggestionsOf } from "./suggestions";
@@ -28,8 +30,9 @@ import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
  * The agent's part of the Overview (CAR-604): its analysis with the line
  * about it, or what there is in its place: the read under way or failed,
  * a PR not triaged yet, a run waiting, under way or come to nothing. An
- * analysis stays readable whatever a new run does. Where the review has no
- * triage, why (NoTriage).
+ * analysis stays readable whatever a new run does. Under it, whatever it
+ * is, what to ask the author. Where the review has no triage, why
+ * (NoTriage).
  */
 export function Analysis(): ReactNode {
 	const { query, view, triage } = useTriage();
@@ -37,7 +40,14 @@ export function Analysis(): ReactNode {
 	useRefetchOnRead(query);
 	const applying = useIsMutating({ mutationKey: PRESET_WRITE_KEY }) > 0;
 	if (view?.landing === "details") return <NoTriage />;
-	if (query.isPending) return <TriageLoading />;
+	if (query.isPending) {
+		return (
+			<>
+				<TriageLoading />
+				<AskBoxSkeleton />
+			</>
+		);
+	}
 	const retry = query.error && (
 		<ErrorWithRetry
 			error={query.error}
@@ -54,9 +64,11 @@ export function Analysis(): ReactNode {
 		<>
 			{/* A later read that failed: what was read before stays under it. */}
 			{retry}
+			<SentBackLine view={view} />
 			{view.analysis ? (
 				<Analyzed
 					analysis={view.analysis}
+					asks={view.asks}
 					run={run}
 					problem={problem}
 					triage={triage}
@@ -90,6 +102,7 @@ export function Analysis(): ReactNode {
 			) : (
 				<NotTriaged run={run} />
 			)}
+			<AskBox view={view} triage={triage} />
 			{triage && <TriageUndoToast triage={triage} />}
 		</>
 	);
@@ -97,6 +110,7 @@ export function Analysis(): ReactNode {
 
 function Analyzed(props: {
 	analysis: ShownAnalysis;
+	asks: readonly ShownAsk[];
 	run: RunView;
 	problem: Problem | null;
 	triage: Triage | null;
@@ -104,14 +118,13 @@ function Analyzed(props: {
 	links: TriageView["sourceLinks"];
 }): ReactNode {
 	const { analysis, run, triage, links } = props;
-	const root = useRef<HTMLDivElement>(null);
 	const store = useFieldEdits();
 	// Back on the page: on what waits on the reviewer, if anything does.
 	const [open, setOpen] = useState<string | null>(
 		() =>
 			[...store.seen.keys()].find((id) => unsavedOf(store, id).waits) ?? null,
 	);
-	const suggestions = suggestionsOf(analysis);
+	const suggestions = suggestionsOf(analysis, props.asks);
 	const facts = useSourceFacts(analysis, links);
 	/** Counts the presses of the suggestions chip: each goes to the first. */
 	const [jumps, setJumps] = useState(0);
@@ -119,17 +132,18 @@ function Analyzed(props: {
 		const first = suggestions[0];
 		// An item's suggestion is always on the page; a dimension's is in its tile.
 		if (first && "dimension" in first) setOpen(first.dimension);
+		if (first && "ask" in first) store.preview(false);
 		setJumps((n) => n + 1);
 	};
 	useEffect(() => {
 		if (jumps === 0) return;
-		const rows = root.current?.querySelectorAll<HTMLElement>(SUGGESTION) ?? [];
+		const rows = document.querySelectorAll<HTMLElement>(SUGGESTION);
 		const first = [...rows].find((row) => !row.closest("[hidden]"));
 		first?.focus({ preventScroll: true });
 		first?.scrollIntoView?.({ block: "center" });
 	}, [jumps]);
 	return (
-		<div ref={root} className="space-y-4">
+		<div className="space-y-4">
 			<AnalysisLine
 				analysis={analysis}
 				run={run}

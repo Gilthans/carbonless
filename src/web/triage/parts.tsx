@@ -10,6 +10,16 @@ import { Tooltip } from "../Tooltip";
 /** The mark of what an analysis of an earlier push says. */
 export const OLDER = "Older push";
 
+/** An item's small button: 40px, an icon alone. */
+export const ICON_BUTTON =
+	"flex size-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+
+/** A title cut for a name: the controls say which item they are for. */
+export const clip = (text: string, max = 48): string => {
+	const one = text.replace(/\s+/g, " ").trim();
+	return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+};
+
 const LINE_BUTTON =
 	"inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-sm font-semibold text-ink-soft hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint";
 

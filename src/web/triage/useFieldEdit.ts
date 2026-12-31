@@ -8,15 +8,11 @@ import {
 import type { Score, Shown, Target, TargetField } from "../../shared/triage";
 import { cleanValue, editProblem } from "../../shared/triageLimits";
 import { afterPress } from "./afterPress";
-import { fieldEditsFor, fieldKey } from "./fieldEdits";
+import { type FieldEdits, fieldEditsFor, fieldKey } from "./fieldEdits";
 import { changeTo, type EditTriage } from "./useTriage";
 
-/**
- * A field of the triage as the reviewer changes it (CAR-604), whatever
- * control it has: what to show, and the saves. The state is the store's
- * (fieldEdits.ts), so it outlives the control.
- */
-export function useFieldEdit<T extends string | Score>(props: {
+/** A field of the triage, and how it is saved. */
+interface Field<T extends string | Score> {
 	shown: Shown<T>;
 	target: Target;
 	field: TargetField;
@@ -24,8 +20,46 @@ export function useFieldEdit<T extends string | Score>(props: {
 	what: string;
 	/** Absent: it can't be edited here. */
 	edit: EditTriage | undefined;
-}) {
-	const { shown, target, field, edit } = props;
+}
+
+/** Sends what the store holds of a field, if that changes anything. False: refused here, and it stays. */
+export function saveField<T extends string | Score>(
+	store: FieldEdits,
+	{ shown, target, field, what, edit }: Field<T>,
+): boolean {
+	const key = fieldKey(target, field);
+	const clean = (value: T): T => cleanValue(target, field, value);
+	const value = clean((store.get(key).draft as T | null) ?? shown.value);
+	if (value === ((store.pending(key) as T | undefined) ?? shown.value)) {
+		// The draft is what was sent, as it was: its answer takes its place.
+		store.drop(key);
+		return true;
+	}
+	const problem = editProblem(target, field, value);
+	if (problem || !edit) {
+		store.refuse(key, `Not saved: ${problem ?? "it can't be edited here"}`);
+		return false;
+	}
+	store.send(key, {
+		target,
+		field,
+		change: changeTo(target, field, shown, value),
+		value,
+		clean: (draft) => clean(draft as T),
+		shown,
+		what,
+		edit,
+	});
+	return true;
+}
+
+/**
+ * A field of the triage as the reviewer changes it (CAR-604), whatever
+ * control it has: what to show, and the saves. The state is the store's
+ * (fieldEdits.ts), so it outlives the control.
+ */
+export function useFieldEdit<T extends string | Score>(props: Field<T>) {
+	const { shown, target, field } = props;
 	const store = fieldEditsFor(useQueryClient());
 	const key = fieldKey(target, field);
 	const read = () => store.get(key);
@@ -55,30 +89,7 @@ export function useFieldEdit<T extends string | Score>(props: {
 		/** Whether what it holds differs from what the server has or is about to. */
 		changed: () => clean(now()) !== standing(),
 		/** Sends what it holds, if that changes anything. False: refused here, and it stays. */
-		save: (): boolean => {
-			const value = clean(now());
-			if (value === standing()) {
-				// The draft is what was sent, as it was: its answer takes its place.
-				store.drop(key);
-				return true;
-			}
-			const problem = editProblem(target, field, value);
-			if (problem || !edit) {
-				store.refuse(key, `Not saved: ${problem ?? "it can't be edited here"}`);
-				return false;
-			}
-			store.send(key, {
-				target,
-				field,
-				change: changeTo(target, field, shown, value),
-				value,
-				clean: (draft) => clean(draft as T),
-				shown,
-				what: props.what,
-				edit,
-			});
-			return true;
-		},
+		save: (): boolean => saveField(store, props),
 		/** Gives up what it holds for what the server has or is about to. */
 		drop: () => store.drop(key),
 		setOpen: (open: boolean) => store.set(key, { open }),

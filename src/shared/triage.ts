@@ -241,6 +241,12 @@ export interface TriageView {
 			error?: string;
 		};
 	} | null;
+	/**
+	 * A Prepare's Comment posted on the review's head is without its last
+	 * steps (`path.post.unfinished`), whatever path was chosen since: the
+	 * reviewer's turn isn't kept until they press Prepare again.
+	 */
+	unfinished?: true;
 	/** Whether the reviewer may write here (false: no triage in this review). */
 	writable: boolean;
 	analysis: ShownAnalysis | null;

@@ -4,7 +4,7 @@ import {
 	HistoryIcon,
 	XIcon,
 } from "@primer/octicons-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import type {
 	Shown,
 	ShownEvidence,
@@ -19,7 +19,8 @@ import { Editable } from "./Editable";
 import { fieldKey, useFieldEdits } from "./fieldEdits";
 import { fieldName } from "./focusField";
 import { OneLine } from "./OneLine";
-import { OLDER } from "./parts";
+import { clip, ICON_BUTTON, OLDER } from "./parts";
+import { useRemoval } from "./removal";
 import { SourceChip } from "./SourceChip";
 import { Suggestion } from "./Suggestion";
 import {
@@ -29,15 +30,6 @@ import {
 	sourceTarget,
 } from "./sourceTarget";
 import { backTo, type Triage } from "./useTriage";
-
-const ICON_BUTTON =
-	"flex size-10 shrink-0 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
-
-/** A title cut for a name: the controls say which item they are for. */
-const clip = (text: string, max = 48): string => {
-	const one = text.replace(/\s+/g, " ").trim();
-	return one.length > max ? `${one.slice(0, max - 1)}…` : one;
-};
 
 /**
  * One piece of evidence (CAR-604, "Valuable" and "Safe"): its title, its
@@ -78,15 +70,6 @@ export function EvidenceItem(props: {
 	useEffect(() => {
 		if (pinned && !open) onOpen();
 	}, [pinned, open, onOpen]);
-	const [removing, setRemoving] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const here = useRef(true);
-	useEffect(() => {
-		here.current = true;
-		return () => {
-			here.current = false;
-		};
-	}, []);
 	const panel = useId();
 	const li = useRef<HTMLLIElement>(null);
 	const at: SourceAt = {
@@ -103,33 +86,17 @@ export function EvidenceItem(props: {
 		item.older === true ||
 		sources.some((s) => sourceTarget(s, at, props.facts).older);
 
-	const remove = () => {
-		if (!triage || removing) return;
-		if (li.current?.contains(document.activeElement)) props.onRemoving();
-		setRemoving(true);
-		setError(null);
-		// No kept copy of it while the server decides: it goes with its
-		// drafts. A kept item is itself the copy: it goes once it is answered.
-		if (!item.older) store.removingItem(item.id, true);
-		triage
-			.edit(
-				{ target, removed: true },
-				{
-					what: `“${clip(item.title.value)}”`,
-					change: { target, restored: true },
-				},
-			)
-			.then(() => {
-				store.forgetItem(item.id);
-				props.onRemoved();
-			})
-			.catch((e: Error) => {
-				store.removingItem(item.id, false);
-				props.onRemoveFailed();
-				if (here.current) setError(e.message);
-			})
-			.finally(() => here.current && setRemoving(false));
-	};
+	const { remove, removing, error } = useRemoval({
+		target,
+		what: `“${clip(item.title.value)}”`,
+		kept: item.older === true,
+		triage,
+		onRemoving: () => {
+			if (li.current?.contains(document.activeElement)) props.onRemoving();
+		},
+		onRemoved: props.onRemoved,
+		onRemoveFailed: props.onRemoveFailed,
+	});
 	const suggestion = (
 		field: TargetField,
 		field_: Shown<string>,

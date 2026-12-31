@@ -539,11 +539,17 @@ describe("a path's post, through the session and the fake gh", () => {
 			await keepsSettled();
 			await polls("failed");
 			await restart();
-			await triage.read();
+			const { path, unfinished } = await triage.read();
 			await keepsSettled();
 			expect(requests()).toBe(0);
-			// Its turn is said to be left undone, and pressing again keeps it.
+			// Its turn is said to be left undone, beside the Send Back that
+			// failed since, and pressing again keeps it.
+			expect(path).toMatchObject({ path: "send-back" });
+			expect(path?.post?.state).toBe("failed");
+			expect(unfinished).toBe(true);
+			expect(await triage.forAgent()).not.toHaveProperty("unfinished");
 			const answer = await triage.choose({ head: pr.head(), path: "prepare" });
+			expect(answer.view.unfinished).toBeUndefined();
 			await keepsSettled();
 			expect(answer.handoffFailed).toBeUndefined();
 			expect(writes()).toMatchObject([

@@ -90,7 +90,7 @@ export interface TriageFold {
 	shown(
 		head: string,
 		base: string,
-	): Pick<TriageView, "analysis" | "asks" | "sentBack">;
+	): Pick<TriageView, "analysis" | "asks" | "sentBack" | "unfinished">;
 	/** The latest request for `head` with no analysis for it after. */
 	request(head: string): {
 		id: string;
@@ -603,6 +603,9 @@ export function foldTriage(events: readonly CrbEvent[]): TriageFold {
 			analysis: a ? analysisShown(a, a.head !== head || a.base !== base) : null,
 			asks,
 			sentBack: sentBack(head, a),
+			...([...posts.values()].some((p) => p.unfinished && p.head === head)
+				? { unfinished: true as const }
+				: {}),
 		};
 	};
 
@@ -697,7 +700,8 @@ function handEditsOf(log: Log): HandEdit[] {
  * whatever the review's head is, while nothing was analyzed, asked for or
  * sent back. Null once something was: only the head says whether that
  * analysis is of an older push. Null too while a post is in doubt: only
- * the review, once open, can look for it on GitHub.
+ * the review, once open, can look for it on GitHub; and with one whose
+ * steps are left, which only its own head says.
  */
 export function headlessView(
 	rev: string,
@@ -709,7 +713,7 @@ export function headlessView(
 		analyses.size > 0 ||
 		events.some((e) => e.type === "triage-requested") ||
 		[...posts.values()].some(
-			(p) => p.path === "send-back" || p.state === "posting",
+			(p) => p.path === "send-back" || p.state === "posting" || p.unfinished,
 		)
 	) {
 		return null;

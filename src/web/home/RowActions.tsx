@@ -8,7 +8,14 @@ import {
 	ZapIcon,
 } from "@primer/octicons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { type PrAttention, sameLogin } from "../../shared/attention";
 import type { AnnotationOp, HomeRow } from "../../shared/home";
 import { PassTo } from "../attention/PassTo";
@@ -60,7 +67,8 @@ const fieldClass =
 const smallButton =
 	"h-10 rounded-md px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-accent";
 
-function SnoozePanel(props: { onPick: (op: AnnotationOp) => void }) {
+/** The snooze choices: a row's, and the review Overview's Snooze. */
+export function SnoozePanel(props: { onPick: (op: AnnotationOp) => void }) {
 	const [wake, setWake] = useState(true);
 	const [picking, setPicking] = useState(false);
 	const [date, setDate] = useState("");
@@ -236,28 +244,10 @@ export function RowActions(props: {
 	// A hidden row's Wake up: ends the snooze at once.
 	const hidden = row.hidden !== null;
 	const wake = () => save.mutate({ op: "wake" });
-	// A popover closes on Escape and on a press or focus elsewhere.
-	useEffect(() => {
-		if (!panel || !hover) return;
-		const outside = (e: Event) => {
-			if (!wrapper.current?.contains(e.target as Node)) setPanel(null);
-		};
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.preventDefault();
-				buttons.current.get(panel)?.focus();
-				setPanel(null);
-			}
-		};
-		document.addEventListener("pointerdown", outside);
-		document.addEventListener("focusin", outside);
-		document.addEventListener("keydown", onKey);
-		return () => {
-			document.removeEventListener("pointerdown", outside);
-			document.removeEventListener("focusin", outside);
-			document.removeEventListener("keydown", onKey);
-		};
-	}, [panel, hover]);
+	usePopoverClose(wrapper, panel !== null && hover, (byKey) => {
+		if (byKey && panel) buttons.current.get(panel)?.focus();
+		setPanel(null);
+	});
 
 	const body = (p: Panel) =>
 		p === "snooze" ? (
@@ -428,13 +418,48 @@ function BarButton(props: {
 	);
 }
 
-export function Popover(props: { label: string; children: ReactNode }) {
+/** While `open`, a popover in `wrapper` closes on Escape (`byKey`) and on a press or focus elsewhere. */
+export function usePopoverClose(
+	wrapper: RefObject<HTMLElement | null>,
+	open: boolean,
+	close: (byKey: boolean) => void,
+): void {
+	const latest = useRef(close);
+	latest.current = close;
+	useEffect(() => {
+		if (!open) return;
+		const outside = (e: Event) => {
+			if (!wrapper.current?.contains(e.target as Node)) latest.current(false);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				latest.current(true);
+			}
+		};
+		document.addEventListener("pointerdown", outside);
+		document.addEventListener("focusin", outside);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", outside);
+			document.removeEventListener("focusin", outside);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [open, wrapper]);
+}
+
+export function Popover(props: {
+	label: string;
+	/** Over its button, for one at the end of its page. */
+	above?: boolean;
+	children: ReactNode;
+}) {
 	const id = useId();
 	return (
 		<div
 			role="dialog"
 			aria-labelledby={id}
-			className="absolute top-full right-0 z-40 mt-1 w-72 rounded-lg border border-edge bg-overlay p-1.5 text-ink shadow-float"
+			className={`absolute right-0 z-40 w-72 ${props.above ? "bottom-full mb-2" : "top-full mt-1"} rounded-lg border border-edge bg-overlay p-1.5 text-ink shadow-float`}
 		>
 			<h3
 				id={id}

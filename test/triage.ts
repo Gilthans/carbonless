@@ -11,6 +11,7 @@ import type {
 	Score,
 	Shown,
 	ShownAnalysis,
+	ShownAsk,
 	ShownDimension,
 	ShownEvidence,
 	TriageView,
@@ -106,6 +107,15 @@ export const shownEvidence = (
 		...extra,
 	};
 };
+
+export const shownAsk = (
+	i: number,
+	extra: Partial<ShownAsk> = {},
+): ShownAsk => ({
+	id: itemId(i),
+	text: byAgent(ask(i).text),
+	...extra,
+});
 
 export const shownAnalysis = (
 	head: string,

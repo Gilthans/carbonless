@@ -15,6 +15,12 @@ export const notTriaged = (page: Page) =>
 	overviewPage(page).getByRole("heading", { name: "PR not yet triaged" });
 export const quickReview = (page: Page) =>
 	overviewPage(page).getByRole("link", { name: /^Quick Review/ });
+/** Send Back, Prepare For Review or Snooze (Quick Review is a link). */
+export const pathButton = (page: Page, name: string) =>
+	overviewPage(page).getByRole("button", { name: new RegExp(`^${name}`) });
+/** What Send Back and Prepare For Review post. */
+export const askBox = (page: Page) =>
+	overviewPage(page).getByRole("region", { name: "Ask the author" });
 export const analysisLine = (page: Page) =>
 	overviewPage(page).getByRole("group", { name: "Analysis", exact: true });
 export const summary = (page: Page) =>

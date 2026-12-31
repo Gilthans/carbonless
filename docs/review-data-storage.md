@@ -2347,7 +2347,9 @@ first of each id is kept.
   its way, until its press ends. Posted, the turn is kept no more. Refused,
   it goes on being kept. In doubt, it stops for good, and that Prepare's post
   is `unfinished` again (a newer `triage-posted` with it), for the next
-  Prepare press: nothing a read starts writes to GitHub.
+  Prepare press: nothing a read starts writes to GitHub. The
+  view says so for the review's head (`unfinished`) whatever path was chosen
+  since, so the page can ask for that press.
 - **The landing** is the latest `triage-path` whose post did not fail:
   `quick` and `prepare` open Files changed, `send-back` (or no path) opens
   the Overview. The head does not change it: after a Quick Review, a new

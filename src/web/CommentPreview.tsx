@@ -24,7 +24,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { escapeTags } from "../shared/markdownEscape";
+import { escapeTags, TAG_FILTER } from "../shared/markdownEscape";
 import { GithubHtml, ImageErrorContext } from "./GithubHtml";
 import { Tooltip } from "./Tooltip";
 
@@ -32,9 +32,12 @@ export type WriteMode = "write" | "preview";
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
+/** The tags GitHub shows as text rather than drop (GFM's tag filter), as they are in HTML. */
+const FILTERED = new RegExp(`<(?=/?(?:${[...TAG_FILTER].join("|")})\\b)`, "gi");
+
 /** The text as markdown HTML, before sanitizing (GithubHtml sanitizes). */
 export function commentHtml(text: string): string {
-	return md.parse(escapeTags(text)) as string;
+	return (md.parse(escapeTags(text)) as string).replace(FILTERED, "&lt;");
 }
 
 /**
@@ -104,7 +107,7 @@ export function CommentHtml(props: { text: string; className?: string }) {
 	);
 }
 
-/** Pencil (Write) and eye (Preview): a segmented pair of 40px icon buttons. */
+/** Pencil (Write) and eye (Preview): a segmented pair of 40px icon buttons; or, on top of a box, the two words. */
 export function PreviewToggle(props: {
 	mode: WriteMode;
 	onChange: (mode: WriteMode) => void;
@@ -112,21 +115,28 @@ export function PreviewToggle(props: {
 	className?: string;
 	/** Its slot kept, unseen (not focusable, not announced). */
 	unseen?: boolean;
+	/** The words in the icons' place. */
+	words?: boolean;
 }) {
+	const { words } = props;
 	const item = (mode: WriteMode, label: string, Icon: typeof PencilIcon) => (
-		<Tooltip content={label} describe={false}>
+		<Tooltip content={words ? "" : label} describe={false}>
 			{(trigger) => (
 				<button
-					{...trigger}
+					{...(words ? {} : trigger)}
 					type="button"
 					aria-label={label}
 					aria-pressed={props.mode === mode}
 					onClick={() => props.onChange(mode)}
 					// Keeps the box's focus on a mouse click (Write focuses it).
 					onMouseDown={(e) => e.preventDefault()}
-					className="flex size-10 items-center justify-center text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent aria-pressed:bg-overlay aria-pressed:text-ink"
+					className={`flex items-center justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
+						words
+							? "h-10 px-3 text-sm font-semibold text-ink-soft hover:text-ink aria-pressed:bg-accent aria-pressed:text-canvas"
+							: "size-10 text-muted hover:bg-overlay hover:text-ink aria-pressed:bg-overlay aria-pressed:text-ink"
+					}`}
 				>
-					<Icon size={16} aria-hidden />
+					{words ? label : <Icon size={16} aria-hidden />}
 				</button>
 			)}
 		</Tooltip>

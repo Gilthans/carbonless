@@ -244,9 +244,13 @@ export async function holdKeeps(
 	});
 	h.hold = hold;
 	await Promise.all([...(keeps.get(key) ?? [])].map((k) => k.asking));
+	let ended = false;
 	return (goOn) => {
-		if (h.hold !== hold) return false;
-		h.hold = null;
+		if (ended) return false;
+		ended = true;
+		// Another review's hold may have taken its place: that one stays, but
+		// a keep waiting on this one is let go all the same.
+		if (h.hold === hold) h.hold = null;
 		const stops = !goOn && (keeps.get(key)?.size ?? 0) > 0;
 		if (stops) stopKeeps(ref);
 		open();

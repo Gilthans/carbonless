@@ -271,6 +271,31 @@ describe("path and landing", () => {
 		});
 	});
 
+	it("a Prepare left without its last steps is said on its head, whatever path came after it", () => {
+		const left = (i: number, n: number) =>
+			at(i, "triage-posted", {
+				clientId: `tri.${itemId(n)}`,
+				review: `PRR_${n}`,
+				unfinished: true,
+			});
+		const events = [
+			pathEvent(1, "prepare", HEAD1, post(1)),
+			left(2, 1),
+			pathEvent(3, "send-back", HEAD1, post(2)),
+			failed(4, 2),
+		];
+		const f = foldTriage(events);
+		expect(f.path?.post).toMatchObject({ state: "failed" });
+		expect(f.shown(HEAD1, BASE).unfinished).toBe(true);
+		// Pressing Prepare on another head wouldn't finish it.
+		expect(f.shown(HEAD2, BASE)).not.toHaveProperty("unfinished");
+		// Done since.
+		const done = foldTriage([...events, posted(5, 1)]);
+		expect(done.shown(HEAD1, BASE)).not.toHaveProperty("unfinished");
+		// Only the head says whether it still matters: the review answers, open.
+		expect(headlessView("rev", events.slice(0, 2))).toBeNull();
+	});
+
 	it("posts: every post by its client id, with its asks and what became of it", () => {
 		const f = foldTriage([
 			pathEvent(1, "send-back", HEAD1, post(1, ["A", "B"])),

@@ -292,6 +292,30 @@ export const refetchRepo = async (client: QueryClient, name: string) => {
 	});
 };
 
+/**
+ * Whether Home lists a repo, asked of the server: what this tab kept of the
+ * view may be old, or nothing (an answer cut off as the page was left).
+ */
+export async function isOnHome(
+	client: QueryClient,
+	name: string,
+): Promise<boolean> {
+	const { view } = await client.fetchQuery({ ...homeQuery, staleTime: 0 });
+	return view.repos.some((r) => r.toLowerCase() === name.toLowerCase());
+}
+
+/**
+ * A repo with every row the server has, for a page that isn't Home and
+ * asks about one of them: from its cache, or once its first read is done.
+ */
+export const ensureRepo = (client: QueryClient, name: string) =>
+	client.fetchQuery({
+		queryKey: repoKey(name),
+		queryFn: ({ signal }) => fetchRepo(name, false, signal, { whole: true }),
+		staleTime: 0,
+		gcTime: REPO_GC_MS,
+	});
+
 /** A repo whose reads have all failed: its rows are unknown, not none. */
 const neverRead = (data: RepoHome) =>
 	data.error !== null && data.refreshedAt === null;

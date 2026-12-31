@@ -17,6 +17,7 @@ import { Spinner } from "../Spinner";
 import { Tooltip } from "../Tooltip";
 import { afterPress } from "./afterPress";
 import { fieldName } from "./focusField";
+import { ICON_BUTTON } from "./parts";
 import { useFieldEdit, useLeave } from "./useFieldEdit";
 import type { EditTriage } from "./useTriage";
 
@@ -44,9 +45,17 @@ export function Editable(props: {
 	edit?: EditTriage | undefined;
 	/** One line of plain text. */
 	line?: boolean;
+	/**
+	 * In a bubble of its own (an ask): a press on the text opens the box, in
+	 * the text's very place with no buttons of its own (it saves on Enter
+	 * and on leaving, Escape gives up), so opening it moves nothing. `after`:
+	 * the bubble's last control, given whether a save is out: on a phone the
+	 * spinner then takes its place, as the pencil has none there.
+	 */
+	bubble?: { after: (saving: boolean) => ReactNode; own: boolean };
 	children: (text: string) => ReactNode;
 }): ReactNode {
-	const { shown, target, field, name, edit, line = false } = props;
+	const { shown, target, field, name, edit, line = false, bubble } = props;
 	const text = useFieldEdit({ shown, target, field, what: name, edit });
 	const { open, out, error, refusal } = text.state;
 	/** The box is about to close: a refusal, or the focus back in it, keeps it open. */
@@ -86,7 +95,8 @@ export function Editable(props: {
 		const el = box.current;
 		if (!el || previewing) return;
 		el.style.height = "auto";
-		el.style.height = `${el.scrollHeight + 2}px`;
+		// Its borders, which the content's height leaves out.
+		el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
 	}, [typed, previewing, open]);
 	// Gone from the page, a box with nothing typed in it isn't kept open.
 	const latest = useRef(text);
@@ -138,6 +148,112 @@ export function Editable(props: {
 	};
 
 	if (!edit) return props.children(shown.value);
+	const show = () => {
+		focusNext.current = "box";
+		text.setOpen(true);
+	};
+	const alert = error && (
+		<p role="alert" className="text-sm break-words text-bad">
+			{error}
+		</p>
+	);
+	const pencilButton = (
+		<Tooltip content={`Edit ${name}`} describe={false} lazy>
+			{(trigger) => (
+				<button
+					type="button"
+					{...trigger}
+					ref={(el) => {
+						trigger.ref(el);
+						pencil.current = el;
+					}}
+					onFocus={(e) => {
+						trigger.onFocus(e);
+						onPencil.current = true;
+					}}
+					onBlur={() => {
+						trigger.onBlur();
+						onPencil.current = false;
+					}}
+					data-field-edit=""
+					aria-label={`Edit ${name}`}
+					aria-busy={out || undefined}
+					onClick={show}
+					className={`${ICON_BUTTON} ${bubble && !out ? "max-sm:not-focus-visible:sr-only" : ""}`}
+				>
+					{out ? (
+						<Spinner label={`Saving ${name}`} size={16} />
+					) : (
+						<PencilIcon size={16} aria-hidden />
+					)}
+				</button>
+			)}
+		</Tooltip>
+	);
+	const person = text.byHand && !bubble?.own && (
+		<LabeledIcon
+			icon={PersonIcon}
+			label="Edited by you"
+			className="text-accent"
+		/>
+	);
+	if (bubble) {
+		return (
+			<>
+				{/* biome-ignore lint/a11y/noStaticElementInteractions: the box's own focus and keys, bubbled. */}
+				<div
+					{...(open ? leave : {})}
+					data-testid={open ? "triage-edit" : undefined}
+					data-triage-field={fieldName(target, field)}
+					className="flex min-w-0 items-start outline-none"
+					onFocus={() => {
+						closing.current = false;
+					}}
+				>
+					{open ? (
+						<textarea
+							ref={box}
+							aria-label={`Edit ${name}`}
+							aria-invalid={error ? true : undefined}
+							rows={1}
+							value={typed}
+							onChange={(e) => text.change(e.target.value)}
+							onKeyDown={onKeyDown}
+							// The bubble shows the focus.
+							className="block max-h-96 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-sm leading-5 text-ink outline-none"
+						/>
+					) : (
+						// biome-ignore lint/a11y/noStaticElementInteractions: the pencil is the keyboard's way.
+						// biome-ignore lint/a11y/useKeyWithClickEvents: as above.
+						<div
+							className="min-w-0 flex-1 cursor-text"
+							onClick={() => {
+								// Text picked to be copied isn't a press on it.
+								if (!window.getSelection()?.toString()) show();
+							}}
+						>
+							{props.children(text.clean(typed))}
+						</div>
+					)}
+					<span className="flex shrink-0 items-center">
+						{person}
+						{open ? (
+							// The pencil's slot, kept: the text wraps as it did.
+							<span
+								className={`flex size-10 items-center justify-center ${out ? "" : "max-sm:hidden"}`}
+							>
+								{out && <Spinner label={`Saving ${name}`} size={16} />}
+							</span>
+						) : (
+							pencilButton
+						)}
+						{bubble.after(out)}
+					</span>
+				</div>
+				{open && alert}
+			</>
+		);
+	}
 	if (open) {
 		return (
 			// biome-ignore lint/a11y/noStaticElementInteractions: the box's own focus and keys, bubbled.
@@ -171,11 +287,7 @@ export function Editable(props: {
 						{props.children(typed)}
 					</CommentPreview>
 				)}
-				{error && (
-					<p role="alert" className="text-sm break-words text-bad">
-						{error}
-					</p>
-				)}
+				{alert}
 				<div className="flex flex-wrap items-center justify-end gap-2">
 					{line ? (
 						<span className="mr-auto" />
@@ -211,47 +323,8 @@ export function Editable(props: {
 		>
 			<div className="min-w-0 flex-1">{props.children(text.clean(typed))}</div>
 			<div className="-my-2 -mr-2 flex shrink-0 items-center">
-				{text.byHand && (
-					<LabeledIcon
-						icon={PersonIcon}
-						label="Edited by you"
-						className="text-accent"
-					/>
-				)}
-				<Tooltip content={`Edit ${name}`} describe={false} lazy>
-					{(trigger) => (
-						<button
-							type="button"
-							{...trigger}
-							ref={(el) => {
-								trigger.ref(el);
-								pencil.current = el;
-							}}
-							onFocus={(e) => {
-								trigger.onFocus(e);
-								onPencil.current = true;
-							}}
-							onBlur={() => {
-								trigger.onBlur();
-								onPencil.current = false;
-							}}
-							data-field-edit=""
-							aria-label={`Edit ${name}`}
-							aria-busy={out || undefined}
-							onClick={() => {
-								focusNext.current = "box";
-								text.setOpen(true);
-							}}
-							className="flex size-10 items-center justify-center rounded-md text-muted hover:bg-overlay hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
-						>
-							{out ? (
-								<Spinner label={`Saving ${name}`} size={16} />
-							) : (
-								<PencilIcon size={16} aria-hidden />
-							)}
-						</button>
-					)}
-				</Tooltip>
+				{person}
+				{pencilButton}
 			</div>
 		</div>
 	);
