@@ -727,9 +727,17 @@ export class GithubArtifactPull {
 		for (const a of work) {
 			const who = shown(a);
 			if (unreadable.has(a.number)) {
-				const row = { ...who, reason: UNREADABLE };
-				skipped.push(row);
-				if (this.#memory.retries.has(a.number)) this.#postpone(a, [row]);
+				// What was left out for good still is, while the artifact stands
+				// as it did (CAR-651).
+				const was = this.#memory.retries.get(a.number);
+				const rows = [
+					...(was?.updatedAt === a.updatedAt ? was.rows : []).filter(
+						(r) => r.reason !== UNREADABLE,
+					),
+					{ ...who, reason: UNREADABLE },
+				];
+				skipped.push(...rows);
+				if (was) this.#postpone(a, rows);
 				continue;
 			}
 			const got = reads.get(a.number);
@@ -755,6 +763,8 @@ export class GithubArtifactPull {
 			// The newest image isn't in: the older text waits, as alone it would
 			// make the artifact Markdown for good.
 			let newestPending = false;
+			/** Where this artifact's rows start in `skipped`. */
+			const from = skipped.length;
 			const first = got.versions[0];
 			// Older ones are "left out" only when GitHub holds more than was
 			// sent and the one just before the oldest sent isn't ours yet.
@@ -881,9 +891,11 @@ export class GithubArtifactPull {
 			}
 			if (failed.length > 0) {
 				const named = limited?.until(this.#now()) ?? undefined;
+				// With what is left out for good: a new session in the wait lists
+				// that too (CAR-651).
 				this.#postpone(
 					a,
-					failed,
+					[...skipped.slice(from), ...failed],
 					named && Math.min(named, this.#now() + NAMED_BACKOFF_MAX_MS),
 				);
 				skipped.push(...failed);

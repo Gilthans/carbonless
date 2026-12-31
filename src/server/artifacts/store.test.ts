@@ -715,6 +715,26 @@ describe("ArtifactStore imports from GitHub (CAR-575)", () => {
 			const links = await store.links();
 			expect(links.paths.get("a.md")).toEqual({ on: true, name: "a.md" });
 			expect(links.numbers.get("a.md")).toBe(2);
+			// A version left out (CAR-651): crb's only, two positive whole numbers.
+			const left = newEvent(
+				"artifact-left-out",
+				"dan",
+				{ number: 2, version: 3 },
+				"auto",
+			);
+			await forged({ ...left, by: "human" });
+			await forged({ ...left, by: "ai" });
+			await forged({ ...left, number: 0 });
+			await forged({ ...left, number: "2" });
+			await forged({ ...left, version: -1 });
+			await forged({ ...left, version: 1.5 });
+			const leftOut = async () =>
+				(await refs.readEventsAt(ref)).events.filter(
+					(e) => e.type === "artifact-left-out",
+				);
+			expect(await leftOut()).toEqual([]);
+			await forged(left);
+			expect(await leftOut()).toMatchObject([{ number: 2, version: 3 }]);
 		});
 
 		it("links leave the versions as they are", async () => {

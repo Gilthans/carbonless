@@ -17,6 +17,7 @@ import {
 import { assetUrl } from "../../shared/githubAssets.js";
 import { buildApp } from "../app.js";
 import { SessionRegistry } from "../registry.js";
+import { RefStore } from "../review/refStore.js";
 import { uploadAsset } from "./assets.js";
 import {
 	GithubArtifactPull,
@@ -760,6 +761,30 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				(v) => `${v.origin?.version} ${v.path}`,
 			);
 
+		/** The viewer's artifacts ref: its tip and the versions recorded left out. */
+		const record = async () => {
+			const { tip, events } = await new RefStore(await repoOf()).readEventsAt(
+				(await storeOf()).ref,
+			);
+			return {
+				tip,
+				leftOut: events.flatMap((e) =>
+					e.type === "artifact-left-out" ? [[e.number, e.version]] : [],
+				),
+			};
+		};
+
+		it("is recorded once, however many new sessions read it again", async () => {
+			putAsset(OTHER, NOT_AN_IMAGE);
+			onPr(1, "shot.png", ["TODO\n", md("a", OTHER)]);
+			await settled();
+			const first = await record();
+			expect(first.leftOut).toEqual([[1, 2]]);
+			for (let i = 0; i < 3; i++)
+				expect(await restartedPull()).toEqual([NOT_IT]);
+			expect(await record()).toEqual(first);
+		});
+
 		it("older text beside it says it was replaced, after a restart too", async () => {
 			putAsset(OTHER, NOT_AN_IMAGE);
 			onPr(1, "shot.png", ["TODO\n", md("a", OTHER)]);
@@ -849,6 +874,7 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 			const view = await settled();
 			expect(originOf(view, IMAGE)).toMatchObject({ version: 2 });
 			expect(originOf(view, IMAGE)?.replaced).toBeUndefined();
+			expect((await record()).leftOut).toEqual([]);
 		});
 
 		it("the row is said again by a new session even when both versions have one time", async () => {
@@ -1103,6 +1129,33 @@ describe("images in review artifacts sync with GitHub (CAR-623)", () => {
 				"github/perf-bot/shot.png",
 				"github/perf-bot/shot.png.md",
 			]);
+		});
+
+		it("what was left out for good stays listed while an older version is retried (CAR-651)", async () => {
+			const NOT_IT = "Not the image its name says (version 2)";
+			putAsset(nth(1), text("<html>no</html>"));
+			putAsset(OTHER, GREEN);
+			editScenario((s) => {
+				s.failAssets = { [OTHER]: 408 };
+			});
+			onPr(1, "shot.png", [md("a", OTHER), md("a", nth(1))]);
+			const pull = await pulling();
+			await pull.run();
+			expect(pull.reasons()).toEqual([NOT_IT, UNREAD]);
+			// A new session within the wait says them from what is remembered.
+			pull.again();
+			await pull.run();
+			expect(pull.reasons()).toEqual([NOT_IT, UNREAD]);
+			// The retry can't read the artifact at all: the same, then and after.
+			editGithub((a) => {
+				const item = a.items[0];
+				if (item) item.failRead = "http";
+			});
+			await pull.after(IMAGE_RETRY_FIRST_MS);
+			expect(pull.reasons()).toEqual([NOT_IT, UNREAD]);
+			pull.again();
+			await pull.run();
+			expect(pull.reasons()).toEqual([NOT_IT, UNREAD]);
 		});
 
 		it("the viewer's own imported image is recorded: attaching those bytes and syncing uploads nothing", async () => {
