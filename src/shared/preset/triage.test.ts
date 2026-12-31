@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dimension } from "../../../test/triage.js";
+import { unhidden } from "../text.js";
 import { PRESET_LIMITS, parsePresetFile } from "./file.js";
 
 /** A preset's triage (CAR-604): its shape, limits and names, refused whole. */
@@ -219,6 +220,16 @@ describe("a preset's triage in the file", () => {
 			/^patch set 1 triage: value 1: an empty name/,
 		],
 		[
+			"a name with a bidi character",
+			(t) => (t.analysis.value[0].id = "fa\u202est"),
+			/^patch set 1 triage: value 1: the name "fa\\u202est" has hidden characters or spaces around it$/,
+		],
+		[
+			"a name of two lines",
+			(t) => (t.edits[2].target.id = "mi\nne"),
+			/^patch set 1 triage: edit 3: the name "mi\\nne" has hidden characters/,
+		],
+		[
 			"a suggestion on an item the analysis hasn't",
 			(_, u) => (u.analysis.suggestions[0].target.id = "tested"),
 			/^patch set 2 triage: suggestion 1: the analysis has no value "tested"$/,
@@ -240,6 +251,16 @@ describe("a preset's triage in the file", () => {
 		expect(await broken(change)).toEqual({
 			error: expect.stringMatching(error),
 		});
+	});
+
+	it("a hostile key is named in a short reason that shows its hidden characters", async () => {
+		const got = await broken((t) => {
+			t["\u202e".repeat(60_000)] = 1;
+		});
+		const { error } = got as { error: string };
+		expect(error).toMatch(/^patch set 1 triage: .*\\u202e/);
+		// At most 300 characters, none hidden.
+		expect(error).toBe(unhidden(error, 300));
 	});
 
 	it("names like Object's own properties are names", async () => {

@@ -22,7 +22,12 @@ import type {
 import { analysisProblem } from "../../shared/triageLimits.js";
 import { stampAfter } from "../agent/store.js";
 import { oneError } from "../oneError.js";
-import { type CrbEvent, newEvent, type TriageEvent } from "../review/events.js";
+import {
+	type CrbEvent,
+	isTriageChange,
+	newEvent,
+	type TriageEvent,
+} from "../review/events.js";
 import {
 	checkOn,
 	draftOf,
@@ -347,15 +352,14 @@ export class ReviewTriage {
 		build: (on: EditContext) => TriageEvent | null,
 	): Promise<void> {
 		const { store, slug, changed } = this.source;
-		let wrote: TriageEvent["type"] | undefined;
+		let wrote: TriageEvent | null = null as TriageEvent | null;
 		await store.append((events) => {
 			this.#checkHead(head);
 			const event = build({ slug, events, at: this.#at() });
-			wrote = event?.type;
+			wrote = event;
 			return event && { summary, events: [event] };
 		});
-		// Asking alone changes nothing of it.
-		if (wrote && wrote !== "triage-requested") changed?.();
+		if (wrote && isTriageChange(wrote)) changed?.();
 	}
 
 	/** The review's commits now, together: taken with no await between. */

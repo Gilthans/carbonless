@@ -53,6 +53,22 @@ describe("preset notes", () => {
 		expect(kept).toContainEqual(triage);
 	});
 
+	it("shows a dropped mark's hidden characters: its texts are the preset's", async () => {
+		await writePresetNote(ID, "dan", {
+			dropped: [
+				{ patchset: 1, file: "a\u202e", line: "x\ny", why: 'no line "\u202e"' },
+			],
+		});
+		expect((await readPresetNote(ID, "dan"))?.dropped).toEqual([
+			{
+				patchset: 1,
+				file: "a\\u202e",
+				line: "x\\u000ay",
+				why: 'no line "\\u202e"',
+			},
+		]);
+	});
+
 	it("keeps at most 200", async () => {
 		await writePresetNote(ID, "dan", {
 			dropped: Array.from({ length: 250 }, (_, i) => d(i)),

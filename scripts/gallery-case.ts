@@ -22,7 +22,6 @@ import {
 	type CaseDef,
 	caseProblems,
 	cleanGitEnv,
-	fillBody,
 	type PlannedCommit,
 	type PlannedPush,
 	playgroundRepo,
@@ -34,10 +33,10 @@ import {
 } from "./gallery/case.js";
 import {
 	checkPreset,
+	prBody,
 	presetFile,
 	presetMarker,
 	uncheckedSources,
-	withMarker,
 } from "./gallery/preset.js";
 
 /** A crb or gh call that takes longer is stuck. */
@@ -269,7 +268,31 @@ async function main() {
 		const heads = shas.map((s) => s.head);
 		const last = shas.at(-1) as { base: string; head: string };
 		const file = presetFile(def, shas, upto);
-		const body = `${presetMarker(def)}\n\n${fillBody(def.body, heads)}`;
+		const keep = values["keep-body"] === true && !values["new-pr"];
+		// A dry run looks at GitHub only for a body it is to keep.
+		let pr =
+			keep || !values["dry-run"]
+				? (openPrs(repo, "head", `case/${def.name}`)[0] ?? null)
+				: null;
+		const kept =
+			keep && pr !== null
+				? execFileSync(
+						"gh",
+						[
+							"pr",
+							"view",
+							String(pr),
+							"-R",
+							repo,
+							"--json",
+							"body",
+							"-q",
+							".body",
+						],
+						{ encoding: "utf8", timeout: CALL_TIMEOUT_MS },
+					)
+				: null;
+		const body = prBody(def, heads, kept);
 		for (const p of plan) {
 			const s = shas[p.patchset - 1] as { base: string; head: string };
 			const how = p.rewrite ? "force-push" : "push";
@@ -306,7 +329,7 @@ async function main() {
 				`${dropped.length} mark(s) or triage(s) wouldn't apply:\n  ${lines.join("\n  ")}`,
 			);
 		}
-		for (const source of uncheckedSources(parsed.preset)) {
+		for (const source of uncheckedSources(parsed.preset, body)) {
 			log(`not checked before the PR is there: ${source}`);
 		}
 		if (values["dry-run"]) return;
@@ -314,7 +337,6 @@ async function main() {
 			...new Set(shas.flatMap((s) => [s.head, s.base])),
 		]);
 
-		let pr = openPrs(repo, "head", `case/${def.name}`)[0] ?? null;
 		// base/<case> moves too: another PR on it would move with it.
 		const others = openPrs(repo, "base", `base/${def.name}`).filter(
 			(n) => n !== pr,
@@ -364,25 +386,15 @@ async function main() {
 			}
 			pr = number;
 			log(`PR: ${url}`);
-		} else if (!values["keep-body"]) {
+		} else if (kept === null) {
 			ghWrite(
 				repo,
 				["pr", "edit", String(pr), "--title", def.title, "--body-file", "-"],
 				body,
 			);
-		} else {
-			// The body kept, but never without its marker: else no one gets
-			// the preset.
-			const kept = execFileSync(
-				"gh",
-				["pr", "view", String(pr), "-R", repo, "--json", "body", "-q", ".body"],
-				{ encoding: "utf8", timeout: CALL_TIMEOUT_MS },
-			);
-			const next = withMarker(kept, presetMarker(def));
-			if (next !== kept) {
-				ghWrite(repo, ["pr", "edit", String(pr), "--body-file", "-"], next);
-				log("the kept body gets the preset's marker");
-			}
+		} else if (body !== kept) {
+			ghWrite(repo, ["pr", "edit", String(pr), "--body-file", "-"], body);
+			log("the kept body gets the preset's marker");
 		}
 		const row = readmeRow(def.name, pr, def.readme);
 		if (values.readme) {

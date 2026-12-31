@@ -103,6 +103,11 @@ class Names {
 	): string {
 		if (name === undefined) return this.mint();
 		refuse(lengthProblem("name", name, 100, 1), where);
+		if (name !== cleanName(name)) {
+			throw new Refused(
+				`${where}: the name ${quoted(name)} has hidden characters or spaces around it`,
+			);
+		}
 		const known = this.#of.get(name);
 		if (here.has(name) || (known && known.group !== group)) {
 			throw new Refused(`${where}: the name ${quoted(name)} is taken`);

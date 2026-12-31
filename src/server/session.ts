@@ -11,15 +11,10 @@ import {
 	type ArtifactVersion,
 	type GithubArtifactsState,
 	githubArtifactName,
-	githubBaseName,
 	isArtifactPath,
 } from "../shared/artifacts.js";
 import { diffRows } from "../shared/chapterRows.js";
-import {
-	githubImageBody,
-	isGithubImageType,
-	syncRefusal,
-} from "../shared/githubAssets.js";
+import { isGithubImageType, syncRefusal } from "../shared/githubAssets.js";
 import type { LayoutEdit } from "../shared/layout.js";
 import type { PresetMarker } from "../shared/preset/marker.js";
 import { prSize } from "../shared/prSize.js";
@@ -104,6 +99,7 @@ import {
 	foldArtifactMarks,
 	withCarries,
 } from "./artifacts/marks.js";
+import { ownOnGithub, ownSyncHashes, syncHashes } from "./artifacts/own.js";
 import {
 	AGENT_ONLY,
 	GithubArtifactPush,
@@ -5404,65 +5400,20 @@ export class Session {
 			signal: this.#stop.signal,
 			viewer: this.viewer,
 			memory: pullMemory(`${this.reviewId}/${this.viewer}`),
-			// What the viewer's toggles push is theirs, never imported (CAR-613).
-			own: async () => {
-				const store = this.#artifactStore;
-				if (!store) {
-					return { names: new Set(), numbers: new Set(), hashes: new Set() };
-				}
-				const links = await store.links();
-				return {
-					names: links.names,
-					numbers: new Set(links.numbers.values()),
-					hashes: await this.#ownSyncHashes(links, await store.read()),
-				};
-			},
+			own: ownOnGithub(this.#artifactStore, this.viewer, this.#syncHashOf),
 		});
 		return this.#githubArtifacts;
 	}
 
-	/** Per blob: its text's syncHash (blobs never change). */
-	#syncHashes = new Map<string, Promise<string>>();
+	/** Per blob: its text's syncHash. */
+	readonly #syncHashOf = syncHashes((oid) => this.#artifactIoOf().read(oid));
 
-	#syncHashOf(oid: string): Promise<string> {
-		let hash = this.#syncHashes.get(oid);
-		if (!hash) {
-			hash = this.#artifactIoOf()
-				.read(oid)
-				.then((bytes) => syncHash(new TextDecoder().decode(bytes)));
-			// A failed read is tried again next time.
-			hash.catch(() => this.#syncHashes.delete(oid));
-			this.#syncHashes.set(oid, hash);
-		}
-		return hash;
-	}
-
-	/**
-	 * The texts (syncHash) of the viewer's own versions of the paths they
-	 * synced (CAR-613): GitHub's versions of their linked artifacts with
-	 * one of these are their own pushes. An image's text is the one image
-	 * it was pushed as (CAR-623), under its name or its base name.
-	 */
-	async #ownSyncHashes(
+	/** ownSyncHashes of the viewer's. */
+	#ownSyncHashes(
 		links: Pick<ArtifactLinks, "paths"> & Partial<ArtifactLinks>,
 		versions: readonly ArtifactVersion[],
 	): Promise<Set<string>> {
-		const out = new Set<string>();
-		for (const v of versions) {
-			if (v.origin || v.reviewer !== this.viewer) continue;
-			const link = links.paths.get(v.path);
-			if (!link) continue;
-			if (!isGithubImageType(v.mediaType)) {
-				out.add(await this.#syncHashOf(v.blob));
-				continue;
-			}
-			for (const asset of links.assets?.get(v.blob) ?? []) {
-				for (const name of [link.name, githubBaseName(link.name)]) {
-					out.add(syncHash(githubImageBody(name, asset)));
-				}
-			}
-		}
-		return out;
+		return ownSyncHashes(links, versions, this.viewer, this.#syncHashOf);
 	}
 
 	/** The list changes (GithubArtifactPull.changes) a tick has checked for. */

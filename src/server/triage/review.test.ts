@@ -155,6 +155,27 @@ const refusal = (p: Promise<unknown>) =>
 	);
 
 describe("ReviewTriage.recordPath", () => {
+	it("says it changed on an analysis, an edit and a path, never on a request alone or a write that changes nothing", async () => {
+		const changed = vi.fn();
+		const { source } = triage as unknown as { source: TriageSource };
+		const told = new ReviewTriage({ ...source, changed });
+		await told.request({ head, thread: THREAD, message: ASKED, by: "human" });
+		expect(changed).toHaveBeenCalledTimes(0);
+		await told.set(input(), AGENT);
+		expect(changed).toHaveBeenCalledTimes(1);
+		await told.edit({
+			head,
+			analysis: (await told.read()).analysis?.id ?? null,
+			target: BLAST,
+			field: "score",
+			value: 2,
+		});
+		expect(changed).toHaveBeenCalledTimes(2);
+		await told.recordPath(head, "quick");
+		await told.recordPath(head, "quick");
+		expect(changed).toHaveBeenCalledTimes(3);
+	});
+
 	it("the same head and path again leaves the ref's tip where it was", async () => {
 		await triage.recordPath(HEAD, "quick");
 		const tip = await store.revision();

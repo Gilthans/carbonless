@@ -934,6 +934,13 @@ const TRIAGE_TYPES: ReadonlySet<string> = new Set(Object.keys(TRIAGE_BY));
 export const isTriageEvent = (e: CrbEvent): e is TriageEvent =>
 	TRIAGE_TYPES.has(e.type);
 
+/**
+ * Whether `e` changes the review's triage: an analysis, an edit, a decision,
+ * a path or what it posted. Asking for an analysis alone changes nothing.
+ */
+export const isTriageChange = (e: CrbEvent): e is TriageEvent =>
+	isTriageEvent(e) && e.type !== "triage-requested";
+
 export type CrbEvent =
 	| ReviewCreatedEvent
 	| PatchsetStartedEvent

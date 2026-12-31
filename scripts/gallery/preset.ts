@@ -13,9 +13,10 @@ import type { PresetSources } from "../../src/server/preset/sources.js";
 import { RefStore } from "../../src/server/review/refStore.js";
 import { ReviewService } from "../../src/server/review/reviews.js";
 import { treeReads } from "../../src/server/triage/sourceReads.js";
+import { holdsLink } from "../../src/server/triage/sources.js";
 import type { DroppedMark, PresetFile } from "../../src/shared/preset/file.js";
 import type { Source } from "../../src/shared/triage.js";
-import { type CaseDef, cleanGitEnv, pushPlan } from "./case.js";
+import { type CaseDef, cleanGitEnv, fillBody, pushPlan } from "./case.js";
 
 /** The marker a case's PR body carries. */
 export const presetMarker = (def: CaseDef): string =>
@@ -34,6 +35,16 @@ export function withMarker(body: string, marker: string): string {
 	}
 	return `${marker}\n\n${body}`;
 }
+
+/**
+ * The body the case's PR will have, marker included (without it no one gets
+ * the preset): the case's own, or `kept`, the one an open PR has.
+ */
+export const prBody = (
+	def: CaseDef,
+	heads: readonly string[],
+	kept: string | null,
+): string => withMarker(kept ?? fillBody(def.body, heads), presetMarker(def));
 
 /**
  * The preset of `def` as built: `built[i]` is patch set i+1's head and the
@@ -78,21 +89,24 @@ const sourcesOf = (file: PresetFile): { patchset: number; source: Source }[] =>
 	);
 
 /**
- * The sources only GitHub can vouch for (a check, a comment, an artifact),
- * a line each: nothing here can check them before the push, so they are the
- * author's to look at once the PR is open (crb's banner names one that
- * isn't there).
+ * The sources only GitHub can vouch for, a line each: a check, a comment,
+ * an artifact, and a link `body` doesn't have (a comment may). Nothing here
+ * can check them before the push, so they are the author's to look at once
+ * the PR is open (crb's banner names one that isn't there).
  */
-export const uncheckedSources = (file: PresetFile): string[] =>
+export const uncheckedSources = (file: PresetFile, body: string): string[] =>
 	sourcesOf(file).flatMap(({ patchset, source }) =>
-		"check" in source || "comment" in source || "artifact" in source
+		"check" in source ||
+		"comment" in source ||
+		"artifact" in source ||
+		("link" in source && !holdsLink(body, source.link))
 			? [`PS${patchset} ${JSON.stringify(source)}`]
 			: [],
 	);
 
 /**
  * The sources of `file`'s triages as crb will look them up once the PR is
- * there: files in the case's own commits, quotes and links in its `body`.
+ * there: files in the case's own commits, quotes in its `body`.
  * What only GitHub has is taken as there (uncheckedSources lists it).
  */
 const caseSources = (
@@ -122,7 +136,11 @@ const caseSources = (
 			description: async () => body,
 			comments: async () =>
 				all.flatMap((s) =>
-					"comment" in s ? [{ ids: [s.comment], body: "" }] : [],
+					"comment" in s
+						? [{ ids: [s.comment], body: "" }]
+						: "link" in s
+							? [{ ids: [], body: s.link }]
+							: [],
 				),
 		}),
 		close: async () => {},

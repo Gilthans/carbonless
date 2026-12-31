@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { unhidden } from "../text.js";
 import { type PresetFile, parsePresetFile, presetOids } from "./file.js";
 
 const A = "a".repeat(40);
@@ -152,6 +153,23 @@ describe("parsePresetFile", () => {
 			),
 		).toEqual({ error: 'patch set 2 mark 1: unknown key "snice"' });
 	});
+
+	it.each<[string, (p: Loose, key: string) => void]>([
+		["a mark's", (p, key) => (p.patchsets[0].marks[0][key] = 1)],
+		["a patch set's", (p, key) => (p.patchsets[0][key] = 1)],
+		["a mark's kind", (p, key) => (p.patchsets[0].marks[0].do = key)],
+	])(
+		"a hostile key or value (%s) is shown short, its hidden characters escaped",
+		async (_, change) => {
+			const got = await broken((p) =>
+				change(p, `\n\u202e${"x".repeat(50_000)}`),
+			);
+			const { error } = got as { error: string };
+			expect(error).toMatch(/^patch set 1.*\\u000a\\u202ex/);
+			// At most 300 characters, none hidden.
+			expect(error).toBe(unhidden(error, 300));
+		},
+	);
 
 	it("lists every commit once", async () => {
 		expect(presetOids(valid)).toEqual([A, B, C]);

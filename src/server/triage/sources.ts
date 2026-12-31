@@ -231,7 +231,7 @@ const MAX_CLOSING = 10;
  * Whether `text` holds the address `link`, whole: never as the start of a
  * longer one (`…/run/7` in `…/run/70`), nor inside another's query.
  */
-function holdsLink(text: string, link: string): boolean {
+export function holdsLink(text: string, link: string): boolean {
 	const same = new Set([link]);
 	const url = new URL(link);
 	// A bare host with and without its slash.

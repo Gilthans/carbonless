@@ -17,6 +17,7 @@ import carriedLinesTick from "./cases/carried-lines-tick";
 import splitLineCarry from "./cases/split-line-carry";
 import {
 	checkPreset,
+	prBody,
 	presetFile,
 	presetMarker,
 	uncheckedSources,
@@ -150,13 +151,35 @@ describe("presetFile", () => {
 
 	it("names the sources only GitHub can vouch for", () => {
 		const f = presetFile(triaged, built(2));
-		expect(uncheckedSources(f)).toEqual(
+		expect(uncheckedSources(f, triaged.body)).toEqual(
 			[1, 2].flatMap((n) => [
 				`PS${n} {"check":"build"}`,
 				`PS${n} {"artifact":"github/bot/Report.md"}`,
 			]),
 		);
-		expect(uncheckedSources(presetFile(three, built(3)))).toEqual([]);
+		expect(uncheckedSources(presetFile(three, built(3)), three.body)).toEqual(
+			[],
+		);
+	});
+
+	it("names a link the body doesn't have: a comment may, as crb takes it", () => {
+		const f = structuredClone(presetFile(triaged, built(2)));
+		const item = f.patchsets[0]?.triage?.analysis.value[0];
+		const link = "https://ci.example.com/run/7";
+		if (item) item.sources = [{ link }];
+		const line = `PS1 {"link":"${link}"}`;
+		expect(uncheckedSources(f, "No link.")).toContain(line);
+		expect(uncheckedSources(f, `See ${link}.`)).not.toContain(line);
+		expect(uncheckedSources(f, `See ${link}0.`)).toContain(line);
+	});
+
+	it("the PR's body: the case's, or the one it keeps, with the marker", () => {
+		const heads = ["1".repeat(40)];
+		const def = { ...three, body: "At {ps1}." };
+		const marker = presetMarker(def);
+		expect(prBody(def, heads, null)).toBe(`${marker}\n\nAt 1111111.`);
+		expect(prBody(def, heads, "Kept.")).toBe(`${marker}\n\nKept.`);
+		expect(prBody(def, heads, `${marker}\n\nKept.`)).toBe(`${marker}\n\nKept.`);
 	});
 
 	it("has the marker the PR body carries", () => {
@@ -272,6 +295,15 @@ describe("checkPreset", () => {
 				why: expect.stringContaining("isn't in the PR's description"),
 			})),
 		);
+	});
+
+	it("a link that isn't in the body doesn't fail the case", async () => {
+		const f = structuredClone(presetFile(triaged, build(triaged)));
+		const first = f.patchsets[0]?.triage?.analysis.value[0];
+		if (first) first.sources = [{ link: "https://ci.example.com/run/7" }];
+		expect(
+			await checkPreset(join(dir, "r.git"), f, "main", triaged.body),
+		).toEqual([]);
 	});
 
 	it("lists a triage whose file has no such line", async () => {

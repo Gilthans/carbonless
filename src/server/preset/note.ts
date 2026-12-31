@@ -10,6 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DroppedMark } from "../../shared/preset/file.js";
+import { unhidden } from "../../shared/text.js";
 import { writeFileAtomic } from "../atomicFile.js";
 import { stateDir } from "../paths.js";
 import { checkReviewId } from "../review/reviews.js";
@@ -32,8 +33,9 @@ const notePath = (reviewId: string) => {
 	return join(presetNoteDir(), `${reviewId}.json`);
 };
 
+/** A text as the banner shows it: a dropped mark's quotes the preset's own. */
 const str = (v: unknown, max: number): string | null =>
-	typeof v === "string" ? v.slice(0, max) : null;
+	typeof v === "string" ? unhidden(v, max) : null;
 
 async function readAll(
 	reviewId: string,

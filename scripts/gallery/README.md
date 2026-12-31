@@ -138,10 +138,11 @@ What the command does:
 2. Checks the preset: applies it, as crb would on a first open, to the
    commits it built (a throwaway clone, a scratch reviewer). A mark or a
    triage that wouldn't apply fails the build, so a published case applies
-   whole. Files, lines, and quotes and links of the body are looked up; a
-   check, a comment or an artifact is on GitHub only, so each is printed as
-   not checked: open the PR once they are there, and look for "didn't
-   apply" on the banner.
+   whole. Files, lines and quotes of the body are looked up (with
+   `--keep-body`, the body the open PR has). A check, a comment or an
+   artifact is on GitHub only, and a link the body doesn't have may be in a
+   comment, so each is printed as not checked: open the PR once they are
+   there, and look for "didn't apply" on the banner.
 3. Force-pushes `base/<case>` and `case/<case>` at their final commits and
    `crb-preset/<case>`: one commit holding `crb-preset.json`, whose parents
    are every patch set's head and base (so they stay fetchable). An open PR

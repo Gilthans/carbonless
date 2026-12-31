@@ -3,6 +3,7 @@
  * branch's tip. It is untrusted (GitDB 18): read whole, checked whole, and
  * refused whole on the first problem.
  */
+import { unhidden } from "../text.js";
 import { type Mark, markProblems, pathProblem } from "./marks.js";
 import type { PresetTriage } from "./triage.js";
 
@@ -96,8 +97,18 @@ function markProblem(
 	return null;
 }
 
-/** The preset in `bytes`, or why it is refused. */
+/** A refusal's length: it names keys and values of the file's own. */
+const ERROR_CHARS = 300;
+
+/** The preset in `bytes`, or why it is refused, fit to show. */
 export async function parsePresetFile(
+	bytes: Uint8Array,
+): Promise<{ preset: PresetFile } | { error: string }> {
+	const read = await parse(bytes);
+	return "error" in read ? { error: unhidden(read.error, ERROR_CHARS) } : read;
+}
+
+async function parse(
 	bytes: Uint8Array,
 ): Promise<{ preset: PresetFile } | { error: string }> {
 	if (bytes.length > PRESET_LIMITS.fileBytes) return { error: "too large" };

@@ -7,8 +7,10 @@
  * holds none until its first pull, which comes after the open.
  */
 import { GithubArtifactPull } from "../artifacts/github.js";
+import { ownOnGithub, syncHashes } from "../artifacts/own.js";
+import { gitArtifactIo } from "../artifacts/snapshot.js";
 import { ArtifactStore } from "../artifacts/store.js";
-import type { PrRef } from "../gh.js";
+import { fetchOverview, type PrRef } from "../gh.js";
 import { runGit } from "../git.js";
 import { OverviewRead } from "../overviewRead.js";
 import { RefStore } from "../review/refStore.js";
@@ -41,19 +43,25 @@ export function presetSources(from: {
 	const signal = from.signal
 		? AbortSignal.any([from.signal, stop.signal])
 		: stop.signal;
-	const code = new ThreadCodeSource(repo);
-	let started: OverviewRead | undefined;
-	const read = (): OverviewRead => {
-		started ??= new OverviewRead({
+	/**
+	 * The review threads' texts, for a source that needs the comments alone:
+	 * an OverviewRead reads the rest of the PR too, the threads' code and the
+	 * commits it is on included. close() stops what is still out by then.
+	 */
+	let started: { read: OverviewRead; code: ThreadCodeSource } | undefined;
+	const threads = (): OverviewRead => {
+		const code = new ThreadCodeSource(repo);
+		const read = new OverviewRead({
 			ref,
 			viewer,
 			writes: "on",
 			code,
-			// The threads' code is never asked for.
 			base: async () => ({ snapshot: from.head, ref: from.head }),
 		});
-		return started;
+		started = { read, code };
+		return read;
 	};
+	let description: Promise<string> | undefined;
 	let comments: ReturnType<SourceContext["comments"]> | undefined;
 	let artifacts: ReturnType<SourceContext["artifacts"]> | undefined;
 	const pulled = async () => {
@@ -70,6 +78,7 @@ export function presetSources(from: {
 				),
 			prUrl: () => from.url,
 			signal,
+			own: ownOnGithub(store, viewer, syncHashes(gitArtifactIo(repo).read)),
 		});
 		pull.start(true);
 		await pull.idle();
@@ -87,17 +96,22 @@ export function presetSources(from: {
 				return artifacts;
 			},
 			checks: () => readChecks(ref, on.head, signal),
-			description: async () => (await read().overview).body,
+			description: () => {
+				description ??= fetchOverview(ref, viewer, undefined, {
+					signal,
+				}).then((o) => o.body);
+				return description;
+			},
 			comments: () => {
-				comments ??= readComments(ref, read(), signal);
+				comments ??= readComments(ref, threads(), signal);
 				return comments;
 			},
 		}),
 		close: async () => {
 			stop.abort();
-			code.close();
-			started?.abort();
-			await started?.settled;
+			started?.code.close();
+			started?.read.abort();
+			await started?.read.settled;
 		},
 	};
 }

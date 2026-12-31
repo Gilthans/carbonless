@@ -5,9 +5,9 @@
  * not coverage: any untagged mark event counts as a change, even one that
  * restores the same state (a needless Reset is harmless; a missed change
  * isn't). The triage's events (CAR-604) count the same way: an analysis,
- * an edit, a decision or a path of theirs, but not a request alone.
+ * an edit, a decision or a path of theirs (isTriageChange).
  */
-import { type CrbEvent, isTriageEvent } from "../review/events.js";
+import { type CrbEvent, isTriageChange } from "../review/events.js";
 
 /** A preset's tag: `<case>@<preset commit, 7 hex>`. */
 export const presetTag = (name: string, commit: string) =>
@@ -33,13 +33,6 @@ const MARKS = new Set([
 	"since-lines-state",
 	"cluster-state",
 	"lines-state",
-]);
-
-const TRIAGE_CHANGES = new Set([
-	"triage-set",
-	"triage-edit",
-	"triage-suggestion",
-	"triage-path",
 ]);
 
 /** The preset an event was written from; null: none. */
@@ -85,9 +78,5 @@ export const triageChanged = (
 	slug: string,
 ): boolean =>
 	events.some(
-		(e) =>
-			isTriageEvent(e) &&
-			TRIAGE_CHANGES.has(e.type) &&
-			presetTagOf(e) === null &&
-			e.actor === slug,
+		(e) => isTriageChange(e) && presetTagOf(e) === null && e.actor === slug,
 	);

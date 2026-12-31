@@ -118,6 +118,10 @@ describe("presetTags", () => {
 			{ ...analysis(HEAD), agent: { name: "claude", version: "1" } },
 			"ai",
 		) as CrbEvent;
+		const posted = newEvent("triage-posted", "dan", {
+			clientId: `tri.${"0".repeat(26)}`,
+			failed: "GitHub is down",
+		}) as CrbEvent;
 		const asked = newEvent("triage-requested", "dan", {
 			head: HEAD,
 			thread: "0".repeat(26),
@@ -133,6 +137,7 @@ describe("presetTags", () => {
 			["a decision", decision],
 			["a path", path("dan")],
 			["an analysis of their agent's", set],
+			["what a path of theirs posted", posted],
 		])("%s made since: changed", (_, e) => {
 			expect(triageChanged([path("dan", tagged), e], "dan")).toBe(true);
 		});
