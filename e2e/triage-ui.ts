@@ -71,3 +71,13 @@ export async function storeAnalysis(
 		events: [newEvent("triage-set", "octo-cat", payload, "ai")],
 	}));
 }
+
+/** One side of the evidence: Valuable or Safe. */
+export const evidenceSide = (page: Page, name: "Valuable" | "Safe") =>
+	overviewPage(page).getByRole("region", { name, exact: true });
+/** An evidence item of a side, by its title's text. */
+export const evidenceItem = (
+	page: Page,
+	side: "Valuable" | "Safe",
+	title: string,
+) => evidenceSide(page, side).getByRole("listitem", { name: title });

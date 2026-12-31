@@ -28,7 +28,11 @@ export interface Undoable {
 	change: Change;
 }
 
-export type EditTriage = (change: Change) => Promise<TriageView>;
+export type EditTriage = (
+	change: Change,
+	/** What Undo puts back, offered once the write is in. */
+	undo?: Undoable,
+) => Promise<TriageView>;
 
 /** The reviewer's writes to the triage. A refused one rejects, with a sentence for them to read. */
 export interface Triage {
@@ -55,7 +59,8 @@ function useTriageWrites(): Triage {
 			return view;
 		};
 		return {
-			edit: async (change) => done(editTriage(client, { ...on(), ...change })),
+			edit: async (change, undo) =>
+				done(editTriage(client, { ...on(), ...change }), undo),
 			decide: async (decision, undo) => {
 				const { head, analysis } = on();
 				if (!analysis) throw new Error("Not saved: there is no analysis");

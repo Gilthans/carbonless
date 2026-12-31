@@ -4,10 +4,12 @@ import type {
 	Score,
 	Shown,
 	ShownDimension,
+	ShownEvidence,
 	Target,
 	TargetField,
 } from "../../shared/triage";
 import { boundReviewId } from "../api";
+import { groupKind } from "./focusField";
 import { offerTriageUndo } from "./undoOffer";
 import { backTo, type Change, type EditTriage } from "./useTriage";
 
@@ -49,7 +51,7 @@ interface Saves {
 export const fieldKey = (target: Target, field: TargetField): string =>
 	[
 		boundReviewId() ?? "",
-		target.kind,
+		groupKind(target),
 		"id" in target ? target.id : "",
 		field,
 	].join("|");
@@ -68,6 +70,11 @@ export class FieldEdits {
 	readonly #listeners = new Set<() => void>();
 	/** The dimensions as last shown: one a new analysis leaves out keeps its place while it holds a draft. */
 	readonly seen = new Map<string, ShownDimension>();
+	/** The same for evidence items, whichever side they were on. */
+	readonly seenEvidence = new Map<
+		string,
+		{ side: "value" | "safety"; item: ShownEvidence }
+	>();
 	#refusals = 0;
 	#version = 0;
 
@@ -217,15 +224,17 @@ export function useTriageUnsaved(): boolean {
 	return useSyncExternalStore(store.subscribe, store.unsaved, store.unsaved);
 }
 
-const FIELDS = ["score", "headline", "details"] as const;
-/** What a dimension holds that isn't saved: a draft or an open box (`held`), one that waits on the reviewer, and its latest refusal. */
+const FIELDS = {
+	dimension: ["score", "headline", "details"],
+	value: ["title", "details"],
+} as const;
+/** What a dimension (or an evidence item: `kind` "value") holds that isn't saved: a draft or an open box (`held`), one that waits on the reviewer, and its latest refusal. */
 export function unsavedOf(
 	store: FieldEdits,
 	id: string,
+	kind: "dimension" | "value" = "dimension",
 ): { held: boolean; waits: boolean; refusal: number } {
-	const all = FIELDS.map((f) =>
-		store.get(fieldKey({ kind: "dimension", id }, f)),
-	);
+	const all = FIELDS[kind].map((f) => store.get(fieldKey({ kind, id }, f)));
 	const edits = all.filter((e) => e.draft !== null);
 	return {
 		held: edits.length > 0 || all.some((e) => e.open),

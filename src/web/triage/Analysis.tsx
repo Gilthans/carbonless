@@ -6,6 +6,7 @@ import { ErrorWithRetry } from "../ui";
 import { AnalysisLine } from "./AnalysisLine";
 import { AnalysisSkeleton } from "./AnalysisSkeleton";
 import { Dimensions } from "./Dimensions";
+import { EvidenceColumns } from "./EvidenceColumns";
 import { unsavedOf, useFieldEdits } from "./fieldEdits";
 import { NoTriage } from "./NoTriage";
 import { NotTriaged } from "./NotTriaged";
@@ -15,6 +16,7 @@ import { SUGGESTION } from "./Suggestion";
 import { Summary } from "./Summary";
 import { suggestionsOf } from "./suggestions";
 import { TriageUndoToast } from "./UndoToast";
+import { useSourceFacts } from "./useSourceFacts";
 import { type Triage, useTriage } from "./useTriage";
 import { type RunView, useTriageRun, WAITING } from "./useTriageRun";
 
@@ -111,10 +113,12 @@ function Analyzed(props: {
 			[...store.seen.keys()].find((id) => unsavedOf(store, id).waits) ?? null,
 	);
 	const suggestions = suggestionsOf(analysis);
+	const facts = useSourceFacts(analysis);
 	/** Counts the presses of the suggestions chip: each goes to the first. */
 	const [jumps, setJumps] = useState(0);
 	const toFirst = () => {
 		const first = suggestions[0];
+		// An item's suggestion is always on the page; a dimension's is in its tile.
 		if (first && "dimension" in first) setOpen(first.dimension);
 		setJumps((n) => n + 1);
 	};
@@ -147,6 +151,7 @@ function Analyzed(props: {
 				open={open}
 				onOpen={setOpen}
 			/>
+			<EvidenceColumns analysis={analysis} triage={triage} facts={facts} />
 		</div>
 	);
 }

@@ -2111,7 +2111,9 @@ export function FilesPage() {
 		// Waiting for the since answer (a gone file?): nothing yet, so a
 		// thread's or agent's card isn't asked for twice.
 		const target = search.path
-			? landingTarget(data.files, gone, search, sinceWaiting)
+			? // A review artifact's path is under Review Artifacts (an Overview
+				// evidence chip, CAR-604); the PR's files come after, as in the tree.
+				landingTarget([...artFiles, ...data.files], gone, search, sinceWaiting)
 			: {};
 		if (target.wait) return;
 		if (!search.path) {

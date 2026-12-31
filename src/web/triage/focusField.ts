@@ -2,7 +2,11 @@ import type { Target } from "../../shared/triage";
 
 /** A field's name on the page: what holds its control carries it (`data-triage-field`). */
 export const fieldName = (target: Target, field: string): string =>
-	`${target.kind}:${"id" in target ? target.id : ""}:${field}`;
+	`${groupKind(target)}:${"id" in target ? target.id : ""}:${field}`;
+
+/** An evidence item keeps its fields when it moves to the other side: both are `value`. */
+export const groupKind = ({ kind }: Target): string =>
+	kind === "safety" ? "value" : kind;
 
 /** Whether the focus is nowhere: what held it has gone. */
 export const focusLost = (): boolean =>

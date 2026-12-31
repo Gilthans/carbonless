@@ -27,6 +27,17 @@ export function AnalysisSkeleton(): ReactNode {
 					))}
 				</div>
 			</div>
+			<div className="@container">
+				<div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
+					{["Valuable", "Safe"].map((label) => (
+						<div key={label} className={`${CARD} space-y-3`}>
+							<p className={SECTION_LABEL}>{label}</p>
+							<SkeletonBar className="w-11/12" />
+							<SkeletonBar className="w-2/3" />
+						</div>
+					))}
+				</div>
+			</div>
 		</div>
 	);
 }

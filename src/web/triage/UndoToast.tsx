@@ -15,10 +15,11 @@ import { focusField, focusLost } from "./focusField";
 import { undoOffer } from "./undoOffer";
 import type { Triage, Undoable } from "./useTriage";
 
+/** An item brought back or taken out has no field: the keyboard goes to the item. */
 const toField = ({ change }: Undoable) =>
 	focusField(
 		change.target as Target,
-		"field" in change ? (change.field ?? "") : "",
+		"field" in change ? (change.field ?? "") : "presence",
 	);
 
 /**

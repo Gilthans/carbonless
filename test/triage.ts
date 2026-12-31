@@ -12,6 +12,7 @@ import type {
 	Shown,
 	ShownAnalysis,
 	ShownDimension,
+	ShownEvidence,
 	TriageView,
 } from "../src/shared/triage.js";
 import { emptyTriage } from "../src/shared/triage.js";
@@ -88,6 +89,20 @@ export const shownDimension = (
 		score: byAgent(score),
 		headline: byAgent(headline),
 		details: byAgent(details),
+		...extra,
+	};
+};
+
+export const shownEvidence = (
+	i: number,
+	extra: Partial<ShownEvidence> = {},
+): ShownEvidence => {
+	const { title, details, sources } = evidence(i);
+	return {
+		id: itemId(i),
+		title: byAgent(title),
+		details: byAgent(details),
+		sources,
 		...extra,
 	};
 };
