@@ -1781,6 +1781,7 @@ describe("the verdict, through the session and the fake gh", () => {
 				},
 				head: then,
 				fetchedAt: expect.any(String),
+				readAt: expect.any(String),
 				// No patch set: nothing to compare the verdict with.
 				since: null,
 			});
