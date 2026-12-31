@@ -11,7 +11,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { release } from "../../test/fake-gh/scenario";
+import {
+	prView,
+	release,
+	reviewThread,
+	threadComment,
+} from "../../test/fake-gh/scenario";
 import {
 	createGitFixture,
 	GIT_TEST_TIMEOUTS,
@@ -20,6 +25,7 @@ import {
 } from "../../test/git-fixture";
 import { createPrFixture, type PrFixture } from "../../test/pr-fixture";
 import { countSpawns } from "../../test/spawn-count";
+import type { RereviewAnswer } from "../shared/types";
 import { Activity, runIn } from "./activity";
 import { closeCatFiles } from "./catFile";
 import {
@@ -29,6 +35,7 @@ import {
 	FetchStallError,
 	fetchPr,
 	forgetFetchHistory,
+	localPr,
 	noteReview,
 	pendingPrAsks,
 	prefetchPr,
@@ -39,6 +46,7 @@ import {
 import { clearSnapshotCaches } from "./diff/snapshot";
 import { fetchAuthEnv, forgetFetchToken, resetFetchAuth } from "./fetchAuth";
 import { ghRunning, type PrMeta } from "./gh";
+import { gitChildren } from "./git";
 import { Session } from "./session";
 import { createTracer, type Tracer } from "./trace";
 
@@ -1338,5 +1346,538 @@ describe("opening a review", () => {
 		expect(after.shapes.filter((x) => x === "git merge-base")).toHaveLength(1);
 		expect(spawns.shapes).not.toContain("git check-ref-format");
 		await s.close();
+	});
+
+	describe("from what's in the clone (CAR-597)", () => {
+		/** GitHub's facts: the head, `baseRefOid` and the rest of the view. */
+		const facts = (baseRefOid: string, more: Record<string, unknown> = {}) =>
+			pr.scenario({
+				prs: {
+					12: {
+						view: prView({
+							headRefOid: pr.head(),
+							baseRefName: "main",
+							baseRefOid,
+							...more,
+						}),
+					},
+				},
+			});
+		const g = (...args: string[]) =>
+			execFileSync("git", args, {
+				cwd: pr.repo.path,
+				encoding: "utf8",
+				env: testGitEnv(),
+			}).trim();
+		/** A commit on main in the PR's repo only (a push the clone hasn't). */
+		const pushMain = () => {
+			const oid = g(
+				"commit-tree",
+				`${pr.mergeBase}^{tree}`,
+				"-p",
+				pr.mergeBase,
+				"-m",
+				"main moved on",
+			);
+			g("update-ref", "refs/heads/main", oid);
+			return oid;
+		};
+		/** The spans a tracer wrote to `dir`. */
+		const spansIn = (dir: string) =>
+			readdirSync(dir).flatMap((f) =>
+				readFileSync(join(dir, f), "utf8")
+					.trim()
+					.split("\n")
+					.flatMap(
+						(line) =>
+							JSON.parse(line).resourceSpans[0].scopeSpans[0].spans as {
+								name: string;
+								attributes?: { key: string; value: Record<string, unknown> }[];
+								status?: { message?: string };
+							}[],
+					),
+			);
+		const attr = (
+			span: { attributes?: { key: string; value: Record<string, unknown> }[] },
+			key: string,
+		) => {
+			const v = span.attributes?.find((a) => a.key === key)?.value;
+			return v ? Object.values(v)[0] : undefined;
+		};
+		const prViews = () =>
+			pr
+				.ghLog()
+				.split("\n")
+				.filter((l) => l.startsWith("pr view")).length;
+		/** Opens and closes the review, a mark starting patch set 1 when `start`. */
+		const visit = async (start: boolean) => {
+			const s = await Session.open(pr.arg, process.cwd());
+			if (start) {
+				const view = await s.review();
+				const cluster = view.files[0]?.clusters[0];
+				if (!cluster) throw new Error("no cluster");
+				await s.setStates(view.revision, [
+					{ key: cluster.key, state: "reviewed" },
+				]);
+			}
+			await s.close();
+			calls.log.length = 0;
+		};
+		/** Opens while every fetch is held; `opened()` says whether it has resolved. */
+		const openHeld = (options = {}) => {
+			const held = holdFetches();
+			let done = false;
+			const opening = Session.open(
+				pr.arg,
+				process.cwd(),
+				() => {},
+				options,
+			).then((s) => {
+				done = true;
+				return s;
+			});
+			return { held, opening, opened: () => done };
+		};
+		/**
+		 * Asserts the open waited for the held fetch (it never took the
+		 * clone's answer: no `crb: open fetch` span), then lets it go.
+		 */
+		const waitsForFetch = async (
+			make: () => ReturnType<typeof openHeld>,
+			started = true,
+		) => {
+			const dir = mkdtempSync(join(tmpdir(), "crb-open-waits-"));
+			const KEY = Symbol.for("carbonless.tracer");
+			const gl = globalThis as { [KEY]?: Tracer };
+			const saved = gl[KEY];
+			const traced = createTracer({
+				dir,
+				service: "open-waits",
+				flushOnExit: false,
+				flushAfterMs: 0,
+			});
+			gl[KEY] = traced;
+			// The started review's snapshot build: it starts once the open
+			// has read the clone (localPr, beside the fetch), so released
+			// after it, the fetch can't land before that read.
+			clearSnapshotCaches();
+			const spawns = countSpawns();
+			try {
+				const o = make();
+				try {
+					await o.held.waiting;
+					if (started) {
+						await expect
+							.poll(() => spawns.shapes.includes("git diff"))
+							.toBe(true);
+					}
+					await expect
+						.poll(() => pendingPrAsks(clonePath("acme", "widget")))
+						.toBeGreaterThan(0);
+					expect(o.opened()).toBe(false);
+				} finally {
+					o.held.release();
+				}
+				const s = await o.opening;
+				spawns.stop();
+				traced.flush();
+				const names = readdirSync(dir).length
+					? spansIn(dir).map((x) => x.name)
+					: [];
+				expect(names).not.toContain("crb: open fetch");
+				return s;
+			} finally {
+				spawns.stop();
+				gl[KEY] = saved;
+				rmSync(dir, { recursive: true, force: true });
+			}
+		};
+
+		beforeEach(() => {
+			facts(pr.mergeBase);
+		});
+
+		it("a started review with the head and base in the clone reopens while its fetch is held; released, nothing moves", async () => {
+			await visit(true);
+			const o = openHeld({ reuseOpenHead: true });
+			let s: Session | undefined;
+			try {
+				s = await o.opening;
+				// The fetch still runs, held: the open didn't wait for it.
+				await o.held.waiting;
+				expect(fetches()).toHaveLength(1);
+			} finally {
+				o.held.release();
+			}
+			const opened = s.info();
+			expect(opened.patchset).toBe(1);
+			expect(opened.snapshotHead).toBe(pr.head());
+			expect(opened.snapshotBase).toBe(pr.mergeBase);
+			expect(opened.head).toMatchObject({
+				oid: pr.head(),
+				mergeBase: pr.mergeBase,
+				commits: 0,
+			});
+			const views = prViews();
+			const checked = await s.checkHead({ reuseOpen: true });
+			expect(checked.head).toEqual(opened.head);
+			expect(checked.headMoved).toBe(false);
+			// Confirmed by its fetch: a closed review's head check may answer.
+			expect(s.closedHead()).not.toBeNull();
+			// A head check of the same facts doesn't fetch again.
+			await s.checkHead();
+			expect(fetches()).toHaveLength(1);
+			expect(prViews()).toBe(views + 1);
+			const view = await s.review();
+			expect(view.files.map((f) => f.path).sort()).toEqual([
+				"a.txt",
+				"new.txt",
+			]);
+			await s.close();
+		});
+
+		it("an unstarted open PR waits for the fetch even with its head and base in the clone: a lagging base oid never decides its comparison", async () => {
+			// As methodology base-absorbs: main took in the PR's head, its
+			// head didn't move, and GitHub's base oid still says the old main.
+			await visit(false);
+			pr.moveMain();
+			const s = await waitsForFetch(() => openHeld(), false);
+			// references.updated: the merge base as fetched, not the stale one.
+			expect(s.info().snapshotHead).toBe(pr.head());
+			expect(s.info().snapshotBase).toBe(pr.head());
+			await s.close();
+		});
+
+		it("a merged PR with the head and base in the clone opens while its fetch is held, as it ended", async () => {
+			await visit(false);
+			facts(pr.mergeBase, {
+				state: "MERGED",
+				mergedAt: "2026-12-01T00:00:00Z",
+			});
+			const o = openHeld();
+			let s: Session | undefined;
+			try {
+				s = await o.opening;
+			} finally {
+				o.held.release();
+			}
+			expect(s.info().snapshotBase).toBe(pr.mergeBase);
+			expect(s.info().snapshotHead).toBe(pr.head());
+			await s.close();
+		});
+
+		it("a started review waits for the fetch on a moved head, a base oid the clone lacks, or a base branch never fetched", async () => {
+			await visit(true);
+			const head = pr.moveHead({ "later.txt": "later\n" });
+			facts(pr.mergeBase);
+			const s = await waitsForFetch(() => openHeld());
+			expect(s.info().currentHead).toBe(head);
+			await s.close();
+			calls.log.length = 0;
+
+			// The head in the clone now; main moved on GitHub past it.
+			facts(pushMain());
+			const t = await waitsForFetch(() => openHeld());
+			expect(t.info().currentHead).toBe(head);
+			await t.close();
+			calls.log.length = 0;
+
+			// Retargeted to a branch the clone never fetched: its base oid is
+			// in the clone, its ref isn't.
+			g("update-ref", "refs/heads/other", pr.mergeBase);
+			facts(pr.mergeBase, { baseRefName: "other" });
+			const u = await waitsForFetch(() => openHeld());
+			expect(u.info().currentHead).toBe(head);
+			await u.close();
+		});
+
+		it("a fetch that finds another merge base for a started review: info().head says so, the review stays on its patch set", async () => {
+			await visit(true);
+			// GitHub's base oid lags: main took in the PR's head meanwhile.
+			pr.moveMain();
+			const s = await Session.open(pr.arg, process.cwd(), () => {}, {
+				reuseOpenHead: true,
+			});
+			expect(s.info().snapshotBase).toBe(pr.mergeBase);
+			const checked = await s.checkHead({ reuseOpen: true });
+			expect(checked.patchset).toBe(1);
+			expect(checked.snapshotBase).toBe(pr.mergeBase);
+			expect(checked.head).toMatchObject({
+				oid: pr.head(),
+				mergeBase: pr.head(),
+			});
+			await s.close();
+		});
+
+		it("a failed fetch after the open leaves the review usable; its error is traced without credentials, and the next head check fetches again", async () => {
+			await visit(true);
+			const dir = mkdtempSync(join(tmpdir(), "crb-open-fetch-"));
+			const KEY = Symbol.for("carbonless.tracer");
+			const gl = globalThis as { [KEY]?: Tracer };
+			const saved = gl[KEY];
+			const traced = createTracer({
+				dir,
+				service: "open-fetch",
+				flushOnExit: false,
+				flushAfterMs: 0,
+			});
+			gl[KEY] = traced;
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const secret = "SECRETtok3nSECRET";
+			try {
+				calls.failFetch = () =>
+					`fatal: unable to access 'https://x-access-token:${secret}@github.com/acme/widget.git/': The requested URL returned error: 500`;
+				const s = await Session.open(pr.arg, process.cwd(), () => {}, {
+					reuseOpenHead: true,
+				});
+				const checked = await s.checkHead({ reuseOpen: true });
+				expect(checked.currentHead).toBe(pr.head());
+				expect(checked.patchset).toBe(1);
+				const view = await s.review();
+				expect(view.files.length).toBe(2);
+				const warned = warn.mock.calls.map((c) => String(c[0])).join("\n");
+				expect(warned).toContain("fatal: unable to access");
+				expect(warned).not.toContain(secret);
+				// Unconfirmed: a closed review's head check must reopen it, once
+				// its counts are in too (closedHead's other wait).
+				await expect
+					.poll(() => s.info().patchsets.every((p) => p.commits !== null))
+					.toBe(true);
+				expect(s.closedHead()).toBeNull();
+				// The next check fetches again, and fails as any head check would.
+				const before = fetches().length;
+				await expect(s.checkHead()).rejects.toThrow(/unable to access/);
+				expect(fetches().length).toBeGreaterThan(before);
+				calls.failFetch = null;
+				await expect(s.checkHead()).resolves.toMatchObject({
+					currentHead: pr.head(),
+				});
+				await s.close();
+				traced.flush();
+				const span = spansIn(dir).find((x) => x.name === "crb: open fetch");
+				expect(span?.status?.message).toMatch(/^fatal: unable to access/);
+				expect(span?.status?.message).not.toContain(secret);
+				expect(attr(span ?? {}, "moved")).toBe(false);
+			} finally {
+				warn.mockRestore();
+				gl[KEY] = saved;
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		it("close() stops the open's fetch it didn't wait for, within crb's shutdown: no wait on its git, not a write, no git of it runs on (CAR-601)", async () => {
+			await visit(true);
+			const held = holdFetches();
+			const s = await Session.open(pr.arg, process.cwd());
+			await held.waiting;
+			const fetch = fetches()[0];
+			try {
+				// Its git is held at the gate: close stops it, and neither the
+				// close nor the shutdown's wait for writes waits for that git.
+				await s.close();
+				expect(fetch?.signal?.aborted).toBe(true);
+				await Session.writesSettled();
+				expect(pendingPrAsks(clonePath("acme", "widget"))).toBe(0);
+			} finally {
+				held.release();
+			}
+			// Let go, the stopped git ends at once: none left running.
+			await expect
+				.poll(() => gitChildren().filter((c) => c.includes(" fetch ")))
+				.toEqual([]);
+		});
+
+		it("a closed PR opened from the clone, then reopened on GitHub: its head check fetches for the merge base, never the frozen one", async () => {
+			await visit(false);
+			// main took in the PR's head; GitHub's base oid lags.
+			pr.moveMain();
+			facts(pr.mergeBase, {
+				state: "CLOSED",
+				closedAt: "2026-12-01T00:00:00Z",
+			});
+			const s = await Session.open(pr.arg, process.cwd());
+			expect(s.info().snapshotBase).toBe(pr.mergeBase);
+			await s.checkHead();
+			const before = fetches().length;
+			// Reopened on GitHub.
+			facts(pr.mergeBase);
+			const info = await s.checkHead();
+			expect(fetches().length).toBeGreaterThan(before);
+			expect(info.head).toMatchObject({
+				oid: pr.head(),
+				mergeBase: pr.head(),
+			});
+			await s.close();
+		});
+
+		it("a thread's old-side code read while the fetch behind the open is held stays pending, then is built on the fetched base: the same read as a new one", async () => {
+			const withThread = () =>
+				pr.scenario({
+					prs: {
+						12: {
+							view: prView({
+								headRefOid: pr.head(),
+								baseRefName: "main",
+								baseRefOid: pr.mergeBase,
+							}),
+							graphql: {
+								reviews: [],
+								reviewThreads: [
+									reviewThread({ path: "a.txt", line: 2, diffSide: "LEFT" }, [
+										threadComment({
+											login: "rev1",
+											text: "Old 2",
+											commit: pr.head(),
+											createdAt: "2027-01-01T00:00:00Z",
+											diffHunk: "@@ -1,2 +1,2 @@\n line 1\n-line 2",
+										}),
+									]),
+								],
+							},
+						},
+					},
+				});
+			withThread();
+			await visit(true);
+			// main took in the PR's head; GitHub's base oid lags.
+			pr.moveMain();
+			const o = openHeld({ reuseOpenHead: true });
+			const s = await o.opening;
+			const spawns = countSpawns();
+			let full: Promise<unknown> | undefined;
+			try {
+				await o.held.waiting;
+				const { readId } = await s.overview();
+				let settled = false;
+				full = s.threads(readId, "full").then((v) => {
+					settled = true;
+					return v;
+				});
+				// The pane's build reached the base: its merge base is read
+				// first, then (without the wait) the base's tip at once.
+				await expect
+					.poll(
+						() =>
+							settled ||
+							spawns.calls.some(
+								(c) => c.includes("merge-base") && c.includes(pr.head()),
+							),
+					)
+					.toBe(true);
+				const during = await s.threads(readId, "summary");
+				expect(during.threads[0]?.code?.source).toBe("pending");
+			} finally {
+				spawns.stop();
+				o.held.release();
+			}
+			await full;
+			await s.checkHead({ reuseOpen: true });
+			const same = await s.overview();
+			const sameCode = (await s.threads(same.readId, "full")).threads.map(
+				(t) => t.code?.source,
+			);
+			const fresh = await s.overview(0);
+			expect(fresh.readId).not.toBe(same.readId);
+			const freshCode = (await s.threads(fresh.readId, "full")).threads.map(
+				(t) => t.code?.source,
+			);
+			expect(sameCode).toEqual(freshCode);
+			await s.close();
+		});
+
+		it("a head compared while the fetch behind the open is held never answers for a patch set: the later patch set comparison keeps every file", async () => {
+			await visit(true);
+			pr.moveHead({ "later.txt": "later\n" });
+			facts(pr.mergeBase);
+			const a = await Session.open(pr.arg, process.cwd());
+			const v = await a.viewHead(pr.head());
+			const key = v.files.find((f) => f.path === "later.txt")?.clusters[0]?.key;
+			if (!key) throw new Error("no cluster");
+			await a.setStates(v.revision, [{ key, state: "reviewed" }]);
+			expect(a.info().patchsets.map((p) => p.number)).toEqual([1, 2]);
+			await a.close();
+			calls.log.length = 0;
+			/** The answer once it isn't pending (no timers: polled). */
+			const answer = async (
+				s: Session,
+				to: { patchset: number } | { head: string },
+			) => {
+				let got: RereviewAnswer | undefined;
+				await expect
+					.poll(async () => {
+						const r = await s.rereview(1, to);
+						if ("pending" in r) return false;
+						got = r;
+						return true;
+					})
+					.toBe(true);
+				if (!got) throw new Error("no answer");
+				return got;
+			};
+			// The base took in the PR's first commit; GitHub's base oid lags.
+			pr.moveMain(g("rev-parse", `${pr.head()}~1`));
+			const o = openHeld({ reuseOpenHead: true });
+			const s = await o.opening;
+			try {
+				await o.held.waiting;
+				// Its key from the clone's merge base: patch set 2's.
+				await s.rereview(1, { head: pr.head() });
+			} finally {
+				o.held.release();
+			}
+			await s.checkHead({ reuseOpen: true });
+			const got = await answer(s, { patchset: 2 });
+			await s.close();
+			const t = await Session.open(pr.arg, process.cwd());
+			const right = await answer(t, { patchset: 2 });
+			await t.close();
+			expect(got.toRevision).toBe(right.toRevision);
+			expect(got.files.map((f) => f.path)).toEqual(
+				right.files.map((f) => f.path),
+			);
+			expect(got.files.map((f) => f.path)).toContain("a.txt");
+		});
+
+		it("after a failed fetch behind the open, a head check whose fetch succeeds confirms it: closedHead answers again", async () => {
+			await visit(true);
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			try {
+				calls.failFetch = () => "fatal: refused by test";
+				const s = await Session.open(pr.arg, process.cwd(), () => {}, {
+					reuseOpenHead: true,
+				});
+				await s.checkHead({ reuseOpen: true });
+				await expect
+					.poll(() => s.info().patchsets.every((p) => p.commits !== null))
+					.toBe(true);
+				expect(s.closedHead()).toBeNull();
+				calls.failFetch = null;
+				await s.checkHead();
+				await expect
+					.poll(() => s.info().patchsets.every((p) => p.commits !== null))
+					.toBe(true);
+				expect(s.closedHead()).not.toBeNull();
+				await s.close();
+			} finally {
+				warn.mockRestore();
+			}
+		});
+
+		it("localPr gives nothing for a base name fetchPr refuses, or a missing head", async () => {
+			await visit(false);
+			const clone = clonePath("acme", "widget");
+			const at = (baseBranch: string, headOid = pr.head()) =>
+				localPr(clone, {
+					...meta(12, headOid, baseBranch),
+					baseOid: pr.mergeBase,
+				});
+			await expect(at("main")).resolves.toMatchObject({
+				mergeBase: pr.mergeBase,
+			});
+			for (const bad of ["a:b", "main.lock", "-main", "a..b"]) {
+				await expect(at(bad)).resolves.toBeNull();
+			}
+			await expect(at("main", "f".repeat(40))).resolves.toBeNull();
+		});
 	});
 });

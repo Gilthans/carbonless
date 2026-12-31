@@ -101,6 +101,27 @@ fetch too (its commits are in the clone already). After the fetch come only
 the PR head's merge base and its commits over the patch set (one
 `rev-list`); the head and the base's tip are read through the shared
 cat-file, and a plain base branch name is checked without git.
+When the review lands the same with or without the fetch (a started
+review, which stays on its patch set, or a merged or closed PR, compared
+against its `baseRefOid`) and GitHub's head, base oid and base branch
+ref are all in the clone already (a reopen after the idle close, most
+often), the open doesn't wait for the fetch (CAR-597): it opens from the
+clone, decided from GitHub's facts and object presence only, and the
+fetch goes on behind it, still the shared, stall-watched one. An
+unstarted open PR always waits: `baseRefOid` can lag its branch, and its
+comparison is the fetched tip's. The page's first head check, a head
+view's snapshot, an agent's head anchor and a thread's old-side code
+pane (pending meanwhile; nothing else of the page waits) wait for the
+fetch behind the open, so nothing is built on the base from before it,
+and a head compared meanwhile never answers for a patch set. A fetch
+that finds another merge base shows on `info().head`, as a head check's
+would. A moved head, or a base the clone lacks, waits as before; a
+failed fetch behind the open leaves the review as it is (traced,
+`crb: open fetch`), the next head check fetches again, and the review
+gives no closed-head answer until a fetch has confirmed it. Every
+stall-watched fetch's `git fetch` span has the objects it received and
+the refs it changed (`objects`, `refs`): a successful fetch (`exit` 0)
+with 0 and 0 brought nothing.
 
 Count processes, not just time: starting a `git` or `gh` costs ~90 ms on
 Windows (more under load) against a few ms on Linux, so a page that runs 50

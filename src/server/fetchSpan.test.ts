@@ -122,6 +122,27 @@ describe("a stall-watched fetch's span (CAR-447)", () => {
 		expect(span?.attrs.exit).toBe(0);
 		expect(span?.attrs.bytes).toBeGreaterThanOrEqual(60 * 1024);
 		expect(span?.attrs).not.toHaveProperty("stderr");
+		// What it brought (CAR-597): its commit, tree and blob; one new ref.
+		expect(span?.attrs.objects).toBe(3);
+		expect(span?.attrs.refs).toBe(1);
+	});
+
+	it("a fetch that brings nothing says so: 0 objects, 0 refs (CAR-597)", async () => {
+		const again = () =>
+			git.runGitFull(
+				dst,
+				[
+					"fetch",
+					"--progress",
+					"--no-tags",
+					src,
+					"+refs/heads/*:refs/remotes/o/*",
+				],
+				{ stallMs: 30_000, allowFailure: true },
+			);
+		expect((await again()).code).toBe(0);
+		expect((await again()).code).toBe(0);
+		expect(lastFetch()?.attrs).toMatchObject({ exit: 0, objects: 0, refs: 0 });
 	});
 
 	it("records git's first error line on a failure", async () => {

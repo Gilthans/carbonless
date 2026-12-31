@@ -287,6 +287,20 @@ export class ThreadCodeSource {
 		this.#stop.abort();
 	}
 
+	/** What reads of the base branch's ref wait for first (#chain); none: nothing. */
+	#baseReady: () => Promise<unknown> = () => Promise.resolve();
+
+	/**
+	 * Makes reads of the base branch's ref (#chain: old-side anchors'
+	 * checks) wait for `ready` (the fetch behind an open from the clone,
+	 * CAR-597), so none is built, and kept, on the tip from before it.
+	 * `ready` never rejects: after a failed or stopped fetch the ref is read
+	 * as it is.
+	 */
+	waitForBase(ready: () => Promise<unknown>): void {
+		this.#baseReady = ready;
+	}
+
 	/** Lets a Refresh retry what failed, and re-date the base branch. */
 	forgetFailures(): void {
 		this.#commits.forgetFailures();
@@ -357,6 +371,7 @@ export class ThreadCodeSource {
 	/** The newest `n` commits of `ref`'s first-parent chain, with their commit times. */
 	#chain(ref: string, n: number): Promise<Chain | null> {
 		return this.#chains.get(`${ref} ${n}`, async () => {
+			await this.#baseReady();
 			const out = await this.#git([
 				"rev-list",
 				"--first-parent",

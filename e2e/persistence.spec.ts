@@ -65,7 +65,14 @@ test.describe("a restarted server", () => {
 	test.use({ crbClient: "cli", crbServer: "own" });
 
 	test("progress survives a restart", async ({ page, pr, startCrb }) => {
-		await pr(fixture);
+		const p = await pr(fixture);
+		// GitHub's base oid, as real GitHub gives one: the reopen below has
+		// the head and base in the clone, so it opens from it (CAR-597).
+		p.editScenario((s) => {
+			const entry = s.prs[p.number];
+			if (!entry) throw new Error(`no PR ${p.number}`);
+			entry.view = { ...entry.view, baseRefOid: p.mergeBase };
+		});
 		const first = await startCrb();
 		await openFiles(page, first.url);
 		await checkFirstCluster(page);
@@ -76,6 +83,9 @@ test.describe("a restarted server", () => {
 		const second = await startCrb();
 		await openFiles(page, second.url);
 		await expect(clusters(page)).toHaveAttribute("aria-valuenow", "28");
+		// Its first head check waits for the fetch behind the open: nothing moved.
+		await expect(tail(page)).toHaveAttribute("data-state", "up-to-date");
+		await expect(toast(page)).toHaveCount(0);
 	});
 });
 

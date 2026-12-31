@@ -23,6 +23,28 @@ const PROGRESS =
  */
 const REF_SUMMARY = /^(?:From \S+\s*$| [*+\-t= ] )/;
 
+/**
+ * A ref the fetch changed, from its summary (`--progress`, no `--quiet`):
+ * " * [new branch]  main -> origin/main", "   a..b  main -> origin/main",
+ * " + a...b  x -> y (forced update)", " - [deleted] …", " t [tag update] …".
+ * Not one up to date (" = ", git's `-v` only) nor one written to
+ * FETCH_HEAD alone (no ref of the clone's moved).
+ */
+const REF_UPDATED = /^ [*+\-t ] .*-> (?!FETCH_HEAD\b)\S/;
+
+/**
+ * The objects a fetch received (CAR-597): the remote's count ("remote:
+ * Total 9 (delta 1), …"), else the local side's ("Receiving objects:
+ * 100% (9/9)", "Unpacking objects: …"); null when it says neither (a
+ * fetch that brought nothing says nothing).
+ */
+function receivedObjects(line: string): number | null {
+	const m =
+		/^(?:remote: )?Total (\d+) \(delta/.exec(line) ??
+		/^(?:Receiving|Unpacking) objects:\s+\d+% \(\d+\/(\d+)\)/.exec(line);
+	return m?.[1] ? Number(m[1]) : null;
+}
+
 /** Whether a line of stderr (with its end, `\r` or `\n`) is progress. */
 export function isProgressLine(line: string, end: string): boolean {
 	if (end === "\r") return true;
@@ -82,6 +104,10 @@ export class StderrReader {
 	bytes: number | null = null;
 	/** Whether an update said the transfer is done (TRANSFER_DONE). */
 	transferDone = false;
+	/** The objects received (receivedObjects): 0 until a line says (CAR-597). */
+	objects = 0;
+	/** The clone's refs the fetch changed (REF_UPDATED, CAR-597). */
+	refs = 0;
 
 	/** Reads `chunk`; true when it held at least one progress update. */
 	push(chunk: string): boolean {
@@ -111,6 +137,9 @@ export class StderrReader {
 			return false;
 		}
 		this.updates++;
+		if (REF_UPDATED.test(text)) this.refs++;
+		const objects = receivedObjects(text);
+		if (objects !== null) this.objects = Math.max(this.objects, objects);
 		const bytes = receivedBytes(text);
 		if (bytes !== null) this.bytes = bytes;
 		if (TRANSFER_DONE.test(text)) this.transferDone = true;

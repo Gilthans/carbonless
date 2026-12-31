@@ -1093,6 +1093,52 @@ export async function fetchPr(
 }
 
 /**
+ * The comparison endpoints from the clone alone, when it has both GitHub
+ * facts they stand on (CAR-597): the PR's head (`headOid`) and the commit
+ * GitHub takes its base at (`baseOid`: `baseRefOid`), as commits, and the
+ * base branch's ref (refs/remotes/origin/<base>: reads of it during the
+ * fetch behind the open find it). merge-base(baseOid, head) → head: for
+ * a merged or closed PR that is fetchPr's own answer (its frozen base).
+ * For an open one it may differ from fetchPr's (baseRefOid can lag the
+ * branch), so Session.open takes it only for a review that stays on its
+ * patch set either way. Null when anything is missing or the base name
+ * fails fetchPr's checks (the open then waits for fetchPr, failing as
+ * before). Decided from GitHub's facts and object presence only, never
+ * from history shape (principle 7).
+ */
+export async function localPr(
+	path: string,
+	meta: PrMeta,
+	signal?: AbortSignal,
+): Promise<{ baseTip: string; head: string; mergeBase: string } | null> {
+	const { headOid: head, baseOid, baseBranch: base } = meta;
+	if (!baseOid || !OID.test(head) || !OID.test(baseOid)) return null;
+	// fetchPr's checks of a name GitHub gave, before it reaches a git arg.
+	if (base.includes(":") || !(await refFormatOk(path, base))) return null;
+	const commit = (oid: string) =>
+		readObject(path, oid, signal).then(
+			(o) => o?.type === "commit",
+			() => false,
+		);
+	const [hasHead, hasBase, hasRef] = await Promise.all([
+		commit(head),
+		commit(baseOid),
+		readRef(path, `refs/remotes/origin/${base}`, signal).then(
+			(o) => o?.type === "commit",
+			() => false,
+		),
+	]);
+	if (!hasHead || !hasBase || !hasRef) return null;
+	const mergeBase = (
+		await runGit(path, ["merge-base", baseOid, head], {
+			allowFailure: true,
+			signal,
+		}).catch(() => "")
+	).trim();
+	return OID.test(mergeBase) ? { baseTip: baseOid, head, mergeBase } : null;
+}
+
+/**
  * A merged or closed PR's `baseRefOid` (`baseOid`), when the clone has it
  * (it normally does: the base branch's history holds it) or it can be
  * fetched by OID; null otherwise.
