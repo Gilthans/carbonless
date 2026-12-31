@@ -541,7 +541,8 @@ analysis line: each ask as it was posted, whatever the reviewer did with it
 since, with a green ✓, yellow ◐ or red ✗, and its sources, and a link to the
 review on GitHub. It shows as soon as the head has moved past the Send Back:
 until an analysis of a later push is in, each ask has a neutral mark, "Not
-checked yet". A Send Back with no asks has no section.
+checked yet" ("Not checked" once the PR ended on a push none can be of). A
+Send Back with no asks has no section.
 
 Each dimension shows its change since the previous push's analysis as ↑ or ↓
 with the old score, in the score's own colour, by the values on the page (the
@@ -1293,8 +1294,9 @@ One PR each, behind no flag. Each step works on its own.
   "Sync with the remote"'s lists. Step 1 writes the parts step 1 builds;
   each later step adds its events.
 - `docs/faq.md`: "Why didn't my PRs get analyzed?" (the setting).
-- A gallery case: a PR with before/after artifacts and a test, to show
-  sourced evidence.
+- A gallery case (`triage-overview`, a preset): before and after pictures
+  in the description, a test and a quote, to show sourced evidence. A preset
+  can't bring artifacts, checks or comments, which are GitHub's.
 
 ## Left to the builder
 

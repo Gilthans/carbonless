@@ -195,8 +195,11 @@ loading never looking empty, interdiffs first-class, checking against a real PR)
   reads from GitHub, and writes to it only on the reviewer's explicit action
   (replies, new comments, resolving, editing and deleting your own comments,
   the review verdict: approve, comment, request changes, and Comment
-  dismissing your own standing approval or change request, and the
+  dismissing your own standing approval or change request, the
+  Overview's Send Back (request changes) and Prepare For Review (a
+  comment, when there are asks) among them, and the
   review requests a verdict's Next line or Pass to… hand the turn with,
+  or Prepare keeps yours with,
   and re-requesting your own review after your reply or new comment,
   which GitHub drops, while you hold the turn by a request, and the merge
   block's merge, merge-queue add and remove, and delete branch, and the

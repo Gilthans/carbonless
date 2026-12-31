@@ -15,6 +15,7 @@ import {
 } from "./case";
 import carriedLinesTick from "./cases/carried-lines-tick";
 import splitLineCarry from "./cases/split-line-carry";
+import triageOverview from "./cases/triage-overview";
 import {
 	checkPreset,
 	prBody,
@@ -271,13 +272,14 @@ describe("checkPreset", () => {
 		});
 	}
 
-	it.each([carriedLinesTick, splitLineCarry, three])(
-		"applies the shipped case $name whole",
+	it.each([carriedLinesTick, splitLineCarry, triageOverview, three])(
+		"applies the shipped case $name whole, nothing left to check by hand",
 		async (def) => {
-			const shas = build(def);
+			const file = presetFile(def, build(def));
 			expect(
-				await checkPreset(join(dir, "r.git"), presetFile(def, shas), "main"),
+				await checkPreset(join(dir, "r.git"), file, "main", def.body),
 			).toEqual([]);
+			expect(uncheckedSources(file, def.body)).toEqual([]);
 		},
 	);
 

@@ -797,8 +797,9 @@ carbonless writes to GitHub only on the reviewer's explicit action, as the
 starting a new one (on lines, a span inside them, or a file), resolving or
 unresolving one, editing or deleting one of the viewer's comments in one,
 and submitting the review verdict: Approve, Comment or Request changes,
-one submitted review per press (the Final Verdict tab and the end of Files
-changed; `src/server/threadWrites.ts`, `src/server/newThreads.ts`,
+one submitted review per press (the Final Verdict tab, the end of Files
+changed, and the Overview's Send Back and Prepare For Review, below;
+`src/server/threadWrites.ts`, `src/server/newThreads.ts`,
 `src/server/verdict.ts`). Comment over the viewer's own standing Approve or
 Request changes also dismisses that review (REST `PUT
 …/reviews/{id}/dismissals`, message "Changed to a comment"), as the
@@ -2068,6 +2069,42 @@ guessed. Shared for all repos for now".
 - **Limits are refused, never truncated:** 1–2000 characters a question,
   12 a list, no question twice in a list (the server checks; the page's
   notes are quick feedback). Questions are text, never HTML.
+
+## Triage is the reviewer's
+
+The Overview says how much attention a PR needs before anyone reads its
+diff (CAR-604): a summary, scored dimensions, evidence, asks for the author
+and a suggested path. The reviewer's agent fills it, with the reviewer's own
+prompt; the reviewer decides.
+
+- **It never marks, hides or posts anything** (principle 2). No analysis,
+  edit or path changes a line's state, the coverage or what Files changed
+  lists, whatever the agent recommends, and there is no Approve here. The
+  size, as Files changed counts it, is always on the page, so "quick" never
+  hides how much there is to read. A Send Back starts a patch set, as the
+  same verdict from Final Verdict does, with the same marks.
+  `e2e/triage-invariant.spec.ts` holds all of it.
+- **The agent may** store an analysis of the PR's head, suggest a path, and
+  say what became of the asks sent back. **It may not** press a button, edit
+  or decide for the reviewer, or cite what isn't there: a source crb can't
+  find is refused, and a claim without one shows "No source".
+- **A hand edit always wins.** The reviewer's scores, texts and removals
+  stand through every later analysis, on a new push too. Where the agent
+  says otherwise, its value is a suggestion at most, with its reason, to
+  accept or dismiss; one dismissed isn't made again with the same value.
+  Every edit is kept as data (principle 1).
+- **Automatic analysis is off by default,** so opening a PR never spends the
+  reviewer's tokens (the owner, 2026-12-20: others must not be able to
+  "hijack" them). On, it covers PRs waiting on the reviewer and never their
+  own, one at a time, one try a push. It chooses no path.
+- **It is the reviewer's own,** as the glossary is: never pushed or fetched.
+  As of a cutoff, as someone else and in an earlier review there is none,
+  and the page says so.
+- **What it doesn't know, it says.** An analysis of an earlier push reads
+  "Older push"; an ask no analysis has looked at yet reads "Not checked
+  yet", or "Not checked" once the PR ended and none can.
+
+What Send Back and Prepare For Review post: "Writing to GitHub".
 
 ## Presets telegraph their marks
 

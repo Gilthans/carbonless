@@ -775,8 +775,11 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
   on `raised` under a 4px bar in the score's colour: 1 and 2 `ok`, 3 `warn`,
   4 and 5 `bad`, 1 always the good end (`score.ts`). The score is a large
   mono number in the same colour; the headline shows only at five a row.
-  On a narrow tile the name has
-  the whole width, the person icon and the ? sit along the bottom beside the
+  On a narrow tile the name has the whole width, the person and clock icons
+  a row of their own above the score, and the ? the bottom corner. A name
+  that leaves no room makes its row of tiles taller; nothing is cut but a
+  headline past four lines, whole in the details. An arrow by the score, in
+  its colour, says it went up or down since the push before, with the old
   score. Anywhere on the tile opens its details under its row (one at a time, an
   `accent` ring on its tile); the **?** (a 40px target, a tooltip) holds the
   question, the scale and an example each for a 1, a 3 and a 5. A person
@@ -801,10 +804,33 @@ four tabs, Find in PR, Refresh and Settings at 360px, and the words
 - **A suggestion** (`Suggestion`): a half `agent` wash in `agent-edge` under the
   reviewer's value, with the sparkle, the agent's value, its reason, and
   Accept and Dismiss.
-- **Quick Review**: one 64px-tall button, 256px wide from `sm` and full
-  width on a phone, a zap icon with the PR's size in files and lines.
-  It opens Files changed at once and records the choice behind it; a
+- **Since you sent it back**, first under the analysis line once the PR
+  moved past a Send Back: a row per ask as it was sent, with a 24px round
+  mark (`ok` check "Answered", `warn` half circle "Partly answered", `bad`
+  cross "Still open", a `muted` ring "Not checked yet"), why, and the chips
+  that show it.
+- **Valuable and Safe**: two cards side by side, stacked in a narrow place.
+  An item is a title, its pencil, chevron and Remove (40px each), and its
+  sources as 40px chips, a kind's icon each (a flask for a test, a check in
+  its state's colour); an image has a thumbnail in a slot of a fixed size. A
+  claim without a source has a yellow "No source" chip.
+- **Ask the author**: "Will be sent to <author>", then a comment bubble per
+  ask, edited in its very place; under it, in `agent-ink`, the dimension it
+  would lower and the agent's reason, never sent. A box at the end adds one.
+  Write and Preview sit on top.
+- **The four buttons**: 64px tall at least and one height a row; one column
+  on a phone, then two, then four. An icon, the name, and what the press
+  does or sends (Quick Review: the size in files and lines). The agent's has
+  the `cta` gradient while it can be pressed and a "Suggested" mark on its
+  edge, whose tooltip is why. One that is off stays focusable, its tooltip
+  saying why. While one posts, a spinner takes its icon's place. Quick
+  Review opens Files changed at once and records the choice behind it; a
   refused save shows a dismissable `bad` toast and Files changed stays.
+- **Home's slot**: 40px square at a row's end, in every state, so none moves
+  the row: the sparkle in the agent's colours (Analyze), a clock (queued), an
+  hourglass (waiting for the agent), a spinner, a `bad` alert (failed), then
+  the suggested path's icon in the highest score's colour, or the chosen one's
+  in `muted`, with a `warn` dot for an older push.
 
 ## Final Verdict
 

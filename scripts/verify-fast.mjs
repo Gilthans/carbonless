@@ -82,7 +82,7 @@ const E2E_MAP = [
 	// unmapped: all specs.
 	// What it shares with Details runs both.
 	[
-		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|after-push|home|home-ui|auto|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
+		/^src\/server\/triage\/|^src\/server\/mcp\/triageTools\.ts$|^src\/web\/agent\/triageAsk\.ts$|^src\/web\/triage\/(?!Landing\.)|^src\/web\/overview\/(PrHeader|checks|OverviewStep|useOverview)\.tsx?$|^src\/shared\/(triage(Limits|Schema)?|asksBody|prSize)\.ts$|^e2e\/triage-(overview|agent|analysis|evidence|paths|push|after-push|home|home-ui|auto|invariant|ui)\.(spec\.)?ts$|^test\/triage\.ts$/,
 		[
 			"triage-overview",
 			"triage-agent",
@@ -93,8 +93,11 @@ const E2E_MAP = [
 			"triage-after-push",
 			"triage-home",
 			"triage-auto",
+			"triage-invariant",
 		],
 	],
+	// The changed lines as git and Files changed have them (principle 2).
+	[/^e2e\/changed-rows\.ts$/, ["chapters-invariant", "triage-invariant"]],
 	// A hidden tab's polling (CAR-421): its own spec. src/web/hiddenPoll.ts
 	// is installed on every page (main.tsx): unmapped, so all specs.
 	[/^e2e\/hidden-poll\.spec\.ts$/, ["hidden-poll"]],

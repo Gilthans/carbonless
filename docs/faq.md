@@ -589,12 +589,29 @@ prompt on Global settings, Overview (Triage prompt and Preparation prompt):
 
 `analysisPrompt` (the Triage prompt) is what Triage sends your agent, `prepPrompt` what Prepare
 for review sends. Each is 1 to 8,000 characters, trimmed; a prompt that
-starts with `/name` runs that skill of your agent's. One that is absent is
+starts with `/name` runs that skill of your agent's. A triage skill of your
+own fills the Overview through crb's `set_triage`, with the `head` and `base`
+its `triage` tool gave; a triage given only in a reply leaves it empty. A
+prompt that is absent is
 crb's default (and follows later versions' defaults); Reset to default
 (it asks first, then offers Undo) removes it. A prompt that breaks these is reported as a config problem and
 shows the default, and crb leaves your text as written until you fix or
 reset it. `overview` also holds `auto` and `autoSince`, the switch below and
 when it went on; crb keeps any key it doesn't know through a save.
+
+## Who sees my triage, and what does it post?
+
+Only you see it: the analysis, your edits and the path you chose stay in
+crb's clone on this machine, never pushed. Two buttons post, and only when
+you press them, what **Ask the author** holds (Preview shows it), as one
+review by you:
+
+- **Send Back** requests changes, and hands the turn to the author.
+- **Prepare For Review** comments, and keeps your turn. If you had approved or
+  requested changes, the comment replaces that. With no asks it posts nothing.
+
+The agent's scores, reasons and evidence are never posted. No triage marks a
+line reviewed: Files changed has the same lines to read whatever you chose.
 
 ## Why didn't my PRs get analyzed?
 

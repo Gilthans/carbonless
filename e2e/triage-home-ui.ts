@@ -7,7 +7,7 @@ import { homePr } from "../test/fake-gh/scenario";
 import { testGitEnv } from "../test/git-fixture";
 import { dimension } from "../test/triage";
 import type { AgentCrb, AgentOptions } from "./agent-ui";
-import { OWNER_REPO, PR_NUMBER, type Pr } from "./fixtures";
+import { OWNER_REPO, PR_NUMBER, type Pr, type PrOptions } from "./fixtures";
 
 /**
  * Two PRs on the reviewer's Home with the fake agent configured, for the
@@ -97,14 +97,17 @@ export async function setup(
 		scenario = {},
 		agent = true,
 		env = {},
+		change = {},
 	}: {
 		listed?: ListedPr[];
 		scenario?: Partial<AcpScenario>;
 		agent?: boolean;
 		env?: NodeJS.ProcessEnv;
+		/** What the PRs change, for one file of one line. */
+		change?: Pick<PrOptions, "base" | "files">;
 	} = {},
 ) {
-	const p = await pr(PR);
+	const p = await pr({ ...PR, ...change });
 	const head = p.repo.shas.at(-1) ?? "";
 	execFileSync("git", ["update-ref", "refs/pull/8/head", head], {
 		cwd: p.repo.path,

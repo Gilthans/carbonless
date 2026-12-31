@@ -73,18 +73,10 @@ export function push(
 export const sinceSentBack = (page: Page) =>
 	overviewPage(page).getByRole("region", { name: "Since you sent it back" });
 
-/**
- * Stores an analysis in the review's triage ref, as the agent's tool does:
- * of the PR's head, or of `extra.head`. `env`: the serve's.
- */
-export async function storeAnalysis(
-	p: Pr,
-	url: string,
-	env: NodeJS.ProcessEnv,
-	extra: Partial<Analysis> = {},
-): Promise<void> {
+/** The review's triage ref, to write events in as crb does. `env`: the serve's. */
+const triageStore = (p: Pr, url: string, env: NodeJS.ProcessEnv) => {
 	const [owner = "", repo = ""] = p.ownerRepo.toLowerCase().split("/");
-	const store = new TriageStore(
+	return new TriageStore(
 		new RefStore(
 			join(
 				env.XDG_CACHE_HOME as string,
@@ -97,14 +89,39 @@ export async function storeAnalysis(
 		new URL(url).pathname.split("/")[2] ?? "",
 		"octo-cat",
 	);
+};
+
+/**
+ * Stores an analysis in the review's triage ref, as the agent's tool does:
+ * of the PR's head, or of `extra.head`. `env`: the serve's.
+ */
+export async function storeAnalysis(
+	p: Pr,
+	url: string,
+	env: NodeJS.ProcessEnv,
+	extra: Partial<Analysis> = {},
+): Promise<void> {
 	const [base = ""] = p.repo.shas;
 	const payload = {
 		...analysis(p.repo.shas.at(-1) ?? "", { base, ...extra }),
 		agent: { name: "claude-agent-acp", version: "1.0.0" },
 	};
-	await store.append(() => ({
+	await triageStore(p, url, env).append(() => ({
 		summary: "crb: triage analysis",
 		events: [newEvent("triage-set", "octo-cat", payload, "ai")],
+	}));
+}
+
+/** Stores that the PR's head was sent back, posting nothing, as a preset does. */
+export async function storeSentBack(
+	p: Pr,
+	url: string,
+	env: NodeJS.ProcessEnv,
+): Promise<void> {
+	const payload = { head: p.head(), path: "send-back" } as const;
+	await triageStore(p, url, env).append(() => ({
+		summary: "crb: triage path",
+		events: [newEvent("triage-path", "octo-cat", payload)],
 	}));
 }
 

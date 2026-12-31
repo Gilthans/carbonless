@@ -441,6 +441,7 @@ const triaged = (sources: Source[] = []) => {
 		...probe,
 		name: "triaged",
 		title: "triaged: two appends",
+		body: "A probe of two appends.",
 		patchsets: probe.patchsets.slice(0, 2).map((ps, i) => ({
 			...ps,
 			triage: triage(
